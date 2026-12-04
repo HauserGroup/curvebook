@@ -22,6 +22,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
 | **Desktop usability & docs finish** | [`R10.56`](#r1056-keyboard-navigation-and-accessible-cells-in-results-tables)–[`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers) | [`R10.44`](history/roadmap/r10.md#r1044-settings-first-analyze-flow-usability-u3)–[`R10.55`](history/roadmap/r10.md#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks), [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs), [`R27.1`](history/roadmap/r27.md#r271-one-home-per-action-inventory-and-duplicate-control-guard)–[`R27.8`](history/roadmap/r27.md#r278-highlighted-buttons-keep-settings-turn-off-what-is-on-and-restore-styles-when-switching-back), [`R12.15`](history/roadmap/r12.md#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step)–[`R17.11`](history/roadmap/r17.md#r1711-keep-desktop-edits-recoverable-when-the-journal-write-fails) (done) | Current focus |
+| **Calm, tidy desktop (`R29`)** | [`R29.1`](#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.3`](#r293-the-status-bar-follows-the-focused-pane) (bugs; `R29.3` after `R29.4`); [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) → [`R29.5`](#r295-one-button-family-refactor-no-visual-change) → [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr) → [`R29.7`](#r297-text-that-looks-native-on-each-platform-and-a-real-type-hierarchy) ∥ [`R29.8`](#r298-open-on-the-work-default-layout-pane-headers-grid-header-and-tooltips) (`R29.8` also after `R29.1`); [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) → [`R29.10`](#r2910-svg-icon-renderer) → [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr) (also after `R29.6`) → [`R29.9`](#r299-a-fixed-action-strip-with-icon-and-label-actions) → [`R29.12`](#r2912-one-top-bar-on-macos) (macOS only) ∥ [`R29.13`](#r2913-galleries-for-graph-type-and-colour-scheme); [`R29.15`](#r2915-three-platform-renders-for-every-visual-change) before `R29.6`; [`R29.14`](#r2914-close-out-screenshots-step-counts-and-visual-review) last | Builds on [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs) and [`R27`](history/roadmap/r27.md#r27-interface-declutter); `R29.6` and `R29.11` land as single PRs; renders feed [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.12`](#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) (long-format reshape) | Independent | Current focus |
 | **1.0 signing, QA & MCP publish** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | Next public release for `R14.5`; Windows/Linux desktops for `R10.24` | **1.0 gate** |
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R10.13`, `R10.24` | Separate channel |
@@ -73,6 +74,278 @@ A save failure, analysis failure, or export warning should stay with the project
 - [ ] **Announcements and actions.** One AccessKit live node carrying message and recovery text: polite for summaries and warnings, assertive for failures that block the requested action. Key it to the event ID so a repaint or returning to a window stays silent, while a repeated failure with the same text is announced again. **Copy** and **Dismiss** use their localized labels as accessible names; Copy includes the recovery text; Dismiss returns focus to the previous control if it still exists.
 - [ ] **Tests (three, extending existing suites).** A two-window host test in `apps/curvebook/src/gui_window/tests.rs` (an export warning in one window and a save failure in the other survive switching; dismissing one leaves the other). Extend `status_banner_toast_surfaces_remediation_multi_error_batch_and_localized_actions` to check severity per outcome, retry clearing, and the AccessKit output (one live node, silent on repaint, fresh on repeat, Copy/Dismiss names). Extend `failed_nonlinear_fit_unblocks_parameters_and_toast_stays_above_modal_and_copyable` to check Copy and Dismiss are reachable by keyboard while Parameters is open.
 - Out of scope: a history or queue of several notices per window, macOS Notification Center delivery, and a recorded VoiceOver walkthrough (an optional spot check after merge).
+
+---
+
+## Current focus — A calm, tidy desktop (R29)
+
+A side-by-side review against a mainstream office app (2026-12-04) found that CurveBook's remaining visual problems are about structure and discipline, not colour. All panes carry equal weight. Controls have grey fills at rest. Splitters are dark lines. Toolbar actions are text-only and get truncated. Text is hinted and cramped. The top bar is doubled. The review also found three rendering bugs: unrounded axis tick labels, graphs opened at scale 1 inside large panes, and a status bar that can name the wrong sheet.
+
+[`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) records decisions A–H and the new design rules in the specs before any styling PR starts.
+
+**One look on every platform.** CurveBook ships on macOS, Windows and Linux, and [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) is a 1.0 gate. Everything R29 changes about how the app looks is the same on all three. Only what the operating system owns adapts: the UI font face and glyph rendering, the window title bar, scrollbar behaviour, the menu bar and shortcut labels. Every visual PR links the three-platform renders from [`R29.15`](#r2915-three-platform-renders-for-every-visual-change).
+
+**How R29 lands:**
+- Each item changes **one layer across the whole app**, never one screen.
+- [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr) (surfaces and fills) and [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr) (the icon swap) must each land as a single PR.
+- [`R29.1`](#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth) and [`R29.2`](#r292-readable-axis-tick-labels-that-fit-inside-the-figure) are bug fixes and can land at any time; [`R29.3`](#r293-the-status-bar-follows-the-focused-pane) follows the I3.6 rule from [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only).
+- Each item deletes the **Known deviations** rows it closes ([`design-language.md` §13](design-language.md#13-known-deviations), [`interface-design.md` §14](interface-design.md#14-known-deviations)) in the same PR. Every row names exactly one closing item. [`R29.15`](#r2915-three-platform-renders-for-every-visual-change) lands before [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr).
+- Keep `toolbar.*`, `split.header.*` and grid widget IDs stable. Redirect `WorkflowRun` tests to the new controls without loosening their assertions.
+
+### R29.1 Graphs open fitted to their pane, and the zoom readout tells the truth
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: none · Gate: none · Est. note: 4–8 h
+
+**The bug.** With the side panes collapsed, a graph in the split pane is drawn at scene scale 1, about 360 × 260 px inside a pane of about 980 × 1100 px. Meanwhile the footer shows `100%` and a selected **Fit** chip.
+
+**What the code does today:**
+- `canvas_view.rs` computes `fit_scale` every frame, but uses it only while `fit_zoom_active` is set. Otherwise it multiplies `last_fit_scale` (default `1.0`) by `zoom`.
+- `sync_canvas_sheet_viewport_state` restores a saved per-sheet `fit_zoom_active` / `last_fit_scale`, so a stale `fit = false` entry also shows the page at scale 1.
+- The footer's `Fit` chip reads only the primary `canvas_view`.
+- The `100%` label is the multiplier relative to Fit, not the real scale.
+
+**Files:** `crates/ui-egui/src/egui_shell/{canvas_view.rs,status_footer.rs}`, `crates/ui-egui/src/egui_shell/intents/executors.rs`, `crates/ui-egui/src/control_io/ui_commands.rs`, `crates/ui-egui/src/dialogs_canvas/mod.rs`.
+
+- [ ] Open every graph and layout sheet at `Fit` in **both** split panes. Keep `Fit` on through pane resizes until the user zooms (`gui-layout-spec.md` §8.11 A). Do not restore a saved `fit = false` unless the user zoomed that sheet in this session.
+- [ ] Show the absolute scale in the footer (`effective scale × 100`, so Fit on a small pane reads `63%`), and make the `Fit` chip and the readout follow the focused pane.
+- [ ] Test with a human-path test: open a graph in split view from an empty app, then check that the drawn paper fills the pane within the Fit margin and that the readout matches the effective scale. Repeat after resizing the pane.
+- [ ] Delete deviation row **D10** (`interface-design.md` §14).
+
+### R29.2 Readable axis tick labels that fit inside the figure
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: none · Gate: none · Est. note: 8–14 h
+
+**The bug.** A y axis shows labels like `0.3333333333` and `0.0666666667`. They run into the axis title and are clipped at the page edge. This is a figure-correctness bug, not styling: the labels end up in exported files.
+
+**The causes:**
+- `format_decimal_value` (`crates/text/src/number.rs`) prints up to ten significant digits and ignores the tick step.
+- `reciprocal_major_minor` (`crates/chart/src/scales/ticks.rs`) places ticks at values that are round in 1/y space but not in y.
+- `configure_plot_rect` (`crates/chart/src/xy/mod.rs`) reserves a fixed left margin and never measures the tick labels. The survival and categorical layouts already measure theirs.
+
+**Files:** `crates/text/src/number.rs`, `crates/chart/src/scales/{ticks.rs,segments.rs}`, `crates/chart/src/xy/mod.rs`, `crates/chart/src/survival_cat/shared.rs` (reuse `update_plot_rect_for_labels`), and the chart and text suites.
+
+- [ ] Format all major tick labels on an axis segment with **one shared number of decimals**, derived from the tick step. Step `0.05` gives `0.10`, `0.15`, …; step `0.1` gives `0.1`, `0.2`, …. Use the minimum number of digits that still tells adjacent ticks apart, and keep V10.4's true minus sign.
+- [ ] Choose reciprocal-scale major ticks at round values in data space (for example `0.1, 0.2, 0.25, 0.5, 1`), not as inverses of round transformed values. Also handle segments either side of an axis break.
+- [ ] Measure the y tick label widths and the axis-title extent in XY layouts, as the survival and categorical layouts already do, so labels never overlap the title or leave the page.
+- [ ] Add tests to the existing chart suite:
+  - a reciprocal axis and a broken axis produce labels with equal decimals and no more than the step needs;
+  - no label box crosses the page edge or the y-title box;
+  - golden SVG output for one dose-response figure is unchanged apart from the labels.
+- [ ] Find where a leading `.` without a `0` can appear (seen as `.2857142857` in a screenshot). Fix it or rule it out.
+
+### R29.3 The status bar follows the focused pane
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) (I3.6) · Gate: none · Est. note: 3–6 h
+
+**The bug.** In split view, the footer's sheet switcher, centre summary and cursor readout read `doc.active_sheet_id` (`status_footer.rs`), while the panes show `split.primary_sheet_id` and `split.secondary_sheet_id`. When the active sheet changes without the panes changing (Navigator selection, history, MCP `sheet.select`), the footer names a sheet that is not on screen.
+
+**Files:** `crates/ui-egui/src/egui_shell/{status_footer.rs,center_stage.rs}`, `crates/ui-egui/src/dialogs_canvas/workspace_dialogs.rs` (`resolve_sheets`).
+
+- [ ] Give the footer one "focused pane sheet" input, resolved the same way the panes are, and use it for the switcher, the summary and the cursor readout.
+- [ ] Implement [`interface-design.md` I3.6](interface-design.md#3-focus-selection-and-targeting) (decided in `R29.4`): selecting a sheet that is in neither split pane (Navigator, history, MCP `sheet.select`) assigns it to the focused pane, so the command target is always on screen.
+- [ ] Test with a human-path test: open split view, select a different sheet in the Navigator, then check that the footer and the focused pane agree.
+- [ ] Give the footer's readouts fixed slots (V4.12): aligned numerals and a minimum width, so changing values never move the controls beside them. Add a test that changes the cursor readout and asserts that neighbouring rectangles are unchanged.
+- [ ] Delete deviation rows **D8** (`interface-design.md` §14) and **D14** (`design-language.md` §13).
+
+### R29.4 Design rules for a calm, tidy desktop (docs only)
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: decisions A–H below · Gate: none · Est. note: 4–6 h
+
+**Why first.** Every later R29 PR would otherwise reargue the same choices. **Decided 2026-12-04: the recommended default (listed first) for every decision A–H.**
+
+- **A. Surfaces:** backdrop plus lifted cards. The window, docks and footer sit on a light backdrop; the action strip, sheet content, figure paper and settings cards are white cards with a hairline and a two-layer shadow from named elevation levels. (Alternative: keep five tiers and only lighten the values.)
+- **B. Top-chrome height:** the same fixed `60 pt` action card on every platform (`3 pt` padding, `20 pt` icon, `2 pt` gap, two `16 pt` label lines, `3 pt` padding), on a `4 pt` backdrop margin above and below. On macOS it sits under a `38 pt` merged title strip (about `106 pt` against `38 pt` of in-window chrome plus the native title bar today); on Windows and Linux it sits under the native title bar and the `28 pt` in-window menu bar (about `96 pt` inside the window against `66 pt`). *(Revised 2026-12-04: the first draft's `52 pt` card could not hold two label lines, and its `6 pt` margin is off the spacing scale.)* (Alternative: icons beside one-line labels in a `40 pt` card, about `20 pt` less.)
+- **C. Icon base set:** Phosphor (MIT), regular weight at rest and fill weight for selected rails and tabs, plus CurveBook's own scientific icons drawn to match. (Alternative: Lucide, ISC, which has no filled variants.)
+- **D. Graph and layout primary action:** **Export Figure…**; **Graph Type** becomes a gallery ([`R29.13`](#r2913-galleries-for-graph-type-and-colour-scheme)). (Alternative: no primary on graph sheets.)
+- **E. Inspector at first launch:** collapsed to its rail, remembering the last state. (Alternative: open, as today.)
+- **F. Data-grid header:** two tiers (titles; subcolumn labels only when needed); archetype badge in the pane header; row-title toggle in the header context menu. (Alternative: three tiers without the repeated "X".)
+- **G. Text per platform:** each platform's own UI face, drawn as that platform draws it. macOS: `SFNS`, hinting off. Windows: `Segoe UI Variable Text`, falling back to `Segoe UI`, hinting on. Linux: a SIL OFL face staged into Linux packages through `CURVEBOOK_FONTS_DIR`, falling back to the system sans, hinting on. Variable faces are instanced at `wght 400` and `590`. Decide after A/B renders on all three. (Alternative: one bundled OFL face everywhere.)
+- **H. Body size:** keep `13 pt` everywhere, with an `18 pt` line height for multi-line body text. (Alternative: Fluent's `14 / 20`, which would make CurveBook larger than native Mac apps.)
+
+Then land the wording below and add a **Known deviations** row for every new rule the app does not yet meet, each pointing at its closing item. Changing a rule keeps its ID; new rules take the next free number.
+
+**Files:** `docs/design-language.md`, `docs/interface-design.md`, `docs/implementation/gui-layout-spec.md`, `docs/clean-room.md`.
+
+- [x] **`design-language.md`:**
+  - V1.4 the work is the focus; V1.5 one look on every platform, with only OS-owned things adapting.
+  - §3 becomes backdrop plus lifted cards: V3.3 named elevation levels, each two shadows (key and ambient), a new V3.5 Light separation, V3.6 no resting fills on actions (including egui's default widget visuals), and V3.7 one top bar on macOS.
+  - V4.3 group gap of at least `space_lg`, V4.5 splitters are gutters, V4.8 fixed toolbar frame, V4.9 scrollbars follow the platform.
+  - V6.5 bars touching the window edge are square.
+  - V5.1 fallback wording, an `18 pt` body line height and Semibold sections in the type table, V5.7 wrap don't truncate, V5.8 each platform's own UI face and glyph rendering (bundled faces never displace the system face on macOS or Windows).
+  - §7 controls (including the compact **Tooltip** role, which is visual and lives here rather than in `interface-design.md`): Secondary is limited to dialog footers; swatches and toggles have no resting fill; new **Toolbar action**, **Gallery** and **Tooltip** roles; data-grid selection highlights headers, not whole columns.
+  - V8.1 sizes, V8.2 one SVG icon set (Phosphor subset plus CurveBook scientific icons, no painter-drawn icons, single colour, named by what they show), V8.6 icons with words, V8.7 outline at rest and filled when selected.
+  - New §11 checks (including the three-platform renders) and §12 checklist lines (no clipping at `ui_scale 2.0`; looks right on all three platforms).
+  - Composition rules: V3.3 a faint lighter rim instead of heavier shadows in `Dark`; V4.10 inner spacing never exceeds outer spacing; V4.11 at most three alignment lines and shared widths for same-role controls; V4.12 no layout jumps when state changes; V5.8 centre single-line text on cap height; V5.9 prose wraps at `540 pt`; V6.6 nested corners; V6.7 snap lines, edges and icons to the pixel grid; §1 *When the spec is silent* tie-breakers; §12 squint test, optical balance, and secondary-surface check.
+- [x] **`interface-design.md`:**
+  - I4.1: the toolbar primary action is a verb that produces a result.
+  - I4.6 open on the work: Inspector collapsed to its rail at first launch, Fit in every pane.
+  - I4.7 disable, don't hide, within one context: the action set for a sheet type stays fixed as the selection changes.
+  - Status and zoom readouts follow the focused pane and show the real scale.
+  - §1 platform-conventions table gains UI font, title bar and scrollbar rows. I1.2 (one dialog footer order on every platform) is unchanged.
+- [x] **`gui-layout-spec.md`:**
+  - §2.1 anatomy.
+  - §3.1–§3.2 heights (`top_strip_h`, `action_strip_h`, card margin) and the contextual action table (`GraphSheet` and `LayoutSheet` primary becomes **Export Figure…**; **Graph Type** becomes a gallery).
+  - §7 footer follows focus.
+  - §8.2 two-tier data-grid header.
+  - §8.11 Fit in both panes.
+  - §9.1 new tokens.
+- [x] **`clean-room.md`:** permissively licensed icon sets are allowed as tracked assets; icons imitating a competitor's product artwork are not.
+
+### R29.5 One button family (refactor, no visual change)
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) · Gate: none · Est. note: 10–16 h
+
+**Why.** Button, chip and switch styles are split between the legacy `egui_shell/widgets.rs` helpers and the token-driven `ui_kit`. That gives six or more button looks and two switches, plus a private toolbar painter (`chrome_button_fitted_with_rank` in `top_chrome.rs`). Fill and border policy cannot change in one place until each role has one builder. This item changes no pixels, so the next one can be a token change.
+
+**Files:** `crates/ui-egui/src/egui_shell/{widgets.rs,top_chrome.rs}`, `crates/ui-egui/src/egui_shell/ui_kit/{mod.rs,controls.rs}`, and their call sites.
+
+- [ ] Map every button, chip, toggle and switch helper to one §7 role: primary, ghost, secondary, toggle, swatch or card picker, switch, segmented, or link. Route each through a single `ui_kit` builder per role, and delete the superseded helpers rather than wrapping them (AGENTS anti-bloat rule).
+- [ ] Keep one switch (`ui_kit::switch_row`) and delete `widgets::switch` once its callers have moved.
+- [ ] Draw toolbar actions through the same ghost and primary builders, with rank and fitting kept in `top_bar_fit`.
+- [ ] Prove there is no visual change: the specimen images and the `verify_egui_frame_parity` shell suites are unchanged.
+- [ ] Delete deviation row **D12** (`design-language.md` §13).
+
+### R29.6 Lighter surfaces and no resting fills (one PR)
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.5`](#r295-one-button-family-refactor-no-visual-change), [`R29.15`](#r2915-three-platform-renders-for-every-visual-change) · Gate: none · Est. note: 14–22 h
+
+**Why.** This is the largest visible change. `Tokens::to_visuals` gives every inactive egui widget a `button_bg` fill and an `input_border` outline in `Light` and `Dark`, so grey boxes appear wherever a call site does not override them. Light chrome is also darker than it needs to be. Splitters paint the mid-grey `border` token instead of `divider`. Surfaces and fills must change together: lighter chrome with grey buttons looks heavier, and removing the fills without lifting the content loses the cue that something is clickable.
+
+**Files:** `crates/ui-egui/src/theme.rs` (`DerivedUiPalette`), `crates/ui-egui/src/egui_shell/{tokens.rs,layout.rs,leading_dock.rs,center_stage.rs}`, `crates/ui-egui/src/egui_shell/trailing_studio/mod.rs`, `crates/ui-egui/src/egui_shell/trailing_studio/metadata_hooks.rs`, `crates/ui-egui/src/egui_shell/ui_kit/`, `docs/images/specimen-*.png`.
+
+- [ ] Add the `surface_backdrop`, `surface_card` and `card_edge` tokens and the two-layer `elevation_card`, `elevation_strip`, `elevation_float` and `elevation_modal` levels to all three themes. egui frames take one shadow, so paint the key shadow and the ambient shadow from one shared helper. In Light: backdrop at OKLab `L ≈ 0.965`, white cards, neutral chroma `<= 0.004`. Update the ΔL ordering test to the new V3.5.
+- [ ] Draw the action strip, sheet content planes, figure paper and settings cards as cards. The Navigator, the Inspector rail and the status footer sit on the backdrop.
+- [ ] Make inactive `bg_fill` and `weak_bg_fill` transparent and set the inactive `bg_stroke` to none in `Light` and `Dark`. Keep the input border on editable fields only, and keep every boundary in `HighContrast`. Add a unit test on `to_visuals` (V3.6).
+- [ ] Remove the resting fills from chips, `AUTO` pills, inline formatting buttons, **Folders**, the **Family** bar, and the Metadata & Hooks **Referenced By** list. The list becomes hover rows with a sheet-kind icon and no `[Data]` prefix.
+- [ ] Make splitters backdrop gutters: nothing painted at rest, `divider` on hover, accent while dragging, a line in `HighContrast`. No splitter paints `border`.
+- [ ] Use group gaps of at least `space_lg` in the toolbar, the Inspector and dialogs (V4.3). Keep bars that touch the window edge square (V6.5).
+- [ ] Apply the composition rules to every surface this item touches: inner spacing never exceeds outer spacing (V4.10); nested corners use the outer radius minus the inset (V6.6), for example `radius_md` hover highlights inside the `8 pt` action card; in `Dark`, cards and floats get a faint lighter `card_edge` rim instead of heavier shadows (V3.3).
+- [ ] Snap hairlines, card edges, splitter and divider lines, and focus rings to physical pixels through shared rounding helpers (V6.7). Unit-test the shared painters at `1.0×`, `1.25×`, `1.5×` and `2.0×`.
+- [ ] Make scrollbars follow the platform (V4.9): thin overlay bars on macOS (`style.spacing.scroll.floating`), thin always-visible bars on Windows and Linux. Overlay bars still pass the "scrollbars clear of controls" gate.
+- [ ] Keep every V2.8–V2.9 contrast test green. Regenerate the specimen images and review them, and the [`R29.15`](#r2915-three-platform-renders-for-every-visual-change) renders from all three platforms, against the §12 checklist at the three window sizes, `1.0×` and `2.0×`, in all three themes. Delete deviation rows **D5** and **D6** (`design-language.md` §13).
+
+### R29.7 Text that looks native on each platform, and a real type hierarchy
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr) · Gate: none · Est. note: 12–18 h
+
+**Why.** egui 0.37 rasterises with `skrifa` and `vello_cpu`, with hinting **on** by default on every platform. CurveBook sets no `TextOptions` and no `FontTweak::coords`. On macOS the variable `SFNS.ttf` is therefore drawn hinted, at its default instance, with no distinct bold. On Windows the query asks for static `Segoe UI` before the variable `Segoe UI Variable`. On Linux the face is whatever `fontdb` finds first. Bundled faces (tier 2 in `fonts.rs`) are registered *ahead of* the system face, so staging one for Linux would also override macOS and Windows. `type.section` therefore falls back to `14 pt` regular. Navigator group headers are drawn smaller than their items, which breaks V5.3 and V5.4.
+
+**Files:** `crates/ui-egui/src/egui_shell/{fonts.rs,tokens.rs,leading_dock.rs}`, `crates/ui-egui/src/egui_shell/ui_kit/mod.rs` (`singleline_text_edit`), `apps/curvebook/src/gui_window.rs`, the Linux packaging scripts, `docs/development.md#fonts`.
+
+- [ ] Pick the platform UI face (V5.8): `SFNS` on macOS; `Segoe UI Variable Text`, then `Segoe UI`, on Windows; on Linux the bundled OFL face, then the `fontdb` system sans. Stage one SIL OFL UI face into Linux packages only, through `CURVEBOOK_FONTS_DIR` (no font binaries in git), and make sure the bundled tier never precedes the system UI face on macOS or Windows. Test that tier order.
+- [ ] Turn glyph hinting off on macOS (`TextOptions::font_hinting`, or per face with `FontTweak::hinting`) and keep it on for Windows and Linux. Record A/B renders on all three platforms at `1.0×` and `2.0×` ([`R29.15`](#r2915-three-platform-renders-for-every-visual-change)), including a `1.0×` external display on macOS.
+- [ ] When the primary face has a `wght` axis, register it twice through `FontTweak::coords`: `wght 400` (and `opsz` at the body size, if the axis exists) as the primary family, and `wght 590` as `BOLD_FONT_FAMILY`, so `type.section` is a real Semibold at `13 pt`. Do the same for `Segoe UI Variable`. Test that the Semibold family is registered for a variable face.
+- [ ] Use the A/B check to decide whether an `opsz` instance per text size is worth a face per size. Record the outcome in `design-language.md` §5.
+- [ ] Give multi-line body text (notes, descriptions, settings-row descriptions) an `18 pt` line height (decision H).
+- [ ] Draw Navigator group headers (**Data Tables**, **Info**, **Results**, **Graphs**, **Layouts**) as **Section**, not **Small**.
+- [ ] Route the remaining raw `TextEdit::singleline` call sites through `ui_kit::singleline_text_edit`, so vertical centring and padding come from one helper. Centre on the face's cap height, not its line box (V5.8), and check the result with all three platform faces.
+- [ ] Delete deviation row **D7** (`design-language.md` §13).
+
+### R29.8 Open on the work: default layout, pane headers, grid header and tooltips
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr), [`R29.1`](#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth) · Gate: none · Est. note: 14–22 h
+
+**Why.**
+- At the default size, five panes compete and the active sheet gets about a quarter of the width.
+- The two split-pane headers use different components: a chip on one side, a dropdown with **Swap** and **Close** on the other.
+- The data grid shows three header tiers with a repeated "X" and `XY`, `#` and `<|>` labels, and selecting one cell tints the whole column.
+- Tooltips are 320 pt cards that cover the pane header.
+
+**Files:** `crates/ui-egui/src/egui_shell/{center_stage.rs,trailing_studio/mod.rs}`, `crates/ui-egui/src/egui_shell/data_grid/{headers.rs,shared.rs,multi_archetype.rs}`, `crates/ui-egui/src/egui_shell/ui_kit/tooltips.rs`, the `UiApp` layout preferences, and `docs/evidence/user-interface.md` (U9 step counts).
+
+- [ ] **Inspector at first launch.** The Inspector starts collapsed to its rail. It opens when the user selects something that has settings, or pins it, and the app remembers the last state (I4.6). `RegionBudgets` and the §9.4 breakpoint cascade still pass.
+- [ ] **One split-pane header.** Use one header component for both panes: sheet dropdown with kind icon, and **Swap**, **Close** and the archetype badge on both, with the same `32 pt` datum (`panel_header_baseline_parity`).
+- [ ] **Two-tier grid header.** Tier 1 is the editable column or group title. Tier 2 holds subcolumn labels and appears only when replicates or roles exist. The corner archetype trigger moves to the pane header, and the row-title toggle moves to the header context menu. Selecting cells highlights the selected cells and the matching row and column headers only.
+- [ ] **Compact tooltips.** Label and shortcut on one line; at most one muted description line, used only for icon-only or shortened labels; a disabled reason replaces the description. Width at most `280 pt`, placed so it never covers the control's own pane header.
+- [ ] **Alignment and line length.** In the Inspector and dialogs, align labels and controls to at most three vertical lines and give same-role controls in a group one shared width (V4.11). Cap prose in dialogs, notices and settings-row descriptions at `540 pt` (V5.9) in the shared builders.
+- [ ] **Tests.** Redirect the affected `WorkflowRun` and shell tests to the new header and toggle locations without loosening their assertions. Recount the affected U9 key tasks.
+- [ ] Delete deviation rows **D11** and **D13** (`design-language.md` §13) and **D11** (`interface-design.md` §14).
+
+### R29.9 A fixed action strip with icon-and-label actions
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr) · Gate: none · Est. note: 12–18 h
+
+**Why.** Toolbar actions are text-only. They get truncated, and the bar changes with the sheet kind. The primary accent sits on **Graph Type**, which is a picker. The office app's toolbar reads as tidy because its card never moves, every action has an icon and a label that wraps rather than truncates, and groups are split by thin lines.
+
+**Files:** `crates/ui-egui/src/egui_shell/{top_chrome.rs,top_bar_fit.rs,layout.rs,tokens.rs}`, `crates/ui-egui/src/menus/ui_commands.rs` (labels only, if shortened labels change), `crates/mcp/src/ui_catalog.rs` (regenerate with `cargo xtask ui-commands`), `docs/implementation/gui-layout-spec.md` §3.2.
+
+- [ ] Draw the contextual actions on one card of fixed height (`action_strip_h` `60 pt` on a `4 pt` margin above and below, decision B), the same for every `Tier2SheetContext`. On Windows and Linux the leading anchors (logo, **New**, **Undo**, **Redo**) and trailing anchors (**Search**, **Split**) sit on the card too. Add a test that the top-chrome height is identical across contexts (V4.8). Update the `top_chrome_height` assertions in `tokens.rs`.
+- [ ] Each action is a `20 pt` icon above a **Small** label that wraps to two lines and never truncates (V5.7). Groups are separated by `space_lg` and a hairline. When the card runs out of room it drops labels (icon only, with a tooltip) before `fit_ranked_toolbar` moves actions into `⋯`.
+- [ ] Apply the new I4.1 primary rule: **Export Figure…** is primary on `GraphSheet` and `LayoutSheet`; **Graph Type** stays a normal action until [`R29.13`](#r2913-galleries-for-graph-type-and-colour-scheme) replaces it with a gallery. Keep the `toolbar.*` widget IDs.
+- [ ] Make the Info sheet's inline note formatting (`H`, `B`, `I`, `Code`, lists) icon-only ghost buttons with tooltips.
+- [ ] Extend the ellipsis gate to toolbar labels. Check the `1440 × 600` and `640 × 420` cases in §9.4 of the layout spec, that no label clips at `ui_scale 2.0`, and that `duplicate_controls.rs` stays green. Check the Windows and Linux layout (in-window menu bar plus action card) in the three-platform renders.
+- [ ] **No jumps; disable, don't hide.** Within one sheet type, the strip's action set stays fixed as the selection changes: an action that does not apply is disabled with a reason tooltip (I4.7), and cues that come and go use reserved slots (V4.12). Add a human-path test that changes the selection and asserts that the strip's widget IDs and rectangles are unchanged.
+- [ ] Delete deviation rows **D9** (`design-language.md` §13) and **D9** and **D12** (`interface-design.md` §14).
+
+### R29.10 SVG icon renderer
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) · Gate: none · Est. note: 8–12 h
+
+**Why.** Icons are hand-drawn from straight `Painter` line segments (`paint_symbol` in `widgets.rs`, `draw_sheet_vector_icon` in `leading_dock.rs`), which gives jagged, boxy shapes. The SVGs in `assets/ui/toolbar_menus/` are tracked but never drawn. `kurbo` and `vello_cpu` are already in the dependency tree through `epaint`, so crisp antialiased icons need no new third-party crate.
+
+**Files:** `crates/ui-egui/Cargo.toml` (direct `kurbo` and `vello_cpu` dependencies at the versions `epaint` already uses), a new `crates/ui-egui/src/egui_shell/icons.rs` (or under `ui_kit`), `assets/ui/icons/`.
+
+- [ ] Add an `IconId` registry: a declarative table of IDs, named for what each icon shows, mapped to embedded SVG sources (`include_str!`) in a regular and, where needed, a fill weight. Parse the SVG subset the set uses into `kurbo` paths, with typed errors and no panicking paths: `path`, `circle`, `ellipse`, `rect` (including `rx`/`ry`), `line`, `polyline`, `polygon`; stroke, fill, `stroke-linecap` and `stroke-linejoin`; any `viewBox` (the base set uses `0 0 256 256`). Skip the invisible bounding `rect` (`fill="none"`, no stroke) that every base-set icon carries.
+- [ ] Rasterise each icon as an alpha mask at the exact physical pixel size for the current `pixels_per_point`, and paint it at a pixel-snapped origin so it is never resampled (V6.7). Cache one `TextureHandle` per `(IconId, px)` in the `egui::Context`, following the caching pattern in `brand.rs`. Draw it with a tint from a single token.
+- [ ] Add tests: every `IconId` resolves and rasterises at `1.0×`, `1.5×` and `2.0×`; hostile SVG input (empty, huge, malformed) returns an error, not a panic (`proptest!`).
+- [ ] Leave existing call sites unchanged. The swap is [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr).
+
+### R29.11 Swap every icon to the SVG set (one PR)
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.10`](#r2910-svg-icon-renderer), [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr) · Gate: none · Est. note: 12–20 h
+
+**Why one PR.** A mix of new SVG icons and old line-drawn ones looks worse than either set on its own.
+
+**Files:** `assets/ui/icons/`, `ASSETS.md`, `ATTRIBUTION.md`, `docs/licences.md`, `xtask/src/assets.rs` (and its unit tests), `xtask/tests/xtask_suite/release_gates.rs`, `crates/ui-egui/src/egui_shell/{widgets.rs,leading_dock.rs,top_chrome.rs,status_footer.rs}`, `crates/ui-egui/src/egui_shell/trailing_studio/`, `crates/ui-egui/src/egui_shell/ui_kit/controls.rs` (badges).
+
+- [ ] Add a curated Phosphor subset (MIT licence) for general actions: undo, redo, search, split, copy, paste, export, print, folder, pin, close, settings, bold, italic, lists, code, and the check, warning, error and info badges. Use the regular weight, plus the fill weight for icons that appear in rails, tabs or toggles. Copy whole source files and add the MIT notice to `ATTRIBUTION.md`.
+- [ ] Redraw CurveBook's own scientific icons to match Phosphor's grid, stroke and round caps: data table, info, results `Σ`, graph, layout, plate map, curve fit, pairwise brackets, survival, analyze, parameters, interpret. Draw a fill weight for those used in rails or tabs. Replace the `toolbar_menus/` SVGs rather than keeping both.
+- [ ] Let `cargo xtask assets` accept the base set. Today `verify_original_provenance_chain` requires CurveBook authorship, no URLs and original provenance for **every** asset under `assets/ui/`. Allow a third-party row only under one dedicated folder (for example `assets/ui/icons/base/`), only with an allowed permissive licence, and only when `ATTRIBUTION.md` carries its notice; keep the original-provenance rule for everything else. This changes an existing check, not a new subcommand; keep it small (AGENTS rule 8). Move the `release_gates.rs` fixture off `assets/ui/toolbar_menus/new_project.svg` before deleting that folder.
+- [ ] Track every file in `ASSETS.md` (`cargo xtask assets`). Add "icon assets" to the MIT row in `docs/licences.md`.
+- [ ] Show selected rail, tab and toggle icons in the fill weight with `active_bg`, and nothing else in the fill weight (V8.7).
+- [ ] Move every icon call site to `IconId`: the toolbar, both dock rails, the Navigator, the Inspector, the status footer and badges. Delete `paint_symbol`, `draw_sheet_vector_icon` and the other painter-drawn icons, except disclosure triangles and grid glyphs (V8.2).
+- [ ] Regenerate the specimen images, check the three-platform renders, and delete deviation row **D8** (`design-language.md` §13).
+
+### R29.12 One top bar on macOS
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.9`](#r299-a-fixed-action-strip-with-icon-and-label-actions) · Gate: none · Est. note: 8–12 h
+
+**Why.** On macOS the native title bar sits above CurveBook's own top strip. Combining them, as modern Mac apps do, gives one calm header with the document title centred. This is a macOS-only, optional polish step, not part of the core overhaul. Windows and Linux keep native title bars: a custom Windows title bar is parked, and Wayland and X11 differ too much to customise safely.
+
+**Files:** `apps/curvebook/src/gui_window.rs` (`ViewportBuilder`, `sync_window_title`), `crates/ui-egui/src/egui_shell/{top_chrome.rs,layout.rs,tokens.rs}`, `docs/implementation/gui-layout-spec.md` §2.1 and §3.1.
+
+- [ ] On macOS only, build the viewport with `with_fullsize_content_view(true)`, `with_titlebar_shown(false)` and `with_title_shown(false)`. Windows and Linux keep native title bars and the in-window menu bar.
+- [ ] Draw the top strip (`top_strip_h`):
+  - reserve room on the leading side for the traffic lights;
+  - logo, **New**, **Undo** and **Redo** next to them;
+  - the centred document title with the `•` dirty marker, which has a reserved slot so the title never shifts when it appears (V4.12);
+  - **Search** and **Split** on the trailing side.
+
+  Empty strip area starts a window drag (`ViewportCommand::StartDrag`). Double-clicking it toggles `ViewportCommand::Maximized` (the macOS default, **Zoom**); honour a **Minimize** preference only if `crates/platform` can read it without `unsafe` (for example a bounded `defaults read -g AppleActionOnDoubleClick` subprocess), otherwise document the gap. In full-screen mode, drop the traffic-light inset.
+- [ ] Keep `ViewportCommand::Title` in sync for the Window menu, Mission Control and VoiceOver. The strip's title also exposes the AccessKit window-title role.
+- [ ] Update `top_chrome_height_for_host` and its tests, the §9.4 layout checks at all window sizes, and the specimen. Delete deviation row **D10** (`design-language.md` §13).
+
+### R29.13 Galleries for graph type and colour scheme
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.9`](#r299-a-fixed-action-strip-with-icon-and-label-actions) · Gate: none · Est. note: 10–16 h
+
+**Why.** A row of small previews (here, graph thumbnails rendered from the user's own data) reads as finished and lets the user choose by sight. Choosing a graph type through a text button that opens a dialog does neither.
+
+**Files:** `crates/ui-egui/src/egui_shell/top_chrome.rs`, a `ui_kit` gallery builder, the existing `Change Graph Type` thumbnail rendering, `crates/ui-egui/tests/ui_shell_suite/duplicate_controls.rs`, the user manual's graph pages.
+
+- [ ] Add a `ui_kit` gallery builder (§7 **Gallery**): up to six thumbnail cards in a recessed well with a trailing **More…**. Selection uses `active_bg` plus a `1 pt` accent outline; the row is keyboard-operable and every thumbnail has an accessible name.
+- [ ] On `GraphSheet`, replace the **Graph Type** action with a gallery of the types valid for the sheet's data, drawn from the same thumbnail renderer as the **Change Graph Type** dialog. **More…** opens that dialog. This is the action strip's only inline gallery.
+- [ ] Make **Palette** open a popover gallery of colour schemes (same builder, tier 2 floating card), not a second inline gallery.
+- [ ] Make the inline gallery degrade as `design-language.md` §7 **Gallery** says: six thumbnails, then three, then a single picker button, before action labels drop or any action moves into `⋯`. Check at `1280 × 800`, `1440 × 600` and `640 × 420`, in German, and at `ui_scale 2.0`.
+- [ ] Keep one home per action: the gallery *is* the toolbar's graph-type control, so `duplicate_controls.rs` stays green without a new exemption.
+- [ ] Add a human-path `WorkflowRun` test that changes graph type through the gallery and verifies the result against a headless oracle. Update the manual's wording.
+
+### R29.14 Close-out: screenshots, step counts and visual review
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.1`](#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.13`](#r2913-galleries-for-graph-type-and-colour-scheme), [`R29.15`](#r2915-three-platform-renders-for-every-visual-change) · Gate: none · Est. note: 4–6 h
+
+- [ ] Reshoot the site's workspace and tutorial screenshots from realistic defaults (as [`R27.7`](history/roadmap/r27.md#r277-reshoot-site-screenshots-from-realistic-defaults) did), and regenerate the specimen. Attach the final macOS, Windows and Linux renders to [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) as its visual baseline.
+- [ ] Recount the U9 key tasks once against the R29 interface and record them in `docs/evidence/user-interface.md`.
+- [ ] Walk the `design-language.md` §12 checklist at the three window sizes, at `1.0×` and `2.0×`, in all three themes. Confirm that the **Known deviations** table has no R29 rows left.
+- [ ] Archive R29 to `docs/history/roadmap/r29.md` and update the archive index.
+
+### R29.15 Three-platform renders for every visual change
+Owner: open · Status: todo · Was: desktop look review 2026-12-04 (cross-platform pass) · Depends on: none · Gate: none · Est. note: 4–6 h
+
+**Why.** Hosted CI runs on Ubuntu, plus a Windows packaging lint, so nobody sees a visual change on Windows or Linux before it merges. Font faces and metrics differ per platform, so a layout that is tidy on a Mac can wrap or clip elsewhere. The existing `doc_screenshots` example (run by `cargo xtask screenshots`) already renders the specimen and workspace images headlessly. It only needs to run on all three systems.
+
+**Files:** `.github/workflows/` (one new manually triggered workflow, or a `workflow_dispatch` job in an existing one), `crates/ui-egui/examples/doc_screenshots.rs`, `docs/ci.md`, `docs/design-language.md` §11.
+
+- [ ] Teach `doc_screenshots` a `--ui-scale <f>` option (default `1.0`; today it hard-codes `1440 × 900 px` at 96 DPI and reads only the output directory). At `2.0` keep the logical `1440 × 900 pt` window, giving `2880 × 1800 px` images, so the two scales show the same layout.
+- [ ] Add a `workflow_dispatch` job with an OS matrix (`macos-latest`, `windows-latest`, `ubuntu-latest`) that runs the `doc_screenshots` example at `ui_scale` `1.0` and `2.0` and uploads the images as artifacts. Pin `permissions: contents: read`, take no inputs that reach a shell unquoted, and add no new `xtask` subcommand.
+- [ ] Confirm the example runs headless on all three runners; fix any platform-specific failure in the example rather than skipping it.
+- [ ] Document the job in `docs/ci.md`, and check that the review row `R29.4` added to `design-language.md` §11 matches what the job does. Visual PRs link the run.
 
 ---
 
@@ -258,6 +531,7 @@ Items explicitly deferred, parked, or unlikely:
 - **Arabic (`ar`) & Hebrew (`he`) desktop RTL GUI mirroring:** **unlikely / unscheduled** (`fa`/`ur` likewise unscheduled); existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback ([`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)).
 - **Random slopes and other longitudinal covariance structures in mixed models:** deferred 2026-12-01; AR(1) is landed ([`R26.10`](history/roadmap/r26.md#r2610-ar1-covariance-for-reml-mixed-models)).
 - **Zero-inflated and hurdle count models (ZIP/ZINB/hurdle, Lambert 1992):** deferred 2026-12-03 during [`R26.1`](history/roadmap/r26.md#r261-negative-binomial-regression-for-overdispersed-counts); NB2 negative binomial regression is landed.
+- **Custom Windows title bar (`R29` follow-up):** a merged title bar on Windows (caption buttons on the trailing side) is deferred; Windows and Linux keep native title bars ([`R29.12`](#r2912-one-top-bar-on-macos) is macOS-only).
 - **Translated READMEs, Plugin SDK / dynamic plugins, multi-project in-window document tabs / multi-window tiling, and external corpus mining:** deferred post-`1.0`.
 
 ---

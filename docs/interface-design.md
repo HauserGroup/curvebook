@@ -16,12 +16,15 @@ The test for every rule here: can a bench scientist who has never opened CurveBo
 
 ## 1. Platform conventions
 
-Everything in `ui_kit` is shared across macOS, Windows, and Linux. Two things adapt to the operating system:
+Everything in `ui_kit` is shared across macOS, Windows, and Linux, and the app looks the same on all three ([`design-language.md` V1.5](design-language.md#1-principles)). Only what the operating system owns adapts:
 
 | Convention | macOS | Windows | Linux |
 |---|---|---|---|
 | **Menu bar** | Native menu bar (`host_draws_menu_bar == true`) with a **CurveBook** app menu (**About CurveBook**, **Settings…**, **Hide CurveBook**, **Quit CurveBook**) and a **Window** menu before **Help**. These items are not repeated in **File**, **Edit**, or **Help**. | In-window menu bar: **File › Quit**, **Edit › Settings…**, **Help › About CurveBook**. | Same as Windows. |
 | **Shortcut labels** | Symbols `⌘ ⇧ ⌥ ⌃` (`format_shortcut_for_os`) | `Ctrl+`, `Shift+`, `Alt+` | Same as Windows |
+| **UI face and glyph rendering** | System face, hinting off | `Segoe UI Variable Text` (else `Segoe UI`), hinting on | Bundled SIL OFL face (else the system sans), hinting on — see [`design-language.md` V5.8](design-language.md#5-typography) |
+| **Title bar** | Merged with CurveBook's top strip ([`design-language.md` V3.7](design-language.md#3-surfaces-and-elevation)) | Native title bar | Native title bar |
+| **Scrollbars** | Thin overlay bars, shown while scrolling or hovering | Thin, always visible | Same as Windows — see [`design-language.md` V4.9](design-language.md#4-spacing-metrics-and-target-sizes) |
 
 - **I1.1 Follow the platform unless this spec says otherwise.** Open, Save, Undo, clipboard, drag-and-drop, and window behaviour MUST match the platform guidelines (Apple HIG, Microsoft Windows app design, GNOME HIG). Every intentional deviation MUST be listed in this section with its reason. *Check: review.*
 - **I1.2 Deliberate deviation: one dialog footer order.** CurveBook uses the trailing-primary order (I5.1) on all three platforms. It matches macOS and GNOME; Windows convention puts the primary button first. Reason: one order keeps muscle memory, documentation, and automated layout checks identical across platforms. *Check: review.*
@@ -45,10 +48,10 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
   - **macOS:** `Cmd+Q` Quit, `Cmd+H` Hide, `Cmd+Option+H` Hide Others, `Cmd+M` Minimize, `` Cmd+` `` next window, `Cmd+Shift+P` Page Setup, `Cmd+?` Help search, `Cmd+Ctrl+F` full screen, `Cmd+Space` and `Ctrl+Space` (Spotlight and input source), `Cmd+Ctrl+Space` character viewer, `Cmd+Shift+3/4/5` screenshots, `Cmd+Option+Esc` Force Quit.
   - **Windows and Linux:** `Alt+F4` close, `Alt+Tab`, `F1` Help, `F10` and `Alt` menu access, `Shift+F10` context menu, and any combination using the Windows or Super key.
 
-  *Check: review; conflict tests in `shortcuts.rs` for combinations already bound.* **Deviation:** §14 D1.
+  *Check: review; conflict tests in `shortcuts.rs` for combinations already bound.*
 - **I2.3 Focus decides scope.** While a text field (cell editor, note, label, search box) has focus, keys go to text editing first: arrows move the caret, `Cmd/Ctrl+Arrows` move by word or line, and `Cmd/Ctrl+A` selects the text. Grid and workbench shortcuts apply only when the field does not consume the key. *Check: review.*
 - **I2.4 Everything reachable by keyboard.** Every command MUST be reachable without a pointer, through a menu, the command palette, or a shortcut. Every frequent command (each step of the key tasks in §11.3) SHOULD have a shortcut, and menus and the palette MUST show it. *Check: review.*
-- **I2.5 Spreadsheet idioms.** Row selection is `Shift+Space` and column selection `Ctrl+Space` on Windows and Linux. On macOS, column selection MUST use a combination that I2.2 does not reserve. **Paste Special** is `Cmd/Ctrl+Shift+V`. *Check: review.* **Deviation:** §14 D2.
+- **I2.5 Spreadsheet idioms.** Row selection is `Shift+Space` and column selection `Ctrl+Space` on Windows and Linux. On macOS, column selection MUST use a combination that I2.2 does not reserve. **Paste Special** is `Cmd/Ctrl+Shift+V`. *Check: review.*
 - **I2.6 `F6` cycles panes.** `F6` / `Shift+F6` move focus between visible panes ([GUI layout spec §2.4](implementation/gui-layout-spec.md#24-keyboard-focus-cycling--rtl-mirroring)). *Check: tests in `shortcuts.rs`; test `split_targeting_parity`.*
 
 ---
@@ -60,16 +63,19 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
 - **I3.3 No focus traps.** Modal dialogs contain focus until closed; non-modal surfaces never trap it. `Esc` closes the innermost dialog, popover, or menu. *Check: review.*
 - **I3.4 Split-view targeting.** In Split Comparison, three things are tracked separately and each MUST be visible: the **command target** (the sheet commands act on, `doc.active_sheet_id`, set by a non-mutating `sheet.select`), the **pane assignment** (which sheet shows in which pane), and **keyboard focus plus Inspector target** (with an optional pin, auto-pinned to the graph in the **Data + Graph** preset). Every Inspector and split-grid command passes its `sheet_id` explicitly; **Undo** and **Redo** stay project-wide. The full state table is in [GUI layout spec §2.4](implementation/gui-layout-spec.md#24-keyboard-focus-cycling--rtl-mirroring). *Check: test `split_targeting_parity`.*
 - **I3.5 Selected-state controls.** Clicking the already-selected option of a pick-one group MUST change nothing and send no engine command (so it adds no undo step). A control whose highlight means "on" MUST turn off when clicked again (returning to the prior manual zoom for footer **Fit**, keeping the current computed width or range for **Auto** bar width and **Auto** axis range, detaching an attached fit overlay, closing an open import-warnings dialog, or closing **New calculated column** while keeping its draft). Switching a pick-one group or visibility toggle away and back within a session MUST restore the settings the user had (Series Display, **Show symbols**, and multivariate plot-mode, colour, and symbol-size channels). Control visuals follow [`design-language.md` §7 V7.4](design-language.md#7-standard-controls-and-states). *Check: tests `r27_8_pick_one_reclick_noop_and_no_undo_step`, `r27_8_on_off_controls_toggle_off_and_round_trip`, and `r27_8_switch_away_and_back_restores_prior_styles` (`ui_shell_suite`).*
+- **I3.6 The command target is always on screen.** In Split Comparison, selecting a sheet that is in neither pane (from the Project Navigator, sheet history, or `sheet.select`) assigns it to the focused pane. The status footer's sheet switcher, summary, cursor readout, and zoom readout describe that same sheet. *Check: human-path test (`R29.3`).* **Deviation:** §14 D8.
 
 ---
 
 ## 4. Commands and action hierarchy
 
-- **I4.1 One primary action per surface.** Every UI command and toolbar or dialog slot carries an `ActionRank`: `Primary`, `Secondary`, or `Overflow`. A panel, toolbar, or dialog MUST have at most one `Primary`. *Check: gate in `verify_egui_frame_parity`.*
+- **I4.1 One primary action per surface.** Every UI command and toolbar or dialog slot carries an `ActionRank`: `Primary`, `Secondary`, or `Overflow`. A panel, toolbar, or dialog MUST have at most one `Primary`. A toolbar's primary action MUST be a verb that produces or delivers a result (**Analyze**, **Edit Parameters**, **Export Figure…**); pickers for a mode, type, or format are never primary. *Check: gate in `verify_egui_frame_parity`; review for the verb rule.* **Deviation:** §14 D9.
 - **I4.2 Predictable overflow.** When a toolbar runs out of room, `Overflow` items move into **⋯** first, then `Secondary` items; left-to-right order is kept and no target shrinks below its minimum ([`design-language.md` V4.6](design-language.md#4-spacing-metrics-and-target-sizes)). Buttons are never clipped. *Check: test `ranked_toolbar_drops_overflow_then_secondary_and_preserves_primary_order` (`top_bar_fit.rs`).*
-- **I4.3 Show only what applies.** Toolbars and inspectors show only actions valid for the active sheet type, within the control budgets in `RegionBudgets`. *Check: gate `check_region_control_budgets` in `verify_egui_frame_parity`.*
+- **I4.3 Show only what applies.** Toolbars and inspectors show only actions valid for the active sheet type (within one sheet type, see I4.7), within the control budgets in `RegionBudgets`. *Check: gate `check_region_control_budgets` in `verify_egui_frame_parity`.*
 - **I4.4 One way to browse sheets.** The Project Navigator is the only primary sheet browser. **Family** shows lineage; split-pane headers assign panes; the footer offers a compact sheet switcher only while the Navigator is collapsed. *Check: review.*
 - **I4.5 Prefer Undo to confirmation.** Reversible actions MUST run immediately and be undoable. A confirmation dialog is for actions that cannot be undone (overwriting a file, discarding unsaved work), and it names what will be lost. *Check: review.*
+- **I4.6 Open on the work.** A new project opens with the Project Navigator open and the Trailing Studio (Inspector) collapsed to its rail. The Inspector opens when the user selects something that has settings, or pins it, and the app remembers its last state. Graphs and layouts open at **Fit** in every pane, single or split. *Check: human-path test (`R29.1`, `R29.8`).* **Deviation:** §14 D11.
+- **I4.7 Disable, don't hide, within one context.** For a given sheet type, the set of toolbar and Inspector actions MUST stay the same while the selection or state changes. An action that applies to the sheet but not to the current selection (for example **Delete** with nothing selected) is shown disabled, with a tooltip that says why, rather than hidden. Hiding it moves the controls beside it and leaves the user wondering where it went. Switching to another sheet type may change the set (I4.3). *Check: human-path test that changes the selection on one sheet and asserts that the action strip's widget IDs and rectangles are unchanged.* **Deviation:** §14 D12.
 
 ---
 
@@ -83,14 +89,14 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
   - Trailing side: **Cancel**, then **Apply** when present, then the single primary button.
   - Below `640 pt` of available dialog width, buttons wrap in the same order.
 
-  *Check: review.* **Deviation:** §14 D3.
+  *Check: review.*
 - **I5.2 Return and Esc.** `Return` activates the primary button unless it is destructive, in which case nothing is the default. `Esc` is **Cancel**. *Check: review.*
 - **I5.3 Apply, OK, and Cancel.**
   - **Apply** commits without closing.
   - The primary commits and closes.
   - **Cancel** closes and discards only the edits made since the last **Apply**; changes already applied stay and can be undone.
 
-  *Check: review.* **Deviation:** §14 D4.
+  *Check: review.*
 - **I5.4 Analysis parameter dialogs** (nonlinear fit, ANOVA, statistics parameters, transforms) share `ui_kit::render_analysis_param_footer`:
   - **Create** mode (new analysis): the primary is **Run Analysis**, and **Apply** is omitted.
   - **Edit** mode (changing an existing results sheet): **Apply**, then the primary **OK**. "OK" is used because the dialog edits the settings of an existing result, the usual meaning of OK in property dialogs on all three platforms.
@@ -112,11 +118,11 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
   - **All caps:** role and archetype badges (`NUM`, `CAT`, `LBL`, `FX=`, `XY`).
 
   *Check: test `title_case_and_eponym_en_dash_hygiene` (menus and Analyze catalog); review elsewhere.*
-- **I6.3 Ellipsis.** A command label ends with "…" (U+2026, never three periods) when the command needs more input before it runs, such as opening a dialog to collect choices (**Export Figure…**, **Save As…**, **Settings…**). Commands that act at once or just open a view or panel have no ellipsis. "…" also ends truncated text and in-progress text ("Solving…"). Overflow menus use **⋯**. *Check: review.* **Deviation:** §14 D5.
+- **I6.3 Ellipsis.** A command label ends with "…" (U+2026, never three periods) when the command needs more input before it runs, such as opening a dialog to collect choices (**Export Figure…**, **Save As…**, **Settings…**). Commands that act at once or just open a view or panel have no ellipsis. "…" also ends truncated text and in-progress text ("Solving…"). Overflow menus use **⋯**. *Check: review.*
 - **I6.4 Short labels.** Menu items and commands SHOULD have four words or fewer (U10). Statistical **Analyze** entries are noun phrases and MAY add a method in parentheses (**Nonlinear Regression (Curve Fit)**). Data-transform actions MAY be verb phrases (**Normalize Data**). *Check: review.*
-- **I6.5 Eponyms.** Join the names of several people with an en dash (–, U+2013): Bland–Altman, Brown–Forsythe, Cochran–Mantel–Haenszel, Games–Howell, Greenhouse–Geisser, Holm–Bonferroni, Holm–Šídák, Kaplan–Meier, Kenward–Roger, Kruskal–Wallis, Lineweaver–Burk, Newman–Keuls, Passing–Bablok. Use the name order of the original publication. Compound modifiers keep a hyphen (One-Way, Two-Group, Chi-Square, K-Means, t-Test). *Check: test `title_case_and_eponym_en_dash_hygiene`.* **Deviation:** §14 D6.
+- **I6.5 Eponyms.** Join the names of several people with an en dash (–, U+2013): Bland–Altman, Brown–Forsythe, Cochran–Mantel–Haenszel, Games–Howell, Greenhouse–Geisser, Holm–Bonferroni, Holm–Šídák, Kaplan–Meier, Kenward–Roger, Kruskal–Wallis, Lineweaver–Burk, Newman–Keuls, Passing–Bablok. Use the name order of the original publication. Compound modifiers keep a hyphen (One-Way, Two-Group, Chi-Square, K-Means, t-Test). *Check: test `title_case_and_eponym_en_dash_hygiene`.*
 - **I6.6 Checkbox labels say what is on.** A checkbox, switch, or radio label describes the state when it is selected, in affirmative words (**Data points**, **Show all pairs (ns)**), never as a negation (**Hide…**, **Don't…**, **Disable…**) or a "Label: On" pair. *Check: review.*
-- **I6.7 Show/hide commands** SHOULD be named after the thing they show (**Project Navigator**), with a checkmark showing its state in menus, rather than **Toggle …**. *Check: review.* **Deviation:** §14 D6.
+- **I6.7 Show/hide commands** SHOULD be named after the thing they show (**Project Navigator**), with a checkmark showing its state in menus, rather than **Toggle …**. *Check: review.*
 - **I6.8 No internal names.** Labels and messages MUST NOT show command IDs, crate or type names, roadmap IDs, or code names. *Check: review.*
 - **I6.9 Imported project files** are called ".pzfx files" and ".prism files" (lowercase extension), as [AGENTS.md §1](../AGENTS.md#1-non-negotiable-principles) allows. *Check: gate `cargo xtask brands`.*
 - **I6.10 Numbers.** Display formatting never changes stored values or calculations. *P* values follow the analysis's chosen format (four decimals by default; APA, NEJM, or custom), as described in [concepts: number formatting](reference/concepts.md#number-and-pvalue-formatting). Decimal separators follow the locale. *Check: tests in `crates/doc` for `PValueFormat`.*
@@ -143,6 +149,7 @@ Response-time limits follow Card, Robertson & Mackinlay (1991) and Nielsen (1993
 - **I8.1 Every action shows its result** (U1): something visible changes, or a message appears. *Check: review.*
 - **I8.2 Progress.** Work that may take longer than about 1 s SHOULD show a busy indicator where the result will appear. Work that may take longer than about 10 s SHOULD show measurable progress when possible and MUST offer **Cancel**. *Check: review.*
 - **I8.3 Derived results stay current.** Results, graphs, and layouts recompute when their inputs change, and a result that cannot recompute shows its stale state (U1, U5). This automatic recomputation is not a change "without an explicit action" under U11: it carries out the user's own edit. *Check: five-stage `WorkflowRun` tests (`LiveEdit` stage).*
+- **I8.4 Readouts tell the truth.** Zoom readouts show the real scale (`Fit` on a small pane reads, for example, `63%`, not `100%`), and the **Fit** control reflects the focused pane. *Check: human-path test (`R29.1`).* **Deviation:** §14 D10.
 
 ---
 
@@ -251,7 +258,15 @@ Record every **No** with the task, step, screen, and `file:line`, and fix the co
 
 Binding rules the app does not yet meet. Close an entry by fixing the app (or changing the rule) and deleting the row in the same pull request.
 
-*None — all previously tracked deviations (`D1`–`D7`) were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R27.1`–`R27.8`).*
+`D1`–`D7` were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R27.1`–`R27.8`). The rows below were opened by the R29 design rules ([`ROADMAP.md`](ROADMAP.md#current-focus--a-calm-tidy-desktop-r29)).
+
+| ID | Rule | Gap | Closed by |
+|---|---|---|---|
+| D8 | I3.6 | The footer reads `doc.active_sheet_id`, which can name a sheet in neither pane after a Navigator selection | `R29.3` |
+| D9 | I4.1 | **Graph Type** is the primary action on graph sheets | `R29.9` |
+| D10 | I8.4 | The zoom readout shows the multiplier relative to Fit, and the **Fit** chip reflects only the primary pane | `R29.1` |
+| D11 | I4.6 | Every dock opens at first launch; split-pane graphs can open at scale 1 instead of **Fit** | `R29.8` (after `R29.1`) |
+| D12 | I4.7 | Some contextual actions appear and disappear with the selection instead of disabling, shifting the controls beside them | `R29.9` |
 
 ---
 

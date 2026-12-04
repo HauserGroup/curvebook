@@ -30,9 +30,13 @@ CurveBook is an integrated scientific workbench for structured tabular data entr
 
 ```text
 +-----------------------------------------------------------------------------------------------------------------+
-| [File Edit View Insert Data Analyze Graph Help] (in-window only; macOS uses native NSMenu)    Project Title •   |  28 pt* (0 pt on macOS)
+| (o o o) [Logo] [New] [Undo] [Redo]            Project Title •                              [Search ⌘K] [Split] |  38 pt  macOS merged title strip (V3.7)
+| [File Edit View Insert Data Analyze Graph Help]       (Windows/Linux: below the native title bar)              |  28 pt  in-window menu bar (not on macOS)
 +-----------------------------------------------------------------------------------------------------------------+
-| [Logo] | [+ Sheet v] [Undo Redo] | [Primary CTA: Analyze / Graph Type]  Ghost Quick Tools  [⋯] [Search] [Split] |  38 pt  Unified Toolbar
+|  .-----------------------------------------------------------------------------------------------------------.  |  60 pt  action card, 4 pt backdrop margin above and below (GraphSheet example)
+|  | [icon]       [icon]   [icon]  |  [▦] [▦] [▦] [▦] [More…]  |  [icon]   [icon]  |  [icon]                   |  |         fixed frame for every sheet kind (V4.8)
+|  | Analyze/Fit  Format   Axes    |  graph-type gallery         |  Palette  Text    |  Export Figure…         |  |
+|  '-----------------------------------------------------------------------------------------------------------'  |
 +-----------------------+-----------------------------------------------+-----------------------------------------+
 | Project Navigator [<<]| [Dose-Response v]      | [4PL Curve Fit v] [x]| Graph Inspector · 4PL Fit     [Pin][>>] |  32 pt* Shared Panel Header Baseline
 |-----------------------+------------------------+----------------------+-----------------------------------------+
@@ -52,7 +56,9 @@ CurveBook is an integrated scientific workbench for structured tabular data entr
 | [< >] [Sheet v*] [Link OK]           | Quick-Stats / Canvas Size               | [CVD] [- Fit v +]              |  26 pt  Tier 3: Status Footer
 +-----------------------------------------------------------------------------------------------------------------+
    240 pt (180-380 pt)                Protected Flexible Center Stage                  280 pt (220-420 pt)
-   * 38 pt total top chrome when host_draws_menu_bar == true (macOS); 28 + 38 = 66 pt with in-window menu bar.
+   * Target set by R29 (design-language V3.7, V4.8; §13 D9–D10): macOS 38 + 4 + 60 + 4 = 106 pt; Windows/Linux 28 + 4 + 60 + 4 = 96 pt
+     inside the window, under the native title bar. On Windows/Linux the leading and trailing anchors sit on the action card. Until R29.9/R29.12 land, the app draws a 38 pt toolbar (66 pt with in-window menus).
+     Default dock state: Navigator open, Inspector collapsed to its 36 pt rail (interface-design I4.6).
      (Sheet v shown in Footer only when Navigator is collapsed)
 ```
 
@@ -175,12 +181,16 @@ To prevent split-pane focus, Navigator selection, and Inspector controls from fi
 
 ### 3.1 Menu Placement & Height (`0 pt` macOS Native / `28 pt` In-Window)
 
+> **R29 target.** The menu rules below are unchanged. The surrounding top chrome changes: on macOS the native title bar merges with a `38 pt` top strip ([`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)); on every platform the toolbar becomes a fixed `60 pt` action card on a `4 pt` backdrop margin above and below (§3.2). Total top chrome becomes about `106 pt` on macOS and `96 pt` inside the window on Windows and Linux (today `38 pt` and `66 pt`).
+
 - **OS-Native vs. In-Window Menu Bar (`R20.9`):** Routed to the native macOS menu bar via macOS-only `muda` (`cfg(target_os = "macos")`, `default-features = false`) when `host_draws_menu_bar == true` (`tier1_app_bar_h_pt = 0 pt`, giving a **single `38 pt` unified toolbar**); when `host_draws_menu_bar == false` (Windows, Linux, FreeBSD, `--in-window-menus`, and headless/test in-window mode), a **`28 pt`** in-window menu bar sits above the **`38 pt`** unified toolbar (**`66 pt`** combined top chrome) with an automated `command_id`/enablement parity test:
   `File` · `Edit` · `View` · `Insert` · `Data` · `Analyze` · `Graph` · `Help`.
 - **Middle / Trailing Menu-Row Project Title (In-Window Only):** In **Beta**, renders the active project header and unsaved dirty-state indicator (`•`) on the in-window menu bar (`apps/curvebook/src/gui_window.rs::sync_window_title` owns the native OS window titlebar on macOS).
 - **Workspace Presets under `View`:** Workspace layout presets (`Default`, `Data Prep`, `Modeling`, `Publication`, `Compact`) live in the `View` menu rather than competing for horizontal space in the toolbar.
 
 ### 3.2 Unified Toolbar (`38 pt`)
+
+> **R29 target.** The contextual actions move onto one action card of fixed height (`action_strip_h` `60 pt`, on a `4 pt` backdrop margin above and below, raised to `elevation_strip`) that never changes size or position between sheet kinds ([`design-language.md` V4.8](../design-language.md#4-spacing-metrics-and-target-sizes)). Each action is a `20 pt` icon above a wrapping **Small** label (§7 **Toolbar action**). On macOS the leading anchors, document title, **Search**, and **Split** move into the merged title strip (`top_strip_h` `38 pt`, V3.7); on Windows and Linux they stay on the card. The `GraphSheet` and `LayoutSheet` primary action becomes **Export Figure…** ([`interface-design.md` I4.1](../interface-design.md#4-commands-and-action-hierarchy)), and **Graph Type** becomes the strip's one inline gallery (`R29.13`); colour schemes open as a popover gallery from **Palette**. When the card runs out of room, any inline gallery shrinks first (six thumbnails to three, then to a single picker button), then action labels drop (icon only, with tooltip), and only then do actions move into `⋯`. Until then the table below describes the shipped toolbar.
 
 A single uncluttered horizontal bar (`38 pt` across all platforms) divided by subtle `1 pt` `divider` rules into semantic groups (`Logo/Home` leading button, fixed anchors `+ New Sheet`, icon-only `Undo`/`Redo`, contextual actions, trailing `Search` capsule + `Split` toggle):
 - **Single-Owner Navigation:** The toolbar never renders duplicate open-sheet tabs (`Project Navigator` is the sole primary sheet browser). Secondary actions render as borderless **Ghost Actions** at rest on `surface_chrome` (highlighting with `hover_bg` on hover), keeping at most one accent **Primary** CTA per context and spilling lower-priority controls into `⋯` via `fit_ranked_toolbar` before collapsing the `Search` capsule to an icon button.
@@ -293,7 +303,7 @@ Every section header inside the `Graph Inspector` includes a compact **`Format`*
 
 ## 7. Bottom Status, Quick-Stats & Viewport Footer (`26 pt`)
 
-All footer controls render as quiet, borderless **Ghost Actions** on `surface_chrome`, keeping the status bar visually lighter than the workspace above it:
+All footer controls render as quiet, borderless **Ghost Actions** on the backdrop (`surface_backdrop`), keeping the status bar visually lighter than the workspace above it. In Split Comparison, every footer readout (sheet switcher, summary, cursor, zoom) describes the sheet in the focused pane, which is always the command target ([`interface-design.md` I3.6](../interface-design.md#3-focus-selection-and-targeting)), and the zoom readout shows the real scale (I8.4):
 
 1. **Leading Navigation & Link Cluster:**
    - `Back (<)` / `Forward (>)` sheet-visit history steppers.
@@ -377,6 +387,7 @@ All footer controls render as quiet, borderless **Ghost Actions** on `surface_ch
   - Only visible `(row, flat_subcol)` cells are formatted and emitted into the UI tree (`<= 16.67 ms` 60-fps budget verified at `1,000 × 1,000 = 1,000,000` cells); inline `TextEdit` changes buffer locally and commit once via `Session::execute` on `Enter`, `Tab`, or focus loss using the pane's explicit `sheet_id` to preserve exact undo and `ops.journal` parity.
   - **Unified Single & Split Renderer:** Both single-sheet and split-comparison panes render this identical virtualized contiguous spreadsheet parameterized by explicit `sheet_id` with independent per-pane scroll and selection state—retiring button-based split preview fallbacks (`render_split_non_column_preview`, `render_split_column_sheet_preview`).
   - Two-axis independent scrollbars (`ScrollAxes::Both`, overflow-only muted bars); frozen top 3-tier header band and frozen leading `#` (`48 px`) + collapsible/resizable `Row Titles` (`112 px` default, `34 px` collapsed) columns.
+- **R29 target: at most two header tiers** ([`design-language.md` §7 Data grid](../design-language.md#7-standard-controls-and-states)). Tier 1 holds the editable column or group title; Tier 2 holds subcolumn labels (or, for `MultipleVariables`, the role chips) and appears only when a column has replicates or roles to show. The archetype trigger moves from the grid corner to the pane header, and the row-title collapse toggle (`<|>`) moves to the header context menu. Selecting cells highlights the cells and the matching row and column headers, never a whole column body. The diagram above shows the shipped three-tier header until `R29.8` lands.
 - **Top-Left Corner Schema Button:** Displays the current archetype in uppercase (`XY`, `COL`, `GRP`, `MV`, …; never mixed-case `"Xy"`) and opens `Format Data Table` / `Convert Table Archetype` (with live mapping preview and lossy-conversion warning).
 - **Multivariable Tier-3 Type & Role Header Strip:**
   - When `TableArchetype::MultipleVariables` is active, Tier 3 renders per-column interactive **Role Chips**:
@@ -552,7 +563,7 @@ Prepended as Tab 1 whenever a classical analysis (`t`-Test, Multifactor ANOVA, K
 ### 8.11 Graph Canvas, Type Switcher & Dual-Schema Formatting Modals (`GraphSheet`)
 
 #### A. Interactive Graph Canvas Viewport
-- **Aspect-Ratio Paper Frame & `Fit` Zoom Contract:** Centered on a neutral `canvas_mat` (`surface_recessed`) background with optional physical `mm`/`in`/`pt` rulers and non-intrusive selection chrome (series chips, resize handles, and rotation grips appear *only* on hover or explicit selection so publication previews stay uncluttered). **`Fit` Zoom Contract (`R20.4`):** Viewports open in **`Fit`** mode so the paper frame fills available center space comfortably without floating tiny inside empty mat; while `Fit` is active, `fit_scale` recomputes automatically across window resizes and split-divider drags. Any manual zoom action (`+`, `-`, pinch/wheel, explicit percentage) exits `Fit` and preserves the user's chosen manual zoom until `Fit` is re-selected.
+- **Aspect-Ratio Paper Frame & `Fit` Zoom Contract:** Centered on a neutral `canvas_mat` (`surface_recessed`) background with optional physical `mm`/`in`/`pt` rulers and non-intrusive selection chrome (series chips, resize handles, and rotation grips appear *only* on hover or explicit selection so publication previews stay uncluttered). **`Fit` Zoom Contract (`R20.4`):** Viewports open in **`Fit`** mode so the paper frame fills available center space comfortably without floating tiny inside empty mat; while `Fit` is active, `fit_scale` recomputes automatically across window resizes and split-divider drags. Any manual zoom action (`+`, `-`, pinch/wheel, explicit percentage) exits `Fit` and preserves the user's chosen manual zoom until `Fit` is re-selected. `Fit` applies to **both** Split Comparison panes independently, on open and on every pane resize; a saved per-sheet viewport with `Fit` off is restored only if the user zoomed that sheet in the current session ([`interface-design.md` I4.6](../interface-design.md#4-commands-and-action-hierarchy), `R29.1`).
 - **Decoupled Chart Rendering (`crates/chart`):** Exported figure typography, fit-summary readability (evaluating a readable adjacent fit summary before committing to automatic inside-plot inset placement), and Y-axis autoranging headroom are decoupled from UI chrome tokens and tracked separately in post-Beta [`R20.5`](../history/roadmap/r20.md#r205-chart-fit-summary-readability-inset-layout--axis-autoranging) with explicit compatibility rules for saved figures, manual axis limits, and SVG/PDF/PNG export determinism.
 - **Rich Hover Provenance Tooltips:**
   - Hovering any plotted point, bar, box, violin, or residual mark displays a crisp card: `Source: Dose-Response · Group B (Compound 7) · Row 4 (Well A04) · X = 1.0, Y = 42.1 · Right-click to style or exclude`.
@@ -650,16 +661,20 @@ Includes cross-jump buttons (`Change Graph Type`, `Format Axes`) plus `Cancel`, 
 | Token | Logical Value | Scaling & Ergonomic Rule |
 |---|---|---|
 | `chrome.app_bar_h` | `28 pt` (`0 pt` when `host_draws_menu_bar == true`) | In-window menu strip on Windows/Linux (`66 pt` combined top chrome); `0 pt` on macOS native `NSMenu` (`R20.9`) |
-| `chrome.action_strip_h` | `38 pt` | Unified top toolbar (`38 pt` total top chrome when `host_draws_menu_bar == true`); overflow items collapse into `⋯` via `fit_ranked_toolbar` |
+| `chrome.top_strip_h` | `38 pt` (macOS only; R29 target) | Merged title strip: traffic lights, leading anchors, centred document title, Search, Split ([`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)) |
+| `chrome.card_margin` | `4 pt` (`space_xs`; R29 target) | Backdrop margin above and below the action card |
+| `chrome.action_strip_h` | `38 pt` today; `60 pt` action card (R29 target, V4.8: `3 + 20 + 2 + 2 × 16 + 3`) | Unified top toolbar (`38 pt` total top chrome when `host_draws_menu_bar == true`); overflow items collapse into `⋯` via `fit_ranked_toolbar` |
 | `chrome.panel_header_h` | `32 pt` | Shared top header baseline across Navigator, Center Split panes, and Trailing Studio with `1 pt` bottom `divider`; validated at default and `ui_scale > 1.0` |
 | `chrome.status_bar_h` | `26 pt` | Fixed single-line footer with borderless ghost controls and aligned numerals for quick-stats & zoom |
 | `dock.navigator_w` | `240 pt` (`180–380 pt`) | Narrows to `180 pt` before collapsing to `36 pt` rail (§2.3) |
 | `dock.inspector_w` | `280 pt` (`220–420 pt`) | Narrows to `220 pt` before collapsing to `36 pt` rail (§2.3) |
 | `split.center_preferred_w` / `min_horizontal_w` | `760 pt` / `720 pt` | Computed against settled logical center area: `760 pt` drives dock narrowing/collapse; `720–759 pt` accepted as compact horizontal band; `< 720 pt` switches vertical when height `>= 520 pt`; `< 720 × 520 pt` uses single-pane header flip (§2.3) |
-| `dock.splitter_w` | `4 pt` (`8 pt` hit slop) | Visual `1 pt` `divider` stroke centered inside an `8 pt` pointer grab zone |
+| `dock.splitter_w` | `4 pt` (`8 pt` hit slop) | Backdrop gutter between cards: nothing painted at rest, `1 pt` `divider` on hover, accent while dragging; `divider` at rest in `HighContrast` ([`design-language.md` V4.5](../design-language.md#4-spacing-metrics-and-target-sizes)) |
 | `grid.row_h` / `header_h` | `24 pt` / `24+24+24 pt` | Default cells (`24 × 48+ pt`) and standalone controls (`>= 24 × 24 pt`; `>= 28 × 28 pt` on toolbars) map `1.0` logical `pt` at `1.0x` `ui_scale` to `1 CSS px` per WCAG 2.2 SC 2.5.8 by WCAG2ICT analogy (§9.4) |
 | `scroll.bar_thickness` | `10 pt` (`12 pt` hover) | Overflow-only muted gutter alongside content—**scrollbars must never overlap controls or row badges** |
 | `font.ui_body` / `ui_small` | `13 pt` / `11.5 pt` | System SFNT proportional family discovered via `fontdb` (`memmap` off) + CJK/deterministic SFNT symbol fallback chain (zero bundled font binaries; RTL desktop GUI mirroring unscheduled / unlikely per `R8.12`) |
+| `icon.toolbar` / `icon.inline` | `20 pt` / `16 pt` (R29 target) | Toolbar-action icons above labels / icon-only buttons and dock rails ([`design-language.md` V8.1](../design-language.md#8-iconography-and-glyphs)) |
+| `type.line_height_body` | `18 pt` (R29 target) | Multi-line body text ([`design-language.md` §5](../design-language.md#5-typography)) |
 | `font.grid_numeral` | `13 pt` | Runtime ASCII `'0'..='9'` advance-width check on the resolved primary sans face (`R20.2`): uses `13 pt` primary sans when equal-width, or falls back to uniform-digit system sans / cap-height-matched monospace strictly for aligned numeric columns |
 
 ### 9.2 Theme & Semantic Color Tokens
