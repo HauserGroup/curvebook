@@ -1,6 +1,6 @@
 //! State types and enums for transform and exclusion-with-reason modals.
 
-use curvebook_doc::{ErrorPropagationMode, MathTransformPreset, PharmacologyTransformPreset, SheetId, TableKind};
+use curvebook_doc::{ErrorPropagationMode, ExtractRoleBindings, MathTransformPreset, PharmacologyTransformPreset, SheetId, TableKind};
 use egui::Rect;
 use serde_json::Value;
 
@@ -64,6 +64,15 @@ impl ConstantKOp {
     }
 }
 
+/// Subcolumn role mode for `Grouped` target extraction in `ExtractAndRearrange`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GroupedSubcolRoleMode {
+    #[default]
+    None,
+    Replicate,
+    Subject,
+}
+
 /// Persistent transient UI state for `render_transform_modal` and `render_exclude_with_reason_modal`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransformModalsEguiState {
@@ -90,9 +99,11 @@ pub struct TransformModalsEguiState {
     pub derived_title_draft: String,
     pub derived_cols: Vec<(String, String)>,
     pub extract_target_kind: Option<TableKind>,
-    pub extract_binding_x: String,
-    pub extract_binding_y: String,
-    pub extract_binding_grp: String,
+    pub extract_roles: ExtractRoleBindings,
+    pub extract_complete_rows_only: bool,
+    pub extract_include_prefixes: bool,
+    pub extract_grouped_subcol_mode: GroupedSubcolRoleMode,
+    pub(super) edit_extract_sticky: bool,
     pub norm_zero_idx: usize,
     pub norm_hundred_idx: usize,
     pub norm_percent: bool,
@@ -148,9 +159,11 @@ impl Default for TransformModalsEguiState {
             derived_title_draft: String::new(),
             derived_cols: Vec::new(),
             extract_target_kind: None,
-            extract_binding_x: String::new(),
-            extract_binding_y: String::new(),
-            extract_binding_grp: String::new(),
+            extract_roles: ExtractRoleBindings::default(),
+            extract_complete_rows_only: false,
+            extract_include_prefixes: false,
+            extract_grouped_subcol_mode: GroupedSubcolRoleMode::None,
+            edit_extract_sticky: false,
             norm_zero_idx: 0,
             norm_hundred_idx: 0,
             norm_percent: true,

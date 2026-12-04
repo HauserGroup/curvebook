@@ -1436,7 +1436,18 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
     assert!(wid_enabled(&driver, "modal.ok")?);
     driver.click_widget_id("modal.ok")?;
     open_transform_modal(&mut driver, "ds-mv", TransformModalKind::ExtractAndRearrange)?;
-    click_all(&mut driver, &["edit.transform.target_archetype.xy", "modal.ok"])?;
+    click_all(
+        &mut driver,
+        &[
+            "edit.transform.target_archetype.xy",
+            "edit.tab.data_arrangement",
+            "edit.transform.extract.role.x",
+            "edit.transform.extract.role.x.opt.0",
+            "edit.transform.extract.role.response",
+            "edit.transform.extract.role.response.opt.3",
+            "modal.ok",
+        ],
+    )?;
     select_sheet(&mut driver, "ds-xy")?;
     driver.click_widget_id("grid.cell.0.0.0")?;
     driver.state_mut().intents.push_ui("ui.grid.excludeWithReason", json!({ "sheet_id": "ds-xy" }));

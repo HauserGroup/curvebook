@@ -33,7 +33,7 @@ use crate::inspect::ZLayer;
 use super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
-use extract::{render_extract_and_rearrange_body, resolve_extract_column_bindings};
+use extract::{render_extract_and_rearrange_body, resolve_extract_selected_cols, supports_mv_role_pivot};
 use helpers::{TransformModalCtx, format_draft_f64};
 use mv_filter::render_mv_filter_transform_body;
 use normalize::render_normalize_body;
@@ -45,7 +45,7 @@ use transform_values::{apply_math_patch, build_linear_scale_for_k, parse_math_sl
 use transpose::render_transpose_body;
 
 pub use exclude_reason::render_exclude_with_reason_modal;
-pub use state::{ConstantKOp, MvFilterPredicateRow, TransformModalFrameReport, TransformModalKind, TransformModalsEguiState};
+pub use state::{ConstantKOp, GroupedSubcolRoleMode, MvFilterPredicateRow, TransformModalFrameReport, TransformModalKind, TransformModalsEguiState};
 
 fn trigger_transform_ok(
     app: &UiApp,
@@ -123,7 +123,12 @@ pub fn render_transform_modal(
     }
 
     let draft_kind = if from_edit { app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind) } else { None };
-    let effective_kind = resolve_effective_modal_kind(draft_kind, state.open_kind);
+    let base_kind = resolve_effective_modal_kind(draft_kind, state.open_kind);
+    let effective_kind = if from_edit && base_kind == TransformModalKind::MvFilterAndTransform && state.edit_extract_sticky {
+        TransformModalKind::ExtractAndRearrange
+    } else {
+        base_kind
+    };
     let title = modal_title_for(effective_kind, tokens.locale);
 
     let vp = ctx.content_rect();
@@ -216,7 +221,13 @@ fn resolve_effective_modal_kind(draft_kind: Option<&AnalysisKind>, open_kind: Op
             TransformAnalysisSpec::Math { .. } => TransformModalKind::TransformValues,
             TransformAnalysisSpec::Normalize { .. } => TransformModalKind::Normalize,
             TransformAnalysisSpec::RemoveBaseline { .. } => TransformModalKind::RemoveBaseline,
-            TransformAnalysisSpec::SelectAndTransform { .. } => TransformModalKind::MvFilterAndTransform,
+            TransformAnalysisSpec::SelectAndTransform { roles, .. } => {
+                if roles.as_ref().is_some_and(|r| !r.is_empty()) {
+                    TransformModalKind::ExtractAndRearrange
+                } else {
+                    TransformModalKind::MvFilterAndTransform
+                }
+            }
             TransformAnalysisSpec::Transpose { .. } => TransformModalKind::Transpose,
             TransformAnalysisSpec::PruneRows { .. } => TransformModalKind::PruneRows,
             TransformAnalysisSpec::Simulate { .. } => TransformModalKind::Simulate,
@@ -339,10 +350,33 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
             state.prune_every_k_draft = state.prune_every_k_rows.to_string();
             state.prune_average_window = *average_window;
         }
-        Some(AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, target_archetype, derived_columns, .. })) => {
+        Some(AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+            filter_formula,
+            target_archetype,
+            derived_columns,
+            complete_rows_only,
+            include_variable_name_prefixes,
+            roles,
+            ..
+        })) => {
             state.filter_formula_draft = filter_formula.clone().unwrap_or_default();
             state.extract_target_kind = Some(*target_archetype);
             state.derived_cols = derived_columns.iter().map(|d| (d.title.clone(), d.formula.clone())).collect();
+            state.extract_complete_rows_only = *complete_rows_only;
+            state.extract_include_prefixes = *include_variable_name_prefixes;
+            state.extract_roles = roles.clone().unwrap_or_default();
+            state.edit_extract_sticky = roles.as_ref().is_some_and(|r| !r.is_empty());
+            state.extract_grouped_subcol_mode = if *target_archetype == TableKind::Grouped {
+                if state.extract_roles.subject.is_some() {
+                    GroupedSubcolRoleMode::Subject
+                } else if state.extract_roles.replicate.is_some() {
+                    GroupedSubcolRoleMode::Replicate
+                } else {
+                    GroupedSubcolRoleMode::None
+                }
+            } else {
+                GroupedSubcolRoleMode::None
+            };
         }
         Some(AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
             seed,
@@ -477,24 +511,41 @@ fn commit_edit_transform_draft_if_needed(
         },
         TransformModalKind::ExtractAndRearrange => {
             let target_kind = state.extract_target_kind.unwrap_or(TableKind::Xy);
-            if let Some(sheet) = ds {
-                match resolve_extract_column_bindings(sheet, state, target_kind) {
-                    Ok(Some(cols)) => {
-                        if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
-                            spec.selected_data_sets = cols;
-                            intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
-                        }
-                        true
-                    }
-                    Ok(None) => true,
+            let bound_cols = if let Some(sheet) = ds {
+                match resolve_extract_selected_cols(sheet, state, target_kind) {
+                    Ok(cols) => cols,
                     Err(err) => {
                         state.validation_error = Some(err);
-                        false
+                        return false;
                     }
                 }
             } else {
-                true
+                None
+            };
+            if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
+                if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+                    target_archetype,
+                    complete_rows_only,
+                    include_variable_name_prefixes,
+                    roles,
+                    ..
+                }) = &mut spec.kind
+                {
+                    *target_archetype = target_kind;
+                    *complete_rows_only = state.extract_complete_rows_only;
+                    *include_variable_name_prefixes = state.extract_include_prefixes;
+                    *roles = if supports_mv_role_pivot(ds, target_kind) && !state.extract_roles.is_empty() {
+                        Some(state.extract_roles.clone())
+                    } else {
+                        None
+                    };
+                }
+                if let Some(cols) = bound_cols {
+                    spec.selected_data_sets = cols;
+                }
+                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
             }
+            true
         }
         _ => true,
     }
@@ -566,23 +617,29 @@ fn build_standalone_transform_params(
             },
         })),
         TransformModalKind::MvFilterAndTransform | TransformModalKind::ExtractAndRearrange => {
-            let default_target = if kind == TransformModalKind::MvFilterAndTransform { TableKind::MultipleVariables } else { TableKind::Xy };
+            let is_extract = kind == TransformModalKind::ExtractAndRearrange;
+            let default_target = if is_extract { TableKind::Xy } else { TableKind::MultipleVariables };
             let filter_formula = (!state.filter_formula_draft.trim().is_empty()).then(|| state.filter_formula_draft.trim().to_owned());
             let target_archetype = state.extract_target_kind.unwrap_or(default_target);
             let derived_columns =
                 state.derived_cols.iter().map(|(title, formula)| DerivedColumnFormula::new(title.clone(), formula.clone())).collect();
-            let bound_cols =
-                if kind == TransformModalKind::ExtractAndRearrange { resolve_extract_column_bindings(ds, state, target_archetype)? } else { None };
+            let bound_cols = if is_extract { resolve_extract_selected_cols(ds, state, target_archetype)? } else { None };
             let selected_cols = bound_cols.unwrap_or_else(|| state.standalone_selected_cols.clone());
+            let roles = if is_extract && supports_mv_role_pivot(Some(ds), target_archetype) && !state.extract_roles.is_empty() {
+                Some(state.extract_roles.clone())
+            } else {
+                None
+            };
             let kind_val = serde_json::to_value(AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
                 filter_formula,
                 target_archetype,
                 derived_columns,
-                complete_rows_only: false,
+                complete_rows_only: is_extract && state.extract_complete_rows_only,
                 subject_column: None,
                 row_title_column: None,
                 contingency_count_column: None,
-                include_variable_name_prefixes: false,
+                include_variable_name_prefixes: is_extract && state.extract_include_prefixes,
+                roles,
             }))
             .map_err(|err| format!("Failed to encode select/transform spec: {err}"))?;
             let mut obj = json!({

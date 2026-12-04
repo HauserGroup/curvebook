@@ -4,10 +4,11 @@ use std::collections::HashSet;
 
 use curvebook_doc::{
     ALL_ANALYSIS_DESCRIPTORS, AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, BaselineOperation,
-    ChecklistStatus, CurveCalculusOp, CurveCalculusSpec, DataSheet, DerivedColumnFormula, ErrorCode, ErrorPropagationMode, FitMethod,
-    FractionOfTotalSpec, HookSource, LinearRegressionSpec, MathTransformPreset, ModelComparisonSpec, MultipleVariablesTable, NonlinearFitSpec,
-    NormalizeAnchor, ParameterRule, ParameterScope, ProjectDocument, ResultSheet, ResultStatus, RowStatisticsSpec, SheetId, SimulationNoise,
-    SplineLowessMethod, SplineLowessSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableRole,
+    ChecklistStatus, CurveCalculusOp, CurveCalculusSpec, DataSheet, DerivedColumnFormula, ErrorCode, ErrorPropagationMode, ExtractColumnRef,
+    ExtractRoleBindings, FitMethod, FractionOfTotalSpec, HookSource, LinearRegressionSpec, MathTransformPreset, ModelComparisonSpec,
+    MultipleVariablesTable, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, ProjectDocument, ResultSheet, ResultStatus,
+    RowStatisticsSpec, SheetId, SimulationNoise, SplineLowessMethod, SplineLowessSpec, TableArchetype, TableKind, TransformAnalysisSpec,
+    VariableColumn, VariableRole,
 };
 use curvebook_fit::{get_builtin_model, list_builtin_equations, resolve_model_from_spec, suggested_default_dose_response_equation};
 use schemars::JsonSchema;
@@ -910,6 +911,7 @@ fn is_key_allowed_for_transform(tr: &TransformAnalysisSpec, key: &str) -> bool {
                 | "row_title_column"
                 | "contingency_count_column"
                 | "include_variable_name_prefixes"
+                | "roles"
         ),
         TransformAnalysisSpec::Simulate { .. } => {
             matches!(key, "seed" | "row_count" | "replicates" | "x_min" | "x_max" | "equation_id" | "parameters" | "noise" | "simulation_mode")
@@ -989,6 +991,7 @@ pub(super) fn resolve_transform_shorthand(name: &str) -> Option<AnalysisKind> {
             row_title_column: None,
             contingency_count_column: None,
             include_variable_name_prefixes: false,
+            roles: None,
         },
         "simulate" | "simulate_xy" | "transform.simulate" => TransformAnalysisSpec::Simulate {
             seed: 42,
@@ -1204,12 +1207,15 @@ fn apply_transform_custom_overrides(spec: &mut TransformAnalysisSpec, norm: &Val
                 return Err(bad_input("`every_k_rows` must be >= 1"));
             }
         }
-        TransformAnalysisSpec::SelectAndTransform { target_archetype, derived_columns, .. } => {
+        TransformAnalysisSpec::SelectAndTransform { target_archetype, derived_columns, roles, .. } => {
             if let Some(tv) = norm.get("target_archetype").filter(|v| !v.is_null()) {
                 *target_archetype = parse_target_table_kind(tv)?;
             }
             if let Some(dv) = norm.get("derived_columns") {
                 *derived_columns = parse_derived_columns_value(dv)?;
+            }
+            if let Some(rv) = norm.get("roles") {
+                *roles = parse_extract_roles_value(rv)?;
             }
         }
         TransformAnalysisSpec::RandomSample { sample_size, .. } => {
@@ -1424,6 +1430,159 @@ fn parse_target_table_kind(val: &Value) -> Result<TableKind, EngineError> {
         "nested" => Ok(TableKind::Nested),
         other => Err(bad_input(format!("invalid `target_archetype`: `{other}`"))),
     }
+}
+
+fn parse_extract_column_ref(val: &Value, field: &str) -> Result<Option<ExtractColumnRef>, EngineError> {
+    if val.is_null() {
+        return Ok(None);
+    }
+    if let Some(s) = val.as_str() {
+        let col_ref = ExtractColumnRef::Name(s.to_owned());
+        col_ref.validate()?;
+        return Ok(Some(col_ref));
+    }
+    if val.is_number() {
+        let idx = parse_usize_json_value(val, &format!("roles.{field}"))?;
+        return Ok(Some(ExtractColumnRef::Index(idx)));
+    }
+    Err(bad_input(format!("`roles.{field}` must be a non-negative integer column index, variable title string, or null")))
+}
+
+fn parse_extract_roles_value(val: &Value) -> Result<Option<ExtractRoleBindings>, EngineError> {
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Value::Object(map) = val else {
+        return Err(bad_input("`roles` must be an object or null"));
+    };
+    for key in map.keys() {
+        if !matches!(key.as_str(), "x" | "response" | "group" | "row_factor" | "column_factor" | "replicate" | "subject") {
+            return Err(bad_input(format!("unknown field `{key}` in `roles`")));
+        }
+    }
+    let mut bindings = ExtractRoleBindings::default();
+    if let Some(v) = map.get("x") {
+        bindings.x = parse_extract_column_ref(v, "x")?;
+    }
+    if let Some(v) = map.get("response") {
+        bindings.response = parse_extract_column_ref(v, "response")?;
+    }
+    if let Some(v) = map.get("group") {
+        bindings.group = parse_extract_column_ref(v, "group")?;
+    }
+    if let Some(v) = map.get("row_factor") {
+        bindings.row_factor = parse_extract_column_ref(v, "row_factor")?;
+    }
+    if let Some(v) = map.get("column_factor") {
+        bindings.column_factor = parse_extract_column_ref(v, "column_factor")?;
+    }
+    if let Some(v) = map.get("replicate") {
+        bindings.replicate = parse_extract_column_ref(v, "replicate")?;
+    }
+    if let Some(v) = map.get("subject") {
+        bindings.subject = parse_extract_column_ref(v, "subject")?;
+    }
+    bindings.validate()?;
+    if bindings.is_empty() {
+        return Err(bad_input("`roles` must specify at least one variable role binding (or pass `null` to clear `roles`)"));
+    }
+    Ok(Some(bindings))
+}
+
+fn build_select_probe_mv(mv: &MultipleVariablesTable, derived_columns: &[DerivedColumnFormula]) -> Result<MultipleVariablesTable, EngineError> {
+    let mut probe_vars = Vec::with_capacity(mv.variables.len().saturating_add(derived_columns.len()));
+    for var in &mv.variables {
+        let mut col = VariableColumn::new(var.title.clone(), 0)?;
+        col.role = var.role;
+        probe_vars.push(col);
+    }
+    for dc in derived_columns {
+        let title = dc.title.trim();
+        if !title.is_empty() && !probe_vars.iter().any(|v| v.title.trim().eq_ignore_ascii_case(title)) {
+            probe_vars.push(VariableColumn::new(title.to_owned(), 0)?);
+        }
+    }
+    Ok(MultipleVariablesTable { row_titles: Vec::new(), row_titles_expanded: false, variables: probe_vars })
+}
+
+fn resolve_probe_column_ref(mv: &MultipleVariablesTable, role_name: &str, col_ref: &ExtractColumnRef) -> Result<usize, EngineError> {
+    match col_ref {
+        ExtractColumnRef::Index(idx) => {
+            if *idx >= mv.variables.len() {
+                return Err(bad_input(format!("role `{role_name}` column index {idx} exceeds variable count {}", mv.variables.len())));
+            }
+            Ok(*idx)
+        }
+        ExtractColumnRef::Name(raw_name) => {
+            let needle = raw_name.trim();
+            if needle.is_empty() {
+                return Err(bad_input(format!("role `{role_name}` variable name must not be empty")));
+            }
+            let exact: Vec<usize> = mv.variables.iter().enumerate().filter(|(_, v)| v.title.trim() == needle).map(|(i, _)| i).collect();
+            if let [only] = exact.as_slice() {
+                return Ok(*only);
+            }
+            if exact.len() > 1 {
+                return Err(bad_input(format!("ambiguous variable name `{needle}` for role `{role_name}` (matches {} columns)", exact.len())));
+            }
+            let ci: Vec<usize> =
+                mv.variables.iter().enumerate().filter(|(_, v)| v.title.trim().eq_ignore_ascii_case(needle)).map(|(i, _)| i).collect();
+            if let [only] = ci.as_slice() {
+                return Ok(*only);
+            }
+            if ci.len() > 1 {
+                return Err(bad_input(format!("ambiguous variable name `{needle}` for role `{role_name}` (matches {} columns)", ci.len())));
+            }
+            Err(bad_input(format!("variable `{needle}` bound to role `{role_name}` was not found")))
+        }
+    }
+}
+
+pub(super) fn validate_and_canonicalize_select_roles(source_ds: &DataSheet, spec: &mut AnalysisSpec) -> Result<(), EngineError> {
+    let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+        target_archetype,
+        derived_columns,
+        subject_column,
+        row_title_column,
+        roles,
+        ..
+    }) = &mut spec.kind
+    else {
+        return Ok(());
+    };
+    let Some(bindings) = roles.as_mut() else {
+        return Ok(());
+    };
+    bindings.validate()?;
+    if bindings.is_empty() {
+        return Err(bad_input("`roles` must specify at least one variable role binding (or pass `null` to clear `roles`)"));
+    }
+    let TableArchetype::MultipleVariables(mv) = &source_ds.archetype else {
+        return Err(EngineError::with_code(
+            ErrorCode::Conflict,
+            format!("explicit `roles` bindings require a MultipleVariables source sheet, not `{}`", source_ds.kind().label()),
+        )
+        .with_remediation("Select a MultipleVariables source sheet or clear `roles` (`roles: null`)."));
+    };
+    if bindings.subject.is_some() && subject_column.is_some() {
+        return Err(bad_input("cannot specify both `roles.subject` and legacy `subject_column`"));
+    }
+    let probe_mv = build_select_probe_mv(mv, derived_columns)?;
+    for (role_name, col_ref) in bindings.iter_refs() {
+        let _ = resolve_probe_column_ref(&probe_mv, role_name, col_ref)?;
+    }
+    for (_, col_ref) in bindings.iter_refs_mut() {
+        if let ExtractColumnRef::Index(idx) = col_ref
+            && let Some(var) = probe_mv.variables.get(*idx)
+        {
+            let trimmed = var.title.trim();
+            if !trimmed.is_empty() && probe_mv.variables.iter().filter(|v| v.title.trim().eq_ignore_ascii_case(trimmed)).count() == 1 {
+                *col_ref = ExtractColumnRef::Name(trimmed.to_owned());
+            }
+        }
+    }
+    let _ = curvebook_transform::resolve_mv_pivot_plan(&probe_mv, *target_archetype, bindings, *row_title_column)?;
+    Ok(())
 }
 
 fn parse_fit_method_value(val: &Value) -> Result<FitMethod, EngineError> {

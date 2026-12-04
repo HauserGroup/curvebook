@@ -971,10 +971,21 @@ fn remap_transform_kind_columns(spec: &mut TransformAnalysisSpec, plan: &Convers
         TransformAnalysisSpec::RandomSample { stratify_column, .. } => {
             plan.map_opt_or_oob(stratify_column, "RandomSample stratify_column", err);
         }
-        TransformAnalysisSpec::SelectAndTransform { subject_column, row_title_column, contingency_count_column, .. } => {
+        TransformAnalysisSpec::SelectAndTransform { subject_column, row_title_column, contingency_count_column, roles, .. } => {
             plan.map_opt_or_oob(subject_column, "SelectAndTransform subject_column", err);
             plan.map_opt_or_oob(row_title_column, "SelectAndTransform row_title_column", err);
             plan.map_opt_or_oob(contingency_count_column, "SelectAndTransform contingency_count_column", err);
+            if let Some(bindings) = roles.as_mut() {
+                for (role_name, col_ref) in bindings.iter_refs_mut() {
+                    if let curvebook_doc::ExtractColumnRef::Index(idx) = col_ref {
+                        let mut opt = Some(*idx);
+                        plan.map_opt_or_oob(&mut opt, &format!("SelectAndTransform roles.{role_name}"), err);
+                        if let Some(mapped) = opt {
+                            *idx = mapped;
+                        }
+                    }
+                }
+            }
         }
         TransformAnalysisSpec::Math { .. }
         | TransformAnalysisSpec::Transpose { .. }

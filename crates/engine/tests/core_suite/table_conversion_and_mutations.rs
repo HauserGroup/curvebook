@@ -5,11 +5,11 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BaselineKind, BaselineOperation, Cell, CellCoord, CellValue, CiBound, ColorChannelMapping, ConstantValue, DataSheet,
-    DerivedColumnFormula, GraphSheet, GraphSpec, HookSource, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, InternalLinkKind,
-    LevelOrderKind, LevelOrderSpec, LinkSource, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, NestedTable,
-    NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab,
-    ResultTabKind, SheetCellRange, SheetId, SizeChannelMapping, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind,
-    TransformAnalysisSpec, VariableRole, VariableSource, XColumnMode, XyTable,
+    DerivedColumnFormula, ExtractColumnRef, ExtractRoleBindings, GraphSheet, GraphSpec, HookSource, ImportFilterSpec, ImportLinkSpec,
+    ImportPlacementSpec, InfoSheet, InternalLinkKind, LevelOrderKind, LevelOrderSpec, LinkSource, MultipleVariablesTable, MultivariateGraphEncoding,
+    MultivariatePlotMode, NestedTable, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, ProjectDocument, ResultCell, ResultSheet,
+    ResultStatus, ResultTab, ResultTabKind, SheetCellRange, SheetId, SizeChannelMapping, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype,
+    TableKind, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable,
 };
 use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_engine::{BatchCommandStep, Caller, ErrorCode, Session};
@@ -165,6 +165,7 @@ fn r63_engine_select_and_transform_derived_columns_update_params_and_dag() {
             row_title_column: None,
             contingency_count_column: None,
             include_variable_name_prefixes: false,
+            roles: None,
         })
     );
     let TableArchetype::Xy(out_xy) = &r_upd.analyzable_data.as_ref().unwrap().archetype else { panic!("expected Xy") };
@@ -1912,4 +1913,283 @@ fn set_x_cells_rejects_generated_x_preserving_exclusion() {
     let TableArchetype::Xy(xy) = &ds(&session, "xy-gen").archetype else { panic!("expected XY") };
     assert!(xy.x_cells[1][0].excluded, "exclusion on generated X row 1 must stay preserved");
     assert_eq!(xy.raw_x_value_at(1), Some(15.0));
+}
+
+fn seed_extract_roles_mv_session() -> Session {
+    let time = num_cells(&[0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]);
+    let group = txt_cells(&["Vehicle", "Vehicle", "Vehicle", "Vehicle", "Drug", "Drug", "Drug", "Drug"]);
+    let rep = txt_cells(&["R1", "R1", "R2", "R2", "R1", "R1", "R2", "R2"]);
+    let signal = num_cells(&[10.0, 20.0, 12.0, 22.0, 30.0, 60.0, 34.0, 64.0]);
+    session_with(
+        "R17.12 Extract Roles",
+        vec![mv_sheet(
+            "mv1",
+            "Assay",
+            &[],
+            &[
+                ("Time", None, &time),
+                ("Arm", Some(VariableRole::Categorical), &group),
+                ("Rep", Some(VariableRole::Categorical), &rep),
+                ("Signal", None, &signal),
+            ],
+        )],
+    )
+}
+
+fn bound_role_x(session: &Session, sheet_id: &str) -> Option<ExtractColumnRef> {
+    let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(ref b), .. }) = rs(session, sheet_id).analysis.kind else {
+        return None;
+    };
+    b.x.clone()
+}
+
+#[test]
+fn r17_12_extract_roles_dispatch_canonicalize_insert_and_categorical_order() {
+    let mut session = seed_extract_roles_mv_session();
+
+    // 1. analysis.add with ExtractColumnRef::Index inputs -> canonicalized to ExtractColumnRef::Name
+    ok_cmd(
+        &mut session,
+        "analysis.add",
+        json!({
+            "sheet_id": "tr-xy-idx",
+            "source_sheet_id": "mv1",
+            "kind": "select_and_transform",
+            "target_archetype": "Xy",
+            "roles": { "x": 0, "response": 3, "group": 1, "replicate": 2 }
+        }),
+    );
+    let r_idx = rs(&session, "tr-xy-idx");
+    assert_eq!(r_idx.status, ResultStatus::UpToDate);
+    assert_eq!(
+        r_idx.analysis.kind,
+        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Xy,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: None,
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+            roles: Some(ExtractRoleBindings {
+                x: Some(ExtractColumnRef::Name("Time".into())),
+                response: Some(ExtractColumnRef::Name("Signal".into())),
+                group: Some(ExtractColumnRef::Name("Arm".into())),
+                row_factor: None,
+                column_factor: None,
+                replicate: Some(ExtractColumnRef::Name("Rep".into())),
+                subject: None,
+            }),
+        })
+    );
+    let TableArchetype::Xy(xy_out) = &r_idx.analyzable_data.as_ref().unwrap().archetype else { panic!("expected Xy") };
+    assert_eq!(xy_out.x_title, "Time");
+    assert_eq!((xy_out.data_sets.len(), xy_out.y_subcolumn_mode), (2, SubcolumnMode::RawReplicates(2)));
+    assert_eq!((xy_out.data_sets[0].title.as_str(), xy_out.data_sets[1].title.as_str()), ("Vehicle", "Drug"));
+    assert_eq!(xy_out.data_sets[0].cells[1][0].active_number(), Some(20.0));
+    assert_eq!(xy_out.data_sets[1].cells[1][1].active_number(), Some(64.0));
+
+    // Methods report describes bound roles in plain English.
+    let report = generate_methods_report(session.document(), &SheetId::new("tr-xy-idx"), ReportFormat::PlainText).unwrap();
+    assert!(report.contains("X: Time") && report.contains("Response: Signal"));
+    assert!(report.contains("Group: Arm") && report.contains("Replicate: Rep"));
+
+    // 2. table.setCategoricalOrder live recompute updates dataset order on extracted XY datasets.
+    ok_cmd(&mut session, "table.setCategoricalOrder", json!({ "sheet_id": "mv1", "col": "Arm", "levels": ["Drug", "Vehicle"] }));
+    let TableArchetype::Xy(xy_ordered) = &rs(&session, "tr-xy-idx").analyzable_data.as_ref().unwrap().archetype else { panic!("expected Xy") };
+    assert_eq!((xy_ordered.data_sets[0].title.as_str(), xy_ordered.data_sets[1].title.as_str()), ("Drug", "Vehicle"));
+    assert_eq!(xy_ordered.data_sets[0].cells[1][0].active_number(), Some(60.0));
+    assert_eq!(xy_ordered.data_sets[1].cells[1][0].active_number(), Some(20.0));
+
+    // 3. Inserting a new column before bound columns does not rebind ExtractRoleBindings.
+    let mut shifted_doc = session.document().clone();
+    let mv_ds = shifted_doc.data_sheet_mut(&SheetId::new("mv1")).unwrap();
+    let TableArchetype::MultipleVariables(mv) = &mut mv_ds.archetype else { panic!("expected MV") };
+    let mut inserted = VariableColumn::new("Batch", 8).unwrap();
+    inserted.cells = txt_cells(&["B1"; 8]);
+    mv.variables.insert(0, inserted);
+    let mut shifted_session = Session::from_document(shifted_doc);
+    ok_cmd(&mut shifted_session, "analysis.run", json!({ "sheet_id": "tr-xy-idx" }));
+    let r_after_insert = rs(&shifted_session, "tr-xy-idx");
+    assert_eq!(r_after_insert.status, ResultStatus::UpToDate);
+    let TableArchetype::Xy(xy_after_insert) = &r_after_insert.analyzable_data.as_ref().unwrap().archetype else { panic!("expected Xy") };
+    assert_eq!(xy_after_insert.x_title, "Time");
+    assert_eq!(xy_after_insert.data_sets[0].cells[1][0].active_number(), Some(60.0));
+    assert_eq!(xy_after_insert.data_sets[1].cells[1][0].active_number(), Some(20.0));
+}
+
+#[test]
+fn r17_12_extract_roles_rename_undo_clear_and_save_reopen() {
+    let mut session = seed_extract_roles_mv_session();
+
+    ok_cmd(
+        &mut session,
+        "analysis.add",
+        json!({
+            "sheet_id": "tr-xy-idx",
+            "source_sheet_id": "mv1",
+            "kind": "select_and_transform",
+            "target_archetype": "Xy",
+            "roles": { "x": 0, "response": 3, "group": 1, "replicate": 2 }
+        }),
+    );
+
+    // 1. table.setTitles rename propagation updates ExtractColumnRef::Name and recomputes, and rejects collisions/clearing.
+    assert_err_code(&mut session, "table.setTitles", json!({ "sheet_id": "mv1", "col": 0, "title": "" }), ErrorCode::Conflict);
+    assert_err_code(&mut session, "table.setTitles", json!({ "sheet_id": "mv1", "col": 1, "title": "Time" }), ErrorCode::Conflict);
+
+    ok_cmd(&mut session, "table.setTitles", json!({ "sheet_id": "mv1", "col": 0, "title": "TimeHr" }));
+    assert_eq!(rs(&session, "tr-xy-idx").status, ResultStatus::UpToDate);
+    assert_eq!(bound_role_x(&session, "tr-xy-idx"), Some(ExtractColumnRef::Name("TimeHr".into())));
+    let TableArchetype::Xy(xy_renamed) = &rs(&session, "tr-xy-idx").analyzable_data.as_ref().unwrap().archetype else { panic!("expected Xy") };
+    assert_eq!(xy_renamed.x_title, "TimeHr");
+
+    // 2. Undo/redo restores previous title & ExtractRoleBindings cleanly.
+    ok_typed(&mut session, undo_cmd());
+    assert_eq!(bound_role_x(&session, "tr-xy-idx"), Some(ExtractColumnRef::Name("Time".into())));
+    ok_typed(&mut session, redo_cmd());
+    assert_eq!(bound_role_x(&session, "tr-xy-idx"), Some(ExtractColumnRef::Name("TimeHr".into())));
+
+    // 3. analysis.run with Name inputs + analysis.updateParams clearing roles with null.
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "sheet_id": "tr-col",
+            "source_sheet_id": "mv1",
+            "kind": "select_and_transform",
+            "target_archetype": "Column",
+            "roles": { "group": "Arm", "response": "Signal", "subject": "Rep" }
+        }),
+    );
+    let TableArchetype::Column(col_out) = &rs(&session, "tr-col").analyzable_data.as_ref().unwrap().archetype else { panic!("expected Column") };
+    assert_eq!(col_out.data_sets.len(), 2);
+    assert_eq!(col_out.design_hint, curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures);
+
+    ok_cmd(
+        &mut session,
+        "analysis.updateParams",
+        json!({
+            "sheet_id": "tr-col",
+            "selected_data_sets": [1, 3],
+            "params": {
+                "target_archetype": "Column",
+                "roles": null,
+                "subject_column": 2
+            }
+        }),
+    );
+    let r_cleared = rs(&session, "tr-col");
+    assert_eq!(r_cleared.status, ResultStatus::UpToDate);
+    if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles, subject_column, .. }) = &r_cleared.analysis.kind {
+        assert_eq!(*roles, None);
+        assert_eq!(*subject_column, Some(2));
+    } else {
+        panic!("expected SelectAndTransform");
+    }
+
+    // 4. .curvebook save and reopen preserves ExtractRoleBindings and result output.
+    let tmp = TempWorkspace::new("r17-12-roles");
+    let archive_path = tmp.workdir.join("extract_roles.curvebook");
+    let reopened = save_and_reopen(&mut session, &archive_path);
+    let r_reopened = rs(&reopened, "tr-xy-idx");
+    assert_eq!(r_reopened.status, ResultStatus::UpToDate);
+    assert_eq!(r_reopened.analysis.kind, rs(&session, "tr-xy-idx").analysis.kind);
+}
+
+#[test]
+fn r17_12_extract_roles_validation_rejects_invalid_bindings() {
+    let mut session = session_with(
+        "R17.12 Validation",
+        vec![
+            mv_sheet(
+                "mv-dup",
+                "DupTitles",
+                &[],
+                &[
+                    ("X", None, &num_cells(&[1.0, 2.0])),
+                    ("Dup", None, &num_cells(&[3.0, 4.0])),
+                    ("Dup", None, &num_cells(&[5.0, 6.0])),
+                    ("Subj", Some(VariableRole::Categorical), &txt_cells(&["S1", "S2"])),
+                ],
+            ),
+            col_sheet("col-src", "NonMV", &[("A", &[1.0, 2.0])]),
+        ],
+    );
+
+    // Unknown variable name
+    assert_err_code(
+        &mut session,
+        "analysis.add",
+        json!({
+            "source_sheet_id": "mv-dup", "kind": "select_and_transform", "target_archetype": "Xy",
+            "roles": { "x": "X", "response": "DoesNotExist" }
+        }),
+        ErrorCode::BadInput,
+    );
+
+    // Ambiguous duplicate variable title
+    assert_err_code(
+        &mut session,
+        "analysis.add",
+        json!({
+            "source_sheet_id": "mv-dup", "kind": "select_and_transform", "target_archetype": "Xy",
+            "roles": { "x": "X", "response": "Dup" }
+        }),
+        ErrorCode::BadInput,
+    );
+
+    // Out-of-range index
+    assert_err_code(
+        &mut session,
+        "analysis.add",
+        json!({
+            "source_sheet_id": "mv-dup", "kind": "select_and_transform", "target_archetype": "Xy",
+            "roles": { "x": 0, "response": 99 }
+        }),
+        ErrorCode::BadInput,
+    );
+
+    // Conflict when both roles.subject and legacy subject_column are set
+    assert_err_code(
+        &mut session,
+        "analysis.add",
+        json!({
+            "source_sheet_id": "mv-dup", "kind": "select_and_transform", "target_archetype": "Column",
+            "subject_column": 3,
+            "roles": { "group": "Subj", "response": "X", "subject": "Subj" }
+        }),
+        ErrorCode::BadInput,
+    );
+
+    // Conflict on non-MultipleVariables source sheet
+    assert_err_code(
+        &mut session,
+        "analysis.add",
+        json!({
+            "source_sheet_id": "col-src", "kind": "select_and_transform", "target_archetype": "Xy",
+            "roles": { "x": 0, "response": 0 }
+        }),
+        ErrorCode::Conflict,
+    );
+
+    // Index on duplicate-titled column stays ExtractColumnRef::Index rather than canonicalizing to ambiguous Name
+    ok_cmd(
+        &mut session,
+        "analysis.add",
+        json!({
+            "sheet_id": "tr-dup-idx",
+            "source_sheet_id": "mv-dup",
+            "kind": "select_and_transform",
+            "target_archetype": "Xy",
+            "roles": { "x": 0, "response": 1 }
+        }),
+    );
+    if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(ref b), .. }) = rs(&session, "tr-dup-idx").analysis.kind {
+        assert_eq!(b.x, Some(ExtractColumnRef::Name("X".into())));
+        assert_eq!(b.response, Some(ExtractColumnRef::Index(1)));
+    } else {
+        panic!("expected ExtractRoleBindings");
+    }
 }

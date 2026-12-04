@@ -97,6 +97,7 @@ fn uis_1_h2_7_sync_transform_edit_state_hydrates_select_and_simulate() {
         row_title_column: None,
         contingency_count_column: None,
         include_variable_name_prefixes: false,
+        roles: None,
     });
     app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-1", "kind": kind_sel })).unwrap();
     let sel_id = app.document().result_sheets[0].id.clone();
@@ -276,4 +277,76 @@ fn uis_1_h2_7_sync_transform_edit_state_hydrates_select_and_simulate() {
         ),
         "edited operation=Ratio and retain_unselected_columns=true must both persist, got {updated_rb:?}"
     );
+}
+
+#[test]
+fn resolve_effective_modal_kind_and_role_pruning() {
+    use curvebook_doc::{ExtractColumnRef, ExtractRoleBindings, TableKind};
+
+    use super::helpers::prune_roles_for_target;
+    use super::state::GroupedSubcolRoleMode;
+    use super::{TransformModalKind, resolve_effective_modal_kind};
+
+    let filter_kind = AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+        filter_formula: None,
+        target_archetype: TableKind::Grouped,
+        derived_columns: Vec::new(),
+        complete_rows_only: false,
+        subject_column: None,
+        row_title_column: None,
+        contingency_count_column: None,
+        include_variable_name_prefixes: false,
+        roles: None,
+    });
+    assert_eq!(resolve_effective_modal_kind(Some(&filter_kind), None), TransformModalKind::MvFilterAndTransform);
+
+    let empty_roles_kind = AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+        filter_formula: None,
+        target_archetype: TableKind::Xy,
+        derived_columns: Vec::new(),
+        complete_rows_only: false,
+        subject_column: None,
+        row_title_column: None,
+        contingency_count_column: None,
+        include_variable_name_prefixes: false,
+        roles: Some(ExtractRoleBindings::default()),
+    });
+    assert_eq!(resolve_effective_modal_kind(Some(&empty_roles_kind), None), TransformModalKind::MvFilterAndTransform);
+
+    let roles_kind = AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+        filter_formula: None,
+        target_archetype: TableKind::Xy,
+        derived_columns: Vec::new(),
+        complete_rows_only: true,
+        subject_column: None,
+        row_title_column: None,
+        contingency_count_column: None,
+        include_variable_name_prefixes: true,
+        roles: Some(ExtractRoleBindings {
+            x: Some(ExtractColumnRef::Name(String::from("Dose"))),
+            response: Some(ExtractColumnRef::Name(String::from("Response"))),
+            ..Default::default()
+        }),
+    });
+    assert_eq!(resolve_effective_modal_kind(Some(&roles_kind), None), TransformModalKind::ExtractAndRearrange);
+
+    let mut roles = ExtractRoleBindings {
+        x: Some(ExtractColumnRef::Name(String::from("Dose"))),
+        response: Some(ExtractColumnRef::Name(String::from("Response"))),
+        group: Some(ExtractColumnRef::Name(String::from("Arm"))),
+        replicate: Some(ExtractColumnRef::Name(String::from("Rep"))),
+        ..Default::default()
+    };
+    let mut mode = GroupedSubcolRoleMode::None;
+    prune_roles_for_target(&mut roles, &mut mode, TableKind::Grouped);
+    assert_eq!(roles.x, None);
+    assert_eq!(roles.group, None);
+    assert_eq!(roles.response, Some(ExtractColumnRef::Name(String::from("Response"))));
+    assert_eq!(roles.replicate, Some(ExtractColumnRef::Name(String::from("Rep"))));
+    assert_eq!(mode, GroupedSubcolRoleMode::Replicate);
+
+    prune_roles_for_target(&mut roles, &mut mode, TableKind::Column);
+    assert_eq!(roles.replicate, None);
+    assert_eq!(roles.response, Some(ExtractColumnRef::Name(String::from("Response"))));
+    assert_eq!(mode, GroupedSubcolRoleMode::None);
 }

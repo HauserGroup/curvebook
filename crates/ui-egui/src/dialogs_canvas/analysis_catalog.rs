@@ -478,6 +478,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
             row_title_column: None,
             contingency_count_column: None,
             include_variable_name_prefixes: false,
+            roles: None,
         })),
         "transform.simulate" => Some(AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
             seed: 42,

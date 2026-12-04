@@ -1094,8 +1094,14 @@ pub(crate) fn find_linked_mv_header_conflict(doc: &ProjectDocument, before: &Dat
         return None;
     }
     let downstream_formulas = crate::cmd::table::collect_downstream_mv_formulas(doc, &before.id);
-    if let Err(err) = crate::cmd::table::validate_mv_title_edits_no_formula_collision(before_mv, &downstream_formulas, &old_titles, &proposed_titles)
-    {
+    let downstream_role_names = crate::cmd::table::collect_downstream_mv_role_names(doc, &before.id);
+    if let Err(err) = crate::cmd::table::validate_mv_title_edits_no_formula_collision(
+        before_mv,
+        &downstream_formulas,
+        &downstream_role_names,
+        &old_titles,
+        &proposed_titles,
+    ) {
         return Some(err.to_string());
     }
     let mut formulas: Vec<&str> = before_mv
@@ -1127,6 +1133,23 @@ pub(crate) fn find_linked_mv_header_conflict(doc: &ProjectDocument, before: &Dat
                         });
                     }
                 }
+            }
+        }
+    }
+    for role_name in &downstream_role_names {
+        if let Some(orig_col) = crate::cmd::table::resolve_mv_role_title_index(&old_titles, role_name) {
+            let rebounds_to = crate::cmd::table::resolve_mv_role_title_index(&proposed_titles, role_name);
+            if rebounds_to != Some(orig_col) {
+                return Some(match rebounds_to {
+                    Some(other_col) => format!(
+                        "variable reference `{}` in an Extract & Rearrange role binding would silently rebind from column {orig_col} to column {other_col}",
+                        role_name.trim()
+                    ),
+                    None => format!(
+                        "variable reference `{}` in an Extract & Rearrange role binding would no longer resolve to column {orig_col}",
+                        role_name.trim()
+                    ),
+                });
             }
         }
     }

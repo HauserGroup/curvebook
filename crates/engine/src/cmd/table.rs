@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
     AnalysisKind, BaselineOperation, Cell, CellCoord, CellExclusionNote, CellValue, ColumnEqualsFilter, DataSetColumn, DataSheet, DocError,
-    GraphKind, GraphSpec, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LevelOrderKind, LevelOrderSpec, LinkSource, MAX_PROJECT_CELLS,
-    MAX_SHEET_CELLS, MultipleVariablesTable, NestedGroupColumn, NestedTable, PlacementMode, ProjectDocument, ResultSheet, SheetCellRange, SheetId,
-    SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource, XColumnMode,
-    default_column_label, validate_project_cells, validate_rows, validate_title,
+    ExtractColumnRef, GraphKind, GraphSpec, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LevelOrderKind, LevelOrderSpec, LinkSource,
+    MAX_PROJECT_CELLS, MAX_SHEET_CELLS, MultipleVariablesTable, NestedGroupColumn, NestedTable, PlacementMode, ProjectDocument, ResultSheet,
+    SheetCellRange, SheetId, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
+    VariableSource, XColumnMode, default_column_label, validate_project_cells, validate_rows, validate_title,
 };
 use curvebook_format::{CsvOptions, export_datasheet_to_csv, try_export_result_sheet_tidy_csv};
 use curvebook_transform::formula::{DependencyTarget, extract_dependencies, parse_formula};
@@ -1185,6 +1185,25 @@ fn resolve_mv_title_index(titles: &[String], name: &str) -> Option<usize> {
     (0..titles.len()).find(|&i| default_column_label(i).eq_ignore_ascii_case(needle))
 }
 
+pub(crate) fn resolve_mv_role_title_index(titles: &[String], name: &str) -> Option<usize> {
+    let needle = name.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let exact: Vec<usize> = titles.iter().enumerate().filter(|(_, t)| t.trim() == needle).map(|(i, _)| i).collect();
+    if let [only] = exact.as_slice() {
+        return Some(*only);
+    }
+    if exact.len() > 1 {
+        return None;
+    }
+    let ci: Vec<usize> = titles.iter().enumerate().filter(|(_, t)| t.trim().eq_ignore_ascii_case(needle)).map(|(i, _)| i).collect();
+    match ci.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
 pub(crate) fn collect_downstream_mv_formulas(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<String> {
     let mut out = Vec::new();
     for rs in &doc.result_sheets {
@@ -1202,9 +1221,26 @@ pub(crate) fn collect_downstream_mv_formulas(doc: &ProjectDocument, sheet_id: &S
     out
 }
 
+pub(crate) fn collect_downstream_mv_role_names(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<String> {
+    let mut out = Vec::new();
+    for rs in &doc.result_sheets {
+        if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(bindings), .. }) = &rs.analysis.kind
+        {
+            for (_, col_ref) in bindings.iter_refs() {
+                if let ExtractColumnRef::Name(name) = col_ref {
+                    out.push(name.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn validate_mv_title_edits_no_formula_collision(
     mv: &MultipleVariablesTable,
     downstream_formulas: &[String],
+    downstream_role_names: &[String],
     old_titles: &[String],
     proposed_titles: &[String],
 ) -> Result<(), EngineError> {
@@ -1220,12 +1256,13 @@ pub(crate) fn validate_mv_title_edits_no_formula_collision(
         })
         .collect();
     formulas.extend(downstream_formulas.iter().map(String::as_str));
-    if formulas.is_empty() {
+    if formulas.is_empty() && downstream_role_names.is_empty() {
         return Ok(());
     }
 
     let mut referenced_cols = BTreeSet::new();
-    let mut resolved_refs: Vec<(String, usize)> = Vec::new();
+    let mut role_cols = BTreeSet::new();
+    let mut resolved_refs: Vec<(String, usize, bool)> = Vec::new();
     for formula in formulas {
         if let Ok(expr) = parse_formula(formula) {
             for dep in extract_dependencies(&expr) {
@@ -1233,9 +1270,16 @@ pub(crate) fn validate_mv_title_edits_no_formula_collision(
                     && let Some(col_idx) = resolve_mv_title_index(old_titles, &name)
                 {
                     referenced_cols.insert(col_idx);
-                    resolved_refs.push((name, col_idx));
+                    resolved_refs.push((name, col_idx, false));
                 }
             }
+        }
+    }
+    for role_name in downstream_role_names {
+        if let Some(col_idx) = resolve_mv_role_title_index(old_titles, role_name) {
+            referenced_cols.insert(col_idx);
+            role_cols.insert(col_idx);
+            resolved_refs.push((role_name.clone(), col_idx, true));
         }
     }
 
@@ -1248,10 +1292,11 @@ pub(crate) fn validate_mv_title_edits_no_formula_collision(
         };
         let old_trimmed = old_raw.trim();
         let new_trimmed = new_raw.trim();
+        let usage_kind = if role_cols.contains(&dep_col) { "an active Extract & Rearrange role binding" } else { "a calculated formula" };
         if !old_trimmed.is_empty() && new_trimmed.is_empty() {
             return Err(EngineError::with_code(
                 ErrorCode::Conflict,
-                format!("cannot clear title of variable `{old_trimmed}` (column {dep_col}) because it is referenced by a calculated formula"),
+                format!("cannot clear title of variable `{old_trimmed}` (column {dep_col}) because it is referenced by {usage_kind}"),
             )
             .with_remediation("Provide a non-empty, unique variable title."));
         }
@@ -1267,34 +1312,47 @@ pub(crate) fn validate_mv_title_edits_no_formula_collision(
                 other_trimmed.eq_ignore_ascii_case(&effective_name)
             };
             if collides {
+                let target_desc = if role_cols.contains(&dep_col) { "role-bound" } else { "formula-referenced" };
                 return Err(EngineError::with_code(
                     ErrorCode::Conflict,
-                    format!("variable title `{effective_name}` would collide between column {other_col} and formula-referenced column {dep_col}"),
+                    format!("variable title `{effective_name}` would collide between column {other_col} and {target_desc} column {dep_col}"),
                 )
-                .with_remediation("Choose unique variable titles for columns referenced by calculated formulas."));
+                .with_remediation("Choose unique variable titles for columns referenced by calculated formulas or Extract & Rearrange roles."));
             }
         }
     }
 
-    for (ref_name, orig_col) in resolved_refs {
+    for (ref_name, orig_col, is_role) in resolved_refs {
         let ref_trimmed = ref_name.trim();
         let old_trimmed = old_titles.get(orig_col).map_or("", |s| s.trim());
         let new_trimmed = proposed_titles.get(orig_col).map_or("", |s| s.trim());
+        let matches_old = if is_role {
+            old_trimmed == ref_trimmed
+                || (old_trimmed.eq_ignore_ascii_case(ref_trimmed)
+                    && old_titles.iter().filter(|t| t.trim().eq_ignore_ascii_case(old_trimmed)).count() == 1)
+        } else {
+            old_trimmed == ref_trimmed
+        };
         let is_rewritten_by_propagate = !old_trimmed.is_empty()
             && !new_trimmed.is_empty()
-            && old_trimmed == ref_trimmed
+            && matches_old
             && !old_titles.get(..orig_col).is_some_and(|prevs| prevs.iter().any(|prev| prev.trim() == old_trimmed));
         let post_rename_token = if is_rewritten_by_propagate { new_trimmed } else { ref_trimmed };
-        let rebounds_to = resolve_mv_title_index(proposed_titles, post_rename_token);
+        let rebounds_to = if is_role {
+            resolve_mv_role_title_index(proposed_titles, post_rename_token)
+        } else {
+            resolve_mv_title_index(proposed_titles, post_rename_token)
+        };
         if rebounds_to != Some(orig_col) {
+            let ref_kind = if is_role { "an Extract & Rearrange role binding" } else { "a calculated formula" };
             let msg = match rebounds_to {
-                Some(other_col) => format!(
-                    "variable reference `{ref_trimmed}` in a calculated formula would silently rebind from column {orig_col} to column {other_col}"
-                ),
-                None => format!("variable reference `{ref_trimmed}` in a calculated formula would no longer resolve to column {orig_col}"),
+                Some(other_col) => {
+                    format!("variable reference `{ref_trimmed}` in {ref_kind} would silently rebind from column {orig_col} to column {other_col}")
+                }
+                None => format!("variable reference `{ref_trimmed}` in {ref_kind} would no longer resolve to column {orig_col}"),
             };
             return Err(EngineError::with_code(ErrorCode::Conflict, msg)
-                .with_remediation("Choose unique variable titles that do not shadow formula references or positional column labels."));
+                .with_remediation("Choose unique variable titles that do not shadow formula or role references."));
         }
     }
     Ok(())
@@ -1340,7 +1398,8 @@ fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, 
     }
     for rs in &mut doc.result_sheets {
         if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
-            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) = &mut rs.analysis.kind
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, roles, .. }) =
+                &mut rs.analysis.kind
         {
             if let Some(f) = filter_formula.as_mut()
                 && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_column_refs(f, &rename_refs)
@@ -1350,6 +1409,20 @@ fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, 
             for dc in derived_columns {
                 if let Some(rewritten) = curvebook_transform::formula::rewrite_formula_column_refs(&dc.formula, &rename_refs) {
                     dc.formula = rewritten;
+                }
+            }
+            if let Some(bindings) = roles.as_mut() {
+                for (_, col_ref) in bindings.iter_refs_mut() {
+                    if let ExtractColumnRef::Name(name) = col_ref {
+                        let needle = name.trim();
+                        if let Some((_, new_t)) = renames.iter().find(|(old_t, _)| old_t == needle).or_else(|| {
+                            renames.iter().find(|(old_t, _)| {
+                                old_t.eq_ignore_ascii_case(needle) && old_titles.iter().filter(|t| t.trim().eq_ignore_ascii_case(old_t)).count() == 1
+                            })
+                        }) {
+                            *name = new_t.clone();
+                        }
+                    }
                 }
             }
         }
@@ -1384,6 +1457,7 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
     let raw_id = p.sheet_id.clone();
     let (id, updated, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let downstream_formulas = collect_downstream_mv_formulas(doc, id);
+        let downstream_role_names = collect_downstream_mv_role_names(doc, id);
         let (old_mv_titles, updated): (Option<Vec<String>>, usize) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             let old: Option<Vec<String>> = match &ds.archetype {
@@ -1427,7 +1501,7 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
                     let slot = proposed_titles.get_mut(col).ok_or_else(|| bad_input(format!("variable {col} out of range")))?;
                     *slot = title.clone();
                 }
-                validate_mv_title_edits_no_formula_collision(mv, &downstream_formulas, old_titles, &proposed_titles)?;
+                validate_mv_title_edits_no_formula_collision(mv, &downstream_formulas, &downstream_role_names, old_titles, &proposed_titles)?;
             }
 
             let mut updated = 0usize;

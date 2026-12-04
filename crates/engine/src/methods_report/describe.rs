@@ -4,11 +4,11 @@ use std::fmt::Write as _;
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, BaselineKind, BaselineOperation, ChecklistStatus, ContingencySimDesign,
-    CorrelationPowerMethod, DataSheet, DescriptiveSpec, ErrorPropagationMode, FractionDenominator, FractionOfTotalSpec, FrequencyBinningRule,
-    FrequencyDistributionSpec, FrequencyOutputMode, MathTransformPreset, MonteCarloHitOp, MonteCarloSpec, NormalizeAnchor, OutlierSpec,
-    PharmacologyTransformPreset, PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerSolveTarget, PowerTailMode, PowerTestFamily,
-    ProjectDocument, ProportionCiMethod, ResultSheet, RowStatisticsSpec, RowSummaryKind, SimulationMode, SimulationNoise, SubcolumnAggregation,
-    SubcolumnMode, TransformAnalysisSpec, TwoProportionsMethod,
+    CorrelationPowerMethod, DataSheet, DescriptiveSpec, ErrorPropagationMode, ExtractColumnRef, FractionDenominator, FractionOfTotalSpec,
+    FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, MathTransformPreset, MonteCarloHitOp, MonteCarloSpec, NormalizeAnchor,
+    OutlierSpec, PharmacologyTransformPreset, PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerSolveTarget, PowerTailMode,
+    PowerTestFamily, ProjectDocument, ProportionCiMethod, ResultSheet, RowStatisticsSpec, RowSummaryKind, SimulationMode, SimulationNoise,
+    SubcolumnAggregation, SubcolumnMode, TransformAnalysisSpec, TwoProportionsMethod,
 };
 
 use super::describe_groups::{
@@ -23,7 +23,7 @@ use super::describe_regression::{
     describe_area_under_curve, describe_curve_calculus, describe_linear_regression, describe_nonlinear_regression, describe_simple_logistic,
     describe_spline_lowess, format_hook_source_with_doc,
 };
-use super::{ReportBlock, code, format_exact_float, plain, plain_para};
+use super::{ReportBlock, code, column_title_at, format_exact_float, plain, plain_para};
 
 pub(super) fn describe_analysis_kind(
     doc: &ProjectDocument,
@@ -56,7 +56,7 @@ pub(super) fn describe_analysis_kind(
         AnalysisKind::AreaUnderCurve(s) => describe_area_under_curve(s),
         AnalysisKind::DescriptiveStats(s) => describe_descriptive(s, res, source_ds),
         AnalysisKind::OutlierDetection(s) => describe_outlier_detection(s),
-        AnalysisKind::Transform(s) => describe_transform(s),
+        AnalysisKind::Transform(s) => describe_transform(s, source_ds),
         AnalysisKind::SimpleLogisticRegression(s) => describe_simple_logistic(s),
         AnalysisKind::LeveneTest(s) => describe_levene_test(s),
         AnalysisKind::Manova(s) => describe_manova(s, source_ds),
@@ -361,7 +361,7 @@ fn describe_outlier_detection(s: &OutlierSpec) -> Vec<ReportBlock> {
     vec![ReportBlock::Paragraph(vec![plain(text)])]
 }
 
-fn describe_transform(s: &TransformAnalysisSpec) -> Vec<ReportBlock> {
+fn describe_transform(s: &TransformAnalysisSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let runs = match s {
         TransformAnalysisSpec::Math {
             x_transform,
@@ -456,10 +456,40 @@ fn describe_transform(s: &TransformAnalysisSpec) -> Vec<ReportBlock> {
             row_title_column,
             contingency_count_column,
             include_variable_name_prefixes,
-            ..
+            roles,
         } => {
             let flt = filter_formula.as_deref().unwrap_or("none");
             let mut extra = Vec::new();
+            if let Some(bindings) = roles.as_ref().filter(|r| !r.is_empty()) {
+                let src_cols = source_ds.map_or(0, |ds| ds.archetype.column_count());
+                let role_parts: Vec<String> = bindings
+                    .iter_refs()
+                    .map(|(role_name, col_ref)| {
+                        let label = match role_name {
+                            "x" => "X",
+                            "response" => "Response",
+                            "group" => "Group",
+                            "row_factor" => "Row factor",
+                            "column_factor" => "Column factor",
+                            "replicate" => "Replicate",
+                            "subject" => "Subject",
+                            other => other,
+                        };
+                        let target = match col_ref {
+                            ExtractColumnRef::Name(name) => name.trim().to_owned(),
+                            ExtractColumnRef::Index(idx) => {
+                                if *idx >= src_cols {
+                                    derived_columns.get(*idx - src_cols).map_or_else(|| column_title_at(source_ds, *idx), |d| d.title.clone())
+                                } else {
+                                    column_title_at(source_ds, *idx)
+                                }
+                            }
+                        };
+                        format!("{label}: {target}")
+                    })
+                    .collect();
+                extra.push(format!("variable roles ({})", role_parts.join(", ")));
+            }
             if *complete_rows_only {
                 extra.push(String::from("complete-case row filtering"));
             }

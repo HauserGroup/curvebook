@@ -16,4 +16,5 @@ mod human_wf_38_43;
 mod human_wf_44_50;
 mod human_wf_51_58;
 mod human_wf_59_65;
+mod human_wf_extract_roles;
 mod human_wf_import_export;

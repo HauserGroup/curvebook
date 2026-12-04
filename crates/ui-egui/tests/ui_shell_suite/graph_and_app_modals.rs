@@ -2725,7 +2725,7 @@ fn fa_sec18_04_simulate_xy_standalone_validation_and_edit_params() -> TestRes {
     let mut driver = make_human_driver(doc);
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenTransformModal { sheet_id: xy_id, kind: TransformModalKind::Simulate });
     assert_clean_parity(&driver, "Simulate XY modal")?;
-    assert!(has_widget(&driver, "edit.transform.simulate.equation.linear") && !has_widget(&driver, "edit.transform.extract.binding_x"));
+    assert!(has_widget(&driver, "edit.transform.simulate.equation.linear") && !has_widget(&driver, "edit.transform.extract.role.x"));
 
     driver.click_widget_id("edit.transform.simulate.equation.linear")?;
     set_textbox(&mut driver, "edit.transform.simulate.x_min", "50")?;
@@ -2800,7 +2800,7 @@ fn fa_sec18_04_random_sample_and_extract_bindings_round_trip() -> TestRes {
         UiIntent::OpenTransformModal { sheet_id: mv_id.clone(), kind: TransformModalKind::RandomSample },
     );
     assert_clean_parity(&driver, "RandomSample modal")?;
-    assert!(has_widget(&driver, "edit.transform.random_sample.sample_size") && !has_widget(&driver, "edit.transform.extract.binding_x"));
+    assert!(has_widget(&driver, "edit.transform.random_sample.sample_size") && !has_widget(&driver, "edit.transform.extract.role.x"));
     set_textbox(&mut driver, "edit.transform.random_sample.sample_size", "6")?;
     set_textbox(&mut driver, "edit.transform.random_sample.seed", "99")?;
     driver.click_widget_id("edit.transform.random_sample.stratify.3")?;
@@ -2856,21 +2856,39 @@ fn fa_sec18_04_random_sample_and_extract_bindings_round_trip() -> TestRes {
     );
     driver.click_widget_id("edit.transform.target_archetype.xy")?;
     driver.click_widget_id("edit.tab.data_arrangement")?;
-    set_textbox(&mut driver, "edit.transform.extract.binding_x", "NoSuchCol")?;
     assert!(driver.state().views.transform_modals.validation_error.is_some() && !widget_enabled(&driver, "modal.ok")?);
 
-    set_textbox(&mut driver, "edit.transform.extract.binding_x", "Dose")?;
-    set_textbox(&mut driver, "edit.transform.extract.binding_y", "Response")?;
+    driver.click_widget_id("edit.transform.extract.role.x")?;
+    driver.click_widget_id("edit.transform.extract.role.x.opt.1")?;
+    driver.click_widget_id("edit.transform.extract.role.response")?;
+    driver.click_widget_id("edit.transform.extract.role.response.opt.1")?;
+    assert!(driver.state().views.transform_modals.validation_error.is_some() && !widget_enabled(&driver, "modal.ok")?);
+
+    driver.click_widget_id("edit.transform.extract.role.response")?;
+    driver.click_widget_id("edit.transform.extract.role.response.opt.2")?;
     assert_eq!(driver.state().views.transform_modals.validation_error, None);
+    assert!(widget_enabled(&driver, "modal.ok")?);
+    let preview_lbl = driver.frame_meta().find_by_widget_id("edit.transform.extract.preview").ok_or("missing preview")?.label.clone();
+    assert!(preview_lbl.contains("XY") && preview_lbl.contains("10 rows"), "unexpected preview: {preview_lbl}");
     driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().last_intent_error, None);
 
-    let ext_rs = driver.state().app.document().result_sheets.last().ok_or("missing Extract rs")?;
+    let ext_rs = driver.state().app.document().result_sheets.last().ok_or("missing Extract rs")?.clone();
     assert_eq!(ext_rs.analysis.selected_data_sets, vec![1, 2]);
     let TableArchetype::Xy(xy_out) = &ext_rs.analyzable_data.as_ref().ok_or("extracted table")?.archetype else {
         return Err("expected XY".into());
     };
     assert_eq!((xy_out.x_title.as_str(), xy_out.data_sets.len(), xy_out.data_sets[0].title.as_str()), ("Dose", 1, "Response"));
+
+    // Reopen existing Extract & Rearrange result via Edit Parameters and verify roles restore.
+    select_sheet_and_settle(&mut driver, ext_rs.id.as_str())?;
+    driver.state_mut().intents.push_ui("ui.editParams.open", json!({ "sheet_id": ext_rs.id.as_str() }));
+    let _ = crate::common::commit_shell_intents(&mut driver);
+    assert_eq!(driver.state().views.transform_modals.extract_roles.x, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Dose"))));
+    assert_eq!(driver.state().views.transform_modals.extract_roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
+    driver.click_widget_id("edit.tab.data_arrangement")?;
+    assert!(has_widget(&driver, "edit.transform.extract.role.x") && has_widget(&driver, "edit.transform.extract.preview"));
+    driver.click_widget_id("modal.cancel")?;
     Ok(())
 }
 
