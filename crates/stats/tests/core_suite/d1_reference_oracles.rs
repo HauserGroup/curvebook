@@ -3211,7 +3211,7 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
             assert_approx_eq(scalar(&rs, "REML rho (AR1)"), 0.861_874_350_025, 1e-4, 1e-4, "Sheet AR1 rho");
             assert_approx_eq(aic, 88.079_965_749_661, 1e-3, 1e-4, "Sheet AR1 AIC");
             assert_approx_eq(bic, 96.073_192_810_712, 1e-3, 1e-4, "Sheet AR1 BIC");
-            assert_eq!(tab_by_id(&rs, "ar1-reml").rows.len(), 5);
+            assert_eq!(tab_by_id(&rs, "ar1-reml").rows.len(), 6);
         }
     }
 

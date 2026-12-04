@@ -2240,3 +2240,132 @@ fn r36_4a_nested_t_test_and_one_way_kr_vs_satterthwaite_oracles() {
         assert_approx_eq(act, exp, atol, rtol, &format!("Nested 3grp {lbl}"));
     }
 }
+
+#[test]
+fn cb135_reml_full_and_constant_omitted_ll_consistent_with_aic() {
+    // Unbalanced 1-way RM data (4 subjects x 3 timepoints, with missing cell) across CS, Unstructured, and AR(1).
+    let sheet = col_sheet_opts(
+        "cb135-1w",
+        ColumnDesignHint::PairedRepeatedMeasures,
+        &[
+            ("T1", &[Some(10.0), Some(11.2), Some(9.5), Some(12.1)]),
+            ("T2", &[Some(12.4), None, Some(11.8), Some(14.3)]),
+            ("T3", &[Some(15.1), Some(16.0), Some(14.4), Some(17.2)]),
+        ],
+    );
+    let n_minus_p = 11.0_f64 - 3.0_f64;
+    let ll_const_shift = 0.5 * n_minus_p * std::f64::consts::TAU.ln();
+
+    for (cov, k_total) in [
+        (ResidualCovariance::CompoundSymmetry, 5.0_f64), // p=3 + (sigma_s^2, sigma_e^2)
+        (ResidualCovariance::Ar1, 5.0_f64),              // p=3 + (sigma^2, rho)
+        (ResidualCovariance::Unstructured, 9.0_f64),     // p=3 + 3*4/2=6
+    ] {
+        let rs = run_kind(
+            &sheet,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+                mixed_effects_reml: true,
+                residual_covariance: cov,
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .unwrap();
+        let ll_legacy = scalar(&rs, "REML log-likelihood");
+        let ll_const = scalar(&rs, "REML log-likelihood (constant omitted)");
+        let ll_full = scalar(&rs, "REML log-likelihood (full)");
+        let aic = scalar(&rs, "REML AIC");
+        assert_approx_eq(ll_legacy, ll_const, 1e-12, 1e-12, &format!("{cov:?} legacy == const omitted"));
+        assert_approx_eq(ll_const - ll_full, ll_const_shift, 1e-10, 1e-10, &format!("{cov:?} constant offset"));
+        assert_approx_eq(aic, -2.0 * ll_full + 2.0 * k_total, 1e-10, 1e-10, &format!("{cov:?} AIC uses full logLik"));
+
+        if cov == ResidualCovariance::Ar1 {
+            let tab = tab_by_id(&rs, "ar1-reml");
+            let row_val = |key: &str| {
+                let idx = tab.row_labels.iter().position(|r| r == key).unwrap();
+                cell_num(&tab.rows[idx][1])
+            };
+            assert_approx_eq(row_val("REML log-likelihood (constant omitted)"), ll_const, 1e-12, 1e-12, "AR1 tab const");
+            assert_approx_eq(row_val("REML log-likelihood (full)"), ll_full, 1e-12, 1e-12, "AR1 tab full");
+            assert_approx_eq(row_val("AIC (REML)"), aic, 1e-12, 1e-12, "AR1 tab AIC");
+        }
+    }
+
+    // 2-way unbalanced RM REML (missing cells -> multi-VC REML).
+    let sheet_2w = grouped_from_opt_2x(
+        "cb135-2w",
+        "Row",
+        "Col",
+        &["R0", "R1"],
+        &["C0", "C1", "C2"],
+        &[
+            [[Some(10.0), Some(12.0), Some(14.0)], [Some(13.0), Some(15.0), Some(18.0)]],
+            [[Some(11.0), None, Some(15.0)], [Some(14.0), Some(16.0), Some(19.0)]],
+            [[Some(9.5), Some(11.5), Some(13.5)], [Some(12.5), Some(14.5), None]],
+            [[Some(10.5), Some(12.5), Some(14.5)], [Some(13.5), Some(15.5), Some(18.5)]],
+        ],
+    );
+    let rs_2w = run_kind(
+        &sheet_2w,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
+            mixed_effects_reml: true,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let ll_2w_const = scalar(&rs_2w, "REML log-likelihood (constant omitted)");
+    let ll_2w_full = scalar(&rs_2w, "REML log-likelihood (full)");
+    let aic_2w = scalar(&rs_2w, "REML AIC");
+    let n_minus_p_2w = 22.0_f64 - 6.0_f64;
+    assert_approx_eq(ll_2w_const - ll_2w_full, 0.5 * n_minus_p_2w * std::f64::consts::TAU.ln(), 1e-10, 1e-10, "2W constant offset");
+    let implied_2k = aic_2w + 2.0 * ll_2w_full;
+    assert!(implied_2k > 0.0 && (implied_2k / 2.0 - (implied_2k / 2.0).round()).abs() < 1e-9, "2W AIC exact full LL identity: {implied_2k}");
+}
+
+#[test]
+fn cb144_reml_rm_two_way_table_shows_num_den_df_and_exact_p() {
+    let sheet = grouped_from_opt_2x(
+        "cb144-2w",
+        "Row",
+        "Col",
+        &["R0", "R1"],
+        &["C0", "C1", "C2"],
+        &[
+            [[Some(10.2), Some(12.1), Some(14.5)], [Some(13.0), Some(15.3), Some(18.2)]],
+            [[Some(11.1), None, Some(15.2)], [Some(14.2), Some(16.0), Some(19.1)]],
+            [[Some(9.6), Some(11.4), Some(13.8)], [Some(12.4), Some(14.6), None]],
+            [[Some(10.7), Some(12.6), Some(14.7)], [Some(13.7), Some(15.6), Some(18.7)]],
+        ],
+    );
+    let rs = run_kind(
+        &sheet,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
+            mixed_effects_reml: true,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let tab = tab_by_id(&rs, "factorial-anova");
+    assert_eq!(tab.column_headers, vec!["Num df", "Den df", "F", "P value"]);
+    assert_eq!(tab.rows.len(), 3, "REML table has only fixed-effect Wald rows (no bogus Residual/Total rows)");
+    for (idx, row) in tab.rows.iter().enumerate() {
+        let label = &tab.row_labels[idx];
+        assert!(!matches!(label.as_str(), "Residual" | "Total"), "unexpected classical row {label}");
+        let num_df = cell_num(&row[0]);
+        let den_df = cell_num(&row[1]);
+        let f_stat = cell_num(&row[2]);
+        let p_val = match row[3] {
+            ResultCell::PValue { raw, .. } => raw,
+            _ => panic!("expected PValue cell for {label}"),
+        };
+        assert!(den_df.is_finite() && den_df > 0.0);
+        let expected_p = curvebook_math::dist::f_sf(f_stat, num_df, den_df).unwrap();
+        assert_approx_eq(p_val, expected_p, 1e-12, 1e-12, &format!("{label} exact F(num_df, den_df) p"));
+    }
+    assert!(
+        !rs.checklist.iter().any(|c| c.assumption == "Residual degrees of freedom"),
+        "REML checklist must not report bogus residual DF"
+    );
+}

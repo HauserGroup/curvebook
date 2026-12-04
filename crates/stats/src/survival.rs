@@ -274,7 +274,7 @@ pub struct CoxCovariateResult {
     pub hazard_ratio: f64,
     /// Two-sided confidence interval for `hazard_ratio` at configured `ConfidenceLevel` (Wald $\exp(\hat{\beta} \pm z_{\alpha/2}\mathrm{SE})$, or profile-likelihood bounds when requested and converged; `NaN` under separation).
     pub hr_ci: (f64, f64),
-    /// Grambsch–Therneau (1994) Pearson correlation `rho` between scaled Schoenfeld residuals and tied average event-rank time (`f64::NAN` when `< 3` events, `< 2` distinct event times, or covariance is unavailable).
+    /// Grambsch–Therneau (1994) Pearson correlation `rho` between scaled Schoenfeld residuals and left-continuous Kaplan–Meier (or rank) transformed event time (`f64::NAN` when `< 3` events, `< 2` distinct event times, or covariance is unavailable).
     pub schoenfeld_rho: f64,
     /// Two-sided proportional-hazards diagnostic *P* value testing $H_0: \rho = 0$ (`f64::NAN` when `< 3` events, `< 2` distinct event times, or covariance is unavailable).
     pub schoenfeld_p: f64,
@@ -1147,15 +1147,26 @@ fn validate_cox_exact_ties_budget(n: usize, clusters: &[CoxTimeCluster], p: usiz
     Ok(())
 }
 
+/// Time transformation applied to observed failure times in the Cox proportional-hazards
+/// Schoenfeld residual score test (`Therneau & Grambsch 2000`, Ch. 6; `survival::cox.zph` 3.x).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SchoenfeldTimeTransform {
+    /// Left-continuous Kaplan–Meier failure-probability scale `1 - S_KM(t^-)` (default in `survival >= 3.0`).
+    #[default]
+    Km,
+    /// Average rank among observed failure times (ties share mid-ranks).
+    Rank,
+}
+
 /// Fit a Cox (1972) Proportional Hazards regression model using Newton–Raphson with backtracking
 /// line search and Breslow (1974), Efron (1977), or Exact discrete (Gail, Lubin & Rubinstein
-/// 1981) tie handling.
+/// 1981) tie handling, using the default Kaplan–Meier time transform in [`schoenfeld_diagnostics`].
 ///
 /// Covariates are centered and standardized internally so orthogonal multi-scale covariates do
 /// not fail Cholesky conditioning; coefficients and covariance matrices are back-transformed to
 /// the original predictor units.
 ///
-/// - Proportional hazards: Schoenfeld (1982) residuals and the Grambsch & Therneau (1994) test.
+/// - Proportional hazards: Schoenfeld (1982) residuals and the Therneau & Grambsch (2000) score test.
 ///
 /// Full references are listed in the module header.
 pub fn cox_ph_regression(
@@ -1163,6 +1174,18 @@ pub fn cox_ph_regression(
     covariate_names: &[String],
     tie_method: CoxTieMethod,
     confidence: ConfidenceLevel,
+) -> Result<CoxPhResult, StatsError> {
+    cox_ph_regression_with_schoenfeld_transform(subjects, covariate_names, tie_method, confidence, SchoenfeldTimeTransform::Km)
+}
+
+/// Fit a Cox (1972) Proportional Hazards regression model with an explicit [`SchoenfeldTimeTransform`]
+/// (`Km` default or `Rank`) for the `survival >= 3.0` Schoenfeld score test (Therneau & Grambsch 2000).
+pub fn cox_ph_regression_with_schoenfeld_transform(
+    subjects: &[CoxSubject],
+    covariate_names: &[String],
+    tie_method: CoxTieMethod,
+    confidence: ConfidenceLevel,
+    schoenfeld_transform: SchoenfeldTimeTransform,
 ) -> Result<CoxPhResult, StatsError> {
     let n = subjects.len();
     let p = covariate_names.len();
@@ -1279,7 +1302,8 @@ pub fn cox_ph_regression(
     let score_p = chi2_sf(score_chi2, df)?;
 
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
-    let (schoenfeld_rhos, schoenfeld_ps, global_sch_chi2) = schoenfeld_diagnostics(&ordered, &clusters, &beta_std, cov_std.as_ref(), tie_method, p)?;
+    let (schoenfeld_rhos, schoenfeld_ps, global_sch_chi2) =
+        schoenfeld_diagnostics_with_transform(&ordered, &clusters, &beta_std, cov_std.as_ref(), tie_method, p, schoenfeld_transform)?;
     let global_sch_p = if global_sch_chi2.is_finite() { chi2_sf(global_sch_chi2, df)? } else { f64::NAN };
 
     let mut covariates = Vec::with_capacity(p);
@@ -1932,20 +1956,24 @@ fn solve_quad_form(mat_data: &[f64], vec: &[f64], p: usize) -> Result<f64, Stats
 /// Efron-weighted mean, or Exact conditional mean `mu_d / d`) and Grambsch & Therneau (1994)
 /// proportional-hazards tests based on scaled residuals `r*_k = d * Cov(beta) * r_k`, stabilized
 /// per risk set without linear-predictor clamping.
-fn schoenfeld_diagnostics(
+/// Exact Grambsch–Therneau (1994) / Therneau & Grambsch (2000, Ch. 6) score test for proportional hazards,
+/// matching `survival::cox.zph` (>= 3.0) with configurable event-time transform (`Km` default or `Rank`):
+/// `U = sum_k (g_k - gbar) r_sum_k`, `I_score = I_{theta,theta} - I_{theta,beta} I_{beta,beta}^{-1} I_{beta,theta}`.
+fn schoenfeld_diagnostics_with_transform(
     ordered: &[(f64, bool, Vec<f64>, usize)],
     clusters: &[CoxTimeCluster],
     beta: &[f64],
     cov_beta: Option<&DenseMatrix>,
     tie_method: CoxTieMethod,
     p: usize,
+    transform: SchoenfeldTimeTransform,
 ) -> Result<(Vec<f64>, Vec<f64>, f64), StatsError> {
     let Some(cov_beta) = cov_beta else {
         return Ok((vec![f64::NAN; p], vec![f64::NAN; p], f64::NAN));
     };
     let raw_lp = compute_linear_predictors(ordered, beta, None)?;
 
-    let mut cluster_e_bars: Vec<Option<Vec<f64>>> = vec![None; clusters.len()];
+    let mut cluster_data: Vec<Option<(Vec<f64>, Vec<f64>)>> = vec![None; clusters.len()];
     let mut after = WeightedRiskMoments::new(p);
     let mut evt_moments = WeightedRiskMoments::new(p);
     let mut mean_buf = vec![0.0_f64; p];
@@ -1953,76 +1981,103 @@ fn schoenfeld_diagnostics(
     for (c_idx, cl) in clusters.iter().enumerate().rev() {
         let lp_cluster_max = raw_lp[cl.risk_start..cl.cluster_end].iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let lp_risk_max = if after.shift.is_finite() { after.shift.max(lp_cluster_max) } else { lp_cluster_max };
-        after.rescale_to(lp_risk_max, false);
+        after.rescale_to(lp_risk_max, true);
         for i in cl.event_end..cl.cluster_end {
-            after.add_subject(raw_lp[i], &ordered[i].2, false);
+            after.add_subject(raw_lp[i], &ordered[i].2, true);
         }
         evt_moments.reset(lp_risk_max);
         for i in cl.risk_start..cl.event_end {
-            evt_moments.add_subject(raw_lp[i], &ordered[i].2, false);
+            evt_moments.add_subject(raw_lp[i], &ordered[i].2, true);
         }
 
         let d = cl.event_end - cl.risk_start;
         if d > 0 {
             let mut e_bar = vec![0.0_f64; p];
+            let mut info_k = vec![0.0_f64; p * p];
             let df_f = d as f64;
             if tie_method == CoxTieMethod::Exact && d >= 2 {
-                let (_, mu_d, _) = glr_exact_cluster_dp(ordered, &raw_lp, cl.risk_start, cl.event_end, p, false);
+                let (_, mu_d, c_d) = glr_exact_cluster_dp(ordered, &raw_lp, cl.risk_start, cl.event_end, p, true);
                 for j in 0..p {
                     e_bar[j] = mu_d[j] / df_f;
+                    for k in j..p {
+                        let v = c_d[j * p + k];
+                        info_k[j * p + k] = v;
+                        info_k[k * p + j] = v;
+                    }
                 }
-            } else {
+            } else if tie_method == CoxTieMethod::Efron {
                 for m in 0..d {
-                    let frac = if tie_method == CoxTieMethod::Efron { (m as f64) / df_f } else { 0.0 };
-                    let _ = after.combine_mean_and_cov(&evt_moments, 1.0 - frac, &mut mean_buf, None);
+                    let frac = (m as f64) / df_f;
+                    let _ = after.combine_mean_and_cov(&evt_moments, 1.0 - frac, &mut mean_buf, Some(&mut info_k));
                     for j in 0..p {
                         e_bar[j] += mean_buf[j] / df_f;
                     }
                 }
+            } else {
+                let _ = after.combine_mean_and_cov(&evt_moments, 1.0, &mut e_bar, Some(&mut info_k));
+                for v in &mut info_k {
+                    *v *= df_f;
+                }
             }
-            cluster_e_bars[c_idx] = Some(e_bar);
+            cluster_data[c_idx] = Some((e_bar, info_k));
         }
 
-        after.merge_same_shift(&evt_moments, false);
+        after.merge_same_shift(&evt_moments, true);
     }
 
-    let mut resid_rows: Vec<(f64, Vec<f64>)> = Vec::new();
-    for (c_idx, cl) in clusters.iter().enumerate() {
-        let Some(e_bar) = &cluster_e_bars[c_idx] else {
-            continue;
-        };
-        for i in cl.risk_start..cl.event_end {
-            let r_vec: Vec<f64> = (0..p).map(|j| ordered[i].2[j] - e_bar[j]).collect();
-            resid_rows.push((cl.time, r_vec));
-        }
-    }
-
-    let n_evt = resid_rows.len();
+    let n_total = ordered.len();
+    let n_evt: usize = clusters.iter().map(|cl| cl.event_end - cl.risk_start).sum();
     if n_evt < 3 {
         return Ok((vec![f64::NAN; p], vec![f64::NAN; p], f64::NAN));
     }
 
-    // Grambsch-Therneau (1994) scaled Schoenfeld correlation test against tied average event-rank time.
-    let mut g_times = vec![0.0_f64; n_evt];
-    let denom_rank = (n_evt + 1) as f64;
-    let mut r_idx = 0_usize;
-    while r_idx < n_evt {
-        let t_curr = resid_rows[r_idx].0;
-        let start = r_idx;
-        while r_idx < n_evt && resid_rows[r_idx].0 == t_curr {
-            r_idx += 1;
-        }
-        let avg_rank = 0.5 * ((start + 1 + r_idx) as f64) / denom_rank;
-        for g in &mut g_times[start..r_idx] {
-            *g = avg_rank;
-        }
+    struct ClusterEventTerms {
+        d: usize,
+        g: f64,
+        r_sum: Vec<f64>,
+        info_k: Vec<f64>,
     }
-    let g_mean: f64 = g_times.iter().sum::<f64>() / (n_evt as f64);
-    let g_ss: f64 = g_times.iter().map(|&g| (g - g_mean).powi(2)).sum();
+
+    let mut cluster_terms: Vec<ClusterEventTerms> = Vec::new();
+    let mut resid_rows: Vec<(f64, Vec<f64>)> = Vec::with_capacity(n_evt);
+    let mut s_km = 1.0_f64;
+    let denom_rank = (n_total + 1) as f64;
+
+    for (c_idx, cl) in clusters.iter().enumerate() {
+        let Some((e_bar, info_k)) = cluster_data[c_idx].take() else {
+            continue;
+        };
+        let d = cl.event_end - cl.risk_start;
+        let g = match transform {
+            SchoenfeldTimeTransform::Km => {
+                let g_left = 1.0 - s_km;
+                let n_at_risk = n_total - cl.risk_start;
+                if n_at_risk > 0 {
+                    s_km *= ((n_at_risk - d) as f64) / (n_at_risk as f64);
+                }
+                g_left
+            }
+            SchoenfeldTimeTransform::Rank => 0.5 * ((cl.risk_start + 1 + cl.cluster_end) as f64) / denom_rank,
+        };
+        let mut r_sum = vec![0.0_f64; p];
+        for i in cl.risk_start..cl.event_end {
+            let mut r_vec = vec![0.0_f64; p];
+            for j in 0..p {
+                let rj = ordered[i].2[j] - e_bar[j];
+                r_vec[j] = rj;
+                r_sum[j] += rj;
+            }
+            resid_rows.push((g, r_vec));
+        }
+        cluster_terms.push(ClusterEventTerms { d, g, r_sum, info_k });
+    }
+
+    let n_ef = n_evt as f64;
+    let g_mean: f64 = cluster_terms.iter().map(|ct| (ct.d as f64) * ct.g).sum::<f64>() / n_ef;
+    let g_ss: f64 = cluster_terms.iter().map(|ct| (ct.d as f64) * (ct.g - g_mean).powi(2)).sum();
     if !g_ss.is_finite() || g_ss <= 0.0 {
         return Ok((vec![f64::NAN; p], vec![f64::NAN; p], f64::NAN));
     }
-    let n_ef = n_evt as f64;
 
     let mut scaled_cols = vec![vec![0.0_f64; n_evt]; p];
     for (i, (_, r)) in resid_rows.iter().enumerate() {
@@ -2036,34 +2091,85 @@ fn schoenfeld_diagnostics(
     }
 
     let mut rhos = vec![0.0_f64; p];
-    let mut ps = vec![1.0_f64; p];
-    let mut sum_scaled_t = vec![0.0_f64; p];
-
     for j in 0..p {
         let m_s = scaled_cols[j].iter().sum::<f64>() / n_ef;
         let ss_s: f64 = scaled_cols[j].iter().map(|&s| (s - m_s).powi(2)).sum();
         let mut cross = 0.0_f64;
         for i in 0..n_evt {
-            let gt = g_times[i] - g_mean;
+            let gt = resid_rows[i].0 - g_mean;
             cross += gt * (scaled_cols[j][i] - m_s);
-            sum_scaled_t[j] += gt * resid_rows[i].1[j];
         }
-        let rho = if g_ss > 0.0 && ss_s > 0.0 { (cross / (g_ss * ss_s).sqrt()).clamp_or_lo(-1.0, 1.0) } else { 0.0 };
-        rhos[j] = rho;
-        let v_jj = cov_beta.get(j, j).unwrap_or(0.0);
-        let z2 = if v_jj > 0.0 && g_ss > 0.0 { (cross * cross) / (n_ef * v_jj * g_ss) } else { 0.0 };
-        ps[j] = chi2_sf(z2, 1.0)?;
+        rhos[j] = if ss_s > 0.0 { (cross / (g_ss * ss_s).sqrt()).clamp_or_lo(-1.0, 1.0) } else { 0.0 };
     }
 
-    // Global test: (sum_i g_i r_i)^T (n_evt * cov_beta / g_ss) (sum_i g_i r_i) (Grambsch & Therneau eq. 6).
-    let mut global_chi2 = 0.0_f64;
-    if g_ss > 0.0 {
+    // Accumulate exact score vector U and information blocks I_tt, I_tb, I_bb across event clusters.
+    let mut u_score = vec![0.0_f64; p];
+    let mut i_tt = vec![0.0_f64; p * p];
+    let mut i_tb = vec![0.0_f64; p * p];
+    let mut i_bb = vec![0.0_f64; p * p];
+    for ct in &cluster_terms {
+        let gc = ct.g - g_mean;
+        let gc2 = gc * gc;
         for j in 0..p {
+            u_score[j] += gc * ct.r_sum[j];
             for k in 0..p {
-                global_chi2 += sum_scaled_t[j] * (n_ef * cov_beta.get(j, k).unwrap_or(0.0) / g_ss) * sum_scaled_t[k];
+                let v = ct.info_k[j * p + k];
+                i_tt[j * p + k] += gc2 * v;
+                i_tb[j * p + k] += gc * v;
+                i_bb[j * p + k] += v;
             }
         }
     }
+
+    // Schur complement: I_score = I_tt - I_tb * I_bb^{-1} * I_bt (I_tb and I_bb are symmetric).
+    let mut i_score = i_tt.clone();
+    let i_bb_mat = DenseMatrix::from_row_major(p, p, i_bb)?;
+    if let Ok(chol_bb) = cholesky(&i_bb_mat) {
+        for col_idx in 0..p {
+            let rhs: Vec<f64> = (0..p).map(|row_idx| i_tb[row_idx * p + col_idx]).collect();
+            if let Ok(sol) = chol_bb.solve(&rhs) {
+                for row_idx in 0..p {
+                    let mut quad = 0.0_f64;
+                    for m in 0..p {
+                        quad += i_tb[row_idx * p + m] * sol[m];
+                    }
+                    i_score[row_idx * p + col_idx] -= quad;
+                }
+            }
+        }
+    } else {
+        for row_idx in 0..p {
+            for col_idx in 0..p {
+                let mut quad = 0.0_f64;
+                for m in 0..p {
+                    for l in 0..p {
+                        quad += i_tb[row_idx * p + m] * cov_beta.get(m, l).unwrap_or(0.0) * i_tb[l * p + col_idx];
+                    }
+                }
+                i_score[row_idx * p + col_idx] -= quad;
+            }
+        }
+    }
+    for j in 0..p {
+        for k in (j + 1)..p {
+            let sym = 0.5 * (i_score[j * p + k] + i_score[k * p + j]);
+            i_score[j * p + k] = sym;
+            i_score[k * p + j] = sym;
+        }
+    }
+
+    let mut ps = vec![1.0_f64; p];
+    for j in 0..p {
+        let v_jj = i_score[j * p + j];
+        let z2 = if v_jj.is_finite() && v_jj > 0.0 {
+            (u_score[j] * u_score[j]) / v_jj
+        } else {
+            0.0
+        };
+        ps[j] = chi2_sf(z2.max(0.0), 1.0)?;
+    }
+
+    let global_chi2 = solve_quad_form(&i_score, &u_score, p)?;
     Ok((rhos, ps, global_chi2.max(0.0)))
 }
 

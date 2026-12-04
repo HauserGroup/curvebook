@@ -338,6 +338,7 @@ pub(in crate::anova) fn fit_factorial_anova_with_model_and_subsets(
         ss_residual: ss_resid,
         df_residual: df_resid,
         ms_residual: ms_resid,
+        error_strata: Vec::new(),
         ss_total,
         df_total: (n_obs - 1) as f64,
         total_n: n_obs,
@@ -378,6 +379,7 @@ pub(in crate::anova) fn build_factorial_term(
             ms: 0.0,
             f_statistic: None,
             p_value: None,
+            den_df: None,
             partial_eta_squared: None,
             eta_squared: None,
         });
@@ -397,6 +399,7 @@ pub(in crate::anova) fn build_factorial_term(
         ms,
         f_statistic: Some(f_val),
         p_value: None,
+        den_df: None,
         partial_eta_squared: Some(if ss + ss_resid > 0.0 { ss / (ss + ss_resid) } else { 0.0 }),
         eta_squared: Some(if ss_total > 0.0 { ss / ss_total } else { 0.0 }),
     })

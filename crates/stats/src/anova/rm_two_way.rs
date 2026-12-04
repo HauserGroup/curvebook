@@ -322,6 +322,7 @@ pub(in crate::anova) fn fit_rm_two_way_anova_with_posthoc(
                 ms,
                 f_statistic: Some(f),
                 p_value: Some(p),
+                den_df: Some(e_df),
                 partial_eta_squared: Some(if ss + e_ss > 0.0 { ss / (ss + e_ss) } else { 0.0 }),
                 eta_squared: Some(if ss_total > 0.0 { ss / ss_total } else { 0.0 }),
             })
@@ -335,6 +336,25 @@ pub(in crate::anova) fn fit_rm_two_way_anova_with_posthoc(
         terms.push(make_term(format!("{row_name} × {col_name}"), ss_ab, dfab, err_ab_ss, err_ab_df, term_sphs[2])?);
     }
 
+    let make_stratum = |name: String, ss: f64, df: f64| crate::anova::results::FactorialErrorStratum { name, ss, df, ms: ss / df.max(1.0) };
+    let error_strata = match rm_design {
+        RepeatedMeasuresDesign::ColumnFactorMatched => vec![
+            make_stratum(format!("Subjects ({row_name})"), err_a_ss, err_a_df),
+            make_stratum(format!("Residual ({col_name} × Subjects)"), err_b_ss, err_b_df),
+        ],
+        RepeatedMeasuresDesign::RowFactorMatched => vec![
+            make_stratum(format!("Subjects ({col_name})"), err_b_ss, err_b_df),
+            make_stratum(format!("Residual ({row_name} × Subjects)"), err_a_ss, err_a_df),
+        ],
+        RepeatedMeasuresDesign::BothFactorsMatched => vec![
+            make_stratum(String::from("Subjects"), ss_s, sf - 1.0),
+            make_stratum(format!("{row_name} × Subjects"), err_a_ss, err_a_df),
+            make_stratum(format!("{col_name} × Subjects"), err_b_ss, err_b_df),
+            make_stratum(format!("Residual ({row_name} × {col_name} × Subjects)"), err_ab_ss, err_ab_df),
+        ],
+        RepeatedMeasuresDesign::None => Vec::new(),
+    };
+
     let df_resid = err_ab_df;
     let ms_resid = err_ab_ss / df_resid.max(1.0);
     let anova = FactorialAnovaResult {
@@ -342,6 +362,7 @@ pub(in crate::anova) fn fit_rm_two_way_anova_with_posthoc(
         ss_residual: err_ab_ss,
         df_residual: df_resid,
         ms_residual: ms_resid,
+        error_strata,
         ss_total,
         df_total: (total_n - 1) as f64,
         total_n,
@@ -673,12 +694,32 @@ pub(in crate::anova) fn fit_rm_two_way_split_plot_with_posthoc(
                 ms,
                 f_statistic: Some(f),
                 p_value: Some(p),
+                den_df: Some(e_df),
                 partial_eta_squared: Some(if ss + e_ss > 0.0 { ss / (ss + e_ss) } else { 0.0 }),
                 eta_squared: Some(if ss_total > 0.0 { ss / ss_total } else { 0.0 }),
             })
         };
 
     let [row_name, col_name] = factor_names;
+    let make_stratum = |name: String, ss: f64, df: f64| crate::anova::results::FactorialErrorStratum {
+        name,
+        ss,
+        df,
+        ms: ss / df.max(1.0),
+    };
+    let error_strata = match rm_design {
+        RepeatedMeasuresDesign::ColumnFactorMatched => vec![
+            make_stratum(format!("Subjects ({row_name})"), ss_subj, df_subj),
+            make_stratum(format!("Residual ({col_name} × Subjects)"), err_w_ss, err_w_df),
+        ],
+        RepeatedMeasuresDesign::RowFactorMatched => vec![
+            make_stratum(format!("Subjects ({col_name})"), ss_subj, df_subj),
+            make_stratum(format!("Residual ({row_name} × Subjects)"), err_w_ss, err_w_df),
+        ],
+        RepeatedMeasuresDesign::BothFactorsMatched | RepeatedMeasuresDesign::None => {
+            vec![make_stratum(String::from("Residual"), err_w_ss, err_w_df)]
+        }
+    };
     let (mut terms, sphericities, term_error_dfs) = if rm_design == RepeatedMeasuresDesign::ColumnFactorMatched {
         (
             vec![
@@ -710,6 +751,7 @@ pub(in crate::anova) fn fit_rm_two_way_split_plot_with_posthoc(
         ss_residual: err_w_ss,
         df_residual: err_w_df,
         ms_residual: ms_err_w,
+        error_strata,
         ss_total,
         df_total: (stats.total_n - 1) as f64,
         total_n: stats.total_n,
@@ -986,6 +1028,7 @@ pub(in crate::anova) fn fit_rm_three_way_anova_with_posthoc(
             ms,
             f_statistic: Some(f_val),
             p_value: Some(p_val),
+            den_df: Some(e_df),
             partial_eta_squared: Some(if ss_eff + e_ss > 0.0 { ss_eff / (ss_eff + e_ss) } else { 0.0 }),
             eta_squared: Some(if ss_total > 0.0 { ss_eff / ss_total } else { 0.0 }),
         });
@@ -1016,6 +1059,7 @@ pub(in crate::anova) fn fit_rm_three_way_anova_with_posthoc(
         ss_residual: ss_resid,
         df_residual: df_resid,
         ms_residual: ms_resid,
+        error_strata: Vec::new(),
         ss_total,
         df_total: (total_n - 1) as f64,
         total_n,

@@ -58,8 +58,13 @@ const AR1_DEFAULT_MAX_ITERS: usize = 80;
 /// `AIC = -2 * ell_REML_full + 2 * k_total` and `BIC = -2 * ell_REML_full + ln(N - p) * k_total`
 /// are directly comparable across covariance structures fitted to the same fixed effects
 /// (`k_total = p_eff + n_cov_params`).
+/// Restore the Gaussian `-0.5 * (N - p) * ln(2*pi)` constant onto CurveBook's constant-omitted REML log-likelihood.
+pub(in crate::anova) fn reml_full_log_lik(reml_log_lik: f64, n_minus_p: f64) -> f64 {
+    reml_log_lik - 0.5 * n_minus_p * std::f64::consts::TAU.ln()
+}
+
 pub(in crate::anova) fn reml_aic_bic(reml_log_lik: f64, n_minus_p: f64, p_eff: usize, n_cov_params: usize) -> (f64, f64) {
-    let ll_full = reml_log_lik - 0.5 * n_minus_p * std::f64::consts::TAU.ln();
+    let ll_full = reml_full_log_lik(reml_log_lik, n_minus_p);
     let k_total = (p_eff + n_cov_params) as f64;
     let aic = -2.0 * ll_full + 2.0 * k_total;
     let bic = -2.0 * ll_full + n_minus_p.max(1.0).ln() * k_total;
@@ -475,6 +480,7 @@ pub(in crate::anova) fn build_wald_term(term_name: &str, qf: f64, f_val: f64, nu
         ms,
         f_statistic: Some(f_clean),
         p_value: Some(p_val),
+        den_df: Some(nu),
         partial_eta_squared: part_eta,
         eta_squared: None,
     })
@@ -680,6 +686,7 @@ fn unestimable_wald_term(name: &str) -> FactorialAnovaTerm {
         ms: 0.0,
         f_statistic: None,
         p_value: None,
+        den_df: None,
         partial_eta_squared: None,
         eta_squared: None,
     }

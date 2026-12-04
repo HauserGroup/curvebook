@@ -32,7 +32,7 @@ use crate::anova::posthoc::{
 };
 use crate::anova::reml::{
     RemlContrastCore, cluster_ids_to_g_matrix, fit_ar1_rm_reml_with_options_and_core, fit_multi_vc_reml_with_policy_and_core,
-    fit_random_intercept_reml_with_policy_and_core,
+    fit_random_intercept_reml_with_policy_and_core, reml_full_log_lik,
 };
 use crate::anova::reml_unstructured::fit_unstructured_rm_reml_with_method_and_core;
 use crate::anova::results::{FactorialAnovaTerm, OneWayAnovaResult, UnstructuredFallbackReason, VarianceHomogeneityResult};
@@ -449,6 +449,16 @@ pub(in crate::anova) fn emit_random_intercept_reml(
     emit_random_intercept_reml_with_policy(out, x_mat, y_vec, cluster_ids, term_slices, df_method, RemlZeroVariancePolicy::BoundAtZero, p_fmt, alpha)
 }
 
+fn push_reml_log_lik_scalars(out: &mut ResultSheet, reml_log_lik: f64, n_minus_p: f64) -> f64 {
+    let ll_full = reml_full_log_lik(reml_log_lik, n_minus_p);
+    push_scalar(out, "REML log-likelihood", None, reml_log_lik);
+    push_scalar(out, "REML log-likelihood (constant omitted)", None, reml_log_lik);
+    push_scalar(out, "REML log-likelihood (full)", None, ll_full);
+    ll_full
+}
+
+const REML_LL_CONVENTION_NOTE: &str = "REML AIC and BIC use the full Gaussian REML log-likelihood ll_full = ll_omitted - 0.5*(N - p)*ln(2*pi) (AIC = -2*ll_full + 2*k_total; nlme::lme additionally includes +0.5*ln|X^T X|).";
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::anova) fn emit_random_intercept_reml_with_policy(
     out: &mut ResultSheet,
@@ -465,7 +475,7 @@ pub(in crate::anova) fn emit_random_intercept_reml_with_policy(
     push_scalar(out, "REML sigma^2 (subject)", None, reml.sigma2_random);
     push_scalar(out, "REML sigma^2 (residual)", None, reml.sigma2_error);
     push_scalar(out, "REML ICC", None, reml.icc);
-    push_scalar(out, "REML log-likelihood", None, reml.reml_log_lik);
+    let ll_full = push_reml_log_lik_scalars(out, reml.reml_log_lik, core.n_minus_p);
     push_scalar(out, "REML AIC", None, reml.aic);
     push_scalar(out, "REML BIC", None, reml.bic);
     push_reml_df_scalars(out, &reml.fixed_terms, &reml.satterthwaite_df, &reml.kenward_roger_df);
@@ -482,7 +492,11 @@ pub(in crate::anova) fn emit_random_intercept_reml_with_policy(
                 p_cell_at_alpha(reml.lrt_random_p, p_fmt, alpha),
             ],
         )
-        .row("Residual", [text_cell("Residual"), num_cell(reml.sigma2_error), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty]);
+        .row("Residual", [text_cell("Residual"), num_cell(reml.sigma2_error), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty])
+        .footnote(format!(
+            "REML log-likelihood (full) = {ll_full:.4} (constant-omitted = {:.4}); AIC = {:.4}, BIC = {:.4}. {REML_LL_CONVENTION_NOTE}",
+            reml.reml_log_lik, reml.aic, reml.bic
+        ));
     if !reml.converged {
         vc_tab.push_footnote(
             "Warning: random-intercept REML optimization hit the upper variance-ratio boundary or did not converge to an interior optimum.",
@@ -560,7 +574,7 @@ pub(in crate::anova) fn emit_multi_vc_rm_reml_with_policy(
     }
     push_scalar(out, "REML sigma^2 (residual)", None, mres.sigma2_error);
     push_scalar(out, "REML ICC", None, icc_subj);
-    push_scalar(out, "REML log-likelihood", None, mres.reml_log_lik);
+    let ll_full = push_reml_log_lik_scalars(out, mres.reml_log_lik, core.n_minus_p);
     push_scalar(out, "REML AIC", None, mres.aic);
     push_scalar(out, "REML BIC", None, mres.bic);
     push_reml_df_scalars(out, &mres.fixed_terms, &mres.satterthwaite_df, &mres.kenward_roger_df);
@@ -576,6 +590,10 @@ pub(in crate::anova) fn emit_multi_vc_rm_reml_with_policy(
         "Residual",
         [text_cell("Residual"), num_cell(mres.sigma2_error), num_cell(mres.sigma2_error.sqrt()), num_cell(100.0 * frac_of_tot(mres.sigma2_error))],
     );
+    vc_tab.push_footnote(format!(
+        "REML log-likelihood (full) = {ll_full:.4} (constant-omitted = {:.4}); AIC = {:.4}, BIC = {:.4}. {REML_LL_CONVENTION_NOTE}",
+        mres.reml_log_lik, mres.aic, mres.bic
+    ));
     if !mres.converged {
         vc_tab.push_footnote(
             "Warning: multi-variance-component REML optimization did not converge within the iteration budget; variance-component and df estimates may be approximate.",
@@ -653,7 +671,7 @@ pub(in crate::anova) fn emit_unstructured_rm_reml(
 ) -> Result<(Vec<FactorialAnovaTerm>, f64, f64, RemlContrastCore), StatsError> {
     let (ures, core) = fit_unstructured_rm_reml_with_method_and_core(x_mat, y_vec, cluster_ids, tp_ids, tp_labels, term_slices, df_method)?;
     push_scalar(out, "REML mean diagonal variance", None, ures.mean_diagonal_variance);
-    push_scalar(out, "REML log-likelihood", None, ures.reml_log_lik);
+    let ll_full = push_reml_log_lik_scalars(out, ures.reml_log_lik, core.n_minus_p);
     push_scalar(out, "REML AIC", None, ures.aic);
     push_scalar(out, "REML BIC", None, ures.bic);
     push_reml_df_scalars(out, &ures.fixed_terms, &ures.satterthwaite_df, &ures.kenward_roger_df);
@@ -665,7 +683,10 @@ pub(in crate::anova) fn emit_unstructured_rm_reml(
         }
     }
 
-    let mut footnotes = Vec::new();
+    let mut footnotes = vec![format!(
+        "REML log-likelihood (full) = {ll_full:.4} (constant-omitted = {:.4}); AIC = {:.4}, BIC = {:.4}. {REML_LL_CONVENTION_NOTE}",
+        ures.reml_log_lik, ures.aic, ures.bic
+    )];
     if !dropped_labels.is_empty() {
         footnotes.push(format!("Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
     }
@@ -732,7 +753,7 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
     if ares.rho_sign_unidentifiable {
         push_scalar(out, "REML rho^2 (AR1 even-lag)", None, ares.rho * ares.rho);
     }
-    push_scalar(out, "REML log-likelihood", None, ares.reml_log_lik);
+    let ll_full = push_reml_log_lik_scalars(out, ares.reml_log_lik, core.n_minus_p);
     push_scalar(out, "REML AIC", None, ares.aic);
     push_scalar(out, "REML BIC", None, ares.bic);
     push_reml_df_scalars(out, &ares.fixed_terms, &ares.satterthwaite_df, &ares.kenward_roger_df);
@@ -744,7 +765,7 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
         }
     }
 
-    let mut footnotes = Vec::new();
+    let mut footnotes = vec![String::from(REML_LL_CONVENTION_NOTE)];
     if !dropped_labels.is_empty() {
         footnotes.push(format!("Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
     }
@@ -776,7 +797,8 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
         param_tab.push_row("Even-lag correlation (rho^2)", [text_cell("Even-lag correlation (rho^2)"), num_cell(ares.rho * ares.rho)]);
     }
     param_tab
-        .push_row("REML log-likelihood", [text_cell("REML log-likelihood"), num_cell(ares.reml_log_lik)])
+        .push_row("REML log-likelihood (constant omitted)", [text_cell("REML log-likelihood (constant omitted)"), num_cell(ares.reml_log_lik)])
+        .push_row("REML log-likelihood (full)", [text_cell("REML log-likelihood (full)"), num_cell(ll_full)])
         .push_row("AIC (REML)", [text_cell("AIC (REML)"), num_cell(ares.aic)])
         .push_row("BIC (REML)", [text_cell("BIC (REML)"), num_cell(ares.bic)]);
     let param_tab = param_tab.footnotes(footnotes.clone()).build();

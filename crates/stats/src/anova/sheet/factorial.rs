@@ -83,34 +83,68 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
     }
     push_scalar(&mut out, "MS residual", None, result.ms_residual);
 
-    let mut headers = vec![String::from("SS"), String::from("df"), String::from("MS"), String::from("F"), String::from("P value")];
-    if fac_spec.compute_effect_sizes {
-        headers.extend([String::from("Partial eta squared"), String::from("Eta squared")]);
-    }
     let tab_title = if fac_spec.three_way { "Three-way ANOVA" } else { "Factorial ANOVA" };
-    let mut main_tab = TabBuilder::new("factorial-anova", tab_title, ResultTabKind::AnovaTable).headers(headers);
-    for t in &result.terms {
-        let mut r = vec![
-            num_cell(t.ss),
-            num_cell(t.df),
-            num_cell(t.ms),
-            opt_num_cell(t.f_statistic),
-            t.p_value.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, confidence.alpha())),
-        ];
-        if fac_spec.compute_effect_sizes {
-            r.push(opt_num_cell(t.partial_eta_squared));
-            r.push(opt_num_cell(t.eta_squared));
+    let is_reml_table = matches!(post_hoc, FactorialPostHocContext::Reml(_));
+    let mut main_tab = if is_reml_table {
+        let mut tab = TabBuilder::new("factorial-anova", tab_title, ResultTabKind::AnovaTable).headers(["Num df", "Den df", "F", "P value"]);
+        for t in &result.terms {
+            tab.push_row(
+                t.name.clone(),
+                [
+                    num_cell(t.df),
+                    opt_num_cell(t.den_df),
+                    opt_num_cell(t.f_statistic),
+                    t.p_value.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, confidence.alpha())),
+                ],
+            );
         }
-        main_tab.push_row(t.name.clone(), r);
-    }
-    let mut r_res =
-        vec![num_cell(result.ss_residual), num_cell(result.df_residual), num_cell(result.ms_residual), ResultCell::Empty, ResultCell::Empty];
-    let mut r_tot = vec![num_cell(result.ss_total), num_cell(result.df_total), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty];
-    if fac_spec.compute_effect_sizes {
-        r_res.extend([ResultCell::Empty, ResultCell::Empty]);
-        r_tot.extend([ResultCell::Empty, ResultCell::Empty]);
-    }
-    main_tab.push_row("Residual", r_res).push_row("Total", r_tot);
+        tab.push_footnote(
+            "Mixed-effects REML fixed-effects table reports Wald F statistics with per-term Kenward-Roger or Satterthwaite denominator degrees of freedom so each P value equals F(Num df, Den df).",
+        );
+        tab
+    } else {
+        let mut headers = vec![String::from("SS"), String::from("df"), String::from("MS"), String::from("F"), String::from("P value")];
+        if fac_spec.compute_effect_sizes {
+            headers.extend([String::from("Partial eta squared"), String::from("Eta squared")]);
+        }
+        let mut tab = TabBuilder::new("factorial-anova", tab_title, ResultTabKind::AnovaTable).headers(headers);
+        for t in &result.terms {
+            let mut r = vec![
+                num_cell(t.ss),
+                num_cell(t.df),
+                num_cell(t.ms),
+                opt_num_cell(t.f_statistic),
+                t.p_value.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, confidence.alpha())),
+            ];
+            if fac_spec.compute_effect_sizes {
+                r.push(opt_num_cell(t.partial_eta_squared));
+                r.push(opt_num_cell(t.eta_squared));
+            }
+            tab.push_row(t.name.clone(), r);
+        }
+        if result.error_strata.is_empty() {
+            let mut r_res =
+                vec![num_cell(result.ss_residual), num_cell(result.df_residual), num_cell(result.ms_residual), ResultCell::Empty, ResultCell::Empty];
+            if fac_spec.compute_effect_sizes {
+                r_res.extend([ResultCell::Empty, ResultCell::Empty]);
+            }
+            tab.push_row("Residual", r_res);
+        } else {
+            for stratum in &result.error_strata {
+                let mut r_s = vec![num_cell(stratum.ss), num_cell(stratum.df), num_cell(stratum.ms), ResultCell::Empty, ResultCell::Empty];
+                if fac_spec.compute_effect_sizes {
+                    r_s.extend([ResultCell::Empty, ResultCell::Empty]);
+                }
+                tab.push_row(stratum.name.clone(), r_s);
+            }
+        }
+        let mut r_tot = vec![num_cell(result.ss_total), num_cell(result.df_total), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty];
+        if fac_spec.compute_effect_sizes {
+            r_tot.extend([ResultCell::Empty, ResultCell::Empty]);
+        }
+        tab.push_row("Total", r_tot);
+        tab
+    };
     if let Some(note) = estimator_note {
         main_tab.push_footnote(note);
     }
@@ -203,7 +237,11 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
     out.checklist.push(checklist_item(
         "Cell balance & sums of squares",
         if result.unbalanced { ChecklistStatus::Info } else { ChecklistStatus::Pass },
-        Some(format!("Total N = {}, df_resid = {:.1}", result.total_n, result.df_residual)),
+        Some(if is_reml_table {
+            format!("Total N = {}", result.total_n)
+        } else {
+            format!("Total N = {}, df_resid = {:.1}", result.total_n, result.df_residual)
+        }),
         if result.unbalanced {
             match result.ss_type {
                 SumOfSquaresType::TypeIII => "Unbalanced cell sizes detected; Type III partial sums of squares (effect coding) used.",
@@ -883,6 +921,9 @@ pub(in crate::anova) fn run_grouped_factorial(
                     Some(estimator_desc.clone()),
                     format!("Fitted classical balanced three-way RM ANOVA with within-subject flags {:?} and {corr_lbl} sphericity.", rm_flags),
                 ));
+                let between_groups_count =
+                    (if !rm_flags[0] { 2 } else { 1 }) * (if !rm_flags[1] { 2 } else { 1 }) * (if !rm_flags[2] { active_rows.len() } else { 1 });
+                let matched_blocks = between_groups_count * active_subs.len();
                 let (accounting, ignored_non_numeric) = scan_grouped_rm_cell_accounting(
                     grouped,
                     &active_rows,
@@ -890,7 +931,7 @@ pub(in crate::anova) fn run_grouped_factorial(
                     &active_subs,
                     &selected_cols,
                     ObservationAccountingKind::ListwiseAnova,
-                    data.rows.len(),
+                    matched_blocks,
                 );
                 return Ok(GroupedFactorialOutcome {
                     result: rm3.anova,
@@ -1055,6 +1096,7 @@ pub(in crate::anova) fn run_grouped_factorial(
         }
 
         let include_interaction = fac_spec.max_interaction_order >= 2;
+        let matched_blocks = split_groups.as_ref().map_or(active_subs.len(), |grps| grps.iter().map(Vec::len).sum());
         let (rm_res, rm_post_hoc, obs) = if let Some(groups) = split_groups {
             let mut obs = Vec::new();
             for (g_pos, grp) in groups.iter().enumerate() {
@@ -1141,7 +1183,7 @@ pub(in crate::anova) fn run_grouped_factorial(
         let accounting = ObservationAccounting {
             ignored_non_numeric_cells: non_numeric_total,
             excluded_cells,
-            ..ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, data.rows.len())
+            ..ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, matched_blocks)
         };
         return Ok(GroupedFactorialOutcome {
             result: rm_res.anova,
@@ -1675,6 +1717,7 @@ pub(in crate::anova) fn run_rm_grouped_reml(
         ss_residual: sigma2_e * df_residual,
         df_residual,
         ms_residual: sigma2_e,
+        error_strata: Vec::new(),
         ss_total: ym.css,
         df_total: (n_obs - 1) as f64,
         total_n: n_obs,
