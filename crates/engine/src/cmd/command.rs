@@ -1040,6 +1040,18 @@ define_engine_commands!(
             effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
             enabled: helpers::has_multivar_sheet,
         },
+        TableSetDisplayDecimals => {
+            id: "table.setDisplayDecimals",
+            params: table::SetDisplayDecimalsParams,
+            exec: table::exec_set_display_decimals,
+            path_access: none,
+            label: "Set Display Decimals",
+            menu_path: "Data/Display Decimals",
+            summary: "Set fixed decimal places (or null for automatic) on one column, the XY X column, or all columns in a data table.",
+            beginner: "Persist per-column fixed decimal formatting in the project document and exported .pzfx/.prism files.",
+            effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
+            enabled: helpers::has_data_sheet,
+        },
         TableSimulateXy => {
             id: "table.simulateXy",
             params: table::SimulateXyParams,

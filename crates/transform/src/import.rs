@@ -512,13 +512,15 @@ fn parse_delimited_text(text: &str, delimiter: char, decimal_sep: char, parse_as
     Ok(parse_delimited_text_and_raw_with_blanks(text, delimiter, decimal_sep, parse_asterisk, false)?.0)
 }
 
+type ParsedGridWithRaw = (Vec<Vec<Cell>>, Vec<Vec<String>>);
+
 fn parse_delimited_text_and_raw_with_blanks(
     text: &str,
     delimiter: char,
     decimal_sep: char,
     parse_asterisk: bool,
     preserve_blank_lines: bool,
-) -> Result<(Vec<Vec<Cell>>, Vec<Vec<String>>), TransformError> {
+) -> Result<ParsedGridWithRaw, TransformError> {
     if decimal_sep != '.' && decimal_sep != ',' {
         return Err(TransformError::InvalidSpec { message: format!("unsupported decimal separator `{decimal_sep}` (expected '.' or ',')") });
     }
@@ -578,6 +580,18 @@ fn parse_delimited_text_and_raw_with_blanks(
     Ok((cell_rows, raw_text_rows))
 }
 
+fn slice_rows_window<T: Clone>(rows: &mut Vec<T>, r0: usize, r1: usize) {
+    if rows.is_empty() {
+        return;
+    }
+    if r0 >= rows.len() {
+        rows.clear();
+    } else {
+        let end = r1.min(rows.len() - 1);
+        *rows = rows.get(r0..=end).unwrap_or(&[]).to_vec();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_stage2_filter(
     mut grid: Vec<Vec<Cell>>,
@@ -593,30 +607,9 @@ fn apply_stage2_filter(
         if r0 > r1 {
             return Err(TransformError::InvalidSpec { message: format!("row_window start {r0} > end {r1}") });
         }
-        if r0 >= grid.len() {
-            grid.clear();
-            raw_text.clear();
-            row_headers.clear();
-        } else {
-            let end = r1.min(grid.len() - 1);
-            grid = grid[r0..=end].to_vec();
-            if !raw_text.is_empty() {
-                if r0 >= raw_text.len() {
-                    raw_text.clear();
-                } else {
-                    let raw_end = r1.min(raw_text.len() - 1);
-                    raw_text = raw_text[r0..=raw_end].to_vec();
-                }
-            }
-            if !row_headers.is_empty() {
-                if r0 >= row_headers.len() {
-                    row_headers.clear();
-                } else {
-                    let h_end = r1.min(row_headers.len() - 1);
-                    *row_headers = row_headers[r0..=h_end].to_vec();
-                }
-            }
-        }
+        slice_rows_window(&mut grid, r0, r1);
+        slice_rows_window(&mut raw_text, r0, r1);
+        slice_rows_window(row_headers, r0, r1);
     }
 
     if let Some((c0, c1)) = filter.col_window {
@@ -975,6 +968,7 @@ fn place_grid(
     }
 
     let track_origins = !target.plate_well_origins.is_empty();
+    let track_notes = mode == PlacementMode::Overwrite && !target.exclusion_notes.is_empty();
     let mut overwritten_coords = BTreeSet::new();
     let mut written_coords = Vec::new();
     let mut end_col_sub = (start_col, anchor.subcol);
@@ -995,7 +989,7 @@ fn place_grid(
             if let Some(slot) = target.archetype.data_cell_mut(coord) {
                 *slot = cell.clone();
                 written_coords.push(coord);
-                if track_origins {
+                if track_origins || track_notes {
                     overwritten_coords.insert(coord);
                 }
                 if (col, subcol) > end_col_sub {
@@ -1006,6 +1000,9 @@ fn place_grid(
     }
     if !overwritten_coords.is_empty() {
         target.plate_well_origins.retain(|o| !overwritten_coords.contains(&o.coord));
+        if track_notes {
+            target.exclusion_notes.retain(|n| !overwritten_coords.contains(&n.coord));
+        }
     }
 
     if let TableArchetype::MultipleVariables(mv) = &mut target.archetype {

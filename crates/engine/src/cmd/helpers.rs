@@ -514,13 +514,7 @@ pub(crate) fn clip_safe_title(raw: &str) -> String {
     clipped
 }
 
-fn apply_row_labels_in_span(
-    row_titles: &mut [String],
-    tab: &ResultTab,
-    start_row: usize,
-    new_rows: usize,
-    prev_rows: Option<(usize, usize)>,
-) {
+fn apply_row_labels_in_span(row_titles: &mut [String], tab: &ResultTab, start_row: usize, new_rows: usize, prev_rows: Option<(usize, usize)>) {
     let new_end = start_row.saturating_add(new_rows);
     for (r, slot) in row_titles.iter_mut().enumerate() {
         if r >= start_row && r < new_end {
@@ -585,10 +579,9 @@ pub(crate) fn apply_result_tab_metadata_to_region(
                 apply_col_header(idx, &mut var.title);
                 if idx >= start_col && idx < new_col_end {
                     let tab_col = idx - start_col;
-                    let col_has_text = tab
-                        .rows
-                        .iter()
-                        .any(|row| matches!(row.get(tab_col), Some(ResultCell::Text(_) | ResultCell::Boolean(_) | ResultCell::ConfidenceInterval { .. })));
+                    let col_has_text = tab.rows.iter().any(|row| {
+                        matches!(row.get(tab_col), Some(ResultCell::Text(_) | ResultCell::Boolean(_) | ResultCell::ConfidenceInterval { .. }))
+                    });
                     if col_has_text {
                         var.lock_role(VariableRole::Label);
                     }

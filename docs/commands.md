@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 122
+Registered commands: 123
 
 ## Project & Files (`project`)
 
@@ -335,7 +335,7 @@ Registered commands: 122
 - **Menu:** `File/Export/Table CSV`
 - **Summary:** Export a data or result sheet to CSV/TSV text and optionally write atomically to disk.
 - **Beginner note:** Save a data or result table as CSV or TSV without changing the project.
-- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `path` (string|null), `sheet_id*` (string)
+- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `sheet_id*` (string)
 
 ### `table.importCsv` — Import CSV / TSV
 
@@ -343,7 +343,7 @@ Registered commands: 122
 - **Menu:** `File/Import/CSV or TSV`
 - **Summary:** Import CSV or TSV data from a file path or inline text into a new or existing data table.
 - **Beginner note:** Create a new data table or populate an existing one from a CSV or TSV file.
-- **Parameters:** `anchor` (any), `archetype` (string|null), `csv` (string|null), `decimal_separator` (string|null), `delimiter` (string|null), `extract_preamble_info` (boolean|null), `filter` (any), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `link` (boolean|null), `mode` (string|null), `normalize_decimal` (boolean|null), `path` (string|null), `propagate_title_header` (boolean|null), `replace` (boolean|null), `replicates` (integer|null), `sheet_id` (string|null), `skip_contiguous_blanks` (boolean|null), `split_by_column` (integer|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `subcolumn_mode` (any), `title` (string|null), `transpose` (boolean|null)
+- **Parameters:** `anchor` (any), `archetype` (string|null), `convert_x_time_unit` (any), `csv` (string|null), `decimal_separator` (string|null), `delimiter` (string|null), `extract_preamble_info` (boolean|null), `filter` (any), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `link` (boolean|null), `mode` (string|null), `normalize_decimal` (boolean|null), `path` (string|null), `propagate_title_header` (boolean|null), `replace` (boolean|null), `replicates` (integer|null), `sheet_id` (string|null), `skip_contiguous_blanks` (boolean|null), `split_by_column` (integer|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `subcolumn_mode` (any), `title` (string|null), `transpose` (boolean|null)
 
 ### `table.importPlateMap` — Import Plate Map
 
@@ -465,6 +465,14 @@ Registered commands: 122
 - **Summary:** Apply a batch of cell edits or a 2D row/column block to a data table, then recalculate.
 - **Beginner note:** Update multiple cells in a data table at once from a list of edits or a 2D grid.
 - **Parameters:** `edits` (array|null), `rows` (array|null), `sheet_id*` (string), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null)
+
+### `table.setDisplayDecimals` — Set Display Decimals
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Data/Display Decimals`
+- **Summary:** Set fixed decimal places (or null for automatic) on one column, the XY X column, or all columns in a data table.
+- **Beginner note:** Persist per-column fixed decimal formatting in the project document and exported .pzfx/.prism files.
+- **Parameters:** `col` (integer|null), `decimals` (integer|null), `sheet_id*` (string), `x_column` (boolean|null)
 
 ### `table.setGroupTitles` — Set Group Column Titles
 
@@ -596,7 +604,7 @@ Registered commands: 122
 - **Menu:** `File/Export/Results (CSV)`
 - **Summary:** Export a specific tab or tidy combined CSV representation of a result sheet and optionally save it atomically.
 - **Beginner note:** Exports result tables to CSV/TSV text with configurable delimiter and decimal separator.
-- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `path` (string|null), `sheet_id*` (string), `tab_id` (string|null), `tab_index` (integer|null)
+- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `sheet_id*` (string), `tab_id` (string|null), `tab_index` (integer|null)
 
 ### `analysis.exportJson` — Export Results (JSON)
 

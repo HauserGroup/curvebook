@@ -1550,6 +1550,7 @@ pub(crate) fn clear_failed_result_sheet(target: &mut ResultSheet, code: ErrorCod
     target.scalars.clear();
     target.pairwise_comparisons.clear();
     target.fitted_curves.clear();
+    target.bootstrap_distributions.clear();
     target.eliminated_outliers.clear();
     target.checklist.clear();
     target.cell_details.clear();
@@ -1622,19 +1623,26 @@ pub(crate) fn resolve_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, source_
     analysis.source_sheet_id.as_ref().and_then(|src| walk_origin_info_sheet_id(doc, src))
 }
 
-pub(crate) fn validate_info_constant_hooks(doc: &ProjectDocument, analysis: &AnalysisSpec, primary_info_id: Option<&SheetId>) -> Result<(), String> {
+pub(crate) fn validate_info_constant_hooks(
+    doc: &ProjectDocument,
+    analysis: &AnalysisSpec,
+    primary_info_id: Option<&SheetId>,
+) -> Result<(), (ErrorCode, String)> {
     for hook in analysis.kind.hooked_sources() {
         if let HookSource::InfoConstant { info_sheet_id, constant_name } = hook {
             let target_id = info_sheet_id.as_ref().or(primary_info_id);
             match target_id {
                 None => {
-                    return Err(format!(
-                        "info constant hook `{constant_name}` requires a bound Info sheet on source sheet `{}`",
-                        analysis.source_sheet_id.as_ref().map_or("<none>", SheetId::as_str)
+                    return Err((
+                        ErrorCode::BadInput,
+                        format!(
+                            "info constant hook `{constant_name}` requires a bound Info sheet on source sheet `{}`",
+                            analysis.source_sheet_id.as_ref().map_or("<none>", SheetId::as_str)
+                        ),
                     ));
                 }
                 Some(iid) if doc.info_sheet(iid).is_none() => {
-                    return Err(format!("referenced Info sheet `{iid}` for constant `{constant_name}` was not found"));
+                    return Err((ErrorCode::NotFound, format!("referenced Info sheet `{iid}` for constant `{constant_name}` was not found")));
                 }
                 _ => {}
             }
@@ -1740,14 +1748,14 @@ fn recompute_result_sheet(
     }
 
     check_recalc_cancelled(cancelled)?;
-    let output: Result<ResultSheet, String> = match desc.recompute_strategy {
+    let output: Result<ResultSheet, (ErrorCode, String)> = match desc.recompute_strategy {
         AnalysisRecomputeStrategy::PreserveSnapshot => {
             return Ok(RecomputeOutcome::Unchanged);
         }
         AnalysisRecomputeStrategy::Transform => {
             let primary_info_id = resolve_origin_info_sheet_id(doc, &source_ds, &existing.analysis);
-            if let Err(message) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
-                Err(message)
+            if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
+                Err(err)
             } else {
                 let info_opt = primary_info_id.and_then(|id| doc.info_sheet(id));
                 let has_explicit_info_hook =
@@ -1764,14 +1772,17 @@ fn recompute_result_sheet(
                 match execute_analysis_transform_cancellable(&source_ds, &existing.analysis, &ctx, cancelled) {
                     Ok(rs) => Ok(rs),
                     Err(TransformError::Cancelled) => return Err(EngineError::from(TransformError::Cancelled)),
-                    Err(err) => Err(err.to_string()),
+                    Err(err) => {
+                        let mapped = EngineError::from(err);
+                        Err((mapped.code, mapped.message))
+                    }
                 }
             }
         }
         AnalysisRecomputeStrategy::Fit => {
             let primary_info_id = resolve_origin_info_sheet_id(doc, &source_ds, &existing.analysis);
-            if let Err(message) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
-                Err(message)
+            if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
+                Err(err)
             } else {
                 let has_explicit_info_hook =
                     existing.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: Some(_), .. }));
@@ -1782,23 +1793,29 @@ fn recompute_result_sheet(
                     primary_info_sheet_id: primary_info_id,
                     visited_sheets: HashSet::new(),
                 };
-                curvebook_fit::execute_analysis(&existing.analysis, &source_ds, &hooks).map_err(|err| err.to_string())
+                curvebook_fit::execute_analysis(&existing.analysis, &source_ds, &hooks).map_err(|err| {
+                    let mapped = EngineError::from(err);
+                    (mapped.code, mapped.message)
+                })
             }
         }
         AnalysisRecomputeStrategy::PowerWithInfoHooks => {
             if let AnalysisKind::PowerAnalysis(p_spec) = &existing.analysis.kind {
                 resolve_power_analysis_with_info_hooks(doc, &source_ds, &existing, p_spec)
             } else {
-                Err(format!("descriptor strategy mismatch: `{}` expected PowerAnalysis", desc.slug))
+                Err((ErrorCode::InternalError, format!("descriptor strategy mismatch: `{}` expected PowerAnalysis", desc.slug)))
             }
         }
         AnalysisRecomputeStrategy::Stats => {
             if !existing.analysis.kind.is_compatible_with(source_ds.kind()) {
-                Err(format!(
-                    "analysis `{}` is incompatible with {} table `{}`",
-                    existing.analysis.effective_title(),
-                    source_ds.kind().label(),
-                    source_ds.id
+                Err((
+                    ErrorCode::BadInput,
+                    format!(
+                        "analysis `{}` is incompatible with {} table `{}`",
+                        existing.analysis.effective_title(),
+                        source_ds.kind().label(),
+                        source_ds.id
+                    ),
                 ))
             } else {
                 match curvebook_stats::run_analysis_cancellable(&source_ds, &existing.analysis, cancelled) {
@@ -1806,7 +1823,10 @@ fn recompute_result_sheet(
                     Err(curvebook_stats::CancellableStatsError::Cancelled) => {
                         return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
                     }
-                    Err(curvebook_stats::CancellableStatsError::Stats(err)) => Err(err.to_string()),
+                    Err(curvebook_stats::CancellableStatsError::Stats(err)) => {
+                        let mapped = EngineError::from(err);
+                        Err((mapped.code, mapped.message))
+                    }
                 }
             }
         }
@@ -1814,7 +1834,7 @@ fn recompute_result_sheet(
             match crate::monte_carlo::execute_monte_carlo_analysis(doc, &existing, &source_ds, cancelled) {
                 Ok(rs) => Ok(rs),
                 Err(crate::monte_carlo::MonteCarloExecError::Cancelled(err)) => return Err(err),
-                Err(crate::monte_carlo::MonteCarloExecError::Domain(msg)) => Err(msg),
+                Err(crate::monte_carlo::MonteCarloExecError::Domain(msg)) => Err((ErrorCode::SolverFailed, msg)),
             }
         }
     };
@@ -1837,9 +1857,11 @@ fn recompute_result_sheet(
                 computed.scalars.clear();
                 computed.pairwise_comparisons.clear();
                 computed.fitted_curves.clear();
+                computed.bootstrap_distributions.clear();
                 computed.analyzable_data = None;
                 computed.eliminated_outliers.clear();
                 computed.observation_accounting = None;
+                let message = augment_xy_non_numeric_x_error(&source_ds, code, message);
                 computed.status = ResultStatus::Failed { code, message: message.clone() };
                 if validate_result_sheet_finite(&computed, &existing.id).is_ok() {
                     *target = computed;
@@ -1879,10 +1901,48 @@ fn recompute_result_sheet(
             *target = computed;
             Ok(RecomputeOutcome::Updated)
         }
-        Err(message) => {
-            clear_failed_result_sheet(target, ErrorCode::SolverFailed, message);
+        Err((code, message)) => {
+            let message = augment_xy_non_numeric_x_error(&source_ds, code, message);
+            clear_failed_result_sheet(target, code, message);
             Ok(RecomputeOutcome::Failed)
         }
+    }
+}
+
+fn count_non_numeric_xy_x_cells(ds: &DataSheet) -> usize {
+    let TableArchetype::Xy(xy) = &ds.archetype else {
+        return 0;
+    };
+    xy.x_cells
+        .iter()
+        .filter(|row| {
+            row.iter().any(|cell| {
+                !cell.excluded
+                    && match &cell.value {
+                        curvebook_doc::CellValue::Text(s) => !s.trim().is_empty(),
+                        _ => false,
+                    }
+            })
+        })
+        .count()
+}
+
+fn augment_xy_non_numeric_x_error(ds: &DataSheet, code: ErrorCode, message: String) -> String {
+    if !matches!(ds.archetype, TableArchetype::Xy(_)) || message.contains("X must be numeric") {
+        return message;
+    }
+    let non_numeric_x = count_non_numeric_xy_x_cells(ds);
+    if non_numeric_x == 0 {
+        return message;
+    }
+    if code == ErrorCode::InsufficientData
+        || message.contains("requires at least")
+        || message.contains("zero active")
+        || message.contains("fewer than")
+    {
+        format!("{message} ({non_numeric_x} non-numeric X cell(s) ignored; X must be numeric)")
+    } else {
+        message
     }
 }
 
@@ -1924,29 +1984,31 @@ fn resolve_power_analysis_with_info_hooks(
     source_ds: &DataSheet,
     existing: &ResultSheet,
     base: &curvebook_doc::PowerAnalysisSpec,
-) -> Result<ResultSheet, String> {
+) -> Result<ResultSheet, (ErrorCode, String)> {
     let mut patched = base.clone();
     let info_opt = match base.info_sheet_id.as_ref() {
-        Some(id) => Some(doc.info_sheet(id).ok_or_else(|| format!("referenced Info sheet `{id}` not found"))?),
+        Some(id) => Some(doc.info_sheet(id).ok_or_else(|| (ErrorCode::NotFound, format!("referenced Info sheet `{id}` not found")))?),
         None => None,
     };
     if let Some(info) = info_opt {
-        if let Some((name, alpha)) = lookup_power_info_constant_f64(info, &["Alpha", "alpha"])? {
+        if let Some((name, alpha)) = lookup_power_info_constant_f64(info, &["Alpha", "alpha"]).map_err(|msg| (ErrorCode::BadInput, msg))? {
             if !(alpha > 0.0 && alpha < 1.0) {
-                return Err(format!("hooked Info constant `{name}` ({alpha}) must lie strictly in (0, 1)"));
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({alpha}) must lie strictly in (0, 1)")));
             }
             patched.alpha = alpha;
         }
         if patched.solve_target != curvebook_doc::PowerSolveTarget::Power
-            && let Some((name, target_power)) = lookup_power_info_constant_f64(info, &["Target Power", "target_power", "Target power"])?
+            && let Some((name, target_power)) =
+                lookup_power_info_constant_f64(info, &["Target Power", "target_power", "Target power"]).map_err(|msg| (ErrorCode::BadInput, msg))?
         {
             if !(target_power > 0.0 && target_power < 1.0) {
-                return Err(format!("hooked Info constant `{name}` ({target_power}) must lie strictly in (0, 1)"));
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({target_power}) must lie strictly in (0, 1)")));
             }
             patched.target_power = Some(target_power);
         }
         if patched.solve_target != curvebook_doc::PowerSolveTarget::DetectableEffect
-            && let Some((_, eff)) = lookup_power_info_constant_f64(info, &["Effect Size", "effect_size", "Effect size"])?
+            && let Some((_, eff)) =
+                lookup_power_info_constant_f64(info, &["Effect Size", "effect_size", "Effect size"]).map_err(|msg| (ErrorCode::BadInput, msg))?
         {
             let matches_rich_baseline = match &base.effect {
                 curvebook_doc::PowerEffectSpec::Standardized(_) | curvebook_doc::PowerEffectSpec::Unspecified => false,
@@ -1959,45 +2021,58 @@ fn resolve_power_analysis_with_info_hooks(
             }
         }
         if patched.solve_target != curvebook_doc::PowerSolveTarget::SampleSize {
-            if let Some((name, n1)) = lookup_power_info_constant_f64(info, &["N per group", "sample_size", "n1"])? {
+            if let Some((name, n1)) =
+                lookup_power_info_constant_f64(info, &["N per group", "sample_size", "n1"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+            {
                 if n1 <= 0.0 {
-                    return Err(format!("hooked Info constant `{name}` ({n1}) must be strictly positive"));
+                    return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({n1}) must be strictly positive")));
                 }
                 if base.sample_size.is_none_or(|prev| (n1 - prev).abs() > 1e-12 * prev.abs().max(1.0)) {
                     patched.sample_size = Some(n1);
                 }
             }
-            if let Some((name, n2)) = lookup_power_info_constant_f64(info, &["N group 2", "sample_size_group2", "n2"])? {
+            if let Some((name, n2)) =
+                lookup_power_info_constant_f64(info, &["N group 2", "sample_size_group2", "n2"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+            {
                 if n2 <= 0.0 {
-                    return Err(format!("hooked Info constant `{name}` ({n2}) must be strictly positive"));
+                    return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({n2}) must be strictly positive")));
                 }
                 if base.sample_size_group2.is_none_or(|prev| (n2 - prev).abs() > 1e-12 * prev.abs().max(1.0)) {
                     patched.sample_size_group2 = Some(n2);
                 }
             }
-            if let Some((name, events)) = lookup_power_info_constant_f64(info, &["Target Events", "target_events", "Events"])? {
+            if let Some((name, events)) =
+                lookup_power_info_constant_f64(info, &["Target Events", "target_events", "Events"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+            {
                 if events <= 0.0 {
-                    return Err(format!("hooked Info constant `{name}` ({events}) must be strictly positive"));
+                    return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({events}) must be strictly positive")));
                 }
                 patched.target_events = Some(events);
             }
         }
-        if let Some((name, p1)) = lookup_power_info_constant_f64(info, &["Event Prob Group 1", "event_prob_group1"])? {
+        if let Some((name, p1)) =
+            lookup_power_info_constant_f64(info, &["Event Prob Group 1", "event_prob_group1"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+        {
             if !(p1 > 0.0 && p1 <= 1.0) {
-                return Err(format!("hooked Info constant `{name}` ({p1}) must lie in (0, 1]"));
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({p1}) must lie in (0, 1]")));
             }
             patched.event_prob_group1 = Some(p1);
         }
-        if let Some((name, p2)) = lookup_power_info_constant_f64(info, &["Event Prob Group 2", "event_prob_group2"])? {
+        if let Some((name, p2)) =
+            lookup_power_info_constant_f64(info, &["Event Prob Group 2", "event_prob_group2"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+        {
             if !(p2 > 0.0 && p2 <= 1.0) {
-                return Err(format!("hooked Info constant `{name}` ({p2}) must lie in (0, 1]"));
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({p2}) must lie in (0, 1]")));
             }
             patched.event_prob_group2 = Some(p2);
         }
     }
     let mut patched_spec = existing.analysis.clone();
     patched_spec.kind = AnalysisKind::PowerAnalysis(patched);
-    curvebook_stats::run_analysis(source_ds, &patched_spec).map_err(|err| err.to_string())
+    curvebook_stats::run_analysis(source_ds, &patched_spec).map_err(|err| {
+        let mapped = EngineError::from(err);
+        (mapped.code, mapped.message)
+    })
 }
 
 fn validate_result_sheet_finite(res: &ResultSheet, sheet_id: &SheetId) -> Result<(), String> {

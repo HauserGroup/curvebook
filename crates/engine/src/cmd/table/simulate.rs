@@ -256,7 +256,7 @@ fn subject_ids_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema 
 fn randomize_scheme_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "anyOf": [
-            { "type": "string", "enum": ["complete_balanced", "permuted_block"] },
+            { "type": "string", "enum": ["complete_balanced", "complete_balanced_unbiased", "permuted_block"] },
             { "type": "null" }
         ]
     })
@@ -340,6 +340,7 @@ pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams)
     let scheme_key: String = norm_scheme.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
     let scheme = match scheme_key.as_str() {
         "completebalanced" | "complete" | "balanced" => AllocationScheme::CompleteBalanced,
+        "completebalancedunbiased" | "unbiasedcompletebalanced" => AllocationScheme::CompleteBalancedUnbiased,
         "permutedblock" | "block" => {
             let block_sizes = match p.block_sizes {
                 Some(bs) => bs,
@@ -348,7 +349,9 @@ pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams)
             AllocationScheme::PermutedBlock { block_sizes }
         }
         other => {
-            return Err(bad_input(format!("unknown randomization scheme `{other}`; use `complete_balanced` or `permuted_block`")));
+            return Err(bad_input(format!(
+                "unknown randomization scheme `{other}`; use `complete_balanced`, `complete_balanced_unbiased`, or `permuted_block`"
+            )));
         }
     };
 

@@ -10,7 +10,7 @@ use curvebook_doc::{
     SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource, XColumnMode,
     default_column_label, validate_project_cells, validate_rows, validate_title,
 };
-use curvebook_format::{CsvOptions, export_datasheet_to_csv, try_export_result_sheet_tidy_csv};
+use curvebook_format::{CsvOptions, export_datasheet_to_csv_with_neutralization, try_export_result_sheet_tidy_csv_with_warnings_and_neutralization};
 use curvebook_transform::formula::{DependencyTarget, extract_dependencies, parse_formula};
 use curvebook_transform::{
     ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, TargetArchetypeKind, apply_import_link_pipeline,
@@ -860,12 +860,7 @@ impl TableRecalcOutcome {
         let failed_json: Vec<Value> = self.failed_result_sheets.iter().map(crate::dag::FailedResultSheet::to_json).collect();
         let full_msg = if let Some(first) = self.failed_result_sheets.first() {
             let ids: Vec<&str> = self.failed_result_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
-            extra_warnings.push(format!(
-                "dependent result sheet(s) failed ({}): {}: {}",
-                ids.join(", "),
-                first.code,
-                first.message
-            ));
+            extra_warnings.push(format!("dependent result sheet(s) failed ({}): {}: {}", ids.join(", "), first.code, first.message));
             format!("{message} with {failed_count} failed result sheet(s): {}", ids.join(", "))
         } else {
             message.to_owned()
@@ -1583,6 +1578,114 @@ pub(crate) fn exec_set_subcolumn_titles(ctx: &mut Ctx<'_>, p: SetSubcolumnTitles
     ))
 }
 
+/// Parameters for `table.setDisplayDecimals`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetDisplayDecimalsParams {
+    /// Target data sheet identifier or title.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based dataset/column index to update, or omit to update all columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
+    /// Fixed decimal places (`0..=15`) for grid/export formatting, or `null` to restore automatic formatting.
+    #[schemars(range(min = 0, max = 15))]
+    #[serde(default)]
+    pub decimals: Option<u8>,
+    /// Whether to update the XY table's X column (`x_display_decimals`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_column: Option<bool>,
+}
+
+fn assign_ds_display_decimals(sets: &mut [curvebook_doc::DataSetColumn], col: Option<usize>, decimals: Option<u8>) -> Result<usize, EngineError> {
+    if let Some(c) = col {
+        let ds = sets.get_mut(c).ok_or_else(|| bad_input(format!("column {c} out of range")))?;
+        ds.display_decimals = decimals;
+        Ok(1)
+    } else {
+        for ds in sets.iter_mut() {
+            ds.display_decimals = decimals;
+        }
+        Ok(sets.len())
+    }
+}
+
+pub(crate) fn exec_set_display_decimals(ctx: &mut Ctx<'_>, p: SetDisplayDecimalsParams) -> Result<CommandOutcome, EngineError> {
+    if let Some(d) = p.decimals
+        && d > curvebook_doc::MAX_DISPLAY_DECIMALS
+    {
+        return Err(bad_input(format!("`decimals` ({d}) must be in 0..={}", curvebook_doc::MAX_DISPLAY_DECIMALS))
+            .with_details(json!({ "pointer": "/decimals" })));
+    }
+    let raw_id = p.sheet_id.clone();
+    let decimals = p.decimals;
+    let col = p.col;
+    let x_column = p.x_column;
+    let (id, updated, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
+        if x_column == Some(true) && !matches!(ds.archetype, TableArchetype::Xy(_)) {
+            return Err(bad_input("`x_column: true` is only supported on XY tables")
+                .with_remediation("Omit `x_column` or select an XY data table.")
+                .with_details(json!({ "pointer": "/x_column" })));
+        }
+        let mut updated = 0_usize;
+        match &mut ds.archetype {
+            TableArchetype::Xy(t) => {
+                if x_column == Some(true) || (col.is_none() && x_column != Some(false)) {
+                    t.x_display_decimals = decimals;
+                    updated = updated.saturating_add(1);
+                }
+                if col.is_some() || x_column != Some(true) {
+                    updated = updated.saturating_add(assign_ds_display_decimals(&mut t.data_sets, col, decimals)?);
+                }
+            }
+            TableArchetype::Column(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::Grouped(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::Contingency(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::PartsOfWhole(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::Survival(t) => {
+                updated = assign_ds_display_decimals(&mut t.cohorts, col, decimals)?;
+            }
+            TableArchetype::MultipleVariables(t) => {
+                if let Some(c) = col {
+                    let var = t.variables.get_mut(c).ok_or_else(|| bad_input(format!("variable {c} out of range")))?;
+                    var.display_decimals = decimals;
+                    updated = 1;
+                } else {
+                    for var in &mut t.variables {
+                        var.display_decimals = decimals;
+                    }
+                    updated = t.variables.len();
+                }
+            }
+            TableArchetype::Nested(_) => {
+                return Err(bad_input("Nested tables do not store per-column `display_decimals`")
+                    .with_remediation("Select an XY, Column, Grouped, Contingency, Survival, PartsOfWhole, or MultipleVariables table."));
+            }
+        }
+        if updated == 0 {
+            return Err(bad_input("table.setDisplayDecimals applied zero updates"));
+        }
+        Ok(updated)
+    })?;
+    Ok(recalc.outcome(
+        "table.setDisplayDecimals",
+        "updated display decimal places",
+        json!({
+            "sheet_id": id.as_str(),
+            "decimals": decimals,
+            "updated_count": updated,
+        }),
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // 8. table.excludeCells & 11. table.clearCells Range Helper
 // ---------------------------------------------------------------------------
@@ -2256,45 +2359,6 @@ fn parse_2d_rows_as_grid(rows_arr: &[Vec<Value>], decimal_separator: char, parse
     Ok(grid)
 }
 
-fn clear_overwritten_exclusion_notes(
-    orig_ds: &DataSheet,
-    staged: &mut DataSheet,
-    spec: &ImportLinkSpec,
-    payload: &ImportSourcePayload<'_>,
-    opts: &ImportPipelineOptions,
-    report: &ImportPipelineReport,
-) -> Result<(), EngineError> {
-    if orig_ds.exclusion_notes.is_empty() || report.rows_placed == 0 || report.cols_placed == 0 || spec.placement.mode != PlacementMode::Overwrite {
-        return Ok(());
-    }
-    let mut surviving = Vec::with_capacity(staged.exclusion_notes.len());
-    for note in staged.exclusion_notes.drain(..) {
-        if !coord_in_sheet_range(report.target_range, note.coord) {
-            surviving.push(note);
-            continue;
-        }
-        let orig_cell = orig_ds.archetype.data_cell(note.coord);
-        let new_cell = staged.archetype.data_cell(note.coord);
-        if orig_cell != new_cell {
-            continue;
-        }
-        if let Some(old_cell) = orig_cell {
-            let mut probe = orig_ds.clone();
-            if let Some(slot) = probe.archetype.data_cell_mut(note.coord) {
-                slot.excluded = !old_cell.excluded;
-            }
-            if apply_import_link_pipeline(&mut probe, spec, payload.clone(), opts, None).is_ok()
-                && probe.archetype.data_cell(note.coord).is_some_and(|c| c.excluded == old_cell.excluded)
-            {
-                continue;
-            }
-        }
-        surviving.push(note);
-    }
-    staged.exclusion_notes = surviving;
-    Ok(())
-}
-
 fn apply_paste_payload(
     ds: &mut DataSheet,
     spec: &ImportLinkSpec,
@@ -2307,15 +2371,14 @@ fn apply_paste_payload(
         TableArchetype::MultipleVariables(mv) if mv.variables.iter().any(|v| matches!(v.source, VariableSource::Calculated { .. }))
     );
     let needs_budget_stage = other_project_cells > MAX_PROJECT_CELLS.saturating_sub(MAX_SHEET_CELLS);
-    if !has_calc_mv && ds.linked_regions.is_empty() && !needs_budget_stage && ds.exclusion_notes.is_empty() {
+    if !has_calc_mv && ds.linked_regions.is_empty() && !needs_budget_stage {
         let report = apply_import_link_pipeline(ds, spec, payload, opts, None)?;
         ds.prune_stale_exclusion_notes();
         ds.prune_stale_plate_well_origins();
         return Ok(report);
     }
     let mut staged = ds.clone();
-    let report = apply_import_link_pipeline(&mut staged, spec, payload.clone(), opts, None)?;
-    clear_overwritten_exclusion_notes(ds, &mut staged, spec, &payload, opts, &report)?;
+    let report = apply_import_link_pipeline(&mut staged, spec, payload, opts, None)?;
     staged.prune_stale_exclusion_notes();
     staged.prune_stale_plate_well_origins();
     validate_project_cells(other_project_cells, staged.archetype.allocated_cell_slots())?;
@@ -2896,6 +2959,25 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
         ensure_rows_outside_linked_regions(ds, r_start, r_end)?;
         let rows_sorted = r_end - r_start + 1;
         let (perm, changed) = compute_sort_permutation(&ds.archetype, target, col, subcol, direction, empty_placement, (r_start, r_end));
+        if changed
+            && target == SortTarget::Column
+            && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+            && let Some(var) = mv.variables.get(col)
+            && matches!(var.source, VariableSource::Calculated { .. })
+        {
+            let info_snapshot = ds.info_sheet_id.as_ref().and_then(|iid| ctx.session.doc.info_sheet(iid)).cloned();
+            let mut probe = ds.clone();
+            probe.permute_rows(&perm)?;
+            evaluate_data_sheet_calculated_variables(&mut probe, info_snapshot.as_ref())?;
+            let (_, post_changed) = compute_sort_permutation(&probe.archetype, target, col, subcol, direction, empty_placement, (r_start, r_end));
+            if post_changed {
+                return Err(bad_input(format!(
+                    "cannot sort `{sheet_id}` by calculated column `{}` because row-dependent recalculation invalidates the requested sort order",
+                    var.title
+                ))
+                .with_remediation("Freeze or copy values before sorting, or sort by an independent raw column instead."));
+            }
+        }
         (perm, rows_sorted, changed)
     };
 
@@ -3001,6 +3083,9 @@ pub struct ExportCsvParams {
     /// Explicit decimal separator (`.`, `,`, `dot`, `comma`, or `period`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimal_separator: Option<String>,
+    /// Prefix formula-like text (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'` for spreadsheet safety (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neutralize_formulas: Option<bool>,
 }
 
 pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<CommandOutcome, EngineError> {
@@ -3012,12 +3097,13 @@ pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<C
     if let Some(dec) = parse_explicit_decimal_opt(p.decimal_separator.as_deref())? {
         csv_opts.decimal_separator = dec;
     }
+    let neutralize_formulas = p.neutralize_formulas.unwrap_or(true);
 
     let doc = ctx.session.document();
     let csv_text = if let Some(ds) = doc.data_sheet(&id) {
-        export_datasheet_to_csv(ds, &csv_opts)?
+        export_datasheet_to_csv_with_neutralization(ds, &csv_opts, neutralize_formulas)?
     } else if let Some(res) = doc.result_sheet(&id) {
-        try_export_result_sheet_tidy_csv(res, &csv_opts)?
+        try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &csv_opts, neutralize_formulas)?.0
     } else {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("data or result sheet `{id}` not found"))
             .with_remediation("Provide an existing data or result sheet ID."));

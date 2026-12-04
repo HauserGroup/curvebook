@@ -12,9 +12,9 @@ use curvebook_doc::{
 };
 use curvebook_format::registry::FormatRegistry;
 use curvebook_format::{
-    CsvOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES, XlsxImportOptions, import_csv_sheets_with_filter,
-    import_csv_to_datasheet, import_prism_bytes, import_pzfx_bytes, import_pzfx_str, import_xlsx_bytes_with_options, list_xlsx_sheets,
-    parse_cbplate_json, parse_delimited_records,
+    CsvOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES, XTimeUnit, XlsxImportOptions, collect_xy_temporal_x_warnings,
+    convert_xy_time_x_cells, import_csv_sheets_with_filter, import_csv_to_datasheet, import_prism_bytes, import_pzfx_bytes, import_pzfx_str,
+    import_xlsx_bytes_with_options, list_xlsx_sheets, parse_cbplate_json, parse_delimited_records,
 };
 use curvebook_transform::{
     ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, PlateGeometry, PlateGridBuildOptions, PlateKineticReducer, PlateMapTemplate,
@@ -270,6 +270,13 @@ pub(super) fn build_paste_link_spec(
             err
         })?;
         policy.normalize_stored_link_source(&mut parsed.source)?;
+        if let LinkSource::InternalSheet { sheet_id, kind, tab_id: Some(raw_tab), .. } = &mut parsed.source
+            && matches!(kind, InternalLinkKind::AnalyzableResultSheet | InternalLinkKind::TerminalResultSheet)
+            && let Some(res) = doc.result_sheet(sheet_id)
+        {
+            let tab = select_result_tab(res, Some(raw_tab))?;
+            *raw_tab = tab.id.clone();
+        }
         if p.placement.anchor.is_some() {
             parsed.placement.anchor = p.placement.resolve_anchor();
         }
@@ -307,7 +314,16 @@ pub(super) fn build_paste_link_spec(
                 .with_remediation("Link from a different upstream data or result sheet."));
         }
         let kind = resolve_internal_link_kind(doc, &src_id, p.source_kind.as_deref())?;
-        let tab_id = p.tab_id.clone();
+        let tab_id = match p.tab_id.as_deref() {
+            Some(raw_tab) if matches!(kind, InternalLinkKind::AnalyzableResultSheet | InternalLinkKind::TerminalResultSheet) => {
+                let res = doc
+                    .result_sheet(&src_id)
+                    .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("source result sheet `{src_id}` not found")))?;
+                let tab = select_result_tab(res, Some(raw_tab))?;
+                Some(tab.id.clone())
+            }
+            _ => p.tab_id.clone(),
+        };
         let range = match &p.source_range {
             Some(r) => r.resolve()?,
             None => default_full_source_range(doc, &src_id, kind, tab_id.as_deref())?,
@@ -525,8 +541,42 @@ pub struct ImportCsvParams {
     /// Save skipped leading preamble `Key: Value` rows and plain-text notes into one shared linked InfoSheet (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extract_preamble_info: Option<bool>,
+    /// Convert elapsed time text X values (`h:mm:ss` / `m:ss`) to numeric elapsed values for XY tables (`seconds`, `minutes`, `hours`).
+    #[schemars(schema_with = "convert_x_time_unit_schema")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub convert_x_time_unit: Option<String>,
     #[serde(flatten)]
     pub placement: PlacementFields,
+}
+
+fn convert_x_time_unit_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [
+            { "type": "string", "enum": ["seconds", "minutes", "hours"] },
+            { "type": "null" }
+        ]
+    })
+}
+
+fn parse_x_time_unit(raw: &str) -> Result<XTimeUnit, EngineError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "seconds" | "second" | "sec" | "s" => Ok(XTimeUnit::Seconds),
+        "minutes" | "minute" | "min" | "m" => Ok(XTimeUnit::Minutes),
+        "hours" | "hour" | "hrs" | "hr" | "h" => Ok(XTimeUnit::Hours),
+        other => Err(bad_input(format!("unsupported `convert_x_time_unit` `{other}`; expected \"seconds\", \"minutes\", or \"hours\""))
+            .with_details(json!({ "pointer": "/convert_x_time_unit" }))),
+    }
+}
+
+fn apply_xy_temporal_x_handling(ds: &mut DataSheet, convert_unit: Option<XTimeUnit>, warnings: &mut Vec<String>) -> Result<(), EngineError> {
+    if ds.kind() != TableKind::Xy {
+        return Ok(());
+    }
+    if let Some(unit) = convert_unit {
+        convert_xy_time_x_cells(ds, unit)?;
+    }
+    warnings.extend(collect_xy_temporal_x_warnings(ds).iter().map(format_import_warning_text));
+    Ok(())
 }
 
 pub(super) fn build_csv_options(delimiter: char, decimal_separator: char) -> CsvOptions {
@@ -624,6 +674,7 @@ pub(super) fn import_into_existing_sheet(
     text: String,
     csv_opts: &CsvOptions,
     subcolumn_mode: SubcolumnMode,
+    convert_unit: Option<XTimeUnit>,
     policy: &ExternalPathPolicy,
 ) -> Result<(Option<SheetId>, Vec<String>), EngineError> {
     let delimiter = csv_opts.delimiter;
@@ -690,15 +741,23 @@ pub(super) fn import_into_existing_sheet(
             }
             return Ok((None, Vec::new()));
         }
-        let (mut imported, created_info, warnings) = if p.filter.is_some() || extract_preamble {
+        let (mut imported, created_info, mut warnings) = if p.filter.is_some() || extract_preamble {
             let mut multi = import_csv_sheets_with_filter(id.clone(), title, &text, kind, subcolumn_mode, csv_opts, filter, None, extract_preamble)?;
             let ds = multi.sheets.pop().ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "CSV import returned no sheets"))?;
-            let warns: Vec<String> = multi.warnings.iter().map(format_import_warning_text).collect();
+            let warns: Vec<String> = multi
+                .warnings
+                .iter()
+                .filter(|w| convert_unit.is_none() || w.kind != curvebook_format::ImportWarningKind::CoercedValue)
+                .map(format_import_warning_text)
+                .collect();
             (ds, multi.info_sheet, warns)
         } else {
             let ds = import_csv_to_datasheet(id.clone(), title, &text, kind, subcolumn_mode, csv_opts)?;
             (ds, None, Vec::new())
         };
+        if convert_unit.is_some() || !(p.filter.is_some() || extract_preamble) {
+            apply_xy_temporal_x_handling(&mut imported, convert_unit, &mut warnings)?;
+        }
         validate_project_cell_budget_after_change(doc, Some(id), imported.archetype.allocated_cell_slots())?;
         let new_info_id = if let Some(mut info) = created_info {
             let next_count = doc.total_sheet_count().saturating_add(1);
@@ -816,13 +875,17 @@ pub(super) fn import_into_existing_sheet(
             }
         }
     }
-    if !keep_link && let Some(target_ds) = doc.data_sheets.get_mut(target_idx) {
-        target_ds.linked_regions.truncate(link_before);
+    let mut placement_warnings = Vec::new();
+    if let Some(target_ds) = doc.data_sheets.get_mut(target_idx) {
+        if !keep_link {
+            target_ds.linked_regions.truncate(link_before);
+        }
+        apply_xy_temporal_x_handling(target_ds, convert_unit, &mut placement_warnings)?;
     }
     if link_spec.placement.mode == PlacementMode::InsertRows && link_spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
         shift_point_overrides_on_insert_rows(doc, id, link_spec.placement.anchor.row, report.rows_placed);
     }
-    Ok((info_idx.and(info_id), Vec::new()))
+    Ok((info_idx.and(info_id), placement_warnings))
 }
 
 pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<CommandOutcome, EngineError> {
@@ -830,6 +893,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
         validate_title(title)?;
     }
     let filter = parse_import_filter_val(p.filter.as_ref())?;
+    let convert_unit = p.convert_x_time_unit.as_deref().map(parse_x_time_unit).transpose()?;
     let policy = ctx.session.path_policy.clone();
     let doc = &mut ctx.session.doc;
     let id = match p.sheet_id.as_deref() {
@@ -881,6 +945,24 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
     }
     let target_kind =
         if targets_existing { doc.data_sheet(&id).map(DataSheet::kind) } else { Some(parse_table_kind(p.archetype.as_deref().unwrap_or("xy"))?) };
+    let effective_kind = if targets_existing && p.replace.unwrap_or(false) {
+        match p.archetype.as_deref() {
+            Some(raw) => Some(parse_table_kind(raw)?),
+            None => target_kind,
+        }
+    } else {
+        target_kind
+    };
+    if convert_unit.is_some() {
+        if effective_kind != Some(TableKind::Xy) {
+            return Err(bad_input("`convert_x_time_unit` is only supported when importing into an XY table")
+                .with_details(json!({ "pointer": "/convert_x_time_unit" })));
+        }
+        if targets_existing && p.link == Some(true) {
+            return Err(bad_input("`convert_x_time_unit` cannot be combined with `link: true` because live links reload directly from the file")
+                .with_details(json!({ "pointer": "/convert_x_time_unit" })));
+        }
+    }
     let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), p.replicates.unwrap_or(1), target_kind)?;
 
     let mut dirty_seeds: Vec<SheetId> = Vec::new();
@@ -890,7 +972,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
     let (primary_id, primary_title, before_active) = if targets_existing {
         let before = snapshot_active_series_lengths(doc, &id);
         dirty_seeds.push(id.clone());
-        let (updated_info, warns) = import_into_existing_sheet(doc, &id, &p, &filter, text, &csv_opts, subcolumn_mode, &policy)?;
+        let (updated_info, warns) = import_into_existing_sheet(doc, &id, &p, &filter, text, &csv_opts, subcolumn_mode, convert_unit, &policy)?;
         import_warnings.extend(warns);
         if let Some(info_id) = updated_info {
             dirty_seeds.push(info_id.clone());
@@ -959,7 +1041,10 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
             .first()
             .map(|s| (s.id.clone(), s.title.clone()))
             .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "CSV import produced no data sheets"))?;
-        for ds in multi.sheets {
+        for mut ds in multi.sheets {
+            if convert_unit.is_some() {
+                apply_xy_temporal_x_handling(&mut ds, convert_unit, &mut import_warnings)?;
+            }
             dirty_seeds.push(ds.id.clone());
             imported_sheet_ids.push(ds.id.as_str().to_owned());
             doc.add_data_sheet(ds)?;
@@ -969,7 +1054,13 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
             doc.add_info_sheet(info)?;
             sync_info_linked_data_sheets(doc, &HashSet::new());
         }
-        import_warnings.extend(multi.warnings.iter().map(format_import_warning_text));
+        import_warnings.extend(
+            multi
+                .warnings
+                .iter()
+                .filter(|w| convert_unit.is_none() || w.kind != curvebook_format::ImportWarningKind::CoercedValue)
+                .map(format_import_warning_text),
+        );
         (primary.0, primary.1, None)
     };
 

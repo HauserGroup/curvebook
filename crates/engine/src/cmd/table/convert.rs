@@ -1429,12 +1429,8 @@ fn plan_conversion_impacts(doc: &ProjectDocument, old_ds: &DataSheet, target_kin
 }
 
 fn collect_conversion_warnings(base: &curvebook_transform::ConversionPreview, impact: &ConversionImpact) -> Vec<String> {
-    let mut merged_warnings: Vec<String> = base
-        .warnings
-        .iter()
-        .filter(|w| !w.contains("are not automatically remapped by archetype conversion"))
-        .cloned()
-        .collect();
+    let mut merged_warnings: Vec<String> =
+        base.warnings.iter().filter(|w| !w.contains("are not automatically remapped by archetype conversion")).cloned().collect();
     merged_warnings.extend(impact.warnings.iter().cloned());
     merged_warnings
 }

@@ -1519,10 +1519,7 @@ fn write_y_columns(
                 match (decimals_str.as_deref(), mv_type) {
                     (Some(dec), Some(mv_attr)) => {
                         record_feature_coverage(ds.id.as_str(), "attr:YColumn@MVType", warnings, emitted);
-                        w.start_element(
-                            "YColumn",
-                            &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", dec), ("Subcolumns", "1"), ("MVType", mv_attr)],
-                        )?;
+                        w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", dec), ("Subcolumns", "1"), ("MVType", mv_attr)])?;
                     }
                     (None, Some(mv_attr)) => {
                         record_feature_coverage(ds.id.as_str(), "attr:YColumn@MVType", warnings, emitted);
@@ -1620,12 +1617,7 @@ fn dataset_table_reaches_row_count(row_titles: &[String], cols: &[DataSetColumn]
     cols.iter().any(|col| (0..col.subcolumn_count()).any(|s| col.cell(rows - 1, s).is_some_and(|c| !is_unexcluded_empty_cell(c))))
 }
 
-fn write_dataset_y_columns(
-    w: &mut XmlWriter,
-    cols: &[DataSetColumn],
-    subcol_count: usize,
-    preserve_tail_rows: bool,
-) -> Result<(), FormatError> {
+fn write_dataset_y_columns(w: &mut XmlWriter, cols: &[DataSetColumn], subcol_count: usize, preserve_tail_rows: bool) -> Result<(), FormatError> {
     let subs_str = subcol_count.to_string();
     for (c_idx, col) in cols.iter().enumerate() {
         if let Some(dec) = col.display_decimals {

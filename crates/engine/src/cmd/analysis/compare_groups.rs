@@ -67,7 +67,13 @@ pub(super) fn validate_compare_groups_spec_semantics(spec: &AnalysisSpec) -> Res
         AnalysisKind::Ancova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
         AnalysisKind::FactorialAnova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
         AnalysisKind::NestedComparison(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
-        AnalysisKind::MultipleRowTTests(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, false, false),
+        AnalysisKind::MultipleRowTTests(spec) => {
+            if spec.nonparametric && !spec.lognormal_mode.is_none() {
+                return Err(bad_input("nonparametric row-wise rank tests cannot be combined with lognormal or ratio-paired parametric tests"));
+            }
+            validate_multiplicity_spec_semantics(&spec.multiplicity, false, false)
+        }
+        AnalysisKind::Contingency(spec) => validate_contingency_nnt_indices(spec),
         _ => Ok(()),
     }
 }
@@ -493,6 +499,21 @@ fn apply_contingency_custom_overrides(spec: &mut ContingencySpec, norm: &Value) 
     }
     if let Some(ep_val) = norm.get("expected_proportions") {
         spec.expected_proportions = parse_opt_expected_proportions(ep_val)?;
+    }
+    validate_contingency_nnt_indices(spec)?;
+    Ok(())
+}
+
+fn validate_contingency_nnt_indices(spec: &ContingencySpec) -> Result<(), EngineError> {
+    if let Some(row) = spec.nnt_treatment_row
+        && row > 1
+    {
+        return Err(bad_input(format!("`nnt_treatment_row` ({row}) must be 0 or 1 for a 2x2 table")));
+    }
+    if let Some(col) = spec.nnt_outcome_column
+        && col > 1
+    {
+        return Err(bad_input(format!("`nnt_outcome_column` ({col}) must be 0 or 1 for a 2x2 table")));
     }
     Ok(())
 }

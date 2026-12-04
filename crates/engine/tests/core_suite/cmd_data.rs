@@ -1151,3 +1151,261 @@ fn sheet_floating_notes_frozen_and_resource_limits() {
     assert_eq!(info(&session, "i1").floating_notes.len(), MAX_FLOATING_NOTES_PER_SHEET);
     assert_err_code(&mut session, "sheet.addFloatingNote", json!({ "sheet_id": "i1" }), ErrorCode::ResourceLimit);
 }
+
+#[test]
+fn cb039_cb152_overwrite_clears_stale_exclusion_notes_across_paste_link_and_csv() {
+    let mut session = Session::new();
+    run_cmds(
+        &mut session,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "cols": 2, "rows": 3 })),
+            ("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 20.0 }] })),
+            (
+                "table.excludeCellsWithReason",
+                json!({ "sheet_id": "d1", "coords": [{ "row": 0, "col": 0 }], "reason_tag": "outlier", "note": "artifact" }),
+            ),
+        ],
+    );
+    assert_eq!(ds(&session, "d1").exclusion_notes.len(), 1);
+
+    // Non-replace CSV import overwriting (0,0) with "25*" must clear the old "artifact" exclusion note.
+    ok_cmd(
+        &mut session,
+        "table.importCsv",
+        json!({
+            "sheet_id": "d1",
+            "csv": "25*\n",
+            "has_header": false,
+            "replace": false,
+            "mode": "overwrite",
+            "filter": { "parse_asterisk_exclusions": true }
+        }),
+    );
+    assert!(ds(&session, "d1").exclusion_notes.is_empty(), "stale note must be cleared: {:?}", ds(&session, "d1").exclusion_notes);
+
+    // Re-set a manual note and overwrite via internal pasteLink from another sheet containing "30*".
+    ok_cmd(&mut session, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 10.0 }] }));
+    ok_cmd(
+        &mut session,
+        "table.excludeCellsWithReason",
+        json!({ "sheet_id": "d1", "coords": [{ "row": 0, "col": 0 }], "reason_tag": "outlier", "note": "old-manual" }),
+    );
+    assert_eq!(ds(&session, "d1").exclusion_notes.len(), 1);
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "src", "kind": "column", "cols": 1, "rows": 1 }));
+    ok_cmd(&mut session, "table.setCells", json!({ "sheet_id": "src", "edits": [{ "row": 0, "col": 0, "value": "30*" }] }));
+    ok_cmd(
+        &mut session,
+        "table.pasteLink",
+        json!({
+            "target_sheet_id": "d1",
+            "source_sheet_id": "src",
+            "mode": "overwrite"
+        }),
+    );
+    assert!(ds(&session, "d1").exclusion_notes.is_empty(), "pasteLink overwrite must clear stale note: {:?}", ds(&session, "d1").exclusion_notes);
+}
+
+#[test]
+fn cb150_sort_rows_rejects_row_dependent_calculated_variable() {
+    let mut session = Session::new();
+    run_cmds(
+        &mut session,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "mv1", "kind": "multiple_variables", "cols": 1, "rows": 3 })),
+            (
+                "table.setCells",
+                json!({
+                    "sheet_id": "mv1",
+                    "edits": [
+                        { "row": 0, "col": 0, "value": 30.0 },
+                        { "row": 1, "col": 0, "value": 10.0 },
+                        { "row": 2, "col": 0, "value": 20.0 }
+                    ]
+                }),
+            ),
+            ("table.setCalculatedVariable", json!({ "sheet_id": "mv1", "title": "DiffPrev", "formula": "[A] - lag([A], 1)" })),
+        ],
+    );
+    assert_bad_input(&mut session, "table.sortRows", json!({ "sheet_id": "mv1", "by_column": 1 }));
+    assert_eq!(cell_num(&session, "mv1", 0, 0, 0), Some(30.0));
+    assert_eq!(cell_num(&session, "mv1", 1, 0, 0), Some(10.0));
+    assert_eq!(cell_num(&session, "mv1", 2, 0, 0), Some(20.0));
+}
+
+#[test]
+fn cb154_sheet_freeze_and_unfreeze_reject_non_data_sheets() {
+    let mut session = Session::new();
+    run_cmds(
+        &mut session,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "cols": 2, "rows": 3 })),
+            (
+                "table.setCells",
+                json!({
+                    "sheet_id": "d1",
+                    "edits": [
+                        { "row": 0, "col": 0, "value": 1.0 },
+                        { "row": 1, "col": 0, "value": 2.0 },
+                        { "row": 2, "col": 0, "value": 3.0 }
+                    ]
+                }),
+            ),
+            ("stats.run", json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "descriptive_stats" })),
+            ("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "kind": "column" })),
+            ("layout.create", json!({ "sheet_id": "l1", "title": "Figure" })),
+        ],
+    );
+    for id in ["r1", "g1", "l1"] {
+        assert_bad_input(&mut session, "sheet.freeze", json!({ "sheet_id": id }));
+        assert_bad_input(&mut session, "sheet.unfreeze", json!({ "sheet_id": id }));
+    }
+    ok_cmd(&mut session, "sheet.freeze", json!({ "sheet_id": "d1" }));
+    assert!(ds(&session, "d1").frozen);
+    ok_cmd(&mut session, "sheet.unfreeze", json!({ "sheet_id": "d1" }));
+    assert!(!ds(&session, "d1").frozen);
+}
+
+#[test]
+fn cb156_paste_link_accepts_result_tab_title_and_stores_canonical_tab_id() {
+    let mut session = Session::new();
+    run_cmds(
+        &mut session,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 3 })),
+            (
+                "table.setCells",
+                json!({
+                    "sheet_id": "d1",
+                    "edits": [
+                        { "row": 0, "col": 0, "value": 10.0 },
+                        { "row": 1, "col": 0, "value": 20.0 },
+                        { "row": 2, "col": 0, "value": 30.0 }
+                    ]
+                }),
+            ),
+            ("stats.run", json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "descriptive_stats" })),
+            ("sheet.createData", json!({ "sheet_id": "dest", "kind": "column", "cols": 2, "rows": 5 })),
+        ],
+    );
+    let tab_id = rs(&session, "r1").tabs[0].id.clone();
+    let tab_title = rs(&session, "r1").tabs[0].title.clone();
+    assert_ne!(tab_id, tab_title);
+
+    ok_cmd(&mut session, "table.pasteLink", json!({ "target_sheet_id": "dest", "source_sheet_id": "r1", "tab_id": tab_title }));
+    let stored = &ds(&session, "dest").linked_regions[0].spec.source;
+    assert!(
+        matches!(stored, curvebook_doc::LinkSource::InternalSheet { tab_id: Some(got), .. } if got == &tab_id),
+        "expected canonical tab_id `{tab_id}`, got {stored:?}"
+    );
+}
+
+#[test]
+fn cb120_cb068_set_display_decimals_and_unbiased_randomization() {
+    let mut session = Session::new();
+    run_cmds(
+        &mut session,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "xy1", "kind": "xy", "cols": 2, "rows": 2 })),
+            ("sheet.createData", json!({ "sheet_id": "nest1", "kind": "nested", "cols": 2, "rows": 2 })),
+        ],
+    );
+
+    ok_cmd(&mut session, "table.setDisplayDecimals", json!({ "sheet_id": "xy1", "x_column": true, "decimals": 3 }));
+    ok_cmd(&mut session, "table.setDisplayDecimals", json!({ "sheet_id": "xy1", "col": 1, "decimals": 4 }));
+    match &ds(&session, "xy1").archetype {
+        TableArchetype::Xy(xy) => {
+            assert_eq!(xy.x_display_decimals, Some(3));
+            assert_eq!(xy.data_sets[0].display_decimals, None);
+            assert_eq!(xy.data_sets[1].display_decimals, Some(4));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    ok_cmd(&mut session, "table.setDisplayDecimals", json!({ "sheet_id": "xy1", "decimals": null }));
+    match &ds(&session, "xy1").archetype {
+        TableArchetype::Xy(xy) => {
+            assert_eq!(xy.x_display_decimals, None);
+            assert_eq!(xy.data_sets[0].display_decimals, None);
+            assert_eq!(xy.data_sets[1].display_decimals, None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_bad_inputs(
+        &mut session,
+        &[
+            ("table.setDisplayDecimals", json!({ "sheet_id": "xy1", "decimals": 16 })),
+            ("table.setDisplayDecimals", json!({ "sheet_id": "nest1", "decimals": 2 })),
+        ],
+    );
+
+    // CB-068: complete_balanced_unbiased varies which arm gets the surplus subject across seeds.
+    let mut first_arms = std::collections::BTreeSet::new();
+    for seed in 1_u64..=12 {
+        let sid = format!("rand-{seed}");
+        ok_cmd(
+            &mut session,
+            "table.randomizeGroups",
+            json!({
+                "sheet_id": sid,
+                "subject_count": 7,
+                "groups": ["ArmA", "ArmB", "ArmC"],
+                "scheme": "complete_balanced_unbiased",
+                "seed": seed
+            }),
+        );
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        if let TableArchetype::MultipleVariables(mv) = &ds(&session, &sid).archetype
+            && let Some(group_var) = mv.variables.iter().find(|v| v.title == "Assigned_Group")
+        {
+            for cell in &group_var.cells {
+                if let CellValue::Text(arm) = &cell.value {
+                    *counts.entry(arm.clone()).or_default() += 1;
+                }
+            }
+        }
+        if let Some((surplus_arm, _)) = counts.into_iter().find(|(_, n)| *n == 3) {
+            first_arms.insert(surplus_arm);
+        }
+    }
+    assert!(first_arms.len() >= 2, "unbiased scheme must distribute surplus subject across arms: {first_arms:?}");
+}
+
+#[test]
+fn cb176_csv_import_warns_on_temporal_x_and_converts_time_units() {
+    let mut session = Session::new();
+    let kinetic = "Time,A1,A2\n0:00:00,10,12\n0:05:00,20,22\n1:00:00,50,52\n";
+    let warn_out = ok_cmd(&mut session, "table.importCsv", json!({ "sheet_id": "kin-warn", "csv": kinetic, "archetype": "xy", "has_header": true }));
+    assert!(
+        warn_out.warnings.iter().any(|w| w.contains("elapsed-time") && w.contains("convert_x_time_unit")),
+        "expected elapsed-time import warning, got: {:?}",
+        warn_out.warnings
+    );
+
+    let iso_dates = "Date,Val\n2024-01-05,10\n2024-01-06,20\n";
+    let date_out =
+        ok_cmd(&mut session, "table.importCsv", json!({ "sheet_id": "iso-warn", "csv": iso_dates, "archetype": "xy", "has_header": true }));
+    assert!(
+        date_out.warnings.iter().any(|w| w.contains("date text") && w.contains("numeric")),
+        "expected date text import warning, got: {:?}",
+        date_out.warnings
+    );
+
+    let conv_out = ok_cmd(
+        &mut session,
+        "table.importCsv",
+        json!({
+            "sheet_id": "kin-min",
+            "csv": kinetic,
+            "archetype": "xy",
+            "has_header": true,
+            "convert_x_time_unit": "minutes"
+        }),
+    );
+    assert!(
+        conv_out.warnings.iter().all(|w| !w.contains("elapsed-time")),
+        "converted import should not emit elapsed-time warning: {:?}",
+        conv_out.warnings
+    );
+    assert_eq!(x_num(&session, "kin-min", 0), Some(0.0));
+    assert_eq!(x_num(&session, "kin-min", 1), Some(5.0));
+    assert_eq!(x_num(&session, "kin-min", 2), Some(60.0));
+}

@@ -317,6 +317,27 @@ fn build_manuscript_methods_blocks(
         return blocks;
     }
 
+    let is_imported_snapshot = matches!(spec.kind, AnalysisKind::ImportedSnapshot(_))
+        || (res.is_imported() && matches!(res.provenance, curvebook_doc::ResultProvenance::Imported { .. }));
+    if is_imported_snapshot {
+        let (source_format, original_kind, _reason) = imported_snapshot_metadata(res);
+        let label = if original_kind.trim().is_empty() { res.title() } else { original_kind };
+        let origin_phrase = if source_format.eq_ignore_ascii_case("external") {
+            String::from("an external file")
+        } else {
+            format!("an external {source_format} file")
+        };
+        let staleness = if matches!(res.status, ResultStatus::ImportedStale) {
+            " Snapshot is stale because upstream source data was edited or removed after import."
+        } else {
+            ""
+        };
+        blocks.push(ReportBlock::Paragraph(vec![plain(format!(
+            "Results ({label}) were imported from {origin_phrase} as a preserved snapshot and were not computed by CurveBook.{staleness}"
+        ))]));
+        return blocks;
+    }
+
     let (eff_conf_pct, eff_alpha) = effective_report_alpha(doc, res);
     let conf_pct = format_exact_float(eff_conf_pct);
     let alpha = format_exact_float(eff_alpha);
@@ -454,6 +475,18 @@ pub(super) fn effective_report_alpha(doc: &ProjectDocument, res: &ResultSheet) -
     (spec.confidence_level.percent(), clean_alpha_cutoff(spec.confidence_level.alpha()))
 }
 
+fn imported_snapshot_metadata(res: &ResultSheet) -> (&str, &str, &str) {
+    match &res.provenance {
+        curvebook_doc::ResultProvenance::Imported { source_format, original_kind_label, reason } => {
+            (source_format.as_str(), original_kind_label.as_str(), reason.as_str())
+        }
+        curvebook_doc::ResultProvenance::Computed => match &res.analysis.kind {
+            AnalysisKind::ImportedSnapshot(s) => ("external", s.original_kind_label.as_str(), "Imported read-only snapshot"),
+            _ => ("external", res.title(), "Imported read-only snapshot"),
+        },
+    }
+}
+
 fn append_methods_section(
     blocks: &mut Vec<ReportBlock>,
     doc: &ProjectDocument,
@@ -463,15 +496,7 @@ fn append_methods_section(
 ) {
     if res.is_imported() || matches!(res.analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
         blocks.push(ReportBlock::Section(vec![plain("Imported results (not computed by CurveBook)")]));
-        let (source_format, original_kind, reason) = match &res.provenance {
-            curvebook_doc::ResultProvenance::Imported { source_format, original_kind_label, reason } => {
-                (source_format.as_str(), original_kind_label.as_str(), reason.as_str())
-            }
-            curvebook_doc::ResultProvenance::Computed => match &res.analysis.kind {
-                AnalysisKind::ImportedSnapshot(s) => ("external", s.original_kind_label.as_str(), "Imported read-only snapshot"),
-                _ => ("external", res.title(), "Imported read-only snapshot"),
-            },
-        };
+        let (source_format, original_kind, reason) = imported_snapshot_metadata(res);
         let staleness = if matches!(res.status, ResultStatus::ImportedStale) {
             "Stale — upstream source data was edited or removed after import"
         } else {

@@ -175,6 +175,7 @@ impl From<DocError> for EngineError {
             DocError::InvalidCellValue { archetype, row, col, reason } => {
                 (ErrorCode::BadInput, Some(json!({ "archetype": format!("{archetype:?}"), "row": row, "col": col, "reason": reason })), None)
             }
+            DocError::InvalidGraphSpec { field, reason } => (ErrorCode::BadInput, Some(json!({ "field": field, "reason": reason })), None),
             DocError::SheetNotFound { sheet_id } => {
                 (ErrorCode::NotFound, Some(json!({ "sheet_id": sheet_id.as_str() })), Some("Inspect project sheets to locate a valid sheet ID."))
             }
@@ -300,9 +301,17 @@ impl From<FormatError> for EngineError {
             FormatError::XmlDepthExceeded { depth, max } => (ErrorCode::ResourceLimit, Some(json!({ "depth": depth, "max": max })), None, false),
             FormatError::UnsupportedFormat { reason } => (ErrorCode::UnsupportedFormat, Some(json!({ "reason": reason })), None, false),
             FormatError::InvalidPipeline { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
+            FormatError::ExportRefused { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
+            FormatError::InvalidJournal { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
             FormatError::JournalLimitExceeded { reason } => {
                 (ErrorCode::ResourceLimit, Some(json!({ "reason": reason })), Some("Checkpoint the crash-recovery journal to reclaim space."), true)
             }
+            FormatError::WorksheetRangeExceeded { sheet_name, cell, .. } => (
+                ErrorCode::ResourceLimit,
+                Some(json!({ "sheet_name": sheet_name, "cell": cell })),
+                Some("Specify `cell_range` (for example `A1:D10`) to import a smaller region, or remove stray distant cells."),
+                false,
+            ),
         };
         build_mapped_error(code, msg, details, remediation, retryable)
     }

@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
     AnalysisSpec, CURRENT_SCHEMA_VERSION, CellExclusionNote, ChecklistItem, DataSheet, DocError, FittedCurveOverlay, FloatingNote, GraphSheet,
-    ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, LinkedDataRegion, MAX_PROJECT_IMAGE_ASSETS, MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS,
-    MAX_SHEETS_PER_PROJECT, NamedCheckpoint, ObservationAccounting, PairwiseComparisonRecord, PlateCellOrigin, ProjectDocument, ProjectImageAsset,
-    ResultBootstrapDistribution, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin,
-    SourceCellId, TableArchetype, ValidationMode, validate_project_cells, validate_title_with_mode,
+    ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, LinkedDataRegion, MAX_PROJECT_IMAGE_ASSETS, MAX_RESULT_TAB_CELLS, MAX_ROWS,
+    MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint, ObservationAccounting, PairwiseComparisonRecord, PlateCellOrigin, ProjectDocument,
+    ProjectImageAsset, ResultBootstrapDistribution, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab,
+    SheetId, SheetOrigin, SourceCellId, TableArchetype, ValidationMode, validate_project_cells, validate_title_with_mode,
 };
 use curvebook_math::SafeClamp;
 
@@ -1600,9 +1600,7 @@ pub(crate) fn finalize_and_migrate_streamed_document(
     if doc_version <= 10 {
         for ds in &doc.data_sheets {
             for region in &ds.linked_regions {
-                if region.owned_cells.is_none()
-                    && !doc.legacy_unverified_links.iter().any(|l| l.sheet_id == ds.id && l.region_id == region.id)
-                {
+                if region.owned_cells.is_none() && !doc.legacy_unverified_links.iter().any(|l| l.sheet_id == ds.id && l.region_id == region.id) {
                     doc.legacy_unverified_links.push(LegacyLinkRef { sheet_id: ds.id.clone(), region_id: region.id.clone() });
                 }
             }

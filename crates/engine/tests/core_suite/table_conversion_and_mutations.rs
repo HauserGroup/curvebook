@@ -1980,11 +1980,7 @@ fn convert_column_to_xy_remaps_ragged_owned_cells_and_preserves_manual_cells() {
     std::fs::write(&csv_path, "10,20\n30\n").unwrap();
 
     let mut s = Session::new();
-    ok_cmd(
-        &mut s,
-        "sheet.createData",
-        json!({ "sheet_id": "t1", "title": "T1", "kind": "column", "cols": 4, "rows": 2 }),
-    );
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "t1", "title": "T1", "kind": "column", "cols": 4, "rows": 2 }));
     ok_cmd(
         &mut s,
         "table.setCells",
@@ -2013,11 +2009,7 @@ fn convert_column_to_xy_remaps_ragged_owned_cells_and_preserves_manual_cells() {
     );
 
     let conv = ok_cmd(&mut s, "table.convertArchetype", json!({ "sheet_id": "t1", "target_kind": "XY", "allow_lossy": true }));
-    assert!(
-        !conv.warnings.iter().any(|w| w.contains("not automatically remapped")),
-        "unexpected false warning: {:?}",
-        conv.warnings
-    );
+    assert!(!conv.warnings.iter().any(|w| w.contains("not automatically remapped")), "unexpected false warning: {:?}", conv.warnings);
 
     // Column 0 moved to X; linked cols 1..=2 moved to 0..=1; manual 999 is now at (row=1, col=1).
     let recalc_same = ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));

@@ -295,9 +295,8 @@ fn absolutize_unconstrained_path(raw_path: &str) -> Result<PathBuf, EngineError>
     if p.is_absolute() {
         return Ok(p.to_path_buf());
     }
-    let cwd = std::env::current_dir().map_err(|err| {
-        EngineError::with_code(ErrorCode::IoError, format!("failed resolving current working directory for `{raw_path}`: {err}"))
-    })?;
+    let cwd = std::env::current_dir()
+        .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed resolving current working directory for `{raw_path}`: {err}")))?;
     let joined = cwd.join(p);
     if let Ok(canon) = fs::canonicalize(&joined) {
         return Ok(canon);

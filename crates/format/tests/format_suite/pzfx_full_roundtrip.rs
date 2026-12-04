@@ -957,7 +957,12 @@ fn pzfx_preflight_reports_numeric_looking_text_and_preserves_unset_decimals() {
     let report = export_pzfx_bytes(&doc).unwrap();
     let unrep = report.preflight.group(PzfxDroppedKind::UnrepresentableTableFeatures).expect("expected CB-075 preflight entry");
     assert!(unrep.items.iter().any(|item| item.contains("001") && item.contains("numeric-looking text")), "preflight: {:?}", unrep.items);
-    assert!(report.warnings.iter().any(|w| w.message.contains("001") || w.message.contains("unrepresentable") || report.preflight.total_dropped_count() > 0));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("001") || w.message.contains("unrepresentable") || report.preflight.total_dropped_count() > 0)
+    );
 
     let re = import_pzfx_bytes(&report.bytes).unwrap();
     let TableArchetype::Column(ref re_col) = re.document.data_sheets[1].archetype else { panic!("expected Column") };

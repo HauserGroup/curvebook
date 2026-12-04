@@ -208,7 +208,8 @@ fn r1_s06_06_axis_graph_and_layout_validate_reject_nonfinite_floats() -> Result<
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut ax = AxisSpec::linear("X");
         ax.gap_width_pt = bad;
-        assert!(matches!(ax.validate(), Err(DocError::InvalidCellValue { .. })));
+        assert!(matches!(ax.validate(), Err(DocError::InvalidGraphSpec { .. })));
+        assert!(!ax.validate().unwrap_err().to_string().contains("InvalidCellValue"));
 
         let mut ax = AxisSpec::linear("X");
         ax.tick_angle_deg = bad;
@@ -688,4 +689,23 @@ fn coord_357_point_style_override_subcol_lookup_and_serde() {
 
     let rep_json = serde_json::to_value(&spec.point_overrides[1]).unwrap();
     assert_eq!(rep_json["subcol"], 2);
+}
+
+#[test]
+fn cb_132_and_cb_174_graph_spec_error_and_power_tail_mode_aliases() {
+    let ds = sample_column_sheet("ds-graph");
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    spec.canvas_size_pt.width = 0.0;
+    let err = spec.validate().unwrap_err();
+    assert!(matches!(err, DocError::InvalidGraphSpec { .. }), "expected InvalidGraphSpec, got {err:?}");
+    assert!(!err.to_string().contains("Column cell"), "unexpected cell message: {err}");
+
+    let p_two: PowerTailMode = serde_json::from_str("\"two_sided\"").unwrap();
+    let p_gt: PowerTailMode = serde_json::from_str("\"one_sided_greater\"").unwrap();
+    let p_lt: PowerTailMode = serde_json::from_str("\"one_sided_less\"").unwrap();
+    assert_eq!(p_two, PowerTailMode::TwoSided);
+    assert_eq!(p_gt, PowerTailMode::ONE_SIDED_GREATER);
+    assert_eq!(p_lt, PowerTailMode::ONE_SIDED_LESS);
+    assert_eq!(serde_json::from_str::<PowerTailMode>("\"TwoSided\"").unwrap(), PowerTailMode::TwoSided);
+    assert_eq!(serde_json::from_str::<PowerTailMode>("{\"OneSided\":\"Less\"}").unwrap(), PowerTailMode::ONE_SIDED_LESS);
 }

@@ -796,7 +796,7 @@ fn r23_atomic_user_equation_library_save_list_get_delete_clone_and_fit_run() {
         &mut session,
         "analysis.updateParams",
         json!({ "sheet_id": "fit-switch", "equation_id": "nonexistent_user_eq_999" }),
-        ErrorCode::SolverFailed,
+        ErrorCode::NotFound,
     );
     assert!(bad_eq.message().contains("nonexistent_user_eq_999"), "unexpected error: {bad_eq}");
 

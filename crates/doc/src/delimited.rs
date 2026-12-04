@@ -374,9 +374,7 @@ pub fn parse_delimited_field_cell(
     missing_sentinels: &[String],
 ) -> Cell {
     if quoted {
-        if parse_asterisk_exclusions
-            && let Some(cell) = decode_quoted_excluded_or_escaped_text(text)
-        {
+        if parse_asterisk_exclusions && let Some(cell) = decode_quoted_excluded_or_escaped_text(text) {
             return cell;
         }
         if let Some(num) = parse_import_number(text, decimal_separator, thousands_separator) {

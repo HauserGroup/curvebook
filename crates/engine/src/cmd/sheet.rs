@@ -1827,6 +1827,13 @@ pub(crate) fn exec_sheet_unfreeze(ctx: &mut Ctx<'_>, parsed: SheetIdParams) -> R
 
 fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdParams, frozen: bool) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
+    if let Some(section) = ctx.session.doc.sheet_section(&id)
+        && section != SheetSection::Data
+    {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("freezing is only supported for data sheets, got {section:?} sheet `{id}`"))
+            .with_remediation("Target a data sheet with `sheet.freeze` or `sheet.unfreeze`.")
+            .with_details(json!({ "sheet_id": id.as_str(), "section": format!("{section:?}") })));
+    }
     {
         let ds = require_data_sheet_mut(&mut ctx.session.doc, &id)?;
         ds.frozen = frozen;

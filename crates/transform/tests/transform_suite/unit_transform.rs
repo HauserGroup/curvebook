@@ -1077,7 +1077,9 @@ fn import_link_pipeline_row_match_col_window_decimate_and_neg_zero() {
         },
     };
     let typed_grid = vec![vec![Cell::number(-0.0), Cell::number(42.0)], vec![Cell::number(1.0), Cell::number(99.0)]];
-    let nz_rep = apply_import_link_pipeline(&mut nz_tgt, &nz_spec, ImportSourcePayload::TypedGrid(&typed_grid), &ImportPipelineOptions::default(), None).unwrap();
+    let nz_rep =
+        apply_import_link_pipeline(&mut nz_tgt, &nz_spec, ImportSourcePayload::TypedGrid(&typed_grid), &ImportPipelineOptions::default(), None)
+            .unwrap();
     assert_eq!(nz_rep.rows_placed, 1);
     assert_eq!(cell_num(&nz_tgt, 0, 0), Some(42.0));
 }

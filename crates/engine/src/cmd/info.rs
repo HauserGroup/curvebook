@@ -121,7 +121,8 @@ pub(crate) fn exec_info_set_constant(ctx: &mut Ctx<'_>, parsed: SetConstantParam
         info.upsert_constant(name.clone(), constant_value, units)?;
     }
 
-    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&info_id), None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) =
+        recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&info_id), None, Some(ctx.cancelled))?;
     Ok(CommandOutcome::mutated(
         "info.setConstant",
         "updated info constant",
@@ -179,7 +180,8 @@ pub(crate) fn exec_info_remove_constant(ctx: &mut Ctx<'_>, parsed: RemoveConstan
             warnings: Vec::new(),
         });
     }
-    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&info_id), None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) =
+        recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&info_id), None, Some(ctx.cancelled))?;
 
     Ok(CommandOutcome {
         command_id: String::from("info.removeConstant"),

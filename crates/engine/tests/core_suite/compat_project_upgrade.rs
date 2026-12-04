@@ -565,11 +565,7 @@ mod deprecation_and_migration {
         doc.data_sheet_mut(&SheetId::new("d-rag")).unwrap().linked_regions.push(LinkedDataRegion {
             id: String::from("rag-link"),
             spec: ImportLinkSpec {
-                source: LinkSource::ExternalDelimitedFile {
-                    path: ragged_csv.to_string_lossy().into_owned(),
-                    delimiter: ',',
-                    decimal_separator: '.',
-                },
+                source: LinkSource::ExternalDelimitedFile { path: ragged_csv.to_string_lossy().into_owned(), delimiter: ',', decimal_separator: '.' },
                 filter: ImportFilterSpec::default(),
                 placement: ImportPlacementSpec::default(),
             },
@@ -580,11 +576,7 @@ mod deprecation_and_migration {
         doc.data_sheet_mut(&SheetId::new("d-emp")).unwrap().linked_regions.push(LinkedDataRegion {
             id: String::from("emp-link"),
             spec: ImportLinkSpec {
-                source: LinkSource::ExternalDelimitedFile {
-                    path: empty_csv.to_string_lossy().into_owned(),
-                    delimiter: ',',
-                    decimal_separator: '.',
-                },
+                source: LinkSource::ExternalDelimitedFile { path: empty_csv.to_string_lossy().into_owned(), delimiter: ',', decimal_separator: '.' },
                 filter: ImportFilterSpec::default(),
                 placement: ImportPlacementSpec::default(),
             },

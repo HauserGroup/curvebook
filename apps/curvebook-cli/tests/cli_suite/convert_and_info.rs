@@ -667,7 +667,7 @@ fn fa_sec04_04_cli_convert_and_export_refuse_failed_result_sheet_csv_and_tsv() {
             stdin: None,
             expect: CliExpect::ExitCode(1),
             stdout_contains: &[],
-            stderr_contains: &[],
+            stderr_contains: &["export refused"],
         },
         CliCase {
             label: "export_tsv",
@@ -675,10 +675,17 @@ fn fa_sec04_04_cli_convert_and_export_refuse_failed_result_sheet_csv_and_tsv() {
             stdin: None,
             expect: CliExpect::ExitCode(1),
             stdout_contains: &[],
-            stderr_contains: &[],
+            stderr_contains: &["export refused"],
         },
     ])
     .unwrap();
+    let export_out = std::process::Command::new(CliHarness::bin())
+        .args(["export", &archive_str, &out_csv_str, "--format", "csv", "--sheet", "res_fail"])
+        .output()
+        .unwrap();
+    assert!(!export_out.status.success());
+    let export_stderr = String::from_utf8_lossy(&export_out.stderr);
+    assert!(!export_stderr.contains("invalid import pipeline"), "CB-106 leaked wrong domain label: {export_stderr}");
     assert!(!out_csv.exists() && !out_tsv.exists());
 }
 

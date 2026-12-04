@@ -229,3 +229,28 @@ fn r10_10_pvalue_stack_executes_updates_undoes_and_generates_methods_report() {
         assert!(text.contains("Shaffer 1995"), "expected Shaffer 1995 for alias {alias}:\n{text}");
     }
 }
+
+#[test]
+fn cb113_methods_report_for_imported_snapshot_omits_curvebook_performed_and_default_alpha() {
+    use curvebook_doc::{AnalysisSpec, ImportedSnapshotSpec, ProjectDocument, ResultSheet};
+
+    let mut doc = ProjectDocument::new("CB-113 Snapshot").unwrap();
+    doc.add_data_sheet(col_sheet("d1", "Groups", &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0])])).unwrap();
+    let spec = AnalysisSpec::new(
+        SheetId::new("res-imp"),
+        SheetId::new("d1"),
+        AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec { original_kind_label: String::from("T_TESTS_AND_NONPARAMETRIC") }),
+    )
+    .unwrap();
+    let rs = ResultSheet::new_imported(spec, "pzfx", "T_TESTS_AND_NONPARAMETRIC", "Imported snapshot").unwrap();
+    doc.add_result_sheet(rs).unwrap();
+    let mut session = Session::from_document(doc);
+
+    for fmt in ["plain", "markdown", "latex"] {
+        let rep = ok_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": "res-imp", "scope": "methods", "format": fmt }));
+        let text = rep.payload["report"].as_str().unwrap();
+        assert!(!text.contains("performed in CurveBook"), "must not claim CurveBook performed imported snapshot ({fmt}):\n{text}");
+        assert!(!text.contains("95%") && !text.contains("0.05"), "must not claim CurveBook default confidence/alpha ({fmt}):\n{text}");
+        assert!(text.contains("imported") && text.contains("not computed by CurveBook"), "must state results were imported ({fmt}):\n{text}");
+    }
+}

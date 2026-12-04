@@ -1719,7 +1719,7 @@ fn statistical_fallback_and_scope_disclosure_accuracy() {
         "mr-ratio",
         "grp-mr",
         AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
-            nonparametric: true,
+            nonparametric: false,
             lognormal_mode: LognormalRowTestMode::RatioPaired,
             ..Default::default()
         }),
@@ -1993,11 +1993,7 @@ fn methods_report_gates_unavailable_tost_and_descriptive_bootstrap() {
 #[test]
 fn methods_report_summary_column_sample_sizes_and_failed_status() {
     // 1. CB-111: Mean/SD/N, Mean/SEM/N, Mean/%CV/N Column inputs report true N and omit Levene claim.
-    for (label, mode) in [
-        ("sdn", SubcolumnMode::MeanSdN),
-        ("semn", SubcolumnMode::MeanSemN),
-        ("cvn", SubcolumnMode::MeanCvN),
-    ] {
+    for (label, mode) in [("sdn", SubcolumnMode::MeanSdN), ("semn", SubcolumnMode::MeanSemN), ("cvn", SubcolumnMode::MeanCvN)] {
         let mut tbl = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, mode, 2, 1).unwrap();
         tbl.data_sets[0].title = String::from("Ctrl");
         tbl.data_sets[1].title = String::from("Drug");
@@ -2054,13 +2050,9 @@ fn methods_report_summary_column_sample_sizes_and_failed_status() {
             }),
         )
         .unwrap();
-    let fail_text = generate_methods_report_with_scope(
-        session.document(),
-        &SheetId::new("res-paired-fail"),
-        ReportFormat::PlainText,
-        ReportScope::Methods,
-    )
-    .unwrap();
+    let fail_text =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("res-paired-fail"), ReportFormat::PlainText, ReportScope::Methods)
+            .unwrap();
     assert!(fail_text.contains("Analysis failed"), "expected failure notice:\n{fail_text}");
     assert!(
         !fail_text.contains("was performed") && !fail_text.contains("were performed") && !fail_text.contains("were computed"),

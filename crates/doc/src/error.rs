@@ -294,6 +294,13 @@ pub enum DocError {
         /// Static description of the violated domain constraint.
         reason: &'static str,
     },
+    /// Graph specification field violated domain bounds or finiteness invariants.
+    InvalidGraphSpec {
+        /// Static graph specification field identifier.
+        field: &'static str,
+        /// Static description of the violated invariant.
+        reason: &'static str,
+    },
     /// Referenced [`SheetId`] does not exist in the project.
     SheetNotFound {
         /// Missing sheet identifier.
@@ -363,6 +370,9 @@ impl fmt::Display for DocError {
             }
             Self::InvalidCellValue { archetype, row, col, reason } => {
                 write!(f, "invalid {archetype:?} cell at (row={row}, col={col}): {reason}")
+            }
+            Self::InvalidGraphSpec { field, reason } => {
+                write!(f, "invalid graph spec `{field}`: {reason}")
             }
             Self::SheetNotFound { sheet_id } => write!(f, "sheet `{sheet_id}` not found in project"),
             Self::SheetIndexOutOfBounds { folder, index, len } => {

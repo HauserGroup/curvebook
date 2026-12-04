@@ -706,11 +706,7 @@ mod arbitrary_dir_path_policy {
         doc.data_sheet_mut(&SheetId::new("col-1")).unwrap().linked_regions.push(LinkedDataRegion {
             id: String::from("legacy-rel"),
             spec: ImportLinkSpec {
-                source: LinkSource::ExternalDelimitedFile {
-                    path: String::from("readings.csv"),
-                    delimiter: ',',
-                    decimal_separator: '.',
-                },
+                source: LinkSource::ExternalDelimitedFile { path: String::from("readings.csv"), delimiter: ',', decimal_separator: '.' },
                 filter: ImportFilterSpec::default(),
                 placement: ImportPlacementSpec::default(),
             },

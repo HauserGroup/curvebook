@@ -1136,3 +1136,27 @@ fn wave4_mv_to_contingency_with_zero_label_columns_does_not_panic() {
     .unwrap_err();
     assert!(matches!(mixed_err, TransformError::Doc(_)));
 }
+
+#[test]
+fn cb_118_plate_xy_preserves_unsubtracted_blank_and_control_readings_in_qc_note_and_warnings() -> TestResult {
+    let mut tpl = PlateMapTemplate::new("XY Blanks", PlateGeometry::Wells96, "Dose").unwrap();
+    let mut vals = vec![None; 96];
+    tpl.set_well(1, 0, PlateWellRole::Blank).unwrap();
+    vals[PlateGeometry::Wells96.well_index(1, 0).unwrap()] = Some(2.0);
+    tpl.set_well(1, 1, PlateWellRole::Blank).unwrap();
+    vals[PlateGeometry::Wells96.well_index(1, 1).unwrap()] = Some(4.0);
+    tpl.set_well(0, 0, PlateWellRole::PositiveControl).unwrap();
+    vals[PlateGeometry::Wells96.well_index(0, 0).unwrap()] = Some(99.0);
+    for (col, dose) in [(2, 1.0), (3, 10.0), (4, 100.0)] {
+        tpl.set_well(0, col, PlateWellRole::Treatment { group_name: "DrugA".into(), dilution_x: dose, replicate: 1 }).unwrap();
+        vals[PlateGeometry::Wells96.well_index(0, col).unwrap()] = Some(dose * 10.0);
+    }
+
+    let out = map_plate_to_datasheet_with_origins("XY NoSub", PlateGeometry::Wells96, &vals, &tpl, TargetArchetypeKind::Xy, false)?;
+    assert!(!out.sheet.floating_notes.is_empty(), "expected QC floating note preserving blanks & controls");
+    let body = &out.sheet.floating_notes[0].body_markdown;
+    assert!(body.contains("B01=2") && body.contains("B02=4") && body.contains("A01=99"), "missing blank/control trace: {body}");
+    assert!(out.warnings.iter().any(|w| w.contains("Blank") && w.contains("QC note")), "{:?}", out.warnings);
+    assert!(out.warnings.iter().any(|w| w.contains("PositiveControl") && w.contains("QC note")), "{:?}", out.warnings);
+    Ok(())
+}

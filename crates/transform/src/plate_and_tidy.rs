@@ -564,6 +564,15 @@ fn build_plate_xy_sheet(title: &str, template: &PlateMapTemplate, collected: &Co
     if grid.collisions > 0 {
         warnings.push(format!("{} replicate slot collision(s) shifted to adjacent subcolumns", grid.collisions));
     }
+    if collected.blank_mean_applied.is_none() && !collected.blanks.is_empty() {
+        warnings.push(format!("{} Blank well reading(s) omitted from XY treatment grid and recorded in sheet QC note", collected.blanks.len()));
+    }
+    if !collected.positive_controls.is_empty() {
+        warnings.push(format!(
+            "{} PositiveControl well reading(s) omitted from XY treatment grid and recorded in sheet QC note",
+            collected.positive_controls.len()
+        ));
+    }
     finalize_plate_map_output(sheet, origins, warnings)
 }
 
@@ -588,6 +597,15 @@ fn build_plate_grouped_sheet(title: &str, template: &PlateMapTemplate, collected
     if grid.collisions > 0 {
         warnings.push(format!("{} replicate slot collision(s) shifted to adjacent subcolumns", grid.collisions));
     }
+    if collected.blank_mean_applied.is_none() && !collected.blanks.is_empty() {
+        warnings.push(format!("{} Blank well reading(s) omitted from Grouped treatment grid and recorded in sheet QC note", collected.blanks.len()));
+    }
+    if !collected.positive_controls.is_empty() {
+        warnings.push(format!(
+            "{} PositiveControl well reading(s) omitted from Grouped treatment grid and recorded in sheet QC note",
+            collected.positive_controls.len()
+        ));
+    }
     finalize_plate_map_output(sheet, origins, warnings)
 }
 
@@ -608,8 +626,7 @@ fn build_plate_column_sheet(
             group_dilutions.entry(pt.group_name.clone()).or_default().insert(normalize_zero(pt.dilution_x).to_bits());
         }
     }
-    let multi_dilution_groups: Vec<String> =
-        group_dilutions.into_iter().filter_map(|(name, dils)| (dils.len() > 1).then_some(name)).collect();
+    let multi_dilution_groups: Vec<String> = group_dilutions.into_iter().filter_map(|(name, dils)| (dils.len() > 1).then_some(name)).collect();
 
     let mut sorted_pts: Vec<&TreatmentPoint> = collected.treatments.iter().collect();
     sorted_pts
@@ -1453,6 +1470,16 @@ fn append_plate_floating_notes(sheet: &mut DataSheet, collected: &CollectedPlate
     let mut lines = Vec::new();
     if let Some((mean, count)) = collected.blank_mean_applied {
         lines.push(format!("Blank mean subtracted: {} (n={count} Blank wells)", format_compact_f64(mean)));
+    } else if !collected.blanks.is_empty() {
+        let blank_vals: Vec<String> = collected
+            .blanks
+            .iter()
+            .map(|e| match e.value {
+                Some(v) => format!("{}={}", e.label, format_compact_f64(v)),
+                None => format!("{}=empty", e.label),
+            })
+            .collect();
+        lines.push(format!("Blank wells (unsubtracted): {}", blank_vals.join(", ")));
     }
     let excluded_with_val: Vec<String> =
         collected.excluded.iter().filter_map(|e| e.raw_value.map(|v| format!("{}={}", e.label, format_compact_f64(v)))).collect();
