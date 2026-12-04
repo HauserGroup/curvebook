@@ -507,6 +507,8 @@ fn dispatch_ui_split_toggle(app: &mut UiApp, params: &Value) -> Result<Value, St
             if let Some(graph_id) = s.as_ref().filter(|id| doc.graph_sheet(id).is_some()) {
                 app.split.inspector_target_sheet_id = Some(graph_id.clone());
                 app.split.inspector_pinned = true;
+                app.nav.inspector_open = true;
+                app.egui_views.trailing_collapsed_rail = false;
             }
         } else if !is_swap && auto_pin_graph_opt == Some(false) {
             app.split.inspector_pinned = false;
@@ -836,6 +838,8 @@ fn dispatch_ui_open_formula_bar(app: &mut UiApp, params: &Value) -> Result<Value
     }
 
     app.focus_widget_id = Some(String::from("formula_bar.input"));
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
 
     Ok(json!({
         "sheet_id": ds_id.as_str(),
@@ -1395,12 +1399,8 @@ fn handle_ui_inspector_open(app: &mut UiApp, params: &Value) -> Result<Value, St
 }
 
 fn step_canvas_zoom(app: &mut UiApp, factor: f64) -> Result<Value, String> {
-    app.canvas_dialogs.canvas.zoom = (app.canvas_dialogs.canvas.zoom * factor).clamp_or_lo(0.1, 8.0);
-    {
-        app.egui_views.canvas_view.fit_zoom_active = false;
-        app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
-    }
-    Ok(json!({ "zoom": app.canvas_dialogs.canvas.zoom, "fit": false }))
+    let next = crate::egui_shell::canvas_view::step_focused_manual_zoom(app, factor);
+    Ok(json!({ "zoom": next, "fit": false }))
 }
 
 const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
@@ -1411,14 +1411,7 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     ("ui.zoom.in", |a, _| step_canvas_zoom(a, 1.25)),
     ("ui.zoom.out", |a, _| step_canvas_zoom(a, 1.0 / 1.25)),
     ("ui.zoom.fitSheet", |a, _| {
-        a.canvas_dialogs.reset_zoom_to_fit();
-        for view in [&mut a.egui_views.canvas_view, &mut a.egui_views.center_stage.secondary_canvas_view] {
-            view.fit_zoom_active = true;
-            view.pan_pt = [0.0, 0.0];
-            for vp in view.sheet_viewports.values_mut() {
-                vp.pan_pt = [0.0, 0.0];
-            }
-        }
+        crate::egui_shell::canvas_view::reset_focused_zoom_to_fit(a);
         Ok(json!({ "zoom": a.canvas_dialogs.canvas.zoom, "fit": true }))
     }),
     ("ui.gridOverlay.toggle", |a, p| {

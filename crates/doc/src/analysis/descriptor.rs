@@ -520,6 +520,7 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
             "row_title_column",
             "contingency_count_column",
             "include_variable_name_prefixes",
+            "roles",
             "seed",
             "row_count",
             "replicates",

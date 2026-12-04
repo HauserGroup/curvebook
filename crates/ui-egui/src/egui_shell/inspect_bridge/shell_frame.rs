@@ -64,7 +64,7 @@ pub fn render_minimal_shell_and_about(
     egui::CentralPanel::default().show(ui, |ui| {
         let panel_rect = ui.available_rect_before_wrap();
         report.regions.canvas_rect_pt = Some(panel_rect);
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, &tokens);
 
         let scroll_out = egui::ScrollArea::vertical()
             .id_salt("egui_shell_workspace_scroll")
@@ -75,7 +75,10 @@ pub fn render_minimal_shell_and_about(
                 for idx in 0..40 {
                     let row_title = if idx == 0 { "CurveBook Workspace Shell" } else { "Sheet Overview Entry" };
                     let row_label = format!("{row_title} #{idx}");
-                    let row_resp = ui.add_enabled(!modal_open, crate::egui_shell::widgets::text_button(ui, &row_label));
+                    let row_resp = ui.add_enabled(
+                        !modal_open,
+                        crate::egui_shell::ui_kit::egui_button(ui, &row_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                    );
                     let wid = format!("toolbar.shell.row_{idx}");
                     meta.record_response(
                         ui,
@@ -168,6 +171,10 @@ pub fn render_egui_shell_frame_with_host(
     let enabled = !decision.modal_backdrop_active;
     let project_title = app.session().file_path().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("CurveBook Project");
     let has_pending_edit = views.trailing_studio.has_effective_pending_edit(app.document());
+    let (is_fullscreen, is_maximized) = ctx.input(|i| {
+        let vp = i.viewport();
+        (vp.fullscreen == Some(true), vp.maximized == Some(true))
+    });
     let top_rep = render_top_chrome(
         ui,
         app,
@@ -178,6 +185,8 @@ pub fn render_egui_shell_frame_with_host(
             layout,
             launcher_open: views.launcher_open,
             host_draws_menu_bar: app.host_draws_menu_bar,
+            is_fullscreen,
+            is_maximized,
             project_title,
             dirty: app.session().is_dirty(),
             has_pending_edit,
@@ -194,10 +203,9 @@ pub fn render_egui_shell_frame_with_host(
     let history_can_back = views.can_go_back();
     let history_can_forward = views.can_go_forward();
     let focused_secondary = views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+    let focused_sheet_id = app.split.focused_pane_sheet(app.document(), focused_secondary);
     let hover_readout = if app.split.enabled && focused_secondary {
-        views.center_stage.secondary_canvas_view.hover_readout.clone().or_else(|| views.canvas_view.hover_readout.clone())
-    } else if app.split.enabled {
-        views.canvas_view.hover_readout.clone().or_else(|| views.center_stage.secondary_canvas_view.hover_readout.clone())
+        views.center_stage.secondary_canvas_view.hover_readout.clone()
     } else {
         views.canvas_view.hover_readout.clone()
     };
@@ -205,7 +213,15 @@ pub fn render_egui_shell_frame_with_host(
         ui,
         app,
         views,
-        StatusFooterContext { tokens: &tokens, layout, history_can_back, history_can_forward, hover_readout: hover_readout.as_ref(), enabled },
+        StatusFooterContext {
+            tokens: &tokens,
+            layout,
+            history_can_back,
+            history_can_forward,
+            focused_sheet_id: focused_sheet_id.as_ref(),
+            hover_readout: hover_readout.as_ref(),
+            enabled,
+        },
         meta,
         intents,
     );
@@ -247,7 +263,7 @@ pub fn render_egui_shell_frame_with_host(
     );
     report.trailing_dock_rect_pt = trail_rep.dock_rect_pt;
 
-    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(tokens.surface_bg)).show(ui, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(tokens.surface_backdrop)).show(ui, |ui| {
         let canvas_rect = ui.available_rect_before_wrap();
         report.regions.canvas_rect_pt = Some(canvas_rect);
         let stage_rep = render_center_stage(
@@ -641,7 +657,10 @@ fn render_top_about_only_bar(ui: &mut egui::Ui, app: &UiApp, modal_open: bool, m
     let about_label = tr(&app.locale, "menu.help.about");
     egui::Panel::top("egui_shell_minimal_top_bar").show(ui, |ui| {
         ui.horizontal(|ui| {
-            let resp = ui.add_enabled(!modal_open, crate::egui_shell::widgets::text_button(ui, about_label));
+            let resp = ui.add_enabled(
+                !modal_open,
+                crate::egui_shell::ui_kit::egui_button(ui, about_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
             meta.record_response(
                 ui,
                 &resp,

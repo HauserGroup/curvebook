@@ -3684,18 +3684,54 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
         other => return Err(format!("expected SelectAndTransform, got {other:?}")),
     }
 
-    // 4. Standalone Extract & Rearrange.
+    // 4. Standalone Extract & Rearrange with typed role dropdowns, preview, validation, and Cmd+T reopen.
     open_xform(&mut driver, &mv_id, TransformModalKind::ExtractAndRearrange, "ExtractAndRearrange modal")?;
-    click_all(&mut driver, &["edit.transform.target_archetype.column", "edit.tab.data_arrangement"])?;
-    assert_widgets(&driver, &["edit.transform.extract.binding_x", "edit.transform.extract.binding_y"])?;
+    click_all(&mut driver, &["edit.transform.target_archetype.column", "edit.transform.extract.include_prefixes", "edit.tab.data_arrangement"])?;
+    assert_widgets(
+        &driver,
+        &[
+            "edit.transform.extract.role.group",
+            "edit.transform.extract.role.response",
+            "edit.transform.extract.role.subject",
+            "edit.transform.extract.preview",
+        ],
+    )?;
+    assert!(driver.state().views.transform_modals.validation_error.is_some());
+    assert!(!driver.frame_meta().find_by_widget_id("modal.ok").ok_or("missing modal.ok")?.enabled);
+    click_all(
+        &mut driver,
+        &[
+            "edit.transform.extract.role.group",
+            "edit.transform.extract.role.group.opt.1",
+            "edit.transform.extract.role.response",
+            "edit.transform.extract.role.response.opt.1",
+        ],
+    )?;
+    assert!(driver.state().views.transform_modals.validation_error.is_some());
+    assert!(!driver.frame_meta().find_by_widget_id("modal.ok").ok_or("missing modal.ok")?.enabled);
+    click_all(&mut driver, &["edit.transform.extract.role.response", "edit.transform.extract.role.response.opt.2"])?;
+    assert_eq!(driver.state().views.transform_modals.validation_error, None);
+    let preview_lbl = driver.frame_meta().find_by_widget_id("edit.transform.extract.preview").ok_or("missing preview")?.label.clone();
+    assert!(preview_lbl.contains("Column") && preview_lbl.contains("2 rows"), "unexpected preview label: {preview_lbl}");
     driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().last_intent_error, None);
-    let ext_rs = driver.state().app.document().result_sheets.last().ok_or("missing ExtractAndRearrange result")?;
+    let ext_rs = driver.state().app.document().result_sheets.last().ok_or("missing ExtractAndRearrange result")?.clone();
     assert_eq!(ext_rs.status, ResultStatus::UpToDate);
     assert!(matches!(
-        ext_rs.analysis.kind,
-        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype: TableKind::Column, .. })
+        &ext_rs.analysis.kind,
+        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+            target_archetype: TableKind::Column,
+            include_variable_name_prefixes: true,
+            roles: Some(r),
+            ..
+        }) if r.group == Some(curvebook_doc::ExtractColumnRef::Name(String::from("Arm")))
+            && r.response == Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response")))
     ));
+    open_edit_params_driver(&mut driver, &ext_rs.id)?;
+    assert!(driver.state().views.transform_modals.extract_include_prefixes);
+    assert_eq!(driver.state().views.transform_modals.extract_roles.group, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Arm"))));
+    assert_eq!(driver.state().views.transform_modals.extract_roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
+    click_all(&mut driver, &["edit.tab.data_arrangement", "modal.cancel"])?;
 
     // 5. Engine string shorthand `select_and_transform` parses `target_archetype` & `derived_columns`.
     let _ = run_sheet_cmd(

@@ -91,7 +91,10 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                     210.0,
                 );
                 let can_add = !state.derived_title_draft.trim().is_empty() && !state.formula_draft.trim().is_empty();
-                let add_resp = row.add_enabled(can_add, crate::egui_shell::widgets::text_button(row, "Add Derived"));
+                let add_resp = row.add_enabled(
+                    can_add,
+                    crate::egui_shell::ui_kit::egui_button(row, "Add Derived", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                );
                 FormCtx::modal(row, tokens, meta).record_modal(&add_resp, "edit.transform.add_derived", "button", "Add Derived", None, can_add);
                 if add_resp.clicked() {
                     let t = state.derived_title_draft.trim().to_owned();
@@ -124,16 +127,19 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                                 .size(tokens.metrics.font_ui_small_pt)
                                 .color(tokens.text_muted),
                         );
-                        let rem = widgets::secondary_button(drow, "Remove");
-                        FormCtx::modal(drow, tokens, meta).record_modal(
-                            &rem,
-                            &format!("edit.transform.derived.remove.{idx}"),
-                            "button",
-                            "Remove",
-                            Some(dcol.title.clone()),
-                            true,
-                        );
-                        if rem.clicked() {
+                        let (rem, rem_clicked) =
+                            crate::egui_shell::ui_kit::secondary_button(drow, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("Remove"));
+                        if let Some(r) = rem.as_ref() {
+                            FormCtx::modal(drow, tokens, meta).record_modal(
+                                r,
+                                &format!("edit.transform.derived.remove.{idx}"),
+                                "button",
+                                "Remove",
+                                Some(dcol.title.clone()),
+                                true,
+                            );
+                        }
+                        if rem_clicked {
                             if from_edit {
                                 let mut next_d = derived.clone();
                                 if idx < next_d.len() {
@@ -167,7 +173,9 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                 }
             }
             ui.horizontal(|row| {
-                if widgets::secondary_button(row, "+ Add Predicate Rule").clicked() {
+                if crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("+ Add Predicate Rule"))
+                    .1
+                {
                     state.filter_rows.push(MvFilterPredicateRow {
                         left_col: 0,
                         op: String::from(">"),
@@ -191,7 +199,9 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                         }
                     }
                     let _ = prow.checkbox(&mut pred.compare_variable, "vs Var");
-                    let _ = prow.add(egui::TextEdit::singleline(&mut pred.right_value_or_col).hint_text("Value").desired_width(90.0));
+                    let _ = crate::egui_shell::ui_kit::input_border_scope(prow, tokens, |ui| {
+                        ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut pred.right_value_or_col).hint_text("Value").desired_width(90.0))
+                    });
                     if choice_pill(prow, tokens, "Build", false, true).clicked() {
                         rebuild_synth = true;
                     }

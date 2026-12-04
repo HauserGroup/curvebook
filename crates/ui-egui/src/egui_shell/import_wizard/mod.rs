@@ -295,7 +295,7 @@ pub fn render_import_or_convert_modal(
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let modal_resp = egui::Modal::new(egui::Id::unique(("egui_shell_import_modal", widget_id))).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        super::ui_kit::apply_platform_scroll_style(ui, tokens);
         let inner_w = (dlg_w - 24.0).max(280.0);
         ui.set_width(inner_w);
         ui.set_min_width(inner_w);
@@ -461,9 +461,12 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
     let tokens = cx.tokens;
     ui.horizontal(|footer| {
         let cancel_lbl = tr(tokens.locale, "btn.cancel");
-        let cancel_resp = widgets::secondary_button(footer, cancel_lbl);
-        FormCtx::modal(footer, cx.tokens, cx.meta).record_modal(&cancel_resp, "modal.cancel", "button", cancel_lbl, None, true);
-        if cancel_resp.clicked() {
+        let (cancel_resp, cancel_clicked) =
+            crate::egui_shell::ui_kit::secondary_button(footer, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(cancel_lbl));
+        if let Some(r) = cancel_resp.as_ref() {
+            FormCtx::modal(footer, cx.tokens, cx.meta).record_modal(r, "modal.cancel", "button", cancel_lbl, None, true);
+        }
+        if cancel_clicked {
             if is_wizard {
                 cx.intents.push(UiIntent::CloseImportWizard);
                 cx.wiz_dirty = false;
@@ -475,9 +478,16 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
         footer.with_layout(Layout::right_to_left(Align::Center), |rhs| {
             let finish_lbl = if is_wizard { tr(tokens.locale, "btn.import") } else { tr(tokens.locale, "btn.ok") };
             let can_finish = !is_wizard || cx.state.unstack_error.is_none();
-            let ok_resp = widgets::primary_button_enabled(rhs, finish_lbl, can_finish);
-            FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&ok_resp, "modal.ok", "button", finish_lbl, None, can_finish);
-            if ok_resp.clicked() && can_finish {
+            let (ok_resp, ok_clicked) = crate::egui_shell::ui_kit::primary_button(
+                rhs,
+                tokens,
+                None,
+                crate::egui_shell::ui_kit::ButtonSpec::new(finish_lbl).with_enabled(can_finish),
+            );
+            if let Some(r) = ok_resp.as_ref() {
+                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(r, "modal.ok", "button", finish_lbl, None, can_finish);
+            }
+            if ok_clicked && can_finish {
                 if is_wizard {
                     wizard_stages::commit_wizard_import(cx);
                 } else {
@@ -489,7 +499,10 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
                 let idx = ImportWizardStep::ALL.iter().position(|s| *s == cx.state.active_step).unwrap_or(0);
                 let has_next = idx + 1 < ImportWizardStep::ALL.len();
                 let next_lbl = tr(tokens.locale, "import.btn.next");
-                let next_r = rhs.add_enabled(has_next, crate::egui_shell::widgets::text_button(rhs, next_lbl));
+                let next_r = rhs.add_enabled(
+                    has_next,
+                    crate::egui_shell::ui_kit::egui_button(rhs, next_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                );
                 FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&next_r, "modal.next", "button", next_lbl, None, has_next);
                 if next_r.clicked() && has_next {
                     cx.state.active_step = ImportWizardStep::ALL[idx + 1];
@@ -499,7 +512,10 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
 
                 let has_back = idx > 0;
                 let back_lbl = tr(tokens.locale, "import.btn.back");
-                let back_r = rhs.add_enabled(has_back, crate::egui_shell::widgets::text_button(rhs, back_lbl));
+                let back_r = rhs.add_enabled(
+                    has_back,
+                    crate::egui_shell::ui_kit::egui_button(rhs, back_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                );
                 FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&back_r, "modal.back", "button", back_lbl, None, has_back);
                 if back_r.clicked() && has_back {
                     cx.state.active_step = ImportWizardStep::ALL[idx - 1];
@@ -514,10 +530,12 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
 }
 
 pub(super) fn render_paste_clipboard_button(ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let pb = widgets::secondary_button(ui, "Paste Clipboard");
     let tokens = Tokens::get(ui.ctx());
-    FormCtx::modal(ui, &tokens, meta).record_modal(&pb, "import_paste.btn.paste_clipboard", "button", "Paste Clipboard", None, true);
-    if pb.clicked() {
+    let (pb, clicked) = crate::egui_shell::ui_kit::secondary_button(ui, &tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("Paste Clipboard"));
+    if let Some(r) = pb.as_ref() {
+        FormCtx::modal(ui, &tokens, meta).record_modal(r, "import_paste.btn.paste_clipboard", "button", "Paste Clipboard", None, true);
+    }
+    if clicked {
         intents.push(UiIntent::PasteClipboardIntoImportReshape);
     }
 }

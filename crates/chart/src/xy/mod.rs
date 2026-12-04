@@ -115,6 +115,9 @@ impl SegmentedAxis {
     }
 
     pub(crate) fn preview_tick_labels(&self, policy: &LocaleNumberPolicy) -> Vec<String> {
+        if !self.show_tick_labels {
+            return Vec::new();
+        }
         let mut dummy = Vec::new();
         let mut out = Vec::new();
         for seg in &self.segments {
@@ -181,14 +184,45 @@ pub(crate) fn primary_info_sheet_id<'a>(doc: &'a ProjectDocument, primary_data_i
     doc.paired_info_sheet_id(primary_data_id)
 }
 
-/// Configure `scene.plot_rect_pt` with dynamic margins for either right-gutter or bottom-band legends.
-pub(crate) fn configure_plot_rect_with_legend(
+/// Estimate `(bottom_pt, top_pt)` vertical span of the XY plot area before `plot_rect_pt` is finalized.
+pub(crate) fn estimate_y_preview_span(graph: &GraphSheet, scene: &ChartScene, top_bracket_extra_pt: f64) -> (f64, f64) {
+    let h = scene.height_pt;
+    let top_base: f64 = if graph.spec.title.trim().is_empty() { 18.0 } else { 32.0 } + top_bracket_extra_pt.max(0.0);
+    let rot_extra: f64 = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
+    let bottom_base: f64 = if graph.spec.x_axis.title.trim().is_empty() { 28.0 } else { 44.0 } + rot_extra;
+    let top = top_base.min(h * 0.42);
+    let bottom = bottom_base.min(h * 0.30);
+    let plot_h = (h - top - bottom).max(24.0);
+    (top + plot_h, top)
+}
+
+/// Collect formatted preview labels (including any additional ticks) for `y_axis`.
+pub(crate) fn preview_y_ticks_for_axis(graph: &GraphSheet, doc: &ProjectDocument, y_axis: &SegmentedAxis) -> Vec<(f64, String)> {
+    let policy = LocaleNumberPolicy::default();
+    let mut labels = y_axis.preview_tick_labels(&policy);
+    if !graph.spec.y_axis.additional_ticks.is_empty() {
+        let add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, Some(&graph.spec.primary_source_sheet_id));
+        for t in add {
+            if let Some(rich) = t.label {
+                labels.push(rich.plain_text());
+            }
+        }
+    }
+    labels.into_iter().enumerate().map(|(i, s)| (i as f64, s)).collect()
+}
+
+/// Configure `scene.plot_rect_pt` with dynamic margins for right-gutter or bottom-band legends,
+/// adjacent fit summary tables, and formatted Y tick label / Y axis title widths.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn configure_plot_rect_for_y_ticks(
     graph: &GraphSheet,
+    doc: Option<&ProjectDocument>,
     scene: &mut ChartScene,
     has_y2: bool,
     top_bracket_extra_pt: f64,
     legend_reserve: Option<crate::scales::AutoLegendReserve>,
     fit_summary_w_pt: Option<f64>,
+    y_ticks: &[(f64, String)],
 ) {
     let w = scene.width_pt;
     let h = scene.height_pt;
@@ -207,6 +241,28 @@ pub(crate) fn configure_plot_rect_with_legend(
         (a, b) => a.or(b),
     };
 
+    let mut expanded_spec = graph.spec.clone();
+    // The preview already filters ordinary labels. Explicit ticks are painted independently.
+    expanded_spec.y_axis.show_tick_labels = true;
+    if let Some(d) = doc
+        && has_y_title
+    {
+        let info_id = primary_info_sheet_id(d, &graph.spec.primary_source_sheet_id);
+        expanded_spec.y_axis.title = crate::scales::resolve_template_hooks_with_info(&graph.spec.y_axis.title, d, info_id);
+    }
+    let _ = crate::survival_cat::update_plot_rect_for_labels(
+        scene,
+        &expanded_spec,
+        y_ticks,
+        crate::survival_cat::PlotMarginConfig {
+            extra_top_pt: top_bracket_extra_pt,
+            has_legend: right_gutter_w.is_some(),
+            legend_box_width_pt: right_gutter_w,
+            ..crate::survival_cat::PlotMarginConfig::default()
+        },
+    );
+    let measured_left = scene.plot_rect_pt.x;
+
     let left_base: f64 = if has_y_title { 56.0 } else { 42.0 };
     let has_right_y2 = has_y2 || y2_title_len > 0;
     let right_base: f64 = match (has_right_y2, right_gutter_w) {
@@ -219,7 +275,7 @@ pub(crate) fn configure_plot_rect_with_legend(
     let rot_extra: f64 = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
     let x_axis_h: f64 = if has_x_title { 44.0 } else { 28.0 } + rot_extra;
 
-    let left = left_base.min(w * 0.28);
+    let left = measured_left.max(left_base.min(w * 0.28)).min(w * 0.48);
     let max_right = match (has_right_y2, right_gutter_w.is_some()) {
         (true, true) => w * 0.48,
         (false, true) => w * 0.42,
@@ -745,7 +801,12 @@ pub(crate) fn render_cartesian_chrome_full(scene: &mut ChartScene, graph: &Graph
     }
     if !graph.spec.y_axis.title.trim().is_empty() {
         let rich = expand_doc_text(&graph.spec.y_axis.title, doc, info_id);
-        let y_title_x = if axes.cat_y.is_some() { 11.0_f64.min(r.x * 0.25) } else { 14.0_f64.min(r.x * 0.35) };
+        let (title_left_ext, title_right_ext) = crate::survival_cat::y_title_horizontal_extents_pt(&rich, 10.0);
+        let base_x: f64 = if axes.cat_y.is_some() { 11.0 } else { 14.0 };
+        let min_x = (title_left_ext + 3.0).min(r.x * 0.5);
+        let max_x = (r.x - title_right_ext - 2.0).max(min_x);
+        let y_title_x =
+            if axes.cat_y.is_some() { base_x.min(r.x * 0.25).max(min_x).min(max_x) } else { base_x.min(r.x * 0.35).max(min_x).min(max_x) };
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich,
             anchor_pt: PointPt::new(y_title_x, r.y + 0.5 * r.height),

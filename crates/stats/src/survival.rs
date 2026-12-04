@@ -1160,7 +1160,8 @@ pub enum SchoenfeldTimeTransform {
 
 /// Fit a Cox (1972) Proportional Hazards regression model using Newton–Raphson with backtracking
 /// line search and Breslow (1974), Efron (1977), or Exact discrete (Gail, Lubin & Rubinstein
-/// 1981) tie handling, using the default Kaplan–Meier time transform in [`schoenfeld_diagnostics`].
+/// 1981) tie handling, using the default [`SchoenfeldTimeTransform::Km`] Kaplan–Meier time
+/// transform for Schoenfeld diagnostics.
 ///
 /// Covariates are centered and standardized internally so orthogonal multi-scale covariates do
 /// not fail Cholesky conditioning; coefficients and covariance matrices are back-transformed to

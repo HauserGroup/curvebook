@@ -464,10 +464,14 @@ fn r2_s13_04_all_workflows_pin_40_char_shas_and_verify_tool_checksums() {
             if let Some(uses_rhs) = after_dash.strip_prefix("uses:") {
                 let spec = uses_rhs.trim();
                 if spec.starts_with("./") {
-                    // This action is pinned by the checkout revision; audit its external
-                    // actions and tool checksums in the same loop, rather than bypassing it.
-                    assert_eq!(spec, "./.github/actions/ci-setup", "unexpected local action in {}", path.display());
-                    assert!(root.join(spec).join("action.yml").is_file());
+                    // Local actions and reusable workflows are pinned by the checkout revision;
+                    // their files are in `files` too, so their external actions and tool
+                    // checksums are audited in the same loop rather than bypassed.
+                    match spec {
+                        "./.github/actions/ci-setup" => assert!(root.join(spec).join("action.yml").is_file()),
+                        "./.github/workflows/search.yml" => assert!(root.join(spec).is_file()),
+                        _ => panic!("unexpected local action or workflow `{spec}` in {}", path.display()),
+                    }
                     continue;
                 }
                 let split = spec.split_once('@');

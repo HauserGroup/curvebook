@@ -328,13 +328,14 @@ pub fn render_info_view_for_sheet(
 
     // Left Pane (38%): Structured Constants Table with Hook Badges + Typed Inline Edit
     let pane_ctx = InfoPaneRenderCtx { app, doc, info, tokens, enabled };
-    ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
-        ui.set_clip_rect(table_rect);
-        ui.painter().rect_filled(table_rect, CornerRadius::ZERO, tokens.surface_bg);
+    let table_card = if table_rect.width() > 120.0 && table_rect.height() > 80.0 { table_rect.shrink(tokens.metrics.space_xs) } else { table_rect };
+    ui.scope_builder(egui::UiBuilder::new().max_rect(table_card), |ui| {
+        ui.set_clip_rect(table_card);
+        super::ui_kit::paint_card_surface(ui.painter(), table_card, CornerRadius::same(tokens.metrics.radius_lg), tokens, tokens.elevation_card);
         report.hook_badge_count = render_constants_pane(ui, &pane_ctx, state, meta, intents);
     });
 
-    // Draggable 4pt Divider with 8pt hit slop
+    // Draggable 4pt Divider gutter with 8pt hit slop (`V4.5`).
     if divider_rect.is_positive() {
         let hit_rect = divider_rect.expand2(vec2((DIVIDER_HIT_SLOP_W - DIVIDER_VISUAL_W) * 0.5, 0.0));
         let div_resp = ui.interact(hit_rect, Id::unique(("info_split_divider", info.id.as_str())), Sense::click_and_drag());
@@ -346,10 +347,8 @@ pub fn render_info_view_for_sheet(
         }
         report.split_ratio = sanitize_split_ratio(state.split_ratio);
 
-        ui.painter().rect_filled(divider_rect, CornerRadius::ZERO, tokens.panel_bg);
-        let line_x = divider_rect.center().x;
-        let stroke_col = if div_resp.hovered() || div_resp.dragged() { tokens.accent } else { tokens.divider };
-        ui.painter().line_segment([pos2(line_x, divider_rect.top()), pos2(line_x, divider_rect.bottom())], Stroke::new(1.5, stroke_col));
+        ui.painter().rect_filled(divider_rect, CornerRadius::ZERO, tokens.surface_backdrop);
+        super::ui_kit::paint_splitter_gutter(ui.painter(), tokens, divider_rect, false, enabled, div_resp.hovered(), div_resp.dragged());
 
         meta.record_response(
             ui,
@@ -371,9 +370,11 @@ pub fn render_info_view_for_sheet(
 
     // Right Pane (62%): Formatted Protocol & Experiment Notes
     if notes_rect.is_positive() {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(notes_rect), |ui| {
-            ui.set_clip_rect(notes_rect);
-            ui.painter().rect_filled(notes_rect, CornerRadius::ZERO, tokens.surface_bg);
+        let notes_card =
+            if notes_rect.width() > 120.0 && notes_rect.height() > 80.0 { notes_rect.shrink(tokens.metrics.space_xs) } else { notes_rect };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(notes_card), |ui| {
+            ui.set_clip_rect(notes_card);
+            super::ui_kit::paint_card_surface(ui.painter(), notes_card, CornerRadius::same(tokens.metrics.radius_lg), tokens, tokens.elevation_card);
             render_notes_pane(ui, &pane_ctx, state, meta, intents);
         });
     }
@@ -438,7 +439,8 @@ fn render_constants_pane(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let add_lbl = "+ Add Constant";
-                let add_resp = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, add_lbl));
+                let add_resp =
+                    ui.add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(ui, add_lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false));
                 meta.record_response(
                     ui,
                     &add_resp,
@@ -477,23 +479,19 @@ fn render_constants_pane(
             pos2(hdr_rect.left() + 6.0, hdr_rect.center().y),
             egui::Align2::LEFT_CENTER,
             "Constant Name",
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
             tokens.text_strong,
         );
         ui.painter().text(
             pos2(hdr_rect.left() + name_w + 4.0, hdr_rect.center().y),
             egui::Align2::LEFT_CENTER,
             "Value",
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
             tokens.text_strong,
         );
-        ui.painter().text(
-            pos2(hdr_rect.left() + name_w + val_w + 4.0, hdr_rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            "Type / 🔗",
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
-            tokens.text_strong,
-        );
+        let hdr_badge_rect = Rect::from_min_size(pos2(hdr_rect.left() + name_w + val_w, hdr_rect.top()), vec2(badge_w, hdr_rect.height()));
+        let _ =
+            paint_ellipsized_cell_text(ui, hdr_badge_rect.shrink2(vec2(4.0, 2.0)), "Type / 🔗", tokens.text_strong, tokens.metrics.font_ui_body_pt);
         ui.add_space(2.0);
 
         let scroll_out =
@@ -548,13 +546,13 @@ fn render_constants_pane(
                         name_rect.shrink2(vec2(6.0, 2.0)),
                         &constant.name,
                         tokens.text_strong,
-                        tokens.metrics.font_ui_small_pt,
+                        tokens.metrics.font_ui_body_pt,
                     );
                     let formatted_val = format_localized_constant_value(&constant.value, locale_preset);
                     let unit_suffix = constant.units.as_deref().filter(|u| !u.is_empty()).map_or(String::new(), |u| format!(" {u}"));
                     let val_display = if formatted_val.is_empty() { String::from("—") } else { format!("{formatted_val}{unit_suffix}") };
                     let val_col = if formatted_val.is_empty() { tokens.text_muted } else { tokens.text_primary };
-                    let _ = paint_ellipsized_cell_text(ui, val_rect.shrink2(vec2(4.0, 2.0)), &val_display, val_col, tokens.metrics.font_ui_small_pt);
+                    let _ = paint_ellipsized_cell_text(ui, val_rect.shrink2(vec2(4.0, 2.0)), &val_display, val_col, tokens.metrics.font_ui_body_pt);
 
                     // Type pill & 🔗 Hook Badge inside trailing cell
                     if !refs.is_empty() {
@@ -625,8 +623,10 @@ fn render_constants_pane(
                     );
                     if row_resp.double_clicked() && enabled {
                         state.selected_row = Some(idx);
+                        intents.push(crate::egui_shell::UiIntent::OpenInspector);
                         begin_constant_edit(state, &info.id, constant, locale_preset);
                     } else if row_resp.clicked() && enabled {
+                        intents.push(crate::egui_shell::UiIntent::OpenInspector);
                         if state.selected_row == Some(idx) {
                             begin_constant_edit(state, &info.id, constant, locale_preset);
                         } else {
@@ -681,7 +681,15 @@ fn render_inline_constant_editor(
         ui.horizontal(|ui| {
             ui.strong(&constant.name);
             for kind in [InfoConstantKind::Auto, InfoConstantKind::Number, InfoConstantKind::Date, InfoConstantKind::Text] {
-                let kind_resp = ui.selectable_label(state.editing_kind == kind, kind.badge());
+                let kind_resp = ui.add_enabled(
+                    enabled,
+                    crate::egui_shell::ui_kit::egui_button(
+                        ui,
+                        kind.badge(),
+                        crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                        state.editing_kind == kind,
+                    ),
+                );
                 let kind_wid = format!("info.const.kind.{}", kind.slug());
                 meta.record_response(
                     ui,
@@ -707,12 +715,14 @@ fn render_inline_constant_editor(
 
         let valid_input = validate_constant_draft(state.editing_kind, &state.editing_value, locale_preset);
         ui.horizontal(|ui| {
-            let edit_resp = ui.add_enabled(
-                enabled,
-                TextEdit::singleline(&mut state.editing_value)
-                    .id(Id::unique(("info_const_value", info.id.as_str(), &constant.name)))
-                    .desired_width(120.0),
-            );
+            let edit_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+                ui.add_enabled(
+                    enabled,
+                    super::ui_kit::singleline_text_edit(&mut state.editing_value)
+                        .id(Id::unique(("info_const_value", info.id.as_str(), &constant.name)))
+                        .desired_width(120.0),
+                )
+            });
             if !state.editing_focus_seen {
                 edit_resp.request_focus();
                 state.editing_focus_seen = true;
@@ -734,10 +744,15 @@ fn render_inline_constant_editor(
                 },
             );
 
-            ui.add_enabled(enabled, TextEdit::singleline(&mut state.editing_units).hint_text("units").desired_width(48.0));
+            super::ui_kit::input_border_scope(ui, tokens, |ui| {
+                ui.add_enabled(enabled, super::ui_kit::singleline_text_edit(&mut state.editing_units).hint_text("units").desired_width(48.0))
+            });
 
             let save_enabled = enabled && valid_input;
-            let save_resp = ui.add_enabled(save_enabled, crate::egui_shell::widgets::text_button(ui, "Save"));
+            let save_resp = ui.add_enabled(
+                save_enabled,
+                crate::egui_shell::ui_kit::egui_button(ui, "Save", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
             meta.record_response(
                 ui,
                 &save_resp,
@@ -755,7 +770,8 @@ fn render_inline_constant_editor(
                 },
             );
 
-            let cancel_resp = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, "Cancel"));
+            let cancel_resp = ui
+                .add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(ui, "Cancel", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
             let enter_commit = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let esc_cancel = enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
 
@@ -930,7 +946,10 @@ fn render_notes_pane(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save_enabled = enabled && state.notes_dirty;
-                let save_resp = ui.add_enabled(save_enabled, crate::egui_shell::widgets::text_button(ui, "Save"));
+                let save_resp = ui.add_enabled(
+                    save_enabled,
+                    crate::egui_shell::ui_kit::egui_button(ui, "Save", crate::egui_shell::ui_kit::ButtonRole::Ghost, false),
+                );
                 meta.record_response(
                     ui,
                     &save_resp,
@@ -952,7 +971,10 @@ fn render_notes_pane(
                 }
 
                 let preview_lbl = if state.notes_preview_mode { "Edit" } else { "Preview" };
-                let prev_resp = ui.add_enabled(enabled, crate::egui_shell::widgets::toggle_text_button(ui, preview_lbl, state.notes_preview_mode));
+                let prev_resp = ui.add_enabled(
+                    enabled,
+                    crate::egui_shell::ui_kit::egui_button(ui, preview_lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, state.notes_preview_mode),
+                );
                 meta.record_response(
                     ui,
                     &prev_resp,
@@ -976,21 +998,35 @@ fn render_notes_pane(
         });
 
         ui.add_space(2.0);
-        // Markdown formatting toolbar
+        // Markdown formatting toolbar (icon-only ghost buttons with tooltips, `design-language.md` §7)
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let formats: &[(&str, &str, &str)] = &[
-                ("info.format.heading", "H", "\n## Heading\n"),
-                ("info.format.bold", "B", "**bold**"),
-                ("info.format.italic", "I", "*italic*"),
-                ("info.format.mono", "Code", "`code`"),
-                ("info.format.bullet", "• List", "\n- Item"),
-                ("info.format.numbered", "1. List", "\n1. Step"),
+            use crate::egui_shell::icons::IconId;
+            ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+            let formats: &[(&str, IconId, &str, &str, &str)] = &[
+                ("info.format.heading", IconId::TextH, "Heading", "Insert Markdown heading", "\n## Heading\n"),
+                ("info.format.bold", IconId::TextB, "Bold", "Insert bold text", "**bold**"),
+                ("info.format.italic", IconId::TextItalic, "Italic", "Insert italic text", "*italic*"),
+                ("info.format.mono", IconId::Code, "Code", "Insert inline monospace code", "`code`"),
+                ("info.format.bullet", IconId::ListBullets, "Bulleted List", "Insert bulleted list item", "\n- Item"),
+                ("info.format.numbered", IconId::ListNumbers, "Numbered List", "Insert numbered list item", "\n1. Step"),
             ];
-            for &(wid, lbl, snippet) in formats {
-                let btn = ui.add_enabled(
-                    enabled && !state.notes_preview_mode,
-                    crate::egui_shell::widgets::text_button(ui, lbl).min_size(Vec2::new(26.0, 22.0)),
+            let btn_enabled = enabled && !state.notes_preview_mode;
+            let disabled_reason = if !enabled {
+                Some("modal dialog is active")
+            } else if state.notes_preview_mode {
+                Some("Switch to Edit mode to format notes")
+            } else {
+                None
+            };
+            for &(wid, icon_id, lbl, summary, snippet) in formats {
+                let (_, alloc) = ui.allocate_exact_size(Vec2::splat(tokens.metrics.min_hit_target_pt), Sense::click());
+                let alloc = if btn_enabled { alloc } else { alloc.on_hover_cursor(egui::CursorIcon::Default) };
+                let btn = super::ui_kit::paint_icon_button_state(ui, alloc, icon_id, lbl, "", false, btn_enabled);
+                let btn = super::ui_kit::show_tooltip_with_mode(
+                    &btn,
+                    tokens,
+                    super::ui_kit::TooltipSpec { title: lbl, shortcut: None, summary: Some(summary), disabled_reason },
+                    super::ui_kit::TooltipMode::ModalAlwaysOpen,
                 );
                 meta.record_response(
                     ui,
@@ -1001,15 +1037,15 @@ fn render_notes_pane(
                         label: lbl,
                         command_id: None,
                         value: None,
-                        enabled: enabled && !state.notes_preview_mode,
-                        disabled_reason: (!enabled).then_some("modal dialog is active"),
+                        enabled: btn_enabled,
+                        disabled_reason,
                         z_layer: ZLayer::Workspace,
                         ellipsized: false,
                         full_label: None,
                     },
                 );
                 if btn.clicked()
-                    && enabled
+                    && btn_enabled
                     && let Some((_, draft)) = state.notes_draft.as_mut()
                 {
                     draft.push_str(snippet);
@@ -1033,7 +1069,7 @@ fn render_notes_pane(
                         .desired_width(avail_w)
                         .desired_rows(10)
                         .hint_text("Protocol conditions, reagent lots, notebook references");
-                    let resp = ui.add_enabled(enabled, edit);
+                    let resp = super::ui_kit::input_border_scope(ui, tokens, |ui| ui.add_enabled(enabled, edit));
                     if resp.changed() {
                         state.notes_dirty = true;
                     }
@@ -1151,12 +1187,7 @@ fn sanitize_split_ratio(ratio: f32) -> f32 {
 }
 
 fn ensure_solid_scrollbar_style(ui: &mut egui::Ui, tokens: &Tokens) {
-    let scroll = &mut ui.style_mut().spacing.scroll;
-    *scroll = egui::style::ScrollStyle::solid();
-    scroll.floating = false;
-    scroll.bar_width = tokens.metrics.scroll_bar_thickness.max(10.0);
-    scroll.bar_inner_margin = 2.0;
-    scroll.bar_outer_margin = 2.0;
+    super::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
 #[cfg(test)]

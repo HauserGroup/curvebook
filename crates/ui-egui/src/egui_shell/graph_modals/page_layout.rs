@@ -149,7 +149,9 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        let edit = ui.add(egui::TextEdit::singleline(&mut state.page_callout_draft).desired_width((gctx.body_w - 130.0).max(110.0)));
+        let edit = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.page_callout_draft).desired_width((gctx.body_w - 130.0).max(110.0)))
+        });
         gctx.form(ui).record_input(&edit, "layout.callout_input", "Callout text", &state.page_callout_draft, true);
         let has_callout_text = !state.page_callout_draft.trim().is_empty();
         if record_button(

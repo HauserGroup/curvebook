@@ -4302,8 +4302,8 @@ fn populate_poisson_glm_sheet(
     out.tabs.push(resid_tab.build());
 
     if glm_spec.emit_influence_diagnostics {
-        let phi_diag = if glm_spec.dispersion_mode == GlmDispersionMode::QuasiPoisson { res.dispersion_pearson } else { 1.0 };
-        let diag = compute_poisson_diagnostics(&design.x_mat, &design.y_vec, &res.predicted_means, &bundle.cov_canonical, phi_diag)?;
+        let quasi_phi = (glm_spec.dispersion_mode == GlmDispersionMode::QuasiPoisson).then_some(res.dispersion_pearson);
+        let diag = compute_poisson_diagnostics(&design.x_mat, &design.y_vec, &res.predicted_means, &bundle.cov_canonical, quasi_phi)?;
         append_glm_influence_diagnostics_tab(
             out,
             "glm-poisson-diagnostics",

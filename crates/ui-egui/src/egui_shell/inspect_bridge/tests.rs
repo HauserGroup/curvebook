@@ -243,6 +243,9 @@ fn m2_iter3_pinch_short_drag_human_path_import_wizard_and_format_points() -> Res
     app.sync_views();
 
     let metrics = ViewportMetrics::default();
+    // Click the layout panel once to select it and expand the collapsed-by-default R29.8 Inspector.
+    dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "canvas.layout_panel.0" }))
+        .map_err(|e| e.to_string())?;
     let read_x = |a: &UiApp| -> Result<f64, String> {
         a.document()
             .layout_sheet(&curvebook_doc::SheetId::from("ly-m2"))

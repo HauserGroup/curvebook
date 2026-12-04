@@ -291,6 +291,10 @@ pub struct CanvasDialogState {
     pub saved_descriptive_default: Option<curvebook_doc::DescriptiveSpec>,
     #[serde(skip)]
     pub(crate) suppress_auto_open_fit_params: bool,
+    /// Sheet IDs explicitly zoomed by the user during the current session (`R29.1`).
+    /// Skipped during serialization so saved state never opens a sheet outside `Fit`.
+    #[serde(skip)]
+    pub user_zoomed_sheets: std::collections::BTreeSet<SheetId>,
 }
 
 impl Default for CanvasDialogState {
@@ -340,6 +344,7 @@ impl Default for CanvasDialogState {
             csv_export: CsvExportOptionsState::default(),
             saved_descriptive_default: None,
             suppress_auto_open_fit_params: false,
+            user_zoomed_sheets: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -362,6 +367,25 @@ impl CanvasDialogState {
         self.canvas.pan_pt.x = 0.0;
         self.canvas.pan_pt.y = 0.0;
         self.pan_zoom = PanZoomInertiaState::default();
+    }
+
+    /// Reset canvas zoom to fit `sheet_id` cleanly and clear its session manual-zoom flag (`R29.1`).
+    pub fn reset_sheet_zoom_to_fit(&mut self, sheet_id: Option<&SheetId>) {
+        self.reset_zoom_to_fit();
+        if let Some(id) = sheet_id {
+            self.user_zoomed_sheets.remove(id);
+        }
+    }
+
+    /// Record that the user explicitly zoomed `sheet_id` during the current session (`R29.1`).
+    pub fn mark_sheet_zoomed_in_session(&mut self, sheet_id: &SheetId) {
+        self.user_zoomed_sheets.insert(sheet_id.clone());
+    }
+
+    /// Return `true` when the user explicitly zoomed `sheet_id` during the current session (`R29.1`).
+    #[must_use]
+    pub fn is_sheet_zoomed_in_session(&self, sheet_id: &SheetId) -> bool {
+        self.user_zoomed_sheets.contains(sheet_id)
     }
 
     pub(crate) fn effective_zoom_and_pan(&self) -> (f64, [f64; 2]) {

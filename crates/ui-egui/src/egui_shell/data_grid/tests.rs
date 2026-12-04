@@ -628,8 +628,8 @@ fn r20_8_x_column_and_row_and_column_header_drag_preserving_title_clicks() {
         assert_eq!(app.grid.tool.selection_bounds(), Some((GridCellCoord::new(1, 0, 0), GridCellCoord::new(2, 2, 1))));
 
         // Tier 1 backward drag from col 2 -> col 1 must include ALL subcolumns of col 2 (0..=1).
-        let sup2 = meta0.find_by_widget_id("grid.col_super.2").unwrap().clipped_rect.center();
-        let sup1 = meta0.find_by_widget_id("grid.col_super.1").unwrap().clipped_rect.center();
+        let ct2 = meta0.find_by_widget_id("grid.col_title.2").unwrap().clipped_rect.center();
+        let ct1 = meta0.find_by_widget_id("grid.col_title.1").unwrap().clipped_rect.center();
         let _ = run_grid_raw_frame(
             &ctx,
             &mut app,
@@ -637,19 +637,18 @@ fn r20_8_x_column_and_row_and_column_header_drag_preserving_title_clicks() {
             &tokens,
             vp,
             vec![
-                egui::Event::PointerMoved(sup2),
-                egui::Event::PointerButton { pos: sup2, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
-                egui::Event::PointerMoved(sup1),
-                egui::Event::PointerButton { pos: sup1, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerMoved(ct2),
+                egui::Event::PointerButton { pos: ct2, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerMoved(ct1),
+                egui::Event::PointerButton { pos: ct1, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
             ],
             0.16,
             true,
         );
         assert_eq!(app.grid.tool.selection_bounds(), Some((GridCellCoord::new(0, 1, 0), GridCellCoord::new(4, 2, 1))));
 
-        // Tier 2 drag col_title.0 -> col_title.1 selects whole cols 0..=1 WITHOUT opening ColumnTitle inline edit!
+        // Tier 1 forward drag col_title.0 -> col_title.1 selects whole cols 0..=1 WITHOUT opening ColumnTitle inline edit!
         let ct0 = meta0.find_by_widget_id("grid.col_title.0").unwrap().clipped_rect.center();
-        let ct1 = meta0.find_by_widget_id("grid.col_title.1").unwrap().clipped_rect.center();
         let _ = run_grid_raw_frame(
             &ctx,
             &mut app,
@@ -699,8 +698,8 @@ fn r20_8_x_column_and_row_and_column_header_drag_preserving_title_clicks() {
         grid_state.inline_edit = None;
         let _ = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, vp, Vec::new(), 0.24, true);
 
-        // Double-click on grid.col_super.0 STILL opens column factor title editor.
-        let sup0 = meta0.find_by_widget_id("grid.col_super.0").unwrap().clipped_rect.center();
+        // Double-click on grid.row_titles.band opens row factor title editor in the 2-tier header.
+        let rt_band = meta0.find_by_widget_id("grid.row_titles.band").unwrap().clipped_rect.center();
         for (i, pressed) in [(0, true), (1, false), (2, true), (3, false)] {
             let _ = run_grid_raw_frame(
                 &ctx,
@@ -709,8 +708,8 @@ fn r20_8_x_column_and_row_and_column_header_drag_preserving_title_clicks() {
                 &tokens,
                 vp,
                 vec![
-                    egui::Event::PointerMoved(sup0),
-                    egui::Event::PointerButton { pos: sup0, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+                    egui::Event::PointerMoved(rt_band),
+                    egui::Event::PointerButton { pos: rt_band, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
                 ],
                 0.30 + f64::from(i) * 0.02,
                 true,

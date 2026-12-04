@@ -119,7 +119,8 @@ CurveBook runs transforms as derived operations, so the raw cells upstream are n
 | Normalize | Scales each dataset to run from 0% to 100% (or from 0.0 to 1.0), using anchor definitions that you choose. |
 | Remove baseline | Removes a baseline by subtraction or by ratio. The baseline can come from row-wise columns, column means, a constant, the mean of a row range, a line through the first and last points, an OLS trend against $X$, or paired controls. The result is expressed as a difference, ratio, percent change, or fractional change. |
 | Row statistics and fraction of total | Row statistics collapse the replicates in each row into a total, a mean (with SD, SEM, %CV, CI, or min–max), a median (with quartiles or percentiles), or a geometric mean. Fraction of total computes proportions and percentages of the row, column, or grand total, with Wilson or Clopper–Pearson CIs. |
-| Transpose and select-and-transform | Swaps rows and columns, takes a subset of rows or columns or reorders them, filters rows by a condition, or transforms columns. |
+| Transpose and select-and-transform | Swaps rows and columns, filters rows by a condition, adds derived columns, or takes a subset of columns. |
+| Extract & Rearrange | Reshapes a long-format Multiple Variables table into an XY, Column, Grouped, or Contingency table using explicit variable roles (such as X, Response, Group, Row/Column Factor, Replicate, or Subject). |
 | Curve calculus and AUC | Computes first or second derivatives, cumulative integrals, smoothing (Savitzky–Golay, moving average, or LOWESS), or the trapezoidal area under the curve for continuous XY curves. |
 | Archetype conversion | Converts a table between the Column, Grouped, XY, Multiple Variables, and Contingency archetypes, with a preview that changes nothing. |
 | Microplate mapping | Maps 96-well or 384-well grids, sheets, or analyzable results into typed tables that record the source well of each value. |
@@ -139,6 +140,12 @@ Options, edge cases, and safeguards:
   - a linked (hook) value.
 - **Remove baseline:** In ratio, percent change, or fractional change modes, a zero baseline divisor either leaves the undefined entries out or returns an error. Excluded cells remain skipped.
 - **Transpose and selection:** These operations enforce limits on rows, datasets, and imported cells (10,000,000). Exclusion masks are remapped atomically.
+- **Extract & Rearrange with explicit variable roles:** When reshaping a Multiple Variables table into **XY**, **Column**, **Grouped**, or **Contingency**, bind each target role directly to a source variable (by unique title or column index). Unbound columns are ignored instead of guessed, and categorical level ordering from `table.setCategoricalOrder` is preserved:
+  - **XY:** requires **X Variable** and **Response (Y)**, with optional **Group / Data Sets** (one dataset per level) and **Replicate** (replicate subcolumns).
+  - **Column:** requires **Group / Factor** and **Response (Y)**, with optional **Subject / Pairing ID** to align matched rows across groups into a paired table.
+  - **Grouped:** requires **Row Factor**, **Column Factor**, and **Response (Y)**, with an optional **Subcolumn Role** (**None**, **Replicate**, or **Subject**).
+  - **Contingency:** requires **Row Factor** and **Column Factor**, with an optional **Count Variable** (leave empty to count rows).
+  - A live preview reports the output shape, dataset names, and non-fatal warnings (such as unbalanced replicates or duplicate cells), and prefixing labels with variable names (`include_variable_name_prefixes`) or keeping complete rows only (`complete_rows_only`) is optional. When no explicit roles are set, legacy column inference applies for backward compatibility.
 - **Curve calculus and AUC:**
   - Smoothing offers moving average, Savitzky–Golay, and Cleveland (1979) LOWESS (bisquare robustness weights at $6 \times \text{MAD}$, `span` in $(0, 1]$).
   - Differentiation uses 3-point Lagrange quadratic formulas for first and second derivatives on sorted $X$ values, whether uniformly spaced or not. Duplicate $X$ values fail with `InvalidInput`.

@@ -1,8 +1,8 @@
-# Independent R 4.5.2 (2025-10-31) black-box reference generator for
+# Independent R 4.6.1 (2026-06-24) black-box reference generator for
 # `d1_extended_stats_oracles.rs` and tightened `levene_variance_test` checks
 # in `d1_reference_oracles.rs`.
 #
-# Run under R 4.5.2 (2025-10-31):
+# Run under R 4.6.1 (2026-06-24):
 #   Rscript crates/stats/tests/reference/stats_extended_oracles.R
 #
 # Note: Independent black-box Python package cross-checks (SciPy `barnard_exact`,
@@ -339,7 +339,7 @@ for (cl in c(0.90, 0.95, 0.99)) {
 tt_sg <- t.test(signed_v, conf.level = 0.95)
 cat(sprintf("signed 95%%: mean=%.12f ci=[%.12f, %.12f]\n", mean(signed_v), tt_sg$conf.int[1], tt_sg$conf.int[2]))
 
-cat("\n=== 8. Power & sample size vs base R 4.5.2 ===\n")
+cat("\n=== 8. Power & sample size vs base R 4.6.1 ===\n")
 pt_eq <- power.t.test(delta = 0.5, sd = 1, sig.level = 0.05, power = 0.80, type = "two.sample", alternative = "two.sided", strict = TRUE, tol = 1e-12)
 pt_eq_pow64 <- power.t.test(n = 64, delta = 0.5, sd = 1, sig.level = 0.05, type = "two.sample", alternative = "two.sided", strict = TRUE)
 pt_1side <- power.t.test(delta = 0.5, sd = 1, sig.level = 0.05, power = 0.80, type = "two.sample", alternative = "one.sided", tol = 1e-12)
@@ -390,7 +390,7 @@ cat(sprintf("chi2 w=0.3 df=3: n=%.12f pow(122)=%.12f\n", n_chi2, pow_chi2_122))
 cat(sprintf("reg f2=0.15 u=1: n=%.12f pow(55)=%.12f\n", n_reg, pow_reg_55))
 cat(sprintf("corr r=0.3: n_fz=%.12f pow_fz(85)=%.12f n_fzt=%.12f\n", n_fz, fz_pow(85), n_fzt))
 
-cat("\n=== 9. Dunn per-pair R 4.5.2 provenance (equal-n tied & unequal-n tied) ===\n")
+cat("\n=== 9. Dunn per-pair R 4.6.1 provenance (equal-n tied & unequal-n tied) ===\n")
 dunn_calc <- function(groups) {
   all_x <- unlist(groups)
   N <- length(all_x)
@@ -745,7 +745,7 @@ z_r15 <- qnorm(ppoints(15))
 cat("QQ n=15 Blom [1,8,15]:", sprintf("%.12f, %.12f, %.12f", mean(qq15) + sd(qq15) * z_blom15[1], mean(qq15) + sd(qq15) * z_blom15[8], mean(qq15) + sd(qq15) * z_blom15[15]), "\n")
 cat("QQ n=15 R ppoints(a=0.5) [1,15]:", sprintf("%.12f, %.12f", mean(qq15) + sd(qq15) * z_r15[1], mean(qq15) + sd(qq15) * z_r15[15]), "\n")
 
-cat("\n=== 18. Passing-Bablok & Barnard exact R 4.5.2 cross-check ===\n")
+cat("\n=== 18. Passing-Bablok & Barnard exact R 4.6.1 cross-check ===\n")
 # 18a. Passing-Bablok PB16 + K-offset n=8 + quadratic CUSUM n=36
 pb_r <- function(x, y, conf = 0.95) {
   n <- length(x)
@@ -796,7 +796,7 @@ qx <- 1:36; qy <- 0.25 * qx^2 + 0.5 * qx + 1.0
 pb_q <- pb_r(qx, qy)
 cat(sprintf("PB_quad36 R: H=%.12f stat=%.12f p=%.15f\n", pb_q$H, pb_q$stat, pb_q$p))
 
-# 18b. Barnard exact ScorePooled in base R 4.5.2 (Suissa & Shuster 1985)
+# 18b. Barnard exact ScorePooled in base R 4.6.1 (Suissa & Shuster 1985)
 barnard_r <- function(a, b, c, d) {
   n1 <- a + b; n2 <- c + d; N <- n1 + n2
   score_z <- function(i, j) {

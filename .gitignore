@@ -24,3 +24,13 @@
 !/.agents/skills/
 .gemini/
 .codex/
+
+# rig rvenv start
+# Everything in .rvenv is machine-specific output of `rig proj sync`; it can
+# be deleted and rebuilt at any time. The committed rvenv shim package lives
+# in .rvenvlib instead.
+/.rvenv/
+# rig rvenv end
+# rig regenerates these on first `rig run`; only rproj.toml/rproj.lock are committed.
+/.Renviron
+/.rvenvlib/

@@ -69,7 +69,7 @@ pub const TOOLBAR_BUTTONS: &[ToolbarButtonSpec] = &[
         id: "toolbar.export_figure",
         label_key: "cmd.ui.export.figure.open",
         command_id: "ui.export.figure.open",
-        rank: ActionRank::Secondary,
+        rank: ActionRank::Primary,
     },
 ];
 

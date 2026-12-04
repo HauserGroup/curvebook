@@ -406,7 +406,10 @@ impl WorkflowRun {
     pub fn start_with_adapters(wf_id: &str, clipboard: Arc<StubPlatformClipboardAdapter>, file_dialog: Arc<StubPlatformFileDialogAdapter>) -> Self {
         install_bg_panic_hook();
         let bg_panics_at_start = BG_PANIC_COUNT.load(Ordering::SeqCst);
-        let harness = EguiWfHarness::new_with_adapters(default_viewport(), Arc::clone(&clipboard), Arc::clone(&file_dialog));
+        let mut harness = EguiWfHarness::new_with_adapters(default_viewport(), Arc::clone(&clipboard), Arc::clone(&file_dialog));
+        harness.driver.state_mut().app.egui_views.trailing_collapsed_rail = false;
+        harness.driver.state_mut().views.trailing_collapsed_rail = false;
+        harness.driver.run_settled();
         Self {
             wf_id: wf_id.to_owned(),
             harness,
@@ -458,6 +461,12 @@ impl WorkflowRun {
     #[must_use]
     pub fn frame_meta(&self) -> &FrameInspectMeta {
         self.harness.driver.frame_meta()
+    }
+
+    /// Visible AccessKit tooltip strings in the most recent settled frame.
+    #[must_use]
+    pub fn visible_tooltip_texts(&self) -> Vec<String> {
+        self.harness.driver.visible_tooltip_texts()
     }
 
     /// Read-only currently active modal dialog state.

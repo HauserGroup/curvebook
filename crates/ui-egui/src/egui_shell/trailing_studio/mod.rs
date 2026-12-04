@@ -38,6 +38,9 @@ use crate::inspect::ZLayer;
 
 pub use graph_inspector::GraphInspectorEguiState;
 pub(crate) use graph_inspector::series_primary_color as graph_inspector_series_color;
+pub(in crate::egui_shell) use graph_inspector::{
+    apply_palette_intent as apply_graph_palette_intent, common_palette_label as graph_palette_short_label,
+};
 pub use metadata_hooks::collect_info_downstream_references;
 pub use mv_formula::{resolve_formula_operand_highlights, studio_formula_signature};
 pub use page_layout::arrange_layout_grid_items;
@@ -45,7 +48,7 @@ pub use table_selection::build_set_display_decimals_payloads;
 
 use drill_back::render_data_point_drill_back_studio;
 use graph_inspector::render_graph_inspector_studio;
-use helpers::{SCROLL_BAR_RESERVE_PT, STUDIO_INNER_PAD, StudioChipSpec, render_collapsed_rail, surface_localized_title};
+use helpers::{SCROLL_BAR_RESERVE_PT, STUDIO_INNER_PAD, render_collapsed_rail, surface_localized_title};
 use metadata_hooks::render_metadata_hooks_studio;
 use mv_formula::render_mv_formula_studio;
 use page_layout::render_page_layout_composer_studio;
@@ -80,17 +83,18 @@ impl StudioContextSurface {
         }
     }
 
-    /// Compact 1-2 glyph badge rendered inside the collapsed `36 pt` icon strip.
+    /// Canonical vector icon rendered inside the collapsed `36 pt` icon strip (`V8.2`, `V8.7`).
     #[must_use]
-    pub const fn rail_glyph(self) -> &'static str {
+    pub const fn rail_icon(self) -> crate::egui_shell::icons::IconId {
+        use crate::egui_shell::icons::IconId;
         match self {
-            Self::MultipleVariablesFormula => "fx",
-            Self::TableSelection => "⊞",
-            Self::MetadataHooks => "ⓘ",
-            Self::ResultsInterpret => "✓",
-            Self::GraphInspector => "◈",
-            Self::DataPointDrillBack => "⌖",
-            Self::PageLayoutComposer => "▤",
+            Self::MultipleVariablesFormula => IconId::Function,
+            Self::TableSelection => IconId::Table,
+            Self::MetadataHooks => IconId::InfoCircleDoc,
+            Self::ResultsInterpret => IconId::Sigma,
+            Self::GraphInspector => IconId::ScatterCurve,
+            Self::DataPointDrillBack => IconId::Crosshair,
+            Self::PageLayoutComposer => IconId::LayoutMosaic,
         }
     }
 }
@@ -1237,8 +1241,14 @@ pub(crate) fn render_trailing_studio_with_cache(
 
     let w = ctx_in.layout.trailing_dock_w_pt;
     let dock_frame = egui::Frame::NONE
-        .fill(ctx_in.tokens.panel_bg)
-        .stroke(Stroke::new(1.0, if ctx_in.focused { ctx_in.tokens.focus_ring } else { ctx_in.tokens.divider }))
+        .fill(ctx_in.tokens.surface_backdrop)
+        .stroke(if ctx_in.focused {
+            Stroke::new(ctx_in.tokens.metrics.stroke_thin_pt, ctx_in.tokens.focus_ring)
+        } else if matches!(ctx_in.tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            Stroke::new(ctx_in.tokens.metrics.stroke_thin_pt, ctx_in.tokens.divider)
+        } else {
+            Stroke::NONE
+        })
         .inner_margin(if ctx_in.layout.trailing_collapsed_to_rail { egui::Margin::same(4) } else { egui::Margin::ZERO });
 
     let active_id = app.split.effective_inspector_target(doc);
@@ -1265,8 +1275,14 @@ pub(crate) fn render_trailing_studio_with_cache(
             let hdr_enabled = ctx_in.enabled;
             let hdr_label = tr(locale, "inspector.header_region");
             hdr_region.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, hdr_enabled, hdr_label));
-            ui.painter().rect_filled(header_rect, egui::CornerRadius::ZERO, ctx_in.tokens.panel_bg);
-            ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, ctx_in.tokens.divider));
+            ui.painter().rect_filled(header_rect, egui::CornerRadius::ZERO, ctx_in.tokens.surface_backdrop);
+            crate::egui_shell::ui_kit::paint_hline_snapped(
+                ui.painter(),
+                header_rect.left(),
+                header_rect.right(),
+                header_rect.bottom(),
+                Stroke::new(ctx_in.tokens.metrics.stroke_thin_pt, ctx_in.tokens.divider),
+            );
             FormCtx::workspace(ui, ctx_in.tokens, meta).record_response(
                 &hdr_region,
                 "inspector.panel_header",
@@ -1277,6 +1293,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                 ctx_in.enabled,
                 None,
             );
+            crate::egui_shell::ui_kit::register_pane_header_rect(ui.ctx(), header_rect);
 
             let mut hdr_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -1331,42 +1348,68 @@ pub(crate) fn render_trailing_studio_with_cache(
 
             hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = ctx_in.tokens.metrics.space_xs;
+                let collapse_icon = if is_rtl_locale(ctx_in.tokens.locale) {
+                    crate::egui_shell::icons::IconId::CaretDoubleLeft
+                } else {
+                    crate::egui_shell::icons::IconId::CaretDoubleRight
+                };
+                let collapse_title = tr(locale, "studio.tip.collapse_studio");
                 let collapse_sc = studio_toggle_shortcut(app);
-                let c_resp = helpers::studio_chip_with_shortcut(
+                let (_, col_alloc) = ui.allocate_exact_size(
+                    egui::Vec2::splat(ctx_in.tokens.metrics.min_hit_target_pt),
+                    if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() },
+                );
+                let col_resp = crate::egui_shell::ui_kit::paint_icon_button_named(ui, col_alloc, collapse_icon, collapse_title, "", false);
+                let mut collapse_tip = crate::egui_shell::ui_kit::TooltipSpec::new(collapse_title);
+                if let Some(sc) = collapse_sc.as_deref() {
+                    collapse_tip = collapse_tip.with_shortcut(sc);
+                }
+                if !ctx_in.enabled {
+                    collapse_tip = collapse_tip.with_disabled_reason(tr(locale, "studio.disabled.modal_dialog_active"));
+                }
+                let col_resp = crate::egui_shell::ui_kit::show_tooltip(&col_resp, ctx_in.tokens, collapse_tip);
+                meta.record_response(
                     ui,
-                    ctx_in.tokens,
-                    meta,
-                    &StudioChipSpec {
-                        label: if is_rtl_locale(ctx_in.tokens.locale) { "«" } else { "»" },
-                        tooltip: tr(locale, "studio.tip.collapse_studio"),
-                        max_w: 24.0,
-                        selected: false,
-                        pick_one: false,
-                        enabled: ctx_in.enabled,
-                        border_override: None,
+                    &col_resp,
+                    crate::egui_shell::FrameInspectEntryInput {
                         widget_id: "inspector.collapse_rail",
                         role: "button",
+                        label: collapse_title,
                         command_id: Some("ui.inspector.toggle"),
+                        value: Some(json!({ "selected": false })),
+                        enabled: ctx_in.enabled,
                         disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                        z_layer: ZLayer::Workspace,
+                        ellipsized: false,
+                        full_label: None,
                     },
-                    collapse_sc.as_deref(),
                 );
-                if c_resp && ctx_in.enabled {
+                if col_resp.clicked() && ctx_in.enabled {
                     intents.push(UiIntent::ToggleTrailingCollapsedRail);
                 }
 
                 if app.split.enabled {
                     let pin_label = if app.split.inspector_pinned { tr(locale, "inspector.pinned") } else { tr(locale, "inspector.pin") };
-                    let (_, pin_clicked) = crate::egui_shell::ui_kit::ghost_action_button(
+                    let (_, pin_clicked) = crate::egui_shell::ui_kit::ghost_button(
                         ui,
                         ctx_in.tokens,
-                        meta,
-                        "inspector.pin_toggle",
-                        pin_label,
-                        None,
-                        app.split.inspector_pinned,
-                        ctx_in.enabled,
-                        ZLayer::Workspace,
+                        Some(meta),
+                        crate::egui_shell::ui_kit::ButtonSpec {
+                            widget_id: "inspector.pin_toggle",
+                            selected: app.split.inspector_pinned,
+                            enabled: ctx_in.enabled,
+                            accent_text_when_selected: true,
+                            a11y_selectable: app.split.inspector_pinned,
+                            value: app.split.inspector_pinned.then(|| json!({ "selected": true })),
+                            width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                                min_w: ctx_in.tokens.metrics.min_hit_target_pt,
+                                max_w: ui.available_width().max(ctx_in.tokens.metrics.min_hit_target_pt),
+                                pad_x: ctx_in.tokens.metrics.space_lg,
+                            },
+                            height: ctx_in.tokens.metrics.min_hit_target_pt,
+                            action_rank: Some(crate::menus::ActionRank::Secondary),
+                            ..crate::egui_shell::ui_kit::ButtonSpec::new(pin_label)
+                        },
                     );
                     if pin_clicked {
                         intents.push(UiIntent::ToggleInspectorPin);
@@ -1383,16 +1426,23 @@ pub(crate) fn render_trailing_studio_with_cache(
             {
                 let switch_lbl = format!("{} {active_title}", tr(locale, "inspector.switch_to"));
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                    let (_, clicked) = crate::egui_shell::ui_kit::ghost_action_button(
+                    let (_, clicked) = crate::egui_shell::ui_kit::ghost_button(
                         ui,
                         ctx_in.tokens,
-                        meta,
-                        "inspector.switch_to_active",
-                        &switch_lbl,
-                        None,
-                        false,
-                        ctx_in.enabled,
-                        ZLayer::Workspace,
+                        Some(meta),
+                        crate::egui_shell::ui_kit::ButtonSpec {
+                            widget_id: "inspector.switch_to_active",
+                            enabled: ctx_in.enabled,
+                            accent_text_when_selected: true,
+                            width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                                min_w: ctx_in.tokens.metrics.min_hit_target_pt,
+                                max_w: ui.available_width().max(ctx_in.tokens.metrics.min_hit_target_pt),
+                                pad_x: ctx_in.tokens.metrics.space_lg,
+                            },
+                            height: ctx_in.tokens.metrics.min_hit_target_pt,
+                            action_rank: Some(crate::menus::ActionRank::Secondary),
+                            ..crate::egui_shell::ui_kit::ButtonSpec::new(&switch_lbl)
+                        },
                     );
                     if clicked {
                         intents.push(UiIntent::SwitchInspectorTarget { sheet_id: doc_active.clone() });
@@ -1410,56 +1460,62 @@ pub(crate) fn render_trailing_studio_with_cache(
                 crate::egui_shell::widgets::divider(ui);
             }
 
-            // Reserve dedicated right gutter inside ScrollArea so `Role::ScrollBar` NEVER overlaps any widget.
-            ui.spacing_mut().scroll.floating = false;
+            // Reserve dedicated right gutter inside ScrollArea so `Role::ScrollBar` NEVER overlaps any widget
+            // and toggling collapsible sections (`Advanced`) never shifts Inspector or content width horizontally (`V4.12`).
+            crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, ctx_in.tokens);
             let body_margin = egui::Margin::symmetric(ctx_in.tokens.metrics.space_md as i8, ctx_in.tokens.metrics.space_xs as i8);
             egui::Frame::NONE.inner_margin(body_margin).show(ui, |ui| {
                 let content_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
-                egui::ScrollArea::vertical().id_salt("egui_shell.trailing_studio.scroll").auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Frame::NONE.inner_margin(egui::Margin { right: STUDIO_INNER_PAD as i8, ..Default::default() }).show(ui, |ui| {
-                        ui.set_max_width(content_max_w);
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                        match surface {
-                            StudioContextSurface::MultipleVariablesFormula => {
-                                if let Some(ds) = active_id.and_then(|id| doc.data_sheet(id))
-                                    && let TableArchetype::MultipleVariables(mv) = &ds.archetype
-                                {
-                                    render_mv_formula_studio(ui, ds, mv, state, ctx_in, meta, intents);
-                                    report.operand_highlight_count = state.mv_operand_highlights.len();
+                egui::ScrollArea::vertical()
+                    .id_salt("egui_shell.trailing_studio.scroll")
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| {
+                        egui::Frame::NONE.inner_margin(egui::Margin { right: STUDIO_INNER_PAD as i8, ..Default::default() }).show(ui, |ui| {
+                            let capped_w = ui.available_width().min(content_max_w).max(120.0);
+                            ui.set_max_width(capped_w);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            match surface {
+                                StudioContextSurface::MultipleVariablesFormula => {
+                                    if let Some(ds) = active_id.and_then(|id| doc.data_sheet(id))
+                                        && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+                                    {
+                                        render_mv_formula_studio(ui, ds, mv, state, ctx_in, meta, intents);
+                                        report.operand_highlight_count = state.mv_operand_highlights.len();
+                                    }
+                                }
+                                StudioContextSurface::TableSelection => {
+                                    let ds = active_id.and_then(|id| doc.data_sheet(id));
+                                    render_table_selection_studio(ui, app, ds, state, excluded_cache, ctx_in, meta, intents);
+                                }
+                                StudioContextSurface::MetadataHooks => {
+                                    if let Some(info) = active_id.and_then(|id| doc.info_sheet(id)) {
+                                        report.referenced_by_count = render_metadata_hooks_studio(ui, app, info, state, ctx_in, meta, intents);
+                                    }
+                                }
+                                StudioContextSurface::ResultsInterpret => {
+                                    if let Some(rs) = active_id.and_then(|id| doc.result_sheet(id)) {
+                                        render_results_interpret_studio(ui, app, rs, state, ctx_in, meta, intents);
+                                    }
+                                }
+                                StudioContextSurface::GraphInspector => {
+                                    if let Some(gs) = active_id.and_then(|id| doc.graph_sheet(id)) {
+                                        render_graph_inspector_studio(ui, app, gs, state, ctx_in, meta, intents);
+                                    }
+                                }
+                                StudioContextSurface::DataPointDrillBack => {
+                                    if let Some(gs) = active_id.and_then(|id| doc.graph_sheet(id)) {
+                                        render_data_point_drill_back_studio(ui, app, gs, state, ctx_in, meta, intents);
+                                    }
+                                }
+                                StudioContextSurface::PageLayoutComposer => {
+                                    if let Some(ls) = active_id.and_then(|id| doc.layout_sheet(id)) {
+                                        render_page_layout_composer_studio(ui, app, ls, state, ctx_in, meta, intents);
+                                    }
                                 }
                             }
-                            StudioContextSurface::TableSelection => {
-                                let ds = active_id.and_then(|id| doc.data_sheet(id));
-                                render_table_selection_studio(ui, app, ds, state, excluded_cache, ctx_in, meta, intents);
-                            }
-                            StudioContextSurface::MetadataHooks => {
-                                if let Some(info) = active_id.and_then(|id| doc.info_sheet(id)) {
-                                    report.referenced_by_count = render_metadata_hooks_studio(ui, app, info, state, ctx_in, meta, intents);
-                                }
-                            }
-                            StudioContextSurface::ResultsInterpret => {
-                                if let Some(rs) = active_id.and_then(|id| doc.result_sheet(id)) {
-                                    render_results_interpret_studio(ui, app, rs, state, ctx_in, meta, intents);
-                                }
-                            }
-                            StudioContextSurface::GraphInspector => {
-                                if let Some(gs) = active_id.and_then(|id| doc.graph_sheet(id)) {
-                                    render_graph_inspector_studio(ui, app, gs, state, ctx_in, meta, intents);
-                                }
-                            }
-                            StudioContextSurface::DataPointDrillBack => {
-                                if let Some(gs) = active_id.and_then(|id| doc.graph_sheet(id)) {
-                                    render_data_point_drill_back_studio(ui, app, gs, state, ctx_in, meta, intents);
-                                }
-                            }
-                            StudioContextSurface::PageLayoutComposer => {
-                                if let Some(ls) = active_id.and_then(|id| doc.layout_sheet(id)) {
-                                    render_page_layout_composer_studio(ui, app, ls, state, ctx_in, meta, intents);
-                                }
-                            }
-                        }
+                        });
                     });
-                });
             });
         })
         .response
@@ -1490,7 +1546,7 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
     } else {
         egui::Panel::right("egui_shell.trailing_dock_splitter")
     };
-    splitter_panel.exact_size(splitter_w).resizable(false).frame(egui::Frame::NONE.fill(tokens.panel_bg)).show(ui, |ui| {
+    splitter_panel.exact_size(splitter_w).resizable(false).frame(egui::Frame::NONE.fill(tokens.surface_backdrop)).show(ui, |ui| {
         let split_rect = ui.available_rect_before_wrap();
         let _ = ui.allocate_rect(split_rect, Sense::hover());
         let slop = ((metrics.splitter_hit_slop_w - split_rect.width()) * 0.5).max(0.0);
@@ -1504,8 +1560,7 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
         if enabled && (resp.hovered() || resp.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        let line_col = if enabled && (resp.hovered() || resp.dragged()) { tokens.accent } else { tokens.border };
-        ui.painter().vline(split_rect.center().x, split_rect.y_range(), Stroke::new(1.0, line_col));
+        crate::egui_shell::ui_kit::paint_splitter_gutter(ui.painter(), tokens, split_rect, false, enabled, resp.hovered(), resp.dragged());
 
         if enabled {
             if resp.double_clicked() {

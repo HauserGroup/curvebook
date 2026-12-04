@@ -13,7 +13,7 @@ This reference covers local trust boundaries, build attestations, licensing, and
 CurveBook's binaries (`curvebook`, `curvebook-cli`) and core libraries contain no network clients, crash reporters, analytics, or background update checks.
 
 - **Offline enforcement:** An automated repository check verifies that the source code and dependencies contain no telemetry, no HTTP client crates, and no outbound network calls.
-- **Static documentation site:** The manual is static HTML and CSS, served with a strict Content-Security-Policy (`default-src 'none'`) and `Referrer-Policy: no-referrer`. It has no scripts, forms, cookies, or third-party web fonts.
+- **Static documentation site:** The manual is static HTML and CSS, served with a strict Content-Security-Policy (`default-src 'none'`) and `Referrer-Policy: no-referrer`. It has no scripts, cookies, or third-party web fonts. Its one form is the search box, which sends your search words to `search.curvebook.org` only when you search ([Privacy Policy](../privacy.html)).
 - **Manual updates:** Shipped binaries never connect to the internet, so you install updates manually from verified release downloads ([Get started and installation](get-started.md#updating)).
 
 ---
@@ -37,7 +37,7 @@ When you enable the control socket with `--control <port>` (or `CURVEBOOK_CONTRO
 
 ## GitHub Pages and GitHub Releases policies {#pages-and-releases}
 
-- **GitHub Pages:** The documentation is served as static pages directly from GitHub's infrastructure, with no application tracking, analytics beacons, or scripts. See the [Privacy Policy](../privacy.html) for details of the GitHub hosting.
+- **GitHub Pages:** The documentation is served as static pages directly from GitHub's infrastructure, with no application tracking, analytics beacons, or scripts. Search is the one exception: the search box sends your search words and IP address to Cloudflare, which serves `search.curvebook.org`, and only when you search. See the [Privacy Policy](../privacy.html) for details of the GitHub hosting and search.
 - **GitHub Releases and build attestations:** GitHub Actions publishes the release packages, the CycloneDX 1.5 SBOM (`curvebook-<version>.cdx.json`), `THIRD-PARTY-LICENSES.html`, and `SHA256SUMS.txt`. Each release carries a keyless Sigstore build provenance attestation, and the platform packages carry CycloneDX SBOM attestations ([Releasing](../release/releasing.md)). The attestation steps run only in CI and add no network code to CurveBook binaries.
 
 To verify the signed CycloneDX 1.5 SBOM attestation attached to an installer or a FreeBSD archive, run:

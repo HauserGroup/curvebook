@@ -153,7 +153,7 @@ pub(super) fn render_fit_model_tab(
             let cat_str = entry_opt.map_or("Custom DSL Equation", |e| eq_category_label(e.category));
             ui.label(
                 egui::RichText::new(format!("Guidance — {cat_str}  |  Parameters ({}): {}", param_names.len(), param_names.join(", ")))
-                    .small()
+                    .size(tokens.metrics.font_ui_small_pt)
                     .color(tokens.text_primary),
             );
         });
@@ -197,10 +197,12 @@ pub(super) fn render_fit_model_tab(
             });
             clear_fit_parameter_drafts(state);
         }
-        let edit_resp = form.ui.add_sized(
-            Vec2::new(form.ui.available_width().max(180.0), 74.0),
-            TextEdit::multiline(&mut state.custom_equation_draft).id(Id::unique("fit.eq.custom_dsl")).code_editor(),
-        );
+        let edit_resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
+            ui.add_sized(
+                Vec2::new(ui.available_width().max(180.0), 74.0),
+                TextEdit::multiline(&mut state.custom_equation_draft).id(Id::unique("fit.eq.custom_dsl")).code_editor(),
+            )
+        });
         form.record_response(
             &edit_resp,
             "fit.eq.custom_dsl",
@@ -236,12 +238,14 @@ pub(super) fn render_fit_model_tab(
         let mut active_cat: Option<EquationCategory> = ctx.data(|d| d.get_temp(cat_filter_key)).flatten();
 
         form.horizontal(|row| {
-            let q_resp = row.ui.add_sized(
-                Vec2::new((row.ui.available_width() - 64.0).max(120.0), 22.0),
-                TextEdit::singleline(&mut state.model_search)
-                    .id(Id::unique("fit.eq.search"))
-                    .hint_text("Search 117+ equations (EC50, Michaelis, exponential, NIST)"),
-            );
+            let q_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+                ui.add_sized(
+                    Vec2::new((ui.available_width() - 64.0).max(120.0), 22.0),
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut state.model_search)
+                        .id(Id::unique("fit.eq.search"))
+                        .hint_text("Search 117+ equations (EC50, Michaelis, exponential, NIST)"),
+                )
+            });
             row.record_response(
                 &q_resp,
                 "fit.eq.search",

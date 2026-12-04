@@ -5,6 +5,7 @@
 #   4. `d1_reference_oracles.rs` (`issue_78_*`, `issue_76_*`, 1-sample Wilcoxon)
 #   5. `lognormal_anova_kmeans_oracles.rs` (RM 2-way diagonal Satterthwaite SE/df)
 #   6. `d1_edge_matrix.rs` (Cox `survival::cox.zph` Schoenfeld, Brown-Forsythe F*)
+#   7. `d1_reference_oracles.rs` (NB2 `MASS::glm.nb` DFBETAs)
 #
 # Run with: Rscript crates/stats/tests/reference/stats_core_and_edge_oracles.R
 
@@ -301,3 +302,15 @@ f_bf <- ssb / den
 c_i <- ((1 - ns / N) * vs) / den
 df2_bf <- 1 / sum(c_i^2 / (ns - 1))
 cat(sprintf("Brown-Forsythe unequal_n: F*=%.12f df2=%.12f p=%.12e\n", f_bf, df2_bf, pf(f_bf, 3, df2_bf, lower.tail = FALSE)))
+
+cat("\n=== 7. d1_reference_oracles.rs (NB2 GLM DFBETAs, R >= 4.6.0 Pearson one-step form) ===\n")
+nb_df <- data.frame(
+  x1 = c(0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 0.1, 0.3, 0.5, 0.7, 0.9, 1.1, 1.3, 1.5, 1.7, 1.9),
+  x2 = c(0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0),
+  y = c(1, 7, 2, 14, 3, 5, 19, 8, 4, 38, 4, 1, 11, 2, 22, 6, 35, 9, 52, 16)
+)
+nb_fit <- MASS::glm.nb(y ~ x1 + x2, data = nb_df, control = glm.control(epsilon = 1e-14, maxit = 100))
+dfb_nb <- stats::dfbetas(nb_fit)
+cat(sprintf("NB2 theta=%.12f\n", nb_fit$theta))
+cat(sprintf("NB2 dfbetas row0=%.15e, %.15e, %.15e\n", dfb_nb[1, 1], dfb_nb[1, 2], dfb_nb[1, 3]))
+cat(sprintf("NB2 dfbetas last=%.15e, %.15e, %.15e\n", dfb_nb[20, 1], dfb_nb[20, 2], dfb_nb[20, 3]))

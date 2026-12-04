@@ -1559,6 +1559,7 @@ mod tests {
                 row_title_column: None,
                 contingency_count_column: None,
                 include_variable_name_prefixes: false,
+                roles: None,
             }));
         }
         let col2_title = match app.document().data_sheet(&ds_id).map(|ds| &ds.archetype) {

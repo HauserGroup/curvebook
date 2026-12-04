@@ -10,7 +10,10 @@ use super::brackets_cld::{
 use super::items::{BeforeAfterBounds, render_before_after_connectors_oriented, render_single_item_oriented};
 use super::{ConnectorAxes, RenderedSlotBound, StackAccum, build_legend_items, collect_domain_values, extract_items, prepare_superimposed_items};
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PathCmd, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
-use crate::xy::{ChromeAxes, SegmentedAxis, primary_info_sheet_id, render_cartesian_chrome_full, render_legend_and_annotations_with_offset};
+use crate::xy::{
+    ChromeAxes, SegmentedAxis, configure_plot_rect_for_y_ticks, primary_info_sheet_id, render_cartesian_chrome_full,
+    render_legend_and_annotations_with_offset,
+};
 
 #[derive(Debug, Clone)]
 pub(super) struct HorizontalSlotBound {
@@ -63,7 +66,7 @@ pub(super) fn compile_horizontal_column_or_grouped(
         scene.height_pt,
         has_y2,
     );
-    crate::xy::configure_plot_rect_with_legend(graph, scene, has_y2, 0.0, legend_reserve, None);
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, legend_reserve, None, &tick_positions);
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
     let max_cat_w_pt = tick_positions.iter().map(|(_, lbl)| measure_text_pt(&RichText::plain(lbl), 8.0).width_pt).fold(0.0_f64, f64::max);
     if max_cat_w_pt > 0.0 {

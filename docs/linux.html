@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Run CurveBook on Linux (x86_64 and ARM64): free, open-source biostatistics, nonlinear curve fitting, and scientific graphing in a portable offline AppImage that opens .pzfx and .prism files.">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'">
   <meta name="color-scheme" content="light">
   <title>Biostatistics and curve fitting on Linux — CurveBook</title>
   <link rel="canonical" href="https://curvebook.org/linux.html">
@@ -49,6 +49,11 @@
           <a href="faq.html">FAQ</a>
           <a href="https://github.com/HauserGroup/curvebook">GitHub <span aria-hidden="true">↗</span></a>
         </nav>
+        <form class="site-search" role="search" action="https://search.curvebook.org/search" method="get">
+          <label class="visually-hidden" for="site-search-q">Search the CurveBook site</label>
+          <input type="search" id="site-search-q" name="q" maxlength="200">
+          <button type="submit">Search</button>
+        </form>
       </div>
     </header>
 

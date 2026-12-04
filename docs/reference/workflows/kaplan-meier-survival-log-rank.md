@@ -75,7 +75,7 @@ The number-at-risk table is shown under a survival graph by default.
 
 <!-- Verified GUI path: human_wf_51_58::wf53_human_kaplan_meier_display_modes_and_column_exclude_hr -->
 
-1. With the graph showing, click **Graph Type** on the toolbar.
+1. With the graph showing, click **More…** in the graph-type gallery on the toolbar (or choose **Graph › Change Graph Type…**).
 2. Under **Survival Y**, choose **% Survival** or **% Event**. Under **Curve**, choose **Staircase** or **Point-to-point**. Under **Error**, choose **None**, **SEM**, or **95% CI**.
 3. Click **OK**.
 

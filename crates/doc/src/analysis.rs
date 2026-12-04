@@ -611,6 +611,113 @@ impl DerivedColumnFormula {
     }
 }
 
+/// Stable or positional column reference used in [`ExtractRoleBindings`].
+///
+/// Serializes untagged as either a zero-based integer index or a variable title string.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum ExtractColumnRef {
+    /// Zero-based column index on the working table (including derived columns).
+    Index(usize),
+    /// Exact or trimmed variable/column title.
+    Name(String),
+}
+
+impl ExtractColumnRef {
+    /// Validate that a column-name reference is non-empty after trimming and bounded by [`crate::MAX_TITLE_BYTES`].
+    pub fn validate(&self) -> Result<(), DocError> {
+        match self {
+            Self::Index(_) => Ok(()),
+            Self::Name(name) => {
+                if name.trim().is_empty() {
+                    return Err(DocError::EmptyIdentifier);
+                }
+                validate_title(name)?;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Explicit variable-role bindings for long-format Extract & Rearrange
+/// ([`TransformAnalysisSpec::SelectAndTransform`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct ExtractRoleBindings {
+    /// Independent *X* variable (used when targeting [`TableKind::Xy`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<ExtractColumnRef>,
+    /// Numeric response, measurement, or count variable (`Xy`, `Column`, `Grouped`, or optional count in `Contingency`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<ExtractColumnRef>,
+    /// Optional grouping variable creating output data sets (`Xy` data sets, `Column` groups).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<ExtractColumnRef>,
+    /// Row factor variable (`Grouped`, `Contingency`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_factor: Option<ExtractColumnRef>,
+    /// Column factor variable (`Grouped`, `Contingency`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_factor: Option<ExtractColumnRef>,
+    /// Optional replicate identifier variable (`Xy`, `Grouped`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicate: Option<ExtractColumnRef>,
+    /// Optional subject/block identifier variable (`Column` matched rows, `Grouped` replicate subcolumns).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<ExtractColumnRef>,
+}
+
+impl ExtractRoleBindings {
+    /// Returns `true` when all seven role bindings are `None`.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.x.is_none()
+            && self.response.is_none()
+            && self.group.is_none()
+            && self.row_factor.is_none()
+            && self.column_factor.is_none()
+            && self.replicate.is_none()
+            && self.subject.is_none()
+    }
+
+    /// Validate all populated column references.
+    pub fn validate(&self) -> Result<(), DocError> {
+        for (_, col_ref) in self.iter_refs() {
+            col_ref.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Iterate over all populated `(role_name, &ExtractColumnRef)` bindings in canonical field order.
+    pub fn iter_refs(&self) -> impl Iterator<Item = (&'static str, &ExtractColumnRef)> {
+        [
+            ("x", self.x.as_ref()),
+            ("response", self.response.as_ref()),
+            ("group", self.group.as_ref()),
+            ("row_factor", self.row_factor.as_ref()),
+            ("column_factor", self.column_factor.as_ref()),
+            ("replicate", self.replicate.as_ref()),
+            ("subject", self.subject.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(role, opt)| opt.map(|r| (role, r)))
+    }
+
+    /// Mutably iterate over all populated `(role_name, &mut ExtractColumnRef)` bindings in canonical field order.
+    pub fn iter_refs_mut(&mut self) -> impl Iterator<Item = (&'static str, &mut ExtractColumnRef)> {
+        [
+            ("x", self.x.as_mut()),
+            ("response", self.response.as_mut()),
+            ("group", self.group.as_mut()),
+            ("row_factor", self.row_factor.as_mut()),
+            ("column_factor", self.column_factor.as_mut()),
+            ("replicate", self.replicate.as_mut()),
+            ("subject", self.subject.as_mut()),
+        ]
+        .into_iter()
+        .filter_map(|(role, opt)| opt.map(|r| (role, r)))
+    }
+}
+
 /// Derived data-table transformation (`crates/transform`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TransformAnalysisSpec {
@@ -695,6 +802,9 @@ pub enum TransformAnalysisSpec {
         /// When `true`, prefixes rearranged column/row labels with source variable names.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_variable_name_prefixes: bool,
+        /// Explicit variable-role bindings for long-format Extract & Rearrange (`None` uses legacy column inference).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roles: Option<ExtractRoleBindings>,
     },
     /// Deterministic Monte Carlo XY curve, `2 × 2` contingency, or column simulation using `curvebook-math::DeterministicRng`.
     Simulate {
@@ -5166,6 +5276,9 @@ impl AnalysisSpec {
                 reason: "nonparametric row-wise rank tests cannot be combined with lognormal or ratio-paired parametric tests",
             });
         }
+        if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(roles), .. }) = &self.kind {
+            roles.validate()?;
+        }
         for hook in self.kind.hooked_sources() {
             if let Some(sid) = hook.upstream_sheet_id() {
                 sid.validate_non_empty_bounded()?;
@@ -5420,12 +5533,12 @@ fn parse_strict_number_with_unit(expr: &str, original_title: &str) -> Result<f64
 
 #[cfg(test)]
 mod linear_spec_tests {
-    use super::{AnalysisKind, DemingErrorSpec, LeveneCenter, LeveneTestSpec, LinearRegressionSpec};
+    use super::{AnalysisKind, DemingErrorSpec, ExtractColumnRef, ExtractRoleBindings, LeveneCenter, LeveneTestSpec, LinearRegressionSpec};
     use crate::error::CURRENT_SCHEMA_VERSION;
 
     #[test]
     fn linear_regression_spec_backward_compat_and_deming_error_spec() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 12);
 
         let levene_default: LeveneTestSpec = serde_json::from_str("{}").unwrap();
         assert_eq!(levene_default.center, LeveneCenter::Median);
@@ -5467,5 +5580,42 @@ mod linear_spec_tests {
         assert_eq!(custom.effective_fixed_point(), Some((1.5, 2.5)));
         let roundtrip: LinearRegressionSpec = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
         assert_eq!(roundtrip, custom);
+    }
+
+    #[test]
+    fn extract_role_bindings_serde_roundtrip_and_helpers() {
+        let empty = ExtractRoleBindings::default();
+        assert!(empty.is_empty());
+        assert_eq!(empty.iter_refs().count(), 0);
+        assert_eq!(serde_json::to_string(&empty).unwrap(), "{}");
+        assert!(empty.validate().is_ok());
+
+        let mut bindings = ExtractRoleBindings {
+            x: Some(ExtractColumnRef::Name(String::from("Concentration"))),
+            response: Some(ExtractColumnRef::Index(3)),
+            group: Some(ExtractColumnRef::Name(String::from("Treatment"))),
+            row_factor: None,
+            column_factor: None,
+            replicate: Some(ExtractColumnRef::Name(String::from("Replicate"))),
+            subject: None,
+        };
+        assert!(!bindings.is_empty());
+        assert!(bindings.validate().is_ok());
+        assert_eq!(bindings.iter_refs().map(|(k, _)| k).collect::<Vec<_>>(), vec!["x", "response", "group", "replicate"]);
+
+        for (role, col_ref) in bindings.iter_refs_mut() {
+            if role == "response" {
+                *col_ref = ExtractColumnRef::Index(4);
+            }
+        }
+        let json = serde_json::to_value(&bindings).unwrap();
+        assert_eq!(json["x"], "Concentration");
+        assert_eq!(json["response"], 4);
+        assert!(json.get("row_factor").is_none());
+        let decoded: ExtractRoleBindings = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, bindings);
+
+        let blank_name = ExtractRoleBindings { x: Some(ExtractColumnRef::Name(String::from("   "))), ..Default::default() };
+        assert!(blank_name.validate().is_err());
     }
 }

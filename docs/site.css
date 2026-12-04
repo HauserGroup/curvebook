@@ -175,6 +175,111 @@ h4 code {
   text-decoration: none;
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.site-search {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.site-search input[type="search"],
+.search-page-form input[type="search"] {
+  min-width: 0;
+  min-height: 36px;
+  padding: .3rem .6rem;
+  font: inherit;
+  font-size: .875rem;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+}
+.site-search input[type="search"] { width: 12rem; }
+.site-search input[type="search"]:focus-visible,
+.search-page-form input[type="search"]:focus-visible {
+  outline: 2px solid var(--title);
+  outline-offset: 2px;
+}
+.site-search button,
+.search-page-form button {
+  min-height: 36px;
+  padding: .3rem .8rem;
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 500;
+  color: var(--title);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.site-search button:hover,
+.search-page-form button:hover {
+  color: var(--link-hover);
+  border-color: var(--title);
+}
+
+/* Search results page (search.curvebook.org) */
+.search-page-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  margin: 1.15rem 0 .6rem;
+}
+.search-page-form input[type="search"] {
+  flex: 1 1 14rem;
+  font-size: .95rem;
+}
+.search-note {
+  margin: 0 0 1.25rem;
+  font-size: .875rem;
+  color: var(--muted);
+}
+.search-results {
+  list-style: none;
+  margin: 1rem 0 1.5rem;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+.search-results > li {
+  margin: 0;
+  padding: .9rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.search-results > li > a {
+  font-weight: 600;
+  font-size: 1.02rem;
+}
+.search-results small {
+  display: inline-block;
+  margin-top: .15rem;
+  font-size: .82rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.search-results p {
+  margin: .4rem 0 0;
+  max-width: 68ch;
+}
+.search-results mark {
+  background: #f5e6b3;
+  color: var(--ink);
+  padding: 0 .15em;
+  border-radius: 2px;
+}
+
 .version-banner {
   display: flex;
   flex-wrap: wrap;
@@ -1295,6 +1400,16 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
 @media (max-width: 979px) {
   .hero { grid-template-columns: 1fr; gap: 1.75rem; }
   .hero-shot { max-width: 32rem; }
+  .site-search input[type="search"] { width: 9rem; }
+}
+
+@media (max-width: 880px) {
+  /* Move the search box onto its own full-width row before the header wraps awkwardly. */
+  .site-search {
+    order: 3;
+    flex: 1 0 100%;
+  }
+  .site-search input[type="search"] { flex: 1 1 auto; width: auto; }
 }
 
 @media (max-width: 850px) {
@@ -1357,6 +1472,10 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
     align-items: center;
   }
   .downloads .panel-title { padding: .55rem 1rem; }
+  .site-search input[type="search"],
+  .site-search button,
+  .search-page-form input[type="search"],
+  .search-page-form button { min-height: 44px; }
   .download-content { padding: 1.15rem 1rem; gap: 1.25rem; }
   .release-status { padding: 1rem 0 0; border-left: 0; border-top: 1px solid var(--border); }
   .site-footer { margin-top: 1.75rem; padding: 1rem 0 .25rem; }
@@ -1396,6 +1515,11 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   }
   .overview > .downloads { border: 0; border-top: 1px solid CanvasText; }
   .site-nav a[aria-current="page"] { border-bottom: 2px solid Highlight; }
+  .site-search input[type="search"],
+  .site-search button,
+  .search-page-form input[type="search"],
+  .search-page-form button { border: 1px solid CanvasText; }
+  .search-results mark { background: Mark; color: MarkText; }
   .sidebar-list a[aria-current="page"],
   .sidebar-list a.is-active { border-left: 3px solid Highlight; }
   .switching-section:target,
@@ -1411,6 +1535,9 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .site-shell.is-manual { width: 100%; max-width: none; padding: 0; }
   .site-header { border-bottom: 2px solid #000000; }
   .skip-link,
+  .site-search,
+  .search-page-form,
+  .search-note,
   .site-nav,
   .version-banner-links,
   .manual-sidebar,

@@ -78,6 +78,20 @@ revision. Hosted jobs restore archived binaries under the workspace's `target/`
 paths as well as remapping nextest metadata, preserving integration tests that
 use Cargo's compile-time executable paths.
 
+## Three-platform renders
+
+[`.github/workflows/renders.yml`](../.github/workflows/renders.yml) provides a
+matrix triggered by desktop UI pull requests or manually (`workflow_dispatch`, no inputs,
+pinned `permissions: contents: read`) across `macos-latest`, `windows-latest`, and `ubuntu-latest` for visual review
+(`R29.15`). Each OS job runs `doc_screenshots` (`crates/ui-egui/examples/doc_screenshots.rs`)
+into `target/renders/scale-1.0` (`--ui-scale 1.0`, `1440 x 900 pt` logical window at
+`96` DPI -> `1440 x 900 px` full-window PNGs) and `target/renders/scale-2.0`
+(`--ui-scale 2.0`, `1440 x 900 pt` logical window at `192` DPI -> `2880 x 1800 px`
+full-window PNGs), then uploads `renders-<os>` as a workflow artifact (14-day retention).
+The `--native-chrome` flag selects the macOS title-strip layout in full-window
+renders. OS-drawn window controls and native window interaction require live desktop
+verification. Visual pull requests link the render run for review.
+
 ## TCP fixture failure behavior
 
 Tests using the in-process TCP listener run their bodies in child test processes
@@ -106,6 +120,19 @@ and performs no document mutation.
    - `.github/workflows/release.yml` job `publish`: `contents: write`, `id-token: write`, `attestations: write` (tag-triggered release publishing and keyless Sigstore artifact attestations);
    - `.github/workflows/ci.yml` job `prune-caches`: `actions: write` (deleting superseded rolling CI cache entries on `main`);
    - `.github/workflows/pages.yml` job `deploy`: `pages: write`, `id-token: write` (deploying the staged documentation site).
+
+## Website search workflows
+
+- `.github/workflows/search.yml` is a reusable workflow that tests the search code in `site/search-worker/` (loader tests, index build, Node tests, and a bundle-size report). `ci.yml` calls it from the `search` job whenever `classify` sets `needs_search` (changes to `site/search-worker/`, site templates/publishing, `xtask/src/brands.rs`, landing pages, or published manual guides), and `gate` requires it in that case.
+- `.github/workflows/search-deploy.yml` deploys the Worker to Cloudflare. It runs after the Pages workflow succeeds on `main`, on search-only pushes to `main` that do not trigger Pages, and by hand on `main`. It resolves a safe commit and reruns the tests first, and the deploy job uses the `search-worker` environment. See [`release/github-pages.md`](release/github-pages.md#search-on-searchcurvebookorg).
+
+## Oracle regeneration
+
+Once [`R28.8`](ROADMAP.md#r288-regenerate-under-pinned-versions-and-reconcile) reconciles the pinned oracle baseline, [`R28.11`](ROADMAP.md#r2811-weekly-oracle-regeneration-workflow) adds `.github/workflows/oracles.yml`, triggered by a weekly `schedule` and manual `workflow_dispatch` with `permissions: contents: read` and SHA-pinned actions.
+
+- **Not a required gate:** `oracles.yml` stays outside `ci.yml` and never blocks a pull request or release. A failure signals upstream or environment drift to investigate, not a broken PR.
+- **Pinned environments:** The workflow installs the pinned R and locked CRAN packages from [`rproj.toml`](../rproj.toml) / [`rproj.lock`](../rproj.lock) via `rig`, installs `uv`, and runs every committed R (`rig run --rscript -f …`) and Python (`uv run --script …`) generator against the case files under `crates/*/tests/oracles/`.
+- **Drift comparison mode:** Because cross-platform BLAS/LAPACK and optimizer builds can introduce sub-tolerance float jitter (for example ~2.5e-14 in the R stage of `transform` or ~7e-7 relative on `nls`/`BFGS` fits between macOS arm64 and Linux x86_64), the workflow compares regenerated numeric outputs against the committed case files using an explicit drift tolerance—reporting sub-tolerance float jitter separately as informational, and failing only on beyond-tolerance numerical drift, missing or extra cases, or exact/non-finite mismatches—unless run in a fixed container image where canonical byte-for-byte reproducibility is verified.
 
 ## Local verification policy
 

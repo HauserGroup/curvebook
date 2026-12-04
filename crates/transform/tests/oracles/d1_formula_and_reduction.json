@@ -1,0 +1,5082 @@
+{
+  "schema_version": 1,
+  "generator": "crates/transform/tests/reference/r23_transform_oracles.py",
+  "versions": {
+    "R": "4.6.1",
+    "python": "3.13.14"
+  },
+  "notes": "Migrated bit-for-bit from crates/transform/tests/reference/r23_transform_oracles.json; r_script=crates/transform/tests/reference/r23_transform_oracles.R, r_python_hypergeometric_max_rel_diff=3.718892254130647e-14",
+  "cases": [
+    {
+      "id": "row_statistics.row0",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §row_statistics",
+      "inputs": {
+        "values": [
+          10.199999999999999,
+          12.5,
+          11.800000000000001,
+          13.1,
+          10.9
+        ]
+      },
+      "assertions": [
+        {
+          "name": "total",
+          "expected": 58.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "n",
+          "expected": 5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "mean",
+          "expected": 11.699999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "sd",
+          "expected": 1.1726039399558574,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "sem",
+          "expected": 0.52440442408507582,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cv_percent",
+          "expected": 10.022255897058612,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "mean_ci95_lo",
+          "expected": 10.244019903604922,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "mean_ci95_hi",
+          "expected": 13.155980096395076,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "min",
+          "expected": 10.199999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "q1_type6",
+          "expected": 10.550000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "median",
+          "expected": 11.800000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "q3_type6",
+          "expected": 12.800000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "iqr_type6",
+          "expected": 2.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "max",
+          "expected": 13.1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "range",
+          "expected": 2.9000000000000004,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p10_type7",
+          "expected": 10.48,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p90_type7",
+          "expected": 12.859999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "geo_mean",
+          "expected": 11.652470097832188,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "geo_sd_factor",
+          "expected": 1.1065157643142176,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "geo_ci95_lo",
+          "expected": 10.276315297236634,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "geo_ci95_hi",
+          "expected": 13.212912941410565,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "row_statistics.row1",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §row_statistics",
+      "inputs": {
+        "values": [
+          2.3999999999999999,
+          4.7999999999999998,
+          9.5999999999999996,
+          6.2000000000000002,
+          3.5
+        ]
+      },
+      "assertions": [
+        {
+          "name": "total",
+          "expected": 26.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "n",
+          "expected": 5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "mean",
+          "expected": 5.2999999999999998,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "sd",
+          "expected": 2.7928480087537881,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "sem",
+          "expected": 1.2489995996796794,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cv_percent",
+          "expected": 52.695245448184686,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "mean_ci95_lo",
+          "expected": 1.8322211750753503,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "mean_ci95_hi",
+          "expected": 8.7677788249246493,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "min",
+          "expected": 2.3999999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "q1_type6",
+          "expected": 2.9500000000000002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "median",
+          "expected": 4.7999999999999998,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "q3_type6",
+          "expected": 7.9000000000000004,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "iqr_type6",
+          "expected": 4.9500000000000002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "max",
+          "expected": 9.5999999999999996,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "range",
+          "expected": 7.1999999999999993,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p10_type7",
+          "expected": 2.8399999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p90_type7",
+          "expected": 8.2399999999999984,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "geo_mean",
+          "expected": 4.7428205091248063,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "geo_sd_factor",
+          "expected": 1.699674620107565,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "geo_ci95_lo",
+          "expected": 2.4547076833559252,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "geo_ci95_hi",
+          "expected": 9.1637576784792554,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "row_statistics.row2_missing",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §row_statistics",
+      "inputs": {
+        "values": [
+          100.5,
+          104.2,
+          98.700000000000003,
+          101.59999999999999
+        ]
+      },
+      "assertions": [
+        {
+          "name": "total",
+          "expected": 405,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "n",
+          "expected": 4,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "mean",
+          "expected": 101.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "sd",
+          "expected": 2.3014488190413154,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "sem",
+          "expected": 1.1507244095206577,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cv_percent",
+          "expected": 2.2730358706580893,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "mean_ci95_lo",
+          "expected": 97.587881354521201,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "mean_ci95_hi",
+          "expected": 104.9121186454788,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "min",
+          "expected": 98.700000000000003,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "q1_type6",
+          "expected": 99.150000000000006,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "median",
+          "expected": 101.05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "q3_type6",
+          "expected": 103.55000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "iqr_type6",
+          "expected": 4.4000000000000057,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "max",
+          "expected": 104.2,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "range",
+          "expected": 5.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p10_type7",
+          "expected": 99.240000000000009,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p90_type7",
+          "expected": 103.42,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "geo_mean",
+          "expected": 101.23044834763975,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "geo_sd_factor",
+          "expected": 1.0229341984395479,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "geo_ci95_lo",
+          "expected": 97.643036174572046,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "geo_ci95_hi",
+          "expected": 104.94966230200875,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "row_statistics.row3_with_zero",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §row_statistics",
+      "inputs": {
+        "values": [
+          0,
+          2.5,
+          5,
+          7.5,
+          10
+        ]
+      },
+      "assertions": [
+        {
+          "name": "total",
+          "expected": 25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "n",
+          "expected": 5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "mean",
+          "expected": 5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "sd",
+          "expected": 3.9528470752104741,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "sem",
+          "expected": 1.7677669529663687,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cv_percent",
+          "expected": 79.056941504209476,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "mean_ci95_lo",
+          "expected": 0.091892096306107618,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "mean_ci95_hi",
+          "expected": 9.9081079036938924,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "min",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "q1_type6",
+          "expected": 1.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "median",
+          "expected": 5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "q3_type6",
+          "expected": 8.75,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "iqr_type6",
+          "expected": 7.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "max",
+          "expected": 10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "range",
+          "expected": 10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p10_type7",
+          "expected": 0.99999999999999978,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p90_type7",
+          "expected": 9,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "geo_mean",
+          "expected": null,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "geo_sd_factor",
+          "expected": null,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "geo_ci95_lo",
+          "expected": null,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "geo_ci95_hi",
+          "expected": null,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r0_c0",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 0,
+        "col": 0,
+        "count": 12
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.70588235294117652,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 70.588235294117652,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.44041728124566282,
+            0.89686448562968002
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.46866889933460165,
+            0.86720010389704782
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.20000000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 20,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.10784112252436201,
+            0.32330042380129054
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.11828505322897497,
+            0.31781805805627894
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.074999999999999997,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 7.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.039352726706054005,
+            0.12734469368456747
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.043420996855109611,
+            0.12650826904066978
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r0_c1",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 0,
+        "col": 1,
+        "count": 18
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.42857142857142855,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 42.857142857142854,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.27720674779962773,
+            0.59038872923712993
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.2911765117618606,
+            0.57793760121895399
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.29999999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 30,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.18845144541972264,
+            0.43208313387606168
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.19898166138769108,
+            0.42508707946914476
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.1125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 11.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.068053654463502061,
+            0.17196247116788332
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.072356338544213597,
+            0.17081446271370293
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r0_c2",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 0,
+        "col": 2,
+        "count": 6
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.11320754716981132,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 11.320754716981131,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.042696394936273696,
+            0.23028991637086316
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.052930309477025608,
+            0.22576519111992185
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.10000000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.037591269108566,
+            0.20505773670806393
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.04664283447388419,
+            0.20149464723978772
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.037499999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 3.75,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.013884076240393964,
+            0.07983210971114052
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.017297923166500119,
+            0.079389807367142184
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r0_c3",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 0,
+        "col": 3,
+        "count": 24
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 50,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.35225163055334269,
+            0.64774836944665726
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.3638933050267939,
+            0.63610669497320615
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.40000000000000002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 40,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.27562157873553494,
+            0.53459456268857242
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.28569490534882552,
+            0.52633946507959228
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.14999999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 15,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.098533889739435457,
+            0.21491830252908639
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.10291845645016234,
+            0.21349388016989132
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r1_c0",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 1,
+        "col": 0,
+        "count": 5
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.29411764705882354,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 29.411764705882351,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.10313551437031995,
+            0.55958271875433718
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.13279989610295229,
+            0.53133110066539835
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.10000000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.033275093589022517,
+            0.21813536643420228
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.04347576493189044,
+            0.21360231437479651
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.03125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 3.125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.010223138164233859,
+            0.071417701582546567
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.013420516687644409,
+            0.071060291285641702
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r1_c1",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 1,
+        "col": 1,
+        "count": 15
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.35714285714285715,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 35.714285714285715,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.2155077414257876,
+            0.51973944161453778
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.22989188315618778,
+            0.50833634280544182
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.29999999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 30,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.1786178456641469,
+            0.44608232566117834
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.19103553500880949,
+            0.43750350464453397
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.09375,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 9.375,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.053425122009975075,
+            0.14991018265494227
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.057638006945547424,
+            0.14891202663130054
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r1_c2",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 1,
+        "col": 2,
+        "count": 20
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.37735849056603776,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 37.735849056603776,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.24787219846491215,
+            0.52106071508129781
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.25936265472876113,
+            0.5119310405824663
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.40000000000000002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 40,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.2640783950945369,
+            0.54820597152081962
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.27608389730256544,
+            0.5381856225241064
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 12.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.078052811391220847,
+            0.18643318962962785
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.082394535844441952,
+            0.18519011053418694
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r1_c3",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 1,
+        "col": 3,
+        "count": 10
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.20833333333333334,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 20.833333333333332,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.10469068303290599,
+            0.34991024025732664
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.11730272957905595,
+            0.34258901272617925
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.20000000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 20,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.10030223747257104,
+            0.33718310838348808
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.11243750015776113,
+            0.33037105932225413
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.0625,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 6.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.030375184465259508,
+            0.11193473915118057
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.034299666746119645,
+            0.11121575402894739
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r2_c0",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 2,
+        "col": 0,
+        "count": 0
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0,
+            0.19506432296909315
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0,
+            0.18431813500885175
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0,
+            0.071121736464197616
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0,
+            0.071347599133358683
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0,
+            0.02279174945546647
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0,
+            0.023446195171505181
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r2_c1",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 2,
+        "col": 1,
+        "count": 9
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.21428571428571427,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 21.428571428571427,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.10295964989721886,
+            0.36811563393197644
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.11705799876003029,
+            0.35939845316322899
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.17999999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 18,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.085762078109663645,
+            0.31436941128565044
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.097701926702341776,
+            0.30796053674300783
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.056250000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 5.625,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.026040638123327228,
+            0.10409240943363707
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.029872301755764146,
+            0.10343619645894671
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r2_c2",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 2,
+        "col": 2,
+        "count": 27
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.50943396226415094,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 50.943396226415096,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.36839539396820203,
+            0.64938156028936034
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.37883529114679954,
+            0.63875750152156763
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.54000000000000004,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 54,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.39324197611692191,
+            0.68185082143139142
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.40398871399157488,
+            0.67030347807775659
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.16875000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 16.875,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.11425047291846537,
+            0.23594309116503087
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.11864429864933378,
+            0.23438880565178846
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.r2_c3",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "row": 2,
+        "col": 3,
+        "count": 14
+      },
+      "assertions": [
+        {
+          "name": "col_fraction",
+          "expected": 0.29166666666666669,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_percent",
+          "expected": 29.166666666666668,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "col_clopper_pearson_95",
+          "expected": [
+            0.16953079862802878,
+            0.44063477991369071
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "col_wilson_95",
+          "expected": [
+            0.18241578926516536,
+            0.43179259809571696
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_fraction",
+          "expected": 0.28000000000000003,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_percent",
+          "expected": 28,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "row_clopper_pearson_95",
+          "expected": [
+            0.16231060070717535,
+            0.42490535701610865
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_wilson_95",
+          "expected": [
+            0.17474170665911226,
+            0.41665123695956557
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_fraction",
+          "expected": 0.087499999999999994,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_percent",
+          "expected": 8.75,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "grand_clopper_pearson_95",
+          "expected": [
+            0.048664728018609216,
+            0.14245211740825681
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "grand_wilson_95",
+          "expected": [
+            0.052836793394595745,
+            0.14150631762189603
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fraction_of_total.boundary_k_eq_n",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "inputs": {
+        "k": 15,
+        "n": 15
+      },
+      "assertions": [
+        {
+          "name": "clopper_pearson_95_lo",
+          "expected": 0.78198063908946602,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "clopper_pearson_95_hi",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "wilson_95_lo",
+          "expected": 0.79611669896415138,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "wilson_95_hi",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "curve_calculus.nonuniform",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §curve_calculus",
+      "inputs": {
+        "x": [
+          0,
+          0.40000000000000002,
+          1,
+          1.8,
+          2.5,
+          3.6000000000000001,
+          4.5,
+          6
+        ],
+        "y": [
+          1,
+          1.9120000000000001,
+          2.5,
+          2.8360000000000003,
+          3.8125,
+          9.208000000000002,
+          19.5625,
+          55
+        ]
+      },
+      "assertions": [
+        {
+          "name": "d1_lagrange3",
+          "expected": [
+            2.8000000000000007,
+            1.7599999999999989,
+            0.73999999999999966,
+            0.9399999999999995,
+            2.7599999999999971,
+            8.5349999999999984,
+            16.049999999999986,
+            31.199999999999999
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "d2_lagrange3",
+          "expected": [
+            -2.6000000000000005,
+            -2.599999999999997,
+            -0.79999999999999805,
+            1.3,
+            3.9000000000000079,
+            6.6000000000000032,
+            10.100000000000019,
+            10.100000000000009
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "integral_baseline_0",
+          "expected": [
+            0,
+            0.58240000000000003,
+            1.9059999999999999,
+            4.0404,
+            6.367375,
+            13.528650000000003,
+            26.475375,
+            82.39725
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "integral_baseline_1_5",
+          "expected": [
+            0,
+            -0.017599999999999973,
+            0.40600000000000008,
+            1.3404000000000003,
+            2.617375,
+            8.1286500000000004,
+            19.725375,
+            73.39725
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "curve_calculus.uniform",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §curve_calculus",
+      "inputs": {
+        "x": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "y": [
+          1.05,
+          2.3199999999999998,
+          4.8799999999999999,
+          8.7100000000000009,
+          13.4,
+          17.649999999999999,
+          20.120000000000001,
+          19.850000000000001,
+          16.399999999999999,
+          10.949999999999999,
+          5.0999999999999996
+        ]
+      },
+      "assertions": [
+        {
+          "name": "d1_lagrange3",
+          "expected": [
+            0.62499999999999944,
+            1.9149999999999998,
+            3.1950000000000003,
+            4.2599999999999998,
+            4.4699999999999971,
+            3.3599999999999968,
+            1.0999999999999983,
+            -1.8600000000000034,
+            -4.4500000000000046,
+            -5.6500000000000012,
+            -6.0500000000000007
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "d2_lagrange3",
+          "expected": [
+            1.2900000000000005,
+            1.29,
+            1.2700000000000007,
+            0.85999999999999976,
+            -0.43999999999999767,
+            -1.7799999999999891,
+            -2.7399999999999953,
+            -3.1799999999999979,
+            -1.9999999999999896,
+            -0.39999999999999575,
+            -0.40000000000000024
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "integral_baseline_0",
+          "expected": [
+            0,
+            1.6850000000000001,
+            5.2850000000000001,
+            12.08,
+            23.134999999999998,
+            38.659999999999997,
+            57.544999999999995,
+            77.530000000000001,
+            95.655000000000001,
+            109.33,
+            117.35499999999999
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "sg_w5_p3_smooth",
+          "expected": [
+            1.0555714285714264,
+            2.2977142857142852,
+            4.9134285714285744,
+            8.7862857142857198,
+            13.403428571428577,
+            17.617428571428583,
+            20.075428571428581,
+            19.711142857142868,
+            16.364000000000011,
+            10.974000000000004,
+            5.0939999999999976
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "sg_w7_p3_smooth",
+          "expected": [
+            1.1645238095238057,
+            2.05119047619048,
+            4.9161904761904838,
+            8.9628571428571497,
+            13.458095238095247,
+            17.513809523809538,
+            19.805714285714302,
+            19.374761904761918,
+            16.372380952380965,
+            11.42666666666668,
+            4.8909523809524007
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "sg_w9_p3_smooth",
+          "expected": [
+            1.2554545454545594,
+            1.9216666666666757,
+            4.8225108225108269,
+            9.016623376623377,
+            13.562640692640677,
+            17.249004329004308,
+            19.220519480519457,
+            19.200865800865802,
+            16.956450216450222,
+            12.126666666666676,
+            4.3509090909090986
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "sg_w5_p3_d1",
+          "expected": [
+            0.48369047619047967,
+            1.9647619047619045,
+            3.2308333333333326,
+            4.4024999999999981,
+            4.6899999999999968,
+            3.5516666666666659,
+            1.2166666666666683,
+            -1.9216666666666675,
+            -4.6816666666666666,
+            -5.8666666666666716,
+            -5.6616666666666688
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "sg_w5_p3_d2",
+          "expected": [
+            1.5885714285714243,
+            1.3735714285714253,
+            1.1585714285714275,
+            0.60571428571428187,
+            -0.4514285714285764,
+            -1.6714285714285779,
+            -2.5914285714285814,
+            -2.7171428571428651,
+            -1.8800000000000061,
+            -0.48999999999999932,
+            0.90000000000000391
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "sg_w7_p2_d1",
+          "expected": [
+            2.2874999999999992,
+            2.6724999999999994,
+            3.0575000000000001,
+            3.4424999999999955,
+            3.2860714285714208,
+            2.2699999999999894,
+            0.53285714285713037,
+            -1.5007142857142988,
+            -3.7973809523809567,
+            -6.0940476190476272,
+            -8.3907142857142976
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "sg_w7_p2_d2",
+          "expected": [
+            0.38500000000000034,
+            0.38500000000000034,
+            0.38500000000000034,
+            0.38499999999999779,
+            -0.51976190476190665,
+            -1.5419047619047643,
+            -2.2542857142857158,
+            -2.2966666666666677,
+            -2.2966666666666704,
+            -2.2966666666666704,
+            -2.2966666666666704
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "lowess_f6_11_iter3",
+          "expected": [
+            0.31809704749606416,
+            2.94665114881056,
+            5.6829612684457143,
+            9.1835857433739534,
+            13.144449128761213,
+            16.600679263655909,
+            18.110670020938532,
+            17.57473196966453,
+            15.133402253318595,
+            10.572973096763999,
+            5.7272799544843904
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "baseline_removal.columns_row_wise_col1_vs_col0",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "inputs": {
+        "x": [
+          0,
+          1,
+          2.5,
+          4,
+          6,
+          8,
+          10,
+          12
+        ],
+        "col0_blank1": [
+          2,
+          2.2000000000000002,
+          2.5,
+          2.7999999999999998,
+          3.2000000000000002,
+          3.6000000000000001,
+          4,
+          4.4000000000000004
+        ],
+        "col1_sampleA": [
+          2.1000000000000001,
+          4.5,
+          9.1999999999999993,
+          14,
+          16.5,
+          11.199999999999999,
+          5.0999999999999996,
+          4.5999999999999996
+        ],
+        "col2_blank2": [
+          1,
+          1.1000000000000001,
+          1.3,
+          1.5,
+          1.7,
+          1.8999999999999999,
+          2.1000000000000001,
+          2.2999999999999998
+        ],
+        "col3_sampleB": [
+          1.2,
+          3,
+          6.4000000000000004,
+          9.8000000000000007,
+          11.5,
+          8.4000000000000004,
+          3.5,
+          2.5
+        ]
+      },
+      "assertions": [
+        {
+          "name": "subtract",
+          "expected": [
+            0.10000000000000009,
+            2.2999999999999998,
+            6.6999999999999993,
+            11.199999999999999,
+            13.300000000000001,
+            7.5999999999999996,
+            1.0999999999999996,
+            0.19999999999999929
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "divide",
+          "expected": [
+            1.05,
+            2.0454545454545454,
+            3.6799999999999997,
+            5,
+            5.15625,
+            3.1111111111111107,
+            1.2749999999999999,
+            1.0454545454545452
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "percent_change",
+          "expected": [
+            5.0000000000000044,
+            104.54545454545452,
+            267.99999999999994,
+            400,
+            415.625,
+            211.11111111111111,
+            27.499999999999993,
+            4.545454545454529
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "fractional_change",
+          "expected": [
+            0.050000000000000044,
+            1.0454545454545452,
+            2.6799999999999997,
+            4,
+            4.15625,
+            2.1111111111111112,
+            0.27499999999999991,
+            0.045454545454545289
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "add",
+          "expected": [
+            4.0999999999999996,
+            6.7000000000000002,
+            11.699999999999999,
+            16.800000000000001,
+            19.699999999999999,
+            14.799999999999999,
+            9.0999999999999996,
+            9
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "multiply",
+          "expected": [
+            4.2000000000000002,
+            9.9000000000000004,
+            23,
+            39.199999999999996,
+            52.800000000000004,
+            40.32,
+            20.399999999999999,
+            20.239999999999998
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "baseline_removal.columns_mean_col0_col2",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "subtract",
+          "expected": [
+            -0.25,
+            2.1499999999999999,
+            6.8499999999999996,
+            11.65,
+            14.15,
+            8.8499999999999996,
+            2.7499999999999996,
+            2.2499999999999996
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "divide",
+          "expected": [
+            0.8936170212765957,
+            1.9148936170212765,
+            3.914893617021276,
+            5.957446808510638,
+            7.0212765957446805,
+            4.7659574468085104,
+            2.1702127659574466,
+            1.957446808510638
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "percent_change",
+          "expected": [
+            -10.638297872340425,
+            91.489361702127653,
+            291.48936170212767,
+            495.74468085106383,
+            602.12765957446811,
+            376.59574468085106,
+            117.02127659574465,
+            95.744680851063805
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "fractional_change",
+          "expected": [
+            -0.10638297872340426,
+            0.91489361702127647,
+            2.9148936170212765,
+            4.957446808510638,
+            6.0212765957446805,
+            3.7659574468085104,
+            1.1702127659574466,
+            0.95744680851063813
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "add",
+          "expected": [
+            4.4500000000000002,
+            6.8499999999999996,
+            11.549999999999999,
+            16.350000000000001,
+            18.850000000000001,
+            13.549999999999999,
+            7.4499999999999993,
+            6.9499999999999993
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "multiply",
+          "expected": [
+            4.9350000000000005,
+            10.575000000000001,
+            21.619999999999997,
+            32.899999999999999,
+            38.774999999999999,
+            26.32,
+            11.984999999999999,
+            10.809999999999999
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "grand_baseline_mean",
+          "expected": 2.3500000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "baseline_removal.constant_2_5",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "subtract",
+          "expected": [
+            -0.39999999999999991,
+            2,
+            6.6999999999999993,
+            11.5,
+            14,
+            8.6999999999999993,
+            2.5999999999999996,
+            2.0999999999999996
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "divide",
+          "expected": [
+            0.84000000000000008,
+            1.8,
+            3.6799999999999997,
+            5.5999999999999996,
+            6.5999999999999996,
+            4.4799999999999995,
+            2.04,
+            1.8399999999999999
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "percent_change",
+          "expected": [
+            -15.999999999999996,
+            80,
+            267.99999999999994,
+            460,
+            560,
+            347.99999999999994,
+            103.99999999999997,
+            83.999999999999986
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "fractional_change",
+          "expected": [
+            -0.15999999999999998,
+            0.80000000000000004,
+            2.6799999999999997,
+            4.5999999999999996,
+            5.5999999999999996,
+            3.4799999999999995,
+            1.0399999999999998,
+            0.83999999999999986
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "add",
+          "expected": [
+            4.5999999999999996,
+            7,
+            11.699999999999999,
+            16.5,
+            19,
+            13.699999999999999,
+            7.5999999999999996,
+            7.0999999999999996
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "multiply",
+          "expected": [
+            5.25,
+            11.25,
+            23,
+            35,
+            41.25,
+            28,
+            12.75,
+            11.5
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "baseline_removal.row_range_mean_rows_0_to_1",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "subtract",
+          "expected": [
+            -1.1999999999999997,
+            1.2000000000000002,
+            5.8999999999999995,
+            10.699999999999999,
+            13.199999999999999,
+            7.8999999999999995,
+            1.7999999999999998,
+            1.2999999999999998
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "divide",
+          "expected": [
+            0.63636363636363646,
+            1.3636363636363638,
+            2.7878787878787876,
+            4.2424242424242422,
+            5,
+            3.393939393939394,
+            1.5454545454545454,
+            1.3939393939393938
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "percent_change",
+          "expected": [
+            -36.36363636363636,
+            36.363636363636367,
+            178.78787878787881,
+            324.24242424242425,
+            400,
+            239.39393939393941,
+            54.54545454545454,
+            39.393939393939391
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "fractional_change",
+          "expected": [
+            -0.36363636363636359,
+            0.3636363636363637,
+            1.7878787878787878,
+            3.2424242424242422,
+            4,
+            2.393939393939394,
+            0.54545454545454541,
+            0.39393939393939392
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "add",
+          "expected": [
+            5.4000000000000004,
+            7.7999999999999998,
+            12.5,
+            17.300000000000001,
+            19.800000000000001,
+            14.5,
+            8.3999999999999986,
+            7.8999999999999995
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "multiply",
+          "expected": [
+            6.9299999999999997,
+            14.85,
+            30.359999999999996,
+            46.199999999999996,
+            54.449999999999996,
+            36.959999999999994,
+            16.829999999999998,
+            15.179999999999998
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "baseline_value",
+          "expected": 3.2999999999999998,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "baseline_removal.first_and_last_linear_row_index",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "subtract",
+          "expected": [
+            -1.0708333333333315,
+            1.0708333333333351,
+            5.5125000000000011,
+            10.054166666666667,
+            12.295833333333334,
+            6.7375000000000007,
+            0.37916666666666732,
+            -0.37916666666666643
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "divide",
+          "expected": [
+            0.66228646517739853,
+            1.312272174969624,
+            2.4949152542372888,
+            3.5480464625132009,
+            3.9246778989098128,
+            2.5098039215686283,
+            1.0803177405119153,
+            0.92384937238493725
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "percent_change",
+          "expected": [
+            -33.771353482260146,
+            31.2272174969624,
+            149.49152542372889,
+            254.80464625132007,
+            292.46778989098129,
+            150.98039215686282,
+            8.0317740511915421,
+            -7.6150627615062723
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "fractional_change",
+          "expected": [
+            -0.33771353482260147,
+            0.31227217496962401,
+            1.494915254237289,
+            2.5480464625132004,
+            2.9246778989098128,
+            1.5098039215686281,
+            0.080317740511915425,
+            -0.076150627615062721
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "add",
+          "expected": [
+            5.2708333333333321,
+            7.9291666666666654,
+            12.887499999999998,
+            17.945833333333333,
+            20.704166666666666,
+            15.662499999999998,
+            9.8208333333333329,
+            9.5791666666666657
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "multiply",
+          "expected": [
+            6.6587499999999968,
+            15.431249999999991,
+            33.924999999999983,
+            55.241666666666646,
+            69.368749999999977,
+            49.979999999999983,
+            24.076249999999995,
+            22.904166666666661
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "baseline_removal.ols_with_x_first2_last2",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "subtract",
+          "expected": [
+            -1.1093126385809309,
+            1.1401330376940138,
+            5.6143015521064292,
+            10.188470066518848,
+            12.387361419068736,
+            6.7862527716186252,
+            0.38514412416851496,
+            -0.4159645232815965
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "divide",
+          "expected": [
+            0.65434572336603569,
+            1.3393387448030094,
+            2.565748384503602,
+            3.6730657358929615,
+            4.0120228596075052,
+            2.5375263739576011,
+            1.0816873589164786,
+            0.91707187693395809
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "percent_change",
+          "expected": [
+            -34.565427663396427,
+            33.93387448030095,
+            156.5748384503602,
+            267.30657358929619,
+            301.20228596075049,
+            153.7526373957601,
+            8.1687358916478701,
+            -8.2928123066041923
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "fractional_change",
+          "expected": [
+            -0.34565427663396425,
+            0.33933874480300946,
+            1.5657483845036018,
+            2.6730657358929615,
+            3.0120228596075052,
+            1.5375263739576008,
+            0.081687358916478686,
+            -0.082928123066041914
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "add",
+          "expected": [
+            5.3093126385809306,
+            7.8598669623059862,
+            12.785698447893569,
+            17.811529933481154,
+            20.612638580931264,
+            15.613747228381374,
+            9.8148558758314834,
+            9.6159645232815958
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "multiply",
+          "expected": [
+            6.7395565410199554,
+            15.119401330376938,
+            32.988425720620839,
+            53.361419068736133,
+            67.858536585365854,
+            49.433968957871386,
+            24.04576496674057,
+            23.073436807095341
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "baseline_removal.paired_col1_minus_col0",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "subtract",
+          "expected": [
+            0.10000000000000009,
+            2.2999999999999998,
+            6.6999999999999993,
+            11.199999999999999,
+            13.300000000000001,
+            7.5999999999999996,
+            1.0999999999999996,
+            0.19999999999999929
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "divide",
+          "expected": [
+            1.05,
+            2.0454545454545454,
+            3.6799999999999997,
+            5,
+            5.15625,
+            3.1111111111111107,
+            1.2749999999999999,
+            1.0454545454545452
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "percent_change",
+          "expected": [
+            5.0000000000000044,
+            104.54545454545452,
+            267.99999999999994,
+            400,
+            415.625,
+            211.11111111111111,
+            27.499999999999993,
+            4.545454545454529
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "fractional_change",
+          "expected": [
+            0.050000000000000044,
+            1.0454545454545452,
+            2.6799999999999997,
+            4,
+            4.15625,
+            2.1111111111111112,
+            0.27499999999999991,
+            0.045454545454545289
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "add",
+          "expected": [
+            4.0999999999999996,
+            6.7000000000000002,
+            11.699999999999999,
+            16.800000000000001,
+            19.699999999999999,
+            14.799999999999999,
+            9.0999999999999996,
+            9
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "multiply",
+          "expected": [
+            4.2000000000000002,
+            9.9000000000000004,
+            23,
+            39.199999999999996,
+            52.800000000000004,
+            40.32,
+            20.399999999999999,
+            20.239999999999998
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "baseline_removal.paired_col3_minus_col2",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "subtract",
+          "expected": [
+            0.19999999999999996,
+            1.8999999999999999,
+            5.1000000000000005,
+            8.3000000000000007,
+            9.8000000000000007,
+            6.5,
+            1.3999999999999999,
+            0.20000000000000018
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "divide",
+          "expected": [
+            1.2,
+            2.7272727272727271,
+            4.9230769230769234,
+            6.5333333333333341,
+            6.7647058823529411,
+            4.4210526315789478,
+            1.6666666666666665,
+            1.0869565217391306
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "percent_change",
+          "expected": [
+            19.999999999999996,
+            172.72727272727272,
+            392.30769230769232,
+            553.33333333333337,
+            576.47058823529414,
+            342.10526315789474,
+            66.666666666666657,
+            8.6956521739130519
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "fractional_change",
+          "expected": [
+            0.19999999999999996,
+            1.7272727272727271,
+            3.9230769230769234,
+            5.5333333333333341,
+            5.764705882352942,
+            3.4210526315789473,
+            0.66666666666666663,
+            0.086956521739130516
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "add",
+          "expected": [
+            2.2000000000000002,
+            4.0999999999999996,
+            7.7000000000000002,
+            11.300000000000001,
+            13.199999999999999,
+            10.300000000000001,
+            5.5999999999999996,
+            4.7999999999999998
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "multiply",
+          "expected": [
+            1.2,
+            3.3000000000000003,
+            8.3200000000000003,
+            14.700000000000001,
+            19.550000000000001,
+            15.959999999999999,
+            7.3500000000000005,
+            5.75
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.scalar_r23_1",
+      "kind": "exact",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.py §scalar_r23_1_functions",
+      "assertions": [
+        {
+          "name": "log_base10_100",
+          "expected": 2,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "log_base10_0_001",
+          "expected": -3,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "log_base10_25",
+          "expected": 1.3979400086720377,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_exp2",
+          "expected": 2,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "int_trunc_3_7",
+          "expected": 3,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "int_trunc_neg3_7",
+          "expected": -3,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "int_trunc_neg0_9",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "int_trunc_0_0",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "fact_0",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "fact_7",
+          "expected": 5040,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "fact_12",
+          "expected": 479001600,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "mod_17_5",
+          "expected": 2,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "mod_neg17_5_trunc_rem",
+          "expected": -2,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "perc_12_5",
+          "expected": 0.125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "asinh_2_5",
+          "expected": 1.6472311463710958,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "acosh_2_5",
+          "expected": 1.5667992369724111,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "atanh_0_6",
+          "expected": 0.69314718055994529,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "rad_180",
+          "expected": 3.1415926535897931,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "rad_45",
+          "expected": 0.78539816339744828,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "deg_pi_over_3",
+          "expected": 59.999999999999993,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "pi_default",
+          "expected": 3.1415926535897931,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "pi_times_2",
+          "expected": 6.2831853071795862,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.gamma",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "gamma(0.5)",
+          "expected": 1.7724538509055161,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "gamma(3.5)",
+          "expected": 3.3233509704478426,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "gamma(6.0)",
+          "expected": 120,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "gamma(-1.5)",
+          "expected": 2.3632718012073548,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.ln_gamma",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "lgamma(0.5)",
+          "expected": 0.57236494292470008,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "lgamma(3.5)",
+          "expected": 1.2009736023470743,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "lgamma(50.0)",
+          "expected": 144.56574394634487,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "lgamma(1000.0)",
+          "expected": 5905.2204232091808,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.igamma_lower_P",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "igamma(0.5, 1.0)",
+          "expected": 0.84270079294971556,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "igamma(2.5, 1.8)",
+          "expected": 0.39168670791853111,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "igamma(5.0, 3.0)",
+          "expected": 0.18473675547622787,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "igamma(10.0, 15.0)",
+          "expected": 0.93014633930059021,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "igamma(50.0, 60.0)",
+          "expected": 0.91559331890630813,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.igammac_upper_Q",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "igammac(0.5, 1.0)",
+          "expected": 0.15729920705028447,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "igammac(2.5, 1.8)",
+          "expected": 0.60831329208146889,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "igammac(5.0, 3.0)",
+          "expected": 0.81526324452377219,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "igammac(10.0, 15.0)",
+          "expected": 0.069853660699409778,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "igammac(50.0, 60.0)",
+          "expected": 0.084406681093691843,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.beta",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "beta(0.5, 0.5)",
+          "expected": 3.1415926535897936,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "beta(2.5, 3.5)",
+          "expected": 0.036815538909255388,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "beta(10.0, 5.0)",
+          "expected": 9.99000999000999e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.ibeta",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "ibeta(0.5, 0.5, 0.25)",
+          "expected": 0.33333333333333326,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ibeta(2.5, 3.5, 0.4)",
+          "expected": 0.48690419152611758,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ibeta(12.0, 8.0, 0.72)",
+          "expected": 0.86621936735849536,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ibeta(3.0, 7.0, 0.15)",
+          "expected": 0.14085340340624999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.digamma",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "digamma(0.5)",
+          "expected": -1.9635100260214231,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "digamma(1.0)",
+          "expected": -0.57721566490153231,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "digamma(2.5)",
+          "expected": 0.70315664064524341,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "digamma(10.0)",
+          "expected": 2.2517525890667214,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "digamma(-1.5)",
+          "expected": 0.70315664064524397,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.bessel_j",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "J0(0.0)",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "J0(2.5)",
+          "expected": -0.048383776468198039,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "J1(2.5)",
+          "expected": 0.49709410246427399,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "J2(4.0)",
+          "expected": 0.36412814585207282,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "J3(7.5)",
+          "expected": -0.2580609131934602,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "J5(12.0)",
+          "expected": -0.073470963101658571,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "J3(-2.5)",
+          "expected": -0.21660039103911355,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "J(-3, 2.5)",
+          "expected": -0.21660039103911355,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.bessel_y",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "Y0(1.5)",
+          "expected": 0.38244892379775886,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y1(1.5)",
+          "expected": -0.41230862697391119,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y2(4.0)",
+          "expected": 0.21590359460361505,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y3(7.5)",
+          "expected": 0.15970759193793516,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y5(12.0)",
+          "expected": -0.22981794662508237,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y(-3, 1.5)",
+          "expected": 2.073541399060685,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.bessel_i",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "I0(0.0)",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "I0(2.5)",
+          "expected": 3.2898391440501227,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "I1(2.5)",
+          "expected": 2.5167162452886984,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "I3(2.5)",
+          "expected": 0.47437040877803555,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "I5(10.0)",
+          "expected": 777.18828640326012,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "I3(-2.5)",
+          "expected": -0.47437040877803555,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "I(-3, 2.5)",
+          "expected": 0.47437040877803555,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.bessel_k",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "assertions": [
+        {
+          "name": "K0(1.5)",
+          "expected": 0.21380556264752573,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "K1(1.5)",
+          "expected": 0.2773878004568438,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "K2(2.5)",
+          "expected": 0.12146020627856385,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "K3(1.5)",
+          "expected": 1.8338037024745792,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "K5(4.0)",
+          "expected": 0.15434254872599712,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "K(-3, 1.5)",
+          "expected": 1.8338037024745792,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.hyp1f1",
+      "kind": "exact",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.py §hyp1f1",
+      "assertions": [
+        {
+          "name": "M(1.5, 3.0, 1.2)",
+          "expected": 1.905353342709714,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "M(0.5, 1.5, -2.0)",
+          "expected": 0.59814400666130407,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "M(2.0, 5.0, 3.5)",
+          "expected": 5.2270582157721464,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "M(1.25, 2.75, -0.8)",
+          "expected": 0.7098026388958647,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "M(-2.0, 3.0, 1.5)",
+          "expected": 0.1875,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "M(3.0, 2.0, 0.75)",
+          "expected": 2.9108750228424278,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.confluent_u_integral_crosscheck",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §confluent_u_integral_crosscheck",
+      "assertions": [
+        {
+          "name": "U(1.5, 2.0, 1.0)",
+          "expected": 0.68092059029987773,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.confluent_u_nonint_b",
+      "kind": "exact",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.py §confluent_u_nonint_b",
+      "assertions": [
+        {
+          "name": "U(0.5, 1.5, 2.5)",
+          "expected": 0.63245553203367588,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "U(2.0, 1.25, 3.0)",
+          "expected": 0.053006162370833117,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "U(1.25, 0.75, 0.5)",
+          "expected": 0.65635521509041161,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "U(-2.0, 1.5, 2.0)",
+          "expected": -2.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_functions.hyp2f1",
+      "kind": "exact",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.py §hyp2f1",
+      "assertions": [
+        {
+          "name": "2F1(0.5, 1.0; 1.5; 0.25)",
+          "expected": 1.0986122886681098,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "2F1(1.5, 2.0; 3.5; 0.5)",
+          "expected": 1.7418930105172885,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "2F1(0.75, 1.25; 2.5; -0.6)",
+          "expected": 0.82979012763420135,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "2F1(2.0, 1.5; 4.0; -2.0)",
+          "expected": 0.39230484541326377,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "2F1(-3.0, 2.0; 1.5; 0.4)",
+          "expected": 0.05097142857142857,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "2F1(1.0, 1.0; 2.0; 0.5)",
+          "expected": 1.3862943611198906,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "formula_window_semantics",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.py §formula_window_semantics",
+      "inputs": {
+        "dataset": [
+          {
+            "row": 0,
+            "group": "Ctrl",
+            "order": 20,
+            "value": 10.0,
+            "mixed": 10.0
+          },
+          {
+            "row": 1,
+            "group": "ctrl",
+            "order": 10,
+            "value": 20.0,
+            "mixed": "text"
+          },
+          {
+            "row": 2,
+            "group": "CTRL",
+            "order": 30,
+            "value": 30.0,
+            "mixed": null
+          },
+          {
+            "row": 3,
+            "group": "Treat",
+            "order": 10,
+            "value": 40.0,
+            "mixed": 40.0
+          },
+          {
+            "row": 4,
+            "group": "Treat",
+            "order": 20,
+            "value": 60.0,
+            "mixed": ""
+          },
+          {
+            "row": 5,
+            "group": "Treat",
+            "order": 30,
+            "value": 80.0,
+            "mixed": 80.0
+          },
+          {
+            "row": 6,
+            "group": null,
+            "order": 10,
+            "value": 50.0,
+            "mixed": 50.0
+          },
+          {
+            "row": 7,
+            "group": "",
+            "order": 20,
+            "value": 70.0,
+            "mixed": "note"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "name": "count_mixed_numeric_only",
+          "expected": 4,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "counta_mixed_non_empty",
+          "expected": 6,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "min_1arg_value_col_agg",
+          "expected": 10,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "max_1arg_value_col_agg",
+          "expected": 80,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "min_2arg_value_order_rowwise",
+          "expected": [
+            10,
+            10,
+            30,
+            10,
+            20,
+            30,
+            10,
+            20
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "max_2arg_value_order_rowwise",
+          "expected": [
+            20,
+            20,
+            30,
+            40,
+            60,
+            80,
+            50,
+            70
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "mean_value_over_group_orderby_no_rows_full_partition",
+          "expected": [
+            20,
+            20,
+            20,
+            60,
+            60,
+            60,
+            null,
+            null
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "sum_value_over_group_orderby_no_rows_full_partition",
+          "expected": [
+            60,
+            60,
+            60,
+            180,
+            180,
+            180,
+            null,
+            null
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "mean_value_over_group_orderby_rows_1prec_1foll",
+          "expected": [
+            20,
+            15,
+            20,
+            50,
+            60,
+            70,
+            null,
+            null
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "mean_value_where_ge20_over_group_orderby_rows_1prec_curr",
+          "expected": [
+            null,
+            20,
+            25,
+            40,
+            50,
+            70,
+            null,
+            null
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "group_eq_ctrl_case_insensitive",
+          "expected": [
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            null,
+            null
+          ],
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    }
+  ]
+}

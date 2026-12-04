@@ -17,7 +17,7 @@
 //!   `crates/stats/tests/reference/stats_blackbox_python_oracles.py` §5.
 
 use crate::common::{
-    cell_ci_finite, col_sheet, col_sheet_cells, grouped_sheet, mv_num_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id,
+    cell_ci_finite, cell_num, col_sheet, col_sheet_cells, grouped_sheet, mv_num_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id,
 };
 use curvebook_doc::{
     AnalysisKind, Cell, ColumnDesignHint, ConfidenceLevel, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec,
@@ -3344,7 +3344,18 @@ fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
     for j in 0..3 {
         assert_ci_cell_approx(&ratios_tab.rows[j][2], exp_prof_lo[j], exp_prof_hi[j], 1e-3, &format!("NB2 profile beta CI[{j}]"));
     }
-    assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-diagnostics"));
+    // D1 Provenance: R 4.6.1 (2026-06-24) `stats::dfbetas(MASS::glm.nb(...))`, 2026-12-04
+    // (`stats_core_and_edge_oracles.R` §7). The NB2 dispersion is estimated, so DFBETAs use the
+    // leave-one-out Pearson dispersion (Pregibon 1981; Williams 1987).
+    let nb_diag = tab_by_id(&res_nb_prof, "glm-negbin-diagnostics");
+    for (row_idx, exp_row) in [
+        (0usize, [-1.296_438_123_571_629e-1, 1.032_733_554_326_687e-1, 6.950_399_004_406_167e-2]),
+        (n - 1, [1.521_437_866_417_48e-4, -1.513_267_019_409_435e-3, 1.203_079_130_338_915e-3]),
+    ] {
+        for (j, &exp) in exp_row.iter().enumerate() {
+            assert_approx_eq(cell_num(&nb_diag.rows[row_idx][8 + j]), exp, 1e-6, 1e-6, &format!("NB2 dfbetas[{row_idx}][{j}]"));
+        }
+    }
     assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-residuals"));
     assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-correlation"));
 

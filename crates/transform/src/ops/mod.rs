@@ -14,7 +14,7 @@ pub use normalize_baseline::{
 };
 pub use reshape_select::{
     PruneMethod, SelectRearrangeOptions, SelectRule, execute_prune, execute_select, execute_select_and_rearrange, execute_select_with_derived,
-    execute_transpose,
+    execute_transpose, preview_select_and_rearrange,
 };
 pub use row_stats::{execute_row_statistics, quantile_type6_sorted};
 
@@ -287,6 +287,7 @@ fn execute_transform_with_alpha(
             row_title_column,
             contingency_count_column,
             include_variable_name_prefixes,
+            roles,
         } => {
             let mut rules = Vec::new();
             if let Some(formula) = filter_formula
@@ -300,6 +301,7 @@ fn execute_transform_with_alpha(
                 row_title_column: *row_title_column,
                 contingency_count_column: *contingency_count_column,
                 include_variable_name_prefixes: *include_variable_name_prefixes,
+                roles: roles.clone(),
             };
             execute_select_and_rearrange(source, &rules, derived_columns, *target_archetype, &opts, ctx)
         }

@@ -71,7 +71,9 @@ pub fn build_egui_font_definitions(extra_ttf: Option<&[u8]>) -> egui::FontDefini
         && TrueTypeFont::parse(bytes).is_some()
     {
         let key = String::from("cli-ttf-override");
-        defs.font_data.insert(key.clone(), Arc::new(egui::FontData::from_owned(bytes.to_vec())));
+        let mut font_data = egui::FontData::from_owned(bytes.to_vec());
+        font_data.tweak = curvebook_ui_egui::egui_shell::fonts::primary_face_tweaks(bytes, 0).0;
+        defs.font_data.insert(key.clone(), Arc::new(font_data));
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             defs.families.entry(family).or_default().insert(0, key.clone());
         }
@@ -84,6 +86,9 @@ pub fn build_egui_font_definitions(extra_ttf: Option<&[u8]>) -> egui::FontDefini
 pub fn install_desktop_font_definitions(ctx: &egui::Context, extra_ttf: Option<&[u8]>) {
     let fonts = build_egui_font_definitions(extra_ttf);
     curvebook_ui_egui::egui_shell::fonts::install_font_definitions(ctx, fonts);
+    ctx.all_styles_mut(|style| {
+        style.visuals.text_options.font_hinting = curvebook_ui_egui::egui_shell::Tokens::platform_font_hinting_for(cfg!(target_os = "macos"));
+    });
 }
 
 /// Interactive `eframe::App` wrapping a [`DesktopHostRuntime`] session.
@@ -1756,7 +1761,18 @@ impl eframe::App for CurveBookNativeApp {
         self.drain_synthetic_events_into(raw_input);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        {
+            let win_id = self.active_window_id();
+            let in_window_menus = self.runtime.window(win_id).is_ok_and(|w| w.in_window_menus());
+            if !in_window_menus {
+                let top_strip_h = curvebook_ui_egui::egui_shell::LayoutMetrics::CANONICAL.top_strip_h;
+                frame.set_traffic_lights_position(ui.ctx(), egui::Rangef::new(0.0, top_strip_h), 14.0);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = frame;
         self.step_ui(ui);
     }
 
@@ -2060,6 +2076,24 @@ fn install_wgpu_device_error_handlers(
     }));
 }
 
+pub(crate) fn configure_native_viewport_builder(
+    builder: egui::ViewportBuilder,
+    initial_title: String,
+    is_macos: bool,
+    in_window_menus: bool,
+) -> egui::ViewportBuilder {
+    let mut vp = builder
+        .with_app_id("org.curvebook.CurveBook")
+        .with_icon(viewport_icon_for_launch())
+        .with_inner_size([DEFAULT_WINDOW_WIDTH_PT, DEFAULT_WINDOW_HEIGHT_PT])
+        .with_min_inner_size([MIN_WINDOW_WIDTH_PT, MIN_WINDOW_HEIGHT_PT])
+        .with_title(initial_title);
+    if is_macos && !in_window_menus {
+        vp = vp.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    }
+    vp
+}
+
 /// Launch the interactive native desktop window while optionally attaching a [`LiveControlChannel`]
 /// so external `--control` automation and human window input share the same live `UiApp` session.
 ///
@@ -2080,14 +2114,10 @@ pub fn run_native_desktop_with_control(
         .or_else(|| runtime.window_ids().into_iter().next())
         .ok_or_else(|| String::from("no open window available for interactive desktop launch"))?;
     let initial_title = runtime.window(primary_window_id).map(|w| w.window_title()).unwrap_or_else(|_| String::from("CurveBook"));
+    let in_window_menus = runtime.window(primary_window_id).is_ok_and(|w| w.in_window_menus());
 
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_app_id("org.curvebook.CurveBook")
-            .with_icon(viewport_icon_for_launch())
-            .with_inner_size([DEFAULT_WINDOW_WIDTH_PT, DEFAULT_WINDOW_HEIGHT_PT])
-            .with_min_inner_size([MIN_WINDOW_WIDTH_PT, MIN_WINDOW_HEIGHT_PT])
-            .with_title(initial_title),
+        viewport: configure_native_viewport_builder(egui::ViewportBuilder::default(), initial_title, cfg!(target_os = "macos"), in_window_menus),
         wgpu_options: build_wgpu_configuration(),
         ..Default::default()
     };

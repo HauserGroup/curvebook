@@ -65,7 +65,7 @@ pub(crate) fn render_about_modal(
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
         ui.set_max_height(max_h);
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
 
         ui.horizontal(|ui| {
             ui.set_width(inner_w);
@@ -92,23 +92,28 @@ pub(crate) fn render_about_modal(
                     let mark_size = crate::egui_shell::brand::ABOUT_MARK_SIZE;
                     let (mark_rect, _) = ui.allocate_exact_size(mark_size, egui::Sense::hover());
                     crate::egui_shell::brand::paint_mark(ui, mark_rect);
-                    let text_w = (body_w - mark_size.x - ui.spacing().item_spacing.x).max(80.0);
+                    let text_w = curvebook_math::SafeClamp::clamp_or_lo(
+                        body_w - mark_size.x - ui.spacing().item_spacing.x,
+                        80.0,
+                        crate::egui_shell::ui_kit::PROSE_MAX_WIDTH_PT,
+                    );
                     ui.vertical(|ui| {
                         ui.set_max_width(text_w);
                         ui.label(egui::RichText::new(&version_line).strong());
-                        ui.add(egui::Label::new("Native scientific biostatistics, curve fitting, and publication graphing suite.").wrap());
+                        crate::egui_shell::ui_kit::wrapped_prose(
+                            ui,
+                            "Native scientific biostatistics, curve fitting, and publication graphing suite.",
+                        );
                     });
                 });
                 ui.add_space(8.0);
-                ui.add(egui::Label::new("Copyright © 2026 CurveBook Contributors").wrap());
-                ui.add(egui::Label::new("Licensed under MIT OR Apache-2.0.").wrap());
-                ui.add(egui::Label::new("Developed by the Hauser Group · hausergroup.org").wrap());
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new("See NOTICE and ATTRIBUTION.md in the distribution for third-party licenses and clean-room notices.")
-                            .color(tokens.text_muted),
-                    )
-                    .wrap(),
+                crate::egui_shell::ui_kit::wrapped_prose(ui, "Copyright © 2026 CurveBook Contributors");
+                crate::egui_shell::ui_kit::wrapped_prose(ui, "Licensed under MIT OR Apache-2.0.");
+                crate::egui_shell::ui_kit::wrapped_prose(ui, "Developed by the Hauser Group · hausergroup.org");
+                crate::egui_shell::ui_kit::wrapped_prose(
+                    ui,
+                    egui::RichText::new("See NOTICE and ATTRIBUTION.md in the distribution for third-party licenses and clean-room notices.")
+                        .color(tokens.text_muted),
                 );
             });
 
@@ -324,7 +329,7 @@ pub(super) fn render_cite_modal(
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
         ui.set_max_height(max_h);
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
 
         ui.horizontal(|ui| {
             ui.set_width(inner_w);

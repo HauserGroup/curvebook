@@ -1,13 +1,57 @@
 //! Structured 3-band hover tooltips and no-echo dismissal helpers for `ui_kit` (`R20.21`).
 
 use curvebook_math::SafeClamp;
-use egui::{Context, CornerRadius, FontId, Response, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, Context, CornerRadius, FontId, Response, Stroke, Ui};
 
 use crate::egui_shell::Tokens;
 
-/// Tooltip presentation mode for [`styled_button`], [`choice_row`], and [`link_button`].
+const MAX_TOOLTIP_WIDTH_PT: f32 = 280.0;
+const PANE_HEADER_RECTS_ID: &str = "cb_pane_header_rects_v1";
+
+#[derive(Clone, Default)]
+struct FramePaneHeaders {
+    pass_nr: u64,
+    rects: Vec<egui::Rect>,
+}
+
+/// Register a `32 pt` pane header rect for the current frame so hover tooltips never cover it.
+pub(crate) fn register_pane_header_rect(ctx: &Context, rect: egui::Rect) {
+    if !rect.is_positive() {
+        return;
+    }
+    let pass_nr = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<FramePaneHeaders>(egui::Id::unique(PANE_HEADER_RECTS_ID));
+        if state.pass_nr != pass_nr {
+            state.pass_nr = pass_nr;
+            state.rects.clear();
+        }
+        state.rects.push(rect);
+    });
+}
+
+fn pane_header_for_control(ctx: &Context, ctrl_rect: egui::Rect) -> Option<egui::Rect> {
+    let pass_nr = ctx.cumulative_pass_nr();
+    ctx.data(|d| {
+        let state = d.get_temp::<FramePaneHeaders>(egui::Id::unique(PANE_HEADER_RECTS_ID))?;
+        if state.pass_nr != pass_nr {
+            return None;
+        }
+        state.rects.iter().copied().find(|&hdr| {
+            let horiz_overlap = ctrl_rect.right() > hdr.left() && ctrl_rect.left() < hdr.right();
+            if !horiz_overlap {
+                return false;
+            }
+            let inside_hdr = hdr.intersects(ctrl_rect.shrink(0.5));
+            let near_below_hdr = ctrl_rect.top() >= hdr.bottom() - 2.0 && ctrl_rect.top() <= hdr.bottom() + 96.0;
+            inside_hdr || near_below_hdr
+        })
+    })
+}
+
+/// Controls how shared UI controls present hover tooltips.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum TooltipMode {
+pub enum TooltipMode {
     /// Standard `resp.on_hover_text` (or `on_disabled_hover_text` when the parent `Ui` is disabled).
     Standard,
     /// Immediate modal-safe `Tooltip::always_open` (avoids outer `ScrollArea` hover swallowing).
@@ -16,7 +60,7 @@ pub(crate) enum TooltipMode {
 
 /// Canonical 3-band structured hover tooltip specification (`R20.21`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct TooltipSpec<'a> {
+pub struct TooltipSpec<'a> {
     /// Primary strong title (Band 1 left).
     pub title: &'a str,
     /// Optional platform-formatted shortcut keycap pill (`11.5 pt`, Band 1 right).
@@ -29,24 +73,24 @@ pub(crate) struct TooltipSpec<'a> {
 
 impl<'a> TooltipSpec<'a> {
     #[must_use]
-    pub(crate) const fn new(title: &'a str) -> Self {
+    pub const fn new(title: &'a str) -> Self {
         Self { title, shortcut: None, summary: None, disabled_reason: None }
     }
 
     #[must_use]
-    pub(crate) const fn with_shortcut(mut self, shortcut: &'a str) -> Self {
+    pub const fn with_shortcut(mut self, shortcut: &'a str) -> Self {
         self.shortcut = Some(shortcut);
         self
     }
 
     #[must_use]
-    pub(crate) const fn with_summary(mut self, summary: &'a str) -> Self {
+    pub const fn with_summary(mut self, summary: &'a str) -> Self {
         self.summary = Some(summary);
         self
     }
 
     #[must_use]
-    pub(crate) const fn with_disabled_reason(mut self, disabled_reason: &'a str) -> Self {
+    pub const fn with_disabled_reason(mut self, disabled_reason: &'a str) -> Self {
         self.disabled_reason = Some(disabled_reason);
         self
     }
@@ -69,7 +113,9 @@ fn clean_tooltip_spec(spec: TooltipSpec<'_>) -> Option<CleanedTooltip<'_>> {
     let shortcut = clean_opt(spec.shortcut);
     let mut summary = clean_opt(spec.summary);
     let disabled_reason = clean_opt(spec.disabled_reason);
-    if let Some(body) = summary
+    if disabled_reason.is_some() {
+        summary = None;
+    } else if let Some(body) = summary
         && !title.is_empty()
         && body.eq_ignore_ascii_case(title)
     {
@@ -79,6 +125,24 @@ fn clean_tooltip_spec(spec: TooltipSpec<'_>) -> Option<CleanedTooltip<'_>> {
         return None;
     }
     Some(CleanedTooltip { title, shortcut, summary, disabled_reason })
+}
+
+fn is_icon_only_or_shortened(control_label: &str, ellipsized: bool, spec: &TooltipSpec<'_>) -> bool {
+    if ellipsized {
+        return true;
+    }
+    let trimmed = control_label.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let char_count = trimmed.chars().count();
+    if char_count <= 2 || !trimmed.chars().any(char::is_alphanumeric) {
+        return true;
+    }
+    if !spec.title.trim().is_empty() && !spec.title.trim().eq_ignore_ascii_case(trimmed) {
+        return true;
+    }
+    trimmed.ends_with('…') && trimmed.split_whitespace().count() <= 1
 }
 
 fn is_self_explanatory_label(label: &str) -> bool {
@@ -123,19 +187,22 @@ fn paint_tooltip_shortcut_pill(ui: &mut Ui, tokens: &Tokens, shortcut: &str) {
     let m = tokens.metrics;
     let pad_x = m.space_xs as i8 + 1;
     let pad_y = m.space_xxs as i8;
+    let border = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { Color32::TRANSPARENT };
+    let fill = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.surface_recessed } else { Color32::TRANSPARENT };
     egui::Frame::NONE
-        .fill(tokens.surface_recessed)
-        .stroke(Stroke::new(m.stroke_thin_pt, tokens.border))
+        .fill(fill)
+        .stroke(if border == Color32::TRANSPARENT { Stroke::NONE } else { Stroke::new(m.stroke_thin_pt, border) })
         .corner_radius(CornerRadius::same(m.radius_sm))
         .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(shortcut).size(super::super::fonts::SHORTCUT_PILL_FONT_PT).color(tokens.text_primary));
+            ui.label(egui::RichText::new(shortcut).size(super::super::fonts::SHORTCUT_PILL_FONT_PT).color(tokens.text_muted));
         });
 }
 
 fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>) {
     let m = tokens.metrics;
-    let max_w = (ui.style().spacing.tooltip_width).clamp_or_lo(300.0, 320.0);
+    let popup_pad_x = ui.style().spacing.window_margin.sum().x.max(ui.style().spacing.menu_margin.sum().x).max(16.0);
+    let max_w = (ui.style().spacing.tooltip_width.clamp_or_lo(160.0, MAX_TOOLTIP_WIDTH_PT) - popup_pad_x).max(160.0);
     ui.set_max_width(max_w);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = m.space_xs;
@@ -152,7 +219,7 @@ fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>
                             ui.set_max_width(title_cap);
                             ui.add(
                                 egui::Label::new(egui::RichText::new(cleaned.title).size(m.font_ui_body_pt).strong().color(tokens.text_strong))
-                                    .wrap(),
+                                    .truncate(),
                             );
                         });
                     }
@@ -161,17 +228,13 @@ fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>
                     });
                 });
             } else {
-                ui.add(egui::Label::new(egui::RichText::new(cleaned.title).size(m.font_ui_body_pt).strong().color(tokens.text_strong)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(cleaned.title).size(m.font_ui_body_pt).strong().color(tokens.text_strong)).truncate());
             }
         }
-        if let Some(body) = cleaned.summary {
-            ui.add(egui::Label::new(egui::RichText::new(body).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
-        }
         if let Some(reason) = cleaned.disabled_reason {
-            let div_w = ui.available_width().max(m.min_hit_target_pt);
-            let (div_rect, _) = ui.allocate_exact_size(Vec2::new(div_w, m.stroke_thin_pt), Sense::hover());
-            ui.painter().line_segment([div_rect.left_center(), div_rect.right_center()], Stroke::new(m.stroke_thin_pt, tokens.divider));
             ui.add(egui::Label::new(egui::RichText::new(reason).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
+        } else if let Some(body) = cleaned.summary {
+            ui.add(egui::Label::new(egui::RichText::new(body).size(m.font_ui_small_pt).color(tokens.text_muted)).truncate());
         }
     });
 }
@@ -190,6 +253,29 @@ pub(crate) fn show_tooltip_for_control(resp: &Response, tokens: &Tokens, control
 }
 
 pub(super) fn show_tooltip_for_control_with_mode(
+    resp: &Response,
+    tokens: &Tokens,
+    control_label: &str,
+    ellipsized: bool,
+    mut spec: TooltipSpec<'_>,
+    mode: TooltipMode,
+) -> Response {
+    if !is_icon_only_or_shortened(control_label, ellipsized, &spec) {
+        spec.summary = None;
+    }
+    if is_echo_tooltip(control_label, ellipsized, &spec) {
+        return resp.clone();
+    }
+    show_tooltip_with_mode(resp, tokens, spec, mode)
+}
+
+/// Attach domain-help `spec` (statistical metric explanations, multi-source summaries)
+/// while still enforcing the no-echo invariant and `280 pt` compact card width.
+pub(crate) fn show_domain_tooltip(resp: &Response, tokens: &Tokens, control_label: &str, ellipsized: bool, spec: TooltipSpec<'_>) -> Response {
+    show_domain_help_tooltip_with_mode(resp, tokens, control_label, ellipsized, spec, TooltipMode::Standard)
+}
+
+pub(super) fn show_domain_help_tooltip_with_mode(
     resp: &Response,
     tokens: &Tokens,
     control_label: &str,
@@ -220,7 +306,7 @@ pub(crate) fn show_floating_tooltip(
     });
 }
 
-fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpec<'_>, mode: TooltipMode) -> Response {
+pub(crate) fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpec<'_>, mode: TooltipMode) -> Response {
     let Some(cleaned) = clean_tooltip_spec(spec) else {
         return resp.clone();
     };
@@ -228,7 +314,8 @@ fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpec<'_
         return resp.clone();
     }
     let in_open_popup_layer = resp.layer_id.order == egui::Order::Foreground && egui::Popup::is_any_open(&resp.ctx);
-    let use_always_open = matches!(mode, TooltipMode::ModalAlwaysOpen) || in_open_popup_layer;
+    let hdr_guard = if !in_open_popup_layer { pane_header_for_control(&resp.ctx, resp.rect) } else { None };
+    let use_always_open = matches!(mode, TooltipMode::ModalAlwaysOpen) || in_open_popup_layer || hdr_guard.is_some();
     if !use_always_open {
         let r = resp.clone();
         if r.enabled() {
@@ -242,8 +329,16 @@ fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpec<'_
     let elapsed = since_move.min(since_scroll);
     if resp.hovered() && !any_down && is_still {
         if elapsed >= delay {
-            let anchor =
-                if matches!(mode, TooltipMode::ModalAlwaysOpen) { egui::PopupAnchor::Pointer } else { egui::PopupAnchor::ParentRect(resp.rect) };
+            let anchor = if let Some(hdr) = hdr_guard {
+                let viewport = resp.ctx.content_rect();
+                let anchor_y = resp.rect.bottom().max(hdr.bottom()) + 4.0;
+                let anchor_x = resp.rect.left().min(viewport.right() - MAX_TOOLTIP_WIDTH_PT - 4.0).max(viewport.left() + 4.0);
+                egui::PopupAnchor::Position(egui::pos2(anchor_x, anchor_y))
+            } else if matches!(mode, TooltipMode::ModalAlwaysOpen) {
+                egui::PopupAnchor::Pointer
+            } else {
+                egui::PopupAnchor::ParentRect(resp.rect)
+            };
             egui::Tooltip::always_open(resp.ctx.clone(), resp.layer_id, resp.id.with("hover_tooltip"), anchor)
                 .show(|ui| render_tooltip_card(ui, tokens, cleaned));
         } else {
@@ -263,17 +358,10 @@ fn resolve_structured_tooltip<'a>(
     let summary = custom_tip.map(str::trim).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(label.trim()));
     if !enabled {
         let reason = disabled_reason.map(str::trim).filter(|s| !s.is_empty());
-        if reason.is_none() && summary.is_none() {
-            return None;
-        }
-        let mut spec = TooltipSpec::new(label);
-        if let Some(body) = summary {
-            spec = spec.with_summary(body);
-        }
         if let Some(r) = reason {
-            spec = spec.with_disabled_reason(r);
+            return Some(TooltipSpec::new(label).with_disabled_reason(r));
         }
-        return Some(spec);
+        return summary.map(|body| TooltipSpec::new(label).with_summary(body));
     }
     if ellipsized {
         let mut spec = TooltipSpec::new(label);
@@ -301,4 +389,22 @@ pub(super) fn show_resolved_tooltip(
         return resp;
     };
     show_tooltip_for_control_with_mode(&resp, tokens, label, ellipsized, spec, mode)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_domain_help_tooltip(
+    _ui: &Ui,
+    tokens: &Tokens,
+    resp: Response,
+    enabled: bool,
+    disabled_reason: Option<&str>,
+    ellipsized: bool,
+    label: &str,
+    custom_tip: Option<&str>,
+    mode: TooltipMode,
+) -> Response {
+    let Some(spec) = resolve_structured_tooltip(enabled, disabled_reason, ellipsized, label, custom_tip) else {
+        return resp;
+    };
+    show_domain_help_tooltip_with_mode(&resp, tokens, label, ellipsized, spec, mode)
 }

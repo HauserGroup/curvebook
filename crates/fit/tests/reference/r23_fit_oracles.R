@@ -1,4 +1,4 @@
-# Independent R 4.5.2 (2025-10-31) black-box reference generator for CurveBook
+# Independent R 4.6.1 (2026-06-24) black-box reference generator for CurveBook
 # R23.6 (`crates/fit`):
 #   1. Relational inequality constraints (KFast > KSlow on two-phase decay;
 #      KdLo > KdHi on two-site binding & LogKiLo > LogKiHi on two-site Ki)
@@ -30,17 +30,17 @@
 #   7. §6.2 continuous (z, t, F, chi^2) tail-shading & discrete (Binomial,
 #      Poisson) theoretical distribution plotting grids
 #
-# Run under R 4.5.2:
+# Run under R 4.6.1:
 #   /usr/local/bin/Rscript crates/fit/tests/reference/r23_fit_oracles.R
 
-if (getRversion() != "4.5.2") {
-  stop(sprintf("Expected R 4.5.2, found %s", as.character(getRversion())))
+if (getRversion() != "4.6.1") {
+  stop(sprintf("Expected R 4.6.1, found %s", as.character(getRversion())))
 }
 
 options(digits = 16)
 ctl <- stats::nls.control(maxiter = 5000, tol = 1e-11, minFactor = 1e-12, scaleOffset = 1)
 
-# Minimal dependency-free deterministic JSON serializer for base R 4.5.2.
+# Minimal dependency-free deterministic JSON serializer for base R 4.6.1.
 json_escape <- function(s) {
   s <- gsub("\\\\", "\\\\\\\\", s)
   s <- gsub("\"", "\\\\\"", s)

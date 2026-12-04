@@ -70,7 +70,7 @@ All user-facing documentation on the site (landing pages, FAQ, manual reference 
 
 Use native fragment links, semantic headings, a skip link, keyboard focus on destination sections (`tabindex="-1"`), native `<details>` disclosure for long TOCs, and visible `2px solid` focus outlines (`var(--title)`). Reflow cleanly down to `320px` with zero horizontal overflow. Link to the full GitHub Releases list rather than assuming `/releases/latest` (since prereleases do not populate `/releases/latest`).
 
-Keep the site completely buildless to serve: local HTML/CSS/PNG only, zero scripts, zero meta-refresh redirects, zero external fonts, zero analytics, zero forms, and zero background requests across `index.html`, `privacy.html`, `404.html`, and `manual/`. Preserve `Referrer-Policy: no-referrer` and the strict `Content-Security-Policy`, and keep the GitHub Pages IP-log disclosure accurate against [GitHub documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection).
+Keep the site completely buildless to serve: local HTML/CSS/PNG only, zero scripts, zero meta-refresh redirects, zero external fonts, zero analytics, one search form to `search.curvebook.org` (a plain `GET`, nothing sent until the visitor submits it), and zero background requests across `index.html`, `privacy.html`, `404.html`, and `manual/`. Preserve `Referrer-Policy: no-referrer` and the strict `Content-Security-Policy`, and keep the GitHub Pages IP-log disclosure accurate against [GitHub documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection).
 
 ## Preview and checks
 
@@ -136,7 +136,7 @@ git diff --check
 
 ## Search on search.curvebook.org
 
-Status: documented only. The maintainer steps below are not done yet, and the Worker is built separately (`R12.18`).
+Status: live on `search.curvebook.org` (deployed 2026-12-04 in `bc4065aa`; verified in [`history/release/pages-verification.md`](../history/release/pages-verification.md#live-website-search-verification-r1217r1219-2026-12-04)).
 
 ### Topology
 
@@ -149,13 +149,13 @@ Status: documented only. The maintainer steps below are not done yet, and the Wo
 
 ### Cloudflare settings checklist (maintainer)
 
-- [ ] Create an API token limited to one account, with **Workers Scripts: Edit** and nothing else.
-- [ ] Keep the `curvebook.org` and `www` records DNS only.
-- [ ] For the zone, turn off Email Address Obfuscation, Rocket Loader, Web Analytics (RUM), Bot Fight Mode, Zaraz and Always Online.
-- [ ] Keep Workers Logs and Logpush off.
-- [ ] Do **not** create a manual DNS record for `search.curvebook.org` beforehand; Cloudflare creates a managed Worker record automatically, and a pre-existing A/AAAA/CNAME record blocks Custom Domain attachment.
-- [ ] After the first Worker deploy (script name `curvebook-search`), open **Workers & Pages → `curvebook-search` → Settings → Domains & Routes → Add → Custom domain** and attach `search.curvebook.org`. Once verified, you may disable the default `*.workers.dev` route.
-- [ ] Check that `https://curvebook.org/` and `https://www.curvebook.org/` still answer `server: GitHub.com` with no `cf-ray` header, and that `https://search.curvebook.org/search?q=welch` returns HTTP 200 with `X-Robots-Tag: noindex`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`. Record the result in [`history/release/pages-verification.md`](../history/release/pages-verification.md).
+- [x] Create an API token limited to one account, with **Workers Scripts: Edit** and nothing else.
+- [x] Keep the `curvebook.org` and `www` records DNS only.
+- [x] For the zone, turn off Email Address Obfuscation, Rocket Loader, Web Analytics (RUM), Bot Fight Mode, Zaraz and Always Online.
+- [x] Keep Workers Logs and Logpush off.
+- [x] Do **not** create a manual DNS record for `search.curvebook.org` beforehand; Cloudflare creates a managed Worker record automatically, and a pre-existing A/AAAA/CNAME record blocks Custom Domain attachment.
+- [x] After the first Worker deploy (script name `curvebook-search`), open **Workers & Pages → `curvebook-search` → Settings → Domains & Routes → Add → Custom domain** and attach `search.curvebook.org`. Once verified, you may disable the default `*.workers.dev` route.
+- [x] Check that `https://curvebook.org/` and `https://www.curvebook.org/` still answer `server: GitHub.com` with no `cf-ray` header, and that `https://search.curvebook.org/search?q=welch` returns HTTP 200 with `X-Robots-Tag: noindex`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`. Record the result in [`history/release/pages-verification.md`](../history/release/pages-verification.md).
 
 ### GitHub environment (maintainer)
 

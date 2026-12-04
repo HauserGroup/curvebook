@@ -96,6 +96,7 @@ fn r15_4_phase_a_mv_layout_and_beta_locale_gate() -> TestRes {
     h.click("menu.layout.create")?;
     let ls_id = h.app().document().layout_sheets.last().map(|l| l.id.clone()).ok_or("expected LayoutSheet via Insert > New Layout")?;
     h.select_sheet(&ls_id)?;
+    h.click("inspector.expand_rail")?;
     h.click("studio.layout.add_panel.0")?;
     h.click("inspector.layout.badge.uppercase")?;
     h.click("inspector.layout.align_origins")?;
@@ -849,6 +850,7 @@ M4\tMut\tNonResponder\t8.0\t26.0";
                 row_title_column: None,
                 contingency_count_column: None,
                 include_variable_name_prefixes: false,
+                roles: None,
             }))
             .map_err(|e| e.to_string())?;
             let sel_out = sess

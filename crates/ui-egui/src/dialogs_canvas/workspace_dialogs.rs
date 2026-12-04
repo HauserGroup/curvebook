@@ -453,6 +453,25 @@ impl SplitWorkspaceState {
         (primary, secondary)
     }
 
+    /// Resolve `(primary_sheet_id, secondary_sheet_id)` matching `CenterStage` pane fallback rules (`R29.3`).
+    #[must_use]
+    pub fn resolve_pane_sheets(&self, doc: &ProjectDocument) -> (Option<SheetId>, Option<SheetId>) {
+        let (primary, secondary_resolved) = self.resolve_sheets(doc);
+        let secondary = secondary_resolved.or_else(|| pick_fallback_secondary_sheet(doc, primary.as_ref())).or_else(|| primary.clone());
+        (primary, secondary)
+    }
+
+    /// Resolve the single sheet currently displayed in the focused pane (`R29.3`, `I3.6`).
+    #[must_use]
+    pub fn focused_pane_sheet(&self, doc: &ProjectDocument, focused_secondary: bool) -> Option<SheetId> {
+        if self.enabled {
+            let (primary, secondary) = self.resolve_pane_sheets(doc);
+            if focused_secondary { secondary.or(primary) } else { primary }
+        } else {
+            doc.active_sheet_id.clone()
+        }
+    }
+
     /// Materialize concrete [`Self::primary_sheet_id`] and [`Self::secondary_sheet_id`] against `doc`
     /// so split pane assignments never drift with `doc.active_sheet_id` (`gui-layout-spec.md` §2.4).
     pub fn materialize_sheets(&mut self, doc: &ProjectDocument) -> (Option<SheetId>, Option<SheetId>) {
@@ -530,28 +549,58 @@ impl SplitWorkspaceState {
         }
     }
 
-    /// Apply §2.4 Navigator/Footer selection rules while Split Comparison is active.
-    pub fn on_navigator_select(&mut self, doc: &ProjectDocument, prev_active: Option<&SheetId>, new_active: &SheetId, last_focused_secondary: bool) {
+    /// Apply §2.4 / `I3.6` selection rules while Split Comparison is active:
+    /// selecting a sheet in neither split pane assigns it to the focused pane; selecting a sheet
+    /// hosted exclusively in one pane returns the pane slot that should hold focus.
+    pub fn on_navigator_select(
+        &mut self,
+        doc: &ProjectDocument,
+        _prev_active: Option<&SheetId>,
+        new_active: &SheetId,
+        focused_secondary: bool,
+    ) -> Option<bool> {
         if !self.enabled {
             self.sync_pin_invariants(doc);
-            return;
+            return None;
         }
-        if !self.contains_sheet(new_active) {
-            let replace_secondary = if prev_active.is_some() && self.secondary_sheet_id.as_ref() == prev_active {
-                true
-            } else if prev_active.is_some() && self.primary_sheet_id.as_ref() == prev_active {
-                false
-            } else {
-                last_focused_secondary
-            };
-            if replace_secondary {
+        let (primary, secondary) = self.resolve_pane_sheets(doc);
+        if self.primary_sheet_id.is_none() {
+            self.primary_sheet_id = primary;
+        }
+        if self.secondary_sheet_id.is_none() {
+            self.secondary_sheet_id = secondary;
+        }
+        let in_primary = self.primary_sheet_id.as_ref() == Some(new_active);
+        let in_secondary = self.secondary_sheet_id.as_ref() == Some(new_active);
+        let next_focused_secondary = if !in_primary && !in_secondary {
+            if focused_secondary {
                 self.secondary_sheet_id = Some(new_active.clone());
             } else {
                 self.primary_sheet_id = Some(new_active.clone());
             }
-        }
+            None
+        } else if in_secondary && !in_primary {
+            Some(true)
+        } else if in_primary && !in_secondary {
+            Some(false)
+        } else {
+            None
+        };
         self.sync_pin_invariants(doc);
+        next_focused_secondary
     }
+}
+
+fn pick_fallback_secondary_sheet(doc: &ProjectDocument, primary_id: Option<&SheetId>) -> Option<SheetId> {
+    doc.data_sheets
+        .iter()
+        .map(|s| &s.id)
+        .chain(doc.info_sheets.iter().map(|s| &s.id))
+        .chain(doc.result_sheets.iter().map(|s| &s.id))
+        .chain(doc.graph_sheets.iter().map(|s| &s.id))
+        .chain(doc.layout_sheets.iter().map(|s| &s.id))
+        .find(|id| Some(*id) != primary_id)
+        .cloned()
 }
 
 pub use curvebook_doc::RemediationKind;

@@ -1,13 +1,13 @@
 //! Shared widget helpers, inspection wrappers, and column-title utilities for transform modals.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, TableArchetype, TableKind, TransformAnalysisSpec};
+use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ExtractRoleBindings, TableArchetype, TableKind, TransformAnalysisSpec};
 use egui::{RichText, Ui};
 
 use crate::UiApp;
 
 use super::super::form_ctx::FormCtx;
-use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
-use super::state::TransformModalsEguiState;
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use super::state::{GroupedSubcolRoleMode, TransformModalsEguiState};
 
 pub(super) struct TransformModalCtx<'a> {
     pub(super) app: &'a UiApp,
@@ -47,12 +47,12 @@ pub(super) fn modal_text_field(
     hint: Option<&str>,
     width: f32,
 ) -> egui::Response {
-    let mut te = egui::TextEdit::singleline(text).desired_width(width);
+    let tokens = Tokens::get(ui.ctx());
+    let mut te = crate::egui_shell::ui_kit::singleline_text_edit(text).desired_width(width);
     if let Some(h) = hint {
         te = te.hint_text(h);
     }
-    let r = ui.add(te);
-    let tokens = Tokens::get(ui.ctx());
+    let r = crate::egui_shell::ui_kit::input_border_scope(ui, &tokens, |ui| ui.add(te));
     FormCtx::modal(ui, &tokens, meta).record_modal(&r, wid, "textbox", lbl, Some(text.clone()), true);
     r
 }
@@ -73,10 +73,12 @@ pub(super) fn modal_checkbox(
 }
 
 pub(super) fn modal_secondary_btn(ui: &mut Ui, meta: &mut FrameInspectMeta, wid: &str, btn_lbl: &str, inspect_lbl: &str) -> bool {
-    let r = widgets::secondary_button(ui, btn_lbl);
     let tokens = Tokens::get(ui.ctx());
-    FormCtx::modal(ui, &tokens, meta).record_modal(&r, wid, "button", inspect_lbl, None, true);
-    r.clicked()
+    let (resp, clicked) = super::super::ui_kit::secondary_button(ui, &tokens, None, super::super::ui_kit::ButtonSpec::new(btn_lbl));
+    if let Some(r) = resp.as_ref() {
+        FormCtx::modal(ui, &tokens, meta).record_modal(r, wid, "button", inspect_lbl, None, true);
+    }
+    clicked
 }
 
 pub(super) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> egui::Response {
@@ -128,16 +130,65 @@ pub(super) struct TargetArchetypePickerCtx<'a> {
     pub(super) intents: &'a mut PendingUiIntents,
 }
 
+/// Preserve shared Extract & Rearrange roles (`response`, `subject`, `replicate`, plus
+/// compatible factor/group roles) when switching target table format and clear inapplicable ones.
+pub(super) fn prune_roles_for_target(roles: &mut ExtractRoleBindings, subcol_mode: &mut GroupedSubcolRoleMode, target: TableKind) {
+    match target {
+        TableKind::Xy => {
+            roles.row_factor = None;
+            roles.column_factor = None;
+            roles.subject = None;
+            *subcol_mode = GroupedSubcolRoleMode::None;
+        }
+        TableKind::Column => {
+            roles.x = None;
+            roles.row_factor = None;
+            roles.column_factor = None;
+            roles.replicate = None;
+            *subcol_mode = GroupedSubcolRoleMode::None;
+        }
+        TableKind::Grouped => {
+            roles.x = None;
+            roles.group = None;
+            if roles.subject.is_some() {
+                roles.replicate = None;
+                *subcol_mode = GroupedSubcolRoleMode::Subject;
+            } else if roles.replicate.is_some() {
+                *subcol_mode = GroupedSubcolRoleMode::Replicate;
+            } else {
+                *subcol_mode = GroupedSubcolRoleMode::None;
+            }
+        }
+        TableKind::Contingency => {
+            roles.x = None;
+            roles.group = None;
+            roles.replicate = None;
+            roles.subject = None;
+            *subcol_mode = GroupedSubcolRoleMode::None;
+        }
+        _ => {
+            *roles = ExtractRoleBindings::default();
+            *subcol_mode = GroupedSubcolRoleMode::None;
+        }
+    }
+}
+
 pub(super) fn render_target_archetype_selector(ui: &mut Ui, pcx: TargetArchetypePickerCtx<'_>, target_kind: TableKind) {
     let TargetArchetypePickerCtx { tokens, meta, state, from_edit, draft_spec, intents } = pcx;
     let apply_target =
         |tk: TableKind, state: &mut TransformModalsEguiState, draft_spec: &mut Option<AnalysisSpec>, intents: &mut PendingUiIntents| {
+            if state.extract_target_kind != Some(tk) {
+                prune_roles_for_target(&mut state.extract_roles, &mut state.extract_grouped_subcol_mode, tk);
+            }
             state.extract_target_kind = Some(tk);
             if from_edit
                 && let Some(spec) = draft_spec.as_mut()
-                && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype, .. }) = &mut spec.kind
+                && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype, roles, .. }) = &mut spec.kind
             {
                 *target_archetype = tk;
+                if state.edit_extract_sticky || roles.is_some() {
+                    *roles = (!state.extract_roles.is_empty()).then(|| state.extract_roles.clone());
+                }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
             }
         };

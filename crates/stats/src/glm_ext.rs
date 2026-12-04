@@ -18,6 +18,9 @@
 //!   test for heteroskedasticity. *Econometrica*, 48(4), 817–838. `doi:10.2307/1912934`.
 //! - Pregibon, D. (1981). Logistic regression diagnostics. *The Annals of Statistics*, 9(4),
 //!   705–724. `doi:10.1214/aos/1176345513`.
+//! - Williams, D. A. (1987). Generalized linear model diagnostics using the deviance and single
+//!   case deletions. *Journal of the Royal Statistical Society, Series C (Applied Statistics)*,
+//!   36(2), 181–191. `doi:10.2307/2347550`.
 //! - MacKinnon, J. G., & White, H. (1985). Some heteroskedasticity-consistent covariance matrix
 //!   estimators with improved finite sample properties. *Journal of Econometrics*, 29(3), 305–325.
 //!   `doi:10.1016/0304-4076(85)90158-7`.
@@ -883,17 +886,30 @@ pub fn multiple_linear_regression_weighted(
     Ok(LinearGlmExtendedResult { core, diagnostics, correlation_matrix, weights: w_vec, dispersion_mode })
 }
 
-/// Shared Pregibon (1981) / R `stats::influence.glm` row-level GLM diagnostics kernel.
+/// Scale that standardizes GLM DFBETAs, chosen by whether the family's dispersion is fixed.
+#[derive(Clone, Copy)]
+enum DfbetaScale {
+    /// Fixed dispersion (binomial, Poisson): unit scale, no leave-one-out estimate.
+    Unit,
+    /// Estimated dispersion (quasi-Poisson, negative binomial): leave-one-out Pearson dispersion
+    /// `s_(i) = sqrt((X^2 - r_P,i^2 / (1 - h_ii)) / (n - p - 1))`.
+    LeaveOneOutPearson,
+}
+
+/// Shared Pregibon (1981) / Williams (1987) row-level GLM diagnostics kernel.
 ///
 /// Computes hat-matrix leverage `h_ii = w_i x_i^T Cov x_i`, Pearson and deviance residuals,
-/// dispersion-standardized residuals, Cook's distance, and R-compatible deviance DFBETAs using
-/// leave-one-out deviance scale `s_del = sqrt((D - r_D^2 / (1 - h)) / (n - p - 1))`.
+/// dispersion-standardized residuals, Cook's distance, and DFBETAs from the one-step
+/// approximation `beta - beta_(i) ~= Cov x_i sqrt(w_i) r_P,i / (1 - h_ii)` with Pearson residuals
+/// `r_P`, standardized by `s_(i) sqrt(Cov_jj)` where `s_(i)` follows [`DfbetaScale`]. This matches
+/// R >= 4.6.0 `stats::dfbetas(glm)`; earlier R releases used deviance residuals instead.
 fn compute_glm_row_diagnostics(
     x: &DenseMatrix,
     y: &[f64],
     fitted: &[f64],
     cov_canonical: &DenseMatrix,
     phi: f64,
+    dfbeta_scale: DfbetaScale,
     row_stats: impl Fn(f64, f64) -> (f64, f64, f64, f64),
 ) -> Result<GlmRowDiagnostics, StatsError> {
     let n = x.nrows();
@@ -919,10 +935,10 @@ fn compute_glm_row_diagnostics(
     let mut cooks = Vec::with_capacity(n);
     let mut cx_rows = Vec::with_capacity(n);
     let mut w_vec = Vec::with_capacity(n);
-    let mut dev_total = 0.0_f64;
+    let mut pearson_chi2 = 0.0_f64;
 
     for (r, (&yi, &fi)) in y.iter().zip(fitted.iter()).enumerate() {
-        let (wi, rp, dev_i, rd) = row_stats(yi, fi);
+        let (wi, rp, _dev_i, rd) = row_stats(yi, fi);
         w_vec.push(wi);
         let mut cx = vec![0.0_f64; p];
         for j in 0..p {
@@ -938,7 +954,7 @@ fn compute_glm_row_diagnostics(
         leverage.push(hi);
         cx_rows.push(cx);
 
-        dev_total += dev_i;
+        pearson_chi2 += rp * rp;
         pearson.push(rp);
         deviance.push(rd);
         let std_denom = phi_sqrt * omh.sqrt();
@@ -949,18 +965,20 @@ fn compute_glm_row_diagnostics(
 
     let se_diag: Vec<f64> = (0..p).map(|j| cov_canonical.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
     let df_m1 = (n as f64) - (p as f64) - 1.0;
-    // Match R's `stats::dfbetas(glm)` (`stats::influence.glm` / `stats::lm.influence` with
-    // `weighted.residuals(glm) = residuals(glm, type = "deviance")` and leave-one-out deviance
-    // scale `s_del = sqrt((D - r_D^2 / (1 - h)) / (n - p - 1))`; invariant to dispersion `phi`).
+    // One-step DFBETAs with Pearson residuals; `sqrt(w_i) r_P,i = w_i e_i` for working residual `e_i`.
     let mut dfbetas = Vec::with_capacity(n);
     for r in 0..n {
         let hi = leverage[r];
         let omh = (1.0 - hi).max(1e-12);
-        let rd = deviance[r];
-        let s_del = if df_m1 > 0.0 { ((dev_total - rd * rd / omh).max(0.0) / df_m1).sqrt() } else { 1.0 };
+        let rp = pearson[r];
+        let s_del = match dfbeta_scale {
+            DfbetaScale::Unit => 1.0,
+            DfbetaScale::LeaveOneOutPearson if df_m1 > 0.0 => ((pearson_chi2 - rp * rp / omh).max(0.0) / df_m1).sqrt(),
+            DfbetaScale::LeaveOneOutPearson => f64::NAN,
+        };
         let mut row = vec![f64::NAN; p];
-        if s_del > 0.0 {
-            let scale = w_vec[r].sqrt() * rd / (omh * s_del);
+        if s_del.is_finite() && s_del > 0.0 {
+            let scale = w_vec[r].sqrt() * rp / (omh * s_del);
             for j in 0..p {
                 if se_diag[j] > 0.0 {
                     row[j] = (cx_rows[r][j] * scale) / se_diag[j];
@@ -981,9 +999,10 @@ fn compute_glm_row_diagnostics(
     })
 }
 
-/// Compute Pregibon (1981) / R `influence.glm` row-level diagnostics for a fitted Logistic GLM.
+/// Compute Pregibon (1981) row-level diagnostics for a fitted Logistic GLM (fixed dispersion, so
+/// DFBETAs use unit scale).
 pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], cov_canonical: &DenseMatrix) -> Result<GlmRowDiagnostics, StatsError> {
-    compute_glm_row_diagnostics(x, y, probs, cov_canonical, 1.0, |yi, pi| {
+    compute_glm_row_diagnostics(x, y, probs, cov_canonical, 1.0, DfbetaScale::Unit, |yi, pi| {
         let pc = pi.clamp_or_lo(1e-12, 1.0 - 1e-12);
         let wi = (pc * (1.0 - pc)).max(1e-12);
         let rp = (yi - pi) / wi.sqrt();
@@ -993,34 +1012,43 @@ pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], c
     })
 }
 
-/// Compute R `stats::influence.glm` / `stats::rstandard` / `stats::dfbetas` row-level diagnostics
-/// for a fitted Poisson or quasi-Poisson GLM (Pregibon 1981; Davison & Snell 1991).
+/// Compute row-level diagnostics for a fitted Poisson or quasi-Poisson GLM (Pregibon 1981;
+/// Williams 1987; Davison & Snell 1991).
 ///
-/// Standardized Pearson and deviance residuals divide by `sqrt(phi * (1 - h_ii))` matching R's
-/// `rstandard(glm_fit, type = "pearson" | "deviance")`, Cook's distance scales by `1 / (phi * p)`,
-/// and DFBETAs match R's `stats::dfbetas(glm)` using deviance residuals (`weighted.residuals`)
-/// and leave-one-out deviance scale `s_del`.
+/// `quasi_dispersion` is `None` for a Poisson fit (fixed `phi = 1`) and `Some(phi_hat)` for a
+/// quasi-Poisson fit with estimated Pearson dispersion. Standardized Pearson and deviance residuals
+/// divide by `sqrt(phi * (1 - h_ii))` matching R's `rstandard(glm_fit, type = "pearson" | "deviance")`,
+/// Cook's distance scales by `1 / (phi * p)`, and DFBETAs use the Pearson one-step form with unit
+/// scale (Poisson) or leave-one-out Pearson dispersion (quasi-Poisson).
 pub fn compute_poisson_diagnostics(
     x: &DenseMatrix,
     y: &[f64],
     mus: &[f64],
     cov_canonical: &DenseMatrix,
-    dispersion_phi: f64,
+    quasi_dispersion: Option<f64>,
 ) -> Result<GlmRowDiagnostics, StatsError> {
-    let phi = if dispersion_phi.is_finite() && dispersion_phi > 0.0 { dispersion_phi } else { 1.0 };
-    compute_glm_row_diagnostics(x, y, mus, cov_canonical, phi, |yi, mui| {
-        let mu = mui.max(1e-12);
-        let rp = (yi - mu) / mu.sqrt();
-        let dev_i = if yi > 0.0 { (2.0 * (yi * (yi / mu).ln() - (yi - mu))).max(0.0) } else { (2.0 * mu).max(0.0) };
-        let rd = if yi >= mu { dev_i.sqrt() } else { -dev_i.sqrt() };
-        (mu, rp, dev_i, rd)
-    })
+    let (phi, dfbeta_scale) = match quasi_dispersion {
+        Some(phi) if phi.is_finite() && phi > 0.0 => (phi, DfbetaScale::LeaveOneOutPearson),
+        Some(_) => (1.0, DfbetaScale::LeaveOneOutPearson),
+        None => (1.0, DfbetaScale::Unit),
+    };
+    compute_glm_row_diagnostics(x, y, mus, cov_canonical, phi, dfbeta_scale, poisson_row_stats)
+}
+
+/// Poisson (log link) working weight, Pearson residual, unit deviance and deviance residual.
+fn poisson_row_stats(yi: f64, mui: f64) -> (f64, f64, f64, f64) {
+    let mu = mui.max(1e-12);
+    let rp = (yi - mu) / mu.sqrt();
+    let dev_i = if yi > 0.0 { (2.0 * (yi * (yi / mu).ln() - (yi - mu))).max(0.0) } else { (2.0 * mu).max(0.0) };
+    let rd = if yi >= mu { dev_i.sqrt() } else { -dev_i.sqrt() };
+    (mu, rp, dev_i, rd)
 }
 
 /// Compute Negative Binomial (NB2, log link) row-level influence diagnostics (leverage, Pearson
 /// and deviance residuals, standardized residuals, Cook's distance, and DFBETAs) at dispersion
-/// parameter `theta` (`Var(Y) = mu + mu^2 / theta`). When `theta` is non-finite (Poisson limit),
-/// delegates to [`compute_poisson_diagnostics`].
+/// parameter `theta` (`Var(Y) = mu + mu^2 / theta`). The dispersion is treated as estimated, so
+/// DFBETAs use the leave-one-out Pearson dispersion. When `theta` is non-finite (Poisson limit),
+/// the Poisson row statistics are used with the same DFBETA scale.
 pub fn compute_negbin_diagnostics(
     x: &DenseMatrix,
     y: &[f64],
@@ -1029,10 +1057,10 @@ pub fn compute_negbin_diagnostics(
     theta: f64,
 ) -> Result<GlmRowDiagnostics, StatsError> {
     if !theta.is_finite() {
-        return compute_poisson_diagnostics(x, y, mus, cov_canonical, 1.0);
+        return compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, DfbetaScale::LeaveOneOutPearson, poisson_row_stats);
     }
     let th = theta.max(1e-12);
-    compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, |yi, mui| {
+    compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, DfbetaScale::LeaveOneOutPearson, |yi, mui| {
         let mu = mui.max(1e-12);
         let var_y = mu + (mu * mu) / th;
         let w = (th * mu) / (th + mu);

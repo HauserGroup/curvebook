@@ -583,6 +583,7 @@ fn seed_full_workspace_app() -> Result<UiApp, String> {
             ("sheet.select", json!({ "sheet_id": "mv-1" })),
         ],
     )?;
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
     Ok(app)
 }
@@ -993,6 +994,7 @@ fn aud_09_08_18_19_20_41_43_46_info_layout_grid_and_trailing_studio() -> TestRes
 
     // 3. AUD-09-18: MV Trailing Studio `+ New` and `add_new_formula` omit `col`.
     let mut mv_app = UiApp::new();
+    mv_app.egui_views.trailing_collapsed_rail = false;
     exec(
         &mut mv_app,
         "sheet.createData",
@@ -1252,6 +1254,7 @@ fn mv_formula_studio_function_reference_unlink_and_undo_human_path() -> TestRes 
         true,
     );
     app.host_draws_menu_bar = false;
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
     let mut driver = make_merge_driver(app, 1280.0, 800.0);
     let read_mv = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<MultipleVariablesTable, String> {
@@ -1586,6 +1589,7 @@ fn make_xy_two_graph_layout_app() -> Result<UiApp, String> {
         ],
     )?;
     (app.nav.welcome.open, app.nav.navigator_open, app.nav.inspector_open) = (false, true, true);
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
     Ok(app)
 }
@@ -1759,6 +1763,7 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
         ],
     )?;
     (col_app.nav.welcome.open, col_app.nav.inspector_open) = (false, true);
+    col_app.egui_views.trailing_collapsed_rail = false;
     col_app.sync_views();
     let mut col_drv = make_merge_driver(col_app, 1280.0, 760.0);
     col_drv.click_widget_id("inspector.table.decimals.2")?;
@@ -1786,7 +1791,7 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
     app.grid.tool.active = Some(GridCellCoord::new(0, 0, 0));
     app.sync_views();
     let mut drv = make_merge_driver(app, 1280.0, 760.0);
-    for wid in ["grid.sheet_title", "grid.x_title.0", "grid.col_title.0", "grid.row_title.0"] {
+    for wid in ["grid.x_title.0", "grid.col_title.0", "grid.row_title.0"] {
         assert!(!widget_enabled(&drv, wid)?, "`{wid}` must be disabled when frozen");
     }
     let undo_before = drv.state().app.session().undo_depth();
@@ -1798,6 +1803,7 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
     assert!(drv.state().views.column_grid.inline_edit.is_none());
 
     let mut mv_app = UiApp::new();
+    mv_app.egui_views.trailing_collapsed_rail = false;
     exec_batch(
         &mut mv_app,
         &[
@@ -1988,6 +1994,7 @@ fn fa_sec17_08_drill_back_checks_source_sheet_and_emits_structured_points() -> T
     })?;
     exec(&mut app, "sheet.select", json!({ "sheet_id": "g-1" }))?;
     app.brushed_cell = Some(SourceCellId { sheet_id: SheetId::new("ds-other"), row: 0, col: 1, subcol: 2 });
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
     assert!(!widget_enabled(&make_merge_driver(app.clone(), 1200.0, 800.0), "inspector.drill_back.format_point")?);
     app.brushed_cell = Some(SourceCellId { sheet_id: SheetId::new("ds-1"), row: 0, col: 1, subcol: 2 });
@@ -2115,7 +2122,7 @@ fn fa_sec17_11_polish_headers_date_validation_mv_roles_and_template_error() -> T
     }
     hdr.state_mut().1.scroll_offset_pt.x = 20_000.0;
     hdr.run_settled();
-    assert_eq!(widget_label(&hdr, "grid.col_super.26")?, "Group AA");
+    assert_eq!(widget_label(&hdr, "grid.col_title.26")?, "AA");
     hdr.state_mut().1.scroll_offset_pt.x = 0.0;
     for (sid, s1, s2) in [("ds-lh", "-Err", "+Err"), ("ds-ul", "Min", "Max")] {
         exec(&mut hdr.state_mut().0, "sheet.select", json!({ "sheet_id": sid }))?;
@@ -2132,6 +2139,7 @@ fn fa_sec17_11_polish_headers_date_validation_mv_roles_and_template_error() -> T
         ],
     )?;
     (info_app.nav.welcome.open, info_app.nav.inspector_open) = (false, true);
+    info_app.egui_views.trailing_collapsed_rail = false;
     info_app.sync_views();
     let mut info_drv = make_merge_driver(info_app, 1200.0, 800.0);
     info_drv.state_mut().views.trailing_studio.info_selected_constant = Some(String::from("startdate"));
@@ -2487,6 +2495,8 @@ fn gap_07_01_split_secondary_canvas_selection_targets_layout_and_graph_inspector
     st.views.center_stage.focused_split_pane = SplitPaneSlot::Secondary;
     (st.views.center_stage.secondary_canvas_view.active_viewport_sheet, st.views.center_stage.secondary_canvas_view.selected_panel_index) =
         (Some(SheetId::new("lay-2")), Some(2));
+    st.views.trailing_collapsed_rail = false;
+    st.app.egui_views.trailing_collapsed_rail = false;
     let mut driver = make_shell_driver_with_state(st, ViewportMetrics::new(1440.0, 900.0, 1.0), tokens);
     let w_val = widget_value(&driver, "inspector.layout.panel.width_pt")?.ok_or("panel width value")?;
     assert_eq!((w_val.get("panel_index").and_then(Value::as_u64), w_val.get("width_pt").and_then(Value::as_f64)), (Some(2), Some(240.0)));
@@ -2524,6 +2534,7 @@ fn gap_07_02_split_view_grid_selection_is_sheet_bound_and_never_excludes_wrong_s
     );
     (app.split.enabled, app.split.primary_sheet_id, app.split.secondary_sheet_id) = (true, Some(SheetId::new("ds-a")), Some(SheetId::new("ds-b")));
     (app.split.inspector_pinned, app.split.inspector_target_sheet_id) = (true, Some(SheetId::new("ds-b")));
+    app.egui_views.trailing_collapsed_rail = false;
     app.grid.select_single_for_sheet(&SheetId::new("ds-a"), GridCellCoord::new(0, 0, 0));
     let (ds_a_ref, ds_b_ref) = (data_sheet(&app, "ds-a")?.clone(), data_sheet(&app, "ds-b")?.clone());
     app.grid.extend_shift_range(&ds_a_ref, GridCellCoord::new(1, 0, 0));
@@ -2578,6 +2589,8 @@ fn gap_07_06_layout_panel_size_drag_value_multi_frame_drag_produces_one_undo_ent
             .with_active_sheet("lay-1"),
         true,
     );
+    let mut app = app;
+    app.egui_views.trailing_collapsed_rail = false;
     let mut driver = make_sync_commit_driver(app, 1440.0, 900.0);
     let start = widget_center(&driver, "inspector.layout.panel.width_pt")?;
     let undo_before = driver.state().app.session().undo_depth();
@@ -2830,6 +2843,7 @@ fn gwf15_layout_add_graph_panel_studio_ctx_corner_resize_and_zorder() -> TestRes
             ("sheet.select", json!({ "sheet_id": "lay-1" })),
         ],
     )?;
+    app.egui_views.trailing_collapsed_rail = false;
     let mut driver = make_sync_driver(app, 1440.0, 820.0);
     assert_eq!(active_sheet_str(&driver.state().app), Some("lay-1"));
     assert_eq!(
@@ -2937,23 +2951,22 @@ fn factor_titles_inline_edit_grouped_and_contingency() -> TestRes {
         assert_eq!(g.row_factor_title, "Dose");
     }
     inline_edit_widget(&mut driver, "grid.row_titles.band", "Timepoint", "Enter")?;
-    assert_eq!(widget_label(&driver, "grid.col_super.0")?, "Treatment A");
-    inline_edit_widget(&mut driver, "grid.col_super.0", "Genotype", "Enter")?;
+    assert!(!has_widget(&driver, "grid.col_super.0"));
+    inline_edit_widget(&mut driver, "grid.col_title.0", "Genotype A", "Enter")?;
     if let TableArchetype::Grouped(g) = &ds(&driver, "grp-1")?.archetype {
-        assert_eq!((g.row_factor_title.as_str(), g.column_factor_title.as_str()), ("Timepoint", "Genotype"));
+        assert_eq!((g.row_factor_title.as_str(), g.data_sets[0].title.as_str()), ("Timepoint", "Genotype A"));
     }
     assert_eq!(
-        (widget_label(&driver, "grid.row_titles.band")?, widget_label(&driver, "grid.col_super.0")?, widget_label(&driver, "grid.col_super.1")?),
-        ("Timepoint".into(), "Genotype A".into(), "Genotype B".into())
+        (widget_label(&driver, "grid.row_titles.band")?, widget_label(&driver, "grid.col_title.0")?),
+        ("Timepoint".into(), "Genotype A".into())
     );
     driver.click_widget_id("nav.sheet.ctg-1")?;
-    assert_eq!(widget_label(&driver, "grid.col_super.0")?, "Group A");
-    inline_edit_widget(&mut driver, "grid.col_super.0", "Outcome", "Enter")?;
+    inline_edit_widget(&mut driver, "grid.col_title.0", "Outcome A", "Enter")?;
     inline_edit_widget(&mut driver, "grid.row_titles.band", "Cohort", "Enter")?;
     if let TableArchetype::Contingency(c) = &ds(&driver, "ctg-1")?.archetype {
-        assert_eq!((c.column_factor_title.as_str(), c.row_factor_title.as_str()), ("Outcome", "Cohort"));
+        assert_eq!((c.data_sets[0].title.as_str(), c.row_factor_title.as_str()), ("Outcome A", "Cohort"));
     }
-    assert_eq!((widget_label(&driver, "grid.col_super.0")?, widget_label(&driver, "grid.row_titles.band")?), ("Outcome A".into(), "Cohort".into()));
+    assert_eq!((widget_label(&driver, "grid.col_title.0")?, widget_label(&driver, "grid.row_titles.band")?), ("Outcome A".into(), "Cohort".into()));
     assert_clean_frame(&driver, "factor_titles_inline_edit")
 }
 
@@ -3020,6 +3033,7 @@ fn gwf01_orientation_in_format_graph_and_graph_inspector() -> TestRes {
     let mut drv = make_sync_driver(seed_r13_10_document()?, 1280.0, 800.0);
     let gid = SheetId::new("g-grp");
     open_graph_inspector_human(&mut drv, &gid, "data")?;
+    scroll_inspector_for_studio_test(&mut drv, "inspector.graph.orientation.horizontal")?;
     drv.click_widget_id("inspector.graph.orientation.horizontal")?;
     assert!(drv.state().last_intent_error.is_none() && gs(&drv, "g-grp")?.spec.orientation == CartesianOrientation::Horizontal);
     assert_widgets(&drv, &["inspector.graph.orientation.horizontal", "inspector.graph.orientation.vertical"])?;
@@ -3219,6 +3233,7 @@ fn r27_8_pick_one_reclick_noop_and_no_undo_step() -> TestRes {
         }
         Ok(())
     })?;
+    lay_app.egui_views.trailing_collapsed_rail = false;
     let mut lay_drv = make_sync_commit_driver(lay_app, 1440.0, 960.0);
     let lay_seq = lay_drv.state().app.mutation_seq();
     click_studio_inspector(&mut lay_drv, "inspector.layout.grid.2x2")?;
@@ -3234,6 +3249,7 @@ fn r27_8_pick_one_reclick_noop_and_no_undo_step() -> TestRes {
 
     // 3. Multiple Variables Formula Studio: re-clicking active variable chip preserves unsaved formula draft.
     let mut mv_app = UiApp::new();
+    mv_app.egui_views.trailing_collapsed_rail = false;
     exec_batch(
         &mut mv_app,
         &[
@@ -3316,6 +3332,7 @@ fn r27_8_on_off_controls_toggle_off_and_round_trip() -> TestRes {
 
     // 4. MV New calculated column toggles off and preserves typed draft when reopened.
     let mut mv_app = UiApp::new();
+    mv_app.egui_views.trailing_collapsed_rail = false;
     exec_batch(
         &mut mv_app,
         &[
@@ -3326,6 +3343,7 @@ fn r27_8_on_off_controls_toggle_off_and_round_trip() -> TestRes {
             ("sheet.select", json!({ "sheet_id": "mv-new" })),
         ],
     )?;
+    mv_app.egui_views.trailing_collapsed_rail = false;
     let mut mv_drv = make_sync_commit_driver(mv_app, 1440.0, 960.0);
     click_studio_inspector(&mut mv_drv, "inspector.mv.new_calc_col")?;
     assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv_selected_col, 2);
@@ -3382,6 +3400,7 @@ fn r27_8_switch_away_and_back_restores_prior_styles() -> TestRes {
 
     // 2. Multivariate plot mode, color channel, and symbol size restore on A -> B -> A.
     let mut mv_app = UiApp::new();
+    mv_app.egui_views.trailing_collapsed_rail = false;
     exec_batch(
         &mut mv_app,
         &[
@@ -3500,5 +3519,259 @@ fn cb120_cb068_grid_per_column_decimals_and_unbiased_randomization_option() -> T
     let intent = rg.commit_intent().ok_or("missing randomize intent")?;
     assert_eq!(intent.command_id, "table.randomizeGroups");
     assert_eq!(intent.params["scheme"], json!("complete_balanced_unbiased"));
+    Ok(())
+}
+
+#[test]
+fn r29_3_footer_fixed_slots_no_layout_jumps_and_mcp_sheet_select_assigns_focused_pane() -> TestRes {
+    use curvebook_ui_egui::handle_control_line;
+
+    // Part A: V4.12 fixed slots — changing cursor coordinates, hover readouts, and zoom percentages
+    // never shift neighboring footer controls.
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(seed_full_workspace_app()?), ViewportMetrics::new(1440.0, 600.0, 1.0), Tokens::default());
+    select_nav_kind_filter(&mut driver, "nav.chip.graphs")?;
+    driver.click_widget_id("nav.sheet.graph-1")?;
+    select_nav_kind_filter(&mut driver, "nav.chip.all")?;
+    driver.click_widget_id("nav.collapse_rail")?;
+    driver.click_widget_id("inspector.collapse_rail")?;
+
+    let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or_else(|| String::from("missing graph paper rect"))?;
+    driver.dispatch_events(vec![Event::PointerMoved(pos2(paper.left() + 40.0, paper.center().y))]);
+    let summary_pos1 = widget_label(&driver, "status.summary")?;
+    ensure(summary_pos1.contains("X:") && summary_pos1.contains("Y:"), format!("expected cursor readout, got `{summary_pos1}`"))?;
+
+    let footer_wids = [
+        "status.history.back",
+        "status.history.forward",
+        "status.sheet_switcher",
+        "status.summary",
+        "status.zoom.out",
+        "status.zoom.reset",
+        "status.zoom.in",
+        "status.zoom.fit",
+        "status.rulers",
+    ];
+    let capture_rects = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<Vec<(&'static str, egui::Rect)>, String> {
+        let mut out = Vec::with_capacity(footer_wids.len());
+        for wid in footer_wids {
+            let rect = widget_rect(d, wid)?;
+            out.push((wid, rect));
+        }
+        Ok(out)
+    };
+    let assert_rects_unchanged = |baseline: &[(&'static str, egui::Rect)], current: &[(&'static str, egui::Rect)], phase: &str| -> TestRes {
+        for ((wid, base), (_, cur)) in baseline.iter().zip(current.iter()) {
+            let delta = (base.min.x - cur.min.x)
+                .abs()
+                .max((base.min.y - cur.min.y).abs())
+                .max((base.max.x - cur.max.x).abs())
+                .max((base.max.y - cur.max.y).abs());
+            ensure(delta <= 0.1, format!("{phase}: widget `{wid}` shifted from {base:?} to {cur:?} (delta {delta:.3})"))?;
+        }
+        Ok(())
+    };
+
+    let baseline_rects = capture_rects(&driver)?;
+
+    // Move pointer to a distant spot inside paper so numeric width / digits change.
+    driver.dispatch_events(vec![Event::PointerMoved(pos2(paper.right() - 25.0, paper.center().y - 35.0))]);
+    let summary_pos2 = widget_label(&driver, "status.summary")?;
+    ensure(
+        summary_pos2 != summary_pos1 && summary_pos2.contains("X:"),
+        format!("expected distinct cursor readout: `{summary_pos1}` vs `{summary_pos2}`"),
+    )?;
+    assert_rects_unchanged(&baseline_rects, &capture_rects(&driver)?, "cursor move")?;
+
+    // Override with a point hover readout, then clear it.
+    driver.state_mut().hover_readout_override = Some(CanvasHoverReadout {
+        source_sheet_id: Some(SheetId::new("col-1")),
+        point_index: Some(0),
+        row: Some(0),
+        col: Some(0),
+        label: String::from("Control Sample Group A (X=1234.56, Y=7890.12)"),
+        value_summary: String::from("7890.12"),
+    });
+    driver.run_settled();
+    let summary_hover = widget_label(&driver, "status.summary")?;
+    ensure(summary_hover.contains("7890.12"), format!("expected hover readout, got `{summary_hover}`"))?;
+    assert_rects_unchanged(&baseline_rects, &capture_rects(&driver)?, "hover readout override")?;
+    driver.state_mut().hover_readout_override = None;
+    driver.run_settled();
+
+    // Zoom in so percentage label changes (fixed slot keeps reset + zoom neighbors stationary).
+    let zoom_before = widget_label(&driver, "status.zoom.reset")?;
+    driver.click_widget_id("status.zoom.in")?;
+    let zoom_after = widget_label(&driver, "status.zoom.reset")?;
+    ensure(zoom_before != zoom_after, format!("expected zoom percentage change, stayed `{zoom_before}`"))?;
+    assert_rects_unchanged(&baseline_rects, &capture_rects(&driver)?, "zoom in")?;
+
+    // Part B: I3.6 — MCP/control `sheet.select` assigns a sheet in neither split pane to the
+    // focused pane and updates footer controls to follow that focused pane.
+    let mut split_drv =
+        make_shell_driver_with_state(ShellTestState::new(seed_full_workspace_app()?), ViewportMetrics::new(1440.0, 600.0, 1.0), Tokens::default());
+    select_sheet(&mut split_drv, "col-1")?;
+    click_seq(&mut split_drv, &["toolbar.split", "toolbar.split.preset.data_graph", "nav.collapse_rail", "inspector.collapse_rail"])?;
+    split_drv.click_widget_id("canvas.split.viewport")?;
+    ensure(split_drv.state().views.center_stage.focused_split_pane == SplitPaneSlot::Secondary, "expected secondary pane focused")?;
+    let init_primary = split_drv.state().app.split.primary_sheet_id.clone().ok_or_else(|| String::from("missing initial primary"))?;
+    let init_secondary = split_drv.state().app.split.secondary_sheet_id.clone().ok_or_else(|| String::from("missing initial secondary"))?;
+    ensure(
+        init_primary != SheetId::new("res-anova") && init_secondary == SheetId::new("graph-1"),
+        format!("unexpected initial split assignment: {init_primary:?} / {init_secondary:?}"),
+    )?;
+
+    let resp: Value = serde_json::from_str(&handle_control_line(
+        &mut split_drv.state_mut().app,
+        r#"{"id":"r29-3-mcp","method":"sheet.select","params":{"sheet_id":"res-anova"}}"#,
+    ))
+    .map_err(|e| e.to_string())?;
+    ensure(resp["ok"] == json!(true), format!("MCP sheet.select failed: {resp}"))?;
+    sync_app_to_driver(&mut split_drv);
+
+    ensure(split_drv.state().views.center_stage.focused_split_pane == SplitPaneSlot::Secondary, "I3.6 must keep secondary pane focused")?;
+    ensure(
+        split_drv.state().app.split.primary_sheet_id.as_ref() == Some(&init_primary)
+            && split_drv.state().app.split.secondary_sheet_id == Some(SheetId::new("res-anova")),
+        format!(
+            "MCP sheet.select must replace focused secondary pane only (got {:?} / {:?})",
+            split_drv.state().app.split.primary_sheet_id,
+            split_drv.state().app.split.secondary_sheet_id
+        ),
+    )?;
+    let res_title = split_drv
+        .state()
+        .app
+        .document()
+        .result_sheet(&SheetId::new("res-anova"))
+        .ok_or_else(|| String::from("missing res-anova"))?
+        .title()
+        .to_owned();
+    let sw_res = widget_label(&split_drv, "status.sheet_switcher")?;
+    ensure(sw_res.contains(&res_title), format!("footer switcher must show `{res_title}`, got `{sw_res}`"))?;
+    ensure(!has_widget(&split_drv, "status.zoom.fit"), "footer must hide graph zoom controls when focused pane holds a result sheet")?;
+
+    // Selecting a sheet that is already in the primary pane switches focus to primary without overwriting secondary.
+    let select_primary_req = json!({ "id": "r29-3-mcp-2", "method": "sheet.select", "params": { "sheet_id": init_primary.as_str() } });
+    let resp_primary: Value =
+        serde_json::from_str(&handle_control_line(&mut split_drv.state_mut().app, &select_primary_req.to_string())).map_err(|e| e.to_string())?;
+    ensure(resp_primary["ok"] == json!(true), format!("MCP sheet.select primary failed: {resp_primary}"))?;
+    sync_app_to_driver(&mut split_drv);
+    ensure(split_drv.state().views.center_stage.focused_split_pane == SplitPaneSlot::Primary, "selecting primary sheet must focus primary pane")?;
+    ensure(
+        split_drv.state().app.split.secondary_sheet_id == Some(SheetId::new("res-anova")),
+        "selecting primary sheet must preserve secondary pane",
+    )?;
+    let prim_title = data_sheet(&split_drv.state().app, init_primary.as_str())?.title.clone();
+    let sw_prim = widget_label(&split_drv, "status.sheet_switcher")?;
+    ensure(sw_prim.contains(&prim_title), format!("footer switcher must follow primary `{prim_title}`, got `{sw_prim}`"))?;
+
+    Ok(())
+}
+
+#[test]
+fn r29_8_advanced_toggle_never_shifts_panel_or_window_width() -> TestRes {
+    let mut driver = make_sync_commit_driver(seed_r10_40_inspector_app()?, 1440.0, 860.0);
+    assert!(!driver.state().views.trailing_collapsed_rail);
+    let snap_bounds = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<(egui::Rect, egui::Rect, egui::Rect), String> {
+        let trail = d.state().trailing_rect_pt.ok_or_else(|| String::from("missing trailing_rect_pt"))?;
+        let canvas = d.state().canvas_rect_pt.ok_or_else(|| String::from("missing canvas_rect_pt"))?;
+        let adv = widget_rect(d, "inspector.graph.data.advanced_toggle")?;
+        Ok((trail, canvas, adv))
+    };
+    let (trail_0, canvas_0, adv_0) = snap_bounds(&driver)?;
+    assert!(!driver.state().views.trailing_studio.graph_inspector.data_advanced_open);
+
+    driver.click_widget_id("inspector.graph.data.advanced_toggle")?;
+    assert!(driver.state().views.trailing_studio.graph_inspector.data_advanced_open);
+    let (trail_1, canvas_1, adv_1) = snap_bounds(&driver)?;
+    ensure(
+        (trail_1.width() - trail_0.width()).abs() <= 0.1
+            && (trail_1.left() - trail_0.left()).abs() <= 0.1
+            && (canvas_1.width() - canvas_0.width()).abs() <= 0.1
+            && (adv_1.left() - adv_0.left()).abs() <= 0.1
+            && (adv_1.width() - adv_0.width()).abs() <= 0.1,
+        format!(
+            "V4.12 width/x-jump on expanding Advanced: trail {trail_0:?}->{trail_1:?}, canvas {canvas_0:?}->{canvas_1:?}, adv {adv_0:?}->{adv_1:?}"
+        ),
+    )?;
+
+    driver.click_widget_id("inspector.graph.data.advanced_toggle")?;
+    assert!(!driver.state().views.trailing_studio.graph_inspector.data_advanced_open);
+    let (trail_2, canvas_2, adv_2) = snap_bounds(&driver)?;
+    ensure(
+        (trail_2.width() - trail_0.width()).abs() <= 0.1
+            && (canvas_2.width() - canvas_0.width()).abs() <= 0.1
+            && (adv_2.left() - adv_0.left()).abs() <= 0.1
+            && (adv_2.width() - adv_0.width()).abs() <= 0.1,
+        format!("V4.12 width/x-jump on collapsing Advanced: {trail_0:?} vs {trail_2:?}"),
+    )?;
+    assert_clean_frame(&driver, "r29_8_advanced_width_stability")
+}
+
+#[test]
+fn r29_8_first_launch_collapsed_inspector_opens_on_selection_and_persists() -> TestRes {
+    // 1. Fresh UiApp opens with Navigator expanded and Inspector collapsed to its 36 pt rail (I4.6).
+    let mut app = UiApp::new();
+    exec_batch(
+        &mut app,
+        &[
+            (
+                "sheet.createData",
+                json!({ "sheet_id": "ds-i46", "kind": "xy", "cols": 1, "rows": 3, "auto_info": true, "info_sheet_id": "info-i46", "auto_graph": true, "graph_sheet_id": "g-i46" }),
+            ),
+            ("info.setConstant", json!({ "sheet_id": "info-i46", "name": "Temp", "value": 37.0, "kind": "number" })),
+            ("layout.create", json!({ "sheet_id": "lay-i46", "title": "Layout I4.6" })),
+            (
+                "layout.addPanel",
+                json!({ "sheet_id": "lay-i46", "kind": "graph", "graph_sheet_id": "g-i46", "bounds_pt": { "x": 20.0, "y": 20.0, "width": 200.0, "height": 140.0 } }),
+            ),
+            ("sheet.select", json!({ "sheet_id": "lay-i46" })),
+        ],
+    )?;
+    app.nav.welcome.open = false;
+    app.sync_views();
+
+    let mut driver = make_sync_commit_driver(app, 1440.0, 900.0);
+    assert!(driver.state().views.trailing_collapsed_rail, "Inspector must start collapsed at first launch");
+    assert!(!driver.state().views.leading_collapsed_rail, "Navigator must start expanded at first launch");
+    assert!((driver.state().trailing_rect_pt.ok_or("trailing rail")?.width() - 36.0).abs() <= 1.0, "collapsed Inspector rail must measure 36 pt");
+    assert!(check_region_control_budgets(driver.frame_meta(), &RegionBudgets::CANONICAL).is_empty());
+
+    // Breakpoints (§9.4) remain healthy across 900x600 and 640x420.
+    for (w, h, expect_lead_rail) in [(900.0, 600.0, false), (640.0, 420.0, true)] {
+        driver.set_viewport(ViewportMetrics::new(w, h, 1.0));
+        let lead_w = driver.state().leading_rect_pt.ok_or("leading_rect_pt")?.width();
+        let trail_w = driver.state().trailing_rect_pt.ok_or("trailing_rect_pt")?.width();
+        assert_eq!(lead_w <= 38.0, expect_lead_rail, "leading rail width {lead_w} at {w}x{h}");
+        assert!(trail_w <= 38.0, "trailing rail width {trail_w} at {w}x{h}");
+    }
+    driver.set_viewport(ViewportMetrics::new(1440.0, 900.0, 1.0));
+
+    // 2. Selecting something with settings (layout panel or Info constant) opens Inspector automatically.
+    driver.click_widget_id("canvas.layout_panel.0")?;
+    assert!(!driver.state().views.trailing_collapsed_rail, "selecting layout panel must expand Inspector");
+    assert!(has_widget(&driver, "inspector.layout.panel.width_pt"));
+
+    // 3. Layout preferences persist expanded/collapsed state across sessions.
+    let prefs_open = driver.state().app.workspace_layout_preferences();
+    assert!(!prefs_open.trailing_collapsed_rail);
+    driver.click_widget_id("inspector.collapse_rail")?;
+    assert!(driver.state().views.trailing_collapsed_rail);
+    let prefs_closed = driver.state().app.workspace_layout_preferences();
+    assert!(prefs_closed.trailing_collapsed_rail);
+
+    let mut restored = UiApp::new();
+    restored.apply_workspace_layout_preferences(prefs_open);
+    assert!(!restored.egui_views.trailing_collapsed_rail);
+    restored.apply_workspace_layout_preferences(prefs_closed);
+    assert!(restored.egui_views.trailing_collapsed_rail);
+
+    // Selecting an Info constant while Inspector is collapsed also expands Inspector.
+    exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": "info-i46" }))?;
+    sync_app_to_driver(&mut driver);
+    assert!(driver.state().views.trailing_collapsed_rail);
+    driver.click_widget_id("info.const.0")?;
+    assert!(!driver.state().views.trailing_collapsed_rail && has_widget(&driver, "inspector.info.const.0"));
     Ok(())
 }

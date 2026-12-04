@@ -187,7 +187,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
         summary: "Open the dialog to switch chart style or summary error bars.",
         beginner: "Change the active graph's plot family, bar mode, scatter overlay, or SD/SEM/CI error-bar style.",
-        rank: ActionRank::Primary,
+        rank: ActionRank::Secondary,
     },
     UiCommandSpec {
         id: "ui.clonePipeline.open",
@@ -538,7 +538,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         params_doc: "{\"sheet_id\":\"optional LayoutSheetId\"}",
         summary: "Open Page Layout Composer for journal width presets, grid slots, origin alignment, and panel badges.",
         beginner: "Arrange multi-panel publication figures and add Markdown callouts on millimeter/inch presets.",
-        rank: ActionRank::Primary,
+        rank: ActionRank::Secondary,
     },
     UiCommandSpec {
         id: "ui.export.figure.open",
@@ -547,7 +547,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         params_doc: "{\"sheet_id\":\"optional SheetId\",\"format\":\"svg|pdf|png|tiff|emf\",\"dpi\":\"optional 72..=2400\"}",
         summary: "Open Export Figure options for SVG, PDF, PNG, TIFF, or EMF output format, resolution, and DPI.",
         beginner: "Choose publication vector (SVG/PDF/EMF) or high-DPI raster (PNG/TIFF) export settings for the active graph or layout.",
-        rank: ActionRank::Secondary,
+        rank: ActionRank::Primary,
     },
     UiCommandSpec {
         id: "app.about",

@@ -13,7 +13,7 @@ use curvebook_doc::{
     GroupedArrangement, GroupedTable, HeatmapColumnLabelAngle, LayoutItem, NestedTable, ProjectDocument, RectPt, RepeatedMeasuresDesign,
     ReplicateLineMode, ResultStatus, SheetId, SubcolumnMode, TableArchetype, TickDirection, TickLabelFormat, XyTable,
 };
-use curvebook_palette::LineDashStyle;
+use curvebook_palette::{LineDashStyle, PaletteId};
 use curvebook_svg::{SvgExportOptions, render_svg};
 use curvebook_testkit::wf_extended_datasets::{
     wf59_paired_before_after_and_inset, wf60_subset_linear_with_outliers_xy, wf61_multivariate_biomarker_grouped, wf62_five_design_trial,
@@ -861,9 +861,11 @@ fn wf64_human_population_pyramid_horizontal_stacked_and_unsigned_ticks() -> Test
     let fx = wf64_demographics_pyramid_grouped();
     let sid = run.create_table_via_welcome("welcome.arch.grouped", fx.title, &["welcome.subcol.single", "welcome.stepper.cols.dec"])?;
 
-    run.click("grid.row_titles.toggle")?;
+    run.right_click("grid.col_title.0")?;
+    run.click("grid.col_hdr.toggle_row_titles")?;
     ensure(run.app().grid.row_titles_collapsed_override == Some(true), "WF-64 Row Titles toggle must collapse")?;
-    run.click("grid.row_titles.toggle")?;
+    run.right_click("grid.col_title.0")?;
+    run.click("grid.col_hdr.toggle_row_titles")?;
     ensure(run.app().grid.row_titles_collapsed_override == Some(false), "WF-64 Row Titles toggle must expand again")?;
 
     for (r, &band) in fx.band_titles.iter().enumerate() {
@@ -1206,5 +1208,418 @@ fn wf66_human_estimation_plot_bootstrap_and_cumming_modes() -> TestRes {
 
     // Stage 5: LiveEdit source cell recomputes bootstrap contrast SVG.
     run.live_edit(LiveEditTarget::sheet_grid_cell(col_id, 0, 2, 0, "28.5"), LiveEditExpectation::graph_svg_changed(est_gs_id))?;
+    run.finish()
+}
+
+#[test]
+fn r29_1_human_split_graph_opens_fitted_and_zoom_readout_truth() -> TestRes {
+    let mut run = WorkflowRun::start("R29-1");
+
+    // Stage 1: Create an XY table via Welcome Hub (which auto-creates a linked GraphSheet).
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "R29.1 Split Fit", &[])?;
+    let graph_id = graph_for_source(run.document(), &xy_id)?;
+
+    // Stage 2: Enter XY data via clipboard paste.
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard("1\t10\n2\t20\n3\t30\n4\t40\n5\t50")?;
+
+    // Stage 3: Configure linear regression, open Split View (Data + Graph), collapse side panes,
+    // focus the graph pane, and verify Fit geometry + footer zoom readout across pane resizes.
+    let fit_id = run.run_analyze_entry("linear", "analyze.entry.fit.linear")?;
+    run.select_sheet(&xy_id)?;
+    run.click("toolbar.split")?;
+    run.click("toolbar.split.preset.data_graph")?;
+    run.click("nav.collapse_rail")?;
+    run.click("inspector.collapse_rail")?;
+
+    let assert_split_graph_fit_and_readout = |r: &WorkflowRun, tag: &str| -> TestRes {
+        let pane_rect =
+            r.frame_meta().find_by_widget_id("canvas.split.viewport").ok_or_else(|| format!("{tag}: missing canvas.split.viewport"))?.clipped_rect;
+        let sec = &r.state().views.center_stage.secondary_canvas_view;
+        ensure(sec.fit_zoom_active, format!("{tag}: secondary split pane must have fit_zoom_active = true"))?;
+        let paper = sec.last_paper_rect_pt.ok_or_else(|| format!("{tag}: missing secondary last_paper_rect_pt"))?;
+        ensure(
+            paper.width() <= pane_rect.width() + 0.5 && paper.height() <= pane_rect.height() + 0.5,
+            format!("{tag}: fitted paper {paper:?} overflows pane {pane_rect:?}"),
+        )?;
+        // Within Fit margin (28 pt) on the constraining dimension unless clamped at 4.0x max fit scale.
+        let gap_w = (pane_rect.width() - paper.width()).abs();
+        let gap_h = (pane_rect.height() - paper.height()).abs();
+        let at_fit_margin = (gap_w - 28.0).abs() <= 2.5 || (gap_h - 28.0).abs() <= 2.5 || sec.last_effective_scale >= 3.99;
+        ensure(
+            at_fit_margin,
+            format!(
+                "{tag}: paper {paper:?} does not fill pane {pane_rect:?} within Fit margin (gaps {gap_w:.1}, {gap_h:.1}, scale {:.3})",
+                sec.last_effective_scale
+            ),
+        )?;
+
+        let fit_entry = r.frame_meta().find_by_widget_id("status.zoom.fit").ok_or_else(|| format!("{tag}: missing status.zoom.fit"))?;
+        ensure(fit_entry.value == Some(json!(true)), format!("{tag}: status.zoom.fit chip must be selected"))?;
+
+        let reset_entry = r.frame_meta().find_by_widget_id("status.zoom.reset").ok_or_else(|| format!("{tag}: missing status.zoom.reset"))?;
+        let expected_pct = format!("{:.0}%", sec.last_effective_scale * 100.0);
+        ensure(reset_entry.label == expected_pct, format!("{tag}: expected zoom readout `{expected_pct}`, got `{}`", reset_entry.label))?;
+        Ok(())
+    };
+
+    run.set_viewport(curvebook_ui_egui::interaction::ViewportMetrics::new(1400.0, 900.0, 1.0));
+    run.click("canvas.split.viewport")?;
+    assert_split_graph_fit_and_readout(&run, "wide-split")?;
+    let wide_pct =
+        run.frame_meta().find_by_widget_id("status.zoom.reset").ok_or_else(|| String::from("missing wide status.zoom.reset"))?.label.clone();
+
+    run.set_viewport(curvebook_ui_egui::interaction::ViewportMetrics::new(780.0, 440.0, 1.0));
+    assert_split_graph_fit_and_readout(&run, "resized-small-split")?;
+    let small_pct =
+        run.frame_meta().find_by_widget_id("status.zoom.reset").ok_or_else(|| String::from("missing small status.zoom.reset"))?.label.clone();
+    ensure(wide_pct != small_pct, format!("expected resize to update zoom percentage (`{wide_pct}` vs `{small_pct}`)"))?;
+
+    // Restore docks & default viewport before Verify / LiveEdit / Beta-locale finish sweep.
+    run.set_viewport(curvebook_ui_egui::interaction::ViewportMetrics::new(1440.0, 600.0, 1.0));
+    run.click("nav.rail.expand")?;
+    run.click("inspector.expand_rail")?;
+
+    // Stage 4: Verify linear regression scalars against fresh headless Session oracle.
+    let mut ref_tbl = curvebook_doc::XyTable::new(SubcolumnMode::Single, 3, 5).map_err(|e| e.to_string())?;
+    for (r_idx, (xv, yv)) in [(1.0, 10.0), (2.0, 20.0), (3.0, 30.0), (4.0, 40.0), (5.0, 50.0)].iter().enumerate() {
+        ref_tbl.x_cells[r_idx][0] = Cell::number(*xv);
+        ref_tbl.data_sets[0].cells[r_idx][0] = Cell::number(*yv);
+    }
+    let ref_sheet = DataSheet::new("ref-r29-1", "R29.1 Split Fit", TableArchetype::Xy(ref_tbl)).map_err(|e| e.to_string())?;
+    let lin_kind = serde_json::to_value(AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default())).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(fit_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": "ref-r29-1", "sheet_id": "ref-fit-r29-1", "kind": lin_kind }))
+                .map_err(|e| e.to_string())?;
+            sess.execute("graph.create", json!({ "sheet_id": "ref-g-r29-1", "data_sheet_id": "ref-r29-1", "kind": "xy" }))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-fit-r29-1"))
+        .with_graph(graph_id.clone())
+        .ref_graph_id(SheetId::new("ref-g-r29-1"))
+        .scalar("Slope", None, 1e-6, 1e-6)
+        .scalar("YIntercept", None, 1e-6, 1e-6)
+        .scalar("R2", None, 1e-6, 1e-6),
+    )?;
+
+    // Stage 5: LiveEdit source cell recomputes linear fit & graph SVG.
+    run.live_edit_all(
+        LiveEditTarget::sheet_grid_cell(xy_id, 4, 0, 0, "65.0"),
+        vec![LiveEditExpectation::scalar_changed(fit_id, "Slope", None, 0.1), LiveEditExpectation::graph_svg_changed(graph_id)],
+    )?;
+    run.finish()
+}
+
+#[test]
+fn r29_3_human_split_navigator_select_and_footer_follow_focused_pane() -> TestRes {
+    let mut run = WorkflowRun::start("R29-3");
+
+    // Stage 1: Create an XY table via Welcome Hub (auto-creates a linked GraphSheet).
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "R29.3 Split Focus", &[])?;
+    let graph_id = graph_for_source(run.document(), &xy_id)?;
+
+    // Stage 2: Enter XY data via clipboard paste.
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard("1\t10\n2\t20\n3\t30\n4\t40\n5\t50")?;
+
+    // Stage 3: Configure linear regression, open Split View (Data + Graph), and verify
+    // footer controls + Navigator selection follow the focused pane (I3.6).
+    let fit_id = run.run_analyze_entry("linear", "analyze.entry.fit.linear")?;
+    run.select_sheet(&xy_id)?;
+    run.click("toolbar.split")?;
+    run.click("toolbar.split.preset.data_graph")?;
+    run.click("nav.collapse_rail")?;
+    run.click("inspector.collapse_rail")?;
+
+    let xy_title = run.document().data_sheet(&xy_id).ok_or_else(|| String::from("missing xy sheet"))?.title.clone();
+    let graph_title = run.document().graph_sheet(&graph_id).ok_or_else(|| String::from("missing graph sheet"))?.title.clone();
+    let fit_title = run.document().result_sheet(&fit_id).ok_or_else(|| String::from("missing fit sheet"))?.title().to_owned();
+
+    // Primary pane (xy_id) starts focused: select a Y cell and verify switcher & quick stats follow xy_id.
+    run.click("grid.cell.0.0.0")?;
+    ensure(
+        run.state().views.center_stage.focused_split_pane == curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot::Primary,
+        "primary split pane must start focused",
+    )?;
+    let sw_xy = run.frame_meta().find_by_widget_id("status.sheet_switcher").ok_or_else(|| String::from("missing status.sheet_switcher (xy)"))?;
+    ensure(sw_xy.label.contains(&xy_title), format!("expected switcher `{xy_title}`, got `{}`", sw_xy.label))?;
+    let sum_xy = run.frame_meta().find_by_widget_id("status.summary").ok_or_else(|| String::from("missing status.summary (xy)"))?;
+    ensure(sum_xy.label.contains("N="), format!("expected XY quick stats in footer summary, got `{}`", sum_xy.label))?;
+
+    // Click secondary split pane (graph_id): footer switcher & zoom controls follow graph_id.
+    run.click("canvas.split.viewport")?;
+    ensure(
+        run.state().views.center_stage.focused_split_pane == curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot::Secondary,
+        "clicking canvas.split.viewport must focus secondary pane",
+    )?;
+    let sw_g = run.frame_meta().find_by_widget_id("status.sheet_switcher").ok_or_else(|| String::from("missing status.sheet_switcher (graph)"))?;
+    ensure(sw_g.label.contains(&graph_title), format!("expected switcher `{graph_title}`, got `{}`", sw_g.label))?;
+    let _zoom_fit =
+        run.frame_meta().find_by_widget_id("status.zoom.fit").ok_or_else(|| String::from("expected status.zoom.fit when graph focused"))?;
+
+    // Refocus primary pane via its grid cell, expand Navigator, and select fit_id (in neither split pane).
+    run.click("grid.xcell.0.0")?;
+    ensure(
+        run.state().views.center_stage.focused_split_pane == curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot::Primary,
+        "clicking grid.xcell.0.0 must focus primary pane",
+    )?;
+    run.click("nav.rail.expand")?;
+    run.select_sheet(&fit_id)?;
+    ensure(
+        run.state().views.center_stage.focused_split_pane == curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot::Primary,
+        "I3.6 must keep primary pane focused",
+    )?;
+    ensure(
+        run.app().split.primary_sheet_id.as_ref() == Some(&fit_id) && run.app().split.secondary_sheet_id.as_ref() == Some(&graph_id),
+        format!(
+            "I3.6 must assign `{}` to focused primary pane while keeping secondary `{}` (got {:?} / {:?})",
+            fit_id.as_str(),
+            graph_id.as_str(),
+            run.app().split.primary_sheet_id,
+            run.app().split.secondary_sheet_id
+        ),
+    )?;
+
+    // Collapse Navigator again and verify footer switcher + link indicator + summary match fit_id.
+    run.click("nav.collapse_rail")?;
+    let sw_fit = run.frame_meta().find_by_widget_id("status.sheet_switcher").ok_or_else(|| String::from("missing status.sheet_switcher (fit)"))?;
+    ensure(sw_fit.label.contains(&fit_title), format!("expected switcher `{fit_title}`, got `{}`", sw_fit.label))?;
+    let link_fit = run.frame_meta().find_by_widget_id("status.link_indicator").ok_or_else(|| String::from("missing status.link_indicator (fit)"))?;
+    ensure(link_fit.label.contains(&xy_title), format!("expected link indicator `{xy_title}`, got `{}`", link_fit.label))?;
+
+    // History Back in footer returns the focused primary pane to xy_id while keeping graph_id in secondary.
+    run.click("status.history.back")?;
+    ensure(
+        run.app().split.primary_sheet_id.as_ref() == Some(&xy_id) && run.app().split.secondary_sheet_id.as_ref() == Some(&graph_id),
+        format!("history back must restore `{}` to primary pane", xy_id.as_str()),
+    )?;
+    let sw_back = run.frame_meta().find_by_widget_id("status.sheet_switcher").ok_or_else(|| String::from("missing status.sheet_switcher (back)"))?;
+    ensure(sw_back.label.contains(&xy_title), format!("expected switcher `{xy_title}` after back, got `{}`", sw_back.label))?;
+
+    // Restore docks before Verify / LiveEdit / Beta-locale finish sweep.
+    run.click("nav.rail.expand")?;
+    run.click("inspector.expand_rail")?;
+
+    // Stage 4: Verify linear regression scalars against fresh headless Session oracle.
+    let mut ref_tbl = curvebook_doc::XyTable::new(SubcolumnMode::Single, 3, 5).map_err(|e| e.to_string())?;
+    for (r_idx, (xv, yv)) in [(1.0, 10.0), (2.0, 20.0), (3.0, 30.0), (4.0, 40.0), (5.0, 50.0)].iter().enumerate() {
+        ref_tbl.x_cells[r_idx][0] = Cell::number(*xv);
+        ref_tbl.data_sets[0].cells[r_idx][0] = Cell::number(*yv);
+    }
+    let ref_sheet = DataSheet::new("ref-r29-3", "R29.3 Split Focus", TableArchetype::Xy(ref_tbl)).map_err(|e| e.to_string())?;
+    let lin_kind = serde_json::to_value(AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default())).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(fit_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": "ref-r29-3", "sheet_id": "ref-fit-r29-3", "kind": lin_kind }))
+                .map_err(|e| e.to_string())?;
+            sess.execute("graph.create", json!({ "sheet_id": "ref-g-r29-3", "data_sheet_id": "ref-r29-3", "kind": "xy" }))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-fit-r29-3"))
+        .with_graph(graph_id.clone())
+        .ref_graph_id(SheetId::new("ref-g-r29-3"))
+        .scalar("Slope", None, 1e-6, 1e-6)
+        .scalar("YIntercept", None, 1e-6, 1e-6)
+        .scalar("R2", None, 1e-6, 1e-6),
+    )?;
+
+    // Stage 5: LiveEdit source cell recomputes linear fit & graph SVG.
+    run.live_edit_all(
+        LiveEditTarget::sheet_grid_cell(xy_id, 4, 0, 0, "65.0"),
+        vec![LiveEditExpectation::scalar_changed(fit_id, "Slope", None, 0.1), LiveEditExpectation::graph_svg_changed(graph_id)],
+    )?;
+    run.finish()
+}
+
+fn snapshot_toolbar_rects(run: &WorkflowRun) -> Vec<(String, egui::Rect)> {
+    let mut items: Vec<(String, egui::Rect)> =
+        run.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("toolbar.")).map(|e| (e.widget_id.clone(), e.clipped_rect)).collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    items
+}
+
+fn assert_toolbar_rects_unchanged(before: &[(String, egui::Rect)], after: &[(String, egui::Rect)], step: &str) -> TestRes {
+    ensure(before.len() == after.len(), format!("{step}: toolbar count changed: {} vs {}", before.len(), after.len()))?;
+    for ((w1, r1), (w2, r2)) in before.iter().zip(after.iter()) {
+        ensure(w1 == w2, format!("{step}: toolbar widget ID changed: `{w1}` vs `{w2}`"))?;
+        let max_delta = (r1.left() - r2.left())
+            .abs()
+            .max((r1.top() - r2.top()).abs())
+            .max((r1.width() - r2.width()).abs())
+            .max((r1.height() - r2.height()).abs());
+        ensure(max_delta <= 0.1, format!("{step}: `{w1}` jumped from {r1:?} to {r2:?}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn r29_9_human_action_strip_no_jumps_and_disabled_reasons() -> TestRes {
+    let mut run = WorkflowRun::start("R29-9");
+
+    // Stage 1: Create an XY table via Welcome Hub (auto-creates linked GraphSheet).
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "R29.9 Action Strip", &[])?;
+    let graph_id = graph_for_source(run.document(), &xy_id)?;
+
+    // Stage 2: Snapshot strip on DataSheet, enter data (toggles dirty cue slot),
+    // and change grid selections; assert all strip IDs and rects remain unchanged (I4.7 / V4.12).
+    let data_base = snapshot_toolbar_rects(&run);
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard("1\t10\n2\t20\n3\t30\n4\t40\n5\t50")?;
+    assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "after paste dirty slot")?;
+
+    run.click("grid.cell.0.0.0")?;
+    assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "select Y row 0")?;
+    run.click("grid.cell.2.0.0")?;
+    assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "select Y row 2")?;
+    run.press_egui_key(Key::ArrowDown, Modifiers::SHIFT)?;
+    assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "shift-select range")?;
+    run.click("grid.xcell.1.0")?;
+    assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "select X row 1")?;
+
+    // Stage 3: Run linear regression via GUI -> ResultSheet keeps non-applicable Append Cluster disabled with reason tooltip;
+    // GraphSheet selection keeps strip fixed too.
+    let fit_id = run.run_analyze_entry("linear", "analyze.entry.fit.linear")?;
+    let append_cluster = run
+        .frame_meta()
+        .find_by_widget_id("toolbar.append_cluster")
+        .ok_or_else(|| String::from("I4.7: ResultSheet must keep toolbar.append_cluster visible"))?
+        .clone();
+    ensure(!append_cluster.enabled, "toolbar.append_cluster must be disabled on linear regression ResultSheet")?;
+    run.hover("toolbar.append_cluster")?;
+    let cluster_tips = run.visible_tooltip_texts();
+    ensure(!cluster_tips.is_empty(), "disabled toolbar.append_cluster must expose a reason tooltip")?;
+    let result_base = snapshot_toolbar_rects(&run);
+    run.press_egui_key(Key::ArrowDown, Modifiers::NONE)?;
+    assert_toolbar_rects_unchanged(&result_base, &snapshot_toolbar_rects(&run), "ResultSheet key navigation")?;
+
+    run.select_sheet(&graph_id)?;
+    let graph_base = snapshot_toolbar_rects(&run);
+    run.click("canvas.viewport")?;
+    assert_toolbar_rects_unchanged(&graph_base, &snapshot_toolbar_rects(&run), "GraphSheet canvas click")?;
+
+    // Stage 4: Verify linear regression against fresh headless Session oracle.
+    let mut ref_tbl = curvebook_doc::XyTable::new(SubcolumnMode::Single, 3, 5).map_err(|e| e.to_string())?;
+    for (r_idx, (xv, yv)) in [(1.0, 10.0), (2.0, 20.0), (3.0, 30.0), (4.0, 40.0), (5.0, 50.0)].iter().enumerate() {
+        ref_tbl.x_cells[r_idx][0] = Cell::number(*xv);
+        ref_tbl.data_sets[0].cells[r_idx][0] = Cell::number(*yv);
+    }
+    let ref_sheet = DataSheet::new("ref-r29-9", "R29.9 Action Strip", TableArchetype::Xy(ref_tbl)).map_err(|e| e.to_string())?;
+    let lin_kind = serde_json::to_value(AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default())).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(fit_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": "ref-r29-9", "sheet_id": "ref-fit-r29-9", "kind": lin_kind }))
+                .map_err(|e| e.to_string())?;
+            sess.execute("graph.create", json!({ "sheet_id": "ref-g-r29-9", "data_sheet_id": "ref-r29-9", "kind": "xy" }))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-fit-r29-9"))
+        .with_graph(graph_id.clone())
+        .ref_graph_id(SheetId::new("ref-g-r29-9"))
+        .scalar("Slope", None, 1e-6, 1e-6)
+        .scalar("YIntercept", None, 1e-6, 1e-6)
+        .scalar("R2", None, 1e-6, 1e-6),
+    )?;
+
+    // Stage 5: LiveEdit source cell recomputes linear fit & graph SVG.
+    run.live_edit_all(
+        LiveEditTarget::sheet_grid_cell(xy_id, 4, 0, 0, "65.0"),
+        vec![LiveEditExpectation::scalar_changed(fit_id, "Slope", None, 0.1), LiveEditExpectation::graph_svg_changed(graph_id)],
+    )?;
+    run.finish()
+}
+
+#[test]
+fn r29_13_human_graph_type_and_palette_galleries() -> TestRes {
+    let mut run = WorkflowRun::start("R29-13");
+
+    // Stage 1: Create a 3-group Column table via Welcome Hub (auto-creates linked GraphSheet).
+    let col_id = run.create_table_via_welcome("welcome.arch.column", "R29.13 Gallery Study", &[])?;
+    let graph_id = graph_for_source(run.document(), &col_id)?;
+
+    // Stage 2: Populate Column observations via grid click + clipboard paste.
+    let titles = ["Vehicle", "LowDose", "HighDose"];
+    for (c, t) in titles.iter().enumerate() {
+        run.enter_column_title(c, t)?;
+    }
+    run.click("grid.cell.0.0.0")?;
+    run.paste_clipboard("10.2\t14.8\t24.1\n11.1\t15.5\t25.8\n9.8\t14.2\t23.4\n10.6\t16.0\t26.2")?;
+
+    // Stage 3: Switch graph type directly through the toolbar's inline gallery and switch
+    // colour scheme through the Palette popover gallery (also verifying More… opens the modal).
+    run.select_sheet(&graph_id)?;
+    run.click("toolbar.graph_type")?;
+    ensure(matches!(run.app().canvas_dialogs.active_dialog, ActiveDialog::ChangeGraphType { .. }), "More… must open Change Graph Type")?;
+    run.click("graph_type.card.col.violin")?;
+    run.commit_modal_ok()?;
+
+    run.click("toolbar.graph_type.card.col.box_whisker")?;
+    ensure(
+        run.document()
+            .graph_sheet(&graph_id)
+            .is_some_and(|g| matches!(g.spec.series.first().map(|s| &s.gdo), Some(GraphicalDataObject::BoxAndWhisker { .. }))),
+        "expected inline gallery click to switch graph to BoxAndWhisker",
+    )?;
+    let undo_after_type = run.app().session().undo_depth();
+    run.click("toolbar.graph_type.card.col.box_whisker")?;
+    ensure(run.app().session().undo_depth() == undo_after_type, "I3.5: re-clicking active gallery thumbnail must not add undo step")?;
+
+    run.click("toolbar.graph_palette")?;
+    run.click("toolbar.palette_gallery.card.PaulTolBright")?;
+    ensure(
+        run.document().graph_sheet(&graph_id).is_some_and(|g| g.spec.palette == PaletteId::PaulTolBright),
+        "expected Palette popover gallery to apply PaulTolBright",
+    )?;
+
+    // Stage 4: Verify resulting GraphSpec against a fresh headless Session oracle (D1).
+    let ref_ds = run.document().data_sheet(&col_id).ok_or("missing R29.13 source sheet")?.clone();
+    let ref_ds_id = ref_ds.id.clone();
+    run.verify_reference(
+        ReferenceSpec::for_graph(graph_id.clone(), move |sess| {
+            sess.execute("graph.create", json!({ "sheet_id": "ref-g-r29-13", "data_sheet_id": ref_ds_id.as_str(), "kind": "column" }))
+                .map_err(|e| e.to_string())?;
+            sess.execute(
+                "graph.setKind",
+                json!({ "sheet_id": "ref-g-r29-13", "option_id": "col.violin", "kind": "column", "reset_series_style": true }),
+            )
+            .map_err(|e| e.to_string())?;
+            sess.execute(
+                "graph.setKind",
+                json!({ "sheet_id": "ref-g-r29-13", "option_id": "col.box_whisker", "kind": "column", "reset_series_style": true }),
+            )
+            .map_err(|e| e.to_string())?;
+            let after_kind = sess.document().graph_sheet(&SheetId::new("ref-g-r29-13")).ok_or("missing ref graph")?;
+            let mut next_series = after_kind.spec.series.clone();
+            for (i, s) in next_series.iter_mut().enumerate() {
+                let c = PaletteId::PaulTolBright.color_at(i);
+                if let GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } = &mut s.gdo {
+                    *fill_color = c.with_alpha(180);
+                    *stroke_color = c;
+                }
+            }
+            sess.execute("graph.setSpec", json!({ "sheet_id": "ref-g-r29-13", "spec": { "palette": "PaulTolBright", "series": next_series } }))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_ds)?
+        .ref_graph_id(SheetId::new("ref-g-r29-13"))
+        .check_graph(|gui_gs, ref_gs| {
+            ensure(gui_gs.spec.kind == ref_gs.spec.kind, "R29.13 GraphKind mismatch vs oracle")?;
+            ensure(gui_gs.spec.palette == ref_gs.spec.palette, "R29.13 PaletteId mismatch vs oracle")?;
+            ensure(
+                gui_gs.spec.series == ref_gs.spec.series,
+                format!("R29.13 SeriesSpec mismatch vs oracle:\ngui={:?}\nref={:?}", gui_gs.spec.series, ref_gs.spec.series),
+            )
+        }),
+    )?;
+
+    // Stage 5: LiveEdit upstream table cell and verify SVG recomputes cleanly.
+    run.live_edit(LiveEditTarget::sheet_grid_cell(col_id, 0, 2, 0, "42.0"), LiveEditExpectation::graph_svg_changed(graph_id))?;
     run.finish()
 }

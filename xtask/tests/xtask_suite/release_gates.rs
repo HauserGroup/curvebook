@@ -117,7 +117,7 @@ fn r026_clean_release_directory_passes_sha256_and_all_container_scanners() -> Re
     fs::create_dir_all(&rel_dir).unwrap();
 
     let icon_32 = read_repo(&root, "assets/app-icon/hicolor/32x32/apps/org.curvebook.CurveBook.png")?;
-    let icon_svg = read_repo(&root, "assets/ui/toolbar_menus/new_project.svg")?;
+    let icon_svg = read_repo(&root, "assets/ui/icons/table.svg")?;
     let mime_xml = read_repo(&root, "packaging/linux/org.curvebook.CurveBook.mime.xml")?;
     let desktop_entry = read_repo(&root, "packaging/linux/org.curvebook.CurveBook.desktop")?;
     let assets_md = read_repo(&root, "ASSETS.md")?;
@@ -141,7 +141,7 @@ fn r026_clean_release_directory_passes_sha256_and_all_container_scanners() -> Re
     for (p, b) in [
         ("curvebook-cli-0.1.0/index.html", b"<!doctype html><title>CurveBook</title><input accept=\".curvebook,.pzfx,.prism\">".as_slice()),
         ("curvebook-cli-0.1.0/icons/32/org.curvebook.CurveBook.png", &icon_32),
-        ("curvebook-cli-0.1.0/icons/new_project.svg", &icon_svg),
+        ("curvebook-cli-0.1.0/icons/table.svg", &icon_svg),
         ("curvebook-cli-0.1.0/ASSETS.md", &assets_md),
         ("curvebook-cli-0.1.0/NOTICE", &notice),
     ] {

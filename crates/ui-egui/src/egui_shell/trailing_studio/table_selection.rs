@@ -207,24 +207,25 @@ pub(super) fn render_table_selection_studio(
                 Some(0) => String::from("Round displayed table values to whole numbers"),
                 Some(d) => tr(locale, "studio.tip.table_decimals_n").replace("{n}", &d.to_string()),
             };
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: &tip,
-                    max_w: if opt.is_none() { 96.0 } else { 46.0 },
-                    selected: shown_decimals == opt,
-                    pick_one: true,
-                    enabled: ctx_in.enabled && (!ds.frozen || decimals_cmd_id.is_none()),
-                    border_override: None,
-                    widget_id: &wid,
-                    role: "button",
-                    command_id: decimals_cmd_id,
-                    disabled_reason: (ds.frozen && decimals_cmd_id.is_some()).then_some(tr(locale, "convert.subcolumns.frozen_note")),
-                },
-            ) {
+            let chip_spec = StudioChipSpec {
+                label: lbl,
+                tooltip: &tip,
+                max_w: if opt.is_none() { 96.0 } else { 46.0 },
+                selected: shown_decimals == opt,
+                pick_one: true,
+                enabled: ctx_in.enabled && (!ds.frozen || decimals_cmd_id.is_none()),
+                border_override: None,
+                widget_id: &wid,
+                role: "button",
+                command_id: decimals_cmd_id,
+                disabled_reason: (ds.frozen && decimals_cmd_id.is_some()).then_some(tr(locale, "convert.subcolumns.frozen_note")),
+            };
+            let clicked = if opt.is_none() {
+                super::helpers::studio_chip_with_tooltip_title(ui, tokens, meta, &chip_spec, "Automatic decimals")
+            } else {
+                studio_chip(ui, tokens, meta, &chip_spec)
+            };
+            if clicked {
                 state.table_decimals = opt;
                 super::set_studio_table_decimals(ui.ctx(), opt);
                 if let Some(cmd_id) = decimals_cmd_id {
@@ -500,7 +501,7 @@ fn render_subcolumn_mode_section(
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                     ui.label(
                         egui::RichText::new(tr(tokens.locale, "convert.subcolumns.replicates_label"))
-                            .size(tokens.metrics.font_ui_small_pt)
+                            .size(tokens.metrics.font_ui_body_pt)
                             .color(tokens.text_muted),
                     );
                     let can_dec = enabled && reps > 1;
@@ -595,12 +596,19 @@ fn render_subcolumn_mode_section(
             |box_ui| {
                 box_ui.label(
                     egui::RichText::new(tr(tokens.locale, "inspector.table.subcol.confirm_title"))
-                        .size(tokens.metrics.font_ui_small_pt)
-                        .strong()
+                        .font(crate::egui_shell::fonts::section_heading_font_id(box_ui.ctx(), tokens))
                         .color(tokens.link_red),
                 );
                 for w in &pending.warnings {
-                    box_ui.label(egui::RichText::new(w).size(tokens.metrics.font_ui_small_pt).color(tokens.text_primary));
+                    box_ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(w)
+                                .size(tokens.metrics.font_ui_body_pt)
+                                .line_height(Some(tokens.metrics.line_height_ui_body_pt))
+                                .color(tokens.text_primary),
+                        )
+                        .wrap(),
+                    );
                 }
                 box_ui.add_space(4.0);
                 box_ui.horizontal(|row| {

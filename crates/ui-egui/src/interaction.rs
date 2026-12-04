@@ -1311,12 +1311,17 @@ fn handle_pinch_zoom(app: &mut UiApp, metrics: ViewportMetrics, logical_pos: [f6
     let _ = metrics;
     let anchor_pt = [logical_pos[0], logical_pos[1]];
 
-    app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
-    sync_canvas_camera_from_inertia(app);
+    crate::egui_shell::canvas_view::apply_focused_pinch_zoom(app, scale_delta, anchor_pt);
+    let (zoom, pan_pt) = if app.split.enabled {
+        let view = crate::egui_shell::canvas_view::focused_canvas_view(app, &app.egui_views);
+        (view.manual_zoom, view.pan_pt.map(f64::from))
+    } else {
+        (app.canvas_dialogs.pan_zoom.zoom, app.canvas_dialogs.pan_zoom.pan_pt)
+    };
     UiEventOutcome {
         handled: true,
         action: String::from("canvas.pinch_zoom"),
-        command_result: Some(json!({ "zoom": app.canvas_dialogs.pan_zoom.zoom, "pan_pt": app.canvas_dialogs.pan_zoom.pan_pt })),
+        command_result: Some(json!({ "zoom": zoom, "pan_pt": pan_pt })),
         ..Default::default()
     }
 }

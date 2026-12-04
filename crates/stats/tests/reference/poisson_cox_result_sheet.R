@@ -1,5 +1,5 @@
 # Regenerate the Poisson GLM and Cox PH result-sheet reference values in
-# `d1_poisson_cox_result_sheets.rs` using R 4.5.2 and `survival` 3.8-3.
+# `d1_poisson_cox_result_sheets.rs` using R 4.6.1 and `survival` 3.8-6.
 #
 # Run with:
 #   /usr/local/bin/Rscript crates/stats/tests/reference/poisson_cox_result_sheet.R
@@ -10,11 +10,11 @@
 # - Cox PH: https://stats.oarc.ucla.edu/wp-content/uploads/2025/02/survival_r_full.html
 #   and R survival refman: https://cran.r-project.org/web/packages/survival/refman/survival.html
 
-if (getRversion() != "4.5.2") {
-  stop(sprintf("Expected R 4.5.2, found %s", as.character(getRversion())))
+if (getRversion() != "4.6.1") {
+  stop(sprintf("Expected R 4.6.1, found %s", as.character(getRversion())))
 }
-if (packageVersion("survival") != package_version("3.8-3")) {
-  stop(sprintf("Expected survival 3.8-3, found %s", as.character(packageVersion("survival"))))
+if (packageVersion("survival") != package_version("3.8-6")) {
+  stop(sprintf("Expected survival 3.8-6, found %s", as.character(packageVersion("survival"))))
 }
 
 suppressPackageStartupMessages(library(survival))

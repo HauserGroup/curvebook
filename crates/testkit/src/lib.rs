@@ -25,6 +25,7 @@ pub mod dd;
 pub mod harness;
 pub mod metrics;
 pub mod nist_strd;
+pub mod oracle;
 pub mod sha256;
 pub mod wf_datasets;
 pub mod wf_extended_datasets;
@@ -37,6 +38,9 @@ pub use harness::{
 pub use metrics::{
     MAX_F64_LRE_DIGITS, approx_eq, assert_approx_eq, assert_close, assert_lre_at_least, assert_rel_close, assert_ulp_le, log_relative_error,
     ulp_distance,
+};
+pub use oracle::{
+    ActualValue, Assertion, Case, CaseFile, Comparator, ExpectedValue, FloatElement, Kind, NonFiniteKind, OracleError, assert_assertion, assert_case,
 };
 pub use sha256::{CorpusError, CorpusManifestEntry, load_verified_corpus_file, sha256_bytes, sha256_hex, verify_blob};
 

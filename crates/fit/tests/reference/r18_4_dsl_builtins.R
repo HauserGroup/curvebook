@@ -1,6 +1,6 @@
 # Reference oracle generator for `d1_r18_4_dsl_builtins_and_init_rules.rs`.
 #
-# Run under R 4.5.2 (2025-10-31):
+# Run under R 4.6.1 (2026-06-24):
 #   Rscript crates/fit/tests/reference/r18_4_dsl_builtins.R
 #
 # Generates independent high-precision reference values for:

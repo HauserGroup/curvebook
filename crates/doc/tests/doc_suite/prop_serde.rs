@@ -1153,7 +1153,7 @@ fn pvalue_stack_spec_defaults_compatibility_and_serde_roundtrip() {
 
 #[test]
 fn r63_select_and_transform_derived_columns_serde_and_legacy() {
-    use curvebook_doc::DerivedColumnFormula;
+    use curvebook_doc::{DerivedColumnFormula, ExtractColumnRef, ExtractRoleBindings};
 
     let legacy_json = r#"{"SelectAndTransform":{"filter_formula":"X > 0","target_archetype":"Column"}}"#;
     let legacy: TransformAnalysisSpec = serde_json::from_str(legacy_json).unwrap();
@@ -1168,10 +1168,12 @@ fn r63_select_and_transform_derived_columns_serde_and_legacy() {
             row_title_column: None,
             contingency_count_column: None,
             include_variable_name_prefixes: false,
+            roles: None,
         }
     );
     let reserialized = serde_json::to_value(&legacy).unwrap();
     assert!(reserialized["SelectAndTransform"].get("derived_columns").is_none());
+    assert!(reserialized["SelectAndTransform"].get("roles").is_none());
 
     let with_derived = TransformAnalysisSpec::SelectAndTransform {
         filter_formula: Some(String::from("Flag == 1")),
@@ -1185,6 +1187,13 @@ fn r63_select_and_transform_derived_columns_serde_and_legacy() {
         row_title_column: None,
         contingency_count_column: None,
         include_variable_name_prefixes: false,
+        roles: Some(ExtractRoleBindings {
+            x: Some(ExtractColumnRef::Name(String::from("Dose"))),
+            response: Some(ExtractColumnRef::Name(String::from("Z"))),
+            group: Some(ExtractColumnRef::Index(1)),
+            replicate: Some(ExtractColumnRef::Name(String::from("Rep"))),
+            ..Default::default()
+        }),
     };
     assert_json_roundtrip(&with_derived);
 

@@ -1,8 +1,10 @@
 //! Metadata & Hooks studio surface (`InfoSheet` typed constant editor + downstream `Referenced By` jump list).
 
-use curvebook_doc::{AnalysisKind, ConstantValue, HookSource, InfoSheet, ParameterScope, ProjectDocument, SheetId, TableArchetype, VariableSource};
+use curvebook_doc::{
+    AnalysisKind, ConstantValue, HookSource, InfoSheet, ParameterScope, ProjectDocument, SheetId, SheetSection, TableArchetype, VariableSource,
+};
 use curvebook_transform::{DependencyTarget, extract_dependencies, parse_formula};
-use egui::Vec2;
+use egui::{CornerRadius, FontId, Pos2, Rect, Sense, Vec2, WidgetInfo};
 use serde_json::json;
 
 use crate::UiApp;
@@ -210,54 +212,59 @@ pub(super) fn render_metadata_hooks_studio(
     ui.add_space(4.0);
     let disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
     let const_name_lbl = tr(locale, "inspector.info.constant_name");
-    let name_resp = ui.add_enabled(
-        ctx_in.enabled,
-        egui::TextEdit::singleline(&mut state.info_name_draft).id(name_id).desired_width(ui.available_width()).hint_text(const_name_lbl),
-    );
-    FormCtx::workspace(ui, tokens, meta).record_response(
-        &name_resp,
-        "inspector.info.name_input",
-        "textbox",
-        const_name_lbl,
-        None,
-        Some(json!(state.info_name_draft)),
-        ctx_in.enabled,
-        disabled_reason,
-    );
-    let val_resp = ui.add_enabled(
-        ctx_in.enabled,
-        egui::TextEdit::singleline(&mut state.info_value_draft)
-            .id(val_id)
-            .desired_width(ui.available_width())
-            .hint_text(tr(locale, "inspector.info.value_hint")),
-    );
-    FormCtx::workspace(ui, tokens, meta).record_response(
-        &val_resp,
-        "inspector.info.value_input",
-        "textbox",
-        tr(locale, "inspector.info.constant_value"),
-        None,
-        Some(json!(state.info_value_draft)),
-        ctx_in.enabled,
-        disabled_reason,
-    );
-    let units_resp = ui.add_enabled(
-        ctx_in.enabled,
-        egui::TextEdit::singleline(&mut state.info_units_draft)
-            .id(units_id)
-            .desired_width(ui.available_width())
-            .hint_text(tr(locale, "inspector.info.units_hint")),
-    );
-    FormCtx::workspace(ui, tokens, meta).record_response(
-        &units_resp,
-        "inspector.info.units_input",
-        "textbox",
-        tr(locale, "inspector.info.units"),
-        None,
-        Some(json!(state.info_units_draft)),
-        ctx_in.enabled,
-        disabled_reason,
-    );
+    crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
+        let name_resp = ui.add_enabled(
+            ctx_in.enabled,
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info_name_draft)
+                .id(name_id)
+                .desired_width(ui.available_width())
+                .hint_text(const_name_lbl),
+        );
+        FormCtx::workspace(ui, tokens, meta).record_response(
+            &name_resp,
+            "inspector.info.name_input",
+            "textbox",
+            const_name_lbl,
+            None,
+            Some(json!(state.info_name_draft)),
+            ctx_in.enabled,
+            disabled_reason,
+        );
+        let val_resp = ui.add_enabled(
+            ctx_in.enabled,
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info_value_draft)
+                .id(val_id)
+                .desired_width(ui.available_width())
+                .hint_text(tr(locale, "inspector.info.value_hint")),
+        );
+        FormCtx::workspace(ui, tokens, meta).record_response(
+            &val_resp,
+            "inspector.info.value_input",
+            "textbox",
+            tr(locale, "inspector.info.constant_value"),
+            None,
+            Some(json!(state.info_value_draft)),
+            ctx_in.enabled,
+            disabled_reason,
+        );
+        let units_resp = ui.add_enabled(
+            ctx_in.enabled,
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info_units_draft)
+                .id(units_id)
+                .desired_width(ui.available_width())
+                .hint_text(tr(locale, "inspector.info.units_hint")),
+        );
+        FormCtx::workspace(ui, tokens, meta).record_response(
+            &units_resp,
+            "inspector.info.units_input",
+            "textbox",
+            tr(locale, "inspector.info.units"),
+            None,
+            Some(json!(state.info_units_draft)),
+            ctx_in.enabled,
+            disabled_reason,
+        );
+    });
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
@@ -372,7 +379,7 @@ pub(super) fn render_metadata_hooks_studio(
         }
     }
 
-    ui.add_space(6.0);
+    ui.add_space(tokens.metrics.space_lg);
     widgets::subheader_name(ui, tr(locale, "inspector.info.referenced_by"));
     let refs = collect_info_downstream_references(doc, info);
     let ref_count = refs.len();
@@ -380,40 +387,88 @@ pub(super) fn render_metadata_hooks_studio(
         widgets::dim_name(ui, tr(locale, "inspector.info.no_references"));
     } else {
         for (idx, item) in refs.iter().enumerate() {
-            let section_lbl = match item.section_tag {
-                "Data" => tr(locale, "menu.data"),
-                "Result" => tr(locale, "nav.results"),
-                "Graph" => tr(locale, "menu.graph"),
-                "Layout" => tr(locale, "menu.graph.layout"),
-                other => other,
+            let section = match item.section_tag {
+                "Data" => SheetSection::Data,
+                "Result" => SheetSection::Analyses,
+                "Graph" => SheetSection::Graphs,
+                "Layout" => SheetSection::Layouts,
+                _ => SheetSection::Info,
             };
-            let lbl = format!("[{section_lbl}] {} — {}", item.target_title, item.binding_summary);
+            let lbl = format!("{} — {}", item.target_title, item.binding_summary);
             let wid = format!("inspector.info.ref.{idx}");
-            if studio_full_button(
-                ui,
+            let row_w = ui.available_width().max(48.0);
+            let row_h = tokens.metrics.min_hit_target_pt;
+            let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+            if ui.cursor().top() >= vis_clip.bottom() || ui.cursor().top() + row_h <= vis_clip.top() {
+                ui.allocate_space(Vec2::new(row_w, row_h));
+                continue;
+            }
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, row_h), if ctx_in.enabled { Sense::click() } else { Sense::hover() });
+            let hovered = ctx_in.enabled && resp.hovered();
+            if hovered {
+                widgets::paint_hover_row(ui, rect, CornerRadius::same(tokens.metrics.radius_md), true, false, tokens);
+            }
+            let icon_side = crate::egui_shell::icons::ICON_TEXT_PT;
+            let icon_rect =
+                Rect::from_min_size(Pos2::new(rect.left() + tokens.metrics.space_xs, rect.center().y - icon_side * 0.5), Vec2::splat(icon_side));
+            let fg = if !ctx_in.enabled {
+                tokens.text_disabled
+            } else if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            };
+            crate::egui_shell::icons::paint_icon_at(
+                ui.painter(),
+                icon_rect.center(),
+                icon_side,
+                crate::egui_shell::icons::sheet_section_icon(section),
+                crate::egui_shell::icons::IconWeight::Regular,
+                if ctx_in.enabled { tokens.icon } else { tokens.text_disabled },
+            );
+            let text_x = icon_rect.right() + tokens.metrics.space_xs;
+            let text_max_w = (rect.right() - text_x - tokens.metrics.space_xs).max(16.0);
+            let (galley, ellipsized) = crate::egui_shell::ui_kit::elided_galley(
+                ui.painter(),
+                &lbl,
+                FontId::proportional(tokens.metrics.font_ui_body_pt),
+                fg,
+                text_max_w,
+                false,
+            );
+            let text_y = rect.center().y - galley.size().y * 0.5;
+            ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(Pos2::new(text_x, text_y), galley, fg);
+            let a11y_lbl = lbl.clone();
+            let row_en = ctx_in.enabled;
+            resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, row_en, a11y_lbl.clone()));
+            let resp = crate::egui_shell::ui_kit::show_tooltip_for_control(
+                &resp,
                 tokens,
-                meta,
-                &StudioButtonSpec {
-                    label: &lbl,
-                    tooltip: tr(locale, "studio.tip.hook_jump"),
-                    selected: false,
-                    pick_one: false,
-                    enabled: ctx_in.enabled,
-                    primary: false,
-                    widget_id: &wid,
-                    command_id: Some("sheet.select"),
-                    disabled_reason: None,
-                },
-            ) {
+                &lbl,
+                ellipsized,
+                crate::egui_shell::ui_kit::TooltipSpec::new(&lbl).with_summary(tr(locale, "studio.tip.hook_jump")),
+            );
+            FormCtx::workspace(ui, tokens, meta).record_visible_ellipsized(
+                &resp,
+                &wid,
+                "button",
+                &lbl,
+                Some("sheet.select"),
+                Some(json!(false)),
+                ctx_in.enabled,
+                None,
+                ellipsized,
+            );
+            if ctx_in.enabled && resp.clicked() {
                 intents.push_engine("sheet.select", json!({ "sheet_id": item.target_sheet_id.as_str() }));
             }
         }
     }
 
     if let Some(first_graph) = doc.graph_sheets.first() {
-        ui.add_space(6.0);
+        ui.add_space(tokens.metrics.space_lg);
         widgets::divider(ui);
-        ui.add_space(4.0);
+        ui.add_space(tokens.metrics.space_xs);
         if studio_full_button(
             ui,
             tokens,

@@ -159,12 +159,14 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
         verified_menus.insert("popup.toolbar.split");
         checked_cases += 1;
 
-        // 2. Toolbar `⋯` overflow dropdown (`popup.toolbar.overflow`) — guaranteed at 640×420 on gs-xy.
+        // 2. Toolbar `⋯` overflow dropdown (`popup.toolbar.overflow`) — collapse labels first on narrow viewports,
+        // so use 420×420 to force icon-only spill into `⋯`, then restore `(w, h)`.
         select_sheet_and_settle(&mut drv, "gs-xy").unwrap();
         if w < 1000.0 {
+            drv.set_viewport(curvebook_ui_egui::interaction::ViewportMetrics::new(420.0, h, 1.0));
             assert!(
                 drv.frame_meta().find_by_widget_id("toolbar.overflow").is_some_and(|e| e.enabled),
-                "[{cfg_name}] expected `toolbar.overflow` visible and enabled on narrow viewport"
+                "[{cfg_name}] expected `toolbar.overflow` visible and enabled on 420pt viewport"
             );
             drv.click_widget_id("toolbar.overflow").unwrap();
             verify_open_popup_and_dismiss(
@@ -176,6 +178,7 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
             );
             verified_menus.insert("popup.toolbar.overflow");
             checked_cases += 1;
+            drv.set_viewport(curvebook_ui_egui::interaction::ViewportMetrics::new(w, h, 1.0));
         }
 
         // 3. MV variable-role dropdown (`popup.mv.role`).

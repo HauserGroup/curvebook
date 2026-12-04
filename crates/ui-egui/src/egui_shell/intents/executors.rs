@@ -11,24 +11,15 @@ use crate::UiApp;
 use crate::control_io::dispatch_ui_command_as_ui;
 use crate::dialogs_canvas::{ActiveDialog, sheet_subcolumn_mode, subcolumn_mode_wire_params};
 
-fn finish_engine_intent_side_effects(app: &mut UiApp, command_id: &str, prev_active_id: Option<&SheetId>, select_mode_is_family: bool) {
+fn finish_engine_intent_side_effects(app: &mut UiApp, command_id: &str, prev_active_id: Option<&SheetId>, _select_mode_is_family: bool) {
     if matches!(command_id, "edit.undo" | "edit.redo" | "sheet.select") {
         crate::interaction::clear_inspector_axis_buffers(app);
     }
     if command_id == "sheet.select"
         && let Some(active_id) = app.session.document().active_sheet_id.clone()
     {
+        app.sync_split_after_sheet_select(prev_active_id);
         let doc = app.session.document().clone();
-        if app.split.enabled {
-            if select_mode_is_family {
-                app.split.sync_pin_invariants(&doc);
-            } else {
-                let last_sec = app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
-                app.split.on_navigator_select(&doc, prev_active_id, &active_id, last_sec);
-            }
-        } else {
-            app.split.sync_pin_invariants(&doc);
-        }
         app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc, &active_id, false);
     } else if command_id == "sheet.delete" {
         let doc = app.session.document().clone();
@@ -313,25 +304,24 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.nav.active_pane = pane;
         }
         UiIntent::SetCanvasZoom { zoom } => {
-            let clamped = if zoom.is_finite() { zoom.clamp_or_lo(0.1, 8.0) } else { 1.0 };
-            app.canvas_dialogs.canvas.zoom = clamped;
-            app.canvas_dialogs.pan_zoom.zoom = clamped;
-            app.egui_views.canvas_view.fit_zoom_active = false;
-            app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
+            crate::egui_shell::canvas_view::apply_focused_manual_zoom(app, zoom);
         }
-        UiIntent::CanvasPinchZoom { scale_delta, anchor_pt } => {
-            app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
-            app.canvas_dialogs.canvas.zoom = app.canvas_dialogs.pan_zoom.zoom;
-            app.canvas_dialogs.canvas.pan_pt =
-                curvebook_chart::PointPt::new(app.canvas_dialogs.pan_zoom.pan_pt[0], app.canvas_dialogs.pan_zoom.pan_pt[1]);
-            app.egui_views.canvas_view.fit_zoom_active = false;
-            app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
+        UiIntent::CanvasPinchZoom { secondary, scale_delta, anchor_pt } => {
+            crate::egui_shell::canvas_view::apply_pane_pinch_zoom(app, secondary, scale_delta, anchor_pt);
         }
-        UiIntent::CanvasPanDelta { delta_x, delta_y } => {
-            app.canvas_dialogs.pan_zoom.apply_pan_delta([delta_x, delta_y], 0.016);
-            app.canvas_dialogs.canvas.zoom = app.canvas_dialogs.pan_zoom.zoom;
-            app.canvas_dialogs.canvas.pan_pt =
-                curvebook_chart::PointPt::new(app.canvas_dialogs.pan_zoom.pan_pt[0], app.canvas_dialogs.pan_zoom.pan_pt[1]);
+        UiIntent::CanvasPanDelta { secondary, delta_x, delta_y } => {
+            if app.split.enabled {
+                let view = if secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+                let pan = [view.pan_pt[0] + delta_x, view.pan_pt[1] + delta_y];
+                if pan.iter().all(|v| v.is_finite()) {
+                    view.pan_pt = pan;
+                }
+            } else {
+                app.canvas_dialogs.pan_zoom.apply_pan_delta([f64::from(delta_x), f64::from(delta_y)], 0.016);
+                app.canvas_dialogs.canvas.zoom = app.canvas_dialogs.pan_zoom.zoom;
+                app.canvas_dialogs.canvas.pan_pt =
+                    curvebook_chart::PointPt::new(app.canvas_dialogs.pan_zoom.pan_pt[0], app.canvas_dialogs.pan_zoom.pan_pt[1]);
+            }
         }
         UiIntent::SetFormulaBarInput { text } => {
             let doc = app.document().clone();
@@ -377,6 +367,10 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                     let target = app.split.effective_inspector_target(&doc).cloned();
                     app.split.inspector_target_sheet_id = target;
                     app.split.inspector_pinned = app.split.inspector_target_sheet_id.is_some();
+                    if app.split.inspector_pinned {
+                        app.nav.inspector_open = true;
+                        app.egui_views.trailing_collapsed_rail = false;
+                    }
                 }
             } else {
                 app.split.inspector_pinned = false;
@@ -437,6 +431,10 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                 app.egui_views.trailing_collapsed_rail = !app.egui_views.trailing_collapsed_rail;
             }
             app.reconcile_focus_after_pane_visibility_change();
+        }
+        UiIntent::OpenInspector => {
+            app.nav.inspector_open = true;
+            app.egui_views.trailing_collapsed_rail = false;
         }
         UiIntent::HistoryBack => return step_history_intent(app, false),
         UiIntent::HistoryForward => return step_history_intent(app, true),

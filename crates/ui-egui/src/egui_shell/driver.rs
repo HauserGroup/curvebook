@@ -41,6 +41,7 @@ pub enum TextBleedPolicy {
 pub struct RenderedTextRun {
     pub full_text: String,
     pub ellipsized: bool,
+    pub rows: usize,
     pub text_rect: Rect,
     pub clip_rect: Rect,
 }
@@ -152,7 +153,13 @@ fn collect_text_runs_from_shape(clip_rect: Rect, shape: &Shape, out: &mut Vec<Re
     match shape {
         Shape::Text(text_shape) => {
             let text_rect = text_shape.galley.rect.translate(text_shape.pos.to_vec2());
-            out.push(RenderedTextRun { full_text: text_shape.galley.text().to_owned(), ellipsized: text_shape.galley.elided, text_rect, clip_rect });
+            out.push(RenderedTextRun {
+                full_text: text_shape.galley.text().to_owned(),
+                ellipsized: text_shape.galley.elided,
+                rows: text_shape.galley.rows.len(),
+                text_rect,
+                clip_rect,
+            });
         }
         Shape::Vec(children) => {
             for child in children {
@@ -568,8 +575,52 @@ pub fn verify_egui_frame_parity(
     violations.extend(check_rendered_text_bleed_with_meta(&text_runs, Some(meta), viewport_rect, policy));
     violations.extend(check_popup_geometry_invariants(meta, &text_runs, viewport_rect));
     violations.extend(check_button_no_trailing_ellipsis(meta));
+    violations.extend(check_toolbar_labels_never_truncate(meta, &text_runs));
 
     ParityReport { checked_nodes, checked_text_runs, violations }
+}
+
+/// Enforce `docs/design-language.md` V5.7: toolbar action labels wrap to at most two lines and
+/// never truncate with an ellipsis (`ellipsized == false`).
+#[must_use]
+pub fn check_toolbar_labels_never_truncate(meta: &FrameInspectMeta, text_runs: &[RenderedTextRun]) -> Vec<ParityViolation> {
+    let mut violations = Vec::new();
+    for entry in &meta.entries {
+        if entry.z_layer != ZLayer::Workspace
+            || entry.role != "button"
+            || !entry.widget_id.starts_with("toolbar.")
+            || !entry.clipped_rect.is_positive()
+        {
+            continue;
+        }
+        if entry.ellipsized {
+            violations.push(ParityViolation {
+                widget_id: entry.widget_id.clone(),
+                check: String::from("toolbar_label_truncated"),
+                detail: format!("toolbar action `{}` truncated its label `{}` (`V5.7`)", entry.widget_id, entry.label),
+            });
+            continue;
+        }
+        if text_runs.iter().any(|run| {
+            let matches_label = run.full_text == entry.label || entry.full_label.as_deref() == Some(run.full_text.as_str());
+            // Action-strip labels are painted with a clip rect scoped to the tile.
+            // An overlapping menu can use the same label with a different clip rect.
+            matches_label
+                && run.clip_rect.is_positive()
+                && entry.unclipped_rect.contains_rect(run.clip_rect)
+                && (run.ellipsized || run.rows > 2 || !entry.clipped_rect.intersect(run.clip_rect).expand(1.0).contains_rect(run.text_rect))
+        }) {
+            violations.push(ParityViolation {
+                widget_id: entry.widget_id.clone(),
+                check: String::from("toolbar_label_truncated"),
+                detail: format!(
+                    "toolbar action `{}` rendered clipped text, an ellipsis, or more than two lines for `{}` (`V5.7`)",
+                    entry.widget_id, entry.label
+                ),
+            });
+        }
+    }
+    violations
 }
 
 fn is_in_progress_ellipsis_label(label: &str) -> bool {
@@ -1295,10 +1346,10 @@ const DUPLICATE_CONTROL_EXEMPTIONS: &[(&str, &str, bool, &str)] = &[
     ("welcome.", "project.open", true, "Welcome Hub Open Project card alongside the empty-workspace top toolbar (U10)"),
     ("welcome.", "ui.import.data.open", true, "Welcome Hub Import Data card alongside the empty-workspace top toolbar (U10)"),
     (
-        "grid.corner.archetype",
+        "split.header.archetype.",
         "ui.table.convertArchetype.open",
-        false,
-        "inline data-grid top-left archetype indicator badge (XY/COL/GRP) that opens table format conversion on click (U10)",
+        true,
+        "split-pane header archetype badge triggers (XY/COL/GRP) that open table format conversion on click (R29.8, U10)",
     ),
     (
         "inspector.table.format_table",
@@ -2335,7 +2386,7 @@ mod tests {
                     },
                 );
 
-                let edit = ui.add(egui::TextEdit::singleline(&mut state.text).hint_text("Search"));
+                let edit = ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.text).hint_text("Search"));
                 meta.record_response(
                     ui,
                     &edit,
@@ -2496,7 +2547,8 @@ mod tests {
             full_label: ellip.then(|| String::from(id)),
             action_rank: None,
         };
-        let mk_run = |text: &str, rect: Rect| RenderedTextRun { full_text: String::from(text), ellipsized: false, text_rect: rect, clip_rect: rect };
+        let mk_run =
+            |text: &str, rect: Rect| RenderedTextRun { full_text: String::from(text), ellipsized: false, rows: 1, text_rect: rect, clip_rect: rect };
 
         // Clean baseline dropdown attached 4pt below trigger with uniform rows, tight width, no ellipsis.
         let trigger_r = Rect::from_min_size(Pos2::new(620.0, 12.0), Vec2::new(60.0, 24.0));
@@ -2713,5 +2765,68 @@ mod tests {
             "verify_egui_frame_parity must fail on spurious trailing `…`: {:?}",
             report.violations
         );
+    }
+
+    #[test]
+    fn v5_7_toolbar_ellipsis_gate_rejects_truncated_toolbar_label_and_accepts_wrapped_label() {
+        use super::{FrameInspectMeta, FrameInspectNodeMeta, check_toolbar_labels_never_truncate};
+
+        let mut clean = FrameInspectMeta::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::new(12.0, 32.0), egui::Vec2::new(72.0, 54.0));
+        clean.record(FrameInspectNodeMeta {
+            egui_id: egui::Id::unique("tb.clean"),
+            accesskit_id: egui::accesskit::NodeId(10),
+            widget_id: String::from("toolbar.export_figure"),
+            role: String::from("button"),
+            label: String::from("Export Figure…"),
+            command_id: Some(String::from("ui.export.figure.open")),
+            value: None,
+            enabled: true,
+            disabled_reason: None,
+            unclipped_rect: rect,
+            clipped_rect: rect,
+            z_layer: ZLayer::Workspace,
+            ellipsized: false,
+            full_label: None,
+            action_rank: None,
+        });
+        use crate::egui_shell::driver::RenderedTextRun;
+        let wrapped = RenderedTextRun {
+            full_text: String::from("Export Figure…"),
+            ellipsized: false,
+            rows: 2,
+            text_rect: egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 22.0), egui::vec2(60.0, 32.0)),
+            clip_rect: rect,
+        };
+        assert!(check_toolbar_labels_never_truncate(&clean, std::slice::from_ref(&wrapped)).is_empty());
+        let overlong = RenderedTextRun { rows: 3, ..wrapped.clone() };
+        assert_eq!(check_toolbar_labels_never_truncate(&clean, &[overlong]).len(), 1);
+        let clipped = RenderedTextRun { clip_rect: rect.shrink(5.0), ..wrapped.clone() };
+        assert_eq!(check_toolbar_labels_never_truncate(&clean, &[clipped]).len(), 1);
+        let menu_overlay =
+            RenderedTextRun { text_rect: wrapped.text_rect.translate(egui::vec2(12.0, 0.0)), clip_rect: rect.expand(12.0), ..wrapped.clone() };
+        assert!(check_toolbar_labels_never_truncate(&clean, &[wrapped, menu_overlay]).is_empty());
+
+        let mut bad = FrameInspectMeta::default();
+        bad.record(FrameInspectNodeMeta {
+            egui_id: egui::Id::unique("tb.bad"),
+            accesskit_id: egui::accesskit::NodeId(11),
+            widget_id: String::from("toolbar.export_figure"),
+            role: String::from("button"),
+            label: String::from("Export Figure…"),
+            command_id: Some(String::from("ui.export.figure.open")),
+            value: None,
+            enabled: true,
+            disabled_reason: None,
+            unclipped_rect: rect,
+            clipped_rect: rect,
+            z_layer: ZLayer::Workspace,
+            ellipsized: true,
+            full_label: Some(String::from("Export Figure…")),
+            action_rank: None,
+        });
+        let v = check_toolbar_labels_never_truncate(&bad, &[]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].check, "toolbar_label_truncated");
     }
 }

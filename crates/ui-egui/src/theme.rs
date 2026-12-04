@@ -58,6 +58,9 @@ impl Default for ThemeSeeds {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DerivedUiPalette {
     pub mode: UiThemeMode,
+    pub surface_backdrop: Rgba8,
+    pub surface_card: Rgba8,
+    pub card_edge: Rgba8,
     pub app_bar: Rgba8,
     pub panel_bg: Rgba8,
     pub surface_recessed: Rgba8,
@@ -124,48 +127,57 @@ impl DerivedUiPalette {
     pub fn from_seeds(mode: UiThemeMode, seeds: ThemeSeeds) -> Self {
         let nh = seeds.neutral.h_deg;
         let nc = seeds.neutral.c;
+        // Clamp neutral chrome chroma so 8-bit gamut mapping stays <= 0.004 (V3.5).
+        let chrome_c = nc.min(0.0015);
         let ah = seeds.accent.h_deg;
         let ac = seeds.accent.c;
 
         match mode {
             UiThemeMode::Light => {
-                let dark_ink = Oklch::new(0.18, nc * 1.25, nh).to_rgba8_gamut_mapped();
+                let dark_ink = Oklch::new(0.18, chrome_c, nh).to_rgba8_gamut_mapped();
                 let n = oklab_even_steps(dark_ink, Rgba8::WHITE, 17);
-                let surface_recessed = n[14];
-                let app_bar = lerp_oklab(n[14], n[15], 0.60);
-                let panel_bg = n[15];
-                let surface_bg = n[16];
-                // Borderless secondary buttons use `surface_recessed` so they read cleanly on
-                // both `panel_bg` and `surface_bg` while keeping WCAG AA contrast (V7).
+                let surface_backdrop = Oklch::new(0.965, chrome_c, nh).to_rgba8_gamut_mapped();
+                let surface_card = Rgba8::WHITE;
+                let card_edge = Oklch::new(0.892, chrome_c, nh).to_rgba8_gamut_mapped();
+                let surface_recessed = Oklch::new(0.925, chrome_c, nh).to_rgba8_gamut_mapped();
+                let divider = Oklch::new(0.905, chrome_c, nh).to_rgba8_gamut_mapped();
+                let app_bar = surface_backdrop;
+                let panel_bg = surface_backdrop;
+                let surface_bg = surface_card;
+                let header_bg = Oklch::new(0.952, chrome_c, nh).to_rgba8_gamut_mapped();
+                // Borderless dialog-footer secondary buttons use `surface_recessed` (V3.6).
                 let button_bg = surface_recessed;
                 let accent = Oklch::new(seeds.accent.l, ac, ah).to_rgba8_gamut_mapped();
                 let accent_strong = Oklch::new(seeds.accent.l - 0.03, ac * 1.05, ah).to_rgba8_gamut_mapped();
                 let accent_hover = Oklch::new(seeds.accent.l - 0.08, ac * 1.05, ah).to_rgba8_gamut_mapped();
-                // Neutral hover and a clean, low-chroma accent wash for selection (V2.7).
-                let hover_bg = lerp_oklab(n[12], n[13], 0.55);
+                // Neutral hover (`>= 1.30:1` vs backdrop, `>= 1.25:1` vs button_bg, `ΔL >= 0.03`, `c <= 0.004`).
+                let hover_bg = Oklch::new(0.842, chrome_c, nh).to_rgba8_gamut_mapped();
                 let active_bg = Oklch::new(0.905, ac * 0.27, ah).to_rgba8_gamut_mapped();
-                let selection_unemphasized_bg = n[14];
+                let selection_unemphasized_bg = surface_recessed;
                 let border = n[8];
                 let error = Oklch::new(0.45, seeds.error.c, seeds.error.h_deg).to_rgba8_gamut_mapped();
-                let warning = Oklch::new(0.45, seeds.warning.c, seeds.warning.h_deg).to_rgba8_gamut_mapped();
+                let warning = Oklch::new(0.44, seeds.warning.c * 1.12, seeds.warning.h_deg).to_rgba8_gamut_mapped();
                 let stale = Oklch::new(0.45, seeds.stale.c, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let link_green = Oklch::new(0.46, 0.125, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
                 let error_bg = Oklch::new(0.945, 0.024, seeds.error.h_deg).to_rgba8_gamut_mapped();
-                let warning_bg = Oklch::new(0.945, 0.026, seeds.warning.h_deg).to_rgba8_gamut_mapped();
+                let warning_bg = Oklch::new(0.915, 0.056, seeds.warning.h_deg).to_rgba8_gamut_mapped();
                 let stale_bg = Oklch::new(0.945, 0.024, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let provenance_bg = Oklch::new(0.945, 0.026, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
                 let role_cat_bg = Oklch::new(0.945, 0.026, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped();
 
                 Self {
                     mode,
+                    surface_backdrop,
+                    surface_card,
+                    card_edge,
                     app_bar,
                     panel_bg,
                     surface_recessed,
                     surface_bg,
-                    canvas_mat: surface_recessed,
-                    header_bg: app_bar,
+                    canvas_mat: surface_backdrop,
+                    header_bg,
                     border,
-                    divider: n[14],
+                    divider,
                     hover_bg,
                     hover_border: accent,
                     active_bg,
@@ -206,13 +218,17 @@ impl DerivedUiPalette {
                 }
             }
             UiThemeMode::Dark => {
-                let dark_base = Oklch::new(0.20, nc * 1.25, nh).to_rgba8_gamut_mapped();
-                let light_top = Oklch::new(0.97, nc * 0.50, nh).to_rgba8_gamut_mapped();
+                let dark_base = Oklch::new(0.20, chrome_c, nh).to_rgba8_gamut_mapped();
+                let light_top = Oklch::new(0.97, chrome_c * 0.50, nh).to_rgba8_gamut_mapped();
                 let n = oklab_even_steps(dark_base, light_top, 17);
-                let app_bar = n[0];
                 let surface_recessed = lerp_oklab(n[0], n[1], 0.30);
-                let panel_bg = n[1];
-                let surface_bg = n[2];
+                let surface_backdrop = n[1];
+                let panel_bg = surface_backdrop;
+                let app_bar = surface_backdrop;
+                let surface_card = n[2];
+                let surface_bg = surface_card;
+                // Faint lighter rim for Dark Mode cards and floats (V3.3).
+                let card_edge = lerp_oklab(n[3], n[4], 0.55);
                 let header_bg = n[3];
                 let border = n[8];
                 let accent = Oklch::new(0.76, ac * 0.92, ah).to_rgba8_gamut_mapped();
@@ -235,11 +251,14 @@ impl DerivedUiPalette {
 
                 Self {
                     mode,
+                    surface_backdrop,
+                    surface_card,
+                    card_edge,
                     app_bar,
                     panel_bg,
                     surface_recessed,
                     surface_bg,
-                    canvas_mat: surface_recessed,
+                    canvas_mat: surface_backdrop,
                     header_bg,
                     border,
                     divider: n[4],
@@ -309,11 +328,14 @@ impl DerivedUiPalette {
 
                 Self {
                     mode,
+                    surface_backdrop: panel_bg,
+                    surface_card: surface_bg,
+                    card_edge: border,
                     app_bar: panel_bg,
                     panel_bg,
                     surface_recessed,
                     surface_bg,
-                    canvas_mat: surface_recessed,
+                    canvas_mat: panel_bg,
                     header_bg: n[3],
                     border,
                     divider: n[12],
@@ -938,6 +960,9 @@ mod tests {
         for mode in UiThemeMode::ALL {
             let p = super::DerivedUiPalette::for_mode(mode);
             for neutral in [
+                p.surface_backdrop,
+                p.surface_card,
+                p.card_edge,
                 p.panel_bg,
                 p.surface_recessed,
                 p.surface_bg,
@@ -949,8 +974,11 @@ mod tests {
                 p.excluded_cell_text,
                 p.role_num,
             ] {
-                assert!(neutral.to_oklch().c <= 0.02, "{mode:?} neutral {neutral:?} exceeded low-chroma cap");
+                assert!(neutral.to_oklch().c <= 0.004, "{mode:?} neutral {neutral:?} exceeded V3.5 0.004 chroma cap ({:.5})", neutral.to_oklch().c);
             }
+            assert_eq!(p.panel_bg, p.surface_backdrop);
+            assert_eq!(p.surface_bg, p.surface_card);
+            assert_eq!(p.canvas_mat, p.surface_backdrop);
             assert_eq!(p.text_link, p.accent, "{mode:?} text_link must match accent");
             assert!(p.excluded_cell_text.meets_wcag_aa(p.surface_bg), "{mode:?} excluded_cell_text AA surface_bg");
             assert!(p.excluded_cell_text.meets_wcag_aa(p.panel_bg), "{mode:?} excluded_cell_text AA panel_bg");
@@ -962,34 +990,36 @@ mod tests {
         assert!(hc_p.excluded_cell_text.meets_wcag_aaa(hc_p.panel_bg), "HighContrast excluded_cell_text AAA panel_bg");
         let dark = super::DerivedUiPalette::for_mode(UiThemeMode::Dark);
         assert!(
-            dark.surface_recessed.to_oklab().l < dark.panel_bg.to_oklab().l && dark.panel_bg.to_oklab().l < dark.surface_bg.to_oklab().l,
-            "Dark Mode higher surface tiers must step lighter in OKLab"
+            dark.surface_recessed.to_oklab().l < dark.surface_backdrop.to_oklab().l
+                && dark.surface_backdrop.to_oklab().l < dark.surface_card.to_oklab().l
+                && dark.surface_card.to_oklab().l < dark.card_edge.to_oklab().l,
+            "Dark Mode higher surface tiers and card rim must step lighter in OKLab"
         );
         let light = super::DerivedUiPalette::for_mode(UiThemeMode::Light);
+        let light_hover_l = light.hover_bg.to_oklab().l;
+        let light_divider_l = light.divider.to_oklab().l;
         let light_recessed_l = light.surface_recessed.to_oklab().l;
-        let light_app_bar_l = light.app_bar.to_oklab().l;
-        let light_panel_l = light.panel_bg.to_oklab().l;
-        let light_surface_l = light.surface_bg.to_oklab().l;
-        let light_button_l = light.button_bg.to_oklab().l;
+        let light_backdrop_l = light.surface_backdrop.to_oklab().l;
+        let light_card_l = light.surface_card.to_oklab().l;
+        assert!((light_backdrop_l - 0.965).abs() <= 0.008, "Light Mode surface_backdrop must sit near OKLab L = 0.965 (got {light_backdrop_l:.4})");
+        assert_eq!(light.surface_card, Rgba8::WHITE, "Light Mode cards must be white");
         assert!(
-            light_recessed_l < light_app_bar_l && light_app_bar_l < light_panel_l && light_panel_l < light_surface_l,
-            "Light Mode higher surface tiers must step lighter in OKLab (recessed={light_recessed_l:.4}, app_bar={light_app_bar_l:.4}, panel={light_panel_l:.4}, surface={light_surface_l:.4})"
+            light_recessed_l < light_backdrop_l && light_backdrop_l < light_card_l,
+            "Light Mode recessed < backdrop < card ordering failed (recessed={light_recessed_l:.4}, backdrop={light_backdrop_l:.4}, card={light_card_l:.4})"
         );
-        assert!(
-            light_surface_l - light_panel_l >= 0.045,
-            "Light Mode surface_bg must lift off panel_bg by >= 0.045 OKLab ΔL (got {:.4})",
-            light_surface_l - light_panel_l
-        );
-        assert!(
-            light_panel_l - light_recessed_l >= 0.045,
-            "Light Mode panel_bg must lift off surface_recessed by >= 0.045 OKLab ΔL (got {:.4})",
-            light_panel_l - light_recessed_l
-        );
-        assert!(
-            light_panel_l - light_button_l >= 0.045,
-            "Light Mode borderless button_bg must step >= 0.045 OKLab ΔL below panel_bg (got {:.4})",
-            light_panel_l - light_button_l
-        );
+        for (name, target_l) in [("hover_bg", light_hover_l), ("surface_recessed", light_recessed_l), ("divider", light_divider_l)] {
+            assert!(
+                (light_backdrop_l - target_l).abs() >= 0.03,
+                "Light Mode {name} must stay >= 0.03 OKLab ΔL from surface_backdrop (got {:.4})",
+                (light_backdrop_l - target_l).abs()
+            );
+            assert!(
+                (light_card_l - target_l).abs() >= 0.03,
+                "Light Mode {name} must stay >= 0.03 OKLab ΔL from surface_card (got {:.4})",
+                (light_card_l - target_l).abs()
+            );
+        }
+        assert!(light.hover_bg.to_oklch().c <= 0.004, "Light hover_bg chroma must stay <= 0.004");
         let light_accent = super::DerivedUiPalette::for_mode(UiThemeMode::Light).accent.to_oklab();
         for &series_color in curvebook_palette::OKABE_ITO {
             let dist = light_accent.distance(series_color.to_oklab());

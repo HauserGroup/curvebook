@@ -1044,6 +1044,7 @@ fn fa_sec14_05_format_axes_preserves_multi_axis_edits_and_y2_across_tab_switches
     doc.active_sheet_id = Some("g-ax".into());
 
     let mut app = UiApp::from_session(Session::from_document(doc));
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
     driver.click_widget_id("inspector.graph.tab.axes").unwrap();
@@ -2720,7 +2721,7 @@ fn fa_sec18_04_simulate_xy_standalone_validation_and_edit_params() -> TestRes {
     let mut driver = make_human_driver(doc);
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenTransformModal { sheet_id: xy_id, kind: TransformModalKind::Simulate });
     assert_clean_parity(&driver, "Simulate XY modal")?;
-    assert!(has_widget(&driver, "edit.transform.simulate.equation.linear") && !has_widget(&driver, "edit.transform.extract.binding_x"));
+    assert!(has_widget(&driver, "edit.transform.simulate.equation.linear") && !has_widget(&driver, "edit.transform.extract.role.x"));
 
     driver.click_widget_id("edit.transform.simulate.equation.linear")?;
     set_textbox(&mut driver, "edit.transform.simulate.x_min", "50")?;
@@ -2795,7 +2796,7 @@ fn fa_sec18_04_random_sample_and_extract_bindings_round_trip() -> TestRes {
         UiIntent::OpenTransformModal { sheet_id: mv_id.clone(), kind: TransformModalKind::RandomSample },
     );
     assert_clean_parity(&driver, "RandomSample modal")?;
-    assert!(has_widget(&driver, "edit.transform.random_sample.sample_size") && !has_widget(&driver, "edit.transform.extract.binding_x"));
+    assert!(has_widget(&driver, "edit.transform.random_sample.sample_size") && !has_widget(&driver, "edit.transform.extract.role.x"));
     set_textbox(&mut driver, "edit.transform.random_sample.sample_size", "6")?;
     set_textbox(&mut driver, "edit.transform.random_sample.seed", "99")?;
     driver.click_widget_id("edit.transform.random_sample.stratify.3")?;
@@ -2851,21 +2852,39 @@ fn fa_sec18_04_random_sample_and_extract_bindings_round_trip() -> TestRes {
     );
     driver.click_widget_id("edit.transform.target_archetype.xy")?;
     driver.click_widget_id("edit.tab.data_arrangement")?;
-    set_textbox(&mut driver, "edit.transform.extract.binding_x", "NoSuchCol")?;
     assert!(driver.state().views.transform_modals.validation_error.is_some() && !widget_enabled(&driver, "modal.ok")?);
 
-    set_textbox(&mut driver, "edit.transform.extract.binding_x", "Dose")?;
-    set_textbox(&mut driver, "edit.transform.extract.binding_y", "Response")?;
+    driver.click_widget_id("edit.transform.extract.role.x")?;
+    driver.click_widget_id("edit.transform.extract.role.x.opt.1")?;
+    driver.click_widget_id("edit.transform.extract.role.response")?;
+    driver.click_widget_id("edit.transform.extract.role.response.opt.1")?;
+    assert!(driver.state().views.transform_modals.validation_error.is_some() && !widget_enabled(&driver, "modal.ok")?);
+
+    driver.click_widget_id("edit.transform.extract.role.response")?;
+    driver.click_widget_id("edit.transform.extract.role.response.opt.2")?;
     assert_eq!(driver.state().views.transform_modals.validation_error, None);
+    assert!(widget_enabled(&driver, "modal.ok")?);
+    let preview_lbl = driver.frame_meta().find_by_widget_id("edit.transform.extract.preview").ok_or("missing preview")?.label.clone();
+    assert!(preview_lbl.contains("XY") && preview_lbl.contains("10 rows"), "unexpected preview: {preview_lbl}");
     driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().last_intent_error, None);
 
-    let ext_rs = driver.state().app.document().result_sheets.last().ok_or("missing Extract rs")?;
+    let ext_rs = driver.state().app.document().result_sheets.last().ok_or("missing Extract rs")?.clone();
     assert_eq!(ext_rs.analysis.selected_data_sets, vec![1, 2]);
     let TableArchetype::Xy(xy_out) = &ext_rs.analyzable_data.as_ref().ok_or("extracted table")?.archetype else {
         return Err("expected XY".into());
     };
     assert_eq!((xy_out.x_title.as_str(), xy_out.data_sets.len(), xy_out.data_sets[0].title.as_str()), ("Dose", 1, "Response"));
+
+    // Reopen existing Extract & Rearrange result via Edit Parameters and verify roles restore.
+    select_sheet_and_settle(&mut driver, ext_rs.id.as_str())?;
+    driver.state_mut().intents.push_ui("ui.editParams.open", json!({ "sheet_id": ext_rs.id.as_str() }));
+    let _ = crate::common::commit_shell_intents(&mut driver);
+    assert_eq!(driver.state().views.transform_modals.extract_roles.x, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Dose"))));
+    assert_eq!(driver.state().views.transform_modals.extract_roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
+    driver.click_widget_id("edit.tab.data_arrangement")?;
+    assert!(has_widget(&driver, "edit.transform.extract.role.x") && has_widget(&driver, "edit.transform.extract.preview"));
+    driver.click_widget_id("modal.cancel")?;
     Ok(())
 }
 
@@ -3960,7 +3979,17 @@ fn r13_2_format_graph_opacity_overlays_single_undo_survival_row_titles_and_spagh
     open_menu_dialog(&mut drv, "ui.view.rowTitles.toggle", json!({}))?;
     assert_eq!(drv.state().app.grid.row_titles_collapsed_override, Some(true));
     assert!(drv.state().views.column_grid.row_titles_collapsed);
-    assert!(drv.frame_meta().find_by_widget_id("grid.row_titles.toggle").is_some());
+    assert!(drv.frame_meta().find_by_widget_id("grid.row_titles.toggle").is_none());
+    let col_hdr_pos = widget_rect(&drv, "grid.col_title.0")?.center();
+    drv.dispatch_events(vec![
+        egui::Event::PointerMoved(col_hdr_pos),
+        egui::Event::PointerButton { pos: col_hdr_pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerButton { pos: col_hdr_pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE },
+    ]);
+    assert!(drv.frame_meta().find_by_widget_id("grid.col_hdr.toggle_row_titles").is_some());
+    drv.click_widget_id("grid.col_hdr.toggle_row_titles")?;
+    assert_eq!(drv.state().app.grid.row_titles_collapsed_override, Some(false));
+    assert!(!drv.state().views.column_grid.row_titles_collapsed);
 
     // 5. Spaghetti trajectory hover HUD (`Rep N`).
     run_cmd(
@@ -4434,5 +4463,35 @@ fn cb121_export_figure_seeds_aspect_ratio_and_locks_width_height_and_presets() -
     assert!(!driver.state().app.canvas_dialogs.export_figure.lock_aspect_ratio);
     driver.state_mut().app.canvas_dialogs.export_figure.set_width_preserving_aspect(1500, 1.5);
     assert_eq!((driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px), (1500, 600));
+    Ok(())
+}
+
+#[test]
+fn extract_from_column_table_can_choose_later_column_as_x() -> TestRes {
+    let (doc, id) = seed_column_doc(
+        "Extract X",
+        "measurements",
+        "Measurements",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Response", &[10.0, 20.0]), ("Dose", &[1.0, 2.0])],
+    )?;
+    let mut driver = make_human_driver(doc);
+    let _ = crate::common::push_and_commit_intent(
+        &mut driver,
+        UiIntent::OpenTransformModal { sheet_id: id, kind: TransformModalKind::ExtractAndRearrange },
+    );
+    driver.click_widget_id("edit.tab.data_arrangement")?;
+    driver.click_widget_id("edit.transform.extract.role.x")?;
+    driver.click_widget_id("edit.transform.extract.role.x.opt.1")?;
+    driver.click_widget_id("modal.ok")?;
+    assert_eq!(driver.state().last_intent_error, None);
+    let result = driver.state().app.document().result_sheets.last().ok_or("missing extraction result")?;
+    let TableArchetype::Xy(xy) = &result.analyzable_data.as_ref().ok_or("missing analyzed data")?.archetype else {
+        return Err("expected XY data".into());
+    };
+    assert_eq!(xy.x_title, "Dose");
+    assert_eq!(xy.x_value_at(1), Some(2.0));
+    assert_eq!(xy.data_sets[0].title, "Response");
+    assert_eq!(xy.data_sets[0].cells[1][0].active_number(), Some(20.0));
     Ok(())
 }

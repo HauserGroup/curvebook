@@ -87,6 +87,16 @@ impl ScientificPaletteTokens {
     }
 }
 
+/// Two-layer elevation shadow pair cast in the same direction (`docs/design-language.md` V3.3).
+///
+/// Consists of a sharp key shadow defining the card edge (`offset [0, 1]`, `blur 2`) and a
+/// softer ambient shadow suggesting distance (`blur 4`, `8`, `16`, or `32`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ElevationSpec {
+    pub key: egui::epaint::Shadow,
+    pub ambient: egui::epaint::Shadow,
+}
+
 /// Complete WCAG 2.2 AA/AAA seed-derived theme, semantic status, provenance, and geometry tokens for the `egui` shell.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tokens {
@@ -97,6 +107,13 @@ pub struct Tokens {
     /// Whether the OS reduced-motion preference is active (`docs/design-language.md` V9.2).
     pub reduced_motion: bool,
     pub metrics: LayoutMetrics,
+    pub surface_backdrop: Color32,
+    pub surface_card: Color32,
+    pub card_edge: Color32,
+    pub elevation_card: ElevationSpec,
+    pub elevation_strip: ElevationSpec,
+    pub elevation_float: ElevationSpec,
+    pub elevation_modal: ElevationSpec,
     pub app_bar: Color32,
     pub panel_bg: Color32,
     pub surface_recessed: Color32,
@@ -172,6 +189,22 @@ impl Tokens {
         let canonical_locale = i18n::normalize_locale(locale);
         let p = DerivedUiPalette::for_mode(spec.mode);
         let border = rgba8_to_color32(spec.border);
+        let mk_shadow = |offset_y: i8, blur: u8, alpha: u8| egui::epaint::Shadow {
+            offset: [0, offset_y],
+            blur,
+            spread: 0,
+            color: rgba8_to_color32(p.scrim.with_alpha(alpha)),
+        };
+        let mk_elevation = |amb_y: i8, amb_blur: u8, key_alpha: u8, amb_alpha: u8| ElevationSpec {
+            key: mk_shadow(1, 2, key_alpha),
+            ambient: mk_shadow(amb_y, amb_blur, amb_alpha),
+        };
+        // V3.3: key opacity <= 14% (35/255) and ambient opacity <= 10% (25/255) across modes.
+        let (elevation_card, elevation_strip, elevation_float, elevation_modal) = if dark {
+            (mk_elevation(2, 4, 24, 15), mk_elevation(4, 8, 26, 18), mk_elevation(6, 16, 30, 21), mk_elevation(12, 32, 34, 24))
+        } else {
+            (mk_elevation(2, 4, 22, 14), mk_elevation(4, 8, 24, 16), mk_elevation(6, 16, 28, 20), mk_elevation(12, 32, 34, 24))
+        };
 
         Self {
             mode: spec.mode,
@@ -180,6 +213,13 @@ impl Tokens {
             ui_scale,
             reduced_motion: curvebook_platform::os_reduced_motion(),
             metrics: LayoutMetrics::CANONICAL,
+            surface_backdrop: rgba8_to_color32(spec.panel_bg),
+            surface_card: rgba8_to_color32(spec.surface_bg),
+            card_edge: rgba8_to_color32(p.card_edge),
+            elevation_card,
+            elevation_strip,
+            elevation_float,
+            elevation_modal,
             app_bar: rgba8_to_color32(p.app_bar),
             panel_bg: rgba8_to_color32(spec.panel_bg),
             surface_recessed: rgba8_to_color32(p.surface_recessed),
@@ -234,58 +274,74 @@ impl Tokens {
         ctx.data(|d| d.get_temp::<Self>(egui::Id::NULL)).unwrap_or_default()
     }
 
-    /// Build [`egui::Visuals`] aligned with these WCAG 2.2 AA/AAA theme and stroke tokens.
+    /// Whether glyph hinting should be enabled on the given host platform (`V5.8`).
+    ///
+    /// Off on macOS (to match CoreText rendering), on on Windows and Linux.
     #[must_use]
-    pub fn to_visuals(&self) -> Visuals {
+    pub const fn platform_font_hinting_for(is_macos: bool) -> bool {
+        !is_macos
+    }
+
+    /// Build [`egui::Visuals`] for the given platform (`is_macos`) aligned with these WCAG 2.2 AA/AAA
+    /// theme, stroke, and text-hinting tokens (`V5.8`).
+    #[must_use]
+    pub fn to_visuals_for_platform(&self, is_macos: bool) -> Visuals {
         let mut visuals = if self.dark { Visuals::dark() } else { Visuals::light() };
+        visuals.text_options.font_hinting = Self::platform_font_hinting_for(is_macos);
         let thin = self.metrics.stroke_thin_pt;
         let focus = self.metrics.stroke_focus_pt;
+        let high_contrast = matches!(self.mode, UiThemeMode::HighContrast);
         visuals.dark_mode = self.dark;
         visuals.override_text_color = Some(self.text_primary);
         visuals.weak_text_color = Some(self.text_muted);
-        visuals.panel_fill = self.panel_bg;
-        visuals.window_fill = self.surface_bg;
+        visuals.panel_fill = self.surface_backdrop;
+        visuals.window_fill = self.surface_card;
         visuals.extreme_bg_color = self.input_bg;
         visuals.faint_bg_color = self.header_bg;
-        visuals.window_stroke = Stroke::new(thin, self.border);
+        visuals.window_stroke = Stroke::new(thin, if high_contrast { self.border } else { self.card_edge });
         visuals.window_corner_radius = CornerRadius::same(self.metrics.radius_lg);
-        visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 3], blur: 10, spread: 0, color: self.scrim.linear_multiply(0.18) };
+        visuals.popup_shadow = self.elevation_float.ambient;
         visuals.selection.bg_fill = self.active_bg;
         visuals.selection.stroke = Stroke::new(focus, self.focus_ring);
         let md_radius = CornerRadius::same(self.metrics.radius_md);
         visuals.widgets.noninteractive.corner_radius = md_radius;
-        visuals.widgets.noninteractive.bg_fill = self.panel_bg;
-        visuals.widgets.noninteractive.weak_bg_fill = self.panel_bg;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(thin, self.border);
+        visuals.widgets.noninteractive.bg_fill = self.surface_backdrop;
+        visuals.widgets.noninteractive.weak_bg_fill = self.surface_backdrop;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(thin, if high_contrast { self.border } else { self.divider });
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(thin, self.text_primary);
         visuals.widgets.inactive.corner_radius = md_radius;
-        visuals.widgets.inactive.bg_fill = self.button_bg;
-        visuals.widgets.inactive.weak_bg_fill = self.button_bg;
-        // Resting and hover outlines here reach only editable inputs in `Light`/`Dark`: text
-        // buttons override them through `widgets::text_button` (V6.3). `HighContrast` keeps the
-        // structural button, hover, and pressed boundaries (V2.10).
-        let high_contrast = matches!(self.mode, crate::theme::UiThemeMode::HighContrast);
-        visuals.widgets.inactive.bg_stroke = Stroke::new(thin, if high_contrast { self.button_border } else { self.input_border });
+        // V3.6 / V6.3: in `Light` and `Dark`, inactive widgets carry no resting fill or border;
+        // editable inputs explicitly opt into `input_border` via `ui_kit::input_border_scope`.
+        // `HighContrast` preserves every structural boundary (V2.10).
+        visuals.widgets.inactive.bg_fill = if high_contrast { self.button_bg } else { Color32::TRANSPARENT };
+        visuals.widgets.inactive.weak_bg_fill = if high_contrast { self.button_bg } else { Color32::TRANSPARENT };
+        visuals.widgets.inactive.bg_stroke = if high_contrast { Stroke::new(thin, self.button_border) } else { Stroke::NONE };
         visuals.widgets.inactive.fg_stroke = Stroke::new(thin, self.text_primary);
         visuals.widgets.hovered.corner_radius = md_radius;
         visuals.widgets.hovered.bg_fill = self.hover_bg;
         visuals.widgets.hovered.weak_bg_fill = self.hover_bg;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(thin, if high_contrast { self.hover_border } else { self.input_border });
+        visuals.widgets.hovered.bg_stroke = if high_contrast { Stroke::new(thin, self.hover_border) } else { Stroke::NONE };
         visuals.widgets.hovered.fg_stroke = Stroke::new(thin, self.text_strong);
         visuals.widgets.active.corner_radius = md_radius;
         visuals.widgets.active.bg_fill = self.active_bg;
         visuals.widgets.active.weak_bg_fill = self.active_bg;
-        visuals.widgets.active.bg_stroke = Stroke::new(thin, if high_contrast { self.accent } else { self.input_border });
+        visuals.widgets.active.bg_stroke = if high_contrast { Stroke::new(thin, self.accent) } else { Stroke::NONE };
         visuals.widgets.active.fg_stroke = Stroke::new(thin, self.text_strong);
         visuals.widgets.open.corner_radius = md_radius;
         visuals.widgets.open.bg_fill = self.hover_bg;
         visuals.widgets.open.weak_bg_fill = self.hover_bg;
-        visuals.widgets.open.bg_stroke = Stroke::new(thin, self.border);
+        visuals.widgets.open.bg_stroke = if high_contrast { Stroke::new(thin, self.border) } else { Stroke::NONE };
         visuals.widgets.open.fg_stroke = Stroke::new(thin, self.text_strong);
         // Solid, high-contrast caret: avoids waking the GPU/CPU at 2 Hz forever when dialogs
         // auto-focus a search box or an inline grid editor stays open idle.
         visuals.text_cursor.blink = false;
         visuals
+    }
+
+    /// Build [`egui::Visuals`] aligned with these WCAG 2.2 AA/AAA theme and stroke tokens.
+    #[must_use]
+    pub fn to_visuals(&self) -> Visuals {
+        self.to_visuals_for_platform(cfg!(target_os = "macos"))
     }
 
     /// Override the reduced-motion flag (primarily for tests and explicit host overrides, `V9.2`).
@@ -301,7 +357,31 @@ impl Tokens {
         if self.reduced_motion { 0.0 } else { self.metrics.max_motion_sec }
     }
 
-    /// Apply theme visuals, canonical typography sizes, motion cap (`<= 150 ms`, or `0.0` under OS reduced motion `V9.2`), and non-overlapping scrollbar metrics to `style`.
+    /// Platform-native thin scrollbar specification (`V4.9`).
+    ///
+    /// On macOS, scrollbars are thin overlay bars shown while scrolling or hovering; on Windows
+    /// and Linux, they are thin and always visible. Uses `foreground_color = true` so scrollbars
+    /// remain legible while `visuals.widgets.inactive.bg_fill` is transparent (V3.6).
+    #[must_use]
+    pub fn platform_scroll_style_for(&self, is_macos: bool) -> egui::style::ScrollStyle {
+        let mut scroll = if is_macos { egui::style::ScrollStyle::floating() } else { egui::style::ScrollStyle::solid() };
+        scroll.floating = is_macos;
+        scroll.bar_width = self.metrics.scroll_bar_thickness;
+        scroll.bar_inner_margin = 2.0;
+        scroll.bar_outer_margin = 2.0;
+        // egui uses the full bar width for hit testing, even when the floating bar is thin.
+        scroll.floating_allocated_width = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
+        scroll.foreground_color = true;
+        scroll
+    }
+
+    /// Platform-native thin scrollbar specification for the current target OS (`V4.9`).
+    #[must_use]
+    pub fn platform_scroll_style(&self) -> egui::style::ScrollStyle {
+        self.platform_scroll_style_for(cfg!(target_os = "macos"))
+    }
+
+    /// Apply theme visuals, canonical typography sizes, motion cap (`<= 150 ms`, or `0.0` under OS reduced motion `V9.2`), and platform scrollbar metrics (`V4.9`) to `style`.
     pub fn configure_style(&self, style: &mut egui::Style) {
         style.visuals = self.to_visuals();
         style.text_styles.insert(TextStyle::Body, FontId::proportional(self.metrics.font_ui_body_pt));
@@ -311,12 +391,9 @@ impl Tokens {
         style.text_styles.insert(TextStyle::Heading, FontId::proportional(self.metrics.font_ui_title_pt));
         style.animation_time = if self.reduced_motion { 0.0 } else { style.animation_time.min(self.metrics.max_motion_sec) };
 
-        style.spacing.scroll.floating = false;
-        style.spacing.scroll.bar_width = self.metrics.scroll_bar_thickness;
-        style.spacing.scroll.bar_inner_margin = 2.0;
-        style.spacing.scroll.bar_outer_margin = 2.0;
+        style.spacing.scroll = self.platform_scroll_style();
         style.spacing.interact_size.y = self.metrics.min_hit_target_pt;
-        style.spacing.tooltip_width = 320.0;
+        style.spacing.tooltip_width = 280.0;
         style.interaction.tooltip_delay = 0.45;
     }
 
@@ -452,7 +529,7 @@ impl Tokens {
             }
         }
         // Text buttons are identified by their label, so `Light` and `Dark` draw no button or
-        // hover boundary (`widgets::control_stroke`); `HighContrast` draws both and must keep them
+        // hover boundary (`ui_kit::control_stroke`); `HighContrast` draws both and must keep them
         // at `>= 3:1` (V2.9, V2.10).
         let structural_pairs = [
             ("button_border on panel_bg", self.button_border, self.panel_bg),
@@ -499,16 +576,17 @@ mod tests {
             let tokens = Tokens::for_mode(mode);
             assert!(tokens.meets_wcag_aa(), "WCAG 2.1 AA failed for {mode:?}");
             let visuals = tokens.to_visuals();
-            assert_eq!(visuals.widgets.inactive.weak_bg_fill, tokens.button_bg, "weak_bg_fill must match button_bg for {mode:?}");
+            let expected_inactive_fill = if matches!(mode, UiThemeMode::HighContrast) { tokens.button_bg } else { egui::Color32::TRANSPARENT };
+            assert_eq!(visuals.widgets.inactive.weak_bg_fill, expected_inactive_fill, "weak_bg_fill mismatch for {mode:?}");
             assert_eq!(visuals.widgets.hovered.weak_bg_fill, tokens.hover_bg);
             assert_eq!(visuals.widgets.active.weak_bg_fill, tokens.active_bg);
             assert_eq!(visuals.widgets.open.weak_bg_fill, tokens.hover_bg);
         }
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height(), 66.0);
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(true), 38.0);
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(false), 66.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height(), 96.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(true), 106.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(false), 96.0);
         assert_eq!(LayoutMetrics::CANONICAL.status_bar_height(), 26.0);
-        assert_eq!(LayoutMetrics::CANONICAL.grid_header_total_height(), 72.0);
+        assert_eq!(LayoutMetrics::CANONICAL.grid_header_total_height(), 48.0);
         assert_eq!(ScientificPaletteTokens::okabe_ito_series().len(), 8);
         assert_eq!(ScientificPaletteTokens::viridis_stops().len(), 17);
         assert_eq!(ScientificPaletteTokens::cividis_stops().len(), 17);
@@ -565,7 +643,7 @@ mod tests {
         let mut style = egui::Style::default();
         t.configure_style(&mut style);
         assert!((style.interaction.tooltip_delay - 0.45).abs() <= f32::EPSILON);
-        assert!((style.spacing.tooltip_width - 320.0).abs() <= f32::EPSILON);
+        assert!((style.spacing.tooltip_width - 280.0).abs() <= f32::EPSILON);
         assert!(style.visuals.popup_shadow.color.a() > 0);
     }
 
@@ -585,5 +663,71 @@ mod tests {
             "V9.1: non-reduced motion must cap animation_time at max_motion_sec"
         );
         assert!((normal.effective_motion_sec() - normal.metrics.max_motion_sec).abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn v3_6_to_visuals_has_transparent_inactive_fills_and_preserves_hc_borders() {
+        for mode in [UiThemeMode::Light, UiThemeMode::Dark] {
+            let t = Tokens::for_mode(mode);
+            let v = t.to_visuals();
+            assert_eq!(v.widgets.inactive.bg_fill, egui::Color32::TRANSPARENT, "{mode:?} inactive.bg_fill");
+            assert_eq!(v.widgets.inactive.weak_bg_fill, egui::Color32::TRANSPARENT, "{mode:?} inactive.weak_bg_fill");
+            assert_eq!(v.widgets.inactive.bg_stroke, egui::Stroke::NONE, "{mode:?} inactive.bg_stroke");
+            assert_eq!(v.widgets.hovered.bg_stroke, egui::Stroke::NONE, "{mode:?} hovered.bg_stroke");
+            assert_eq!(v.widgets.active.bg_stroke, egui::Stroke::NONE, "{mode:?} active.bg_stroke");
+        }
+        let hc = Tokens::for_mode(UiThemeMode::HighContrast);
+        let v_hc = hc.to_visuals();
+        assert_eq!(v_hc.widgets.inactive.bg_fill, hc.button_bg);
+        assert_eq!(v_hc.widgets.inactive.weak_bg_fill, hc.button_bg);
+        assert_eq!(v_hc.widgets.inactive.bg_stroke, egui::Stroke::new(hc.metrics.stroke_thin_pt, hc.button_border));
+        assert_eq!(v_hc.widgets.hovered.bg_stroke, egui::Stroke::new(hc.metrics.stroke_thin_pt, hc.hover_border));
+        assert_eq!(v_hc.widgets.active.bg_stroke, egui::Stroke::new(hc.metrics.stroke_thin_pt, hc.accent));
+    }
+
+    #[test]
+    fn v3_3_elevation_tokens_define_two_layers_within_opacity_limits() {
+        for mode in UiThemeMode::ALL {
+            let t = Tokens::for_mode(mode);
+            let levels = [
+                ("elevation_card", t.elevation_card, 4u8),
+                ("elevation_strip", t.elevation_strip, 8u8),
+                ("elevation_float", t.elevation_float, 16u8),
+                ("elevation_modal", t.elevation_modal, 32u8),
+            ];
+            for (name, spec, expected_amb_blur) in levels {
+                assert_eq!(spec.key.offset, [0, 1], "{mode:?} {name}.key.offset");
+                assert_eq!(spec.key.blur, 2, "{mode:?} {name}.key.blur");
+                assert_eq!(spec.ambient.blur, expected_amb_blur, "{mode:?} {name}.ambient.blur");
+                assert!(spec.key.color.a() > 0 && spec.key.color.a() <= 36, "{mode:?} {name}.key alpha out of 0..=14% range");
+                assert!(spec.ambient.color.a() > 0 && spec.ambient.color.a() <= 26, "{mode:?} {name}.ambient alpha out of 0..=10% range");
+            }
+        }
+    }
+
+    #[test]
+    fn v4_9_platform_scroll_style_matches_macos_and_desktop() {
+        let t = Tokens::for_mode(UiThemeMode::Light);
+        let mac = t.platform_scroll_style_for(true);
+        assert!(mac.floating);
+        assert!(mac.foreground_color);
+        assert_eq!(mac.bar_width, t.metrics.scroll_bar_thickness);
+        assert_eq!(mac.allocated_width(), mac.bar_width + mac.bar_inner_margin + mac.bar_outer_margin);
+
+        let desktop = t.platform_scroll_style_for(false);
+        assert!(!desktop.floating);
+        assert!(desktop.foreground_color);
+        assert_eq!(desktop.bar_width, t.metrics.scroll_bar_thickness);
+    }
+
+    #[test]
+    fn v5_8_font_hinting_is_off_on_macos_and_on_elsewhere() {
+        assert!(!Tokens::platform_font_hinting_for(true));
+        assert!(Tokens::platform_font_hinting_for(false));
+        for mode in UiThemeMode::ALL {
+            let t = Tokens::for_mode(mode);
+            assert!(!t.to_visuals_for_platform(true).text_options.font_hinting, "macOS hinting must be off for {mode:?}");
+            assert!(t.to_visuals_for_platform(false).text_options.font_hinting, "Windows/Linux hinting must be on for {mode:?}");
+        }
     }
 }

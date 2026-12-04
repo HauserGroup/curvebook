@@ -2,7 +2,7 @@
 
 use curvebook_doc::{PValueStackMethod, ProjectDocument, SheetId, TableArchetype, VariableRole};
 use curvebook_math::SafeClamp;
-use egui::{Context, Id, Key, Modifiers, TextEdit, Ui, Vec2};
+use egui::{Context, Id, Key, Modifiers, Ui, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -88,10 +88,14 @@ pub fn render_analyze_sheet_modal(
                 let clear_w = 74.0;
                 let edit_w = (row.ui.available_width() - clear_w - tokens.metrics.space_md).max(120.0);
                 let search_id = Id::unique("analyze.search.input");
-                let search_resp = row.ui.add_sized(
-                    Vec2::new(edit_w, tokens.metrics.min_hit_target_pt),
-                    TextEdit::singleline(&mut state.analyze_query_draft).id(search_id).hint_text(tr(locale, "analyze.search.placeholder")),
-                );
+                let search_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+                    ui.add_sized(
+                        Vec2::new(edit_w, tokens.metrics.min_hit_target_pt),
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.analyze_query_draft)
+                            .id(search_id)
+                            .hint_text(tr(locale, "analyze.search.placeholder")),
+                    )
+                });
                 if state.analyze_focus_requested {
                     search_resp.request_focus();
                     if !ctx.will_discard() {

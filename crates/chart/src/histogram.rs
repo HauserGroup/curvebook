@@ -19,7 +19,8 @@ use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
 };
 use crate::xy::{
-    LegendItem, SegmentedAxis, format_point_value, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, stroke_with_dash,
+    LegendItem, SegmentedAxis, configure_plot_rect_for_y_ticks, estimate_y_preview_span, format_point_value, preview_y_ticks_for_axis,
+    primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, stroke_with_dash,
 };
 
 #[derive(Debug, Clone)]
@@ -401,25 +402,15 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
         None
     };
 
-    crate::xy::configure_plot_rect_with_legend(graph, scene, false, 0.0, legend_reserve, None);
-    let r = scene.plot_rect_pt;
-
     let Some(data) = hist_opt else {
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_reserve, None, &[]);
+        let r = scene.plot_rect_pt;
         let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, r.x, r.right(), (0.0, 1.0));
         let y_axis = SegmentedAxis::build_exact(&graph.spec.y_axis, r.bottom(), r.y, (0.0, 1.0));
         render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, None, None);
         render_legend_and_annotations(scene, graph, doc, &[])?;
         return Ok(());
     };
-
-    let (e_first, e_last) = match (data.edges.first().copied(), data.edges.last().copied()) {
-        (Some(lo), Some(hi)) if hi > lo => (lo, hi),
-        _ => (0.0, 1.0),
-    };
-    let span = e_last - e_first;
-    let safe_bw = if data.bin_width.is_finite() && data.bin_width > 0.0 { data.bin_width } else { span * 0.02 };
-    let x_pad = 0.15 * safe_bw.clamp_or_lo(span * 0.02, span.max(1e-12) * 2.0);
-    let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, r.x, r.right(), (e_first - x_pad, e_last + x_pad));
 
     let mut y_samples = vec![0.0_f64];
     for s in &data.series {
@@ -436,6 +427,20 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
             }
         }
     }
+    let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
+    let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_samples, true, 0.08);
+    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis);
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_reserve, None, &y_preview_ticks);
+    let r = scene.plot_rect_pt;
+
+    let (e_first, e_last) = match (data.edges.first().copied(), data.edges.last().copied()) {
+        (Some(lo), Some(hi)) if hi > lo => (lo, hi),
+        _ => (0.0, 1.0),
+    };
+    let span = e_last - e_first;
+    let safe_bw = if data.bin_width.is_finite() && data.bin_width > 0.0 { data.bin_width } else { span * 0.02 };
+    let x_pad = 0.15 * safe_bw.clamp_or_lo(span * 0.02, span.max(1e-12) * 2.0);
+    let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, r.x, r.right(), (e_first - x_pad, e_last + x_pad));
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_samples, true, 0.08);
     let (_, y_zero_pt, _) = y_axis.map_clamped_to_nearest(0.0);
 

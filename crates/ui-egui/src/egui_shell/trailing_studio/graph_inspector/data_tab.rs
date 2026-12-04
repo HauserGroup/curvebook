@@ -32,7 +32,7 @@ use super::{GraphInspectorPopup, advanced_mv_heatmap, push_per_series_patches, p
 
 const COMMON_PALETTES: [PaletteId; 4] = [PaletteId::OkabeIto, PaletteId::PaulTolBright, PaletteId::PaulTolMuted, PaletteId::MonochromePrint];
 
-fn common_palette_label(locale: &str, pal: PaletteId) -> &'static str {
+pub(in crate::egui_shell) fn common_palette_label(locale: &str, pal: PaletteId) -> &'static str {
     match pal {
         PaletteId::OkabeIto => "Okabe-Ito",
         PaletteId::PaulTolBright => "Tol Bright",
@@ -750,7 +750,7 @@ fn render_series_selector(
     });
 }
 
-fn apply_palette_intent(gs: &GraphSheet, pal: PaletteId, intents: &mut PendingUiIntents) {
+pub(in crate::egui_shell) fn apply_palette_intent(gs: &GraphSheet, pal: PaletteId, intents: &mut PendingUiIntents) {
     let mut spec_patch = Map::new();
     spec_patch.insert(String::from("palette"), json!(pal));
     if !gs.spec.series.is_empty() {

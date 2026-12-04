@@ -1,0 +1,68 @@
+# Test the search.curvebook.org loader and Worker (R12.18). Reusable only: ci.yml calls it when a
+# change touches search inputs (and the required gate waits for it), and search-deploy.yml calls it
+# before every deploy. See site/search-worker/README.md.
+name: Search
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test (empty means the caller's commit).
+        type: string
+        default: ''
+      upload-bundle:
+        description: Upload the built Worker bundle as the `search-bundle` artifact.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CI: 'true'
+  CARGO_INCREMENTAL: '0'
+  CARGO_NET_RETRY: '5'
+
+jobs:
+  test:
+    name: Search loader and Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        with:
+          install-gui-libs: 'false'
+          install-deny: 'true'
+      - name: Check the loader
+        working-directory: site/search-worker/loader
+        run: |
+          set -euo pipefail
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo deny --config ../deny.toml check
+      - name: Build and stage the site
+        run: |
+          set -euo pipefail
+          cargo run --locked -p xtask --features docs-site -- docs-site --build-manual target/docs-manual --check
+          cargo run --locked -p xtask --features docs-site -- pages-stage --manual-dir target/docs-manual target/site-stage
+      - name: Build the search bundle
+        run: |
+          set -euo pipefail
+          node --version
+          cargo run --locked --manifest-path site/search-worker/loader/Cargo.toml -- target/site-stage site/search-worker/out
+          node site/search-worker/worker/build-index.mjs site/search-worker/out
+      - name: Test the Worker against the bundle
+        run: node --test site/search-worker/worker/test/*.test.mjs
+      - name: Upload the bundle
+        if: inputs.upload-bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: search-bundle
+          path: site/search-worker/out/bundle/
+          if-no-files-found: error
+          retention-days: 7

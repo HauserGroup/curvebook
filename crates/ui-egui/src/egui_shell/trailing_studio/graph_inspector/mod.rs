@@ -318,6 +318,8 @@ pub(super) fn set_series_primary_color(series: &mut SeriesSpec, color: Rgba8) {
     }
 }
 
+pub(in crate::egui_shell) use data_tab::{apply_palette_intent, common_palette_label};
+
 pub(super) fn push_series_patch(gs: &GraphSheet, sel_idx: usize, apply_all: bool, mut fields: Map<String, Value>, intents: &mut PendingUiIntents) {
     fields.insert(String::from("sheet_id"), json!(gs.id.as_str()));
     if apply_all {

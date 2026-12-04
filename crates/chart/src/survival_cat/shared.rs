@@ -4,11 +4,12 @@ use curvebook_math::SafeClamp;
 use std::f64::consts::PI;
 
 use curvebook_doc::{
-    DataSheet, GraphAnnotation, GraphSheet, GraphSpec, ProjectDocument, ResultCell, ResultStatus, ResultTab, SheetId, TableArchetype, TickLabelFormat,
+    DataSheet, FramePreset, GraphAnnotation, GraphSheet, GraphSpec, ProjectDocument, ResultCell, ResultStatus, ResultTab, SheetId, TableArchetype,
+    TickLabelFormat,
 };
 use curvebook_math::AxisScale;
 use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerStyle, Rgba8};
-use curvebook_text::{LocaleNumberPolicy, RichText, TextMetricsPt, format_axis_tick, measure_text_pt, parse_markup};
+use curvebook_text::{LocaleNumberPolicy, RichText, TextMetricsPt, format_axis_tick, measure_text_pt, metrics::split_rich_text_lines, parse_markup};
 
 use crate::scales::{LegendEntry as ScaledLegendEntry, format_tick_markup, sanitize_linear_range};
 use crate::scene::{
@@ -119,12 +120,73 @@ pub(crate) fn text_metrics(text: &str, font_size_pt: f64) -> TextMetricsPt {
     measure_text_pt(&rich, font_size_pt)
 }
 
-/// Adjust `scene.plot_rect_pt` dynamically from formatted Y tick label widths and chrome budgets.
+pub(crate) fn y_tick_left_extent_pt(rich: &RichText, font_size_pt: f64, rotation_deg: f64) -> f64 {
+    let lines = split_rich_text_lines(rich);
+    let line_step = font_size_pt * 1.20;
+    let rad = if rotation_deg.is_finite() { rotation_deg.to_radians() } else { 0.0 };
+    let (sin_a, cos_a) = rad.sin_cos();
+    let mut min_dx = 0.0_f64;
+    for (line_idx, line) in lines.iter().enumerate() {
+        if line.plain_text().trim().is_empty() {
+            continue;
+        }
+        let m = measure_text_pt(line, font_size_pt);
+        let baseline_y = (line_idx as f64) * line_step;
+        for lx in [-m.width_pt, 0.0] {
+            for ly in [baseline_y - m.ascent_pt, baseline_y + m.descent_pt] {
+                let wx = lx * cos_a - ly * sin_a;
+                min_dx = min_dx.min(wx);
+            }
+        }
+    }
+    (-min_dx).max(0.0)
+}
+
+pub(crate) fn y_title_horizontal_extents_pt(rich: &RichText, font_size_pt: f64) -> (f64, f64) {
+    let lines = split_rich_text_lines(rich);
+    let line_step = font_size_pt * 1.20;
+    let mut min_ly = 0.0_f64;
+    let mut max_ly = 0.0_f64;
+    for (line_idx, line) in lines.iter().enumerate() {
+        if line.plain_text().trim().is_empty() {
+            continue;
+        }
+        let m = measure_text_pt(line, font_size_pt);
+        let baseline_y = (line_idx as f64) * line_step;
+        min_ly = min_ly.min(baseline_y - m.ascent_pt);
+        max_ly = max_ly.max(baseline_y + m.descent_pt);
+    }
+    ((-min_ly).max(0.0), max_ly.max(0.0))
+}
+
+/// Adjust `scene.plot_rect_pt` dynamically from formatted Y tick label widths, Y axis title extent, and chrome budgets.
 pub(crate) fn update_plot_rect_for_labels(scene: &mut ChartScene, spec: &GraphSpec, y_ticks: &[(f64, String)], cfg: PlotMarginConfig) -> f64 {
-    let max_y_w =
-        if cfg.suppress_y_axis_labels { 0.0 } else { y_ticks.iter().map(|(_, lbl)| text_metrics(lbl, 8.5).width_pt).fold(0.0_f64, f64::max) };
-    let y_title_space = if !cfg.suppress_y_axis_labels && !spec.y_axis.title.trim().is_empty() { 15.0 } else { 0.0 };
-    let left_base = if cfg.suppress_y_axis_labels { 20.0 } else { (max_y_w + y_title_space + 16.0).max(38.0) };
+    let measure_labels = !cfg.suppress_y_axis_labels && spec.y_axis.show_tick_labels;
+    let max_y_w = if measure_labels {
+        y_ticks
+            .iter()
+            .map(|(_, lbl)| {
+                let rich = if lbl.contains('<') { parse_markup(lbl) } else { RichText::plain(lbl) };
+                y_tick_left_extent_pt(&rich, 8.5, spec.y_axis.tick_angle_deg)
+            })
+            .fold(0.0_f64, f64::max)
+    } else {
+        0.0
+    };
+    let has_y_title = !spec.y_axis.title.trim().is_empty();
+    let spine_offset = if matches!(spec.frame_preset, FramePreset::OffsetRangeTufte) { 4.0 } else { 0.0 };
+    let title_clearance = if !cfg.suppress_y_axis_labels && has_y_title {
+        let title_rich = parse_markup(&spec.y_axis.title);
+        let (title_left_ext, title_right_ext) = y_title_horizontal_extents_pt(&title_rich, 10.0);
+        let title_x = (title_left_ext + 3.0).max(14.0);
+        title_x + title_right_ext + 4.0
+    } else {
+        4.0
+    };
+    let y_title_space = if !cfg.suppress_y_axis_labels && has_y_title { 15.0 } else { 0.0 };
+    let measured_left = title_clearance + spine_offset + 6.5 + max_y_w;
+    let legacy_left = max_y_w + y_title_space + 16.0;
+    let left_base = if cfg.suppress_y_axis_labels { 20.0 } else { measured_left.max(legacy_left).max(38.0) };
     let left = (left_base + cfg.extra_left_pt).min(scene.width_pt * 0.48);
 
     let top = (if spec.title.trim().is_empty() { 20.0 } else { 34.0 } + cfg.extra_top_pt.max(0.0)).min(scene.height_pt * 0.42);

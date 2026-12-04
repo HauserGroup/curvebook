@@ -37,6 +37,16 @@ pub(super) fn studio_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameIn
     studio_chip_with_shortcut(ui, tokens, meta, spec, None)
 }
 
+pub(super) fn studio_chip_with_tooltip_title(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioChipSpec<'_>,
+    tooltip_title: &str,
+) -> bool {
+    studio_chip_inner(ui, tokens, meta, spec, None, Some(tooltip_title))
+}
+
 pub(super) fn studio_chip_with_shortcut(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -44,15 +54,26 @@ pub(super) fn studio_chip_with_shortcut(
     spec: &StudioChipSpec<'_>,
     shortcut: Option<&str>,
 ) -> bool {
+    studio_chip_inner(ui, tokens, meta, spec, shortcut, None)
+}
+
+fn studio_chip_inner(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioChipSpec<'_>,
+    shortcut: Option<&str>,
+    tooltip_title: Option<&str>,
+) -> bool {
     let ak_role = match spec.role {
         "tab" => egui::Role::Tab,
         "text" => egui::Role::Label,
         _ => egui::Role::Button,
     };
     let tip_override = shortcut.map(|sc| {
-        let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(spec.label).with_shortcut(sc);
+        let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(tooltip_title.unwrap_or(spec.label)).with_shortcut(sc);
         if !spec.tooltip.trim().is_empty() {
-            if spec.label.chars().count() <= 2 {
+            if tooltip_title.is_none() && spec.label.chars().count() <= 2 {
                 tip.title = spec.tooltip;
             } else {
                 tip = tip.with_summary(spec.tooltip);
@@ -65,37 +86,32 @@ pub(super) fn studio_chip_with_shortcut(
         }
         tip
     });
-    let (_, clicked) = crate::egui_shell::ui_kit::styled_button_with_tooltip(
+    let role = if spec.selected { crate::egui_shell::ui_kit::ButtonRole::Toggle } else { crate::egui_shell::ui_kit::ButtonRole::Ghost };
+    let (_, clicked) = crate::egui_shell::ui_kit::button(
         ui,
         tokens,
-        meta,
-        crate::egui_shell::ui_kit::StyledButtonSpec {
+        Some(meta),
+        role,
+        crate::egui_shell::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
             role: spec.role,
             a11y_role: ak_role,
-            a11y_selectable: false,
-            label: spec.label,
+            tooltip_title,
             tooltip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
             command_id: spec.command_id,
             width: crate::egui_shell::ui_kit::ButtonWidth::FitText { min_w: 24.0_f32.min(spec.max_w), max_w: spec.max_w.max(24.0), pad_x: 14.0 },
             height: SECTION_BTN_H,
-            font_size: tokens.metrics.font_ui_body_pt,
-            radius: tokens.metrics.radius_md,
             text_align: crate::egui_shell::ui_kit::ButtonTextAlign::Left(7.0),
             break_anywhere: true,
-            primary: false,
             selected: spec.selected,
             enabled: spec.enabled,
-            accent_text_when_selected: false,
             border_override: spec.border_override,
             value: Some(json!({ "selected": spec.selected })),
             disabled_reason: spec.disabled_reason,
-            z_layer: ZLayer::Workspace,
-            skip_offscreen: true,
             clip_interact_to_viewport: true,
-            tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
+            tooltip_override: tip_override,
+            ..crate::egui_shell::ui_kit::ButtonSpec::new(spec.label)
         },
-        tip_override,
     );
     clicked && !(spec.pick_one && spec.selected)
 }
@@ -151,37 +167,33 @@ pub(super) fn studio_sized_button_with_shortcut(
         }
         tip
     });
-    let (_, clicked) = crate::egui_shell::ui_kit::styled_button_with_tooltip(
+    let role = if spec.primary {
+        crate::egui_shell::ui_kit::ButtonRole::Primary
+    } else if spec.selected {
+        crate::egui_shell::ui_kit::ButtonRole::Toggle
+    } else {
+        crate::egui_shell::ui_kit::ButtonRole::Ghost
+    };
+    let (_, clicked) = crate::egui_shell::ui_kit::button(
         ui,
         tokens,
-        meta,
-        crate::egui_shell::ui_kit::StyledButtonSpec {
+        Some(meta),
+        role,
+        crate::egui_shell::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
-            a11y_selectable: false,
-            label: spec.label,
             tooltip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
             command_id: spec.command_id,
             width: crate::egui_shell::ui_kit::ButtonWidth::Fixed(width.max(48.0)),
             height: SECTION_BTN_H,
-            font_size: tokens.metrics.font_ui_body_pt,
-            radius: tokens.metrics.radius_md,
-            text_align: crate::egui_shell::ui_kit::ButtonTextAlign::Center,
             break_anywhere: true,
-            primary: spec.primary,
             selected: spec.selected,
             enabled: spec.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
             value: Some(json!({ "selected": spec.selected })),
             disabled_reason: spec.disabled_reason,
-            z_layer: ZLayer::Workspace,
-            skip_offscreen: true,
             clip_interact_to_viewport: true,
-            tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
+            tooltip_override: tip_override,
+            ..crate::egui_shell::ui_kit::ButtonSpec::new(spec.label)
         },
-        tip_override,
     );
     clicked && !(spec.pick_one && spec.selected)
 }
@@ -198,19 +210,31 @@ pub(super) fn surface_localized_title(locale: &str, surface: StudioContextSurfac
     }
 }
 
-fn render_passive_collapsed_rail_badge(ui: &mut egui::Ui, tokens: &Tokens, glyph: &str) {
-    let font_id = egui::FontId::proportional(tokens.metrics.font_ui_small_pt);
-    let mut job = egui::text::LayoutJob::simple_singleline(glyph.to_owned(), font_id, tokens.text_disabled);
-    job.wrap = egui::text::TextWrapping { max_rows: 1, break_anywhere: true, overflow_character: Some('…'), ..Default::default() };
-    job.wrap.max_width = 12.0;
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let w = (galley.size().x + 14.0).clamp_or_lo(24.0, 26.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, SECTION_BTN_H), Sense::hover());
+fn render_passive_collapsed_rail_badge(ui: &mut egui::Ui, tokens: &Tokens, icon: crate::egui_shell::icons::IconId) {
+    let sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(sz), Sense::hover());
     if ui.is_rect_visible(rect) {
-        ui.painter().rect(rect, 4.0, tokens.panel_bg, Stroke::new(1.0, tokens.divider), StrokeKind::Inside);
-        let tp = Pos2::new(rect.min.x + 7.0, rect.center().y - galley.size().y * 0.5);
-        let painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(4.0, 1.0)));
-        painter.galley(tp, galley, tokens.text_disabled);
+        let stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider)
+        } else {
+            Stroke::NONE
+        };
+        crate::egui_shell::ui_kit::paint_rect_snapped(
+            ui.painter(),
+            rect,
+            egui::CornerRadius::same(tokens.metrics.radius_md),
+            Color32::TRANSPARENT,
+            stroke,
+            StrokeKind::Inside,
+        );
+        crate::egui_shell::icons::paint_icon_at(
+            ui.painter(),
+            rect.center(),
+            crate::egui_shell::icons::ICON_INLINE_PT,
+            icon,
+            crate::egui_shell::icons::IconWeight::Regular,
+            tokens.text_disabled,
+        );
     }
 }
 
@@ -223,30 +247,61 @@ pub(super) fn render_collapsed_rail(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    use crate::egui_shell::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
+    use crate::egui_shell::ui_kit::{InteractiveChromeSpec, TooltipSpec, paint_interactive_chrome, show_tooltip};
+
     let locale = &tokens.locale;
     let expand_sc = super::studio_toggle_shortcut(app);
+    let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+    let disabled_reason = (!enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+
     ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        let expand_resp = studio_chip_with_shortcut(
+        ui.spacing_mut().item_spacing.y = tokens.metrics.space_xs;
+        let expand_icon = if is_rtl_locale(locale) { IconId::CaretDoubleRight } else { IconId::CaretDoubleLeft };
+        let expand_tip = tr(locale, "studio.tip.expand_studio");
+        let (exp_rect, mut exp_resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
+        paint_interactive_chrome(
             ui,
+            exp_rect,
             tokens,
-            meta,
-            &StudioChipSpec {
-                label: if is_rtl_locale(locale) { "»" } else { "«" },
-                tooltip: tr(locale, "studio.tip.expand_studio"),
-                max_w: 26.0,
+            InteractiveChromeSpec {
+                radius: egui::CornerRadius::same(tokens.metrics.radius_md),
+                base_bg: Color32::TRANSPARENT,
+                base_border: None,
+                hovered: exp_resp.hovered(),
                 selected: false,
-                pick_one: false,
+                pressed: exp_resp.is_pointer_button_down_on(),
                 enabled,
-                border_override: None,
+            },
+        );
+        paint_icon_at(
+            ui.painter(),
+            exp_rect.center(),
+            ICON_INLINE_PT,
+            expand_icon,
+            IconWeight::Regular,
+            if enabled { tokens.icon } else { tokens.text_disabled },
+        );
+        exp_resp = show_tooltip(&exp_resp, tokens, TooltipSpec { title: expand_tip, shortcut: expand_sc.as_deref(), summary: None, disabled_reason });
+        let exp_a11y = expand_tip.to_owned();
+        exp_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, exp_a11y.clone()));
+        meta.record_response(
+            ui,
+            &exp_resp,
+            crate::egui_shell::FrameInspectEntryInput {
                 widget_id: "inspector.expand_rail",
                 role: "button",
+                label: expand_tip,
                 command_id: Some("ui.inspector.toggle"),
-                disabled_reason: (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
+                value: Some(json!({ "selected": false })),
+                enabled,
+                disabled_reason,
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
             },
-            expand_sc.as_deref(),
         );
-        if expand_resp && enabled {
+        if exp_resp.clicked() && enabled {
             intents.push(UiIntent::ToggleTrailingCollapsedRail);
         }
 
@@ -265,31 +320,50 @@ pub(super) fn render_collapsed_rail(
             if !enabled {
                 // While a modal dialog scrim covers the workspace, omit behind-backdrop AccessKit `Tab`
                 // nodes so foreground modal scrollbars cannot collide with occluded rail items.
-                render_passive_collapsed_rail_badge(ui, tokens, ctx_surface.rail_glyph());
+                render_passive_collapsed_rail_badge(ui, tokens, ctx_surface.rail_icon());
                 continue;
             }
             let active = ctx_surface == surface;
             let title = surface_localized_title(locale, ctx_surface);
             let wid = format!("inspector.rail.{}", ctx_surface.slug());
-            let r = studio_chip(
+            let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), Sense::click());
+            paint_interactive_chrome(
                 ui,
+                rect,
                 tokens,
-                meta,
-                &StudioChipSpec {
-                    label: ctx_surface.rail_glyph(),
-                    tooltip: title,
-                    max_w: 26.0,
+                InteractiveChromeSpec {
+                    radius: egui::CornerRadius::same(tokens.metrics.radius_md),
+                    base_bg: Color32::TRANSPARENT,
+                    base_border: None,
+                    hovered: resp.hovered(),
                     selected: active,
-                    pick_one: false,
+                    pressed: resp.is_pointer_button_down_on(),
                     enabled,
-                    border_override: active.then_some(tokens.accent),
-                    widget_id: &wid,
-                    role: "tab",
-                    command_id: None,
-                    disabled_reason: None,
                 },
             );
-            if r {
+            let fg = if active { tokens.selected_accent_text() } else { tokens.icon };
+            let weight = if active { IconWeight::Fill } else { IconWeight::Regular };
+            paint_icon_at(ui.painter(), rect.center(), ICON_INLINE_PT, ctx_surface.rail_icon(), weight, fg);
+            resp = show_tooltip(&resp, tokens, TooltipSpec::new(title));
+            let a11y = title.to_owned();
+            resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Tab, true, active, a11y.clone()));
+            meta.record_response(
+                ui,
+                &resp,
+                crate::egui_shell::FrameInspectEntryInput {
+                    widget_id: &wid,
+                    role: "tab",
+                    label: title,
+                    command_id: None,
+                    value: Some(json!({ "selected": active })),
+                    enabled: true,
+                    disabled_reason: None,
+                    z_layer: ZLayer::Workspace,
+                    ellipsized: false,
+                    full_label: None,
+                },
+            );
+            if resp.clicked() {
                 intents.push(UiIntent::ToggleTrailingCollapsedRail);
             }
         }
@@ -455,15 +529,17 @@ pub(super) fn studio_disclosure_button(
     }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), if enabled { Sense::click() } else { Sense::hover() });
     if ui.is_rect_visible(rect) {
+        let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
         let fill = if !enabled {
-            tokens.panel_bg
+            Color32::TRANSPARENT
         } else if resp.hovered() {
             tokens.hover_bg
         } else {
-            tokens.surface_recessed
+            Color32::TRANSPARENT
         };
+        let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.divider) } else { Stroke::NONE };
         let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(rect, r, fill, Stroke::new(m.stroke_thin_pt, tokens.divider), StrokeKind::Inside);
+        crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, r, fill, stroke, StrokeKind::Inside);
 
         let chev_cx = rect.left() + m.space_md;
         let chev_cy = rect.center().y;
@@ -558,17 +634,19 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, h), if spec.enabled { Sense::click() } else { Sense::hover() });
     if ui.is_rect_visible(rect) {
         let fill = if !spec.enabled {
-            tokens.panel_bg
+            Color32::TRANSPARENT
         } else if spec.selected {
             tokens.active_bg
         } else if resp.hovered() {
             tokens.hover_bg
+        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            tokens.surface_card
         } else {
-            tokens.button_bg
+            Color32::TRANSPARENT
         };
-        let stroke = crate::egui_shell::widgets::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
+        let stroke = crate::egui_shell::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
         let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(rect, r, fill, stroke, StrokeKind::Inside);
+        crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, r, fill, stroke, StrokeKind::Inside);
 
         let cy = rect.center().y;
         let dot_ring = Stroke::new(m.stroke_thin_pt, if spec.enabled { tokens.border } else { tokens.divider });
@@ -666,17 +744,19 @@ pub(super) fn studio_palette_card(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut
 
     if ui.is_rect_visible(rect) {
         let fill = if !spec.enabled {
-            tokens.panel_bg
+            Color32::TRANSPARENT
         } else if spec.selected {
             tokens.active_bg
         } else if resp.hovered() {
             tokens.hover_bg
+        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            tokens.surface_card
         } else {
-            tokens.button_bg
+            Color32::TRANSPARENT
         };
-        let stroke = crate::egui_shell::widgets::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
+        let stroke = crate::egui_shell::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
         let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(rect, r, fill, stroke, StrokeKind::Inside);
+        crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, r, fill, stroke, StrokeKind::Inside);
 
         let strip_min = Pos2::new(rect.left() + pad, rect.center().y - strip_h * 0.5);
         for (i, &sw) in spec.swatches.iter().enumerate() {
@@ -902,8 +982,8 @@ pub(super) fn studio_text_input(
         let (_, resp) = ui.allocate_exact_size(Vec2::new(w, min_h), Sense::hover());
         return resp;
     }
-    let edit = egui::TextEdit::singleline(text).id(spec.id).hint_text(spec.hint).desired_width(w).min_size(Vec2::new(w, min_h));
-    let resp = ui.add_enabled(spec.enabled, edit);
+    let edit = crate::egui_shell::ui_kit::singleline_text_edit(text).id(spec.id).hint_text(spec.hint).desired_width(w).min_size(Vec2::new(w, min_h));
+    let resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add_enabled(spec.enabled, edit));
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
         spec.widget_id,

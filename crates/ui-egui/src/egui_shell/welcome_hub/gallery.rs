@@ -6,7 +6,7 @@ use curvebook_doc::{
 };
 use curvebook_format::save_template_bytes;
 use curvebook_math::SafeClamp;
-use egui::{Align, Color32, CornerRadius, FontId, Id, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align, CornerRadius, FontId, Id, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::{Value, json};
 
 use super::{
@@ -1805,36 +1805,18 @@ fn draw_vector_plot_preview(painter: &egui::Painter, rect: Rect, arch: WelcomeAr
 }
 
 fn render_arch_rail_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ArchRailButtonSpec<'_>) -> bool {
+    use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconWeight, paint_icon_at};
     let ArchRailButtonSpec { arch, width, selected, enabled, locale, z_layer } = spec;
     let label_spec = LabelSpec::radio(arch.widget_id(), arch.label(locale), selected, enabled, z_layer);
-    render_glyph_row_button(ui, width, tokens, meta, label_spec, true, |painter, rect, fg| draw_tiny_arch_glyph(painter, rect, arch, fg))
-}
-
-fn draw_tiny_arch_glyph(painter: &egui::Painter, rect: Rect, arch: WelcomeArchetypeChoice, color: Color32) {
-    painter.rect_stroke(rect, CornerRadius::same(1), Stroke::new(1.0, color), StrokeKind::Inside);
-    match arch {
-        WelcomeArchetypeChoice::Xy => {
-            painter.line_segment(
-                [Pos2::new(rect.left() + 2.0, rect.bottom() - 2.0), Pos2::new(rect.right() - 2.0, rect.top() + 2.0)],
-                Stroke::new(1.2, color),
-            );
-        }
-        WelcomeArchetypeChoice::Column | WelcomeArchetypeChoice::Grouped => {
-            painter.vline(rect.left() + 4.0, (rect.top() + 3.0)..=(rect.bottom() - 1.0), Stroke::new(1.4, color));
-            painter.vline(rect.left() + 8.0, (rect.top() + 2.0)..=(rect.bottom() - 1.0), Stroke::new(1.4, color));
-        }
-        WelcomeArchetypeChoice::Survival => {
-            let mid = Pos2::new(rect.center().x, rect.center().y);
-            painter.hline(rect.left()..=mid.x, rect.top() + 3.0, Stroke::new(1.1, color));
-            painter.vline(mid.x, (rect.top() + 3.0)..=(rect.bottom() - 3.0), Stroke::new(1.1, color));
-            painter.hline(mid.x..=rect.right(), rect.bottom() - 3.0, Stroke::new(1.1, color));
-        }
-        WelcomeArchetypeChoice::PartsOfWhole => {
-            painter.circle_stroke(rect.center(), 3.2, Stroke::new(1.1, color));
-        }
-        _ => {
-            painter.hline(rect.x_range(), rect.center().y, Stroke::new(1.0, color));
-            painter.vline(rect.center().x, rect.y_range(), Stroke::new(1.0, color));
-        }
-    }
+    let icon_id = match arch {
+        WelcomeArchetypeChoice::Xy => IconId::ScatterCurve,
+        WelcomeArchetypeChoice::Column | WelcomeArchetypeChoice::Grouped => IconId::BarChart,
+        WelcomeArchetypeChoice::Survival => IconId::SurvivalSteps,
+        WelcomeArchetypeChoice::PartsOfWhole => IconId::ChartDonut,
+        _ => IconId::Table,
+    };
+    let weight = if selected { IconWeight::Fill } else { IconWeight::Regular };
+    render_glyph_row_button(ui, width, tokens, meta, label_spec, true, |painter, rect, fg| {
+        paint_icon_at(painter, rect.center(), ICON_TEXT_PT, icon_id, weight, fg);
+    })
 }

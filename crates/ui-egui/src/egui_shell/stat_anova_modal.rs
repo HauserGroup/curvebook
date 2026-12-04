@@ -26,7 +26,8 @@ use crate::modal_predicates::{
 };
 
 use super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec};
-use super::widgets::{dropdown, paint_icon_button_named};
+use super::ui_kit::{control_stroke, paint_icon_button_named};
+use super::widgets::dropdown;
 use super::{FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens, UiIntent};
 
 /// Five parameter tabs defined for the standardized One-Way ANOVA modal (`gui-layout-spec.md` §8.8).
@@ -342,7 +343,7 @@ pub fn render_one_way_anova_modal(
                         ui.set_max_width(inner_w);
                         ui.set_min_height(inner_h);
                         ui.set_max_height(inner_h);
-                        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+                        super::ui_kit::apply_platform_scroll_style(ui, tokens);
 
                         let mut form = FormCtx::modal(ui, tokens, meta);
                         render_modal_header_and_banner(&mut form, locale, &banner, intents);
@@ -597,7 +598,7 @@ fn render_modal_header_and_banner(form: &mut FormCtx<'_>, locale: &str, banner: 
         });
         let (_rect, resp) = row.ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
         let close_lbl = tr(locale, "btn.cancel");
-        let resp = paint_icon_button_named(row.ui, resp, "close", close_lbl, close_lbl, false);
+        let resp = paint_icon_button_named(row.ui, resp, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
         row.record_visible(&resp, "modal.close", "button", close_lbl, None, None, true, None);
         if resp.clicked() {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
@@ -645,15 +646,17 @@ fn render_modal_tab_strip(
             let (rect, resp) = row.ui.allocate_exact_size(Vec2::new(each_w, tab_h), if enablement.enabled { Sense::click() } else { Sense::hover() });
 
             let bg = if !enablement.enabled {
-                row.tokens.panel_bg
+                Color32::TRANSPARENT
             } else if selected {
                 row.tokens.active_bg
             } else if resp.hovered() {
                 row.tokens.hover_bg
+            } else if matches!(row.tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+                row.tokens.surface_card
             } else {
-                row.tokens.button_bg
+                Color32::TRANSPARENT
             };
-            let stroke = super::widgets::control_stroke(row.tokens, enablement.enabled, selected, resp.hovered());
+            let stroke = control_stroke(row.tokens, enablement.enabled, selected, resp.hovered());
             let fg = if !enablement.enabled {
                 row.tokens.text_disabled
             } else if selected {
@@ -663,7 +666,7 @@ fn render_modal_tab_strip(
             };
 
             let radius = CornerRadius::same(row.tokens.metrics.radius_md);
-            row.ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
+            super::ui_kit::paint_rect_snapped(row.ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
 
             let display_prefix = if enablement.enabled { "" } else { "🔒 " };
             let text_max_w = (rect.width() - 8.0).max(16.0);
@@ -1169,12 +1172,14 @@ fn render_tab_multiple_comparisons(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>,
             form.horizontal(|row| {
                 row.ui.label(egui::RichText::new("Filter pairs:").small().color(row.tokens.text_muted));
                 let edit_w = (row.ui.available_width() - if state.selected_pairs_filter.is_empty() { 4.0 } else { 56.0 }).max(96.0);
-                let resp = row.ui.add_sized(
-                    [edit_w, 22.0],
-                    egui::TextEdit::singleline(&mut state.selected_pairs_filter)
-                        .id_salt("edit.selected_pairs.filter")
-                        .hint_text("Filter column names..."),
-                );
+                let resp = super::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+                    ui.add_sized(
+                        [edit_w, 22.0],
+                        super::ui_kit::singleline_text_edit(&mut state.selected_pairs_filter)
+                            .id_salt("edit.selected_pairs.filter")
+                            .hint_text("Filter column names..."),
+                    )
+                });
                 row.record_input(&resp, "edit.selected_pairs.filter", "Filter pairs", &state.selected_pairs_filter, true);
                 if !state.selected_pairs_filter.is_empty()
                     && row.modal_seg_btn("edit.selected_pairs.filter_clear", "Clear", false, &ControlEnablement::enabled())
@@ -1450,7 +1455,7 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
             let ref_hdr = tr(locale, "dialog.analysis.method_ref");
             modal_clipped_text(row, "edit.method_ref.title", "label", ref_hdr, 12.0, tokens.text_strong, false);
             row.ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("×").clicked() {
+                if super::ui_kit::icon_button(ui, super::icons::IconId::X, tr(locale, "btn.close"), false, tokens.metrics.min_hit_target_pt).clicked() {
                     state.show_method_reference = false;
                 }
             });
@@ -1469,7 +1474,7 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
                 "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
             }
         };
-        modal_clipped_text(&mut card, "edit.method_ref.body", "label", summary, tokens.metrics.font_ui_small_pt, tokens.text_primary, false);
+        modal_clipped_text(&mut card, "edit.method_ref.body", "label", summary, tokens.metrics.font_ui_body_pt, tokens.text_primary, false);
     });
 }
 
