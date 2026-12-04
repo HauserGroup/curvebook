@@ -1,6 +1,6 @@
 # Reference generator for `d1_nist_reparam_builtins.rs`.
 #
-# Run under R 4.5.2 (2025-10-31):
+# Run under R 4.6.1 (2026-06-24):
 #   Rscript crates/fit/tests/reference/nist_reparam_oracles.R corpus/nist-strd
 #
 # Verifies algebraic reparameterizations of NIST StRD certified NLS and LLS

@@ -1,6 +1,6 @@
 # Reference generator for `d1_r18_3_extended_equations.rs`.
 #
-# Run under R 4.5.2 (2025-10-31):
+# Run under R 4.6.1 (2026-06-24):
 #   Rscript crates/fit/tests/reference/r18_3_extended_equations.R
 #
 # Verifies all 34 R18.3 built-in equation library additions against independent

@@ -1,4 +1,4 @@
-# Independent R 4.5.2 oracle for R18.2 (§2.5 Identifiability, Model-Comparison,
+# Independent R 4.6.1 oracle for R18.2 (§2.5 Identifiability, Model-Comparison,
 # Output & Quality-Flag Extensions).
 #
 # Run with:

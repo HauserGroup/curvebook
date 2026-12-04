@@ -1,6 +1,6 @@
 # Reference oracle for CurveBook R18.7 FitSplineLowess (`crates/transform/tests/d1_r18_7_spline_lowess.rs`).
 # Run with: Rscript crates/transform/tests/reference/r18_7_spline_lowess.R
-# Verified on R 4.5.2 (2025-10-31).
+# Verified on R 4.6.1 (2026-06-24).
 
 options(digits = 16)
 

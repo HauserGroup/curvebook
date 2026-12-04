@@ -1,4 +1,4 @@
-# Independent R 4.5.2 (2025-10-31) black-box reference generator for CurveBook
+# Independent R 4.6.1 (2026-06-24) black-box reference generator for CurveBook
 # R23.1 & R23.3 (`crates/transform`):
 #   1. Row Statistics (Totals, Mean/SD/SEM/%CV/CI, Median/Q1/Q3/IQR Type-6 &
 #      Type-7 custom percentiles, Geometric Mean/GeoSD/CI)
@@ -11,7 +11,7 @@
 #   5. Special Functions (gamma, lgamma, igamma/igammac, beta, ibeta, digamma,
 #      Bessel J/Y/I/K, plus integral cross-checks for hyp1f1, hyp2f1, U)
 #
-# Run under R 4.5.2:
+# Run under R 4.6.1:
 #   /usr/local/bin/Rscript crates/transform/tests/reference/r23_transform_oracles.R
 #
 # Companion Python high-precision verifier (arbitrary-precision Decimal for
@@ -24,7 +24,7 @@ if (getRversion() < "4.5.0") {
 
 options(digits = 16)
 
-# Minimal dependency-free deterministic JSON serializer for base R 4.5.2.
+# Minimal dependency-free deterministic JSON serializer for base R 4.6.1.
 json_escape <- function(s) {
   s <- gsub("\\\\", "\\\\\\\\", s)
   s <- gsub("\"", "\\\\\"", s)
@@ -376,7 +376,7 @@ baseline_removal_out <- list(
 )
 
 # ============================================================================
-# 5. Special Functions (R 4.5.2 reference + integral checks for 1F1, 2F1, U)
+# 5. Special Functions (R 4.6.1 reference + integral checks for 1F1, 2F1, U)
 # ============================================================================
 hyp1f1_integral <- function(a, b, z) {
   # DLMF 13.4.1: M(a,b,z) = Gamma(b)/(Gamma(a)*Gamma(b-a)) * int_0^1 e^(zt) t^(a-1) (1-t)^(b-a-1) dt
