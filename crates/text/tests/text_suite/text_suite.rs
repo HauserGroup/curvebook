@@ -1003,15 +1003,15 @@ fn cb_127_identifiers_keep_literal_underscores_and_chemistry_tokens_parse_cleanl
     let h2o = parse_markup("H_2O");
     assert_eq!(h2o.plain_text(), "H2O");
     assert_eq!(h2o.spans.len(), 3, "H_2O must split into H + sub(2) + O: {:?}", h2o.spans);
-    assert_eq!((&h2o.spans[0].text[..], h2o.spans[0].script), ("H", SpanScript::Baseline));
-    assert_eq!((&h2o.spans[1].text[..], h2o.spans[1].script), ("2", SpanScript::Subscript));
-    assert_eq!((&h2o.spans[2].text[..], h2o.spans[2].script), ("O", SpanScript::Baseline));
+    assert_eq!((h2o.spans[0].text.as_str(), h2o.spans[0].script), ("H", SpanScript::Baseline));
+    assert_eq!((h2o.spans[1].text.as_str(), h2o.spans[1].script), ("2", SpanScript::Subscript));
+    assert_eq!((h2o.spans[2].text.as_str(), h2o.spans[2].script), ("O", SpanScript::Baseline));
 
     let ca2 = parse_markup("Ca^2+");
     assert_eq!(ca2.plain_text(), "Ca2+");
     assert_eq!(ca2.spans.len(), 2, "Ca^2+ must place '2+' in superscript: {:?}", ca2.spans);
-    assert_eq!((&ca2.spans[0].text[..], ca2.spans[0].script), ("Ca", SpanScript::Baseline));
-    assert_eq!((&ca2.spans[1].text[..], ca2.spans[1].script), ("2+", SpanScript::Superscript));
+    assert_eq!((ca2.spans[0].text.as_str(), ca2.spans[0].script), ("Ca", SpanScript::Baseline));
+    assert_eq!((ca2.spans[1].text.as_str(), ca2.spans[1].script), ("2+", SpanScript::Superscript));
 
     let co2 = parse_markup("CO_2");
     assert_eq!(co2.plain_text(), "CO2");

@@ -1825,12 +1825,8 @@ fn cb_131_broken_axis_validation_and_gap_point_warnings() -> Result<(), Box<dyn 
 
     // 1. Reversed [990, 1110] -> [0, 12] and overlapping [0, 12] -> [10, 20] segments fail validation naming both segments.
     for (seg0, seg1) in [((990.0, 1110.0), (0.0, 12.0)), ((0.0, 12.0), (10.0, 20.0))] {
-        let mut s0 = AxisSegment::default();
-        s0.min = Some(seg0.0);
-        s0.max = Some(seg0.1);
-        let mut s1 = AxisSegment::default();
-        s1.min = Some(seg1.0);
-        s1.max = Some(seg1.1);
+        let s0 = AxisSegment { min: Some(seg0.0), max: Some(seg0.1), ..AxisSegment::default() };
+        let s1 = AxisSegment { min: Some(seg1.0), max: Some(seg1.1), ..AxisSegment::default() };
         let mut ax = AxisSpec::linear("Y");
         ax.segments = vec![s0, s1];
         let err = ax.validate_geometry_and_bounds().expect_err("invalid broken segment order must fail");
@@ -1846,12 +1842,8 @@ fn cb_131_broken_axis_validation_and_gap_point_warnings() -> Result<(), Box<dyn 
     }
     let ds = DataSheet::new(SheetId::new("xy-brk"), "Broken Gap", TableArchetype::Xy(xy))?;
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-brk"), &ds)?;
-    let mut seg0 = AxisSegment::default();
-    seg0.min = Some(0.0);
-    seg0.max = Some(12.0);
-    let mut seg1 = AxisSegment::default();
-    seg1.min = Some(990.0);
-    seg1.max = Some(1110.0);
+    let seg0 = AxisSegment { min: Some(0.0), max: Some(12.0), ..AxisSegment::default() };
+    let seg1 = AxisSegment { min: Some(990.0), max: Some(1110.0), ..AxisSegment::default() };
     gs.spec.y_axis.segments = vec![seg0, seg1];
     gs.spec.validate()?;
 
@@ -1917,7 +1909,8 @@ fn cb_124_ln_and_reciprocal_axes_are_compact_and_non_overlapping() -> Result<(),
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds.clone())?;
 
-    let x_label_boxes = |scale: AxisScale| -> Result<Vec<(String, f64, f64)>, Box<dyn std::error::Error>> {
+    type LabelBoxes = Result<Vec<(String, f64, f64)>, Box<dyn std::error::Error>>;
+    let x_label_boxes = |scale: AxisScale| -> LabelBoxes {
         let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cb124"), &ds)?;
         gs.spec.x_axis.segments[0].scale = scale;
         let sc = compile_graph(&gs, &doc)?;

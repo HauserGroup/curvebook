@@ -324,49 +324,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         }
     }
 
-    let mut x_min = f64::INFINITY;
-    let mut x_max = f64::NEG_INFINITY;
-    for e in &entries {
-        for v in [e.lower, e.estimate, e.upper] {
-            if v.is_finite() && (!is_log || v > 0.0) {
-                x_min = x_min.min(v);
-                x_max = x_max.max(v);
-            }
-        }
-    }
-    if ref_x.is_finite() && (!is_log || ref_x > 0.0) {
-        x_min = x_min.min(ref_x);
-        x_max = x_max.max(ref_x);
-    }
-    if !x_min.is_finite() || !x_max.is_finite() {
-        x_min = if is_log { 0.5 } else { -1.0 };
-        x_max = if is_log { 2.0 } else { 1.0 };
-    }
-    for tick in &graph.spec.x_axis.additional_ticks {
-        if tick.value.is_finite() && (!is_log || tick.value > 0.0) {
-            x_min = x_min.min(tick.value);
-            x_max = x_max.max(tick.value);
-        }
-    }
-    for thr in &graph.spec.x_axis.thresholds {
-        if thr.value.is_finite() && (!is_log || thr.value > 0.0) {
-            x_min = x_min.min(thr.value);
-            x_max = x_max.max(thr.value);
-        }
-        if let Some(end_v) = thr.shade_to
-            && end_v.is_finite()
-            && (!is_log || end_v > 0.0)
-        {
-            x_min = x_min.min(end_v);
-            x_max = x_max.max(end_v);
-        }
-    }
-    let x_bounds = if is_log {
-        (x_min * 0.8, x_max * 1.25)
-    } else {
-        let pad = (x_max - x_min).max(1.0) * 0.1;
-        (x_min - pad, x_max + pad)
-    };
+    let x_bounds = forest_x_bounds(&entries, graph, ref_x, is_log);
 
     let ci_labels: Vec<String> = entries.iter().map(|e| format!("{:.2} [{:.2}, {:.2}]", e.estimate, e.lower, e.upper)).collect();
     let max_ci_w = ci_labels.iter().map(|s| text_metrics(s, 7.5).width_pt).fold(0.0_f64, f64::max);
@@ -484,6 +442,52 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         }
     }
     Ok(())
+}
+
+fn forest_x_bounds(entries: &[ForestEntry], graph: &GraphSheet, ref_x: f64, is_log: bool) -> (f64, f64) {
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    for e in entries {
+        for v in [e.lower, e.estimate, e.upper] {
+            if v.is_finite() && (!is_log || v > 0.0) {
+                x_min = x_min.min(v);
+                x_max = x_max.max(v);
+            }
+        }
+    }
+    if ref_x.is_finite() && (!is_log || ref_x > 0.0) {
+        x_min = x_min.min(ref_x);
+        x_max = x_max.max(ref_x);
+    }
+    if !x_min.is_finite() || !x_max.is_finite() {
+        x_min = if is_log { 0.5 } else { -1.0 };
+        x_max = if is_log { 2.0 } else { 1.0 };
+    }
+    for tick in &graph.spec.x_axis.additional_ticks {
+        if tick.value.is_finite() && (!is_log || tick.value > 0.0) {
+            x_min = x_min.min(tick.value);
+            x_max = x_max.max(tick.value);
+        }
+    }
+    for thr in &graph.spec.x_axis.thresholds {
+        if thr.value.is_finite() && (!is_log || thr.value > 0.0) {
+            x_min = x_min.min(thr.value);
+            x_max = x_max.max(thr.value);
+        }
+        if let Some(end_v) = thr.shade_to
+            && end_v.is_finite()
+            && (!is_log || end_v > 0.0)
+        {
+            x_min = x_min.min(end_v);
+            x_max = x_max.max(end_v);
+        }
+    }
+    if is_log {
+        (x_min * 0.8, x_max * 1.25)
+    } else {
+        let pad = (x_max - x_min).max(1.0) * 0.1;
+        (x_min - pad, x_max + pad)
+    }
 }
 
 fn push_validated_forest_entry(entries: &mut Vec<ForestEntry>, warnings: &mut Vec<ChartWarning>, label: String, est: f64, s1: f64, s2: f64) {

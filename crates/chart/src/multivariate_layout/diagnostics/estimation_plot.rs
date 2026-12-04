@@ -136,17 +136,8 @@ fn metric_key_for_effect(effect: EstimationEffectSize, is_lognormal: bool) -> &'
     }
 }
 
-fn lookup_result_sheet_bootstrap(
-    res: Option<&ResultSheet>,
-    effect: EstimationEffectSize,
-    is_lognormal: bool,
-    paired: bool,
-    ctrl_col: Option<usize>,
-    test_col: Option<usize>,
-    confidence: ConfidenceLevel,
-    spec: BootstrapCiSpec,
-) -> Option<BootstrapDistributionResult> {
-    let rs = res?;
+fn lookup_result_sheet_bootstrap(q: &BootstrapQuery<'_>) -> Option<BootstrapDistributionResult> {
+    let rs = q.linked_res?;
     if !rs.is_computed_up_to_date() {
         return None;
     }
@@ -158,26 +149,26 @@ fn lookup_result_sheet_bootstrap(
         TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
     );
     let res_is_lognormal = matches!(tg.method, TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT);
-    if res_paired != paired || res_is_lognormal != is_lognormal {
+    if res_paired != q.paired || res_is_lognormal != q.is_lognormal {
         return None;
     }
 
     let (res_a, res_b) =
         if rs.analysis.selected_data_sets.len() >= 2 { (rs.analysis.selected_data_sets[0], rs.analysis.selected_data_sets[1]) } else { (0, 1) };
-    let negate = match (ctrl_col, test_col) {
+    let negate = match (q.ctrl_col, q.test_col) {
         (Some(c), Some(t)) if (t, c) == (res_a, res_b) => false,
         (Some(c), Some(t)) if (c, t) == (res_a, res_b) => true,
         _ => return None,
     };
 
-    let exponentiate_negated_log = negate && is_lognormal && effect == EstimationEffectSize::MeanDifference;
-    let key = if exponentiate_negated_log { "mean_diff" } else { metric_key_for_effect(effect, is_lognormal) };
+    let exponentiate_negated_log = negate && q.is_lognormal && q.effect == EstimationEffectSize::MeanDifference;
+    let key = if exponentiate_negated_log { "mean_diff" } else { metric_key_for_effect(q.effect, q.is_lognormal) };
     let rec = rs.bootstrap_distributions.iter().find(|d| {
         d.metric == key
-            && d.method == spec.method
-            && d.resamples == spec.resamples
-            && d.seed == spec.seed
-            && (d.confidence_percent - confidence.percent()).abs() <= 1e-9
+            && d.method == q.spec.method
+            && d.resamples == q.spec.resamples
+            && d.seed == q.spec.seed
+            && (d.confidence_percent - q.confidence.percent()).abs() <= 1e-9
     })?;
 
     let (estimate, lower, upper, density_points, support_min, support_max) = if negate {
@@ -211,7 +202,7 @@ fn lookup_result_sheet_bootstrap(
         bias_correction_z0: None,
         acceleration_a: None,
     };
-    let density = (density_points.len() >= 2).then(|| BootstrapDensityCurve { points: density_points, bandwidth: 0.0, support_min, support_max });
+    let density = (density_points.len() >= 2).then_some(BootstrapDensityCurve { points: density_points, bandwidth: 0.0, support_min, support_max });
     Some(BootstrapDistributionResult { ci, density })
 }
 
@@ -229,8 +220,7 @@ struct BootstrapQuery<'a> {
 }
 
 fn resolve_bootstrap_distribution(q: &BootstrapQuery<'_>) -> Result<BootstrapDistributionResult, String> {
-    if let Some(found) = lookup_result_sheet_bootstrap(q.linked_res, q.effect, q.is_lognormal, q.paired, q.ctrl_col, q.test_col, q.confidence, q.spec)
-    {
+    if let Some(found) = lookup_result_sheet_bootstrap(q) {
         return Ok(found);
     }
     let key = bootstrap_cache_key(q.paired, q.effect, q.is_lognormal, q.confidence, q.spec, q.a, q.b);
@@ -1078,7 +1068,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         effect_mode = EffectMode::SampleMedianDiff;
     }
 
-    let is_paired = stat_paired.unwrap_or_else(|| match comp_mode {
+    let is_paired = stat_paired.unwrap_or(match comp_mode {
         EstimationComparisonMode::PairedRepeated => true,
         EstimationComparisonMode::Auto => want_paired_lines,
         EstimationComparisonMode::SharedControl | EstimationComparisonMode::AdjacentPairs => false,
