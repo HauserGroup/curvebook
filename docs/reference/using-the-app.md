@@ -15,7 +15,7 @@ CurveBook organizes each open project into one window with collapsible panes who
 
 | Region | Default state | How to toggle or reach | What it shows |
 |---|---|---|---|
-| **Menu bar** | Always visible | Top of screen (macOS) or top of window (Windows, Linux, or `--in-window-menus`) | Eight top-level menus: **File**, **Edit**, **View**, **Insert**, **Data**, **Analyze**, **Graph**, and **Help**. |
+| **Menu bar** | Always visible | Top of screen (macOS) or top of window (Windows, Linux, or `--in-window-menus`) | Top-level menus: **File**, **Edit**, **View**, **Insert**, **Data**, **Analyze**, **Graph**, and **Help**. |
 | **Toolbar** | Always visible | Below the menu bar | Context-sensitive actions for the active sheet; narrower windows fold lower-priority items into the overflow `⋯` menu while keeping the primary action visible. |
 | **Project Navigator** | Open on left | **View › Project Navigator** (`Cmd/Ctrl+B`) | Five sheet folders (**Data**, **Info**, **Results**, **Graphs**, **Layouts**), sheet icons, and origin badges for merged projects. |
 | **Main viewport** | Always visible | Center of window (`F6` to focus) | Active data table grid, tabbed result viewer, interactive graph canvas, multi-panel page layout canvas, or **Sheet Gallery**. |

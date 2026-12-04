@@ -30,7 +30,7 @@ CurveBook's binaries (`curvebook`, `curvebook-cli`) and core libraries contain n
 
 When you enable the control socket with `--control <port>` (or `CURVEBOOK_CONTROL_PORT`, with a port from `1` to `65535`):
 
-- CurveBook binds only to `127.0.0.1:<port>` (loopback), never to `0.0.0.0` or an external interface.
+- CurveBook binds only to IPv4 loopback (`127.0.0.1:<port>`), never to `0.0.0.0` or an external network interface.
 - Every request needs a bearer token, which CurveBook checks in constant time. Set the token in `CURVEBOOK_CONTROL_TOKEN` rather than passing `--control-token` on the command line. Tokens given on the command line appear in process listings, and CurveBook warns when you use one.
 
 ---
@@ -77,7 +77,7 @@ Step-by-step commands to check `SHA256SUMS.txt` and `gh attestation verify` agai
 
 CurveBook is an original, clean-room scientific software suite. Its statistical methods, nonlinear least-squares solvers, probability distributions, vector graphics renderers, container parsers, and UI components are written independently in Rust, based on peer-reviewed literature.
 
-Citations appear throughout the numerical modules, the [Analysis Kinds Registry](registry/tables.html#analysis-kinds), and the [Parametric Equations Registry](registry/equations.html). Results are validated against NIST StRD and open-source reference oracles. Automated repository checks continuously enforce the clean-room, trademark, and citation rules ([Contributing](../../CONTRIBUTING.md)). Code that reads and writes `.pzfx files` and `.prism files` is kept at the file-format import and export boundary.
+Citations appear throughout the numerical modules, the [Analysis Kinds Registry](registry/tables.html#analysis-kinds), and the [Parametric Equations Registry](registry/equations.html). Results are validated against NIST StRD and open-source reference oracles. Automated repository checks continuously enforce the clean-room, trademark, and citation rules. Code that reads and writes `.pzfx files` and `.prism files` is kept at the file-format import and export boundary.
 
 ---
 

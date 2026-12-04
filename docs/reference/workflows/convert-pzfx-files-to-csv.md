@@ -1,6 +1,6 @@
 # Convert `.prism` and `.pzfx` files to CSV {#convert-pzfx-files-to-csv}
 
-<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/documentation-design.md "Tutorial rules (T1–T11)" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_import_export::r10_30_human_pzfx_and_archive_import_warnings_and_live_edit, human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv, human_wf_import_export::s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt -->
 
 ## Goal {#goal}
@@ -11,7 +11,7 @@ Get the tables out of an existing `.pzfx` or `.prism` file. By the end you will 
 
 ---
 
-## Seeded dataset {#dataset}
+## Example dataset {#dataset}
 
 This guide uses a clean-room synthetic `.pzfx` file (`experiment.pzfx`) with two tables:
 

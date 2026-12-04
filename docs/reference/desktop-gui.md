@@ -110,7 +110,7 @@ In a real study, record why you excluded a value. See [Cell exclusions](concepts
 
 ![Linked graph showing the fitted 4PL curve and 95% confidence band](../images/tutorial-step5-fitted-graph.png)
 
-You should see the fitted curve and its confidence band already drawn through your points. To switch or clear the curve later, click **Format** on the toolbar and use **Regression Overlay:** on the **Data** tab.
+You should see the fitted curve and its confidence band already drawn through your points.
 
 ---
 

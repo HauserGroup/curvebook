@@ -1,6 +1,6 @@
 # Kaplan–Meier survival with log-rank and number at risk
 
-<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/documentation-design.md "Tutorial rules (T1–T11)" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_19_24::wf21_human_kaplan_meier_survival_logistic_and_r4, human_wf_44_50::wf47_human_kaplan_meier_number_at_risk_and_pairwise, human_wf_51_58::wf53_human_kaplan_meier_display_modes_and_column_exclude_hr -->
 
 ## Goal {#goal}
@@ -11,7 +11,7 @@ Compare survival across three treatment arms. By the end you will have Kaplan–
 
 ---
 
-## Seeded dataset {#dataset}
+## Example dataset {#dataset}
 
 Clean-room synthetic preclinical survival cohort (`Survival Cohort`, Survival table: `Time` in days, event status `1` = event, `0` = right-censored; leave other arm columns blank on each subject's row):
 

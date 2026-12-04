@@ -1,6 +1,6 @@
 # One-way ANOVA with Tukey, and exporting the results
 
-<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/documentation-design.md "Tutorial rules (T1–T11)" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_07_12::wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets, human_wf_07_12::wf11_human_kruskal_wallis_and_dunns_multiple_comparisons, human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba, human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv -->
 
 ## Goal {#goal}
@@ -11,7 +11,7 @@ Compare three treatment groups. By the end you will have an ordinary one-way ANO
 
 ---
 
-## Seeded dataset {#dataset}
+## Example dataset {#dataset}
 
 Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per group) in a Column table (`Cytokine Assay`):
 

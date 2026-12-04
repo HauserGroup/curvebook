@@ -1,6 +1,6 @@
 # Make a publication figure
 
-<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/documentation-design.md "Tutorial rules (T1–T11)" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_25_31::wf25_human_violin_boxplot_bars_and_error_bars, human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style, human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes -->
 
 ## Goal {#goal}
@@ -11,7 +11,7 @@ Turn two finished graphs into one two-panel figure for a manuscript. By the end 
 
 ---
 
-## Seeded dataset {#dataset}
+## Example dataset {#dataset}
 
 This guide reuses the two clean-room synthetic datasets from the previous guides inside one project:
 
