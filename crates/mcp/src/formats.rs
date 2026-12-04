@@ -39,9 +39,11 @@ use curvebook_engine::services::{pdf_color_space_str, pdf_version_str, tiff_comp
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
 use curvebook_format::list_xlsx_sheets;
 use curvebook_format::registry::DESC_PRISM;
+use curvebook_format::zip::ZipArchive;
 use curvebook_format::{
-    CsvOptions, ExportOptions, ExportSource, FormatRegistry, ImportOptions, ImportPayload, XlsxImportOptions, decode_delimited_text_bytes,
-    export_prism_bytes, export_pzfx_bytes, strip_project_data_for_template,
+    ArchiveManifest, CsvOptions, ExportOptions, ExportSource, FormatError, FormatRegistry, ImportOptions, ImportPayload, MAX_ARCHIVE_FILE_BYTES,
+    XlsxImportOptions, decode_delimited_text_bytes, ensure_existing_archive_not_newer, ensure_existing_unpacked_dir_not_newer, export_prism_bytes,
+    export_pzfx_bytes, is_unpacked_project_dir, native_archive_zip_limits, strip_project_data_for_template,
 };
 use curvebook_pdf::{PdfColorSpace, PdfVersion};
 use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, TiffCompression};
@@ -1050,6 +1052,141 @@ fn inspect_delimited_import_warnings(ds: &DataSheet) -> Vec<String> {
     vec![format!("Found {non_numeric_text} non-numeric text cell(s) in numeric data columns (samples: {}).", samples.join(", "))]
 }
 
+fn has_unpacked_dir_suffix(path: &Path) -> bool {
+    path.file_name().and_then(std::ffi::OsStr::to_str).is_some_and(|name| name.to_ascii_lowercase().ends_with(".curvebook.d"))
+}
+
+fn normalized_path_for_compare(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+    {
+        return canon_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
+fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
+    normalized_path_for_compare(a) == normalized_path_for_compare(b)
+}
+
+fn lower_extension(path: &Path) -> Option<String> {
+    path.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase)
+}
+
+fn extension_matches_format(path: &Path, format_id: &str) -> bool {
+    let norm_fmt = format_id.trim().trim_start_matches('.').to_ascii_lowercase();
+    if norm_fmt == "curvebook.d" {
+        return has_unpacked_dir_suffix(path);
+    }
+    let Some(ext) = lower_extension(path) else {
+        return false;
+    };
+    match norm_fmt.as_str() {
+        "tiff" => matches!(ext.as_str(), "tiff" | "tif"),
+        "csv" => matches!(ext.as_str(), "csv" | "txt"),
+        "tsv" => matches!(ext.as_str(), "tsv" | "txt"),
+        other => ext == other,
+    }
+}
+
+fn validate_extension_matches_format(op: &str, path: &Path, format_id: &str) -> Result<(), ToolCallError> {
+    if extension_matches_format(path, format_id) {
+        return Ok(());
+    }
+    Err(ToolCallError::InvalidParams(format!(
+        "{op} destination path '{}' extension does not match explicit format '{format_id}'",
+        path.display()
+    )))
+}
+
+fn validate_inferred_save_extension(path: &Path) -> Result<(), ToolCallError> {
+    if has_unpacked_dir_suffix(path) || is_unpacked_project_dir(path) {
+        return Ok(());
+    }
+    if let Some(ext) = lower_extension(path)
+        && !matches!(ext.as_str(), "curvebook" | "cbtemplate" | "pzfx" | "prism")
+    {
+        return Err(ToolCallError::InvalidParams(format!(
+            "save_file path '{}' has non-project extension '.{ext}'; use `export` for data/figure formats or save to `.curvebook`/`.cbtemplate`/`.curvebook.d`",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn is_existing_native_archive_zip(path: &Path) -> Result<bool, EngineError> {
+    match ensure_existing_archive_not_newer(path) {
+        Ok(()) => {}
+        Err(err @ FormatError::UnsupportedSchemaVersion { .. }) => return Err(EngineError::from(err)),
+        Err(_) => return Ok(false),
+    }
+    let Ok(Some(bytes)) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES) else {
+        return Ok(false);
+    };
+    let Ok(archive) = ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits()) else {
+        return Ok(false);
+    };
+    let Some(manifest_bytes) = archive.get("manifest.json") else {
+        return Ok(false);
+    };
+    Ok(serde_json::from_slice::<ArchiveManifest>(manifest_bytes).is_ok())
+}
+
+fn check_newer_native_target(path: &Path, is_unpacked_dir: bool) -> Result<(), EngineError> {
+    if is_unpacked_dir {
+        ensure_existing_unpacked_dir_not_newer(path).map_err(EngineError::from)
+    } else {
+        ensure_existing_archive_not_newer(path).map_err(EngineError::from)
+    }
+}
+
+fn guard_non_project_write_target(state: &McpServerState, dest: &Path, format_id: &str, op: &str) -> Result<(), ToolCallResult> {
+    if state.control_port().is_none()
+        && let Some(active) = state.session().file_path()
+        && paths_refer_to_same_file(dest, active)
+    {
+        return Err(errors::result_from_engine_error(
+            &EngineError::with_code(
+                ErrorCode::BadInput,
+                format!("{op} cannot overwrite active project file '{}' with '{format_id}' output", active.display()),
+            )
+            .with_remediation("Choose a separate destination path with the matching format extension."),
+        ));
+    }
+    if has_unpacked_dir_suffix(dest) || is_unpacked_project_dir(dest) {
+        return Err(errors::result_from_engine_error(&EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("{op} cannot overwrite native project directory '{}' with '{format_id}' output", dest.display()),
+        )));
+    }
+    let ext = lower_extension(dest);
+    let protected_ext = if format_id == "cbtemplate" {
+        ext.as_deref() == Some("curvebook")
+    } else {
+        matches!(ext.as_deref(), Some("curvebook" | "cbtemplate"))
+    };
+    if protected_ext {
+        return Err(errors::result_from_engine_error(&EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("{op} cannot overwrite native archive path '{}' with '{format_id}' output", dest.display()),
+        )));
+    }
+    match is_existing_native_archive_zip(dest) {
+        Ok(true) => {
+            return Err(errors::result_from_engine_error(&EngineError::with_code(
+                ErrorCode::BadInput,
+                format!("{op} refused to overwrite existing CurveBook archive '{}' with '{format_id}' output", dest.display()),
+            )));
+        }
+        Ok(false) => {}
+        Err(err) => return Err(errors::result_from_engine_error(&err)),
+    }
+    Ok(())
+}
+
 fn detect_foreign_export_format(explicit_format: Option<&str>, path: Option<&Path>) -> Option<&'static str> {
     if let Some(fmt) = explicit_format {
         let norm = fmt.trim().trim_start_matches('.').to_ascii_lowercase();
@@ -1095,6 +1232,12 @@ fn handle_foreign_project_export(
     as_save_file: bool,
 ) -> Result<ToolCallResult, ToolCallError> {
     let is_pzfx = format_id == "pzfx";
+
+    if let Some(dest) = resolved_path
+        && let Err(err_res) = guard_non_project_write_target(state, dest, format_id, if as_save_file { "save_file" } else { "export" })
+    {
+        return Ok(err_res);
+    }
 
     if let Some(port) = state.control_port() {
         let cmd_id = if is_pzfx { "project.exportPzfx" } else { "project.exportPrism" };
@@ -1292,10 +1435,14 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
             Ok(p) => p,
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         };
+        if let Some(fmt) = explicit_format.as_deref() {
+            validate_extension_matches_format("save_file", &resolved_path, fmt)?;
+        }
         return handle_foreign_project_export(state, foreign_fmt, Some(&resolved_path), experimental, true);
     }
 
     if let Some(port) = state.control_port() {
+        let mut cached_live_file_path: Option<PathBuf> = None;
         let raw_path = match explicit_path {
             Some(p) => p,
             None => {
@@ -1304,7 +1451,10 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
                     Err(err) => return Ok(errors::result_from_payload(&err)),
                 };
                 match snap.get("file_path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                    Some(p) => p.to_owned(),
+                    Some(p) => {
+                        cached_live_file_path = Some(PathBuf::from(p));
+                        p.to_owned()
+                    }
                     None => {
                         return Err(ToolCallError::InvalidParams(String::from(
                             "save_file requires \"path\" when live session has no associated file_path",
@@ -1317,10 +1467,31 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
             Ok(p) => p,
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         };
+        if let Some(fmt) = explicit_format.as_deref() {
+            validate_extension_matches_format("save_file", &resolved_path, fmt)?;
+        } else {
+            validate_inferred_save_extension(&resolved_path)?;
+        }
         let reg = FormatRegistry::default_registry();
         let exporter = resolve_project_save_exporter(&reg, explicit_format.as_deref(), &resolved_path)
             .map_err(|err| ToolCallError::InvalidParams(err.message().to_owned()))?;
         let format_id = exporter.descriptor().id;
+        if format_id == "cbtemplate" {
+            if let Some(active) = cached_live_file_path.as_ref()
+                && paths_refer_to_same_file(&resolved_path, active)
+            {
+                return Ok(errors::result_from_engine_error(&EngineError::with_code(
+                    ErrorCode::BadInput,
+                    format!("save_file cannot overwrite active project file '{}' with 'cbtemplate' output", active.display()),
+                )));
+            }
+            if let Err(err_res) = guard_non_project_write_target(state, &resolved_path, format_id, "save_file") {
+                return Ok(err_res);
+            }
+        }
+        if let Err(err) = check_newer_native_target(&resolved_path, format_id == "curvebook.d") {
+            return Ok(errors::result_from_engine_error(&err));
+        }
         let cmd_id = if format_id == "cbtemplate" { "project.saveTemplate" } else { "project.save" };
         let mut cmd_params = json!({
             "path": resolved_path.display().to_string(),
@@ -1361,10 +1532,23 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
         Ok(p) => p,
         Err(err) => return Ok(errors::result_from_engine_error(&err)),
     };
+    if let Some(fmt) = explicit_format.as_deref() {
+        validate_extension_matches_format("save_file", &resolved_path, fmt)?;
+    } else {
+        validate_inferred_save_extension(&resolved_path)?;
+    }
     let reg = FormatRegistry::default_registry();
     let exporter = resolve_project_save_exporter(&reg, explicit_format.as_deref(), &resolved_path)
         .map_err(|err| ToolCallError::InvalidParams(err.message().to_owned()))?;
     let format_id = exporter.descriptor().id;
+    if format_id == "cbtemplate"
+        && let Err(err_res) = guard_non_project_write_target(state, &resolved_path, format_id, "save_file")
+    {
+        return Ok(err_res);
+    }
+    if let Err(err) = check_newer_native_target(&resolved_path, format_id == "curvebook.d") {
+        return Ok(errors::result_from_engine_error(&err));
+    }
 
     let doc = state.session().document().clone();
     if let Err(err) = exporter.export_path(ExportSource::Document(&doc), &resolved_path, &ExportOptions::default()) {
@@ -1517,6 +1701,9 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
             },
             None => None,
         };
+        if let Some(dest) = resolved_path.as_deref() {
+            validate_extension_matches_format("export", dest, foreign_fmt)?;
+        }
         return handle_foreign_project_export(state, foreign_fmt, resolved_path.as_deref(), experimental, false);
     }
     let format = DocumentExportFormat::parse(&raw_format).map_err(|err| ToolCallError::InvalidParams(err.message().to_owned()))?;
@@ -1531,6 +1718,13 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
         },
         None => None,
     };
+    let format_str = format.as_str();
+    if let Some(dest) = resolved_path.as_deref() {
+        validate_extension_matches_format("export", dest, format_str)?;
+        if let Err(err_res) = guard_non_project_write_target(state, dest, format_str, "export") {
+            return Ok(err_res);
+        }
+    }
 
     let resolved_ttf_font = match ttf_font.as_deref() {
         Some(raw) => match resolve_mcp_path(state, raw) {
@@ -1539,8 +1733,6 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
         },
         None => None,
     };
-
-    let format_str = format.as_str();
 
     if let Some(port) = state.control_port() {
         let mut live_params = json!({
