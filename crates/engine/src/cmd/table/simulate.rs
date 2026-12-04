@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use curvebook_doc::{ConstantValue, GraphSheet, InfoSheet, ProjectDocument, SheetId, SimulationNoise, validate_rows};
 use curvebook_transform::{
     AllocationScheme, DistributionSimulationConfig, GroupAllocationWeight, RowSampleConfig, SimulatedColumnSpec, SimulatedDistribution,
-    SubjectRandomizationConfig, random_sample_rows, randomize_subjects_to_groups, simulate_distribution_columns, simulate_xy_sheet,
+    SubjectRandomizationConfig, random_sample_rows_with_population, randomize_subjects_to_groups, simulate_distribution_columns, simulate_xy_sheet,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -446,11 +446,10 @@ pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsPara
     let doc = &mut ctx.session.doc;
     let src = require_analyzable_data_sheet(doc, &src_id)?.clone();
     let src_info_id = src.info_sheet_id.clone();
-    let population_size = src.archetype.row_count();
     let id = resolve_new_data_sheet_id(doc, p.sheet_id.as_deref(), "data")?;
     let title = p.title.unwrap_or_else(|| format!("{} (Sample n={})", src.title, p.sample_size));
 
-    let mut sampled = random_sample_rows(
+    let (mut sampled, population_size) = random_sample_rows_with_population(
         &src,
         &RowSampleConfig {
             seed,
@@ -505,6 +504,7 @@ pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsPara
             "col_count": out_cols,
             "seed": seed,
             "sample_size": p.sample_size,
+            "population_size": population_size,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
     ))

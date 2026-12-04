@@ -296,8 +296,10 @@ pub fn randomize_subjects_to_groups(config: &SubjectRandomizationConfig) -> Resu
 /// # Errors
 /// Returns [`TransformError::InvalidSpec`] when `sample_size == 0`, `sample_size > row_count`,
 /// `stratify_column` is out of bounds, or `output_id` / `output_title` is invalid.
-pub fn random_sample_rows(source: &DataSheet, config: &RowSampleConfig) -> Result<DataSheet, TransformError> {
-    let selected = sample_row_indices(source, config)?;
+/// Sample `config.sample_size` rows without replacement from `source` (`R9.14`), returning the
+/// sampled [`DataSheet`] together with the eligible non-blank, non-excluded population row count.
+pub fn random_sample_rows_with_population(source: &DataSheet, config: &RowSampleConfig) -> Result<(DataSheet, usize), TransformError> {
+    let (selected, population_size) = sample_row_indices_with_population(source, config)?;
     let id = config.output_id.clone().unwrap_or_else(|| bounded_suffixed_str(source.id.as_str(), "-sample", MAX_SHEET_ID_BYTES));
     if id.trim().is_empty() {
         return Err(TransformError::Doc(DocError::EmptyIdentifier));
@@ -316,26 +318,62 @@ pub fn random_sample_rows(source: &DataSheet, config: &RowSampleConfig) -> Resul
     out.plate_well_origins = remap_plate_well_origins(&source.plate_well_origins, &selected);
     out.prune_stale_plate_well_origins();
     out.validate()?;
-    Ok(out)
+    Ok((out, population_size))
 }
 
-/// Compute the sorted, strictly distinct sampled row indices for [`random_sample_rows`].
-///
-/// # Errors
-/// Returns [`TransformError::InvalidSpec`] when `sample_size == 0`, `sample_size > row_count`, or
-/// `stratify_column` is out of bounds.
-pub fn sample_row_indices(source: &DataSheet, config: &RowSampleConfig) -> Result<Vec<usize>, TransformError> {
+/// Sample `config.sample_size` rows without replacement from `source` (`R9.14`), preserving
+/// column types, titles, row titles, and surviving exclusion/plate provenance.
+pub fn random_sample_rows(source: &DataSheet, config: &RowSampleConfig) -> Result<DataSheet, TransformError> {
+    random_sample_rows_with_population(source, config).map(|(sheet, _)| sheet)
+}
+
+fn cell_has_active_value(cell: &Cell) -> bool {
+    if cell.excluded {
+        return false;
+    }
+    match &cell.value {
+        CellValue::Empty => false,
+        CellValue::Text(s) => !s.trim().is_empty(),
+        CellValue::Number(v) => v.is_finite(),
+    }
+}
+
+fn row_has_active_value(arch: &TableArchetype, row: usize, xy_has_any_y: bool) -> bool {
+    match arch {
+        TableArchetype::Column(t) => t.data_sets.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))),
+        TableArchetype::Grouped(t) => t.data_sets.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))),
+        TableArchetype::Contingency(t) => t.data_sets.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))),
+        TableArchetype::Xy(t) => {
+            if t.data_sets.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))) {
+                return true;
+            }
+            match t.x_mode {
+                curvebook_doc::XColumnMode::GeneratedSequence { .. } => !xy_has_any_y,
+                _ => t.x_cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value)),
+            }
+        }
+        TableArchetype::Survival(t) => {
+            t.times.get(row).is_some_and(cell_has_active_value)
+                || t.cohorts.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value)))
+        }
+        TableArchetype::MultipleVariables(t) => t.variables.iter().any(|v| v.cells.get(row).is_some_and(cell_has_active_value)),
+        TableArchetype::Nested(t) => t.groups.iter().any(|g| g.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))),
+    }
+}
+
+fn sample_row_indices_with_population(source: &DataSheet, config: &RowSampleConfig) -> Result<(Vec<usize>, usize), TransformError> {
     source.archetype.validate()?;
     let row_count = source.archetype.row_count();
     if config.sample_size == 0 {
         return Err(TransformError::InvalidSpec { message: String::from("random sample_size must be >= 1") });
     }
-    if config.sample_size > row_count {
-        return Err(TransformError::InvalidSpec {
-            message: format!("random sample_size ({}) exceeds table row count ({row_count})", config.sample_size),
-        });
-    }
     if let Some(col_idx) = config.stratify_column {
+        if config.sample_size > row_count {
+            return Err(TransformError::InvalidSpec {
+                message: format!("random sample_size ({}) exceeds table row count ({row_count})", config.sample_size),
+            });
+        }
         let col_count = source.archetype.column_count();
         if col_idx >= col_count {
             return Err(TransformError::InvalidSpec {
@@ -345,12 +383,37 @@ pub fn sample_row_indices(source: &DataSheet, config: &RowSampleConfig) -> Resul
         return sample_stratified_indices(source, col_idx, config);
     }
 
+    let xy_has_any_y = matches!(
+        &source.archetype,
+        TableArchetype::Xy(xy) if xy.data_sets.iter().any(|c| c.cells.iter().any(|r| r.iter().any(cell_has_active_value)))
+    );
+    let mut pool: Vec<usize> = (0..row_count).filter(|&r| row_has_active_value(&source.archetype, r, xy_has_any_y)).collect();
+    let eligible_rows = pool.len();
+    if eligible_rows == 0 {
+        return Err(TransformError::InvalidSpec {
+            message: String::from("source table contains no active non-empty, non-excluded rows to sample"),
+        });
+    }
+    if config.sample_size > eligible_rows {
+        return Err(TransformError::InvalidSpec {
+            message: format!("random sample_size ({}) exceeds eligible non-empty row count ({eligible_rows})", config.sample_size),
+        });
+    }
+
     let mut rng = DeterministicRng::from_seed(config.seed);
-    let mut pool: Vec<usize> = (0..row_count).collect();
     partial_fisher_yates(&mut pool, config.sample_size, &mut rng);
     pool.truncate(config.sample_size);
     pool.sort_unstable();
-    Ok(pool)
+    Ok((pool, eligible_rows))
+}
+
+/// Compute the sorted, strictly distinct sampled row indices for [`random_sample_rows`].
+///
+/// # Errors
+/// Returns [`TransformError::InvalidSpec`] when `sample_size == 0`, `sample_size > eligible_rows`, or
+/// `stratify_column` is out of bounds.
+pub fn sample_row_indices(source: &DataSheet, config: &RowSampleConfig) -> Result<Vec<usize>, TransformError> {
+    sample_row_indices_with_population(source, config).map(|(indices, _)| indices)
 }
 
 /// Generate a synthetic `Column` or `MultipleVariables` [`DataSheet`] populated from independent
@@ -656,7 +719,7 @@ fn extract_active_stratum_key(arch: &TableArchetype, row: usize, col: usize) -> 
     }
 }
 
-fn sample_stratified_indices(source: &DataSheet, col_idx: usize, config: &RowSampleConfig) -> Result<Vec<usize>, TransformError> {
+fn sample_stratified_indices(source: &DataSheet, col_idx: usize, config: &RowSampleConfig) -> Result<(Vec<usize>, usize), TransformError> {
     let row_count = source.archetype.row_count();
     let mut strata: Vec<Vec<usize>> = Vec::new();
     let mut key_to_stratum: HashMap<String, usize> = HashMap::new();
@@ -709,7 +772,7 @@ fn sample_stratified_indices(source: &DataSheet, col_idx: usize, config: &RowSam
         selected.extend_from_slice(&bucket[..take]);
     }
     selected.sort_unstable();
-    Ok(selected)
+    Ok((selected, eligible_rows))
 }
 
 /// Iterative constrained Hamilton allocation for stratified proportional sampling (`sum n_h = S`, `l_h <= n_h <= N_h`).

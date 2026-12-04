@@ -3276,28 +3276,64 @@ fn ensure_range_outside_linked_regions(ds: &DataSheet, range: curvebook_doc::She
 pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
     let pairs = p.mappings.into_pairs();
-    let (id, (col_idx, recoded_count, updated_reference_levels), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
-        if let Some(ds) = doc.data_sheet(id)
-            && let TableArchetype::MultipleVariables(ref mv) = ds.archetype
-            && let Ok(col_idx) = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())
-        {
-            ensure_mv_columns_editable(ds, std::iter::once(col_idx))?;
-            let rows = ds.archetype.row_count();
-            if rows > 0 {
-                let col_range = curvebook_doc::SheetCellRange::new(CellCoord::new(0, col_idx, 0), CellCoord::new(rows - 1, col_idx, 0));
-                ensure_range_outside_linked_regions(ds, col_range, "recode")?;
+    let (id, (col_idx, recoded_count, updated_reference_levels, updated_formula_literals), recalc) =
+        mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+            if let Some(ds) = doc.data_sheet(id)
+                && let TableArchetype::MultipleVariables(ref mv) = ds.archetype
+                && let Ok(col_idx) = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())
+            {
+                ensure_mv_columns_editable(ds, std::iter::once(col_idx))?;
+                let rows = ds.archetype.row_count();
+                if rows > 0 {
+                    let col_range = curvebook_doc::SheetCellRange::new(CellCoord::new(0, col_idx, 0), CellCoord::new(rows - 1, col_idx, 0));
+                    ensure_range_outside_linked_regions(ds, col_range, "recode")?;
+                }
             }
-        }
-        let mv = require_mv_table_mut(doc, id)?;
-        let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
-        let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
-        let recoded_count = var.recode_levels(&pairs);
-        for gs in &mut doc.graph_sheets {
-            gs.spec.recode_variable_levels(id, col_idx, &pairs);
-        }
-        let updated_reference_levels = recode_analysis_reference_levels(&mut doc.result_sheets, id, col_idx, &pairs);
-        Ok((col_idx, recoded_count, updated_reference_levels))
-    })?;
+            let mv = require_mv_table_mut(doc, id)?;
+            let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
+            let (col_title, recoded_count) = {
+                let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
+                (var.title.clone(), var.recode_levels(&pairs))
+            };
+            let mut updated_formula_literals = 0_usize;
+            for var in &mut mv.variables {
+                if let VariableSource::Calculated { formula } = &mut var.source
+                    && let Some(rewritten) =
+                        curvebook_transform::formula::rewrite_formula_recoded_level_literals(formula, col_idx, &col_title, &pairs)
+                {
+                    *formula = rewritten;
+                    updated_formula_literals += 1;
+                }
+            }
+            for gs in &mut doc.graph_sheets {
+                gs.spec.recode_variable_levels(id, col_idx, &pairs);
+            }
+            for rs in &mut doc.result_sheets {
+                if rs.analysis.source_sheet_id.as_ref() == Some(id)
+                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+                        filter_formula, derived_columns, ..
+                    }) = &mut rs.analysis.kind
+                {
+                    if let Some(f) = filter_formula.as_mut()
+                        && let Some(rewritten) =
+                            curvebook_transform::formula::rewrite_formula_recoded_level_literals(f, col_idx, &col_title, &pairs)
+                    {
+                        *f = rewritten;
+                        updated_formula_literals += 1;
+                    }
+                    for dc in derived_columns {
+                        if let Some(rewritten) =
+                            curvebook_transform::formula::rewrite_formula_recoded_level_literals(&dc.formula, col_idx, &col_title, &pairs)
+                        {
+                            dc.formula = rewritten;
+                            updated_formula_literals += 1;
+                        }
+                    }
+                }
+            }
+            let updated_reference_levels = recode_analysis_reference_levels(&mut doc.result_sheets, id, col_idx, &pairs);
+            Ok((col_idx, recoded_count, updated_reference_levels, updated_formula_literals))
+        })?;
     Ok(CommandOutcome::mutated(
         "table.recodeLevels",
         "recoded variable levels",
@@ -3306,6 +3342,7 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
             "column": col_idx,
             "recoded_count": recoded_count,
             "updated_reference_levels": updated_reference_levels,
+            "updated_formula_literals": updated_formula_literals,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
     )
