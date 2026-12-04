@@ -544,6 +544,7 @@ fn select_and_transform_prefixed_titles_and_level_labels_cap_at_utf8_title_budge
             row_title_column: None,
             contingency_count_column: None,
             include_variable_name_prefixes: true,
+            roles: None,
         },
         &ctx_col,
     )
@@ -565,6 +566,7 @@ fn select_and_transform_prefixed_titles_and_level_labels_cap_at_utf8_title_budge
             row_title_column: None,
             contingency_count_column: None,
             include_variable_name_prefixes: true,
+            roles: None,
         },
         &ctx_grp,
     )
@@ -596,9 +598,115 @@ fn select_and_transform_prefixed_titles_and_level_labels_cap_at_utf8_title_budge
             row_title_column: None,
             contingency_count_column: Some(2),
             include_variable_name_prefixes: true,
+            roles: None,
         },
         &TransformContext { selected_data_sets: vec![0, 1, 2], ..Default::default() },
     )
     .expect("T1B-4 Contingency reshape with >255-byte multi-byte headers must succeed");
     out_cont.data_sheet.validate().expect("Contingency output sheet titles must satisfy MAX_TITLE_BYTES");
+}
+
+#[test]
+fn r17_12_extract_roles_exclusion_notes_plate_origins_and_convert_archetype_parity() {
+    use curvebook_doc::{ExtractColumnRef, ExtractRoleBindings, LevelOrderKind, LevelOrderSpec, PlateCellOrigin, TransformAnalysisSpec};
+    use curvebook_transform::{TransformContext, execute_transform};
+
+    let mut s = mv_sheet_roles(
+        "mv-parity",
+        &[
+            ("Dose", VariableRole::Categorical, &[txt("High"), txt("Low"), txt("High"), txt("Low")]),
+            ("Arm", VariableRole::Categorical, &[txt("Drug"), txt("Ctrl"), txt("Ctrl"), txt("Drug")]),
+            ("Replicate", VariableRole::Continuous, &[num(1.0), num(1.0), num(2.0), num(2.0)]),
+            ("Signal", VariableRole::Continuous, &[num(80.0), excl(10.0), num(20.0), num(90.0)]),
+        ],
+    );
+    if let TableArchetype::MultipleVariables(mv) = &mut s.archetype {
+        mv.variables[0].level_order =
+            LevelOrderSpec { order: LevelOrderKind::Explicit(vec![String::from("Low"), String::from("High")]), reversed: false };
+        mv.variables[1].level_order =
+            LevelOrderSpec { order: LevelOrderKind::Explicit(vec![String::from("Ctrl"), String::from("Drug")]), reversed: false };
+    }
+    s.exclusion_notes.push(excl_note(CellCoord::new(1, 3, 0), "outlier", "Low Ctrl rep 1 bubble"));
+    s.plate_well_origins = vec![
+        PlateCellOrigin { coord: CellCoord::new(0, 3, 0), well: String::from("A01") },
+        PlateCellOrigin { coord: CellCoord::new(1, 3, 0), well: String::from("B01") },
+        PlateCellOrigin { coord: CellCoord::new(2, 3, 0), well: String::from("C01") },
+        PlateCellOrigin { coord: CellCoord::new(3, 3, 0), well: String::from("D01") },
+    ];
+
+    // 1. Grouped parity: convert_datasheet_archetype(Grouped) == SelectAndTransform(Grouped with explicit roles).
+    let (conv_grp, _) = convert_datasheet_archetype(&s, TargetArchetypeKind::Grouped, false).unwrap();
+    let roles_grp = ExtractRoleBindings {
+        row_factor: Some(ExtractColumnRef::Name(String::from("Dose"))),
+        column_factor: Some(ExtractColumnRef::Name(String::from("Arm"))),
+        response: Some(ExtractColumnRef::Name(String::from("Signal"))),
+        replicate: Some(ExtractColumnRef::Name(String::from("Replicate"))),
+        ..Default::default()
+    };
+    let ext_grp = execute_transform(
+        &s,
+        &TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Grouped,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: None,
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+            roles: Some(roles_grp),
+        },
+        &TransformContext::default(),
+    )
+    .unwrap();
+    assert_eq!(conv_grp.archetype, ext_grp.data_sheet.archetype);
+    assert_eq!(conv_grp.exclusion_notes, ext_grp.data_sheet.exclusion_notes);
+    assert_eq!(conv_grp.plate_well_origins, ext_grp.data_sheet.plate_well_origins);
+    // Low/Ctrl/Rep1 -> (row=0, col=0, subcol=0)
+    assert_eq!(ext_grp.data_sheet.exclusion_notes[0].coord, CellCoord::new(0, 0, 0));
+    assert!(ext_grp.data_sheet.plate_well_origins.iter().any(|o| o.coord == CellCoord::new(0, 0, 0) && o.well == "B01"));
+    assert!(ext_grp.data_sheet.plate_well_origins.iter().any(|o| o.coord == CellCoord::new(1, 1, 0) && o.well == "A01"));
+
+    // 2. XY parity: convert_datasheet_archetype(Xy) == SelectAndTransform(Xy with explicit roles), including X exclusions.
+    let mut s_xy = mv_sheet_roles(
+        "mv-xy-parity",
+        &[
+            ("Conc", VariableRole::Continuous, &[excl(1.0), num(1.0), num(10.0)]),
+            ("Arm", VariableRole::Categorical, &[txt("Ctrl"), txt("Drug"), txt("Ctrl")]),
+            ("Replicate", VariableRole::Continuous, &[num(1.0), num(1.0), num(2.0)]),
+            ("Response", VariableRole::Continuous, &[num(5.0), num(15.0), num(25.0)]),
+        ],
+    );
+    s_xy.exclusion_notes.push(excl_note(CellCoord::new(0, 0, 0), "bad_x", "Excluded X at row 0"));
+    s_xy.plate_well_origins.push(PlateCellOrigin { coord: CellCoord::new(2, 3, 0), well: String::from("H12") });
+
+    let (conv_xy, _) = convert_datasheet_archetype(&s_xy, TargetArchetypeKind::Xy, false).unwrap();
+    let roles_xy = ExtractRoleBindings {
+        x: Some(ExtractColumnRef::Index(0)),
+        group: Some(ExtractColumnRef::Index(1)),
+        replicate: Some(ExtractColumnRef::Index(2)),
+        response: Some(ExtractColumnRef::Index(3)),
+        ..Default::default()
+    };
+    let ext_xy = execute_transform(
+        &s_xy,
+        &TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Xy,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: None,
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+            roles: Some(roles_xy),
+        },
+        &TransformContext::default(),
+    )
+    .unwrap();
+    assert_eq!(conv_xy.archetype, ext_xy.data_sheet.archetype);
+    assert_eq!(conv_xy.exclusion_notes, ext_xy.data_sheet.exclusion_notes);
+    assert_eq!(conv_xy.plate_well_origins, ext_xy.data_sheet.plate_well_origins);
+    assert!(ext_xy.data_sheet.exclusion_notes.iter().any(|n| n.coord == CellCoord::new(0, 0, 0)));
+    assert!(ext_xy.data_sheet.plate_well_origins.iter().any(|o| o.coord == CellCoord::new(1, 0, 1) && o.well == "H12"));
 }

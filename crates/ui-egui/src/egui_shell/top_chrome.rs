@@ -1910,10 +1910,20 @@ fn collect_tier2_actions(
                     .disabled_reason(analyze_reason)
                     .primary(true),
             ));
-            if !nav_graphs_header_reachable && let Some(ds_id) = active_ds_id {
+            if !nav_graphs_header_reachable && let Some(ds_id) = active_ds_id.clone() {
                 actions.push(make_new_graph_action(ds_id, false));
             }
             actions.push(ui_act("toolbar.formula_bar", tr(locale, "cmd.ui.table.openFormulaBar"), "ui.table.openFormulaBar", modal_enabled, false));
+            if let Some(ds_id) = active_ds_id {
+                let mut extract_act = make_engine_action(
+                    app,
+                    Tier2ActionInput::new("toolbar.extract_rearrange", tr(locale, "toolbar.extract_rearrange"), "transform.run", modal_enabled)
+                        .params(json!({ "sheet_id": ds_id })),
+                    true,
+                );
+                extract_act.rank = ActionRank::Secondary;
+                actions.push(extract_act);
+            }
         }
         Tier2SheetContext::ResultSheet => {
             actions.push(make_ui_action(
@@ -2104,6 +2114,15 @@ fn make_ui_action(app: &UiApp, input: Tier2ActionInput<'_>) -> Tier2ActionSpec {
 fn emit_tier2_action_intent(act: &Tier2ActionSpec, intents: &mut PendingUiIntents) {
     if act.widget_id == "toolbar.new" {
         intents.push(UiIntent::SetLauncherOpen { open: true });
+        return;
+    }
+    if act.widget_id == "toolbar.extract_rearrange" {
+        if let Some(sid) = act.params.get("sheet_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            intents.push(UiIntent::OpenTransformModal {
+                sheet_id: curvebook_doc::SheetId::new(sid),
+                kind: crate::egui_shell::transform_modals::TransformModalKind::ExtractAndRearrange,
+            });
+        }
         return;
     }
     if let Some(rs_id) = act.retarget_sheet_id.as_ref() {

@@ -318,6 +318,7 @@ fn r63_select_and_transform_derived_columns_windowed_conditional_and_chained() {
         row_title_column: None,
         contingency_count_column: None,
         include_variable_name_prefixes: false,
+        roles: None,
     };
     let out = execute_transform(&s, &spec, &ctx).unwrap();
     let xy = as_xy(&out.data_sheet);
@@ -336,6 +337,7 @@ fn r63_select_and_transform_derived_columns_windowed_conditional_and_chained() {
         row_title_column: None,
         contingency_count_column: None,
         include_variable_name_prefixes: false,
+        roles: None,
     };
     let mv_out = execute_transform(&s, &spec_filter, &TransformContext::default()).unwrap();
     let out_mv = as_mv(&mv_out.data_sheet);
