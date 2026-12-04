@@ -1310,3 +1310,126 @@ fn r29_1_human_split_graph_opens_fitted_and_zoom_readout_truth() -> TestRes {
     )?;
     run.finish()
 }
+
+#[test]
+fn r29_3_human_split_navigator_select_and_footer_follow_focused_pane() -> TestRes {
+    let mut run = WorkflowRun::start("R29-3");
+
+    // Stage 1: Create an XY table via Welcome Hub (auto-creates a linked GraphSheet).
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "R29.3 Split Focus", &[])?;
+    let graph_id = graph_for_source(run.document(), &xy_id)?;
+
+    // Stage 2: Enter XY data via clipboard paste.
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard("1\t10\n2\t20\n3\t30\n4\t40\n5\t50")?;
+
+    // Stage 3: Configure linear regression, open Split View (Data + Graph), and verify
+    // footer controls + Navigator selection follow the focused pane (I3.6).
+    let fit_id = run.run_analyze_entry("linear", "analyze.entry.fit.linear")?;
+    run.select_sheet(&xy_id)?;
+    run.click("toolbar.split")?;
+    run.click("toolbar.split.preset.data_graph")?;
+    run.click("nav.collapse_rail")?;
+    run.click("inspector.collapse_rail")?;
+
+    let xy_title = run.document().data_sheet(&xy_id).ok_or_else(|| String::from("missing xy sheet"))?.title.clone();
+    let graph_title = run.document().graph_sheet(&graph_id).ok_or_else(|| String::from("missing graph sheet"))?.title.clone();
+    let fit_title = run.document().result_sheet(&fit_id).ok_or_else(|| String::from("missing fit sheet"))?.title().to_owned();
+
+    // Primary pane (xy_id) starts focused: select a Y cell and verify switcher & quick stats follow xy_id.
+    run.click("grid.cell.0.0.0")?;
+    ensure(
+        run.state().views.center_stage.focused_split_pane == curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot::Primary,
+        "primary split pane must start focused",
+    )?;
+    let sw_xy = run.frame_meta().find_by_widget_id("status.sheet_switcher").ok_or_else(|| String::from("missing status.sheet_switcher (xy)"))?;
+    ensure(sw_xy.label.contains(&xy_title), format!("expected switcher `{xy_title}`, got `{}`", sw_xy.label))?;
+    let sum_xy = run.frame_meta().find_by_widget_id("status.summary").ok_or_else(|| String::from("missing status.summary (xy)"))?;
+    ensure(sum_xy.label.contains("N="), format!("expected XY quick stats in footer summary, got `{}`", sum_xy.label))?;
+
+    // Click secondary split pane (graph_id): footer switcher & zoom controls follow graph_id.
+    run.click("canvas.split.viewport")?;
+    ensure(
+        run.state().views.center_stage.focused_split_pane == curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot::Secondary,
+        "clicking canvas.split.viewport must focus secondary pane",
+    )?;
+    let sw_g = run.frame_meta().find_by_widget_id("status.sheet_switcher").ok_or_else(|| String::from("missing status.sheet_switcher (graph)"))?;
+    ensure(sw_g.label.contains(&graph_title), format!("expected switcher `{graph_title}`, got `{}`", sw_g.label))?;
+    let _zoom_fit =
+        run.frame_meta().find_by_widget_id("status.zoom.fit").ok_or_else(|| String::from("expected status.zoom.fit when graph focused"))?;
+
+    // Refocus primary pane via its grid cell, expand Navigator, and select fit_id (in neither split pane).
+    run.click("grid.xcell.0.0")?;
+    ensure(
+        run.state().views.center_stage.focused_split_pane == curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot::Primary,
+        "clicking grid.xcell.0.0 must focus primary pane",
+    )?;
+    run.click("nav.rail.expand")?;
+    run.select_sheet(&fit_id)?;
+    ensure(
+        run.state().views.center_stage.focused_split_pane == curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot::Primary,
+        "I3.6 must keep primary pane focused",
+    )?;
+    ensure(
+        run.app().split.primary_sheet_id.as_ref() == Some(&fit_id) && run.app().split.secondary_sheet_id.as_ref() == Some(&graph_id),
+        format!(
+            "I3.6 must assign `{}` to focused primary pane while keeping secondary `{}` (got {:?} / {:?})",
+            fit_id.as_str(),
+            graph_id.as_str(),
+            run.app().split.primary_sheet_id,
+            run.app().split.secondary_sheet_id
+        ),
+    )?;
+
+    // Collapse Navigator again and verify footer switcher + link indicator + summary match fit_id.
+    run.click("nav.collapse_rail")?;
+    let sw_fit = run.frame_meta().find_by_widget_id("status.sheet_switcher").ok_or_else(|| String::from("missing status.sheet_switcher (fit)"))?;
+    ensure(sw_fit.label.contains(&fit_title), format!("expected switcher `{fit_title}`, got `{}`", sw_fit.label))?;
+    let link_fit = run.frame_meta().find_by_widget_id("status.link_indicator").ok_or_else(|| String::from("missing status.link_indicator (fit)"))?;
+    ensure(link_fit.label.contains(&xy_title), format!("expected link indicator `{xy_title}`, got `{}`", link_fit.label))?;
+
+    // History Back in footer returns the focused primary pane to xy_id while keeping graph_id in secondary.
+    run.click("status.history.back")?;
+    ensure(
+        run.app().split.primary_sheet_id.as_ref() == Some(&xy_id) && run.app().split.secondary_sheet_id.as_ref() == Some(&graph_id),
+        format!("history back must restore `{}` to primary pane", xy_id.as_str()),
+    )?;
+    let sw_back = run.frame_meta().find_by_widget_id("status.sheet_switcher").ok_or_else(|| String::from("missing status.sheet_switcher (back)"))?;
+    ensure(sw_back.label.contains(&xy_title), format!("expected switcher `{xy_title}` after back, got `{}`", sw_back.label))?;
+
+    // Restore docks before Verify / LiveEdit / Beta-locale finish sweep.
+    run.click("nav.rail.expand")?;
+    run.click("inspector.expand_rail")?;
+
+    // Stage 4: Verify linear regression scalars against fresh headless Session oracle.
+    let mut ref_tbl = curvebook_doc::XyTable::new(SubcolumnMode::Single, 3, 5).map_err(|e| e.to_string())?;
+    for (r_idx, (xv, yv)) in [(1.0, 10.0), (2.0, 20.0), (3.0, 30.0), (4.0, 40.0), (5.0, 50.0)].iter().enumerate() {
+        ref_tbl.x_cells[r_idx][0] = Cell::number(*xv);
+        ref_tbl.data_sets[0].cells[r_idx][0] = Cell::number(*yv);
+    }
+    let ref_sheet = DataSheet::new("ref-r29-3", "R29.3 Split Focus", TableArchetype::Xy(ref_tbl)).map_err(|e| e.to_string())?;
+    let lin_kind = serde_json::to_value(AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default())).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(fit_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": "ref-r29-3", "sheet_id": "ref-fit-r29-3", "kind": lin_kind }))
+                .map_err(|e| e.to_string())?;
+            sess.execute("graph.create", json!({ "sheet_id": "ref-g-r29-3", "data_sheet_id": "ref-r29-3", "kind": "xy" }))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-fit-r29-3"))
+        .with_graph(graph_id.clone())
+        .ref_graph_id(SheetId::new("ref-g-r29-3"))
+        .scalar("Slope", None, 1e-6, 1e-6)
+        .scalar("YIntercept", None, 1e-6, 1e-6)
+        .scalar("R2", None, 1e-6, 1e-6),
+    )?;
+
+    // Stage 5: LiveEdit source cell recomputes linear fit & graph SVG.
+    run.live_edit_all(
+        LiveEditTarget::sheet_grid_cell(xy_id, 4, 0, 0, "65.0"),
+        vec![LiveEditExpectation::scalar_changed(fit_id, "Slope", None, 0.1), LiveEditExpectation::graph_svg_changed(graph_id)],
+    )?;
+    run.finish()
+}

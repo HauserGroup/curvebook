@@ -605,8 +605,7 @@ fn handle_f6_split_and_note_focus(
     }
 
     let doc = app.document();
-    let (primary_id, secondary_resolved) = app.split.resolve_sheets(doc);
-    let secondary_id = secondary_resolved.or_else(|| pick_fallback_secondary_sheet(doc, primary_id.as_ref())).or_else(|| primary_id.clone());
+    let (primary_id, secondary_id) = app.split.resolve_pane_sheets(doc);
     let focus_slot = |slot: SplitPaneSlot, cs: &mut CenterStageEguiState, intents: &mut PendingUiIntents| {
         cs.focused_split_pane = slot;
         let target = match slot {
@@ -953,8 +952,7 @@ fn sync_split_pane_click_focus(
 fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContext<'_>, work_rect: Rect, enabled: bool, io: &mut StageFrameIo<'_>) {
     let doc = app.document();
     let orientation = resolve_split_orientation(work_rect, &ctx_in.tokens.metrics);
-    let (primary_id, secondary_resolved) = app.split.resolve_sheets(doc);
-    let secondary_id = secondary_resolved.or_else(|| pick_fallback_secondary_sheet(doc, primary_id.as_ref())).or_else(|| primary_id.clone());
+    let (primary_id, secondary_id) = app.split.resolve_pane_sheets(doc);
 
     if orientation == SplitOrientation::CompactSinglePane {
         render_compact_split_stage(ui, app, ctx_in, work_rect, enabled, primary_id.as_ref(), secondary_id.as_ref(), io);
@@ -1777,12 +1775,6 @@ fn sync_two_way_split_brushing(
             intents.push(UiIntent::BrushPoint { sheet_id: grid_id, coord });
         }
     }
-}
-
-fn pick_fallback_secondary_sheet(doc: &ProjectDocument, primary_id: Option<&SheetId>) -> Option<SheetId> {
-    let disambig = BTreeMap::new();
-    let all = collect_all_sheet_ids(doc, &disambig);
-    all.into_iter().map(|(id, _, _)| id).find(|id| Some(id) != primary_id)
 }
 
 fn format_split_selector_label(id: &SheetId, title: &str, disambig: &BTreeMap<SheetId, crate::workspace_nav::SheetDisambiguation>) -> String {

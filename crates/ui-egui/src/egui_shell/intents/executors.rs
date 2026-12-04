@@ -11,24 +11,15 @@ use crate::UiApp;
 use crate::control_io::dispatch_ui_command_as_ui;
 use crate::dialogs_canvas::{ActiveDialog, sheet_subcolumn_mode, subcolumn_mode_wire_params};
 
-fn finish_engine_intent_side_effects(app: &mut UiApp, command_id: &str, prev_active_id: Option<&SheetId>, select_mode_is_family: bool) {
+fn finish_engine_intent_side_effects(app: &mut UiApp, command_id: &str, prev_active_id: Option<&SheetId>, _select_mode_is_family: bool) {
     if matches!(command_id, "edit.undo" | "edit.redo" | "sheet.select") {
         crate::interaction::clear_inspector_axis_buffers(app);
     }
     if command_id == "sheet.select"
         && let Some(active_id) = app.session.document().active_sheet_id.clone()
     {
+        app.sync_split_after_sheet_select(prev_active_id);
         let doc = app.session.document().clone();
-        if app.split.enabled {
-            if select_mode_is_family {
-                app.split.sync_pin_invariants(&doc);
-            } else {
-                let last_sec = app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
-                app.split.on_navigator_select(&doc, prev_active_id, &active_id, last_sec);
-            }
-        } else {
-            app.split.sync_pin_invariants(&doc);
-        }
         app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc, &active_id, false);
     } else if command_id == "sheet.delete" {
         let doc = app.session.document().clone();

@@ -1741,6 +1741,20 @@ impl UiApp {
         Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, outcome))
     }
 
+    /// Synchronize split-pane assignment and focus after `sheet.select` (`I3.6`).
+    pub(crate) fn sync_split_after_sheet_select(&mut self, prev_active: Option<&SheetId>) {
+        let doc = self.session.document().clone();
+        if let Some(active_id) = doc.active_sheet_id.clone() {
+            let last_sec = self.egui_views.center_stage.focused_split_pane == egui_shell::center_stage::SplitPaneSlot::Secondary;
+            if let Some(next_sec) = self.split.on_navigator_select(&doc, prev_active, &active_id, last_sec) {
+                self.egui_views.center_stage.focused_split_pane =
+                    if next_sec { egui_shell::center_stage::SplitPaneSlot::Secondary } else { egui_shell::center_stage::SplitPaneSlot::Primary };
+            }
+        } else {
+            self.split.sync_pin_invariants(&doc);
+        }
+    }
+
     fn finish_ui_command_execution(
         &mut self,
         command_id: &str,
@@ -1754,6 +1768,12 @@ impl UiApp {
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);
         self.surface_analysis_failure_status(command_id, &outcome);
+        if command_id == "sheet.select" {
+            self.sync_split_after_sheet_select(None);
+        } else if command_id == "sheet.delete" {
+            let doc = self.session.document().clone();
+            self.split.sync_pin_invariants(&doc);
+        }
         if sync_views {
             self.sync_views();
         }
@@ -1807,9 +1827,16 @@ impl UiApp {
     /// Execute an external control-protocol command (`Caller::Control`).
     pub fn execute_control_command(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
         let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_with_caller(command_id, params, curvebook_engine::Caller::Control, &cancelled)
         })?;
+        if command_id == "sheet.select" {
+            self.sync_split_after_sheet_select(prev_active.as_ref());
+        } else if command_id == "sheet.delete" {
+            let doc = self.session.document().clone();
+            self.split.sync_pin_invariants(&doc);
+        }
         self.sync_views();
         Ok(outcome)
     }

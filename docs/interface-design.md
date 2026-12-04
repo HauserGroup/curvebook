@@ -63,7 +63,7 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
 - **I3.3 No focus traps.** Modal dialogs contain focus until closed; non-modal surfaces never trap it. `Esc` closes the innermost dialog, popover, or menu. *Check: review.*
 - **I3.4 Split-view targeting.** In Split Comparison, three things are tracked separately and each MUST be visible: the **command target** (the sheet commands act on, `doc.active_sheet_id`, set by a non-mutating `sheet.select`), the **pane assignment** (which sheet shows in which pane), and **keyboard focus plus Inspector target** (with an optional pin, auto-pinned to the graph in the **Data + Graph** preset). Every Inspector and split-grid command passes its `sheet_id` explicitly; **Undo** and **Redo** stay project-wide. The full state table is in [GUI layout spec §2.4](implementation/gui-layout-spec.md#24-keyboard-focus-cycling--rtl-mirroring). *Check: test `split_targeting_parity`.*
 - **I3.5 Selected-state controls.** Clicking the already-selected option of a pick-one group MUST change nothing and send no engine command (so it adds no undo step). A control whose highlight means "on" MUST turn off when clicked again (returning to the prior manual zoom for footer **Fit**, keeping the current computed width or range for **Auto** bar width and **Auto** axis range, detaching an attached fit overlay, closing an open import-warnings dialog, or closing **New calculated column** while keeping its draft). Switching a pick-one group or visibility toggle away and back within a session MUST restore the settings the user had (Series Display, **Show symbols**, and multivariate plot-mode, colour, and symbol-size channels). Control visuals follow [`design-language.md` §7 V7.4](design-language.md#7-standard-controls-and-states). *Check: tests `r27_8_pick_one_reclick_noop_and_no_undo_step`, `r27_8_on_off_controls_toggle_off_and_round_trip`, and `r27_8_switch_away_and_back_restores_prior_styles` (`ui_shell_suite`).*
-- **I3.6 The command target is always on screen.** In Split Comparison, selecting a sheet that is in neither pane (from the Project Navigator, sheet history, or `sheet.select`) assigns it to the focused pane. The status footer's sheet switcher, summary, cursor readout, and zoom readout describe that same sheet. *Check: human-path test (`R29.3`).* **Deviation:** §14 D8.
+- **I3.6 The command target is always on screen.** In Split Comparison, selecting a sheet that is in neither pane (from the Project Navigator, sheet history, or `sheet.select`) assigns it to the focused pane. The status footer's sheet switcher, summary, cursor readout, and zoom readout describe that same sheet. *Check: human-path test (`R29.3`).*
 
 ---
 
@@ -262,7 +262,6 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 
 | ID | Rule | Gap | Closed by |
 |---|---|---|---|
-| D8 | I3.6 | The footer reads `doc.active_sheet_id`, which can name a sheet in neither pane after a Navigator selection | `R29.3` |
 | D9 | I4.1 | **Graph Type** is the primary action on graph sheets | `R29.9` |
 | D11 | I4.6 | Every dock opens at first launch; split-pane graphs can open at scale 1 instead of **Fit** | `R29.8` (after `R29.1`) |
 | D12 | I4.7 | Some contextual actions appear and disappear with the selection instead of disabling, shifting the controls beside them | `R29.9` |

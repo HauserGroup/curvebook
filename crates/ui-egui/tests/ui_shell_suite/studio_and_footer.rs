@@ -3458,3 +3458,150 @@ fn r27_8_switch_away_and_back_restores_prior_styles() -> TestRes {
     );
     Ok(())
 }
+
+#[test]
+fn r29_3_footer_fixed_slots_no_layout_jumps_and_mcp_sheet_select_assigns_focused_pane() -> TestRes {
+    use curvebook_ui_egui::handle_control_line;
+
+    // Part A: V4.12 fixed slots — changing cursor coordinates, hover readouts, and zoom percentages
+    // never shift neighboring footer controls.
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(seed_full_workspace_app()?), ViewportMetrics::new(1440.0, 600.0, 1.0), Tokens::default());
+    select_nav_kind_filter(&mut driver, "nav.chip.graphs")?;
+    driver.click_widget_id("nav.sheet.graph-1")?;
+    select_nav_kind_filter(&mut driver, "nav.chip.all")?;
+    driver.click_widget_id("nav.collapse_rail")?;
+    driver.click_widget_id("inspector.collapse_rail")?;
+
+    let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or_else(|| String::from("missing graph paper rect"))?;
+    driver.dispatch_events(vec![Event::PointerMoved(pos2(paper.left() + 40.0, paper.center().y))]);
+    let summary_pos1 = widget_label(&driver, "status.summary")?;
+    ensure(summary_pos1.contains("X:") && summary_pos1.contains("Y:"), format!("expected cursor readout, got `{summary_pos1}`"))?;
+
+    let footer_wids = [
+        "status.history.back",
+        "status.history.forward",
+        "status.sheet_switcher",
+        "status.summary",
+        "status.zoom.out",
+        "status.zoom.reset",
+        "status.zoom.in",
+        "status.zoom.fit",
+        "status.rulers",
+    ];
+    let capture_rects = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<Vec<(&'static str, egui::Rect)>, String> {
+        let mut out = Vec::with_capacity(footer_wids.len());
+        for wid in footer_wids {
+            let rect = widget_rect(d, wid)?;
+            out.push((wid, rect));
+        }
+        Ok(out)
+    };
+    let assert_rects_unchanged = |baseline: &[(&'static str, egui::Rect)], current: &[(&'static str, egui::Rect)], phase: &str| -> TestRes {
+        for ((wid, base), (_, cur)) in baseline.iter().zip(current.iter()) {
+            let delta = (base.min.x - cur.min.x)
+                .abs()
+                .max((base.min.y - cur.min.y).abs())
+                .max((base.max.x - cur.max.x).abs())
+                .max((base.max.y - cur.max.y).abs());
+            ensure(delta <= 0.1, format!("{phase}: widget `{wid}` shifted from {base:?} to {cur:?} (delta {delta:.3})"))?;
+        }
+        Ok(())
+    };
+
+    let baseline_rects = capture_rects(&driver)?;
+
+    // Move pointer to a distant spot inside paper so numeric width / digits change.
+    driver.dispatch_events(vec![Event::PointerMoved(pos2(paper.right() - 25.0, paper.center().y - 35.0))]);
+    let summary_pos2 = widget_label(&driver, "status.summary")?;
+    ensure(
+        summary_pos2 != summary_pos1 && summary_pos2.contains("X:"),
+        format!("expected distinct cursor readout: `{summary_pos1}` vs `{summary_pos2}`"),
+    )?;
+    assert_rects_unchanged(&baseline_rects, &capture_rects(&driver)?, "cursor move")?;
+
+    // Override with a point hover readout, then clear it.
+    driver.state_mut().hover_readout_override = Some(CanvasHoverReadout {
+        source_sheet_id: Some(SheetId::new("col-1")),
+        point_index: Some(0),
+        row: Some(0),
+        col: Some(0),
+        label: String::from("Control Sample Group A (X=1234.56, Y=7890.12)"),
+        value_summary: String::from("7890.12"),
+    });
+    driver.run_settled();
+    let summary_hover = widget_label(&driver, "status.summary")?;
+    ensure(summary_hover.contains("7890.12"), format!("expected hover readout, got `{summary_hover}`"))?;
+    assert_rects_unchanged(&baseline_rects, &capture_rects(&driver)?, "hover readout override")?;
+    driver.state_mut().hover_readout_override = None;
+    driver.run_settled();
+
+    // Zoom in so percentage label changes (fixed slot keeps reset + zoom neighbors stationary).
+    let zoom_before = widget_label(&driver, "status.zoom.reset")?;
+    driver.click_widget_id("status.zoom.in")?;
+    let zoom_after = widget_label(&driver, "status.zoom.reset")?;
+    ensure(zoom_before != zoom_after, format!("expected zoom percentage change, stayed `{zoom_before}`"))?;
+    assert_rects_unchanged(&baseline_rects, &capture_rects(&driver)?, "zoom in")?;
+
+    // Part B: I3.6 — MCP/control `sheet.select` assigns a sheet in neither split pane to the
+    // focused pane and updates footer controls to follow that focused pane.
+    let mut split_drv =
+        make_shell_driver_with_state(ShellTestState::new(seed_full_workspace_app()?), ViewportMetrics::new(1440.0, 600.0, 1.0), Tokens::default());
+    select_sheet(&mut split_drv, "col-1")?;
+    click_seq(&mut split_drv, &["toolbar.split", "toolbar.split.preset.data_graph", "nav.collapse_rail", "inspector.collapse_rail"])?;
+    split_drv.click_widget_id("canvas.split.viewport")?;
+    ensure(split_drv.state().views.center_stage.focused_split_pane == SplitPaneSlot::Secondary, "expected secondary pane focused")?;
+    let init_primary = split_drv.state().app.split.primary_sheet_id.clone().ok_or_else(|| String::from("missing initial primary"))?;
+    let init_secondary = split_drv.state().app.split.secondary_sheet_id.clone().ok_or_else(|| String::from("missing initial secondary"))?;
+    ensure(
+        init_primary != SheetId::new("res-anova") && init_secondary == SheetId::new("graph-1"),
+        format!("unexpected initial split assignment: {init_primary:?} / {init_secondary:?}"),
+    )?;
+
+    let resp: Value = serde_json::from_str(&handle_control_line(
+        &mut split_drv.state_mut().app,
+        r#"{"id":"r29-3-mcp","method":"sheet.select","params":{"sheet_id":"res-anova"}}"#,
+    ))
+    .map_err(|e| e.to_string())?;
+    ensure(resp["ok"] == json!(true), format!("MCP sheet.select failed: {resp}"))?;
+    sync_app_to_driver(&mut split_drv);
+
+    ensure(split_drv.state().views.center_stage.focused_split_pane == SplitPaneSlot::Secondary, "I3.6 must keep secondary pane focused")?;
+    ensure(
+        split_drv.state().app.split.primary_sheet_id.as_ref() == Some(&init_primary)
+            && split_drv.state().app.split.secondary_sheet_id == Some(SheetId::new("res-anova")),
+        format!(
+            "MCP sheet.select must replace focused secondary pane only (got {:?} / {:?})",
+            split_drv.state().app.split.primary_sheet_id,
+            split_drv.state().app.split.secondary_sheet_id
+        ),
+    )?;
+    let res_title = split_drv
+        .state()
+        .app
+        .document()
+        .result_sheet(&SheetId::new("res-anova"))
+        .ok_or_else(|| String::from("missing res-anova"))?
+        .title()
+        .to_owned();
+    let sw_res = widget_label(&split_drv, "status.sheet_switcher")?;
+    ensure(sw_res.contains(&res_title), format!("footer switcher must show `{res_title}`, got `{sw_res}`"))?;
+    ensure(!has_widget(&split_drv, "status.zoom.fit"), "footer must hide graph zoom controls when focused pane holds a result sheet")?;
+
+    // Selecting a sheet that is already in the primary pane switches focus to primary without overwriting secondary.
+    let select_primary_req = json!({ "id": "r29-3-mcp-2", "method": "sheet.select", "params": { "sheet_id": init_primary.as_str() } });
+    let resp_primary: Value =
+        serde_json::from_str(&handle_control_line(&mut split_drv.state_mut().app, &select_primary_req.to_string())).map_err(|e| e.to_string())?;
+    ensure(resp_primary["ok"] == json!(true), format!("MCP sheet.select primary failed: {resp_primary}"))?;
+    sync_app_to_driver(&mut split_drv);
+    ensure(split_drv.state().views.center_stage.focused_split_pane == SplitPaneSlot::Primary, "selecting primary sheet must focus primary pane")?;
+    ensure(
+        split_drv.state().app.split.secondary_sheet_id == Some(SheetId::new("res-anova")),
+        "selecting primary sheet must preserve secondary pane",
+    )?;
+    let prim_title = data_sheet(&split_drv.state().app, init_primary.as_str())?.title.clone();
+    let sw_prim = widget_label(&split_drv, "status.sheet_switcher")?;
+    ensure(sw_prim.contains(&prim_title), format!("footer switcher must follow primary `{prim_title}`, got `{sw_prim}`"))?;
+
+    Ok(())
+}

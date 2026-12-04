@@ -194,10 +194,9 @@ pub fn render_egui_shell_frame_with_host(
     let history_can_back = views.can_go_back();
     let history_can_forward = views.can_go_forward();
     let focused_secondary = views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+    let focused_sheet_id = app.split.focused_pane_sheet(app.document(), focused_secondary);
     let hover_readout = if app.split.enabled && focused_secondary {
-        views.center_stage.secondary_canvas_view.hover_readout.clone().or_else(|| views.canvas_view.hover_readout.clone())
-    } else if app.split.enabled {
-        views.canvas_view.hover_readout.clone().or_else(|| views.center_stage.secondary_canvas_view.hover_readout.clone())
+        views.center_stage.secondary_canvas_view.hover_readout.clone()
     } else {
         views.canvas_view.hover_readout.clone()
     };
@@ -205,7 +204,15 @@ pub fn render_egui_shell_frame_with_host(
         ui,
         app,
         views,
-        StatusFooterContext { tokens: &tokens, layout, history_can_back, history_can_forward, hover_readout: hover_readout.as_ref(), enabled },
+        StatusFooterContext {
+            tokens: &tokens,
+            layout,
+            history_can_back,
+            history_can_forward,
+            focused_sheet_id: focused_sheet_id.as_ref(),
+            hover_readout: hover_readout.as_ref(),
+            enabled,
+        },
         meta,
         intents,
     );

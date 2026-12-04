@@ -132,17 +132,17 @@ Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends 
 - [x] Find where a leading `.` without a `0` can appear (seen as `.2857142857` in a screenshot). Fix it or rule it out.
 
 ### R29.3 The status bar follows the focused pane
-Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) (I3.6) · Gate: none · Est. note: 3–6 h
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) (I3.6) · Gate: none · Est. note: 3–6 h
 
 **The bug.** In split view, the footer's sheet switcher, centre summary and cursor readout read `doc.active_sheet_id` (`status_footer.rs`), while the panes show `split.primary_sheet_id` and `split.secondary_sheet_id`. When the active sheet changes without the panes changing (Navigator selection, history, MCP `sheet.select`), the footer names a sheet that is not on screen.
 
 **Files:** `crates/ui-egui/src/egui_shell/{status_footer.rs,center_stage.rs}`, `crates/ui-egui/src/dialogs_canvas/workspace_dialogs.rs` (`resolve_sheets`).
 
-- [ ] Give the footer one "focused pane sheet" input, resolved the same way the panes are, and use it for the switcher, the summary and the cursor readout.
-- [ ] Implement [`interface-design.md` I3.6](interface-design.md#3-focus-selection-and-targeting) (decided in `R29.4`): selecting a sheet that is in neither split pane (Navigator, history, MCP `sheet.select`) assigns it to the focused pane, so the command target is always on screen.
-- [ ] Test with a human-path test: open split view, select a different sheet in the Navigator, then check that the footer and the focused pane agree.
-- [ ] Give the footer's readouts fixed slots (V4.12): aligned numerals and a minimum width, so changing values never move the controls beside them. Add a test that changes the cursor readout and asserts that neighbouring rectangles are unchanged.
-- [ ] Delete deviation rows **D8** (`interface-design.md` §14) and **D14** (`design-language.md` §13).
+- [x] Give the footer one "focused pane sheet" input, resolved the same way the panes are, and use it for the switcher, the summary and the cursor readout.
+- [x] Implement [`interface-design.md` I3.6](interface-design.md#3-focus-selection-and-targeting) (decided in `R29.4`): selecting a sheet that is in neither split pane (Navigator, history, MCP `sheet.select`) assigns it to the focused pane, so the command target is always on screen.
+- [x] Test with a human-path test: open split view, select a different sheet in the Navigator, then check that the footer and the focused pane agree.
+- [x] Give the footer's readouts fixed slots (V4.12): aligned numerals and a minimum width, so changing values never move the controls beside them. Add a test that changes the cursor readout and asserts that neighbouring rectangles are unchanged.
+- [x] Delete deviation rows **D8** (`interface-design.md` §14) and **D14** (`design-language.md` §13).
 
 ### R29.4 Design rules for a calm, tidy desktop (docs only)
 Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: decisions A–H below · Gate: none · Est. note: 4–6 h

@@ -262,13 +262,8 @@ impl CanvasViewEguiState {
 /// Resolve `(focused_sheet_id, is_secondary_split)` for the currently focused center pane (`R29.1`).
 pub(crate) fn focused_pane_sheet_and_slot(app: &UiApp) -> (Option<SheetId>, bool) {
     let doc = app.document();
-    if app.split.enabled {
-        let is_secondary = app.egui_views.center_stage.focused_split_pane == super::center_stage::SplitPaneSlot::Secondary;
-        let (p, s) = app.split.resolve_sheets(doc);
-        (if is_secondary { s } else { p }, is_secondary)
-    } else {
-        (doc.active_sheet_id.clone(), false)
-    }
+    let is_secondary = app.split.enabled && app.egui_views.center_stage.focused_split_pane == super::center_stage::SplitPaneSlot::Secondary;
+    (app.split.focused_pane_sheet(doc, is_secondary), is_secondary)
 }
 
 /// Return the [`CanvasViewEguiState`] belonging to the currently focused pane (`R29.1`).

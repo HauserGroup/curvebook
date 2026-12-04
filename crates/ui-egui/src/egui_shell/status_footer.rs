@@ -455,8 +455,17 @@ fn scan_rect_selection(
 /// Recompute [`QuickStatsSummary`] only when `(sheet_id, mutation_seq, selection_key)` changed,
 /// preserving `O(1)` steady-frame cost on unchanged frames and `< 0.5 ms` on 50k selected cells.
 pub fn compute_cached_quick_stats<'a>(app: &UiApp, cache: &'a mut QuickStatsCache) -> &'a QuickStatsSummary {
+    compute_cached_quick_stats_for_sheet(app, app.document().active_sheet_id.as_ref(), cache)
+}
+
+/// Recompute [`QuickStatsSummary`] for an explicit target sheet (`R29.3`).
+pub fn compute_cached_quick_stats_for_sheet<'a>(
+    app: &UiApp,
+    target_sheet_id: Option<&SheetId>,
+    cache: &'a mut QuickStatsCache,
+) -> &'a QuickStatsSummary {
     let doc = app.document();
-    let sheet_id = doc.active_sheet_id.clone();
+    let sheet_id = target_sheet_id.cloned();
     let mutation_seq = app.mutation_seq();
     let bounds_key = app.grid.tool.selection_bounds().map(|(a, b)| (a.row, a.col, a.subcol, b.row, b.col, b.subcol));
     let discontig_len = app.grid.selected_coords.len();
@@ -569,6 +578,7 @@ pub struct StatusFooterContext<'a> {
     pub layout: ResponsiveShellLayout,
     pub history_can_back: bool,
     pub history_can_forward: bool,
+    pub focused_sheet_id: Option<&'a SheetId>,
     pub hover_readout: Option<&'a CanvasHoverReadout>,
     pub enabled: bool,
 }
@@ -599,9 +609,9 @@ fn non_blue_text_color(color: Color32, tokens: &Tokens) -> Option<Color32> {
     (color != tokens.link_blue && color != tokens.accent).then_some(color)
 }
 
-fn summarize_sheet_links(app: &UiApp, tokens: &Tokens) -> Option<LinkHealthSummary> {
+fn summarize_sheet_links(app: &UiApp, focused_sheet_id: Option<&SheetId>, tokens: &Tokens) -> Option<LinkHealthSummary> {
     let doc = app.document();
-    let active_id = doc.active_sheet_id.as_ref()?;
+    let active_id = focused_sheet_id?;
     if let Some(ds) = doc.data_sheet(active_id)
         && !ds.linked_regions.is_empty()
     {
@@ -725,11 +735,17 @@ fn first_sheet_in_section(doc: &ProjectDocument, section: SheetSection) -> Optio
 }
 
 #[must_use]
-fn center_stage_cursor_coords(ui: &egui::Ui, app: &UiApp, views: &EguiShellViewState, layout: ResponsiveShellLayout) -> Option<(f64, f64)> {
+fn center_stage_cursor_coords(
+    ui: &egui::Ui,
+    app: &UiApp,
+    views: &EguiShellViewState,
+    layout: ResponsiveShellLayout,
+    focused_sheet_id: Option<&SheetId>,
+) -> Option<(f64, f64)> {
     let pos = ui.ctx().pointer_latest_pos()?;
     let doc = app.document();
     let focused_view = super::canvas_view::focused_canvas_view(app, views);
-    if let Some(active_id) = doc.active_sheet_id.as_ref()
+    if let Some(active_id) = focused_sheet_id
         && focused_view.last_active_paper_sheet_id.as_ref() == Some(active_id)
         && (doc.graph_sheet(active_id).is_some() || doc.layout_sheet(active_id).is_some())
         && let (Some(paper), Some([scene_w, scene_h])) = (focused_view.last_paper_rect_pt, focused_view.last_scene_size_pt)
@@ -762,6 +778,7 @@ struct FooterChipSpec<'a> {
     tooltip: &'a str,
     max_w: f32,
     min_w: f32,
+    monospace: bool,
     selected: bool,
     enabled: bool,
     accent_override: Option<Color32>,
@@ -772,8 +789,13 @@ struct FooterChipSpec<'a> {
 }
 
 fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterChipSpec<'_>, meta: &mut FrameInspectMeta) -> Response {
-    let FooterChipSpec { label, tooltip, max_w, min_w, selected, enabled, accent_override, widget_id, role, command_id, disabled_reason } = spec;
-    let font_id = egui::FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let FooterChipSpec { label, tooltip, max_w, min_w, monospace, selected, enabled, accent_override, widget_id, role, command_id, disabled_reason } =
+        spec;
+    let font_id = if monospace {
+        egui::FontId::monospace(tokens.metrics.font_ui_small_pt)
+    } else {
+        egui::FontId::proportional(tokens.metrics.font_ui_small_pt)
+    };
     let text_color = if !enabled {
         tokens.text_disabled
     } else if let Some(ov) = accent_override {
@@ -869,26 +891,35 @@ fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterChipSpec<'_>
 struct FooterSummarySpec<'a> {
     text: &'a str,
     tooltip: &'a str,
+    min_w: f32,
     max_w: f32,
+    aligned_numerals: bool,
     clickable: bool,
     enabled: bool,
     widget_id: &'a str,
 }
 
 fn draw_footer_summary_label(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterSummarySpec<'_>, meta: &mut FrameInspectMeta) -> Response {
-    let font_id = egui::FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let font_id = if spec.aligned_numerals {
+        egui::FontId::monospace(tokens.metrics.font_ui_small_pt)
+    } else {
+        egui::FontId::proportional(tokens.metrics.font_ui_small_pt)
+    };
     let text_color = if spec.enabled { tokens.text_primary } else { tokens.text_disabled };
     let mut job = egui::text::LayoutJob::simple_singleline(spec.text.to_owned(), font_id, text_color);
     job.wrap = egui::text::TextWrapping { max_rows: 1, break_anywhere: true, overflow_character: Some('…'), ..Default::default() };
     job.wrap.max_width = (spec.max_w - 8.0).max(8.0);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let ellipsized = galley.elided;
-    let w = (galley.size().x + 8.0).clamp_or_lo(24.0_f32.min(spec.max_w.max(8.0)), spec.max_w.max(8.0));
+    let max_w = spec.max_w.max(8.0);
+    let min_w = spec.min_w.clamp_or_lo(24.0_f32.min(max_w), max_w);
+    let w = (galley.size().x + 8.0).clamp_or_lo(min_w, max_w);
     let active_clickable = spec.clickable && spec.enabled;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, FOOTER_CTRL_H), if active_clickable { Sense::click() } else { Sense::hover() });
     if ui.is_rect_visible(rect) {
         if active_clickable && resp.hovered() {
-            ui.painter().rect_filled(rect, 4.0, tokens.hover_bg);
+            let hover_rect = Rect::from_min_size(rect.min, Vec2::new((galley.size().x + 8.0).min(rect.width()), rect.height()));
+            ui.painter().rect_filled(hover_rect, 4.0, tokens.hover_bg);
         }
         let text_pos = Pos2::new(rect.min.x + 4.0, rect.center().y - galley.size().y * 0.5);
         let painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(2.0, 1.0)));
@@ -971,7 +1002,7 @@ fn show_stats_popover(ctx: &egui::Context, tokens: &Tokens, anchor: Rect, stats:
     let outer_w = (measured_inner_w + frame_pad).ceil().clamp_or_lo(min_outer_w, max_outer_w);
     let inner_w = (outer_w - frame_pad).max(96.0);
     let est_h = (rows.len() as f32) * 18.0 + frame_pad;
-    let raw_x = if anchor.center().x > viewport.center().x { anchor.right() - outer_w } else { anchor.left() };
+    let raw_x = anchor.left();
     let est_x = raw_x.clamp_or_lo(safe.left(), (safe.right() - outer_w).max(safe.left()));
     let est_y = (anchor.top() - m.space_xs).max(safe.top() + est_h);
 
@@ -1030,6 +1061,7 @@ struct FooterTrailingFlags {
 struct FooterPopoverData<'a> {
     tokens: &'a Tokens,
     anchors: &'a FooterAnchors,
+    focused_sheet_id: Option<&'a SheetId>,
     link_summary: Option<&'a LinkHealthSummary>,
     active_stats: Option<&'a QuickStatsSummary>,
 }
@@ -1046,8 +1078,8 @@ fn render_footer_history_and_sections(
     let locale = &ctx_in.tokens.locale;
     let is_rtl = is_rtl_locale(locale);
     let gallery_open = app.nav.gallery.open;
-    let _ = doc.active_sheet_id.as_ref().and_then(|sid| doc.sheet_section(sid));
-    let is_welcome = (app.nav.welcome.open || views.launcher_open || doc.active_sheet_id.is_none()) && !gallery_open;
+    let _ = ctx_in.focused_sheet_id.and_then(|sid| doc.sheet_section(sid));
+    let is_welcome = (app.nav.welcome.open || views.launcher_open || ctx_in.focused_sheet_id.is_none()) && !gallery_open;
     let compact = ui.available_width() < 760.0;
 
     let back_resp = draw_footer_chip(
@@ -1058,6 +1090,7 @@ fn render_footer_history_and_sections(
             tooltip: "Previous sheet in history",
             max_w: 24.0,
             min_w: 24.0,
+            monospace: false,
             selected: false,
             enabled: ctx_in.enabled && ctx_in.history_can_back,
             accent_override: None,
@@ -1080,6 +1113,7 @@ fn render_footer_history_and_sections(
             tooltip: "Next sheet in history",
             max_w: 24.0,
             min_w: 24.0,
+            monospace: false,
             selected: false,
             enabled: ctx_in.enabled && ctx_in.history_can_forward,
             accent_override: None,
@@ -1101,7 +1135,7 @@ fn render_footer_history_and_sections(
             String::from("Gallery")
         } else if is_welcome {
             String::from("Welcome")
-        } else if let Some(sid) = doc.active_sheet_id.as_ref() {
+        } else if let Some(sid) = ctx_in.focused_sheet_id {
             let title = doc_sheet_title(doc, sid).unwrap_or_else(|| sid.as_str());
             format!("{title} ▾")
         } else {
@@ -1116,7 +1150,8 @@ fn render_footer_history_and_sections(
                 label: &active_label,
                 tooltip: "Switch active sheet",
                 max_w: switcher_max_w,
-                min_w: 48.0,
+                min_w: switcher_max_w,
+                monospace: false,
                 selected: views.status_footer.sheet_switcher_open,
                 enabled: ctx_in.enabled && any_sheet,
                 accent_override: None,
@@ -1137,7 +1172,7 @@ fn render_footer_history_and_sections(
         views.status_footer.sheet_switcher_open = false;
     }
 
-    let link_summary = if !gallery_open { summarize_sheet_links(app, ctx_in.tokens) } else { None };
+    let link_summary = if !gallery_open { summarize_sheet_links(app, ctx_in.focused_sheet_id, ctx_in.tokens) } else { None };
     (sheet_anchor, link_summary)
 }
 
@@ -1153,12 +1188,12 @@ fn render_footer_center_readout(
     let doc = app.document();
     let locale = &ctx_in.tokens.locale;
     let gallery_open = app.nav.gallery.open;
-    let active_section = doc.active_sheet_id.as_ref().and_then(|sid| doc.sheet_section(sid));
-    let is_welcome = (app.nav.welcome.open || views.launcher_open || doc.active_sheet_id.is_none()) && !gallery_open;
+    let active_section = ctx_in.focused_sheet_id.and_then(|sid| doc.sheet_section(sid));
+    let is_welcome = (app.nav.welcome.open || views.launcher_open || ctx_in.focused_sheet_id.is_none()) && !gallery_open;
     let is_graph_or_layout = !gallery_open && !is_welcome && matches!(active_section, Some(SheetSection::Graphs | SheetSection::Layouts));
 
     if is_graph_or_layout {
-        let cursor_pt = center_stage_cursor_coords(ui, app, views, ctx_in.layout);
+        let cursor_pt = center_stage_cursor_coords(ui, app, views, ctx_in.layout, ctx_in.focused_sheet_id);
         let mut readout_parts = Vec::with_capacity(2);
         if let Some(hr) = ctx_in.hover_readout {
             let base = if hr.value_summary.is_empty() { hr.label.clone() } else { format!("{}: {}", hr.label, hr.value_summary) };
@@ -1180,7 +1215,9 @@ fn render_footer_center_readout(
             FooterSummarySpec {
                 text: &summary_text,
                 tooltip: &summary_text,
+                min_w: center_budget,
                 max_w: center_budget,
+                aligned_numerals: true,
                 clickable: false,
                 enabled: ctx_in.enabled,
                 widget_id: "status.summary",
@@ -1192,18 +1229,15 @@ fn render_footer_center_readout(
 
     if !gallery_open
         && !is_welcome
-        && doc
-            .active_sheet_id
-            .as_ref()
+        && ctx_in
+            .focused_sheet_id
             .is_some_and(|sid| doc.data_sheet(sid).is_some() || doc.result_sheet(sid).is_some_and(|r| r.analyzable_data.is_some()))
     {
-        let stats = compute_cached_quick_stats(app, &mut views.quick_stats_cache).clone();
+        let stats = compute_cached_quick_stats_for_sheet(app, ctx_in.focused_sheet_id, &mut views.quick_stats_cache).clone();
         report.quick_stats_shown = stats.n > 0 || stats.selected_cells > 0;
         let mut text = stats.format_telemetry(locale);
-        let active_ds = doc
-            .active_sheet_id
-            .as_ref()
-            .and_then(|sid| doc.data_sheet(sid).or_else(|| doc.result_sheet(sid).and_then(|r| r.analyzable_data.as_ref())));
+        let active_ds =
+            ctx_in.focused_sheet_id.and_then(|sid| doc.data_sheet(sid).or_else(|| doc.result_sheet(sid).and_then(|r| r.analyzable_data.as_ref())));
         if let (Some(ds), Some(active_coord)) = (active_ds, app.grid.tool.active)
             && let Some(well) = ds.plate_well_origin(CellCoord::from(active_coord))
         {
@@ -1217,7 +1251,9 @@ fn render_footer_center_readout(
             FooterSummarySpec {
                 text: &text,
                 tooltip: &text,
+                min_w: center_budget,
                 max_w: center_budget,
+                aligned_numerals: true,
                 clickable: true,
                 enabled: ctx_in.enabled,
                 widget_id: "status.summary",
@@ -1244,7 +1280,7 @@ fn render_footer_center_readout(
         }
     } else if is_welcome {
         String::from("Welcome Hub")
-    } else if let Some(sid) = doc.active_sheet_id.as_ref() {
+    } else if let Some(sid) = ctx_in.focused_sheet_id {
         let focused_view = super::canvas_view::focused_canvas_view(app, views);
         if let Some([w_pt, h_pt]) = focused_view.last_scene_size_pt
             && (doc.graph_sheet(sid).is_some() || doc.layout_sheet(sid).is_some())
@@ -1264,7 +1300,9 @@ fn render_footer_center_readout(
         FooterSummarySpec {
             text: &status_text,
             tooltip: &status_text,
+            min_w: center_budget,
             max_w: center_budget,
+            aligned_numerals: false,
             clickable: false,
             enabled: ctx_in.enabled,
             widget_id: "status.summary",
@@ -1301,6 +1339,7 @@ fn render_footer_trailing_controls(
                     tooltip: tr_or_fallback(&app.locale, "status.gallery.zoom_fit.tip", "Fit gallery cards to stage width"),
                     max_w: 36.0,
                     min_w: 28.0,
+                    monospace: false,
                     selected: false,
                     enabled: ctx_in.enabled,
                     accent_override: None,
@@ -1325,6 +1364,7 @@ fn render_footer_trailing_controls(
                     tooltip: "Increase gallery thumbnail size",
                     max_w: 24.0,
                     min_w: 24.0,
+                    monospace: false,
                     selected: false,
                     enabled: ctx_in.enabled && cur_w < GALLERY_MAX_ZOOM_PT - 0.5,
                     accent_override: None,
@@ -1347,8 +1387,9 @@ fn render_footer_trailing_controls(
                 FooterChipSpec {
                     label: &zpct,
                     tooltip: "Reset gallery thumbnail size to 100%",
-                    max_w: 44.0,
-                    min_w: 36.0,
+                    max_w: 48.0,
+                    min_w: 48.0,
+                    monospace: true,
                     selected: false,
                     enabled: ctx_in.enabled,
                     accent_override: None,
@@ -1372,6 +1413,7 @@ fn render_footer_trailing_controls(
                     tooltip: "Decrease gallery thumbnail size",
                     max_w: 24.0,
                     min_w: 24.0,
+                    monospace: false,
                     selected: false,
                     enabled: ctx_in.enabled && cur_w > GALLERY_MIN_ZOOM_PT + 0.5,
                     accent_override: None,
@@ -1398,6 +1440,7 @@ fn render_footer_trailing_controls(
                     tooltip: "Fit canvas to viewport (ui.zoom.fitSheet)",
                     max_w: 34.0,
                     min_w: 26.0,
+                    monospace: false,
                     selected: flags.fit_zoom_active,
                     enabled: ctx_in.enabled,
                     accent_override: None,
@@ -1429,6 +1472,7 @@ fn render_footer_trailing_controls(
                     tooltip: "Zoom in",
                     max_w: 24.0,
                     min_w: 24.0,
+                    monospace: false,
                     selected: false,
                     enabled: ctx_in.enabled && zoom < 7.99,
                     accent_override: None,
@@ -1452,7 +1496,8 @@ fn render_footer_trailing_controls(
                     label: &zpct,
                     tooltip: "Reset zoom to Fit scale",
                     max_w: 48.0,
-                    min_w: 40.0,
+                    min_w: 48.0,
+                    monospace: true,
                     selected: false,
                     enabled: ctx_in.enabled,
                     accent_override: None,
@@ -1476,6 +1521,7 @@ fn render_footer_trailing_controls(
                     tooltip: "Zoom out",
                     max_w: 24.0,
                     min_w: 24.0,
+                    monospace: false,
                     selected: false,
                     enabled: ctx_in.enabled && zoom > 0.11,
                     accent_override: None,
@@ -1503,6 +1549,7 @@ fn render_footer_trailing_controls(
                     tooltip: "Toggle page rulers & margin guides",
                     max_w: if flags.compact { 28.0 } else { 54.0 },
                     min_w: 26.0,
+                    monospace: false,
                     selected: rulers_on,
                     enabled: ctx_in.enabled,
                     accent_override: None,
@@ -1552,7 +1599,7 @@ fn render_footer_popovers(
             .chain(doc.graph_sheets.iter().map(|s| (s.id.clone(), s.title.clone(), "Graph")))
             .chain(doc.layout_sheets.iter().map(|s| (s.id.clone(), s.title.clone(), "Layout")))
             .map(|(sid, title, kind_tag)| {
-                let selected = !gallery_open && doc.active_sheet_id.as_ref() == Some(&sid);
+                let selected = !gallery_open && data.focused_sheet_id == Some(&sid);
                 let lbl = format!("[{kind_tag}] {title}");
                 let wid = format!("status.sheet_switcher.item.{}", sid.as_str());
                 (sid, wid, lbl, selected)
@@ -1667,8 +1714,8 @@ pub fn render_status_footer(
 
     let doc = app.document();
     let gallery_open = app.nav.gallery.open;
-    let is_welcome = (app.nav.welcome.open || views.launcher_open || doc.active_sheet_id.is_none()) && !gallery_open;
-    let active_section = doc.active_sheet_id.as_ref().and_then(|sid| doc.sheet_section(sid));
+    let is_welcome = (app.nav.welcome.open || views.launcher_open || ctx_in.focused_sheet_id.is_none()) && !gallery_open;
+    let active_section = ctx_in.focused_sheet_id.and_then(|sid| doc.sheet_section(sid));
     let is_graph_or_layout = !gallery_open && !is_welcome && matches!(active_section, Some(SheetSection::Graphs | SheetSection::Layouts));
     let show_zoom = gallery_open || is_graph_or_layout;
     let show_rulers = is_graph_or_layout;
@@ -1694,7 +1741,7 @@ pub fn render_status_footer(
 
             let compact = total_w < 760.0;
             let rulers_w = if show_rulers { if compact { 32.0 } else { 58.0 } } else { 0.0 };
-            let zoom_w = if show_zoom { 142.0 } else { 0.0 };
+            let zoom_w = if show_zoom { 148.0 } else { 0.0 };
             let right_budget = rulers_w + zoom_w + 18.0;
 
             ui.horizontal(|ui| {
@@ -1717,6 +1764,7 @@ pub fn render_status_footer(
                             tooltip: &link_info.tooltip,
                             max_w: if compact { 76.0 } else { 126.0 },
                             min_w: 36.0,
+                            monospace: false,
                             selected: views.status_footer.link_popover_open,
                             enabled: ctx_in.enabled,
                             accent_override: chip_accent,
@@ -1752,6 +1800,7 @@ pub fn render_status_footer(
                             tooltip: &pill_tip,
                             max_w: if compact { 82.0 } else { 132.0 },
                             min_w: 44.0,
+                            monospace: false,
                             selected: app.canvas_dialogs.active_dialog == crate::dialogs_canvas::ActiveDialog::ImportWarnings,
                             enabled: ctx_in.enabled,
                             accent_override: Some(ctx_in.tokens.warning),
@@ -1784,6 +1833,7 @@ pub fn render_status_footer(
                             tooltip: warning,
                             max_w: if compact { 120.0 } else { 260.0 },
                             min_w: 44.0,
+                            monospace: false,
                             selected: false,
                             enabled: ctx_in.enabled,
                             accent_override: Some(ctx_in.tokens.warning),
@@ -1829,6 +1879,7 @@ pub fn render_status_footer(
                             tooltip: &banner_tooltip,
                             max_w: if compact { 120.0 } else { 260.0 },
                             min_w: 44.0,
+                            monospace: false,
                             selected: false,
                             enabled: ctx_in.enabled,
                             accent_override: Some(ctx_in.tokens.error),
@@ -1855,7 +1906,8 @@ pub fn render_status_footer(
                     });
                 }
 
-                let center_budget = (ui.available_width() - right_budget).max(24.0);
+                let summary_max_slot = if compact { 260.0 } else { 420.0 };
+                let center_budget = (ui.available_width() - right_budget).max(24.0).min(summary_max_slot);
                 let (stats_anchor, active_stats) = render_footer_center_readout(ui, app, views, ctx_in, center_budget, meta, &mut report);
                 anchors.stats = stats_anchor;
 
@@ -1881,6 +1933,7 @@ pub fn render_status_footer(
                         FooterPopoverData {
                             tokens: ctx_in.tokens,
                             anchors: &anchors,
+                            focused_sheet_id: ctx_in.focused_sheet_id,
                             link_summary: link_summary.as_ref(),
                             active_stats: active_stats.as_ref(),
                         },
