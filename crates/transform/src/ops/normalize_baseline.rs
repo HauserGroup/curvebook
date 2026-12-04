@@ -367,22 +367,22 @@ fn apply_linear_norm_column(arch: &mut TableArchetype, col: usize, zero: f64, hu
 
     match arch {
         TableArchetype::Xy(t) => {
-            normalize_dataset_col(&mut t.data_sets, col, &col_title, t.y_subcolumn_mode, reverses, map_val, map_spread, warnings)
+            normalize_dataset_col(t.data_sets.get_mut(col), &col_title, t.y_subcolumn_mode, reverses, map_val, map_spread, warnings)
         }
         TableArchetype::Column(t) => {
-            normalize_dataset_col(&mut t.data_sets, col, &col_title, t.subcolumn_mode, reverses, map_val, map_spread, warnings)
+            normalize_dataset_col(t.data_sets.get_mut(col), &col_title, t.subcolumn_mode, reverses, map_val, map_spread, warnings)
         }
         TableArchetype::Grouped(t) => {
-            normalize_dataset_col(&mut t.data_sets, col, &col_title, t.subcolumn_mode, reverses, map_val, map_spread, warnings)
+            normalize_dataset_col(t.data_sets.get_mut(col), &col_title, t.subcolumn_mode, reverses, map_val, map_spread, warnings)
         }
         TableArchetype::Contingency(t) => {
-            normalize_dataset_col(&mut t.data_sets, col, &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
+            normalize_dataset_col(t.data_sets.get_mut(col), &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
         }
         TableArchetype::Survival(t) => {
-            normalize_dataset_col(&mut t.cohorts, col, &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
+            normalize_dataset_col(t.cohorts.get_mut(col), &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
         }
         TableArchetype::PartsOfWhole(t) => {
-            normalize_dataset_col(&mut t.data_sets, col, &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
+            normalize_dataset_col(t.data_sets.get_mut(col), &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
         }
         TableArchetype::MultipleVariables(mv) => {
             if let Some(var) = mv.variables.get_mut(col) {
@@ -454,8 +454,7 @@ fn normalize_mean_cv_row(
 }
 
 fn normalize_dataset_col(
-    data_sets: &mut [DataSetColumn],
-    col: usize,
+    ds: Option<&mut DataSetColumn>,
     col_title: &str,
     mode: SubcolumnMode,
     reverses: bool,
@@ -463,7 +462,7 @@ fn normalize_dataset_col(
     map_spread: impl Fn(f64) -> f64,
     warnings: &mut Vec<String>,
 ) -> Vec<usize> {
-    let Some(ds) = data_sets.get_mut(col) else {
+    let Some(ds) = ds else {
         return Vec::new();
     };
     let mut swapped_rows = Vec::new();

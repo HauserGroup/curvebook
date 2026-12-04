@@ -1211,7 +1211,7 @@ fn cb177_raw_polynomial_translation_invariance_and_r_oracles() {
                 // R `confint(lm(y ~ poly(1990 + t, 2, raw = TRUE)))`
                 let r_exp = [
                     ("B0", -118_133.908_052_435_3, -141_016.008_719_659_5, -95_251.807_385_211_1),
-                    ("B1", 118.235_610_821_138_2, 95.290_404_806_207_3, 141.180_816_836_069_0),
+                    ("B1", 118.235_610_821_138_2, 95.290_404_806_207_3, 141.180_816_836_069),
                     ("B2", -0.029_583_333_333_333_3, -0.035_335_459_720_234_6, -0.023_831_206_946_432_1),
                 ];
                 for (name, est, lo, hi) in r_exp {
@@ -1235,7 +1235,7 @@ fn cb177_raw_polynomial_translation_invariance_and_r_oracles() {
     // Higher-order polynomial_4..6 also stay invariant on large offsets.
     for deg in 4..=6 {
         let model = get_builtin_model(&format!("polynomial_{deg}")).unwrap();
-        let xs0: Vec<f64> = t.iter().copied().collect();
+        let xs0: Vec<f64> = t.to_vec();
         let xs1: Vec<f64> = t.iter().map(|&ti| ti + 1e6).collect();
         let fit0 = fit_default(model.as_ref(), &[series_xy(0, "Base", &xs0, &ys)]);
         let fit1 = fit_default(model.as_ref(), &[series_xy(0, "Shift", &xs1, &ys)]);

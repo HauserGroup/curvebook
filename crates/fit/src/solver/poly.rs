@@ -15,6 +15,7 @@
 //! - Seber, G. A. F. & Wild, C. J. (1989). *Nonlinear Regression*. Wiley.
 
 use curvebook_doc::{CiBound, FitMethod, IdentifiabilityMode};
+use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::sum::NeumaierSum;
 
@@ -395,7 +396,7 @@ impl CenteredPolyContext {
                 cov_mat[i][j] = cov_ij;
                 cov_mat[j][i] = cov_ij;
                 let denom = se[i] * se[j];
-                let rho = if denom > 0.0 { (cov_ij / denom).clamp(-1.0, 1.0) } else { f64::NAN };
+                let rho = if denom > 0.0 { (cov_ij / denom).clamp_or_lo(-1.0, 1.0) } else { f64::NAN };
                 corr_mat[i][j] = rho;
                 corr_mat[j][i] = rho;
             }

@@ -250,12 +250,8 @@ fn append_2x2_ratios_tab(
         r2x2.risk_difference,
         rd_lo,
         rd_hi,
-        cont_spec.nnt_treatment_row,
-        cont_spec.nnt_outcome_column,
-        cont_spec.nnt_outcome_is_adverse,
-        row0_label,
-        row1_label,
-        col0_label,
+        (cont_spec.nnt_treatment_row, cont_spec.nnt_outcome_column, cont_spec.nnt_outcome_is_adverse),
+        (row0_label, row1_label, col0_label),
     );
     if let Some(or_val) = r2x2.odds_ratio {
         push_scalar(out, "Odds ratio", None, or_val);

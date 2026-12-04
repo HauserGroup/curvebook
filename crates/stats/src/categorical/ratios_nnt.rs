@@ -776,13 +776,11 @@ pub fn format_2x2_nnt_with_orientation(
     rd: f64,
     rd_low: f64,
     rd_high: f64,
-    treatment_row: Option<usize>,
-    outcome_column: Option<usize>,
-    outcome_is_adverse: Option<bool>,
-    row0_label: &str,
-    row1_label: &str,
-    col0_label: &str,
+    orientation: (Option<usize>, Option<usize>, Option<bool>),
+    labels: (&str, &str, &str),
 ) -> (Option<f64>, String, String, Option<(f64, f64)>, String) {
+    let (treatment_row, outcome_column, outcome_is_adverse) = orientation;
+    let (row0_label, row1_label, col0_label) = labels;
     const EPS: f64 = 1e-15;
     if treatment_row.is_some() || outcome_column.is_some() || outcome_is_adverse.is_some() {
         let t_row = treatment_row.unwrap_or(0);
@@ -824,8 +822,8 @@ pub fn format_2x2_nnt_with_orientation(
         let r0_hi = if rd_high > EPS { format!("{:.2}", 1.0 / rd_high) } else { String::from("∞") };
         (format!("{row1_label} higher {r1_hi} to ∞ to {row0_label} higher {r0_hi}"), None)
     };
-    let basis = format!(
-        "Neutral 1/|RD| reported because treatment row and adverse/favorable outcome were not specified (specify nnt_treatment_row, nnt_outcome_column, and nnt_outcome_is_adverse for NNTB/NNTH)."
+    let basis = String::from(
+        "Neutral 1/|RD| reported because treatment row and adverse/favorable outcome were not specified (specify nnt_treatment_row, nnt_outcome_column, and nnt_outcome_is_adverse for NNTB/NNTH).",
     );
     (val, point_label, ci_label, ci_bounds, basis)
 }

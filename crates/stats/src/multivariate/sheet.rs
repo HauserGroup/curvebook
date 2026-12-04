@@ -799,38 +799,52 @@ fn run_multivariate_analysis_inner(
             append_ignored_text_checklist_and_footnote(&mut out, "clustering", &extracted.ignored_non_numeric);
         }
         MultivariateSpec::MultipleImputation { imputations_m, max_iters, seed, response_column, predictor_columns } => {
-            let extracted = extract_mi_columns(sheet, &spec.selected_data_sets, *response_column, predictor_columns)?;
-            let config = MultipleImputationConfig {
-                imputations_m: *imputations_m,
-                max_iters: *max_iters,
-                seed: *seed,
-                response_col: extracted.model_response_col,
-                predictor_cols: extracted.model_predictor_cols,
-                confidence: spec.confidence_level,
-            };
-            let res = mice_predictive_mean_matching(&extracted.labels, &extracted.cols, &config)?;
-            populate_mi_result_sheet(&mut out, &res, p_fmt, spec.confidence_level);
-            let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, res.n_rows);
-            accounting.excluded_cells = extracted.excluded_cells;
-            accounting.ignored_non_numeric_cells = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
-            out.observation_accounting = Some(accounting);
-            if extracted.dropped_fully_excluded_rows > 0 || extracted.partially_excluded_cells > 0 {
-                out.checklist.push(checklist_item(
-                    "Excluded observations in multiple imputation",
-                    ChecklistStatus::Info,
-                    Some(format!(
-                        "{} fully excluded / empty row(s) omitted; {} excluded cell(s) in partially excluded row(s) withheld and imputed under MAR",
-                        extracted.dropped_fully_excluded_rows, extracted.partially_excluded_cells
-                    )),
-                    "Fully excluded observations (all selected values excluded or absent) are omitted completely without imputation; excluded cells within otherwise active rows are never used directly and are imputed alongside missing measurements.",
-                ));
-            }
-            append_ignored_text_checklist_and_footnote(&mut out, "multiple imputation", &extracted.ignored_non_numeric);
+            run_multiple_imputation_branch(&mut out, sheet, spec, (*imputations_m, *max_iters, *seed), *response_column, predictor_columns, p_fmt)?;
         }
     }
 
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
+}
+
+fn run_multiple_imputation_branch(
+    out: &mut ResultSheet,
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    mice_params: (usize, usize, u64),
+    response_column: Option<usize>,
+    predictor_columns: &[usize],
+    p_fmt: curvebook_doc::PValueFormat,
+) -> Result<(), StatsError> {
+    let (imputations_m, max_iters, seed) = mice_params;
+    let extracted = extract_mi_columns(sheet, &spec.selected_data_sets, response_column, predictor_columns)?;
+    let config = MultipleImputationConfig {
+        imputations_m,
+        max_iters,
+        seed,
+        response_col: extracted.model_response_col,
+        predictor_cols: extracted.model_predictor_cols,
+        confidence: spec.confidence_level,
+    };
+    let res = mice_predictive_mean_matching(&extracted.labels, &extracted.cols, &config)?;
+    populate_mi_result_sheet(out, &res, p_fmt, spec.confidence_level);
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, res.n_rows);
+    accounting.excluded_cells = extracted.excluded_cells;
+    accounting.ignored_non_numeric_cells = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+    out.observation_accounting = Some(accounting);
+    if extracted.dropped_fully_excluded_rows > 0 || extracted.partially_excluded_cells > 0 {
+        out.checklist.push(checklist_item(
+            "Excluded observations in multiple imputation",
+            ChecklistStatus::Info,
+            Some(format!(
+                "{} fully excluded / empty row(s) omitted; {} excluded cell(s) in partially excluded row(s) withheld and imputed under MAR",
+                extracted.dropped_fully_excluded_rows, extracted.partially_excluded_cells
+            )),
+            "Fully excluded observations (all selected values excluded or absent) are omitted completely without imputation; excluded cells within otherwise active rows are never used directly and are imputed alongside missing measurements.",
+        ));
+    }
+    append_ignored_text_checklist_and_footnote(out, "multiple imputation", &extracted.ignored_non_numeric);
+    Ok(())
 }
 
 struct ExtractedMiData {

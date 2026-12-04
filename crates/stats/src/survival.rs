@@ -2031,13 +2031,6 @@ fn schoenfeld_diagnostics_with_transform(
         return Ok((vec![f64::NAN; p], vec![f64::NAN; p], f64::NAN));
     }
 
-    struct ClusterEventTerms {
-        d: usize,
-        g: f64,
-        r_sum: Vec<f64>,
-        info_k: Vec<f64>,
-    }
-
     let mut cluster_terms: Vec<ClusterEventTerms> = Vec::new();
     let mut resid_rows: Vec<(f64, Vec<f64>)> = Vec::with_capacity(n_evt);
     let mut s_km = 1.0_f64;
@@ -2102,12 +2095,28 @@ fn schoenfeld_diagnostics_with_transform(
         rhos[j] = if ss_s > 0.0 { (cross / (g_ss * ss_s).sqrt()).clamp_or_lo(-1.0, 1.0) } else { 0.0 };
     }
 
-    // Accumulate exact score vector U and information blocks I_tt, I_tb, I_bb across event clusters.
+    let (ps, global_chi2) = schoenfeld_schur_score_tests(&cluster_terms, cov_beta, g_mean, p)?;
+    Ok((rhos, ps, global_chi2))
+}
+
+struct ClusterEventTerms {
+    d: usize,
+    g: f64,
+    r_sum: Vec<f64>,
+    info_k: Vec<f64>,
+}
+
+fn schoenfeld_schur_score_tests(
+    cluster_terms: &[ClusterEventTerms],
+    cov_beta: &DenseMatrix,
+    g_mean: f64,
+    p: usize,
+) -> Result<(Vec<f64>, f64), StatsError> {
     let mut u_score = vec![0.0_f64; p];
     let mut i_tt = vec![0.0_f64; p * p];
     let mut i_tb = vec![0.0_f64; p * p];
     let mut i_bb = vec![0.0_f64; p * p];
-    for ct in &cluster_terms {
+    for ct in cluster_terms {
         let gc = ct.g - g_mean;
         let gc2 = gc * gc;
         for j in 0..p {
@@ -2166,7 +2175,7 @@ fn schoenfeld_diagnostics_with_transform(
     }
 
     let global_chi2 = solve_quad_form(&i_score, &u_score, p)?;
-    Ok((rhos, ps, global_chi2.max(0.0)))
+    Ok((ps, global_chi2.max(0.0)))
 }
 
 /// Martingale residuals `M_i = delta_i - exp(x_i' beta) H0(t_i)` and deviance residuals

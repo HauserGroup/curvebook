@@ -692,8 +692,7 @@ fn audit_rv29_30_sphericity_and_nested_reml_guards() {
     assert_eq!(r_nt2.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["nested-anova", "variance-components"]);
     assert!(r_nt2.checklist.iter().any(|c| c.assumption == "Numeric input validation" && c.status == ChecklistStatus::Warn));
 }
-#[test]
-fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
+fn assert_unbalanced_ls_means_and_split_plot() {
     // 1. Unbalanced 2x2 Type III LS-means & Games-Howell R oracle (R2-S02-01).
     let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(9), 2, 2).unwrap();
     (gt.row_factor_title, gt.column_factor_title) = ("Factor A".into(), "Factor B".into());
@@ -792,7 +791,9 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
             }
         }
     }
+}
 
+fn assert_reml_kr_simple_effects() {
     let reml_pts: [(usize, usize, usize, f64); 22] = [
         (0, 0, 0, 1.32742922414),
         (1, 0, 0, 7.72378701262),
@@ -847,9 +848,9 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
     assert_close(cell_num(&r_ab.rows[2][0]), -15.382_837_892_421_5, 1e-5, "REML KR A|T3 diff");
     assert_close(cell_num(&r_ab.rows[2][1]), 4.278_656_668_386_96, 1e-4, "REML KR A|T3 SE");
     assert_close(cell_num(&r_ab.rows[2][3]), 6.379_046_679_061_93, 1e-4, "REML KR A|T3 df");
+}
 
-    // 3. CB-084 unified alpha contract: FWER / None post-hoc ties stars, Significant, and CIs to
-    //    confidence.alpha() across 90%/95%/99% while FDR Q (threshold) remains decoupled.
+fn assert_cb084_one_way_fwer_unified_alpha() -> DataSheet {
     let sh65 = col_sheet(
         "rv65",
         &[("Ctrl", &[10.0, 10.4, 9.6, 10.2, 9.8]), ("D1", &[10.8, 11.2, 10.4, 11.0, 10.6]), ("D2", &[14.0, 14.4, 13.6, 14.2, 13.8])],
@@ -907,6 +908,16 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
             }
         }
     }
+    sh65
+}
+
+#[test]
+fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
+    assert_unbalanced_ls_means_and_split_plot();
+    assert_reml_kr_simple_effects();
+    // 3. CB-084 unified alpha contract: FWER / None post-hoc ties stars, Significant, and CIs to
+    //    confidence.alpha() across 90%/95%/99% while FDR Q (threshold) remains decoupled.
+    let sh65 = assert_cb084_one_way_fwer_unified_alpha();
 
     // CB-084 Example 1: One-way ANOVA at 90% confidence, no adjustment -> A vs B (P = 0.0539) has * stars,
     // Significant = true, and 90% CI excluding zero.

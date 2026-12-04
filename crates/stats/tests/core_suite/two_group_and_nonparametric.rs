@@ -2159,18 +2159,12 @@ fn cb057_parametric_t_tests_directional_alternatives_prevent_tail_snooping() {
     }
 }
 
-#[test]
-fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
+fn assert_cb064_exhaustive_null_rates(c95: ConfidenceLevel) {
     use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::column::one_sample_wilcoxon_with_alternative;
-    use curvebook_stats::two_group::{mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative};
+    use curvebook_stats::two_group::mann_whitney_u_with_alternative;
 
-    let c95 = conf(95.0);
-
-    // 1. Exhaustive 6/6 splits of 12 distinct values (924 combinations): null rejection rate at
-    //    alpha = 0.05 must be <= 0.05 for both Greater and Less (specifically 38/924 ~= 4.11%,
-    //    or exact 38? Actually 19/924 = 2.06% for one-sided? Wait: for 6/6, P <= 0.05 means
-    //    each tail has <= 46/924 = 4.98%!).
+    // 1. Exhaustive 6/6 splits of 12 distinct values (924 combinations).
     let vals: Vec<f64> = (1..=12).map(|x| x as f64).collect();
     let mut rej_gr = 0_usize;
     let mut rej_le = 0_usize;
@@ -2218,8 +2212,7 @@ fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
     assert_eq!(rej_gr, 43, "6/6 one-sided Greater null rejections at alpha=0.05 (43/924 = 4.65%)");
     assert_eq!(rej_le, 43, "6/6 one-sided Less null rejections at alpha=0.05 (43/924 = 4.65%)");
 
-    // 2. Exhaustive 1,024 sign assignments of ranks 1..=10 for one-sample Wilcoxon:
-    //    both Greater and Less must reject <= 5% (specifically 43/1024 = 4.20%).
+    // 2. Exhaustive 1,024 sign assignments of ranks 1..=10 for one-sample Wilcoxon.
     let mut w_rej_gr = 0_usize;
     let mut w_rej_le = 0_usize;
     for mask in 0..1024_usize {
@@ -2239,6 +2232,15 @@ fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
         }
     }
     assert!(w_rej_gr <= 51 && w_rej_gr == w_rej_le, "1-sample Wilcoxon null rejections: gr={w_rej_gr}, le={w_rej_le}");
+}
+
+#[test]
+fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::two_group::{mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative};
+
+    let c95 = conf(95.0);
+    assert_cb064_exhaustive_null_rates(c95);
 
     // 3. Swapping groups / flipping signs exchanges Greater and Less across exact, asymptotic,
     //    tied, paired Wilcoxon (classic & Pratt), and paired sign test.

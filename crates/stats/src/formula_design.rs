@@ -206,13 +206,15 @@ fn kronecker_columns(left: &[(String, Vec<f64>)], right: &[(String, Vec<f64>)]) 
     Ok(out)
 }
 
+type CompiledFormulaTerm = (String, Vec<(String, Vec<f64>)>);
+
 fn compile_positive_log_term(
     pred: &FormulaPredictorColumn<'_>,
     n_rows: usize,
     fn_label: &str,
     err_name: &'static str,
     transform: fn(f64) -> f64,
-) -> Result<(String, Vec<(String, Vec<f64>)>), StatsError> {
+) -> Result<CompiledFormulaTerm, StatsError> {
     let FormulaPredictorColumn::Continuous { name, values } = *pred else {
         return Err(StatsError::IncompatibleAnalysisSpec { expected: "continuous predictor column for logarithmic formula term" });
     };
