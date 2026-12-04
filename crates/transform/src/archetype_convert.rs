@@ -8,16 +8,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
-    Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, DocError, GroupedTable,
-    MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS, MultipleVariablesTable, PlateCellOrigin, SequenceProgression, SubcolumnMode, TableArchetype, TableKind,
-    VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable, default_column_label, validate_data_sets, validate_rows, validate_subcolumns,
-    validate_title,
+    Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, GroupedTable,
+    MAX_DATA_SETS, MAX_ROWS, MultipleVariablesTable, PlateCellOrigin, SequenceProgression, SubcolumnMode, TableArchetype, TableKind, VariableColumn,
+    VariableRole, VariableSource, XColumnMode, XyTable, default_column_label, validate_data_sets, validate_rows, validate_subcolumns, validate_title,
 };
 
 use curvebook_math::normalize_zero;
 
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
+use crate::mv_pivot::{GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, execute_mv_pivot};
 
 /// Target table archetype supported by non-destructive table conversion (`QOL-1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -113,7 +113,6 @@ pub fn convert_datasheet_archetype(
     Ok((converted, preview))
 }
 
-type RepBucketMap<T> = BTreeMap<(usize, usize), Vec<(Option<f64>, usize, T)>>;
 type SlottedBucketMap<T> = BTreeMap<(usize, usize), Vec<(usize, usize, T)>>;
 
 #[derive(Default)]
@@ -279,10 +278,6 @@ impl LevelInterner {
 
     fn is_empty(&self) -> bool {
         self.levels.is_empty()
-    }
-
-    fn len(&self) -> usize {
-        self.levels.len()
     }
 
     fn into_levels(self) -> Vec<String> {
@@ -1078,202 +1073,37 @@ fn pivot_mv_two_way_to_grouped(mv: &MultipleVariablesTable, part: &MvPartition) 
 
     let (rep_col, val_col, extra_num_cols) = split_replicate_and_value(mv, &part.num_cols);
     let mut acc = ConversionAcc::default();
+    let mut extra_warnings = Vec::new();
     let extra_cols = part.cat_cols.iter().skip(2).chain(part.label_cols.iter()).chain(extra_num_cols.iter()).copied();
     if acc.drop_mv_columns(mv, extra_cols, part.rows) {
-        acc.warn("MultipleVariables contains more than two factor columns or extra response columns that cannot fit in a 2-way Grouped table");
-    }
-    if matches!(mv.variables[val_col].source, VariableSource::Calculated { .. }) {
-        acc.warn(format!("Calculated variable `{}` evaluated/frozen to static cells", mv.variables[val_col].title));
-    }
-
-    let mut row_levels = LevelInterner::default();
-    let mut col_levels = LevelInterner::default();
-    let mut buckets: RepBucketMap<Cell> = BTreeMap::new();
-    let mut warned_rep_dropped = false;
-    let mut skipped_factor_cells = 0_usize;
-
-    for r in 0..part.rows {
-        let r_tok = mv_cell_level_token(mv.variables[row_fac_col].cells.get(r));
-        let c_tok = mv_cell_level_token(mv.variables[col_fac_col].cells.get(r));
-        let val_cell = mv.variables[val_col].cells.get(r).cloned().unwrap_or_default();
-        let (Some(rk), Some(ck)) = (r_tok, c_tok) else {
-            let skipped = count_mv_row_occupied(mv, [row_fac_col, col_fac_col, val_col].into_iter().chain(rep_col), r);
-            acc.drop_cells(skipped);
-            skipped_factor_cells += skipped;
-            continue;
-        };
-        let ri = row_levels.intern(rk);
-        let ci = col_levels.intern(ck);
-        acc.preserved += 2;
-        let rep_order = extract_replicate_order(mv, rep_col, r, &mut acc, &mut warned_rep_dropped);
-        buckets.entry((ri, ci)).or_default().push((rep_order, r, val_cell));
-    }
-    if skipped_factor_cells > 0 {
-        acc.warn(format!("Dropped {skipped_factor_cells} cell(s) from rows with missing or excluded factor levels"));
+        extra_warnings.push(String::from(
+            "MultipleVariables contains more than two factor columns or extra response columns that cannot fit in a 2-way Grouped table",
+        ));
     }
 
-    if col_levels.is_empty() {
-        return Err(TransformError::InvalidInput { message: String::from("no factor levels found to build Grouped table") });
-    }
-    let (assigned_buckets, max_reps, rep_collisions) = slot_buckets(buckets, rep_col.is_some())?;
-    if rep_collisions > 0 {
-        acc.warn(format!("{rep_collisions} duplicate replicate slot collision(s) shifted to subsequent subcolumns"));
-    }
-    let col_titles = col_levels.into_levels();
-    let mut grouped = build_grouped_shell(
-        SubcolumnMode::RawReplicates(max_reps),
-        row_levels.into_levels(),
-        &col_titles,
-        (&mv.variables[row_fac_col].title, Some(&mv.variables[col_fac_col].title)),
-        "MultipleVariables Grouped pivot",
+    let pivot_out = execute_mv_pivot(
+        mv,
+        MvPivotPlan::Grouped {
+            row_factor_col: row_fac_col,
+            col_factor_col: col_fac_col,
+            response_col: val_col,
+            subcol_align: rep_col.map(GroupedSubcolAlign::Replicate),
+        },
+        &MvPivotOptions::default(),
     )?;
-
-    for ((ri, ci), assigned) in assigned_buckets {
-        for (s, old_r, cell) in assigned {
-            acc.record_preserved(&cell);
-            set_dataset_cell(&mut grouped.data_sets, ci, ri, s, cell);
-            acc.map_coord(CellCoord::new(old_r, val_col, 0), CellCoord::new(ri, ci, s));
-        }
-    }
-    Ok(acc.finish(TableArchetype::Grouped(grouped)))
+    Ok(merge_mv_pivot_into_built(acc, extra_warnings, pivot_out))
 }
 
-struct ReplicateSlotMapper {
-    one_based_int: bool,
-    zero_based_int: bool,
-    rank_by_bits: BTreeMap<u64, usize>,
-}
-
-impl ReplicateSlotMapper {
-    fn from_values<I: IntoIterator<Item = f64>>(vals: I) -> Self {
-        let mut sorted: Vec<f64> = vals.into_iter().filter(|v| v.is_finite()).map(normalize_zero).collect();
-        sorted.sort_by(f64::total_cmp);
-        sorted.dedup_by(|a, b| a.to_bits() == b.to_bits());
-        let all_int = sorted.iter().all(|&v| v.fract() == 0.0 && v >= 0.0 && v <= (MAX_SUBCOLUMNS as f64));
-        let one_based_int = !sorted.is_empty() && all_int && sorted.iter().all(|&v| v >= 1.0);
-        let zero_based_int = !one_based_int && !sorted.is_empty() && all_int && sorted.iter().all(|&v| v < (MAX_SUBCOLUMNS as f64));
-        let rank_by_bits = sorted.into_iter().enumerate().map(|(idx, v)| (v.to_bits(), idx)).collect();
-        Self { one_based_int, zero_based_int, rank_by_bits }
+fn merge_mv_pivot_into_built(mut acc: ConversionAcc, extra_warnings: Vec<String>, out: MvPivotOutput) -> BuiltArchetype {
+    acc.preserved += out.preserved_cells;
+    acc.dropped += out.dropped_cells;
+    acc.schema_lossy |= out.schema_lossy;
+    for (src, dst) in out.coord_map {
+        acc.map_coord(src, dst);
     }
-
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn slot_for(&self, v: f64) -> Option<usize> {
-        if !v.is_finite() {
-            return None;
-        }
-        let norm = normalize_zero(v);
-        if self.one_based_int {
-            return Some((norm as usize).saturating_sub(1));
-        }
-        if self.zero_based_int {
-            return Some(norm as usize);
-        }
-        self.rank_by_bits.get(&norm.to_bits()).copied()
-    }
-}
-
-type SlottedBucketResult<T> = Result<(SlottedBucketMap<T>, usize, usize), TransformError>;
-type AssignedBucketSlots<T> = Result<(Vec<(usize, usize, T)>, usize), TransformError>;
-
-fn assign_bucket_slots<T>(mut entries: Vec<(Option<f64>, usize, T)>, mapper: Option<&ReplicateSlotMapper>) -> AssignedBucketSlots<T> {
-    entries.sort_by(|a, b| match (a.0, b.0) {
-        (Some(ra), Some(rb)) => ra.total_cmp(&rb).then_with(|| a.1.cmp(&b.1)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.1.cmp(&b.1),
-    });
-    let mut used = BTreeSet::new();
-    let mut placed = Vec::with_capacity(entries.len());
-    let mut colliding = Vec::new();
-    let mut unkeyed = Vec::new();
-    for (rep_opt, old_row, item) in entries {
-        if let (Some(rep), Some(m)) = (rep_opt, mapper)
-            && let Some(slot) = m.slot_for(rep)
-        {
-            if slot >= MAX_SUBCOLUMNS {
-                return Err(DocError::TooManySubcolumns { count: slot + 1, max: MAX_SUBCOLUMNS }.into());
-            }
-            if used.insert(slot) {
-                placed.push((slot, old_row, item));
-            } else {
-                colliding.push((slot, old_row, item));
-            }
-            continue;
-        }
-        unkeyed.push((old_row, item));
-    }
-    let collisions = colliding.len();
-    // `entries` is sorted by `rep` and `slot_for` is monotone non-decreasing, so `colliding` is
-    // non-decreasing in `desired_slot` and a monotone cursor avoids O(N^2) duplicate probing.
-    let mut next_collision = 0_usize;
-    for (desired_slot, old_row, item) in colliding {
-        let mut s = desired_slot.saturating_add(1).max(next_collision);
-        loop {
-            if s >= MAX_SUBCOLUMNS {
-                return Err(DocError::TooManySubcolumns { count: s + 1, max: MAX_SUBCOLUMNS }.into());
-            }
-            if used.insert(s) {
-                break;
-            }
-            s += 1;
-        }
-        next_collision = s.saturating_add(1);
-        placed.push((s, old_row, item));
-    }
-    let mut next_free = 0_usize;
-    for (old_row, item) in unkeyed {
-        loop {
-            if next_free >= MAX_SUBCOLUMNS {
-                return Err(DocError::TooManySubcolumns { count: next_free + 1, max: MAX_SUBCOLUMNS }.into());
-            }
-            if used.insert(next_free) {
-                break;
-            }
-            next_free += 1;
-        }
-        placed.push((next_free, old_row, item));
-        next_free += 1;
-    }
-    placed.sort_by_key(|(s, _, _)| *s);
-    Ok((placed, collisions))
-}
-
-fn slot_buckets<T>(buckets: RepBucketMap<T>, has_rep_col: bool) -> SlottedBucketResult<T> {
-    let mapper = has_rep_col
-        .then(|| ReplicateSlotMapper::from_values(buckets.values().flat_map(|entries| entries.iter().filter_map(|(rep_opt, _, _)| *rep_opt))));
-    let mut assigned_buckets: SlottedBucketMap<T> = BTreeMap::new();
-    let mut max_reps = 1_usize;
-    let mut total_collisions = 0_usize;
-    for (key, entries) in buckets {
-        let (assigned, collisions) = assign_bucket_slots(entries, mapper.as_ref())?;
-        total_collisions += collisions;
-        if let Some(bucket_max) = assigned.iter().map(|(s, _, _)| s + 1).max() {
-            max_reps = max_reps.max(bucket_max);
-        }
-        assigned_buckets.insert(key, assigned);
-    }
-    Ok((assigned_buckets, max_reps, total_collisions))
-}
-
-fn extract_replicate_order(
-    mv: &MultipleVariablesTable,
-    rep_col: Option<usize>,
-    row: usize,
-    acc: &mut ConversionAcc,
-    warned_rep_dropped: &mut bool,
-) -> Option<f64> {
-    let rc = rep_col?;
-    let rep_order = mv.variables[rc].cells.get(row).and_then(Cell::active_number);
-    if rep_order.is_some() {
-        acc.preserved += 1;
-    } else if mv.variables[rc].cells.get(row).is_some_and(is_occupied) {
-        acc.drop_cells(1);
-        if !*warned_rep_dropped {
-            *warned_rep_dropped = true;
-            acc.warn("Non-numeric or excluded replicate values cannot be mapped to explicit replicate slots and were ignored");
-        }
-    }
-    rep_order
+    acc.warnings.extend(extra_warnings);
+    acc.warnings.extend(out.warnings);
+    acc.finish(out.archetype)
 }
 
 fn pivot_mv_summary_to_grouped(
@@ -1778,104 +1608,17 @@ fn pivot_mv_grouped_xy(mv: &MultipleVariablesTable, part: &MvPartition) -> Resul
     let (rep_col, y_col, extra_nums) = split_replicate_and_value(mv, &part.num_cols[1..]);
 
     let mut acc = ConversionAcc::default();
+    let mut extra_warnings = Vec::new();
     if acc.drop_mv_columns(mv, part.label_cols.iter().chain(extra_nums.iter()).copied(), part.rows) {
-        acc.warn("Extra numeric/label variables cannot fit in a single grouped XY pivot and will be dropped");
+        extra_warnings.push(String::from("Extra numeric/label variables cannot fit in a single grouped XY pivot and will be dropped"));
     }
 
-    let mut x_keys: Vec<f64> = Vec::new();
-    let mut x_index: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut groups = LevelInterner::default();
-    let mut buckets: RepBucketMap<(Cell, bool)> = BTreeMap::new();
-    let mut x_any_active: BTreeSet<usize> = BTreeSet::new();
-    let mut x_any_excluded: BTreeSet<usize> = BTreeSet::new();
-    let mut warned_rep_dropped = false;
-    let mut skipped_xy_cells = 0_usize;
-
-    for r in 0..part.rows {
-        let x_cell = mv.variables[x_col].cells.get(r);
-        let g_tok = mv_cell_level_token(mv.variables[group_col].cells.get(r));
-        let y_cell = mv.variables[y_col].cells.get(r).cloned().unwrap_or_default();
-
-        let (Some(xv), Some(gk)) = (x_cell.and_then(|c| c.value.finite_f64()), g_tok) else {
-            let skipped = count_mv_row_occupied(mv, [x_col, group_col, y_col].into_iter().chain(rep_col), r);
-            acc.drop_cells(skipped);
-            skipped_xy_cells += skipped;
-            continue;
-        };
-
-        let norm_x = normalize_zero(xv);
-        let xi = *x_index.entry(norm_x.to_bits()).or_insert_with(|| {
-            let idx = x_keys.len();
-            x_keys.push(norm_x);
-            idx
-        });
-        let x_excluded = x_cell.is_some_and(|c| c.excluded);
-        if x_excluded {
-            x_any_excluded.insert(xi);
-        } else {
-            x_any_active.insert(xi);
-        }
-        let gi = groups.intern(gk);
-        acc.preserved += 2;
-        let rep_ord = extract_replicate_order(mv, rep_col, r, &mut acc, &mut warned_rep_dropped);
-        buckets.entry((xi, gi)).or_default().push((rep_ord, r, (y_cell, x_excluded)));
-    }
-    if skipped_xy_cells > 0 {
-        acc.warn(format!("Dropped {skipped_xy_cells} cell(s) from rows with missing/non-numeric X or excluded group labels"));
-    }
-
-    if groups.is_empty() || x_keys.is_empty() {
-        return Err(TransformError::InvalidInput { message: String::from("no valid (X, Group, Y) records to pivot into XY") });
-    }
-
-    let mut order: Vec<usize> = (0..x_keys.len()).collect();
-    order.sort_by(|&a, &b| x_keys[a].total_cmp(&x_keys[b]));
-    let mut remap_x = vec![0_usize; x_keys.len()];
-    for (new_idx, &old_idx) in order.iter().enumerate() {
-        remap_x[old_idx] = new_idx;
-    }
-
-    let n_rows = order.len();
-    let n_cols = groups.len();
-    validate_data_sets(n_cols)?;
-    validate_rows(n_rows)?;
-    let (assigned_buckets, max_reps, rep_collisions) = slot_buckets(buckets, rep_col.is_some())?;
-    if rep_collisions > 0 {
-        acc.warn(format!("{rep_collisions} duplicate replicate slot collision(s) shifted to subsequent subcolumns"));
-    }
-    validate_subcolumns(max_reps)?;
-    let group_titles = groups.into_levels();
-    validate_title_slice(&group_titles)?;
-    validate_cell_budget(n_rows, n_cols, max_reps, 1, "MultipleVariables XY pivot")?;
-
-    let y_mode = if max_reps == 1 { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(max_reps) };
-    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_mode, n_cols, n_rows)?;
-    xy.x_title = mv.variables[x_col].title.clone();
-    let row_x_excluded = |old_x_idx: usize| x_any_excluded.contains(&old_x_idx) && !x_any_active.contains(&old_x_idx);
-    for (new_r, &old_x_idx) in order.iter().enumerate() {
-        set_x_cell(&mut xy, new_r, 0, Cell { value: CellValue::Number(x_keys[old_x_idx]), excluded: row_x_excluded(old_x_idx) });
-    }
-    for (gi, g_name) in group_titles.into_iter().enumerate() {
-        xy.data_sets[gi].title = g_name;
-    }
-
-    for ((old_xi, gi), assigned) in assigned_buckets {
-        let dst_r = remap_x[old_xi];
-        let shared_x_excluded = row_x_excluded(old_xi);
-        for (s, old_r, (mut cell, x_excluded)) in assigned {
-            let y_was_excluded = cell.excluded;
-            if x_excluded && !shared_x_excluded {
-                cell.excluded = true;
-                if !y_was_excluded {
-                    acc.coord_map.entry(CellCoord::new(old_r, x_col, 0)).or_insert(CellCoord::new(dst_r, gi, s));
-                }
-            }
-            acc.record_preserved(&cell);
-            set_dataset_cell(&mut xy.data_sets, gi, dst_r, s, cell);
-            acc.map_coord(CellCoord::new(old_r, y_col, 0), CellCoord::new(dst_r, gi, s));
-        }
-    }
-    Ok(acc.finish(TableArchetype::Xy(xy)))
+    let pivot_out = execute_mv_pivot(
+        mv,
+        MvPivotPlan::Xy { x_col, response_col: y_col, group_col: Some(group_col), replicate_col: rep_col },
+        &MvPivotOptions::default(),
+    )?;
+    Ok(merge_mv_pivot_into_built(acc, extra_warnings, pivot_out))
 }
 
 // ============================================================================
@@ -1936,52 +1679,17 @@ fn convert_mv_to_column(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, T
     Ok(acc.finish(TableArchetype::Column(col_tbl)))
 }
 
-fn unstack_mv_to_column(mv: &MultipleVariablesTable, grp_col: usize, val_col: usize, rows: usize) -> Result<BuiltArchetype, TransformError> {
-    let mut groups = LevelInterner::default();
-    let mut buckets: Vec<Vec<(usize, Cell)>> = Vec::new();
-    let mut acc = ConversionAcc::default();
-
-    let mut skipped_unstack_cells = 0_usize;
-    for r in 0..rows {
-        let cell = mv.variables[val_col].cells.get(r).cloned().unwrap_or_default();
-        let Some(gk) = mv_cell_level_token(mv.variables[grp_col].cells.get(r)) else {
-            let skipped = count_mv_row_occupied(mv, [grp_col, val_col], r);
-            acc.drop_cells(skipped);
-            skipped_unstack_cells += skipped;
-            continue;
-        };
-        acc.preserved += 1;
-        let gi = groups.intern(gk);
-        if buckets.len() <= gi {
-            buckets.resize_with(gi + 1, Vec::new);
-        }
-        buckets[gi].push((r, cell));
-    }
-    if skipped_unstack_cells > 0 {
-        acc.warn(format!("Dropped {skipped_unstack_cells} cell(s) from rows with missing or excluded group labels"));
-    }
-
-    if groups.is_empty() {
-        return Err(TransformError::InvalidInput { message: String::from("no group levels found to unstack into Column table") });
-    }
-    let max_rows = buckets.iter().map(Vec::len).max().unwrap_or(0);
-    let group_titles = groups.into_levels();
-    validate_data_sets(group_titles.len())?;
-    validate_rows(max_rows)?;
-    validate_title_slice(&group_titles)?;
-    validate_cell_budget(max_rows, group_titles.len(), 1, 0, "MultipleVariables Column unstack")?;
-
-    let mut col_tbl = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, group_titles.len(), max_rows)?;
-    for (ci, g_name) in group_titles.into_iter().enumerate() {
-        col_tbl.data_sets[ci].title = g_name;
-        for (dst_r, (old_r, cell)) in buckets[ci].iter().enumerate() {
-            acc.record_preserved(cell);
-            set_dataset_cell(&mut col_tbl.data_sets, ci, dst_r, 0, cell.clone());
-            acc.map_coord(CellCoord::new(*old_r, val_col, 0), CellCoord::new(dst_r, ci, 0));
-        }
-    }
-    acc.warn("Unstacked tidy (Group, Value) pairs into Column data sets");
-    Ok(acc.finish(TableArchetype::Column(col_tbl)))
+fn unstack_mv_to_column(mv: &MultipleVariablesTable, grp_col: usize, val_col: usize, _rows: usize) -> Result<BuiltArchetype, TransformError> {
+    let pivot_out = execute_mv_pivot(
+        mv,
+        MvPivotPlan::Column { group_col: grp_col, response_col: val_col, subject_col: None, row_title_col: None },
+        &MvPivotOptions::default(),
+    )?;
+    Ok(merge_mv_pivot_into_built(
+        ConversionAcc::default(),
+        vec![String::from("Unstacked tidy (Group, Value) pairs into Column data sets")],
+        pivot_out,
+    ))
 }
 
 // ============================================================================
@@ -2198,96 +1906,20 @@ fn convert_mv_to_contingency(mv: &MultipleVariablesTable) -> Result<BuiltArchety
     Ok(acc.finish(TableArchetype::Contingency(cont)))
 }
 
-/// Largest exact-integer `f64` value (`2^53`) accepted and accumulated for contingency counts.
-const MAX_EXACT_F64_COUNT: u64 = 1_u64 << 53;
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
-fn validate_count_cell_value(cell: &Cell, row: usize, col: usize) -> Result<Option<u64>, TransformError> {
-    if cell.excluded || cell.is_empty() {
-        return Ok(None);
-    }
-    match &cell.value {
-        CellValue::Empty => Ok(None),
-        CellValue::Number(v) if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v <= (MAX_EXACT_F64_COUNT as f64) => Ok(Some(*v as u64)),
-        _ => Err(TransformError::Doc(DocError::InvalidCellValue {
-            archetype: TableKind::Contingency,
-            row,
-            col,
-            reason: "contingency table cells must be exact non-negative integer counts <= 2^53",
-        })),
-    }
-}
-
 fn crosstab_mv_to_contingency(mv: &MultipleVariablesTable, part: &MvPartition, count_col: Option<usize>) -> Result<BuiltArchetype, TransformError> {
     let row_fac_col = part.cat_cols[0];
     let col_fac_col = part.cat_cols[1];
-    let mut row_levels = LevelInterner::default();
-    let mut col_levels = LevelInterner::default();
-    let mut counts: BTreeMap<(usize, usize), u64> = BTreeMap::new();
     let mut acc = ConversionAcc::default();
+    let mut extra_warnings = Vec::new();
     if acc.drop_mv_columns(mv, part.label_cols.iter().copied(), part.rows) {
-        acc.warn("Label variable(s) cannot be represented in Contingency cross-tabulation and will be dropped");
+        extra_warnings.push(String::from("Label variable(s) cannot be represented in Contingency cross-tabulation and will be dropped"));
     }
-
-    let mut skipped_crosstab_cells = 0_usize;
-    for r in 0..part.rows {
-        let row_active = mv_cell_level_token(mv.variables[row_fac_col].cells.get(r));
-        let col_active = mv_cell_level_token(mv.variables[col_fac_col].cells.get(r));
-        let increment = match count_col {
-            Some(vc) => validate_count_cell_value(&mv.variables[vc].cells.get(r).cloned().unwrap_or_default(), r, vc)?,
-            None => Some(1),
-        };
-
-        let (Some(rk), Some(ck), Some(cnt)) = (row_active, col_active, increment) else {
-            let skipped = count_mv_row_occupied(mv, [row_fac_col, col_fac_col].into_iter().chain(count_col), r);
-            acc.drop_cells(skipped);
-            skipped_crosstab_cells += skipped;
-            continue;
-        };
-        let ri = row_levels.intern(rk);
-        let ci = col_levels.intern(ck);
-        let entry = counts.entry((ri, ci)).or_insert(0);
-        let next = entry.checked_add(cnt).filter(|&sum| sum <= MAX_EXACT_F64_COUNT).ok_or_else(|| TransformError::InvalidInput {
-            message: format!("cross-tabulated contingency count exceeds exact IEEE-754 integer limit ({MAX_EXACT_F64_COUNT})"),
-        })?;
-        *entry = next;
-    }
-    if skipped_crosstab_cells > 0 {
-        acc.warn(format!("Dropped {skipped_crosstab_cells} cell(s) from rows with missing or excluded factor/count values"));
-    }
-
-    if row_levels.is_empty() || col_levels.is_empty() {
-        return Err(TransformError::InvalidInput {
-            message: String::from("no complete (Row Factor, Column Factor) pairs found to cross-tabulate into Contingency"),
-        });
-    }
-    let row_titles = row_levels.into_levels();
-    let col_titles = col_levels.into_levels();
-    validate_rows(row_titles.len())?;
-    validate_data_sets(col_titles.len())?;
-    validate_title_slice(&row_titles)?;
-    validate_title_slice(&col_titles)?;
-    validate_cell_budget(row_titles.len(), col_titles.len(), 1, 0, "MultipleVariables Contingency crosstab")?;
-
-    let mut cont = ContingencyTable::new(col_titles.len(), row_titles.len())?;
-    cont.row_factor_title = non_empty_or(&mv.variables[row_fac_col].title, "Outcome / Exposure");
-    cont.column_factor_title = non_empty_or(&mv.variables[col_fac_col].title, "Group");
-    cont.row_titles = row_titles;
-
-    for (ci, col_lbl) in col_titles.into_iter().enumerate() {
-        cont.data_sets[ci].title = col_lbl;
-        for ri in 0..cont.row_count() {
-            let val = counts.get(&(ri, ci)).copied().unwrap_or(0);
-            #[allow(clippy::cast_precision_loss)]
-            {
-                set_dataset_cell(&mut cont.data_sets, ci, ri, 0, Cell::number(val as f64));
-            }
-            acc.preserved += 1;
-        }
-    }
-    cont.validate_counts()?;
-    acc.warn("Cross-tabulated categorical MultipleVariables factors into Contingency counts");
-    Ok(acc.finish(TableArchetype::Contingency(cont)))
+    let pivot_out = execute_mv_pivot(
+        mv,
+        MvPivotPlan::Contingency { row_factor_col: row_fac_col, col_factor_col: col_fac_col, count_col },
+        &MvPivotOptions::default(),
+    )?;
+    Ok(merge_mv_pivot_into_built(acc, extra_warnings, pivot_out))
 }
 
 // ============================================================================

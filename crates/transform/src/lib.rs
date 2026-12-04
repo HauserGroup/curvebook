@@ -29,6 +29,7 @@ pub mod curve;
 pub mod error;
 pub mod formula;
 pub mod import;
+pub mod mv_pivot;
 pub mod ops;
 pub mod plate_and_tidy;
 pub mod randomize;
@@ -49,6 +50,10 @@ pub use formula::{
     unlink_calculated_variable, validate_no_formula_cycle,
 };
 pub use import::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline, detect_link_cycles};
+pub use mv_pivot::{
+    GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, MvPivotShapePreview, execute_mv_pivot, mv_pivot_plan_bound_cols,
+    preview_mv_extract_shape, resolve_mv_pivot_plan,
+};
 pub use ops::{
     BaselineKind, MathTransformOp, MathTransformOptions, PruneMethod, SelectRearrangeOptions, SelectRule, TransformContext, TransformOutput,
     clopper_pearson_ci, enforce_summary_mode_matrix, execute_analysis_transform, execute_analysis_transform_cancellable, execute_fraction_of_total,

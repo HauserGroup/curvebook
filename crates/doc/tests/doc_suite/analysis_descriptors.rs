@@ -398,6 +398,7 @@ fn sub_enum_variant_keys_are_all_registered_including_pcr_outcome_column() {
             row_title_column: None,
             contingency_count_column: None,
             include_variable_name_prefixes: false,
+            roles: None,
         }),
     ];
     for kind in cases {

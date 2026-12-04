@@ -287,6 +287,7 @@ fn execute_transform_with_alpha(
             row_title_column,
             contingency_count_column,
             include_variable_name_prefixes,
+            roles,
         } => {
             let mut rules = Vec::new();
             if let Some(formula) = filter_formula
@@ -300,6 +301,7 @@ fn execute_transform_with_alpha(
                 row_title_column: *row_title_column,
                 contingency_count_column: *contingency_count_column,
                 include_variable_name_prefixes: *include_variable_name_prefixes,
+                roles: roles.clone(),
             };
             execute_select_and_rearrange(source, &rules, derived_columns, *target_archetype, &opts, ctx)
         }

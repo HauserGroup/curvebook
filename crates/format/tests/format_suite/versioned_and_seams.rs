@@ -595,7 +595,7 @@ fn v9_archive_migration_selection_clearing_and_template_stripping() {
         strip_project_data_for_template, validate_project_document,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
     let doc = build_v9_provenance_fixture();
 
     // Direct archive round-trip AND streaming visitor path (schema_version omitted in document.json).
@@ -791,6 +791,7 @@ fn v8_to_v9_migrations_remove_baseline_and_legacy_formulas() {
                     row_title_column: None,
                     contingency_count_column: None,
                     include_variable_name_prefixes: false,
+                    roles: None,
                 }),
             )
             .unwrap(),
@@ -1122,7 +1123,7 @@ fn schema_v10_wave2_options_roundtrip_and_v9_strict_streaming_validation() {
     };
     use curvebook_format::{open_project_bytes_with_warnings, save_project_bytes, validate_project_document};
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
 
     // 1. Round-trip v10 TwoGroupSpec (equivalence, bootstrap_ci, bayes_factor) and DescriptiveSpec (bootstrap_ci).
     let mut doc = sample_column_project("V10 Wave2 Roundtrip");

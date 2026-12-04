@@ -2,13 +2,13 @@
 //! (`TransformAnalysisSpec::Transpose`, `PruneRows`, `SelectAndTransform`,
 //! `docs/implementation/data-tables-and-transforms.md` §5.4).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, DerivedColumnFormula,
-    DocError, GroupedTable, InfoSheet, MAX_SHEET_CELLS, MAX_TITLE_BYTES, MultipleVariablesTable, NestedTable, PartsOfWholeTable, PlateCellOrigin,
-    ReplicateStacking, ResultCell, SheetId, SubcolumnMode, SummarizedPoint, SummaryModeRefusalReason, SurvivalTable, TableArchetype, TableKind,
-    VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable, default_column_label, transpose_cell_grid, validate_cell_grid,
+    DocError, ExtractRoleBindings, GroupedTable, InfoSheet, MAX_SHEET_CELLS, MAX_TITLE_BYTES, MultipleVariablesTable, NestedTable, PartsOfWholeTable,
+    PlateCellOrigin, ReplicateStacking, ResultCell, SheetId, SubcolumnMode, SummarizedPoint, SummaryModeRefusalReason, SurvivalTable, TableArchetype,
+    TableKind, VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable, default_column_label, transpose_cell_grid, validate_cell_grid,
     validate_data_sets, validate_rows, validate_sheet_cells, validate_title,
 };
 use curvebook_math::sum;
@@ -16,6 +16,7 @@ use curvebook_math::sum;
 use crate::error::TransformError;
 use crate::formula::{DependencyTarget, Expr, FormulaValue, TableEvalContext, eval_column_expr, extract_dependencies, parse_formula};
 use crate::import::validate_cell_budget;
+use crate::mv_pivot::{GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, execute_mv_pivot, mv_pivot_plan_bound_cols, resolve_mv_pivot_plan};
 use crate::ops::{TransformContext, TransformOutput, build_summary_tab, snapshot_calculated_variables};
 
 /// Decimation strategy for [`execute_prune`].
@@ -1096,6 +1097,8 @@ pub struct SelectRearrangeOptions {
     pub contingency_count_column: Option<usize>,
     /// When `true`, prefixes rearranged column/row titles with source variable names.
     pub include_variable_name_prefixes: bool,
+    /// Explicit variable-role bindings for long-format extraction (`None` or empty preserves legacy inference).
+    pub roles: Option<ExtractRoleBindings>,
 }
 
 /// Filter rows according to [`SelectRule`]s and optionally project into `target_archetype`.
@@ -1134,11 +1137,21 @@ pub fn execute_select_and_rearrange(
     source.archetype.validate()?;
     let row_count = source.archetype.row_count();
     let base_selected_cols = ctx.active_columns(source.archetype.column_count())?;
-
-    let mut effective_rules = rules.to_vec();
-    if options.complete_rows_only && !effective_rules.contains(&SelectRule::ExcludeMissing) {
-        effective_rules.push(SelectRule::ExcludeMissing);
+    let has_explicit_roles = options.roles.as_ref().is_some_and(|r| !r.is_empty());
+    if has_explicit_roles && source.kind() != TableKind::MultipleVariables {
+        return Err(TransformError::IncompatibleTable { operation: "SelectAndTransform with explicit variable roles", kind: source.kind() });
     }
+
+    let scoped_complete_rows = options.complete_rows_only || rules.contains(&SelectRule::ExcludeMissing);
+    let mut effective_rules: Vec<SelectRule> = if has_explicit_roles {
+        rules.iter().filter(|r| !matches!(r, SelectRule::ExcludeMissing)).cloned().collect()
+    } else {
+        let mut r = rules.to_vec();
+        if options.complete_rows_only && !r.contains(&SelectRule::ExcludeMissing) {
+            r.push(SelectRule::ExcludeMissing);
+        }
+        r
+    };
 
     let mut parsed_derived: Vec<(String, Expr)> = Vec::with_capacity(derived_columns.len());
     for dc in derived_columns {
@@ -1152,10 +1165,13 @@ pub fn execute_select_and_rearrange(
     }
 
     let predicate_needs_derived = predicate_depends_on_derived(&effective_rules, &source.archetype, &parsed_derived);
+    if has_explicit_roles {
+        effective_rules.retain(|r| !matches!(r, SelectRule::ExcludeMissing));
+    }
 
     let mut working = source.clone();
     let mut output_cols = base_selected_cols.clone();
-    let kept_indices: Vec<usize>;
+    let mut kept_indices: Vec<usize>;
 
     if predicate_needs_derived {
         for (title, expr) in &parsed_derived {
@@ -1197,19 +1213,58 @@ pub fn execute_select_and_rearrange(
 
     let working_col_count = working.archetype.column_count();
     validate_rearrange_column_indices(options, working_col_count)?;
+    let (id, title) = ctx.derived_ids(source, "select", "Selected");
+
+    if let Some(roles) = options.roles.as_ref().filter(|r| !r.is_empty()) {
+        let TableArchetype::MultipleVariables(mv) = &working.archetype else {
+            return Err(TransformError::IncompatibleTable { operation: "SelectAndTransform with explicit variable roles", kind: working.kind() });
+        };
+        let plan = resolve_mv_pivot_plan(mv, target_archetype, roles, options.row_title_column)?;
+        let bound_cols = mv_pivot_plan_bound_cols(&plan);
+        if scoped_complete_rows {
+            let complete_mask: Vec<usize> =
+                (0..working.archetype.row_count()).filter(|&r| bound_cols.iter().all(|&c| row_col_has_active(&working.archetype, r, c))).collect();
+            kept_indices = complete_mask.clone();
+            try_retain_rows(&mut working.archetype, &complete_mask)?;
+            working.exclusion_notes = crate::randomize::remap_exclusion_notes(&working.exclusion_notes, &complete_mask);
+            working.prune_stale_exclusion_notes();
+            working.plate_well_origins = crate::randomize::remap_plate_well_origins(&working.plate_well_origins, &complete_mask);
+            working.prune_stale_plate_well_origins();
+        }
+        let TableArchetype::MultipleVariables(mv_filtered) = &working.archetype else {
+            return Err(TransformError::IncompatibleTable { operation: "SelectAndTransform with explicit variable roles", kind: working.kind() });
+        };
+        let pivot_out =
+            execute_mv_pivot(mv_filtered, plan, &MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes })?;
+        let remapped_notes = remap_notes_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
+        let remapped_origins = remap_origins_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
+        return finalize_select_output(
+            id,
+            title,
+            pivot_out.archetype,
+            remapped_notes,
+            remapped_origins,
+            row_count,
+            kept_indices.len(),
+            target_archetype,
+            parsed_derived.len(),
+            pivot_out.warnings,
+        );
+    }
 
     let custom_row_titles = options.row_title_column.map(|c| extract_column_labels(&working.archetype, c));
     let subject_row_titles = options.subject_column.map(|c| extract_column_labels(&working.archetype, c));
-    let (id, title) = ctx.derived_ids(source, "select", "Selected");
     let mut warnings = Vec::new();
 
-    if let Some(projected) = try_mv_specialized_rearrange(&working.archetype, &output_cols, target_archetype, options, &mut warnings)? {
+    if let Some((projected, coord_map)) = try_mv_specialized_rearrange(&working.archetype, &output_cols, target_archetype, options, &mut warnings)? {
+        let remapped_notes = remap_notes_via_coord_map(&working.exclusion_notes, &coord_map);
+        let remapped_origins = remap_origins_via_coord_map(&working.plate_well_origins, &coord_map);
         return finalize_select_output(
             id,
             title,
             projected,
-            Vec::new(),
-            Vec::new(),
+            remapped_notes,
+            remapped_origins,
             row_count,
             kept_indices.len(),
             target_archetype,
@@ -1267,13 +1322,15 @@ fn validate_rearrange_column_indices(options: &SelectRearrangeOptions, working_c
     Ok(())
 }
 
+type MvRearrangeResult = Option<(TableArchetype, BTreeMap<CellCoord, CellCoord>)>;
+
 fn try_mv_specialized_rearrange(
     arch: &TableArchetype,
     output_cols: &[usize],
     target_archetype: TableKind,
     options: &SelectRearrangeOptions,
     warnings: &mut Vec<String>,
-) -> Result<Option<TableArchetype>, TransformError> {
+) -> Result<MvRearrangeResult, TransformError> {
     let TableArchetype::MultipleVariables(mv) = arch else {
         return Ok(None);
     };
@@ -1522,12 +1579,36 @@ fn prefix_column_titles(arch: &mut TableArchetype, prefix: &str) {
     }
 }
 
-fn format_level_label(var_title: &str, level: &str, include_prefix: bool) -> String {
-    if include_prefix && !var_title.trim().is_empty() {
-        bounded_prefixed_title(var_title, level, MAX_TITLE_BYTES)
-    } else {
-        cap_utf8_bytes(level, MAX_TITLE_BYTES).to_owned()
+fn remap_notes_via_coord_map(notes: &[CellExclusionNote], coord_map: &BTreeMap<CellCoord, CellCoord>) -> Vec<CellExclusionNote> {
+    if notes.is_empty() {
+        return Vec::new();
     }
+    let mut out: Vec<CellExclusionNote> = notes
+        .iter()
+        .filter_map(|note| {
+            coord_map.get(&note.coord).map(|&new_coord| CellExclusionNote {
+                coord: new_coord,
+                reason_tag: note.reason_tag.clone(),
+                note: note.note.clone(),
+                timestamp_utc: note.timestamp_utc.clone(),
+            })
+        })
+        .collect();
+    out.sort_by_key(|n| n.coord);
+    out
+}
+
+fn remap_origins_via_coord_map(origins: &[PlateCellOrigin], coord_map: &BTreeMap<CellCoord, CellCoord>) -> Vec<PlateCellOrigin> {
+    if origins.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<PlateCellOrigin> = origins
+        .iter()
+        .filter_map(|origin| coord_map.get(&origin.coord).map(|&new_coord| PlateCellOrigin { coord: new_coord, well: origin.well.clone() }))
+        .collect();
+    out.sort_by_key(|o| o.coord);
+    out.dedup_by_key(|o| o.coord);
+    out
 }
 
 fn rearrange_mv_to_contingency(
@@ -1536,63 +1617,19 @@ fn rearrange_mv_to_contingency(
     count_col: usize,
     row_title_col: Option<usize>,
     include_prefixes: bool,
-) -> Result<TableArchetype, TransformError> {
+) -> Result<(TableArchetype, BTreeMap<CellCoord, CellCoord>), TransformError> {
     let factor_cols: Vec<usize> = output_cols.iter().copied().filter(|&c| c != count_col && Some(c) != row_title_col).collect();
     if factor_cols.len() < 2 {
         return Err(TransformError::InvalidSpec {
             message: String::from("Contingency rearrangement with contingency_count_column requires 2 grouping columns plus the count column"),
         });
     }
-    let row_var = &mv.variables[factor_cols[0]];
-    let col_var = &mv.variables[factor_cols[1]];
-    let cnt_var = &mv.variables[count_col];
-
-    let mut row_levels: Vec<String> = Vec::new();
-    let mut row_map: HashMap<String, usize> = HashMap::new();
-    let mut col_levels: Vec<String> = Vec::new();
-    let mut col_map: HashMap<String, usize> = HashMap::new();
-    let mut counts: HashMap<(usize, usize), f64> = HashMap::new();
-
-    for r in 0..mv.row_count() {
-        let (Some(rl), Some(cl)) = (cell_label_text(&row_var.cells[r]), cell_label_text(&col_var.cells[r])) else {
-            continue;
-        };
-        let Some(cnt) = cnt_var.cells[r].active_number() else {
-            continue;
-        };
-        if cnt < 0.0 || cnt.fract() != 0.0 {
-            return Err(TransformError::InvalidInput { message: format!("row {r}: contingency count must be a non-negative integer, got {cnt}") });
-        }
-        let r_idx = *row_map.entry(rl.clone()).or_insert_with(|| {
-            let idx = row_levels.len();
-            row_levels.push(rl);
-            idx
-        });
-        let c_idx = *col_map.entry(cl.clone()).or_insert_with(|| {
-            let idx = col_levels.len();
-            col_levels.push(cl);
-            idx
-        });
-        let entry = counts.entry((r_idx, c_idx)).or_insert(0.0);
-        *entry += cnt;
-    }
-
-    if row_levels.is_empty() || col_levels.is_empty() {
-        return Err(TransformError::InvalidInput { message: String::from("no valid categorical count rows available to build Contingency table") });
-    }
-    let mut tbl = ContingencyTable::new(col_levels.len(), row_levels.len())?;
-    tbl.row_factor_title = row_var.title.clone();
-    tbl.column_factor_title = col_var.title.clone();
-    tbl.row_titles = row_levels.iter().map(|lvl| format_level_label(&row_var.title, lvl, include_prefixes)).collect();
-    for (c_idx, cl) in col_levels.iter().enumerate() {
-        tbl.data_sets[c_idx].title = format_level_label(&col_var.title, cl, include_prefixes);
-        for r_idx in 0..row_levels.len() {
-            let total = counts.get(&(r_idx, c_idx)).copied().unwrap_or(0.0);
-            tbl.data_sets[c_idx].cells[r_idx][0] = Cell::number(total);
-        }
-    }
-    tbl.validate_counts()?;
-    Ok(TableArchetype::Contingency(tbl))
+    let out = execute_mv_pivot(
+        mv,
+        MvPivotPlan::Contingency { row_factor_col: factor_cols[0], col_factor_col: factor_cols[1], count_col: Some(count_col) },
+        &MvPivotOptions { include_variable_name_prefixes: include_prefixes },
+    )?;
+    Ok((out.archetype, out.coord_map))
 }
 
 fn rearrange_mv_by_subject(
@@ -1603,10 +1640,8 @@ fn rearrange_mv_by_subject(
     target: TableKind,
     include_prefixes: bool,
     warnings: &mut Vec<String>,
-) -> Result<TableArchetype, TransformError> {
+) -> Result<(TableArchetype, BTreeMap<CellCoord, CellCoord>), TransformError> {
     let remaining: Vec<usize> = output_cols.iter().copied().filter(|&c| c != subject_col && Some(c) != row_title_col).collect();
-    let subj_var = &mv.variables[subject_col];
-    let title_var = row_title_col.map(|c| &mv.variables[c]);
 
     let is_numeric_var = |c: usize| -> bool {
         let var = &mv.variables[c];
@@ -1630,149 +1665,35 @@ fn rearrange_mv_by_subject(
     };
     let group_cols: Vec<usize> = remaining.into_iter().filter(|&c| c != val_col).collect();
 
-    if target == TableKind::Column {
+    let plan = if target == TableKind::Column {
         let Some(&grp_col) = group_cols.first() else {
             return Err(TransformError::InvalidSpec {
                 message: String::from("Column rearrangement with subject_column requires a grouping variable and a numeric value variable"),
             });
         };
-        let grp_var = &mv.variables[grp_col];
-        let val_var = &mv.variables[val_col];
-
-        let mut subjects: Vec<String> = Vec::new();
-        let mut subj_titles: Vec<String> = Vec::new();
-        let mut subj_map: HashMap<String, usize> = HashMap::new();
-        let mut groups: Vec<String> = Vec::new();
-        let mut grp_map: HashMap<String, usize> = HashMap::new();
-        let mut buckets: HashMap<(usize, usize), Vec<f64>> = HashMap::new();
-
-        for r in 0..mv.row_count() {
-            let (Some(sid), Some(gl)) = (cell_label_text(&subj_var.cells[r]), cell_label_text(&grp_var.cells[r])) else {
-                continue;
-            };
-            let Some(val) = val_var.cells[r].active_number() else {
-                continue;
-            };
-            let custom_lbl = title_var.and_then(|tv| cell_label_text(&tv.cells[r])).unwrap_or_else(|| sid.clone());
-            let s_idx = *subj_map.entry(sid).or_insert_with(|| {
-                let idx = subjects.len();
-                subjects.push(custom_lbl.clone());
-                subj_titles.push(custom_lbl);
-                idx
+        MvPivotPlan::Column { group_col: grp_col, response_col: val_col, subject_col: Some(subject_col), row_title_col }
+    } else {
+        if group_cols.len() < 2 {
+            return Err(TransformError::InvalidSpec {
+                message: String::from("Grouped rearrangement with subject_column requires 2 grouping variables plus a numeric value variable"),
             });
-            let g_idx = *grp_map.entry(gl.clone()).or_insert_with(|| {
-                let idx = groups.len();
-                groups.push(gl);
-                idx
+        }
+        if group_cols.len() > 2 {
+            return Err(TransformError::InvalidSpec {
+                message: format!("Grouped rearrangement with subject_column supports at most 2 grouping variables (got {})", group_cols.len()),
             });
-            buckets.entry((s_idx, g_idx)).or_default().push(val);
         }
-
-        if subjects.is_empty() || groups.is_empty() {
-            return Err(TransformError::InvalidInput { message: String::from("no valid subject-group observations available for rearrangement") });
+        MvPivotPlan::Grouped {
+            row_factor_col: group_cols[0],
+            col_factor_col: group_cols[1],
+            response_col: val_col,
+            subcol_align: Some(GroupedSubcolAlign::Subject(subject_col)),
         }
-        let mut tbl = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, groups.len(), subjects.len())?;
-        tbl.row_titles = subj_titles;
-        tbl.row_titles_expanded = true;
-        let mut dup_cells = 0_usize;
-        for (g_idx, gl) in groups.iter().enumerate() {
-            tbl.data_sets[g_idx].title = format_level_label(&grp_var.title, gl, include_prefixes);
-            for s_idx in 0..subjects.len() {
-                if let Some(vals) = buckets.get(&(s_idx, g_idx)) {
-                    if vals.len() > 1 {
-                        dup_cells += 1;
-                    }
-                    if let Ok(m) = sum::mean(vals) {
-                        tbl.data_sets[g_idx].cells[s_idx][0] = Cell::number(m);
-                    }
-                }
-            }
-        }
-        if dup_cells > 0 {
-            warnings.push(format!("averaged duplicate observations in {dup_cells} subject x group cell(s) during rearrangement"));
-        }
-        tbl.validate()?;
-        return Ok(TableArchetype::Column(tbl));
-    }
+    };
 
-    // Grouped rearrangement with subject_column: 2 grouping factors + subjects as replicate subcolumns.
-    if group_cols.len() < 2 {
-        return Err(TransformError::InvalidSpec {
-            message: String::from("Grouped rearrangement with subject_column requires 2 grouping variables plus a numeric value variable"),
-        });
-    }
-    if group_cols.len() > 2 {
-        return Err(TransformError::InvalidSpec {
-            message: format!("Grouped rearrangement with subject_column supports at most 2 grouping variables (got {})", group_cols.len()),
-        });
-    }
-    let row_var = &mv.variables[group_cols[0]];
-    let col_var = &mv.variables[group_cols[1]];
-    let val_var = &mv.variables[val_col];
-
-    let mut row_levels: Vec<String> = Vec::new();
-    let mut row_map: HashMap<String, usize> = HashMap::new();
-    let mut col_levels: Vec<String> = Vec::new();
-    let mut col_map: HashMap<String, usize> = HashMap::new();
-    let mut subj_levels: Vec<String> = Vec::new();
-    let mut subj_map: HashMap<String, usize> = HashMap::new();
-    let mut buckets: HashMap<(usize, usize, usize), Vec<f64>> = HashMap::new();
-
-    for r in 0..mv.row_count() {
-        let (Some(sid), Some(rl), Some(cl)) =
-            (cell_label_text(&subj_var.cells[r]), cell_label_text(&row_var.cells[r]), cell_label_text(&col_var.cells[r]))
-        else {
-            continue;
-        };
-        let Some(val) = val_var.cells[r].active_number() else {
-            continue;
-        };
-        let s_idx = *subj_map.entry(sid.clone()).or_insert_with(|| {
-            let idx = subj_levels.len();
-            subj_levels.push(sid);
-            idx
-        });
-        let r_idx = *row_map.entry(rl.clone()).or_insert_with(|| {
-            let idx = row_levels.len();
-            row_levels.push(rl);
-            idx
-        });
-        let c_idx = *col_map.entry(cl.clone()).or_insert_with(|| {
-            let idx = col_levels.len();
-            col_levels.push(cl);
-            idx
-        });
-        buckets.entry((r_idx, c_idx, s_idx)).or_default().push(val);
-    }
-
-    if row_levels.is_empty() || col_levels.is_empty() || subj_levels.is_empty() {
-        return Err(TransformError::InvalidInput { message: String::from("no valid grouped subject observations available for rearrangement") });
-    }
-    let mut tbl = GroupedTable::new(SubcolumnMode::RawReplicates(subj_levels.len()), col_levels.len(), row_levels.len())?;
-    tbl.row_factor_title = row_var.title.clone();
-    tbl.column_factor_title = col_var.title.clone();
-    tbl.row_titles = row_levels.iter().map(|lvl| format_level_label(&row_var.title, lvl, include_prefixes)).collect();
-    let mut dup_cells = 0_usize;
-    for (c_idx, cl) in col_levels.iter().enumerate() {
-        tbl.data_sets[c_idx].title = format_level_label(&col_var.title, cl, include_prefixes);
-        for r_idx in 0..row_levels.len() {
-            for s_idx in 0..subj_levels.len() {
-                if let Some(vals) = buckets.get(&(r_idx, c_idx, s_idx)) {
-                    if vals.len() > 1 {
-                        dup_cells += 1;
-                    }
-                    if let Ok(m) = sum::mean(vals) {
-                        tbl.data_sets[c_idx].cells[r_idx][s_idx] = Cell::number(m);
-                    }
-                }
-            }
-        }
-    }
-    if dup_cells > 0 {
-        warnings.push(format!("averaged duplicate observations in {dup_cells} row x column x subject cell(s) during rearrangement"));
-    }
-    tbl.validate()?;
-    Ok(TableArchetype::Grouped(tbl))
+    let out = execute_mv_pivot(mv, plan, &MvPivotOptions { include_variable_name_prefixes: include_prefixes })?;
+    warnings.extend(out.warnings);
+    Ok((out.archetype, out.coord_map))
 }
 
 #[derive(Clone, Copy)]
