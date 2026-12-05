@@ -67,12 +67,9 @@ pub fn submenu_variants_for_command(command_id: &str) -> Option<&'static [(&'sta
             ("Publication", "publication"),
             ("Compact", "compact"),
         ]),
-        "ui.split.toggle" => Some(&[
-            ("Split Workspace", "toggle"),
-            ("Data + Graph", "data_graph"),
-            ("Data + Results", "data_results"),
-            ("2-Up", "two_up"),
-        ]),
+        "ui.split.toggle" => {
+            Some(&[("Split Workspace", "toggle"), ("Data + Graph", "data_graph"), ("Data + Results", "data_results"), ("2-Up", "two_up")])
+        }
         "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => Some(&[
             ("88 mm", "SingleColumn88mm"),
             ("130 mm", "ColumnAndHalf130mm"),
@@ -490,8 +487,7 @@ pub fn render_top_chrome(
                         |ui| {
                             ui.set_height(inner_h);
                             ui.set_min_height(inner_h);
-                            active_dropdown =
-                                render_captioned_toolbar(ui, bar_input, state, &mut tier1_anchors, &mut tier2_overflow, meta, intents);
+                            active_dropdown = render_captioned_toolbar(ui, bar_input, state, &mut tier1_anchors, &mut tier2_overflow, meta, intents);
                         },
                     );
                 });
@@ -2257,7 +2253,14 @@ struct BandItemSpec {
 
 impl BandItemSpec {
     fn flat(action: Tier2ActionSpec) -> Self {
-        Self { action, dropdown_items: Vec::new(), tall: false, force_icon_only: false, opens_graph_type_gallery: false, opens_palette_gallery: false }
+        Self {
+            action,
+            dropdown_items: Vec::new(),
+            tall: false,
+            force_icon_only: false,
+            opens_graph_type_gallery: false,
+            opens_palette_gallery: false,
+        }
     }
 
     const fn tall(mut self) -> Self {
@@ -2530,7 +2533,12 @@ fn render_band_item_button(
         let galley_w = galley.size().x;
         ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(Pos2::new(text_left, text_y), galley, fg);
         if item.has_chevron() {
-            paint_chevron_down(ui.painter(), Pos2::new((text_left + galley_w + m.space_xxs + 2.5).min(rect.right() - m.space_xs), rect.center().y), fg, 5.0);
+            paint_chevron_down(
+                ui.painter(),
+                Pos2::new((text_left + galley_w + m.space_xxs + 2.5).min(rect.right() - m.space_xs), rect.center().y),
+                fg,
+                5.0,
+            );
         }
     } else {
         let icon_x = if item.has_chevron() { rect.center().x - m.space_xxs } else { rect.center().x };
@@ -2627,7 +2635,12 @@ fn render_group_dropdown_button(
         let text_y = super::ui_kit::centered_singleline_text_y(rect, &galley);
         let galley_w = galley.size().x;
         ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(Pos2::new(text_left, text_y), galley, fg);
-        paint_chevron_down(ui.painter(), Pos2::new((text_left + galley_w + m.space_xs + 2.0).min(rect.right() - m.space_sm), rect.center().y), fg, 5.5);
+        paint_chevron_down(
+            ui.painter(),
+            Pos2::new((text_left + galley_w + m.space_xs + 2.0).min(rect.right() - m.space_sm), rect.center().y),
+            fg,
+            5.5,
+        );
     } else if compact_row {
         let icon_x = rect.left() + m.space_xs + ICON_TEXT_PT * 0.5;
         paint_icon_at(ui.painter(), Pos2::new(icon_x, rect.center().y), ICON_TEXT_PT, group.icon, IconWeight::Regular, fg);
@@ -2639,7 +2652,8 @@ fn render_group_dropdown_button(
 
     let ak_label = group.caption.clone();
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, ak_label.clone()));
-    let resp = show_tooltip(&resp, tokens, TooltipSpec { title: &group.caption, shortcut: None, summary: None, disabled_reason: modal_reason(enabled) });
+    let resp =
+        show_tooltip(&resp, tokens, TooltipSpec { title: &group.caption, shortcut: None, summary: None, disabled_reason: modal_reason(enabled) });
 
     if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
         meta.record_response(
@@ -2667,7 +2681,14 @@ fn render_group_dropdown_button(
 fn render_group_caption_row(ui: &mut egui::Ui, tokens: &Tokens, caption: &str, width: f32, height: f32) {
     let m = tokens.metrics;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let (galley, _) = super::ui_kit::elided_galley(ui.painter(), caption, FontId::proportional(m.font_ui_small_pt), tokens.text_muted, (width - 2.0).max(8.0), true);
+    let (galley, _) = super::ui_kit::elided_galley(
+        ui.painter(),
+        caption,
+        FontId::proportional(m.font_ui_small_pt),
+        tokens.text_muted,
+        (width - 2.0).max(8.0),
+        true,
+    );
     let tx = (rect.center().x - galley.size().x * 0.5).max(rect.left() + 1.0);
     let ty = super::ui_kit::centered_singleline_text_y(rect, &galley);
     ui.painter().with_clip_rect(rect).galley(Pos2::new(tx, ty), galley, tokens.text_muted);
@@ -2699,8 +2720,7 @@ fn render_captioned_group_box(
             let show_label = mode == GroupDisplayMode::CompactDropdown;
             let btn_w = if show_label { measured.spec.compact_dropdown_w_pt } else { measured.spec.compact_icon_dropdown_w_pt };
             let is_open = state.open_dropdown_id.as_deref() == Some(group.widget_id);
-            let (resp, clicked) =
-                render_group_dropdown_button(ui, tokens, meta, group, is_open, enabled, btn_w, row_h, true, show_label);
+            let (resp, clicked) = render_group_dropdown_button(ui, tokens, meta, group, is_open, enabled, btn_w, row_h, true, show_label);
             let show_now = if clicked {
                 let next = !is_open;
                 state.close_all_popups();
@@ -2881,8 +2901,7 @@ fn render_captioned_toolbar(
     let grid_h = row_h * 2.0 + m.space_xxs;
 
     let groups = collect_captioned_groups(app, enabled, ctx_in.has_pending_edit, ctx_in.host_draws_menu_bar, ctx_in.layout_dpi);
-    let measured_groups: Vec<MeasuredCaptionedGroup> =
-        groups.iter().map(|g| measure_captioned_group(ui.painter(), tokens, g, row_h)).collect();
+    let measured_groups: Vec<MeasuredCaptionedGroup> = groups.iter().map(|g| measure_captioned_group(ui.painter(), tokens, g, row_h)).collect();
     let specs: Vec<CaptionedGroupSpec> = measured_groups.iter().map(|mg| mg.spec).collect();
 
     let more_label = tr(&app.locale, "toolbar.overflow");
@@ -2974,8 +2993,7 @@ fn render_captioned_toolbar(
                 ui.add_space(gap);
             }
             let more_h = if compact_mode { row_h } else { band_h };
-            let (ov_resp, ov_clicked) =
-                render_band_item_button(ui, tokens, meta, &more_act, true, state.overflow_menu_open, more_btn_w, more_h);
+            let (ov_resp, ov_clicked) = render_band_item_button(ui, tokens, meta, &more_act, true, state.overflow_menu_open, more_btn_w, more_h);
             overflow.anchor = Some(ov_resp.rect);
             if ov_clicked {
                 let next = !state.overflow_menu_open;
@@ -3075,29 +3093,21 @@ struct CommandDropdownBuilder<'a> {
 
 fn quick_analysis_shortcuts_for_sheet(ds: &DataSheet) -> Vec<(&'static str, &'static str, &'static str, IconId)> {
     match ds.kind() {
-        TableKind::Xy => vec![
-            ("linear_reg", "Linear", "linear_regression", IconId::CurveFit),
-            ("nonlinear", "Fit", "nonlinear", IconId::ScatterCurve),
-        ],
+        TableKind::Xy => {
+            vec![("linear_reg", "Linear", "linear_regression", IconId::CurveFit), ("nonlinear", "Fit", "nonlinear", IconId::ScatterCurve)]
+        }
         TableKind::Column => {
             if ds.archetype.column_count() == 2 {
-                vec![
-                    ("descriptive", "Desc", "descriptive_stats", IconId::Histogram),
-                    ("t_test", "t-Test", "unpaired_t", IconId::BarChart),
-                ]
+                vec![("descriptive", "Desc", "descriptive_stats", IconId::Histogram), ("t_test", "t-Test", "unpaired_t", IconId::BarChart)]
             } else if ds.archetype.column_count() >= 3 {
-                vec![
-                    ("descriptive", "Desc", "descriptive_stats", IconId::Histogram),
-                    ("one_way_anova", "ANOVA", "one_way_anova", IconId::BarChart),
-                ]
+                vec![("descriptive", "Desc", "descriptive_stats", IconId::Histogram), ("one_way_anova", "ANOVA", "one_way_anova", IconId::BarChart)]
             } else {
                 vec![("descriptive", "Desc", "descriptive_stats", IconId::Histogram)]
             }
         }
-        TableKind::Grouped => vec![
-            ("two_way_anova", "2-Way", "two_way_anova", IconId::BarChart),
-            ("descriptive", "Desc", "descriptive_stats", IconId::Histogram),
-        ],
+        TableKind::Grouped => {
+            vec![("two_way_anova", "2-Way", "two_way_anova", IconId::BarChart), ("descriptive", "Desc", "descriptive_stats", IconId::Histogram)]
+        }
         TableKind::Contingency | TableKind::PartsOfWhole => {
             vec![("contingency", "Chi-Sq", "contingency", IconId::Table)]
         }
@@ -3115,15 +3125,9 @@ fn quick_analysis_shortcuts_for_sheet(ds: &DataSheet) -> Vec<(&'static str, &'st
                 _ => 0,
             };
             if cont_count >= 2 {
-                vec![
-                    ("pca", "PCA", "pca", IconId::ScatterDots),
-                    ("correlation", "Corr", "correlation_matrix", IconId::HeatmapGrid),
-                ]
+                vec![("pca", "PCA", "pca", IconId::ScatterDots), ("correlation", "Corr", "correlation_matrix", IconId::HeatmapGrid)]
             } else {
-                vec![
-                    ("pca", "PCA", "pca", IconId::ScatterDots),
-                    ("descriptive", "Desc", "descriptive_stats", IconId::Histogram),
-                ]
+                vec![("pca", "PCA", "pca", IconId::ScatterDots), ("descriptive", "Desc", "descriptive_stats", IconId::Histogram)]
             }
         }
     }
@@ -3352,15 +3356,13 @@ fn collect_captioned_groups(
         let cut_btn = b.ui_act("toolbar.cut", IconId::CopySimple, tr(locale, "menu.edit.cut"), "edit.cut", true, false).icon_only();
         let copy_btn = b.ui_act("toolbar.copy", IconId::Copy, tr(locale, "menu.edit.copy"), "edit.copy", true, false).icon_only();
         let paste_btn = b.ui_act("toolbar.paste", IconId::ClipboardText, tr(locale, "menu.edit.paste"), "edit.paste", true, false);
-        let paste_sp_btn = b
-            .ui_act("toolbar.paste_special", IconId::ClipboardText, "Special", "", true, false)
-            .with_dropdown(vec![
-                b.cmd_opt("toolbar.paste_special.paste", tr(locale, "menu.edit.paste_special"), "table.paste", false, json!({}), None),
-                b.cmd_opt("toolbar.paste_special.transpose", tr(locale, "menu.edit.paste_transpose"), "table.pasteTranspose", false, json!({}), None),
-                b.cmd_opt("toolbar.paste_special.link", tr(locale, "menu.edit.paste_link"), "table.pasteLink", true, json!({}), None),
-                b.cmd_opt("toolbar.paste_special.result", "Paste Result Table", "edit.pasteResultTable", true, json!({}), None),
-                b.cmd_opt("toolbar.paste_special.image", "Paste Image", "edit.pasteImage", true, json!({}), None),
-            ]);
+        let paste_sp_btn = b.ui_act("toolbar.paste_special", IconId::ClipboardText, "Special", "", true, false).with_dropdown(vec![
+            b.cmd_opt("toolbar.paste_special.paste", tr(locale, "menu.edit.paste_special"), "table.paste", false, json!({}), None),
+            b.cmd_opt("toolbar.paste_special.transpose", tr(locale, "menu.edit.paste_transpose"), "table.pasteTranspose", false, json!({}), None),
+            b.cmd_opt("toolbar.paste_special.link", tr(locale, "menu.edit.paste_link"), "table.pasteLink", true, json!({}), None),
+            b.cmd_opt("toolbar.paste_special.result", "Paste Result Table", "edit.pasteResultTable", true, json!({}), None),
+            b.cmd_opt("toolbar.paste_special.image", "Paste Image", "edit.pasteImage", true, json!({}), None),
+        ]);
         CaptionedGroupDef {
             id: CaptionedGroupId::Clipboard,
             widget_id: "toolbar.group.clipboard",
@@ -3418,11 +3420,11 @@ fn collect_captioned_groups(
                 ],
             }
         } else {
-            let analyze_btn = b.ui_act("toolbar.analyze", IconId::CurvePlus, tr(locale, "menu.analyze"), "ui.analyze.open", true, primary_analyze).tall();
+            let analyze_btn =
+                b.ui_act("toolbar.analyze", IconId::CurvePlus, tr(locale, "menu.analyze"), "ui.analyze.open", true, primary_analyze).tall();
             let params_btn = BandItemSpec::flat(make_ui_action(
                 app,
-                Tier2ActionInput::new("toolbar.edit_params", IconId::Sliders, "Params", "ui.editParams.open", edit_en)
-                    .disabled_reason(edit_reason),
+                Tier2ActionInput::new("toolbar.edit_params", IconId::Sliders, "Params", "ui.editParams.open", edit_en).disabled_reason(edit_reason),
             ));
             let clone_btn = b.ui_act("toolbar.clone_pipeline", IconId::Copy, "Clone", "ui.clonePipeline.open", true, false);
             let mut cols = vec![BandColumn::Tall(analyze_btn), BandColumn::RowPair(params_btn, clone_btn)];
@@ -3470,16 +3472,15 @@ fn collect_captioned_groups(
     };
 
     let import_group = || {
-        let import_btn = b
-            .ui_act("toolbar.import", IconId::DownloadSimple, tr(locale, "menu.file.import"), "", true, false)
-            .tall()
-            .icon_only()
-            .with_dropdown(vec![
-                b.cmd_opt("toolbar.import.data", tr(locale, "cmd.ui.import.data.open"), "ui.import.data.open", false, json!({}), None),
-                b.cmd_opt("toolbar.import.pzfx", tr(locale, "menu.file.import_pzfx"), "table.importPzfx", false, json!({}), None),
-                b.cmd_opt("toolbar.import.prism", tr(locale, "menu.file.import_archive"), "table.importPrism", false, json!({}), None),
-                b.cmd_opt("toolbar.import.reshape", tr(locale, "menu.file.import_reshape"), "ui.import.reshape.open", false, json!({}), None),
-            ]);
+        let import_btn =
+            b.ui_act("toolbar.import", IconId::DownloadSimple, tr(locale, "menu.file.import"), "", true, false).tall().icon_only().with_dropdown(
+                vec![
+                    b.cmd_opt("toolbar.import.data", tr(locale, "cmd.ui.import.data.open"), "ui.import.data.open", false, json!({}), None),
+                    b.cmd_opt("toolbar.import.pzfx", tr(locale, "menu.file.import_pzfx"), "table.importPzfx", false, json!({}), None),
+                    b.cmd_opt("toolbar.import.prism", tr(locale, "menu.file.import_archive"), "table.importPrism", false, json!({}), None),
+                    b.cmd_opt("toolbar.import.reshape", tr(locale, "menu.file.import_reshape"), "ui.import.reshape.open", false, json!({}), None),
+                ],
+            );
         CaptionedGroupDef {
             id: CaptionedGroupId::Import,
             widget_id: "toolbar.group.import",
@@ -3492,16 +3493,52 @@ fn collect_captioned_groups(
     let export_dropdown_group = || {
         let mut opts = Vec::new();
         if matches!(context, Tier2SheetContext::ResultSheet) {
-            opts.push(b.cmd_opt("toolbar.export.res_csv", tr(locale, "menu.file.export_results_csv"), "ui.export.resultsCsv.open", false, json!({}), None));
-            opts.push(b.cmd_opt("toolbar.export.res_json", tr(locale, "menu.file.export_results_json"), "analysis.exportJson", false, json!({}), None));
-            opts.push(b.cmd_opt("toolbar.export.report", tr(locale, "menu.file.save_methods_report"), "result.generateReport", false, json!({}), None));
+            opts.push(b.cmd_opt(
+                "toolbar.export.res_csv",
+                tr(locale, "menu.file.export_results_csv"),
+                "ui.export.resultsCsv.open",
+                false,
+                json!({}),
+                None,
+            ));
+            opts.push(b.cmd_opt(
+                "toolbar.export.res_json",
+                tr(locale, "menu.file.export_results_json"),
+                "analysis.exportJson",
+                false,
+                json!({}),
+                None,
+            ));
+            opts.push(b.cmd_opt(
+                "toolbar.export.report",
+                tr(locale, "menu.file.save_methods_report"),
+                "result.generateReport",
+                false,
+                json!({}),
+                None,
+            ));
         } else {
-            opts.push(b.cmd_opt("toolbar.export.csv", tr(locale, "menu.file.export_data_table_csv"), "ui.export.tableCsv.open", false, json!({}), None));
+            opts.push(b.cmd_opt(
+                "toolbar.export.csv",
+                tr(locale, "menu.file.export_data_table_csv"),
+                "ui.export.tableCsv.open",
+                false,
+                json!({}),
+                None,
+            ));
         }
-        opts.push(b.cmd_opt("toolbar.export.all_csv", tr(locale, "menu.file.export_all_tables_csv"), "ui.export.allTablesCsv.open", false, json!({}), None));
+        opts.push(b.cmd_opt(
+            "toolbar.export.all_csv",
+            tr(locale, "menu.file.export_all_tables_csv"),
+            "ui.export.allTablesCsv.open",
+            false,
+            json!({}),
+            None,
+        ));
         opts.push(b.cmd_opt("toolbar.export.pzfx", ".pzfx file…", "ui.export.pzfx.open", false, json!({}), None));
         opts.push(b.cmd_opt("toolbar.export.prism", ".prism file…", "ui.export.archive.open", false, json!({}), None));
-        let export_btn = b.ui_act("toolbar.export", IconId::Export, tr(locale, "menu.file.export"), "", true, false).tall().icon_only().with_dropdown(opts);
+        let export_btn =
+            b.ui_act("toolbar.export", IconId::Export, tr(locale, "menu.file.export"), "", true, false).tall().icon_only().with_dropdown(opts);
         CaptionedGroupDef {
             id: CaptionedGroupId::Export,
             widget_id: "toolbar.group.export",
@@ -3549,7 +3586,8 @@ fn collect_captioned_groups(
         if !host_draws_menu_bar {
             help_opts.push(b.cmd_opt("toolbar.help.about", tr(locale, "menu.help.about"), "app.about", false, json!({}), None));
         }
-        let help_btn = b.ui_act("toolbar.help", IconId::Question, tr(locale, "menu.help"), "", true, false).tall().icon_only().with_dropdown(help_opts);
+        let help_btn =
+            b.ui_act("toolbar.help", IconId::Question, tr(locale, "menu.help"), "", true, false).tall().icon_only().with_dropdown(help_opts);
         CaptionedGroupDef {
             id: CaptionedGroupId::Help,
             widget_id: "toolbar.group.help",
@@ -3633,8 +3671,7 @@ fn collect_captioned_groups(
     match context {
         Tier2SheetContext::EmptyWorkspace => vec![file_group(), undo_group(), help_group()],
         Tier2SheetContext::DataStructured => {
-            let convert_btn =
-                b.ui_act("toolbar.convert_archetype", IconId::Table, "Convert", "ui.table.convertArchetype.open", true, false);
+            let convert_btn = b.ui_act("toolbar.convert_archetype", IconId::Table, "Convert", "ui.table.convertArchetype.open", true, false);
             let insert_btn =
                 b.ui_act("toolbar.insert_col_or_rows", IconId::Plus, "Insert", "ui.table.insertColumnOrRows.open", true, false).icon_only();
             let decimal_btn =
@@ -3761,8 +3798,7 @@ fn collect_captioned_groups(
                 icon: IconId::ListChecks,
                 columns: vec![BandColumn::Tall(interpret_btn)],
             };
-            let decimal_btn =
-                b.ui_act("toolbar.decimal_format", IconId::ListNumbers, "Decimals", "ui.table.decimalFormat.open", true, false);
+            let decimal_btn = b.ui_act("toolbar.decimal_format", IconId::ListNumbers, "Decimals", "ui.table.decimalFormat.open", true, false);
             let tab_btn = b.eng_act(
                 "toolbar.table_from_tab",
                 IconId::Table,
@@ -3816,7 +3852,8 @@ fn collect_captioned_groups(
                 b.ui_act("toolbar.graph_type", IconId::BarChart, tr(locale, "toolbar.graph_type"), "ui.changeGraphType.open", true, false).tall();
             graph_type_btn.opens_graph_type_gallery = true;
 
-            let format_graph_btn = b.ui_act("toolbar.format", IconId::SlidersHorizontal, tr(locale, "toolbar.format"), "ui.inspector.open", true, false);
+            let format_graph_btn =
+                b.ui_act("toolbar.format", IconId::SlidersHorizontal, tr(locale, "toolbar.format"), "ui.inspector.open", true, false);
             let format_axes_btn = b.ui_act("toolbar.format_axes", IconId::Axes, "Format Axes", "ui.inspector.openAxes", true, false);
             let format_points_btn = b.ui_act("toolbar.format_points", IconId::ScatterDots, "Points", "ui.formatPoints.open", true, false).icon_only();
             let apply_style_btn = b.ui_act("toolbar.apply_style_from", IconId::Palette, "Style", "ui.applyStyleFrom.open", true, false);
@@ -3848,7 +3885,14 @@ fn collect_captioned_groups(
             let cld_btn = b.ui_act("toolbar.compact_letter_display", IconId::TextH, "CLD", "ui.graph.compactLetterDisplay", true, false);
             let shape_btn = b.ui_act("toolbar.draw_shape", IconId::PencilSimple, "Shape", "", !active_id_str.is_empty(), false).with_dropdown(vec![
                 b.cmd_opt("toolbar.draw_shape.line", "Line", "graph.addAnnotation", true, json!({ "sheet_id": active_id_str, "kind": "line" }), None),
-                b.cmd_opt("toolbar.draw_shape.arrow", "Arrow", "graph.addAnnotation", true, json!({ "sheet_id": active_id_str, "kind": "arrow" }), None),
+                b.cmd_opt(
+                    "toolbar.draw_shape.arrow",
+                    "Arrow",
+                    "graph.addAnnotation",
+                    true,
+                    json!({ "sheet_id": active_id_str, "kind": "arrow" }),
+                    None,
+                ),
                 b.cmd_opt(
                     "toolbar.draw_shape.rect",
                     "Rectangle",
@@ -3912,8 +3956,16 @@ fn collect_captioned_groups(
             ]
         }
         Tier2SheetContext::LayoutSheet => {
-            let composer_btn =
-                b.ui_act("toolbar.layout_composer", IconId::LayoutMosaic, tr(locale, "cmd.ui.layout.composer.open"), "ui.layout.composer.open", true, false).tall();
+            let composer_btn = b
+                .ui_act(
+                    "toolbar.layout_composer",
+                    IconId::LayoutMosaic,
+                    tr(locale, "cmd.ui.layout.composer.open"),
+                    "ui.layout.composer.open",
+                    true,
+                    false,
+                )
+                .tall();
             let eq_btn = b.ui_act("toolbar.layout_equalize", IconId::Axes, "Equalize", "ui.layout.equalizeScaling.open", true, false);
             let change_group = CaptionedGroupDef {
                 id: CaptionedGroupId::Change,
@@ -3923,12 +3975,28 @@ fn collect_captioned_groups(
                 columns: vec![BandColumn::Tall(composer_btn), BandColumn::RowPair(size_dropdown_btn(), eq_btn)],
             };
 
-            let align_btn =
-                b.eng_act("toolbar.layout_align", IconId::LayoutMosaic, "Align", "layout.alignOrigins", !active_id_str.is_empty(), json!({ "sheet_id": active_id_str }), false).tall();
+            let align_btn = b
+                .eng_act(
+                    "toolbar.layout_align",
+                    IconId::LayoutMosaic,
+                    "Align",
+                    "layout.alignOrigins",
+                    !active_id_str.is_empty(),
+                    json!({ "sheet_id": active_id_str }),
+                    false,
+                )
+                .tall();
             let order_btn = b.ui_act("toolbar.layout_order", IconId::SquaresFour, "Order", "", !active_id_str.is_empty(), false).with_dropdown(vec![
                 b.cmd_opt("toolbar.layout_order.front", tr(locale, "cmd.ui.layout.bringToFront"), "ui.layout.bringToFront", false, json!({}), None),
                 b.cmd_opt("toolbar.layout_order.forward", tr(locale, "cmd.ui.layout.bringForward"), "ui.layout.bringForward", false, json!({}), None),
-                b.cmd_opt("toolbar.layout_order.backward", tr(locale, "cmd.ui.layout.sendBackward"), "ui.layout.sendBackward", false, json!({}), None),
+                b.cmd_opt(
+                    "toolbar.layout_order.backward",
+                    tr(locale, "cmd.ui.layout.sendBackward"),
+                    "ui.layout.sendBackward",
+                    false,
+                    json!({}),
+                    None,
+                ),
                 b.cmd_opt("toolbar.layout_order.back", tr(locale, "cmd.ui.layout.sendToBack"), "ui.layout.sendToBack", false, json!({}), None),
             ]);
             let arrange_group = CaptionedGroupDef {
@@ -3986,14 +4054,7 @@ fn emit_dropdown_option_intent(opt: &DropdownOptionSpec, intents: &mut PendingUi
         intents.push_ui(&opt.command_id, json!({ "value": var }));
         return;
     }
-    emit_action_fields(
-        &opt.widget_id,
-        &opt.command_id,
-        &opt.params,
-        opt.is_engine,
-        opt.retarget_sheet_id.as_ref(),
-        intents,
-    );
+    emit_action_fields(&opt.widget_id, &opt.command_id, &opt.params, opt.is_engine, opt.retarget_sheet_id.as_ref(), intents);
 }
 
 fn resolve_command_shortcut_for_platform(app: &UiApp, command_id: &str, tip: Option<&CommandTooltip>) -> String {
@@ -4302,11 +4363,8 @@ fn render_split_icon_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut Frame
     paint_icon_at(ui.painter(), rect.center(), ICON_INLINE_PT, IconId::SquareSplitHorizontal, weight, fg);
 
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label.to_owned()));
-    let resp = show_tooltip(
-        &resp,
-        tokens,
-        TooltipSpec { title: label, shortcut, summary: (!summary.is_empty()).then_some(summary), disabled_reason },
-    );
+    let resp =
+        show_tooltip(&resp, tokens, TooltipSpec { title: label, shortcut, summary: (!summary.is_empty()).then_some(summary), disabled_reason });
     if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
         meta.record_response(
             ui,

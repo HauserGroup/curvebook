@@ -292,7 +292,8 @@ fn seed_xy_graph(state: &mut TopChromeHarnessState, ds: &str, gs: &str, rows: us
 fn assert_tier_heights(driver: &EguiHumanPathDriver<'_, TopChromeHarnessState>, host_menu: bool, label: &str) -> TestRes {
     let rep = driver.state().last_report.as_ref().ok_or_else(|| format!("{label}: missing report"))?;
     let t2 = rep.tier2_rect_pt.ok_or_else(|| format!("{label}: missing tier2"))?;
-    let is_compact = driver.state().app.compact_toolbar || driver.frame_meta().viewport_rect.height() < LayoutMetrics::CANONICAL.compact_toolbar_max_h_pt;
+    let is_compact =
+        driver.state().app.compact_toolbar || driver.frame_meta().viewport_rect.height() < LayoutMetrics::CANONICAL.compact_toolbar_max_h_pt;
     let expected_t2 = if is_compact { 44.0 } else { 84.0 };
     assert!((t2.height() - expected_t2).abs() <= 1.0, "{label}: t2={} expected {expected_t2}", t2.height());
     let t1 = rep.tier1_rect_pt.ok_or_else(|| format!("{label}: missing tier1"))?;
@@ -724,8 +725,18 @@ fn check_menu_container(nodes: &[CuratedMenuNode], locale: &str, path: &str, glo
 #[test]
 #[allow(clippy::cognitive_complexity)]
 fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
-    const EXPECTED_KEYS: &[&str] =
-        &["menu.file", "menu.edit", "menu.view", "menu.insert", "menu.analyze", "menu.change", "menu.arrange", "menu.family", "menu.window", "menu.help"];
+    const EXPECTED_KEYS: &[&str] = &[
+        "menu.file",
+        "menu.edit",
+        "menu.view",
+        "menu.insert",
+        "menu.analyze",
+        "menu.change",
+        "menu.arrange",
+        "menu.family",
+        "menu.window",
+        "menu.help",
+    ];
     for &loc in BETA_ACTIVE_LOCALES {
         let mut app = UiApp::new();
         app.locale = loc.to_owned();
@@ -3496,10 +3507,7 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
             } else {
                 for wid in ["toolbar.home", "toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.command_palette", "toolbar.split"] {
                     let r = settled_widget(drv, wid)?.clipped_rect;
-                    assert!(
-                        r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5,
-                        "{label}: anchor `{wid}` {r:?} outside tier2 {t2:?}"
-                    );
+                    assert!(r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5, "{label}: anchor `{wid}` {r:?} outside tier2 {t2:?}");
                 }
             }
             for e in &drv.frame_meta().entries {
@@ -4045,12 +4053,7 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     // Clicking Quick Analysis Linear creates a linear regression ResultSheet.
     let res_before = driver.state().app.document().result_sheets.len();
     driver.click_widget_id("toolbar.quick_analyze.linear_reg")?;
-    assert_eq!(
-        driver.state().app.document().result_sheets.len(),
-        res_before + 1,
-        "quick_analyze failed: {:?}",
-        driver.state().last_intent_error
-    );
+    assert_eq!(driver.state().app.document().result_sheets.len(), res_before + 1, "quick_analyze failed: {:?}", driver.state().last_intent_error);
     let rs_id = driver.state().app.document().result_sheets.last().ok_or("missing quick result")?.id.as_str().to_owned();
 
     // Results: Decimal Format is present and opens DecimalFormat modal.
@@ -4065,13 +4068,7 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     driver.run_settled();
     assert_present(
         &driver,
-        &[
-            "toolbar.insert_col_or_rows",
-            "toolbar.decimal_format",
-            "toolbar.format_points",
-            "toolbar.recode_levels",
-            "toolbar.quick_analyze.pca",
-        ],
+        &["toolbar.insert_col_or_rows", "toolbar.decimal_format", "toolbar.format_points", "toolbar.recode_levels", "toolbar.quick_analyze.pca"],
         "r31.5 data_mv",
     );
     assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
@@ -4140,11 +4137,7 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     exec(&mut driver.state_mut().app, "layout.create", json!({ "sheet_id": "ls-1", "title": "Layout 1" }))?;
     select_sheet(&mut driver.state_mut().app, "ls-1")?;
     driver.run_settled();
-    assert_present(
-        &driver,
-        &["toolbar.layout_order", "toolbar.write_text_box", "toolbar.link_constant", "toolbar.text_bold"],
-        "r31.5 layout",
-    );
+    assert_present(&driver, &["toolbar.layout_order", "toolbar.write_text_box", "toolbar.link_constant", "toolbar.text_bold"], "r31.5 layout");
     assert!(!wid_enabled(&driver, "toolbar.text_bold")?, "Layout Text Bold disabled without TextCallout selection");
     assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
 

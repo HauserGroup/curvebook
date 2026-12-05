@@ -655,11 +655,8 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
     let initial_search = if input.include_trailing_utility { SearchVisibility::Field } else { SearchVisibility::Hidden };
 
     let collapsible_order = |groups: &[CaptionedGroupSpec]| -> Vec<usize> {
-        let mut indices: Vec<(u8, usize)> = groups
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, spec)| spec.id.collapse_priority().map(|prio| (prio, idx)))
-            .collect();
+        let mut indices: Vec<(u8, usize)> =
+            groups.iter().enumerate().filter_map(|(idx, spec)| spec.id.collapse_priority().map(|prio| (prio, idx))).collect();
         indices.sort_by_key(|&(prio, idx)| (prio, idx));
         indices.into_iter().map(|(_, idx)| idx).collect()
     };
@@ -1102,11 +1099,17 @@ mod tests {
 
         let icon_dropped = run_sample_captioned_fit(&groups, 1240.0, false);
         assert!(!icon_dropped.show_more_button);
-        assert_eq!((icon_dropped.modes[2], icon_dropped.modes[4], icon_dropped.modes[5]), (GroupDisplayMode::FullLabelled, GroupDisplayMode::FullLabelled, GroupDisplayMode::FullLabelled));
+        assert_eq!(
+            (icon_dropped.modes[2], icon_dropped.modes[4], icon_dropped.modes[5]),
+            (GroupDisplayMode::FullLabelled, GroupDisplayMode::FullLabelled, GroupDisplayMode::FullLabelled)
+        );
         assert_eq!((icon_dropped.modes[7], icon_dropped.modes[0]), (GroupDisplayMode::IconOnly, GroupDisplayMode::IconOnly));
 
         let collapsed_some = run_sample_captioned_fit(&groups, 1160.0, false);
-        assert_eq!((collapsed_some.modes[7], collapsed_some.modes[9], collapsed_some.modes[10]), (GroupDisplayMode::CollapsedDropdown, GroupDisplayMode::CollapsedDropdown, GroupDisplayMode::CollapsedDropdown));
+        assert_eq!(
+            (collapsed_some.modes[7], collapsed_some.modes[9], collapsed_some.modes[10]),
+            (GroupDisplayMode::CollapsedDropdown, GroupDisplayMode::CollapsedDropdown, GroupDisplayMode::CollapsedDropdown)
+        );
         assert_eq!(collapsed_some.modes[0], GroupDisplayMode::IconOnly);
         assert_ne!(collapsed_some.modes[2], GroupDisplayMode::CollapsedDropdown);
         assert_ne!(collapsed_some.modes[4], GroupDisplayMode::CollapsedDropdown);
@@ -1135,11 +1138,17 @@ mod tests {
         let compact_narrow = run_sample_captioned_fit(&groups, 500.0, true);
         assert!(compact_narrow.compact_mode);
         assert!(compact_narrow.show_more_button);
-        assert_eq!((compact_narrow.modes[2], compact_narrow.modes[4], compact_narrow.modes[5]), (GroupDisplayMode::CompactDropdown, GroupDisplayMode::CompactDropdown, GroupDisplayMode::CompactDropdown));
+        assert_eq!(
+            (compact_narrow.modes[2], compact_narrow.modes[4], compact_narrow.modes[5]),
+            (GroupDisplayMode::CompactDropdown, GroupDisplayMode::CompactDropdown, GroupDisplayMode::CompactDropdown)
+        );
 
         let compact_ultra_narrow = run_sample_captioned_fit(&groups, 320.0, true);
         assert!(compact_ultra_narrow.compact_mode);
         assert!(compact_ultra_narrow.show_more_button);
-        assert_eq!((compact_ultra_narrow.modes[2], compact_ultra_narrow.modes[4], compact_ultra_narrow.modes[5]), (GroupDisplayMode::CompactIconDropdown, GroupDisplayMode::CompactIconDropdown, GroupDisplayMode::CompactIconDropdown));
+        assert_eq!(
+            (compact_ultra_narrow.modes[2], compact_ultra_narrow.modes[4], compact_ultra_narrow.modes[5]),
+            (GroupDisplayMode::CompactIconDropdown, GroupDisplayMode::CompactIconDropdown, GroupDisplayMode::CompactIconDropdown)
+        );
     }
 }

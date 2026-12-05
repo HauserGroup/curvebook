@@ -874,10 +874,8 @@ fn footer_ctrl_h(tokens: &Tokens) -> f32 {
 
 #[inline]
 fn is_footer_toggle_widget(widget_id: &str) -> bool {
-    matches!(
-        widget_id,
-        "status.zoom.fit" | "status.rulers" | "status.nav_toggle" | "status.gallery" | "status.inspector_toggle"
-    ) || (widget_id.starts_with("status.kind.") && widget_id != "status.kind.menu")
+    matches!(widget_id, "status.zoom.fit" | "status.rulers" | "status.nav_toggle" | "status.gallery" | "status.inspector_toggle")
+        || (widget_id.starts_with("status.kind.") && widget_id != "status.kind.menu")
 }
 
 struct FooterChipSpec<'a> {
@@ -1358,7 +1356,14 @@ fn emit_select_sheet_from_footer(gallery_open: bool, target_id: &SheetId, intent
     intents.push_engine("sheet.select", json!({ "sheet_id": target_id.as_str() }));
 }
 
-fn emit_fit_zoom_toggle(app: &UiApp, views: &mut EguiShellViewState, gallery_open: bool, fit_zoom_active: bool, focused_secondary: bool, intents: &mut PendingUiIntents) {
+fn emit_fit_zoom_toggle(
+    app: &UiApp,
+    views: &mut EguiShellViewState,
+    gallery_open: bool,
+    fit_zoom_active: bool,
+    focused_secondary: bool,
+    intents: &mut PendingUiIntents,
+) {
     const GALLERY_MIN_ZOOM_PT: f32 = 120.0;
     const GALLERY_MAX_ZOOM_PT: f32 = 260.0;
     if gallery_open {
@@ -2375,14 +2380,8 @@ fn render_footer_popovers(
                 tr_or_fallback(tokens.locale, "nav.results", "Results"),
                 doc.result_sheets.iter().map(|s| (s.id.clone(), s.title().to_owned())).collect(),
             ),
-            (
-                tr_or_fallback(tokens.locale, "nav.graphs", "Graphs"),
-                doc.graph_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
-            ),
-            (
-                tr_or_fallback(tokens.locale, "nav.layouts", "Layouts"),
-                doc.layout_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
-            ),
+            (tr_or_fallback(tokens.locale, "nav.graphs", "Graphs"), doc.graph_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect()),
+            (tr_or_fallback(tokens.locale, "nav.layouts", "Layouts"), doc.layout_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect()),
         ];
         for (hdr, sheets) in sections {
             if sheets.is_empty() {
@@ -2526,10 +2525,8 @@ fn render_footer_popovers(
             let focused_view = if data.focused_secondary { &views.center_stage.secondary_canvas_view } else { &views.canvas_view };
             f64::from(focused_view.last_effective_scale.max(0.05)) * 100.0
         };
-        let zoom_rows: Vec<(Option<u32>, String, String)> = ZOOM_PRESET_PERCENTS
-            .iter()
-            .map(|&pct| (Some(pct), format!("status.zoom.menu.{pct}"), format!("{pct}%")))
-            .collect();
+        let zoom_rows: Vec<(Option<u32>, String, String)> =
+            ZOOM_PRESET_PERCENTS.iter().map(|&pct| (Some(pct), format!("status.zoom.menu.{pct}"), format!("{pct}%"))).collect();
         let mut entries: Vec<ActionMenuEntry<'_>> = Vec::with_capacity(zoom_rows.len() + 2);
         entries.push(ActionMenuEntry::Item(
             ActionMenuItem::menu_item("status.zoom.menu.fit", tr_or_fallback(&app.locale, "status.zoom.fit", "Fit"))
@@ -2539,11 +2536,9 @@ fn render_footer_popovers(
         ));
         entries.push(ActionMenuEntry::Separator);
         for (_, wid, lbl) in &zoom_rows {
-            let pct_match = (!data.fit_zoom_active || gallery_open)
-                && lbl.trim_end_matches('%').parse::<f64>().is_ok_and(|p| (current_pct - p).abs() < 1.0);
-            entries.push(ActionMenuEntry::Item(
-                ActionMenuItem::menu_item(wid, lbl).icon(Some(ActionMenuIcon::Check(pct_match))).selected(pct_match),
-            ));
+            let pct_match =
+                (!data.fit_zoom_active || gallery_open) && lbl.trim_end_matches('%').parse::<f64>().is_ok_and(|p| (current_pct - p).abs() < 1.0);
+            entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(wid, lbl).icon(Some(ActionMenuIcon::Check(pct_match))).selected(pct_match)));
         }
         let out = action_menu_popup(
             ui.ctx(),

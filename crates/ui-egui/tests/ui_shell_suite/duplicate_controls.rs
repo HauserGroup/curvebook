@@ -54,7 +54,13 @@ fn duplicate_control_gate_rejects_same_target_and_accepts_distinct_targets_optio
     // 2. Reject two Parameters controls with identical explicit target sheet_id even in split view.
     let mut dup_explicit = FrameInspectMeta::default();
     dup_explicit.record(make_button("split.header.secondary", "Split Pane Header", None, None, 0.0));
-    dup_explicit.record(make_button("inspector.result.edit_params", "Parameters…", Some("ui.editParams.open"), Some(json!({ "sheet_id": "res-1" })), 10.0));
+    dup_explicit.record(make_button(
+        "inspector.result.edit_params",
+        "Parameters…",
+        Some("ui.editParams.open"),
+        Some(json!({ "sheet_id": "res-1" })),
+        10.0,
+    ));
     dup_explicit.record(make_button("result.edit_params", "Parameters", Some("ui.editParams.open"), Some(json!({ "sheet_id": "res-1" })), 140.0));
     assert_eq!(
         check_duplicate_workspace_controls(&dup_explicit).len(),
@@ -64,7 +70,13 @@ fn duplicate_control_gate_rejects_same_target_and_accepts_distinct_targets_optio
 
     // 3. Accept two Parameters controls targeting DIFFERENT results (explicit target or split fallback).
     let mut diff_targets = FrameInspectMeta::default();
-    diff_targets.record(make_button("inspector.result.edit_params", "Parameters…", Some("ui.editParams.open"), Some(json!({ "sheet_id": "res-1" })), 10.0));
+    diff_targets.record(make_button(
+        "inspector.result.edit_params",
+        "Parameters…",
+        Some("ui.editParams.open"),
+        Some(json!({ "sheet_id": "res-1" })),
+        10.0,
+    ));
     diff_targets.record(make_button("result.edit_params", "Parameters", Some("ui.editParams.open"), Some(json!({ "sheet_id": "res-2" })), 140.0));
     assert!(check_duplicate_workspace_controls(&diff_targets).is_empty(), "distinct result sheet targets must be accepted");
 
@@ -110,21 +122,20 @@ fn duplicate_control_gate_rejects_same_target_and_accepts_distinct_targets_optio
     exemptions.record(make_button("status.gallery", "Gallery", Some("ui.gallery.toggle"), None, 940.0));
     exemptions.record(make_button("status.kind.data", "Data", Some("sheet.select"), None, 980.0));
     exemptions.record(make_button("status.sheet_switcher", "Sheet 1", Some("sheet.select"), None, 1020.0));
-    assert!(check_duplicate_workspace_controls(&exemptions).is_empty(), "documented contextual remediation and footer cluster exceptions must be accepted");
+    assert!(
+        check_duplicate_workspace_controls(&exemptions).is_empty(),
+        "documented contextual remediation and footer cluster exceptions must be accepted"
+    );
 
     // 7. `toolbar.*` catalogue controls are exempt against workspace surfaces (`I4.4` / `U10`),
     // while intra-band toolbar duplicates and non-toolbar workspace duplicates are rejected.
-    for (a_id, b_id, cmd) in [
-        ("toolbar.export_figure", "inspector.graph.export_fig", "ui.export.figure.open"),
-        ("toolbar.new", "nav.new.data", "sheet.createData"),
-    ] {
+    for (a_id, b_id, cmd) in
+        [("toolbar.export_figure", "inspector.graph.export_fig", "ui.export.figure.open"), ("toolbar.new", "nav.new.data", "sheet.createData")]
+    {
         let mut meta = FrameInspectMeta::default();
         meta.record(make_button(a_id, "Toolbar Action", Some(cmd), None, 10.0));
         meta.record(make_button(b_id, "Workspace Action", Some(cmd), None, 140.0));
-        assert!(
-            check_duplicate_workspace_controls(&meta).is_empty(),
-            "toolbar `{a_id}` must be exempt against workspace `{b_id}` for `{cmd}`"
-        );
+        assert!(check_duplicate_workspace_controls(&meta).is_empty(), "toolbar `{a_id}` must be exempt against workspace `{b_id}` for `{cmd}`");
     }
 
     {
