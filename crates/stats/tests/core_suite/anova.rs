@@ -29,7 +29,19 @@ use curvebook_stats::multiplicity::linear_trend_test;
 use curvebook_stats::two_group::levene_variance_test;
 use curvebook_stats::variance_homogeneity::levene_test_groups;
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::CaseFile;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+static LEGACY_R452: LazyLock<CaseFile> = LazyLock::new(|| {
+    CaseFile::from_json_str("crates/stats/tests/oracles/mixed_reml_legacy_r452.json", include_str!("../oracles/mixed_reml_legacy_r452.json"))
+        .expect("valid mixed_reml_legacy_r452.json")
+});
+
+static MIXED_REML_AND_ANOVA: LazyLock<CaseFile> = LazyLock::new(|| {
+    CaseFile::from_json_str("crates/stats/tests/oracles/mixed_reml_and_anova.json", include_str!("../oracles/mixed_reml_and_anova.json"))
+        .expect("valid mixed_reml_and_anova.json")
+});
 
 fn build_grouped_grid(id: &str, n_rows: usize, n_cols: usize, n_rep: usize) -> DataSheet {
     let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(n_rep), n_cols, n_rows).unwrap();
@@ -539,18 +551,18 @@ fn audit_37_109_reml_boundaries_collinearity_sphericity_and_nested() {
         }
         let reml = fit_random_intercept_reml(&DenseMatrix::from_row_major(18, 2, x).unwrap(), &y, &cids, &[("Group", 1, 1)]).unwrap();
         assert!(reml.converged && !reml.at_boundary);
-        // oracle: R 4.6.1 nlme::lme(y ~ g, random = ~1 | cid, method = "REML") & stats::pf(0.375, 1, 4, lower.tail = FALSE)
-        assert_close(reml.fixed_terms[0].f_statistic.unwrap(), 0.375, 1e-6, "REML F");
-        assert_close(reml.fixed_terms[0].p_value.unwrap(), 0.573_399, 1e-4, "REML P");
         let ns = nested_sheet(
             "neps",
             &[("G0", &[&nt_data[0][0], &nt_data[0][1], &nt_data[0][2]]), ("G1", &[&nt_data[1][0], &nt_data[1][1], &nt_data[1][2]])],
         );
-        assert_close(
-            scalar(&run_kind(&ns, AnalysisKind::NestedComparison(NestedAnalysisSpec::default())).unwrap(), "F (among groups)"),
-            0.375,
-            1e-6,
-            "Nested F",
+        let nested_f = scalar(&run_kind(&ns, AnalysisKind::NestedComparison(NestedAnalysisSpec::default())).unwrap(), "F (among groups)");
+        MIXED_REML_AND_ANOVA.assert_case(
+            "reml_large_tau_nested_f_p",
+            &[
+                ("f_statistic", reml.fixed_terms[0].f_statistic.unwrap().into()),
+                ("p_value", reml.fixed_terms[0].p_value.unwrap().into()),
+                ("nested_f", nested_f.into()),
+            ],
         );
     }
     let x18 = DenseMatrix::from_row_major(18, 2, (0..18).flat_map(|i| [1.0, (i / 9) as f64]).collect()).unwrap();
@@ -721,11 +733,15 @@ fn assert_unbalanced_ls_means_and_split_plot() {
     )
     .unwrap();
     let ta = tab_by_id(&rt, "multiple-comparisons-factor-a");
-    // oracle: R 4.6.1 stats::lm(y ~ a * b) Type III LS-mean SE = sqrt(MS_e * 0.25 * (1/9 + 1 + 1 + 1/9)) = sqrt(5/6)
-    assert_close(cell_num(&ta.rows[0][0]), 0.0, 1e-12, "LS-mean diff");
-    assert_close(cell_num(&ta.rows[0][1]), 0.912_870_929_175_278, 1e-10, "LS-mean SE");
-    assert_close(cell_num(&ta.rows[0][3]), 16.0, 1e-12, "LS-mean df");
-    assert!(!cell_bool(&ta.rows[0][7]));
+    MIXED_REML_AND_ANOVA.assert_case(
+        "unbalanced_2x2_type3_ls_means",
+        &[
+            ("diff", cell_num(&ta.rows[0][0]).into()),
+            ("se", cell_num(&ta.rows[0][1]).into()),
+            ("df", cell_num(&ta.rows[0][3]).into()),
+            ("significant", cell_bool(&ta.rows[0][7]).into()),
+        ],
+    );
     let rgh = run_kind(
         &sh_u,
         AnalysisKind::FactorialAnova(FactorialAnovaSpec {
@@ -741,12 +757,11 @@ fn assert_unbalanced_ls_means_and_split_plot() {
         }),
     )
     .unwrap();
-    // R2-3 / Satterthwaite (1946): cells (0,1) and (1,0) are singletons (n=1, 0 df), so their pooled
-    // MS_resid = 0.5*(s_00^2 + s_11^2) is NOT independent of s_00^2 and s_11^2; expanding singleton
-    // MS_resid into the independent cell-variance weights gives two equal-weight df=8 chi-square
-    // components with equal variances (s_00^2 = s_11^2 = 1.5), whose exact Welch-Satterthwaite df is
-    // (2w)^2 / (2 w^2 / 8) = 16.0 == df_resid (verified in R 4.5.2; never exceeds df_resid = 16).
-    assert_close(cell_num(&tab_by_id(&rgh, "multiple-comparisons-factor-a").rows[0][3]), 16.0, 1e-10, "GH Welch df (R2-3 exact)");
+    // R2-3 / Satterthwaite (1946): singleton cells expand into independent cell-variance weights (df = 16.0 == df_resid).
+    LEGACY_R452.assert_case(
+        "unbalanced_2x2_games_howell_welch_df_singleton",
+        &[("gh_welch_df", cell_num(&tab_by_id(&rgh, "multiple-comparisons-factor-a").rows[0][3]).into())],
+    );
 
     // 2. Split-plot R aov + REML KR simple-effects oracles & non-colliding IDs (R2-S02-01).
     let subj_u = [-12.0, -5.0, 1.0, 6.0, 10.0, -9.0, -3.0, 0.0, 4.0, 8.0];
@@ -769,19 +784,21 @@ fn assert_unbalanced_ls_means_and_split_plot() {
     )
     .unwrap();
     let sp_a = tab_by_id(&res_sp, "multiple-comparisons-factor-a");
-    // oracle: R 4.6.1 stats::aov(y ~ A * B + Error(S / B)) between-subject stratum marginal A diff, SE, t
-    assert_close(cell_num(&sp_a.rows[0][0]), -3.985, 1e-10, "SP margA diff");
-    assert_close(cell_num(&sp_a.rows[0][1]), 4.874_106_328_343_69, 1e-8, "SP margA SE");
-    assert_close(cell_num(&sp_a.rows[0][2]), -0.817_585_775_022_306, 1e-8, "SP margA t");
-    // oracle: R 4.6.1 stats::aov(y ~ A * B + Error(S / B)) marginal A df & two-sided Student t P
-    assert_close(cell_num(&sp_a.rows[0][3]), 8.0, 1e-12, "SP margA df");
-    assert_close(cell_p(&sp_a.rows[0][4]), 0.437_264_297_103_214, 1e-8, "SP margA P");
     let sp_sa = tab_by_id(&res_sp, "multiple-comparisons-simple-a-within-b");
     assert_eq!(sp_sa.rows.len(), 4);
-    // oracle: R 4.6.1 stats::aov(y ~ A * B + Error(S / B)) simple effect A|B1 Satterthwaite pooled SE & df
-    assert_close(cell_num(&sp_sa.rows[0][0]), -3.94, 1e-10, "SP A|B1 diff");
-    assert_close(cell_num(&sp_sa.rows[0][1]), 4.876_909_882_292_27, 1e-8, "SP A|B1 SE");
-    assert_close(cell_num(&sp_sa.rows[0][3]), 8.018_418_537_404_94, 1e-8, "SP A|B1 df");
+    MIXED_REML_AND_ANOVA.assert_case(
+        "split_plot_2x4_aov_marginal_and_simple",
+        &[
+            ("marg_a_diff", cell_num(&sp_a.rows[0][0]).into()),
+            ("marg_a_se", cell_num(&sp_a.rows[0][1]).into()),
+            ("marg_a_t", cell_num(&sp_a.rows[0][2]).into()),
+            ("marg_a_df", cell_num(&sp_a.rows[0][3]).into()),
+            ("marg_a_p", cell_p(&sp_a.rows[0][4]).into()),
+            ("simple_a_b1_diff", cell_num(&sp_sa.rows[0][0]).into()),
+            ("simple_a_b1_se", cell_num(&sp_sa.rows[0][1]).into()),
+            ("simple_a_b1_df", cell_num(&sp_sa.rows[0][3]).into()),
+        ],
+    );
     assert_close(cell_p(&sp_sa.rows[0][5]), (4.0 * cell_p(&sp_sa.rows[0][4])).min(1.0), 1e-12, "SP A|B m=4");
     let mut ids = BTreeMap::new();
     for rec in &res_sp.pairwise_comparisons {
@@ -839,15 +856,18 @@ fn assert_reml_kr_simple_effects() {
     )
     .unwrap();
     let r_a = tab_by_id(&res_reml, "multiple-comparisons-factor-a");
-    // oracle: R 4.6.1 nlme::lme(y ~ A * B, random = ~1 | S, method = "REML") + Kenward-Roger (1997) marginal A
-    assert_close(cell_num(&r_a.rows[0][0]), -10.335_587_215_427_3, 1e-5, "REML KR diff");
-    assert_close(cell_num(&r_a.rows[0][1]), 4.212_796_619_268_27, 1e-4, "REML KR SE");
-    assert_close(cell_num(&r_a.rows[0][3]), 5.999_852_640_602_67, 1e-4, "REML KR df");
     let r_ab = tab_by_id(&res_reml, "multiple-comparisons-simple-a-within-b");
-    // oracle: R 4.6.1 nlme::lme(y ~ A * B, random = ~1 | S, method = "REML") + Kenward-Roger (1997) simple A|T3
-    assert_close(cell_num(&r_ab.rows[2][0]), -15.382_837_892_421_5, 1e-5, "REML KR A|T3 diff");
-    assert_close(cell_num(&r_ab.rows[2][1]), 4.278_656_668_386_96, 1e-4, "REML KR A|T3 SE");
-    assert_close(cell_num(&r_ab.rows[2][3]), 6.379_046_679_061_93, 1e-4, "REML KR A|T3 df");
+    MIXED_REML_AND_ANOVA.assert_case(
+        "split_plot_reml_kr_marginal_and_simple",
+        &[
+            ("marg_a_diff", cell_num(&r_a.rows[0][0]).into()),
+            ("marg_a_se", cell_num(&r_a.rows[0][1]).into()),
+            ("marg_a_df", cell_num(&r_a.rows[0][3]).into()),
+            ("simple_a_t3_diff", cell_num(&r_ab.rows[2][0]).into()),
+            ("simple_a_t3_se", cell_num(&r_ab.rows[2][1]).into()),
+            ("simple_a_t3_df", cell_num(&r_ab.rows[2][3]).into()),
+        ],
+    );
 }
 
 fn assert_cb084_one_way_fwer_unified_alpha() -> DataSheet {
@@ -1828,7 +1848,7 @@ fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_o
 
     // 1. MSC-4: 3-way classical RM ANOVA post-hocs use exact per-term error strata (MS_{S(B)},
     //    MS_{S×W}, Satterthwaite pooling) rather than global pooled residual.
-    //    Cross-validated against R 4.5.2 `aov(y ~ A*B*C + Error(S/(B*C)))` and `t.test` (rm_flags = [false, true, true]).
+    //    Cross-validated against `mixed_reml_and_anova.R` §5 (`aov` + `t.test`, rm_flags = [false, true, true]).
     let y_vals: [f64; 60] = [
         30.496355818542,
         31.690929742683,
@@ -1922,30 +1942,9 @@ fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_o
         }),
     )
     .unwrap();
-    // Marginal A (between-subject MS_{S(A)} = 1832.736, df = 8)
     let ta = tab_by_id(&r_rm3_std, "multiple-comparisons-factor-a");
-    // oracle: R 4.6.1 stats::aov(y ~ A * B * C + Error(S / (B * C))) marginal A diff & SE
-    assert_close(cell_num(&ta.rows[0][0]), -6.597_680_891_258_74, 1e-8, "RM3 marg A diff");
-    assert_close(cell_num(&ta.rows[0][1]), 11.053_615_653_438_689, 1e-8, "RM3 marg A SE");
-    // oracle: R 4.6.1 stats::aov(y ~ A * B * C + Error(S / (B * C))) marginal A df & p
-    assert_close(cell_num(&ta.rows[0][3]), 8.0, 1e-12, "RM3 marg A df");
-    assert_close(cell_p(&ta.rows[0][4]), 5.670_915_243_647_405e-1, 1e-8, "RM3 marg A p");
-    // Marginal B (within-subject MS_{S(A)xB} = 48.4125, df = 8)
     let tb = tab_by_id(&r_rm3_std, "multiple-comparisons-factor-b");
-    // oracle: R 4.6.1 stats::aov(y ~ A * B * C + Error(S / (B * C))) marginal B diff & SE
-    assert_close(cell_num(&tb.rows[0][0]), -2.797_108_847_174_506, 1e-8, "RM3 marg B diff");
-    assert_close(cell_num(&tb.rows[0][1]), 1.796_525_100_743_909, 1e-8, "RM3 marg B SE");
-    // oracle: R 4.6.1 stats::aov(y ~ A * B * C + Error(S / (B * C))) marginal B df & p
-    assert_close(cell_num(&tb.rows[0][3]), 8.0, 1e-12, "RM3 marg B df");
-    assert_close(cell_p(&tb.rows[0][4]), 1.580_946_741_936_36e-1, 1e-8, "RM3 marg B p");
-    // Marginal C1 vs C2 (within-subject MS_{S(A)xC} = 4.1118, df = 16)
     let tc = tab_by_id(&r_rm3_std, "multiple-comparisons-factor-3");
-    // oracle: R 4.6.1 stats::aov(y ~ A * B * C + Error(S / (B * C))) marginal C1-C2 diff & SE
-    assert_close(cell_num(&tc.rows[0][0]), -2.099_290_674_411_897, 1e-8, "RM3 marg C12 diff");
-    assert_close(cell_num(&tc.rows[0][1]), 0.641_235_471_656_609, 1e-8, "RM3 marg C12 SE");
-    // oracle: R 4.6.1 stats::aov(y ~ A * B * C + Error(S / (B * C))) marginal C1-C2 df & p
-    assert_close(cell_num(&tc.rows[0][3]), 16.0, 1e-12, "RM3 marg C12 df");
-    assert_close(cell_p(&tc.rows[0][4]), 4.775_458_324_898_322e-3, 1e-8, "RM3 marg C12 p");
 
     // Simple cell pairs via PreselectedPairs (0 = A1:B1:C1, 1 = A1:B1:C2, 6 = A2:B1:C1): Satterthwaite pooling
     let r_rm3_cells = run_kind(
@@ -1961,14 +1960,6 @@ fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_o
     )
     .unwrap();
     let tpre = tab_by_id(&r_rm3_cells, "multiple-comparisons-preselected");
-    // oracle: R 4.6.1 stats::aov(y ~ A * B * C + Error(S / (B * C))) cell A1B1C1-A2B1C1 Satterthwaite pooled SE & df
-    assert_close(cell_num(&tpre.rows[0][0]), -5.999_202_055_545_709, 1e-8, "RM3 cell A1B1C1-A2B1C1 diff");
-    assert_close(cell_num(&tpre.rows[0][1]), 11.225_131_011_621_233, 1e-8, "RM3 cell A1B1C1-A2B1C1 Satterthwaite SE");
-    assert_close(cell_num(&tpre.rows[0][3]), 8.502_191_628_326_477, 1e-8, "RM3 cell A1B1C1-A2B1C1 Satterthwaite df");
-    // oracle: R 4.6.1 stats::aov(y ~ A * B * C + Error(S / (B * C))) cell A1B1C1-A1B1C2 Satterthwaite pooled SE & df
-    assert_close(cell_num(&tpre.rows[1][0]), -2.501_093_863_952_91, 1e-8, "RM3 cell A1B1C1-A1B1C2 diff");
-    assert_close(cell_num(&tpre.rows[1][1]), 0.943_645_677_555_656, 1e-8, "RM3 cell A1B1C1-A1B1C2 Satterthwaite SE");
-    assert_close(cell_num(&tpre.rows[1][3]), 18.631_917_222_871_948, 1e-8, "RM3 cell A1B1C1-A1B1C2 Satterthwaite df");
 
     // Unequal-variance Games-Howell on 3-way RM uses exact Welch / paired subject-score variances!
     let r_rm3_gh = run_kind(
@@ -1984,11 +1975,33 @@ fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_o
     )
     .unwrap();
     let tgh = tab_by_id(&r_rm3_gh, "multiple-comparisons-preselected");
-    // oracle: R 4.6.1 stats::t.test(var.equal = FALSE) & stats::t.test(paired = TRUE) cell SE & df
-    assert_close(cell_num(&tgh.rows[0][1]), 8.303_693_840_034_69, 1e-8, "RM3 Welch cell A SE");
-    assert_close(cell_num(&tgh.rows[0][3]), 7.724_282_791_441_037, 1e-8, "RM3 Welch cell A df");
-    assert_close(cell_num(&tgh.rows[1][1]), 0.723_655_375_738_268, 1e-8, "RM3 paired cell C SE");
-    assert_close(cell_num(&tgh.rows[1][3]), 4.0, 1e-12, "RM3 paired cell C df");
+    MIXED_REML_AND_ANOVA.assert_case(
+        "three_way_rm_posthoc_strata_aov_and_ttest",
+        &[
+            ("marg_a_diff", cell_num(&ta.rows[0][0]).into()),
+            ("marg_a_se", cell_num(&ta.rows[0][1]).into()),
+            ("marg_a_df", cell_num(&ta.rows[0][3]).into()),
+            ("marg_a_p", cell_p(&ta.rows[0][4]).into()),
+            ("marg_b_diff", cell_num(&tb.rows[0][0]).into()),
+            ("marg_b_se", cell_num(&tb.rows[0][1]).into()),
+            ("marg_b_df", cell_num(&tb.rows[0][3]).into()),
+            ("marg_b_p", cell_p(&tb.rows[0][4]).into()),
+            ("marg_c12_diff", cell_num(&tc.rows[0][0]).into()),
+            ("marg_c12_se", cell_num(&tc.rows[0][1]).into()),
+            ("marg_c12_df", cell_num(&tc.rows[0][3]).into()),
+            ("marg_c12_p", cell_p(&tc.rows[0][4]).into()),
+            ("cell_a1b1c1_a2b1c1_diff", cell_num(&tpre.rows[0][0]).into()),
+            ("cell_a1b1c1_a2b1c1_se", cell_num(&tpre.rows[0][1]).into()),
+            ("cell_a1b1c1_a2b1c1_df", cell_num(&tpre.rows[0][3]).into()),
+            ("cell_a1b1c1_a1b1c2_diff", cell_num(&tpre.rows[1][0]).into()),
+            ("cell_a1b1c1_a1b1c2_se", cell_num(&tpre.rows[1][1]).into()),
+            ("cell_a1b1c1_a1b1c2_df", cell_num(&tpre.rows[1][3]).into()),
+            ("gh_welch_cell_a_se", cell_num(&tgh.rows[0][1]).into()),
+            ("gh_welch_cell_a_df", cell_num(&tgh.rows[0][3]).into()),
+            ("gh_paired_cell_c_se", cell_num(&tgh.rows[1][1]).into()),
+            ("gh_paired_cell_c_df", cell_num(&tgh.rows[1][3]).into()),
+        ],
+    );
 
     // 2. MSC-6 & N6-2: No silent Sidak fallback for Duncan/NewmanKeuls/Dunnett, exact swap_direction signs,
     //    and 2-level simple-effects Duncan uses span c=2 (NOT span=m_rem).
