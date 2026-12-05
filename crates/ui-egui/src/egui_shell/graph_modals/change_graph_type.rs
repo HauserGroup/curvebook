@@ -6,7 +6,6 @@ use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive, comp
 use curvebook_doc::{
     ColumnDesignHint, DiagnosticPlotKind, ErrorBarMetric, GraphKind, GraphSheet, GroupedArrangement, SummaryMeasure, SurvivalDisplayMetric, TableKind,
 };
-use curvebook_math::SafeClamp;
 use egui::{Align2, CornerRadius, FontId, Mesh, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
@@ -416,7 +415,8 @@ pub(in crate::egui_shell) fn active_graph_type_option_id(gs: &GraphSheet) -> &'s
     }
 }
 
-/// Paint a schematic graph-type thumbnail shared by the `Change Graph Type` dialog and the inline gallery.
+/// Paint a schematic two-colour graph-type thumbnail shared by the `Change Graph Type` dialog
+/// and the inline toolbar gallery (`docs/design-language.md` §7, V6.7, V8.2).
 pub(in crate::egui_shell) fn paint_graph_type_thumbnail(
     painter: &egui::Painter,
     rect: Rect,
@@ -426,173 +426,13 @@ pub(in crate::egui_shell) fn paint_graph_type_thumbnail(
 ) {
     let inner = if draw_frame {
         painter.rect(rect, CornerRadius::same(4), tokens.panel_bg, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
-        rect.shrink(5.0)
+        rect.shrink(3.0)
     } else {
         rect.shrink(tokens.metrics.space_xxs)
     };
-    let c0 = tokens.accent;
-    let c1 = tokens.text_primary;
-    let st = Stroke::new(1.5, c0);
-    let axis_st = Stroke::new(1.0, tokens.text_muted);
-    painter.line_segment([Pos2::new(inner.left(), inner.top()), Pos2::new(inner.left(), inner.bottom())], axis_st);
-    painter.line_segment([Pos2::new(inner.left(), inner.bottom()), Pos2::new(inner.right(), inner.bottom())], axis_st);
-
-    match kind {
-        ThumbnailGlyphKind::Scatter | ThumbnailGlyphKind::Volcano | ThumbnailGlyphKind::BlandAltman | ThumbnailGlyphKind::ResidualPlot => {
-            for (fx, fy) in [(0.25, 0.72), (0.45, 0.45), (0.65, 0.58), (0.82, 0.25)] {
-                painter.circle_filled(lerp_rect(inner, fx, fy), 2.3, c0);
-            }
-        }
-        ThumbnailGlyphKind::ScatterLine | ThumbnailGlyphKind::RocCurve | ThumbnailGlyphKind::NormalQqPlot => {
-            let pts = [lerp_rect(inner, 0.15, 0.8), lerp_rect(inner, 0.4, 0.55), lerp_rect(inner, 0.65, 0.35), lerp_rect(inner, 0.9, 0.18)];
-            painter.add(egui::Shape::line(pts.to_vec(), st));
-            for p in pts {
-                painter.circle_filled(p, 2.0, c1);
-            }
-        }
-        ThumbnailGlyphKind::LognormalQqPlot => {
-            painter.line_segment([lerp_rect(inner, 0.12, 0.86), lerp_rect(inner, 0.9, 0.16)], Stroke::new(1.0, tokens.text_muted));
-            let pts = [lerp_rect(inner, 0.18, 0.82), lerp_rect(inner, 0.45, 0.66), lerp_rect(inner, 0.72, 0.44), lerp_rect(inner, 0.9, 0.16)];
-            painter.add(egui::Shape::line(pts.to_vec(), Stroke::new(1.5, tokens.role_fx)));
-            for p in pts {
-                painter.circle_filled(p, 2.1, c0);
-            }
-        }
-        ThumbnailGlyphKind::BarReplicates | ThumbnailGlyphKind::GroupedInterleaved | ThumbnailGlyphKind::StackedBar => {
-            for (idx, h) in [0.45, 0.75, 0.6].iter().enumerate() {
-                let x = inner.left() + 4.0 + (idx as f32) * (inner.width() / 3.2);
-                let top = inner.bottom() - inner.height() * *h;
-                painter.rect_filled(Rect::from_min_max(Pos2::new(x, top), Pos2::new(x + 6.0, inner.bottom())), CornerRadius::ZERO, c0);
-            }
-        }
-        ThumbnailGlyphKind::BeforeAfter => {
-            for (y0, y1) in [(0.7, 0.3), (0.5, 0.2), (0.8, 0.55)] {
-                let p0 = lerp_rect(inner, 0.25, y0);
-                let p1 = lerp_rect(inner, 0.75, y1);
-                painter.line_segment([p0, p1], st);
-                painter.circle_filled(p0, 2.0, c1);
-                painter.circle_filled(p1, 2.0, c0);
-            }
-        }
-        ThumbnailGlyphKind::BoxWhisker | ThumbnailGlyphKind::ForestPlot => {
-            for (fx, top, bot) in [(0.35, 0.35, 0.65), (0.7, 0.2, 0.55)] {
-                let cx = inner.left() + inner.width() * fx;
-                painter.line_segment([Pos2::new(cx, inner.top() + 3.0), Pos2::new(cx, inner.bottom() - 3.0)], Stroke::new(1.0, c1));
-                painter.rect(
-                    Rect::from_min_max(
-                        Pos2::new(cx - 4.0, inner.top() + inner.height() * top),
-                        Pos2::new(cx + 4.0, inner.top() + inner.height() * bot),
-                    ),
-                    CornerRadius::ZERO,
-                    tokens.active_bg,
-                    st,
-                    StrokeKind::Inside,
-                );
-            }
-        }
-        ThumbnailGlyphKind::Violin | ThumbnailGlyphKind::AlignedDot => {
-            let pts = [lerp_rect(inner, 0.5, 0.15), lerp_rect(inner, 0.75, 0.45), lerp_rect(inner, 0.5, 0.85), lerp_rect(inner, 0.25, 0.45)];
-            painter.add(egui::Shape::convex_polygon(pts.to_vec(), tokens.active_bg, st));
-        }
-        ThumbnailGlyphKind::KaplanMeier => {
-            let pts = [
-                lerp_rect(inner, 0.1, 0.2),
-                lerp_rect(inner, 0.4, 0.2),
-                lerp_rect(inner, 0.4, 0.5),
-                lerp_rect(inner, 0.75, 0.5),
-                lerp_rect(inner, 0.75, 0.8),
-                lerp_rect(inner, 0.95, 0.8),
-            ];
-            painter.add(egui::Shape::line(pts.to_vec(), st));
-        }
-        ThumbnailGlyphKind::Donut => {
-            let c = inner.center();
-            let r = inner.width().min(inner.height()) * 0.42;
-            painter.circle_stroke(c, r, Stroke::new(4.0, c0));
-        }
-        ThumbnailGlyphKind::BubbleScatter => {
-            painter.circle_filled(lerp_rect(inner, 0.3, 0.6), 4.0, c0);
-            painter.circle_filled(lerp_rect(inner, 0.65, 0.35), 6.0, tokens.active_bg);
-            painter.circle_stroke(lerp_rect(inner, 0.65, 0.35), 6.0, st);
-        }
-        ThumbnailGlyphKind::Heatmap => {
-            let cw = inner.width() / 3.0;
-            let ch = inner.height() / 3.0;
-            for r in 0..3 {
-                for c in 0..3 {
-                    let idx = (r * 3 + c) as f32;
-                    let t = (idx / 8.0).clamp_or_lo(0.0, 1.0);
-                    let cell_col = tokens.panel_bg.lerp_to_gamma(tokens.accent_strong, t * 0.85 + 0.15);
-                    let cell =
-                        Rect::from_min_size(Pos2::new(inner.left() + (c as f32) * cw, inner.top() + (r as f32) * ch), Vec2::new(cw - 1.0, ch - 1.0));
-                    painter.rect_filled(cell, CornerRadius::ZERO, cell_col);
-                }
-            }
-        }
-        ThumbnailGlyphKind::Histogram => {
-            let heights = [0.25_f32, 0.55, 0.88, 0.62, 0.30];
-            let bw = (inner.width() - 4.0) / (heights.len() as f32);
-            for (idx, h) in heights.iter().enumerate() {
-                let x0 = inner.left() + 2.0 + (idx as f32) * bw;
-                let top = inner.bottom() - inner.height() * *h;
-                let bar = Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x0 + bw, inner.bottom()));
-                painter.rect(bar, CornerRadius::ZERO, c0.gamma_multiply(0.75), Stroke::new(1.0, c1), StrokeKind::Inside);
-            }
-        }
-        ThumbnailGlyphKind::Dendrogram => {
-            let p_l1 = lerp_rect(inner, 0.20, 0.90);
-            let p_l2 = lerp_rect(inner, 0.42, 0.90);
-            let p_l3 = lerp_rect(inner, 0.64, 0.90);
-            let p_l4 = lerp_rect(inner, 0.86, 0.90);
-            let y1 = lerp_rect(inner, 0.0, 0.62).y;
-            let y2 = lerp_rect(inner, 0.0, 0.48).y;
-            let y3 = lerp_rect(inner, 0.0, 0.22).y;
-            painter.line_segment([p_l1, Pos2::new(p_l1.x, y1)], st);
-            painter.line_segment([p_l2, Pos2::new(p_l2.x, y1)], st);
-            painter.line_segment([Pos2::new(p_l1.x, y1), Pos2::new(p_l2.x, y1)], st);
-            painter.line_segment([p_l3, Pos2::new(p_l3.x, y2)], st);
-            painter.line_segment([p_l4, Pos2::new(p_l4.x, y2)], st);
-            painter.line_segment([Pos2::new(p_l3.x, y2), Pos2::new(p_l4.x, y2)], st);
-            let m12 = 0.5 * (p_l1.x + p_l2.x);
-            let m34 = 0.5 * (p_l3.x + p_l4.x);
-            painter.line_segment([Pos2::new(m12, y1), Pos2::new(m12, y3)], st);
-            painter.line_segment([Pos2::new(m34, y2), Pos2::new(m34, y3)], st);
-            painter.line_segment([Pos2::new(m12, y3), Pos2::new(m34, y3)], st);
-        }
-        ThumbnailGlyphKind::PcaBiplot => {
-            let c = inner.center();
-            painter.line_segment([Pos2::new(inner.left(), c.y), Pos2::new(inner.right(), c.y)], Stroke::new(0.8, tokens.text_muted));
-            painter.line_segment([Pos2::new(c.x, inner.top()), Pos2::new(c.x, inner.bottom())], Stroke::new(0.8, tokens.text_muted));
-            for (fx, fy) in [(0.25, 0.35), (0.34, 0.68), (0.72, 0.28), (0.78, 0.64)] {
-                painter.circle_filled(lerp_rect(inner, fx, fy), 2.1, c0);
-            }
-            let arrow_st = Stroke::new(1.5, c1);
-            for (fx, fy) in [(0.84, 0.22), (0.22, 0.26), (0.75, 0.78)] {
-                painter.line_segment([c, lerp_rect(inner, fx, fy)], arrow_st);
-            }
-        }
-        ThumbnailGlyphKind::EstimationPlot => {
-            // Left raw clusters (Group A & B)
-            for (fx, fy) in [(0.18, 0.72), (0.24, 0.62), (0.21, 0.54)] {
-                painter.circle_filled(lerp_rect(inner, fx, fy), 1.8, c1);
-            }
-            for (fx, fy) in [(0.45, 0.42), (0.51, 0.30), (0.48, 0.22)] {
-                painter.circle_filled(lerp_rect(inner, fx, fy), 1.8, c0);
-            }
-            // Alignment reference lines to right floating difference axis
-            let ref_st = Stroke::new(0.8, tokens.text_muted);
-            painter.line_segment([lerp_rect(inner, 0.22, 0.62), lerp_rect(inner, 0.88, 0.62)], ref_st);
-            painter.line_segment([lerp_rect(inner, 0.48, 0.31), lerp_rect(inner, 0.88, 0.31)], ref_st);
-            // Floating difference spine + effect estimate dot & CI bar
-            painter.line_segment([lerp_rect(inner, 0.88, 0.16), lerp_rect(inner, 0.88, 0.74)], axis_st);
-            painter.line_segment([lerp_rect(inner, 0.76, 0.18), lerp_rect(inner, 0.76, 0.44)], Stroke::new(1.5, c1));
-            painter.circle_filled(lerp_rect(inner, 0.76, 0.31), 2.5, c1);
-        }
-    }
-}
-
-fn lerp_rect(rect: Rect, fx: f32, fy: f32) -> Pos2 {
-    Pos2::new(rect.left() + rect.width() * fx, rect.top() + rect.height() * fy)
+    let side = inner.width().min(inner.height()).max(1.0);
+    let square = Rect::from_center_size(inner.center(), Vec2::splat(side));
+    crate::egui_shell::icons::paint_thumbnail(painter, square, kind, tokens);
 }
 
 /// Resolve or compile the memoized live preview [`ChartScene`] on `state`, returning `(scene_opt, recompiled)`

@@ -11,7 +11,10 @@ use egui::{Align, Color32, CornerRadius, FontId, Id, Key, Layout, Modifiers, Pos
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::icons::{ICON_BADGE_PT, ICON_INLINE_PT, ICON_TEXT_PT, IconId, IconWeight, paint_icon, paint_icon_at, sheet_section_icon};
+use crate::egui_shell::icons::{
+    ICON_BADGE_PT, ICON_INLINE_PT, ICON_TEXT_PT, IconId, IconPalette, IconWeight, graph_sheet_icon, paint_icon, paint_icon_at,
+    paint_icon_with_palette, sheet_section_icon,
+};
 use crate::egui_shell::inspect_bridge::{
     ModalCaptureReport, ModalCaptureSpec, consume_matching_shortcut, finalize_egui_modal_response, has_registered_shortcut,
 };
@@ -1573,6 +1576,36 @@ fn handle_navigator_row_interaction(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn paint_nav_sheet_icon(
+    painter: &egui::Painter,
+    icon_rect: Rect,
+    doc: &ProjectDocument,
+    section: SheetSection,
+    sheet_id: &SheetId,
+    tokens: &Tokens,
+    enabled: bool,
+    active: bool,
+    in_chain: bool,
+) {
+    if section == SheetSection::Graphs {
+        let icon_id = doc.graph_sheet(sheet_id).map_or(IconId::ScatterCurve, graph_sheet_icon);
+        let palette = IconPalette::navigator_graph(tokens, enabled, active, in_chain);
+        paint_icon_with_palette(painter, icon_rect, icon_id, IconWeight::Regular, palette);
+    } else {
+        let icon_fg = if !enabled {
+            tokens.text_disabled
+        } else if active {
+            tokens.selected_accent_text()
+        } else if in_chain {
+            tokens.accent
+        } else {
+            tokens.icon
+        };
+        paint_icon(painter, icon_rect, sheet_section_icon(section), IconWeight::Regular, icon_fg);
+    }
+}
+
 fn render_navigator_row(
     ui: &mut egui::Ui,
     row: NavigatorRowSpec<'_>,
@@ -1654,14 +1687,7 @@ fn render_navigator_row(
     }
 
     let icon_rect = Rect::from_min_size(Pos2::new(x_cur, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-    let icon_fg = if !enabled {
-        tokens.text_disabled
-    } else if entry.is_active {
-        tokens.selected_accent_text()
-    } else {
-        tokens.icon
-    };
-    paint_icon(ui.painter(), icon_rect, sheet_section_icon(entry.section), IconWeight::Regular, icon_fg);
+    paint_nav_sheet_icon(ui.painter(), icon_rect, doc, entry.section, &entry.sheet_id, tokens, enabled, entry.is_active, false);
     x_cur += ICON_TEXT_PT + tokens.metrics.space_xs;
 
     // Reserve trailing badges on right of Line 1
@@ -1949,14 +1975,7 @@ fn render_family_pane(
 
             let icon_x = rect.left() + 12.0 + indent;
             let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-            let icon_fg = if node.is_active {
-                tokens.selected_accent_text()
-            } else if in_chain {
-                tokens.accent
-            } else {
-                tokens.icon
-            };
-            paint_icon(ui.painter(), icon_rect, sheet_section_icon(node.section), IconWeight::Regular, icon_fg);
+            paint_nav_sheet_icon(ui.painter(), icon_rect, doc, node.section, &node.sheet_id, tokens, true, node.is_active, in_chain);
 
             let multi_dep = multi_dependency_badge(doc, &node.sheet_id);
             let badge_reserve = if multi_dep.is_some() { 56.0 } else { 4.0 };
