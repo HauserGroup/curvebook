@@ -25,6 +25,7 @@ The argument is the roadmap ID `R<m>.<n>`. If none was given, inspect `origin/ma
 5. **Read task-specific guides.** Read `docs/pitfalls.md`, the relevant topic section of `docs/pitfalls-engineering.md`, and any task guide listed in `AGENTS.md` › "Before You Start — Read by Task" (e.g. `docs/extending.md`, `docs/clean-room.md`, `docs/development.md`).
 6. **Implement and regenerate derived files.**
    - Route document/analysis/graph mutations through `curvebook-engine` (`Session::execute`), keep shipped code panic-free and `unsafe`-free, and cite `D1` references/oracles for `crates/{math,stats,fit,transform}`.
+   - Check every applicable row of the [all-entry-points fan-out checklist](#all-entry-points-fan-out-checklist) below so changes do not leave sibling entry points behind.
    - Whenever a registry or schema changes, regenerate derived files (`cargo xtask commands`, `cargo xtask ui-commands`, `cargo xtask schemas`) in the same commit.
    - Add earned tests in the owning crate's single general integration suite (`tests/<crate>_suite/main.rs` or `tests/core_suite/main.rs`), never wave- or audit-named test files.
 7. **Verify.** Iterate with `cargo xtask ci quick --direct`; before opening the PR, run `cargo xtask ci quick` (add `--transitive` for cross-crate API/wire/schema changes, and `cargo xtask workflows` if `.github/workflows/` changed). Update `docs/ROADMAP.md` / `docs/STATUS.md` accurately.
@@ -33,3 +34,14 @@ The argument is the roadmap ID `R<m>.<n>`. If none was given, inspect `origin/ma
    - Ask the user before pushing unless they already instructed you to open the PR.
    - Push by branch name (`git push -u origin <branch>`) and open the PR with `gh pr create`, using a plain-English title ending in `(R<m>.<n>)` and filling in `.github/pull_request_template.md` (**What changed**, exact commands under **Verified**, and anything skipped under **Not verified**).
 9. **Clean up when done.** Report the PR URL, summary, and verification results. After the PR merges, remove the worktree (`git worktree remove .cb-worktrees/<slug>`) and prune retired `/tmp/cb-slot-*` caches if no longer needed.
+
+## All-entry-points fan-out checklist
+
+When a change touches any of the areas below, audit every listed entry point in the same PR rather than updating only one caller:
+
+| Surface | Entry points to check together |
+|---|---|
+| **Statistical options & methods** | Stat/option enum variants + `stats_modals` + `methods_report` + engine params |
+| **Data ingestion & parsing** | Typed edit + paste + `importCsv` + `pasteLink` + tidy-long + plate-map + `.pzfx`/`.prism` import |
+| **Save & export paths** | Desktop UI + CLI + headless MCP + live-attach MCP save/export |
+| **Project & link lifecycle** | Direct edit + refresh + archetype conversion + retarget + merge + save/reload |

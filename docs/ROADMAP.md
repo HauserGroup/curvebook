@@ -207,14 +207,14 @@ Replaces fragile `"Exact P used"` cell scraping in `methods_report` with structu
 - [x] Implement exact/permutation Spearman *P* values for small `n` (including `|rho| = 1`, never returning `P = 0` on finite samples; `CB-171`, landed in `1130e972`) and validate against R `cor.test(method = "spearman")`.
 
 ### R28.21 All-entry-points fix checklist and desktop OS smoke-QA rows
-Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 · Depends on: none · Gate: none · Est. note: 2–4 h
+Owner: open · Status: done · Was: code audit preventive review 2026-12-04 · Depends on: none · Gate: none · Est. note: 2–4 h
 
 Process and manual-QA guardrails preventing partial fixes (`CB-038`, `CB-039`, `CB-048`, `CB-057` → `CB-064`, `CB-089` → `CB-180`) and covering OS behaviors automated unit tests cannot observe.
 
 **Files:** `.claude/skills/fix-issue/SKILL.md`, `.claude/skills/land-roadmap-item/SKILL.md`, `docs/release/desktop-smoke-qa.md`.
 
-- [ ] Add a 4-row entry-point fan-out checklist to `.claude/skills/fix-issue/SKILL.md` and `.claude/skills/land-roadmap-item/SKILL.md`: (1) stat/option enum variants + `stats_modals` + `methods_report` + engine params, (2) typed edit + paste + `importCsv` + `pasteLink` + tidy-long + plate-map + `.pzfx`/`.prism` import, (3) desktop UI + CLI + headless MCP + live-attach MCP save/export, and (4) direct edit + refresh + archetype conversion + retarget + merge + save/reload.
-- [ ] Add OS/windowing rows to `docs/release/desktop-smoke-qa.md` for Finder double-click (app closed, open clean, open dirty), two windows on one project, and opening/saving a read-only project or folder.
+- [x] Add a 4-row entry-point fan-out checklist to `.claude/skills/fix-issue/SKILL.md` and `.claude/skills/land-roadmap-item/SKILL.md`: (1) stat/option enum variants + `stats_modals` + `methods_report` + engine params, (2) typed edit + paste + `importCsv` + `pasteLink` + tidy-long + plate-map + `.pzfx`/`.prism` import, (3) desktop UI + CLI + headless MCP + live-attach MCP save/export, and (4) direct edit + refresh + archetype conversion + retarget + merge + save/reload.
+- [x] Add OS/windowing rows to `docs/release/desktop-smoke-qa.md` for Finder double-click (app closed, open clean, open dirty), two windows on one project, and opening/saving a read-only project or folder.
 
 ---
 
