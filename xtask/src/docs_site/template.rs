@@ -8,6 +8,7 @@ use super::sitemap::NavGroup;
 
 pub const STRICT_CSP: &str =
     "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'";
+pub const STRICT_CSP_NO_FORMS: &str = "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'";
 pub const SOCIAL_IMAGE_ALT: &str = "CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.";
 pub const SOCIAL_IMAGE_WIDTH: &str = "1440";
 pub const SOCIAL_IMAGE_HEIGHT: &str = "900";

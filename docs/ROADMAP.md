@@ -196,10 +196,10 @@ Guards data-to-visual correctness on pre-raster `ChartScene` primitives and meta
 
 - [ ] Add semantic `ChartScene` assertions verifying: bracket endpoints align with named `PairwiseComparison` bar centers and stars reflect effective `alpha`; linked vs unlinked estimation plots agree on contrast sign/magnitude and survive horizontal ↔ vertical rotation; hiding an observation removes its marker, error bar, and line vertex; non-default aspect ratios and layout orientations propagate into rendered bounds; and off-scale XY line segments clip analytically at `plot_rect` without slope distortion.
 
-### R28.20 Narrow runtime P-value method metadata and Spearman exact permutation P
-Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-171`, `CB-004`, `CB-005` follow-up) · Depends on: none · Gate: none · Est. note: 8–12 h
+### R28.20 Narrow runtime P-value method metadata
+Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-004`, `CB-005` follow-up; `CB-171` Spearman exact permutation *P* landed in `1130e972`) · Depends on: none · Gate: none · Est. note: 4–6 h
 
-Replaces fragile `"Exact P used"` cell scraping in `methods_report` with structured runtime P-value method metadata where methods can fall back or vary, paired with fixing Spearman correlation's small-`n` exact permutation *P* bug (`CB-171`).
+Replaces fragile `"Exact P used"` cell scraping in `methods_report` with structured runtime P-value method metadata where methods can fall back or vary.
 
 **Files:** `crates/stats/src/{multivariate/correlation.rs,two_group/nonparametric.rs,anova/nonparametric.rs,column.rs,roc.rs}`, `crates/engine/src/methods_report/`.
 
