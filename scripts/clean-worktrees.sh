@@ -26,7 +26,8 @@ for arg in "$@"; do
   esac
 done
 
-REPO_ROOT="$(git rev-parse --show-toplevel)"
+COMMON_GIT_DIR="$(git rev-parse --git-common-dir)"
+REPO_ROOT="$(cd "${COMMON_GIT_DIR}/.." && pwd)"
 WT_ROOT="${REPO_ROOT}/.cb-worktrees"
 
 if [ "$APPLY" -eq 1 ]; then
