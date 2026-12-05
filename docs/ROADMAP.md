@@ -155,17 +155,17 @@ Strictly desktop-app work: launching a second desktop instance fails when the pr
 Out of scope for `R28`: running R or Python in the required pull-request gate, any R or Python dependency of the shipped app, and the `palette` colormap data (provenance recorded in `ASSETS.md` instead).
 
 ### R28.5 Inventory and classify every oracle value
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.3`](history/roadmap/r28.md#r283-oracle-rules-in-developmentmd-and-cimd) (done) · Gate: none · Est. note: 4–6 h
+Owner: jsture · Status: in progress — claimed: jsture, branch docs/R28.5-oracle-inventory · Was: oracle review 2026-12-04 · Depends on: [`R28.3`](history/roadmap/r28.md#r283-oracle-rules-in-developmentmd-and-cimd) (done) · Gate: none · Est. note: 4–6 h
 
 Produces the worklist for `R28.6`–`R28.10`. The inventory lives in the PR description, not in the repository (rule 8).
 
-- [ ] Find every outside-software or derived expected value in `crates/{math,stats,fit,transform,chart,engine}`, including `src/` unit tests and module headers:
+- [x] Find every outside-software or derived expected value in `crates/{math,stats,fit,transform,chart,engine}`, including `src/` unit tests and module headers:
   - `grep -rnE '(oracle|Provenance)[^:]*: *R [0-9]' --include='*.rs' crates`
   - `grep -rnE '\bR [45]\.[0-9]\.[0-9]|computed (in|with|by) R\b' --include='*.rs' crates`
   - `grep -rniE '\b(scipy|statsmodels|mpmath|pingouin|scikit|sklearn|networkx|python [0-9])' --include='*.rs' crates`
-- [ ] Record each as test file, test name, call or derivation, current literal, comparator/tolerance, and kind (rule 1), and note whether a committed script reproduces it.
-- [ ] Mark white-box mirrors. Each one either gets a derivation note and the `regression` kind, or is flagged for a real oracle.
-- [ ] List every public `D1` routine in `crates/{math,stats,fit,transform}` that has **zero evidence** or **only `regression` evidence**, as input to `R28.6`, `R28.7`, `R28.10`, and the closeout check in `R28.12`.
+- [x] Record each as test file, test name, call or derivation, current literal, comparator/tolerance, and kind (rule 1), and note whether a committed script reproduces it.
+- [x] Mark white-box mirrors. Each one either gets a derivation note and the `regression` kind, or is flagged for a real oracle.
+- [x] List every public `D1` routine in `crates/{math,stats,fit,transform}` that has **zero evidence** or **only `regression` evidence**, as input to `R28.6`, `R28.7`, `R28.10`, and the closeout check in `R28.12`.
 
 ### R28.6 Move stats oracles to case files
 Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 12–18 h, one PR per group of test modules
