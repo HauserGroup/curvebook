@@ -237,13 +237,13 @@ Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R2
 - [ ] Add the workflow to the action-pinning test allowlist and describe its drift-check mode in `ci.md`.
 
 ### R28.12 Oracle source guard in cargo xtask citations
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done; stage 1 unblocked); [`R28.6`](#r286-move-stats-oracles-to-case-files), [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (stage 2: suite-wide source-comment & gap guard) · Gate: none · Est. note: 4–6 h
+Owner: open · Status: in progress — stage 1: feature/R28.12-oracle-casefile-guard · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done; stage 1 unblocked); [`R28.6`](#r286-move-stats-oracles-to-case-files), [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (stage 2: suite-wide source-comment & gap guard) · Gate: none · Est. note: 4–6 h
 
 Maintainer-approved on 2026-12-04 under [`AGENTS.md`](../AGENTS.md) §3 architecture rule 8: extend the existing scan, add no subcommand. Because `cargo xtask citations` runs in the required `policy` CI stage (including on docs-only PRs), enforcement rolls out in two stages so legacy comments cannot break CI mid-migration.
 
 **Files:** `xtask/src/citations.rs`, reusing `xtask/src/scan_util.rs`.
 
-- [ ] **Stage 1 (after `R28.4`):** validate every committed `tests/oracles/*.json` case file, failing when a case has a missing or unknown `kind`, an empty `source`, an unknown comparator, or a `tool` source whose generator script does not exist.
+- [x] **Stage 1 (after `R28.4`):** validate every committed `tests/oracles/*.json` case file, failing when a case has a missing or unknown `kind`, an empty `source`, an unknown comparator, or a `tool` source whose generator script does not exist.
 - [ ] **Stage 2 (after `R28.6` and `R28.7`):** scan tests and `src/` test modules in `crates/{math,stats,fit,transform,chart,engine}` and fail when an oracle comment names no case file, NIST dataset, citation, or derivation note (preserving the documented derivation-note path for `exact` and hand-derived cases).
 - [ ] **Closeout criterion for `D1` coverage gaps (stage 2):** report every public `D1` routine in `crates/{math,stats,fit,transform}` with **zero evidence** or **only `regression` evidence**, and fail closed unless each has non-`regression` evidence or an explicit, reasoned allowlist entry (matching `xtask/src/citations.rs`'s existing allowlist pattern) backed by `R28.10` relation tests.
 - [ ] Keep net `xtask` line growth as small as possible by reusing the existing lexer and scan helpers.
