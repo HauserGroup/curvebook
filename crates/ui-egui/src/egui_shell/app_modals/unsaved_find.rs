@@ -61,6 +61,11 @@ pub(super) fn render_unsaved_modal(
                     "dialog.unsaved.new_project_prompt",
                     "You have unsaved changes. Save before creating a new project?",
                 ),
+                UnsavedChangesPromptContext::OpenExample(_) => crate::i18n::tr_or_fallback(
+                    locale,
+                    "dialog.unsaved.open_example_prompt",
+                    "You have unsaved changes. Save before opening the example project?",
+                ),
                 UnsavedChangesPromptContext::WindowClose => tr(locale, "w6.view.shell.unsaved_prompt"),
             };
             ui.add(egui::Label::new(prompt_txt).wrap());

@@ -87,6 +87,7 @@ pub enum UnsavedChangesPromptContext {
     WindowClose,
     ImportDataOpenAsNewProject,
     NewProject,
+    OpenExample(curvebook_engine::ExampleProjectId),
 }
 
 /// Snapshot of live preferences captured on modal open so `Cancel` / `Escape` reverts live previews.

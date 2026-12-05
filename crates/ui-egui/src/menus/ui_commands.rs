@@ -406,6 +406,15 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         rank: ActionRank::Overflow,
     },
     UiCommandSpec {
+        id: "ui.project.openExample",
+        label: "Open Example",
+        shortcut: "",
+        params_doc: "{\"example_id\":\"optional string (default: dose-response-4pl)\",\"force\":\"optional bool\"}",
+        summary: "Open a complete, editable example project on its finished figure.",
+        beginner: "Loads an untitled 4PL dose-response project with data, fit results, and a styled curve plot so you can edit values and watch them update.",
+        rank: ActionRank::Secondary,
+    },
+    UiCommandSpec {
         id: "ui.import.data.open",
         label: "Import Data\u{2026}",
         shortcut: "Cmd+Alt+I",

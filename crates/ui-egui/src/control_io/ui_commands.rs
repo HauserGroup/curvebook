@@ -69,8 +69,44 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.embeddedTable.format.open" => Some(|app, p| map_ui_err(dispatch_ui_embedded_object_format_open(app, p, false))),
         "ui.image.format.open" => Some(|app, p| map_ui_err(dispatch_ui_embedded_object_format_open(app, p, true))),
         "ui.clipboard.copyForSlides" => Some(dispatch_ui_copy_for_slides),
+        "ui.project.openExample" => Some(dispatch_ui_open_example),
         _ => None,
     }
+}
+
+pub(crate) fn open_example_project_in_app(
+    app: &mut UiApp,
+    example_id: curvebook_engine::ExampleProjectId,
+    force: bool,
+) -> Result<Value, EngineError> {
+    if app.session.is_dirty() && !force {
+        app.egui_views.app_modals.unsaved_changes_context = crate::egui_shell::app_modals::UnsavedChangesPromptContext::OpenExample(example_id);
+        app.egui_views.app_modals.unsaved_changes_open = true;
+        return Ok(json!({
+            "example_id": example_id.slug(),
+            "prompted_unsaved": true,
+        }));
+    }
+    let session = curvebook_engine::build_example_session(example_id)?;
+    let active_sheet_id = session.document().active_sheet_id.as_ref().map(|id| id.as_str().to_owned());
+    app.replace_session_preserving_policies(session);
+    app.egui_views.launcher_open = false;
+    app.sync_views();
+    Ok(json!({
+        "example_id": example_id.slug(),
+        "active_sheet_id": active_sheet_id,
+        "opened": true,
+    }))
+}
+
+fn dispatch_ui_open_example(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let example_id = match opt_non_empty_str_param(params, &["example_id"]).map_err(ControlCallError::from)? {
+        Some(slug) => curvebook_engine::ExampleProjectId::from_slug(slug)
+            .ok_or_else(|| ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, format!("unknown example project `{slug}`"))))?,
+        None => curvebook_engine::ExampleProjectId::DoseResponse4pl,
+    };
+    let force = opt_bool_param(params, &["force"]).map_err(ControlCallError::from)?.unwrap_or(false);
+    open_example_project_in_app(app, example_id, force).map_err(ControlCallError::from)
 }
 
 fn dispatch_ui_sort_rows(app: &mut UiApp, command_id: &str, params: &Value) -> Result<Value, ControlCallError> {

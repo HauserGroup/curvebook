@@ -1263,3 +1263,75 @@ fn b10_r15_gui_25_preferences_shortcut_cancel_restores_and_resets_draft_while_ok
     assert_eq!(driver.state().app.shortcuts.active_combo("project.save"), Some("Ctrl+Alt+Y"));
     Ok(())
 }
+
+#[test]
+fn open_example_4pl_from_welcome_and_file_menu_live_refits() -> TestRes {
+    let mut driver = make_doc_driver(ProjectDocument::new("Empty").map_err(|e| e.to_string())?, 1280.0, 800.0);
+    driver.state_mut().app.egui_views.launcher_open = true;
+    driver.state_mut().views.launcher_open = true;
+    driver.run_settled();
+
+    // 1. Open the 4PL example from the Welcome Hub (Sample Data -> Open Example tab).
+    driver.click_widget_id("welcome.mode.sample_data")?;
+    driver.click_widget_id("welcome.mode.open_example")?;
+    assert!(driver.frame_meta().find_by_widget_id("welcome.example.dose-response-4pl").is_some(), "4PL example card should appear in Welcome Hub");
+    driver.click_widget_id("welcome.btn.open_example")?;
+    assert!(driver.state().last_intent_error.is_none(), "unexpected error: {:?}", driver.state().last_intent_error);
+    assert!(!driver.state().app.egui_views.launcher_open, "Welcome Hub must close after opening example");
+    assert!(!driver.state().app.session().is_dirty(), "freshly opened example must start clean");
+    assert!(driver.state().app.session().file_path().is_none(), "example must be untitled");
+    assert_eq!(
+        driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str),
+        Some("graph-1"),
+        "example must open on the finished graph"
+    );
+
+    let find_log_ic50 = |doc: &ProjectDocument| -> Result<f64, String> {
+        let rs = doc.result_sheets.first().ok_or("missing 4PL result sheet")?;
+        if !matches!(rs.status, curvebook_doc::ResultStatus::UpToDate) {
+            return Err(format!("expected UpToDate 4PL result, got {:?}", rs.status));
+        }
+        rs.scalars
+            .iter()
+            .find(|s| s.data_set_index == Some(0) && s.key.eq_ignore_ascii_case("LogIC50"))
+            .map(|s| s.value)
+            .ok_or_else(|| String::from("missing Compound A LogIC50 scalar"))
+    };
+    let ic50_initial = find_log_ic50(driver.state().app.document())?;
+
+    // 2. Navigate to the source data table and edit a mid-curve response cell to trigger live refit.
+    driver.click_widget_id("nav.sheet.data-1")?;
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("data-1"));
+    driver.state_mut().intents.push_engine(
+        "table.setCell",
+        serde_json::json!({
+            "sheet_id": "data-1",
+            "row": 4,
+            "col": 0,
+            "subcol": 0,
+            "value": 92.0,
+        }),
+    );
+    commit_shell_intents(&mut driver)?;
+    assert!(driver.state().app.session().is_dirty(), "editing a cell should mark example dirty");
+    let ic50_edited = find_log_ic50(driver.state().app.document())?;
+    assert!((ic50_edited - ic50_initial).abs() > 0.05, "live edit should shift Compound A LogIC50 (initial={ic50_initial}, edited={ic50_edited})");
+
+    // 3. Re-open via File > Open Example while dirty -> Unsaved Changes modal guards the edit.
+    driver.click_widget_id("menu.file")?;
+    driver.click_widget_id("menu.ui.project.openExample")?;
+    assert!(
+        driver.state().app.egui_views.app_modals.unsaved_changes_open,
+        "File > Open Example on a dirty project must open the Unsaved Changes guard"
+    );
+    driver.click_widget_id("dialog.button.dont_save")?;
+    assert!(driver.state().last_intent_error.is_none(), "unexpected error after Don't Save: {:?}", driver.state().last_intent_error);
+    assert!(!driver.state().app.session().is_dirty(), "reopened example must be clean");
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("graph-1"), "reopened example must land on graph-1");
+    let ic50_restored = find_log_ic50(driver.state().app.document())?;
+    assert!(
+        (ic50_restored - ic50_initial).abs() < 1e-9,
+        "reopened example should restore original LogIC50 (initial={ic50_initial}, restored={ic50_restored})"
+    );
+    Ok(())
+}

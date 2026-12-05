@@ -143,8 +143,8 @@ pub(super) fn render_left_rail(
         }
         ui.add_space(tokens.metrics.space_xxs);
 
-        // 4. Sample Data
-        let sample_sel = matches!(state.left_mode, WelcomeLeftMode::SampleData);
+        // 4. Sample Data & Complete Examples
+        let sample_sel = matches!(state.left_mode, WelcomeLeftMode::SampleData | WelcomeLeftMode::OpenExample);
         if render_rail_mode_button(
             ui,
             row_w,
@@ -538,6 +538,10 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
             WelcomeLeftMode::NewTableArchetype(_) => {
                 ("welcome.btn.create", tr(locale, "welcome.btn.create_table"), Some("sheet.createData"), enabled, None)
             }
+            WelcomeLeftMode::OpenExample => {
+                let has_example = !curvebook_engine::EXAMPLE_PROJECTS.is_empty();
+                ("welcome.btn.open_example", tr(locale, "welcome.btn.open_example"), Some("ui.project.openExample"), enabled && has_example, None)
+            }
             WelcomeLeftMode::SampleData => {
                 let has_fixture = !SAMPLE_FIXTURES.is_empty();
                 (
@@ -640,6 +644,11 @@ pub(super) fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHu
             let params = build_empty_create_params(arch, &state.schema, &app.locale);
             intents.push_engine("sheet.createData", params);
             intents.push(UiIntent::SetLauncherOpen { open: false });
+        }
+        WelcomeLeftMode::OpenExample => {
+            let idx = state.schema.selected_example_index.min(curvebook_engine::EXAMPLE_PROJECTS.len().saturating_sub(1));
+            let slug = curvebook_engine::EXAMPLE_PROJECTS.get(idx).map_or(curvebook_engine::ExampleProjectId::DoseResponse4pl.slug(), |ex| ex.slug);
+            intents.push(UiIntent::UiCommand { command_id: String::from("ui.project.openExample"), params: json!({ "example_id": slug }) });
         }
         WelcomeLeftMode::SampleData => {
             match dispatch_sample_by_index(app, SAMPLE_FIXTURES, &state.schema, intents) {
