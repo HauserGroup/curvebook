@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "generator": "crates/transform/tests/reference/r23_transform_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Lineweaver-Burk reciprocal Michaelis-Menten kinetics verified against R 4.6.1 stats::lm(I(1/v) ~ I(1/s)).",
+  "cases": [
+    {
+      "id": "lineweaver_burk_exact_mm",
+      "kind": "exact",
+      "source": "Analytical Michaelis-Menten v = 100*S/(2+S) -> Vmax = 100, Km = 2, R^2 = 1",
+      "inputs": {
+        "s": [0.0, 1.0, 2.0, 4.0, 8.0]
+      },
+      "assertions": [
+        { "name": "apparent_vmax", "expected": 100.0, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "apparent_km", "expected": 2.0, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "r_squared", "expected": 1.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } }
+      ]
+    },
+    {
+      "id": "lineweaver_burk_noisy_r461",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/r23_transform_oracles.R §lineweaver_burk (R 4.6.1 stats::lm(I(1/v) ~ I(1/s)))",
+      "inputs": {
+        "s": [0.5, 1.0, 2.0, 4.0, 8.0, 16.0],
+        "v": [18.5, 31.2, 48.0, 64.5, 78.2, 86.4]
+      },
+      "assertions": [
+        { "name": "apparent_vmax", "expected": 99.646205990126, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
+        { "name": "apparent_km", "expected": 2.19136402017, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
+        { "name": "r_squared", "expected": 0.999948207955, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+      ]
+    }
+  ]
+}

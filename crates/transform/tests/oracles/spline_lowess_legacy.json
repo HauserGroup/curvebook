@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy R 4.5.2 spline and LOWESS literals preserved bit-for-bit pending R28.8 reconciliation (reproducible with crates/transform/tests/reference/r18_7_spline_lowess.R under R 4.6.1); analytical Akima (1970) and natural cubic spline midpoint cases carry exact derivation notes.",
+  "cases": [
+    {
+      "id": "natural_cubic_spline_r452",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::splinefun(x_nat, y_nat, method=\"natural\")(xq_nat), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/r18_7_spline_lowess.R)",
+      "inputs": {
+        "x": [0.0, 1.0, 2.5, 4.0, 6.0, 9.0],
+        "y": [1.2, 3.8, 2.1, 5.5, 4.9, 8.2],
+        "xq": [-0.5, 0.0, 0.5, 1.75, 3.25, 5.0, 7.5, 9.0, 10.0]
+      },
+      "expected": [
+        -0.622120418848167,
+        1.2,
+        2.891590314136125,
+        2.99415085078534,
+        3.517203861256545,
+        5.778097731239093,
+        5.63419502617801,
+        8.2,
+        10.114048865619544
+      ],
+      "comparator": { "kind": "abs", "tol": 1e-12 }
+    },
+    {
+      "id": "akima_subspline_5pt_slope_exact",
+      "kind": "exact",
+      "source": "Akima (1970) JACM 17(4):589-602: secants d=[1,2,-1,4], w1=|4-(-1)|=5, w2=|2-1|=1 => m_2 = (5*2 + 1*(-1))/6 = 1.5",
+      "inputs": {
+        "x": [0.0, 1.0, 2.0, 3.0, 4.0],
+        "y": [0.0, 1.0, 3.0, 2.0, 6.0]
+      },
+      "assertions": [
+        { "name": "left_deriv_at_2", "expected": 1.5, "comparator": { "kind": "abs", "tol": 1e-13 } },
+        { "name": "right_deriv_at_2", "expected": 1.5, "comparator": { "kind": "abs", "tol": 1e-13 } }
+      ]
+    },
+    {
+      "id": "smoothing_spline_df5_reinsch_exact_and_r452",
+      "kind": "tool",
+      "source": "R 4.5.2 Reinsch (1967) exact lambda/g(0) and stats::smooth.spline(x_sm, y_sm, df=5.0, all.knots=TRUE), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/r18_7_spline_lowess.R)",
+      "inputs": {
+        "x": [0.0, 0.5, 1.2, 2.0, 2.8, 3.5, 4.4, 5.1, 6.0, 7.2, 8.5, 10.0],
+        "y": [0.4, 1.9, 3.1, 3.8, 4.9, 4.2, 3.6, 4.1, 5.3, 6.8, 7.4, 8.9],
+        "xq": [0.0, 1.0, 2.5, 4.0, 6.5, 9.0, 10.0]
+      },
+      "settings": {
+        "df": 5.0
+      },
+      "assertions": [
+        { "name": "effective_df", "expected": 5.0, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "reinsch_lambda", "expected": 0.827261215104195, "comparator": { "kind": "abs", "tol": 1e-7 } },
+        { "name": "reinsch_g0", "expected": 0.89706710281093, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        {
+          "name": "smooth_spline_yq",
+          "expected": [
+            0.897080246470879,
+            2.556762325821962,
+            4.06091075633911,
+            4.210570819677765,
+            5.696083033859579,
+            7.992089680585596,
+            8.881332774035632
+          ],
+          "comparator": { "kind": "abs", "tol": 5e-4 }
+        }
+      ]
+    },
+    {
+      "id": "smoothing_spline_df8_r452",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::smooth.spline(x_sm, y_sm, df=8.0, all.knots=TRUE), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/r18_7_spline_lowess.R)",
+      "inputs": {
+        "x": [0.0, 0.5, 1.2, 2.0, 2.8, 3.5, 4.4, 5.1, 6.0, 7.2, 8.5, 10.0],
+        "y": [0.4, 1.9, 3.1, 3.8, 4.9, 4.2, 3.6, 4.1, 5.3, 6.8, 7.4, 8.9],
+        "xq": [0.0, 1.0, 2.5, 4.0, 6.5, 9.0, 10.0]
+      },
+      "settings": {
+        "df": 8.0
+      },
+      "assertions": [
+        { "name": "effective_df", "expected": 8.0, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        {
+          "name": "smooth_spline_yq",
+          "expected": [
+            0.541976113958901,
+            2.728480768169336,
+            4.450979271818463,
+            3.913845224040784,
+            5.929655252913065,
+            7.879374868175166,
+            8.877349426025985
+          ],
+          "comparator": { "kind": "abs", "tol": 5e-4 }
+        }
+      ]
+    },
+    {
+      "id": "lowess_bisquare_outlier_r452",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::lowess(x_lo, y_lo, f=0.5, iter=3, delta=0.0)$y, legacy values preserved pending R28.8 (script: crates/transform/tests/reference/r18_7_spline_lowess.R)",
+      "inputs": {
+        "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0],
+        "y": [1.1, 2.0, 2.9, 4.2, 4.8, 6.1, 6.9, 8.2, 8.8, 25.0, 11.1, 11.9, 13.2, 13.8, 15.1, 16.0, 17.2, 17.9, 19.1, 20.0]
+      },
+      "settings": {
+        "span": 0.5,
+        "robustness_iters": 3
+      },
+      "expected": [
+        1.038491654397311,
+        2.028148775694473,
+        3.018787202719621,
+        4.009988011118697,
+        5.004135504690518,
+        6.001425390096808,
+        6.996199789123163,
+        7.996827305036917,
+        9.003595740685071,
+        10.006727837963755,
+        11.001498617041259,
+        11.999647700796126,
+        13.011570568205142,
+        14.023198764926352,
+        15.02615310769966,
+        16.030550257736692,
+        17.032719717245815,
+        18.03499428483223,
+        19.03560110381341,
+        20.03486790722215
+      ],
+      "comparator": { "kind": "abs", "tol": 1e-3 }
+    },
+    {
+      "id": "natural_cubic_spline_arch_midpoint_exact",
+      "kind": "exact",
+      "source": "Analytical tridiagonal natural cubic spline through (0,0), (h,1), (2h,1), (3h,0): M1=M2=-6/(5h^2), S(1.5h) = 23/20 = 1.15",
+      "inputs": {
+        "x": [0.0, 1e8, 2e8, 3e8],
+        "y": [0.0, 1.0, 1.0, 0.0],
+        "xq": 1.5e8
+      },
+      "expected": 1.15,
+      "comparator": { "kind": "abs", "tol": 1e-12 }
+    }
+  ]
+}

@@ -32,22 +32,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, DataSheet, MultipleVariablesTable, TableArchetype, TransformAnalysisSpec, VariableRole,
+    AnalysisKind, AnalysisSpec, Cell, CellCoord, DataSheet, DocError, MAX_ROWS, MultipleVariablesTable, TableArchetype, TransformAnalysisSpec,
+    VariableRole,
 };
 use curvebook_math::sum::SummaryMoments;
-use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::CaseFile;
 use curvebook_transform::{
     AllocationScheme, DistributionSimulationConfig, GroupAllocationWeight, RowSampleConfig, SimulatedColumnSpec, SimulatedDistribution,
-    SubjectRandomizationConfig, TransformContext, execute_analysis_transform, random_sample_rows, randomize_subjects_to_groups, sample_row_indices,
-    simulate_distribution_columns,
+    SubjectRandomizationConfig, TransformContext, TransformError, execute_analysis_transform, random_sample_rows, randomize_subjects_to_groups,
+    sample_row_indices, simulate_distribution_columns,
 };
 
 use crate::common::{as_col, as_mv, empty, excl, excl_note, excl_txt, mv_sheet, num, txt};
 
+const RANDOMIZATION_ORACLES: &str = include_str!("../oracles/randomization.json");
 const STOCHASTIC_DRAWS: usize = 25_000;
 const STOCHASTIC_SEED: u64 = 2026_1118;
 const ENDPOINT_DRAWS: usize = 512;
 const ENDPOINT_SEED: u64 = 2026_0001;
+
+fn load_randomization_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/transform/tests/oracles/randomization.json", RANDOMIZATION_ORACLES).unwrap()
+}
 
 fn assert_arrive_constants(actual: &[(String, String)], expected: &[(&str, &str)]) {
     let map: BTreeMap<&str, &str> = actual.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -98,6 +104,7 @@ fn arm_abc_index(cell: &Cell) -> usize {
 
 #[test]
 fn complete_balanced_unequal_weights_with_tied_remainders_match_hamilton_quotas() {
+    let cf = load_randomization_oracles();
     // Case 1: N=15, weights [4,3,2,1] -> floors [6,4,3,1], tied remainders [0,5,0,5] -> [6,5,3,1].
     // Case 2: N=9, weights [3,2,2] -> floors [3,2,2], remainders [6,4,4], leftover 2 -> [4,3,2].
     let ids_15: Vec<String> = (1..=15).map(|i| format!("SUBJ-{i:02}")).collect();
@@ -112,9 +119,7 @@ fn complete_balanced_unequal_weights_with_tied_remainders_match_hamilton_quotas(
     let out_15 = randomize_subjects_to_groups(&cfg_15).unwrap();
     assert_schedule_subject_bijection(&out_15.data_sheet, &ids_15, &["ArmA", "ArmB", "ArmC", "ArmD"]);
     let counts_15 = schedule_arm_counts(&out_15.data_sheet);
-    for (arm, exp) in [("ArmA", 6), ("ArmB", 5), ("ArmC", 3), ("ArmD", 1)] {
-        assert_eq!(counts_15.get(arm).copied(), Some(exp));
-    }
+    let actual_15: Vec<i64> = ["ArmA", "ArmB", "ArmC", "ArmD"].iter().map(|arm| counts_15.get(*arm).copied().unwrap_or(0) as i64).collect();
     let mv15 = as_mv(&out_15.data_sheet);
     assert!((0..15).all(|r| mv15.variables[2].cells[r].active_number() == Some(1.0) && mv15.variables[3].cells[r].active_number() == Some(15.0)));
     assert_arrive_constants(
@@ -128,21 +133,34 @@ fn complete_balanced_unequal_weights_with_tied_remainders_match_hamilton_quotas(
         ],
     );
 
-    let cfg_9 = SubjectRandomizationConfig::from_subject_count(
+    // Exercise SubjectRandomizationConfig::try_from_subject_count on valid N=9 and over-cap MAX_ROWS+1.
+    let groups_9: Vec<_> = [("High", 3), ("Mid", 2), ("Low", 2)].into_iter().map(|(l, w)| GroupAllocationWeight::with_weight(l, w)).collect();
+    let cfg_9 = SubjectRandomizationConfig::try_from_subject_count(
         "cb-tied-3arm",
         "Complete Balanced 3-Arm Tied Remainders",
         9,
-        [("High", 3), ("Mid", 2), ("Low", 2)].into_iter().map(|(l, w)| GroupAllocationWeight::with_weight(l, w)).collect(),
+        groups_9.clone(),
         AllocationScheme::CompleteBalanced,
         224_737,
-    );
+    )
+    .unwrap();
+    assert!(matches!(
+        SubjectRandomizationConfig::try_from_subject_count(
+            "cb-over-cap",
+            "Over Cap",
+            MAX_ROWS + 1,
+            groups_9,
+            AllocationScheme::CompleteBalanced,
+            224_737,
+        ),
+        Err(TransformError::Doc(DocError::TooManyRows { .. }))
+    ));
     let out_9 = randomize_subjects_to_groups(&cfg_9).unwrap();
     let ids_9: Vec<String> = (1..=9).map(|i| i.to_string()).collect();
     assert_schedule_subject_bijection(&out_9.data_sheet, &ids_9, &["High", "Mid", "Low"]);
     let counts_9 = schedule_arm_counts(&out_9.data_sheet);
-    for (arm, exp) in [("High", 4), ("Mid", 3), ("Low", 2)] {
-        assert_eq!(counts_9.get(arm).copied(), Some(exp));
-    }
+    let actual_9: Vec<i64> = ["High", "Mid", "Low"].iter().map(|arm| counts_9.get(*arm).copied().unwrap_or(0) as i64).collect();
+    cf.assert_case("hamilton_quotas_complete_balanced", &[("n15_w4321", actual_15.into()), ("n9_w322", actual_9.into())]);
 }
 
 fn verify_permuted_block_123(id: &str, ids: Vec<String>, block_sizes: Vec<usize>, seed: u64, expected_sizes_str: &str) -> BTreeSet<usize> {
@@ -269,12 +287,13 @@ fn build_stratified_fixture() -> (DataSheet, BTreeSet<usize>) {
 }
 
 fn assert_stratified_sample_matches(
+    cf: &CaseFile,
+    quota_assertion: &str,
     source: &DataSheet,
     ineligible: &BTreeSet<usize>,
     seed: u64,
     sample_size: usize,
     proportional: bool,
-    expected_quotas: [(&str, usize); 4],
 ) -> (Vec<usize>, DataSheet) {
     let cfg = RowSampleConfig {
         seed,
@@ -302,9 +321,8 @@ fn assert_stratified_sample_matches(
         assert_eq!(out_mv.variables[1].cells[new_r], src_mv.variables[1].cells[orig_r]);
         *counts.entry(stratum.to_owned()).or_insert(0) += 1;
     }
-    for (label, expected_count) in expected_quotas {
-        assert_eq!(counts.get(label).copied(), Some(expected_count), "stratum `{label}` mismatch");
-    }
+    let actual_quotas: Vec<i64> = ["Alpha", "Beta", "Gamma", "Tiny"].iter().map(|s| counts.get(*s).copied().unwrap_or(0) as i64).collect();
+    cf.assert_assertion("stratified_sampling_quotas", quota_assertion, actual_quotas);
     assert!(!counts.contains_key("MissingOnly"));
 
     let expected_notes: Vec<(CellCoord, &str)> = source
@@ -325,11 +343,11 @@ fn assert_stratified_sample_matches(
 
 #[test]
 fn stratified_sampling_matches_proportional_and_capacity_saturated_equal_quotas() {
+    let cf = load_randomization_oracles();
     let (source, ineligible) = build_stratified_fixture();
 
     // Proportional unclamped N=15 -> [8, 4, 2, 1] + AnalysisSpec parity.
-    let (sel_prop_15, out_prop_15) =
-        assert_stratified_sample_matches(&source, &ineligible, 611_953, 15, true, [("Alpha", 8), ("Beta", 4), ("Gamma", 2), ("Tiny", 1)]);
+    let (sel_prop_15, out_prop_15) = assert_stratified_sample_matches(&cf, "prop_15", &source, &ineligible, 611_953, 15, true);
     let spec = AnalysisSpec::new(
         "an-strat-prop-15",
         "strat-src",
@@ -350,11 +368,10 @@ fn stratified_sampling_matches_proportional_and_capacity_saturated_equal_quotas(
     assert!(sel_prop_15.iter().any(|&r| r == 41 || r == 42));
 
     // Proportional 3-way remainder tie + min-1 floor clamp on Tiny: N=13 -> [6, 4, 2, 1].
-    assert_stratified_sample_matches(&source, &ineligible, 746_773, 13, true, [("Alpha", 6), ("Beta", 4), ("Gamma", 2), ("Tiny", 1)]);
+    assert_stratified_sample_matches(&cf, "prop_13", &source, &ineligible, 746_773, 13, true);
 
     // Equal allocation N=19: Tiny saturates at 2, Gamma at 5 -> [6, 6, 5, 2].
-    let (sel_eq_19, out_eq_19) =
-        assert_stratified_sample_matches(&source, &ineligible, 882_377, 19, false, [("Alpha", 6), ("Beta", 6), ("Gamma", 5), ("Tiny", 2)]);
+    let (sel_eq_19, out_eq_19) = assert_stratified_sample_matches(&cf, "equal_19", &source, &ineligible, 882_377, 19, false);
     assert_eq!((sel_eq_19[17], sel_eq_19[18]), (41, 42));
     assert_eq!(
         out_eq_19.exclusion_notes.iter().map(|n| (n.coord, n.reason_tag.as_str())).collect::<Vec<_>>(),
@@ -362,209 +379,71 @@ fn stratified_sampling_matches_proportional_and_capacity_saturated_equal_quotas(
     );
 }
 
-#[derive(Clone, Copy)]
-struct DiscreteCdfOracle {
-    name: &'static str,
-    dist: SimulatedDistribution,
-    upper_support: Option<f64>,
-    mean: f64,
-    mean_tol: f64,
-    var: f64,
-    var_tol: f64,
-    cutoffs: &'static [(u64, f64, f64)],
-}
-
-impl DiscreteCdfOracle {
-    const fn binom(name: &'static str, trials: u64, p: f64, mean: (f64, f64), var: (f64, f64), cutoffs: &'static [(u64, f64, f64)]) -> Self {
-        Self {
-            name,
-            dist: SimulatedDistribution::Binomial { trials, p },
-            upper_support: Some(trials as f64),
-            mean: mean.0,
-            mean_tol: mean.1,
-            var: var.0,
-            var_tol: var.1,
-            cutoffs,
-        }
-    }
-    const fn pois(name: &'static str, lambda: f64, mean_tol: f64, var_tol: f64, cutoffs: &'static [(u64, f64, f64)]) -> Self {
-        Self { name, dist: SimulatedDistribution::Poisson { lambda }, upper_support: None, mean: lambda, mean_tol, var: lambda, var_tol, cutoffs }
-    }
-}
-
-const DISCRETE_ORACLES: &[DiscreteCdfOracle] = &[
-    // Small-trial switch lower/upper (Bernoulli <= 32 vs Hormann BTRS > 32), rare-event switch (<10 Geo vs >=10 BTRS),
-    // large-n rare Geo, p > 0.5 complement flip (BTRS & Geo), and Poisson rate-30 switch + Stirling branch.
-    DiscreteCdfOracle::binom(
-        "Binom32_Bernoulli",
-        32,
-        0.375,
-        (12.0, 0.096_994_845_223_857_12),
-        (7.5, 0.370_545_064_770_536_4),
-        &[
-            (8, 0.098_376_623_799_427_74, 0.010_548_156_413_885_78),
-            (10, 0.296_079_529_022_410_1, 0.016_169_031_641_938_825),
-            (12, 0.578_080_294_842_149_7, 0.017_491_498_212_101_674),
-            (15, 0.898_145_344_144_319_8, 0.010_712_276_575_218_302),
-        ],
-    ),
-    DiscreteCdfOracle::binom(
-        "Binom33_Btrs",
-        33,
-        0.375,
-        (12.375, 0.098_498_730_956_292_01),
-        (7.734_375, 0.382_285_728_680_308),
-        &[
-            (8, 0.078_907_456_399_580_48, 0.009_548_357_652_599_065),
-            (11, 0.382_055_372_260_135_6, 0.017_209_012_838_312_228),
-            (12, 0.523_915_513_602_382_8, 0.017_688_486_189_426_67),
-            (16, 0.929_290_688_574_562_1, 0.009_078_876_731_163_766),
-        ],
-    ),
-    DiscreteCdfOracle::binom(
-        "Binom39_Geo",
-        39,
-        0.25,
-        (9.75, 0.095_774_735_708_327_59),
-        (7.312_5, 0.364_706_685_300_190_35),
-        &[
-            (6, 0.111_227_266_572_013_61, 0.011_135_738_301_986_702),
-            (8, 0.331_266_471_905_340_5, 0.016_669_912_213_491),
-            (10, 0.619_995_164_617_854, 0.017_191_221_471_770_94),
-            (13, 0.913_846_342_554_611_8, 0.009_937_827_893_641_144),
-        ],
-    ),
-    DiscreteCdfOracle::binom(
-        "Binom40_Btrs",
-        40,
-        0.25,
-        (10.0, 0.096_994_845_223_857_12),
-        (7.5, 0.374_098_442_960_941_8),
-        &[
-            (6, 0.096_224_593_481_104_96, 0.010_444_588_274_121_891),
-            (9, 0.439_539_731_672_533, 0.017_578_811_421_379_147),
-            (10, 0.583_904_078_028_789_9, 0.017_457_638_917_611_682),
-            (14, 0.945_562_751_981_365_2, 0.008_035_469_956_903_357),
-        ],
-    ),
-    DiscreteCdfOracle::binom(
-        "Binom2000_Geo",
-        2_000,
-        0.004,
-        (8.0, 0.099_975_292_947_807_85),
-        (7.968, 0.411_149_330_805_097_9),
-        &[
-            (4, 0.099_174_038_858_523_04, 0.010_586_136_014_090_034),
-            (7, 0.452_681_006_369_709_8, 0.017_629_273_639_851_832),
-            (8, 0.592_547_528_300_229_5, 0.017_402_758_619_222_473),
-            (12, 0.936_588_363_033_097_1, 0.008_631_313_354_621_225),
-        ],
-    ),
-    DiscreteCdfOracle::binom(
-        "Binom60_FlipBtrs",
-        60,
-        0.75,
-        (45.0, 0.118_793_939_239_339_98),
-        (11.25, 0.561_933_004_287_924_3),
-        &[
-            (40, 0.092_484_270_561_278_4, 0.010_260_748_457_991_62),
-            (44, 0.431_202_725_035_632_56, 0.017_540_320_499_086_08),
-            (45, 0.549_430_729_647_175_5, 0.017_622_003_369_686_366),
-            (49, 0.914_113_228_178_659_1, 0.009_923_872_119_288_971),
-        ],
-    ),
-    DiscreteCdfOracle::binom(
-        "Binom64_FlipGeo",
-        64,
-        0.875,
-        (56.0, 0.093_705_922_971_816_46),
-        (7.0, 0.354_900_714_911_505_6),
-        &[
-            (52, 0.097_349_443_007_202_02, 0.010_498_919_007_170_779),
-            (55, 0.407_245_173_772_677_94, 0.017_401_374_156_949_64),
-            (56, 0.556_441_699_173_960_6, 0.017_595_564_819_441_297),
-            (59, 0.915_007_790_571_787, 0.009_876_884_567_234_217),
-        ],
-    ),
-    DiscreteCdfOracle::pois(
-        "Pois4p5_Small",
-        4.5,
-        0.075_131_884_043_992_93,
-        0.237_592_155_193_071_06,
-        &[
-            (1, 0.061_099_480_960_332_686, 0.008_482_943_466_432_498),
-            (3, 0.342_295_955_834_591_05, 0.016_804_831_524_860_356),
-            (4, 0.532_103_576_374_715_5, 0.017_672_214_509_382_528),
-            (7, 0.913_413_528_352_644, 0.009_960_399_637_509_637),
-        ],
-    ),
-    DiscreteCdfOracle::pois(
-        "Pois29p5_Below30",
-        29.5,
-        0.192_366_317_217_957_88,
-        1.490_092_391_370_881_7,
-        &[
-            (22, 0.094_527_893_797_569_29, 0.010_361_808_254_233_896),
-            (27, 0.366_425_472_190_222_53, 0.017_065_134_087_395_37),
-            (29, 0.512_288_853_581_830_6, 0.017_703_405_481_064_85),
-            (37, 0.925_410_474_966_664_4, 0.009_305_166_512_108_543),
-        ],
-    ),
-    DiscreteCdfOracle::pois(
-        "Pois30_At30",
-        30.0,
-        0.193_989_690_447_714_25,
-        1.515_137_723_249_215_4,
-        &[
-            (22, 0.080_569_021_094_979_63, 0.009_639_658_142_059_99),
-            (27, 0.332_869_084_045_523_34, 0.016_690_151_799_662_392),
-            (30, 0.548_351_512_577_911_4, 0.017_625_758_917_468_017),
-            (37, 0.910_987_007_682_256_9, 0.010_085_578_515_154_83),
-        ],
-    ),
-    DiscreteCdfOracle::pois(
-        "Pois120_Large",
-        120.0,
-        0.387_979_380_895_428_5,
-        6.023_179_652_526_152,
-        &[
-            (105, 0.090_741_413_320_436_67, 0.010_173_361_987_903_298),
-            (115, 0.345_288_045_433_952_03, 0.016_839_683_679_387_94),
-            (120, 0.524_253_020_835_2, 0.017_687_909_729_693_127),
-            (134, 0.905_442_354_677_882_1, 0.010_363_268_493_989_45),
-        ],
-    ),
+const DISCRETE_CASE_IDS: &[&str] = &[
+    "Binom32_Bernoulli",
+    "Binom33_Btrs",
+    "Binom39_Geo",
+    "Binom40_Btrs",
+    "Binom2000_Geo",
+    "Binom60_FlipBtrs",
+    "Binom64_FlipGeo",
+    "Pois4p5_Small",
+    "Pois29p5_Below30",
+    "Pois30_At30",
+    "Pois120_Large",
 ];
 
 #[test]
 fn binomial_and_poisson_cdfs_across_regime_switches_and_moments_match_oracles() {
+    let cf = load_randomization_oracles();
+    let specs: Vec<(SimulatedColumnSpec, Option<f64>, Vec<usize>)> = DISCRETE_CASE_IDS
+        .iter()
+        .map(|&case_id| {
+            let case = cf.case(case_id).unwrap();
+            let cutoffs = case.input_usize_vec(&cf.file, "cutoffs").unwrap();
+            let (dist, upper_support) = match case.input_str(&cf.file, "family").unwrap() {
+                "binomial" => {
+                    let trials = case.input_i64(&cf.file, "trials").unwrap() as u64;
+                    let p = case.input_f64(&cf.file, "p").unwrap();
+                    (SimulatedDistribution::Binomial { trials, p }, Some(trials as f64))
+                }
+                "poisson" => {
+                    let lambda = case.input_f64(&cf.file, "lambda").unwrap();
+                    (SimulatedDistribution::Poisson { lambda }, None)
+                }
+                other => panic!("unexpected distribution family `{other}`"),
+            };
+            (SimulatedColumnSpec { name: case_id.to_owned(), distribution: dist }, upper_support, cutoffs)
+        })
+        .collect();
+
     let cfg = DistributionSimulationConfig {
         sheet_id: String::from("d1-sim-cdfs"),
         title: String::from("D1 Discrete Simulation CDF Oracles"),
         n_rows: STOCHASTIC_DRAWS,
         seed: STOCHASTIC_SEED,
-        columns: DISCRETE_ORACLES.iter().map(|spec| SimulatedColumnSpec { name: String::from(spec.name), distribution: spec.dist }).collect(),
+        columns: specs.iter().map(|(c, _, _)| c.clone()).collect(),
         use_multiple_variables: false,
     };
     let s = simulate_distribution_columns(&cfg).unwrap();
     let col_tbl = as_col(&s);
     assert_eq!(col_tbl.row_count(), STOCHASTIC_DRAWS);
 
-    for (col_idx, oracle) in DISCRETE_ORACLES.iter().enumerate() {
+    for (col_idx, (&case_id, (_, upper_support, cutoffs))) in DISCRETE_CASE_IDS.iter().zip(&specs).enumerate() {
         let vals = col_tbl.active_column_values(col_idx);
         assert_eq!(vals.len(), STOCHASTIC_DRAWS);
         for &v in &vals {
-            assert!(v.is_finite() && v >= 0.0 && v.fract() == 0.0, "{} non-integer/neg {v}", oracle.name);
-            if let Some(upper) = oracle.upper_support {
-                assert!(v <= upper, "{} sample {v} > {upper}", oracle.name);
+            assert!(v.is_finite() && v >= 0.0 && v.fract() == 0.0, "{case_id} non-integer/neg {v}");
+            if let Some(upper) = upper_support {
+                assert!(v <= *upper, "{case_id} sample {v} > {upper}");
             }
         }
         let moments = SummaryMoments::from_slice(&vals).unwrap();
-        assert_approx_eq(moments.mean, oracle.mean, oracle.mean_tol, 0.0, &format!("{} sample mean", oracle.name));
-        assert_approx_eq(moments.sample_variance().unwrap(), oracle.var, oracle.var_tol, 0.0, &format!("{} sample variance", oracle.name));
-        for &(cutoff, expected_cdf, cdf_tol) in oracle.cutoffs {
+        cf.assert_assertion(case_id, "mean", moments.mean);
+        cf.assert_assertion(case_id, "var", moments.sample_variance().unwrap());
+        for &cutoff in cutoffs {
             let emp_cdf = (vals.iter().filter(|&&x| x <= cutoff as f64).count() as f64) / (STOCHASTIC_DRAWS as f64);
-            assert_approx_eq(emp_cdf, expected_cdf, cdf_tol, 0.0, &format!("{} empirical CDF at k={cutoff}", oracle.name));
+            cf.assert_assertion(case_id, &format!("cdf_{cutoff}"), emp_cdf);
         }
     }
 }
@@ -601,35 +480,29 @@ fn binomial_and_poisson_endpoint_distributions_are_exact_constants() {
 
 #[test]
 fn multi_seed_multiset_permutation_uniformity() {
-    let ids_6: Vec<String> = (1..=6).map(|i| format!("S{i}")).collect();
+    let cf = load_randomization_oracles();
     let groups_123: Vec<_> = [("A", 1), ("B", 2), ("C", 3)].into_iter().map(|(l, w)| GroupAllocationWeight::with_weight(l, w)).collect();
     for (label, scheme) in
         [("CompleteBalanced", AllocationScheme::CompleteBalanced), ("PermutedBlock6", AllocationScheme::PermutedBlock { block_sizes: vec![6] })]
     {
         let mut perm_counts: BTreeMap<[u8; 6], usize> = BTreeMap::new();
         for seed in 1..=12_000_u64 {
-            let cfg = SubjectRandomizationConfig {
-                sheet_id: String::from("unif-6"),
-                title: String::from("Unif 6"),
-                subject_ids: ids_6.clone(),
-                groups: groups_123.clone(),
-                scheme: scheme.clone(),
-                seed,
-            };
+            let cfg = SubjectRandomizationConfig::try_from_subject_count("unif-6", "Unif 6", 6, groups_123.clone(), scheme.clone(), seed).unwrap();
             let out = randomize_subjects_to_groups(&cfg).unwrap();
             let mv = as_mv(&out.data_sheet);
             let key: [u8; 6] = std::array::from_fn(|r| arm_abc_index(&mv.variables[4].cells[r]) as u8);
             *perm_counts.entry(key).or_insert(0) += 1;
         }
         assert_eq!(perm_counts.len(), 60, "{label} must visit all 60 multiset permutations");
-        for (perm, count) in perm_counts {
-            assert!((116..=284).contains(&count), "{label} permutation {perm:?} count {count} outside z=6.0 bounds [116, 284]");
+        for (_perm, count) in perm_counts {
+            cf.assert_assertion("uniformity_bounds_multi_seed", "multiset_perm_count", count as f64);
         }
     }
 }
 
 #[test]
 fn multi_seed_permuted_block_marginals_and_variable_blocks() {
+    let cf = load_randomization_oracles();
     let groups_123: Vec<_> = [("A", 1), ("B", 2), ("C", 3)].into_iter().map(|(l, w)| GroupAllocationWeight::with_weight(l, w)).collect();
     let ids_8: Vec<String> = (1..=8).map(|i| format!("T{i}")).collect();
     let mut pos_arm_counts = [[0_usize; 3]; 8];
@@ -648,11 +521,10 @@ fn multi_seed_permuted_block_marginals_and_variable_blocks() {
             row_counts[arm_abc_index(&mv.variables[4].cells[pos])] += 1;
         }
     }
-    let marginal_bounds = [(1756, 2244), (3691, 4309), (5672, 6328)];
-    for (pos, counts) in pos_arm_counts.iter().enumerate() {
+    let marginal_names = ["marginal_arm0", "marginal_arm1", "marginal_arm2"];
+    for counts in &pos_arm_counts {
         for (arm, &cnt) in counts.iter().enumerate() {
-            let (lo, hi) = marginal_bounds[arm];
-            assert!((lo..=hi).contains(&cnt), "pos {pos} arm {arm} count {cnt} outside z=6.0 bounds [{lo}, {hi}]");
+            cf.assert_assertion("uniformity_bounds_multi_seed", marginal_names[arm], cnt as f64);
         }
     }
 
@@ -670,7 +542,7 @@ fn multi_seed_permuted_block_marginals_and_variable_blocks() {
             as_mv(&randomize_subjects_to_groups(&cfg).unwrap().data_sheet).variables[3].cells[0].active_number() == Some(6.0)
         })
         .count();
-    assert!((5672..=6328).contains(&block6_first_count), "variable first-block size=6 count {block6_first_count} outside z=6.0 bounds [5672, 6328]");
+    cf.assert_assertion("uniformity_bounds_multi_seed", "varblk_first6", block6_first_count as f64);
 }
 
 fn tally_inclusions(sheet: &DataSheet, n_rows: usize, n_seeds: u64, sample_size: usize, stratify_column: Option<usize>) -> (Vec<usize>, usize) {
@@ -693,13 +565,34 @@ fn tally_inclusions(sheet: &DataSheet, n_rows: usize, n_seeds: u64, sample_size:
 
 #[test]
 fn multi_seed_unstratified_and_stratified_inclusion_uniformity() {
-    // 1. Unstratified row sampling (k = 3 from 10 rows) across 6_000 seeds.
+    let cf = load_randomization_oracles();
+    // 1. Unstratified row sampling (k = 3 from 10 rows) across 6_000 seeds via both sample_row_indices and random_sample_rows.
     let vals: Vec<_> = (1..=10).map(|r| num(r as f64)).collect();
     let unstrat_sheet = mv_sheet("unif-unstrat", &[("Measure", &vals)]);
     let (unstrat_incl, distinct_u) = tally_inclusions(&unstrat_sheet, 10, 6_000, 3, None);
     assert!(distinct_u >= 115, "expected broad distinct sample coverage, got {distinct_u}");
-    for (r, cnt) in unstrat_incl.into_iter().enumerate() {
-        assert!((1588..=2012).contains(&cnt), "unstrat row {r} count {cnt} outside z=6.0 bounds [1588, 2012]");
+    for cnt in &unstrat_incl {
+        cf.assert_assertion("uniformity_bounds_multi_seed", "unstrat_row_inclusion", *cnt as f64);
+    }
+
+    // Verify random_sample_rows reproduces identical row-inclusion counts across all 6_000 seeds.
+    let mut sheet_incl = vec![0_usize; 10];
+    for seed in 1..=6_000_u64 {
+        let sampled = random_sample_rows(
+            &unstrat_sheet,
+            &RowSampleConfig { seed, sample_size: 3, stratify_column: None, proportional_allocation: true, output_id: None, output_title: None },
+        )
+        .unwrap();
+        let mv = as_mv(&sampled);
+        assert_eq!(mv.row_count(), 3);
+        for cell in &mv.variables[0].cells {
+            let idx = (cell.active_number().unwrap() as usize) - 1;
+            sheet_incl[idx] += 1;
+        }
+    }
+    assert_eq!(sheet_incl, unstrat_incl, "random_sample_rows must match sample_row_indices inclusion counts exactly");
+    for cnt in sheet_incl {
+        cf.assert_assertion("uniformity_bounds_multi_seed", "unstrat_row_inclusion", cnt as f64);
     }
 
     // 2. Stratified proportional sampling (S = 13 on [20, 12, 5, 2] + 4 ineligible rows) across 6_000 seeds.
@@ -712,13 +605,13 @@ fn multi_seed_unstratified_and_stratified_inclusion_uniformity() {
             assert_eq!(cnt, 0, "ineligible row {r} must never be sampled");
             continue;
         }
-        let (lo, hi) = match smv.variables[0].cells[r].active_text() {
-            Some("Alpha") => (1588, 2012),
-            Some("Beta") => (1781, 2219),
-            Some("Gamma") => (2173, 2627),
-            Some("Tiny") => (2768, 3232),
+        let assertion_name = match smv.variables[0].cells[r].active_text() {
+            Some("Alpha") => "strat_alpha_inclusion",
+            Some("Beta") => "strat_beta_inclusion",
+            Some("Gamma") => "strat_gamma_inclusion",
+            Some("Tiny") => "strat_tiny_inclusion",
             other => panic!("unexpected stratum {other:?}"),
         };
-        assert!((lo..=hi).contains(&cnt), "stratified row {r} count {cnt} outside z=6.0 bounds [{lo}, {hi}]");
+        cf.assert_assertion("uniformity_bounds_multi_seed", assertion_name, cnt as f64);
     }
 }

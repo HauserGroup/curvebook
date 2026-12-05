@@ -1,0 +1,324 @@
+{
+  "schema_version": 1,
+  "generator": "crates/transform/tests/reference/normalization.py",
+  "versions": {
+    "mpmath": "1.3.0",
+    "python": "3.13.14"
+  },
+  "notes": "Affine normalization and linear/rowwise baseline-removal cases are labelled regression with exact rational derivation notes (white-box mirror per R28 rule 1); nonlinear uncertainty propagation (delta method and replicate endpoints) and analytical logit SEM cases are labelled exact from 120-digit mpmath evaluations.",
+  "cases": [
+    {
+      "id": "normalize_per_dataset_fraction",
+      "kind": "regression",
+      "source": "crates/transform/tests/reference/normalization.py §normalize_table (exact rational derivation: (y - z)/(h - z) with per-dataset anchors [10, 90] and [30, 190])",
+      "inputs": {
+        "ctrl": [10.0, 30.0, 50.0, null, 90.0, 500.0],
+        "drug": [-200.0, 30.0, 70.0, null, 110.0, 190.0]
+      },
+      "settings": { "output_percent": false, "per_data_set": true },
+      "assertions": [
+        { "name": "ctrl_zero_anchor", "expected": 10.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "ctrl_hundred_anchor", "expected": 90.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "drug_zero_anchor", "expected": 30.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "drug_hundred_anchor", "expected": 190.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "col0", "expected": [0.0, 0.25, 0.5, null, 1.0, 6.125], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "col1", "expected": [-1.4375, 0.0, 0.25, null, 0.5, 1.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } }
+      ]
+    },
+    {
+      "id": "normalize_per_dataset_percent",
+      "kind": "regression",
+      "source": "crates/transform/tests/reference/normalization.py §normalize_table (exact rational derivation: 100*(y - z)/(h - z) with per-dataset anchors [10, 90] and [30, 190])",
+      "settings": { "output_percent": true, "per_data_set": true },
+      "assertions": [
+        { "name": "ctrl_zero_anchor", "expected": 10.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "ctrl_hundred_anchor", "expected": 90.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "drug_zero_anchor", "expected": 30.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "drug_hundred_anchor", "expected": 190.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "col0", "expected": [0.0, 25.0, 50.0, null, 100.0, 612.5], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "col1", "expected": [-143.75, 0.0, 25.0, null, 50.0, 100.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } }
+      ]
+    },
+    {
+      "id": "normalize_pooled_fraction",
+      "kind": "regression",
+      "source": "crates/transform/tests/reference/normalization.py §normalize_table (exact rational derivation: (y - 10)/180 with pooled anchors [10, 190])",
+      "settings": { "output_percent": false, "per_data_set": false },
+      "assertions": [
+        { "name": "pooled_zero_anchor", "expected": 10.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "pooled_hundred_anchor", "expected": 190.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        {
+          "name": "col0",
+          "expected": [0.0, 0.1111111111111111, 0.2222222222222222, null, 0.4444444444444444, 2.7222222222222223],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "col1",
+          "expected": [-1.1666666666666667, 0.1111111111111111, 0.3333333333333333, null, 0.5555555555555556, 1.0],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "normalize_pooled_percent",
+      "kind": "regression",
+      "source": "crates/transform/tests/reference/normalization.py §normalize_table (exact rational derivation: 100*(y - 10)/180 with pooled anchors [10, 190])",
+      "settings": { "output_percent": true, "per_data_set": false },
+      "assertions": [
+        { "name": "pooled_zero_anchor", "expected": 10.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "pooled_hundred_anchor", "expected": 190.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        {
+          "name": "col0",
+          "expected": [0.0, 11.11111111111111, 22.22222222222222, null, 44.44444444444444, 272.22222222222223],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "col1",
+          "expected": [-116.66666666666667, 11.11111111111111, 33.333333333333336, null, 55.55555555555556, 100.0],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "baseline_first_last_linear_difference",
+      "kind": "regression",
+      "source": "crates/transform/tests/reference/normalization.py §baseline_removal (exact rational derivation: y - B(r) for first_k=2, last_k=4)",
+      "settings": { "operation": "Difference", "first_k": 2, "last_k": 4 },
+      "assertions": [
+        {
+          "name": "col0",
+          "expected": [
+            -0.02702702702702703,
+            0.02702702702702703,
+            5.081081081081081,
+            6.135135135135135,
+            null,
+            0.24324324324324326,
+            92.29729729729729,
+            -0.6486486486486487,
+            0.40540540540540543
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "col1",
+          "expected": [
+            0.0,
+            null,
+            -0.07692307692307693,
+            1.3846153846153846,
+            2.8461538461538463,
+            -1.6923076923076923,
+            -1.2307692307692308,
+            1.2307692307692308,
+            1.6923076923076923
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "col3",
+          "expected": [0.0, 0.0, 5.0, 6.0, null, 0.0, 92.0, 0.0, 0.0],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "baseline_first_last_linear_ratio",
+      "kind": "regression",
+      "source": "crates/transform/tests/reference/normalization.py §baseline_removal (exact rational derivation: y / B(r) for first_k=2, last_k=4)",
+      "settings": { "operation": "Ratio", "first_k": 2, "last_k": 4 },
+      "assertions": [
+        {
+          "name": "col0",
+          "expected": [
+            1.0068027210884354,
+            0.9866666666666667,
+            -61.666666666666664,
+            4.2898550724637685,
+            null,
+            1.0422535211267605,
+            12.982456140350877,
+            0.9327731092436975,
+            1.034965034965035
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "col1",
+          "expected": [
+            1.0,
+            null,
+            0.9811320754716981,
+            1.2465753424657535,
+            1.3978494623655915,
+            0.8053097345132744,
+            0.8796992481203008,
+            1.1045751633986929,
+            1.1271676300578035
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "col3",
+          "expected": [1.0, 1.0, null, 4.0, null, 1.0, 12.5, 1.0, 1.0],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "baseline_first_last_linear_percent_change",
+      "kind": "regression",
+      "source": "crates/transform/tests/reference/normalization.py §baseline_removal (exact rational derivation: 100*(y - B(r))/B(r) for first_k=2, last_k=4)",
+      "settings": { "operation": "PercentChange", "first_k": 2, "last_k": 4 },
+      "assertions": [
+        {
+          "name": "col0",
+          "expected": [
+            0.6802721088435374,
+            -1.3333333333333333,
+            -6266.666666666667,
+            328.9855072463768,
+            null,
+            4.225352112676056,
+            1198.2456140350878,
+            -6.722689075630252,
+            3.4965034965034967
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "col1",
+          "expected": [
+            0.0,
+            null,
+            -1.8867924528301887,
+            24.65753424657534,
+            39.784946236559136,
+            -19.469026548672566,
+            -12.030075187969924,
+            10.457516339869281,
+            12.716763005780347
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "col3",
+          "expected": [0.0, 0.0, null, 300.0, null, 0.0, 1150.0, 0.0, 0.0],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "baseline_first_last_linear_fractional_change",
+      "kind": "regression",
+      "source": "crates/transform/tests/reference/normalization.py §baseline_removal (exact rational derivation: (y - B(r))/B(r) for first_k=2, last_k=4)",
+      "settings": { "operation": "FractionalChange", "first_k": 2, "last_k": 4 },
+      "assertions": [
+        {
+          "name": "col0",
+          "expected": [
+            0.006802721088435374,
+            -0.013333333333333334,
+            -62.666666666666664,
+            3.289855072463768,
+            null,
+            0.04225352112676056,
+            11.982456140350877,
+            -0.06722689075630252,
+            0.03496503496503497
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "col1",
+          "expected": [
+            0.0,
+            null,
+            -0.018867924528301886,
+            0.2465753424657534,
+            0.3978494623655914,
+            -0.19469026548672566,
+            -0.12030075187969924,
+            0.10457516339869281,
+            0.12716763005780346
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "col3",
+          "expected": [0.0, 0.0, null, 3.0, null, 0.0, 11.5, 0.0, 0.0],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "math_uncertainty_ln_and_presets_mpmath",
+      "kind": "exact",
+      "source": "crates/transform/tests/reference/normalization.py §eval_transform_suite (mpmath 1.3.0 at 120 dps, JCGM 100:2008 GUM §5.1.2)",
+      "inputs": {
+        "mean": 2.5,
+        "spread": 0.35,
+        "n": 6.0
+      },
+      "assertions": [
+        { "name": "ln_delta_r0", "expected": [0.9162907318741551, 0.14, 6.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ln_delta_r1", "expected": [-0.6931471805599453, 1.5, 5.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ln_ep_r0", "expected": [0.9162907318741551, 0.14092557607049386, 6.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ln_ep_r1", "expected": [-0.6931471805599453, null, 5.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "log10_delta", "expected": [0.3979400086720376, 0.06080122746645525, 6.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "log10_ep", "expected": [0.3979400086720376, 0.06120320004645244, 6.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "reciprocal_delta", "expected": [0.4, 0.056, 6.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "reciprocal_ep", "expected": [0.4, 0.05711954304365565, 6.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "neg_log_m_delta", "expected": [5.6020599913279625, 0.06080122746645525, 6.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "neg_log_m_ep", "expected": [5.6020599913279625, 0.06120320004645244, 6.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "cv_reciprocal_delta", "expected": [0.4, 14.0, 6.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "cv_reciprocal_ep", "expected": [0.4, 14.279885760913913, 6.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } }
+      ]
+    },
+    {
+      "id": "math_uncertainty_proportions_mpmath",
+      "kind": "exact",
+      "source": "crates/transform/tests/reference/normalization.py §eval_transform_suite (mpmath 1.3.0 at 120 dps; analytical ReplicateEndpoints logit SEM = 0.5*(logit(0.33)-logit(0.17)))",
+      "inputs": {
+        "p0": 0.25,
+        "sem0": 0.08,
+        "n0": 9.0
+      },
+      "assertions": [
+        { "name": "x0_log10", "expected": 0.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "x1_log10", "expected": 0.3010299956639812, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "logit_delta_r0", "expected": [-1.0986122886681098, 0.4266666666666667, 9.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "logit_ep_r0", "expected": [-1.0986122886681098, 0.438721102907948, 9.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "probit_delta_r0", "expected": [4.325510249803918, 0.25174920644488735, 9.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "probit_ep_r0", "expected": [4.325510249803918, 0.2571260437364803, 9.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "arcsin_sqrt_delta_r0", "expected": [0.5235987755982988, 0.09237604307034013, 9.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "arcsin_sqrt_ep_r0", "expected": [0.5235987755982988, 0.09347546583573198, 9.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "arcsin_sqrt_r1", "expected": [1.5707963267948966, null, 4.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "result_sheet_logit_ep_sem", "expected": 0.438721102907948, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } }
+      ]
+    },
+    {
+      "id": "math_decreasing_endpoints_mpmath",
+      "kind": "exact",
+      "source": "crates/transform/tests/reference/normalization.py §eval_transform_suite (mpmath 1.3.0 at 120 dps: decreasing monotone endpoint swap on UpperLowerLimits, MedianIqr, MeanLowHigh)",
+      "inputs": {
+        "center": 2.0,
+        "lower": 1.2,
+        "upper": 4.0
+      },
+      "assertions": [
+        { "name": "ul_reciprocal", "expected": [0.5, 0.25, 0.8333333333333334], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ul_neg_log_m", "expected": [5.698970004336019, 5.3979400086720375, 5.920818753952375], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ul_ln_r1", "expected": [0.6931471805599453, null, 1.3862943611198906], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ul_rec_partial", "expected": [0.5, 0.25, null], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "iqr_reciprocal", "expected": [0.5, 0.25, 0.8333333333333334], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "lh_ood_delta_r0", "expected": [-0.6931471805599453, 1.5, 1.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "lh_ood_ep_r0", "expected": [-0.6931471805599453, null, null], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "lh_reciprocal_ep", "expected": [0.5, 0.25, 0.3333333333333333], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "lh_reciprocal_delta", "expected": [0.5, 0.5, 0.2], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "lh_neg_log_m_ep", "expected": [5.698970004336019, 0.3010299956639812, 0.22184874961635637], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "lh_neg_log_m_delta", "expected": [5.698970004336019, 0.43429448190325176, 0.17371779276130073], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } }
+      ]
+    }
+  ]
+}

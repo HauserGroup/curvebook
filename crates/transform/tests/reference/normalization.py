@@ -1,3 +1,12 @@
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "mpmath==1.3.0",
+# ]
+#
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
 """Regenerate d1_normalization.rs reference values using exact rationals and mpmath 1.3.0.
 
 Run with an isolated Python environment containing mpmath 1.3.0. The Rust tests
