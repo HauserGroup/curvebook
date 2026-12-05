@@ -623,18 +623,19 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
     let pad_l = m.space_sm;
     let pad_r = m.space_sm;
     let dot_r = m.space_xs;
-    let multi_r = m.space_xxs + 1.0;
+    let multi_r = 2.5_f32;
+    let multi_step = multi_r * 2.0 + 1.5;
     let dot_area_w = match spec.swatch {
         SeriesChipSwatch::Single(_) => dot_r * 2.0 + m.space_xs,
         SeriesChipSwatch::Multi(colors) => {
             let n = colors.len().clamp_or_lo(1, 3) as f32;
-            multi_r * 2.0 + (n - 1.0) * (multi_r * 1.45) + m.space_xs
+            multi_r * 2.0 + (n - 1.0) * multi_step + m.space_xs
         }
     };
     let fg = if !spec.enabled {
         tokens.text_disabled
     } else if spec.selected {
-        tokens.text_strong
+        tokens.selected_accent_text()
     } else {
         tokens.text_primary
     };
@@ -655,16 +656,14 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
         let fill = if !spec.enabled {
             Color32::TRANSPARENT
         } else if spec.selected {
-            tokens.input_bg
+            tokens.active_bg
         } else if resp.hovered() {
             tokens.hover_bg
         } else {
             Color32::TRANSPARENT
         };
-        let stroke = if spec.selected {
-            Stroke::new(m.stroke_thin_pt, tokens.divider)
-        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-            Stroke::new(m.stroke_thin_pt, tokens.divider)
+        let stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            Stroke::new(m.stroke_thin_pt, if spec.selected { tokens.accent } else { tokens.divider })
         } else {
             Stroke::NONE
         };
@@ -688,12 +687,9 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
                     ui.painter().circle(Pos2::new(cx, cy), multi_r, tokens.accent, dot_ring);
                 } else {
                     for (idx, &col) in shown.iter().enumerate() {
-                        let cx = rect.left() + pad_l + multi_r + (idx as f32) * (multi_r * 1.45);
+                        let cx = rect.left() + pad_l + multi_r + (idx as f32) * multi_step;
                         let fill_col = if spec.enabled { col } else { tokens.text_disabled };
-                        if idx > 0 {
-                            ui.painter().circle_filled(Pos2::new(cx, cy), multi_r + m.stroke_thin_pt, fill);
-                        }
-                        ui.painter().circle(Pos2::new(cx, cy), multi_r, fill_col, dot_ring);
+                        ui.painter().circle_filled(Pos2::new(cx, cy), multi_r, fill_col);
                     }
                 }
             }

@@ -3005,11 +3005,12 @@ fn render_captioned_toolbar(
         }
 
         if include_trailing_utility {
-            if any_visible || fit.show_more_button {
+            let show_sep = any_visible || fit.show_more_button;
+            let filler = (ui.available_width() - utilities_width - if show_sep { sep_w } else { 0.0 }).max(0.0);
+            ui.add_space(filler);
+            if show_sep {
                 paint_band_divider(ui, tokens, band_h, meta);
             }
-            let filler = (ui.available_width() - utilities_width).max(0.0);
-            ui.add_space(filler);
             ui.allocate_ui_with_layout(Vec2::new(utilities_width, band_h), egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.y = gap;
                 if !compact_mode {
@@ -3067,9 +3068,10 @@ fn render_captioned_toolbar(
                     } else {
                         tokens.text_muted
                     };
-                    let icon_sz = 15.0_f32;
-                    let text_galley = ui.painter().layout_no_wrap(search_shortcut.clone(), FontId::proportional(m.font_ui_small_pt), text_fg);
-                    let inner_gap = 5.0_f32;
+                    let icon_sz = 14.0_f32;
+                    let shortcut_font_pt = if search_shortcut.len() > 3 { (m.font_ui_small_pt - 0.5).max(10.0) } else { m.font_ui_small_pt };
+                    let text_galley = ui.painter().layout_no_wrap(search_shortcut.clone(), FontId::proportional(shortcut_font_pt), text_fg);
+                    let inner_gap = 4.0_f32;
                     let content_w = icon_sz + inner_gap + text_galley.size().x;
                     let start_x = pill_rect.center().x - content_w * 0.5;
                     let clip = ui.painter().with_clip_rect(pill_rect.shrink2(Vec2::new(3.0, 1.0)));

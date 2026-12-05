@@ -342,8 +342,8 @@ fn render_scrub_value_chip(
     }
 
     ui.painter().with_clip_rect(chip_rect.shrink(m.space_xxs)).text(
-        chip_rect.center(),
-        Align2::CENTER_CENTER,
+        Pos2::new(chip_rect.left() + m.space_sm, chip_rect.center().y),
+        Align2::LEFT_CENTER,
         &formatted,
         FontId::proportional(m.font_ui_body_pt),
         if cfg.enabled { tokens.text_primary } else { tokens.text_disabled },

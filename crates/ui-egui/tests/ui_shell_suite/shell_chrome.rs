@@ -4118,9 +4118,13 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
                 .collect();
             assert_eq!(dividers.len(), captions.len() - 1);
             for (divider, pair) in dividers.iter().zip(captions.windows(2)) {
-                let [(_, before), (_, after)] = pair else { continue };
+                let [(_, before), (after_id, after)] = pair else { continue };
                 assert!(near(divider.width(), 12.0) && near(divider.top(), caption.top()));
-                assert!(near(before.right(), divider.left()) && divider.right() <= after.left() + 0.6);
+                if *after_id == "toolbar.group.workspace" {
+                    assert!(divider.left() >= before.right() - 0.6 && near(divider.right(), after.left()));
+                } else {
+                    assert!(near(before.right(), divider.left()) && divider.right() <= after.left() + 0.6);
+                }
             }
             let anchors: Vec<_> = cells.iter().take(16).map(|(id, rect, icon)| ((*id).to_owned(), *rect, *icon)).collect();
             if let Some(previous) = &shared_anchors {
