@@ -597,9 +597,9 @@ pub enum ButtonRole {
     Ghost,
     /// `button_bg` fill at rest; `1 pt` border in `HighContrast` (`control_stroke`).
     Secondary,
-    /// On/off toggle: transparent at rest in `Light`/`Dark` (`surface_card` in `HighContrast`), `active_bg` + `1 pt` accent outline (`control_stroke`) when selected.
+    /// On/off toggle: transparent at rest in `Light`/`Dark` (`button_bg` + `1 pt` border in `HighContrast`), borderless `active_bg` fill in `Light`/`Dark` (`1 pt` accent outline in `HighContrast`).
     Toggle,
-    /// Swatch or card picker: `hover_bg` on hover, `active_bg` + `1 pt` accent outline (`control_stroke`) when selected.
+    /// Swatch or card picker: `hover_bg` on hover, `active_bg` + `1 pt` accent outline when selected.
     Picker,
 }
 
@@ -621,10 +621,11 @@ pub enum ButtonTextAlign {
 
 /// Resting, hover, and selection outline for a text, chip, or row control (`docs/design-language.md` V6.3, §7).
 ///
-/// `Light` and `Dark` draw no resting or hover outline: a text label identifies the control, and
-/// only editable inputs carry `input_border` (V6.3). A selected chip or toggle keeps a `1 pt`
-/// accent outline as its non-colour-fill cue (V2.9); the `2 pt` stroke stays reserved for keyboard
-/// focus (V6.4). `HighContrast` keeps every structural boundary (V2.10).
+/// `Light` and `Dark` draw no outline on standard buttons or toggles: selected toggles signal state
+/// via `active_bg` fill, `selected_accent_text()`, and filled/semibold weight (the `1 pt` accent
+/// border is reserved for visual `ButtonRole::Picker` swatches/cards and `HighContrast`, and the
+/// `2 pt` stroke stays reserved for keyboard focus, V6.4). `HighContrast` keeps every structural
+/// boundary (V2.10).
 #[must_use]
 pub fn control_stroke(tokens: &Tokens, enabled: bool, selected: bool, hovered: bool) -> Stroke {
     let thin = tokens.metrics.stroke_thin_pt;
@@ -639,8 +640,6 @@ pub fn control_stroke(tokens: &Tokens, enabled: bool, selected: bool, hovered: b
             tokens.button_border
         };
         Stroke::new(thin, c)
-    } else if enabled && selected {
-        Stroke::new(thin, tokens.accent)
     } else {
         Stroke::NONE
     }
@@ -725,7 +724,14 @@ pub(crate) fn role_colors(
                 }
             }
             ButtonRole::Secondary => control_stroke(tokens, true, false, hovered || pressed),
-            ButtonRole::Toggle | ButtonRole::Picker => control_stroke(tokens, true, selected, hovered || pressed),
+            ButtonRole::Toggle => control_stroke(tokens, true, selected, hovered || pressed),
+            ButtonRole::Picker => {
+                if selected {
+                    Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent)
+                } else {
+                    control_stroke(tokens, true, false, hovered || pressed)
+                }
+            }
         }
     };
     (bg, stroke)
@@ -752,7 +758,18 @@ pub fn paint_interactive_chrome_with_focus(ui: &Ui, rect: Rect, tokens: &Tokens,
     let at_rest = !spec.selected && !spec.hovered && !spec.pressed;
     let stroke = if spec.enabled && has_focus {
         Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-    } else if spec.base_border.is_none() && at_rest {
+    } else if let Some(border) = spec.base_border {
+        let c = if !spec.enabled {
+            tokens.divider
+        } else if spec.selected {
+            tokens.accent
+        } else if spec.hovered || spec.pressed {
+            tokens.hover_border
+        } else {
+            border
+        };
+        Stroke::new(tokens.metrics.stroke_thin_pt, c)
+    } else if at_rest {
         Stroke::NONE
     } else {
         control_stroke(tokens, spec.enabled, spec.selected, spec.hovered || spec.pressed)

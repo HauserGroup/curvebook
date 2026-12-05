@@ -172,7 +172,7 @@ pub(super) fn studio_sized_button_with_shortcut(
     } else if spec.selected {
         crate::egui_shell::ui_kit::ButtonRole::Toggle
     } else {
-        crate::egui_shell::ui_kit::ButtonRole::Ghost
+        crate::egui_shell::ui_kit::ButtonRole::Secondary
     };
     let (_, clicked) = crate::egui_shell::ui_kit::button(
         ui,
@@ -247,7 +247,7 @@ pub(super) fn render_collapsed_rail(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    use crate::egui_shell::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
+    use crate::egui_shell::icons::{ICON_INLINE_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_at, paint_icon_with_palette_at};
     use crate::egui_shell::ui_kit::{InteractiveChromeSpec, TooltipSpec, paint_interactive_chrome, show_tooltip};
 
     let locale = &tokens.locale;
@@ -342,8 +342,18 @@ pub(super) fn render_collapsed_rail(
                 },
             );
             let fg = if active { tokens.selected_accent_text() } else { tokens.icon };
-            let weight = if active { IconWeight::Fill } else { IconWeight::Regular };
-            paint_icon_at(ui.painter(), rect.center(), ICON_INLINE_PT, ctx_surface.rail_icon(), weight, fg);
+            let icon_id = ctx_surface.rail_icon();
+            let weight = if active && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+            let ink = match ctx_surface {
+                StudioContextSurface::MultipleVariablesFormula | StudioContextSurface::TableSelection => ToolbarIconInk::Data,
+                StudioContextSurface::MetadataHooks => ToolbarIconInk::Create,
+                StudioContextSurface::ResultsInterpret => ToolbarIconInk::Analysis,
+                StudioContextSurface::GraphInspector
+                | StudioContextSurface::DataPointDrillBack
+                | StudioContextSurface::PageLayoutComposer => ToolbarIconInk::Graph,
+            };
+            let palette = IconPalette::toolbar_duotone(tokens, ink, fg, enabled, false);
+            paint_icon_with_palette_at(ui.painter(), rect.center(), ICON_INLINE_PT, icon_id, weight, palette);
             resp = show_tooltip(&resp, tokens, TooltipSpec::new(title));
             let a11y = title.to_owned();
             resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Tab, true, active, a11y.clone()));

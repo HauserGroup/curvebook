@@ -12,7 +12,8 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::egui_shell::icons::{
-    ICON_BADGE_PT, ICON_INLINE_PT, ICON_TEXT_PT, IconId, IconWeight, graph_sheet_icon, paint_icon, paint_icon_at, sheet_section_icon,
+    ICON_BADGE_PT, ICON_INLINE_PT, ICON_TEXT_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, graph_sheet_icon, paint_icon, paint_icon_at,
+    paint_icon_with_palette, paint_icon_with_palette_at, sheet_section_icon,
 };
 use crate::egui_shell::inspect_bridge::{
     ModalCaptureReport, ModalCaptureSpec, consume_matching_shortcut, finalize_egui_modal_response, has_registered_shortcut,
@@ -599,6 +600,15 @@ fn rail_command_tooltip(app: &UiApp, command_id: Option<&str>) -> (Option<String
     (sc, summary)
 }
 
+fn section_toolbar_ink(section: SheetSection) -> ToolbarIconInk {
+    match section {
+        SheetSection::Data => ToolbarIconInk::Data,
+        SheetSection::Info => ToolbarIconInk::Create,
+        SheetSection::Analyses => ToolbarIconInk::Analysis,
+        SheetSection::Graphs | SheetSection::Layouts => ToolbarIconInk::Graph,
+    }
+}
+
 fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonSpec<'_>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> Response {
     let RailIconButtonSpec { widget_id, icon, tooltip, command_id, selected, enabled } = spec;
     let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
@@ -628,14 +638,23 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
         tokens.icon
     };
     let icon_sz = ICON_INLINE_PT;
-    let weight = if selected { IconWeight::Fill } else { IconWeight::Regular };
     match icon {
         RailIconKind::Expand { rtl_mirrored } => {
             let id = if rtl_mirrored { IconId::CaretDoubleLeft } else { IconId::CaretDoubleRight };
             paint_icon_at(ui.painter(), rect.center(), icon_sz, id, IconWeight::Regular, fg);
         }
-        RailIconKind::Section(section) => paint_icon_at(ui.painter(), rect.center(), icon_sz, sheet_section_icon(section), weight, fg),
-        RailIconKind::FamilyTree => paint_icon_at(ui.painter(), rect.center(), icon_sz, IconId::GitFork, weight, fg),
+        RailIconKind::Section(section) => {
+            let id = sheet_section_icon(section);
+            let weight = if selected && id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+            let palette = IconPalette::toolbar_duotone(tokens, section_toolbar_ink(section), fg, enabled, false);
+            paint_icon_with_palette_at(ui.painter(), rect.center(), icon_sz, id, weight, palette);
+        }
+        RailIconKind::FamilyTree => {
+            let id = IconId::GitFork;
+            let weight = if selected && id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+            let palette = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Analysis, fg, enabled, false);
+            paint_icon_with_palette_at(ui.painter(), rect.center(), icon_sz, id, weight, palette);
+        }
     }
     let disabled_reason = (!enabled).then(|| tr(tokens.locale, "tooltip.disabled.close_dialog"));
     let (rail_sc, rail_summary) = rail_command_tooltip(app, command_id);
@@ -1388,7 +1407,8 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
     let icon_fg = if enabled { section_ink } else { tokens.text_disabled };
     draw_disclosure_triangle(ui.painter(), Pos2::new(header_rect.left() + 9.0, header_rect.center().y), collapsed, tri_fg);
     let icon_rect = Rect::from_min_size(Pos2::new(header_rect.left() + 18.0, header_rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-    paint_icon(ui.painter(), icon_rect, sheet_section_icon(section), IconWeight::Regular, icon_fg);
+    let icon_palette = IconPalette::toolbar_duotone(tokens, section_toolbar_ink(section), icon_fg, enabled, false);
+    paint_icon_with_palette(ui.painter(), icon_rect, sheet_section_icon(section), IconWeight::Duotone, icon_palette);
     let text_x = icon_rect.right() + tokens.metrics.space_sm;
     let count_str = count.to_string();
     let count_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
@@ -1664,6 +1684,7 @@ fn paint_nav_sheet_icon(
     active: bool,
     in_chain: bool,
 ) {
+    let ink = section_toolbar_ink(section);
     if section == SheetSection::Graphs {
         let icon_id = doc.graph_sheet(sheet_id).map_or(IconId::ScatterCurve, graph_sheet_icon);
         let icon_fg = if !enabled {
@@ -1673,7 +1694,8 @@ fn paint_nav_sheet_icon(
         } else {
             section_flexoki_ink(section, tokens)
         };
-        paint_icon(painter, icon_rect, icon_id, IconWeight::Regular, icon_fg);
+        let palette = IconPalette::toolbar_duotone(tokens, ink, icon_fg, enabled, false);
+        paint_icon_with_palette(painter, icon_rect, icon_id, IconWeight::Duotone, palette);
     } else {
         let icon_fg = if !enabled {
             tokens.text_disabled
@@ -1684,7 +1706,8 @@ fn paint_nav_sheet_icon(
         } else {
             section_flexoki_ink(section, tokens)
         };
-        paint_icon(painter, icon_rect, sheet_section_icon(section), IconWeight::Regular, icon_fg);
+        let palette = IconPalette::toolbar_duotone(tokens, ink, icon_fg, enabled, false);
+        paint_icon_with_palette(painter, icon_rect, sheet_section_icon(section), IconWeight::Duotone, palette);
     }
 }
 
@@ -1980,7 +2003,8 @@ fn render_family_collapsed_strip(
     draw_disclosure_triangle(ui.painter(), Pos2::new(rect.left() + 12.0, rect.center().y), true, tri_fg);
     let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + 22.0, rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
     let icon_fg = if enabled { tokens.icon_ink_analysis } else { tokens.text_disabled };
-    paint_icon(ui.painter(), icon_rect, IconId::TreeStructure, IconWeight::Regular, icon_fg);
+    let family_palette = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Analysis, icon_fg, enabled, false);
+    paint_icon_with_palette(ui.painter(), icon_rect, IconId::TreeStructure, IconWeight::Duotone, family_palette);
     let family_title = tr(&app.locale, "nav.family");
     let text_fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
     let galley = ui.painter().layout_no_wrap(family_title.to_owned(), FontId::proportional(tokens.metrics.font_ui_body_pt), text_fg);
