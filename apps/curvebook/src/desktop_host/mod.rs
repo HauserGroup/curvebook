@@ -1126,6 +1126,7 @@ pub struct DesktopHostRuntime {
     open_file_dialog_hook: Option<OpenFileDialogHook>,
     file_dialog_adapter: Option<Arc<dyn NativeFileDialogAdapter>>,
     url_opener: Option<Arc<dyn curvebook_ui_egui::PlatformUrlOpener>>,
+    allow_live_os_print_dialog: bool,
 }
 
 impl DesktopHostRuntime {
@@ -1149,6 +1150,7 @@ impl DesktopHostRuntime {
             open_file_dialog_hook: None,
             file_dialog_adapter: None,
             url_opener: None,
+            allow_live_os_print_dialog: false,
         }
     }
 
@@ -1180,6 +1182,14 @@ impl DesktopHostRuntime {
             win.app.set_url_opener(Arc::clone(&opener));
         }
         self.url_opener = Some(opener);
+    }
+
+    /// Enable or disable live OS system print dialog launches across all current and future windows.
+    pub fn set_live_os_print_dialog(&mut self, allow: bool) {
+        for win in self.windows.values_mut() {
+            win.app.set_live_os_print_dialog(allow);
+        }
+        self.allow_live_os_print_dialog = allow;
     }
 
     /// Install a callback invoked on every newly opened window to hydrate persisted preferences
@@ -2320,6 +2330,7 @@ impl DesktopHostRuntime {
         if let Some(opener) = self.url_opener.as_ref() {
             app.set_url_opener(Arc::clone(opener));
         }
+        app.set_live_os_print_dialog(self.allow_live_os_print_dialog);
         // Hydrate persisted user preferences on every new window, then inherit any live
         // in-session tweaks from the active sibling window so closing a secondary window never
         // overwrites preferences.json with factory defaults (`AUD-06-04`).
@@ -2739,6 +2750,7 @@ impl DesktopHostRuntime {
                 }
 
                 let inherited_url_opener = self.url_opener.clone();
+                let inherited_live_print = self.allow_live_os_print_dialog;
                 let cfg_path_policy = self.config.path_policy.clone();
                 let cfg_human_path_only = self.config.human_path_only;
                 let cfg_clipboard_adapter = self.config.clipboard_adapter.clone();
@@ -2747,6 +2759,7 @@ impl DesktopHostRuntime {
                 if let Some(opener) = inherited_url_opener {
                     win.app.set_url_opener(opener);
                 }
+                win.app.set_live_os_print_dialog(inherited_live_print);
                 if cfg_path_policy != curvebook_engine::ExternalPathPolicy::default() {
                     win.app.session_mut().set_path_policy(cfg_path_policy);
                 }

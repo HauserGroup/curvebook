@@ -2164,6 +2164,7 @@ pub fn run_native_desktop_with_control(
     let interactive_dialogs = control.is_none() && should_show_native_error_dialog();
     if control.is_none() {
         runtime.set_url_opener(std::sync::Arc::new(curvebook_ui_egui::SystemPlatformUrlOpener::live()));
+        runtime.set_live_os_print_dialog(true);
     }
     let primary_window_id = runtime
         .focused_window_id()
