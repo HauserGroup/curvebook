@@ -20,10 +20,22 @@ use curvebook_math::{
     parameter_dependencies, qr_col_pivoted, solve_linear_least_squares, svd, sym_eigen,
 };
 use curvebook_testkit::assert_rel_close as assert_rel;
+use curvebook_testkit::oracle::{ActualValue, CaseFile};
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{self, SerializeMap, SerializeTuple};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+
+const SPECIAL_FILE: &str = "crates/math/tests/oracles/special_and_hypergeom.json";
+const CORE_R461_FILE: &str = "crates/math/tests/oracles/core_distributions.json";
+
+fn special_oracles() -> CaseFile {
+    CaseFile::from_json_str(SPECIAL_FILE, include_str!("../oracles/special_and_hypergeom.json")).unwrap()
+}
+
+fn core_r461_oracles() -> CaseFile {
+    CaseFile::from_json_str(CORE_R461_FILE, include_str!("../oracles/core_distributions.json")).unwrap()
+}
 
 #[test]
 fn r1_s01_05_small_shape_inverse_gamma_converges_accurately() {
@@ -63,9 +75,13 @@ fn r1_s01_05_unbracketable_or_underflowing_inverses_return_not_converged() {
     assert!(matches!(reg_beta_inv_pair(1.0, 0.001, 0.7, 0.3), Err(MathError::NotConverged { .. })));
 
     // Outside Temme window at a >= 4e6: must deterministically return the accurate root
-    // matching the 120-dps mpmath reference (`reference/special_and_hypergeom_oracles.py`).
-    let x_1e8 = reg_gamma_q_inv(1e8, 1e-12).expect("reg_gamma_q_inv(1e8, 1e-12) should converge");
-    assert_rel(x_1e8, 100_070_361.000_403_96, 1e-11, "reg_gamma_q_inv(1e8, 1e-12)");
+    // matching the 120-dps mpmath reference (`special_and_hypergeom.json`).
+    let cf = special_oracles();
+    let case = cf.case("reg_gamma_q_inv_1e8_1e_12").unwrap();
+    let a = case.input_f64(SPECIAL_FILE, "a").unwrap();
+    let q = case.input_f64(SPECIAL_FILE, "q").unwrap();
+    let x_1e8 = reg_gamma_q_inv(a, q).expect("reg_gamma_q_inv(1e8, 1e-12) should converge");
+    cf.assert_single("reg_gamma_q_inv_1e8_1e_12", x_1e8);
 }
 
 #[test]
@@ -101,12 +117,14 @@ fn r1_s01_06_student_t_and_f_extreme_df_quantiles_roundtrip_accurately() {
         assert!((p_back - 0.05).abs() / 0.05 < 1e-12, "df={df}: t={t}, p_back={p_back}");
     }
 
-    for &df in &[1e9_f64, 5e11_f64, 9.9e11_f64] {
-        let t = student_t_two_sided_isf(0.05, df).unwrap();
+    let r_cf = core_r461_oracles();
+    let lim_case = r_cf.case("qnorm_0_975_student_t_inf_limit").unwrap();
+    let alpha = lim_case.input_f64(CORE_R461_FILE, "alpha").unwrap();
+    for df in lim_case.input_f64_vec(CORE_R461_FILE, "dfs").unwrap() {
+        let t = student_t_two_sided_isf(alpha, df).unwrap();
         let p_back = student_t_two_sided_p(t, df).unwrap();
-        assert!((p_back - 0.05).abs() / 0.05 < 1e-12, "df={df}: t={t}, p_back={p_back}");
-        // oracle: R 4.6.1 stats::qnorm(0.975) = 1.959963984540054 (df -> Inf limit of two-sided Student t)
-        assert!((t - 1.959_963_984_540_054).abs() < 1e-7, "df={df}: t={t}");
+        assert!((p_back - alpha).abs() / alpha < 1e-12, "df={df}: t={t}, p_back={p_back}");
+        r_cf.assert_single("qnorm_0_975_student_t_inf_limit", t);
     }
 
     for &q in &[1e-12_f64, 1e-6, 0.025] {
@@ -242,24 +260,32 @@ fn fa_sec01_02_pearson_r_avoids_css_product_overflow() {
 
 #[test]
 fn fa_sec01_03_nct_small_df_huge_delta_and_huge_t_overflow_free() {
-    // 120-dps mpmath conditional-normal quadrature references: `reference/special_and_hypergeom_oracles.py`.
-    let p_a = nct_cdf(1e10, 1.0, 2e9).expect("nct_cdf large delta 1");
-    assert_rel(p_a, 0.841_480_581_121_793_9, 1e-10, "nct_cdf(1e10, 1, 2e9)");
-    let sf_a = nct_sf(1e10, 1.0, 2e9).expect("nct_sf large delta 1");
-    assert_rel(sf_a, 1.0 - 0.841_480_581_121_793_9, 1e-10, "nct_sf(1e10, 1, 2e9)");
+    let cf = special_oracles();
+    {
+        let case = cf.case("nct_large_delta_1e10_df1").unwrap();
+        let t = case.input_f64(SPECIAL_FILE, "t").unwrap();
+        let df = case.input_f64(SPECIAL_FILE, "df").unwrap();
+        let delta = case.input_f64(SPECIAL_FILE, "delta").unwrap();
+        cf.assert_case(
+            "nct_large_delta_1e10_df1",
+            &[
+                ("cdf", ActualValue::from(nct_cdf(t, df, delta).expect("nct_cdf large delta 1"))),
+                ("sf", ActualValue::from(nct_sf(t, df, delta).expect("nct_sf large delta 1"))),
+            ],
+        );
+    }
 
-    let p_b = nct_cdf(1.6e9, 1.0, 2e9).expect("nct_cdf large delta 2");
-    assert_rel(p_b, 0.211_299_547_333_710_5, 1e-10, "nct_cdf(1.6e9, 1, 2e9)");
-
-    let p_c = nct_cdf(1e9, 10.0, 2e9).expect("nct_cdf df=10 large delta");
-    assert_rel(p_c, 1.694_474_393_006_738_5e-5, 1e-9, "nct_cdf(1e9, 10, 2e9)");
+    for id in ["nct_large_delta_1_6e9_df1", "nct_large_delta_1e9_df10", "nct_ultra_delta_1e20_df1"] {
+        let case = cf.case(id).unwrap();
+        let t = case.input_f64(SPECIAL_FILE, "t").unwrap();
+        let df = case.input_f64(SPECIAL_FILE, "df").unwrap();
+        let delta = case.input_f64(SPECIAL_FILE, "delta").unwrap();
+        cf.assert_single(id, nct_cdf(t, df, delta).expect("nct_cdf large delta"));
+    }
 
     let p_small_df = nct_cdf(1e6, 0.5, 1e6).expect("nct_cdf df=0.5");
     let expected_small = chi2_sf(0.5, 0.5).expect("chi2_sf");
     assert!((p_small_df - expected_small).abs() < 1e-7, "df=0.5 left tail lost mass: {p_small_df} vs {expected_small}");
-
-    let p_ultra = nct_cdf(1e20, 1.0, 2e19).expect("nct_cdf ultra delta");
-    assert_rel(p_ultra, 0.841_480_581_121_793_9, 1e-12, "nct_cdf ultra delta");
 
     assert_eq!(nct_cdf(1e160, 1e7, 1.0).expect("t=1e160 df=1e7"), 1.0);
     assert_eq!(nct_cdf(1e308, 1e7, 1.0).expect("t=1e308 df=1e7"), 1.0);
@@ -269,24 +295,29 @@ fn fa_sec01_03_nct_small_df_huge_delta_and_huge_t_overflow_free() {
 
 #[test]
 fn fa_sec01_04_ncf_and_ncchi2_log_space_far_tails_exact() {
-    // 120-dps mpmath Poisson-mixture references: `reference/special_and_hypergeom_oracles.py`.
-    let f1 = ncf_cdf(1.0, 1.0, 100.0, 500.0).expect("ncf_cdf 1");
-    assert_rel(f1, 4.761_815_340_689_547e-101, 1e-10, "ncf_cdf(1,1,100,500)");
-
-    let f2 = ncf_cdf(0.05, 1.0, 10.0, 400.0).expect("ncf_cdf 2");
-    assert_rel(f2, 3.559_413_380_012_406_3e-87, 1e-10, "ncf_cdf(0.05,1,10,400)");
-
-    let c1 = ncchi2_cdf(0.5, 1.0, 500.0).expect("ncchi2_cdf");
-    assert_rel(c1, 2.812_313_524_956_968e-104, 1e-10, "ncchi2_cdf(0.5,1,500)");
-
-    let f_tiny_400 = ncf_cdf(1.0 / 99.0, 0.02, 0.02, 400.0).expect("tiny ncf 400");
-    assert_rel(f_tiny_400, 7.098_863_789_449_53e-88, 1e-10, "tiny ncf 400");
-
-    let f_tiny_1200 = ncf_cdf(1.0 / 99.0, 0.02, 0.02, 1200.0).expect("tiny ncf 1200");
-    assert_rel(f_tiny_1200, 3.432_402_798_762_158e-261, 1e-10, "tiny ncf 1200");
-
-    let c_sf = ncchi2_sf(1500.0, 1.0, 200.0).expect("ncchi2_sf far upper");
-    assert_rel(c_sf, 8.551_681_058_710_768e-134, 1e-10, "ncchi2_sf(1500,1,200)");
+    let cf = special_oracles();
+    for id in ["ncf_cdf_1_1_100_500", "ncf_cdf_0_05_1_10_400", "ncf_cdf_tiny_400", "ncf_cdf_tiny_1200"] {
+        let case = cf.case(id).unwrap();
+        let f = case.input_f64(SPECIAL_FILE, "f").unwrap();
+        let df1 = case.input_f64(SPECIAL_FILE, "df1").unwrap();
+        let df2 = case.input_f64(SPECIAL_FILE, "df2").unwrap();
+        let lambda = case.input_f64(SPECIAL_FILE, "lambda").unwrap();
+        cf.assert_single(id, ncf_cdf(f, df1, df2, lambda).expect("ncf_cdf"));
+    }
+    {
+        let case = cf.case("ncchi2_cdf_0_5_1_500").unwrap();
+        let x = case.input_f64(SPECIAL_FILE, "x").unwrap();
+        let df = case.input_f64(SPECIAL_FILE, "df").unwrap();
+        let lambda = case.input_f64(SPECIAL_FILE, "lambda").unwrap();
+        cf.assert_single("ncchi2_cdf_0_5_1_500", ncchi2_cdf(x, df, lambda).expect("ncchi2_cdf"));
+    }
+    {
+        let case = cf.case("ncchi2_sf_1500_1_200").unwrap();
+        let x = case.input_f64(SPECIAL_FILE, "x").unwrap();
+        let df = case.input_f64(SPECIAL_FILE, "df").unwrap();
+        let lambda = case.input_f64(SPECIAL_FILE, "lambda").unwrap();
+        cf.assert_single("ncchi2_sf_1500_1_200", ncchi2_sf(x, df, lambda).expect("ncchi2_sf far upper"));
+    }
 }
 
 #[test]
@@ -307,9 +338,11 @@ fn fa_sec01_07_chi_scale_tail_min_gap_scales_for_df_below_two() {
     let expected_k2 = student_t_two_sided_p(q * std::f64::consts::FRAC_1_SQRT_2, df).expect("t p2");
     assert_rel(sf_k2, expected_k2, 1e-12, "tukey sf k=2 df=1.99");
 
-    // Independent scipy.stats.studentized_range.sf(5000, 3, 1.99) reference (`reference/special_and_hypergeom_oracles.py`).
-    let sf_k3 = studentized_range_sf(q, 3, df).expect("tukey sf k=3");
-    assert_rel(sf_k3, 1.573_363_941_353_989e-07, 1e-5, "tukey sf k=3 df=1.99");
+    let cf = special_oracles();
+    let case = cf.case("studentized_range_sf_5000_k3_df1_99").unwrap();
+    let k3 = usize::try_from(case.input_i64(SPECIAL_FILE, "k").unwrap()).unwrap();
+    let sf_k3 = studentized_range_sf(q, k3, df).expect("tukey sf k=3");
+    cf.assert_single("studentized_range_sf_5000_k3_df1_99", sf_k3);
 
     let p_dunnett = dunnett_two_sided_p(q, df, 10.0, &[10.0, 10.0]).expect("dunnett df<2 large d");
     let single = student_t_two_sided_p(q, df).expect("single t");
@@ -435,7 +468,11 @@ fn fa_sec01_10_snedecor_f_df1_inf_ratio_split_and_cauchy_student_t_isf() {
     assert_rel(f_cdf(0.01, f64::INFINITY, 10.0).expect("f_cdf Inf"), chi2_sf(1000.0, 10.0).expect("chi2_sf"), 1e-12, "f_cdf df1=Inf");
     assert_rel(f_sf(0.01, f64::INFINITY, 10.0).expect("f_sf Inf"), chi2_cdf(1000.0, 10.0).expect("chi2_cdf"), 1e-12, "f_sf df1=Inf");
     assert_rel(f_ln_sf(10.0, f64::INFINITY, 10.0).expect("f_ln_sf Inf"), chi2_cdf(1.0, 10.0).expect("chi2_cdf").ln(), 1e-12, "f_ln_sf df1=Inf");
-    assert_rel(f_ln_pdf(0.5, f64::INFINITY, 10.0).expect("f_ln_pdf Inf").exp(), 0.378_332_748_020_707_15, 1e-12, "f_ln_pdf df1=Inf");
+    let r_cf = core_r461_oracles();
+    let f_inf_case = r_cf.case("f_pdf_df1_inf_0_5_df2_10").unwrap();
+    let fx = f_inf_case.input_f64(CORE_R461_FILE, "x").unwrap();
+    let fdf2 = f_inf_case.input_f64(CORE_R461_FILE, "df2").unwrap();
+    r_cf.assert_single("f_pdf_df1_inf_0_5_df2_10", f_ln_pdf(fx, f64::INFINITY, fdf2).expect("f_ln_pdf Inf").exp());
 
     let q_f = 1e-20;
     let f_crit = f_isf(q_f, f64::INFINITY, 10.0).expect("f_isf df1=Inf");
@@ -500,13 +537,16 @@ fn fa_sec01_12_gamma_deviance_avoids_a_plus_x_overflow() {
 
 #[test]
 fn fa_sec01_13_subnormal_erfc_inv_and_norm_two_sided_isf_finite() {
-    let z_erfc = erfc_inv(5e-324).expect("erfc_inv subnormal min");
+    let cf = special_oracles();
+    let p = cf.case("subnormal_erfc_inv_and_norm_two_sided_isf").unwrap().input_f64(SPECIAL_FILE, "p").unwrap();
+    let z_erfc = erfc_inv(p).expect("erfc_inv subnormal min");
     assert!(z_erfc.is_finite(), "erfc_inv(5e-324) returned {z_erfc}");
-    assert_rel(z_erfc, 27.213_293_210_812_946, 1e-13, "erfc_inv(5e-324)");
-
-    let z_norm2 = norm_two_sided_isf(5e-324).expect("norm_two_sided_isf subnormal min");
+    let z_norm2 = norm_two_sided_isf(p).expect("norm_two_sided_isf subnormal min");
     assert!(z_norm2.is_finite(), "norm_two_sided_isf(5e-324) returned {z_norm2}");
-    assert_rel(z_norm2, 38.485_408_335_567_34, 1e-13, "norm_two_sided_isf(5e-324)");
+    cf.assert_case(
+        "subnormal_erfc_inv_and_norm_two_sided_isf",
+        &[("erfc_inv", ActualValue::from(z_erfc)), ("norm_two_sided_isf", ActualValue::from(z_norm2))],
+    );
 }
 
 #[test]
@@ -532,14 +572,23 @@ fn fa_sec01_14_quad_honors_exact_tolerance_and_extreme_midpoints() {
 
 #[test]
 fn fa_sec01_15_nct_opposite_tail_cancellation_free() {
-    let sf = nct_sf(2.0, 10.0, -10.0).expect("nct_sf(2, 10, -10)");
-    assert_rel(sf, 1.541_674_555_748_44e-29, 1e-12, "nct_sf(2, 10, -10)");
-
-    let cdf_sym = nct_cdf(-2.0, 10.0, 10.0).expect("nct_cdf(-2, 10, 10)");
-    assert_rel(cdf_sym, 1.541_674_555_748_44e-29, 1e-12, "nct_cdf(-2, 10, 10)");
-
-    let sf_deep = nct_sf(2.0, 10.0, -30.0).expect("nct_sf(2, 10, -30)");
-    assert_rel(sf_deep, 6.181_377_143_351_286e-208, 1e-9, "nct_sf(2, 10, -30)");
+    let cf = special_oracles();
+    {
+        let case = cf.case("nct_opposite_tail_2_df10_neg10").unwrap();
+        let t = case.input_f64(SPECIAL_FILE, "t").unwrap();
+        let df = case.input_f64(SPECIAL_FILE, "df").unwrap();
+        let delta = case.input_f64(SPECIAL_FILE, "delta").unwrap();
+        let sf = nct_sf(t, df, delta).expect("nct_sf(2, 10, -10)");
+        let cdf_sym = nct_cdf(-t, df, -delta).expect("nct_cdf(-2, 10, 10)");
+        cf.assert_case("nct_opposite_tail_2_df10_neg10", &[("sf", ActualValue::from(sf)), ("cdf_sym", ActualValue::from(cdf_sym))]);
+    }
+    {
+        let case = cf.case("nct_opposite_tail_2_df10_neg30").unwrap();
+        let t = case.input_f64(SPECIAL_FILE, "t").unwrap();
+        let df = case.input_f64(SPECIAL_FILE, "df").unwrap();
+        let delta = case.input_f64(SPECIAL_FILE, "delta").unwrap();
+        cf.assert_single("nct_opposite_tail_2_df10_neg30", nct_sf(t, df, delta).expect("nct_sf(2, 10, -30)"));
+    }
 }
 
 #[test]
@@ -847,10 +896,12 @@ fn fa_sec01_20_apa_pvalue_format_upper_ceiling() {
 
 #[test]
 fn fa_sec01_21_axis_scale_logit_percent_subnormals_and_strict_inverse() {
+    let cf = special_oracles();
     let logit_pct = AxisScale::Logit(LogitDomain::Percent);
-    let t_min = logit_pct.transform(5e-324).expect("subnormal 5e-324 transform must succeed");
+    let x_min = cf.case("logit_percent_subnormal_min").unwrap().input_f64(SPECIAL_FILE, "x").unwrap();
+    let t_min = logit_pct.transform(x_min).expect("subnormal 5e-324 transform must succeed");
     assert!(t_min.is_finite());
-    assert_rel(t_min, -749.045_242_107_369_3, 1e-12, "logit_pct subnormal");
+    cf.assert_single("logit_percent_subnormal_min", t_min);
 
     assert!(AxisScale::Log10.inverse(-400.0).is_none());
     assert!(AxisScale::Ln.inverse(-1000.0).is_none());
@@ -884,20 +935,32 @@ fn fa_sec01_21_axis_scale_logit_percent_subnormals_and_strict_inverse() {
 
 #[test]
 fn fa_sec01_24_gamma_reflection_large_negative_half_integers() {
-    let g1 = gamma(-173.5).expect("gamma(-173.5)");
-    assert_rel(g1, 6.454_083_59e-315, 1e-8, "gamma(-173.5)");
-    let g2 = gamma(-172.5).expect("gamma(-172.5)");
-    assert_rel(g2, -1.119_783_503_29e-312, 1e-10, "gamma(-172.5)");
+    let cf = special_oracles();
+    let case = cf.case("gamma_neg_half_integers").unwrap();
+    let x1 = case.input_f64(SPECIAL_FILE, "x1").unwrap();
+    let x2 = case.input_f64(SPECIAL_FILE, "x2").unwrap();
+    cf.assert_case(
+        "gamma_neg_half_integers",
+        &[
+            ("gamma_neg173_5", ActualValue::from(gamma(x1).expect("gamma(-173.5)"))),
+            ("gamma_neg172_5", ActualValue::from(gamma(x2).expect("gamma(-172.5)"))),
+        ],
+    );
 }
 
 #[test]
 fn rv_43_ln_beta_both_large_stirling_branch_and_f_distribution_densities() {
-    // Exact factorial identity: ln B(20, 20) = 2 * ln(19!) - ln(39!) = -27.95199188624447105...
-    let lb_20 = ln_beta(20.0, 20.0).unwrap();
-    let exact_20 = 2.0 * ln_factorial(19) - ln_factorial(39);
-    // oracle: analytical factorial identity 2*ln(19!) - ln(39!) / R 4.6.1 base::lbeta(20, 20) = -27.951991886244471
-    assert!((lb_20 - (-27.951_991_886_244_47)).abs() < 1e-13, "lb_20 = {lb_20}");
-    assert!((lb_20 - exact_20).abs() < 1e-13, "lb_20={lb_20} vs exact_20={exact_20}");
+    let r_cf = core_r461_oracles();
+    // Exact factorial identity: ln B(20, 20) = 2 * ln(19!) - ln(39!).
+    {
+        let case = r_cf.case("lbeta_20_20").unwrap();
+        let a = case.input_f64(CORE_R461_FILE, "a").unwrap();
+        let b = case.input_f64(CORE_R461_FILE, "b").unwrap();
+        let lb_20 = ln_beta(a, b).unwrap();
+        let exact_20 = 2.0 * ln_factorial(19) - ln_factorial(39);
+        r_cf.assert_single("lbeta_20_20", lb_20);
+        assert!((lb_20 - exact_20).abs() < 1e-13, "lb_20={lb_20} vs exact_20={exact_20}");
+    }
 
     // Continuity across the STIRLING_CUTOFF = 12.0 seam and exact integer identity ln B(12, 15).
     let lb_12_15 = ln_beta(12.0, 15.0).unwrap();
@@ -908,20 +971,26 @@ fn rv_43_ln_beta_both_large_stirling_branch_and_f_distribution_densities() {
     let seam_above = ln_beta(12.000_001, 20.0).unwrap();
     assert!((seam_below - seam_above).abs() < 1e-5, "seam jump: {seam_below} vs {seam_above}");
 
-    // Snedecor F density and log-density for df1, df2 >= 24 (a = 12, b = 15):
-    // Exact 50-digit value at f = 1.5, df1 = 24, df2 = 30:
-    // ln f(1.5; 24, 30) = -0.93778242402656879750..., f(1.5; 24, 30) = 0.39149504345530031816...
-    let lpdf = f_ln_pdf(1.5, 24.0, 30.0).unwrap();
-    let pdf = f_pdf(1.5, 24.0, 30.0).unwrap();
-    // oracle: R 4.6.1 stats::df(1.5, 24, 30, log = TRUE/FALSE)
-    assert!((lpdf - (-0.937_782_424_026_568_8)).abs() < 1e-13, "f_ln_pdf = {lpdf}");
-    assert!((pdf - 0.391_495_043_455_300_3).abs() < 1e-14, "f_pdf = {pdf}");
+    // Snedecor F density and log-density for df1, df2 >= 24 (a = 12, b = 15).
+    {
+        let case = r_cf.case("f_density_1_5_df24_30").unwrap();
+        let x = case.input_f64(CORE_R461_FILE, "x").unwrap();
+        let df1 = case.input_f64(CORE_R461_FILE, "df1").unwrap();
+        let df2 = case.input_f64(CORE_R461_FILE, "df2").unwrap();
+        r_cf.assert_case(
+            "f_density_1_5_df24_30",
+            &[("ln_pdf", ActualValue::from(f_ln_pdf(x, df1, df2).unwrap())), ("pdf", ActualValue::from(f_pdf(x, df1, df2).unwrap()))],
+        );
+    }
 
-    // Extreme-tail f_ln_sf where 1 / ratio underflows to 0.0 (f = 1e200, df1 = 24, df2 = 30):
-    // Asymptotic tail: -15 * ln((24/30) * 1e200) - ln(15) - ln B(15, 12) = -6888.54800318113668...
-    let lsf_ext = f_ln_sf(1e200, 24.0, 30.0).unwrap();
-    // oracle: analytical asymptotic tail -15*ln((24/30)*1e200) - ln(15) - ln B(15, 12) / R 4.6.1 stats::pf(1e200, 24, 30, lower.tail = FALSE, log.p = TRUE)
-    assert!((lsf_ext - (-6_888.548_003_181_137)).abs() < 1e-10, "f_ln_sf = {lsf_ext}");
+    // Extreme-tail f_ln_sf where 1 / ratio underflows to 0.0 (f = 1e200, df1 = 24, df2 = 30).
+    {
+        let case = r_cf.case("f_ln_sf_1e200_df24_30").unwrap();
+        let x = case.input_f64(CORE_R461_FILE, "x").unwrap();
+        let df1 = case.input_f64(CORE_R461_FILE, "df1").unwrap();
+        let df2 = case.input_f64(CORE_R461_FILE, "df2").unwrap();
+        r_cf.assert_single("f_ln_sf_1e200_df24_30", f_ln_sf(x, df1, df2).unwrap());
+    }
 
     // reg_beta_inv and reg_beta_inv_pair roundtrip when both a, b >= 12 across body and deep tail
     // (p < 1e-12 exercises the asymptotic ln_beta(a, b) starting guess in initial_beta_w_guess!).
@@ -941,28 +1010,23 @@ fn rv_43_ln_beta_both_large_stirling_branch_and_f_distribution_densities() {
 
 #[test]
 fn rv_44_norm_ln_sf_negative_argument_preserves_relative_accuracy() {
-    // Independent 120-dps mpmath references (`reference/special_and_hypergeom_oracles.py`)
-    // verifying `ln P(Z > z)` across moderate and deep negative arguments without collapsing to 0.0.
-    let cases: &[(f64, f64)] = &[
-        (-0.5, -0.368_946_415_288_656_4),
-        (-2.0, -0.023_012_909_328_963_49),
-        (-5.0, -2.866_516_129_637_636e-7),
-        (-8.5, -9.479_534_822_203_318e-18),
-        (-10.0, -7.619_853_024_160_525e-24),
-        (-15.0, -3.670_966_199_312_751e-51),
-        (-25.0, -3.056_696_706_382_561e-138),
-        (-35.0, -1.124_910_706_472_406_2e-268),
-    ];
-    for &(z, expected) in cases {
-        let got = norm_ln_sf(z);
-        assert!(got < 0.0, "norm_ln_sf({z}) collapsed to {got}");
-        assert_rel(got, expected, 1e-13, &format!("norm_ln_sf({z})"));
-    }
+    let cf = special_oracles();
+    let zs = cf.case("norm_ln_sf_negative_z").unwrap().input_f64_vec(SPECIAL_FILE, "zs").unwrap();
+    let actual: Vec<f64> = zs
+        .iter()
+        .map(|&z| {
+            let got = norm_ln_sf(z);
+            assert!(got < 0.0, "norm_ln_sf({z}) collapsed to {got}");
+            got
+        })
+        .collect();
+    cf.assert_single("norm_ln_sf_negative_z", actual);
     assert_eq!(norm_ln_sf(f64::NEG_INFINITY), 0.0);
 }
 
 #[test]
 fn rv_46_ln_choose_huge_n_avoids_catastrophic_cancellation() {
+    let r_cf = core_r461_oracles();
     // Exact log-product oracle: ln C(n, k) = k * ln(n) - ln(k!) + sum_{i=1}^{k-1} ln1p(-i / n).
     let oracle_ln_choose = |n: u64, k: u64| -> f64 {
         let nf = n as f64;
@@ -970,17 +1034,15 @@ fn rv_46_ln_choose_huge_n_avoids_catastrophic_cancellation() {
         (k as f64) * nf.ln() - ln_factorial(k) + sum_corr
     };
 
-    let lc_1e12 = ln_choose(1_000_000_000_000, 40).unwrap();
-    let want_1e12 = oracle_ln_choose(1_000_000_000_000, 40);
-    // oracle: analytical log-product identity / R 4.6.1 base::lchoose(1e12, 40) = 994.9202049216046
-    assert!((lc_1e12 - 994.920_204_921_604_5).abs() < 1e-11, "lc_1e12 = {lc_1e12}");
-    assert!((lc_1e12 - want_1e12).abs() < 1e-11, "lc_1e12={lc_1e12} vs {want_1e12}");
-
-    let lc_1e17 = ln_choose(100_000_000_000_000_000, 40).unwrap();
-    let want_1e17 = oracle_ln_choose(100_000_000_000_000_000, 40);
-    // oracle: analytical log-product identity / R 4.6.1 base::lchoose(1e17, 40) = 1455.4372235211938
-    assert!((lc_1e17 - 1_455.437_223_521_193_7).abs() < 1e-11, "lc_1e17 = {lc_1e17}");
-    assert!((lc_1e17 - want_1e17).abs() < 1e-11, "lc_1e17={lc_1e17} vs {want_1e17}");
+    for id in ["lchoose_1e12_40", "lchoose_1e17_40"] {
+        let case = r_cf.case(id).unwrap();
+        let n = u64::try_from(case.input_i64(CORE_R461_FILE, "n").unwrap()).unwrap();
+        let k = u64::try_from(case.input_i64(CORE_R461_FILE, "k").unwrap()).unwrap();
+        let got = ln_choose(n, k).unwrap();
+        let want = oracle_ln_choose(n, k);
+        r_cf.assert_single(id, got);
+        assert!((got - want).abs() < 1e-11, "{id}: got={got} vs {want}");
+    }
 
     // Central binomial identity for n >= 171, k >= 32: ln C(200, 100) = ln(200!) - 2 * ln(100!).
     let lc_200_100 = ln_choose(200, 100).unwrap();
@@ -990,25 +1052,25 @@ fn rv_46_ln_choose_huge_n_avoids_catastrophic_cancellation() {
 
 #[test]
 fn rv_47_chi2_and_inc_gamma_huge_df_outside_six_sigma_converge_accurately() {
-    // At df = 1e7 (a = 5e6), SD(chi2) = sqrt(2 * df). Previously points outside ±6 * sqrt(a)
-    // (such as df - 7 * sqrt(2 * df)) exceeded MAX_GAMMA_ITERS = 8192 and returned NotConverged.
-    let df = 1e7_f64;
+    let cf = special_oracles();
+    let case = cf.case("chi2_huge_df_1e7_7sigma").unwrap();
+    let df = case.input_f64(SPECIAL_FILE, "df").unwrap();
+    let k_sigma = case.input_f64(SPECIAL_FILE, "k_sigma").unwrap();
     let sd = (2.0 * df).sqrt();
-    let x_lo = df - 7.0 * sd;
-    let x_hi = df + 7.0 * sd;
+    let x_lo = df - k_sigma * sd;
+    let x_hi = df + k_sigma * sd;
 
-    // 120-dps mpmath references (`reference/special_and_hypergeom_oracles.py`).
     let cdf_lo = chi2_cdf(x_lo, df).unwrap();
     let sf_lo = chi2_sf(x_lo, df).unwrap();
-    assert!((cdf_lo - 1.215_944_492_442_271_2e-12).abs() <= 1e-12 * cdf_lo, "cdf_lo = {cdf_lo:.16e}");
     assert!(((cdf_lo + sf_lo) - 1.0).abs() < 1e-15);
 
     let cdf_hi = chi2_cdf(x_hi, df).unwrap();
     let sf_hi = chi2_sf(x_hi, df).unwrap();
     let lsf_hi = chi2_ln_sf(x_hi, df).unwrap();
-    assert!((sf_hi - 1.346_711_876_127_655_7e-12).abs() <= 1e-12 * sf_hi, "sf_hi = {sf_hi:.16e}");
     assert!((lsf_hi - sf_hi.ln()).abs() < 1e-13);
     assert!(((cdf_hi + sf_hi) - 1.0).abs() < 1e-15);
+
+    cf.assert_case("chi2_huge_df_1e7_7sigma", &[("cdf_lo", ActualValue::from(cdf_lo)), ("sf_hi", ActualValue::from(sf_hi))]);
 
     // Also sweep wider offsets (±10, ±30, ±200 SD, and across the 0.25*a Temme boundary) at df = 1e7 and 1e9.
     for &big_df in &[1e7_f64, 1e9_f64] {
@@ -1099,13 +1161,15 @@ fn rv_49_lilliefors_d_from_sorted_rejects_unsorted_and_non_finite() {
 
 #[test]
 fn rv_70_studentized_range_ln_sf_deep_tail_accuracy() {
-    // Deep-tail check at (q = 60, k = 50, df = 5) against scipy.stats.studentized_range.logsf
-    // (`reference/special_and_hypergeom_oracles.py`) and underflowing regimes:
-    let lsf = studentized_range_ln_sf(60.0, 50, 5.0).unwrap();
-    let sf = studentized_range_sf(60.0, 50, 5.0).unwrap();
+    let cf = special_oracles();
+    let case = cf.case("studentized_range_ln_sf_60_k50_df5").unwrap();
+    let q = case.input_f64(SPECIAL_FILE, "q").unwrap();
+    let k = usize::try_from(case.input_i64(SPECIAL_FILE, "k").unwrap()).unwrap();
+    let df = case.input_f64(SPECIAL_FILE, "df").unwrap();
+    let lsf = studentized_range_ln_sf(q, k, df).unwrap();
+    let sf = studentized_range_sf(q, k, df).unwrap();
     assert!((lsf - sf.ln()).abs() < 1e-12);
-    // oracle: R 4.6.1 direct 2D chi-scale quadrature / scipy.stats.studentized_range.logsf(60, 50, 5) = -11.668195232514826
-    assert!((lsf - (-11.668_195_232_514_826)).abs() < 1e-4, "lsf(60, 50, 5) = {lsf}");
+    cf.assert_single("studentized_range_ln_sf_60_k50_df5", lsf);
 
     // Underflowing finite-df tail (q = 1000, k = 50, df = 200 -> sf = 0.0):
     assert_eq!(studentized_range_sf(1000.0, 50, 200.0).unwrap(), 0.0);
@@ -1149,22 +1213,23 @@ fn rv_73_summary_moments_and_correlations_near_1e160_stay_finite_and_compensated
 
 #[test]
 fn s4_notes_halley_log_normal_isf_and_integer_gamma_accuracy() {
-    // Independent 120-dps mpmath deep-tail normal quantiles (`reference/special_and_hypergeom_oracles.py`)
-    // down to q = 1e-305 (no self-oracle roundtrip via curvebook_math::special::erfcx).
-    let norm_isf_cases: &[(f64, f64)] =
-        &[(1e-15, 7.941_345_326_170_997), (1e-50, 14.933_337_534_788_489), (1e-150, 26.122_961_190_593_983), (1e-305, 37.356_346_093_067_1)];
-    for &(q, expected_z) in norm_isf_cases {
-        let z = norm_isf(q).unwrap();
-        assert_rel(z, expected_z, 1e-14, &format!("norm_isf({q:e})"));
-    }
+    let cf = special_oracles();
+    let qs = cf.case("norm_isf_deep_tail").unwrap().input_f64_vec(SPECIAL_FILE, "qs").unwrap();
+    let zs: Vec<f64> = qs.iter().map(|&q| norm_isf(q).unwrap()).collect();
+    cf.assert_single("norm_isf_deep_tail", zs);
 
-    // Exact IEEE-754 integer factorials Gamma(n) = (n - 1)! for n = 22 (21!) and n = 23 (22!),
-    // and <= 1 ULP accuracy all the way up to Gamma(171) = 170!:
-    assert_eq!(gamma(22.0).unwrap(), 51_090_942_171_709_440_000.0_f64);
-    assert_eq!(gamma(23.0).unwrap(), 1_124_000_727_777_607_680_000.0_f64);
-    let g171 = gamma(171.0).unwrap();
-    let expected_170_fact = 7.257_415_615_307_999e306_f64; // round-to-nearest IEEE-754 f64 of 170!
-    assert!((g171 - expected_170_fact).abs() <= 2.0 * f64::EPSILON * expected_170_fact, "g171 = {g171:.17e}");
+    let g_case = cf.case("gamma_integer_factorials").unwrap();
+    let n22 = g_case.input_f64(SPECIAL_FILE, "n22").unwrap();
+    let n23 = g_case.input_f64(SPECIAL_FILE, "n23").unwrap();
+    let n171 = g_case.input_f64(SPECIAL_FILE, "n171").unwrap();
+    cf.assert_case(
+        "gamma_integer_factorials",
+        &[
+            ("gamma_22", ActualValue::from(gamma(n22).unwrap())),
+            ("gamma_23", ActualValue::from(gamma(n23).unwrap())),
+            ("gamma_171", ActualValue::from(gamma(n171).unwrap())),
+        ],
+    );
 }
 
 #[test]

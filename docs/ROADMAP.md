@@ -185,7 +185,7 @@ Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R2
 - [ ] Apply rule 6 throughout. Each PR's migration ledger verifies old assertion → case/assertion id, decoded value bits, comparator, and tolerance.
 
 ### R28.7 Move math, fit, transform, chart and engine oracles to case files
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 10–15 h, one PR per crate
+Owner: open · Status: in progress — slice 1a: test/R28.7-math-suite-oracles · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 10–15 h, one PR per crate
 
 **Files:** `crates/{math,fit,transform}/tests/**`, `crates/{math,fit,transform}/src/**` unit tests with inline oracles, `crates/chart/tests/chart_suite/*`, `crates/chart/src/**` unit tests, `crates/engine/tests/core_suite/*`, `crates/chart/Cargo.toml`.
 

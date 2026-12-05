@@ -1,25 +1,40 @@
-"""Regenerate d1_distribution_tails.rs reference values with mpmath 1.3.0.
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "mpmath==1.4.1",
+# ]
+#
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
+"""Regenerate `crates/math/tests/oracles/distribution_tails.json` with 120-dps mpmath.
 
-Run with an isolated Python environment. The Rust tests use stored binary64
-values. The optional argument sets decimal precision (at least 120 digits).
+Run with:
+    uv run --script crates/math/tests/reference/distribution_tails.py [case_file.json] [dps]
 """
 
+from __future__ import annotations
+
+import pathlib
 import sys
 
 from mpmath import mp
 
-mp.dps = int(sys.argv[1]) if len(sys.argv) > 1 else 120
-if mp.dps < 120:
-    raise ValueError("use at least 120 decimal digits to compute the beta complements")
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
+import oracle_io  # noqa: E402
+
+DEFAULT_CASE_FILE = REPO_ROOT / "crates" / "math" / "tests" / "oracles" / "distribution_tails.json"
 
 
 def beta(a, b, x):
-    # DLMF 8.17.1–2. Swap shapes and endpoints to integrate the upper tail.
+    # DLMF 8.17.1-2. Swap shapes and endpoints to integrate the upper tail.
     return mp.betainc(a, b, 0, x, regularized=True), mp.betainc(b, a, 0, 1 - x, regularized=True)
 
 
 def gamma(a, x):
-    # DLMF 8.2.1–4. Evaluate both integrals directly.
+    # DLMF 8.2.1-4. Evaluate both integrals directly.
     return mp.gammainc(a, 0, x, regularized=True), mp.gammainc(a, x, regularized=True)
 
 
@@ -67,72 +82,114 @@ def chi2_tails(x, df, noncentrality):
     return poisson_mixture(noncentrality, lambda k: gamma(df / 2 + k, x / 2))
 
 
-def show(label, *values):
-    print(label, *(format(float(value), ".17g") for value in values), flush=True)
-
-
-def tails(label, values, include_logs=False):
-    show(label, *values, *((mp.log(tail) for tail in values) if include_logs else ()))
-
-
 def invert(probability, forward, guesses):
     target = mp.mpf(probability)
     return mp.findroot(lambda x: forward(x) / target - 1, tuple(map(mp.mpf, guesses)), tol=mp.mpf("1e-90"))
 
 
-def interval(label, forward, lower_guesses, upper_guesses):
-    # At the lower noncentrality the SF is 0.025; at the upper the CDF is 0.025.
-    show(label, invert("0.025", lambda ncp: forward(ncp, True), lower_guesses),
-         invert("0.025", lambda ncp: forward(ncp, False), upper_guesses))
+def exact_mpf(val: float) -> mp.mpf:
+    # Convert binary64 float to exact mpmath value without decimal rounding drift.
+    return mp.mpf(val)
 
 
-def main():
-    tiny_beta = mp.mpf(2) ** -280
-    for label, a, b, x in [
-        ("beta small shape", mp.mpf("0.25"), 72, tiny_beta),
-        ("beta underflow", 20, mp.mpf("1.25"), mp.mpf(2) ** -60),
-        ("beta before fraction switch", mp.mpf("2.5"), mp.mpf("7.5"), mp.mpf(149) / 512),
-        ("beta after fraction switch", mp.mpf("2.5"), mp.mpf("7.5"), mp.mpf(150) / 512),
-    ]:
-        tails(label, beta(a, b, x), include_logs=True)
-    show("beta lower quantile", invert("0.1", lambda x: beta(mp.mpf("2.5"), mp.mpf("7.5"), x)[0], ("0.05", "0.1")))
-    show("beta upper quantile", invert("0.1", lambda x: beta(mp.mpf("2.5"), mp.mpf("7.5"), x)[1], ("0.35", "0.45")))
-    show("beta tiny quantile complement", mp.exp(invert("1e-20", lambda log_x: beta(mp.mpf("0.25"), 72, mp.exp(log_x))[0], ("-190", "-188"))))
-    for label, a, x in [
-        ("gamma small shape", mp.mpf("0.25"), mp.mpf(2) ** -280),
-        ("gamma underflow", mp.mpf("0.375"), 850),
-        ("gamma before Temme", 4095, 4111),
-        ("gamma at Temme", 4096, 4112),
-    ]:
-        tails(label, gamma(a, x), include_logs=True)
-    show("gamma lower quantile", mp.exp(invert("1e-20", lambda log_x: gamma(mp.mpf("0.25"), mp.exp(log_x))[0], ("-186", "-184"))))
-    show("gamma upper quantile", invert("1e-60", lambda x: gamma(mp.mpf("0.375"), x)[1], ("133", "135")))
+def update_case_file(path: pathlib.Path) -> None:
+    cf = oracle_io.load_case_file(path)
 
-    for label, t, df, delta in [
-        ("t small lower tail", mp.mpf("0.5"), mp.mpf("1.5"), 12),
-        ("t small upper tail", mp.mpf("-0.75"), mp.mpf("7.5"), -11),
-        ("t ordinary", mp.mpf("2.75"), mp.mpf(6), mp.mpf("1.25")),
-    ]:
-        tails(label, tuple(t_tail(t, df, delta, upper) for upper in (False, True)))
-    for label, f, df1, df2, ncp in [
-        ("F tiny lower tail", mp.mpf("0.125"), mp.mpf("1.5"), mp.mpf(40), mp.mpf(100)),
-        ("F large noncentrality", mp.mpf(80), mp.mpf(5), mp.mpf(120), mp.mpf(320)),
-    ]:
-        tails(label, f_tails(f, df1, df2, ncp))
-    for label, x, df, ncp in [
-        ("chi-square small df", mp.mpf(3), mp.mpf("0.75"), mp.mpf(120)),
-        ("chi-square tiny upper tail", mp.mpf(720), mp.mpf(8), mp.mpf(320)),
-        ("chi-square ordinary", mp.mpf(48), mp.mpf(8), mp.mpf(40)),
-    ]:
-        tails(label, chi2_tails(x, df, ncp))
+    # beta_tails
+    for cid in ["beta_small_shape", "beta_underflow", "beta_before_fraction_switch", "beta_after_fraction_switch"]:
+        inp = oracle_io.get_inputs(cf, cid)
+        lo, hi = beta(exact_mpf(inp["a"]), exact_mpf(inp["b"]), exact_mpf(inp["x"]))
+        oracle_io.set_expected_many(
+            cf,
+            cid,
+            {
+                "lower": float(lo),
+                "upper": float(hi),
+                "ln_lower": float(mp.log(lo)),
+                "ln_upper": float(mp.log(hi)),
+            },
+        )
 
-    t, df = mp.mpf("2.75"), mp.mpf(6)
-    interval("t 95% interval", lambda ncp, upper: t_tail(t, df, ncp, upper),
-             ("0.1", "0.5"), ("5", "6"))
-    f, df1, df2 = map(mp.mpf, (80, 5, 120))
-    interval("F 95% interval", lambda ncp, upper: f_tails(f, df1, df2, ncp)[upper], ("285", "300"), ("510", "525"))
-    x, df = map(mp.mpf, (48, 8))
-    interval("chi-square 95% interval", lambda ncp, upper: chi2_tails(x, df, ncp)[upper], ("17", "23"), ("67", "75"))
+    # beta_quantiles
+    inp = oracle_io.get_inputs(cf, "beta_tiny_quantile_complement")
+    a_v, b_v, q_v = exact_mpf(inp["a"]), exact_mpf(inp["b"]), mp.mpf(str(inp["q"]))
+    y_comp = mp.exp(invert(q_v, lambda log_y: beta(b_v, a_v, mp.exp(log_y))[0], ("-190", "-188")))
+    oracle_io.set_expected_many(cf, "beta_tiny_quantile_complement", {"x": float(1 - y_comp), "y": float(y_comp)})
+
+    # gamma_tails
+    for cid in ["gamma_small_shape", "gamma_underflow", "gamma_before_temme", "gamma_at_temme"]:
+        inp = oracle_io.get_inputs(cf, cid)
+        lo, hi = gamma(exact_mpf(inp["a"]), exact_mpf(inp["x"]))
+        oracle_io.set_expected_many(
+            cf,
+            cid,
+            {
+                "lower": float(lo),
+                "upper": float(hi),
+                "ln_lower": float(mp.log(lo)),
+                "ln_upper": float(mp.log(hi)),
+            },
+        )
+
+    # gamma_quantiles
+    inp = oracle_io.get_inputs(cf, "gamma_lower_quantile")
+    a_v, p_v = exact_mpf(inp["a"]), mp.mpf(str(inp["p"]))
+    x_q = mp.exp(invert(p_v, lambda log_x: gamma(a_v, mp.exp(log_x))[0], ("-186", "-184")))
+    oracle_io.set_expected(cf, "gamma_lower_quantile", float(x_q))
+
+    # nct_tails
+    for cid in ["nct_small_lower_tail", "nct_small_upper_tail", "nct_ordinary"]:
+        inp = oracle_io.get_inputs(cf, cid)
+        t_v, df_v, delta_v = exact_mpf(inp["t"]), exact_mpf(inp["df"]), exact_mpf(inp["delta"])
+        lo = t_tail(t_v, df_v, delta_v, False)
+        hi = t_tail(t_v, df_v, delta_v, True)
+        oracle_io.set_expected_many(cf, cid, {"lower": float(lo), "upper": float(hi)})
+
+    # ncf_tails
+    for cid in ["ncf_tiny_lower_tail", "ncf_large_noncentrality"]:
+        inp = oracle_io.get_inputs(cf, cid)
+        lo, hi = f_tails(exact_mpf(inp["f"]), exact_mpf(inp["df1"]), exact_mpf(inp["df2"]), exact_mpf(inp["lambda"]))
+        oracle_io.set_expected_many(cf, cid, {"lower": float(lo), "upper": float(hi)})
+
+    # ncchi2_tails
+    for cid in ["ncchi2_small_df", "ncchi2_tiny_upper_tail", "ncchi2_ordinary"]:
+        inp = oracle_io.get_inputs(cf, cid)
+        lo, hi = chi2_tails(exact_mpf(inp["x"]), exact_mpf(inp["df"]), exact_mpf(inp["lambda"]))
+        oracle_io.set_expected_many(cf, cid, {"lower": float(lo), "upper": float(hi)})
+
+    # noncentral_intervals (95% => alpha/2 = 0.025)
+    inp = oracle_io.get_inputs(cf, "noncentral_t_ci_95")
+    t_v, df_v = exact_mpf(inp["t"]), exact_mpf(inp["df"])
+    alpha2 = (1 - mp.mpf(str(inp["confidence_pct"])) / 100) / 2
+    lo = invert(alpha2, lambda ncp: t_tail(t_v, df_v, ncp, True), ("0.1", "0.5"))
+    hi = invert(alpha2, lambda ncp: t_tail(t_v, df_v, ncp, False), ("5", "6"))
+    oracle_io.set_expected_many(cf, "noncentral_t_ci_95", {"lower": float(lo), "upper": float(hi)})
+
+    inp = oracle_io.get_inputs(cf, "noncentral_f_ci_95")
+    f_v, df1_v, df2_v = exact_mpf(inp["f"]), exact_mpf(inp["df1"]), exact_mpf(inp["df2"])
+    alpha2 = (1 - mp.mpf(str(inp["confidence_pct"])) / 100) / 2
+    lo = invert(alpha2, lambda ncp: f_tails(f_v, df1_v, df2_v, ncp)[1], ("285", "300"))
+    hi = invert(alpha2, lambda ncp: f_tails(f_v, df1_v, df2_v, ncp)[0], ("510", "525"))
+    oracle_io.set_expected_many(cf, "noncentral_f_ci_95", {"lower": float(lo), "upper": float(hi)})
+
+    inp = oracle_io.get_inputs(cf, "noncentral_chi2_ci_95")
+    x_v, df_v = exact_mpf(inp["x"]), exact_mpf(inp["df"])
+    alpha2 = (1 - mp.mpf(str(inp["confidence_pct"])) / 100) / 2
+    lo = invert(alpha2, lambda ncp: chi2_tails(x_v, df_v, ncp)[1], ("17", "23"))
+    hi = invert(alpha2, lambda ncp: chi2_tails(x_v, df_v, ncp)[0], ("67", "75"))
+    oracle_io.set_expected_many(cf, "noncentral_chi2_ci_95", {"lower": float(lo), "upper": float(hi)})
+
+    oracle_io.record_versions(cf, packages=("mpmath",))
+    oracle_io.save_case_file(path, cf)
+
+
+def main() -> None:
+    case_path = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CASE_FILE
+    dps = int(sys.argv[2]) if len(sys.argv) > 2 else 120
+    if dps < 120:
+        raise ValueError("use at least 120 decimal digits to compute the beta complements")
+    mp.dps = dps
+    update_case_file(case_path)
 
 
 if __name__ == "__main__":
