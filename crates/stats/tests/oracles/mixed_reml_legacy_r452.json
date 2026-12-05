@@ -1,0 +1,4567 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy unscripted R 4.5.2 values preserved bit-for-bit under Rule 6; pending R28.8 regeneration under R 4.6.1.",
+  "cases": [
+    {
+      "id": "unstructured_rm_balanced_c10_t4",
+      "kind": "tool",
+      "source": "R 4.5.2 nlme::gls(corSymm + varIdent, method=\"REML\") + exact Hotelling T^2 identity on balanced C=10, t=4 heteroscedastic correlated RM table (2026-11-16)",
+      "inputs": {
+        "rows": [
+          [
+            7.8619,
+            9.5358,
+            12.6828,
+            18.6416
+          ],
+          [
+            9.609,
+            15.6633,
+            15.1899,
+            19.2729
+          ],
+          [
+            9.9696,
+            10.9532,
+            12.262,
+            12.5323
+          ],
+          [
+            8.0537,
+            10.1767,
+            13.6374,
+            20.0171
+          ],
+          [
+            10.1693,
+            12.4881,
+            14.9148,
+            15.2261
+          ],
+          [
+            9.727,
+            11.356,
+            16.126,
+            12.6722
+          ],
+          [
+            8.651,
+            9.8738,
+            16.7219,
+            21.2478
+          ],
+          [
+            10.039,
+            10.2092,
+            15.1012,
+            15.8994
+          ],
+          [
+            9.8063,
+            10.9133,
+            14.3235,
+            9.7072
+          ],
+          [
+            10.5437,
+            11.8846,
+            11.0903,
+            9.0893
+          ]
+        ]
+      },
+      "settings": {
+        "covariance": "unstructured",
+        "contrasts": "sum"
+      },
+      "assertions": [
+        {
+          "name": "reml_log_lik",
+          "expected": -39.35164826067499,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "f_kr",
+          "expected": 17.066630776420915,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "nu_sat",
+          "expected": 9.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "nu_kr",
+          "expected": 7.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.00133746,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "covariance_matrix",
+          "expected": [
+            [
+              0.852117699295783,
+              0.750320129673608,
+              -0.160870213620055,
+              -2.961804531457644
+            ],
+            [
+              0.750320129673608,
+              3.184719126485574,
+              0.312370613381618,
+              -0.416194933179488
+            ],
+            [
+              -0.160870213620055,
+              0.312370613381618,
+              3.15910764810108,
+              3.4016724590159
+            ],
+            [
+              -2.961804531457644,
+              -0.416194933179488,
+              3.4016724590159,
+              18.798828346752792
+            ]
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0005,
+            "rel_tol": 0.0005
+          }
+        }
+      ]
+    },
+    {
+      "id": "unstructured_rm_missing_c12_t4",
+      "kind": "tool",
+      "source": "R 4.5.2 nlme::gls + KR97 on C=12, t=4 unbalanced RM with 7 missing cells (2026-11-16)",
+      "inputs": {
+        "grid": [
+          [
+            6.371,
+            6.651,
+            null,
+            9.574
+          ],
+          [
+            4.435,
+            null,
+            9.777,
+            7.115
+          ],
+          [
+            5.363,
+            7.627,
+            10.596,
+            2.325
+          ],
+          [
+            5.633,
+            9.024,
+            8.21,
+            null
+          ],
+          [
+            null,
+            7.437,
+            12.021,
+            11.144
+          ],
+          [
+            4.894,
+            3.42,
+            6.838,
+            7.632
+          ],
+          [
+            6.512,
+            5.2,
+            9.971,
+            null
+          ],
+          [
+            4.905,
+            9.395,
+            14.174,
+            9.209
+          ],
+          [
+            7.018,
+            null,
+            13.745,
+            6.576
+          ],
+          [
+            4.937,
+            4.772,
+            7.882,
+            10.215
+          ],
+          [
+            6.305,
+            8.417,
+            null,
+            7.816
+          ],
+          [
+            7.287,
+            11.38,
+            9.445,
+            11.357
+          ]
+        ]
+      },
+      "settings": {
+        "covariance": "unstructured",
+        "contrasts": "sum"
+      },
+      "assertions": [
+        {
+          "name": "reml_log_lik",
+          "expected": -46.16243677386348,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0005,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "f_kr",
+          "expected": 11.86817729544734,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "nu_sat",
+          "expected": 9.50308882948267,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "nu_kr",
+          "expected": 7.80987439431224,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.00277942867,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 5e-06,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "covariance_matrix",
+          "expected": [
+            [
+              0.895309019836032,
+              1.317487304435461,
+              0.494551791633832,
+              0.555686169360805
+            ],
+            [
+              1.317487304435461,
+              6.536437810748605,
+              3.156703276207105,
+              0.411170708095448
+            ],
+            [
+              0.494551791633832,
+              3.156703276207105,
+              5.628159129062982,
+              -0.481384394718286
+            ],
+            [
+              0.555686169360805,
+              0.411170708095448,
+              -0.481384394718286,
+              7.089771301295769
+            ]
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "correlation_matrix",
+          "expected": [
+            [
+              1.0,
+              0.544614741152458,
+              0.220314010160736,
+              0.220560122675057
+            ],
+            [
+              0.544614741152458,
+              1.0,
+              0.52045119516855,
+              0.060399798253551
+            ],
+            [
+              0.220314010160736,
+              0.52045119516855,
+              1.0,
+              -0.076206621856629
+            ],
+            [
+              0.220560122675057,
+              0.060399798253551,
+              -0.076206621856629,
+              1.0
+            ]
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.001
+          }
+        }
+      ]
+    },
+    {
+      "id": "unstructured_rm_split_plot_2x4",
+      "kind": "tool",
+      "source": "R 4.5.2 nlme::gls + KR97 on 2-row x 4-col split-plot GroupedTable (10 subjects/arm, ColumnFactorMatched, 7 missing cells)",
+      "inputs": {
+        "grid": [
+          [
+            [
+              10.171,
+              13.426,
+              null,
+              17.12
+            ],
+            [
+              10.884,
+              15.643,
+              16.751,
+              20.484
+            ]
+          ],
+          [
+            [
+              10.07,
+              null,
+              14.463,
+              15.59
+            ],
+            [
+              10.855,
+              14.308,
+              15.984,
+              21.195
+            ]
+          ],
+          [
+            [
+              9.71,
+              12.086,
+              12.644,
+              12.735
+            ],
+            [
+              10.598,
+              null,
+              17.078,
+              17.842
+            ]
+          ],
+          [
+            [
+              9.309,
+              12.388,
+              13.784,
+              16.505
+            ],
+            [
+              10.892,
+              14.09,
+              17.046,
+              21.43
+            ]
+          ],
+          [
+            [
+              9.709,
+              10.177,
+              16.678,
+              17.488
+            ],
+            [
+              null,
+              15.533,
+              19.722,
+              23.565
+            ]
+          ],
+          [
+            [
+              9.403,
+              13.275,
+              13.249,
+              16.85
+            ],
+            [
+              null,
+              15.501,
+              20.713,
+              24.633
+            ]
+          ],
+          [
+            [
+              10.6,
+              12.199,
+              15.613,
+              15.496
+            ],
+            [
+              8.493,
+              13.399,
+              17.897,
+              22.537
+            ]
+          ],
+          [
+            [
+              7.567,
+              7.726,
+              10.38,
+              12.727
+            ],
+            [
+              10.5,
+              null,
+              17.632,
+              22.337
+            ]
+          ],
+          [
+            [
+              9.685,
+              11.566,
+              13.797,
+              18.048
+            ],
+            [
+              9.104,
+              13.709,
+              19.417,
+              26.14
+            ]
+          ],
+          [
+            [
+              10.399,
+              12.358,
+              null,
+              14.74
+            ],
+            [
+              10.717,
+              15.023,
+              17.997,
+              22.298
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "repeated_measures": "column_factor_matched",
+        "covariance": "unstructured"
+      },
+      "assertions": [
+        {
+          "name": "reml_log_lik",
+          "expected": -58.85528237489184,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0005,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "group_f",
+          "expected": 49.40263199271819,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "group_sat_df",
+          "expected": 17.94672478641687,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "group_kr_df",
+          "expected": 17.94672478641687,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "group_p",
+          "expected": 1.4953654e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "timepoint_f",
+          "expected": 110.19879657460378,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.02,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "timepoint_sat_df",
+          "expected": 16.94232576538555,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "timepoint_kr_df",
+          "expected": 14.80571084422221,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "timepoint_p",
+          "expected": 2.363291e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 0.005
+          }
+        },
+        {
+          "name": "interaction_f",
+          "expected": 11.14272692347796,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "interaction_kr_df",
+          "expected": 14.8057108442222,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "interaction_p",
+          "expected": 0.00043908,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 2e-06,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "sigma_0_0",
+          "expected": 0.762368282347766,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "sigma_2_3",
+          "expected": 2.360240039452824,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "sigma_3_3",
+          "expected": 4.347783375225633,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        }
+      ]
+    },
+    {
+      "id": "unstructured_rm_both_matched_2x3",
+      "kind": "tool",
+      "source": "R 4.5.2 nlme::gls + KR97 on BothFactorsMatched 2x3 GroupedTable (14 subjects, full 6x6 unstructured covariance, 9 missing observations)",
+      "inputs": {
+        "grid": [
+          [
+            [
+              7.034,
+              11.573,
+              14.216
+            ],
+            [
+              null,
+              16.038,
+              19.509
+            ]
+          ],
+          [
+            [
+              8.222,
+              10.99,
+              null
+            ],
+            [
+              8.423,
+              12.663,
+              17.032
+            ]
+          ],
+          [
+            [
+              8.868,
+              10.872,
+              15.615
+            ],
+            [
+              8.718,
+              null,
+              19.966
+            ]
+          ],
+          [
+            [
+              6.123,
+              9.059,
+              12.362
+            ],
+            [
+              6.961,
+              11.742,
+              17.05
+            ]
+          ],
+          [
+            [
+              null,
+              10.251,
+              12.603
+            ],
+            [
+              7.597,
+              14.295,
+              22.086
+            ]
+          ],
+          [
+            [
+              8.405,
+              13.86,
+              14.557
+            ],
+            [
+              null,
+              17.447,
+              20.801
+            ]
+          ],
+          [
+            [
+              7.54,
+              10.918,
+              11.508
+            ],
+            [
+              7.745,
+              13.331,
+              14.999
+            ]
+          ],
+          [
+            [
+              7.563,
+              10.242,
+              11.894
+            ],
+            [
+              7.775,
+              12.527,
+              null
+            ]
+          ],
+          [
+            [
+              7.548,
+              10.29,
+              10.397
+            ],
+            [
+              6.201,
+              12.83,
+              16.79
+            ]
+          ],
+          [
+            [
+              7.288,
+              11.15,
+              12.04
+            ],
+            [
+              7.811,
+              null,
+              18.316
+            ]
+          ],
+          [
+            [
+              7.618,
+              10.046,
+              13.116
+            ],
+            [
+              7.533,
+              12.023,
+              16.636
+            ]
+          ],
+          [
+            [
+              7.201,
+              9.008,
+              12.377
+            ],
+            [
+              null,
+              15.046,
+              17.786
+            ]
+          ],
+          [
+            [
+              7.379,
+              11.322,
+              16.306
+            ],
+            [
+              9.373,
+              16.168,
+              18.091
+            ]
+          ],
+          [
+            [
+              8.052,
+              9.9,
+              null
+            ],
+            [
+              8.792,
+              14.031,
+              18.186
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "repeated_measures": "both_factors_matched",
+        "covariance": "unstructured"
+      },
+      "assertions": [
+        {
+          "name": "reml_log_lik",
+          "expected": -43.64503866782617,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "drug_f",
+          "expected": 140.5001518045728,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "drug_kr_df",
+          "expected": 12.71984970250815,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "dose_f",
+          "expected": 304.8846691755601,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.1,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "dose_kr_df",
+          "expected": 11.71177948191491,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "interaction_f",
+          "expected": 32.33466136238135,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.02,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "interaction_kr_df",
+          "expected": 11.54566080670391,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "sigma_0_0",
+          "expected": 0.461167598399404,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "sigma_2_2",
+          "expected": 3.188556142887321,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "sigma_5_5",
+          "expected": 3.694711204546756,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.002
+          }
+        }
+      ]
+    },
+    {
+      "id": "unstructured_rm_more_tp_than_complete_subjects",
+      "kind": "tool",
+      "source": "R 4.5.2 nlme::gls + KR97 on t=5 timepoints, C=16 subjects, n_complete=2",
+      "inputs": {
+        "c_ids": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          2,
+          2,
+          2,
+          2,
+          3,
+          3,
+          3,
+          3,
+          4,
+          4,
+          4,
+          4,
+          5,
+          5,
+          5,
+          6,
+          6,
+          6,
+          6,
+          7,
+          7,
+          7,
+          7,
+          8,
+          8,
+          8,
+          8,
+          9,
+          9,
+          9,
+          10,
+          10,
+          10,
+          10,
+          11,
+          11,
+          11,
+          11,
+          12,
+          12,
+          12,
+          12,
+          13,
+          13,
+          13,
+          13,
+          14,
+          14,
+          14,
+          14,
+          15,
+          15,
+          15,
+          15
+        ],
+        "t_ids": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          0,
+          1,
+          2,
+          3,
+          4,
+          0,
+          1,
+          3,
+          4,
+          0,
+          1,
+          2,
+          3,
+          1,
+          2,
+          3,
+          4,
+          0,
+          2,
+          4,
+          0,
+          1,
+          2,
+          4,
+          0,
+          2,
+          3,
+          4,
+          1,
+          2,
+          3,
+          4,
+          0,
+          1,
+          3,
+          0,
+          2,
+          3,
+          4,
+          0,
+          1,
+          2,
+          4,
+          1,
+          2,
+          3,
+          4,
+          0,
+          1,
+          3,
+          4,
+          0,
+          1,
+          2,
+          3,
+          0,
+          2,
+          3,
+          4
+        ],
+        "y": [
+          4.343,
+          7.112,
+          11.236,
+          10.456,
+          11.194,
+          3.721,
+          5.336,
+          7.002,
+          11.903,
+          8.136,
+          4.358,
+          6.824,
+          13.722,
+          8.761,
+          3.721,
+          6.381,
+          7.39,
+          7.676,
+          4.461,
+          10.848,
+          14.129,
+          9.778,
+          4.435,
+          8.51,
+          7.391,
+          4.142,
+          5.278,
+          7.917,
+          10.043,
+          4.776,
+          10.112,
+          11.985,
+          6.869,
+          7.376,
+          9.112,
+          9.749,
+          4.37,
+          3.735,
+          6.313,
+          10.582,
+          3.787,
+          7.217,
+          4.269,
+          3.025,
+          4.038,
+          5.991,
+          7.833,
+          9.571,
+          3.947,
+          8.908,
+          7.655,
+          6.862,
+          3.976,
+          5.448,
+          10.134,
+          8.867,
+          5.618,
+          7.355,
+          8.705,
+          11.262,
+          4.681,
+          8.368,
+          7.946,
+          7.466
+        ]
+      },
+      "settings": {
+        "covariance": "unstructured",
+        "t_levels": 5
+      },
+      "assertions": [
+        {
+          "name": "reml_log_lik",
+          "expected": -49.98145323961799,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "f_kr",
+          "expected": 43.75510027310559,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "nu_sat",
+          "expected": 12.86629019838755,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.02,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "nu_kr",
+          "expected": 10.21656349792979,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.02,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 2.172863e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 5e-07,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "sigma_0_0",
+          "expected": 0.327669587909473,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "sigma_3_3",
+          "expected": 6.925672713847423,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.02,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "sigma_4_4",
+          "expected": 5.034863470110342,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.02,
+            "rel_tol": 0.002
+          }
+        }
+      ]
+    },
+    {
+      "id": "reml_1ri_unbalanced_kr_sat",
+      "kind": "tool",
+      "source": "R 4.5.2 + Kenward & Roger (1997) / Fai & Cornelius (1996) on unbalanced 1-RI design (18 obs, 7 clusters)",
+      "inputs": {
+        "c_id": [
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          2,
+          2,
+          3,
+          4,
+          4,
+          4,
+          4,
+          5,
+          5,
+          5,
+          6,
+          6
+        ],
+        "grp": [
+          0,
+          0,
+          0,
+          1,
+          1,
+          2,
+          1,
+          2,
+          0,
+          1,
+          1,
+          2,
+          2,
+          0,
+          2,
+          2,
+          0,
+          1
+        ],
+        "x_cov": [
+          -1.2,
+          0.3,
+          1.1,
+          -0.8,
+          0.5,
+          1.4,
+          -0.4,
+          0.9,
+          0.0,
+          -1.1,
+          0.2,
+          0.8,
+          -0.3,
+          1.3,
+          -0.7,
+          0.4,
+          -0.9,
+          0.6
+        ],
+        "y": [
+          10.5,
+          11.2,
+          12.1,
+          8.3,
+          9.6,
+          13.8,
+          12.9,
+          16.4,
+          7.1,
+          10.2,
+          11.5,
+          14.9,
+          13.2,
+          15.1,
+          14.8,
+          16.2,
+          9.0,
+          10.4
+        ]
+      },
+      "settings": {
+        "contrasts": "sum"
+      },
+      "assertions": [
+        {
+          "name": "sigma2_random",
+          "expected": 5.62266710600942,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "sigma2_error",
+          "expected": 0.156760539128263,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "grp_f_kr",
+          "expected": 46.5161679436307,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "grp_nu_sat",
+          "expected": 8.12772201225974,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "grp_nu_kr",
+          "expected": 8.12793413219578,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "grp_p_kr",
+          "expected": 3.54678561542203e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "xcov_f_kr",
+          "expected": 69.9530463539349,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "xcov_nu_sat",
+          "expected": 8.12572092931966,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "xcov_nu_kr",
+          "expected": 8.12572092931966,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "xcov_p_kr",
+          "expected": 2.88547014405955e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 0.001
+          }
+        }
+      ]
+    },
+    {
+      "id": "reml_1ri_boundary_tau_zero",
+      "kind": "tool",
+      "source": "R 4.5.2 + KR97 on 5 balanced clusters x 4 obs with boundary tau_hat == 0",
+      "inputs": {
+        "c_id": [
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          2,
+          2,
+          2,
+          2,
+          3,
+          3,
+          3,
+          3,
+          4,
+          4,
+          4,
+          4
+        ],
+        "x_b": [
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0
+        ]
+      },
+      "settings": {
+        "boundary": "tau_zero"
+      },
+      "assertions": [
+        {
+          "name": "sigma2_error",
+          "expected": 0.278222222222222,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "f_kr",
+          "expected": 284.671725239617,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "nu_sat",
+          "expected": 14.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "nu_kr",
+          "expected": 14.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "rm_two_way_reml_4_stratum_missing",
+      "kind": "tool",
+      "source": "R 4.5.2 + KR97 on 8-subject 2x3 missing-cell RM design with 4 random strata (44/48 obs)",
+      "inputs": {
+        "rows": [
+          [
+            0,
+            0,
+            0,
+            12.4
+          ],
+          [
+            1,
+            0,
+            0,
+            8.1
+          ],
+          [
+            2,
+            0,
+            0,
+            11.0
+          ],
+          [
+            3,
+            0,
+            0,
+            13.5
+          ],
+          [
+            4,
+            0,
+            0,
+            7.7
+          ],
+          [
+            5,
+            0,
+            0,
+            11.5
+          ],
+          [
+            6,
+            0,
+            0,
+            9.1
+          ],
+          [
+            7,
+            0,
+            0,
+            7.5
+          ],
+          [
+            0,
+            0,
+            1,
+            14.2
+          ],
+          [
+            1,
+            0,
+            1,
+            10.0
+          ],
+          [
+            2,
+            0,
+            1,
+            13.4
+          ],
+          [
+            4,
+            0,
+            1,
+            10.2
+          ],
+          [
+            5,
+            0,
+            1,
+            12.8
+          ],
+          [
+            6,
+            0,
+            1,
+            11.5
+          ],
+          [
+            7,
+            0,
+            1,
+            9.5
+          ],
+          [
+            0,
+            0,
+            2,
+            17.1
+          ],
+          [
+            1,
+            0,
+            2,
+            14.2
+          ],
+          [
+            2,
+            0,
+            2,
+            15.9
+          ],
+          [
+            3,
+            0,
+            2,
+            18.5
+          ],
+          [
+            4,
+            0,
+            2,
+            12.6
+          ],
+          [
+            5,
+            0,
+            2,
+            16.5
+          ],
+          [
+            6,
+            0,
+            2,
+            14.1
+          ],
+          [
+            7,
+            0,
+            2,
+            13.1
+          ],
+          [
+            0,
+            1,
+            0,
+            16.8
+          ],
+          [
+            1,
+            1,
+            0,
+            12.7
+          ],
+          [
+            2,
+            1,
+            0,
+            15.7
+          ],
+          [
+            4,
+            1,
+            0,
+            12.6
+          ],
+          [
+            5,
+            1,
+            0,
+            15.4
+          ],
+          [
+            6,
+            1,
+            0,
+            14.0
+          ],
+          [
+            7,
+            1,
+            0,
+            11.4
+          ],
+          [
+            0,
+            1,
+            1,
+            20.2
+          ],
+          [
+            1,
+            1,
+            1,
+            16.0
+          ],
+          [
+            2,
+            1,
+            1,
+            18.6
+          ],
+          [
+            3,
+            1,
+            1,
+            20.3
+          ],
+          [
+            4,
+            1,
+            1,
+            15.8
+          ],
+          [
+            5,
+            1,
+            1,
+            18.5
+          ],
+          [
+            7,
+            1,
+            1,
+            14.8
+          ],
+          [
+            1,
+            1,
+            2,
+            21.3
+          ],
+          [
+            2,
+            1,
+            2,
+            23.1
+          ],
+          [
+            3,
+            1,
+            2,
+            26.0
+          ],
+          [
+            4,
+            1,
+            2,
+            20.2
+          ],
+          [
+            5,
+            1,
+            2,
+            23.8
+          ],
+          [
+            6,
+            1,
+            2,
+            21.6
+          ],
+          [
+            7,
+            1,
+            2,
+            20.2
+          ]
+        ]
+      },
+      "settings": {
+        "repeated_measures": "both_factors_matched",
+        "fit_reml_on_missing": true
+      },
+      "assertions": [
+        {
+          "name": "sigma2_subject",
+          "expected": 4.46488494151292,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "sigma2_subject_timepoint",
+          "expected": 0.088333824264694,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "sigma2_subject_treatment",
+          "expected": 0.008785904276616,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.1
+          }
+        },
+        {
+          "name": "sigma2_residual",
+          "expected": 0.047890562833143,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.02
+          }
+        },
+        {
+          "name": "reml_log_lik",
+          "expected": -4.69244402725686,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "timepoint_f",
+          "expected": 761.232872969742,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.5,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "timepoint_sat_df",
+          "expected": 13.8360065619391,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "timepoint_kr_df",
+          "expected": 13.8359651880956,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "timepoint_p",
+          "expected": 7.07122288272439e-15,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-16,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "treatment_f",
+          "expected": 4698.46849124158,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 2.0,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "treatment_sat_df",
+          "expected": 6.60599943370359,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "treatment_kr_df",
+          "expected": 6.60599943370359,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "treatment_p",
+          "expected": 1.13136078021114e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "interaction_f",
+          "expected": 150.392411809038,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.5,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "interaction_sat_df",
+          "expected": 11.969170905415,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "interaction_kr_df",
+          "expected": 11.9723591398267,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "interaction_p",
+          "expected": 3.29168745248249e-09,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 0.01
+          }
+        }
+      ]
+    },
+    {
+      "id": "multi_vc_reml_4_stratum_boundary",
+      "kind": "tool",
+      "source": "R 4.5.2 + KR97 on 4-stratum multi-VC REML with sigma^2_{S x row} on zero boundary",
+      "inputs": {
+        "design": "rm_two_way_reml_4_stratum_missing_pattern"
+      },
+      "settings": {
+        "boundary": "s_row_zero"
+      },
+      "assertions": [
+        {
+          "name": "sigma2_error",
+          "expected": 0.02284297370787,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "sigma2_s",
+          "expected": 2.24487938548074,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "sigma2_sc",
+          "expected": 0.231217150640683,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "row_f",
+          "expected": 4526.51285433238,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 2.0,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "row_sat_df",
+          "expected": 12.7059985008266,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "row_kr_df",
+          "expected": 12.7012387822798,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "col_f",
+          "expected": 189.377731822396,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.2,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "col_kr_df",
+          "expected": 6.99250173580526,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        }
+      ]
+    },
+    {
+      "id": "nested_posthoc_balanced_tukey",
+      "kind": "tool",
+      "source": "R 4.5.2 + Sokal & Rohlf / Montgomery hierarchical group-mean variance on balanced 3x4x5 nested table",
+      "inputs": {
+        "groups": [
+          [
+            [
+              10.1,
+              10.3,
+              9.8,
+              10.0,
+              10.2
+            ],
+            [
+              14.2,
+              14.5,
+              13.9,
+              14.1,
+              14.3
+            ],
+            [
+              8.4,
+              8.6,
+              8.1,
+              8.5,
+              8.3
+            ],
+            [
+              19.1,
+              19.3,
+              18.8,
+              19.0,
+              19.2
+            ]
+          ],
+          [
+            [
+              15.2,
+              15.5,
+              14.9,
+              15.1,
+              15.4
+            ],
+            [
+              18.1,
+              18.4,
+              17.9,
+              18.2,
+              18.0
+            ],
+            [
+              12.3,
+              12.6,
+              12.1,
+              12.4,
+              12.2
+            ],
+            [
+              21.4,
+              21.7,
+              21.1,
+              21.5,
+              21.3
+            ]
+          ],
+          [
+            [
+              22.1,
+              22.4,
+              21.8,
+              22.0,
+              22.3
+            ],
+            [
+              26.2,
+              26.5,
+              25.9,
+              26.1,
+              26.4
+            ],
+            [
+              19.5,
+              19.8,
+              19.2,
+              19.6,
+              19.4
+            ],
+            [
+              31.0,
+              31.3,
+              30.8,
+              31.1,
+              31.2
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "multiplicity": "tukey_hsd"
+      },
+      "assertions": [
+        {
+          "name": "p_tukey",
+          "expected": [
+            0.494566037034,
+            0.013762765366,
+            0.08520664085
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "nested_posthoc_unbalanced_tukey",
+      "kind": "tool",
+      "source": "R 4.5.2 REML GLS + Kenward-Roger (1997) Phi_A / df stats::ptukey on unbalanced nested table (AUD-05-20)",
+      "inputs": {
+        "groups": [
+          [
+            [
+              10.1,
+              10.3,
+              9.8
+            ],
+            [
+              14.2,
+              14.5,
+              13.9,
+              14.1
+            ],
+            [
+              8.4,
+              8.6
+            ],
+            [
+              19.1,
+              19.3,
+              18.8,
+              19.0,
+              19.2
+            ]
+          ],
+          [
+            [
+              15.2,
+              15.5,
+              14.9,
+              15.1
+            ],
+            [
+              18.1,
+              18.4,
+              17.9
+            ],
+            [
+              12.3,
+              12.6,
+              12.1
+            ]
+          ],
+          [
+            [
+              22.1,
+              22.4
+            ],
+            [
+              26.2,
+              26.5,
+              25.9,
+              26.1
+            ],
+            [
+              19.5,
+              19.8,
+              19.2
+            ],
+            [
+              31.0,
+              31.3,
+              30.8
+            ],
+            [
+              24.0,
+              24.2,
+              23.9,
+              24.1
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "multiplicity": "tukey_hsd"
+      },
+      "assertions": [
+        {
+          "name": "p_tukey",
+          "expected": [
+            0.768597853075,
+            0.006581384112,
+            0.033357239531
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "rm_two_way_3x4_sphericity",
+      "kind": "tool",
+      "source": "R 4.5.2 orthonormal Kronecker Helmert projections on 3x4 fully-repeated RM design (S=12)",
+      "inputs": {
+        "n_subjects": 12,
+        "n_rows": 3,
+        "n_cols": 4
+      },
+      "settings": {
+        "repeated_measures": "both_factors_matched"
+      },
+      "assertions": [
+        {
+          "name": "row_mauchly_w",
+          "expected": 0.410845482232,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "row_mauchly_chi2",
+          "expected": 8.895380908137,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "row_mauchly_p",
+          "expected": 0.011705570328,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "row_gg_eps",
+          "expected": 0.629265429396,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "row_hf_eps",
+          "expected": 0.672504840676,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "col_mauchly_w",
+          "expected": 0.220062075685,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "col_mauchly_chi2",
+          "expected": 14.717943432755,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "col_mauchly_p",
+          "expected": 0.011638021258,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "col_gg_eps",
+          "expected": 0.552162025698,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "col_hf_eps",
+          "expected": 0.637798336994,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "int_mauchly_w",
+          "expected": 0.026622102074,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "int_mauchly_chi2",
+          "expected": 31.82834075005,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "int_mauchly_p",
+          "expected": 0.045162131088,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "int_gg_eps",
+          "expected": 0.381003852402,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "int_hf_eps",
+          "expected": 0.48642691519,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "f_stats",
+          "expected": [
+            244.422081059023,
+            219.189088171964,
+            29.19651807957
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "p_uncorrected",
+          "expected": [
+            9.45097703156e-16,
+            7.40358637869e-22,
+            8.593372416268e-17
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-18,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_gg",
+          "expected": [
+            1.199411974597e-10,
+            5.599359733449e-13,
+            1.243774472722e-07
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_hf",
+          "expected": [
+            3.034372645866e-11,
+            1.110872861822e-14,
+            3.32538804764e-09
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_gg_int_scaled",
+          "expected": 1.243774472722e-07,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "split_plot_2x4_sphericity",
+      "kind": "tool",
+      "source": "R 4.5.2 pooled within-group covariance (df_e = N - g = 18) per Huynh & Feldt (1976) and Lecoutre (1991)",
+      "inputs": {
+        "g0": [
+          [
+            10.0,
+            12.0,
+            15.0,
+            21.0
+          ],
+          [
+            11.0,
+            13.0,
+            14.0,
+            24.0
+          ],
+          [
+            9.0,
+            11.0,
+            16.0,
+            18.0
+          ],
+          [
+            12.0,
+            14.0,
+            15.0,
+            26.0
+          ],
+          [
+            10.0,
+            11.0,
+            13.0,
+            19.0
+          ],
+          [
+            13.0,
+            15.0,
+            17.0,
+            22.0
+          ],
+          [
+            11.0,
+            12.0,
+            14.0,
+            25.0
+          ],
+          [
+            10.0,
+            13.0,
+            16.0,
+            20.0
+          ],
+          [
+            12.0,
+            13.0,
+            15.0,
+            23.0
+          ],
+          [
+            9.0,
+            12.0,
+            14.0,
+            21.0
+          ]
+        ],
+        "g1": [
+          [
+            14.0,
+            17.0,
+            21.0,
+            30.0
+          ],
+          [
+            15.0,
+            18.0,
+            22.0,
+            28.0
+          ],
+          [
+            13.0,
+            16.0,
+            20.0,
+            33.0
+          ],
+          [
+            16.0,
+            19.0,
+            23.0,
+            29.0
+          ],
+          [
+            14.0,
+            17.0,
+            22.0,
+            35.0
+          ],
+          [
+            17.0,
+            20.0,
+            24.0,
+            31.0
+          ],
+          [
+            15.0,
+            18.0,
+            21.0,
+            34.0
+          ],
+          [
+            14.0,
+            16.0,
+            20.0,
+            29.0
+          ],
+          [
+            16.0,
+            18.0,
+            23.0,
+            32.0
+          ],
+          [
+            13.0,
+            17.0,
+            21.0,
+            30.0
+          ]
+        ]
+      },
+      "settings": {
+        "repeated_measures": "column_factor_matched"
+      },
+      "assertions": [
+        {
+          "name": "mauchly_w",
+          "expected": 0.0690436473188602,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "mauchly_chi2",
+          "expected": 44.6987743202679,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "mauchly_p",
+          "expected": 1.67053718809064e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "gg_eps",
+          "expected": 0.432056764941532,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "hf_eps",
+          "expected": 0.4515378808540866,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "group_p_unc",
+          "expected": 4.197706552045e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "time_p_unc",
+          "expected": 4.00580558244e-36,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-37,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "time_p_gg",
+          "expected": 7.25283074946e-17,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-18,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "time_p_hf",
+          "expected": 1.576705607801e-17,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-18,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "int_p_unc",
+          "expected": 1.10953776905e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "int_p_gg",
+          "expected": 0.0005764717000559,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "int_p_hf",
+          "expected": 0.0004637097027772,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "anova_effect_sizes_steiger_multiway",
+      "kind": "tool",
+      "source": "R 4.5.2 (2025-10-31) stats::pf(5.0, 2, 24, ncp=...) + uniroot (stats_extended_oracles.R, 2026-11-27)",
+      "inputs": {
+        "ss_effect": 25.0,
+        "ss_error": 60.0,
+        "ss_total": 150.0,
+        "df1": 2.0,
+        "df2": 24.0
+      },
+      "settings": {
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "n30_omega_sq",
+          "expected": 0.131147540984,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "n30_partial_eta_sq_ci_lo",
+          "expected": 0.011009339575,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 5e-05
+          }
+        },
+        {
+          "name": "n30_partial_eta_sq_ci_hi",
+          "expected": 0.471085751655,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 5e-05
+          }
+        },
+        {
+          "name": "n30_cohens_f_ci_lo",
+          "expected": 0.105507792985,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 5e-05
+          }
+        },
+        {
+          "name": "n30_cohens_f_ci_hi",
+          "expected": 0.943750839916,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 5e-05
+          }
+        },
+        {
+          "name": "n36_omega_sq",
+          "expected": 0.131147540984,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "n36_partial_eta_sq_ci_lo",
+          "expected": 0.009191314697,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 5e-05
+          }
+        },
+        {
+          "name": "n36_partial_eta_sq_ci_hi",
+          "expected": 0.426020128451,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 5e-05
+          }
+        },
+        {
+          "name": "n36_cohens_f_ci_lo",
+          "expected": 0.096314997017,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 5e-05
+          }
+        },
+        {
+          "name": "n36_cohens_f_ci_hi",
+          "expected": 0.861522706144,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 5e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "kw_epsilon_squared_ties",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::kruskal.test H / (N - 1) (Tomczak & Tomczak 2014, Eq. 5)",
+      "inputs": {
+        "groups": [
+          [
+            12.1,
+            14.3,
+            14.3,
+            15.0,
+            16.2
+          ],
+          [
+            18.5,
+            19.0,
+            19.0,
+            21.4,
+            22.0
+          ],
+          [
+            15.0,
+            16.8,
+            17.2,
+            18.5,
+            20.1
+          ]
+        ]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "epsilon_squared",
+          "expected": 0.7327338129496429,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "factorial_2x3_missing_cell_type3_type1",
+      "kind": "tool",
+      "source": "R 4.5.2 drop1(lm(y ~ A * B)) and anova(lm(y ~ A * B)) on 2x3 with missing cell (1, 2)",
+      "inputs": {
+        "a": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "b": [
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          2,
+          2,
+          2,
+          2,
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1
+        ],
+        "y": [
+          10.0,
+          11.0,
+          12.0,
+          13.0,
+          14.0,
+          16.0,
+          15.0,
+          17.0,
+          20.0,
+          21.0,
+          22.0,
+          23.0,
+          18.0,
+          19.0,
+          20.0,
+          21.0,
+          25.0,
+          27.0,
+          26.0,
+          28.0
+        ]
+      },
+      "settings": {
+        "max_interaction_order": 2
+      },
+      "assertions": [
+        {
+          "name": "t3_b_ss",
+          "expected": 121.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "t3_b_f",
+          "expected": 72.6,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "t3_b_p",
+          "expected": 3.92829895168558e-07,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "t3_ab_ss",
+          "expected": 9.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "t3_ab_f",
+          "expected": 5.4,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "t3_ab_p",
+          "expected": 0.034594159085416,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "t1_a_ss",
+          "expected": 224.133333333333,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "t1_a_f",
+          "expected": 134.48,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "t1_b_ss",
+          "expected": 291.666666666667,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "t1_b_f",
+          "expected": 87.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "t1_ab_ss",
+          "expected": 9.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        }
+      ]
+    },
+    {
+      "id": "issue_73_unbalanced_split_plot_3x4",
+      "kind": "tool",
+      "source": "R 4.5.2 multivariate Type III lm(Y ~ G) with contr.sum & orthonormal Helmert contrasts on G=3 n=[4,6,5] x W=4",
+      "inputs": {
+        "g0": [
+          [
+            10.2,
+            12.8,
+            16.5,
+            22.1
+          ],
+          [
+            11.4,
+            13.5,
+            15.9,
+            25.0
+          ],
+          [
+            9.1,
+            11.2,
+            17.4,
+            19.3
+          ],
+          [
+            12.7,
+            14.9,
+            16.2,
+            26.4
+          ]
+        ],
+        "g1": [
+          [
+            14.1,
+            17.5,
+            22.0,
+            31.2
+          ],
+          [
+            15.3,
+            18.2,
+            23.1,
+            29.4
+          ],
+          [
+            13.0,
+            16.1,
+            20.8,
+            34.5
+          ],
+          [
+            16.4,
+            19.3,
+            24.0,
+            30.1
+          ],
+          [
+            14.6,
+            17.8,
+            22.5,
+            35.8
+          ],
+          [
+            17.2,
+            20.4,
+            24.9,
+            32.0
+          ]
+        ],
+        "g2": [
+          [
+            18.5,
+            20.1,
+            22.4,
+            26.8
+          ],
+          [
+            19.2,
+            21.3,
+            23.0,
+            27.5
+          ],
+          [
+            17.6,
+            19.4,
+            21.8,
+            25.2
+          ],
+          [
+            20.1,
+            22.0,
+            24.5,
+            29.1
+          ],
+          [
+            18.9,
+            20.8,
+            22.9,
+            26.4
+          ]
+        ]
+      },
+      "settings": {
+        "ss_type": "type_iii",
+        "repeated_measures": "column_factor_matched"
+      },
+      "assertions": [
+        {
+          "name": "ss_g",
+          "expected": 467.7485,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "f_g",
+          "expected": 45.047407070532,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "p_g",
+          "expected": 2.636728291682e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "ss_w",
+          "expected": 1295.917022522523,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "f_w",
+          "expected": 228.532722698769,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "p_w_unc",
+          "expected": 1.748189210414e-23,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-25,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_w_gg",
+          "expected": 6.39055404265e-11,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_w_hf",
+          "expected": 1.907593573645e-11,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "ss_gw",
+          "expected": 128.2515,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "f_gw",
+          "expected": 11.308464961803,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "p_gw_unc",
+          "expected": 4.480470539554e-07,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_gw_gg",
+          "expected": 0.0006216876351287,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_gw_hf",
+          "expected": 0.0004572593004597,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "ss_err",
+          "expected": 68.047166666667,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "df_err",
+          "expected": 36.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "ms_err",
+          "expected": 1.890199074074,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "mauchly_w",
+          "expected": 0.00878232898,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "mauchly_chi2",
+          "expected": 50.769868546983,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "mauchly_p",
+          "expected": 9.640333157903e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "gg_eps",
+          "expected": 0.414128339749,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "hf_eps",
+          "expected": 0.438480254082,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "add_ss_w",
+          "expected": 1399.813833333333,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "add_ss_err",
+          "expected": 196.298666666667,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "add_df_err",
+          "expected": 42.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "add_f_w",
+          "expected": 99.834573507037,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "mc_g1_g2_diff",
+          "expected": -6.179166666667,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "mc_g1_g2_se",
+          "expected": 0.735395026436,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "mc_g1_g2_df",
+          "expected": 12.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "mc_t1_t4_diff",
+          "expected": -12.518888888889,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "mc_t1_t4_se",
+          "expected": 0.508947227639,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "mc_t1_t4_df",
+          "expected": 36.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "mc_t1_t4_g1_diff",
+          "expected": -12.35,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "mc_t1_t4_g1_se",
+          "expected": 0.972162299741,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "mc_t1_t4_g1_df",
+          "expected": 36.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "mc_g1_g2_t1_diff",
+          "expected": -4.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "mc_g1_g2_t1_se",
+          "expected": 1.063716623709,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "mc_g1_g2_t1_df",
+          "expected": 37.583823880433,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        }
+      ]
+    },
+    {
+      "id": "issue_73_negative_icc_split_plot",
+      "kind": "tool",
+      "source": "R 4.5.2 exact split-plot Type III GLM on negative-ICC unequal group sizes n=[6,4], W=2",
+      "inputs": {
+        "g0": [
+          [
+            30.0,
+            70.2
+          ],
+          [
+            69.8,
+            30.1
+          ],
+          [
+            25.2,
+            74.9
+          ],
+          [
+            75.1,
+            24.8
+          ],
+          [
+            40.0,
+            60.1
+          ],
+          [
+            60.2,
+            39.9
+          ]
+        ],
+        "g1": [
+          [
+            20.1,
+            84.9
+          ],
+          [
+            85.0,
+            20.2
+          ],
+          [
+            15.0,
+            90.1
+          ],
+          [
+            90.2,
+            14.9
+          ]
+        ]
+      },
+      "settings": {
+        "repeated_measures": "column_factor_matched"
+      },
+      "assertions": [
+        {
+          "name": "f_g",
+          "expected": 5154.189473683564,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "p_g",
+          "expected": 1.578162255336e-12,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "f_w",
+          "expected": 6.686036e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "ms_err_within",
+          "expected": 1794.7853125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_way_rm_missing_cell_cs_un_kr_sat",
+      "kind": "tool",
+      "source": "R 4.5.2 nlme::lme + nlme::gls + KR97/FC96 on 8 subjects x 4 conditions with 4 missing cells",
+      "inputs": {
+        "c1": [
+          10.2,
+          12.5,
+          9.1,
+          14.8,
+          11.0,
+          null,
+          13.1,
+          10.7
+        ],
+        "c2": [
+          13.1,
+          null,
+          12.5,
+          17.6,
+          15.3,
+          16.3,
+          16.5,
+          13.7
+        ],
+        "c3": [
+          17.8,
+          20.4,
+          null,
+          22.7,
+          19.3,
+          21.1,
+          19.9,
+          18.6
+        ],
+        "c4": [
+          23.3,
+          23.4,
+          21.4,
+          null,
+          23.0,
+          26.8,
+          25.1,
+          22.6
+        ]
+      },
+      "settings": {
+        "multiplicity": "bonferroni"
+      },
+      "assertions": [
+        {
+          "name": "cs_full_log_lik",
+          "expected": -38.31589521586,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "cs_sigma2_subject",
+          "expected": 3.3004602,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "cs_sigma2_residual",
+          "expected": 0.3244613,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "cs_kr_f",
+          "expected": 581.752888868,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "cs_kr_df2",
+          "expected": 17.0538372158,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "cs_kr_p",
+          "expected": 2.28511817684e-17,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-18,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "cs_sat_f",
+          "expected": 582.490167364,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "cs_sat_df2",
+          "expected": 17.0538372158,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "cs_sat_p",
+          "expected": 2.26082095121e-17,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-18,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "c1_c2_diff",
+          "expected": -3.152531750124,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "c1_c2_se_kr",
+          "expected": 0.311941300358,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "c1_c2_se_sat",
+          "expected": 0.311743820256,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "un_full_log_lik",
+          "expected": -34.15279843613,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "un_kr_f",
+          "expected": 812.949026884,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 5.0,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "un_kr_df2",
+          "expected": 4.29082123031,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.02
+          }
+        },
+        {
+          "name": "un_kr_p",
+          "expected": 2.35702610916e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.1
+          }
+        },
+        {
+          "name": "un_sat_f",
+          "expected": 1501.17458851,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 10.0,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "un_sat_df2",
+          "expected": 6.16646633075,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.02
+          }
+        },
+        {
+          "name": "un_sat_p",
+          "expected": 3.26400196256e-09,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 0.2
+          }
+        }
+      ]
+    },
+    {
+      "id": "two_way_rm_missing_cell_kr_sat",
+      "kind": "tool",
+      "source": "R 4.5.2 multi-VC REML + KR97/FC96 on missing-cell 2x3 BothFactorsMatched",
+      "inputs": {
+        "grid": [
+          [
+            [
+              9.9659,
+              14.0083,
+              13.8722
+            ],
+            [
+              10.4537,
+              16.3022,
+              null
+            ]
+          ],
+          [
+            [
+              8.8173,
+              11.3453,
+              13.1113
+            ],
+            [
+              12.6787,
+              17.458,
+              20.5969
+            ]
+          ],
+          [
+            [
+              12.343,
+              null,
+              16.2707
+            ],
+            [
+              15.2863,
+              18.8319,
+              22.0324
+            ]
+          ],
+          [
+            [
+              11.4375,
+              12.0762,
+              14.6184
+            ],
+            [
+              13.967,
+              16.1428,
+              19.4481
+            ]
+          ],
+          [
+            [
+              8.0685,
+              11.0429,
+              12.0059
+            ],
+            [
+              null,
+              15.3861,
+              17.7235
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "repeated_measures": "both_factors_matched"
+      },
+      "assertions": [
+        {
+          "name": "full_log_lik",
+          "expected": -36.7028261055,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "kr_r_f",
+          "expected": 46.7002290281,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "kr_r_df",
+          "expected": 3.9861692495,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "kr_c_f",
+          "expected": 67.6618825358,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "kr_c_df",
+          "expected": 7.9799507628,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "kr_rc_f",
+          "expected": 80.706295074,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "kr_rc_df",
+          "expected": 5.2012080681,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "sat_r_f",
+          "expected": 46.7126465493,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "sat_c_f",
+          "expected": 67.7609293255,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "sat_rc_f",
+          "expected": 82.5905024088,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "sat_rc_p",
+          "expected": 0.0001146173,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.005
+          }
+        }
+      ]
+    },
+    {
+      "id": "three_way_rm_balanced_aov_reml",
+      "kind": "tool",
+      "source": "R 4.5.2 aov(y ~ A * B * C + Error(Sf / (A * B * C))) on balanced 2x2x3 BothFactorsMatched",
+      "inputs": {
+        "design": "balanced_2x2x3_s5"
+      },
+      "settings": {
+        "three_way": true,
+        "repeated_measures": "both_factors_matched",
+        "df_method": "kenward_roger"
+      },
+      "assertions": [
+        {
+          "name": "a_f",
+          "expected": 142.8,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "b_f",
+          "expected": 13.39,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.2,
+            "rel_tol": 0.02
+          }
+        },
+        {
+          "name": "c_f",
+          "expected": 53.68,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.5,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "ab_f",
+          "expected": 27.34,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.3,
+            "rel_tol": 0.015
+          }
+        },
+        {
+          "name": "ac_f",
+          "expected": 37.49,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.4,
+            "rel_tol": 0.015
+          }
+        },
+        {
+          "name": "bc_f",
+          "expected": 1.58,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.03
+          }
+        },
+        {
+          "name": "abc_f",
+          "expected": 8.169,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.15,
+            "rel_tol": 0.02
+          }
+        },
+        {
+          "name": "a_kr_df",
+          "expected": 4.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.02
+          }
+        },
+        {
+          "name": "abc_kr_df",
+          "expected": 8.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.1,
+            "rel_tol": 0.02
+          }
+        }
+      ]
+    },
+    {
+      "id": "three_way_rm_bm_missing_kr_sat",
+      "kind": "tool",
+      "source": "R 4.5.2 multi-VC REML + KR97/FC96 on missing-cell 2x2x3 BothFactorsMatched",
+      "inputs": {
+        "design": "missing_2x2x3_bm_s5"
+      },
+      "settings": {
+        "three_way": true,
+        "repeated_measures": "both_factors_matched"
+      },
+      "assertions": [
+        {
+          "name": "full_log_lik",
+          "expected": -103.3970918386,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "kr_a_f",
+          "expected": 117.5876438369,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.5,
+            "rel_tol": 0.005
+          }
+        },
+        {
+          "name": "kr_abc_f",
+          "expected": 5.4308494306,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.1,
+            "rel_tol": 0.02
+          }
+        },
+        {
+          "name": "kr_abc_df",
+          "expected": 6.838687054,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.1,
+            "rel_tol": 0.02
+          }
+        },
+        {
+          "name": "sat_a_f",
+          "expected": 117.9494349513,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.5,
+            "rel_tol": 0.005
+          }
+        },
+        {
+          "name": "sat_abc_f",
+          "expected": 5.8708747206,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.1,
+            "rel_tol": 0.02
+          }
+        }
+      ]
+    },
+    {
+      "id": "three_way_rm_row_matched_missing_kr_sat",
+      "kind": "tool",
+      "source": "R 4.5.2 nlme::lme 1-RI + KR97/FC96 on missing-cell 2x2x3 RowFactorMatched",
+      "inputs": {
+        "design": "missing_2x2x3_row_s4"
+      },
+      "settings": {
+        "three_way": true,
+        "repeated_measures": "row_factor_matched"
+      },
+      "assertions": [
+        {
+          "name": "full_log_lik",
+          "expected": -77.55212882138,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "sigma2_subject",
+          "expected": 6.0490665,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "sigma2_residual",
+          "expected": 0.4583388,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "kr_c_f",
+          "expected": 443.0479226808,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "kr_c_df",
+          "expected": 22.0403460948,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "kr_abc_f",
+          "expected": 5.9691815797,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "sat_c_f",
+          "expected": 443.3506548175,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.05,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "sat_abc_f",
+          "expected": 5.9730290668,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.0005
+          }
+        }
+      ]
+    },
+    {
+      "id": "three_way_rm_col_matched_missing_kr_sat",
+      "kind": "tool",
+      "source": "R 4.5.2 4-stratum REML + KR97/FC96 on missing-cell 2x2x3 ColumnFactorMatched",
+      "inputs": {
+        "design": "missing_2x2x3_col_s4"
+      },
+      "settings": {
+        "three_way": true,
+        "repeated_measures": "column_factor_matched"
+      },
+      "assertions": [
+        {
+          "name": "full_log_lik",
+          "expected": -74.4529935424,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "kr_a_f",
+          "expected": 229.2957838104,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.5,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "kr_ab_df",
+          "expected": 7.761397416,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.02,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "kr_abc_f",
+          "expected": 4.3548473086,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.02,
+            "rel_tol": 0.003
+          }
+        },
+        {
+          "name": "sat_a_f",
+          "expected": 230.3464253309,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.5,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "sat_abc_f",
+          "expected": 4.4531851504,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.02,
+            "rel_tol": 0.003
+          }
+        }
+      ]
+    },
+    {
+      "id": "nested_2group_unbalanced_kr_sat",
+      "kind": "tool",
+      "source": "R 4.5.2 nlme::lme + KR97/FC96 on unbalanced 2-group nested t-test",
+      "inputs": {
+        "groups": [
+          [
+            [
+              10.1,
+              10.5,
+              9.8
+            ],
+            [
+              13.2,
+              13.6,
+              12.9,
+              13.4
+            ],
+            [
+              8.6,
+              8.9
+            ],
+            [
+              15.0,
+              15.3,
+              14.8,
+              15.1,
+              14.9
+            ]
+          ],
+          [
+            [
+              17.2,
+              17.5,
+              16.9,
+              17.4
+            ],
+            [
+              20.1,
+              20.4
+            ],
+            [
+              16.0,
+              16.3,
+              15.8
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "two_group_t_test": true
+      },
+      "assertions": [
+        {
+          "name": "variance_subclusters",
+          "expected": 6.78280422,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "variance_error",
+          "expected": 0.06805699,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "f_kr",
+          "expected": 9.2060367236187,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "f_sat",
+          "expected": 9.206048042097,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_kr",
+          "expected": 0.0289388183474,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_sat",
+          "expected": 0.0289387566113,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "nu_kr",
+          "expected": 5.0006786515848,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "nu_sat",
+          "expected": 5.0006786515848,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "nested_3group_unbalanced_kr_sat",
+      "kind": "tool",
+      "source": "R 4.5.2 nlme::lme + KR97/FC96 on unbalanced 3-group nested 1-way ANOVA",
+      "inputs": {
+        "groups": [
+          [
+            [
+              10.1,
+              10.3,
+              9.8
+            ],
+            [
+              14.2,
+              14.5,
+              13.9,
+              14.1
+            ],
+            [
+              8.4,
+              8.6
+            ],
+            [
+              19.1,
+              19.3,
+              18.8,
+              19.0,
+              19.2
+            ]
+          ],
+          [
+            [
+              15.2,
+              15.5,
+              14.9,
+              15.1
+            ],
+            [
+              18.1,
+              18.4,
+              17.9
+            ],
+            [
+              12.3,
+              12.6,
+              12.1
+            ]
+          ],
+          [
+            [
+              22.1,
+              22.4
+            ],
+            [
+              26.2,
+              26.5,
+              25.9,
+              26.1
+            ],
+            [
+              19.5,
+              19.8,
+              19.2
+            ],
+            [
+              31.0,
+              31.3,
+              30.8
+            ],
+            [
+              24.0,
+              24.2,
+              23.9,
+              24.1
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "two_group_t_test": false
+      },
+      "assertions": [
+        {
+          "name": "variance_subclusters",
+          "expected": 17.72877749,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "variance_error",
+          "expected": 0.05400613,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "f_kr",
+          "expected": 9.61562134636193,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "f_sat",
+          "expected": 9.61562183489168,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "nu_kr",
+          "expected": 8.99976655790131,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "nu_sat",
+          "expected": 8.99976656245409,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_kr",
+          "expected": 0.00583216406251,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.001
+          }
+        }
+      ]
+    },
+    {
+      "id": "unbalanced_2x2_games_howell_welch_df_singleton",
+      "kind": "exact",
+      "source": "Satterthwaite (1946) exact Welch-Satterthwaite df = (2w)^2 / (2 w^2 / 8) = 16.0 == df_resid (verified in R 4.5.2)",
+      "inputs": {
+        "cell_0_0": [
+          8.0,
+          9.0,
+          10.0,
+          11.0,
+          12.0,
+          9.0,
+          10.0,
+          11.0,
+          10.0
+        ],
+        "cell_0_1": [
+          30.0
+        ],
+        "cell_1_0": [
+          10.0
+        ],
+        "cell_1_1": [
+          28.0,
+          29.0,
+          30.0,
+          31.0,
+          32.0,
+          29.0,
+          30.0,
+          31.0,
+          30.0
+        ]
+      },
+      "settings": {
+        "ss_type": "type_iii",
+        "multiplicity": "games_howell"
+      },
+      "assertions": [
+        {
+          "name": "gh_welch_df",
+          "expected": 16.0,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        }
+      ]
+    }
+  ]
+}

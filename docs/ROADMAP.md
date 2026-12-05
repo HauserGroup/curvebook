@@ -168,7 +168,7 @@ Produces the worklist for `R28.6`–`R28.10`. The inventory lives in the PR desc
 - [x] List every public `D1` routine in `crates/{math,stats,fit,transform}` that has **zero evidence** or **only `regression` evidence**, as input to `R28.6`, `R28.7`, `R28.10`, and the closeout check in `R28.12`.
 
 ### R28.6 Move stats oracles to case files
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 12–18 h, one PR per group of test modules
+Owner: open · Status: in progress — slice 1: test/R28.6-stats-mixed-reml-oracles · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 12–18 h, one PR per group of test modules
 
 **Files:** `crates/stats/tests/core_suite/*`, `crates/stats/src/**` unit tests with inline oracles, `crates/stats/tests/reference/*`, `crates/stats/tests/oracles/*` (new).
 

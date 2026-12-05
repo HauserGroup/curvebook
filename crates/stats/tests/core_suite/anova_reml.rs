@@ -11,17 +11,23 @@ use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_stats::StatsError;
 use curvebook_stats::anova::{
     FactorialObservations, RmSphericityCorrection, UnstructuredFallbackReason, compute_anova_effect_sizes, compute_anova_effect_sizes_for_n,
-    fit_factorial_anova, fit_multi_vc_reml, fit_random_intercept_reml, fit_rm_two_way_anova, fit_rm_two_way_anova_with_sphericity,
-    fit_rm_two_way_split_plot_anova, fit_unstructured_rm_reml, kruskal_wallis_test, nested_one_way_anova_with_df_method, run_factorial_anova,
-    run_nested_analysis, variance_homogeneity_tests,
+    fit_ar1_rm_reml_with_df_method, fit_factorial_anova, fit_multi_vc_reml, fit_random_intercept_reml, fit_rm_two_way_anova,
+    fit_rm_two_way_anova_with_sphericity, fit_rm_two_way_split_plot_anova, fit_unstructured_rm_reml, kruskal_wallis_test,
+    nested_one_way_anova_with_df_method, run_factorial_anova, run_nested_analysis, variance_homogeneity_tests,
 };
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::CaseFile;
+use std::sync::LazyLock;
 
-fn assert_scalars(res: &curvebook_doc::ResultSheet, checks: &[(&str, f64, f64, f64)], label: &str) {
-    for &(k, exp, atol, rtol) in checks {
-        assert_approx_eq(scalar(res, k), exp, atol, rtol, &format!("{label} {k}"));
-    }
-}
+static LEGACY_R452: LazyLock<CaseFile> = LazyLock::new(|| {
+    CaseFile::from_json_str("crates/stats/tests/oracles/mixed_reml_legacy_r452.json", include_str!("../oracles/mixed_reml_legacy_r452.json"))
+        .expect("valid mixed_reml_legacy_r452.json")
+});
+
+static MIXED_REML_AND_ANOVA: LazyLock<CaseFile> = LazyLock::new(|| {
+    CaseFile::from_json_str("crates/stats/tests/oracles/mixed_reml_and_anova.json", include_str!("../oracles/mixed_reml_and_anova.json"))
+        .expect("valid mixed_reml_and_anova.json")
+});
 
 fn grouped_from_opt_2x<const C: usize>(
     id: &str,
@@ -126,25 +132,17 @@ fn r34_oracle_1_balanced_rm_matches_nlme_gls_and_exact_hotelling_t2_with_scale_i
 
     assert!(fit.converged);
     assert_eq!(fit.fallback_reason, None);
-    assert_approx_eq(fit.reml_log_lik, -39.351_648_260_674_99, 1e-4, 1e-4, "Oracle1 logLik");
-
-    // Exact analytical Hotelling T^2 equivalence: F = 17.066630776420915, df1 = 3, df2 = C - t + 1 = 7.
-    assert_approx_eq(fit.fixed_terms[0].f_statistic.unwrap(), 17.066_630_776_420_915, 1e-5, 1e-6, "Oracle1 Hotelling F_KR");
-    assert_approx_eq(fit.satterthwaite_df[0], 9.0, 1e-5, 1e-5, "Oracle1 nu_Sat");
-    assert_approx_eq(fit.kenward_roger_df[0], 7.0, 1e-5, 1e-5, "Oracle1 Hotelling nu_KR");
-    assert_approx_eq(fit.fixed_terms[0].p_value.unwrap(), 0.001_337_46, 1e-6, 1e-4, "Oracle1 p");
-
-    let exp_sigma: [[f64; 4]; 4] = [
-        [0.852_117_699_295_783, 0.750_320_129_673_608, -0.160_870_213_620_055, -2.961_804_531_457_644],
-        [0.750_320_129_673_608, 3.184_719_126_485_574, 0.312_370_613_381_618, -0.416_194_933_179_488],
-        [-0.160_870_213_620_055, 0.312_370_613_381_618, 3.159_107_648_101_08, 3.401_672_459_015_9],
-        [-2.961_804_531_457_644, -0.416_194_933_179_488, 3.401_672_459_015_9, 18.798_828_346_752_792],
-    ];
-    for i in 0..4 {
-        for j in 0..4 {
-            assert_approx_eq(fit.covariance_matrix[i][j], exp_sigma[i][j], 5e-4, 5e-4, &format!("Oracle1 Sigma[{i},{j}]"));
-        }
-    }
+    LEGACY_R452.assert_case(
+        "unstructured_rm_balanced_c10_t4",
+        &[
+            ("reml_log_lik", fit.reml_log_lik.into()),
+            ("f_kr", fit.fixed_terms[0].f_statistic.unwrap().into()),
+            ("nu_sat", fit.satterthwaite_df[0].into()),
+            ("nu_kr", fit.kenward_roger_df[0].into()),
+            ("p_value", fit.fixed_terms[0].p_value.unwrap().into()),
+            ("covariance_matrix", fit.covariance_matrix.clone().into()),
+        ],
+    );
 
     // Scale + shift invariance: y -> 1e5 * y + 250 must leave F*, df, p, and correlations invariant,
     // and scale Sigma by 1e10.
@@ -189,30 +187,18 @@ fn r34_oracle_2_missing_cell_heteroscedastic_rm_matches_nlme_gls_and_dominates_c
 
     let fit = fit_unstructured_rm_reml(&x, &y, &c_ids, &t_ids, &labels, &[("Time", 1, 3)]).unwrap();
     assert!(fit.converged && fit.fallback_reason.is_none());
-    assert_approx_eq(fit.reml_log_lik, -46.162_436_773_863_48, 5e-4, 1e-4, "Oracle2 logLik");
-    assert_approx_eq(fit.fixed_terms[0].f_statistic.unwrap(), 11.868_177_295_447_34, 1e-3, 1e-4, "Oracle2 F_KR");
-    assert_approx_eq(fit.satterthwaite_df[0], 9.503_088_829_482_67, 1e-3, 1e-4, "Oracle2 nu_Sat");
-    assert_approx_eq(fit.kenward_roger_df[0], 7.809_874_394_312_24, 1e-3, 1e-4, "Oracle2 nu_KR");
-    assert_approx_eq(fit.fixed_terms[0].p_value.unwrap(), 0.002_779_428_67, 5e-6, 1e-3, "Oracle2 p");
-
-    let exp_sigma: [[f64; 4]; 4] = [
-        [0.895_309_019_836_032, 1.317_487_304_435_461, 0.494_551_791_633_832, 0.555_686_169_360_805],
-        [1.317_487_304_435_461, 6.536_437_810_748_605, 3.156_703_276_207_105, 0.411_170_708_095_448],
-        [0.494_551_791_633_832, 3.156_703_276_207_105, 5.628_159_129_062_982, -0.481_384_394_718_286],
-        [0.555_686_169_360_805, 0.411_170_708_095_448, -0.481_384_394_718_286, 7.089_771_301_295_769],
-    ];
-    let exp_corr: [[f64; 4]; 4] = [
-        [1.0, 0.544_614_741_152_458, 0.220_314_010_160_736, 0.220_560_122_675_057],
-        [0.544_614_741_152_458, 1.0, 0.520_451_195_168_550, 0.060_399_798_253_551],
-        [0.220_314_010_160_736, 0.520_451_195_168_550, 1.0, -0.076_206_621_856_629],
-        [0.220_560_122_675_057, 0.060_399_798_253_551, -0.076_206_621_856_629, 1.0],
-    ];
-    for i in 0..4 {
-        for j in 0..4 {
-            assert_approx_eq(fit.covariance_matrix[i][j], exp_sigma[i][j], 2e-3, 1e-3, &format!("Oracle2 Sigma[{i},{j}]"));
-            assert_approx_eq(fit.correlation_matrix[i][j], exp_corr[i][j], 2e-3, 1e-3, &format!("Oracle2 Corr[{i},{j}]"));
-        }
-    }
+    LEGACY_R452.assert_case(
+        "unstructured_rm_missing_c12_t4",
+        &[
+            ("reml_log_lik", fit.reml_log_lik.into()),
+            ("f_kr", fit.fixed_terms[0].f_statistic.unwrap().into()),
+            ("nu_sat", fit.satterthwaite_df[0].into()),
+            ("nu_kr", fit.kenward_roger_df[0].into()),
+            ("p_value", fit.fixed_terms[0].p_value.unwrap().into()),
+            ("covariance_matrix", fit.covariance_matrix.clone().into()),
+            ("correlation_matrix", fit.correlation_matrix.clone().into()),
+        ],
+    );
     // Nested-model dominance: unstructured REML log-likelihood strictly beats CompoundSymmetry.
     let cs = fit_random_intercept_reml(&x, &y, &c_ids, &[("Time", 1, 3)]).unwrap();
     assert!(fit.reml_log_lik > cs.reml_log_lik, "unstructured REML logLik ({}) must exceed CS logLik ({})", fit.reml_log_lik, cs.reml_log_lik);
@@ -243,33 +229,32 @@ fn r34_oracle_3_split_plot_column_matched_grouped_table_matches_nlme_gls() {
         }),
     )
     .unwrap();
-    assert_scalars(
-        &res,
-        &[
-            ("REML log-likelihood", -58.855_282_374_891_84, 5e-4, 1e-4),
-            ("Group: F", 49.402_631_992_718_19, 1e-2, 1e-4),
-            ("Group: Satterthwaite df", 17.946_724_786_416_87, 1e-2, 5e-4),
-            ("Group: Kenward-Roger df", 17.946_724_786_416_87, 1e-2, 5e-4),
-            ("Group: P", 1.495_365_4e-6, 1e-7, 2e-3),
-            ("Timepoint: F", 110.198_796_574_603_78, 2e-2, 1e-4),
-            ("Timepoint: Satterthwaite df", 16.942_325_765_385_55, 1e-2, 5e-4),
-            ("Timepoint: Kenward-Roger df", 14.805_710_844_222_21, 1e-2, 5e-4),
-            ("Timepoint: P", 2.363_291e-10, 1e-11, 5e-3),
-            ("Group × Timepoint: F", 11.142_726_923_477_96, 5e-3, 2e-4),
-            ("Group × Timepoint: Kenward-Roger df", 14.805_710_844_222_2, 1e-2, 5e-4),
-            ("Group × Timepoint: P", 0.000_439_08, 2e-6, 2e-3),
-        ],
-        "SplitPlot",
-    );
     let cov_tab = tab_by_id(&res, "unstructured-reml-covariance");
     let corr_tab = tab_by_id(&res, "unstructured-reml-correlation");
     assert_eq!(cov_tab.kind, ResultTabKind::CovarianceMatrix);
     assert_eq!(corr_tab.kind, ResultTabKind::CovarianceMatrix);
     let cov_grid = extract_cov_grid(cov_tab);
     assert_eq!(cov_grid.len(), 4);
-    assert_approx_eq(cov_grid[0][0], 0.762_368_282_347_766, 2e-3, 1e-3, "SplitPlot Sigma[0,0]");
-    assert_approx_eq(cov_grid[2][3], 2.360_240_039_452_824, 2e-3, 1e-3, "SplitPlot Sigma[2,3]");
-    assert_approx_eq(cov_grid[3][3], 4.347_783_375_225_633, 5e-3, 1e-3, "SplitPlot Sigma[3,3]");
+    LEGACY_R452.assert_case(
+        "unstructured_rm_split_plot_2x4",
+        &[
+            ("reml_log_lik", scalar(&res, "REML log-likelihood").into()),
+            ("group_f", scalar(&res, "Group: F").into()),
+            ("group_sat_df", scalar(&res, "Group: Satterthwaite df").into()),
+            ("group_kr_df", scalar(&res, "Group: Kenward-Roger df").into()),
+            ("group_p", scalar(&res, "Group: P").into()),
+            ("timepoint_f", scalar(&res, "Timepoint: F").into()),
+            ("timepoint_sat_df", scalar(&res, "Timepoint: Satterthwaite df").into()),
+            ("timepoint_kr_df", scalar(&res, "Timepoint: Kenward-Roger df").into()),
+            ("timepoint_p", scalar(&res, "Timepoint: P").into()),
+            ("interaction_f", scalar(&res, "Group × Timepoint: F").into()),
+            ("interaction_kr_df", scalar(&res, "Group × Timepoint: Kenward-Roger df").into()),
+            ("interaction_p", scalar(&res, "Group × Timepoint: P").into()),
+            ("sigma_0_0", cov_grid[0][0].into()),
+            ("sigma_2_3", cov_grid[2][3].into()),
+            ("sigma_3_3", cov_grid[3][3].into()),
+        ],
+    );
 }
 #[test]
 fn r34_oracle_4_both_factors_matched_2x3_6x6_unstructured_matches_nlme_gls() {
@@ -301,25 +286,24 @@ fn r34_oracle_4_both_factors_matched_2x3_6x6_unstructured_matches_nlme_gls() {
         }),
     )
     .unwrap();
-    assert_scalars(
-        &res,
-        &[
-            ("REML log-likelihood", -43.645_038_667_826_17, 1e-3, 1e-4),
-            ("Drug: F", 140.500_151_804_572_8, 5e-2, 5e-4),
-            ("Drug: Kenward-Roger df", 12.719_849_702_508_15, 1e-2, 5e-4),
-            ("Dose: F", 304.884_669_175_560_1, 1e-1, 5e-4),
-            ("Dose: Kenward-Roger df", 11.711_779_481_914_91, 1e-2, 1e-3),
-            ("Drug × Dose: F", 32.334_661_362_381_35, 2e-2, 5e-4),
-            ("Drug × Dose: Kenward-Roger df", 11.545_660_806_703_91, 1e-2, 1e-3),
-        ],
-        "BothMatched",
-    );
     let cov_tab = tab_by_id(&res, "unstructured-reml-covariance");
     assert_eq!(cov_tab.column_headers.len(), 6);
     let cov_grid = extract_cov_grid(cov_tab);
-    assert_approx_eq(cov_grid[0][0], 0.461_167_598_399_404, 2e-3, 2e-3, "BothMatched Sigma[0,0]");
-    assert_approx_eq(cov_grid[2][2], 3.188_556_142_887_321, 5e-3, 2e-3, "BothMatched Sigma[2,2]");
-    assert_approx_eq(cov_grid[5][5], 3.694_711_204_546_756, 5e-3, 2e-3, "BothMatched Sigma[5,5]");
+    LEGACY_R452.assert_case(
+        "unstructured_rm_both_matched_2x3",
+        &[
+            ("reml_log_lik", scalar(&res, "REML log-likelihood").into()),
+            ("drug_f", scalar(&res, "Drug: F").into()),
+            ("drug_kr_df", scalar(&res, "Drug: Kenward-Roger df").into()),
+            ("dose_f", scalar(&res, "Dose: F").into()),
+            ("dose_kr_df", scalar(&res, "Dose: Kenward-Roger df").into()),
+            ("interaction_f", scalar(&res, "Drug × Dose: F").into()),
+            ("interaction_kr_df", scalar(&res, "Drug × Dose: Kenward-Roger df").into()),
+            ("sigma_0_0", cov_grid[0][0].into()),
+            ("sigma_2_2", cov_grid[2][2].into()),
+            ("sigma_5_5", cov_grid[5][5].into()),
+        ],
+    );
 }
 #[test]
 fn r34_oracle_5_more_timepoints_than_complete_subjects_converges_cleanly() {
@@ -400,14 +384,19 @@ fn r34_oracle_5_more_timepoints_than_complete_subjects_converges_cleanly() {
     let fit = fit_unstructured_rm_reml(&x, &y, &c_ids, &t_ids, &labels, &[("Time", 1, 4)]).unwrap();
     assert!(fit.converged, "incomplete cohort with t=5 > n_complete=2 should converge");
     assert_eq!(fit.fallback_reason, None);
-    assert_approx_eq(fit.reml_log_lik, -49.981_453_239_617_99, 1e-3, 1e-4, "Oracle5 logLik");
-    assert_approx_eq(fit.fixed_terms[0].f_statistic.unwrap(), 43.755_100_273_105_59, 5e-2, 1e-3, "Oracle5 F_KR");
-    assert_approx_eq(fit.satterthwaite_df[0], 12.866_290_198_387_55, 2e-2, 1e-3, "Oracle5 nu_Sat");
-    assert_approx_eq(fit.kenward_roger_df[0], 10.216_563_497_929_79, 2e-2, 1e-3, "Oracle5 nu_KR");
-    assert_approx_eq(fit.fixed_terms[0].p_value.unwrap(), 2.172_863e-6, 5e-7, 1e-2, "Oracle5 p");
-    assert_approx_eq(fit.covariance_matrix[0][0], 0.327_669_587_909_473, 2e-3, 2e-3, "Oracle5 Sigma[0,0]");
-    assert_approx_eq(fit.covariance_matrix[3][3], 6.925_672_713_847_423, 2e-2, 2e-3, "Oracle5 Sigma[3,3]");
-    assert_approx_eq(fit.covariance_matrix[4][4], 5.034_863_470_110_342, 2e-2, 2e-3, "Oracle5 Sigma[4,4]");
+    LEGACY_R452.assert_case(
+        "unstructured_rm_more_tp_than_complete_subjects",
+        &[
+            ("reml_log_lik", fit.reml_log_lik.into()),
+            ("f_kr", fit.fixed_terms[0].f_statistic.unwrap().into()),
+            ("nu_sat", fit.satterthwaite_df[0].into()),
+            ("nu_kr", fit.kenward_roger_df[0].into()),
+            ("p_value", fit.fixed_terms[0].p_value.unwrap().into()),
+            ("sigma_0_0", fit.covariance_matrix[0][0].into()),
+            ("sigma_3_3", fit.covariance_matrix[3][3].into()),
+            ("sigma_4_4", fit.covariance_matrix[4][4].into()),
+        ],
+    );
 }
 // ============================================================================
 // 2. Required Edge Cases + Task 2 Dunnett Control Column Fix
@@ -831,20 +820,21 @@ fn r35_1a_reml_random_intercept_satterthwaite_and_kenward_roger_oracle() {
     let x_mat = DenseMatrix::from_row_major(y_unb.len(), 4, x_raw).unwrap();
     let reml = fit_random_intercept_reml(&x_mat, &y_unb, &c_id, &[("grp", 1, 2), ("x_cov", 3, 1)]).unwrap();
 
-    assert_approx_eq(reml.sigma2_random, 5.622_667_106_009_42, 1e-4, 1e-4, "1-RI unbalanced s2_u");
-    assert_approx_eq(reml.sigma2_error, 0.156_760_539_128_263, 1e-5, 1e-4, "1-RI unbalanced s2_e");
-
-    // Multi-df term grp (q = 2): note nu_sat != heuristic 2/Var(log v), and KR adjusts F + df.
-    assert_approx_eq(reml.fixed_terms[0].f_statistic.unwrap(), 46.516_167_943_630_7, 1e-3, 1e-4, "grp F_KR");
-    assert_approx_eq(reml.satterthwaite_df[0], 8.127_722_012_259_74, 1e-3, 1e-4, "grp nu_Sat");
-    assert_approx_eq(reml.kenward_roger_df[0], 8.127_934_132_195_78, 1e-3, 1e-4, "grp nu_KR");
-    assert_approx_eq(reml.fixed_terms[0].p_value.unwrap(), 3.546_785_615_422_03e-5, 1e-7, 1e-3, "grp p_KR");
-
-    // Single-df covariate x_cov (q = 1): KR identity nu_KR == nu_Sat == 2/A2 (no fake 1/(1+1/(c-1)) shrink).
-    assert_approx_eq(reml.fixed_terms[1].f_statistic.unwrap(), 69.953_046_353_934_9, 1e-3, 1e-4, "x_cov F_KR");
-    assert_approx_eq(reml.satterthwaite_df[1], 8.125_720_929_319_66, 1e-3, 1e-4, "x_cov nu_Sat");
-    assert_approx_eq(reml.kenward_roger_df[1], 8.125_720_929_319_66, 1e-3, 1e-4, "x_cov nu_KR");
-    assert_approx_eq(reml.fixed_terms[1].p_value.unwrap(), 2.885_470_144_059_55e-5, 1e-7, 1e-3, "x_cov p_KR");
+    LEGACY_R452.assert_case(
+        "reml_1ri_unbalanced_kr_sat",
+        &[
+            ("sigma2_random", reml.sigma2_random.into()),
+            ("sigma2_error", reml.sigma2_error.into()),
+            ("grp_f_kr", reml.fixed_terms[0].f_statistic.unwrap().into()),
+            ("grp_nu_sat", reml.satterthwaite_df[0].into()),
+            ("grp_nu_kr", reml.kenward_roger_df[0].into()),
+            ("grp_p_kr", reml.fixed_terms[0].p_value.unwrap().into()),
+            ("xcov_f_kr", reml.fixed_terms[1].f_statistic.unwrap().into()),
+            ("xcov_nu_sat", reml.satterthwaite_df[1].into()),
+            ("xcov_nu_kr", reml.kenward_roger_df[1].into()),
+            ("xcov_p_kr", reml.fixed_terms[1].p_value.unwrap().into()),
+        ],
+    );
 
     // Boundary tau_hat == 0 case (5 balanced clusters x 4 obs, within-cluster orthogonal covariate):
     // full 2x2 REML information matrix accounts for joint estimation of (sigma2_u, sigma2_e), giving
@@ -858,10 +848,15 @@ fn r35_1a_reml_random_intercept_satterthwaite_and_kenward_roger_oracle() {
     let xb_mat = DenseMatrix::from_row_major(20, 2, x_b.iter().flat_map(|&xv| [1.0, xv]).collect()).unwrap();
     let bnd = fit_random_intercept_reml(&xb_mat, &y_b, &c_b, &[("x_b", 1, 1)]).unwrap();
     assert!(bnd.sigma2_random <= 1e-9, "boundary variance must be zero, got {}", bnd.sigma2_random);
-    assert_approx_eq(bnd.sigma2_error, 0.278_222_222_222_222, 1e-6, 1e-6, "boundary s2_e");
-    assert_approx_eq(bnd.fixed_terms[0].f_statistic.unwrap(), 284.671_725_239_617, 1e-3, 1e-4, "boundary F_KR");
-    assert_approx_eq(bnd.satterthwaite_df[0], 14.0, 1e-3, 1e-4, "boundary nu_Sat == 14");
-    assert_approx_eq(bnd.kenward_roger_df[0], 14.0, 1e-3, 1e-4, "boundary nu_KR == 14");
+    LEGACY_R452.assert_case(
+        "reml_1ri_boundary_tau_zero",
+        &[
+            ("sigma2_error", bnd.sigma2_error.into()),
+            ("f_kr", bnd.fixed_terms[0].f_statistic.unwrap().into()),
+            ("nu_sat", bnd.satterthwaite_df[0].into()),
+            ("nu_kr", bnd.kenward_roger_df[0].into()),
+        ],
+    );
 }
 #[test]
 fn r35_1b_rm_two_way_reml_fallback_4_stratum_and_boundary_oracle() {
@@ -938,27 +933,28 @@ fn r35_1b_rm_two_way_reml_fallback_4_stratum_and_boundary_oracle() {
     let res = run_factorial_anova(&sheet, &spec, &fac_spec).unwrap();
 
     let scalar = |key: &str| res.scalars.iter().find(|s| s.key == key).map(|s| s.value).unwrap();
-    assert_approx_eq(scalar("REML sigma^2 (subject)"), 4.464_884_941_512_92, 1e-3, 1e-3, "4-stratum s2_S");
-    assert_approx_eq(scalar("REML sigma^2 (subject × Timepoint)"), 0.088_333_824_264_694, 1e-3, 1e-2, "4-stratum s2_SA");
-    assert_approx_eq(scalar("REML sigma^2 (subject × Treatment)"), 0.008_785_904_276_616, 1e-3, 1e-1, "4-stratum s2_SB");
-    assert_approx_eq(scalar("REML sigma^2 (residual)"), 0.047_890_562_833_143, 1e-3, 2e-2, "4-stratum s2_e");
-    assert_approx_eq(scalar("REML log-likelihood"), -4.692_444_027_256_86, 1e-3, 1e-3, "4-stratum ll");
-
-    // In GroupedTable, row factor is Timepoint (df=2) and col factor is Treatment (df=1).
-    assert_approx_eq(scalar("Timepoint: F"), 761.232_872_969_742, 0.5, 1e-3, "4-stratum F_Timepoint");
-    assert_approx_eq(scalar("Timepoint: Satterthwaite df"), 13.836_006_561_939_1, 5e-3, 1e-3, "4-stratum Sat Timepoint");
-    assert_approx_eq(scalar("Timepoint: Kenward-Roger df"), 13.835_965_188_095_6, 5e-3, 1e-3, "4-stratum KR Timepoint");
-    assert_approx_eq(scalar("Timepoint: P"), 7.071_222_882_724_39e-15, 1e-16, 1e-2, "4-stratum P_Timepoint");
-
-    assert_approx_eq(scalar("Treatment: F"), 4_698.468_491_241_58, 2.0, 1e-3, "4-stratum F_Treatment");
-    assert_approx_eq(scalar("Treatment: Satterthwaite df"), 6.605_999_433_703_59, 5e-3, 1e-3, "4-stratum Sat Treatment");
-    assert_approx_eq(scalar("Treatment: Kenward-Roger df"), 6.605_999_433_703_59, 5e-3, 1e-3, "4-stratum KR Treatment");
-    assert_approx_eq(scalar("Treatment: P"), 1.131_360_780_211_14e-10, 1e-12, 1e-2, "4-stratum P_Treatment");
-
-    assert_approx_eq(scalar("Timepoint × Treatment: F"), 150.392_411_809_038, 0.5, 1e-3, "4-stratum F_interaction");
-    assert_approx_eq(scalar("Timepoint × Treatment: Satterthwaite df"), 11.969_170_905_415_0, 5e-3, 1e-3, "4-stratum Sat interaction");
-    assert_approx_eq(scalar("Timepoint × Treatment: Kenward-Roger df"), 11.972_359_139_826_7, 5e-3, 1e-3, "4-stratum KR interaction");
-    assert_approx_eq(scalar("Timepoint × Treatment: P"), 3.291_687_452_482_49e-9, 1e-10, 1e-2, "4-stratum P_interaction");
+    LEGACY_R452.assert_case(
+        "rm_two_way_reml_4_stratum_missing",
+        &[
+            ("sigma2_subject", scalar("REML sigma^2 (subject)").into()),
+            ("sigma2_subject_timepoint", scalar("REML sigma^2 (subject × Timepoint)").into()),
+            ("sigma2_subject_treatment", scalar("REML sigma^2 (subject × Treatment)").into()),
+            ("sigma2_residual", scalar("REML sigma^2 (residual)").into()),
+            ("reml_log_lik", scalar("REML log-likelihood").into()),
+            ("timepoint_f", scalar("Timepoint: F").into()),
+            ("timepoint_sat_df", scalar("Timepoint: Satterthwaite df").into()),
+            ("timepoint_kr_df", scalar("Timepoint: Kenward-Roger df").into()),
+            ("timepoint_p", scalar("Timepoint: P").into()),
+            ("treatment_f", scalar("Treatment: F").into()),
+            ("treatment_sat_df", scalar("Treatment: Satterthwaite df").into()),
+            ("treatment_kr_df", scalar("Treatment: Kenward-Roger df").into()),
+            ("treatment_p", scalar("Treatment: P").into()),
+            ("interaction_f", scalar("Timepoint × Treatment: F").into()),
+            ("interaction_sat_df", scalar("Timepoint × Treatment: Satterthwaite df").into()),
+            ("interaction_kr_df", scalar("Timepoint × Treatment: Kenward-Roger df").into()),
+            ("interaction_p", scalar("Timepoint × Treatment: P").into()),
+        ],
+    );
 
     // 4-stratum boundary test where sigma^2_{S x row} converges to 0 on the boundary.
     let s_eff = [-2.1, 1.8, -0.5, 2.4, -1.7, 0.9, -0.2, -0.6];
@@ -1003,14 +999,19 @@ fn r35_1b_rm_two_way_reml_fallback_4_stratum_and_boundary_oracle() {
     )
     .unwrap();
     assert!(mres.variance_components[1].1 <= 1e-6, "S×row variance should hit zero boundary, got {}", mres.variance_components[1].1);
-    assert_approx_eq(mres.sigma2_error, 0.022_842_973_707_870, 1e-4, 1e-3, "boundary multi-vc s2_e");
-    assert_approx_eq(mres.variance_components[0].1, 2.244_879_385_480_74, 1e-3, 1e-3, "boundary multi-vc s2_S");
-    assert_approx_eq(mres.variance_components[2].1, 0.231_217_150_640_683, 1e-3, 1e-2, "boundary multi-vc s2_SC");
-    assert_approx_eq(mres.fixed_terms[0].f_statistic.unwrap(), 4_526.512_854_332_38, 2.0, 1e-3, "boundary multi-vc F_row");
-    assert_approx_eq(mres.satterthwaite_df[0], 12.705_998_500_826_6, 5e-3, 1e-3, "boundary multi-vc Sat_row");
-    assert_approx_eq(mres.kenward_roger_df[0], 12.701_238_782_279_8, 5e-3, 1e-3, "boundary multi-vc KR_row");
-    assert_approx_eq(mres.fixed_terms[1].f_statistic.unwrap(), 189.377_731_822_396, 0.2, 1e-3, "boundary multi-vc F_col");
-    assert_approx_eq(mres.kenward_roger_df[1], 6.992_501_735_805_26, 5e-3, 1e-3, "boundary multi-vc KR_col");
+    LEGACY_R452.assert_case(
+        "multi_vc_reml_4_stratum_boundary",
+        &[
+            ("sigma2_error", mres.sigma2_error.into()),
+            ("sigma2_s", mres.variance_components[0].1.into()),
+            ("sigma2_sc", mres.variance_components[2].1.into()),
+            ("row_f", mres.fixed_terms[0].f_statistic.unwrap().into()),
+            ("row_sat_df", mres.satterthwaite_df[0].into()),
+            ("row_kr_df", mres.kenward_roger_df[0].into()),
+            ("col_f", mres.fixed_terms[1].f_statistic.unwrap().into()),
+            ("col_kr_df", mres.kenward_roger_df[1].into()),
+        ],
+    );
 }
 // ============================================================================
 // R3.5 #2: Nested ANOVA Post-hoc Uses Group-Mean Variance (Not Pooled / n_rep)
@@ -1047,17 +1048,9 @@ fn r35_2_nested_posthoc_uses_hierarchical_group_mean_variance_oracle() {
     )
     .unwrap();
 
-    // Verify exact Tukey-adjusted p-values from exact REML variance components (s2_u = 21.15008333,
-    // s2_e = 0.04525, tau = 467.4) and hierarchical SE_diff = 3.252625 on df_KR = 9.0:
-    // G1-G2 p_tukey = 0.494566037034, G1-G3 p_tukey = 0.013762765366, G2-G3 p_tukey = 0.085206640850.
     assert_eq!(res.pairwise_comparisons.len(), 3);
-    for (i, &(exp, lbl)) in
-        [(0.494_566_037_034, "Nested Tukey G1-G2"), (0.013_762_765_366, "Nested Tukey G1-G3"), (0.085_206_640_850, "Nested Tukey G2-G3")]
-            .iter()
-            .enumerate()
-    {
-        assert_approx_eq(res.pairwise_comparisons[i].raw_p_or_q, exp, 1e-5, 1e-4, lbl);
-    }
+    let bal_p: Vec<f64> = res.pairwise_comparisons.iter().map(|c| c.raw_p_or_q).collect();
+    LEGACY_R452.assert_case("nested_posthoc_balanced_tukey", &[("p_tukey", bal_p.into())]);
 
     // Unbalanced nested table: 3 groups with (4, 3, 5) biological subclusters and varying technical replicates (2..5).
     let sheet_unb = nested_sheet(
@@ -1074,20 +1067,8 @@ fn r35_2_nested_posthoc_uses_hierarchical_group_mean_variance_oracle() {
         &tuk_spec,
     )
     .unwrap();
-    // Exact REML GLS + Kenward-Roger (1997) Phi_A / df Tukey studentized-range p-values (AUD-05-20; R stats::ptukey):
-    // U1-U2: diff=-2.257205, SE_KR=3.217393, df_KR=8.9994 -> p_tukey = 0.768597853075
-    // U1-U3: diff=-11.645277, SE_KR=2.825930, df_KR=9.0002 -> p_tukey = 0.006581384112
-    // U2-U3: diff=-9.388071, SE_KR=3.076434, df_KR=8.9996 -> p_tukey = 0.033357239531
-    for (i, &(exp, lbl)) in [
-        (0.768_597_853_075, "Unbal Nested REML GLS Tukey U1-U2"),
-        (0.006_581_384_112, "Unbal Nested REML GLS Tukey U1-U3"),
-        (0.033_357_239_531, "Unbal Nested REML GLS Tukey U2-U3"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        assert_approx_eq(res_tuk.pairwise_comparisons[i].raw_p_or_q, exp, 1e-5, 1e-4, lbl);
-    }
+    let unb_p: Vec<f64> = res_tuk.pairwise_comparisons.iter().map(|c| c.raw_p_or_q).collect();
+    LEGACY_R452.assert_case("nested_posthoc_unbalanced_tukey", &[("p_tukey", unb_p.into())]);
 
     // Games-Howell assumes flat independent unequal-variance samples and is incompatible with nested REML (AUD-05-20).
     let gh_spec = nest_spec(MultiplicityMethod::GamesHowell);
@@ -1148,39 +1129,10 @@ fn r35_3a_two_way_rm_all_factors_sphericity_applied_and_scale_invariance() {
     )
     .unwrap();
 
-    // Check all three sphericity structures against R 4.5.2.
+    // Check all three sphericity structures, F, and uncorrected / GG / HF p-values against R 4.5.2 case file.
     let s_row = res_none.sphericities.row.as_ref().unwrap();
-    assert_approx_eq(s_row.mauchly_w, 0.410_845_482_232, 1e-8, 1e-8, "RM3x4 Row W");
-    assert_approx_eq(s_row.mauchly_chi2, 8.895_380_908_137, 1e-6, 1e-6, "RM3x4 Row chi2");
-    assert_approx_eq(s_row.mauchly_p, 0.011_705_570_328, 1e-7, 1e-5, "RM3x4 Row mauchly_p");
-    assert_approx_eq(s_row.greenhouse_geisser_eps, 0.629_265_429_396, 1e-8, 1e-8, "RM3x4 Row GG");
-    assert_approx_eq(s_row.huynh_feldt_eps, 0.672_504_840_676, 1e-8, 1e-8, "RM3x4 Row HF");
-
     let s_col = res_none.sphericities.column.as_ref().unwrap();
-    assert_approx_eq(s_col.mauchly_w, 0.220_062_075_685, 1e-8, 1e-8, "RM3x4 Col W");
-    assert_approx_eq(s_col.mauchly_chi2, 14.717_943_432_755, 1e-6, 1e-6, "RM3x4 Col chi2");
-    assert_approx_eq(s_col.mauchly_p, 0.011_638_021_258, 1e-7, 1e-5, "RM3x4 Col mauchly_p");
-    assert_approx_eq(s_col.greenhouse_geisser_eps, 0.552_162_025_698, 1e-8, 1e-8, "RM3x4 Col GG");
-    assert_approx_eq(s_col.huynh_feldt_eps, 0.637_798_336_994, 1e-8, 1e-8, "RM3x4 Col HF");
-
     let s_int = res_none.sphericities.interaction.as_ref().unwrap();
-    assert_approx_eq(s_int.mauchly_w, 0.026_622_102_074, 1e-8, 1e-8, "RM3x4 Int W");
-    assert_approx_eq(s_int.mauchly_chi2, 31.828_340_750_050, 1e-6, 1e-6, "RM3x4 Int chi2");
-    assert_approx_eq(s_int.mauchly_p, 0.045_162_131_088, 1e-6, 1e-5, "RM3x4 Int mauchly_p");
-    assert_approx_eq(s_int.greenhouse_geisser_eps, 0.381_003_852_402, 1e-8, 1e-8, "RM3x4 Int GG");
-    assert_approx_eq(s_int.huynh_feldt_eps, 0.486_426_915_190, 1e-8, 1e-8, "RM3x4 Int HF");
-
-    // Check applied F and uncorrected / GG / HF p-values for all 3 terms.
-    let exp_f = [244.422_081_059_023, 219.189_088_171_964, 29.196_518_079_570];
-    let exp_p_unc = [9.450_977_031_560e-16, 7.403_586_378_690e-22, 8.593_372_416_268e-17];
-    let exp_p_gg = [1.199_411_974_597e-10, 5.599_359_733_449e-13, 1.243_774_472_722e-7];
-    let exp_p_hf = [3.034_372_645_866e-11, 1.110_872_861_822e-14, 3.325_388_047_640e-9];
-    for idx in 0..3 {
-        assert_approx_eq(res_none.anova.terms[idx].f_statistic.unwrap(), exp_f[idx], 1e-7, 1e-7, "RM3x4 F");
-        assert_approx_eq(res_none.anova.terms[idx].p_value.unwrap(), exp_p_unc[idx], 1e-18, 1e-4, "RM3x4 p_unc");
-        assert_approx_eq(res_gg.anova.terms[idx].p_value.unwrap(), exp_p_gg[idx], 1e-14, 1e-4, "RM3x4 p_GG");
-        assert_approx_eq(res_hf.anova.terms[idx].p_value.unwrap(), exp_p_hf[idx], 1e-15, 1e-4, "RM3x4 p_HF");
-    }
 
     // Scale invariance at 1e-8: multiplying all outcomes by 1e-8 must preserve W, chi2, GG, HF, and p.
     let scaled_data: Vec<Vec<Vec<f64>>> = subject_data.iter().map(|m| m.iter().map(|r| r.iter().map(|&v| v * 1e-8).collect()).collect()).collect();
@@ -1195,7 +1147,37 @@ fn r35_3a_two_way_rm_all_factors_sphericity_applied_and_scale_invariance() {
     let si = res_scaled.sphericities.interaction.as_ref().unwrap();
     assert_approx_eq(si.mauchly_w, s_int.mauchly_w, 1e-10, 1e-7, "1e-8 scale invariance W");
     assert_approx_eq(si.greenhouse_geisser_eps, s_int.greenhouse_geisser_eps, 1e-10, 1e-7, "1e-8 scale invariance GG");
-    assert_approx_eq(res_scaled.anova.terms[2].p_value.unwrap(), exp_p_gg[2], 1e-12, 1e-4, "1e-8 scale invariance GG P");
+
+    let f_stats: Vec<f64> = (0..3).map(|idx| res_none.anova.terms[idx].f_statistic.unwrap()).collect();
+    let p_unc: Vec<f64> = (0..3).map(|idx| res_none.anova.terms[idx].p_value.unwrap()).collect();
+    let p_gg: Vec<f64> = (0..3).map(|idx| res_gg.anova.terms[idx].p_value.unwrap()).collect();
+    let p_hf: Vec<f64> = (0..3).map(|idx| res_hf.anova.terms[idx].p_value.unwrap()).collect();
+
+    LEGACY_R452.assert_case(
+        "rm_two_way_3x4_sphericity",
+        &[
+            ("row_mauchly_w", s_row.mauchly_w.into()),
+            ("row_mauchly_chi2", s_row.mauchly_chi2.into()),
+            ("row_mauchly_p", s_row.mauchly_p.into()),
+            ("row_gg_eps", s_row.greenhouse_geisser_eps.into()),
+            ("row_hf_eps", s_row.huynh_feldt_eps.into()),
+            ("col_mauchly_w", s_col.mauchly_w.into()),
+            ("col_mauchly_chi2", s_col.mauchly_chi2.into()),
+            ("col_mauchly_p", s_col.mauchly_p.into()),
+            ("col_gg_eps", s_col.greenhouse_geisser_eps.into()),
+            ("col_hf_eps", s_col.huynh_feldt_eps.into()),
+            ("int_mauchly_w", s_int.mauchly_w.into()),
+            ("int_mauchly_chi2", s_int.mauchly_chi2.into()),
+            ("int_mauchly_p", s_int.mauchly_p.into()),
+            ("int_gg_eps", s_int.greenhouse_geisser_eps.into()),
+            ("int_hf_eps", s_int.huynh_feldt_eps.into()),
+            ("f_stats", f_stats.into()),
+            ("p_uncorrected", p_unc.into()),
+            ("p_gg", p_gg.into()),
+            ("p_hf", p_hf.into()),
+            ("p_gg_int_scaled", res_scaled.anova.terms[2].p_value.unwrap().into()),
+        ],
+    );
 
     // Also check ResultSheet `"rm-sphericity"` tab via `run_factorial_anova`.
     let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(12), 4, 3).unwrap();
@@ -1216,13 +1198,13 @@ fn r35_3a_two_way_rm_all_factors_sphericity_applied_and_scale_invariance() {
             .unwrap();
     let sph_tab = sheet_res.tabs.iter().find(|t| t.id == "rm-sphericity").unwrap();
     assert_eq!(sph_tab.row_labels, vec!["Dose", "Time", "Dose × Time"]);
-    for (r_idx, p_expected) in exp_p_gg.iter().enumerate() {
-        let p_gg_cell = match sph_tab.rows[r_idx][6] {
+    let tab_p_gg: Vec<f64> = (0..3)
+        .map(|r_idx| match sph_tab.rows[r_idx][6] {
             ResultCell::PValue { raw, .. } => raw,
             _ => f64::NAN,
-        };
-        assert_approx_eq(p_gg_cell, *p_expected, 1e-14, 1e-4, "rm-sphericity tab G-G P");
-    }
+        })
+        .collect();
+    LEGACY_R452.assert_assertion("rm_two_way_3x4_sphericity", "p_gg", tab_p_gg);
 }
 #[test]
 fn r35_3b_split_plot_sphericity_pooled_within_group_cov_n_minus_g_oracle() {
@@ -1259,12 +1241,6 @@ fn r35_3b_split_plot_sphericity_pooled_within_group_cov_n_minus_g_oracle() {
 
     let (_fac, sph_opt) = fit_rm_two_way_anova(&subject_data, "Group", "Time", RepeatedMeasuresDesign::ColumnFactorMatched).unwrap();
     let sph = sph_opt.unwrap();
-    assert_approx_eq(sph.mauchly_w, 6.904_364_731_886_02e-2, 1e-8, 1e-8, "Split-plot Mauchly W");
-    assert_approx_eq(sph.mauchly_chi2, 44.698_774_320_267_9, 1e-6, 1e-6, "Split-plot Mauchly chi2");
-    assert_approx_eq(sph.mauchly_p, 1.670_537_188_090_64e-8, 1e-11, 1e-4, "Split-plot Mauchly p");
-    assert_approx_eq(sph.greenhouse_geisser_eps, 4.320_567_649_415_32e-1, 1e-9, 1e-9, "Split-plot GG eps");
-    // Lecoutre (1991, J. Educ. Stat. 16:371-372) split-plot correction uses (N - g + 1) = 19 in numerator.
-    assert_approx_eq(sph.huynh_feldt_eps, 4.515_378_808_540_866e-1, 1e-9, 1e-9, "Split-plot HF eps");
 
     // Check applied GG and HF p-values on the split-plot design: between-subjects Group is unadjusted,
     // while within-subject Time and Group x Time use eps_GG / eps_HF.
@@ -1293,14 +1269,24 @@ fn r35_3b_split_plot_sphericity_pooled_within_group_cov_n_minus_g_oracle() {
     )
     .unwrap();
 
-    assert_approx_eq(sp_unc.anova.terms[0].p_value.unwrap(), 4.197_706_552_045e-10, 1e-13, 1e-4, "Split-plot Group p_unc");
-    assert_approx_eq(sp_gg.anova.terms[0].p_value.unwrap(), 4.197_706_552_045e-10, 1e-13, 1e-4, "Split-plot Group p_GG unchanged");
-    assert_approx_eq(sp_unc.anova.terms[1].p_value.unwrap(), 4.005_805_582_440e-36, 1e-37, 1e-3, "Split-plot Time p_unc");
-    assert_approx_eq(sp_gg.anova.terms[1].p_value.unwrap(), 7.252_830_749_460e-17, 1e-18, 1e-4, "Split-plot Time p_GG");
-    assert_approx_eq(sp_hf.anova.terms[1].p_value.unwrap(), 1.576_705_607_801e-17, 1e-18, 1e-4, "Split-plot Time p_HF");
-    assert_approx_eq(sp_unc.anova.terms[2].p_value.unwrap(), 1.109_537_769_050e-6, 1e-9, 1e-4, "Split-plot Int p_unc");
-    assert_approx_eq(sp_gg.anova.terms[2].p_value.unwrap(), 5.764_717_000_559e-4, 1e-7, 1e-4, "Split-plot Int p_GG");
-    assert_approx_eq(sp_hf.anova.terms[2].p_value.unwrap(), 4.637_097_027_772e-4, 1e-7, 1e-4, "Split-plot Int p_HF");
+    LEGACY_R452.assert_case(
+        "split_plot_2x4_sphericity",
+        &[
+            ("mauchly_w", sph.mauchly_w.into()),
+            ("mauchly_chi2", sph.mauchly_chi2.into()),
+            ("mauchly_p", sph.mauchly_p.into()),
+            ("gg_eps", sph.greenhouse_geisser_eps.into()),
+            ("hf_eps", sph.huynh_feldt_eps.into()),
+            ("group_p_unc", sp_unc.anova.terms[0].p_value.unwrap().into()),
+            ("time_p_unc", sp_unc.anova.terms[1].p_value.unwrap().into()),
+            ("time_p_gg", sp_gg.anova.terms[1].p_value.unwrap().into()),
+            ("time_p_hf", sp_hf.anova.terms[1].p_value.unwrap().into()),
+            ("int_p_unc", sp_unc.anova.terms[2].p_value.unwrap().into()),
+            ("int_p_gg", sp_gg.anova.terms[2].p_value.unwrap().into()),
+            ("int_p_hf", sp_hf.anova.terms[2].p_value.unwrap().into()),
+        ],
+    );
+    LEGACY_R452.assert_assertion("split_plot_2x4_sphericity", "group_p_unc", sp_gg.anova.terms[0].p_value.unwrap());
 
     // Transpose symmetry for `RowFactorMatched` (4 rows repeated within 2 column groups).
     let mut row_matched = Vec::with_capacity(10);
@@ -1321,9 +1307,9 @@ fn r35_3b_split_plot_sphericity_pooled_within_group_cov_n_minus_g_oracle() {
     )
     .unwrap();
     let sph_r = rm_row.sphericities.row.as_ref().unwrap();
-    assert_approx_eq(sph_r.greenhouse_geisser_eps, 4.320_567_649_415_32e-1, 1e-9, 1e-9, "RowFactorMatched GG eps");
-    assert_approx_eq(rm_row.anova.terms[0].p_value.unwrap(), 7.252_830_749_460e-17, 1e-18, 1e-4, "RowFactorMatched Time p_GG");
-    assert_approx_eq(rm_row.anova.terms[1].p_value.unwrap(), 4.197_706_552_045e-10, 1e-13, 1e-4, "RowFactorMatched Group p unchanged");
+    LEGACY_R452.assert_assertion("split_plot_2x4_sphericity", "gg_eps", sph_r.greenhouse_geisser_eps);
+    LEGACY_R452.assert_assertion("split_plot_2x4_sphericity", "time_p_gg", rm_row.anova.terms[0].p_value.unwrap());
+    LEGACY_R452.assert_assertion("split_plot_2x4_sphericity", "group_p_unc", rm_row.anova.terms[1].p_value.unwrap());
 }
 // ============================================================================
 // R3.5 #4: ANOVA Effect Sizes (Multi-way Guard, Cohen's f = +inf, KW eps^2 = H/(N-1))
@@ -1344,23 +1330,29 @@ fn r35_4_anova_effect_sizes_multiway_cohens_f_inf_and_kw_eps2() {
     //   ncp_95 = [0.333956831416, 26.719969435289], omega^2 = 0.131147540984, partial_eta^2 = 0.294117647059.
     let multi_n30 = compute_anova_effect_sizes_for_n(25.0, 60.0, 150.0, 2.0, 24.0, 30, ConfidenceLevel::DEFAULT_95);
     assert!(multi_n30.eta_squared_ci.is_none());
-    assert_approx_eq(multi_n30.omega_squared, 0.131_147_540_984, 1e-10, 1e-10, "Steiger N=30 omega^2");
     let (p_lo30, p_hi30) = multi_n30.partial_eta_squared_ci.unwrap();
-    assert_approx_eq(p_lo30, 0.011_009_339_575, 1e-6, 5e-5, "Steiger N=30 partial_eta^2 CI lo");
-    assert_approx_eq(p_hi30, 0.471_085_751_655, 1e-6, 5e-5, "Steiger N=30 partial_eta^2 CI hi");
     let (f_lo30, f_hi30) = multi_n30.cohens_f_ci.unwrap();
-    assert_approx_eq(f_lo30, 0.105_507_792_985, 1e-5, 5e-5, "Steiger N=30 Cohen's f CI lo");
-    assert_approx_eq(f_hi30, 0.943_750_839_916, 1e-5, 5e-5, "Steiger N=30 Cohen's f CI hi");
 
     let multi_n36 = compute_anova_effect_sizes_for_n(25.0, 60.0, 150.0, 2.0, 24.0, 36, ConfidenceLevel::DEFAULT_95);
     assert!(multi_n36.eta_squared_ci.is_none());
-    assert_approx_eq(multi_n36.omega_squared, 0.131_147_540_984, 1e-10, 1e-10, "Steiger N=36 omega^2");
     let (p_lo36, p_hi36) = multi_n36.partial_eta_squared_ci.unwrap();
-    assert_approx_eq(p_lo36, 0.009_191_314_697, 1e-6, 5e-5, "Steiger N=36 partial_eta^2 CI lo");
-    assert_approx_eq(p_hi36, 0.426_020_128_451, 1e-6, 5e-5, "Steiger N=36 partial_eta^2 CI hi");
     let (f_lo36, f_hi36) = multi_n36.cohens_f_ci.unwrap();
-    assert_approx_eq(f_lo36, 0.096_314_997_017, 1e-5, 5e-5, "Steiger N=36 Cohen's f CI lo");
-    assert_approx_eq(f_hi36, 0.861_522_706_144, 1e-5, 5e-5, "Steiger N=36 Cohen's f CI hi");
+
+    LEGACY_R452.assert_case(
+        "anova_effect_sizes_steiger_multiway",
+        &[
+            ("n30_omega_sq", multi_n30.omega_squared.into()),
+            ("n30_partial_eta_sq_ci_lo", p_lo30.into()),
+            ("n30_partial_eta_sq_ci_hi", p_hi30.into()),
+            ("n30_cohens_f_ci_lo", f_lo30.into()),
+            ("n30_cohens_f_ci_hi", f_hi30.into()),
+            ("n36_omega_sq", multi_n36.omega_squared.into()),
+            ("n36_partial_eta_sq_ci_lo", p_lo36.into()),
+            ("n36_partial_eta_sq_ci_hi", p_hi36.into()),
+            ("n36_cohens_f_ci_lo", f_lo36.into()),
+            ("n36_cohens_f_ci_hi", f_hi36.into()),
+        ],
+    );
 
     // 2. Cohen's f when partial_eta^2 == 1.0 (SS_error == 0, SS_effect > 0) must be +infinity, not 0.0.
     let perfect = compute_anova_effect_sizes(40.0, 0.0, 40.0, 2.0, 15.0, ConfidenceLevel::DEFAULT_95);
@@ -1372,8 +1364,7 @@ fn r35_4_anova_effect_sizes_multiway_cohens_f_inf_and_kw_eps2() {
     let g2 = [18.5, 19.0, 19.0, 21.4, 22.0];
     let g3 = [15.0, 16.8, 17.2, 18.5, 20.1];
     let kw = kruskal_wallis_test(&[&g1, &g2, &g3]).unwrap();
-    let expected_eps2 = 10.258_273_381_295 / 14.0;
-    assert_approx_eq(kw.epsilon_squared, expected_eps2, 1e-10, 1e-10, "KW epsilon^2 = H/(N-1)");
+    LEGACY_R452.assert_case("kw_epsilon_squared_ties", &[("epsilon_squared", kw.epsilon_squared.into())]);
 }
 // ============================================================================
 // R3.5 #8: Minor Fixes (Bartlett Zero-Variance, KW All-Tied, Aliased Factorial df = 0)
@@ -1471,27 +1462,33 @@ fn r35_8_minor_bartlett_kw_all_tied_and_aliased_factorial_df0() {
     assert!(t3_a.f_statistic.is_none() && t3_a.p_value.is_none());
     let t3_b = find_term(&r23_t3.terms, "B");
     assert_eq!(t3_b.df, 1.0);
-    assert_approx_eq(t3_b.ss, 121.0, 1e-8, 1e-8, "2x3 T3 B ss");
-    assert_approx_eq(t3_b.f_statistic.unwrap(), 72.6, 1e-8, 1e-8, "2x3 T3 B F");
-    assert_approx_eq(t3_b.p_value.unwrap(), 3.928_298_951_685_58e-7, 1e-11, 1e-8, "2x3 T3 B P");
     let t3_ab = find_term(&r23_t3.terms, "A × B");
     assert_eq!(t3_ab.df, 1.0);
-    assert_approx_eq(t3_ab.ss, 9.0, 1e-8, 1e-8, "2x3 T3 A×B ss");
-    assert_approx_eq(t3_ab.f_statistic.unwrap(), 5.4, 1e-8, 1e-8, "2x3 T3 A×B F");
-    assert_approx_eq(t3_ab.p_value.unwrap(), 0.034_594_159_085_416, 1e-9, 1e-8, "2x3 T3 A×B P");
 
     let r23_t1 = fit_factorial_anova(&obs_2x3, 2, SumOfSquaresType::TypeI).unwrap();
     let t1_a = find_term(&r23_t1.terms, "A");
     assert_eq!(t1_a.df, 1.0);
-    assert_approx_eq(t1_a.ss, 224.133_333_333_333, 1e-8, 1e-8, "2x3 T1 A ss");
-    assert_approx_eq(t1_a.f_statistic.unwrap(), 134.48, 1e-8, 1e-8, "2x3 T1 A F");
     let t1_b = find_term(&r23_t1.terms, "B");
     assert_eq!(t1_b.df, 2.0);
-    assert_approx_eq(t1_b.ss, 291.666_666_666_667, 1e-8, 1e-8, "2x3 T1 B ss");
-    assert_approx_eq(t1_b.f_statistic.unwrap(), 87.5, 1e-8, 1e-8, "2x3 T1 B F");
     let t1_ab = find_term(&r23_t1.terms, "A × B");
     assert_eq!(t1_ab.df, 1.0);
-    assert_approx_eq(t1_ab.ss, 9.0, 1e-8, 1e-8, "2x3 T1 A×B ss");
+
+    LEGACY_R452.assert_case(
+        "factorial_2x3_missing_cell_type3_type1",
+        &[
+            ("t3_b_ss", t3_b.ss.into()),
+            ("t3_b_f", t3_b.f_statistic.unwrap().into()),
+            ("t3_b_p", t3_b.p_value.unwrap().into()),
+            ("t3_ab_ss", t3_ab.ss.into()),
+            ("t3_ab_f", t3_ab.f_statistic.unwrap().into()),
+            ("t3_ab_p", t3_ab.p_value.unwrap().into()),
+            ("t1_a_ss", t1_a.ss.into()),
+            ("t1_a_f", t1_a.f_statistic.unwrap().into()),
+            ("t1_b_ss", t1_b.ss.into()),
+            ("t1_b_f", t1_b.f_statistic.unwrap().into()),
+            ("t1_ab_ss", t1_ab.ss.into()),
+        ],
+    );
 }
 // ============================================================================
 // Issue #73: Unbalanced-Group-Size Split-Plot RM Two-Way ANOVA & Additive Model
@@ -1552,33 +1549,7 @@ fn issue_73_unbalanced_split_plot_rm_two_way_type3_sphericity_and_additive_oracl
 
     // Verify exact Type III SS, F, residual MS, and sphericity (Mauchly, GG, Lecoutre HF).
     assert!(unc.anova.unbalanced);
-    assert_approx_eq(unc.anova.terms[0].ss, 467.748_5, 1e-9, 1e-9, "split-plot SS_G");
-    assert_approx_eq(unc.anova.terms[0].f_statistic.unwrap(), 45.047_407_070_532, 1e-8, 1e-8, "split-plot F_G");
-    assert_approx_eq(unc.anova.terms[0].p_value.unwrap(), 2.636_728_291_682e-6, 1e-11, 1e-5, "split-plot P_G");
-    assert_approx_eq(gg.anova.terms[0].p_value.unwrap(), 2.636_728_291_682e-6, 1e-11, 1e-5, "between-subject P unchanged by GG");
-
-    assert_approx_eq(unc.anova.terms[1].ss, 1_295.917_022_522_523, 1e-8, 1e-9, "split-plot Type III SS_W");
-    assert_approx_eq(unc.anova.terms[1].f_statistic.unwrap(), 228.532_722_698_769, 1e-7, 1e-8, "split-plot F_W");
-    assert_approx_eq(unc.anova.terms[1].p_value.unwrap(), 1.748_189_210_414e-23, 1e-25, 1e-4, "split-plot P_W_unc");
-    assert_approx_eq(gg.anova.terms[1].p_value.unwrap(), 6.390_554_042_650e-11, 1e-13, 1e-4, "split-plot P_W_gg");
-    assert_approx_eq(hf.anova.terms[1].p_value.unwrap(), 1.907_593_573_645e-11, 1e-13, 1e-4, "split-plot P_W_hf");
-
-    assert_approx_eq(unc.anova.terms[2].ss, 128.251_5, 1e-9, 1e-9, "split-plot SS_GW");
-    assert_approx_eq(unc.anova.terms[2].f_statistic.unwrap(), 11.308_464_961_803, 1e-8, 1e-8, "split-plot F_GW");
-    assert_approx_eq(unc.anova.terms[2].p_value.unwrap(), 4.480_470_539_554e-7, 1e-11, 1e-4, "split-plot P_GW_unc");
-    assert_approx_eq(gg.anova.terms[2].p_value.unwrap(), 6.216_876_351_287e-4, 1e-8, 1e-4, "split-plot P_GW_gg");
-    assert_approx_eq(hf.anova.terms[2].p_value.unwrap(), 4.572_593_004_597e-4, 1e-8, 1e-4, "split-plot P_GW_hf");
-
-    assert_approx_eq(unc.anova.ss_residual, 68.047_166_666_667, 1e-8, 1e-9, "split-plot SS_err");
-    assert_approx_eq(unc.anova.df_residual, 36.0, 1e-12, 0.0, "split-plot df_err");
-    assert_approx_eq(unc.anova.ms_residual, 1.890_199_074_074, 1e-9, 1e-9, "split-plot MS_err");
-
     let sph = unc.sphericities.column.as_ref().unwrap();
-    assert_approx_eq(sph.mauchly_w, 0.008_782_328_980, 1e-8, 1e-8, "split-plot Mauchly W");
-    assert_approx_eq(sph.mauchly_chi2, 50.769_868_546_983, 1e-6, 1e-6, "split-plot Mauchly chi2");
-    assert_approx_eq(sph.mauchly_p, 9.640_333_157_903e-10, 1e-13, 1e-4, "split-plot Mauchly p");
-    assert_approx_eq(sph.greenhouse_geisser_eps, 0.414_128_339_749, 1e-9, 1e-9, "split-plot GG eps");
-    assert_approx_eq(sph.huynh_feldt_eps, 0.438_480_254_082, 1e-9, 1e-9, "split-plot HF Lecoutre eps");
 
     // Scale invariance at 1e-8.
     let scaled: Vec<Vec<Vec<f64>>> = groups.iter().map(|g| g.iter().map(|s| s.iter().map(|&v| v * 1e-8).collect()).collect()).collect();
@@ -1606,10 +1577,6 @@ fn issue_73_unbalanced_split_plot_rm_two_way_type3_sphericity_and_additive_oracl
     )
     .unwrap();
     assert_eq!(add.anova.terms.len(), 2);
-    assert_approx_eq(add.anova.terms[1].ss, 1_399.813_833_333_333, 1e-8, 1e-9, "additive SS_W");
-    assert_approx_eq(add.anova.ss_residual, 196.298_666_666_667, 1e-8, 1e-9, "additive SS_err");
-    assert_approx_eq(add.anova.df_residual, 42.0, 1e-12, 0.0, "additive df_err");
-    assert_approx_eq(add.anova.terms[1].f_statistic.unwrap(), 99.834_573_507_037, 1e-7, 1e-8, "additive F_W");
 
     // Sheet-level GroupedTable dispatch with unequal subcolumns (6 subcolumns, blank slots in G1 & G3)
     // must take the classical split-plot path (NOT REML), emit rm-sphericity, and verify post-hoc SE/df
@@ -1654,11 +1621,6 @@ fn issue_73_unbalanced_split_plot_rm_two_way_type3_sphericity_and_additive_oracl
                 && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Classical split-plot"))),
         "unequal-group complete split-plot must not fall back to REML"
     );
-    assert_approx_eq(scalar_col("Group: F"), 45.047_407_070_532, 1e-8, 1e-8, "sheet ColMatched F_G");
-    assert_approx_eq(scalar_col("Time: F"), 228.532_722_698_769, 1e-7, 1e-8, "sheet ColMatched F_W");
-    assert_approx_eq(scalar_col("Time: P"), 6.390_554_042_650e-11, 1e-13, 1e-4, "sheet ColMatched P_W_gg");
-    assert_approx_eq(scalar_col("Group × Time: P"), 6.216_876_351_287e-4, 1e-8, 1e-4, "sheet ColMatched P_GW_gg");
-    assert_approx_eq(scalar_col("MS residual"), 1.890_199_074_074, 1e-9, 1e-9, "sheet ColMatched MS_err");
 
     // Verify exact post-hoc SE and Satterthwaite df for unequal-n contrasts (Maxwell, Delaney & Kelley 2017, Ch. 12).
     let cell_num = |c: &ResultCell| match c {
@@ -1675,24 +1637,58 @@ fn issue_73_unbalanced_split_plot_rm_two_way_type3_sphericity_and_additive_oracl
         (cell_num(&tab.rows[idx][0]), cell_num(&tab.rows[idx][1]), cell_num(&tab.rows[idx][3]))
     };
     let (d_g, se_g, df_g) = find_mc("multiple-comparisons-factor-a", "G1", "G2");
-    assert_approx_eq(d_g, -6.179_166_666_667, 1e-9, 1e-9, "G1-G2 marginal diff");
-    assert_approx_eq(se_g, 0.735_395_026_436, 1e-9, 1e-9, "G1-G2 marginal SE");
-    assert_approx_eq(df_g, 12.0, 1e-12, 0.0, "G1-G2 marginal df");
-
     let (d_w, se_w, df_w) = find_mc("multiple-comparisons-factor-b", "T1", "T4");
-    assert_approx_eq(d_w, -12.518_888_888_889, 1e-9, 1e-9, "T1-T4 marginal diff");
-    assert_approx_eq(se_w, 0.508_947_227_639, 1e-9, 1e-9, "T1-T4 marginal SE (harmonic n_h)");
-    assert_approx_eq(df_w, 36.0, 1e-12, 0.0, "T1-T4 marginal df");
-
     let (d_sw, se_sw, df_sw) = find_mc("multiple-comparisons-simple-b-within-a", "G1 | T1", "G1 | T4");
-    assert_approx_eq(d_sw, -12.35, 1e-9, 1e-9, "T1-T4 @ G1 diff");
-    assert_approx_eq(se_sw, 0.972_162_299_741, 1e-9, 1e-9, "T1-T4 @ G1 SE");
-    assert_approx_eq(df_sw, 36.0, 1e-12, 0.0, "T1-T4 @ G1 df");
-
     let (d_sb, se_sb, df_sb) = find_mc("multiple-comparisons-simple-a-within-b", "T1 | G1", "T1 | G2");
-    assert_approx_eq(d_sb, -4.25, 1e-9, 1e-9, "G1-G2 @ T1 diff");
-    assert_approx_eq(se_sb, 1.063_716_623_709, 1e-9, 1e-9, "G1-G2 @ T1 SE");
-    assert_approx_eq(df_sb, 37.583_823_880_433, 1e-8, 1e-8, "G1-G2 @ T1 Satterthwaite df");
+
+    LEGACY_R452.assert_case(
+        "issue_73_unbalanced_split_plot_3x4",
+        &[
+            ("ss_g", unc.anova.terms[0].ss.into()),
+            ("f_g", unc.anova.terms[0].f_statistic.unwrap().into()),
+            ("p_g", unc.anova.terms[0].p_value.unwrap().into()),
+            ("ss_w", unc.anova.terms[1].ss.into()),
+            ("f_w", unc.anova.terms[1].f_statistic.unwrap().into()),
+            ("p_w_unc", unc.anova.terms[1].p_value.unwrap().into()),
+            ("p_w_gg", gg.anova.terms[1].p_value.unwrap().into()),
+            ("p_w_hf", hf.anova.terms[1].p_value.unwrap().into()),
+            ("ss_gw", unc.anova.terms[2].ss.into()),
+            ("f_gw", unc.anova.terms[2].f_statistic.unwrap().into()),
+            ("p_gw_unc", unc.anova.terms[2].p_value.unwrap().into()),
+            ("p_gw_gg", gg.anova.terms[2].p_value.unwrap().into()),
+            ("p_gw_hf", hf.anova.terms[2].p_value.unwrap().into()),
+            ("ss_err", unc.anova.ss_residual.into()),
+            ("df_err", unc.anova.df_residual.into()),
+            ("ms_err", unc.anova.ms_residual.into()),
+            ("mauchly_w", sph.mauchly_w.into()),
+            ("mauchly_chi2", sph.mauchly_chi2.into()),
+            ("mauchly_p", sph.mauchly_p.into()),
+            ("gg_eps", sph.greenhouse_geisser_eps.into()),
+            ("hf_eps", sph.huynh_feldt_eps.into()),
+            ("add_ss_w", add.anova.terms[1].ss.into()),
+            ("add_ss_err", add.anova.ss_residual.into()),
+            ("add_df_err", add.anova.df_residual.into()),
+            ("add_f_w", add.anova.terms[1].f_statistic.unwrap().into()),
+            ("mc_g1_g2_diff", d_g.into()),
+            ("mc_g1_g2_se", se_g.into()),
+            ("mc_g1_g2_df", df_g.into()),
+            ("mc_t1_t4_diff", d_w.into()),
+            ("mc_t1_t4_se", se_w.into()),
+            ("mc_t1_t4_df", df_w.into()),
+            ("mc_t1_t4_g1_diff", d_sw.into()),
+            ("mc_t1_t4_g1_se", se_sw.into()),
+            ("mc_t1_t4_g1_df", df_sw.into()),
+            ("mc_g1_g2_t1_diff", d_sb.into()),
+            ("mc_g1_g2_t1_se", se_sb.into()),
+            ("mc_g1_g2_t1_df", df_sb.into()),
+        ],
+    );
+    LEGACY_R452.assert_assertion("issue_73_unbalanced_split_plot_3x4", "p_g", gg.anova.terms[0].p_value.unwrap());
+    LEGACY_R452.assert_assertion("issue_73_unbalanced_split_plot_3x4", "f_g", scalar_col("Group: F"));
+    LEGACY_R452.assert_assertion("issue_73_unbalanced_split_plot_3x4", "f_w", scalar_col("Time: F"));
+    LEGACY_R452.assert_assertion("issue_73_unbalanced_split_plot_3x4", "p_w_gg", scalar_col("Time: P"));
+    LEGACY_R452.assert_assertion("issue_73_unbalanced_split_plot_3x4", "p_gw_gg", scalar_col("Group × Time: P"));
+    LEGACY_R452.assert_assertion("issue_73_unbalanced_split_plot_3x4", "ms_err", scalar_col("MS residual"));
 
     // Transpose symmetry: RowFactorMatched on transposed GroupedTable (4 rows x 3 columns x 6 subcolumns).
     let mut grp_row = GroupedTable::new(SubcolumnMode::RawReplicates(6), 3, 4).unwrap();
@@ -1757,10 +1753,15 @@ fn issue_73_negative_icc_unequal_split_plot_keeps_separate_strata_and_partial_su
     )
     .unwrap();
     let scalar = |k: &str| res.scalars.iter().find(|s| s.key == k).unwrap().value;
-    assert_approx_eq(scalar("Group: F"), 5_154.189_473_683_564, 1e-6, 1e-8, "neg-ICC separate-strata F_G");
-    assert_approx_eq(scalar("Group: P"), 1.578_162_255_336e-12, 1e-15, 1e-4, "neg-ICC separate-strata P_G");
-    assert_approx_eq(scalar("Condition: F"), 0.000_006_686_036, 1e-8, 1e-5, "neg-ICC F_W");
-    assert_approx_eq(scalar("MS residual"), 1_794.785_312_5, 1e-7, 1e-9, "neg-ICC MS_err_within");
+    LEGACY_R452.assert_case(
+        "issue_73_negative_icc_split_plot",
+        &[
+            ("f_g", scalar("Group: F").into()),
+            ("p_g", scalar("Group: P").into()),
+            ("f_w", scalar("Condition: F").into()),
+            ("ms_err_within", scalar("MS residual").into()),
+        ],
+    );
 
     // Dropping a single within-subject cell creates a genuinely partial subject, which must
     // upgrade to mixed-effects REML when fit_reml_on_missing is true and error when false.
@@ -1838,60 +1839,42 @@ fn r36_1a_one_way_rm_missing_cell_cs_and_un_kr_vs_satterthwaite() {
     };
     // Compound Symmetry: Kenward-Roger vs Satterthwaite
     let res_cs_kr = run_kind(&sheet, AnalysisKind::OneWayAnova(base.clone())).unwrap();
-    assert_approx_eq(full_reml_loglik(&res_cs_kr, 24), -38.315_895_215_860, 1e-4, 1e-4, "CS logL");
-    assert_scalars(
-        &res_cs_kr,
-        &[
-            ("REML sigma^2 (subject)", 3.300_460_2, 1e-4, 1e-4),
-            ("REML sigma^2 (residual)", 0.324_461_3, 1e-4, 1e-4),
-            ("F (treatment)", 581.752_888_868, 1e-2, 1e-4),
-            ("Denominator df", 17.053_837_215_8, 1e-4, 1e-4),
-            ("P value", 2.285_118_176_84e-17, 1e-18, 1e-2),
-        ],
-        "CS KR",
-    );
     let res_cs_sat =
         run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..base.clone() })).unwrap();
-    assert_scalars(
-        &res_cs_sat,
-        &[
-            ("F (treatment)", 582.490_167_364, 1e-2, 1e-4),
-            ("Denominator df", 17.053_837_215_8, 1e-4, 1e-4),
-            ("P value", 2.260_820_951_21e-17, 1e-18, 1e-2),
-        ],
-        "CS Sat",
-    );
 
     // Check pairwise SE uses Phi_A under KenwardRoger vs Phi under Satterthwaite (C1 vs C2)
     let tab_kr = tab_by_id(&res_cs_kr, "multiple-comparisons");
     let tab_sat = tab_by_id(&res_cs_sat, "multiple-comparisons");
-    assert_approx_eq(cell_num(&tab_kr.rows[0][0]), -3.152_531_750_124, 1e-4, 1e-4, "C1-C2 diff");
-    assert_approx_eq(cell_num(&tab_kr.rows[0][1]), 0.311_941_300_358, 1e-4, 1e-4, "C1-C2 SE_kr");
-    assert_approx_eq(cell_num(&tab_sat.rows[0][1]), 0.311_743_820_256, 1e-4, 1e-4, "C1-C2 SE_sat");
     assert!(cell_num(&tab_kr.rows[0][1]) > cell_num(&tab_sat.rows[0][1]));
 
     // Unstructured covariance REML: Kenward-Roger vs Satterthwaite
     let un_kr = OneWayAnovaSpec { residual_covariance: ResidualCovariance::Unstructured, mixed_effects_reml: true, ..base };
     let res_un_kr = run_kind(&sheet, AnalysisKind::OneWayAnova(un_kr.clone())).unwrap();
-    assert_approx_eq(full_reml_loglik(&res_un_kr, 24), -34.152_798_436_130, 5e-3, 1e-3, "UN logL");
-    assert_scalars(
-        &res_un_kr,
-        &[
-            ("F (treatment)", 812.949_026_884, 5.0, 1e-2),
-            ("Denominator df", 4.290_821_230_31, 5e-2, 2e-2),
-            ("P value", 2.357_026_109_16e-6, 1e-6, 1e-1),
-        ],
-        "UN KR",
-    );
     let res_un_sat = run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..un_kr })).unwrap();
-    assert_scalars(
-        &res_un_sat,
+
+    LEGACY_R452.assert_case(
+        "one_way_rm_missing_cell_cs_un_kr_sat",
         &[
-            ("F (treatment)", 1_501.174_588_51, 10.0, 1e-2),
-            ("Denominator df", 6.166_466_330_75, 5e-2, 2e-2),
-            ("P value", 3.264_001_962_56e-9, 1e-9, 2e-1),
+            ("cs_full_log_lik", full_reml_loglik(&res_cs_kr, 24).into()),
+            ("cs_sigma2_subject", scalar(&res_cs_kr, "REML sigma^2 (subject)").into()),
+            ("cs_sigma2_residual", scalar(&res_cs_kr, "REML sigma^2 (residual)").into()),
+            ("cs_kr_f", scalar(&res_cs_kr, "F (treatment)").into()),
+            ("cs_kr_df2", scalar(&res_cs_kr, "Denominator df").into()),
+            ("cs_kr_p", scalar(&res_cs_kr, "P value").into()),
+            ("cs_sat_f", scalar(&res_cs_sat, "F (treatment)").into()),
+            ("cs_sat_df2", scalar(&res_cs_sat, "Denominator df").into()),
+            ("cs_sat_p", scalar(&res_cs_sat, "P value").into()),
+            ("c1_c2_diff", cell_num(&tab_kr.rows[0][0]).into()),
+            ("c1_c2_se_kr", cell_num(&tab_kr.rows[0][1]).into()),
+            ("c1_c2_se_sat", cell_num(&tab_sat.rows[0][1]).into()),
+            ("un_full_log_lik", full_reml_loglik(&res_un_kr, 24).into()),
+            ("un_kr_f", scalar(&res_un_kr, "F (treatment)").into()),
+            ("un_kr_df2", scalar(&res_un_kr, "Denominator df").into()),
+            ("un_kr_p", scalar(&res_un_kr, "P value").into()),
+            ("un_sat_f", scalar(&res_un_sat, "F (treatment)").into()),
+            ("un_sat_df2", scalar(&res_un_sat, "Denominator df").into()),
+            ("un_sat_p", scalar(&res_un_sat, "P value").into()),
         ],
-        "UN Sat",
     );
     assert_eq!(tab_by_id(&res_un_kr, "unstructured-reml-covariance").rows.len(), 4);
 }
@@ -1952,30 +1935,23 @@ fn r36_2a_two_way_rm_missing_cell_kr_vs_satterthwaite_oracle() {
         ..Default::default()
     };
     let res_kr = run_kind(&sheet, AnalysisKind::FactorialAnova(kr_spec.clone())).unwrap();
-    assert_approx_eq(full_reml_loglik(&res_kr, 21), -36.702_826_105_5, 1e-3, 1e-4, "2way ll");
-    assert_scalars(
-        &res_kr,
-        &[
-            ("R: F", 46.700_229_028_1, 5e-2, 2e-3),
-            ("R: Kenward-Roger df", 3.986_169_249_5, 1e-2, 2e-3),
-            ("C: F", 67.661_882_535_8, 5e-2, 2e-3),
-            ("C: Kenward-Roger df", 7.979_950_762_8, 1e-2, 2e-3),
-            ("R × C: F", 80.706_295_074_0, 5e-2, 2e-3),
-            ("R × C: Kenward-Roger df", 5.201_208_068_1, 1e-2, 2e-3),
-        ],
-        "2way KR",
-    );
     let res_sat =
         run_kind(&sheet, AnalysisKind::FactorialAnova(FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..kr_spec })).unwrap();
-    assert_scalars(
-        &res_sat,
+    LEGACY_R452.assert_case(
+        "two_way_rm_missing_cell_kr_sat",
         &[
-            ("R: F", 46.712_646_549_3, 5e-2, 2e-3),
-            ("C: F", 67.760_929_325_5, 5e-2, 2e-3),
-            ("R × C: F", 82.590_502_408_8, 5e-2, 2e-3),
-            ("R × C: P", 0.000_114_617_3, 1e-5, 5e-3),
+            ("full_log_lik", full_reml_loglik(&res_kr, 21).into()),
+            ("kr_r_f", scalar(&res_kr, "R: F").into()),
+            ("kr_r_df", scalar(&res_kr, "R: Kenward-Roger df").into()),
+            ("kr_c_f", scalar(&res_kr, "C: F").into()),
+            ("kr_c_df", scalar(&res_kr, "C: Kenward-Roger df").into()),
+            ("kr_rc_f", scalar(&res_kr, "R × C: F").into()),
+            ("kr_rc_df", scalar(&res_kr, "R × C: Kenward-Roger df").into()),
+            ("sat_r_f", scalar(&res_sat, "R: F").into()),
+            ("sat_c_f", scalar(&res_sat, "C: F").into()),
+            ("sat_rc_f", scalar(&res_sat, "R × C: F").into()),
+            ("sat_rc_p", scalar(&res_sat, "R × C: P").into()),
         ],
-        "2way Sat",
     );
 }
 #[test]
@@ -2025,20 +2001,19 @@ fn r36_3a_three_way_rm_balanced_matches_aov_and_missing_cell_reml_oracles() {
     // Verify mixed-effects REML ran (not OLS!) and matches R aov(y ~ A*B*C + Error(S/(A*B*C))) F-ratios + df2.
     let res_bal = run_kind(&build_3way_opt_grid("g3-bal", &bal_grid), AnalysisKind::FactorialAnova(fac_bal.clone())).unwrap();
     assert!(res_bal.checklist.iter().any(|c| c.assumption == "Three-way repeated-measures mixed-effects REML"));
-    assert_scalars(
-        &res_bal,
+    LEGACY_R452.assert_case(
+        "three_way_rm_balanced_aov_reml",
         &[
-            ("A: F", 142.8, 1.0, 1e-2),
-            ("B: F", 13.39, 0.2, 2e-2),
-            ("C: F", 53.68, 0.5, 1e-2),
-            ("A × B: F", 27.34, 0.3, 1.5e-2),
-            ("A × C: F", 37.49, 0.4, 1.5e-2),
-            ("B × C: F", 1.58, 0.05, 3e-2),
-            ("A × B × C: F", 8.169, 0.15, 2e-2),
-            ("A: Kenward-Roger df", 4.0, 0.05, 2e-2),
-            ("A × B × C: Kenward-Roger df", 8.0, 0.1, 2e-2),
+            ("a_f", scalar(&res_bal, "A: F").into()),
+            ("b_f", scalar(&res_bal, "B: F").into()),
+            ("c_f", scalar(&res_bal, "C: F").into()),
+            ("ab_f", scalar(&res_bal, "A × B: F").into()),
+            ("ac_f", scalar(&res_bal, "A × C: F").into()),
+            ("bc_f", scalar(&res_bal, "B × C: F").into()),
+            ("abc_f", scalar(&res_bal, "A × B × C: F").into()),
+            ("a_kr_df", scalar(&res_bal, "A: Kenward-Roger df").into()),
+            ("abc_kr_df", scalar(&res_bal, "A × B × C: Kenward-Roger df").into()),
         ],
-        "3way bal",
     );
 
     // 2. Missing-cell 3-way BothFactorsMatched (KR vs Satterthwaite)
@@ -2046,17 +2021,17 @@ fn r36_3a_three_way_rm_balanced_matches_aov_and_missing_cell_reml_oracles() {
     let res_bm_kr = run_kind(&sheet_bm, AnalysisKind::FactorialAnova(fac_bal.clone())).unwrap();
     let res_bm_sat =
         run_kind(&sheet_bm, AnalysisKind::FactorialAnova(FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..fac_bal })).unwrap();
-    assert_approx_eq(full_reml_loglik(&res_bm_kr, 45), -103.397_091_838_6, 5e-2, 1e-3, "3way BM miss logL");
-    assert_scalars(
-        &res_bm_kr,
+    LEGACY_R452.assert_case(
+        "three_way_rm_bm_missing_kr_sat",
         &[
-            ("A: F", 117.587_643_836_9, 0.5, 5e-3),
-            ("A × B × C: F", 5.430_849_430_6, 0.1, 2e-2),
-            ("A × B × C: Kenward-Roger df", 6.838_687_054_0, 0.1, 2e-2),
+            ("full_log_lik", full_reml_loglik(&res_bm_kr, 45).into()),
+            ("kr_a_f", scalar(&res_bm_kr, "A: F").into()),
+            ("kr_abc_f", scalar(&res_bm_kr, "A × B × C: F").into()),
+            ("kr_abc_df", scalar(&res_bm_kr, "A × B × C: Kenward-Roger df").into()),
+            ("sat_a_f", scalar(&res_bm_sat, "A: F").into()),
+            ("sat_abc_f", scalar(&res_bm_sat, "A × B × C: F").into()),
         ],
-        "3way BM KR",
     );
-    assert_scalars(&res_bm_sat, &[("A: F", 117.949_434_951_3, 0.5, 5e-3), ("A × B × C: F", 5.870_874_720_6, 0.1, 2e-2)], "3way BM Sat");
     assert!(scalar(&res_bm_kr, "A × B × C: F") < scalar(&res_bm_sat, "A × B × C: F"));
 
     // 3. Missing-cell 3-way RowFactorMatched (nlme::lme 1-RI)
@@ -2095,22 +2070,22 @@ fn r36_3a_three_way_rm_balanced_matches_aov_and_missing_cell_reml_oracles() {
         ..Default::default()
     };
     let res_r3_kr = run_kind(&sheet_row3, AnalysisKind::FactorialAnova(fac_row3_kr.clone())).unwrap();
-    assert_approx_eq(full_reml_loglik(&res_r3_kr, 34), -77.552_128_821_380, 1e-3, 1e-4, "3way RowMatched ll");
-    assert_scalars(
-        &res_r3_kr,
-        &[
-            ("REML sigma^2 (subject)", 6.049_066_5, 1e-3, 1e-4),
-            ("REML sigma^2 (residual)", 0.458_338_8, 1e-4, 1e-4),
-            ("C: F", 443.047_922_680_8, 5e-2, 2e-4),
-            ("C: Kenward-Roger df", 22.040_346_094_8, 5e-3, 2e-4),
-            ("A × B × C: F", 5.969_181_579_7, 5e-3, 5e-4),
-        ],
-        "3way RowMatched KR",
-    );
     let res_r3_sat =
         run_kind(&sheet_row3, AnalysisKind::FactorialAnova(FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..fac_row3_kr }))
             .unwrap();
-    assert_scalars(&res_r3_sat, &[("C: F", 443.350_654_817_5, 5e-2, 2e-4), ("A × B × C: F", 5.973_029_066_8, 5e-3, 5e-4)], "3way RowMatched Sat");
+    LEGACY_R452.assert_case(
+        "three_way_rm_row_matched_missing_kr_sat",
+        &[
+            ("full_log_lik", full_reml_loglik(&res_r3_kr, 34).into()),
+            ("sigma2_subject", scalar(&res_r3_kr, "REML sigma^2 (subject)").into()),
+            ("sigma2_residual", scalar(&res_r3_kr, "REML sigma^2 (residual)").into()),
+            ("kr_c_f", scalar(&res_r3_kr, "C: F").into()),
+            ("kr_c_df", scalar(&res_r3_kr, "C: Kenward-Roger df").into()),
+            ("kr_abc_f", scalar(&res_r3_kr, "A × B × C: F").into()),
+            ("sat_c_f", scalar(&res_r3_sat, "C: F").into()),
+            ("sat_abc_f", scalar(&res_r3_sat, "A × B × C: F").into()),
+        ],
+    );
 
     // 4. Missing-cell 3-way ColumnFactorMatched (C between, A & B within: 4-stratum REML)
     let col_grid: [[[Option<f64>; 3]; 4]; 4] = [
@@ -2153,17 +2128,17 @@ fn r36_3a_three_way_rm_balanced_matches_aov_and_missing_cell_reml_oracles() {
         AnalysisKind::FactorialAnova(FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..fac_col3_kr.clone() }),
     )
     .unwrap();
-    assert_approx_eq(full_reml_loglik(&res_c3_kr, 34), -74.452_993_542_4, 1e-2, 1e-3, "3way ColMatched ll");
-    assert_scalars(
-        &res_c3_kr,
+    LEGACY_R452.assert_case(
+        "three_way_rm_col_matched_missing_kr_sat",
         &[
-            ("A: F", 229.295_783_810_4, 0.5, 2e-3),
-            ("A × B: Kenward-Roger df", 7.761_397_416_0, 2e-2, 2e-3),
-            ("A × B × C: F", 4.354_847_308_6, 2e-2, 3e-3),
+            ("full_log_lik", full_reml_loglik(&res_c3_kr, 34).into()),
+            ("kr_a_f", scalar(&res_c3_kr, "A: F").into()),
+            ("kr_ab_df", scalar(&res_c3_kr, "A × B: Kenward-Roger df").into()),
+            ("kr_abc_f", scalar(&res_c3_kr, "A × B × C: F").into()),
+            ("sat_a_f", scalar(&res_c3_sat, "A: F").into()),
+            ("sat_abc_f", scalar(&res_c3_sat, "A × B × C: F").into()),
         ],
-        "3way ColMatched KR",
     );
-    assert_scalars(&res_c3_sat, &[("A: F", 230.346_425_330_9, 0.5, 2e-3), ("A × B × C: F", 4.453_185_150_4, 2e-2, 3e-3)], "3way ColMatched Sat");
     assert!(res_c3_kr.pairwise_comparisons.is_empty());
 
     let res_c3_post = run_kind(
@@ -2192,18 +2167,19 @@ fn r36_4a_nested_t_test_and_one_way_kr_vs_satterthwaite_oracles() {
     ]);
     let kr_2 = nested_one_way_anova_with_df_method(&nt2, true, MixedModelDfMethod::KenwardRoger).unwrap();
     let sat_2 = nested_one_way_anova_with_df_method(&nt2, true, MixedModelDfMethod::Satterthwaite).unwrap();
-    for (act, exp, atol, rtol, lbl) in [
-        (kr_2.variance_subclusters, 6.782_804_22, 1e-4, 1e-4, "s2_u"),
-        (kr_2.variance_error, 0.068_056_99, 1e-5, 1e-4, "s2_e"),
-        (kr_2.f_among_groups, 9.206_036_723_618_7, 1e-3, 1e-4, "F_kr"),
-        (sat_2.f_among_groups, 9.206_048_042_097_0, 1e-3, 1e-4, "F_sat"),
-        (kr_2.p_among_groups, 0.028_938_818_347_4, 1e-5, 1e-3, "p_kr"),
-        (sat_2.p_among_groups, 0.028_938_756_611_3, 1e-5, 1e-3, "p_sat"),
-        (kr_2.df2_groups_kenward_roger, 5.000_678_651_584_8, 1e-4, 1e-4, "nu_kr"),
-        (sat_2.df2_groups_satterthwaite, 5.000_678_651_584_8, 1e-4, 1e-4, "nu_sat"),
-    ] {
-        assert_approx_eq(act, exp, atol, rtol, &format!("Nested t {lbl}"));
-    }
+    LEGACY_R452.assert_case(
+        "nested_2group_unbalanced_kr_sat",
+        &[
+            ("variance_subclusters", kr_2.variance_subclusters.into()),
+            ("variance_error", kr_2.variance_error.into()),
+            ("f_kr", kr_2.f_among_groups.into()),
+            ("f_sat", sat_2.f_among_groups.into()),
+            ("p_kr", kr_2.p_among_groups.into()),
+            ("p_sat", sat_2.p_among_groups.into()),
+            ("nu_kr", kr_2.df2_groups_kenward_roger.into()),
+            ("nu_sat", sat_2.df2_groups_satterthwaite.into()),
+        ],
+    );
     assert!(kr_2.f_among_groups < sat_2.f_among_groups);
 
     // Verify run_nested_analysis propagates df_method to F, P, Nested t, and Group denominator df
@@ -2228,17 +2204,18 @@ fn r36_4a_nested_t_test_and_one_way_kr_vs_satterthwaite_oracles() {
     ]);
     let kr_3 = nested_one_way_anova_with_df_method(&nt3, false, MixedModelDfMethod::KenwardRoger).unwrap();
     let sat_3 = nested_one_way_anova_with_df_method(&nt3, false, MixedModelDfMethod::Satterthwaite).unwrap();
-    for (act, exp, atol, rtol, lbl) in [
-        (kr_3.variance_subclusters, 17.728_777_49, 1e-3, 1e-4, "s2_u"),
-        (kr_3.variance_error, 0.054_006_13, 1e-4, 1e-4, "s2_e"),
-        (kr_3.f_among_groups, 9.615_621_346_361_93, 1e-3, 1e-4, "F_kr"),
-        (sat_3.f_among_groups, 9.615_621_834_891_68, 1e-3, 1e-4, "F_sat"),
-        (kr_3.df2_groups_kenward_roger, 8.999_766_557_901_31, 1e-3, 1e-4, "nu_kr"),
-        (sat_3.df2_groups_satterthwaite, 8.999_766_562_454_09, 1e-3, 1e-4, "nu_sat"),
-        (kr_3.p_among_groups, 0.005_832_164_062_51, 1e-5, 1e-3, "p_kr"),
-    ] {
-        assert_approx_eq(act, exp, atol, rtol, &format!("Nested 3grp {lbl}"));
-    }
+    LEGACY_R452.assert_case(
+        "nested_3group_unbalanced_kr_sat",
+        &[
+            ("variance_subclusters", kr_3.variance_subclusters.into()),
+            ("variance_error", kr_3.variance_error.into()),
+            ("f_kr", kr_3.f_among_groups.into()),
+            ("f_sat", sat_3.f_among_groups.into()),
+            ("nu_kr", kr_3.df2_groups_kenward_roger.into()),
+            ("nu_sat", sat_3.df2_groups_satterthwaite.into()),
+            ("p_kr", kr_3.p_among_groups.into()),
+        ],
+    );
 }
 
 #[test]
@@ -2365,4 +2342,109 @@ fn cb144_reml_rm_two_way_table_shows_num_den_df_and_exact_p() {
         assert_approx_eq(p_val, expected_p, 1e-12, 1e-12, &format!("{label} exact F(num_df, den_df) p"));
     }
     assert!(!rs.checklist.iter().any(|c| c.assumption == "Residual degrees of freedom"), "REML checklist must not report bogus residual DF");
+}
+
+#[test]
+fn nested_one_way_anova_with_df_method_matches_nlme_lme_oracle() {
+    let case = MIXED_REML_AND_ANOVA.case("gap_nested_one_way_anova_with_df_method_lme").unwrap();
+    let raw_groups = case.input_value(&MIXED_REML_AND_ANOVA.file, "groups").unwrap().as_array().unwrap();
+    let owned: Vec<(String, Vec<Vec<f64>>)> = raw_groups
+        .iter()
+        .enumerate()
+        .map(|(gi, g)| {
+            let subs = g
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|sub| sub.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<f64>>())
+                .collect::<Vec<Vec<f64>>>();
+            (format!("G{}", gi + 1), subs)
+        })
+        .collect();
+    let sub_slices: Vec<(&str, Vec<&[f64]>)> = owned.iter().map(|(lbl, subs)| (lbl.as_str(), subs.iter().map(Vec::as_slice).collect())).collect();
+    let table_spec: Vec<(&str, &[&[f64]])> = sub_slices.iter().map(|(lbl, subs)| (*lbl, subs.as_slice())).collect();
+    let table = nested_table(&table_spec);
+
+    let sat = nested_one_way_anova_with_df_method(&table, false, MixedModelDfMethod::Satterthwaite).unwrap();
+    let kr = nested_one_way_anova_with_df_method(&table, false, MixedModelDfMethod::KenwardRoger).unwrap();
+
+    MIXED_REML_AND_ANOVA.assert_case(
+        "gap_nested_one_way_anova_with_df_method_lme",
+        &[
+            ("variance_subclusters", sat.variance_subclusters.into()),
+            ("variance_error", sat.variance_error.into()),
+            ("f_among_groups_satterthwaite", sat.f_among_groups.into()),
+            ("p_among_groups_lme", sat.p_among_groups.into()),
+            ("df2_lme", sat.df2_groups_satterthwaite.into()),
+        ],
+    );
+    assert!(kr.f_among_groups.is_finite() && kr.f_among_groups <= sat.f_among_groups + 1e-9);
+    assert!(kr.df2_groups_kenward_roger.is_finite() && kr.df2_groups_kenward_roger > 0.0);
+}
+
+#[test]
+fn fit_ar1_rm_reml_balanced_and_missing_match_nlme_gls_oracles() {
+    // 1. Balanced 10 subjects x 4 equally spaced timepoints
+    let c_bal = MIXED_REML_AND_ANOVA.case("gap_fit_ar1_rm_reml_balanced_gls").unwrap();
+    let rows = c_bal.input_f64_matrix(&MIXED_REML_AND_ANOVA.file, "rows").unwrap();
+    let nt = rows[0].len();
+    let mut c_ids = Vec::with_capacity(rows.len() * nt);
+    let mut t_ids = Vec::with_capacity(rows.len() * nt);
+    let mut y = Vec::with_capacity(rows.len() * nt);
+    for (s, row) in rows.iter().enumerate() {
+        for (t, &v) in row.iter().enumerate() {
+            c_ids.push(s);
+            t_ids.push(t);
+            y.push(v);
+        }
+    }
+    let labels: Vec<String> = (1..=nt).map(|k| format!("T{k}")).collect();
+    let x = sum_contrast_one_way_matrix(&t_ids, nt);
+    let fit_bal = fit_ar1_rm_reml_with_df_method(&x, &y, &c_ids, &t_ids, &labels, &[("Time", 1, nt - 1)], MixedModelDfMethod::Satterthwaite).unwrap();
+    assert!(fit_bal.converged && !fit_bal.at_boundary);
+    let ll_bal_full = fit_bal.reml_log_lik - 0.5 * ((y.len() - nt) as f64) * std::f64::consts::TAU.ln();
+    MIXED_REML_AND_ANOVA.assert_case(
+        "gap_fit_ar1_rm_reml_balanced_gls",
+        &[
+            ("rho", fit_bal.rho.into()),
+            ("sigma2", fit_bal.sigma2.into()),
+            ("reml_log_lik_full", ll_bal_full.into()),
+            ("aic", fit_bal.aic.into()),
+            ("bic", fit_bal.bic.into()),
+            ("f_satterthwaite", fit_bal.fixed_terms[0].f_statistic.unwrap().into()),
+            ("covariance_matrix", fit_bal.covariance_matrix.clone().into()),
+            ("correlation_matrix", fit_bal.correlation_matrix.clone().into()),
+        ],
+    );
+
+    // 2. Incomplete 10 subjects x 4 timepoints (5 missing cells)
+    let c_mis = MIXED_REML_AND_ANOVA.case("gap_fit_ar1_rm_reml_missing_gls").unwrap();
+    let grid = c_mis.input_value(&MIXED_REML_AND_ANOVA.file, "grid").unwrap().as_array().unwrap();
+    let mut c_m = Vec::new();
+    let mut t_m = Vec::new();
+    let mut y_m = Vec::new();
+    for (s, row) in grid.iter().enumerate() {
+        for (t, cell) in row.as_array().unwrap().iter().enumerate() {
+            if let Some(v) = cell.as_f64() {
+                c_m.push(s);
+                t_m.push(t);
+                y_m.push(v);
+            }
+        }
+    }
+    let x_m = sum_contrast_one_way_matrix(&t_m, nt);
+    let fit_mis = fit_ar1_rm_reml_with_df_method(&x_m, &y_m, &c_m, &t_m, &labels, &[("Time", 1, nt - 1)], MixedModelDfMethod::Satterthwaite).unwrap();
+    assert!(fit_mis.converged && !fit_mis.at_boundary);
+    let ll_mis_full = fit_mis.reml_log_lik - 0.5 * ((y_m.len() - nt) as f64) * std::f64::consts::TAU.ln();
+    MIXED_REML_AND_ANOVA.assert_case(
+        "gap_fit_ar1_rm_reml_missing_gls",
+        &[
+            ("rho", fit_mis.rho.into()),
+            ("sigma2", fit_mis.sigma2.into()),
+            ("reml_log_lik_full", ll_mis_full.into()),
+            ("aic", fit_mis.aic.into()),
+            ("bic", fit_mis.bic.into()),
+            ("f_satterthwaite", fit_mis.fixed_terms[0].f_statistic.unwrap().into()),
+        ],
+    );
 }
