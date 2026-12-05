@@ -568,13 +568,12 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
     aclip.set_url_opener(url_stub.clone());
     aclip.canvas_dialogs.active_dialog = ActiveDialog::About;
     let mut dclip = make_commit_driver(aclip);
-    dclip.click_widget_id("dialog.about.copy_version")?;
-    assert!(stub.last_text().is_some_and(|t| t.contains("CurveBook")));
-    stub.clear();
-    dclip.click_widget_id("dialog.about.send_feedback")?;
+    dclip.click_widget_id("dialog.about.github_link")?;
     assert_eq!(dclip.state().app.canvas_dialogs.active_dialog, ActiveDialog::About);
-    assert_eq!(url_stub.last_url().as_deref(), Some(curvebook_ui_egui::GITHUB_FEEDBACK_URL));
-    assert!(stub.last_text().is_none(), "Send Feedback must not write unsolicited data to clipboard");
+    assert_eq!(url_stub.last_url().as_deref(), Some(curvebook_doc::CURVEBOOK_CITATION.repository_url));
+    assert!(stub.last_text().is_none(), "About GitHub link must not write unsolicited data to clipboard");
+    dclip.click_widget_id("dialog.about.help_email")?;
+    assert_eq!(url_stub.last_url().as_deref(), Some(curvebook_ui_egui::os_integration::HELP_MAILTO_URL));
 
     let (mut aav, sav) = seed_column_app(&[("A", &[1.0, 2.0]), ("B", &[4.0, 5.0]), ("C", &[7.0, 8.0])], ColumnDesignHint::PairedRepeatedMeasures);
     let avid = SheetId::new(

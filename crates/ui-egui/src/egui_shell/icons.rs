@@ -193,6 +193,7 @@ define_icon_registry! {
     Funnel => ("funnel", "base/funnel.svg", ("base/funnel-fill.svg"), ("solar/filter-line-duotone.svg")),
     Gear => ("gear", "base/gear.svg", None, None),
     GitFork => ("git_fork", "base/git-fork.svg", ("base/git-fork-fill.svg"), ("solar/branching-paths-up-line-duotone.svg")),
+    GithubLogo => ("github_logo", "base/github-logo.svg", None, None),
     HeatmapGrid => ("heatmap_grid", "heatmap_grid.svg", None, None),
     Histogram => ("histogram", "histogram.svg", None, None),
     House => ("house", "base/house.svg", ("base/house-fill.svg"), ("solar/home-2-line-duotone.svg")),

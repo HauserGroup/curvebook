@@ -987,7 +987,7 @@ fn modal_footers_follow_cancel_secondary_primary_order_and_render_cleanly() -> T
                 a.canvas_dialogs.active_dialog = ActiveDialog::About;
                 a.sync_views();
             }),
-            &["dialog.about.copy_version", "dialog.about.cite", "dialog.about.send_feedback", "dialog.about.close"],
+            &["dialog.about.cite", "dialog.about.github_link", "dialog.about.help_email", "dialog.about.close"],
         ),
         ("Cite", Some(|a| a.canvas_dialogs.active_dialog = ActiveDialog::Cite), &["dialog.cite.copy_reference", "dialog.cite.close"]),
         (
@@ -1373,8 +1373,7 @@ fn r15_gui_33_about_modal_closes_via_button_and_escape_without_internal_clutter(
     let joined: String = cap.text_runs.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" | ");
     assert!(!joined.contains("Active Beta locales") && !joined.contains("Registered keyboard shortcuts") && joined.contains("MIT OR Apache-2.0"));
     assert!(!has_widget(&driver, "dialog.button.ok"));
-    driver.click_widget_id("dialog.about.copy_version")?;
-    assert_eq!(widget_label(&driver, "dialog.about.copy_version")?, "Copied");
+    assert!(has_widget(&driver, "dialog.about.cite") && has_widget(&driver, "dialog.about.github_link") && has_widget(&driver, "dialog.about.help_email"));
     driver.click_widget_id("dialog.about.close")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     click_seq(&mut driver, &["menu.help", "menu.app.about"])?;
@@ -4045,7 +4044,7 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
             let names: Vec<_> = captions.iter().map(|(id, _)| id.trim_start_matches("toolbar.group.")).collect();
             assert_eq!(
                 names,
-                ["home", "file", "sheet", "undo", "clipboard"].into_iter().chain(contextual.iter().copied()).chain(["pane", "workspace"]).collect::<Vec<_>>(),
+                ["home", "file", "sheet", "undo", "clipboard"].into_iter().chain(contextual.iter().copied()).chain(["pane", "workspace", "help"]).collect::<Vec<_>>(),
                 "{sheet_id} {locale} {width}"
             );
             let (_, caption) = captions.first().ok_or("missing toolbar caption")?;

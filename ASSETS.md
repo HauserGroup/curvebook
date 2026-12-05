@@ -179,6 +179,7 @@ Generated-in-code art (scientific colour palettes, marker glyphs, error-bar caps
 | `assets/ui/icons/base/funnel-fill.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/fill/funnel-fill.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | Phosphor fill funnel icon |
 | `assets/ui/icons/base/gear.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/regular/gear.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | Phosphor regular gear icon |
 | `assets/ui/icons/base/git-fork.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/regular/git-fork.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | Phosphor regular git-fork icon |
+| `assets/ui/icons/base/github-logo.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/regular/github-logo.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | Phosphor regular github-logo icon |
 | `assets/ui/icons/base/git-fork-fill.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/fill/git-fork-fill.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | Phosphor fill git-fork icon |
 | `assets/ui/icons/base/info.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/regular/info.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | Phosphor regular info icon |
 | `assets/ui/icons/base/info-fill.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/fill/info-fill.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | Phosphor fill info icon |
