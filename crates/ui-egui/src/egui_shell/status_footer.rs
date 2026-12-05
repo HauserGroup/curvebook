@@ -1836,7 +1836,11 @@ fn render_footer_center_readout(
     let is_graph_or_layout = !gallery_open && !is_welcome && matches!(active_section, Some(SheetSection::Graphs | SheetSection::Layouts));
 
     if is_graph_or_layout {
-        let cursor_pt = center_stage_cursor_coords(ui, app, views, ctx_in.layout, ctx_in.focused_sheet_id);
+        let cursor_pt = if app.canvas_dialogs.rulers_visible {
+            center_stage_cursor_coords(ui, app, views, ctx_in.layout, ctx_in.focused_sheet_id)
+        } else {
+            None
+        };
         let mut readout_parts = Vec::with_capacity(2);
         if let Some(hr) = ctx_in.hover_readout {
             let base = if hr.value_summary.is_empty() { hr.label.clone() } else { format!("{}: {}", hr.label, hr.value_summary) };

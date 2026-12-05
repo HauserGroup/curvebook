@@ -281,7 +281,7 @@ fn r20_21_show_tooltip_bands_450ms_delay_immediate_dismiss_and_no_echo_invariant
     let ctx = Context::default();
     let tokens = Tokens::for_mode(UiThemeMode::Dark);
     ctx.all_styles_mut(|s| tokens.configure_style(s));
-    assert!((ctx.global_style().interaction.tooltip_delay - 0.45).abs() <= f32::EPSILON);
+    assert!((ctx.global_style().interaction.tooltip_delay - 0.28).abs() <= f32::EPSILON);
 
     let run_pass = |events: Vec<egui::Event>, time: f64| -> (Vec<String>, Rect, Rect) {
         let mut b_rect = Rect::NOTHING;

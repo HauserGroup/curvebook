@@ -434,7 +434,7 @@ impl Tokens {
         style.spacing.scroll = self.platform_scroll_style();
         style.spacing.interact_size.y = self.metrics.min_hit_target_pt;
         style.spacing.tooltip_width = 280.0;
-        style.interaction.tooltip_delay = 0.45;
+        style.interaction.tooltip_delay = 0.28;
     }
 
     /// Synchronize the currently executing [`egui::Ui`] style immediately (including pass-0 frames).
@@ -690,7 +690,7 @@ mod tests {
         let t = Tokens::for_mode(UiThemeMode::Light);
         let mut style = egui::Style::default();
         t.configure_style(&mut style);
-        assert!((style.interaction.tooltip_delay - 0.45).abs() <= f32::EPSILON);
+        assert!((style.interaction.tooltip_delay - 0.28).abs() <= f32::EPSILON);
         assert!((style.spacing.tooltip_width - 280.0).abs() <= f32::EPSILON);
         assert!(style.visuals.popup_shadow.color.a() > 0);
     }

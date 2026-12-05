@@ -1495,6 +1495,22 @@ impl UiApp {
         self.open_allowlisted_url(crate::os_integration::HELP_MAILTO_URL)
     }
 
+    /// Open CurveBook's online manual in the user's browser (exact-match allowlisted).
+    ///
+    /// # Errors
+    /// Returns an error string if the OS launcher fails.
+    pub fn open_manual_website(&mut self) -> Result<OsAdapterStatus, String> {
+        self.open_allowlisted_url(crate::os_integration::MANUAL_WEBSITE_URL)
+    }
+
+    /// Open CurveBook's GitHub issues page in the user's browser (exact-match allowlisted).
+    ///
+    /// # Errors
+    /// Returns an error string if the OS launcher fails.
+    pub fn open_github_issues(&mut self) -> Result<OsAdapterStatus, String> {
+        self.open_allowlisted_url(crate::os_integration::GITHUB_ISSUES_URL)
+    }
+
     fn open_allowlisted_url(&mut self, url: &str) -> Result<OsAdapterStatus, String> {
         let status = if !self.url_opener.is_custom && self.is_human_path_only() {
             validate_external_url(url)?;

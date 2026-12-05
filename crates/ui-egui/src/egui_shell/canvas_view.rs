@@ -1536,15 +1536,9 @@ fn render_graph_hud_overlays(
                 }
             }
         } else {
-            let readout = CanvasHoverReadout {
-                source_sheet_id: Some(gs.id.clone()),
-                point_index: None,
-                row: None,
-                col: None,
-                label: String::from("Cursor"),
-                value_summary: format!("X = {:.1} pt, Y = {:.1} pt", scene_pt.x, scene_pt.y),
-            };
-            state.hover_readout = Some(readout);
+            // Raw page cursor coordinates are shown by `status_footer` only when Rulers are enabled,
+            // so keep `hover_readout` reserved for actual plotted data points and colorbar values.
+            state.hover_readout = None;
         }
 
         // Include spillover triple-clicks when the user double-clicks the canvas < 0.3s after an unrelated UI click.

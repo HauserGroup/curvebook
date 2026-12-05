@@ -2993,6 +2993,10 @@ fn fa_sec16_09_footer_cursor_uses_paper_coords_and_popovers_dismiss_on_esc_click
     let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or("missing paper")?;
     let scene_sz = driver.state().views.canvas_view.last_scene_size_pt.ok_or("missing scene")?;
     driver.hover_at(paper.center())?;
+    assert!(widget_label(&driver, "status.summary")?.is_empty(), "cursor readout stays hidden when Rulers are off");
+    driver.click_widget_id("status.rulers")?;
+    let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or("missing paper")?;
+    driver.hover_at(paper.center())?;
     assert!(widget_label(&driver, "status.summary")?.contains(&format!("X: {:.1}, Y: {:.1} pt", scene_sz[0] * 0.5, scene_sz[1] * 0.5)));
     click_seq(&mut driver, &["nav.collapse_rail", "status.sheet_switcher"])?;
     assert!(driver.state().views.status_footer.sheet_switcher_open);
@@ -4044,7 +4048,7 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
             let names: Vec<_> = captions.iter().map(|(id, _)| id.trim_start_matches("toolbar.group.")).collect();
             assert_eq!(
                 names,
-                ["home", "file", "sheet", "undo", "clipboard"].into_iter().chain(contextual.iter().copied()).chain(["pane", "workspace", "help"]).collect::<Vec<_>>(),
+                ["home", "file", "sheet", "undo", "clipboard"].into_iter().chain(contextual.iter().copied()).chain(["pane", "workspace"]).collect::<Vec<_>>(),
                 "{sheet_id} {locale} {width}"
             );
             let (_, caption) = captions.first().ok_or("missing toolbar caption")?;
@@ -4281,8 +4285,9 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     driver.run_settled();
     assert!(wid_enabled(&driver, "toolbar.text_bold")?, "Layout Text Bold enabled when TextCallout selected");
 
+    assert_present(&driver, &["toolbar.cite", "toolbar.help"], "r31.5 trailing 2x2 utility block");
     driver.click_widget_id("toolbar.help")?;
-    assert_present(&driver, &["toolbar.help.cite", "toolbar.help.manual", "toolbar.help.feedback"], "r31.5 help popup");
+    assert_present(&driver, &["dialog.help.website", "dialog.help.github_issues"], "r31.5 help modal links");
     Ok(())
 }
 

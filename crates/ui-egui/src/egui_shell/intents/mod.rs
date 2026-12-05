@@ -237,6 +237,9 @@ pub enum UiIntent {
     OpenCitationUrl,
     OpenRepositoryUrl,
     OpenHelpEmail,
+    OpenManualWebsite,
+    OpenGitHubIssues,
+    OpenHelpLinksModal,
     OpenRetargetDialog {
         result_sheet_id: SheetId,
         target_data_sheet_id: Option<SheetId>,

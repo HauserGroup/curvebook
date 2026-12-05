@@ -125,23 +125,6 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
         let mut drv = ShellFixture::driver_for_locale(base.clone(), locale, 1.0, w, h);
 
         // 0. Native title strip host (`host_draws_menu_bar = true`) opens the trailing Help dropdown cleanly.
-        if w >= 1000.0 {
-            let mut native = base.clone();
-            native.host_draws_menu_bar = true;
-            let mut help_drv = ShellFixture::driver_for_locale(native, locale, 1.0, w, h);
-            select_sheet_and_settle(&mut help_drv, "ds-xy").unwrap();
-            help_drv.click_widget_id("toolbar.help").unwrap();
-            verify_open_popup_and_dismiss(
-                &mut help_drv,
-                "popup.toolbar.help",
-                ZLayer::DropdownMenu,
-                &format!("help_dropdown/{cfg_name}"),
-                &mut failures,
-            );
-            verified_menus.insert("popup.toolbar.help");
-            checked_cases += 1;
-        }
-
         // 1. Split presets dropdown (`popup.toolbar.split`), plus right-edge right-alignment check.
         select_sheet_and_settle(&mut drv, "ds-xy").unwrap();
         if drv.frame_meta().find_by_widget_id("toolbar.split").is_none() {
@@ -299,7 +282,6 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
     }
 
     for expected in [
-        "popup.toolbar.help",
         "popup.toolbar.split",
         "popup.toolbar.overflow",
         "popup.mv.role",

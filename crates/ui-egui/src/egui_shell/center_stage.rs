@@ -566,7 +566,10 @@ fn ensure_solid_stage_scrollbars(ui: &mut egui::Ui, tokens: &Tokens) {
 }
 
 fn draw_focus_ring_if_active(ui: &egui::Ui, rect: Rect, tokens: &Tokens, focused: bool) {
-    if focused && rect.is_positive() {
+    // In single-pane mode, Light/Dark chrome stays borderless so the canvas/grid breathes without
+    // a full-viewport blue outline (Split View paints its own active-pane focus ring in
+    // `render_split_stage`). HighContrast keeps the 2 pt focus ring for structural clarity.
+    if focused && rect.is_positive() && matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
         ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(2), Stroke::new(2.0, tokens.focus_ring), StrokeKind::Inside);
     }
 }

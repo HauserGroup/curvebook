@@ -55,6 +55,7 @@ pub enum ShellActionModal {
     UserManual {
         section: usize,
     },
+    HelpLinks,
 }
 
 /// Target state for `Change › Decimal Format…`.
@@ -337,6 +338,7 @@ pub(crate) fn render_shell_action_modal(
         ShellActionModal::RecodeLevels { .. } => ("dialog.table.recode_levels", String::from("Recode Levels"), 480.0),
         ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
         ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 640.0),
+        ShellActionModal::HelpLinks => ("dialog.help", String::from("Help"), 420.0),
     };
     let title: &str = &title_owned;
     let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
@@ -364,7 +366,7 @@ pub(crate) fn render_shell_action_modal(
         });
         ui.add_space(4.0);
 
-        let is_manual = matches!(dialog, ShellActionModal::UserManual { .. });
+        let is_manual = matches!(dialog, ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks);
         let mut can_commit = true;
         egui::ScrollArea::vertical()
             .id_salt((widget_id, "scroll"))
@@ -410,6 +412,10 @@ pub(crate) fn render_shell_action_modal(
                     ),
                     ShellActionModal::UserManual { section } => {
                         render_user_manual_body(ui, tokens, meta, section);
+                        false
+                    }
+                    ShellActionModal::HelpLinks => {
+                        render_help_links_body(ui, tokens, body_w, meta, intents);
                         false
                     }
                 };
@@ -858,6 +864,132 @@ fn render_user_manual_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspect
     ui.label(egui::RichText::new(body).color(tokens.text_primary));
 }
 
+fn render_help_links_body(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    body_w: f32,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let entries = [
+        (
+            "dialog.help.website",
+            crate::egui_shell::icons::IconId::Globe,
+            Some(crate::egui_shell::icons::ToolbarIconInk::Create),
+            "CurveBook Manual ↗",
+            "curvebook.org/manual/latest/index.html",
+            crate::os_integration::MANUAL_WEBSITE_URL,
+            UiIntent::OpenManualWebsite,
+        ),
+        (
+            "dialog.help.github_issues",
+            crate::egui_shell::icons::IconId::GithubLogo,
+            None,
+            "GitHub Issues ↗",
+            "github.com/HauserGroup/curvebook/issues",
+            crate::os_integration::GITHUB_ISSUES_URL,
+            UiIntent::OpenGitHubIssues,
+        ),
+    ];
+
+    ui.spacing_mut().item_spacing.y = 8.0;
+    for (wid, icon_id, ink, title, url_short, full_url, intent) in entries {
+        let card_h = 52.0_f32;
+        let (rect, mut resp) = ui.allocate_exact_size(egui::Vec2::new(body_w, card_h), egui::Sense::click());
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hovered = resp.hovered();
+        let bg = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
+        let stroke = if resp.has_focus() {
+            egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
+        } else {
+            egui::Stroke::NONE
+        };
+        ui_kit::paint_rect_snapped(ui.painter(), rect, egui::CornerRadius::same(tokens.metrics.radius_lg), bg, stroke, egui::StrokeKind::Inside);
+
+        let icon_center = egui::Pos2::new(rect.left() + 24.0, rect.center().y);
+        let icon_fg = if hovered { tokens.text_strong } else { tokens.icon };
+        if let Some(ink) = ink {
+            let pal = crate::egui_shell::icons::IconPalette::toolbar_duotone(tokens, ink, icon_fg, true, false);
+            crate::egui_shell::icons::paint_icon_with_palette_at(
+                ui.painter(),
+                icon_center,
+                20.0,
+                icon_id,
+                crate::egui_shell::icons::IconWeight::Duotone,
+                pal,
+            );
+        } else {
+            crate::egui_shell::icons::paint_icon_at(
+                ui.painter(),
+                icon_center,
+                20.0,
+                icon_id,
+                crate::egui_shell::icons::IconWeight::Regular,
+                icon_fg,
+            );
+        }
+
+        let text_left = rect.left() + 46.0;
+        let text_max_w = (rect.right() - 12.0 - text_left).max(40.0);
+        let title_col = if hovered { tokens.text_link } else { tokens.text_strong };
+        let (title_galley, _) = ui_kit::elided_galley(
+            ui.painter(),
+            title,
+            egui::FontId::proportional(tokens.metrics.font_ui_body_pt),
+            title_col,
+            text_max_w,
+            false,
+        );
+        let sub_text = format!("Opens in browser  ·  {url_short}");
+        let (sub_galley, _) = ui_kit::elided_galley(
+            ui.painter(),
+            &sub_text,
+            egui::FontId::proportional(tokens.metrics.font_ui_small_pt),
+            tokens.text_muted,
+            text_max_w,
+            false,
+        );
+        let total_text_h = title_galley.size().y + 2.0 + sub_galley.size().y;
+        let y0 = rect.center().y - total_text_h * 0.5;
+        let clip = ui.painter().with_clip_rect(rect.shrink2(egui::Vec2::new(8.0, 2.0)));
+        clip.galley(egui::Pos2::new(text_left, y0), title_galley.clone(), title_col);
+        clip.galley(egui::Pos2::new(text_left, y0 + title_galley.size().y + 2.0), sub_galley, tokens.text_muted);
+
+        let a11y = format!("{title} (opens in browser)");
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Link, true, a11y.clone()));
+        let summary_tip = format!("Opens {full_url} in your browser");
+        let resp = ui_kit::show_tooltip(
+            &resp,
+            tokens,
+            ui_kit::TooltipSpec {
+                title,
+                shortcut: None,
+                summary: Some(&summary_tip),
+                disabled_reason: None,
+            },
+        );
+        meta.record_response(
+            ui,
+            &resp,
+            crate::egui_shell::FrameInspectEntryInput {
+                widget_id: wid,
+                role: "link",
+                label: title,
+                command_id: None,
+                value: None,
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::ModalDialog,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+        if resp.clicked() {
+            intents.push(intent);
+        }
+    }
+}
+
 fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIntents) {
     match dialog {
         ShellActionModal::ReorderSheets { section, items, .. } => {
@@ -963,6 +1095,6 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIn
                 intents.push_engine("table.insertColumn", payload);
             }
         }
-        ShellActionModal::UserManual { .. } => {}
+        ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {}
     }
 }

@@ -322,6 +322,10 @@ Generated-in-code art (scientific colour palettes, marker glyphs, error-bar caps
 | `assets/ui/icons/sidebar_right.svg` | CurveBook contributors | Original 256x256 geometric vector SVG icon authored for CurveBook UI | MIT OR Apache-2.0 | Regular-weight trailing sidebar (Inspector) icon |
 | `assets/ui/icons/sidebar_right_duotone.svg` | CurveBook contributors | Original 256x256 geometric vector SVG icon authored for CurveBook UI | MIT OR Apache-2.0 | Duotone-weight trailing sidebar (Inspector) icon |
 | `assets/ui/icons/sidebar_right_fill.svg` | CurveBook contributors | Original 256x256 geometric vector SVG icon authored for CurveBook UI | MIT OR Apache-2.0 | Fill-weight trailing sidebar (Inspector) icon |
+| `assets/ui/icons/globe.svg` | CurveBook contributors | Original 24x24 geometric vector SVG icon authored for CurveBook UI | MIT OR Apache-2.0 | Regular-weight website/manual globe icon |
+| `assets/ui/icons/globe_duotone.svg` | CurveBook contributors | Original 24x24 geometric vector SVG icon authored for CurveBook UI | MIT OR Apache-2.0 | Duotone-weight website/manual globe icon |
+| `assets/ui/icons/quotes.svg` | CurveBook contributors | Original 24x24 geometric vector SVG icon authored for CurveBook UI | MIT OR Apache-2.0 | Regular-weight academic citation quotes icon |
+| `assets/ui/icons/quotes_duotone.svg` | CurveBook contributors | Original 24x24 geometric vector SVG icon authored for CurveBook UI | MIT OR Apache-2.0 | Duotone-weight academic citation quotes icon |
 | `assets/ui/icons/base/x-circle-duotone.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/duotone/x-circle-duotone.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | Phosphor duotone x-circle icon |
 | `assets/ui/icons/solar/LICENSE.txt` | 480 Design (Solar Icons) | `@iconify-json/solar` v1.2.2 (`CC-BY-4.0`) | CC-BY-4.0 | CC-BY-4.0 licence notice for Solar Icons Line Duotone subset |
 | `assets/ui/icons/solar/add-circle-line-duotone.svg` | 480 Design (Solar Icons) | `@iconify-json/solar` v1.2.2 (`solar:add-circle-line-duotone`) | CC-BY-4.0 (`assets/ui/icons/solar/LICENSE.txt`) | Solar Line Duotone add-circle icon |

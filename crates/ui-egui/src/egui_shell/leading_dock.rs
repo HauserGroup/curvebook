@@ -12,7 +12,7 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::egui_shell::icons::{
-    ICON_BADGE_PT, ICON_INLINE_PT, ICON_TEXT_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, graph_sheet_icon, paint_icon, paint_icon_at,
+    ICON_BADGE_PT, ICON_INLINE_PT, ICON_TEXT_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, graph_sheet_icon, paint_icon_at,
     paint_icon_with_palette, paint_icon_with_palette_at, sheet_section_icon,
 };
 use crate::egui_shell::inspect_bridge::{
@@ -967,7 +967,7 @@ fn render_kind_filter_dropdown(
             let gap = tokens.metrics.space_sm;
             let pad_x = tokens.metrics.space_md;
             let row_h = tokens.metrics.min_hit_target_pt;
-            let mut max_w = popup_ui.available_width();
+            let mut max_w = (avail_w - tokens.metrics.space_sm).max(80.0);
             let mut rows = Vec::with_capacity(NavigatorKindChip::ALL.len());
             for chip in NavigatorKindChip::ALL {
                 let lbl = chip.label(locale).to_owned();
@@ -977,7 +977,7 @@ fn render_kind_filter_dropdown(
                 max_w = max_w.max(pad_x * 2.0 + icon_w + gap * 2.0 + lbl_w + cnt_w + tokens.metrics.space_md);
                 rows.push((chip, lbl, count_str));
             }
-            let row_w = max_w.min(popup_ui.max_rect().width().max(avail_w));
+            let row_w = max_w.ceil().min(popup_ui.max_rect().width().max(avail_w));
             for (chip, lbl, count_str) in rows {
                 let is_selected = state.kind_chip == chip;
                 let (row_rect, row_resp) =
@@ -1007,10 +1007,12 @@ fn render_kind_filter_dropdown(
                     tokens.icon
                 };
                 let icon_id = chip_section(chip).map_or(IconId::SquaresFour, sheet_section_icon);
-                let icon_weight = if is_selected { IconWeight::Fill } else { IconWeight::Regular };
+                let icon_weight = if is_selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+                let icon_ink = chip_section(chip).map_or(ToolbarIconInk::Neutral, section_toolbar_ink);
+                let icon_pal = IconPalette::toolbar_duotone(tokens, icon_ink, icon_fg, enabled, false);
                 let icon_rect =
                     Rect::from_min_size(Pos2::new(row_rect.left() + pad_x, row_rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-                paint_icon(popup_ui.painter(), icon_rect, icon_id, icon_weight, icon_fg);
+                paint_icon_with_palette(popup_ui.painter(), icon_rect, icon_id, icon_weight, icon_pal);
                 let text_x = icon_rect.right() + gap;
                 let cnt_galley =
                     popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), if is_selected { fg } else { tokens.text_muted });
@@ -3368,7 +3370,7 @@ mod tests {
                     single_ctx.set_pixels_per_point(ppp);
                     let mut out = single_ctx.run_ui(egui::RawInput::default(), |ui| {
                         let rect = Rect::from_min_size(Pos2::new(4.3, 4.3), Vec2::splat(ICON_INLINE_PT));
-                        paint_icon(ui.painter(), rect, icon, weight, Tokens::for_mode(UiThemeMode::Dark).selected_accent_text());
+                        crate::egui_shell::icons::paint_icon(ui.painter(), rect, icon, weight, Tokens::for_mode(UiThemeMode::Dark).selected_accent_text());
                     });
                     out.textures_delta.clear();
                     assert!(!out.shapes.is_empty(), "{icon:?} ({weight:?}) emitted no mesh at {ppp}x");

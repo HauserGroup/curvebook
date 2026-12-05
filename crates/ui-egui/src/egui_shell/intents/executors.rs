@@ -462,6 +462,15 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         UiIntent::OpenHelpEmail => {
             app.open_help_email().map_err(EngineError::new)?;
         }
+        UiIntent::OpenManualWebsite => {
+            app.open_manual_website().map_err(EngineError::new)?;
+        }
+        UiIntent::OpenGitHubIssues => {
+            app.open_github_issues().map_err(EngineError::new)?;
+        }
+        UiIntent::OpenHelpLinksModal => {
+            app.egui_views.app_modals.shell_action = Some(crate::egui_shell::app_modals::ShellActionModal::HelpLinks);
+        }
         UiIntent::OpenRetargetDialog { result_sheet_id, target_data_sheet_id } => {
             let doc = app.session.document();
             if let Some(rs) = doc.result_sheet(&result_sheet_id) {
