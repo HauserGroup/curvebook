@@ -1163,12 +1163,12 @@ cid <- "standard_seven_padjust_procedures"
 for (idx in seq_along(raw_cases)) {
   ci <- idx - 1L
   rv <- raw_cases[[idx]]
-  cf_anova <- oracle_set_expected(cf_anova, cid, stats::p.adjust(rv, "holm"), sprintf("c%d_holm", ci))
-  cf_anova <- oracle_set_expected(cf_anova, cid, stats::p.adjust(rv, "hochberg"), sprintf("c%d_hochberg", ci))
-  cf_anova <- oracle_set_expected(cf_anova, cid, stats::p.adjust(rv, "hommel"), sprintf("c%d_hommel", ci))
-  cf_anova <- oracle_set_expected(cf_anova, cid, stats::p.adjust(rv, "bonferroni"), sprintf("c%d_bonferroni", ci))
-  cf_anova <- oracle_set_expected(cf_anova, cid, stats::p.adjust(rv, "BH"), sprintf("c%d_bh", ci))
-  cf_anova <- oracle_set_expected(cf_anova, cid, stats::p.adjust(rv, "BY"), sprintf("c%d_by", ci))
+  cf_anova <- oracle_set_expected(cf_anova, cid, as.list(unname(stats::p.adjust(rv, "holm"))), sprintf("c%d_holm", ci))
+  cf_anova <- oracle_set_expected(cf_anova, cid, as.list(unname(stats::p.adjust(rv, "hochberg"))), sprintf("c%d_hochberg", ci))
+  cf_anova <- oracle_set_expected(cf_anova, cid, as.list(unname(stats::p.adjust(rv, "hommel"))), sprintf("c%d_hommel", ci))
+  cf_anova <- oracle_set_expected(cf_anova, cid, as.list(unname(stats::p.adjust(rv, "bonferroni"))), sprintf("c%d_bonferroni", ci))
+  cf_anova <- oracle_set_expected(cf_anova, cid, as.list(unname(stats::p.adjust(rv, "BH"))), sprintf("c%d_bh", ci))
+  cf_anova <- oracle_set_expected(cf_anova, cid, as.list(unname(stats::p.adjust(rv, "BY"))), sprintf("c%d_by", ci))
 }
 
 # Case 3.8: issue_78_control_vs_all_one_way_and_two_way

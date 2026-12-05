@@ -1283,7 +1283,7 @@
         },
         {
           "name": "c5_holm",
-          "expected": 0.036999999999999998,
+          "expected": [0.036999999999999998],
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -1292,7 +1292,7 @@
         },
         {
           "name": "c5_hochberg",
-          "expected": 0.036999999999999998,
+          "expected": [0.036999999999999998],
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -1301,7 +1301,7 @@
         },
         {
           "name": "c5_hommel",
-          "expected": 0.036999999999999998,
+          "expected": [0.036999999999999998],
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -1310,7 +1310,7 @@
         },
         {
           "name": "c5_bonferroni",
-          "expected": 0.036999999999999998,
+          "expected": [0.036999999999999998],
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -1319,7 +1319,7 @@
         },
         {
           "name": "c5_bh",
-          "expected": 0.036999999999999998,
+          "expected": [0.036999999999999998],
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -1328,7 +1328,7 @@
         },
         {
           "name": "c5_by",
-          "expected": 0.036999999999999998,
+          "expected": [0.036999999999999998],
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
