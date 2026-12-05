@@ -170,6 +170,7 @@ pub struct CurveBookNativeApp {
     pub(crate) last_egui_wants_kb: bool,
     menu_popup_was_open: bool,
     pending_workspace_layout_persist: bool,
+    logic_ran_for_pass: bool,
     pending_device_lost: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
     interactive_graphics_dialogs: bool,
     #[cfg(target_os = "macos")]
@@ -251,6 +252,7 @@ impl CurveBookNativeApp {
             last_egui_wants_kb: false,
             menu_popup_was_open: false,
             pending_workspace_layout_persist: false,
+            logic_ran_for_pass: false,
             pending_device_lost: None,
             interactive_graphics_dialogs: false,
             #[cfg(target_os = "macos")]
@@ -868,11 +870,49 @@ impl CurveBookNativeApp {
     }
 
     /// Execute one UI frame (polling live control requests, handling OS events, and rendering).
-    pub fn step_ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
+    /// Run once-per-frame non-rendering host logic (device-lost polling, live control intake,
+    /// close arbitration, macOS native menu polling, export warnings, and deferred preference
+    /// persistence). Called by [`eframe::App::logic`] before `ui()` (and even when minimized).
+    pub fn step_logic(&mut self, ctx: &egui::Context) {
         self.frame_seq = self.frame_seq.wrapping_add(1);
         self.poll_pending_device_lost();
-        let _ = self.poll_live_control(&ctx);
+        let _ = self.poll_live_control(ctx);
+        let initial_window_id = self.active_window_id();
+        self.handle_close_request(ctx, initial_window_id);
+        #[cfg(target_os = "macos")]
+        if self.mac_menu_host.is_installed_for_nsapp() {
+            let bar_window_id = self.active_window_id();
+            let fp = self.runtime.window(bar_window_id).ok().map(mac_menu_fingerprint);
+            if fp.is_some() && fp != self.last_mac_menu_fingerprint {
+                self.sync_macos_menu_for_window(bar_window_id);
+                self.last_mac_menu_fingerprint = fp;
+            }
+            while let Some(cmd_id) = self.mac_menu_host.poll_triggered_command_id() {
+                self.execute_menu_command(Some(ctx), bar_window_id, &cmd_id);
+            }
+        }
+        let active_window_id = self.active_window_id();
+        self.adopt_figure_export_warning(active_window_id);
+        if self.pending_workspace_layout_persist && !ctx.input(|i| i.pointer.any_down()) {
+            self.pending_workspace_layout_persist = false;
+            self.runtime.notify_preferences_changed(active_window_id);
+        }
+        self.logic_ran_for_pass = true;
+    }
+
+    /// Render one `egui` UI pass, ensuring [`Self::step_logic`] runs once on pass 0 when driven
+    /// directly by headless tests outside [`eframe::App`].
+    pub fn step_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if !std::mem::take(&mut self.logic_ran_for_pass) && ctx.current_pass_index() == 0 {
+            self.step_logic(&ctx);
+            self.logic_ran_for_pass = false;
+        }
+        self.step_ui_only(ui);
+    }
+
+    fn step_ui_only(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let initial_window_id = self.active_window_id();
 
         if let Ok(win) = self.runtime.window(initial_window_id) {
@@ -882,20 +922,8 @@ impl CurveBookNativeApp {
         }
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
 
-        self.handle_close_request(&ctx, initial_window_id);
         self.menu_popup_was_open = egui::Popup::is_any_open(&ctx);
         let bar_window_id = self.active_window_id();
-        #[cfg(target_os = "macos")]
-        if self.mac_menu_host.is_installed_for_nsapp() {
-            let fp = self.runtime.window(bar_window_id).ok().map(mac_menu_fingerprint);
-            if fp.is_some() && fp != self.last_mac_menu_fingerprint {
-                self.sync_macos_menu_for_window(bar_window_id);
-                self.last_mac_menu_fingerprint = fp;
-            }
-            while let Some(cmd_id) = self.mac_menu_host.poll_triggered_command_id() {
-                self.execute_menu_command(Some(&ctx), bar_window_id, &cmd_id);
-            }
-        }
         if let Ok(win) = self.runtime.window_mut(bar_window_id) {
             let in_window_menus = win.in_window_menus();
             win.app_mut().host_draws_menu_bar = !in_window_menus;
@@ -924,7 +952,6 @@ impl CurveBookNativeApp {
             .map(|w| (w.app().egui_views.column_grid.scroll_offset_pt, w.app().egui_views.center_stage.secondary_column_grid.scroll_offset_pt));
         let mut next_intents = PendingUiIntents::default();
         let mut next_meta = FrameInspectMeta::default();
-        self.adopt_figure_export_warning(input_window_id);
         let report = if let Ok(win) = self.runtime.window_mut(input_window_id) {
             let mut views = std::mem::take(&mut win.app_mut().egui_views);
             let rep = inspect_bridge::render_egui_shell_frame_with_host(
@@ -1775,6 +1802,10 @@ impl Drop for CurveBookNativeApp {
 impl eframe::App for CurveBookNativeApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.drain_synthetic_events_into(raw_input);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.step_logic(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

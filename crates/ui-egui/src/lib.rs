@@ -246,22 +246,22 @@ pub fn extract_descriptive_default_from_preferences_extra(
 }
 
 /// Default left Project Navigator dock width in logical points (`1.0x`).
-pub const DEFAULT_NAVIGATOR_WIDTH_PT: f32 = 240.0;
+pub const DEFAULT_NAVIGATOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator).default_w_pt;
 
 /// Minimum left Project Navigator dock width in logical points (`1.0x`).
-pub const MIN_NAVIGATOR_WIDTH_PT: f32 = 180.0;
+pub const MIN_NAVIGATOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator).min_w_pt;
 
 /// Maximum left Project Navigator dock width in logical points (`1.0x`).
-pub const MAX_NAVIGATOR_WIDTH_PT: f32 = 380.0;
+pub const MAX_NAVIGATOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator).max_w_pt;
 
 /// Default right Format Inspector dock width in logical points (`1.0x`).
-pub const DEFAULT_INSPECTOR_WIDTH_PT: f32 = 280.0;
+pub const DEFAULT_INSPECTOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector).default_w_pt;
 
 /// Minimum right Format Inspector dock width in logical points (`1.0x`).
-pub const MIN_INSPECTOR_WIDTH_PT: f32 = 220.0;
+pub const MIN_INSPECTOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector).min_w_pt;
 
 /// Maximum right Format Inspector dock width in logical points (`1.0x`).
-pub const MAX_INSPECTOR_WIDTH_PT: f32 = 420.0;
+pub const MAX_INSPECTOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector).max_w_pt;
 
 const fn default_true() -> bool {
     true
@@ -288,12 +288,15 @@ pub struct WorkspaceLayoutPreferences {
 
 impl Default for WorkspaceLayoutPreferences {
     fn default() -> Self {
+        let nav = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator);
+        let family = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Family);
+        let insp = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector);
         Self {
-            navigator_open: true,
-            family_open: false,
-            inspector_open: true,
-            leading_collapsed_rail: false,
-            trailing_collapsed_rail: true,
+            navigator_open: nav.default_open,
+            family_open: family.default_open,
+            inspector_open: insp.default_open,
+            leading_collapsed_rail: nav.default_collapsed_rail,
+            trailing_collapsed_rail: insp.default_collapsed_rail,
             leading_width_pt: None,
             trailing_width_pt: None,
         }
@@ -312,37 +315,20 @@ pub struct WorkspaceLayoutFingerprint {
     pub trailing_width_bits: Option<u32>,
 }
 
-fn normalize_dock_width_opt(width_opt: Option<f32>, min_w: f32, max_w: f32, default_w: f32) -> Option<f32> {
-    let raw = width_opt?;
-    if !raw.is_finite() || raw <= 0.0 {
-        return None;
-    }
-    let clamped = (raw.clamp_or_lo(min_w, max_w) * 10.0).round() / 10.0;
-    if (clamped - default_w).abs() < 0.05 { None } else { Some(clamped) }
-}
-
 impl WorkspaceLayoutPreferences {
     /// Clamp finite widths to canonical bounds, quantize to `0.1 pt`, and clear near-default widths.
     #[must_use]
     pub fn normalized(self) -> Self {
+        let nav = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator);
+        let insp = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector);
         Self {
             navigator_open: self.navigator_open,
             family_open: self.family_open,
             inspector_open: self.inspector_open,
             leading_collapsed_rail: self.leading_collapsed_rail,
             trailing_collapsed_rail: self.trailing_collapsed_rail,
-            leading_width_pt: normalize_dock_width_opt(
-                self.leading_width_pt,
-                MIN_NAVIGATOR_WIDTH_PT,
-                MAX_NAVIGATOR_WIDTH_PT,
-                DEFAULT_NAVIGATOR_WIDTH_PT,
-            ),
-            trailing_width_pt: normalize_dock_width_opt(
-                self.trailing_width_pt,
-                MIN_INSPECTOR_WIDTH_PT,
-                MAX_INSPECTOR_WIDTH_PT,
-                DEFAULT_INSPECTOR_WIDTH_PT,
-            ),
+            leading_width_pt: nav.normalize_width_opt(self.leading_width_pt),
+            trailing_width_pt: insp.normalize_width_opt(self.trailing_width_pt),
         }
     }
 

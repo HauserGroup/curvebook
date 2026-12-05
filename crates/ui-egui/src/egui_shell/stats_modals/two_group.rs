@@ -16,7 +16,7 @@ use crate::modal_predicates::{
     r4_two_group_graph_differences, r4_two_group_nonparametric_options, r4_two_group_welch_correction,
 };
 
-use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, StepperRowSpec, edit_analysis_draft};
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, NumericBounds, NumericFieldSpec, RadioItem, StepperRowSpec, edit_analysis_draft};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use super::StatsModalsEguiState;
@@ -29,8 +29,8 @@ const TWO_GROUP_TOST_LOWER_ERR_KEY: &str = "edit.tg.tost_lower";
 const TWO_GROUP_TOST_UPPER_ERR_KEY: &str = "edit.tg.tost_upper";
 const TWO_GROUP_TOST_ORDER_ERR_KEY: &str = "edit.tg.tost_order";
 const TWO_GROUP_BF_SCALE_ERR_KEY: &str = "edit.tg.bf_prior_scale";
-const BM_MIN_PERMS: u32 = 100;
-const BM_MAX_PERMS: u32 = 100_000;
+const BM_MIN_PERMS: u32 = curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS;
+const BM_MAX_PERMS: u32 = curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS;
 const BM_DEFAULT_PERMS: u32 = 10_000;
 
 fn clear_tost_errors(state: &mut StatsModalsEguiState) {
@@ -387,39 +387,35 @@ fn render_two_group_hypothetical_row(
     form.ui.add_space(4.0);
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
     let hyp_key = Id::unique(("edit_tg_hyp_draft", is_ratio, sid));
-    let mut hyp_draft: String = form.ui.ctx().data(|d| d.get_temp(hyp_key)).unwrap_or_else(|| format!("{hypothetical}"));
     let label = if is_ratio { tr(locale, "two_group.hypothetical_ratio") } else { tr(locale, "two_group.hypothetical") };
+    let bounds = if is_ratio { NumericBounds::StrictlyPositive } else { NumericBounds::AnyFinite };
+    let invalid_message = if is_ratio {
+        std::borrow::Cow::Borrowed(tr(locale, "two_group.hypothetical_positive_err"))
+    } else {
+        std::borrow::Cow::Owned(format!("{label}: enter a finite number."))
+    };
     form.horizontal_wrapped(|row| {
-        row.ui.label(label);
-        let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(88.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut hyp_draft).id(hyp_key))
-        });
-        row.record_visible(&resp, TWO_GROUP_HYP_ERR_KEY, "textbox", label, None, Some(serde_json::json!(hyp_draft)), true, None);
-        if resp.changed() {
-            row.ui.ctx().data_mut(|d| d.insert_temp(hyp_key, hyp_draft.clone()));
-            let parsed_opt = parse_localized_number_input(&hyp_draft, &app.locale_preset).filter(|v| v.is_finite());
+        if let Some(parsed) = row.f64_input(
+            NumericFieldSpec {
+                widget_id: TWO_GROUP_HYP_ERR_KEY,
+                error_key: TWO_GROUP_HYP_ERR_KEY,
+                draft_id: hyp_key,
+                label,
+                width_pt: 88.0,
+                bounds,
+                invalid_message,
+            },
+            hypothetical,
+            &app.locale_preset,
+            &mut state.numeric_field_errors,
+        ) {
             if is_ratio {
-                if let Some(parsed) = parsed_opt.filter(|&v| v > 0.0) {
-                    state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
-                    edit_two_group(spec, intents, |tg| tg.method = TwoGroupMethod::OneSampleRatioT { hypothetical: parsed });
-                } else {
-                    state
-                        .numeric_field_errors
-                        .insert(String::from(TWO_GROUP_HYP_ERR_KEY), tr(locale, "two_group.hypothetical_positive_err").to_owned());
-                }
-            } else if let Some(parsed) = parsed_opt {
-                state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
+                edit_two_group(spec, intents, |tg| tg.method = TwoGroupMethod::OneSampleRatioT { hypothetical: parsed });
+            } else {
                 edit_two_group(spec, intents, |tg| match &mut tg.method {
                     TwoGroupMethod::OneSampleT { hypothetical: h } | TwoGroupMethod::OneSampleWilcoxon { hypothetical: h } => *h = parsed,
                     _ => {}
                 });
-            } else {
-                state.numeric_field_errors.insert(String::from(TWO_GROUP_HYP_ERR_KEY), format!("{label}: enter a finite number."));
-            }
-        } else if !resp.has_focus() && !state.numeric_field_errors.contains_key(TWO_GROUP_HYP_ERR_KEY) {
-            let canonical = format!("{hypothetical}");
-            if hyp_draft != canonical {
-                row.ui.ctx().data_mut(|d| d.insert_temp(hyp_key, canonical));
             }
         }
         let step_val = format!("{hypothetical}");
@@ -434,8 +430,7 @@ fn render_two_group_hypothetical_row(
         state.numeric_field_errors.insert(String::from(TWO_GROUP_HYP_ERR_KEY), tr(locale, "two_group.hypothetical_positive_err").to_owned());
     }
     if let Some(err) = state.numeric_field_errors.get(TWO_GROUP_HYP_ERR_KEY) {
-        let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
-        form.record_visible(&err_resp, "edit.two_group.hypothetical.error", "alert", err, None, None, true, None);
+        form.inline_field_error("edit.two_group.hypothetical.error", err);
     }
 }
 
@@ -466,36 +461,25 @@ fn render_brunner_munzel_permutation_controls(
     let count_key = Id::unique(("edit_tg_bm_perm_count", sid));
     let seed_key = Id::unique(("edit_tg_bm_perm_seed", sid));
     let cur_count = t.permutation_count.unwrap_or(BM_DEFAULT_PERMS);
-    let mut count_draft: String = form.ui.ctx().data(|d| d.get_temp(count_key)).unwrap_or_else(|| format!("{cur_count}"));
     let mut seed_draft: String =
         form.ui.ctx().data(|d| d.get_temp(seed_key)).unwrap_or_else(|| t.permutation_seed.map_or_else(String::new, |s| format!("{s}")));
     let count_label = tr(locale, "two_group.bm.permutation_count");
     let seed_label = tr(locale, "two_group.bm.permutation_seed");
 
     form.horizontal_wrapped(|row| {
-        row.ui.label(count_label);
-        let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(76.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut count_draft).id(count_key))
-        });
-        row.record_visible(&resp, TWO_GROUP_BM_COUNT_ERR_KEY, "textbox", count_label, None, Some(serde_json::json!(count_draft)), true, None);
-        if resp.changed() {
-            row.ui.ctx().data_mut(|d| d.insert_temp(count_key, count_draft.clone()));
-            let trimmed = count_draft.trim();
-            if let Ok(parsed) = trimmed.parse::<u32>()
-                && (BM_MIN_PERMS..=BM_MAX_PERMS).contains(&parsed)
-            {
-                state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
-                edit_two_group(spec, intents, |tg| tg.permutation_count = Some(parsed));
-            } else {
-                state
-                    .numeric_field_errors
-                    .insert(String::from(TWO_GROUP_BM_COUNT_ERR_KEY), tr(locale, "two_group.bm.permutation_count_err").to_owned());
-            }
-        } else if !resp.has_focus() && !state.numeric_field_errors.contains_key(TWO_GROUP_BM_COUNT_ERR_KEY) {
-            let canonical = format!("{cur_count}");
-            if count_draft != canonical {
-                row.ui.ctx().data_mut(|d| d.insert_temp(count_key, canonical));
-            }
+        if let Some(parsed) = row.u32_input(
+            TWO_GROUP_BM_COUNT_ERR_KEY,
+            TWO_GROUP_BM_COUNT_ERR_KEY,
+            count_key,
+            count_label,
+            76.0,
+            cur_count,
+            BM_MIN_PERMS,
+            BM_MAX_PERMS,
+            tr(locale, "two_group.bm.permutation_count_err"),
+            &mut state.numeric_field_errors,
+        ) {
+            edit_two_group(spec, intents, |tg| tg.permutation_count = Some(parsed));
         }
 
         row.ui.add_space(8.0);
