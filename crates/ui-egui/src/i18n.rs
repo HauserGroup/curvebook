@@ -530,5 +530,188 @@ pub(crate) fn effective_thousands_separator(decimal_separator: char, detected: O
     if decimal_separator == ',' { Some('.') } else { detected.filter(|&sep| sep != decimal_separator) }
 }
 
+fn has_cyrillic(s: &str) -> bool {
+    s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+}
+
+fn has_arabic(s: &str) -> bool {
+    s.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c))
+}
+
+fn has_hebrew(s: &str) -> bool {
+    s.chars().any(|c| ('\u{0590}'..='\u{05FF}').contains(&c))
+}
+
+pub(crate) fn verify_rtl_and_non_latin_scripts() -> Result<(), String> {
+    for rtl_tag in ["ar", "he", "fa", "ur", "ar-EG", "AR_SA", "he-IL", "he_IL", "fa-IR", "ur-PK", " ar-EG "] {
+        if !is_rtl_locale(rtl_tag) {
+            return Err(format!("expected RTL for `{rtl_tag}`"));
+        }
+    }
+    for ltr_tag in ["en", "en-US", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "", "  ", "ar2", "zz"]
+    {
+        if is_rtl_locale(ltr_tag) {
+            return Err(format!("expected LTR for `{ltr_tag}`"));
+        }
+    }
+    let mirror_checks = [
+        (mirror_x_for_rtl(10, 20, 100, false), 10),
+        (mirror_x_for_rtl(10, 20, 100, true), 70),
+        (mirror_x_for_rtl(70, 20, 100, true), 10),
+        (mirror_x_for_rtl(15, 0, 100, true), 85),
+        (mirror_x_for_rtl(95, 20, 100, true), 0),
+        (mirror_x_for_rtl(u32::MAX, 10, 100, true), 0),
+        (mirror_x_for_rtl(10, u32::MAX, 100, true), 0),
+    ];
+    for (got, expected) in mirror_checks {
+        if got != expected {
+            return Err(format!("mirror_x_for_rtl mismatch: got {got}, expected {expected}"));
+        }
+    }
+    verify_locale_labels_and_scripts()
+}
+
+fn verify_locale_labels_and_scripts() -> Result<(), String> {
+    if !has_cyrillic(locale_display_name("ru")) || !has_arabic(locale_display_name("ar")) || !has_hebrew(locale_display_name("he")) {
+        return Err(String::from("locale display names for ru/ar/he must use native scripts"));
+    }
+    for tag in ["en", "en-US", "es", "es-ES", "da", "da-DK"] {
+        if is_draft_translation_locale(tag) {
+            return Err(format!("expected reviewed non-draft locale for `{tag}`"));
+        }
+    }
+    if (locale_picker_label("en").as_str(), locale_picker_label("es").as_str(), locale_picker_label("da").as_str())
+        != ("English (en)", "Español (es)", "Dansk (da)")
+    {
+        return Err(String::from("unexpected reviewed locale picker labels"));
+    }
+    for &loc in LOCALES.get(1..).unwrap_or(&[]) {
+        let expect_draft = !matches!(loc, "es" | "da");
+        if is_draft_translation_locale(loc) != expect_draft {
+            return Err(format!("unexpected draft status for `{loc}`"));
+        }
+        let suffix = if expect_draft { " [Draft]" } else { "" };
+        let expected_label = format!("{} ({loc}){suffix}", locale_display_name(loc));
+        if locale_picker_label(loc) != expected_label {
+            return Err(format!("unexpected picker label for `{loc}`: expected `{expected_label}`"));
+        }
+    }
+    verify_non_latin_catalog_keys()
+}
+
+fn verify_non_latin_catalog_keys() -> Result<(), String> {
+    for key in all_keys() {
+        if matches!(key, "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header") {
+            continue;
+        }
+        let ru = try_tr("ru", key).ok_or_else(|| format!("missing ru translation for `{key}`"))?;
+        let ar = try_tr("ar", key).ok_or_else(|| format!("missing ar translation for `{key}`"))?;
+        let he = try_tr("he", key).ok_or_else(|| format!("missing he translation for `{key}`"))?;
+        if !has_cyrillic(ru) {
+            return Err(format!("expected Cyrillic in ru:{key}"));
+        }
+        if !has_arabic(ar) {
+            return Err(format!("expected Arabic script in ar:{key}"));
+        }
+        if !has_hebrew(he) {
+            return Err(format!("expected Hebrew script in he:{key}"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_single_command_entry(command_id: &str, english_label: &'static str, missing: &mut Vec<String>) -> Result<(), String> {
+    match try_tr_command("en", command_id) {
+        Some(en) if en == english_label => {}
+        other => missing.push(format!("en:{command_id} (expected `{english_label}`, got {other:?})")),
+    }
+    for &locale in LOCALES {
+        match try_tr_command(locale, command_id) {
+            Some(text) if !text.trim().is_empty() => {
+                if command_label(locale, command_id, "") != text {
+                    return Err(format!("command_label mismatch for {locale}:{command_id}"));
+                }
+                if translate_command_label(locale, english_label).trim().is_empty() {
+                    return Err(format!("empty label translation for `{english_label}` in {locale}"));
+                }
+            }
+            _ => missing.push(format!("{locale}:{command_id}")),
+        }
+    }
+    Ok(())
+}
+
+fn verify_command_catalog_coverage() -> Result<(), String> {
+    let engine_specs: Vec<_> = curvebook_engine::cmd::registry().specs().collect();
+    if engine_specs.is_empty() {
+        return Err(String::from("expected non-empty engine CommandSpec registry"));
+    }
+    if crate::menus::UI_COMMANDS.is_empty() {
+        return Err(String::from("expected non-empty UiCommandSpec registry"));
+    }
+    let mut missing_cmd = Vec::new();
+    for spec in &engine_specs {
+        verify_single_command_entry(spec.id, spec.label, &mut missing_cmd)?;
+    }
+    for spec in crate::menus::UI_COMMANDS {
+        verify_single_command_entry(spec.id, spec.label, &mut missing_cmd)?;
+    }
+    if !missing_cmd.is_empty() {
+        return Err(format!("untranslated command labels across {} locales: {missing_cmd:?}", LOCALES.len()));
+    }
+    Ok(())
+}
+
+fn verify_catalog_metadata_and_presets() -> Result<(), String> {
+    if LOCALES.first().copied() != Some("en") {
+        return Err(String::from("English (`en`) must remain the reference first locale"));
+    }
+    let unique_locales: std::collections::HashSet<&str> = LOCALES.iter().copied().collect();
+    if unique_locales.len() != LOCALES.len() {
+        return Err(String::from("duplicate locale tag in LOCALES"));
+    }
+    if CATALOG.is_empty() || catalog_len() != all_keys().count() {
+        return Err(String::from("i18n catalog length mismatch or empty catalog"));
+    }
+    let mut seen_keys = std::collections::HashSet::new();
+    for entry in all_entries() {
+        if !seen_keys.insert(entry.key) {
+            return Err(format!("duplicate i18n catalog key: {}", entry.key));
+        }
+    }
+    let missing = missing_translations();
+    if !missing.is_empty() {
+        return Err(format!("missing catalog translations: {missing:?}"));
+    }
+    for &locale in LOCALES {
+        let preset = LocalePreset::for_locale(locale);
+        if preset.locale != locale || preset.is_rtl() != matches!(locale, "ar" | "he") || locale_display_name(locale).is_empty() {
+            return Err(format!("invalid LocalePreset metadata for `{locale}`"));
+        }
+        for key in all_keys() {
+            let direct = try_tr(locale, key).ok_or_else(|| format!("missing translation for {locale}:{key}"))?;
+            if tr(locale, key) != direct {
+                return Err(format!("tr({locale}, {key}) differed from try_tr"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify the complete localization catalog, command translations, regional presets, and RTL/non-Latin scripts.
+pub fn verify_untranslated_report() -> Result<String, String> {
+    verify_catalog_metadata_and_presets()?;
+    verify_command_catalog_coverage()?;
+    verify_rtl_and_non_latin_scripts()?;
+    Ok(format!(
+        "i18n: {} locale(s) registered ({}); {} locales x {} keys = {} translations verified; 0 missing catalog or command keys",
+        LOCALES.len(),
+        LOCALES.join(", "),
+        LOCALES.len(),
+        catalog_len(),
+        LOCALES.len() * catalog_len()
+    ))
+}
+
 #[cfg(test)]
 mod tests;

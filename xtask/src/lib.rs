@@ -40,6 +40,7 @@ mod workflows;
 mod zip_read;
 
 use std::ffi::{OsStr, OsString};
+#[cfg(not(feature = "docs-site"))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -329,6 +330,14 @@ fn cmd_test(root: &Path, extra: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "docs-site")]
+fn cmd_i18n_report(_root: &Path) -> Result<(), String> {
+    let summary = curvebook_ui_egui::i18n::verify_untranslated_report()?;
+    println!("{summary}");
+    Ok(())
+}
+
+#[cfg(not(feature = "docs-site"))]
 fn cmd_i18n_report(root: &Path) -> Result<(), String> {
     const TEST_PATH: &str = "i18n::tests::untranslated_report";
     let args = ["test", "--locked", "-p", "curvebook-ui-egui", "--lib", TEST_PATH, "--", "--exact", "--nocapture"];
@@ -342,6 +351,7 @@ fn cmd_i18n_report(root: &Path) -> Result<(), String> {
     verify_exact_single_test_passed(&String::from_utf8_lossy(&out.stdout), TEST_PATH)
 }
 
+#[cfg(any(test, not(feature = "docs-site")))]
 fn verify_exact_single_test_passed(stdout: &str, test_name: &str) -> Result<(), String> {
     let summary = stdout
         .lines()

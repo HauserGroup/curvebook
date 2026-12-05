@@ -25,8 +25,13 @@ pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
 }
 
 pub fn run(root: &Path, check: bool) -> Result<(), String> {
-    let raw = crate::run_workspace_example(root, "curvebook-engine", "gen_commands", &[])?;
-    let expected = String::from_utf8(raw).map_err(|e| format!("gen_commands emitted non-UTF-8 output: {e}"))?;
+    #[cfg(feature = "docs-site")]
+    let expected = curvebook_engine::cmd::render_commands_markdown();
+    #[cfg(not(feature = "docs-site"))]
+    let expected = {
+        let raw = crate::run_workspace_example(root, "curvebook-engine", "gen_commands", &[])?;
+        String::from_utf8(raw).map_err(|e| format!("gen_commands emitted non-UTF-8 output: {e}"))?
+    };
     let doc_path = root.join("docs/commands.md");
 
     if check {
