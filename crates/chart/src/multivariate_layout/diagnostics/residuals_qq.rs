@@ -550,26 +550,29 @@ fn extract_lognormal_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnin
 
 #[cfg(test)]
 mod tests {
+    use curvebook_testkit::oracle::CaseFile;
+
     use super::values_to_qq_diag_points;
     use crate::scene::SourceCellId;
 
     #[test]
     fn qq_points_use_blom_positions() {
-        let vals: Vec<(f64, SourceCellId, String)> = [3.0, 1.0, 5.0, 2.0, 4.0]
+        let oracles = CaseFile::from_json_str(
+            "crates/chart/tests/oracles/chart_diagnostics_legacy_r452.json",
+            include_str!("../../../tests/oracles/chart_diagnostics_legacy_r452.json"),
+        )
+        .expect("load legacy chart oracles");
+        let case = oracles.case("qq_points_use_blom_positions").expect("qq case");
+        let raw_vals = case.input_f64_vec(&oracles.file, "values").expect("values");
+        let vals: Vec<(f64, SourceCellId, String)> = raw_vals
             .into_iter()
             .enumerate()
             .map(|(row, v)| (v, SourceCellId { sheet_id: curvebook_doc::SheetId::new("qq"), row, col: 0, subcol: 0 }, String::from("S")))
             .collect();
         let pts = values_to_qq_diag_points(vals);
         assert_eq!(pts.len(), 5);
-        // R 4.5.2: qnorm((1:5 - 3/8) / 5.25)
-        //   -1.179761117611861 -0.497200570681554 0.000000000000000 0.497200570681554 1.179761117611861
-        // (Hazen positions (i - 0.5) / n would give qnorm(0.1) = -1.281551565545 for the smallest value.)
-        // Tolerance 1e-9: far above `norm_ppf` round-off (Halley-refined probit), far below the 0.1 Hazen gap.
-        let expected = [-1.179_761_117_611_861, -0.497_200_570_681_554, 0.0, 0.497_200_570_681_554, 1.179_761_117_611_861];
-        for (pt, (want_x, want_y)) in pts.iter().zip(expected.into_iter().zip([1.0, 2.0, 3.0, 4.0, 5.0])) {
-            assert!((pt.x - want_x).abs() <= 1e-9, "Blom score {} != {want_x}", pt.x);
-            assert!((pt.y - want_y).abs() <= f64::EPSILON, "sorted value {} != {want_y}", pt.y);
-        }
+        let xs: Vec<f64> = pts.iter().map(|pt| pt.x).collect();
+        let ys: Vec<f64> = pts.iter().map(|pt| pt.y).collect();
+        oracles.assert_case("qq_points_use_blom_positions", &[("blom_quantiles", xs.into()), ("sorted_values", ys.into())]);
     }
 }

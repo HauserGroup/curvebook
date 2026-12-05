@@ -1,0 +1,224 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy R 4.5.2 chart diagnostic oracle values preserved bit-for-bit from inline tests (R28.7 Rule 6), pending R28.8 reconciliation against pinned R 4.6.1.",
+  "cases": [
+    {
+      "id": "qq_points_use_blom_positions",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::qnorm((1:5 - 3/8) / 5.25) (Blom 1958 plotting positions)",
+      "inputs": {
+        "values": [3.0, 1.0, 5.0, 2.0, 4.0]
+      },
+      "settings": {
+        "n": 5,
+        "blom_alpha": 0.375
+      },
+      "notes": "Tolerance 1e-9 is above norm_ppf round-off and far below the 0.1 Hazen gap (qnorm(0.1) = -1.281551565545).",
+      "assertions": [
+        {
+          "name": "blom_quantiles",
+          "expected": [
+            -1.179761117611861,
+            -0.497200570681554,
+            0.0,
+            0.497200570681554,
+            1.179761117611861
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-9
+          }
+        },
+        {
+          "name": "sorted_values",
+          "expected": [1.0, 2.0, 3.0, 4.0, 5.0],
+          "comparator": {
+            "kind": "abs",
+            "tol": 2.220446049250313e-16
+          },
+          "notes": "Matches original f64::EPSILON tolerance."
+        }
+      ]
+    },
+    {
+      "id": "forest_pooled_fixed_effect_linear",
+      "kind": "regression",
+      "source": "Inverse-variance fixed-effect hand derivation (Borenstein et al. 2009 ch. 11) with R 4.5.2 qnorm(0.975) = 1.959963984540054; W = (1, 4), M = (1*2 + 4*1)/5 = 1.2, SE_M = sqrt(1/5)",
+      "inputs": {
+        "z_95": 1.959963984540054,
+        "estimates": [2.0, 1.0],
+        "se": [1.0, 0.5]
+      },
+      "settings": {
+        "on_log_scale": false,
+        "confidence_level": 0.95
+      },
+      "notes": "Rule 1 mirror honesty: explicit inverse-variance hand derivation using R 4.5.2 qnorm(0.975).",
+      "assertions": [
+        {
+          "name": "estimate",
+          "expected": 1.2,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "lower",
+          "expected": 0.323477459423419,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "upper",
+          "expected": 2.076522540576581,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "forest_pooled_fixed_effect_ratio",
+      "kind": "regression",
+      "source": "Inverse-variance fixed-effect hand derivation on log scale (Borenstein et al. 2009 ch. 5 & 11) with R 4.5.2 qnorm(0.975) = 1.959963984540054; pooled log OR = 0.8 ln 2, OR = 2^0.8",
+      "inputs": {
+        "z_95": 1.959963984540054,
+        "estimates": [1.0, 2.0],
+        "log_se": [1.0, 0.5]
+      },
+      "settings": {
+        "on_log_scale": true,
+        "confidence_level": 0.95
+      },
+      "notes": "Rule 1 mirror honesty: explicit inverse-variance hand derivation on log scale using R 4.5.2 qnorm(0.975).",
+      "assertions": [
+        {
+          "name": "estimate",
+          "expected": 1.741101126592248,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "lower",
+          "expected": 0.724694714592503,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "upper",
+          "expected": 4.183048491978276,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "forest_mlr_covariate_ci_labels",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::lm(y ~ age + dose) & stats::confint(m): coef(m) = (5.420000, 0.391111, 1.791111), confint(m) = age [0.342371, 0.439851], dose [1.719580, 1.862642]",
+      "inputs": {
+        "r": [0, 1, 2, 3, 4, 5, 6, 7]
+      },
+      "settings": {
+        "confidence_level": 0.95,
+        "display_decimals": 2
+      },
+      "assertions": [
+        {
+          "name": "age_ci_label",
+          "expected": "0.39 [0.34, 0.44]",
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "dose_ci_label",
+          "expected": "1.79 [1.72, 1.86]",
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "correlation_heatmap_4x4_annotations",
+      "kind": "tool",
+      "source": "R 4.5.2 round(stats::cor(cbind(V0 = 1:6, V1 = 6:1, V2 = c(1,2,3,4,5,7), V3 = c(2,1,4,3,6,5))), 4)",
+      "inputs": {
+        "columns": [
+          [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+          [6.0, 5.0, 4.0, 3.0, 2.0, 1.0],
+          [1.0, 2.0, 3.0, 4.0, 5.0, 7.0],
+          [2.0, 1.0, 4.0, 3.0, 6.0, 5.0]
+        ]
+      },
+      "settings": {
+        "method": "pearson",
+        "decimals": 4
+      },
+      "assertions": [
+        {
+          "name": "row_0",
+          "expected": ["1", "-1", "0.9897", "0.8286"],
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "row_1",
+          "expected": ["-1", "1", "-0.9897", "-0.8286"],
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "row_2",
+          "expected": ["0.9897", "-0.9897", "1", "0.7918"],
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "row_3",
+          "expected": ["0.8286", "-0.8286", "0.7918", "1"],
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "forest_raw_table_pooled_ci_label",
+      "kind": "regression",
+      "source": "Inverse-variance fixed-effect hand derivation (Borenstein et al. 2009 ch. 11) with R 4.5.2 qnorm(0.975) = 1.959963984540054 formatted to 2 decimals",
+      "inputs": {
+        "z_95": 1.959963984540054,
+        "estimates": [2.0, 1.0],
+        "se": [1.0, 0.5]
+      },
+      "settings": {
+        "confidence_level": 0.95,
+        "display_decimals": 2
+      },
+      "notes": "Rule 1 mirror honesty: explicit inverse-variance hand derivation formatted as forest plot CI label.",
+      "expected": "1.20 [0.32, 2.08]",
+      "comparator": {
+        "kind": "exact"
+      }
+    }
+  ]
+}

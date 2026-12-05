@@ -19,11 +19,20 @@ use curvebook_stats::regression::run_glm_analysis;
 use curvebook_stats::roc::run_roc_analysis;
 use curvebook_stats::survival::run_survival_analysis;
 use curvebook_stats::two_group::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis};
+use curvebook_testkit::oracle::CaseFile;
 
 use super::common::{
     TestResult, all_points_finite, assert_warning_codes, col_sheet, doc_with_sheets, graph_for, mv_num_sheet, scene_texts as plain_texts,
     xy_single_sheet,
 };
+
+fn legacy_chart_oracles() -> CaseFile {
+    CaseFile::from_json_str(
+        "crates/chart/tests/oracles/chart_diagnostics_legacy_r452.json",
+        include_str!("../oracles/chart_diagnostics_legacy_r452.json"),
+    )
+    .expect("load legacy chart oracles")
+}
 
 fn censor_tick_x_coords(scene: &ChartScene) -> Vec<f64> {
     scene
@@ -354,13 +363,13 @@ fn gap_02_04_forest_pooled_diamond_off_for_covariate_tables() -> TestResult {
     let default_texts = plain_texts(&sc_default);
     assert!(!default_texts.iter().any(|t| t.contains("Pooled")), "MLR forest plot must not render Pooled (FE) by default");
     // What IS plotted: one row per regression coefficient with its estimate and 95% CI.
-    // R 4.5.2: r <- 0:7; age <- 20 + 5*r; dose <- (r %% 3)*10 + 1
-    //          y <- 5 + 0.4*age + 1.8*dose + ifelse(r %% 2 == 0, 0.5, -0.5); m <- lm(y ~ age + dose)
-    //          coef(m) -> 5.420000 0.391111 1.791111; confint(m) -> age [0.342371, 0.439851], dose [1.719580, 1.862642]
-    for (label, ci_text) in [("Age", "0.39 [0.34, 0.44]"), ("Dose", "1.79 [1.72, 1.86]")] {
-        assert!(default_texts.iter().any(|t| t == label), "forest row label {label} missing: {default_texts:?}");
-        assert!(default_texts.iter().any(|t| t == ci_text), "forest row {label} must show {ci_text}: {default_texts:?}");
-    }
+    let oracles = legacy_chart_oracles();
+    let age_idx = default_texts.iter().position(|t| t == "Age").expect("forest row label Age missing");
+    let dose_idx = default_texts.iter().position(|t| t == "Dose").expect("forest row label Dose missing");
+    oracles.assert_case(
+        "forest_mlr_covariate_ci_labels",
+        &[("age_ci_label", default_texts[age_idx + 1].as_str().into()), ("dose_ci_label", default_texts[dose_idx + 1].as_str().into())],
+    );
 
     gs.spec.forest_show_pooled_diamond = true;
     let sc_forced = compile_graph(&gs, &doc)?;
@@ -1472,16 +1481,10 @@ fn delta_correlation_heatmap_keeps_symmetric_axes_and_square_cap() -> TestResult
     let col_labels: Vec<&str> = var_idx[4..].iter().map(|&i| texts[i].as_str()).collect();
     assert_eq!(row_labels, ["V0", "V1", "V2", "V3"]);
     assert_eq!(col_labels, ["V0", "V1", "V2", "V3"]);
-    // R 4.5.2: round(cor(cbind(V0 = 1:6, V1 = 6:1, V2 = c(1,2,3,4,5,7), V3 = c(2,1,4,3,6,5))), 4)
-    let expected = [
-        ["1", "-1", "0.9897", "0.8286"],
-        ["-1", "1", "-0.9897", "-0.8286"],
-        ["0.9897", "-0.9897", "1", "0.7918"],
-        ["0.8286", "-0.8286", "0.7918", "1"],
-    ];
+    let oracles = legacy_chart_oracles();
     for (k, &label_at) in var_idx[..4].iter().enumerate() {
-        let cells: Vec<&str> = texts[label_at - 4..label_at].iter().map(String::as_str).collect();
-        assert_eq!(cells, expected[k], "row {k} of the drawn matrix must be r(V{k}, V0..V3) with the unit diagonal on the diagonal");
+        let cells: Vec<String> = texts[label_at - 4..label_at].to_vec();
+        oracles.assert_assertion("correlation_heatmap_4x4_annotations", &format!("row_{k}"), cells);
     }
 
     // A 300-variable correlation matrix is capped to its leading 158 x 158 principal submatrix
@@ -1668,15 +1671,15 @@ fn delta_km_duplicate_cohort_titles_keep_separate_censor_schedules() -> TestResu
 
 #[test]
 fn delta_forest_raw_table_pooled_diamond_states_assumed_95_ci() -> TestResult {
-    // Two studies entered as (estimate, lower, upper) with SE_1 = 1 and SE_2 = 0.5 at 95%
-    // (half-widths z * SE with z = qnorm(0.975)). Inverse-variance FE pool (Borenstein et al. 2009,
-    // ch. 11): M = (1*2 + 4*1) / 5 = 1.2, 95% CI 1.2 -/+ z sqrt(1/5) = [0.32, 2.08].
-    // R 4.5.2: w <- c(1, 4); M <- sum(w * c(2, 1)) / sum(w); M + c(-1, 1) * qnorm(0.975) * sqrt(1 / sum(w))
-    let z = 1.959_963_984_540_054;
+    let oracles = legacy_chart_oracles();
+    let case = oracles.case("forest_raw_table_pooled_ci_label")?;
+    let z = case.input_f64(&oracles.file, "z_95")?;
+    let est = case.input_f64_vec(&oracles.file, "estimates")?;
+    let se = case.input_f64_vec(&oracles.file, "se")?;
     let mut grp = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 1, 2)?;
     grp.row_titles = vec![String::from("Study 1"), String::from("Study 2")];
-    grp.data_sets[0].cells[0] = vec![Cell::number(2.0), Cell::number(2.0 - z), Cell::number(2.0 + z)];
-    grp.data_sets[0].cells[1] = vec![Cell::number(1.0), Cell::number(1.0 - 0.5 * z), Cell::number(1.0 + 0.5 * z)];
+    grp.data_sets[0].cells[0] = vec![Cell::number(est[0]), Cell::number(est[0] - se[0] * z), Cell::number(est[0] + se[0] * z)];
+    grp.data_sets[0].cells[1] = vec![Cell::number(est[1]), Cell::number(est[1] - se[1] * z), Cell::number(est[1] + se[1] * z)];
     let ds = DataSheet::new(SheetId::new("fe-raw"), "FeRaw", TableArchetype::Grouped(grp))?;
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds.clone())?;
@@ -1685,11 +1688,11 @@ fn delta_forest_raw_table_pooled_diamond_states_assumed_95_ci() -> TestResult {
     gs.spec.forest_show_pooled_diamond = true;
     let scene = compile_graph(&gs, &doc)?;
     let texts = plain_texts(&scene);
-    assert!(texts.iter().any(|t| t == "1.20 [0.32, 2.08]"), "pooled FE estimate and CI: {texts:?}");
-    assert!(
-        texts.iter().any(|t| t == "Pooled (FE, 95% CIs assumed)"),
-        "raw tables carry no CI level, so the pooled row must state the 95% assumption: {texts:?}"
-    );
+    let pooled_idx = texts
+        .iter()
+        .position(|t| t == "Pooled (FE, 95% CIs assumed)")
+        .expect("raw tables carry no CI level, so the pooled row must state the 95% assumption");
+    oracles.assert_single("forest_raw_table_pooled_ci_label", texts[pooled_idx + 1].as_str());
     assert!(scene.warnings.is_empty(), "an ordinary raw-table forest plot compiles without warnings: {:?}", scene.warnings);
     Ok(())
 }
