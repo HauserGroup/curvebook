@@ -1,42 +1,27 @@
 {
   "schema_version": 1,
-  "generator": null,
+  "generator": "crates/engine/tests/reference/ancova_multivariate_oracles.R",
   "versions": {
-    "R": "4.5.2"
+    "R": "4.6.1"
   },
-  "notes": "Legacy R 4.5.2 ANCOVA E2E oracle value preserved bit-for-bit from ancova_multivariate_workflows.rs (R28.7 Rule 6), pending R28.8 reconciliation against pinned R 4.6.1.",
+  "notes": "ANCOVA E2E Type III Group F oracle regenerated under pinned R 4.6.1 (R28.8).",
   "cases": [
     {
       "id": "ancova_two_covariate_type3_group_f",
       "kind": "tool",
       "source": "R 4.5.2 stats::drop1(stats::lm(y ~ g + x1 + x2), test = 'F') Type III Group F (shares inputs with crates/stats/tests/reference/d1_ancova_duncan_oracles.R)",
       "inputs": {
-        "groups": [
-          "Ctrl",
-          "Ctrl",
-          "Ctrl",
-          "Ctrl",
-          "Ctrl",
-          "Low",
-          "Low",
-          "Low",
-          "Low",
-          "High",
-          "High",
-          "High",
-          "High",
-          "High"
-        ],
-        "x1": [1.0, 2.5, 4.0, 5.5, 7.0, 1.5, 3.0, 5.0, 6.5, 2.0, 3.5, 4.5, 6.0, 8.0],
-        "x2": [5.0, 3.0, 6.0, 2.0, 8.0, 4.0, 7.0, 2.0, 5.0, 6.0, 3.0, 7.0, 4.0, 9.0],
-        "y_base": [10.2, 13.1, 16.5, 19.0, 22.4, 14.8, 17.5, 22.1, 24.9, 19.2, 22.8, 24.6, 28.0, 31.9],
-        "eps": [0.1, -0.2, 0.3, -0.1, 0.2, -0.3, 0.4, -0.2, 0.1, 0.2, -0.1, 0.3, -0.4, 0.1]
+        "groups": ["Ctrl", "Ctrl", "Ctrl", "Ctrl", "Ctrl", "Low", "Low", "Low", "Low", "High", "High", "High", "High", "High"],
+        "x1": [1, 2.5, 4, 5.5, 7, 1.5, 3, 5, 6.5, 2, 3.5, 4.5, 6, 8],
+        "x2": [5, 3, 6, 2, 8, 4, 7, 2, 5, 6, 3, 7, 4, 9],
+        "y_base": [10.199999999999999, 13.1, 16.5, 19, 22.399999999999999, 14.800000000000001, 17.5, 22.100000000000001, 24.899999999999999, 19.199999999999999, 22.800000000000001, 24.600000000000001, 28, 31.899999999999999],
+        "eps": [0.10000000000000001, -0.20000000000000001, 0.29999999999999999, -0.10000000000000001, 0.20000000000000001, -0.29999999999999999, 0.40000000000000002, -0.20000000000000001, 0.10000000000000001, 0.20000000000000001, -0.10000000000000001, 0.29999999999999999, -0.40000000000000002, 0.10000000000000001]
       },
       "settings": {
         "ss_type": "TypeIII",
         "multiplicity": "holm_bonferroni"
       },
-      "expected": 1129.296,
+      "expected": 1129.2959993954332,
       "comparator": {
         "kind": "abs",
         "tol": 0.01

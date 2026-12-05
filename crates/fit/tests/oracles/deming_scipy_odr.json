@@ -13,22 +13,130 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_5_deming_scipy_odr.py §lambda=1.0 (scipy.odr.ODR + jackknife)",
       "inputs": {
-        "x": [10.2, 19.8, 30.5, 39.7, 51.0, 59.4, 70.6, 80.1],
-        "y": [11.5, 22.1, 31.8, 43.2, 54.0, 62.7, 74.9, 85.2]
+        "x": [
+          10.2,
+          19.8,
+          30.5,
+          39.7,
+          51.0,
+          59.4,
+          70.6,
+          80.1
+        ],
+        "y": [
+          11.5,
+          22.1,
+          31.8,
+          43.2,
+          54.0,
+          62.7,
+          74.9,
+          85.2
+        ]
       },
-      "settings": { "lambda": 1.0 },
+      "settings": {
+        "lambda": 1.0
+      },
       "assertions": [
-        { "name": "lambda", "expected": 1.0, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-14 } },
-        { "name": "slope", "expected": 1.050110069271148, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "intercept", "expected": 0.749403996541766, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
-        { "name": "se_slope", "expected": 0.007654453376893, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
-        { "name": "se_intercept", "expected": 0.473828542388169, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_slope_lo", "expected": 1.031380296589193, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_slope_hi", "expected": 1.068839841953104, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_intercept_lo", "expected": -0.410012679238591, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_intercept_hi", "expected": 1.908820672322122, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "sy_x", "expected": 0.421073013842648, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "x_intercept", "expected": -0.713643282234124, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } }
+        {
+          "name": "lambda",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-14
+          }
+        },
+        {
+          "name": "slope",
+          "expected": 1.0501100692711485,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.74940399654175138,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.007654453376893201,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.47382854238817912,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.0313802965891918,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 1.0688398419531051,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_intercept_lo",
+          "expected": -0.41001267923863494,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_intercept_hi",
+          "expected": 1.9088206723221377,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.42107301384264684,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "x_intercept",
+          "expected": -0.71364328223411033,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
       ]
     },
     {
@@ -36,22 +144,132 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_5_deming_scipy_odr.py §lambda=4.0 (scipy.odr.ODR + jackknife)",
       "inputs": {
-        "x": [10.2, 19.8, 30.5, 39.7, 51.0, 59.4, 70.6, 80.1],
-        "y": [11.5, 22.1, 31.8, 43.2, 54.0, 62.7, 74.9, 85.2]
+        "x": [
+          10.2,
+          19.8,
+          30.5,
+          39.7,
+          51.0,
+          59.4,
+          70.6,
+          80.1
+        ],
+        "y": [
+          11.5,
+          22.1,
+          31.8,
+          43.2,
+          54.0,
+          62.7,
+          74.9,
+          85.2
+        ]
       },
-      "settings": { "lambda": 4.0, "sd_x": 1.5, "sd_y": 0.75 },
+      "settings": {
+        "lambda": 4.0,
+        "sd_x": 1.5,
+        "sd_y": 0.75
+      },
       "assertions": [
-        { "name": "lambda", "expected": 4.0, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-14 } },
-        { "name": "slope", "expected": 1.050257056719994, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "intercept", "expected": 0.742765675883248, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
-        { "name": "se_slope", "expected": 0.007656657129841, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
-        { "name": "se_intercept", "expected": 0.475357109059475, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_slope_lo", "expected": 1.031521891648832, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_slope_hi", "expected": 1.068992221791157, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_intercept_lo", "expected": -0.420391267800392, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_intercept_hi", "expected": 1.905922619566889, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "sy_x", "expected": 0.262485129636526, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "x_intercept", "expected": -0.707222742404553, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } }
+        {
+          "name": "lambda",
+          "expected": 4,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-14
+          }
+        },
+        {
+          "name": "slope",
+          "expected": 1.0502570567199947,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.74276567588323417,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.0076566571298414291,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.47535710905946771,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.031521891648832,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 1.0689922217911574,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_intercept_lo",
+          "expected": -0.42039126780039338,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_intercept_hi",
+          "expected": 1.9059226195668617,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.26248512963652576,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "x_intercept",
+          "expected": -0.70722274240453908,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
       ]
     },
     {
@@ -59,35 +277,185 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_5_deming_scipy_odr.py §lambda=0.25 (scipy.odr.ODR + jackknife)",
       "inputs": {
-        "x": [10.2, 19.8, 30.5, 39.7, 51.0, 59.4, 70.6, 80.1],
-        "y": [11.5, 22.1, 31.8, 43.2, 54.0, 62.7, 74.9, 85.2]
+        "x": [
+          10.2,
+          19.8,
+          30.5,
+          39.7,
+          51.0,
+          59.4,
+          70.6,
+          80.1
+        ],
+        "y": [
+          11.5,
+          22.1,
+          31.8,
+          43.2,
+          54.0,
+          62.7,
+          74.9,
+          85.2
+        ]
       },
-      "settings": { "lambda": 0.25 },
+      "settings": {
+        "lambda": 0.25
+      },
       "assertions": [
-        { "name": "lambda", "expected": 0.25, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-14 } },
-        { "name": "slope", "expected": 1.049954226275462, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "intercept", "expected": 0.756442255834422, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
-        { "name": "se_slope", "expected": 0.007652798671149, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
-        { "name": "se_intercept", "expected": 0.472225566933626, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_slope_lo", "expected": 1.031228502512601, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_slope_hi", "expected": 1.068679950038324, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_intercept_lo", "expected": -0.399052080309118, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "ci_intercept_hi", "expected": 1.911936591977962, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
-        { "name": "sy_x", "expected": 0.540589989228589, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "x_intercept", "expected": -0.720452603460414, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } }
+        {
+          "name": "lambda",
+          "expected": 0.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-14
+          }
+        },
+        {
+          "name": "slope",
+          "expected": 1.0499542262754626,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.75644225583441482,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.0076527986711498776,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.47222556693364293,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.0312285025125996,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 1.0686799500383257,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_intercept_lo",
+          "expected": -0.39905208030917239,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_intercept_hi",
+          "expected": 1.911936591978002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.54058998922858925,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "x_intercept",
+          "expected": -0.72045260346040751,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
       ]
     },
     {
       "id": "deming_equal_error_y_1_plus_2x",
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_5_deming_scipy_odr.py §2 (scipy.odr.ODR + LAPACK SVD)",
-      "inputs": { "centers_x": [-3.0, -1.0, 1.0, 3.0], "offset": 1.5 },
-      "settings": { "lambda": 1.0 },
+      "inputs": {
+        "centers_x": [
+          -3.0,
+          -1.0,
+          1.0,
+          3.0
+        ],
+        "offset": 1.5
+      },
+      "settings": {
+        "lambda": 1.0
+      },
       "assertions": [
-        { "name": "slope", "expected": 2.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "intercept", "expected": 1.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "se_slope", "expected": 0.318893009188171, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 1e-11 } },
-        { "name": "se_intercept", "expected": 0.665808002806935, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 1e-11 } }
+        {
+          "name": "slope",
+          "expected": 2.0000000000000004,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.31889300918817071,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.66580800280693542,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        }
       ]
     }
   ]

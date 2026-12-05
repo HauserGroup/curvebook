@@ -11,18 +11,18 @@
       "kind": "regression",
       "source": "Exact arithmetic mean(B) - mean(A) = 15.0 - 11.0 = 4.0 cross-checked against curvebook_stats::two_group::unpaired_t_test",
       "inputs": {
-        "a": [10.0, 11.0, 12.0, 10.5, 11.5, 11.0],
-        "b": [14.0, 15.0, 16.0, 14.5, 15.5, 15.0]
+        "a": [10, 11, 12, 10.5, 11.5, 11],
+        "b": [14, 15, 16, 14.5, 15.5, 15]
       },
       "settings": {
         "equal_var": true,
-        "confidence_level": 0.95
+        "confidence_level": 0.94999999999999996
       },
       "notes": "Rule 1 mirror honesty: self-crate cross-check and exact arithmetic difference.",
-      "expected": 4.0,
+      "expected": 4,
       "comparator": {
         "kind": "abs",
-        "tol": 1e-12
+        "tol": 9.9999999999999998e-13
       }
     },
     {
@@ -30,23 +30,23 @@
       "kind": "tool",
       "source": "crates/chart/tests/reference/chart_diagnostics_oracles.R :: stats::t.test(log(b), log(a), var.equal = TRUE)",
       "inputs": {
-        "a": [10.0, 11.0, 12.0, 10.5, 11.5, 11.0],
-        "b": [14.0, 18.0, 12.0, 16.0, 20.0, 15.0]
+        "a": [10, 11, 12, 10.5, 11.5, 11],
+        "b": [14, 18, 12, 16, 20, 15]
       },
       "settings": {
         "method": "LognormalUnpairedT",
         "paired": false,
         "var_equal": true,
-        "confidence_level": 0.95
+        "confidence_level": 0.94999999999999996
       },
       "notes": "Preserves exact IEEE-754 bits of 1.0 / (0.703080611743226, 0.837796974977787, 0.590026416152117) from original R 4.6.1 test (Rule 6).",
       "assertions": [
         {
           "name": "estimate",
-          "expected": 1.4223120127300748,
+          "expected": 1.4223120127300757,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-8
+            "tol": 1e-08
           }
         },
         {
@@ -54,15 +54,15 @@
           "expected": 1.1936066014400608,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         },
         {
           "name": "ci_upper",
-          "expected": 1.6948393709582421,
+          "expected": 1.694839370958243,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         }
       ]
@@ -72,39 +72,39 @@
       "kind": "tool",
       "source": "crates/chart/tests/reference/chart_diagnostics_oracles.R :: stats::t.test(log(b), log(a), var.equal = FALSE)",
       "inputs": {
-        "a": [10.0, 11.0, 12.0, 10.5, 11.5, 11.0],
-        "b": [14.0, 18.0, 12.0, 16.0, 20.0, 15.0]
+        "a": [10, 11, 12, 10.5, 11.5, 11],
+        "b": [14, 18, 12, 16, 20, 15]
       },
       "settings": {
         "method": "LognormalWelchT",
         "paired": false,
         "var_equal": false,
-        "confidence_level": 0.95
+        "confidence_level": 0.94999999999999996
       },
       "notes": "Preserves exact IEEE-754 bits of 1.0 / (0.703080611743226, 0.850825362908443, 0.580991550274721) from original R 4.6.1 test (Rule 6).",
       "assertions": [
         {
           "name": "estimate",
-          "expected": 1.4223120127300748,
+          "expected": 1.4223120127300757,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-8
+            "tol": 1e-08
           }
         },
         {
           "name": "ci_lower",
-          "expected": 1.1753293256111004,
+          "expected": 1.1753293256111002,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         },
         {
           "name": "ci_upper",
-          "expected": 1.7211954279320438,
+          "expected": 1.7211954279320445,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         }
       ]
@@ -114,38 +114,38 @@
       "kind": "tool",
       "source": "crates/chart/tests/reference/chart_diagnostics_oracles.R :: stats::t.test(log(b), log(a), paired = TRUE)",
       "inputs": {
-        "a": [10.0, 11.0, 12.0, 10.5, 11.5, 11.0],
-        "b": [14.0, 18.0, 12.0, 16.0, 20.0, 15.0]
+        "a": [10, 11, 12, 10.5, 11.5, 11],
+        "b": [14, 18, 12, 16, 20, 15]
       },
       "settings": {
         "method": "RatioPairedT",
         "paired": true,
-        "confidence_level": 0.95
+        "confidence_level": 0.94999999999999996
       },
       "notes": "Preserves exact IEEE-754 bits of 1.0 / (0.703080611743225, 0.863133065405298, 0.572706997822069) from original R 4.6.1 test (Rule 6).",
       "assertions": [
         {
           "name": "estimate",
-          "expected": 1.4223120127300768,
+          "expected": 1.4223120127300757,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-8
+            "tol": 1e-08
           }
         },
         {
           "name": "ci_lower",
-          "expected": 1.1585699124276208,
+          "expected": 1.1585699124276203,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         },
         {
           "name": "ci_upper",
-          "expected": 1.7460935588405089,
+          "expected": 1.7460935588405078,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         }
       ]
@@ -155,13 +155,13 @@
       "kind": "tool",
       "source": "crates/chart/tests/reference/chart_diagnostics_oracles.R :: R 4.6.1 order-statistic Hodges-Lehmann estimate & stats::pwilcox exact 95% CI",
       "inputs": {
-        "a": [10.0, 11.0, 12.0, 10.5, 11.5, 11.0],
-        "b": [14.0, 18.0, 12.0, 16.0, 20.0, 15.0]
+        "a": [10, 11, 12, 10.5, 11.5, 11],
+        "b": [14, 18, 12, 16, 20, 15]
       },
       "settings": {
         "method": "MannWhitneyU",
         "paired": false,
-        "confidence_level": 0.95
+        "confidence_level": 0.94999999999999996
       },
       "assertions": [
         {
@@ -169,7 +169,7 @@
           "expected": 4.5,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-8
+            "tol": 1e-08
           }
         },
         {
@@ -177,7 +177,7 @@
           "expected": 1.5,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         },
         {
@@ -185,7 +185,7 @@
           "expected": 8.5,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         }
       ]
@@ -195,13 +195,13 @@
       "kind": "tool",
       "source": "crates/chart/tests/reference/chart_diagnostics_oracles.R :: R 4.6.1 Walsh-average Hodges-Lehmann estimate & stats::qsignrank exact 95% CI",
       "inputs": {
-        "a": [10.0, 11.0, 12.0, 10.5, 11.5, 11.0],
-        "b": [14.0, 18.0, 12.0, 16.0, 20.0, 15.0]
+        "a": [10, 11, 12, 10.5, 11.5, 11],
+        "b": [14, 18, 12, 16, 20, 15]
       },
       "settings": {
         "method": "WilcoxonSignedRank",
         "paired": true,
-        "confidence_level": 0.95
+        "confidence_level": 0.94999999999999996
       },
       "assertions": [
         {
@@ -209,15 +209,15 @@
           "expected": 4.75,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-8
+            "tol": 1e-08
           }
         },
         {
           "name": "ci_lower",
-          "expected": 0.0,
+          "expected": 0,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         },
         {
@@ -225,7 +225,7 @@
           "expected": 8.5,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         }
       ]
@@ -235,13 +235,13 @@
       "kind": "tool",
       "source": "crates/chart/tests/reference/chart_diagnostics_oracles.R :: R 4.6.1 paired difference median & stats::qbinom exact 95% CI",
       "inputs": {
-        "a": [10.0, 11.0, 12.0, 10.5, 11.5, 11.0],
-        "b": [14.0, 18.0, 12.0, 16.0, 20.0, 15.0]
+        "a": [10, 11, 12, 10.5, 11.5, 11],
+        "b": [14, 18, 12, 16, 20, 15]
       },
       "settings": {
         "method": "PairedSignTest",
         "paired": true,
-        "confidence_level": 0.95
+        "confidence_level": 0.94999999999999996
       },
       "assertions": [
         {
@@ -249,15 +249,15 @@
           "expected": 4.75,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-8
+            "tol": 1e-08
           }
         },
         {
           "name": "ci_lower",
-          "expected": 0.0,
+          "expected": 0,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         },
         {
@@ -265,7 +265,7 @@
           "expected": 8.5,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-7
+            "tol": 9.9999999999999995e-08
           }
         }
       ]
@@ -275,27 +275,27 @@
       "kind": "exact",
       "source": "Exact bin counting of [0.5, 1.0, 2.2, 2.5, 3.5, 4.5] in width-2 bins [0,2)->2, [2,4)->3, [4,6)->1; percentages [2/6, 3/6, 1/6]*100 sum to 100.0",
       "inputs": {
-        "values": [0.5, 1.0, 2.2, 2.5, 3.5, 4.5]
+        "values": [0.5, 1, 2.2000000000000002, 2.5, 3.5, 4.5]
       },
       "settings": {
-        "bin_width": 2.0,
+        "bin_width": 2,
         "cumulative": false
       },
       "assertions": [
         {
           "name": "bin_counts",
-          "expected": [2.0, 3.0, 1.0],
+          "expected": [2, 3, 1],
           "comparator": {
             "kind": "abs",
-            "tol": 1e-9
+            "tol": 1.0000000000000001e-09
           }
         },
         {
           "name": "percentage_sum",
-          "expected": 100.0,
+          "expected": 100,
           "comparator": {
             "kind": "abs",
-            "tol": 1e-3
+            "tol": 0.001
           }
         }
       ]

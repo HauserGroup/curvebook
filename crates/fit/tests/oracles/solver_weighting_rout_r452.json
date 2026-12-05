@@ -1,28 +1,80 @@
 {
   "schema_version": 1,
-  "generator": null,
+  "generator": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R",
   "versions": {
-    "R": "4.5.2"
+    "R": "4.6.1"
   },
-  "notes": "Legacy R 4.5.2 solver, PredictedY IRLS, ROUT, replicate-mode, MV multi-response, and extra-GOF oracles migrated bit-for-bit from crates/fit/tests/core_suite/d1_r18_1_solver_weighting_rout.rs (Rule 6; pending R28.8 reconciliation). Custom IRLS/AICc/RSDR helpers tagged regression per Rule 1.",
+  "notes": "Solver weighting, ROUT, replicate fit mode, multi-response, and Poisson/WLS GOF oracles regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim.",
   "cases": [
     {
       "id": "predicted_y_irls_relative_square",
       "kind": "regression",
       "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §irls_predicted_y (k=2.0 custom base-R IRLS mirror; tagged regression per Rule 1)",
       "inputs": {
-        "x": [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 10.0, 12.0, 12.0],
-        "y": [114.2, 116.8, 82.1, 59.5, 44.0, 34.2, 27.5, 23.1, 18.4, 0.0, 32.2, 15.8, 16.4]
+        "x": [0, 0, 1, 2, 3, 4, 5, 6, 8, 10, 10, 12, 12],
+        "y": [114.2, 116.8, 82.099999999999994, 59.5, 44, 34.200000000000003, 27.5, 23.100000000000001, 18.399999999999999, 0, 32.200000000000003, 15.800000000000001, 16.399999999999999]
       },
-      "settings": { "weighting": "RelativeSquare", "weighting_source": "PredictedY" },
+      "settings": {
+        "weighting": "RelativeSquare",
+        "weighting_source": "PredictedY"
+      },
       "assertions": [
-        { "name": "Y0", "expected": 116.378945491601, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "Plateau", "expected": 15.011016453335, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "K", "expected": 0.41913716058, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "weighted_ss", "expected": 1.898350201419, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "Y0.se", "expected": 30.928069450198, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "Plateau.se", "expected": 4.268728772349, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "K.se", "expected": 0.154647229125, "comparator": { "kind": "abs", "tol": 1e-05 } }
+        {
+          "name": "Y0",
+          "expected": 116.378945491601,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "Plateau",
+          "expected": 15.011016453334999,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "K",
+          "expected": 0.41913716058,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 1.8983502014189999,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "Y0.se",
+          "expected": 30.928069450197999,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "Plateau.se",
+          "expected": 4.2687287723490002,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "K.se",
+          "expected": 0.15464722912500001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        }
       ]
     },
     {
@@ -30,15 +82,67 @@
       "kind": "regression",
       "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §irls_predicted_y (k=1.0 custom base-R IRLS mirror; tagged regression per Rule 1)",
       "inputs": {},
-      "settings": { "weighting": "Relative", "weighting_source": "PredictedY" },
+      "settings": {
+        "weighting": "Relative",
+        "weighting_source": "PredictedY"
+      },
       "assertions": [
-        { "name": "Y0", "expected": 115.853950616323, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "Plateau", "expected": 14.91299641702, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "K", "expected": 0.414494002727, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "weighted_ss", "expected": 31.501888836633, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "Y0.se", "expected": 12.454616373306, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "Plateau.se", "expected": 3.980718205241, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "K.se", "expected": 0.097176703163, "comparator": { "kind": "abs", "tol": 1e-05 } }
+        {
+          "name": "Y0",
+          "expected": 115.853950616323,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "Plateau",
+          "expected": 14.91299641702,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "K",
+          "expected": 0.41449400272699999,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 31.501888836633,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "Y0.se",
+          "expected": 12.454616373305999,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "Plateau.se",
+          "expected": 3.9807182052410002,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "K.se",
+          "expected": 0.097176703163000006,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        }
       ]
     },
     {
@@ -46,15 +150,67 @@
       "kind": "regression",
       "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §irls_predicted_y (k=1.5 custom base-R IRLS mirror; tagged regression per Rule 1)",
       "inputs": {},
-      "settings": { "weighting": "GeneralPowerY(1.5)", "weighting_source": "PredictedY" },
+      "settings": {
+        "weighting": "GeneralPowerY(1.5)",
+        "weighting_source": "PredictedY"
+      },
       "assertions": [
-        { "name": "Y0", "expected": 116.052936868724, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "Plateau", "expected": 14.963796130504, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "K", "expected": 0.416647851611, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "weighted_ss", "expected": 7.733112099059, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "Y0.se", "expected": 19.699926598624, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "Plateau.se", "expected": 4.117459007806, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "K.se", "expected": 0.122333218056, "comparator": { "kind": "abs", "tol": 1e-05 } }
+        {
+          "name": "Y0",
+          "expected": 116.052936868724,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "Plateau",
+          "expected": 14.963796130504001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "K",
+          "expected": 0.41664785161099999,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 7.7331120990590003,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "Y0.se",
+          "expected": 19.699926598624,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "Plateau.se",
+          "expected": 4.1174590078059996,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "K.se",
+          "expected": 0.122333218056,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        }
       ]
     },
     {
@@ -62,16 +218,60 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §rout_count_and_clean (R 4.5.2 lm)",
       "inputs": {
-        "jitter": [0.1, -0.1, 0.05, -0.08, 0.12, -0.05, 0.07, -0.09, 0.06, -0.04, 0.08, -0.07, 0.03, 40.0]
+        "jitter": [0.10000000000000001, -0.10000000000000001, 0.050000000000000003, -0.080000000000000002, 0.12, -0.050000000000000003, 0.070000000000000007, -0.089999999999999997, 0.059999999999999998, -0.040000000000000001, 0.080000000000000002, -0.070000000000000007, 0.029999999999999999, 40]
       },
-      "settings": { "fdr_q_percent": 1.0 },
+      "settings": {
+        "fdr_q_percent": 1
+      },
       "assertions": [
-        { "name": "count_intercept", "expected": -0.700989010989, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "count_slope", "expected": 3.141846153846, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "count_rss", "expected": 1188.71551032967, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "clean_intercept", "expected": 5.013461538462, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "clean_slope", "expected": 1.998956043956, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "clean_rss", "expected": 0.075509340659, "comparator": { "kind": "abs", "tol": 1e-06 } }
+        {
+          "name": "count_intercept",
+          "expected": -0.70098901098902622,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "count_slope",
+          "expected": 3.1418461538461551,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "count_rss",
+          "expected": 1188.7155103296702,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "clean_intercept",
+          "expected": 5.0134615384615406,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "clean_slope",
+          "expected": 1.9989560439560436,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "clean_rss",
+          "expected": 0.07550934065933719,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        }
       ]
     },
     {
@@ -79,12 +279,28 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §rout_union_compare (R 4.5.2 anova(lm))",
       "inputs": {
-        "noise": [0.05, -0.04, 0.03, -0.06, 0.02, -0.03, 0.04, -0.05, 0.06, -0.02, 0.03, -0.04, 0.05, -0.03, 0.02, -0.05, 0.04, -0.02, 0.03, -0.04, 0.05]
+        "noise": [0.050000000000000003, -0.040000000000000001, 0.029999999999999999, -0.059999999999999998, 0.02, -0.029999999999999999, 0.040000000000000001, -0.050000000000000003, 0.059999999999999998, -0.02, 0.029999999999999999, -0.040000000000000001, 0.050000000000000003, -0.029999999999999999, 0.02, -0.050000000000000003, 0.040000000000000001, -0.02, 0.029999999999999999, -0.040000000000000001, 0.050000000000000003]
       },
-      "settings": { "fdr_q_percent": 1.0 },
+      "settings": {
+        "fdr_q_percent": 1
+      },
       "assertions": [
-        { "name": "f_stat", "expected": 24553.976671347755, "comparator": { "kind": "abs", "tol": 0.001 } },
-        { "name": "delta_aicc", "expected": -136.140001225017, "comparator": { "kind": "abs", "tol": 1e-05 } }
+        {
+          "name": "f_stat",
+          "expected": 24553.976671347256,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "delta_aicc",
+          "expected": -136.14000122501679,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        }
       ]
     },
     {
@@ -92,24 +308,68 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §replicate_fit_mode (R 4.5.2 nls)",
       "inputs": {
-        "x": [1.0, 2.0, 4.0, 8.0, 16.0, 32.0],
+        "x": [1, 2, 4, 8, 16, 32],
         "y_reps": [
-          [19.2, 21.1, 19.7],
-          [32.5, 34.0, 33.4],
-          [51.2, 49.0, 50.1],
-          [66.1, 68.2, 65.8],
-          [79.5, 81.2, 79.9],
-          [88.0, 89.6, 88.8]
+          [19.199999999999999, 21.100000000000001, 19.699999999999999],
+          [32.5, 34, 33.399999999999999],
+          [51.200000000000003, 49, 50.100000000000001],
+          [66.099999999999994, 68.200000000000003, 65.799999999999997],
+          [79.5, 81.200000000000003, 79.900000000000006],
+          [88, 89.599999999999994, 88.799999999999997]
         ]
       },
-      "settings": { "model": "michaelis_menten" },
+      "settings": {
+        "model": "michaelis_menten"
+      },
       "assertions": [
-        { "name": "indiv.Vmax", "expected": 100.019135480162, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "indiv.Km", "expected": 3.993380132104, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "indiv.rss", "expected": 11.928249097406, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "means.Vmax", "expected": 100.01913547725, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "means.Km", "expected": 3.993380131699, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "means.rss", "expected": 0.049416365802, "comparator": { "kind": "abs", "tol": 1e-06 } }
+        {
+          "name": "indiv.Vmax",
+          "expected": 100.01913548016188,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "indiv.Km",
+          "expected": 3.9933801321039124,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "indiv.rss",
+          "expected": 11.928249097406344,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "means.Vmax",
+          "expected": 100.01913547425204,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "means.Km",
+          "expected": 3.9933801312008743,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "means.rss",
+          "expected": 0.049416365802104512,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        }
       ]
     },
     {
@@ -117,12 +377,28 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §mv_multi_y (R 4.5.2 lm)",
       "inputs": {
-        "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        "x": [1, 2, 3, 4, 5, 6]
       },
-      "settings": { "model": "straight_line" },
+      "settings": {
+        "model": "straight_line"
+      },
       "assertions": [
-        { "name": "intercepts", "expected": [1.046, 2.454, 10.022, 14.978], "comparator": { "kind": "abs", "tol": 1e-08 } },
-        { "name": "slopes", "expected": [1.986857142857, 3.513142857143, 0.493714285714, -1.193714285714], "comparator": { "kind": "abs", "tol": 1e-08 } }
+        {
+          "name": "intercepts",
+          "expected": [1.0459999999999974, 2.4540000000000011, 10.022000000000002, 14.97800000000001],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "slopes",
+          "expected": [1.9868571428571433, 3.5131428571428569, 0.49371428571428561, -1.1937142857142871],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        }
       ]
     },
     {
@@ -130,28 +406,72 @@
       "kind": "regression",
       "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R §3a (PredictedY IRLS Jacobian -sum ln w_i, AICc, LRT; tagged regression per Rule 1)",
       "inputs": {
-        "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
-        "noise": [0.1, -0.2, 0.15, -0.1, 0.25, -0.3, 0.2, -0.4, 0.3, -0.2]
+        "x": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        "noise": [0.10000000000000001, -0.20000000000000001, 0.14999999999999999, -0.10000000000000001, 0.25, -0.29999999999999999, 0.20000000000000001, -0.40000000000000002, 0.29999999999999999, -0.20000000000000001]
       },
-      "settings": { "weighting": "RelativeSquare", "weighting_source": "PredictedY" },
+      "settings": {
+        "weighting": "RelativeSquare",
+        "weighting_source": "PredictedY"
+      },
       "assertions": [
-        { "name": "neg_log_w_sum", "expected": 58.934640347139, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-06 } },
-        { "name": "lin_aicc", "expected": 13.617356488778, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-06 } },
-        { "name": "quad_aicc", "expected": -5.980497174554, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-06 } },
-        { "name": "lrt_statistic", "expected": 25.597853663331, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-06 } }
+        {
+          "name": "neg_log_w_sum",
+          "expected": 58.934640347139002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "lin_aicc",
+          "expected": 13.617356488778,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "quad_aicc",
+          "expected": -5.9804971745540003,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "lrt_statistic",
+          "expected": 25.597853663331001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        }
       ]
     },
     {
       "id": "shared_robust_apportioned_ds_rsdr",
       "kind": "regression",
       "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R §apportioned_rsdr (Lorentzian IRLS + Type-7 p68 apportioned RSDR; tagged regression per Rule 1)",
-      "inputs": { "x": [1.0, 2.0, 3.0, 4.0, 5.0] },
-      "settings": { "method": "RobustCauchy", "shared": ["Slope", "YIntercept"] },
+      "inputs": {
+        "x": [1, 2, 3, 4, 5]
+      },
+      "settings": {
+        "method": "RobustCauchy",
+        "shared": ["Slope", "YIntercept"]
+      },
       "assertions": [
         {
           "name": "ds_rsdr",
-          "expected": [0.219689758392931, 0.108578647281819, 0.002532463829295, 0.113643574940406],
-          "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.005 }
+          "expected": [0.21968975839293101, 0.108578647281819, 0.0025324638292949998, 0.113643574940406],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0050000000000000001
+          }
         }
       ]
     },
@@ -160,23 +480,113 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R §3b (R stats::glm poisson + stats::nls weights=1/y^2)",
       "inputs": {
-        "x": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
-        "y_c1": [10.0, 14.0, 20.0, 28.0, 39.0, 54.0],
-        "y_c2": [8.0, 11.0, 15.0, 21.0, 30.0, 41.0]
+        "x": [0, 1, 2, 3, 4, 5],
+        "y_c1": [10, 14, 20, 28, 39, 54],
+        "y_c2": [8, 11, 15, 21, 30, 41]
       },
-      "settings": { "model": "exponential_growth" },
+      "settings": {
+        "model": "exponential_growth"
+      },
       "assertions": [
-        { "name": "pois.Adjusted R squared", "expected": [0.999741899, 0.9994361527], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } },
-        { "name": "pois.RMSE", "expected": [0.2178838648, 0.2430868079], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } },
-        { "name": "pois.Poisson NLL", "expected": [15.0048950087, 14.2263593312], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } },
-        { "name": "pois.Poisson Null Deviance", "expected": [49.2647544862, 36.5013071491], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } },
-        { "name": "pois.Poisson Deviance Pseudo-R squared", "expected": [0.9997930713, 0.9995577749], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } },
-        { "name": "pois.Poisson Pearson Chi-square", "expected": [0.0101912567, 0.0161531549], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } },
-        { "name": "pois.Poisson Dispersion (phi)", "expected": [0.0025478142, 0.0040382887], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } },
-        { "name": "wls.Weighted R squared", "expected": [0.9997154258, 0.9993591614], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } },
-        { "name": "wls.Weighted Adjusted R squared", "expected": [0.9996442822, 0.9991989517], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } },
-        { "name": "wls.Weighted RMSE", "expected": [0.0082440593, 0.0119732704], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } },
-        { "name": "wls.Weighted Sy.x", "expected": [0.0100968693, 0.0146642015], "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0001 } }
+        {
+          "name": "pois.Adjusted R squared",
+          "expected": [0.99974189899315191, 0.99943615270835429],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "pois.RMSE",
+          "expected": [0.21788386476804084, 0.24308680787829851],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "pois.Poisson NLL",
+          "expected": [15.004895008721562, 14.22635933117175],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "pois.Poisson Null Deviance",
+          "expected": [49.264754486199813, 36.501307149071565],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "pois.Poisson Deviance Pseudo-R squared",
+          "expected": [0.99979307132437822, 0.99955777487107178],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "pois.Poisson Pearson Chi-square",
+          "expected": [0.010191256731916346, 0.016153154874928445],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "pois.Poisson Dispersion (phi)",
+          "expected": [0.0025478141829790866, 0.0040382887187321113],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "wls.Weighted R squared",
+          "expected": [0.99971542576155326, 0.99935916137970282],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "wls.Weighted Adjusted R squared",
+          "expected": [0.99964428220194157, 0.99919895172462847],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "wls.Weighted RMSE",
+          "expected": [0.0082440592731031943, 0.011973270425640333],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "wls.Weighted Sy.x",
+          "expected": [0.01009686931418141, 0.014664201547587585],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.0001
+          }
+        }
       ]
     }
   ]

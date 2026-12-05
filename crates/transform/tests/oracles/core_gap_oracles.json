@@ -1,28 +1,100 @@
 {
   "schema_version": 1,
-  "generator": null,
+  "generator": "crates/transform/tests/reference/core_gap_oracles.R",
   "versions": {
-    "R": "4.5.2"
+    "R": "4.6.1"
   },
-  "notes": "Legacy unscripted R 4.5.2 provenance pending R28.8 reconciliation (row statistics, Clopper-Pearson/Wilson proportion CIs, natural cubic spline uniroot); exact analytical windowed-AUC and curve-calculus cases carry derivation notes.",
+  "notes": "Transform core-gap oracles regenerated under pinned R 4.6.1 (R28.8), preserving exact analytical cases verbatim.",
   "cases": [
     {
       "id": "row_statistics_arithmetic_and_geometric",
       "kind": "tool",
       "source": "R 4.5.2 mean, sd, qt on c(10, 12, 15, 18, 25) and log-transformed values",
       "inputs": {
-        "row_vals": [10.0, 12.0, 15.0, 18.0, 25.0]
+        "row_vals": [10, 12, 15, 18, 25]
       },
       "assertions": [
-        { "name": "row_mean", "expected": 16.0, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-13 } },
-        { "name": "row_sd", "expected": 5.873670062235365, "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 } },
-        { "name": "row_sem", "expected": 2.626785107312739, "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 } },
-        { "name": "row_ci_lo", "expected": 8.706875346395085, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-10 } },
-        { "name": "row_ci_hi", "expected": 23.293124653604913, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-10 } },
-        { "name": "row_gmean", "expected": 15.194870523363546, "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 } },
-        { "name": "row_gsd", "expected": 1.4279092141795726, "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 } },
-        { "name": "row_gci_lo", "expected": 9.763619433375519, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-10 } },
-        { "name": "row_gci_hi", "expected": 23.647387303169417, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-10 } }
+        {
+          "name": "row_mean",
+          "expected": 16,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "row_sd",
+          "expected": 5.873670062235365,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "row_sem",
+          "expected": 2.6267851073127391,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "row_ci_lo",
+          "expected": 8.7068753463950852,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_ci_hi",
+          "expected": 23.293124653604913,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_gmean",
+          "expected": 15.194870523363546,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "row_gsd",
+          "expected": 1.4279092141795726,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "row_gci_lo",
+          "expected": 9.7636194333755189,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "row_gci_hi",
+          "expected": 23.647387303169417,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        }
       ]
     },
     {
@@ -30,14 +102,54 @@
       "kind": "tool",
       "source": "R 4.5.2 stats::binom.test(15, 50)$conf.int and stats::prop.test(15, 50, correct = FALSE)$conf.int",
       "inputs": {
-        "counts": [15.0, 35.0]
+        "counts": [15, 35]
       },
       "assertions": [
-        { "name": "fot_cp_frac", "expected": 0.3, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-13 } },
-        { "name": "fot_cp_lo", "expected": 0.1786178456641469, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-10 } },
-        { "name": "fot_cp_hi", "expected": 0.44608232566117834, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-10 } },
-        { "name": "fot_w_lo", "expected": 0.1910355350088095, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-10 } },
-        { "name": "fot_w_hi", "expected": 0.43750350464453397, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-10 } }
+        {
+          "name": "fot_cp_frac",
+          "expected": 0.29999999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "fot_cp_lo",
+          "expected": 0.1786178456641469,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "fot_cp_hi",
+          "expected": 0.44608232566117834,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "fot_w_lo",
+          "expected": 0.19103553500880949,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "fot_w_hi",
+          "expected": 0.43750350464453397,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        }
       ]
     },
     {
@@ -45,28 +157,48 @@
       "kind": "exact",
       "source": "Analytical derivation: int_{0.5}^{3.5} (2x + 1) dx = [x^2 + x]_{0.5}^{3.5} = 15.75 - 0.75 = 15.0",
       "inputs": {
-        "x": [0.0, 2.0, 4.0],
-        "y": [1.0, 5.0, 9.0],
-        "se": [0.1, 0.2, 0.1]
+        "x": [0, 2, 4],
+        "y": [1, 5, 9],
+        "se": [0.10000000000000001, 0.20000000000000001, 0.10000000000000001]
       },
       "settings": {
         "x_min": 0.5,
         "x_max": 3.5
       },
-      "expected": 15.0,
-      "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 }
+      "expected": 15,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 9.9999999999999998e-13
+      }
     },
     {
       "id": "curve_calculus_linear_exact",
       "kind": "exact",
       "source": "Analytical derivation: d/dx (3x + 2) = 3.0; int_0^4 (3x + 2) dx = 1.5*16 + 8 = 32.0",
       "inputs": {
-        "x": [0.0, 1.0, 2.0, 3.0, 4.0],
-        "y": [2.0, 5.0, 8.0, 11.0, 14.0]
+        "x": [0, 1, 2, 3, 4],
+        "y": [2, 5, 8, 11, 14]
       },
       "assertions": [
-        { "name": "deriv_interior", "expected": 3.0, "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 } },
-        { "name": "cum_int_end", "expected": 32.0, "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 } }
+        {
+          "name": "deriv_interior",
+          "expected": 3,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "cum_int_end",
+          "expected": 32,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
       ]
     },
     {
@@ -74,12 +206,28 @@
       "kind": "tool",
       "source": "R 4.5.2 uniroot(function(x) splinefun(xs, ys, method=\"natural\")(x) - y0, c(0, 4))",
       "inputs": {
-        "x": [0.0, 1.0, 2.0, 3.0, 4.0],
-        "y": [0.0, 1.2, 3.5, 4.1, 6.0]
+        "x": [0, 1, 2, 3, 4],
+        "y": [0, 1.2, 3.5, 4.0999999999999996, 6]
       },
       "assertions": [
-        { "name": "spline_inv_2", "expected": 1.3338436974977022, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-10 } },
-        { "name": "spline_inv_4", "expected": 2.865784613589861, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-10 } }
+        {
+          "name": "spline_inv_2",
+          "expected": 1.3338436974977022,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "spline_inv_4",
+          "expected": 2.8657846135898613,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        }
       ]
     }
   ]

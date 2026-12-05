@@ -196,7 +196,7 @@ Owner: open · Status: in progress — slice 1a: test/R28.7-math-suite-oracles �
 - [ ] Apply rule 6 throughout, including the migration ledger verifying decoded value bits, comparator, and tolerance.
 
 ### R28.8 Regenerate under pinned versions and reconcile
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.6`](#r286-move-stats-oracles-to-case-files), [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) · Gate: none · Est. note: 4–8 h plus any defects found
+Owner: open · Status: in progress — slice 1: chore/R28.8-regenerate-non-stats · Was: oracle review 2026-12-04 · Depends on: [`R28.6`](#r286-move-stats-oracles-to-case-files), [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) · Gate: none · Est. note: 4–8 h plus any defects found
 
 - [ ] Regenerate every case file under the pinned R (`rproj.toml`/`rproj.lock`) and the PEP 723 pins.
 - [ ] Where both R and `scipy`/`statsmodels` implement a routine, compute both in the generator and flag any disagreement (rule 5).

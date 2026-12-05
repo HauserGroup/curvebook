@@ -15,8 +15,12 @@
       "assertions": [
         {
           "name": "rss",
-          "expected": 0.004784543,
-          "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 }
+          "expected": 0.0047845434229326503,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
         }
       ]
     }
