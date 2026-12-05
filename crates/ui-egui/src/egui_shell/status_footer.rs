@@ -20,7 +20,9 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::egui_shell::canvas_view::CanvasHoverReadout;
-use crate::egui_shell::icons::{ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconWeight, paint_icon_at, sheet_section_icon};
+use crate::egui_shell::icons::{
+    ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at, sheet_section_icon,
+};
 use crate::egui_shell::ui_kit::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, action_menu_popup};
 use crate::egui_shell::{
     EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent, doc_sheet_title,
@@ -874,7 +876,7 @@ fn footer_ctrl_h(tokens: &Tokens) -> f32 {
 
 #[inline]
 fn is_footer_toggle_widget(widget_id: &str) -> bool {
-    matches!(widget_id, "status.zoom.fit" | "status.rulers" | "status.nav_toggle" | "status.gallery" | "status.inspector_toggle")
+    matches!(widget_id, "status.zoom.fit" | "status.rulers" | "status.gallery")
         || (widget_id.starts_with("status.kind.") && widget_id != "status.kind.menu")
 }
 
@@ -1030,6 +1032,34 @@ struct FooterChipVisuals<'a> {
     accent_override: Option<Color32>,
 }
 
+fn footer_chip_icon_ink(widget_id: &str, accent_override: Option<Color32>, tokens: &Tokens) -> ToolbarIconInk {
+    match widget_id {
+        "status.kind.data" => ToolbarIconInk::Data,
+        "status.kind.info" => ToolbarIconInk::Create,
+        "status.kind.results" => ToolbarIconInk::Analysis,
+        "status.kind.graphs" | "status.kind.layouts" => ToolbarIconInk::Graph,
+        "status.link_indicator" if accent_override == Some(tokens.link_red) => ToolbarIconInk::Destructive,
+        "status.import_warnings" | "status.figure_export_warning" => ToolbarIconInk::Destructive,
+        _ => ToolbarIconInk::Neutral,
+    }
+}
+
+fn draw_footer_divider(ui: &mut egui::Ui, tokens: &Tokens) {
+    let s = footer_ui_scale(tokens);
+    let ctrl_h = footer_ctrl_h(tokens);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(5.0 * s, ctrl_h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let inset = 5.0 * s;
+        super::ui_kit::paint_vline_snapped(
+            ui.painter(),
+            rect.center().x,
+            rect.top() + inset,
+            rect.bottom() - inset,
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+        );
+    }
+}
+
 fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v: FooterChipVisuals<'_>) {
     let bg = if !v.enabled {
         Color32::TRANSPARENT
@@ -1040,20 +1070,21 @@ fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v:
     } else {
         Color32::TRANSPARENT
     };
+    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
     let border_stroke = if v.enabled && resp.has_focus() {
         Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-    } else if v.enabled && (v.selected || resp.hovered()) {
+    } else if is_hc && v.enabled && (v.selected || resp.hovered()) {
         let stroke = super::ui_kit::control_stroke(tokens, true, v.selected, resp.hovered());
         if v.selected { Stroke::new(stroke.width, v.accent_override.unwrap_or(tokens.accent)) } else { stroke }
     } else {
         Stroke::NONE
     };
+    let paint_rect = v.rect.shrink2(Vec2::new(0.0, 2.0));
     let radius = egui::CornerRadius::same(tokens.metrics.radius_md);
     if bg != Color32::TRANSPARENT || border_stroke != Stroke::NONE {
-        super::ui_kit::paint_rect_snapped(ui.painter(), v.rect, radius, bg, border_stroke, StrokeKind::Inside);
+        super::ui_kit::paint_rect_snapped(ui.painter(), paint_rect, radius, bg, border_stroke, StrokeKind::Inside);
     }
     let is_toggle_chip = is_footer_toggle_widget(v.widget_id);
-    let icon_weight = if is_toggle_chip && v.selected { IconWeight::Fill } else { IconWeight::Regular };
     let icon_fg = if !v.enabled {
         tokens.text_disabled
     } else if let Some(ov) = v.accent_override {
@@ -1063,9 +1094,12 @@ fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v:
     } else {
         tokens.icon
     };
+    let icon_ink = footer_chip_icon_ink(v.widget_id, v.accent_override, tokens);
+    let icon_palette = IconPalette::toolbar_duotone(tokens, icon_ink, icon_fg, v.enabled, false);
     if v.icon_only {
         if let Some(icon_id) = v.icon {
-            paint_icon_at(ui.painter(), v.rect.center(), v.icon_sz, icon_id, icon_weight, icon_fg);
+            let icon_weight = if is_toggle_chip && v.selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+            paint_icon_with_palette_at(ui.painter(), v.rect.center(), v.icon_sz, icon_id, icon_weight, icon_palette);
         }
         return;
     }
@@ -1073,7 +1107,15 @@ fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v:
     let painter = ui.painter().with_clip_rect(v.rect.shrink2(Vec2::new(3.0, 1.0)));
     let mut text_x = start_x;
     if let Some(icon_id) = v.icon {
-        paint_icon_at(&painter, Pos2::new(start_x + v.icon_sz * 0.5, v.rect.center().y), v.icon_sz, icon_id, icon_weight, icon_fg);
+        let icon_weight = if is_toggle_chip && v.selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+        paint_icon_with_palette_at(
+            &painter,
+            Pos2::new(start_x + v.icon_sz * 0.5, v.rect.center().y),
+            v.icon_sz,
+            icon_id,
+            icon_weight,
+            icon_palette,
+        );
         text_x += v.icon_sz + v.icon_gap;
     }
     let text_pos = Pos2::new(text_x, v.rect.center().y - v.galley.size().y * 0.5);
@@ -1419,11 +1461,12 @@ fn measure_preview_label_eff_w(ui: &egui::Ui, tokens: &Tokens, filter: CanvasPre
 }
 
 fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterCollapseInputs) -> f32 {
-    let mut left = 28.0 + 56.0; // nav_toggle + back + forward
+    let mut left = 56.0 + 9.0; // back + forward + divider
     if !state.hide_gallery {
         left += 28.0;
     }
     left += if state.collapse_kind_buttons { 88.0 } else { inp.kind_buttons_eff_w };
+    left += 9.0; // divider before sheet switcher
     left += if state.truncate_sheet_selector { 72.0 } else { 144.0 };
     if inp.has_link {
         left += if state.truncate_sheet_selector { 72.0 } else { 116.0 };
@@ -1441,9 +1484,13 @@ fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterCollapseInputs)
         112.0
     };
 
-    let mut right = 24.0; // inspector_toggle
+    let mut right = 0.0_f32;
     if inp.show_zoom {
         right += if state.zoom_menu_only { 90.0 } else { 146.0 };
+    }
+    let has_view_toggles = (inp.show_rulers && !state.hide_rulers) || !matches!(state.preview_filter, PreviewFilterCollapse::Hidden);
+    if inp.show_zoom && has_view_toggles {
+        right += 9.0;
     }
     if inp.show_rulers && !state.hide_rulers {
         right += 74.0;
@@ -1511,7 +1558,7 @@ fn solve_footer_collapse_state(inp: &FooterCollapseInputs) -> FooterCollapseStat
 
 fn trailing_controls_budget_pt(tokens: &Tokens, flags: FooterTrailingFlags, preview_filter: CanvasPreviewFilter, preview_eff_w: f32) -> f32 {
     let s = footer_ui_scale(tokens);
-    let mut w = 24.0 * s; // status.inspector_toggle
+    let mut w = 0.0_f32;
     if flags.show_zoom {
         let zoom_eff = if flags.collapse.ultra_narrow {
             52.0
@@ -1521,6 +1568,11 @@ fn trailing_controls_budget_pt(tokens: &Tokens, flags: FooterTrailingFlags, prev
             146.0
         };
         w += zoom_eff * s;
+    }
+    let has_view_toggles =
+        (flags.show_rulers && !flags.collapse.hide_rulers) || !matches!(flags.collapse.preview_filter, PreviewFilterCollapse::Hidden);
+    if flags.show_zoom && has_view_toggles {
+        w += 9.0 * s;
     }
     if flags.show_rulers && !flags.collapse.hide_rulers {
         w += 74.0 * s;
@@ -1540,6 +1592,7 @@ fn render_footer_navigation_cluster(
     views: &mut EguiShellViewState,
     ctx_in: StatusFooterContext<'_>,
     collapse: FooterCollapseState,
+    extra_eff_w: f32,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> (Option<Rect>, Option<Rect>, Option<LinkHealthSummary>) {
@@ -1550,36 +1603,7 @@ fn render_footer_navigation_cluster(
     let is_welcome = (app.nav.welcome.open || views.launcher_open || ctx_in.focused_sheet_id.is_none()) && !gallery_open;
     let active_section = if gallery_open || is_welcome { None } else { ctx_in.focused_sheet_id.and_then(|sid| doc.sheet_section(sid)) };
 
-    // 1. Navigator toggle (`ui.navigator.toggle`)
-    let nav_open = !ctx_in.layout.leading_collapsed_to_rail && ctx_in.layout.leading_visible;
-    let nav_tip = tr_or_fallback(locale, "menu.view.navigator", "Toggle Navigator");
-    if draw_footer_chip(
-        ui,
-        ctx_in.tokens,
-        FooterChipSpec {
-            label: "",
-            icon: Some(IconId::ListBullets),
-            a11y_label: Some(nav_tip),
-            tooltip: nav_tip,
-            max_w: 24.0,
-            min_w: 24.0,
-            monospace: false,
-            selected: nav_open,
-            enabled: ctx_in.enabled,
-            accent_override: None,
-            widget_id: "status.nav_toggle",
-            role: "button",
-            command_id: Some("ui.navigator.toggle"),
-            disabled_reason: None,
-        },
-        meta,
-    )
-    .clicked()
-    {
-        intents.push(UiIntent::ToggleLeadingCollapsedRail);
-    }
-
-    // 2. Back, Forward history buttons
+    // 1. Back, Forward history buttons
     let back_resp = draw_footer_chip(
         ui,
         ctx_in.tokens,
@@ -1661,6 +1685,7 @@ fn render_footer_navigation_cluster(
     }
 
     // 4. Five sheet-kind buttons (or collapsed kind dropdown)
+    draw_footer_divider(ui, ctx_in.tokens);
     let mut kind_menu_anchor = None;
     if !collapse.collapse_kind_buttons {
         views.status_footer.kind_menu_open = false;
@@ -1735,6 +1760,7 @@ fn render_footer_navigation_cluster(
     }
 
     // 5. Permanent Sheet selector dropdown (always shown)
+    draw_footer_divider(ui, ctx_in.tokens);
     let active_label = if gallery_open {
         String::from("Gallery ▾")
     } else if is_welcome {
@@ -1750,7 +1776,7 @@ fn render_footer_navigation_cluster(
     } else if collapse.truncate_sheet_selector {
         (60.0, 72.0)
     } else {
-        (84.0, 140.0)
+        (84.0, (140.0 + extra_eff_w * 0.5).min(230.0))
     };
     let any_sheet = doc_has_any_sheet(doc);
     let sw_resp = draw_footer_chip(
@@ -1820,8 +1846,7 @@ fn render_footer_center_readout(
             readout_parts.push(format!("X: {cx:.1}, Y: {cy:.1} pt"));
         }
         let summary_text = if readout_parts.is_empty() {
-            let unit_hint = if active_section == Some(SheetSection::Layouts) { "Layout" } else { "Graph" };
-            format!("{unit_hint} ready")
+            String::new()
         } else {
             report.cursor_readout_shown = true;
             readout_parts.join("  •  ")
@@ -1954,71 +1979,14 @@ fn render_footer_trailing_controls(
 
     let mut preview_anchor = None;
     let mut zoom_anchor = None;
-    let locale = &ctx_in.tokens.locale;
 
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0 * footer_ui_scale(ctx_in.tokens);
 
-        // 11. Inspector toggle (`ui.inspector.toggle`, rightmost)
-        let insp_open = !ctx_in.layout.trailing_collapsed_to_rail && ctx_in.layout.trailing_visible;
-        let insp_tip = tr_or_fallback(locale, "menu.view.inspector", "Toggle Inspector");
-        if draw_footer_chip(
-            ui,
-            ctx_in.tokens,
-            FooterChipSpec {
-                label: "",
-                icon: Some(IconId::SlidersHorizontal),
-                a11y_label: Some(insp_tip),
-                tooltip: insp_tip,
-                max_w: 24.0,
-                min_w: 24.0,
-                monospace: false,
-                selected: insp_open,
-                enabled: ctx_in.enabled,
-                accent_override: None,
-                widget_id: "status.inspector_toggle",
-                role: "button",
-                command_id: Some("ui.inspector.toggle"),
-                disabled_reason: None,
-            },
-            meta,
-        )
-        .clicked()
-        {
-            intents.push(UiIntent::ToggleTrailingCollapsedRail);
-        }
-
-        // 10. Zoom (`−`, `Fit` / percentage menu, `+`, graph and layout / gallery only; NO slider)
-        // Rendered in right_to_left order: `+`, `Fit`, `% menu`, `−` => visual left-to-right: `−`, `% menu`, `Fit`, `+`.
+        // Zoom (`−`, percentage menu, `+`, `Fit` — graph and layout / gallery only; NO slider)
+        // Rendered in right_to_left order: `Fit`, `+`, `% menu`, `−` => visual left-to-right: `−`, `% menu`, `+`, `Fit`.
         if flags.show_zoom && flags.gallery_open {
             let cur_w = views.center_stage.gallery_zoom_pt.clamp_or_lo(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
-            if !flags.collapse.zoom_menu_only
-                && draw_footer_chip(
-                    ui,
-                    ctx_in.tokens,
-                    FooterChipSpec {
-                        label: "",
-                        icon: Some(IconId::Plus),
-                        a11y_label: Some("Increase gallery thumbnail size"),
-                        tooltip: "Increase gallery thumbnail size",
-                        max_w: 24.0,
-                        min_w: 24.0,
-                        monospace: false,
-                        selected: false,
-                        enabled: ctx_in.enabled && cur_w < GALLERY_MAX_ZOOM_PT - 0.5,
-                        accent_override: None,
-                        widget_id: "status.zoom.in",
-                        role: "button",
-                        command_id: None,
-                        disabled_reason: (cur_w >= GALLERY_MAX_ZOOM_PT - 0.5).then_some("at maximum gallery zoom"),
-                    },
-                    meta,
-                )
-                .clicked()
-            {
-                views.center_stage.gallery_zoom_pt = (cur_w + GALLERY_STEP_PT).clamp_or_lo(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
-            }
-
             if !flags.collapse.ultra_narrow
                 && draw_footer_chip(
                     ui,
@@ -2044,6 +2012,33 @@ fn render_footer_trailing_controls(
                 .clicked()
             {
                 emit_fit_zoom_toggle(app, views, true, false, flags.focused_secondary, intents);
+            }
+
+            if !flags.collapse.zoom_menu_only
+                && draw_footer_chip(
+                    ui,
+                    ctx_in.tokens,
+                    FooterChipSpec {
+                        label: "",
+                        icon: Some(IconId::Plus),
+                        a11y_label: Some("Increase gallery thumbnail size"),
+                        tooltip: "Increase gallery thumbnail size",
+                        max_w: 24.0,
+                        min_w: 24.0,
+                        monospace: false,
+                        selected: false,
+                        enabled: ctx_in.enabled && cur_w < GALLERY_MAX_ZOOM_PT - 0.5,
+                        accent_override: None,
+                        widget_id: "status.zoom.in",
+                        role: "button",
+                        command_id: None,
+                        disabled_reason: (cur_w >= GALLERY_MAX_ZOOM_PT - 0.5).then_some("at maximum gallery zoom"),
+                    },
+                    meta,
+                )
+                .clicked()
+            {
+                views.center_stage.gallery_zoom_pt = (cur_w + GALLERY_STEP_PT).clamp_or_lo(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
             }
 
             let zpct = format!("{:.0}%", (cur_w / GALLERY_DEFAULT_ZOOM_PT) * 100.0);
@@ -2106,33 +2101,6 @@ fn render_footer_trailing_controls(
             let zoom = focused_view.manual_zoom;
             let eff_scale = f64::from(focused_view.last_effective_scale.max(0.05));
 
-            if !flags.collapse.zoom_menu_only
-                && draw_footer_chip(
-                    ui,
-                    ctx_in.tokens,
-                    FooterChipSpec {
-                        label: "",
-                        icon: Some(IconId::Plus),
-                        a11y_label: Some("Zoom in"),
-                        tooltip: "Zoom in",
-                        max_w: 24.0,
-                        min_w: 24.0,
-                        monospace: false,
-                        selected: false,
-                        enabled: ctx_in.enabled && zoom < 7.99,
-                        accent_override: None,
-                        widget_id: "status.zoom.in",
-                        role: "button",
-                        command_id: None,
-                        disabled_reason: (zoom >= 7.99).then_some("at maximum zoom"),
-                    },
-                    meta,
-                )
-                .clicked()
-            {
-                intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 1.25).clamp_or_lo(0.1, 8.0) });
-            }
-
             if !flags.collapse.ultra_narrow
                 && draw_footer_chip(
                     ui,
@@ -2158,6 +2126,33 @@ fn render_footer_trailing_controls(
                 .clicked()
             {
                 emit_fit_zoom_toggle(app, views, false, flags.fit_zoom_active, flags.focused_secondary, intents);
+            }
+
+            if !flags.collapse.zoom_menu_only
+                && draw_footer_chip(
+                    ui,
+                    ctx_in.tokens,
+                    FooterChipSpec {
+                        label: "",
+                        icon: Some(IconId::Plus),
+                        a11y_label: Some("Zoom in"),
+                        tooltip: "Zoom in",
+                        max_w: 24.0,
+                        min_w: 24.0,
+                        monospace: false,
+                        selected: false,
+                        enabled: ctx_in.enabled && zoom < 7.99,
+                        accent_override: None,
+                        widget_id: "status.zoom.in",
+                        role: "button",
+                        command_id: None,
+                        disabled_reason: (zoom >= 7.99).then_some("at maximum zoom"),
+                    },
+                    meta,
+                )
+                .clicked()
+            {
+                intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 1.25).clamp_or_lo(0.1, 8.0) });
             }
 
             let zpct = format!("{:.0}%", eff_scale * 100.0);
@@ -2215,6 +2210,12 @@ fn render_footer_trailing_controls(
             {
                 intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 0.8).clamp_or_lo(0.1, 8.0) });
             }
+        }
+
+        let has_view_toggles =
+            (flags.show_rulers && !flags.collapse.hide_rulers) || !matches!(flags.collapse.preview_filter, PreviewFilterCollapse::Hidden);
+        if flags.show_zoom && has_view_toggles {
+            draw_footer_divider(ui, ctx_in.tokens);
         }
 
         // 9. Rulers toggle (`ui.rulers.toggle`, graph and layout only)
@@ -2640,7 +2641,7 @@ pub fn render_status_footer(
             let eff_w = (total_w / s).max(80.0);
             let kind_buttons_eff_w = measure_kind_buttons_eff_w(ui, ctx_in.tokens);
             let preview_label_eff_w = measure_preview_label_eff_w(ui, ctx_in.tokens, app.preview_filter);
-            let collapse = solve_footer_collapse_state(&FooterCollapseInputs {
+            let collapse_inputs = FooterCollapseInputs {
                 eff_w,
                 show_rulers,
                 show_zoom,
@@ -2649,7 +2650,9 @@ pub fn render_status_footer(
                 is_graph_or_layout,
                 kind_buttons_eff_w,
                 preview_label_eff_w,
-            });
+            };
+            let collapse = solve_footer_collapse_state(&collapse_inputs);
+            let extra_eff_w = (eff_w - required_footer_eff_w(collapse, &collapse_inputs)).max(0.0);
             report.collapse_state = collapse;
             report.section_pills_shown = !collapse.collapse_kind_buttons;
 
@@ -2663,7 +2666,7 @@ pub fn render_status_footer(
                 let mut anchors = FooterAnchors::default();
 
                 let (kind_menu_anchor, sheet_anchor, link_summary) =
-                    render_footer_navigation_cluster(ui, app, views, ctx_in, collapse, meta, intents);
+                    render_footer_navigation_cluster(ui, app, views, ctx_in, collapse, extra_eff_w, meta, intents);
                 anchors.kind_menu = kind_menu_anchor;
                 anchors.sheet = sheet_anchor;
 
@@ -2677,7 +2680,7 @@ pub fn render_status_footer(
                     } else if collapse.collapse_kind_buttons {
                         104.0
                     } else {
-                        134.0
+                        (134.0 + extra_eff_w * 0.45).min(210.0)
                     };
                     let link_lbl = if collapse.ultra_narrow { "" } else { link_info.badge_text.as_str() };
                     let link_resp = draw_footer_chip(

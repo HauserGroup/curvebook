@@ -603,14 +603,15 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
     let RailIconButtonSpec { widget_id, icon, tooltip, command_id, selected, enabled } = spec;
     let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
+    let is_expand_toggle = matches!(icon, RailIconKind::Expand { .. });
     super::ui_kit::paint_interactive_chrome(
         ui,
         rect,
         tokens,
         super::ui_kit::InteractiveChromeSpec {
             radius: CornerRadius::same(tokens.metrics.radius_md),
-            base_bg: Color32::TRANSPARENT,
-            base_border: None,
+            base_bg: if is_expand_toggle { tokens.surface_card } else { Color32::TRANSPARENT },
+            base_border: is_expand_toggle.then_some(tokens.button_border),
             hovered: resp.hovered(),
             selected,
             pressed: resp.is_pointer_button_down_on(),
@@ -619,6 +620,8 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
     );
     let fg = if !enabled {
         tokens.text_disabled
+    } else if is_expand_toggle {
+        tokens.text_primary
     } else if selected {
         tokens.selected_accent_text()
     } else {
@@ -758,7 +761,7 @@ fn render_navigator_pane(
     let collapse_tip = tr(locale, "menu.view.navigator");
     let (_, col_alloc) =
         hdr_ui.allocate_exact_size(Vec2::splat(tokens.metrics.min_hit_target_pt), if enabled { Sense::click() } else { Sense::hover() });
-    let col_resp = super::ui_kit::paint_icon_button_named(&mut hdr_ui, col_alloc, collapse_icon, collapse_tip, collapse_tip, false);
+    let col_resp = super::ui_kit::paint_rail_toggle_button(&mut hdr_ui, col_alloc, collapse_icon, collapse_tip, collapse_tip, enabled);
     meta.record_response(
         &hdr_ui,
         &col_resp,

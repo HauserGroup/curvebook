@@ -2891,10 +2891,14 @@ fn render_captioned_toolbar(
     let include_leading_home = !ctx_in.host_draws_menu_bar;
     let include_trailing_utility = true;
     let band_h = if compact_mode { cell } else { m.toolbar_caption_pt() + (cell + gap) * 2.0 };
-    let utilities_title = tr(&app.locale, "menu.help");
-    let utilities_width = cell.max(
-        ui.painter().layout_no_wrap(utilities_title.to_owned(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x + gap * 2.0,
-    );
+    let utilities_title = tr(&app.locale, "toolbar.palette");
+    let search_shortcut = format_shortcut_for_platform(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
+    let shortcut_pill_w =
+        (ui.painter().layout_no_wrap(search_shortcut.clone(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x + m.space_md)
+            .clamp_or_lo(cell, 56.0);
+    let utilities_width = cell
+        .max(ui.painter().layout_no_wrap(utilities_title.to_owned(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x + gap * 2.0)
+        .max(shortcut_pill_w);
 
     let groups = collect_captioned_groups(app, enabled, ctx_in.has_pending_edit, ctx_in.host_draws_menu_bar, ctx_in.layout_dpi);
     let specs: Vec<CaptionedGroupSpec> = groups.iter().map(|g| measure_captioned_group(ui.painter(), tokens, g)).collect();
@@ -3001,7 +3005,8 @@ fn render_captioned_toolbar(
             if any_visible || fit.show_more_button {
                 paint_band_divider(ui, tokens, band_h, meta);
             }
-            let filler = (ui.available_width() - utilities_width).max(0.0);
+            let help_width = trailing_help.map_or(0.0, |(_, measured, mode)| measured.width_for(mode) + sep_w);
+            let filler = (ui.available_width() - utilities_width - help_width).max(0.0);
             ui.add_space(filler);
             ui.allocate_ui_with_layout(Vec2::new(utilities_width, band_h), egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.y = gap;
@@ -3022,21 +3027,55 @@ fn render_captioned_toolbar(
                         intents,
                     );
                 });
-                if !compact_mode && let Some((group, _, _)) = trailing_help && let Some(help_item) = group.rows[0].first() {
-                    render_band_slot(
-                        ui,
-                        tokens,
-                        help_item,
-                        Vec2::splat(cell),
-                        ICON_TOOLBAR_PT,
-                        state,
-                        anchors,
-                        &mut active_dropdown,
-                        meta,
-                        intents,
+                if !compact_mode {
+                    let (hit_rect, mut pill_resp) =
+                        ui.allocate_exact_size(Vec2::new(shortcut_pill_w, cell), if enabled { Sense::click() } else { Sense::hover() });
+                    pill_resp = pill_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+                    let pill_h = (cell - m.space_md).max(20.0);
+                    let pill_rect = Rect::from_center_size(hit_rect.center(), Vec2::new(shortcut_pill_w, pill_h));
+                    let hovered = enabled && pill_resp.hovered();
+                    let bg = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
+                    let stroke = if enabled && pill_resp.has_focus() {
+                        Stroke::new(m.stroke_focus_pt, tokens.focus_ring)
+                    } else {
+                        Stroke::new(m.stroke_thin_pt, tokens.divider)
+                    };
+                    paint_rect_snapped(ui.painter(), pill_rect, CornerRadius::same(m.radius_sm), bg, stroke, StrokeKind::Inside);
+                    let fg = if !enabled {
+                        tokens.text_disabled
+                    } else if hovered {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_muted
+                    };
+                    let galley = ui.painter().layout_no_wrap(search_shortcut.clone(), FontId::proportional(m.font_ui_small_pt), fg);
+                    let text_pos = Pos2::new(
+                        pill_rect.center().x - galley.size().x * 0.5,
+                        super::ui_kit::centered_singleline_text_y(pill_rect, &galley),
                     );
+                    ui.painter().with_clip_rect(pill_rect.shrink(1.0)).galley(text_pos, galley, fg);
+                    let ak_lbl = format!("{utilities_title} ({search_shortcut})");
+                    pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_lbl.clone()));
+                    let pill_resp = show_tooltip(
+                        &pill_resp,
+                        tokens,
+                        TooltipSpec {
+                            title: utilities_title,
+                            shortcut: Some(&search_shortcut),
+                            summary: command_tooltip(app, "ui.palette.open").map(|t| t.summary),
+                            disabled_reason: modal_reason(enabled),
+                        },
+                    );
+                    if pill_resp.clicked() && enabled {
+                        state.close_all_popups();
+                        intents.push(UiIntent::SetPaletteOpen { open: true });
+                    }
                 }
             });
+            if let Some((group, measured, mode)) = trailing_help {
+                paint_band_divider(ui, tokens, band_h, meta);
+                render_captioned_group_box(ui, tokens, group, measured, mode, enabled, state, anchors, &mut active_dropdown, meta, intents);
+            }
         }
     });
 

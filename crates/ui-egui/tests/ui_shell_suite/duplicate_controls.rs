@@ -115,9 +115,7 @@ fn duplicate_control_gate_rejects_same_target_and_accepts_distinct_targets_optio
     exemptions.record(make_button("toolbar.analyze", "Analyze…", Some("ui.analyze.open"), None, 500.0));
     exemptions.record(make_button("result.imported.rerun_analysis", "Re-run as a CurveBook analysis", Some("ui.analyze.open"), None, 620.0));
     exemptions.record(make_button("nav.collapse_rail", "Project Navigator", Some("ui.navigator.toggle"), None, 740.0));
-    exemptions.record(make_button("status.nav_toggle", "Project Navigator", Some("ui.navigator.toggle"), None, 780.0));
     exemptions.record(make_button("inspector.collapse_rail", "Format Inspector", Some("ui.inspector.toggle"), None, 820.0));
-    exemptions.record(make_button("status.inspector_toggle", "Format Inspector", Some("ui.inspector.toggle"), None, 860.0));
     exemptions.record(make_button("gallery.close", "Close Gallery", Some("ui.gallery.toggle"), None, 900.0));
     exemptions.record(make_button("status.gallery", "Gallery", Some("ui.gallery.toggle"), None, 940.0));
     exemptions.record(make_button("status.kind.data", "Data", Some("sheet.select"), None, 980.0));

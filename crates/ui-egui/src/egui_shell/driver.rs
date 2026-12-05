@@ -1358,12 +1358,6 @@ const DUPLICATE_CONTROL_EXEMPTIONS: &[(&str, &str, bool, &str)] = &[
         "Data Inspector Table Format button alongside toolbar Format Table (not consolidated in R27.2-R27.4)",
     ),
     (
-        "status.nav_toggle",
-        "ui.navigator.toggle",
-        false,
-        "footer navigation cluster Navigator toggle alongside Navigator rail/header (R31.4, I4.4, U10)",
-    ),
-    (
         "status.gallery",
         "ui.gallery.toggle",
         false,
@@ -1372,12 +1366,6 @@ const DUPLICATE_CONTROL_EXEMPTIONS: &[(&str, &str, bool, &str)] = &[
     ("status.kind.", "sheet.select", true, "footer navigation cluster per-kind MRU buttons alongside Navigator (R31.4, I4.4, U10)"),
     ("status.sheet_switcher", "sheet.select", false, "footer navigation cluster permanent sheet selector alongside Navigator (R31.4, I4.4, U10)"),
     ("status.sheet_picker", "sheet.select", false, "footer navigation cluster permanent sheet selector alias alongside Navigator (R31.4, I4.4, U10)"),
-    (
-        "status.inspector_toggle",
-        "ui.inspector.toggle",
-        false,
-        "footer navigation cluster Inspector toggle alongside Inspector rail/header (R31.4, I4.4, U10)",
-    ),
 ];
 
 /// Workspace commands governed by the U10 one-home-per-action duplicate-control gate (`R27.1` 1b).

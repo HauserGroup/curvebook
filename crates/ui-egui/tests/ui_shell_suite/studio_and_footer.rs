@@ -3798,7 +3798,6 @@ fn r31_4_footer_eleven_slot_order_toggles_and_permanent_sheet_selector() -> Test
     // Verify all 11 slots appear in strict left-to-right order at 1280 pt even with Navigator expanded.
     assert!(!driver.state().views.leading_collapsed_rail);
     let ordered_wids = [
-        "status.nav_toggle",
         "status.history.back",
         "status.history.forward",
         "status.gallery",
@@ -3814,9 +3813,8 @@ fn r31_4_footer_eleven_slot_order_toggles_and_permanent_sheet_selector() -> Test
         "status.rulers",
         "status.zoom.out",
         "status.zoom.reset",
-        "status.zoom.fit",
         "status.zoom.in",
-        "status.inspector_toggle",
+        "status.zoom.fit",
     ];
     let mut prev_x = f32::NEG_INFINITY;
     for wid in ordered_wids {
@@ -3825,17 +3823,19 @@ fn r31_4_footer_eleven_slot_order_toggles_and_permanent_sheet_selector() -> Test
         prev_x = r.min.x;
     }
 
-    // Slot 1 & 11: Navigator and Inspector toggles flip collapsed rail state.
-    driver.click_widget_id("status.nav_toggle")?;
-    assert!(driver.state().views.leading_collapsed_rail, "status.nav_toggle must collapse Navigator");
-    driver.click_widget_id("status.nav_toggle")?;
-    assert!(!driver.state().views.leading_collapsed_rail, "status.nav_toggle must expand Navigator");
+    // Pane collapse/expand toggles live in the sidebar rails and top toolbar Pane group (not duplicated in the footer).
+    assert!(!has_widget(&driver, "status.nav_toggle"));
+    assert!(!has_widget(&driver, "status.inspector_toggle"));
+    driver.click_widget_id("nav.collapse_rail")?;
+    assert!(driver.state().views.leading_collapsed_rail, "nav.collapse_rail must collapse Navigator");
+    driver.click_widget_id("nav.rail.expand")?;
+    assert!(!driver.state().views.leading_collapsed_rail, "nav.rail.expand must expand Navigator");
 
     assert!(!driver.state().views.trailing_collapsed_rail);
-    driver.click_widget_id("status.inspector_toggle")?;
-    assert!(driver.state().views.trailing_collapsed_rail, "status.inspector_toggle must collapse Inspector");
-    driver.click_widget_id("status.inspector_toggle")?;
-    assert!(!driver.state().views.trailing_collapsed_rail, "status.inspector_toggle must expand Inspector");
+    driver.click_widget_id("inspector.collapse_rail")?;
+    assert!(driver.state().views.trailing_collapsed_rail, "inspector.collapse_rail must collapse Inspector");
+    driver.click_widget_id("inspector.expand_rail")?;
+    assert!(!driver.state().views.trailing_collapsed_rail, "inspector.expand_rail must expand Inspector");
 
     // Slot 5: Permanent sheet selector lists all sheets grouped in Navigator order and switches sheet.
     driver.click_widget_id("status.sheet_switcher")?;
@@ -3942,7 +3942,6 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
     assert_widgets(
         &driver,
         &[
-            "status.nav_toggle",
             "status.history.back",
             "status.history.forward",
             "status.gallery",
@@ -3955,9 +3954,8 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
             "status.rulers",
             "status.zoom.out",
             "status.zoom.reset",
-            "status.zoom.fit",
             "status.zoom.in",
-            "status.inspector_toggle",
+            "status.zoom.fit",
         ],
     )?;
     assert_eq!(widget_label(&driver, "status.preview_filter")?, "Preview");
@@ -3972,7 +3970,6 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
     assert_widgets(
         &driver,
         &[
-            "status.nav_toggle",
             "status.history.back",
             "status.history.forward",
             "status.gallery",
@@ -3982,9 +3979,8 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
             "status.summary",
             "status.zoom.out",
             "status.zoom.reset",
-            "status.zoom.fit",
             "status.zoom.in",
-            "status.inspector_toggle",
+            "status.zoom.fit",
         ],
     )?;
     assert_clean_frame(&driver, "r31_4_graph_960")?;
@@ -4005,7 +4001,6 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
     assert_widgets(
         &driver,
         &[
-            "status.nav_toggle",
             "status.history.back",
             "status.history.forward",
             "status.kind.menu",
@@ -4014,7 +4009,6 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
             "status.summary",
             "status.zoom.reset",
             "status.zoom.fit",
-            "status.inspector_toggle",
         ],
     )?;
     assert!(widget_rect(&driver, "status.sheet_switcher")?.width() <= 73.0);

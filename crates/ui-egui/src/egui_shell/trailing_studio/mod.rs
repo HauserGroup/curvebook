@@ -1359,7 +1359,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                     egui::Vec2::splat(ctx_in.tokens.metrics.min_hit_target_pt),
                     if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() },
                 );
-                let col_resp = crate::egui_shell::ui_kit::paint_icon_button_named(ui, col_alloc, collapse_icon, collapse_title, "", false);
+                let col_resp = crate::egui_shell::ui_kit::paint_rail_toggle_button(ui, col_alloc, collapse_icon, collapse_title, "", ctx_in.enabled);
                 let mut collapse_tip = crate::egui_shell::ui_kit::TooltipSpec::new(collapse_title);
                 if let Some(sc) = collapse_sc.as_deref() {
                     collapse_tip = collapse_tip.with_shortcut(sc);

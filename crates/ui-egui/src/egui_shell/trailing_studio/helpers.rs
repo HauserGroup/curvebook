@@ -266,8 +266,8 @@ pub(super) fn render_collapsed_rail(
             tokens,
             InteractiveChromeSpec {
                 radius: egui::CornerRadius::same(tokens.metrics.radius_md),
-                base_bg: Color32::TRANSPARENT,
-                base_border: None,
+                base_bg: tokens.surface_card,
+                base_border: Some(tokens.button_border),
                 hovered: exp_resp.hovered(),
                 selected: false,
                 pressed: exp_resp.is_pointer_button_down_on(),
@@ -280,7 +280,7 @@ pub(super) fn render_collapsed_rail(
             ICON_INLINE_PT,
             expand_icon,
             IconWeight::Regular,
-            if enabled { tokens.icon } else { tokens.text_disabled },
+            if enabled { tokens.text_primary } else { tokens.text_disabled },
         );
         exp_resp = show_tooltip(&exp_resp, tokens, TooltipSpec { title: expand_tip, shortcut: expand_sc.as_deref(), summary: None, disabled_reason });
         let exp_a11y = expand_tip.to_owned();

@@ -779,6 +779,33 @@ pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, icon: IconId, name: 
     paint_icon_button_state(ui, resp, icon, name, tip, selected, enabled)
 }
 
+/// Draw a high-visibility sidebar rail collapse/expand toggle button (`<<` / `>>`) with a tactile
+/// resting card border and primary-ink glyph so pane collapse/expand controls stay unmistakably legible.
+pub fn paint_rail_toggle_button(ui: &mut Ui, resp: Response, icon: IconId, name: &str, tip: &str, enabled: bool) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let rect = resp.rect;
+    super::paint_interactive_chrome(
+        ui,
+        rect,
+        &t,
+        super::InteractiveChromeSpec {
+            radius: CornerRadius::same(t.metrics.radius_md),
+            base_bg: t.surface_card,
+            base_border: Some(t.button_border),
+            hovered: enabled && resp.hovered(),
+            selected: false,
+            pressed: enabled && resp.is_pointer_button_down_on(),
+            enabled,
+        },
+    );
+    let icon_side = ICON_INLINE_PT.min((rect.width() - t.metrics.space_xs).max(ICON_BADGE_PT));
+    let fg = if enabled { t.text_primary } else { t.text_disabled };
+    paint_icon_at(ui.painter(), rect.center(), icon_side, icon, IconWeight::Regular, fg);
+    let accessible_name = name.to_owned();
+    resp.widget_info(move || icon_button_info(enabled, false, &accessible_name));
+    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+}
+
 /// Vector page-orientation picker button (`portrait` / `landscape`, §7 swatch/card picker); returns `true` when clicked.
 pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &str) -> bool {
     let t = Tokens::get(ui.ctx());

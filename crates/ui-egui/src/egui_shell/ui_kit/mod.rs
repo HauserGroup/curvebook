@@ -36,6 +36,7 @@ pub(super) use controls::{
 };
 pub use controls::{
     StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, icon_button, icon_button_info, layout_button, orientation_button, paint_icon_button_named,
+    paint_rail_toggle_button,
     paint_icon_button_state, status_badge,
 };
 #[allow(unused_imports)]
