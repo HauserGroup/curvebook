@@ -1,3 +1,12 @@
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "mpmath==1.3.0",
+# ]
+#
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
 """Pre-specified independent reference generator for d1_randomization.rs (R9.14).
 
 Computes exact integer quotas via declarative constrained integer optimization over the

@@ -5,6 +5,7 @@
 
 use curvebook_doc::SubcolumnMode;
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::CaseFile;
 use curvebook_transform::{
     AucOptions, AucResult, DerivativeOrder, SmoothMethod, TransformError, compute_auc, compute_auc_with_se, compute_sheet_auc, differentiate_xy,
     integrate_xy, smooth_xy,
@@ -12,44 +13,51 @@ use curvebook_transform::{
 
 use crate::common::{Xy3Col, xy_3sub, xy_3sub_clean, xy_single};
 
+const CURVE_SMOOTHING_ORACLES: &str = include_str!("../oracles/curve_smoothing_legacy.json");
+const LINEWEAVER_BURK_ORACLES: &str = include_str!("../oracles/lineweaver_burk.json");
+
+fn load_curve_smoothing_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/transform/tests/oracles/curve_smoothing_legacy.json", CURVE_SMOOTHING_ORACLES).unwrap()
+}
+
 // Geometry is exact for piecewise-linear curves. The allowance covers binary64 rounding of
 // crossing coordinates and sums over a few short segments.
 const AUC_ABS_TOL: f64 = 1e-12;
-// The reference and production smoothers use different least-squares routines and weighting
-// arithmetic. Allow 2e-11 in y units, including for predictions near zero.
-const SMOOTH_ABS_TOL: f64 = 2e-11;
 
-fn assert_irregular_auc(result: &AucResult) {
-    // Baseline-relative ordinates at x = [0, 2, 5, 9] are [-2, 3, -1, 2].
-    // The three crossings are 4/5, 17/4, and 19/3. Summing triangle areas gives
-    // positive 9/5 + 27/8 + 8/3 and negative 4/5 + 3/8 + 2/3.
-    assert_approx_eq(result.total_area, 941.0 / 120.0 + 221.0 / 120.0, AUC_ABS_TOL, 0.0, "total unsigned area");
-    assert_approx_eq(result.positive_area, 941.0 / 120.0, AUC_ABS_TOL, 0.0, "positive area");
-    assert_approx_eq(result.negative_area, 221.0 / 120.0, AUC_ABS_TOL, 0.0, "negative area");
-    assert_approx_eq(result.net_area, 6.0, AUC_ABS_TOL, 0.0, "signed net area");
-    // Independent SEs [1/8, 1/4, 1/2, 3/8] with trapezoid coefficients [1, 5/2, 7/2, 2].
-    assert_approx_eq(result.standard_error.unwrap_or(f64::NAN), (129.0_f64 / 32.0).sqrt(), AUC_ABS_TOL, 0.0, "net area SE");
+fn assert_irregular_auc(cf: &CaseFile, result: &AucResult) {
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "total_area", result.total_area);
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "positive_area", result.positive_area);
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "negative_area", result.negative_area);
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "net_area", result.net_area);
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "standard_error", result.standard_error.unwrap_or(f64::NAN));
 }
 
 #[test]
 fn irregular_auc_matches_triangle_areas_crossings_and_independent_se() {
-    let points = [(0.0, 0.0, 0.125), (2.0, 5.0, 0.25), (5.0, 1.0, 0.5), (9.0, 4.0, 0.375)];
-    let result = compute_auc_with_se(&points, &AucOptions { baseline: 2.0, ..AucOptions::default() }).unwrap();
-    assert_irregular_auc(&result);
+    let cf = load_curve_smoothing_oracles();
+    let case = cf.case("irregular_auc_piecewise_linear_exact").unwrap();
+    let xs = case.input_f64_vec(&cf.file, "x").unwrap();
+    let ys = case.input_f64_vec(&cf.file, "y").unwrap();
+    let ses = case.input_f64_vec(&cf.file, "se").unwrap();
+    let points: Vec<(f64, f64, f64)> = xs.into_iter().zip(ys).zip(ses).map(|((x, y), s)| (x, y, s)).collect();
+    let baseline = case.setting_f64(&cf.file, "baseline").unwrap();
+    let result = compute_auc_with_se(&points, &AucOptions { baseline, ..AucOptions::default() }).unwrap();
+    assert_irregular_auc(&cf, &result);
 
     let [first, second] = result.peaks.as_slice() else {
         panic!("expected two positive excursions, got {}", result.peaks.len());
     };
-    assert_approx_eq(first.start_x, 4.0 / 5.0, AUC_ABS_TOL, 0.0, "first peak starts at crossing");
-    assert_approx_eq(first.end_x, 17.0 / 4.0, AUC_ABS_TOL, 0.0, "first peak ends at crossing");
-    assert_approx_eq(first.area, 207.0 / 40.0, AUC_ABS_TOL, 0.0, "first peak area");
-    assert_approx_eq(second.start_x, 19.0 / 3.0, AUC_ABS_TOL, 0.0, "second peak starts at crossing");
-    assert_approx_eq(second.end_x, 9.0, AUC_ABS_TOL, 0.0, "second peak ends at the last observation");
-    assert_approx_eq(second.area, 8.0 / 3.0, AUC_ABS_TOL, 0.0, "second peak area");
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "peak0_start_x", first.start_x);
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "peak0_end_x", first.end_x);
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "peak0_area", first.area);
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "peak1_start_x", second.start_x);
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "peak1_end_x", second.end_x);
+    cf.assert_assertion("irregular_auc_piecewise_linear_exact", "peak1_area", second.area);
 }
 
 #[test]
 fn sheet_auc_excludes_summary_row_and_converts_sd_to_se() {
+    let cf = load_curve_smoothing_oracles();
     let s = xy_3sub(
         "auc-oracle",
         SubcolumnMode::MeanSdN,
@@ -68,133 +76,41 @@ fn sheet_auc_excludes_summary_row_and_converts_sd_to_se() {
     );
     // SD/sqrt(N) gives the four independent SEs used in the analytical reference.
     let result = compute_sheet_auc(&s, 0, &AucOptions { baseline: 2.0, ..AucOptions::default() }).unwrap();
-    assert_irregular_auc(&result);
+    assert_irregular_auc(&cf, &result);
 }
 
-fn assert_smoothed<const N: usize>(points: &[(f64, f64); N], method: SmoothMethod, expected: [f64; N]) {
-    let actual = smooth_xy(points, method).unwrap();
-    assert_eq!(actual.len(), N);
-    for ((&(actual_x, actual_y), &(x, _)), expected_y) in actual.iter().zip(points).zip(expected) {
+fn assert_smoothed_case(cf: &CaseFile, case_id: &str, method: SmoothMethod) {
+    let case = cf.case(case_id).unwrap();
+    let xs = case.input_f64_vec(&cf.file, "x").unwrap();
+    let ys = case.input_f64_vec(&cf.file, "y").unwrap();
+    let points: Vec<(f64, f64)> = xs.iter().copied().zip(ys).collect();
+    let actual = smooth_xy(&points, method).unwrap();
+    assert_eq!(actual.len(), points.len());
+    for (&(actual_x, _), &x) in actual.iter().zip(&xs) {
         assert_eq!(actual_x.to_bits(), x.to_bits(), "{method:?} output coordinate");
-        assert_approx_eq(actual_y, expected_y, SMOOTH_ABS_TOL, 0.0, &format!("{method:?} at x={x}"));
     }
+    let actual_ys: Vec<f64> = actual.into_iter().map(|(_, y)| y).collect();
+    cf.assert_single(case_id, actual_ys);
 }
 
 #[test]
 fn irregular_savitzky_golay_matches_local_cubic_regression_at_every_point() {
-    let points =
-        [(0.0, 1.0), (1.0, 3.0), (3.0, 0.0), (4.0, 5.0), (7.0, 2.0), (9.0, 10.0), (10.0, 4.0), (14.0, 13.0), (17.0, 6.0), (18.0, 15.0), (23.0, 11.0)];
-    for (method, expected) in [
-        (
-            SmoothMethod::SavitzkyGolay5,
-            [
-                1.717_241_379_310_348,
-                1.326_436_781_609_197,
-                2.510_344_827_586_206,
-                2.123_420_796_890_186,
-                5.262_846_748_522_055,
-                5.638_526_521_464_284,
-                7.844_393_592_677_346,
-                9.375_611_832_304_745,
-                11.289_328_674_637_183,
-                10.834_653_668_723_215,
-                11.189_873_337_038_245,
-            ],
-        ),
-        (
-            SmoothMethod::SavitzkyGolay7,
-            [
-                1.789_244_590_494_107,
-                1.529_611_496_110_986,
-                2.062_055_280_976_296,
-                2.683_982_827_386_079,
-                4.016_099_578_150_451,
-                6.564_823_705_143_311,
-                6.779_876_857_705_929,
-                10.725_052_911_507_074,
-                11.165_796_848_707_792,
-                11.142_007_809_022_097,
-                11.165_239_070_181_03,
-            ],
-        ),
-        (
-            SmoothMethod::SavitzkyGolay9,
-            [
-                2.410_676_882_519_137,
-                1.554_319_506_773_515,
-                1.317_412_270_203_779,
-                1.786_594_951_863_473,
-                4.643_083_451_523_416,
-                6.065_846_202_698_316,
-                7.170_871_859_635_028,
-                9.965_221_106_049_745,
-                11.343_047_809_563_542,
-                11.610_429_818_523_151,
-                11.042_860_747_568_37,
-            ],
-        ),
+    let cf = load_curve_smoothing_oracles();
+    for (case_id, method) in [
+        ("irregular_savitzky_golay_5", SmoothMethod::SavitzkyGolay5),
+        ("irregular_savitzky_golay_7", SmoothMethod::SavitzkyGolay7),
+        ("irregular_savitzky_golay_9", SmoothMethod::SavitzkyGolay9),
     ] {
-        assert_smoothed(&points, method, expected);
+        assert_smoothed_case(&cf, case_id, method);
     }
 }
 
 #[test]
 fn lowess_matches_local_robust_regression_with_an_outlier() {
-    let points = [
-        (0.0, 2.0),
-        (1.0, 4.0),
-        (2.0, 3.0),
-        (4.0, 6.0),
-        (5.0, 5.0),
-        (7.0, 8.0),
-        (8.0, 42.0),
-        (11.0, 10.0),
-        (12.0, 9.0),
-        (14.0, 13.0),
-        (15.0, 12.0),
-        (17.0, 13.0),
-        (20.0, 17.0),
-    ];
-    let span = 0.65;
-    for (robustness_iters, expected) in [
-        (
-            0,
-            [
-                -0.010_657_546_968_800_89,
-                1.900_199_851_178_507,
-                4.004_298_528_188_856,
-                8.861_584_086_683_003,
-                11.510_579_444_550_84,
-                16.442_904_402_907_8,
-                16.426_698_166_310_715,
-                16.189_042_056_973_115,
-                14.767_015_647_626_14,
-                11.867_050_334_377_934,
-                12.513_955_443_977_258,
-                13.965_267_872_714_259,
-                16.235_818_818_780_25,
-            ],
-        ),
-        (
-            2,
-            [
-                2.311_236_130_882_126,
-                3.043_408_182_436_375,
-                3.782_375_318_253_711,
-                5.274_069_307_223_749,
-                6.034_231_508_307_229,
-                7.370_504_814_905_786,
-                7.887_420_820_359_51,
-                9.779_894_211_791_717,
-                10.396_974_588_354_592,
-                11.574_016_484_355_504,
-                12.377_599_003_399_693,
-                14.030_029_227_958_69,
-                16.475_073_797_306_766,
-            ],
-        ),
-    ] {
-        assert_smoothed(&points, SmoothMethod::Lowess { span, robustness_iters }, expected);
+    let cf = load_curve_smoothing_oracles();
+    for (case_id, robustness_iters) in [("lowess_outlier_iter_0", 0), ("lowess_outlier_iter_2", 2)] {
+        let span = cf.case(case_id).unwrap().setting_f64(&cf.file, "span").unwrap();
+        assert_smoothed_case(&cf, case_id, SmoothMethod::Lowess { span, robustness_iters });
     }
 }
 
@@ -403,11 +319,14 @@ fn d1_oracle_lineweaver_burk_exact_and_noisy_match_r_4_5_2() {
     };
     use curvebook_transform::{TransformContext, execute_analysis_transform};
 
+    let cf = CaseFile::from_json_str("crates/transform/tests/oracles/lineweaver_burk.json", LINEWEAVER_BURK_ORACLES).unwrap();
+
     // 1. Exact Michaelis-Menten curve with S = 0 boundary row: v = 100 * S / (2 + S) -> blanked at S = 0.
-    let mut xy0 = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    let exact_s = cf.case("lineweaver_burk_exact_mm").unwrap().input_f64_vec(&cf.file, "s").unwrap();
+    let mut xy0 = XyTable::new(SubcolumnMode::Single, 1, exact_s.len()).unwrap();
     xy0.x_title = String::from("[S]");
     xy0.data_sets[0].title = String::from("Velocity");
-    for (r, &s) in [0.0, 1.0, 2.0, 4.0, 8.0].iter().enumerate() {
+    for (r, &s) in exact_s.iter().enumerate() {
         xy0.set_x_cell(r, Cell::number(s)).unwrap();
         let v = if s == 0.0 { 0.0 } else { 100.0 * s / (2.0 + s) };
         xy0.data_sets[0].cells[r][0] = Cell::number(v);
@@ -433,15 +352,20 @@ fn d1_oracle_lineweaver_burk_exact_and_noisy_match_r_4_5_2() {
     };
     assert_eq!(out0.x_title, "1 / [S]");
     assert!(out0.x_summary_at(0).unwrap().is_none() && out0.data_sets[0].cells[0][0].active_number().is_none());
-    assert_approx_eq(rs0.lookup_scalar("Apparent Vmax", Some(0)).unwrap(), 100.0, 1e-10, 1e-10, "exact Vmax");
-    assert_approx_eq(rs0.lookup_scalar("Apparent Km", Some(0)).unwrap(), 2.0, 1e-10, 1e-10, "exact Km");
-    assert_approx_eq(rs0.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap(), 1.0, 1e-12, 0.0, "exact R2");
+    cf.assert_case(
+        "lineweaver_burk_exact_mm",
+        &[
+            ("apparent_vmax", rs0.lookup_scalar("Apparent Vmax", Some(0)).unwrap().into()),
+            ("apparent_km", rs0.lookup_scalar("Apparent Km", Some(0)).unwrap().into()),
+            ("r_squared", rs0.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap().into()),
+        ],
+    );
     assert!(rs0.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("distortion")));
 
-    // 2. Noisy kinetics verified against R `stats::lm(I(1/v) ~ I(1/s))`
-    //    (committed generator: `crates/transform/tests/reference/r23_transform_oracles.R` -> `lineweaver_burk`).
-    let s_lb = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
-    let v_lb = [18.5, 31.2, 48.0, 64.5, 78.2, 86.4];
+    // 2. Noisy kinetics verified against R 4.6.1 `stats::lm(I(1/v) ~ I(1/s))`.
+    let noisy_case = cf.case("lineweaver_burk_noisy_r461").unwrap();
+    let s_lb = noisy_case.input_f64_vec(&cf.file, "s").unwrap();
+    let v_lb = noisy_case.input_f64_vec(&cf.file, "v").unwrap();
     let xy_n = xy_single("xy-lb-noisy", &s_lb, &[&v_lb]);
     let rs_n = execute_analysis_transform(
         &xy_n,
@@ -456,8 +380,12 @@ fn d1_oracle_lineweaver_burk_exact_and_noisy_match_r_4_5_2() {
         assert_approx_eq(out_n.x_summary_at(r).unwrap().unwrap(), 1.0 / s, 1e-14, 1e-14, "1/S cell");
         assert_approx_eq(out_n.data_sets[0].cells[r][0].active_number().unwrap(), 1.0 / v, 1e-14, 1e-14, "1/v cell");
     }
-    // oracle: R 4.6.1 stats::lm(I(1/v) ~ I(1/s)) -> Vmax = 1/b0, Km = b1/b0, R^2
-    assert_approx_eq(rs_n.lookup_scalar("Apparent Vmax", Some(0)).unwrap(), 99.646_205_990_126, 1e-9, 1e-9, "noisy R Apparent Vmax");
-    assert_approx_eq(rs_n.lookup_scalar("Apparent Km", Some(0)).unwrap(), 2.191_364_020_170, 1e-9, 1e-9, "noisy R Apparent Km");
-    assert_approx_eq(rs_n.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap(), 0.999_948_207_955, 1e-10, 1e-10, "noisy R LB R2");
+    cf.assert_case(
+        "lineweaver_burk_noisy_r461",
+        &[
+            ("apparent_vmax", rs_n.lookup_scalar("Apparent Vmax", Some(0)).unwrap().into()),
+            ("apparent_km", rs_n.lookup_scalar("Apparent Km", Some(0)).unwrap().into()),
+            ("r_squared", rs_n.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap().into()),
+        ],
+    );
 }

@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""Independent Python 3.15 high-precision reference generator for CurveBook R23.1 & R23.3.
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "numpy==2.5.5",
+#   "pandas==3.1.2",
+#   "scipy==1.18.1",
+# ]
+#
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
+"""Independent Python high-precision reference generator for CurveBook R23.1 & R23.3.
 
 Uses 60-digit `decimal.Decimal` arithmetic (stdlib only) to compute arbitrary-precision
 reference values for hypergeometric functions (`hyp1f1`, `hyp2f1`, `confluent_u`),

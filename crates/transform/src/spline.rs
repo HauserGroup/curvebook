@@ -2104,9 +2104,13 @@ mod tests {
 
     #[test]
     fn aud_04_05_solve_inverse_scale_invariance_and_extrapolated_tails() {
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/transform/tests/oracles/spline_lowess_legacy.json",
+            include_str!("../tests/oracles/spline_lowess_legacy.json"),
+        )
+        .unwrap();
         let arch = fit_natural_cubic_spline(&[(0.0, 0.0), (1e8, 1.0), (2e8, 1.0), (3e8, 0.0)]).unwrap();
-        // oracle: analytical natural cubic spline midpoint through (0,0), (h,1), (2h,1), (3h,0): M1=M2=-6/(5h^2), S(1.5h) = 23/20 = 1.15
-        th::assert_close(arch.eval(1.5e8), 1.15, 1e-12);
+        cf.assert_single("natural_cubic_spline_arch_midpoint_exact", arch.eval(1.5e8));
         let arch_roots = arch.solve_inverse(1.1, 0.0, 3e8);
         assert_eq!(arch_roots.len(), 2, "{arch_roots:?}");
         for r in arch_roots {

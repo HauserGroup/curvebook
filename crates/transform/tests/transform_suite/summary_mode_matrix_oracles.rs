@@ -18,15 +18,10 @@ use curvebook_doc::{
     SplineLowessMethod, SplineLowessSpec, SubcolumnMode, SummaryModeProcedure, SummaryModeSupport, TableArchetype, TableKind, TransformAnalysisSpec,
     XyTable, summary_mode_matrix_rows,
 };
+use curvebook_testkit::oracle::CaseFile;
 use curvebook_transform::{TargetArchetypeKind, TransformContext, TransformError, convert_datasheet_archetype, execute_analysis_transform};
 
-fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
-    assert!(
-        actual.is_finite() && (actual - expected).abs() <= tol,
-        "{label}: expected {expected:.15}, got {actual:.15} (diff = {:.3e}, tol = {tol:.1e})",
-        (actual - expected).abs()
-    );
-}
+const SUMMARY_MODE_ORACLES: &str = include_str!("../oracles/summary_mode_matrix.json");
 
 fn summary_cells_for_mode(mode: SubcolumnMode, mean: f64, sd: f64, n: f64) -> Vec<Cell> {
     match mode {
@@ -199,6 +194,7 @@ fn exhaustive_transform_summary_mode_matrix_matches_runtime_verdicts() {
 
 #[test]
 fn d1_oracles_column_transforms_auc_bailer_spline_and_lossless_conversions() {
+    let cf = CaseFile::from_json_str("crates/transform/tests/oracles/summary_mode_matrix.json", SUMMARY_MODE_ORACLES).unwrap();
     let ctx = TransformContext::default();
 
     // 1. Ku (1966) first-order error propagation & decreasing-map bound swap on Column tables across all 8 modes.
@@ -207,7 +203,6 @@ fn d1_oracles_column_transforms_auc_bailer_spline_and_lossless_conversions() {
         col.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 5.0), summary_cells_for_mode(mode, 16.0, 3.0, 7.0)];
         let sheet = DataSheet::new("col-math", "Col Math", TableArchetype::Column(col)).unwrap();
 
-        // Decreasing affine map y' = -2*y + 50: reverses MeanLowHigh offsets and UpperLowerLimits/MedianIqr bounds.
         let dec_spec = AnalysisSpec::new(
             "m-dec",
             "col-math",
@@ -228,32 +223,33 @@ fn d1_oracles_column_transforms_auc_bailer_spline_and_lossless_conversions() {
         };
         assert_eq!(dec_col.subcolumn_mode, mode);
         let row0 = &dec_col.data_sets[0].cells[0];
-        assert_close(row0[0].active_number().unwrap(), 30.0, 1e-12, &format!("Math dec {mode:?} center"));
+        cf.assert_assertion("ku_1966_decreasing_affine_propagation", "center", row0[0].active_number().unwrap());
         match mode {
-            SubcolumnMode::MeanSdN | SubcolumnMode::MeanSd => assert_close(row0[1].active_number().unwrap(), 4.0, 1e-12, "scaled SD"),
-            SubcolumnMode::MeanSemN | SubcolumnMode::MeanSem => {
-                assert_close(row0[1].active_number().unwrap(), 4.0 / 5.0_f64.sqrt(), 1e-12, "scaled SEM");
+            SubcolumnMode::MeanSdN | SubcolumnMode::MeanSd => {
+                cf.assert_assertion("ku_1966_decreasing_affine_propagation", "scaled_sd", row0[1].active_number().unwrap());
             }
-            SubcolumnMode::MeanCvN => assert_close(row0[1].active_number().unwrap(), (4.0 / 30.0) * 100.0, 1e-12, "scaled %CV"),
+            SubcolumnMode::MeanSemN | SubcolumnMode::MeanSem => {
+                cf.assert_assertion("ku_1966_decreasing_affine_propagation", "scaled_sem", row0[1].active_number().unwrap());
+            }
+            SubcolumnMode::MeanCvN => {
+                cf.assert_assertion("ku_1966_decreasing_affine_propagation", "scaled_cv", row0[1].active_number().unwrap());
+            }
             SubcolumnMode::MeanLowHigh => {
-                // Input [10, -Err=2, +Err=4] under -2y + 50 => center=30, -Err=8 (from +4), +Err=4 (from -2).
-                assert_close(row0[1].active_number().unwrap(), 8.0, 1e-12, "MeanLowHigh swapped -Err");
-                assert_close(row0[2].active_number().unwrap(), 4.0, 1e-12, "MeanLowHigh swapped +Err");
+                cf.assert_assertion("ku_1966_decreasing_affine_propagation", "mean_low_high_neg_err", row0[1].active_number().unwrap());
+                cf.assert_assertion("ku_1966_decreasing_affine_propagation", "mean_low_high_pos_err", row0[2].active_number().unwrap());
             }
             SubcolumnMode::UpperLowerLimits => {
-                // Input [10, 8, 14] under -2y + 50 => [30, 22, 34].
-                assert_close(row0[1].active_number().unwrap(), 22.0, 1e-12, "UL swapped Lower");
-                assert_close(row0[2].active_number().unwrap(), 34.0, 1e-12, "UL swapped Upper");
+                cf.assert_assertion("ku_1966_decreasing_affine_propagation", "ul_lower", row0[1].active_number().unwrap());
+                cf.assert_assertion("ku_1966_decreasing_affine_propagation", "ul_upper", row0[2].active_number().unwrap());
             }
             SubcolumnMode::MedianIqr => {
-                // Input [10, 9, 13] under -2y + 50 => [30, 24, 32].
-                assert_close(row0[1].active_number().unwrap(), 24.0, 1e-12, "MedianIqr swapped Q1");
-                assert_close(row0[2].active_number().unwrap(), 32.0, 1e-12, "MedianIqr swapped Q3");
+                cf.assert_assertion("ku_1966_decreasing_affine_propagation", "iqr_q1", row0[1].active_number().unwrap());
+                cf.assert_assertion("ku_1966_decreasing_affine_propagation", "iqr_q3", row0[2].active_number().unwrap());
             }
             SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) => panic!("expected summary mode, got {mode:?}"),
         }
 
-        // Chan-Golub-LeVeque (1983) exact bin pooling on Column: (10,2,5) + (16,3,7) -> Mean=13.5, SD=sqrt(175/11), N=12.
+        // Chan-Golub-LeVeque (1983) exact bin pooling on Column: (10,2,5) + (16,3,7).
         let bin_spec = AnalysisSpec::new(
             "m-bin",
             "col-math",
@@ -266,33 +262,27 @@ fn d1_oracles_column_transforms_auc_bailer_spline_and_lossless_conversions() {
         };
         let brow = &bin_col.data_sets[0].cells[0];
         if mode.supports_parametric_moments() {
-            assert_close(brow[0].active_number().unwrap(), 13.5, 1e-12, &format!("Bin pool {mode:?} mean"));
-            assert_close(brow[2].active_number().unwrap(), 12.0, 1e-12, &format!("Bin pool {mode:?} N"));
-            let sd_p = (175.0_f64 / 11.0).sqrt();
-            let expected_s = match mode {
-                SubcolumnMode::MeanSdN => sd_p,
-                SubcolumnMode::MeanSemN => sd_p / 12.0_f64.sqrt(),
-                SubcolumnMode::MeanCvN => (sd_p / 13.5) * 100.0,
+            cf.assert_assertion("chan_golub_leveque_1983_bin_pooling", "pooled_mean", brow[0].active_number().unwrap());
+            cf.assert_assertion("chan_golub_leveque_1983_bin_pooling", "pooled_n", brow[2].active_number().unwrap());
+            let spread_name = match mode {
+                SubcolumnMode::MeanSdN => "pooled_sd",
+                SubcolumnMode::MeanSemN => "pooled_sem",
+                SubcolumnMode::MeanCvN => "pooled_cv",
                 other => panic!("expected parametric summary mode, got {other:?}"),
             };
-            assert_close(brow[1].active_number().unwrap(), expected_s, 1e-12, &format!("Bin pool {mode:?} spread"));
+            cf.assert_assertion("chan_golub_leveque_1983_bin_pooling", spread_name, brow[1].active_number().unwrap());
         } else {
-            assert_close(brow[0].active_number().unwrap(), 13.0, 1e-12, &format!("Bin avg {mode:?} center"));
+            cf.assert_assertion("chan_golub_leveque_1983_bin_pooling", "unpoolable_center", brow[0].active_number().unwrap());
             assert_eq!(brow[1].active_number(), None, "unpoolable spread must be cleared for {mode:?}");
         }
     }
 
     // 2. Yeh & Kwan (1978) AUC + Bailer (1988) SE oracle across all 8 XY summary modes.
-    // Knots [(0, 1), (1, 5), (2, 7), (4, 3)]:
-    // Trapezoidal AUC = 0.5*(1*6 + 1*12 + 2*10) = 19.0.
-    // Bailer weights c = [0.5, 1.0, 1.5, 1.0]; SD = [0.4, 0.6, 0.8, 0.5], N = [4, 4, 4, 4].
-    // Var(AUC) = sum_i c_i^2 * SD_i^2 / N_i.
-    let xs = [0.0, 1.0, 2.0, 4.0];
-    let ys = [1.0, 5.0, 7.0, 3.0];
-    let sds = [0.4, 0.6, 0.8, 0.5];
-    let ns = [4.0, 4.0, 4.0, 4.0];
-    let cs = [0.5, 1.0, 1.5, 1.0];
-    let expected_bailer_se = (0..4).map(|i| cs[i] * cs[i] * sds[i] * sds[i] / ns[i]).sum::<f64>().sqrt();
+    let auc_case = cf.case("yeh_kwan_1978_bailer_1988_auc_se").unwrap();
+    let xs = auc_case.input_f64_vec(&cf.file, "x").unwrap();
+    let ys = auc_case.input_f64_vec(&cf.file, "y").unwrap();
+    let sds = auc_case.input_f64_vec(&cf.file, "sd").unwrap();
+    let ns = auc_case.input_f64_vec(&cf.file, "n").unwrap();
 
     for mode in SUMMARY_SUBCOLUMN_MODES {
         let mut xy = XyTable::new(mode, 1, 4).unwrap();
@@ -308,10 +298,10 @@ fn d1_oracles_column_transforms_auc_bailer_spline_and_lossless_conversions() {
         )
         .unwrap();
         let res = execute_analysis_transform(&sheet, &spec, &ctx).unwrap();
-        assert_close(res.lookup_scalar("TotalArea", Some(0)).unwrap(), 19.0, 1e-12, &format!("AUC {mode:?}"));
-        assert_close(res.lookup_scalar("NetArea", Some(0)).unwrap(), 19.0, 1e-12, &format!("Net AUC {mode:?}"));
+        cf.assert_assertion("yeh_kwan_1978_bailer_1988_auc_se", "total_area", res.lookup_scalar("TotalArea", Some(0)).unwrap());
+        cf.assert_assertion("yeh_kwan_1978_bailer_1988_auc_se", "net_area", res.lookup_scalar("NetArea", Some(0)).unwrap());
         if mode.supports_parametric_moments() {
-            assert_close(res.lookup_scalar("NetAreaSe", Some(0)).unwrap(), expected_bailer_se, 1e-12, &format!("Bailer SE {mode:?}"));
+            cf.assert_assertion("yeh_kwan_1978_bailer_1988_auc_se", "bailer_se", res.lookup_scalar("NetAreaSe", Some(0)).unwrap());
         } else {
             assert_eq!(res.lookup_scalar("NetAreaSe", Some(0)), None, "Bailer SE must be omitted for {mode:?}");
         }

@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {},
+  "notes": "Published worked-example destructive-sampling AUC and SE oracles from Bailer (1988), J. Pharmacokinet. Biopharm. 16(3):303-309, Table I & II (pp. 307-308), with exact eqs. (1)-(2) rational evaluations.",
+  "cases": [
+    {
+      "id": "bailer_1988_50ppm_6hr",
+      "kind": "published",
+      "source": "Bailer, A. J. (1988), J. Pharmacokinet. Biopharm. 16(3):303-309, Table I & II (pp. 307-308), 50 ppm-6 hr group; exact eqs. (1)-(2)",
+      "inputs": {
+        "title": "50 ppm-6 hr",
+        "times": [0.0, 1.5, 3.0, 5.0, 8.0],
+        "replicates": [
+          [0.0658, 0.032, 0.0338, 0.0438],
+          [0.0059, 0.003, 0.0084, 0.008],
+          [0.0, 0.0017, 0.0028, 0.0055],
+          [0.0, 0.0037, 0.0, 0.0],
+          [0.0, 0.0, 0.0, 0.0]
+        ]
+      },
+      "settings": {
+        "independent_time_points": true
+      },
+      "assertions": [
+        { "name": "published_auc", "expected": 0.049, "comparator": { "kind": "approx", "abs_tol": 5e-4, "rel_tol": 0.0 } },
+        { "name": "published_se", "expected": 0.007, "comparator": { "kind": "approx", "abs_tol": 5e-4, "rel_tol": 0.0 } },
+        { "name": "exact_auc", "expected": 0.0490625, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "exact_se", "expected": 0.006838672964593838, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } }
+      ]
+    },
+    {
+      "id": "bailer_1988_150ppm_2hr",
+      "kind": "published",
+      "source": "Bailer, A. J. (1988), J. Pharmacokinet. Biopharm. 16(3):303-309, Table I & II (pp. 307-308), 150 ppm-2 hr group; exact eqs. (1)-(2)",
+      "inputs": {
+        "title": "150 ppm-2 hr",
+        "times": [0.0, 1.5, 3.0, 5.0, 8.0],
+        "replicates": [
+          [0.2287, 0.3824, 0.2402, 0.2373],
+          [0.1252, 0.0446, 0.0638, 0.0511],
+          [0.0182, 0.0, 0.0117, 0.0126],
+          [0.0, 0.044, 0.0039, 0.004],
+          [0.0, 0.0, 0.0, 0.0]
+        ]
+      },
+      "settings": {
+        "independent_time_points": true
+      },
+      "assertions": [
+        { "name": "published_auc", "expected": 0.362, "comparator": { "kind": "approx", "abs_tol": 5e-4, "rel_tol": 0.0 } },
+        { "name": "published_se", "expected": 0.047, "comparator": { "kind": "approx", "abs_tol": 5e-4, "rel_tol": 0.0 } },
+        { "name": "exact_auc", "expected": 0.36190625, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "exact_se", "expected": 0.047403421416382666, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } }
+      ]
+    },
+    {
+      "id": "bailer_1988_600ppm_0p5hr",
+      "kind": "published",
+      "source": "Bailer, A. J. (1988), J. Pharmacokinet. Biopharm. 16(3):303-309, Table I & II (pp. 307-308), 600 ppm-0.5 hr group; exact eqs. (1)-(2)",
+      "inputs": {
+        "title": "600 ppm-0.5 hr",
+        "times": [0.0, 1.5, 3.0, 5.0, 8.0],
+        "replicates": [
+          [0.4285, 0.518, 0.369, 0.5428],
+          [0.0983, 0.0928, 0.1128, 0.1157],
+          [0.0234, 0.0311, 0.0344, 0.0349],
+          [0.0032, 0.0052, 0.0049, 0.0],
+          [0.0, 0.0, 0.0, 0.0]
+        ]
+      },
+      "settings": {
+        "independent_time_points": true
+      },
+      "assertions": [
+        { "name": "published_auc", "expected": 0.568, "comparator": { "kind": "approx", "abs_tol": 5e-4, "rel_tol": 0.0 } },
+        { "name": "published_se", "expected": 0.032, "comparator": { "kind": "approx", "abs_tol": 5e-4, "rel_tol": 0.0 } },
+        { "name": "exact_auc", "expected": 0.56825625, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "exact_se", "expected": 0.03177211725547784, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } }
+      ]
+    }
+  ]
+}

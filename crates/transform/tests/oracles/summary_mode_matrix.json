@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {},
+  "notes": "Exact analytical and textbook oracles for summary-mode transforms: Ku (1966) first-order error propagation, Chan-Golub-LeVeque (1983) bin pooling, and Yeh & Kwan (1978) + Bailer (1988) AUC/SE.",
+  "cases": [
+    {
+      "id": "ku_1966_decreasing_affine_propagation",
+      "kind": "exact",
+      "source": "Ku (1966) J. Res. NBS 70C(4):263-273: decreasing affine map y' = -2y + 50 on (mean=10, sd=2, n=5)",
+      "inputs": {
+        "mean": 10.0,
+        "sd": 2.0,
+        "n": 5.0
+      },
+      "settings": {
+        "slope": -2.0,
+        "intercept": 50.0
+      },
+      "assertions": [
+        { "name": "center", "expected": 30.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "scaled_sd", "expected": 4.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "scaled_sem", "expected": 1.7888543819998317, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "scaled_cv", "expected": 13.333333333333334, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "mean_low_high_neg_err", "expected": 8.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "mean_low_high_pos_err", "expected": 4.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "ul_lower", "expected": 22.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "ul_upper", "expected": 34.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "iqr_q1", "expected": 24.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "iqr_q3", "expected": 32.0, "comparator": { "kind": "abs", "tol": 1e-12 } }
+      ]
+    },
+    {
+      "id": "chan_golub_leveque_1983_bin_pooling",
+      "kind": "exact",
+      "source": "Chan, Golub & LeVeque (1983) Am. Stat. 37(3):242-247: exact pooling of (10,2,5)+(16,3,7) -> Mean=13.5, SD=sqrt(175/11), N=12",
+      "inputs": {
+        "row0": [10.0, 2.0, 5.0],
+        "row1": [16.0, 3.0, 7.0]
+      },
+      "assertions": [
+        { "name": "pooled_mean", "expected": 13.5, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "pooled_n", "expected": 12.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "pooled_sd", "expected": 3.9886201760873283, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "pooled_sem", "expected": 1.151415466179596, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "pooled_cv", "expected": 29.54533463768391, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "unpoolable_center", "expected": 13.0, "comparator": { "kind": "abs", "tol": 1e-12 } }
+      ]
+    },
+    {
+      "id": "yeh_kwan_1978_bailer_1988_auc_se",
+      "kind": "exact",
+      "source": "Yeh & Kwan (1978) + Bailer (1988): knots [(0,1),(1,5),(2,7),(4,3)], SD=[0.4,0.6,0.8,0.5], N=[4,4,4,4] -> AUC=19, SE=sqrt(0.5225)",
+      "inputs": {
+        "x": [0.0, 1.0, 2.0, 4.0],
+        "y": [1.0, 5.0, 7.0, 3.0],
+        "sd": [0.4, 0.6, 0.8, 0.5],
+        "n": [4.0, 4.0, 4.0, 4.0]
+      },
+      "assertions": [
+        { "name": "total_area", "expected": 19.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "net_area", "expected": 19.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "bailer_se", "expected": 0.722841614740048, "comparator": { "kind": "abs", "tol": 1e-12 } }
+      ]
+    }
+  ]
+}
