@@ -97,7 +97,9 @@ fn r15_4_phase_a_mv_layout_and_beta_locale_gate() -> TestRes {
     let ls_id = h.app().document().layout_sheets.last().map(|l| l.id.clone()).ok_or("expected LayoutSheet via Insert > New Layout")?;
     h.select_sheet(&ls_id)?;
     h.click("inspector.expand_rail")?;
+    h.click("inspector.layout.section.page")?;
     h.click("studio.layout.add_panel.0")?;
+    h.click("inspector.layout.section.page")?;
     h.click("inspector.layout.badge.uppercase")?;
     h.click("inspector.layout.align_origins")?;
     ensure(h.app().document().layout_sheet(&ls_id).is_some_and(|l| !l.spec.items.is_empty()), "expected LayoutSheet to contain added graph panel")?;

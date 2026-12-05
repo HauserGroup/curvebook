@@ -1699,9 +1699,17 @@ toolbar.export_svg	Export	Exportieren	Exportar	Exporter	書き出し	내보내�
 toolbar.extract_rearrange	Extract & Rearrange	Extrahieren & umordnen	Extraer y reorganizar	Extraire et réorganiser	抽出と並べ替え	추출 및 재배열	Extrair e reorganizar	提取与重排	擷取與重排	Estrai e riordina	Extraheren en herschikken	Wyodrębnij i zmień układ	Извлечь и перестроить	Ayıkla ve Yeniden Düzenle	Udtræk og omarranger	استخراج وإعادة ترتيب	חילוץ וסידור מחדש
 toolbar.format	Format	Formatieren	Formato	Formater	書式	서식	Formatar	格式	格式	Formato	Opmaak	Formatuj	Формат	Biçim	Format	تنسيق	עיצוב
 toolbar.graph_type	Graph Type	Diagrammtyp	Tipo de gráfico	Type de graphique	グラフ種類	그래프 유형	Tipo de gráfico	图表类型	圖表類型	Tipo grafico	Grafiektype	Typ wykresu	Тип графика	Grafik Türü	Graftype	نوع الرسم	סוג גרף
+toolbar.group.analysis	Analysis	Analyse	Análisis	Analyse	解析	분석	Análise	分析	分析	Analisi	Analyse	Analiza	Анализ	Analiz	Analyse	التحليل	ניתוח
+toolbar.group.clipboard	Clipboard	Zwischenablage	Portapapeles	Presse-papiers	クリップボード	클립보드	Área de transferência	剪贴板	剪貼簿	Appunti	Klembord	Schowek	Буфер обмена	Pano	Udklipsholder	الحافظة	לוח
+toolbar.group.draw	Draw	Zeichnen	Dibujar	Dessiner	描画	그리기	Desenhar	绘制	繪製	Disegno	Tekenen	Rysuj	Рисование	Çizim	Tegn	الرسم	ציור
+toolbar.group.sheet	Sheet	Blatt	Hoja	Feuille	シート	시트	Folha	工作表	工作表	Foglio	Blad	Arkusz	Лист	Sayfa	Ark	ورقة	גיליון
+toolbar.group.text	Text	Text	Texto	Texte	テキスト	텍스트	Texto	文本	文字	Testo	Tekst	Tekst	Текст	Metin	Tekst	النص	טקסט
+toolbar.group.workspace	Workspace	Arbeitsbereich	Espacio de trabajo	Espace de travail	ワークスペース	작업 공간	Área de trabalho	工作区	工作區	Area di lavoro	Werkruimte	Obszar roboczy	Рабочая область	Çalışma alanı	Arbejdsområde	مساحة العمل	סביבת עבודה
+toolbar.group.write	Write	Schreiben	Escribir	Écrire	記入	쓰기	Escrever	书写	書寫	Scrivi	Schrijven	Pisz	Запись	Yaz	Skriv	الكتابة	כתיבה
 toolbar.more_ellipsis	More…	Mehr…	Más…	Plus…	その他…	더보기…	Mais…	更多…	更多…	Altro…	Meer…	Więcej…	Ещё…	Diğer…	Mere…	المزيد…	עוד…
 toolbar.new	New	Neu	Nuevo	Nouveau	新規	새로 만들기	Novo	新建	新增	Nuovo	Nieuw	Nowy	Создать	Yeni	Ny	جديد	חדש
 toolbar.new_ellipsis	New…	Neu…	Nuevo…	Nouveau…	新規…	새로 만들기…	Novo…	新建…	新增…	Nuovo…	Nieuw…	Nowy…	Создать…	Yeni…	Ny…	جديد…	חדש…
+toolbar.new_options	New Options	Optionen für neue Projekte	Opciones de creación	Options de création	新規作成オプション	새 프로젝트 옵션	Opções de criação	新建选项	新增選項	Opzioni di creazione	Opties voor nieuw project	Opcje tworzenia	Параметры создания	Yeni proje seçenekleri	Indstillinger for nyt projekt	خيارات الإنشاء	אפשרויות יצירה
 toolbar.open	Open	Öffnen	Abrir	Ouvrir	開く	열기	Abrir	打开	開啟	Apri	Openen	Otwórz	Открыть	Aç	Åbn	فتح	פתח
 toolbar.overflow	More	Mehr	Más	Plus	その他	더보기	Mais	更多	更多	Altro	Meer	Więcej	Ещё	Diğer	Mere	المزيد	עוד
 toolbar.palette	Commands	Befehle	Comandos	Commandes	コマンド	명령	Comandos	命令	命令	Comandi	Opdrachten	Polecenia	Команды	Komutlar	Kommandoer	الأوامر	פקודות
@@ -1710,6 +1718,7 @@ toolbar.print	Print	Drucken	Imprimir	Imprimer	印刷	인쇄	Imprimir	打印	列�
 toolbar.redo	Redo	Wiederholen	Rehacer	Rétablir	やり直す	다시 실행	Refazer	重做	重做	Ripeti	Opnieuw	Ponów	Повторить	Yinele	Gentag	إعادة	בצע שוב
 toolbar.rulers	Rulers	Lineale	Reglas	Règles	定規	눈금자	Réguas	标尺	尺規	Righelli	Linialen	Linijki	Линейки	Cetveller	Linealer	المساطر	סרגלים
 toolbar.save	Save	Speichern	Guardar	Enregistrer	保存	저장	Salvar	保存	儲存	Salva	Opslaan	Zapisz	Сохранить	Kaydet	Gem	حفظ	שמור
+toolbar.save_options	Save Options	Speicheroptionen	Opciones de guardado	Options d’enregistrement	保存オプション	저장 옵션	Opções de salvamento	保存选项	儲存選項	Opzioni di salvataggio	Opslagopties	Opcje zapisu	Параметры сохранения	Kaydetme seçenekleri	Indstillinger for lagring	خيارات الحفظ	אפשרויות שמירה
 toolbar.undo	Undo	Rückgängig	Deshacer	Annuler	元に戻す	실행 취소	Desfazer	撤销	復原	Annulla	Ongedaan	Cofnij	Отменить	Geri Al	Fortryd	تراجع	בטל
 tooltip.disabled.close_dialog	Close the active modal dialog first	Schließen Sie zuerst den aktiven Dialog	Cierre primero el cuadro de diálogo activo	Fermez d'abord la boîte de dialogue active	先に表示中のダイアログを閉じてください	먼저 열려 있는 대화 상자를 닫으세요	Feche primeiro a caixa de diálogo ativa	请先关闭当前模态对话框	請先關閉目前的對話框	Chiudi prima la finestra di dialogo attiva	Sluit eerst het actieve dialoogvenster	Najpierw zamknij aktywne okno dialogowe	Сначала закройте активное диалоговое окно	Önce etkin iletişim kutusunu kapatın	Luk først den aktive dialogboks	أغلق مربع الحوار النشط أولاً	סגור תחילה את תיבת הדו-שיח הפעילה
 tooltip.disabled.need_clustering	Run a Clustering analysis first	Führen Sie zuerst eine Clusteranalyse aus	Ejecute primero un análisis de conglomerados	Exécutez d'abord une analyse de clustering	先にクラスター分析を実行してください	먼저 군집 분석을 실행하세요	Execute primeiro uma análise de agrupamento	请先运行聚类分析	請先執行分群分析	Esegui prima un'analisi di clustering	Voer eerst een clusteranalyse uit	Najpierw uruchom analizę skupień	Сначала выполните кластерный анализ	Önce bir kümeleme analizi çalıştırın	Kør først en klyngeanalyse	قم بتشغيل تحليل التجميع أولاً	הפעל תחילה ניתוח אשכולות

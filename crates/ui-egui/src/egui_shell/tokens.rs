@@ -588,11 +588,11 @@ mod tests {
             assert_eq!(visuals.widgets.active.weak_bg_fill, tokens.active_bg);
             assert_eq!(visuals.widgets.open.weak_bg_fill, tokens.hover_bg);
         }
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height(), 112.0);
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(true), 122.0);
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(false), 112.0);
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_mode(true, true), 82.0);
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_mode(false, true), 72.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height(), 134.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(true), 144.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(false), 134.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_mode(true, true), 86.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_mode(false, true), 76.0);
         assert_eq!(LayoutMetrics::CANONICAL.status_bar_height(), 26.0);
         assert_eq!(LayoutMetrics::CANONICAL.grid_header_total_height(), 48.0);
         assert_eq!(ScientificPaletteTokens::okabe_ito_series().len(), 8);

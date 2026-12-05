@@ -2191,6 +2191,7 @@ fn desktop_workflow_xlsx_import_live_4pl_fit_and_export_figure() -> TestRes {
     run.open_menu_and_click("menu.insert", &[], "menu.layout.create")?;
     let layout_id = run.document().layout_sheets.last().ok_or("missing created LayoutSheet")?.id.clone();
     run.select_sheet(&layout_id)?;
+    run.click("inspector.layout.section.page")?;
     run.click("studio.layout.add_panel.0")?;
 
     run.click("toolbar.export_figure")?;

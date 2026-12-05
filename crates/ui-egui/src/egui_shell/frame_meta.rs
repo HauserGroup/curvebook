@@ -105,11 +105,30 @@ pub struct FrameInspectMeta {
     pub scale_factor: f32,
     pub viewport_rect: Rect,
     pub entries: Vec<FrameInspectNodeMeta>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub toolbar_grid: Vec<ToolbarGridMark>,
+}
+
+/// Paint geometry from the standard toolbar, used by rendered layout tests.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToolbarGridMark {
+    Caption { group_id: &'static str, rect: Rect },
+    Divider { rect: Rect },
+    Split { rect: Rect },
+    Cell { widget_id: String, rect: Rect, icon: Rect },
 }
 
 impl Default for FrameInspectMeta {
     fn default() -> Self {
-        Self { pass_nr: 0, scale_factor: 1.0, viewport_rect: Rect::NOTHING, entries: Vec::new() }
+        Self {
+            pass_nr: 0,
+            scale_factor: 1.0,
+            viewport_rect: Rect::NOTHING,
+            entries: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            toolbar_grid: Vec::new(),
+        }
     }
 }
 
@@ -125,12 +144,14 @@ impl FrameInspectMeta {
         self.pass_nr = ctx.cumulative_pass_nr();
         self.scale_factor = ctx.pixels_per_point();
         self.viewport_rect = ctx.content_rect();
-        self.entries.clear();
+        self.clear();
     }
 
     /// Clear all recorded entries.
     pub fn clear(&mut self) {
         self.entries.clear();
+        #[cfg(any(test, feature = "test-support"))]
+        self.toolbar_grid.clear();
     }
 
     /// Number of recorded widget entries.

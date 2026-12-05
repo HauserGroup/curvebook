@@ -1370,7 +1370,13 @@ mod unified_search_integration_tests {
         let (mut app, _) = app_with_populated_data_sheet()?;
         let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
 
-        // Both `toolbar.search_input` and `toolbar.command_palette` must be present in Field mode.
+        app.host_draws_menu_bar = false;
+        let in_window = inspect_live_egui_snapshot(&app, metrics, None, true);
+        assert!(in_window.find_widget("toolbar.command_palette").is_some());
+        assert!(in_window.find_widget("toolbar.search_input").is_none());
+
+        // The native title strip retains the inline search field and palette shortcut.
+        app.host_draws_menu_bar = true;
         let snap = inspect_live_egui_snapshot(&app, metrics, None, true);
         assert!(snap.find_widget("toolbar.search_input").is_some(), "expected toolbar.search_input in Field mode");
         assert!(snap.find_widget("toolbar.command_palette").is_some(), "expected toolbar.command_palette in Field mode for E2E compatibility");
@@ -1434,7 +1440,8 @@ mod unified_search_integration_tests {
 
     #[test]
     fn r20_13_shortcut_pills_render_at_least_11_5_pt_in_search_capsule_and_palette() -> Result<(), String> {
-        let (app, _) = app_with_populated_data_sheet()?;
+        let (mut app, _) = app_with_populated_data_sheet()?;
+        app.host_draws_menu_bar = true;
         let tokens = Tokens::default();
         let ctx = egui::Context::default();
         crate::egui_shell::fonts::install_egui_fonts(&ctx);

@@ -294,7 +294,7 @@ fn assert_tier_heights(driver: &EguiHumanPathDriver<'_, TopChromeHarnessState>, 
     let t2 = rep.tier2_rect_pt.ok_or_else(|| format!("{label}: missing tier2"))?;
     let is_compact =
         driver.state().app.compact_toolbar || driver.frame_meta().viewport_rect.height() < LayoutMetrics::CANONICAL.compact_toolbar_max_h_pt;
-    let expected_t2 = if is_compact { 44.0 } else { 84.0 };
+    let expected_t2 = if is_compact { 48.0 } else { 106.0 };
     assert!((t2.height() - expected_t2).abs() <= 1.0, "{label}: t2={} expected {expected_t2}", t2.height());
     let t1 = rep.tier1_rect_pt.ok_or_else(|| format!("{label}: missing tier1"))?;
     let expected_t1 = if host_menu { 38.0 } else { 28.0 };
@@ -345,7 +345,7 @@ fn r20_18_and_r20_9_logo_home_button_and_icon_only_undo_redo_tooltips() -> TestR
         assert!(driver.visible_tooltip_texts().iter().any(|t| t == "Start"));
         for (wid, key, sc) in [("toolbar.undo", "toolbar.undo", undo_sc), ("toolbar.redo", "toolbar.redo", redo_sc)] {
             let e = settled_widget(&driver, wid)?.clone();
-            assert!(e.clipped_rect.width() >= 28.0 && (e.clipped_rect.height() - 28.0).abs() <= 1.0 && e.label == tr("de", key));
+            assert!(e.clipped_rect.width() == 32.0 && e.clipped_rect.height() == 32.0 && e.label == tr("de", key));
             driver.hover_widget_id(wid)?;
             assert!(driver.visible_tooltip_texts().iter().any(|t| t.contains(sc)));
         }
@@ -1118,7 +1118,9 @@ fn r20_14_excluded_cell_role_num_and_text_link_tokens_across_themes() {
 
 #[test]
 fn r20_14_clickable_links_use_link_button_and_open_destinations() -> TestRes {
-    let mut driver = make_merge_driver(seed_xy_design_app()?, 1280.0, 800.0);
+    let mut app = seed_xy_design_app()?;
+    app.host_draws_menu_bar = true;
+    let mut driver = make_merge_driver(app, 1280.0, 800.0);
     driver.click_widget_id("toolbar.search_input")?;
     let open_pal = settled_widget(&driver, "toolbar.search_open_palette")?;
     assert!(open_pal.role == "link" && open_pal.unclipped_rect.height() >= 24.0);
@@ -3544,7 +3546,8 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
         check_ctx(&mut driver, "graph")?;
         let export_rect = settled_widget(&driver, "toolbar.export_figure")?.clipped_rect;
         let gtype_rect = settled_widget(&driver, "toolbar.graph_type")?.clipped_rect;
-        assert!(export_rect.height() >= 48.0 && gtype_rect.height() >= 48.0);
+        assert_eq!(export_rect.size(), Vec2::splat(32.0));
+        assert_eq!(gtype_rect.size(), export_rect.size());
         let accent = driver.tokens().accent_strong;
         let has_fill_in = |drv: &EguiHumanPathDriver<'_, TopChromeHarnessState>, rect: egui::Rect, want: egui::Color32| -> bool {
             fn walk(s: &egui::Shape, rect: egui::Rect, want: egui::Color32) -> bool {
@@ -3583,30 +3586,21 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
         driver.state_mut().app.sync_views();
         check_ctx(&mut driver, "split")?;
 
-        // V4.8: every context produces identical tier-2 height (68 pt).
+        // V4.8: every context produces the same two-row band height.
         let first_h = recorded_t2_heights[0].1;
         for (lbl, h) in &recorded_t2_heights {
             assert!((h - first_h).abs() <= 0.1, "host_menu={host_menu}: context `{lbl}` height {h} != {first_h}");
         }
 
-        // Responsive label-drop below wide desktop width (height >= 560 pt stays in two-row mode) and HiDPI ui_scale = 2.0.
+        // The two-row grid and its tooltips stay consistent as the window narrows.
         driver.state_mut().app.split.enabled = false;
         select_sheet(&mut driver.state_mut().app, "gs-r29")?;
-        let mut icon_drop_found = false;
-        for w in (880_u16..1360).step_by(20).rev() {
-            driver.set_viewport(ViewportMetrics::new(f64::from(w), 640.0, 1.0));
-            driver.run_settled();
-            if let Ok(exp) = settled_widget(&driver, "toolbar.export_figure")
-                && exp.clipped_rect.width() <= 44.0
-            {
-                assert_tier_heights(&driver, host_menu, &format!("label_drop_{w}"))?;
-                driver.hover_widget_id("toolbar.export_figure")?;
-                assert!(!driver.visible_tooltip_texts().is_empty(), "icon-only collapsed toolbar action must expose tooltip on hover");
-                icon_drop_found = true;
-                break;
-            }
-        }
-        assert!(icon_drop_found, "host_menu={host_menu}: expected GraphSheet toolbar to drop Export label to icon-only before collapsing");
+        driver.set_viewport(ViewportMetrics::new(1024.0, 640.0, 1.0));
+        driver.run_settled();
+        assert_tier_heights(&driver, host_menu, "narrow_graph")?;
+        assert_eq!(settled_widget(&driver, "toolbar.export_figure")?.clipped_rect.size(), Vec2::splat(32.0));
+        driver.hover_widget_id("toolbar.export_figure")?;
+        assert!(!driver.visible_tooltip_texts().is_empty(), "icon-only toolbar action must expose a tooltip");
 
         for (vw, vh, scale) in [(1440.0, 800.0, 2.0), (640.0, 420.0, 2.0)] {
             driver.set_viewport(ViewportMetrics::new(vw, vh, scale));
@@ -3650,7 +3644,7 @@ fn r29_9_info_format_icon_only_ghost_buttons_and_tooltips() -> TestRes {
 fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_zoom() -> TestRes {
     use curvebook_platform::MacosTitlebarDoubleClickAction;
 
-    // 1. Cross-size / HiDPI / German §9.4 layout parity with host_draws_menu_bar = true (`106 pt` top chrome).
+    // 1. Cross-size / HiDPI / German §9.4 layout parity with the native menu bar.
     let state = TopChromeHarnessState::new("en", true);
     let mut driver = make_top_driver(state, ViewportMetrics::new(1280.0, 800.0, 1.0), "en");
     driver.run_settled();
@@ -3660,7 +3654,7 @@ fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_
     let rep = driver.state().last_report.as_ref().ok_or("missing report")?;
     let t1 = rep.tier1_rect_pt.ok_or("missing tier1_rect_pt")?;
     let t2 = rep.tier2_rect_pt.ok_or("missing tier2_rect_pt")?;
-    assert!((t1.height() - 38.0).abs() <= 0.1 && (t2.height() - 84.0).abs() <= 0.1);
+    assert!((t1.height() - 38.0).abs() <= 0.1 && (t2.height() - 106.0).abs() <= 0.1);
     assert!(!driver.frame_meta().entries.iter().any(|e| e.widget_id.starts_with("menu.")));
 
     // Leading logo clears the 78 pt traffic-light inset; New/Undo/Redo live in the Tier-2 captioned band (`V3.7`).
@@ -3967,12 +3961,12 @@ fn r29_13_graph_sheet_galleries_interaction_and_palette_popover() -> TestRes {
 fn r31_3_compact_toolbar_auto_and_preferences_rollback_and_platform_delta() -> TestRes {
     let app = seed_r29_13_column_graph_app()?;
 
-    // 1. Window height < 560 pt triggers compact one-row band (44 pt) automatically and exposes group dropdowns.
+    // 1. Window height < 560 pt triggers compact one-row band (48 pt) automatically and exposes group dropdowns.
     {
         let mut driver = make_shell_driver(app.clone(), ViewportMetrics::new(1280.0, 520.0, 1.0));
         assert_clean_parity(&driver, "r31.3 auto compact 1280x520")?;
         let t2 = driver.frame_meta().entries.iter().find(|e| e.widget_id == "toolbar.group.analysis").ok_or("missing group.analysis")?;
-        assert!((t2.clipped_rect.height() - 28.0).abs() <= 1.0);
+        assert!((t2.clipped_rect.height() - 32.0).abs() <= 1.0);
         driver.click_widget_id("toolbar.group.analysis")?;
         assert!(has_widget(&driver, "popup.toolbar.group.analysis"));
     }
@@ -3988,7 +3982,7 @@ fn r31_3_compact_toolbar_auto_and_preferences_rollback_and_platform_delta() -> T
         assert!(driver.state().app.compact_toolbar, "OK must persist compact_toolbar=true");
         driver.run_settled();
         let grp = settled_widget(&driver, "toolbar.group.analysis")?;
-        assert!(grp.clipped_rect.height() <= 29.0);
+        assert!(grp.clipped_rect.height() <= 33.0);
 
         // Toggle back + Cancel rolls back to compact_toolbar=true.
         let _ = crate::common::push_and_commit_intent(&mut driver, curvebook_ui_egui::egui_shell::UiIntent::OpenPreferences { category: None });
@@ -4011,6 +4005,112 @@ fn r31_3_compact_toolbar_auto_and_preferences_rollback_and_platform_delta() -> T
         let win_drv = make_shell_driver(win_app, ViewportMetrics::new(1280.0, 800.0, 1.0));
         let win_split = settled_widget(&win_drv, "toolbar.split")?.clipped_rect;
         assert!(win_split.top() >= 28.0, "Windows/Linux Split must sit inside Tier-2 toolbar band: {win_split:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
+    use curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark;
+
+    let mut app = seed_r29_13_column_graph_app()?;
+    let result = exec(&mut app, "analysis.run", json!({ "sheet_id": "grid-result", "source_sheet_id": "ds-col13", "kind": "descriptive_stats" }))?;
+    let result_id = result.payload["sheet_id"].as_str().ok_or("missing result id")?;
+    exec(&mut app, "layout.create", json!({ "sheet_id": "grid-layout", "title": "Figure 1" }))?;
+    app.host_draws_menu_bar = false;
+    let views: [(&str, &[&str]); 4] = [
+        ("ds-col13", &["analysis", "change", "import", "export"]),
+        (result_id, &["analysis", "interpret", "change", "export"]),
+        ("gs-col13", &["analysis", "change", "draw", "write", "text", "export", "print"]),
+        ("grid-layout", &["change", "arrange", "write", "text", "export", "print"]),
+    ];
+    let near = |a: f32, b: f32| (a - b).abs() <= 0.6;
+    for (locale, scale, width) in [("en", 1.0, 1440.0), ("de", 1.5, 1440.0), ("en", 1.0, 1024.0)] {
+        let mut driver = ShellFixture::driver_for_locale(app.clone(), locale, scale, width, 900.0);
+        let mut shared_anchors = None;
+        for (sheet_id, contextual) in views {
+            select_sheet(&mut driver.state_mut().app, sheet_id)?;
+            driver.run_settled();
+            assert!(has_widget(&driver, "menu.file"), "{sheet_id} is missing the application menu");
+            let marks = &driver.frame_meta().toolbar_grid;
+            let captions: Vec<_> = marks
+                .iter()
+                .filter_map(|mark| match mark {
+                    ToolbarGridMark::Caption { group_id, rect } => Some((*group_id, *rect)),
+                    _ => None,
+                })
+                .collect();
+            let names: Vec<_> = captions.iter().map(|(id, _)| id.trim_start_matches("toolbar.group.")).collect();
+            assert_eq!(
+                names,
+                ["file", "sheet", "undo", "clipboard"].into_iter().chain(contextual.iter().copied()).chain(["workspace", "help"]).collect::<Vec<_>>(),
+                "{sheet_id} {locale} {width}"
+            );
+            let (_, caption) = captions.first().ok_or("missing toolbar caption")?;
+            assert!(captions.iter().all(|(_, rect)| near(rect.top(), caption.top()) && near(rect.height(), 18.0)));
+            let upper = caption.bottom() + 4.0;
+            let lower = upper + 36.0;
+            let cells: Vec<_> = marks
+                .iter()
+                .filter_map(|mark| match mark {
+                    ToolbarGridMark::Cell { widget_id, rect, icon } => Some((widget_id.as_str(), *rect, *icon)),
+                    _ => None,
+                })
+                .collect();
+            for (id, rect, icon) in &cells {
+                assert!(near(rect.width(), 32.0) && near(rect.height(), 32.0), "{id} has a non-square grid cell: {rect:?}");
+                assert!(near(rect.top(), upper) || near(rect.top(), lower), "{id} falls between rows: {rect:?}");
+                assert!(
+                    near(icon.width(), 20.0) && near(icon.height(), 20.0) && icon.center().distance(rect.center()) <= 0.6,
+                    "{id} uses a different glyph size or alignment: {icon:?}"
+                );
+            }
+            for (group_id, caption) in &captions {
+                let group_cells: Vec<_> = cells.iter().filter(|(_, rect, _)| caption.x_range().contains(rect.center().x)).collect();
+                let left = group_cells.iter().map(|(_, rect, _)| rect.left()).fold(f32::INFINITY, f32::min);
+                assert!(left.is_finite(), "{group_id} has no controls");
+                for (id, rect, _) in group_cells {
+                    let col = ((rect.left() - left) / 36.0).round();
+                    assert!(near(rect.left(), left + col * 36.0), "{id} falls between columns: {rect:?}");
+                }
+            }
+            let split_cells: Vec<_> = marks
+                .iter()
+                .filter_map(|mark| match mark {
+                    ToolbarGridMark::Split { rect } => Some(*rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(split_cells.len(), 3);
+            for (main, options) in
+                [("toolbar.new", "toolbar.new.options"), ("toolbar.save", "toolbar.save.options"), ("toolbar.paste", "toolbar.paste_special")]
+            {
+                let locate = |id| cells.iter().find(|(widget, ..)| *widget == id).map(|(_, rect, _)| *rect);
+                let left = locate(main).ok_or(main)?;
+                let right = locate(options).ok_or(options)?;
+                assert!(near(left.top(), right.top()) && near(right.left() - left.right(), 4.0));
+                assert!(split_cells.iter().any(|rect| *rect == left.union(right) && near(rect.width(), 68.0)));
+            }
+            let dividers: Vec<_> = marks
+                .iter()
+                .filter_map(|mark| match mark {
+                    ToolbarGridMark::Divider { rect } => Some(*rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dividers.len(), captions.len() - 1);
+            for (divider, pair) in dividers.iter().zip(captions.windows(2)) {
+                let [(_, before), (_, after)] = pair else { continue };
+                assert!(near(divider.width(), 12.0) && near(divider.top(), caption.top()));
+                assert!(near(before.right(), divider.left()) && divider.right() <= after.left() + 0.6);
+            }
+            let anchors: Vec<_> = cells.iter().take(16).map(|(id, rect, icon)| ((*id).to_owned(), *rect, *icon)).collect();
+            if let Some(previous) = &shared_anchors {
+                assert_eq!(&anchors, previous, "common controls moved on {sheet_id}");
+            } else {
+                shared_anchors = Some(anchors);
+            }
+        }
     }
     Ok(())
 }
@@ -4099,22 +4199,24 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
         &driver,
         &[
             "toolbar.format_axes",
-            "toolbar.go_to_source_data",
-            "toolbar.compact_letter_display",
+            "toolbar.graph_options",
+            "toolbar.draw_shape",
+            "toolbar.text_options",
             "toolbar.link_constant",
-            "toolbar.text_font",
-            "toolbar.text_size",
-            "toolbar.text_larger",
-            "toolbar.text_smaller",
             "toolbar.text_bold",
             "toolbar.text_italic",
             "toolbar.text_underline",
-            "toolbar.text_color",
             "toolbar.text_align",
         ],
         "r31.5 graph",
     );
     assert!(!wid_enabled(&driver, "toolbar.text_bold")?, "Text group must be disabled without text selection");
+    driver.click_widget_id("toolbar.graph_options")?;
+    assert_present(&driver, &["toolbar.go_to_source_data"], "graph options");
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    driver.click_widget_id("toolbar.draw_shape")?;
+    assert_present(&driver, &["toolbar.compact_letter_display"], "draw options");
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
 
     // Add a TextBox via Write -> Text Box, select it, and verify Text -> Bold activates and updates markdown.
@@ -4126,6 +4228,13 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     }
     driver.run_settled();
     assert!(wid_enabled(&driver, "toolbar.text_bold")?, "Text Bold must enable when TextBox is selected");
+    driver.click_widget_id("toolbar.text_options")?;
+    assert_present(
+        &driver,
+        &["toolbar.text_font.sans", "toolbar.text_size.10", "toolbar.text_larger", "toolbar.text_smaller", "toolbar.text_color.black"],
+        "text options",
+    );
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("toolbar.text_bold")?;
     let gs = driver.state().app.document().graph_sheet(&SheetId::from("gs-xy")).ok_or("missing gs-xy")?;
     let Some(GraphAnnotation::TextBox { markdown, .. }) = gs.spec.annotations.first() else {

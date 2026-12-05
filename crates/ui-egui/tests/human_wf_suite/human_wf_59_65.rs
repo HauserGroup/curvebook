@@ -171,9 +171,8 @@ fn wf59_human_layout_equalize_scaling_transparent_overlay_and_inset() -> TestRes
     run.click(&format!("studio.layout.add_panel.{idx_ba}"))?;
     run.click(&format!("studio.layout.add_panel.{idx_box}"))?;
     run.click("inspector.layout.section.arrange")?;
-    run.click("inspector.layout.section.page")?;
 
-    // Equalize Scaling + Align Origins.
+    // Equalize Scaling + Align Origins. Keep Page collapsed to expose Arrange.
     run.click("inspector.layout.equalize_scaling")?;
     ensure(matches!(run.active_dialog(), ActiveDialog::EqualizeScaling { .. }), "WF-59 EqualizeScaling dialog must open")?;
     run.click("equalize_scaling.mode.smallest")?;
