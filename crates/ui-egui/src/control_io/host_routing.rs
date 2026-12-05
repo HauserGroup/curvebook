@@ -191,6 +191,14 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.table.randomSampleRows"
             | "ui.table.simulateDistributions"
             | "ui.table.openFormulaBar"
+            | "ui.sheet.reorder.open"
+            | "ui.sheet.rename.open"
+            | "ui.table.decimalFormat.open"
+            | "ui.table.recodeLevels.open"
+            | "ui.table.insertColumnOrRows.open"
+            | "ui.graph.linkConstant.open"
+            | "ui.graph.goToSourceData"
+            | "app.manual"
     )
 }
 
@@ -588,6 +596,7 @@ pub fn dialog_ui_command_for_engine_cmd(cmd_id: &str) -> Option<&'static str> {
         }
         "table.convertArchetype" | "table.setSubcolumnMode" => Some("ui.table.convertArchetype.open"),
         "table.excludeCellsWithReason" => Some("ui.grid.excludeWithReason"),
+        "table.insertRows" | "table.insertColumn" => Some("ui.table.insertColumnOrRows.open"),
         "table.randomizeGroups" => Some("ui.table.randomizeGroups"),
         "table.randomSampleRows" => Some("ui.table.randomSampleRows"),
         "table.simulateDistributions" => Some("ui.table.simulateDistributions"),
@@ -1389,10 +1398,9 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
         "ui.previewFilter.set" => {
             HostCommandRoute::ui("ui.previewFilter.set", json!({ "filter": variant.unwrap_or_else(|| next_preview_filter_name(app.preview_filter)) }))
         }
-        "ui.workspace.preset" => HostCommandRoute::ui(
-            "ui.workspace.preset",
-            json!({ "preset": variant.unwrap_or_else(|| app.next_workspace_preset().as_str()) }),
-        ),
+        "ui.workspace.preset" => {
+            HostCommandRoute::ui("ui.workspace.preset", json!({ "preset": variant.unwrap_or_else(|| app.next_workspace_preset().as_str()) }))
+        }
         "ui.workspace.reset" => HostCommandRoute::ui("ui.workspace.reset", json!({})),
         "ui.split.toggle" => match variant {
             Some(v) if !v.eq_ignore_ascii_case("toggle") => HostCommandRoute::ui("ui.split.toggle", json!({ "preset": v })),
@@ -1421,7 +1429,9 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
             }),
         ),
         "app.preferences" => HostCommandRoute::dialog(HostDialogOpener::Preferences, None, None),
-        cmd if cmd.starts_with("ui.") || matches!(cmd, "app.about" | "app.cite" | "app.feedback") => HostCommandRoute::ui(cmd, json!({})),
+        cmd if cmd.starts_with("ui.") || matches!(cmd, "app.about" | "app.cite" | "app.feedback" | "app.manual") => {
+            HostCommandRoute::ui(cmd, json!({}))
+        }
         _ => return Ok(None),
     };
     Ok(Some(route))
@@ -1501,6 +1511,7 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
             HostCommandRoute::engine(base_cmd, build_table_context_params(app, doc, base_cmd)?)
         }
         "table.excludeCellsWithReason" => HostCommandRoute::ui_sheet("ui.grid.excludeWithReason", resolve_data_sheet_id(doc)),
+        "table.insertRows" | "table.insertColumn" => HostCommandRoute::ui_sheet("ui.table.insertColumnOrRows.open", resolve_data_sheet_id(doc)),
         "table.randomizeGroups" => HostCommandRoute::ui("ui.table.randomizeGroups", json!({})),
         "table.randomSampleRows" => {
             let params = resolve_data_sheet_id(doc).map_or_else(|| json!({}), |id| json!({ "source_sheet_id": id.as_str() }));

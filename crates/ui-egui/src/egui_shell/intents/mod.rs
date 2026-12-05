@@ -468,6 +468,7 @@ pub enum UiIntent {
         initial_query: Option<String>,
     },
     CloseFindReplace,
+    CloseShellActionModal,
     ExecuteFindReplace {
         replace_all: bool,
         find_query: String,

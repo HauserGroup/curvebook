@@ -4503,3 +4503,296 @@ fn extract_from_column_table_can_choose_later_column_as_x() -> TestRes {
     assert_eq!(xy.data_sets[0].cells[1][0].active_number(), Some(20.0));
     Ok(())
 }
+
+#[test]
+fn n8_property_consistency_and_linked_format_points_round_trip() -> TestRes {
+    use crate::helpers::{inspector_click, inspector_set_textbox_commit, open_graph_inspector_driver, scroll_inspector_to, seed_xy_app};
+
+    let marker_color_size = |gs: &GraphSheet| -> Result<(Rgba8, f64), String> {
+        match &gs.spec.series[0].gdo {
+            GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } => Ok((m.fill_color, m.size_pt)),
+            other => Err(format!("expected ScatterAndLine with marker, got {other:?}")),
+        }
+    };
+
+    // Seed an XY table with an auto-linked graph + an unlinked Column table to verify Data->Graph linking and Overt Mistake #5 guard.
+    let (mut app, xy_id) = seed_xy_app(&[1.0, 2.0, 3.0, 4.0], &[10.0, 20.0, 30.0, 40.0]);
+    let gid = SheetId::new("g-xy");
+    app.execute_command("graph.create", json!({ "sheet_id": gid.as_str(), "data_sheet_id": xy_id.as_str(), "kind": "xy", "title": "XY Plot" }))
+        .map_err(|e| e.to_string())?;
+
+    let (unlinked_doc, unlinked_col_id) =
+        seed_column_doc("Unlinked", "col-unlinked", "Unlinked Col", ColumnDesignHint::UnpairedReplicates, &[("A", &[1.0, 2.0, 3.0])])?;
+    if let Some(ds_unlinked) = unlinked_doc.data_sheet(&unlinked_col_id) {
+        let mut next_doc = app.document().clone();
+        next_doc.add_data_sheet(ds_unlinked.clone()).map_err(|e| e.to_string())?;
+        app = UiApp::from_session(Session::from_document(next_doc));
+    }
+
+    // Invoking ui.formatPoints.open on an unlinked data table gives the localized linked-graph prerequisite error.
+    app.execute_command("sheet.select", json!({ "sheet_id": unlinked_col_id.as_str() })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    let err = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.formatPoints.open", &json!({})).unwrap_err();
+    assert!(err.contains("Create or link a graph"), "unexpected error: {err}");
+    let menu_tree = inspect_ui_tree(&app, Some("menu"), false);
+    let fp_menu = menu_tree.find_widget("menu.ui.formatPoints.open");
+    if let Some(node) = fp_menu {
+        assert!(!node.enabled);
+        assert!(node.disabled_reason.as_deref().is_some_and(|r| r.contains("graph")));
+    }
+
+    // Invoking ui.formatPoints.open while viewing the linked Data table with a selected cell resolves to `g-xy` and its points!
+    app.execute_command("sheet.select", json!({ "sheet_id": xy_id.as_str() })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    app.grid.select_single_for_sheet(&xy_id, GridCellCoord::new(1, 0, 0));
+    let fp_res = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.formatPoints.open", &json!({}))?.ok_or("missing response")?;
+    assert_eq!(fp_res.get("dialog").and_then(Value::as_str), Some("FormatSelectedPoints"));
+    assert_eq!(fp_res.get("graph_sheet_id").and_then(Value::as_str), Some("g-xy"));
+    assert_eq!(fp_res.get("selected_count").and_then(Value::as_u64), Some(1));
+
+    let mut fp_drv = ShellFixture::driver_at(app, 1280.0, 800.0);
+    fp_drv.click_widget_id("fmt_pts.col.Red")?;
+    fp_drv.click_widget_id("fmt_pts.sym.Diamond")?;
+    fp_drv.click_widget_id("modal.ok")?;
+    let gs_after_pts = fp_drv.state().app.document().graph_sheet(&gid).ok_or("missing g-xy")?;
+    assert!(!gs_after_pts.spec.point_overrides.is_empty(), "FormatSelectedPoints commit must store point overrides");
+    fp_drv.state_mut().app.execute_command("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    assert!(fp_drv.state().app.document().graph_sheet(&gid).ok_or("missing g-xy")?.spec.point_overrides.is_empty());
+
+    // Graph Inspector round-trip: series color, symbol size spinner drag, and Y-axis range with Undo parity.
+    let mut app_insp = fp_drv.state().app.clone();
+    app_insp.execute_command("sheet.select", json!({ "sheet_id": gid.as_str() })).map_err(|e| e.to_string())?;
+    app_insp.sync_views();
+    let mut drv = ShellFixture::driver_at(app_insp, 1440.0, 720.0);
+    open_graph_inspector_driver(&mut drv, &gid, "data")?;
+
+    let (orig_color, orig_size) = marker_color_size(drv.state().app.document().graph_sheet(&gid).ok_or("missing g-xy")?)?;
+    inspector_click(&mut drv, "inspector.graph.series_color")?;
+    drv.click_widget_id("inspector.graph.color.2")?;
+    let (new_color, _) = marker_color_size(drv.state().app.document().graph_sheet(&gid).ok_or("missing g-xy")?)?;
+    assert_ne!(new_color, orig_color, "Inspector color swatch click must update target series color");
+
+    scroll_inspector_to(&mut drv, "inspector.graph.symbol_size_pt")?;
+    let spin_rect = drv.frame_meta().find_by_widget_id("inspector.graph.symbol_size_pt").ok_or("missing size spinner")?.clipped_rect;
+    drv.drag(egui::pos2(spin_rect.left() + 12.0, spin_rect.center().y), egui::pos2(spin_rect.left() + 36.0, spin_rect.center().y))?;
+    let (_, new_size) = marker_color_size(drv.state().app.document().graph_sheet(&gid).ok_or("missing g-xy")?)?;
+    assert!((new_size - orig_size).abs() > 0.1, "symbol size drag must update series size_pt ({orig_size} -> {new_size})");
+
+    drv.click_widget_id("inspector.graph.tab.axes")?;
+    inspector_click(&mut drv, "inspector.graph.axes.target.Y")?;
+    inspector_click(&mut drv, "inspector.graph.axes.auto")?;
+    inspector_set_textbox_commit(&mut drv, "inspector.graph.axes.min", "5")?;
+    inspector_set_textbox_commit(&mut drv, "inspector.graph.axes.max", "55")?;
+    let y_seg = &drv.state().app.document().graph_sheet(&gid).ok_or("missing g-xy")?.spec.y_axis.segments[0];
+    assert_eq!((y_seg.min, y_seg.max), (Some(5.0), Some(55.0)));
+
+    drv.state_mut().app.execute_command("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    let y_after_undo = &drv.state().app.document().graph_sheet(&gid).ok_or("missing g-xy")?.spec.y_axis.segments[0];
+    assert_ne!(y_after_undo.max, Some(55.0), "edit.undo must revert the Y max edit");
+    Ok(())
+}
+
+#[test]
+fn backed_shell_commands_and_text_formatting_round_trip() -> TestRes {
+    use crate::helpers::seed_mv_app;
+    use curvebook_text::{SpanSlope, SpanWeight, TextBoxAlign, parse_markup, parse_text_box_directives};
+
+    let (mut app, mv_id) = seed_mv_app(2, 4);
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "xy-cmd", "title": "Dose XY", "kind": "xy", "cols": 2, "rows": 4, "auto_graph": true, "auto_info": true }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command("table.setXCells", json!({ "sheet_id": "xy-cmd", "values": [1.0, 2.0, 3.0, 4.0] })).map_err(|e| e.to_string())?;
+    app.execute_command(
+        "table.setCells",
+        json!({ "sheet_id": "xy-cmd", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }, { "row": 2, "col": 0, "value": 30.0 }, { "row": 3, "col": 0, "value": 40.0 }] }),
+    )
+    .map_err(|e| e.to_string())?;
+    let info_id = app.document().info_sheets.first().ok_or("missing auto info")?.id.as_str().to_owned();
+    let g1_id = app.document().graph_sheets.first().ok_or("missing auto graph")?.id.as_str().to_owned();
+    app.execute_command("info.setConstant", json!({ "sheet_id": info_id, "name": "Baseline", "value": "12 nM" })).map_err(|e| e.to_string())?;
+
+    // Layout with 2 panels + TextCallout, plus TextBox annotation on `g1_id`.
+    app.execute_command("graph.create", json!({ "sheet_id": "g-cmd-2", "data_sheet_id": "xy-cmd", "kind": "xy", "title": "Secondary Plot" }))
+        .map_err(|e| e.to_string())?;
+    app.execute_command("layout.create", json!({ "sheet_id": "lay-cmd", "title": "Main Layout" })).map_err(|e| e.to_string())?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": "lay-cmd", "graph_sheet_id": g1_id })).map_err(|e| e.to_string())?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": "lay-cmd", "graph_sheet_id": "g-cmd-2", "bounds_pt": [260.0, 20.0, 200.0, 140.0] }))
+        .map_err(|e| e.to_string())?;
+    let mut doc_mut = app.document().clone();
+    if let Some(gs) = doc_mut.graph_sheet_mut(&SheetId::new(&g1_id)) {
+        gs.spec.annotations.push(GraphAnnotation::TextBox {
+            bounds_pt: RectPt::new(40.0, 40.0, 120.0, 32.0),
+            markdown: String::from("Label"),
+            bordered: true,
+        });
+    }
+    if let Some(ls) = doc_mut.layout_sheet_mut(&SheetId::new("lay-cmd")) {
+        ls.spec.items.push(LayoutItem::TextCallout {
+            id: String::from("callout-cmd"),
+            markdown: String::from("Callout"),
+            bounds_pt: RectPt::new(20.0, 200.0, 140.0, 32.0),
+            font_size_pt: 11.0,
+        });
+    }
+    app = UiApp::from_session(Session::from_document(doc_mut));
+
+    // 1. Edit > Clear via selection on `xy-cmd`.
+    app.execute_command("sheet.select", json!({ "sheet_id": "xy-cmd" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    app.grid.select_single_for_sheet(&SheetId::new("xy-cmd"), GridCellCoord::new(1, 0, 0));
+    let clr = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.clear", &json!({}))?.ok_or("clear payload")?;
+    assert_ne!(clr.get("applied"), Some(&json!(false)));
+    assert!(app.document().data_sheet(&SheetId::new("xy-cmd")).ok_or("missing xy-cmd")?.cell(CellCoord::new(1, 0, 0)).is_some_and(Cell::is_empty));
+    app.execute_command("edit.undo", json!({})).map_err(|e| e.to_string())?;
+
+    // 2. Edit > Rename Sheet… & Reorder Sheets… & Decimal Format… & Insert Column/Rows… & Recode Levels… & Help > Manual
+    {
+        let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.sheet.rename.open", &json!({ "sheet_id": "xy-cmd" }))?;
+        let mut drv = ShellFixture::driver_at(app, 1280.0, 800.0);
+        set_textbox(&mut drv, "dialog.sheet.rename.input", "Dose Renamed")?;
+        drv.click_widget_id("modal.ok")?;
+        assert_eq!(drv.state().app.document().data_sheet(&SheetId::new("xy-cmd")).ok_or("missing")?.title, "Dose Renamed");
+
+        let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut drv.state_mut().app, "ui.sheet.reorder.open", &json!({}))?;
+        sync_app_to_driver(&mut drv);
+        drv.click_widget_id("dialog.sheet.reorder.up")?;
+        drv.click_widget_id("modal.ok")?;
+        assert_eq!(drv.state().app.document().data_sheets.first().map(|s| s.id.as_str()), Some("xy-cmd"));
+
+        let _ = curvebook_ui_egui::control_io::dispatch_ui_command(
+            &mut drv.state_mut().app,
+            "ui.table.decimalFormat.open",
+            &json!({ "sheet_id": "xy-cmd" }),
+        )?;
+        sync_app_to_driver(&mut drv);
+        drv.click_widget_id("modal.ok")?;
+
+        let _ = curvebook_ui_egui::control_io::dispatch_ui_command(
+            &mut drv.state_mut().app,
+            "ui.table.insertColumnOrRows.open",
+            &json!({ "sheet_id": "xy-cmd" }),
+        )?;
+        sync_app_to_driver(&mut drv);
+        drv.click_widget_id("modal.ok")?;
+        assert!(drv.state().app.document().data_sheet(&SheetId::new("xy-cmd")).ok_or("missing")?.archetype.row_count() >= 5);
+
+        let _ = curvebook_ui_egui::control_io::dispatch_ui_command(
+            &mut drv.state_mut().app,
+            "ui.table.recodeLevels.open",
+            &json!({ "sheet_id": mv_id.as_str() }),
+        )?;
+        sync_app_to_driver(&mut drv);
+        set_textbox(&mut drv, "dialog.table.recode_levels.to.0", "Control Renamed")?;
+        drv.click_widget_id("modal.ok")?;
+        assert!(matches!(
+            drv.state().app.document().data_sheet(&mv_id).and_then(|d| match &d.archetype {
+                TableArchetype::MultipleVariables(mv) => match &mv.variables[0].cells[0].value {
+                    CellValue::Text(s) => Some(s.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            }),
+            Some("Control Renamed")
+        ));
+
+        // Offline Help > User Manual switches section without network.
+        let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut drv.state_mut().app, "app.manual", &json!({}))?;
+        sync_app_to_driver(&mut drv);
+        drv.click_widget_id("dialog.help.manual.sec.1")?;
+        drv.click_widget_id("modal.ok")?;
+
+        app = drv.state().app.clone();
+    }
+
+    // 3. Change > Remove Constant on Info sheet, Link Constant…, Go to Source Data, CLD, Arrange Order, Quick Analysis.
+    app.execute_command("sheet.select", json!({ "sheet_id": info_id.as_str() })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    let rm_res = curvebook_ui_egui::control_io::dispatch_ui_command(
+        &mut app,
+        "ui.info.removeConstant",
+        &json!({ "sheet_id": info_id.as_str(), "name": "Baseline" }),
+    )?
+    .ok_or("rm")?;
+    assert_ne!(rm_res.get("applied"), Some(&json!(false)));
+    assert!(!app.document().info_sheet(&SheetId::new(&info_id)).ok_or("missing info")?.constants.iter().any(|c| c.name == "Baseline"));
+
+    let lc_res = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.graph.linkConstant.open", &json!({ "sheet_id": g1_id.as_str() }))?
+        .ok_or("lc")?;
+    assert_eq!(lc_res.get("dialog").and_then(Value::as_str), Some("ConstantHookPicker"));
+    app.canvas_dialogs.active_dialog = ActiveDialog::None;
+
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.graph.goToSourceData", &json!({ "sheet_id": g1_id.as_str() }))?;
+    assert_eq!(app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("xy-cmd"));
+
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "col-cld", "title": "CLD Cols", "kind": "column", "cols": 3, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command(
+        "table.setCells",
+        json!({ "sheet_id": "col-cld", "edits": [
+        { "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 },
+        { "row": 0, "col": 1, "value": 5.0 }, { "row": 1, "col": 1, "value": 6.0 }, { "row": 2, "col": 1, "value": 7.0 },
+        { "row": 0, "col": 2, "value": 10.0 }, { "row": 1, "col": 2, "value": 11.0 }, { "row": 2, "col": 2, "value": 12.0 }
+    ] }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command("graph.create", json!({ "sheet_id": "g-cld", "data_sheet_id": "col-cld", "kind": "column", "title": "CLD Graph" }))
+        .map_err(|e| e.to_string())?;
+    app.execute_command("analysis.run", json!({ "source_sheet_id": "col-cld", "sheet_id": "res-cld", "kind": "one_way_anova" }))
+        .map_err(|e| e.to_string())?;
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(
+        &mut app,
+        "ui.graph.compactLetterDisplay",
+        &json!({ "sheet_id": "g-cld", "enabled": true }),
+    )?;
+    let _ =
+        curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.layout.bringToFront", &json!({ "sheet_id": "lay-cmd", "panel_index": 0 }))?;
+    let lay = app.document().layout_sheet(&SheetId::new("lay-cmd")).ok_or("missing lay-cmd")?;
+    assert!(
+        matches!(lay.spec.items.iter().rfind(|i| matches!(i, LayoutItem::LiveGraph { .. })), Some(LayoutItem::LiveGraph { graph_sheet_id, .. }) if graph_sheet_id.as_str() == g1_id)
+    );
+
+    // 4. Text formatting commands on Graph TextBox and Layout TextCallout.
+    for (cmd, params) in [
+        ("ui.text.toggleBold", json!({ "sheet_id": g1_id.as_str(), "annotation_index": 0 })),
+        ("ui.text.toggleItalic", json!({ "sheet_id": g1_id.as_str(), "annotation_index": 0 })),
+        ("ui.text.toggleUnderline", json!({ "sheet_id": g1_id.as_str(), "annotation_index": 0 })),
+        ("ui.text.setFont", json!({ "sheet_id": g1_id.as_str(), "annotation_index": 0, "font": "serif" })),
+        ("ui.text.setColor", json!({ "sheet_id": g1_id.as_str(), "annotation_index": 0, "color": "#DC2626" })),
+        ("ui.text.setAlign", json!({ "sheet_id": g1_id.as_str(), "annotation_index": 0, "align": "center" })),
+        ("ui.text.larger", json!({ "sheet_id": g1_id.as_str(), "annotation_index": 0 })),
+    ] {
+        let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, cmd, &params)?;
+    }
+    let gs = app.document().graph_sheet(&SheetId::new(&g1_id)).ok_or("missing g1")?;
+    let GraphAnnotation::TextBox { markdown, .. } = &gs.spec.annotations[0] else {
+        return Err("expected TextBox".into());
+    };
+    let (align, _font_pt, body_md) = parse_text_box_directives(markdown);
+    assert_eq!(align, TextBoxAlign::Center);
+    let rich = parse_markup(body_md);
+    assert!(rich.spans.iter().any(|s| s.weight == SpanWeight::Bold && s.slope == SpanSlope::Italic && s.underline));
+
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(
+        &mut app,
+        "ui.text.setSize",
+        &json!({ "sheet_id": "lay-cmd", "item_index": 1, "size_pt": 14.0 }),
+    )?;
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.text.smaller", &json!({ "sheet_id": "lay-cmd", "item_index": 1 }))?;
+    let lay_after = app.document().layout_sheet(&SheetId::new("lay-cmd")).ok_or("missing lay-cmd")?;
+    let LayoutItem::TextCallout { font_size_pt, .. } = &lay_after.spec.items[1] else {
+        return Err("expected TextCallout".into());
+    };
+    assert!((*font_size_pt - 12.0).abs() < 1e-6, "expected 14 - 2 = 12 pt, got {font_size_pt}");
+
+    // 5. Quick-Analysis shortcuts per table archetype.
+    let before_res = app.document().result_sheets.len();
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.analyze.quick", &json!({ "sheet_id": "xy-cmd" }))?;
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.analyze.quick", &json!({ "sheet_id": mv_id.as_str() }))?;
+    assert_eq!(app.document().result_sheets.len(), before_res + 2);
+    Ok(())
+}

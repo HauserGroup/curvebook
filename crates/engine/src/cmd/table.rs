@@ -2365,6 +2365,380 @@ pub(crate) fn exec_clear_cells(ctx: &mut Ctx<'_>, p: ClearCellsParams) -> Result
 }
 
 // ---------------------------------------------------------------------------
+// 11b. table.insertRows & table.insertColumn
+// ---------------------------------------------------------------------------
+
+/// Parameters for `table.insertRows`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InsertRowsParams {
+    /// Target data sheet identifier or title.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based row index at which blank rows are inserted (defaults to appending at the end).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_row: Option<usize>,
+    /// Number of blank rows to insert (`>= 1`, default `1`).
+    #[schemars(range(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+}
+
+/// Parameters for `table.insertColumn`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InsertColumnParams {
+    /// Target data sheet identifier or title.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based column index at which to insert (defaults to appending at the end).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_col: Option<usize>,
+    /// Optional header title for the inserted column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional role when inserting into a MultipleVariables table (`continuous`, `categorical`, `label`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+}
+
+fn grow_archetype_rows(ds: &mut DataSheet, new_rows: usize) -> Result<(), DocError> {
+    let cur_rows = ds.archetype.row_count();
+    if new_rows <= cur_rows {
+        return Ok(());
+    }
+    match &mut ds.archetype {
+        TableArchetype::Xy(t) => {
+            if !t.row_titles.is_empty() {
+                t.row_titles.resize_with(new_rows, String::new);
+            }
+            let x_subs = if matches!(t.x_mode, XColumnMode::GeneratedSequence { .. }) {
+                t.x_cells.first().map_or(0, Vec::len)
+            } else {
+                t.x_mode.subcolumn_count()
+            };
+            t.x_cells.resize_with(new_rows, || vec![Cell::empty(); x_subs]);
+            let y_subs = t.y_subcolumn_mode.subcolumn_count();
+            for col in &mut t.data_sets {
+                col.ensure_rows(new_rows, y_subs)?;
+            }
+        }
+        TableArchetype::Column(t) => {
+            if !t.row_titles.is_empty() {
+                t.row_titles.resize_with(new_rows, String::new);
+            }
+            let subs = t.subcolumn_mode.subcolumn_count();
+            for col in &mut t.data_sets {
+                col.ensure_rows(new_rows, subs)?;
+            }
+        }
+        TableArchetype::Grouped(t) => {
+            if !t.row_titles.is_empty() {
+                t.row_titles.resize_with(new_rows, String::new);
+            }
+            if let Some(spacing) = &mut t.row_numeric_spacing {
+                spacing.resize_with(new_rows, || None);
+            }
+            let subs = t.subcolumn_mode.subcolumn_count();
+            for col in &mut t.data_sets {
+                col.ensure_rows(new_rows, subs)?;
+            }
+        }
+        TableArchetype::Contingency(t) => {
+            if !t.row_titles.is_empty() {
+                t.row_titles.resize_with(new_rows, String::new);
+            }
+            for col in &mut t.data_sets {
+                col.ensure_rows(new_rows, 1)?;
+            }
+        }
+        TableArchetype::Survival(t) => {
+            t.times.resize_with(new_rows, Cell::empty);
+            if !t.row_titles.is_empty() {
+                t.row_titles.resize_with(new_rows, String::new);
+            }
+            for cohort in &mut t.cohorts {
+                cohort.ensure_rows(new_rows, 1)?;
+            }
+        }
+        TableArchetype::PartsOfWhole(t) => {
+            if !t.slice_labels.is_empty() {
+                t.slice_labels.resize_with(new_rows, String::new);
+            }
+            for col in &mut t.data_sets {
+                col.ensure_rows(new_rows, 1)?;
+            }
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            if !mv.row_titles.is_empty() {
+                mv.row_titles.resize_with(new_rows, String::new);
+            }
+            for var in &mut mv.variables {
+                var.cells.resize_with(new_rows, Cell::empty);
+            }
+        }
+        TableArchetype::Nested(t) => {
+            if !t.row_titles.is_empty() {
+                t.row_titles.resize_with(new_rows, String::new);
+            }
+            for grp in &mut t.groups {
+                let units = grp.biological_unit_count();
+                grp.cells.resize_with(new_rows, || vec![Cell::empty(); units]);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn per_row_slot_stride(arch: &TableArchetype) -> usize {
+    match arch {
+        TableArchetype::Xy(t) => {
+            let x_w = t.x_cells.first().map_or(0, Vec::len);
+            x_w.saturating_add(t.data_sets.len().saturating_mul(t.y_subcolumn_mode.subcolumn_count()))
+        }
+        TableArchetype::Column(t) => t.data_sets.len().saturating_mul(t.subcolumn_mode.subcolumn_count()),
+        TableArchetype::Grouped(t) => t.data_sets.len().saturating_mul(t.subcolumn_mode.subcolumn_count()),
+        TableArchetype::Contingency(t) => t.data_sets.len(),
+        TableArchetype::Survival(t) => t.cohorts.len().saturating_add(1),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.len(),
+        TableArchetype::MultipleVariables(mv) => mv.variables.len(),
+        TableArchetype::Nested(t) => t.groups.iter().map(curvebook_doc::NestedGroupColumn::biological_unit_count).sum(),
+    }
+}
+
+pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result<CommandOutcome, EngineError> {
+    let count = p.count.unwrap_or(1);
+    if count == 0 {
+        return Err(bad_input("`count` must be >= 1").with_details(json!({ "pointer": "/count" })));
+    }
+    let raw_id = p.sheet_id.clone();
+    let at_row_opt = p.at_row;
+    let (id, (start_row, new_rows), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+        let info_snapshot = doc.info_sheets.first().cloned();
+        let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
+        let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
+        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+        let existing_rows = ds.archetype.row_count();
+        let start_row = at_row_opt.unwrap_or(existing_rows);
+        if start_row > existing_rows {
+            return Err(bad_input(format!("`at_row` ({start_row}) exceeds table row count ({existing_rows})"))
+                .with_remediation("Supply `at_row <= row_count` or omit `at_row` to append rows at the end.")
+                .with_details(json!({ "pointer": "/at_row" })));
+        }
+        if start_row < existing_rows && ds.linked_regions.iter().any(|r| r.target_range.start.row < start_row && start_row <= r.target_range.end.row)
+        {
+            return Err(bad_input("cannot insert rows inside the middle of a live linked range")
+                .with_remediation("Insert rows before or after the linked range, or unlink the range first."));
+        }
+        let new_rows =
+            existing_rows.checked_add(count).ok_or_else(|| bad_input("row count overflow").with_details(json!({ "pointer": "/count" })))?;
+        validate_rows(new_rows)?;
+        let added_slots = count.checked_mul(per_row_slot_stride(&ds.archetype)).unwrap_or(MAX_PROJECT_CELLS + 1);
+        let next_sheet_slots = cur_slots.saturating_add(added_slots);
+        if next_sheet_slots > MAX_SHEET_CELLS {
+            return Err(DocError::TooManyCells { count: next_sheet_slots, max: MAX_SHEET_CELLS }.into());
+        }
+        validate_project_cells(other_cells, next_sheet_slots)?;
+
+        grow_archetype_rows(ds, new_rows)?;
+        if start_row < existing_rows {
+            ds.shift_rows_down(start_row, count, existing_rows);
+        }
+        if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) {
+            evaluate_data_sheet_calculated_variables(ds, info_snapshot.as_ref())?;
+        }
+        if start_row < existing_rows {
+            shift_point_overrides_on_insert_rows(doc, id, start_row, count);
+        }
+        Ok((start_row, new_rows))
+    })?;
+    Ok(recalc.outcome(
+        "table.insertRows",
+        "inserted rows",
+        json!({
+            "sheet_id": id.as_str(),
+            "at_row": start_row,
+            "rows_inserted": count,
+            "row_count": new_rows,
+        }),
+    ))
+}
+
+pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Result<CommandOutcome, EngineError> {
+    let raw_id = p.sheet_id.clone();
+    let at_col_opt = p.at_col;
+    let requested_title = p.title.clone();
+    let requested_role = match p.role.as_deref() {
+        Some(raw) => {
+            let parsed = parse_variable_role(raw)?;
+            if parsed == VariableRole::Calculated {
+                return Err(bad_input("cannot assign role `Calculated` directly on `table.insertColumn`; use `table.setCalculatedVariable`")
+                    .with_remediation("Choose `continuous`, `categorical`, or `label`, or use `table.setCalculatedVariable`.")
+                    .with_details(json!({ "pointer": "/role" })));
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+    if let Some(ref title) = requested_title {
+        validate_title(title)?;
+    }
+
+    let (id, (insert_idx, resolved_title, new_col_count), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+        let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
+        let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
+        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+        let existing_cols = ds.archetype.column_count();
+        let insert_idx = at_col_opt.unwrap_or(existing_cols);
+        if insert_idx > existing_cols {
+            return Err(bad_input(format!("`at_col` ({insert_idx}) exceeds column count ({existing_cols})"))
+                .with_remediation("Supply `at_col <= column_count` or omit `at_col` to append at the end.")
+                .with_details(json!({ "pointer": "/at_col" })));
+        }
+        if requested_role.is_some() && !matches!(ds.archetype, TableArchetype::MultipleVariables(_)) {
+            return Err(bad_input("`role` is only supported on MultipleVariables tables")
+                .with_remediation("Omit `role` or target a MultipleVariables data sheet.")
+                .with_details(json!({ "pointer": "/role" })));
+        }
+        if insert_idx < existing_cols
+            && ds.linked_regions.iter().any(|r| r.target_range.start.col < insert_idx && insert_idx <= r.target_range.end.col)
+        {
+            return Err(bad_input("cannot insert a column inside the middle of a live linked range")
+                .with_remediation("Insert the column before or after the linked range, or unlink it first."));
+        }
+        let next_cols = existing_cols.saturating_add(1);
+        curvebook_doc::validate_data_sets(next_cols)?;
+
+        let row_count = ds.archetype.row_count();
+        let added_slots = match &ds.archetype {
+            TableArchetype::Xy(t) => row_count.saturating_mul(t.y_subcolumn_mode.subcolumn_count()),
+            TableArchetype::Column(t) => row_count.saturating_mul(t.subcolumn_mode.subcolumn_count()),
+            TableArchetype::Grouped(t) => row_count.saturating_mul(t.subcolumn_mode.subcolumn_count()),
+            TableArchetype::Nested(t) => {
+                row_count.saturating_mul(t.groups.first().map_or(2, curvebook_doc::NestedGroupColumn::biological_unit_count))
+            }
+            TableArchetype::Contingency(_) | TableArchetype::Survival(_) | TableArchetype::PartsOfWhole(_) | TableArchetype::MultipleVariables(_) => {
+                row_count
+            }
+        };
+        let next_sheet_slots = cur_slots.saturating_add(added_slots);
+        if next_sheet_slots > MAX_SHEET_CELLS {
+            return Err(DocError::TooManyCells { count: next_sheet_slots, max: MAX_SHEET_CELLS }.into());
+        }
+        validate_project_cells(other_cells, next_sheet_slots)?;
+
+        let default_label = if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) {
+            format!("Variable {}", default_column_label(existing_cols))
+        } else {
+            default_column_label(existing_cols)
+        };
+        let title = requested_title.unwrap_or(default_label);
+        validate_title(&title)?;
+
+        match &mut ds.archetype {
+            TableArchetype::Xy(t) => {
+                let col = DataSetColumn::new(title.clone(), row_count, t.y_subcolumn_mode.subcolumn_count())?;
+                t.data_sets.insert(insert_idx, col);
+            }
+            TableArchetype::Column(t) => {
+                let col = DataSetColumn::new(title.clone(), row_count, t.subcolumn_mode.subcolumn_count())?;
+                t.data_sets.insert(insert_idx, col);
+            }
+            TableArchetype::Grouped(t) => {
+                let col = DataSetColumn::new(title.clone(), row_count, t.subcolumn_mode.subcolumn_count())?;
+                t.data_sets.insert(insert_idx, col);
+            }
+            TableArchetype::Contingency(t) => {
+                let col = DataSetColumn::new(title.clone(), row_count, 1)?;
+                t.data_sets.insert(insert_idx, col);
+            }
+            TableArchetype::PartsOfWhole(t) => {
+                let col = DataSetColumn::new(title.clone(), row_count, 1)?;
+                t.data_sets.insert(insert_idx, col);
+            }
+            TableArchetype::Survival(t) => {
+                let col = DataSetColumn::new(title.clone(), row_count, 1)?;
+                t.cohorts.insert(insert_idx, col);
+            }
+            TableArchetype::MultipleVariables(mv) => {
+                let mut col = VariableColumn::new(title.clone(), row_count)?;
+                if let Some(role) = requested_role {
+                    col.role = role;
+                }
+                mv.variables.insert(insert_idx, col);
+            }
+            TableArchetype::Nested(t) => {
+                let units = t.groups.first().map_or(2, curvebook_doc::NestedGroupColumn::biological_unit_count);
+                let grp = curvebook_doc::NestedGroupColumn::new(title.clone(), units, row_count)?;
+                t.groups.insert(insert_idx, grp);
+            }
+        }
+
+        if insert_idx < existing_cols {
+            for note in &mut ds.exclusion_notes {
+                if note.coord.col >= insert_idx {
+                    note.coord.col = note.coord.col.saturating_add(1);
+                }
+            }
+            for origin in &mut ds.plate_well_origins {
+                if origin.coord.col >= insert_idx {
+                    origin.coord.col = origin.coord.col.saturating_add(1);
+                }
+            }
+            for region in &mut ds.linked_regions {
+                if region.target_range.start.col >= insert_idx {
+                    region.target_range.start.col = region.target_range.start.col.saturating_add(1);
+                }
+                if region.target_range.end.col >= insert_idx {
+                    region.target_range.end.col = region.target_range.end.col.saturating_add(1);
+                }
+                if region.spec.placement.anchor.col >= insert_idx {
+                    region.spec.placement.anchor.col = region.spec.placement.anchor.col.saturating_add(1);
+                }
+                if let Some(coords) = &mut region.owned_cells {
+                    for coord in coords {
+                        if coord.col >= insert_idx {
+                            coord.col = coord.col.saturating_add(1);
+                        }
+                    }
+                }
+            }
+            for g in &mut doc.graph_sheets {
+                for s in &mut g.spec.series {
+                    if s.source_sheet_id == *id && s.data_set_index >= insert_idx {
+                        s.data_set_index = s.data_set_index.saturating_add(1);
+                    }
+                }
+            }
+        } else {
+            let updated_ds = ds.clone();
+            let default_spec = GraphSpec::default_for_data_sheet(&updated_ds);
+            for g in &mut doc.graph_sheets {
+                if g.spec.primary_source_sheet_id == *id
+                    && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
+                    && g.spec.series.len() == existing_cols
+                    && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
+                    && let Some(new_series) = default_spec.series.get(existing_cols..next_cols)
+                {
+                    g.spec.series.extend(new_series.iter().cloned());
+                }
+            }
+        }
+        Ok((insert_idx, title, next_cols))
+    })?;
+    Ok(recalc.outcome(
+        "table.insertColumn",
+        "inserted column",
+        json!({
+            "sheet_id": id.as_str(),
+            "at_col": insert_idx,
+            "title": resolved_title,
+            "column_count": new_col_count,
+        }),
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // 12. table.paste
 // ---------------------------------------------------------------------------
 

@@ -220,6 +220,8 @@ impl HybridCoexistenceArbiter {
             HybridModalSurface::EguiPreferences
         } else if views.app_modals.find_replace_open {
             HybridModalSurface::EguiFindReplace
+        } else if views.app_modals.shell_action.is_some() {
+            HybridModalSurface::EguiAppModal
         } else if app.grid.variables_dialog.open {
             HybridModalSurface::EguiManageVariables
         } else if app.grid.import.open {

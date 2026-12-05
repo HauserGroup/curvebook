@@ -205,6 +205,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
     match id {
         "app.about" => ("menu.help", "Help/About"),
         "app.cite" => ("menu.help", "Help/Cite CurveBook"),
+        "app.manual" => ("menu.help", "Help/User Manual"),
         "app.feedback" => ("menu.help", "Help/Send Feedback"),
         "ui.navigator.toggle" => ("menu.view", "View/Project Navigator"),
         "ui.inspector.toggle" => ("menu.view", "View/Inspector"),
@@ -278,6 +279,30 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.embeddedTable.format.open" => ("menu.change", "Change/Format Embedded Table"),
         "ui.image.format.open" => ("menu.change", "Change/Format Image"),
         "ui.clipboard.copyForSlides" => ("menu.edit", "Edit/Copy for Slides & Documents"),
+        "ui.table.clear" => ("menu.edit", "Edit/Clear"),
+        "ui.sheet.rename.open" => ("menu.edit", "Edit/Rename Sheet"),
+        "ui.sheet.reorder.open" => ("menu.edit", "Edit/Reorder Sheets"),
+        "ui.table.insertColumnOrRows.open" => ("menu.insert", "Insert/Insert Column or Rows"),
+        "ui.graph.linkConstant.open" => ("menu.insert", "Insert/Insert Object/Link Constant"),
+        "ui.graph.compactLetterDisplay" => ("menu.insert", "Insert/Compact Letter Display"),
+        "ui.table.decimalFormat.open" => ("menu.change", "Change/Decimal Format"),
+        "ui.table.recodeLevels.open" => ("menu.change", "Change/Recode Levels"),
+        "ui.info.removeConstant" => ("menu.change", "Change/Remove Constant"),
+        "ui.graph.goToSourceData" => ("menu.change", "Change/Go to Source Data"),
+        "ui.layout.bringToFront" => ("menu.arrange", "Arrange/Order/Bring to Front"),
+        "ui.layout.bringForward" => ("menu.arrange", "Arrange/Order/Bring Forward"),
+        "ui.layout.sendBackward" => ("menu.arrange", "Arrange/Order/Send Backward"),
+        "ui.layout.sendToBack" => ("menu.arrange", "Arrange/Order/Send to Back"),
+        "ui.analyze.quick" => ("menu.analyze", "Analyze/Quick Analysis"),
+        "ui.text.setFont"
+        | "ui.text.setSize"
+        | "ui.text.larger"
+        | "ui.text.smaller"
+        | "ui.text.toggleBold"
+        | "ui.text.toggleItalic"
+        | "ui.text.toggleUnderline"
+        | "ui.text.setColor"
+        | "ui.text.setAlign" => ("menu.change", "Change/Format Text"),
         _ => ("menu.view", "UI"),
     }
 }
@@ -293,23 +318,34 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             });
             active_analyzable || !doc.data_sheets.is_empty()
         }
-        "ui.formatPoints.open"
-        | "ui.changeGraphType.open"
+        "ui.formatPoints.open" => {
+            if doc.graph_sheets.is_empty() {
+                false
+            } else if let Some(ds) = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+                doc.graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == ds.id || g.spec.series.iter().any(|s| s.source_sheet_id == ds.id))
+            } else {
+                true
+            }
+        }
+        "ui.changeGraphType.open"
         | "ui.inspector.open"
         | "ui.inspector.openAxes"
         | "ui.graph.insertModelEquation"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
         | "ui.applyStyleFrom.open" => !doc.graph_sheets.is_empty(),
+        "ui.graph.goToSourceData" => !doc.graph_sheets.is_empty() && (!doc.data_sheets.is_empty() || !doc.result_sheets.is_empty()),
+        "ui.graph.compactLetterDisplay" => doc.graph_sheets.iter().any(|g| {
+            matches!(g.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::MultipleVariables)
+        }),
+        "ui.graph.linkConstant.open" => !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty(),
         "ui.family.selectInNavigator" => doc.total_sheet_count() > 0,
-        "ui.family.goToSource" => doc
-            .active_sheet_id
-            .as_ref()
-            .is_some_and(|id| crate::control_io::ui_commands::resolve_source_sheet_for(doc, id).is_some()),
-        "ui.family.goToDownstream" => doc
-            .active_sheet_id
-            .as_ref()
-            .is_some_and(|id| !crate::control_io::ui_commands::collect_downstream_sheets_in_nav_order(doc, id).is_empty()),
+        "ui.family.goToSource" => {
+            doc.active_sheet_id.as_ref().is_some_and(|id| crate::control_io::ui_commands::resolve_source_sheet_for(doc, id).is_some())
+        }
+        "ui.family.goToDownstream" => {
+            doc.active_sheet_id.as_ref().is_some_and(|id| !crate::control_io::ui_commands::collect_downstream_sheets_in_nav_order(doc, id).is_empty())
+        }
         "ui.editParams.open"
         | "ui.result.copyMethodsReport"
         | "ui.result.applyRemediation"
@@ -334,7 +370,44 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.export.allTablesCsv" => !doc.data_sheets.is_empty(),
         "ui.sheet.find" => !doc.data_sheets.is_empty() || !doc.result_sheets.is_empty(),
         "ui.zoom.in" | "ui.zoom.out" | "ui.zoom.fitSheet" => doc.total_sheet_count() > 0,
-        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => !doc.layout_sheets.is_empty(),
+        "ui.layout.composer.open"
+        | "ui.layout.equalizeScaling.open"
+        | "ui.layout.bringToFront"
+        | "ui.layout.bringForward"
+        | "ui.layout.sendBackward"
+        | "ui.layout.sendToBack" => !doc.layout_sheets.is_empty(),
+        "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
+            doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen)
+        }
+        "ui.table.decimalFormat.open" => doc.active_sheet_id.as_ref().is_some_and(|id| {
+            doc.data_sheet(id).is_some_and(|ds| !ds.frozen && !matches!(ds.archetype, curvebook_doc::TableArchetype::Nested(_)))
+                || doc.result_sheet(id).is_some_and(|rs| !rs.is_imported())
+        }),
+        "ui.table.recodeLevels.open" => {
+            doc.data_sheets.iter().any(|ds| !ds.frozen && matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)))
+        }
+        "ui.sheet.rename.open" => doc.active_sheet_id.is_some(),
+        "ui.sheet.reorder.open" => {
+            doc.data_sheets.len() >= 2
+                || doc.info_sheets.len() >= 2
+                || doc.result_sheets.len() >= 2
+                || doc.graph_sheets.len() >= 2
+                || doc.layout_sheets.len() >= 2
+        }
+        "ui.info.removeConstant" => doc.active_sheet_id.as_ref().and_then(|id| doc.info_sheet(id)).is_some_and(|info| !info.constants.is_empty()),
+        "ui.analyze.quick" => ui_command_enabled_for_doc(doc, "ui.analyze.open"),
+        "ui.text.setFont"
+        | "ui.text.setSize"
+        | "ui.text.larger"
+        | "ui.text.smaller"
+        | "ui.text.toggleBold"
+        | "ui.text.toggleItalic"
+        | "ui.text.toggleUnderline"
+        | "ui.text.setColor"
+        | "ui.text.setAlign" => {
+            doc.graph_sheets.iter().any(|g| g.spec.annotations.iter().any(|a| matches!(a, curvebook_doc::GraphAnnotation::TextBox { .. })))
+                || doc.layout_sheets.iter().any(|l| l.spec.items.iter().any(|it| matches!(it, curvebook_doc::LayoutItem::TextCallout { .. })))
+        }
         "ui.embeddedTable.format.open" => {
             doc.graph_sheets
                 .iter()
@@ -353,7 +426,18 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
 }
 
 fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
-    ui_command_enabled_for_doc(app.document(), id)
+    match id {
+        "ui.text.setFont"
+        | "ui.text.setSize"
+        | "ui.text.larger"
+        | "ui.text.smaller"
+        | "ui.text.toggleBold"
+        | "ui.text.toggleItalic"
+        | "ui.text.toggleUnderline"
+        | "ui.text.setColor"
+        | "ui.text.setAlign" => crate::control_io::ui_commands::has_selected_text_annotation(app),
+        _ => ui_command_enabled_for_doc(app.document(), id),
+    }
 }
 
 fn sort_rows_disabled_reason_tr(doc: &curvebook_doc::ProjectDocument, locale: &str) -> &'static str {
@@ -415,16 +499,38 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         }
         "sheet.delete" => i18n::tr(loc, "tooltip.disabled.need_sheet"),
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => sort_rows_disabled_reason_tr(doc, loc),
-        "ui.analyze.open" => i18n::tr(loc, "nav.disabled_need_data"),
-        "ui.formatPoints.open"
-        | "ui.changeGraphType.open"
+        "ui.analyze.open" | "ui.analyze.quick" => i18n::tr(loc, "nav.disabled_need_data"),
+        "ui.formatPoints.open" => {
+            if doc.graph_sheets.is_empty() {
+                i18n::tr(loc, "tooltip.disabled.need_graph")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_linked_graph_for_table")
+            }
+        }
+        "ui.changeGraphType.open"
         | "ui.inspector.open"
         | "ui.inspector.openAxes"
         | "ui.graph.insertModelEquation"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
+        | "ui.graph.goToSourceData"
+        | "ui.graph.compactLetterDisplay"
         | "ui.applyStyleFrom.open" => i18n::tr(loc, "tooltip.disabled.need_graph"),
-        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => i18n::tr(loc, "tooltip.disabled.need_layout"),
+        "ui.layout.composer.open"
+        | "ui.layout.equalizeScaling.open"
+        | "ui.layout.bringToFront"
+        | "ui.layout.bringForward"
+        | "ui.layout.sendBackward"
+        | "ui.layout.sendToBack" => i18n::tr(loc, "tooltip.disabled.need_layout"),
+        "ui.text.setFont"
+        | "ui.text.setSize"
+        | "ui.text.larger"
+        | "ui.text.smaller"
+        | "ui.text.toggleBold"
+        | "ui.text.toggleItalic"
+        | "ui.text.toggleUnderline"
+        | "ui.text.setColor"
+        | "ui.text.setAlign" => i18n::tr(loc, "tooltip.disabled.need_text_selection"),
         "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" | "ui.clipboard.copyForSlides" => {
             i18n::tr(loc, "nav.disabled_need_graph_or_layout")
         }
@@ -542,7 +648,7 @@ mod tests {
                 assert!(seen.insert(item.command_id), "duplicate menu command {}", item.command_id);
             }
         }
-        assert!(seen.len() >= 60 && seen.len() <= 120, "expected curated menu size, got {}", seen.len());
+        assert!(seen.len() >= 60 && seen.len() <= 135, "expected curated menu size, got {}", seen.len());
         Ok(())
     }
 

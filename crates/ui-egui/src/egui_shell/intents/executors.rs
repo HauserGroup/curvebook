@@ -670,6 +670,7 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
         | UiIntent::ResolveUnsavedChanges { .. }
         | UiIntent::OpenFindReplace { .. }
         | UiIntent::CloseFindReplace
+        | UiIntent::CloseShellActionModal
         | UiIntent::ExecuteFindReplace { .. }
         | UiIntent::CopyImportWarnings
         | UiIntent::UpdateCsvExportOptions(_) => apply_wave4_app_modal_intent(app, intent),
@@ -1485,6 +1486,9 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.egui_views.app_modals.find_replace_open = false;
             app.egui_views.app_modals.find_replace.match_count = 0;
             app.egui_views.app_modals.find_replace.status_message = None;
+        }
+        UiIntent::CloseShellActionModal => {
+            app.egui_views.app_modals.shell_action = None;
         }
         UiIntent::ExecuteFindReplace { replace_all, find_query, replace_with, match_case, match_entire_cell } => {
             return apply_find_replace_on_active_sheet(app, replace_all, &find_query, &replace_with, match_case, match_entire_cell);

@@ -1579,6 +1579,7 @@ impl UiApp {
         let shell_modal = self.egui_views.app_modals.unsaved_changes_open
             || self.egui_views.app_modals.preferences_open
             || self.egui_views.app_modals.find_replace_open
+            || self.egui_views.app_modals.shell_action.is_some()
             || self.egui_views.transform_modals.open_kind.is_some()
             || self.egui_views.leading_dock.delete_confirm.is_some()
             || self.egui_views.progress_modal.is_some();
@@ -2642,7 +2643,7 @@ mod tests {
 
     #[test]
     fn ui_commands_table_covers_parity_surface() {
-        assert_eq!(UI_COMMANDS.len(), 75);
+        assert_eq!(UI_COMMANDS.len(), 100);
         for required in [
             "ui.project.openExample",
             "ui.import.data.open",
@@ -2690,6 +2691,31 @@ mod tests {
             "app.about",
             "app.cite",
             "app.feedback",
+            "app.manual",
+            "ui.table.clear",
+            "ui.sheet.reorder.open",
+            "ui.sheet.rename.open",
+            "ui.table.decimalFormat.open",
+            "ui.table.recodeLevels.open",
+            "ui.info.removeConstant",
+            "ui.graph.compactLetterDisplay",
+            "ui.layout.bringToFront",
+            "ui.layout.bringForward",
+            "ui.layout.sendBackward",
+            "ui.layout.sendToBack",
+            "ui.table.insertColumnOrRows.open",
+            "ui.graph.goToSourceData",
+            "ui.graph.linkConstant.open",
+            "ui.text.setFont",
+            "ui.text.setSize",
+            "ui.text.larger",
+            "ui.text.smaller",
+            "ui.text.toggleBold",
+            "ui.text.toggleItalic",
+            "ui.text.toggleUnderline",
+            "ui.text.setColor",
+            "ui.text.setAlign",
+            "ui.analyze.quick",
         ] {
             assert!(UI_COMMANDS.iter().any(|spec| spec.id == required), "missing UI command {required}");
         }

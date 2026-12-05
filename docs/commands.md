@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 124
+Registered commands: 126
 
 ## Project & Files (`project`)
 
@@ -384,6 +384,22 @@ Registered commands: 124
 - **Summary:** Import one or more worksheets (or list available sheets) from an .xlsx workbook file, base64, or byte array.
 - **Beginner note:** Open or merge worksheets from a spreadsheet workbook (.xlsx) into the project.
 - **Parameters:** `archetype` (string|null), `bytes` (array|null), `bytes_base64` (string|null), `cell_range` (string|null), `extract_preamble_info` (boolean|null), `fill_merged_cells` (boolean|null), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `include_hidden` (boolean|null), `list_sheets` (boolean|null), `merge` (boolean|null), `merged_at` (string|null), `path` (string|null), `row_match` (any), `sheet_indices` (array|null), `sheets` (array|null), `skip_rows` (integer|null), `split_by_column` (integer|null), `subcolumn_mode` (any), `title` (string|null)
+
+### `table.insertColumn` — Insert Column
+
+- **Effects:** `MUTATES_DOCUMENT`
+- **Menu:** `Insert/Insert Column or Rows…`
+- **Summary:** Insert a new empty data set, cohort, group, or variable column into a data table.
+- **Beginner note:** Add a new column at a chosen position or at the end of a data table.
+- **Parameters:** `at_col` (integer|null), `role` (string|null), `sheet_id*` (string), `title` (string|null)
+
+### `table.insertRows` — Insert Rows
+
+- **Effects:** `MUTATES_DOCUMENT`
+- **Menu:** `Insert/Insert Column or Rows…`
+- **Summary:** Insert one or more blank rows at a specified row index or append at the end of a data table.
+- **Beginner note:** Insert empty rows into any structured or multiple-variables data table.
+- **Parameters:** `at_row` (integer|null), `count` (integer|null), `sheet_id*` (string)
 
 ### `table.paste` — Paste Special…
 

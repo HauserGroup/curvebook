@@ -336,6 +336,7 @@ fn is_pure_engine_batch_step(cmd_id: &str) -> bool {
             "app.about"
                 | "app.cite"
                 | "app.feedback"
+                | "app.manual"
                 | "file.print"
                 | "app.quit"
                 | "ping"
