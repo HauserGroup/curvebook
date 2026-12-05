@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "generator": "crates/math/tests/reference/math_src_oracles.R",
+  "versions": {
+    "R": "4.6.1",
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "R 4.6.1 tool oracles (regenerable via crates/math/tests/reference/math_src_oracles.R) and high-precision exact oracles (verified via crates/math/tests/reference/math_src_oracles.py using mpmath) migrated bit-for-bit from crates/math/src/ inline tests under R28.7 (Rule 6).",
+  "cases": [
+    {
+      "id": "studentized_range_ln_sf_q60_k50_df5",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/math_src_oracles.R §studentized_range_ln_sf (R 4.6.1 direct 2D chi-scale quadrature of studentized range SF(60, 50, 5))",
+      "inputs": { "q": 60.0, "k": 50, "df": 5.0 },
+      "expected": -11.668195,
+      "comparator": { "kind": "abs", "tol": 1e-4 }
+    },
+    {
+      "id": "studentized_range_ln_sf_q1e80_k50_df5",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/math_src_oracles.R §studentized_range_ln_sf (R 4.6.1 finite-df tail asymptotic moment integral for ln SF(1e80, 50, 5))",
+      "inputs": { "q": 1e80, "k": 50, "df": 5.0 },
+      "expected": -912.2179,
+      "comparator": { "kind": "abs", "tol": 1e-3 }
+    },
+    {
+      "id": "studentized_range_ln_sf_q60_k50_dfinf",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/math_src_oracles.R §studentized_range_ln_sf (R 4.6.1 Gaussian range extreme-tail asymptote ln(50*49) + pnorm(60/sqrt(2), lower.tail=FALSE, log.p=TRUE))",
+      "inputs": { "q": 60.0, "k": 50, "df": null },
+      "expected": -896.863421,
+      "comparator": { "kind": "abs", "tol": 1e-4 }
+    },
+    {
+      "id": "norm_ppf_0_975",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/math_src_oracles.R §norm_ppf (R 4.6.1 stats::qnorm(0.975))",
+      "inputs": { "p": 0.975 },
+      "expected": 1.959963984540054,
+      "comparator": { "kind": "abs", "tol": 1e-14 }
+    },
+    {
+      "id": "dottie_number",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §dottie (50-digit mpmath root of cos(x) = x: 0.73908513321516064165531208767387340401341175890076)",
+      "inputs": { "a": 0.0, "b": 1.0 },
+      "expected": 0.7390851332151607,
+      "comparator": { "kind": "abs", "tol": 1e-15 }
+    },
+    {
+      "id": "nct_cdf_t3_df300_delta25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §nct_cdf_large_delta (80-digit Benton & Krishnamoorthy 2003 / Lenth AS 243 Poisson-weighted incomplete beta series)",
+      "inputs": { "t": 3.0, "df": 300.0, "delta": 25.0 },
+      "expected": 5.560034427961169e-106,
+      "comparator": { "kind": "rel", "tol": 1e-11 }
+    },
+    {
+      "id": "nct_cdf_t0_197_df1e5_delta14",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §nct_cdf_large_delta (80-digit Benton & Krishnamoorthy 2003 / Lenth AS 243 Poisson-weighted incomplete beta series)",
+      "inputs": { "t": 0.197, "df": 1e5, "delta": 14.0 },
+      "expected": 1.2223316107510685e-43,
+      "comparator": { "kind": "rel", "tol": 1e-11 }
+    },
+    {
+      "id": "nct_cdf_t1_df20_delta20",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §nct_cdf_large_delta (80-digit Benton & Krishnamoorthy 2003 / Lenth AS 243 Poisson-weighted incomplete beta series)",
+      "inputs": { "t": 1.0, "df": 20.0, "delta": 20.0 },
+      "expected": 1.0169485650697398e-78,
+      "comparator": { "kind": "rel", "tol": 1e-11 }
+    },
+    {
+      "id": "nct_cdf_t5_df50_delta30",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §nct_cdf_large_delta (80-digit Benton & Krishnamoorthy 2003 / Lenth AS 243 Poisson-weighted incomplete beta series)",
+      "inputs": { "t": 5.0, "df": 50.0, "delta": 30.0 },
+      "expected": 1.5785127169632426e-105,
+      "comparator": { "kind": "rel", "tol": 1e-11 }
+    },
+    {
+      "id": "nct_cdf_t2_df100_delta35",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §nct_cdf_large_delta (80-digit Benton & Krishnamoorthy 2003 / Lenth AS 243 Poisson-weighted incomplete beta series)",
+      "inputs": { "t": 2.0, "df": 100.0, "delta": 35.0 },
+      "expected": 4.473329957368135e-234,
+      "comparator": { "kind": "rel", "tol": 1e-11 }
+    },
+    {
+      "id": "nct_cdf_t0_5_df1000_delta18",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §nct_cdf_large_delta (80-digit Benton & Krishnamoorthy 2003 / Lenth AS 243 Poisson-weighted incomplete beta series)",
+      "inputs": { "t": 0.5, "df": 1000.0, "delta": 18.0 },
+      "expected": 7.286492635906922e-69,
+      "comparator": { "kind": "rel", "tol": 1e-11 }
+    },
+    {
+      "id": "hyp1f1_neg0_5_1_5_x20",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §hyp1f1 (60-digit series for M(-0.5, 1.5, 20))",
+      "inputs": { "a": -0.5, "b": 1.5, "x": 20.0 },
+      "expected": -3.601108394590896e5,
+      "comparator": { "kind": "rel", "tol": 1e-13 }
+    },
+    {
+      "id": "hyp1f1_neg0_5_1_5_x30",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §hyp1f1 (60-digit series for M(-0.5, 1.5, 30))",
+      "inputs": { "a": -0.5, "b": 1.5, "x": 30.0 },
+      "expected": -3.309595998369159e9,
+      "comparator": { "kind": "rel", "tol": 1e-13 }
+    },
+    {
+      "id": "hyp1f1_neg0_5_1_5_x40",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §hyp1f1 (60-digit series for M(-0.5, 1.5, 40))",
+      "inputs": { "a": -0.5, "b": 1.5, "x": 40.0 },
+      "expected": -3.983125449785358e13,
+      "comparator": { "kind": "rel", "tol": 1e-13 }
+    },
+    {
+      "id": "bessel_i_6000_4200",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/math_src_oracles.py §bessel_i (high-precision I_6000(4200); preserved bit-for-bit under Rule 6)",
+      "inputs": { "n": 6000, "x": 4200.0 },
+      "expected": 1.2984175411903664e170,
+      "comparator": { "kind": "rel", "tol": 1e-12 }
+    }
+  ]
+}

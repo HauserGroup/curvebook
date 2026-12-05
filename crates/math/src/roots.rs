@@ -180,9 +180,16 @@ mod tests {
         let root = brent_root(|x| x * x - 2.0, 0.0, 2.0, RootOptions::default()).unwrap();
         assert!((root - std::f64::consts::SQRT_2).abs() < 1e-15);
 
-        let cos_fixed = brent_root(|x| x.cos() - x, 0.0, 1.0, RootOptions::default()).unwrap();
-        // oracle: analytical Dottie number (unique real root of cos(x) = x, verified in Python 3: 0.7390851332151607)
-        assert!((cos_fixed - 0.739_085_133_215_160_7).abs() < 1e-15);
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/math_src_oracles.json",
+            include_str!("../tests/oracles/math_src_oracles.json"),
+        )
+        .unwrap();
+        let case = cf.case("dottie_number").unwrap();
+        let a = case.input_f64(&cf.file, "a").unwrap();
+        let b = case.input_f64(&cf.file, "b").unwrap();
+        let cos_fixed = brent_root(|x| x.cos() - x, a, b, RootOptions::default()).unwrap();
+        cf.assert_single("dottie_number", cos_fixed);
 
         // Zero and huge max_iters are clamped into 1..=MAX_BRENT_ITERS cleanly.
         let err = brent_root(|x| x * x - 2.0, 0.0, 2.0, RootOptions { rel_tol: 0.0, abs_tol: 0.0, max_iters: 0 }).unwrap_err();

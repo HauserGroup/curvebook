@@ -1417,32 +1417,37 @@ mod tests {
         assert!((sf_w24 - asymp_w24).abs() <= 1e-11 * asymp_w24, "w=24: {sf_w24:.15e} vs {asymp_w24:.15e}");
     }
 
+    fn input_df_or_inf(case: &curvebook_testkit::oracle::Case, file: &str) -> f64 {
+        let val = case.input_value(file, "df").unwrap();
+        if val.is_null() { f64::INFINITY } else { case.input_f64(file, "df").unwrap() }
+    }
+
     #[test]
     fn hsd_critical_values_match_harter_and_copenhaver_holland_tables() {
-        // Harter (1960) / NIST / Copenhaver & Holland (1988) standard certified critical values:
-        // alpha = 0.05, k = 3, df = 10 -> q = 3.876777...
-        let q_3_10 = studentized_range_isf(0.05, 3, 10.0).unwrap();
-        // oracle: Harter (1960) / R 4.6.1 stats::qtukey(0.95, 3, 10) = 3.876776749
-        assert!((q_3_10 - 3.876_776_7).abs() < 1e-6, "q_3_10 = {q_3_10}");
-
-        // alpha = 0.05, k = 5, df = 20 -> q = 4.231856...
-        let q_5_20 = studentized_range_isf(0.05, 5, 20.0).unwrap();
-        // oracle: Harter (1960) / R 4.6.1 stats::qtukey(0.95, 5, 20) = 4.231856683
-        assert!((q_5_20 - 4.231_856_5).abs() < 1e-6, "q_5_20 = {q_5_20}");
-
-        // alpha = 0.01, k = 10, df = inf -> Harter (1960) table 5.16 (exact 5.156634960090...);
-        // cross-verify directly against adaptive 15-pt Gauss-Kronrod quadrature to 1e-13!
-        let q_10_inf = studentized_range_isf(0.01, 10, f64::INFINITY).unwrap();
-        // oracle: Harter (1960) / R 4.6.1 quadrature H_10^-1(0.99) = 5.15663496008962
-        assert!((q_10_inf - 5.156_634_960_09).abs() < 1e-9, "q_10_inf = {q_10_inf}");
-        let adaptive_cdf = crate::quad::integrate_adaptive(
-            |z| 10.0 * crate::dist::core::norm_pdf(z) * super::normal_interval_prob(z, z + q_10_inf).powi(9),
-            -10.0,
-            6.0,
-            crate::quad::QuadOptions { abs_tol: 1e-14, rel_tol: 1e-13, max_subdivisions: 512 },
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/published_tables.json",
+            include_str!("../../tests/oracles/published_tables.json"),
         )
         .unwrap();
-        assert!(((1.0 - adaptive_cdf) - 0.01).abs() < 1e-11, "adaptive sf = {}", 1.0 - adaptive_cdf);
+
+        for case_id in ["harter_1960_k3_df10_alpha05", "harter_1960_k5_df20_alpha05", "harter_1960_k10_dfinf_alpha01"] {
+            let case = cf.case(case_id).unwrap();
+            let alpha = case.input_f64(&cf.file, "alpha").unwrap();
+            let k = usize::try_from(case.input_i64(&cf.file, "k").unwrap()).unwrap();
+            let df = input_df_or_inf(case, &cf.file);
+            let q = studentized_range_isf(alpha, k, df).unwrap();
+            cf.assert_single(case_id, q);
+            if case_id == "harter_1960_k10_dfinf_alpha01" {
+                let adaptive_cdf = crate::quad::integrate_adaptive(
+                    |z| 10.0 * crate::dist::core::norm_pdf(z) * super::normal_interval_prob(z, z + q).powi(9),
+                    -10.0,
+                    6.0,
+                    crate::quad::QuadOptions { abs_tol: 1e-14, rel_tol: 1e-13, max_subdivisions: 512 },
+                )
+                .unwrap();
+                assert!(((1.0 - adaptive_cdf) - 0.01).abs() < 1e-11, "adaptive sf = {}", 1.0 - adaptive_cdf);
+            }
+        }
 
         // Large group count k = 200 (per statistics-implementation.md §1.1: 2 <= k <= 200):
         let q_200_60 = studentized_range_isf(0.05, 200, 60.0).unwrap();
@@ -1454,45 +1459,41 @@ mod tests {
 
     #[test]
     fn copenhaver_holland_1988_published_tables_and_sugar_cane_example() {
-        // Published numerical values from Copenhaver, M. D., & Holland, B. (1988),
-        // "Computation of the distribution of the maximum studentized range statistic with
-        // application to multiple significance testing of simple effects", Journal of Statistical
-        // Computation and Simulation, 30(1), 1-15, doi:10.1080/00949658808811082.
-        //
-        // Note: Table 1's printed heading reads "0.005", a well-known publisher misprint for
-        // alpha = 0.05 (confirmed both by [H_3(3.68)]^2 = 0.95 at df = inf and by Section 5 p. 14).
-        let table_1_alpha_05: &[(usize, usize, f64, f64)] = &[
-            (2, 3, 5.0, 5.37),
-            (2, 3, 10.0, 4.42),
-            (2, 3, 20.0, 4.02),
-            (2, 3, 60.0, 3.79),
-            (2, 3, f64::INFINITY, 3.68),
-            (3, 4, 15.0, 4.82),
-            (4, 5, 20.0, 5.08),
-            (5, 6, 40.0, 5.08),
-            (10, 10, 120.0, 5.57),
-            (20, 20, f64::INFINITY, 6.11),
-        ];
-        for &(r, c, df, published) in table_1_alpha_05 {
-            let q = max_studentized_range_isf(0.05, r, c, df).unwrap();
-            assert!((q - published).abs() <= 0.006, "Table 1 (alpha=0.05, r={r}, c={c}, df={df}): got {q:.6} vs {published:.2}");
-        }
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/published_tables.json",
+            include_str!("../../tests/oracles/published_tables.json"),
+        )
+        .unwrap();
 
-        // Table 2 (pp. 9-10): experimentwise type I error rate alpha = 0.10.
-        let table_2_alpha_10: &[(usize, usize, f64, f64)] = &[
-            (2, 3, 5.0, 4.41),
-            (2, 3, 10.0, 3.80),
-            (2, 3, 20.0, 3.54),
-            (2, 3, f64::INFINITY, 3.30),
-            (3, 3, 15.0, 3.90),
-            (4, 4, 20.0, 4.34),
-            (6, 5, 60.0, 4.52),
-            (10, 8, 120.0, 5.08),
-            (20, 20, f64::INFINITY, 5.87),
+        let table_cases = [
+            "copenhaver_holland_1988_t1_r2_c3_df5",
+            "copenhaver_holland_1988_t1_r2_c3_df10",
+            "copenhaver_holland_1988_t1_r2_c3_df20",
+            "copenhaver_holland_1988_t1_r2_c3_df60",
+            "copenhaver_holland_1988_t1_r2_c3_dfinf",
+            "copenhaver_holland_1988_t1_r3_c4_df15",
+            "copenhaver_holland_1988_t1_r4_c5_df20",
+            "copenhaver_holland_1988_t1_r5_c6_df40",
+            "copenhaver_holland_1988_t1_r10_c10_df120",
+            "copenhaver_holland_1988_t1_r20_c20_dfinf",
+            "copenhaver_holland_1988_t2_r2_c3_df5",
+            "copenhaver_holland_1988_t2_r2_c3_df10",
+            "copenhaver_holland_1988_t2_r2_c3_df20",
+            "copenhaver_holland_1988_t2_r2_c3_dfinf",
+            "copenhaver_holland_1988_t2_r3_c3_df15",
+            "copenhaver_holland_1988_t2_r4_c4_df20",
+            "copenhaver_holland_1988_t2_r6_c5_df60",
+            "copenhaver_holland_1988_t2_r10_c8_df120",
+            "copenhaver_holland_1988_t2_r20_c20_dfinf",
         ];
-        for &(r, c, df, published) in table_2_alpha_10 {
-            let q = max_studentized_range_isf(0.10, r, c, df).unwrap();
-            assert!((q - published).abs() <= 0.006, "Table 2 (alpha=0.10, r={r}, c={c}, df={df}): got {q:.6} vs {published:.2}");
+        for case_id in table_cases {
+            let case = cf.case(case_id).unwrap();
+            let alpha = case.input_f64(&cf.file, "alpha").unwrap();
+            let r = usize::try_from(case.input_i64(&cf.file, "r").unwrap()).unwrap();
+            let c = usize::try_from(case.input_i64(&cf.file, "c").unwrap()).unwrap();
+            let df = input_df_or_inf(case, &cf.file);
+            let q = max_studentized_range_isf(alpha, r, c, df).unwrap();
+            cf.assert_single(case_id, q);
         }
 
         // Section 3 (p. 11) identity: when c = 2, max_{1..=r} Q_i / sqrt(2) follows the Studentized
@@ -1506,43 +1507,64 @@ mod tests {
         }
 
         // Section 5 (p. 14) Cochran & Cox (1957) 3x3 sugar cane randomized-block example (4 blocks):
-        // r = 3, c = 3, RCBD error df = (4 - 1) * (9 - 1) = 24, S / sqrt(n) = 3.3132;
-        // paper reports critical differences 13.93 (alpha = 0.05) and 12.43 (alpha = 0.10).
-        let se = 3.3132_f64;
-        let rhs_05 = se * max_studentized_range_isf(0.05, 3, 3, 24.0).unwrap();
-        let rhs_10 = se * max_studentized_range_isf(0.10, 3, 3, 24.0).unwrap();
-        // oracle: Copenhaver & Holland (1988) JSCS 30(1) Sec. 5 p. 14 sugar cane example (verified via R 4.6.1 quadrature: 13.9350, 12.4284)
-        assert!((rhs_05 - 13.93).abs() < 0.005, "sugar cane alpha=0.05 RHS = {rhs_05:.4}");
-        assert!((rhs_10 - 12.43).abs() < 0.005, "sugar cane alpha=0.10 RHS = {rhs_10:.4}");
+        for case_id in ["copenhaver_holland_1988_sugar_cane_alpha05", "copenhaver_holland_1988_sugar_cane_alpha10"] {
+            let case = cf.case(case_id).unwrap();
+            let alpha = case.input_f64(&cf.file, "alpha").unwrap();
+            let r = usize::try_from(case.input_i64(&cf.file, "r").unwrap()).unwrap();
+            let c = usize::try_from(case.input_i64(&cf.file, "c").unwrap()).unwrap();
+            let df = case.input_f64(&cf.file, "df").unwrap();
+            let se = case.input_f64(&cf.file, "se").unwrap();
+            let rhs = se * max_studentized_range_isf(alpha, r, c, df).unwrap();
+            cf.assert_single(case_id, rhs);
+        }
     }
 
     #[test]
     fn ln_sf_quadrature_matches_linear_sf_and_resolves_deep_underflow_without_bonferroni_bias() {
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/math_src_oracles.json",
+            include_str!("../../tests/oracles/math_src_oracles.json"),
+        )
+        .unwrap();
+
         // Direct cross-check on (q = 60, k = 50, df = 5): log-space quadrature agrees with linear sf.ln()
         // and lies ~2.98 log-units (~19.7x) below the loose Bonferroni upper bound.
-        let lsf_60 = studentized_range_ln_sf(60.0, 50, 5.0).unwrap();
+        let c1 = cf.case("studentized_range_ln_sf_q60_k50_df5").unwrap();
+        let lsf_60 = studentized_range_ln_sf(
+            c1.input_f64(&cf.file, "q").unwrap(),
+            usize::try_from(c1.input_i64(&cf.file, "k").unwrap()).unwrap(),
+            input_df_or_inf(c1, &cf.file),
+        )
+        .unwrap();
         let quad_ln_60 = integrate_over_chi_scale_ln_sf(60.0, 50, 5.0).unwrap();
-        // oracle: R 4.6.1 direct 2D chi-scale quadrature of studentized range SF(60, 50, 5) = -11.66819523
-        assert!((lsf_60 - (-11.668_195)).abs() < 1e-4, "lsf_60 = {lsf_60}");
+        cf.assert_single("studentized_range_ln_sf_q60_k50_df5", lsf_60);
         assert!((quad_ln_60 - lsf_60).abs() < 1e-10, "quad_ln_60={quad_ln_60} vs lsf_60={lsf_60}");
 
         // Deep underflow on finite df = 5 (q = 1e80 -> sf = 0.0 in f64):
-        // True finite-df tail scales as q^{-df} * (2 (df/2)^{df/2} / Gamma(df/2)) * int w^{df-1} (1 - H_k(w)) dw,
-        // which stays ~2.97 log-units below the Bonferroni upper bound ln(1225) + ln P(|t_5| > q / sqrt(2)).
         assert_eq!(studentized_range_sf(1e80, 50, 5.0).unwrap(), 0.0);
-        let lsf_1e80 = studentized_range_ln_sf(1e80, 50, 5.0).unwrap();
+        let c2 = cf.case("studentized_range_ln_sf_q1e80_k50_df5").unwrap();
+        let lsf_1e80 = studentized_range_ln_sf(
+            c2.input_f64(&cf.file, "q").unwrap(),
+            usize::try_from(c2.input_i64(&cf.file, "k").unwrap()).unwrap(),
+            input_df_or_inf(c2, &cf.file),
+        )
+        .unwrap();
         let bonf_1e80 = (1225.0_f64).ln() + crate::dist::core::student_t_ln_two_sided_p(1e80 * std::f64::consts::FRAC_1_SQRT_2, 5.0).unwrap();
-        // oracle: R 4.6.1 finite-df tail asymptotic moment integral for ln SF(1e80, 50, 5) = -912.217908
-        assert!((lsf_1e80 - (-912.217_9)).abs() < 1e-3, "lsf_1e80 = {lsf_1e80}");
+        cf.assert_single("studentized_range_ln_sf_q1e80_k50_df5", lsf_1e80);
         assert!(bonf_1e80 - lsf_1e80 > 2.95 && bonf_1e80 - lsf_1e80 < 3.00, "gap = {}", bonf_1e80 - lsf_1e80);
 
         // Deep Gaussian range tail (q = 60, k = 50, df = inf, where sf ~ e^{-896.86} underflows f64):
         assert_eq!(studentized_range_sf(60.0, 50, f64::INFINITY).unwrap(), 0.0);
-        let lsf_inf = studentized_range_ln_sf(60.0, 50, f64::INFINITY).unwrap();
+        let c3 = cf.case("studentized_range_ln_sf_q60_k50_dfinf").unwrap();
+        let lsf_inf = studentized_range_ln_sf(
+            c3.input_f64(&cf.file, "q").unwrap(),
+            usize::try_from(c3.input_i64(&cf.file, "k").unwrap()).unwrap(),
+            input_df_or_inf(c3, &cf.file),
+        )
+        .unwrap();
         let g_ln = gaussian_range_ln_sf(60.0, 50);
         assert_eq!(lsf_inf, g_ln);
-        // oracle: R 4.6.1 Gaussian range extreme-tail asymptote ln(50*49) + pnorm(60/sqrt(2), lower.tail = FALSE, log.p = TRUE) = -896.863421
-        assert!((lsf_inf - (-896.863_421)).abs() < 1e-4, "lsf_inf = {lsf_inf}");
+        cf.assert_single("studentized_range_ln_sf_q60_k50_dfinf", lsf_inf);
     }
 
     fn assert_batch_matches_scalar(qs: &[f64], r: usize, c: usize, df: f64) {

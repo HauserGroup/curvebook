@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy unscripted R 4.5.2 values preserved bit-for-bit under Rule 6; pending R28.8 regeneration under R 4.6.1.",
+  "cases": [
+    {
+      "id": "nct_sf_t1000_df10_delta1_45",
+      "kind": "tool",
+      "source": "R 4.5.2 log-space Poisson-beta series (Lenth 1989 AS 243, k=0..2000 with TOMS 708 pbeta(..., log.p=TRUE))",
+      "inputs": { "t": 1000.0, "df": 10.0, "delta": 1.45 },
+      "expected": 8.222655080424325e-25,
+      "comparator": { "kind": "rel", "tol": 1e-12 }
+    },
+    {
+      "id": "nct_sf_t1e5_df10_delta1_45",
+      "kind": "tool",
+      "source": "R 4.5.2 log-space Poisson-beta series (Lenth 1989 AS 243, k=0..2000 with TOMS 708 pbeta(..., log.p=TRUE))",
+      "inputs": { "t": 1e5, "df": 10.0, "delta": 1.45 },
+      "expected": 8.223232146174126e-45,
+      "comparator": { "kind": "rel", "tol": 1e-12 }
+    },
+    {
+      "id": "nct_sf_t1e11_df2_delta1_5",
+      "kind": "tool",
+      "source": "R 4.5.2 log-space Poisson-beta series (Lenth 1989 AS 243, k=0..2000 with TOMS 708 pbeta(..., log.p=TRUE))",
+      "inputs": { "t": 1e11, "df": 2.0, "delta": 1.5 },
+      "expected": 3.227152989375047e-22,
+      "comparator": { "kind": "rel", "tol": 1e-12 }
+    },
+    {
+      "id": "nct_sf_t1000_df10_delta2_5",
+      "kind": "tool",
+      "source": "R 4.5.2 log-space Poisson-beta series (Lenth 1989 AS 243, k=0..2000 with TOMS 708 pbeta(..., log.p=TRUE))",
+      "inputs": { "t": 1000.0, "df": 10.0, "delta": 2.5 },
+      "expected": 1.0038970116814701e-23,
+      "comparator": { "kind": "rel", "tol": 1e-12 }
+    },
+    {
+      "id": "ncf_sf_f1e12_df2_4_lam3",
+      "kind": "tool",
+      "source": "R 4.5.2 log-space Poisson-beta series (Johnson, Kotz & Balakrishnan 1995 ch. 30, k=0..2000 with TOMS 708 pbeta(..., log.p=TRUE))",
+      "inputs": { "f": 1e12, "df1": 2.0, "df2": 4.0, "lambda": 3.0 },
+      "expected": 2.049999999984897e-23,
+      "comparator": { "kind": "rel", "tol": 1e-12 }
+    },
+    {
+      "id": "ncf_sf_f1e6_df2_4_lam3",
+      "kind": "tool",
+      "source": "R 4.5.2 log-space Poisson-beta series (Johnson, Kotz & Balakrishnan 1995 ch. 30, k=0..2000 with TOMS 708 pbeta(..., log.p=TRUE))",
+      "inputs": { "f": 1e6, "df1": 2.0, "df2": 4.0, "lambda": 3.0 },
+      "expected": 2.049984900077818e-11,
+      "comparator": { "kind": "rel", "tol": 1e-12 }
+    }
+  ]
+}

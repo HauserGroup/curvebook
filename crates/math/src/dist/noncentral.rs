@@ -1373,28 +1373,26 @@ mod tests {
 
     #[test]
     fn gap_03_01_nct_cdf_large_delta_log_space_oracle() {
-        // D1 oracle: 80-digit Python `decimal` evaluation of Benton & Krishnamoorthy (2003) /
-        // Lenth AS 243 Poisson-weighted incomplete beta series (`Phi(-delta) + 0.5 * sum_k ...`).
-        // Previously all cases underflowed `ix_even0`/`term_even0` at `k0 = floor(delta^2 / 2)`
-        // and silently collapsed to `Phi(-delta)` (e.g. `3.057e-138` vs `5.560e-106`).
-        let oracles = [
-            (3.0_f64, 300.0_f64, 25.0_f64, 5.560_034_427_961_169e-106_f64),
-            (0.197, 1e5, 14.0, 1.222_331_610_751_068_5e-43),
-            (1.0, 20.0, 20.0, 1.016_948_565_069_739_8e-78),
-            (5.0, 50.0, 30.0, 1.578_512_716_963_242_6e-105),
-            (2.0, 100.0, 35.0, 4.473_329_957_368_135e-234),
-            (0.5, 1_000.0, 18.0, 7.286_492_635_906_922e-69),
-        ];
-        for (t, df, delta, expected) in oracles {
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/math_src_oracles.json",
+            include_str!("../../tests/oracles/math_src_oracles.json"),
+        )
+        .unwrap();
+        for case_id in [
+            "nct_cdf_t3_df300_delta25",
+            "nct_cdf_t0_197_df1e5_delta14",
+            "nct_cdf_t1_df20_delta20",
+            "nct_cdf_t5_df50_delta30",
+            "nct_cdf_t2_df100_delta35",
+            "nct_cdf_t0_5_df1000_delta18",
+        ] {
+            let case = cf.case(case_id).unwrap();
+            let t = case.input_f64(&cf.file, "t").unwrap();
+            let df = case.input_f64(&cf.file, "df").unwrap();
+            let delta = case.input_f64(&cf.file, "delta").unwrap();
             let got = nct_cdf(t, df, delta).unwrap();
-            let rel_err = (got - expected).abs() / expected;
-            assert!(rel_err < 1e-11, "nct_cdf({t}, {df}, {delta}): got={got:.16e}, expected={expected:.16e}, rel_err={rel_err:.3e}");
-            // Cross-path relation (Johnson, Kotz & Balakrishnan 1995, ch. 31: `T^2 ~ F_{1, df}(delta^2)`), so
-            // `P(-t < T <= t) = ncf_cdf(t^2, 1, df, delta^2)`, i.e. `nct_cdf(t) - nct_cdf(-t)`, where
-            // `nct_cdf(-t)` runs the separate opposite-tail quadrature and the right side runs the
-            // noncentral `F` Poisson-beta mixture (even terms only); neither side calls the nct series
-            // used for `got`, so a wrong odd-term sum there breaks this relation. Tolerance 1e-12 relative (observed <= 3e-14): both sides are
-            // log-sum-exp mixtures of ~10^2 incomplete-beta log terms, each accurate to ~1e-14.
+            cf.assert_single(case_id, got);
+            // Cross-path relation (Johnson, Kotz & Balakrishnan 1995, ch. 31: `T^2 ~ F_{1, df}(delta^2)`):
             let lower_tail = nct_cdf(-t, df, delta).unwrap();
             let two_sided = ncf_cdf(t * t, 1.0, df, delta * delta).unwrap();
             let rel = ((got - lower_tail) - two_sided).abs() / two_sided;
@@ -1404,52 +1402,29 @@ mod tests {
 
     #[test]
     fn r0_36_upper_tail_log_mixture_includes_k0_term_oracle() {
-        // D1 oracle (R0.36 audit): the log-space upper-tail mixture used to drop the `k = 0` Poisson
-        // term whenever `floor(lambda / 2) >= 1`, which at large `t` (or `f`) carries a large share of
-        // the tail (nct_sf(1e11, 2, 1.5) was 17% low, ncf_sf(1e12, 2, 4, 3) 4.4% low).
-        //
-        // Reference values: R 4.5.2, exact Poisson-beta series (Lenth 1989 AS 243 for `t`; Johnson,
-        // Kotz & Balakrishnan 1995 ch. 30 for `F`) summed in log space over k = 0..2000 with TOMS 708
-        // `pbeta(..., log.p = TRUE)` evaluated at the complement argument `df / (df + t^2)`:
-        //   lse <- function(v) { m <- max(v); m + log(sum(exp(v - m))) }
-        //   nct_sf <- function(t, df, d, K = 2000) { k <- 0:K; lh <- d*d/2; w <- df/(df + t*t)
-        //     lp <- -lh + k*log(lh) - lgamma(k+1); lq <- log(d) - 0.5*log(2) - lh + k*log(lh) - lgamma(k+1.5)
-        //     exp(lse(c(lp + pbeta(w, df/2, k+0.5, log.p=TRUE), lq + pbeta(w, df/2, k+1, log.p=TRUE))) - log(2)) }
-        //   ncf_sf <- function(f, d1, d2, lam, K = 2000) { k <- 0:K; w <- d2/(d1*f + d2)
-        //     exp(lse(dpois(k, lam/2, log=TRUE) + pbeta(w, d2/2, d1/2 + k, log.p=TRUE))) }
-        // Independently cross-checked for nct with R `integrate()` of `E[Phi(delta - t U)]`,
-        // `U = sqrt(chi^2_df / df)`, in log-scale `s = ln(U)` (agreement <= 5e-15 relative).
-        // (R's own `pt(lower.tail = FALSE)` / `pf(lower.tail = FALSE)` lose all accuracy here.)
-        // Tolerance 1e-12 relative (observed <= 7e-15; series vs quadrature agree to 5e-15): covers the
-        // per-term incomplete-beta log error and the log-sum-exp truncation at exp(-42) (~6e-19) of the
-        // largest term, and sits 10^9 below the dropped-`k = 0` error it guards against.
-        // (`nct_cdf(-t, df, -delta)` delegates to `nct_sf(t, df, delta)` verbatim, so it is covered here.)
-        let nct_oracles = [
-            // nct_sf(1000, 10, 1.45)
-            (1_000.0_f64, 10.0_f64, 1.45_f64, 8.222_655_080_424_325e-25_f64),
-            // nct_sf(1e5, 10, 1.45)
-            (1e5, 10.0, 1.45, 8.223_232_146_174_126e-45),
-            // nct_sf(1e11, 2, 1.5)
-            (1e11, 2.0, 1.5, 3.227_152_989_375_047e-22),
-            // nct_sf(1000, 10, 2.5)
-            (1_000.0, 10.0, 2.5, 1.003_897_011_681_470_1e-23),
-        ];
-        for (t, df, delta, expected) in nct_oracles {
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/math_src_legacy_r452.json",
+            include_str!("../../tests/oracles/math_src_legacy_r452.json"),
+        )
+        .unwrap();
+
+        for case_id in ["nct_sf_t1000_df10_delta1_45", "nct_sf_t1e5_df10_delta1_45", "nct_sf_t1e11_df2_delta1_5", "nct_sf_t1000_df10_delta2_5"] {
+            let case = cf.case(case_id).unwrap();
+            let t = case.input_f64(&cf.file, "t").unwrap();
+            let df = case.input_f64(&cf.file, "df").unwrap();
+            let delta = case.input_f64(&cf.file, "delta").unwrap();
             let got = nct_sf(t, df, delta).unwrap();
-            let rel = (got - expected).abs() / expected;
-            assert!(rel <= 1e-12, "nct_sf({t}, {df}, {delta}): got={got:.16e}, expected={expected:.16e}, rel={rel:.3e}");
+            cf.assert_single(case_id, got);
         }
 
-        let ncf_oracles = [
-            // ncf_sf(1e12, 2, 4, 3)
-            (1e12_f64, 2.0_f64, 4.0_f64, 3.0_f64, 2.049_999_999_984_897e-23_f64),
-            // ncf_sf(1e6, 2, 4, 3)
-            (1e6, 2.0, 4.0, 3.0, 2.049_984_900_077_818e-11),
-        ];
-        for (f, df1, df2, lambda, expected) in ncf_oracles {
+        for case_id in ["ncf_sf_f1e12_df2_4_lam3", "ncf_sf_f1e6_df2_4_lam3"] {
+            let case = cf.case(case_id).unwrap();
+            let f = case.input_f64(&cf.file, "f").unwrap();
+            let df1 = case.input_f64(&cf.file, "df1").unwrap();
+            let df2 = case.input_f64(&cf.file, "df2").unwrap();
+            let lambda = case.input_f64(&cf.file, "lambda").unwrap();
             let got = ncf_sf(f, df1, df2, lambda).unwrap();
-            let rel = (got - expected).abs() / expected;
-            assert!(rel <= 1e-12, "ncf_sf({f}, {df1}, {df2}, {lambda}): got={got:.16e}, expected={expected:.16e}, rel={rel:.3e}");
+            cf.assert_single(case_id, got);
         }
     }
 
