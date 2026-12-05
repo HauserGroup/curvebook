@@ -716,7 +716,7 @@ pub(crate) fn remap_swapped_error_notes_batch(notes: &mut [CellExclusionNote], s
     }
 }
 
-fn column_title_at(arch: &TableArchetype, idx: usize) -> Option<&str> {
+pub(crate) fn column_title_at(arch: &TableArchetype, idx: usize) -> Option<&str> {
     match arch {
         TableArchetype::Xy(t) => t.data_sets.get(idx).map(|d| d.title.as_str()),
         TableArchetype::Column(t) => t.data_sets.get(idx).map(|d| d.title.as_str()),
@@ -727,6 +727,14 @@ fn column_title_at(arch: &TableArchetype, idx: usize) -> Option<&str> {
         TableArchetype::MultipleVariables(t) => t.variables.get(idx).map(|v| v.title.as_str()),
         TableArchetype::Nested(t) => t.groups.get(idx).map(|g| g.title.as_str()),
     }
+}
+
+pub(crate) fn column_display_title(arch: &TableArchetype, col: usize) -> String {
+    column_title_at(arch, col).map(str::trim).filter(|s| !s.is_empty()).map_or_else(|| curvebook_doc::default_column_label(col), str::to_owned)
+}
+
+pub(crate) fn format_cell_warning(row: usize, col_title: &str, detail: &str) -> String {
+    format!("row {} of \"{col_title}\": {detail}", row + 1)
 }
 
 #[cfg(test)]

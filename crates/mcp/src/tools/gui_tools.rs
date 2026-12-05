@@ -83,6 +83,21 @@ fn normalize_live_batch_step_outcome(cmd_id: &str, raw_outcome: Value) -> Value 
     raw_outcome
 }
 
+fn push_normalized_live_batch_entries(entries: &[Value], items: &[(String, Value)], out: &mut Vec<Value>) {
+    for (pos, entry) in entries.iter().enumerate() {
+        let idx = entry.get("index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(pos);
+        let cmd_id = entry
+            .get("command")
+            .or_else(|| entry.get("command_id"))
+            .and_then(Value::as_str)
+            .or_else(|| items.get(idx).map(|(c, _)| c.as_str()))
+            .unwrap_or("");
+        let raw_outcome = entry.get("result").or_else(|| entry.get("outcome")).cloned().unwrap_or(Value::Null);
+        let outcome = normalize_live_batch_step_outcome(cmd_id, raw_outcome);
+        out.push(json!({ "index": idx, "ok": true, "outcome": outcome }));
+    }
+}
+
 pub(super) fn execute_live_command_batch(
     state: &mut McpServerState,
     mut items: Vec<(String, Value)>,
@@ -116,18 +131,7 @@ pub(super) fn execute_live_command_batch(
             let raw_results = remote.get("results").and_then(Value::as_array);
             let mut outcomes = Vec::with_capacity(raw_results.map_or(0, Vec::len));
             if let Some(entries) = raw_results {
-                for (pos, entry) in entries.iter().enumerate() {
-                    let idx = entry.get("index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(pos);
-                    let cmd_id = entry
-                        .get("command")
-                        .or_else(|| entry.get("command_id"))
-                        .and_then(Value::as_str)
-                        .or_else(|| items.get(idx).map(|(c, _)| c.as_str()))
-                        .unwrap_or("");
-                    let raw_outcome = entry.get("result").or_else(|| entry.get("outcome")).cloned().unwrap_or(Value::Null);
-                    let outcome = normalize_live_batch_step_outcome(cmd_id, raw_outcome);
-                    outcomes.push(json!({ "index": idx, "ok": true, "outcome": outcome }));
-                }
+                push_normalized_live_batch_entries(entries, &items, &mut outcomes);
             }
             ToolCallResult::ok_json(&json!({
                 "atomic": atomic,
@@ -211,17 +215,19 @@ pub(super) fn execute_live_command_batch(
             if !persisted_fs_steps.is_empty() {
                 extra.insert(String::from("persisted_filesystem_steps"), Value::Array(persisted_fs_steps));
             }
+            let mut step_results = Vec::new();
+            if let Some(completed_entries) = err_payload.details.as_ref().and_then(|d| d.get("completed_results")).and_then(Value::as_array) {
+                push_normalized_live_batch_entries(completed_entries, &items, &mut step_results);
+            }
+            step_results.push(json!({
+                "index": failed_index,
+                "ok": false,
+                "command_id": failed_command_id,
+                "error": err_payload.message,
+                "code": err_payload.code,
+            }));
             extra.insert(String::from("completed"), json!(fs_scan_len));
-            extra.insert(
-                String::from("results"),
-                Value::Array(vec![json!({
-                    "index": failed_index,
-                    "ok": false,
-                    "command_id": failed_command_id,
-                    "error": err_payload.message,
-                    "code": err_payload.code,
-                })]),
-            );
+            extra.insert(String::from("results"), Value::Array(step_results));
             Ok(errors::result_from_payload_with_extra(&err_payload, extra))
         }
     }

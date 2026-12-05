@@ -89,6 +89,22 @@ fn update_params_multiplicity_preserves_threshold_and_aligns_ci_with_confidence(
     doc.add_data_sheet(DataSheet::new("col3", "Three Groups", TableArchetype::Column(table)).unwrap()).unwrap();
     let mut session = Session::from_document(doc);
 
+    // CB-084: Conflicting FWER `confidence_percent` (95%) and `alpha` (0.01) must fail cleanly.
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "source_sheet_id": "col3",
+                "sheet_id": "anova_conflict",
+                "kind": "one_way_anova",
+                "confidence_percent": 95.0,
+                "multiplicity": "tukey",
+                "alpha": 0.01
+            }),
+        )
+        .expect_err("conflicting FWER confidence_percent and alpha must be rejected");
+
+    // Passing `alpha: 0.01` without `confidence_percent` unifies `confidence_percent` to 99%.
     session
         .execute(
             "stats.run",
@@ -96,7 +112,6 @@ fn update_params_multiplicity_preserves_threshold_and_aligns_ci_with_confidence(
                 "source_sheet_id": "col3",
                 "sheet_id": "anova1",
                 "kind": "one_way_anova",
-                "confidence_percent": 95.0,
                 "multiplicity": "tukey",
                 "alpha": 0.01,
                 "report_confidence_intervals": false
@@ -104,7 +119,7 @@ fn update_params_multiplicity_preserves_threshold_and_aligns_ci_with_confidence(
         )
         .expect("initial one-way ANOVA must succeed");
 
-    // Updating `multiplicity` by string name must preserve existing `threshold = 0.01` and `report_confidence_intervals = false`.
+    // Updating `multiplicity` by string name preserves unified `threshold = 0.01` (99% CI) and `report_confidence_intervals = false`.
     session
         .execute("analysis.updateParams", json!({ "sheet_id": "anova1", "params": { "multiplicity": "bonferroni" } }))
         .expect("multiplicity method update must succeed");
@@ -115,20 +130,40 @@ fn update_params_multiplicity_preserves_threshold_and_aligns_ci_with_confidence(
     if let AnalysisKind::OneWayAnova(ref ow) = spec.kind {
         assert_eq!(ow.multiplicity.method, MultiplicityMethod::Bonferroni);
         assert!((ow.multiplicity.threshold - 0.01).abs() < 1e-12);
+        assert!((spec.confidence_level.percent() - 99.0).abs() < 1e-12);
         assert!(!ow.multiplicity.report_confidence_intervals);
     }
 
-    // Re-enable CIs and verify 95% vs 99% confidence updates CI width while keeping threshold = 0.01 intact.
+    // Re-enabling CIs at 95% confidence synchronizes FWER `threshold` to 0.05 and headers to 95% CI.
     session
         .execute(
             "analysis.updateParams",
-            json!({ "sheet_id": "anova1", "confidence_percent": 99.0, "params": { "report_confidence_intervals": true } }),
+            json!({ "sheet_id": "anova1", "confidence_percent": 95.0, "params": { "report_confidence_intervals": true } }),
         )
         .expect("confidence update must succeed");
 
-    let res99 = session.document().result_sheet(&anova_id).expect("result sheet exists");
-    let mc_tab = res99.tabs.iter().find(|t| t.id == "multiple-comparisons").expect("post-hoc tab present");
-    assert!(mc_tab.column_headers.iter().any(|h| h.contains("99% CI")), "headers must advertise 99% CI: {:?}", mc_tab.column_headers);
+    let res95 = session.document().result_sheet(&anova_id).expect("result sheet exists");
+    if let AnalysisKind::OneWayAnova(ref ow) = res95.analysis.kind {
+        assert!((ow.multiplicity.threshold - 0.05).abs() < 1e-12);
+    }
+    let mc_tab = res95.tabs.iter().find(|t| t.id == "multiple-comparisons").expect("post-hoc tab present");
+    assert!(mc_tab.column_headers.iter().any(|h| h.contains("95% CI")), "headers must advertise 95% CI: {:?}", mc_tab.column_headers);
+
+    // FDR (`benjamini_hochberg`) decouples target `Q` (`alpha: 0.01`) from CI `confidence_percent` (99% vs 95%).
+    session
+        .execute(
+            "analysis.updateParams",
+            json!({ "sheet_id": "anova1", "confidence_percent": 99.0, "params": { "multiplicity": "benjamini_hochberg", "alpha": 0.02 } }),
+        )
+        .expect("FDR update with independent Q must succeed");
+    let res_fdr = session.document().result_sheet(&anova_id).expect("result sheet exists");
+    if let AnalysisKind::OneWayAnova(ref ow) = res_fdr.analysis.kind {
+        assert_eq!(ow.multiplicity.method, MultiplicityMethod::BenjaminiHochbergFdr);
+        assert!((ow.multiplicity.threshold - 0.02).abs() < 1e-12);
+        assert!((res_fdr.analysis.confidence_level.percent() - 99.0).abs() < 1e-12);
+    }
+    let mc_tab_fdr = res_fdr.tabs.iter().find(|t| t.id == "multiple-comparisons").expect("post-hoc tab present");
+    assert!(mc_tab_fdr.column_headers.iter().any(|h| h.contains("99% CI")), "FDR headers must advertise 99% CI: {:?}", mc_tab_fdr.column_headers);
 }
 
 #[test]

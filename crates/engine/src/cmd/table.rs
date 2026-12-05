@@ -10,7 +10,7 @@ use curvebook_doc::{
     SheetCellRange, SheetId, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
     VariableSource, XColumnMode, default_column_label, validate_project_cells, validate_rows, validate_title,
 };
-use curvebook_format::{CsvOptions, export_datasheet_to_csv, try_export_result_sheet_tidy_csv};
+use curvebook_format::{CsvOptions, export_datasheet_to_csv_with_neutralization, try_export_result_sheet_tidy_csv_with_warnings_and_neutralization};
 use curvebook_transform::formula::{DependencyTarget, extract_dependencies, parse_formula};
 use curvebook_transform::{
     ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, TargetArchetypeKind, apply_import_link_pipeline,
@@ -26,7 +26,7 @@ use super::helpers::{
     snapshot_active_series_lengths, x_subcolumn_count,
 };
 use super::params::deserialize_strict;
-use super::project::recalculate_dirty_with_links_and_warnings;
+use super::project::{RecalcSummary, recalculate_dirty_with_links_and_warnings};
 use super::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
@@ -226,7 +226,7 @@ fn parse_cell_value_with_options(val: &Value, dec: char, parse_asterisk: bool) -
             })?;
             Ok(Cell::number(f))
         }
-        Value::String(s) => Ok(Cell::parse_import_token(s, dec, parse_asterisk)),
+        Value::String(s) => Ok(Cell::parse_import_token_with_thousands(s, dec, (dec == ',').then_some('.'), parse_asterisk)),
         Value::Object(_) => {
             let nested: CellPayloadFields = deserialize_strict(val, "/value")?;
             nested.into_cell()
@@ -831,7 +831,49 @@ pub(crate) fn fast_set_cell_outcome(id: &SheetId, coord: CellCoord) -> CommandOu
 struct TableRecalcOutcome {
     recalculated_sheets: usize,
     refreshed_links: usize,
+    failed_result_sheets: Vec<crate::dag::FailedResultSheet>,
     link_warnings: Vec<String>,
+}
+
+impl TableRecalcOutcome {
+    fn from_recalc(recalc: RecalcSummary, link_warnings: Vec<String>) -> Self {
+        Self {
+            recalculated_sheets: recalc.recalculated_sheets,
+            refreshed_links: recalc.refreshed_links,
+            failed_result_sheets: recalc.failed_result_sheets,
+            link_warnings,
+        }
+    }
+
+    fn outcome(self, command_id: impl Into<String>, message: &str, payload: Value) -> CommandOutcome {
+        self.outcome_with_warnings(command_id, message, payload, Vec::new())
+    }
+
+    fn outcome_with_warnings(
+        self,
+        command_id: impl Into<String>,
+        message: &str,
+        mut payload: Value,
+        mut extra_warnings: Vec<String>,
+    ) -> CommandOutcome {
+        let failed_count = self.failed_result_sheets.len();
+        let failed_json: Vec<Value> = self.failed_result_sheets.iter().map(crate::dag::FailedResultSheet::to_json).collect();
+        let full_msg = if let Some(first) = self.failed_result_sheets.first() {
+            let ids: Vec<&str> = self.failed_result_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
+            extra_warnings.push(format!("dependent result sheet(s) failed ({}): {}: {}", ids.join(", "), first.code, first.message));
+            format!("{message} with {failed_count} failed result sheet(s): {}", ids.join(", "))
+        } else {
+            message.to_owned()
+        };
+        extra_warnings.extend(self.link_warnings);
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(String::from("recalculated_sheets"), json!(self.recalculated_sheets));
+            obj.insert(String::from("refreshed_links"), json!(self.refreshed_links));
+            obj.insert(String::from("failed_count"), json!(failed_count));
+            obj.insert(String::from("failed_result_sheets"), json!(failed_json));
+        }
+        CommandOutcome::mutated(command_id, full_msg, payload).with_warnings(extra_warnings)
+    }
 }
 
 fn mutate_doc_data_sheet_and_recalc<T>(
@@ -849,7 +891,7 @@ fn mutate_doc_data_sheet_and_recalc<T>(
     if let Some(before) = before_active.as_ref() {
         prune_shortened_series_overrides(doc, &id, before);
     }
-    Ok((id, out, TableRecalcOutcome { recalculated_sheets: recalc.recalculated_sheets, refreshed_links: recalc.refreshed_links, link_warnings }))
+    Ok((id, out, TableRecalcOutcome::from_recalc(recalc, link_warnings)))
 }
 
 fn mutate_data_sheet_and_recalc<T>(
@@ -873,7 +915,7 @@ pub(crate) fn exec_set_cell(ctx: &mut Ctx<'_>, p: SetCellParams) -> Result<Comma
         ds.set_cell(coord, cell)?;
         Ok(())
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.setCell",
         "updated cell",
         json!({
@@ -881,11 +923,8 @@ pub(crate) fn exec_set_cell(ctx: &mut Ctx<'_>, p: SetCellParams) -> Result<Comma
             "row": coord.row,
             "col": coord.col,
             "subcol": coord.subcol,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -960,17 +999,14 @@ pub(crate) fn exec_set_cells(ctx: &mut Ctx<'_>, p: SetCellsParams) -> Result<Com
         }
         Ok(edits.len())
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.setCells",
         "updated cells",
         json!({
             "sheet_id": id.as_str(),
             "edited_count": edited_count,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1058,17 +1094,14 @@ pub(crate) fn exec_set_x_cells(ctx: &mut Ctx<'_>, p: SetXCellsParams) -> Result<
         }
         Ok(updates.len())
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.setXCells",
         "updated X/time cells",
         json!({
             "sheet_id": id.as_str(),
             "edited_count": edited_count,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1117,17 +1150,14 @@ pub(crate) fn exec_set_row_titles(ctx: &mut Ctx<'_>, p: SetRowTitlesParams) -> R
         }
         Ok(updated)
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.setRowTitles",
         "updated row titles",
         json!({
             "sheet_id": id.as_str(),
             "updated_count": updated,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1567,17 +1597,14 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
         }
         Ok(updated)
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         command_id,
         "updated group titles",
         json!({
             "sheet_id": id.as_str(),
             "updated_count": updated,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1639,17 +1666,122 @@ pub(crate) fn exec_set_subcolumn_titles(ctx: &mut Ctx<'_>, p: SetSubcolumnTitles
         }
         Ok(updated)
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.setSubcolumnTitles",
         "updated subcolumn titles",
         json!({
             "sheet_id": id.as_str(),
             "updated_count": updated,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
+}
+
+/// Parameters for `table.setDisplayDecimals`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetDisplayDecimalsParams {
+    /// Target data sheet identifier or title.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based dataset/column index to update, or omit to update all columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
+    /// Fixed decimal places (`0..=15`) for grid/export formatting, or `null` to restore automatic formatting.
+    #[schemars(range(min = 0, max = 15))]
+    #[serde(default)]
+    pub decimals: Option<u8>,
+    /// Whether to update the XY table's X column (`x_display_decimals`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_column: Option<bool>,
+}
+
+fn assign_ds_display_decimals(sets: &mut [curvebook_doc::DataSetColumn], col: Option<usize>, decimals: Option<u8>) -> Result<usize, EngineError> {
+    if let Some(c) = col {
+        let ds = sets.get_mut(c).ok_or_else(|| bad_input(format!("column {c} out of range")))?;
+        ds.display_decimals = decimals;
+        Ok(1)
+    } else {
+        for ds in sets.iter_mut() {
+            ds.display_decimals = decimals;
+        }
+        Ok(sets.len())
+    }
+}
+
+pub(crate) fn exec_set_display_decimals(ctx: &mut Ctx<'_>, p: SetDisplayDecimalsParams) -> Result<CommandOutcome, EngineError> {
+    if let Some(d) = p.decimals
+        && d > curvebook_doc::MAX_DISPLAY_DECIMALS
+    {
+        return Err(bad_input(format!("`decimals` ({d}) must be in 0..={}", curvebook_doc::MAX_DISPLAY_DECIMALS))
+            .with_details(json!({ "pointer": "/decimals" })));
+    }
+    let raw_id = p.sheet_id.clone();
+    let decimals = p.decimals;
+    let col = p.col;
+    let x_column = p.x_column;
+    let (id, updated, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
+        if x_column == Some(true) && !matches!(ds.archetype, TableArchetype::Xy(_)) {
+            return Err(bad_input("`x_column: true` is only supported on XY tables")
+                .with_remediation("Omit `x_column` or select an XY data table.")
+                .with_details(json!({ "pointer": "/x_column" })));
+        }
+        let mut updated = 0_usize;
+        match &mut ds.archetype {
+            TableArchetype::Xy(t) => {
+                if x_column == Some(true) || (col.is_none() && x_column != Some(false)) {
+                    t.x_display_decimals = decimals;
+                    updated = updated.saturating_add(1);
+                }
+                if col.is_some() || x_column != Some(true) {
+                    updated = updated.saturating_add(assign_ds_display_decimals(&mut t.data_sets, col, decimals)?);
+                }
+            }
+            TableArchetype::Column(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::Grouped(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::Contingency(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::PartsOfWhole(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::Survival(t) => {
+                updated = assign_ds_display_decimals(&mut t.cohorts, col, decimals)?;
+            }
+            TableArchetype::MultipleVariables(t) => {
+                if let Some(c) = col {
+                    let var = t.variables.get_mut(c).ok_or_else(|| bad_input(format!("variable {c} out of range")))?;
+                    var.display_decimals = decimals;
+                    updated = 1;
+                } else {
+                    for var in &mut t.variables {
+                        var.display_decimals = decimals;
+                    }
+                    updated = t.variables.len();
+                }
+            }
+            TableArchetype::Nested(_) => {
+                return Err(bad_input("Nested tables do not store per-column `display_decimals`")
+                    .with_remediation("Select an XY, Column, Grouped, Contingency, Survival, PartsOfWhole, or MultipleVariables table."));
+            }
+        }
+        if updated == 0 {
+            return Err(bad_input("table.setDisplayDecimals applied zero updates"));
+        }
+        Ok(updated)
+    })?;
+    Ok(recalc.outcome(
+        "table.setDisplayDecimals",
+        "updated display decimal places",
+        json!({
+            "sheet_id": id.as_str(),
+            "decimals": decimals,
+            "updated_count": updated,
+        }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1802,18 +1934,15 @@ pub(crate) fn exec_exclude_cells(ctx: &mut Ctx<'_>, p: ExcludeCellsParams) -> Re
         }
         Ok(updated)
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.excludeCells",
         "updated exclusion mask",
         json!({
             "sheet_id": id.as_str(),
             "excluded": excluded,
             "updated_count": updated,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1947,20 +2076,18 @@ pub(crate) fn exec_exclude_cells_with_reason(ctx: &mut Ctx<'_>, p: ExcludeCellsW
         ds.exclusion_notes = notes_by_coord.into_values().collect();
         Ok(coords.len())
     })?;
-    Ok(CommandOutcome::mutated(
+    let msg = format!("excluded {count} cell(s) with reason `{}`", p.reason_tag);
+    Ok(recalc.outcome(
         "table.excludeCellsWithReason",
-        format!("excluded {count} cell(s) with reason `{}`", p.reason_tag),
+        &msg,
         json!({
             "sheet_id": sheet_id.as_str(),
             "count": count,
             "reason_tag": p.reason_tag,
             "note": note,
             "timestamp_utc": timestamp_utc,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2227,17 +2354,14 @@ pub(crate) fn exec_clear_cells(ctx: &mut Ctx<'_>, p: ClearCellsParams) -> Result
         }
         Ok(cleared)
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.clearCells",
         "cleared cells",
         json!({
             "sheet_id": id.as_str(),
             "cleared_count": cleared,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2333,45 +2457,6 @@ fn parse_2d_rows_as_grid(rows_arr: &[Vec<Value>], decimal_separator: char, parse
     Ok(grid)
 }
 
-fn clear_overwritten_exclusion_notes(
-    orig_ds: &DataSheet,
-    staged: &mut DataSheet,
-    spec: &ImportLinkSpec,
-    payload: &ImportSourcePayload<'_>,
-    opts: &ImportPipelineOptions,
-    report: &ImportPipelineReport,
-) -> Result<(), EngineError> {
-    if orig_ds.exclusion_notes.is_empty() || report.rows_placed == 0 || report.cols_placed == 0 || spec.placement.mode != PlacementMode::Overwrite {
-        return Ok(());
-    }
-    let mut surviving = Vec::with_capacity(staged.exclusion_notes.len());
-    for note in staged.exclusion_notes.drain(..) {
-        if !coord_in_sheet_range(report.target_range, note.coord) {
-            surviving.push(note);
-            continue;
-        }
-        let orig_cell = orig_ds.archetype.data_cell(note.coord);
-        let new_cell = staged.archetype.data_cell(note.coord);
-        if orig_cell != new_cell {
-            continue;
-        }
-        if let Some(old_cell) = orig_cell {
-            let mut probe = orig_ds.clone();
-            if let Some(slot) = probe.archetype.data_cell_mut(note.coord) {
-                slot.excluded = !old_cell.excluded;
-            }
-            if apply_import_link_pipeline(&mut probe, spec, payload.clone(), opts, None).is_ok()
-                && probe.archetype.data_cell(note.coord).is_some_and(|c| c.excluded == old_cell.excluded)
-            {
-                continue;
-            }
-        }
-        surviving.push(note);
-    }
-    staged.exclusion_notes = surviving;
-    Ok(())
-}
-
 fn apply_paste_payload(
     ds: &mut DataSheet,
     spec: &ImportLinkSpec,
@@ -2384,15 +2469,14 @@ fn apply_paste_payload(
         TableArchetype::MultipleVariables(mv) if mv.variables.iter().any(|v| matches!(v.source, VariableSource::Calculated { .. }))
     );
     let needs_budget_stage = other_project_cells > MAX_PROJECT_CELLS.saturating_sub(MAX_SHEET_CELLS);
-    if !has_calc_mv && ds.linked_regions.is_empty() && !needs_budget_stage && ds.exclusion_notes.is_empty() {
+    if !has_calc_mv && ds.linked_regions.is_empty() && !needs_budget_stage {
         let report = apply_import_link_pipeline(ds, spec, payload, opts, None)?;
         ds.prune_stale_exclusion_notes();
         ds.prune_stale_plate_well_origins();
         return Ok(report);
     }
     let mut staged = ds.clone();
-    let report = apply_import_link_pipeline(&mut staged, spec, payload.clone(), opts, None)?;
-    clear_overwritten_exclusion_notes(ds, &mut staged, spec, &payload, opts, &report)?;
+    let report = apply_import_link_pipeline(&mut staged, spec, payload, opts, None)?;
     staged.prune_stale_exclusion_notes();
     staged.prune_stale_plate_well_origins();
     validate_project_cells(other_project_cells, staged.archetype.allocated_cell_slots())?;
@@ -2403,15 +2487,7 @@ fn apply_paste_payload(
         ensure_range_outside_linked_regions(ds, report.target_range, "paste")?;
     }
     if matches!(spec.placement.mode, curvebook_doc::PlacementMode::InsertRows) && report.rows_placed > 0 {
-        for region in &ds.linked_regions {
-            if region.is_empty_footprint() {
-                continue;
-            }
-            let bounds = normalize_range_bounds(region.target_range);
-            if bounds.min_row < spec.placement.anchor.row && spec.placement.anchor.row <= bounds.max_row {
-                return Err(linked_region_conflict_error(&ds.id, region, "insert rows across", None));
-            }
-        }
+        ensure_insert_rows_does_not_split_linked_regions(ds, spec.placement.anchor.row)?;
     }
     *ds = staged;
     Ok(report)
@@ -2547,8 +2623,6 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
             "cols_placed": report.cols_placed,
             "target_range": &report.target_range,
             "transposed": true,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         })
     } else {
         json!({
@@ -2556,12 +2630,10 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
             "rows_placed": report.rows_placed,
             "cols_placed": report.cols_placed,
             "target_range": &report.target_range,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         })
     };
     let message = if force_transposed { "pasted transposed table data" } else { "pasted table data" };
-    Ok(CommandOutcome::mutated(command_id, message, payload).with_warnings(recalc.link_warnings))
+    Ok(recalc.outcome(command_id, message, payload))
 }
 
 pub(crate) fn exec_paste(ctx: &mut Ctx<'_>, p: PasteParams) -> Result<CommandOutcome, EngineError> {
@@ -2985,6 +3057,25 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
         ensure_rows_outside_linked_regions(ds, r_start, r_end)?;
         let rows_sorted = r_end - r_start + 1;
         let (perm, changed) = compute_sort_permutation(&ds.archetype, target, col, subcol, direction, empty_placement, (r_start, r_end));
+        if changed
+            && target == SortTarget::Column
+            && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+            && let Some(var) = mv.variables.get(col)
+            && matches!(var.source, VariableSource::Calculated { .. })
+        {
+            let info_snapshot = ds.info_sheet_id.as_ref().and_then(|iid| ctx.session.doc.info_sheet(iid)).cloned();
+            let mut probe = ds.clone();
+            probe.permute_rows(&perm)?;
+            evaluate_data_sheet_calculated_variables(&mut probe, info_snapshot.as_ref())?;
+            let (_, post_changed) = compute_sort_permutation(&probe.archetype, target, col, subcol, direction, empty_placement, (r_start, r_end));
+            if post_changed {
+                return Err(bad_input(format!(
+                    "cannot sort `{sheet_id}` by calculated column `{}` because row-dependent recalculation invalidates the requested sort order",
+                    var.title
+                ))
+                .with_remediation("Freeze or copy values before sorting, or sort by an independent raw column instead."));
+            }
+        }
         (perm, rows_sorted, changed)
     };
 
@@ -3056,8 +3147,7 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
             pinned_entry_order_cols.join(", ")
         ));
     }
-    warnings.extend(recalc.link_warnings);
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome_with_warnings(
         "table.sortRows",
         "sorted table rows",
         json!({
@@ -3066,11 +3156,9 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
             "changed": true,
             "direction": direction.as_str(),
             "materialized_generated_x": materialized_generated_x,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(warnings))
+        warnings,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -3093,6 +3181,9 @@ pub struct ExportCsvParams {
     /// Explicit decimal separator (`.`, `,`, `dot`, `comma`, or `period`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimal_separator: Option<String>,
+    /// Prefix formula-like text (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'` for spreadsheet safety (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neutralize_formulas: Option<bool>,
 }
 
 pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<CommandOutcome, EngineError> {
@@ -3104,12 +3195,13 @@ pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<C
     if let Some(dec) = parse_explicit_decimal_opt(p.decimal_separator.as_deref())? {
         csv_opts.decimal_separator = dec;
     }
+    let neutralize_formulas = p.neutralize_formulas.unwrap_or(true);
 
     let doc = ctx.session.document();
     let csv_text = if let Some(ds) = doc.data_sheet(&id) {
-        export_datasheet_to_csv(ds, &csv_opts)?
+        export_datasheet_to_csv_with_neutralization(ds, &csv_opts, neutralize_formulas)?
     } else if let Some(res) = doc.result_sheet(&id) {
-        try_export_result_sheet_tidy_csv(res, &csv_opts)?
+        try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &csv_opts, neutralize_formulas)?.0
     } else {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("data or result sheet `{id}` not found"))
             .with_remediation("Provide an existing data or result sheet ID."));
@@ -3220,7 +3312,7 @@ pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams
         }
         Ok((col_idx, var.role, var.role_inferred))
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.setVariableRole",
         "updated variable role",
         json!({
@@ -3228,10 +3320,8 @@ pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams
             "column": col_idx,
             "role": format!("{final_role:?}"),
             "role_inferred": role_inferred,
-            "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3355,6 +3445,19 @@ fn ensure_coords_outside_linked_regions(ds: &DataSheet, coords: impl IntoIterato
     Ok(())
 }
 
+pub(super) fn ensure_insert_rows_does_not_split_linked_regions(ds: &DataSheet, anchor_row: usize) -> Result<(), EngineError> {
+    for region in &ds.linked_regions {
+        if region.is_empty_footprint() {
+            continue;
+        }
+        let bounds = normalize_range_bounds(region.target_range);
+        if bounds.min_row < anchor_row && anchor_row <= bounds.max_row {
+            return Err(linked_region_conflict_error(&ds.id, region, "insert rows across", None));
+        }
+    }
+    Ok(())
+}
+
 fn ensure_range_outside_linked_regions(ds: &DataSheet, range: curvebook_doc::SheetCellRange, action: &str) -> Result<(), EngineError> {
     for region in &ds.linked_regions {
         if region.is_empty_footprint() {
@@ -3374,28 +3477,62 @@ fn ensure_range_outside_linked_regions(ds: &DataSheet, range: curvebook_doc::She
 pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
     let pairs = p.mappings.into_pairs();
-    let (id, (col_idx, recoded_count, updated_reference_levels), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
-        if let Some(ds) = doc.data_sheet(id)
-            && let TableArchetype::MultipleVariables(ref mv) = ds.archetype
-            && let Ok(col_idx) = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())
-        {
-            ensure_mv_columns_editable(ds, std::iter::once(col_idx))?;
-            let rows = ds.archetype.row_count();
-            if rows > 0 {
-                let col_range = curvebook_doc::SheetCellRange::new(CellCoord::new(0, col_idx, 0), CellCoord::new(rows - 1, col_idx, 0));
-                ensure_range_outside_linked_regions(ds, col_range, "recode")?;
+    let (id, (col_idx, recoded_count, updated_reference_levels, updated_formula_literals), recalc) =
+        mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+            if let Some(ds) = doc.data_sheet(id)
+                && let TableArchetype::MultipleVariables(ref mv) = ds.archetype
+                && let Ok(col_idx) = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())
+            {
+                ensure_mv_columns_editable(ds, std::iter::once(col_idx))?;
+                let rows = ds.archetype.row_count();
+                if rows > 0 {
+                    let col_range = curvebook_doc::SheetCellRange::new(CellCoord::new(0, col_idx, 0), CellCoord::new(rows - 1, col_idx, 0));
+                    ensure_range_outside_linked_regions(ds, col_range, "recode")?;
+                }
             }
-        }
-        let mv = require_mv_table_mut(doc, id)?;
-        let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
-        let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
-        let recoded_count = var.recode_levels(&pairs);
-        for gs in &mut doc.graph_sheets {
-            gs.spec.recode_variable_levels(id, col_idx, &pairs);
-        }
-        let updated_reference_levels = recode_analysis_reference_levels(&mut doc.result_sheets, id, col_idx, &pairs);
-        Ok((col_idx, recoded_count, updated_reference_levels))
-    })?;
+            let mv = require_mv_table_mut(doc, id)?;
+            let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
+            let (col_title, recoded_count) = {
+                let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
+                (var.title.clone(), var.recode_levels(&pairs))
+            };
+            let mut updated_formula_literals = 0_usize;
+            for var in &mut mv.variables {
+                if let VariableSource::Calculated { formula } = &mut var.source
+                    && let Some(rewritten) =
+                        curvebook_transform::formula::rewrite_formula_recoded_level_literals(formula, col_idx, &col_title, &pairs)
+                {
+                    *formula = rewritten;
+                    updated_formula_literals += 1;
+                }
+            }
+            for gs in &mut doc.graph_sheets {
+                gs.spec.recode_variable_levels(id, col_idx, &pairs);
+            }
+            for rs in &mut doc.result_sheets {
+                if rs.analysis.source_sheet_id.as_ref() == Some(id)
+                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) =
+                        &mut rs.analysis.kind
+                {
+                    if let Some(f) = filter_formula.as_mut()
+                        && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(f, col_idx, &col_title, &pairs)
+                    {
+                        *f = rewritten;
+                        updated_formula_literals += 1;
+                    }
+                    for dc in derived_columns {
+                        if let Some(rewritten) =
+                            curvebook_transform::formula::rewrite_formula_recoded_level_literals(&dc.formula, col_idx, &col_title, &pairs)
+                        {
+                            dc.formula = rewritten;
+                            updated_formula_literals += 1;
+                        }
+                    }
+                }
+            }
+            let updated_reference_levels = recode_analysis_reference_levels(&mut doc.result_sheets, id, col_idx, &pairs);
+            Ok((col_idx, recoded_count, updated_reference_levels, updated_formula_literals))
+        })?;
     Ok(CommandOutcome::mutated(
         "table.recodeLevels",
         "recoded variable levels",
@@ -3404,6 +3541,7 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
             "column": col_idx,
             "recoded_count": recoded_count,
             "updated_reference_levels": updated_reference_levels,
+            "updated_formula_literals": updated_formula_literals,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
     )
@@ -3600,17 +3738,15 @@ pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrd
         let applied_levels: Vec<String> = var.ordered_levels().into_iter().map(|s| s.level).collect();
         Ok((col_idx, applied_levels))
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.setCategoricalOrder",
         "updated categorical level order",
         json!({
             "sheet_id": id.as_str(),
             "column": col_idx,
             "levels": applied_levels,
-            "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3712,17 +3848,15 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
         ds.prune_stale_plate_well_origins();
         Ok(col_idx)
     })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.setCalculatedVariable",
         "updated calculated variable",
         json!({
             "sheet_id": id.as_str(),
             "column": col_idx,
             "formula": formula,
-            "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3793,13 +3927,14 @@ pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalcul
         Ok((col_idx, var.title.clone(), previous, var.role))
     })?;
 
-    Ok(CommandOutcome::mutated(
+    let msg = if previous_formula.is_some() {
+        "unlinked calculated variable into static entered values"
+    } else {
+        "variable was already unlinked (entered)"
+    };
+    Ok(recalc.outcome(
         "table.unlinkCalculatedVariable",
-        if previous_formula.is_some() {
-            "unlinked calculated variable into static entered values"
-        } else {
-            "variable was already unlinked (entered)"
-        },
+        msg,
         json!({
             "sheet_id": id.as_str(),
             "column": col_idx,
@@ -3807,10 +3942,8 @@ pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalcul
             "unlinked": previous_formula.is_some(),
             "previous_formula": previous_formula,
             "role": format!("{final_role:?}"),
-            "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 // ---------------------------------------------------------------------------

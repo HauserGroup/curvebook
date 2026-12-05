@@ -61,6 +61,16 @@ pub struct NamedCheckpoint {
     pub snapshot_json: String,
 }
 
+/// Reference to a `(sheet_id, region_id)` [`crate::LinkedDataRegion`] migrated from schema `<= 10`
+/// before exact `owned_cells` footprints existed (`CB-048`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LegacyLinkRef {
+    /// Owning data sheet identifier.
+    pub sheet_id: SheetId,
+    /// Linked region identifier within `DataSheet::linked_regions`.
+    pub region_id: String,
+}
+
 /// Complete serializable CurveBook project model (`L1`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ProjectDocument {
@@ -89,6 +99,9 @@ pub struct ProjectDocument {
     /// Content-addressed PNG/JPEG/TIFF raster images referenced by `EmbeddedImage` items (`R13.7`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_assets: Vec<ProjectImageAsset>,
+    /// Links migrated from schema `<= 10` without recorded `owned_cells` footprints (`CB-048`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy_unverified_links: Vec<LegacyLinkRef>,
 }
 
 impl Default for ProjectDocument {
@@ -105,6 +118,7 @@ impl Default for ProjectDocument {
             family_anchor_sheet_id: None,
             checkpoints: Vec::new(),
             image_assets: Vec::new(),
+            legacy_unverified_links: Vec::new(),
         }
     }
 }
@@ -682,6 +696,8 @@ impl ProjectDocument {
             checkpoints: Vec<NamedCheckpoint>,
             #[serde(default)]
             image_assets: Vec<ProjectImageAsset>,
+            #[serde(default)]
+            legacy_unverified_links: Vec<LegacyLinkRef>,
         }
 
         let raw = <RawProjectDocument as serde::Deserialize>::deserialize(deserializer)?;
@@ -697,6 +713,7 @@ impl ProjectDocument {
             family_anchor_sheet_id: raw.family_anchor_sheet_id,
             checkpoints: raw.checkpoints,
             image_assets: raw.image_assets,
+            legacy_unverified_links: raw.legacy_unverified_links,
         };
         if mode == crate::error::ValidationMode::Normalize {
             crate::error::validate_title_with_mode(&mut doc.title, "project title", mode, warnings).map_err(serde::de::Error::custom)?;

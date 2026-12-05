@@ -357,7 +357,7 @@ pub(crate) fn draw_legend_entries(scene: &mut ChartScene, spec: &GraphSpec, entr
         &scaled,
         doc,
         info_id,
-        crate::scales::LegendPlacement { outside_right: true, outside_right_offset_pt: 0.0 },
+        crate::scales::LegendPlacement { outside_right: true, outside_right_offset_pt: 0.0, ..Default::default() },
         scene,
     );
 }
@@ -384,7 +384,7 @@ pub(crate) fn draw_colorbar(scene: &mut ChartScene, ramp: &ColorRamp, min_v: f64
 
     if !title.trim().is_empty() {
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: parse_markup(title),
+            rich: if title.contains('<') { parse_markup(title) } else { RichText::plain(title) },
             anchor_pt: PointPt::new(bar_rect.x + bar_rect.width * 0.5, (bar_rect.y - 5.0).max(10.0)),
             anchor: TextAnchor::Middle,
             font_size_pt: 8.0,
@@ -478,7 +478,12 @@ pub(crate) fn extract_sheet_grid(doc: &ProjectDocument, source_sheet_id: &SheetI
         if !res.has_displayable_output() {
             return None;
         }
-        let tab: Option<&ResultTab> = tab_id.and_then(|tid| res.tabs.iter().find(|t| t.id == tid)).or_else(|| res.tabs.first());
+        let tab: Option<&ResultTab> = if let Some(tid) = tab_id {
+            let found = res.tabs.iter().find(|t| t.id == tid || t.title.eq_ignore_ascii_case(tid))?;
+            Some(found)
+        } else {
+            res.tabs.first()
+        };
         if let Some(t) = tab {
             let rows = t.rows.iter().map(|r| r.iter().map(format_result_cell).collect()).collect();
             return Some(SheetGrid { headers: t.column_headers.clone(), row_labels: t.row_labels.clone(), rows });

@@ -11,7 +11,8 @@ use curvebook_palette::Rgba8;
 
 pub use crate::markers::ellipse_path;
 pub(crate) use annotations::{
-    AnnotationBudget, LegendPlacement, auto_legend_box_width_pt, render_annotations_with_budget, render_legend_with_placement,
+    AnnotationBudget, AutoLegendReserve, LegendPlacement, auto_legend_box_width_pt, auto_legend_reserve, render_annotations_with_budget,
+    render_legend_with_placement,
 };
 pub use annotations::{LegendEntry, legend_entries_from_graph_spec, render_annotations, render_legend, summarize_warnings};
 pub use mapping::{AxisMapping, ErrorBarMappedPt, ScaleDiagnostics, scale_inverse, scale_transform};
@@ -24,13 +25,14 @@ pub use segments::{
 };
 pub(crate) use segments::{resolve_exact_domain_with_warnings, sanitize_linear_range};
 pub(crate) use ticks::{
-    AdditionalYTickLayout, compute_additional_ticks_for_segments, compute_segment_tick_values, compute_segment_tick_values_with_step,
+    AdditionalYTickLayout, compute_additional_ticks_for_segments, compute_segment_major_ticks_with_labels, compute_segment_tick_values,
     emit_additional_tick_gridline_segments, emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, format_scalar_clean,
-    format_segment_major_ticks, format_tick_markup, resolve_template_hooks_with_info, tick_span_offsets,
+    format_tick_markup, resolve_template_hooks_with_info, tick_span_offsets,
 };
 pub use ticks::{
     AxisTick, CategoricalTick, ResolvedAdditionalTick, TickComputeConfig, TickKind, compute_additional_ticks, compute_axis_ticks,
-    compute_axis_ticks_with_warnings, compute_segment_ticks, compute_segment_ticks_with_warnings, format_tick_rich, resolve_template_hooks,
+    compute_axis_ticks_with_warnings, compute_segment_ticks, compute_segment_ticks_with_warnings, format_tick_rich, format_tick_series_rich,
+    resolve_template_hooks,
 };
 
 /// Upper bound on ticks emitted per segment to prevent unbounded allocation on adversarial specs.

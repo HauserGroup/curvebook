@@ -1567,7 +1567,7 @@ fn build_wizard_grid_from_records(
     };
 
     let (_, detected_thousands) = infer_number_separators(body_rows.iter().flatten().map(String::as_str), delim);
-    let thousands_sep = detected_thousands.filter(|&t| t != wiz.decimal_separator);
+    let thousands_sep = crate::i18n::effective_thousands_separator(wiz.decimal_separator, detected_thousands);
 
     let mut out = Vec::with_capacity(body_rows.len() + usize::from(collapsed_hdr.is_some()));
     if let Some(hdr) = collapsed_hdr {

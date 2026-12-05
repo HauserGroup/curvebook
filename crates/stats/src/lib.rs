@@ -196,7 +196,7 @@ pub fn run_analysis_cancellable(
         AnalysisKind::Survival(s) => survival::run_survival_analysis(sheet, spec, s).map_err(CancellableStatsError::from),
         AnalysisKind::RocCurve(r) => roc::run_roc_analysis(sheet, spec, r).map_err(CancellableStatsError::from),
         AnalysisKind::GeneralizedLinearModel(g) => regression::run_glm_analysis(sheet, spec, g).map_err(CancellableStatsError::from),
-        AnalysisKind::Multivariate(m) => multivariate::run_multivariate_analysis(sheet, spec, m).map_err(CancellableStatsError::from),
+        AnalysisKind::Multivariate(m) => multivariate::run_multivariate_analysis_cancellable(sheet, spec, m, cancelled),
         AnalysisKind::Transform(_)
         | AnalysisKind::FitSplineLowess(_)
         | AnalysisKind::AreaUnderCurve(_)

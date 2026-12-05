@@ -294,6 +294,13 @@ pub enum DocError {
         /// Static description of the violated domain constraint.
         reason: &'static str,
     },
+    /// Graph specification field violated domain bounds or finiteness invariants.
+    InvalidGraphSpec {
+        /// Static graph specification field identifier.
+        field: &'static str,
+        /// Static description of the violated invariant.
+        reason: &'static str,
+    },
     /// Referenced [`SheetId`] does not exist in the project.
     SheetNotFound {
         /// Missing sheet identifier.
@@ -322,6 +329,13 @@ pub enum DocError {
     InvalidAxisSegments {
         /// Invalid segment count.
         count: usize,
+    },
+    /// Consecutive broken-axis segments overlapped or were not strictly increasing.
+    InvalidAxisSegmentOrder {
+        /// Zero-based index of the earlier segment.
+        first_index: usize,
+        /// Zero-based index of the following segment.
+        second_index: usize,
     },
     /// Retargeting an [`crate::AnalysisSpec`] to a new upstream table failed because the analysis family does not accept `target_kind`.
     IncompatibleRetargetTable {
@@ -364,6 +378,9 @@ impl fmt::Display for DocError {
             Self::InvalidCellValue { archetype, row, col, reason } => {
                 write!(f, "invalid {archetype:?} cell at (row={row}, col={col}): {reason}")
             }
+            Self::InvalidGraphSpec { field, reason } => {
+                write!(f, "invalid graph spec `{field}`: {reason}")
+            }
             Self::SheetNotFound { sheet_id } => write!(f, "sheet `{sheet_id}` not found in project"),
             Self::SheetIndexOutOfBounds { folder, index, len } => {
                 write!(f, "sheet index {index} out of bounds for {folder:?} folder of length {len}")
@@ -374,6 +391,9 @@ impl fmt::Display for DocError {
             }
             Self::InvalidAxisSegments { count } => {
                 write!(f, "axis must contain 1, 2, or 3 segments, got {count}")
+            }
+            Self::InvalidAxisSegmentOrder { first_index, second_index } => {
+                write!(f, "broken axis segment {first_index} and segment {second_index} must have strictly increasing, disjoint explicit ranges")
             }
             Self::IncompatibleRetargetTable { analysis_title, target_kind } => {
                 write!(f, "analysis `{analysis_title}` is not compatible with {target_kind:?} tables")

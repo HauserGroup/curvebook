@@ -266,6 +266,7 @@ pub fn randomize_subjects_to_groups(config: &SubjectRandomizationConfig) -> Resu
         }
     }
 
+    let mut realized_counts = vec![0_usize; config.groups.len()];
     for (r, (group_idx, block_idx, block_size)) in assignments.iter().enumerate() {
         let Some(subject_id) = config.subject_ids.get(r) else {
             continue;
@@ -273,6 +274,9 @@ pub fn randomize_subjects_to_groups(config: &SubjectRandomizationConfig) -> Resu
         let Some(group) = config.groups.get(*group_idx) else {
             continue;
         };
+        if let Some(slot) = realized_counts.get_mut(*group_idx) {
+            *slot += 1;
+        }
         set_mv_cell(&mut mv, 0, r, Cell::text(subject_id.trim()));
         set_mv_cell(&mut mv, 1, r, Cell::number((r + 1) as f64));
         set_mv_cell(&mut mv, 2, r, Cell::number(*block_idx as f64));
@@ -281,7 +285,7 @@ pub fn randomize_subjects_to_groups(config: &SubjectRandomizationConfig) -> Resu
     }
 
     let data_sheet = DataSheet::new(config.sheet_id.as_str(), config.title.as_str(), TableArchetype::MultipleVariables(mv))?;
-    let arrive_constants = build_arrive_constants(config, n);
+    let arrive_constants = build_arrive_constants(config, n, &realized_counts);
     Ok(RandomizationOutput { data_sheet, arrive_constants })
 }
 
@@ -296,8 +300,10 @@ pub fn randomize_subjects_to_groups(config: &SubjectRandomizationConfig) -> Resu
 /// # Errors
 /// Returns [`TransformError::InvalidSpec`] when `sample_size == 0`, `sample_size > row_count`,
 /// `stratify_column` is out of bounds, or `output_id` / `output_title` is invalid.
-pub fn random_sample_rows(source: &DataSheet, config: &RowSampleConfig) -> Result<DataSheet, TransformError> {
-    let selected = sample_row_indices(source, config)?;
+/// Sample `config.sample_size` rows without replacement from `source` (`R9.14`), returning the
+/// sampled [`DataSheet`] together with the eligible non-blank, non-excluded population row count.
+pub fn random_sample_rows_with_population(source: &DataSheet, config: &RowSampleConfig) -> Result<(DataSheet, usize), TransformError> {
+    let (selected, population_size) = sample_row_indices_with_population(source, config)?;
     let id = config.output_id.clone().unwrap_or_else(|| bounded_suffixed_str(source.id.as_str(), "-sample", MAX_SHEET_ID_BYTES));
     if id.trim().is_empty() {
         return Err(TransformError::Doc(DocError::EmptyIdentifier));
@@ -316,26 +322,62 @@ pub fn random_sample_rows(source: &DataSheet, config: &RowSampleConfig) -> Resul
     out.plate_well_origins = remap_plate_well_origins(&source.plate_well_origins, &selected);
     out.prune_stale_plate_well_origins();
     out.validate()?;
-    Ok(out)
+    Ok((out, population_size))
 }
 
-/// Compute the sorted, strictly distinct sampled row indices for [`random_sample_rows`].
-///
-/// # Errors
-/// Returns [`TransformError::InvalidSpec`] when `sample_size == 0`, `sample_size > row_count`, or
-/// `stratify_column` is out of bounds.
-pub fn sample_row_indices(source: &DataSheet, config: &RowSampleConfig) -> Result<Vec<usize>, TransformError> {
+/// Sample `config.sample_size` rows without replacement from `source` (`R9.14`), preserving
+/// column types, titles, row titles, and surviving exclusion/plate provenance.
+pub fn random_sample_rows(source: &DataSheet, config: &RowSampleConfig) -> Result<DataSheet, TransformError> {
+    random_sample_rows_with_population(source, config).map(|(sheet, _)| sheet)
+}
+
+fn cell_has_active_value(cell: &Cell) -> bool {
+    if cell.excluded {
+        return false;
+    }
+    match &cell.value {
+        CellValue::Empty => false,
+        CellValue::Text(s) => !s.trim().is_empty(),
+        CellValue::Number(v) => v.is_finite(),
+    }
+}
+
+fn row_has_active_value(arch: &TableArchetype, row: usize, xy_has_any_y: bool) -> bool {
+    match arch {
+        TableArchetype::Column(t) => t.data_sets.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))),
+        TableArchetype::Grouped(t) => t.data_sets.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))),
+        TableArchetype::Contingency(t) => t.data_sets.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))),
+        TableArchetype::Xy(t) => {
+            if t.data_sets.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))) {
+                return true;
+            }
+            match t.x_mode {
+                curvebook_doc::XColumnMode::GeneratedSequence { .. } => !xy_has_any_y,
+                _ => t.x_cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value)),
+            }
+        }
+        TableArchetype::Survival(t) => {
+            t.times.get(row).is_some_and(cell_has_active_value)
+                || t.cohorts.iter().any(|c| c.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value)))
+        }
+        TableArchetype::MultipleVariables(t) => t.variables.iter().any(|v| v.cells.get(row).is_some_and(cell_has_active_value)),
+        TableArchetype::Nested(t) => t.groups.iter().any(|g| g.cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value))),
+    }
+}
+
+fn sample_row_indices_with_population(source: &DataSheet, config: &RowSampleConfig) -> Result<(Vec<usize>, usize), TransformError> {
     source.archetype.validate()?;
     let row_count = source.archetype.row_count();
     if config.sample_size == 0 {
         return Err(TransformError::InvalidSpec { message: String::from("random sample_size must be >= 1") });
     }
-    if config.sample_size > row_count {
-        return Err(TransformError::InvalidSpec {
-            message: format!("random sample_size ({}) exceeds table row count ({row_count})", config.sample_size),
-        });
-    }
     if let Some(col_idx) = config.stratify_column {
+        if config.sample_size > row_count {
+            return Err(TransformError::InvalidSpec {
+                message: format!("random sample_size ({}) exceeds table row count ({row_count})", config.sample_size),
+            });
+        }
         let col_count = source.archetype.column_count();
         if col_idx >= col_count {
             return Err(TransformError::InvalidSpec {
@@ -345,12 +387,35 @@ pub fn sample_row_indices(source: &DataSheet, config: &RowSampleConfig) -> Resul
         return sample_stratified_indices(source, col_idx, config);
     }
 
+    let xy_has_any_y = matches!(
+        &source.archetype,
+        TableArchetype::Xy(xy) if xy.data_sets.iter().any(|c| c.cells.iter().any(|r| r.iter().any(cell_has_active_value)))
+    );
+    let mut pool: Vec<usize> = (0..row_count).filter(|&r| row_has_active_value(&source.archetype, r, xy_has_any_y)).collect();
+    let eligible_rows = pool.len();
+    if eligible_rows == 0 {
+        return Err(TransformError::InvalidSpec { message: String::from("source table contains no active non-empty, non-excluded rows to sample") });
+    }
+    if config.sample_size > eligible_rows {
+        return Err(TransformError::InvalidSpec {
+            message: format!("random sample_size ({}) exceeds eligible non-empty row count ({eligible_rows})", config.sample_size),
+        });
+    }
+
     let mut rng = DeterministicRng::from_seed(config.seed);
-    let mut pool: Vec<usize> = (0..row_count).collect();
     partial_fisher_yates(&mut pool, config.sample_size, &mut rng);
     pool.truncate(config.sample_size);
     pool.sort_unstable();
-    Ok(pool)
+    Ok((pool, eligible_rows))
+}
+
+/// Compute the sorted, strictly distinct sampled row indices for [`random_sample_rows`].
+///
+/// # Errors
+/// Returns [`TransformError::InvalidSpec`] when `sample_size == 0`, `sample_size > eligible_rows`, or
+/// `stratify_column` is out of bounds.
+pub fn sample_row_indices(source: &DataSheet, config: &RowSampleConfig) -> Result<Vec<usize>, TransformError> {
+    sample_row_indices_with_population(source, config).map(|(indices, _)| indices)
 }
 
 /// Generate a synthetic `Column` or `MultipleVariables` [`DataSheet`] populated from independent
@@ -534,13 +599,14 @@ fn assign_subject_groups(config: &SubjectRandomizationConfig, sum_weights: usize
     }
 }
 
-fn build_arrive_constants(config: &SubjectRandomizationConfig, total_subjects: usize) -> Vec<(String, String)> {
+fn build_arrive_constants(config: &SubjectRandomizationConfig, total_subjects: usize, realized_counts: &[usize]) -> Vec<(String, String)> {
     let method = match &config.scheme {
         AllocationScheme::CompleteBalanced => String::from("complete_balanced"),
         AllocationScheme::CompleteBalancedUnbiased => String::from("complete_balanced_unbiased"),
         AllocationScheme::PermutedBlock { .. } => String::from("permuted_block"),
     };
     let ratio = config.groups.iter().map(|g| g.weight.to_string()).collect::<Vec<_>>().join(":");
+    let realized = config.groups.iter().zip(realized_counts.iter()).map(|(g, &c)| format!("{}={c}", g.label.trim())).collect::<Vec<_>>().join(", ");
     let block_sizes = match &config.scheme {
         AllocationScheme::CompleteBalanced | AllocationScheme::CompleteBalancedUnbiased => total_subjects.to_string(),
         AllocationScheme::PermutedBlock { block_sizes } => block_sizes.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
@@ -549,6 +615,7 @@ fn build_arrive_constants(config: &SubjectRandomizationConfig, total_subjects: u
         (String::from("randomization.seed"), config.seed.to_string()),
         (String::from("randomization.method"), method),
         (String::from("randomization.allocation_ratio"), ratio),
+        (String::from("randomization.realized_counts"), realized),
         (String::from("randomization.block_sizes"), block_sizes),
         (String::from("randomization.total_subjects"), total_subjects.to_string()),
     ]
@@ -656,7 +723,7 @@ fn extract_active_stratum_key(arch: &TableArchetype, row: usize, col: usize) -> 
     }
 }
 
-fn sample_stratified_indices(source: &DataSheet, col_idx: usize, config: &RowSampleConfig) -> Result<Vec<usize>, TransformError> {
+fn sample_stratified_indices(source: &DataSheet, col_idx: usize, config: &RowSampleConfig) -> Result<(Vec<usize>, usize), TransformError> {
     let row_count = source.archetype.row_count();
     let mut strata: Vec<Vec<usize>> = Vec::new();
     let mut key_to_stratum: HashMap<String, usize> = HashMap::new();
@@ -709,7 +776,7 @@ fn sample_stratified_indices(source: &DataSheet, col_idx: usize, config: &RowSam
         selected.extend_from_slice(&bucket[..take]);
     }
     selected.sort_unstable();
-    Ok(selected)
+    Ok((selected, eligible_rows))
 }
 
 /// Iterative constrained Hamilton allocation for stratified proportional sampling (`sum n_h = S`, `l_h <= n_h <= N_h`).
@@ -1301,15 +1368,35 @@ mod tests {
             ctg.row_titles[r] = format!("Cat{r}");
             (ctg.data_sets[0].cells[r][0], ctg.data_sets[1].cells[r][0]) = (Cell::number((r + 1) as f64), Cell::number((r + 2) as f64));
         }
-        let col_sheet =
-            DataSheet::new("col-pop", "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 10).unwrap())).unwrap();
+        let mut col_tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 10).unwrap();
+        for r in 0..10 {
+            col_tbl.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        let mut grp_tbl = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 12).unwrap();
+        for r in 0..12 {
+            grp_tbl.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        let mut pow_tbl = PartsOfWholeTable::new(1, 9).unwrap();
+        for r in 0..9 {
+            pow_tbl.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        let mut srv_tbl = SurvivalTable::new(2, 10).unwrap();
+        for r in 0..10 {
+            srv_tbl.times[r] = Cell::number((r + 1) as f64);
+            srv_tbl.cohorts[0].cells[r][0] = Cell::number(1.0);
+        }
+        let mut nst_tbl = NestedTable::new(2, 3, 11).unwrap();
+        for r in 0..11 {
+            nst_tbl.groups[0].cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        let col_sheet = DataSheet::new("col-pop", "Col", TableArchetype::Column(col_tbl)).unwrap();
         let sheets = [
             col_sheet.clone(),
-            DataSheet::new("grp-pop", "Grp", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 12).unwrap())).unwrap(),
+            DataSheet::new("grp-pop", "Grp", TableArchetype::Grouped(grp_tbl)).unwrap(),
             DataSheet::new("ctg-pop", "Ctg", TableArchetype::Contingency(ctg)).unwrap(),
-            DataSheet::new("pow-pop", "PoW", TableArchetype::PartsOfWhole(PartsOfWholeTable::new(1, 9).unwrap())).unwrap(),
-            DataSheet::new("srv-pop", "Srv", TableArchetype::Survival(SurvivalTable::new(2, 10).unwrap())).unwrap(),
-            DataSheet::new("nst-pop", "Nst", TableArchetype::Nested(NestedTable::new(2, 3, 11).unwrap())).unwrap(),
+            DataSheet::new("pow-pop", "PoW", TableArchetype::PartsOfWhole(pow_tbl)).unwrap(),
+            DataSheet::new("srv-pop", "Srv", TableArchetype::Survival(srv_tbl)).unwrap(),
+            DataSheet::new("nst-pop", "Nst", TableArchetype::Nested(nst_tbl)).unwrap(),
         ];
         for (idx, sheet) in sheets.iter().enumerate() {
             assert_eq!(random_sample_rows(sheet, &sample_cfg((idx + 1) as u64, 4, None, false)).unwrap().archetype.row_count(), 4);
@@ -1480,12 +1567,19 @@ mod tests {
             let cfg = SubjectRandomizationConfig::try_from_subject_count("u5", "U5", 5, gs.clone(), AllocationScheme::CompleteBalancedUnbiased, seed)
                 .unwrap();
             let out = randomize_subjects_to_groups(&cfg).unwrap();
-            if seed == 1 {
-                assert_eq!(out, randomize_subjects_to_groups(&cfg).unwrap());
-                assert_arrive(&out.arrive_constants, &[("randomization.method", "complete_balanced_unbiased"), ("randomization.block_sizes", "5")]);
-            }
             let counts = mv_counts(&out.data_sheet, 4);
             let (c0, c1) = (counts.get("Control").copied().unwrap_or(0), counts.get("Drug").copied().unwrap_or(0));
+            if seed == 1 {
+                assert_eq!(out, randomize_subjects_to_groups(&cfg).unwrap());
+                assert_arrive(
+                    &out.arrive_constants,
+                    &[
+                        ("randomization.method", "complete_balanced_unbiased"),
+                        ("randomization.block_sizes", "5"),
+                        ("randomization.realized_counts", &format!("Control={c0}, Drug={c1}")),
+                    ],
+                );
+            }
             assert!((c0 == 3 && c1 == 2) || (c0 == 2 && c1 == 3), "unexpected split ({c0}, {c1})");
             arm0_surplus += usize::from(c0 == 3);
             (total_arm0, total_arm1) = (total_arm0 + c0, total_arm1 + c1);

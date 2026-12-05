@@ -67,13 +67,13 @@ FreeBSD has a command-line-only version without the desktop app. See [Where curv
 3. Change any value in the table. The results and the graph update right away.
 4. To save the graph for a paper or slide, choose **File › Export › Figure…**.
 
-The [desktop app overview](desktop-gui.md) shows the rest of the workspace.
+Continue with [Your first curve fit](desktop-gui.md) to walk through the rest of the workspace.
 
 ---
 
 ## Checking your download (optional) {#verifying-downloads}
 
-Each release includes a list of checksums. With it, you can confirm that your file downloaded completely and really came from CurveBook. This is most useful on Windows while the installer is unsigned. The [step-by-step commands](privacy-security.md#verify-download-steps) take a few minutes.
+Each release includes a list of checksums. With it, you can confirm that your file downloaded completely and really came from CurveBook. This is most useful on Windows while the installer is unsigned. The [step-by-step commands](troubleshooting.md#verify-download-steps) take a few minutes.
 
 If a check fails, do not install the file. Download it again, and [report the problem](privacy-security.md#security-reporting) if it keeps failing.
 
@@ -124,7 +124,7 @@ The DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273) alw
 
 ## Next steps {#next-steps}
 
-- Take the [desktop app overview](desktop-gui.md).
+- Follow the [Your first curve fit](desktop-gui.md) tutorial.
 - Follow a worked example:
   - [Convert `.prism` and `.pzfx` files to CSV](workflows/convert-pzfx-files-to-csv.md)
   - [One-way ANOVA with Tukey, and exporting the results](workflows/one-way-anova-tukey-export.md)
@@ -132,5 +132,5 @@ The DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273) alw
   - [Kaplan–Meier survival with log-rank and number at risk](workflows/kaplan-meier-survival-log-rank.md)
   - [Make a publication figure](workflows/make-a-publication-figure.md)
 - Open your [.pzfx and .prism files](../open-pzfx-files.html).
-- Connect an AI assistant with [MCP setup for beginners](../mcp-for-beginners.md).
+- Connect an AI assistant with [Using CurveBook with your AI assistant](../mcp-for-beginners.md).
 - Something not working? See [Troubleshooting](troubleshooting.md).

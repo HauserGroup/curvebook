@@ -130,6 +130,11 @@ fn render_randomize_groups_modal(
             if let Some(scheme) = form.radio_grid(
                 [
                     RadioItem::new("rand_groups.sch.balanced", "Complete balanced allocation", RandomizationSchemeKind::CompleteBalanced),
+                    RadioItem::new(
+                        "rand_groups.sch.balanced_unbiased",
+                        "Complete balanced (unbiased)",
+                        RandomizationSchemeKind::CompleteBalancedUnbiased,
+                    ),
                     RadioItem::new("rand_groups.sch.block", "Permuted block randomization", RandomizationSchemeKind::PermutedBlock),
                 ],
                 |&s| rg.scheme == s,

@@ -290,21 +290,12 @@ fn rv79_edit_params_open_resets_stale_fields_across_reopens() -> TestRes {
     ep.open_for_result(&rs1);
     assert!(ep.compare_against_control && ep.control_column == 2);
     ep.contingency_or_ci_method = "Woolf".into();
-    ep.contingency_attributable_risk_checked = true;
     ep.welch_correction = true;
-    ep.hodges_lehmann_ci = true;
 
     ep.open_for_result(&rs2);
     assert_eq!(
-        (
-            ep.compare_against_control,
-            ep.control_column,
-            ep.contingency_or_ci_method.as_str(),
-            ep.contingency_attributable_risk_checked,
-            ep.welch_correction,
-            ep.hodges_lehmann_ci
-        ),
-        (false, 0, "Baptista-Pike", false, false, false)
+        (ep.compare_against_control, ep.control_column, ep.contingency_or_ci_method.as_str(), ep.welch_correction),
+        (false, 0, "Baptista-Pike", false)
     );
     Ok(())
 }

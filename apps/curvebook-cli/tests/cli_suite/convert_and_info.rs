@@ -177,13 +177,9 @@ fn r12_8_public_format_docs_keep_honest_export_and_legacy_pzf_copy() {
         assert!(landing.contains(needle), "open-pzfx-files.html missing {needle}");
     }
     let spec = fs::read_to_string(repo_root.join("docs/pzfx-format-specification.html")).unwrap();
-    for needle in [
-        "The closest thing we have to an actual specification",
-        "proprietary blob hidden by the vendor",
-        "130ab2f63ec643bee541b74c960e10db",
-        "<code>.dt</code>",
-        "PCFFGRA4",
-    ] {
+    for needle in
+        ["Empirical specification of", "proprietary blob hidden by the vendor", "130ab2f63ec643bee541b74c960e10db", "<code>.dt</code>", "PCFFGRA4"]
+    {
         assert!(spec.contains(needle), "pzfx-format-specification.html missing {needle}");
     }
 }
@@ -667,7 +663,7 @@ fn fa_sec04_04_cli_convert_and_export_refuse_failed_result_sheet_csv_and_tsv() {
             stdin: None,
             expect: CliExpect::ExitCode(1),
             stdout_contains: &[],
-            stderr_contains: &[],
+            stderr_contains: &["export refused"],
         },
         CliCase {
             label: "export_tsv",
@@ -675,10 +671,17 @@ fn fa_sec04_04_cli_convert_and_export_refuse_failed_result_sheet_csv_and_tsv() {
             stdin: None,
             expect: CliExpect::ExitCode(1),
             stdout_contains: &[],
-            stderr_contains: &[],
+            stderr_contains: &["export refused"],
         },
     ])
     .unwrap();
+    let export_out = std::process::Command::new(CliHarness::bin())
+        .args(["export", &archive_str, &out_csv_str, "--format", "csv", "--sheet", "res_fail"])
+        .output()
+        .unwrap();
+    assert!(!export_out.status.success());
+    let export_stderr = String::from_utf8_lossy(&export_out.stderr);
+    assert!(!export_stderr.contains("invalid import pipeline"), "CB-106 leaked wrong domain label: {export_stderr}");
     assert!(!out_csv.exists() && !out_tsv.exists());
 }
 

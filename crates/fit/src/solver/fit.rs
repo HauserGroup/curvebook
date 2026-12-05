@@ -34,7 +34,9 @@ use crate::solver::layout::{
 use crate::solver::lm::{LmRunOutput, eval_predictions_into, solve_with_warm_start};
 use crate::solver::profile::{solve_profile_subproblem, solve_profile_subproblem_poisson};
 use crate::solver::results::{FittedDatasetResult, FittedParameterSummary, InferenceAvailability, NonlinearFitResult, SolverConfig};
-use crate::types::{DataPoint, DatasetSeries, HookContext, collapse_datasets_to_row_means, filter_datasets_by_range};
+use crate::types::{
+    DataPoint, DatasetSeries, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n, filter_datasets_by_range,
+};
 
 /// Execute nonlinear regression for one or more datasets using any built-in or DSL [`ParametricModel`].
 ///
@@ -73,7 +75,11 @@ pub fn fit_nonlinear(
     if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly || config.x_range_filter.is_some() || config.y_range_filter.is_some() {
         let mut copy = datasets.to_vec();
         if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
-            collapse_datasets_to_row_means(&mut copy);
+            if config.method == FitMethod::PoissonDeviance {
+                collapse_datasets_to_row_means_preserving_n(&mut copy);
+            } else {
+                collapse_datasets_to_row_means(&mut copy);
+            }
         }
         if config.x_range_filter.is_some() || config.y_range_filter.is_some() {
             filter_datasets_by_range(&mut copy, config.x_range_filter, config.y_range_filter);
@@ -255,6 +261,8 @@ pub(in crate::solver) fn fit_plot_function_only(
             n_obs: ds.points.len(),
             k_free: 0,
             df: ds.points.len(),
+            effective_k_free: Some(0.0),
+            effective_df: Some(ds.points.len() as f64),
             weighted_ss: ds_ss,
             aic_c: None,
             bic: None,

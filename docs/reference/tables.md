@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference (reference) — exhaustive table archetypes, subcolumn schemas, formula syntax, transforms, and import options belong here; link to Tier 1 guides (desktop-gui.md) for scientist walkthroughs. -->
 
-This technical reference covers CurveBook's eight typed table archetypes, subcolumn modes, the formula language for `=` Calculated Variables, non-destructive transforms, import options for tabular files, and microplate mapping. For a hands-on walkthrough of creating a table and entering data in the app, try the [first curve-fit tutorial](desktop-gui.md).
+This technical reference covers CurveBook's eight typed table archetypes, subcolumn modes, the formula language for `=` Calculated Variables, non-destructive transforms, import options for tabular files, and microplate mapping. For a hands-on walkthrough of creating a table and entering data in the app, try the [Your first curve fit](desktop-gui.md).
 
 ---
 
@@ -31,23 +31,24 @@ Some archetypes have additional structural options:
 
 Tables of continuous data (XY, Column, Grouped, and Nested) support these subcolumn modes:
 
-| Mode | Subcolumns | Interpretation | Analysis compatibility |
+| Mode (UI label / wire ID) | Subcolumns | Interpretation | Analysis compatibility |
 |---|---|---|---|
-| `Single` | 1 | One value per row or cell. | All standard analyses. |
-| `RawReplicates(n)` | 1 to 512 | Individual raw technical or biological replicates. | Full support for parametric and nonparametric analyses, normality tests, residuals, and robust/ROUT fits. |
-| `MeanSd` | 2 (Mean, SD) | Pre-summarized mean and SD, without the sample size $N$. | Plotting and extracting central values. |
-| `MeanSem` | 2 (Mean, SEM) | Pre-summarized mean and SEM, without the sample size $N$. | Plotting and extracting central values. |
-| `MeanSdN` | 3 (Mean, SD, N) | Pre-summarized moments of a normal distribution. | Parametric *t*-tests, one-way, Welch, and Brown–Forsythe ANOVA, regression, and descriptive moments. |
-| `MeanSemN` | 3 (Mean, SEM, N) | Mean, standard error ($\text{SD} = \text{SEM}\sqrt{N}$), and sample size. | The same routines that accept `MeanSdN` summaries. |
-| `MeanCvN` | 3 (Mean, %CV, N) | Mean, coefficient of variation ($\text{SD} = |\text{Mean}|\cdot\%\text{CV}/100$), and $N$. | The same moment reconstruction for parametric tests, and the same plotting, as `MeanSdN`. |
-| `MeanLowHigh` | 3 (Mean, −Error, +Error) | Mean with lower and upper error spans. | Plotting and extracting central values. |
-| `UpperLowerLimits` | 3 (Mean, Lower, Upper) | Mean with explicit lower and upper bounds. | Plotting with explicit error bounds. |
-| `MedianIqr` | 3 (Median, Q1, Q3) | Median and the bounds of the interquartile range. | Box plots and error bars. |
+| **Single (Y)** (`single`) | 1 | One value per row or cell. | All standard analyses. |
+| **Replicates** (`raw_replicates`) | 1 to 512 | Individual raw technical or biological replicates. | Full support for parametric and nonparametric analyses, normality tests, residuals, and robust/ROUT fits. |
+| **Mean / SD** (`mean_sd`) | 2 (Mean, SD) | Pre-summarized mean and SD, without the sample size $N$. | Plotting and extracting central values. |
+| **Mean / SEM** (`mean_sem`) | 2 (Mean, SEM) | Pre-summarized mean and SEM, without the sample size $N$. | Plotting and extracting central values. |
+| **Mean / SD / N** (`mean_sd_n`) | 3 (Mean, SD, N) | Pre-summarized moments of a normal distribution. | Parametric *t*-tests, one-way, Welch, and Brown–Forsythe ANOVA, regression, and descriptive moments. |
+| **Mean / SEM / N** (`mean_sem_n`) | 3 (Mean, SEM, N) | Mean, standard error ($\text{SD} = \text{SEM}\sqrt{N}$), and sample size. | The same routines that accept **Mean / SD / N** summaries. |
+| **Mean / %CV / N** (`mean_cv_n`) | 3 (Mean, %CV, N) | Mean, coefficient of variation ($\text{SD} = |\text{Mean}|\cdot\%\text{CV}/100$), and $N$. | The same moment reconstruction for parametric tests, and the same plotting, as **Mean / SD / N**. |
+| **Mean / -Err / +Err** (`mean_low_high`) | 3 (Mean, −Error, +Error) | Mean with lower and upper error spans. | Plotting and extracting central values. |
+| **Mean / Lower / Upper** (`upper_lower_limits`) | 3 (Mean, Lower, Upper) | Mean with explicit lower and upper bounds. | Plotting with explicit error bounds. |
+| **Median / Q1 / Q3** (`median_iqr`) | 3 (Median, Q1, Q3) | Median and the bounds of the interquartile range. | Box plots and error bars. |
 
-Notes on compatibility and layout:
+Notes on compatibility, layout, and switching modes:
 
-- **Analyses that need raw replicates:** Normality tests, ROUT and Grubbs outlier detection, and rank tests (such as Kruskal–Wallis and Mann–Whitney) reject pre-summarized modes with `RequiresRawReplicates`.
-- **Analyses that need moments:** When an analysis requires either raw replicates or `(Mean, SD, N)` moments, it also rejects `MeanSd`, `MeanSem`, `MeanLowHigh`, `UpperLowerLimits`, and `MedianIqr`.
+- **Changing subcolumn mode after creation:** On XY, Column, and Grouped tables (unless frozen), you can reshape subcolumns or replicate counts in place from **Data › Convert Table Type…** (using the **Subcolumns / Replicates** controls), directly in the **Table Inspector**, or via [`table.setSubcolumnMode`](../commands.md) (with `preview_only: true` and full atomic undo). Adding replicates preserves existing cells; shrinking subcolumns or changing semantics shows a preview of any dropped cells or exclusions and requires confirmation (`allow_lossy: true` in automation).
+- **Analyses that need raw replicates:** Normality tests, ROUT and Grubbs outlier detection, and rank tests (such as Kruskal–Wallis and Mann–Whitney) reject pre-summarized modes with an insufficient-data error (`insufficient_data`).
+- **Analyses that need moments:** When an analysis requires either raw replicates or `(Mean, SD, N)` moments, it also rejects `mean_sd`, `mean_sem`, `mean_low_high`, `upper_lower_limits`, and `median_iqr`.
 - **Replicate stacking:** For plotting and summary extraction, replicate subcolumns can be treated side by side or stacked.
 
 ---
@@ -246,11 +247,12 @@ Supply well assignments with either `template` / `roles` or `label_grid` / `layo
   - On Column targets, wells that match `positive_control_labels` are pooled into one `"Positive Control"` column.
   - When `subtract_blank_mean` is `false`, blank wells appear as a `"Blank"` column.
   - To keep separate named reference arms for multiple comparisons (such as vehicle and agonist controls for Dunnett's test), assign them as regular treatment groups. Then apply the non-destructive **Remove Baseline** or **Normalize** (control column mean) transform.
+- **Interactive Plate Map Editor** (**File › Import › Plate Map Editor…**): Provides a colour-coded 8×12 (96-well) or 16×24 (384-well) grid where you can drag to select wells, assign a role, group, or constant $X$, fill a linear or multiplicative concentration ladder with **Fill Dilution Series**, paste a grid, or load one from a sheet.
 - **Versioned `.cbplate` files:** Reusable layouts are saved and loaded as single-extension `.cbplate` files in UTF-8 JSON (`format_version = 1`). Writes are atomic, and CurveBook refuses to overwrite a file saved in a newer format version (see [`plate-map.schema.json`](../schemas/plate-map.schema.json) and [Persisted File Formats](../file-formats.md)).
 
 ### Well origins and `well_cell_map` {#plate-well-origins}
 
-For every cell in a Column, XY, Grouped, or Multiple Variables output, `table.importPlateMap` records which well it came from, mapping `(row, col, subcol)` to a well ID. The command also returns the ordered `well_cell_map` in its response. These well origins behave as follows:
+For every cell in a Column, XY, Grouped, or Multiple Variables output, `table.importPlateMap` records which well it came from, mapping `(row, col, subcol)` to a well ID. Hovering over or selecting a mapped cell in the desktop grid shows `Source well: <well>` (for example, `Source well: G12`), and the command also returns the ordered `well_cell_map` in its response. These well origins behave as follows:
 
 - **Preserved:** Well origins stay intact through `table.excludeCells` and `table.excludeCellsWithReason`, so you can still see each well ID during outlier and QC audits. They are saved inside `.curvebook` archives (schema v8 and later).
 - **Shifted and remapped:** Well origins shift automatically when rows are inserted. They are remapped one-to-one by operations that keep cell coordinates: `table.convertArchetype`, transpose, select-and-transform subsets of rows or columns, random sampling, keeping every Nth row, math transforms, normalization, and baseline removal.

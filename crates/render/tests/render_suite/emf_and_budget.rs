@@ -70,6 +70,7 @@ pub(crate) struct ParsedEmfSummary {
     font_escapements: Vec<i32>,
     font_face_tail_units: Vec<(u16, u16)>,
     ext_pen_styles: Vec<u32>,
+    brush_colors: Vec<(u8, u8, u8)>,
     polybezier_point_counts: Vec<u32>,
     dib_records: Vec<ParsedDib>,
 }
@@ -96,6 +97,7 @@ struct EmfParserState {
     font_escapements: Vec<i32>,
     font_face_tail_units: Vec<(u16, u16)>,
     ext_pen_styles: Vec<u32>,
+    brush_colors: Vec<(u8, u8, u8)>,
     polybezier_point_counts: Vec<u32>,
     dib_records: Vec<ParsedDib>,
 }
@@ -219,6 +221,11 @@ impl EmfParserState {
             EMR_CREATEBRUSHINDIRECT => {
                 assert_eq!(n_size, 24);
                 self.register_handle(rec);
+                let colorref = read_u32_le(rec, 16);
+                let r = (colorref & 0xff) as u8;
+                let g = ((colorref >> 8) & 0xff) as u8;
+                let b = ((colorref >> 16) & 0xff) as u8;
+                self.brush_colors.push((r, g, b));
             }
             EMR_EXTCREATEFONTINDIRECTW => {
                 assert!(n_size == 332 || n_size == 104, "unexpected font record size {n_size}");
@@ -298,6 +305,7 @@ pub(crate) fn parse_and_validate_emf(bytes: &[u8]) -> ParsedEmfSummary {
         font_face_tail_units: Vec::new(),
         ext_pen_styles: Vec::new(),
         polybezier_point_counts: Vec::new(),
+        brush_colors: Vec::new(),
         dib_records: Vec::new(),
     };
 
@@ -337,6 +345,7 @@ pub(crate) fn parse_and_validate_emf(bytes: &[u8]) -> ParsedEmfSummary {
         font_escapements: state.font_escapements,
         font_face_tail_units: state.font_face_tail_units,
         ext_pen_styles: state.ext_pen_styles,
+        brush_colors: state.brush_colors,
         polybezier_point_counts: state.polybezier_point_counts,
         dib_records: state.dib_records,
     }
@@ -650,4 +659,38 @@ fn emf_chunks_long_beziers_normalizes_tabs_angles_and_surrogate_face_names() {
     assert!((0..3600).contains(&txt_parsed.font_escapements[1]), "1e12 deg must normalize into [0, 3600): {}", txt_parsed.font_escapements[1]);
     assert_eq!(txt_parsed.font_face_names[0], "A".repeat(30));
     assert_eq!(txt_parsed.font_face_tail_units[0], (0, 0), "lfFaceName[30..32] must be NUL-terminated");
+}
+
+#[test]
+fn cb_081_emf_blends_overlapping_translucent_fills_and_zero_alpha_paper() {
+    // 1. Zero-alpha paper fill blends translucent blue against white (127, 127, 255), never raw (0, 0, 255).
+    let mut zero_bg = ChartScene::new("emf-zero-bg", "Zero Alpha Paper", 120.0, 100.0, Some(Rgba8::rgba(0, 0, 0, 0)));
+    zero_bg.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(10.0, 10.0, 80.0, 60.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgba(0, 0, 255, 128))),
+        stroke: None,
+        clip: None,
+    });
+    let zero_parsed = parse_and_validate_emf(&encode_emf(&zero_bg).expect("encode zero-alpha paper EMF"));
+    assert_eq!(zero_parsed.brush_colors, vec![(127, 127, 255)], "zero-alpha paper must blend over white");
+
+    // 2. Overlapping translucent rectangles blend the upper fill over the under-color, not unmixed white.
+    let mut overlap = ChartScene::new("emf-overlap", "Overlapping Translucent", 140.0, 120.0, None);
+    overlap.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(10.0, 10.0, 90.0, 80.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgba(0, 0, 255, 128))),
+        stroke: None,
+        clip: None,
+    });
+    overlap.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(20.0, 20.0, 60.0, 50.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgba(255, 0, 0, 128))),
+        stroke: None,
+        clip: None,
+    });
+    let overlap_parsed = parse_and_validate_emf(&encode_emf(&overlap).expect("encode overlap EMF"));
+    assert_eq!(overlap_parsed.brush_colors.len(), 2);
+    assert_eq!(overlap_parsed.brush_colors[0], (127, 127, 255));
+    // Red 50% over (127, 127, 255) = ((255*128 + 127*127 + 127)/255, (127*127 + 127)/255, (255*127 + 127)/255) = (191, 63, 127).
+    assert_eq!(overlap_parsed.brush_colors[1], (191, 63, 127));
 }

@@ -589,11 +589,13 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
         exact: bool,
         exp_u_a: Option<f64>,
         exp_p2: f64,
-        exp_p1: Option<f64>,
+        exp_p1: Option<(curvebook_doc::analysis::AlternativeHypothesis, f64)>,
         tol_abs: f64,
         tol_rel: f64,
         check_swap: bool,
     }
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::two_group::mann_whitney_u_with_alternative;
     let cases = [
         MwOracleCase {
             name: "N=45 untied",
@@ -603,7 +605,7 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
             exact: true,
             exp_u_a: Some(148.0),
             exp_p2: 0.016_601_200_621_972_425,
-            exp_p1: Some(0.008_300_600_310_986_213),
+            exp_p1: Some((AlternativeHypothesis::Less, 0.008_300_600_310_986_213)),
             tol_abs: 1e-12,
             tol_rel: 1e-12,
             check_swap: true,
@@ -629,7 +631,7 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
             exact: true,
             exp_u_a: None,
             exp_p2: 6260.0 / 46189.0,
-            exp_p1: Some(284.0 / 4199.0),
+            exp_p1: Some((AlternativeHypothesis::Greater, 284.0 / 4199.0)),
             tol_abs: 1e-12,
             tol_rel: 1e-12,
             check_swap: true,
@@ -642,7 +644,7 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
             exact: true,
             exp_u_a: None,
             exp_p2: 1.0,
-            exp_p1: Some(0.5),
+            exp_p1: Some((AlternativeHypothesis::Less, 0.5)),
             tol_abs: 1e-12,
             tol_rel: 1e-12,
             check_swap: false,
@@ -655,7 +657,7 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
             exact: true,
             exp_u_a: None,
             exp_p2: 1.0 / 114.0,
-            exp_p1: Some(1.0 / 114.0),
+            exp_p1: Some((AlternativeHypothesis::Greater, 1.0 / 114.0)),
             tol_abs: 1e-12,
             tol_rel: 1e-12,
             check_swap: true,
@@ -668,7 +670,7 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
             exact: true,
             exp_u_a: None,
             exp_p2: 173.0 / 966.0,
-            exp_p1: Some(65.0 / 966.0),
+            exp_p1: Some((AlternativeHypothesis::Greater, 65.0 / 966.0)),
             tol_abs: 1e-12,
             tol_rel: 1e-12,
             check_swap: false,
@@ -681,7 +683,7 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
             exact: true,
             exp_u_a: None,
             exp_p2: 45_891.0 / 832_048.0,
-            exp_p1: Some(35_279.0 / 1_248_072.0),
+            exp_p1: Some((AlternativeHypothesis::Greater, 35_279.0 / 1_248_072.0)),
             tol_abs: 1e-12,
             tol_rel: 1e-12,
             check_swap: false,
@@ -694,7 +696,7 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
             exact: true,
             exp_u_a: None,
             exp_p2: 0.399_625_726_545_443_15,
-            exp_p1: Some(0.199_550_214_718_174_1),
+            exp_p1: Some((AlternativeHypothesis::Less, 0.199_550_214_718_174_1)),
             tol_abs: 1e-12,
             tol_rel: 1e-12,
             check_swap: false,
@@ -707,7 +709,7 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
             exact: true,
             exp_u_a: Some(2_980.0),
             exp_p2: 5.914_269_068_716_662e-7,
-            exp_p1: Some(2.957_134_534_358_331e-7),
+            exp_p1: Some((AlternativeHypothesis::Less, 2.957_134_534_358_331e-7)),
             tol_abs: 1e-14,
             tol_rel: 1e-11,
             check_swap: false,
@@ -720,7 +722,7 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
             exact: true,
             exp_u_a: None,
             exp_p2: 0.475_745_260_746_708_03,
-            exp_p1: Some(0.237_858_150_566_633_04),
+            exp_p1: Some((AlternativeHypothesis::Less, 0.237_858_150_566_633_04)),
             tol_abs: 1e-11,
             tol_rel: 1e-11,
             check_swap: false,
@@ -746,17 +748,22 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
             assert_approx_eq(mw2.u_a, u, 1e-12, 0.0, &format!("{} U_a", c.name));
         }
         assert_approx_eq(mw2.p_value, c.exp_p2, c.tol_abs, c.tol_rel, &format!("{} 2-tail", c.name));
-        if let Some(p1) = c.exp_p1 {
-            let mw1 = mann_whitney_u(&c.a, &c.b, false, conf_95()).unwrap();
+        if let Some((alt, p1)) = c.exp_p1 {
+            let mw1 = mann_whitney_u_with_alternative(&c.a, &c.b, alt, conf_95(), MannWhitneyPMethod::Auto).unwrap();
             assert_eq!(mw1.exact_p_used, c.exact, "{} 1-tail exact flag", c.name);
             assert_approx_eq(mw1.p_value, p1, c.tol_abs, c.tol_rel, &format!("{} 1-tail", c.name));
             if c.check_swap {
+                let flipped_alt = match alt {
+                    AlternativeHypothesis::Greater => AlternativeHypothesis::Less,
+                    AlternativeHypothesis::Less => AlternativeHypothesis::Greater,
+                    AlternativeHypothesis::TwoSided => AlternativeHypothesis::TwoSided,
+                };
                 assert_approx_eq(
-                    mann_whitney_u(&c.b, &c.a, false, conf_95()).unwrap().p_value,
+                    mann_whitney_u_with_alternative(&c.b, &c.a, flipped_alt, conf_95(), MannWhitneyPMethod::Auto).unwrap().p_value,
                     mw1.p_value,
                     1e-13,
                     1e-13,
-                    &format!("{} swap 1-tail", c.name),
+                    &format!("{} swap 1-tail flips Greater <-> Less", c.name),
                 );
             }
         }
@@ -2253,6 +2260,7 @@ fn oracle_end_to_end_run_analysis_multifactor_mv_and_nested() {
             compute_phi_and_cramers_v: true,
             expected_proportions: None,
             null_proportion: None,
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -3203,7 +3211,7 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
             assert_approx_eq(scalar(&rs, "REML rho (AR1)"), 0.861_874_350_025, 1e-4, 1e-4, "Sheet AR1 rho");
             assert_approx_eq(aic, 88.079_965_749_661, 1e-3, 1e-4, "Sheet AR1 AIC");
             assert_approx_eq(bic, 96.073_192_810_712, 1e-3, 1e-4, "Sheet AR1 BIC");
-            assert_eq!(tab_by_id(&rs, "ar1-reml").rows.len(), 5);
+            assert_eq!(tab_by_id(&rs, "ar1-reml").rows.len(), 6);
         }
     }
 

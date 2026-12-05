@@ -49,6 +49,7 @@ use crate::common::{
 use crate::error::StatsError;
 use crate::formula_design::{
     CategoricalCoding, FormulaPredictorColumn, collect_formula_columns, compile_formula_design, encode_binary_outcome_column, remap_formula_columns,
+    validate_formula_predictor_columns,
 };
 use crate::glm_ext::{
     GlmRowDiagnostics, LinearTermsContext, accumulate_glm_grad_and_info, accumulate_weighted_xtx, build_linear_terms, compute_glm_sandwich_cov,
@@ -2490,10 +2491,20 @@ fn build_mv_glm_design(mv: &curvebook_doc::MultipleVariablesTable, selected: &[u
     }
 
     let primary_local = match &glm_spec.formula {
-        Some(f) => remap_formula_columns(f, &pred_cols)?,
+        Some(f) => {
+            validate_formula_predictor_columns(f, &pred_cols)?;
+            remap_formula_columns(f, &pred_cols)?
+        }
         None => ModelFormulaSpec { include_intercept: true, terms: (0..pred_cols.len()).map(FormulaTerm::Main).collect() },
     };
-    let nested_local = glm_spec.nested_comparison.as_ref().map(|nf| remap_formula_columns(nf, &pred_cols)).transpose()?;
+    let nested_local = glm_spec
+        .nested_comparison
+        .as_ref()
+        .map(|nf| {
+            validate_formula_predictor_columns(nf, &pred_cols)?;
+            remap_formula_columns(nf, &pred_cols)
+        })
+        .transpose()?;
 
     let mut required_mask = vec![false; pred_cols.len()];
     for c in collect_formula_columns(&primary_local).into_iter().chain(nested_local.iter().flat_map(collect_formula_columns)) {
@@ -2749,7 +2760,10 @@ fn build_xy_glm_design(xy: &curvebook_doc::XyTable, selected: &[usize], glm_spec
 
     let xy_pred_source = [pred_col];
     let primary_local = match &glm_spec.formula {
-        Some(f) => remap_formula_columns(f, &xy_pred_source)?,
+        Some(f) => {
+            validate_formula_predictor_columns(f, &xy_pred_source)?;
+            remap_formula_columns(f, &xy_pred_source)?
+        }
         None => ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0)] },
     };
     let pred_cols = [FormulaPredictorColumn::Continuous { name: xy.x_title.as_str(), values: x_vals.as_slice() }];
@@ -2769,6 +2783,7 @@ fn build_xy_glm_design(xy: &curvebook_doc::XyTable, selected: &[usize], glm_spec
         })
         .collect();
     let nested_reduced = if let Some(nf) = &glm_spec.nested_comparison {
+        validate_formula_predictor_columns(nf, &xy_pred_source)?;
         let nf_local = remap_formula_columns(nf, &xy_pred_source)?;
         let red_c = compile_formula_design(&pred_cols, &nf_local, CategoricalCoding::ReferenceFirstNoInterceptFull)?;
         Some(NestedReducedDesign { x_mat: red_c.matrix, term_names: red_c.column_names, has_intercept: red_c.has_intercept })

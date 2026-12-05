@@ -65,12 +65,12 @@ pub use plate_and_tidy::{
     ExtractedPlateValues, PlateGeometry, PlateGridBuildOptions, PlateKineticReducer, PlateMapOutput, PlateMapTemplate, PlateSourceExtraction,
     PlateWellCellEntry, PlateWellMatchMode, PlateWellRole, PlateXGrid, TidyColumnMapping, build_plate_template_from_grids,
     extract_plate_grid_from_datasheet, extract_plate_values_from_analyzable_sheet, extract_plate_x_grid_from_datasheet, map_plate_to_datasheet,
-    map_plate_to_datasheet_with_origins, pivot_tidy_long_to_datasheet,
+    map_plate_to_datasheet_with_origins, pivot_tidy_long_to_datasheet, pivot_tidy_long_to_datasheet_with_warnings,
 };
 pub use randomize::{
     AllocationScheme, DistributionSimulationConfig, GroupAllocationWeight, RandomizationOutput, RowSampleConfig, SimulatedColumnSpec,
-    SimulatedDistribution, SubjectRandomizationConfig, random_sample_rows, randomize_subjects_to_groups, sample_row_indices,
-    simulate_distribution_columns,
+    SimulatedDistribution, SubjectRandomizationConfig, random_sample_rows, random_sample_rows_with_population, randomize_subjects_to_groups,
+    sample_row_indices, simulate_distribution_columns,
 };
 pub use simulate::{evaluate_equation, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet};
 pub use spline::{

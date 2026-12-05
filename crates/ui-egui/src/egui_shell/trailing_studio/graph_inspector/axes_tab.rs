@@ -50,6 +50,17 @@ fn validate_segment_bounds(seg: &AxisSegment, min: Option<f64>, max: Option<f64>
     trial_axis.validate().map_err(|e| e.to_string())
 }
 
+fn seeded_next_segment_min(prev: &AxisSegment) -> Option<f64> {
+    let hi = prev.max.filter(|&hi| hi.is_finite() && prev.min.is_none_or(|lo| lo < hi))?;
+    let cand = match prev.scale {
+        GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln => hi * 2.0,
+        GraphAxisScale::Logit(LogitDomain::Proportion) => (hi + 1.0) * 0.5,
+        GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => (hi + 100.0) * 0.5,
+        GraphAxisScale::Linear | GraphAxisScale::Reciprocal => hi + prev.min.map_or(1.0, |lo| (hi - lo).abs().max(1.0) * 0.25),
+    };
+    (cand > hi && is_valid_seeded_min_for_scale(cand, prev.scale)).then_some(cand)
+}
+
 fn is_valid_seeded_min_for_scale(val: f64, scale: GraphAxisScale) -> bool {
     if !val.is_finite() {
         return false;
@@ -978,9 +989,7 @@ fn render_axes_advanced_section(
         ) {
             let mut next_axis = axis_batch.axis.clone();
             let next_seg = if let Some(prev) = next_axis.segments.last() {
-                let seeded =
-                    prev.max.filter(|&hi| hi.is_finite() && prev.min.is_none_or(|lo| lo < hi) && is_valid_seeded_min_for_scale(hi, prev.scale));
-                AxisSegment { scale: prev.scale, min: seeded, max: None, ..AxisSegment::default() }
+                AxisSegment { scale: prev.scale, min: seeded_next_segment_min(prev), max: None, ..AxisSegment::default() }
             } else {
                 AxisSegment::default()
             };

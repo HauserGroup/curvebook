@@ -903,7 +903,7 @@ fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> ReshapePreviewGr
         Vec::new()
     };
     let (_, detected_thousands) = infer_number_separators(records.iter().flatten().map(String::as_str), delim);
-    let thousands_sep = detected_thousands.filter(|&t| t != dec);
+    let thousands_sep = crate::i18n::effective_thousands_separator(dec, detected_thousands);
     let mut row_labels = Vec::new();
     let mut grid: Vec<Vec<Cell>> = Vec::with_capacity(records.len());
     for row in records {

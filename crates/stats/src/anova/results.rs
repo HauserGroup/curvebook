@@ -276,10 +276,26 @@ pub struct FactorialAnovaTerm {
     pub f_statistic: Option<f64>,
     /// Upper-tail *F* *P* value testing this term's marginal/interaction contrasts equal zero (`None` if unestimable).
     pub p_value: Option<f64>,
+    /// Effective denominator degrees of freedom when per-term denominators apply (e.g. RM strata or REML KR/Satterthwaite).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub den_df: Option<f64>,
     /// Partial eta-squared $\eta_p^2 = \mathrm{SS}_{\text{term}} / (\mathrm{SS}_{\text{term}} + \mathrm{SS}_{\text{error}})$ (`None` if unestimable).
     pub partial_eta_squared: Option<f64>,
     /// Unadjusted classical eta-squared $\eta^2 = \mathrm{SS}_{\text{term}} / \mathrm{SS}_{\text{total}}$ (`None` if unestimable).
     pub eta_squared: Option<f64>,
+}
+
+/// Labeled error stratum in a repeated-measures / split-plot ANOVA table (`SS`, `df`, `MS`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FactorialErrorStratum {
+    /// Stratum label naming the tested effect or residual pool (e.g. `"Subjects (Row)"`).
+    pub name: String,
+    /// Stratum error sum of squares.
+    pub ss: f64,
+    /// Stratum error degrees of freedom.
+    pub df: f64,
+    /// Stratum mean square `ss / df`.
+    pub ms: f64,
 }
 
 /// Factorial (two-way, three-way, or N-way) ANOVA table.
@@ -293,6 +309,9 @@ pub struct FactorialAnovaResult {
     pub df_residual: f64,
     /// Residual mean square error `ss_residual / df_residual`.
     pub ms_residual: f64,
+    /// Optional breakdown of error strata when a repeated-measures design partitions error by stratum.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_strata: Vec<FactorialErrorStratum>,
     /// Total corrected sum of squares around the grand mean.
     pub ss_total: f64,
     /// Total corrected degrees of freedom `total_n - 1`.

@@ -30,7 +30,8 @@ pub use headers::column_design_hint_tag;
 pub use inline_edit::commit_standard_inline_edit;
 pub use multi_archetype::build_duplicate_column_intent_for_col;
 pub(in crate::egui_shell) use shared::{
-    ScrollCellTarget, archetype_badge, format_cell_into_with_decimals, is_linked_region_broken, scroll_cell_into_view,
+    LinkedRegionIssue, ScrollCellTarget, archetype_badge, effective_column_display_decimals, format_cell_into_with_decimals, is_linked_region_broken,
+    linked_region_issue, scroll_cell_into_view,
 };
 pub use shortcuts::{
     ResolvedGridSelection, first_linked_region_in_selection, push_clear_selection_intent, push_exclude_selection_intent, resolve_grid_selection,

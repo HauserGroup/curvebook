@@ -412,13 +412,25 @@ pub fn extract_datasets_from_sheet_multi(
 /// Pre-summarized `(Mean, SD, n)` points drop their within-row `sd` and `n` moments (`is_pre_summarized = false`)
 /// so each row contributes a single unweighted mean observation.
 pub fn collapse_datasets_to_row_means(datasets: &mut [DatasetSeries]) {
+    collapse_datasets_to_row_means_impl(datasets, false);
+}
+
+/// Collapse replicate points at the same table row index into row means while retaining the
+/// row replicate count `n` (Poisson sufficient statistic `n_i * y_bar_i` under `PoissonDeviance`).
+pub(crate) fn collapse_datasets_to_row_means_preserving_n(datasets: &mut [DatasetSeries]) {
+    collapse_datasets_to_row_means_impl(datasets, true);
+}
+
+fn collapse_datasets_to_row_means_impl(datasets: &mut [DatasetSeries], preserve_n: bool) {
     for ds in datasets.iter_mut() {
         if ds.is_pre_summarized {
             for pt in &mut ds.points {
                 pt.sd = None;
-                pt.n = None;
+                if !preserve_n {
+                    pt.n = None;
+                }
             }
-            ds.is_pre_summarized = false;
+            ds.is_pre_summarized = preserve_n;
             continue;
         }
         let mut by_row: BTreeMap<usize, Vec<&DataPoint>> = BTreeMap::new();
@@ -436,7 +448,7 @@ pub fn collapse_datasets_to_row_means(datasets: &mut [DatasetSeries]) {
                 x: first.x.clone(),
                 y: mean_y,
                 sd: None,
-                n: None,
+                n: preserve_n.then_some(n),
                 explicit_weight: None,
                 source_subcolumn: 0,
                 data_set_index: first.data_set_index,
@@ -444,6 +456,9 @@ pub fn collapse_datasets_to_row_means(datasets: &mut [DatasetSeries]) {
             });
         }
         ds.points = collapsed;
+        if preserve_n {
+            ds.is_pre_summarized = true;
+        }
     }
 }
 

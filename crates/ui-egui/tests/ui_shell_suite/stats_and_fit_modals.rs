@@ -3448,12 +3448,10 @@ fn r10_28_wf19_contingency_attributable_risk_and_r6_ci_selectors() -> TestRes {
     };
 
     let mut driver = make_cont(2, 2, true);
-    assert_widget_enabled(&driver, "edit.contingency.attributable_risk", true)?;
     for wid in ci_wids {
         assert_widget_enabled(&driver, wid, false)?;
     }
-    click_all(&mut driver, &["edit.cont.or_rr", "edit.contingency.attributable_risk", "edit.cont.sens_spec"])?;
-    assert!(driver.state().app.canvas_dialogs.edit_params.contingency_attributable_risk_checked);
+    click_all(&mut driver, &["edit.cont.or_rr", "edit.cont.sens_spec"])?;
     for wid in ci_wids {
         assert_widget_enabled(&driver, wid, true)?;
         driver.click_widget_id(wid)?;
@@ -3470,9 +3468,9 @@ fn r10_28_wf19_contingency_attributable_risk_and_r6_ci_selectors() -> TestRes {
         ("Woolf", "Katz", "Wald", "Clopper-Pearson")
     );
 
-    // 3x2 disables attributable_risk and CI selectors.
+    // 3x2 disables 2x2 ratio/diag toggles and CI selectors.
     let driver3 = make_cont(3, 2, false);
-    for wid in ["edit.contingency.attributable_risk", "edit.contingency.ci.baptista_pike", "edit.contingency.ci.newcombe_wilson"] {
+    for wid in ["edit.cont.or_rr", "edit.contingency.ci.baptista_pike", "edit.contingency.ci.newcombe_wilson"] {
         assert_widget_enabled(&driver3, wid, false)?;
     }
     Ok(())
@@ -3946,4 +3944,274 @@ fn r10_1_spike_analyze_and_edit_params_one_way_anova_human_path() {
     assert_eq!(h.app().canvas_dialogs.active_dialog, ActiveDialog::None);
     assert!(h.app().document().result_sheet(&rs_id).is_some_and(|rs| rs.title().contains("Kruskal-Wallis")));
     assert_input_to_paint_budget(&h, 50.0).expect("input-to-paint budget");
+}
+
+#[test]
+fn cb097_saved_defaults_preserve_columns_and_equations_across_tables() {
+    use curvebook_doc::{
+        AnalysisSpec, ConfidenceLevel, DataSheet, FitMethod, GlmFamily, GlmSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
+        NonlinearFitSpec, OneWayAnovaSpec, TableArchetype,
+    };
+
+    // 1. GLM: saved default copies family/VIF/confidence while keeping the new table's response & predictor columns.
+    let mut doc = ProjectDocument::new("Saved Defaults GLM+NL").unwrap();
+    let mut mv = MultipleVariablesTable::new(4, 4).unwrap();
+    for (idx, var) in mv.variables.iter_mut().enumerate() {
+        var.title = format!("V{idx}");
+        for (r, c) in var.cells.iter_mut().enumerate() {
+            *c = Cell::number((r + idx + 1) as f64);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("mv-1", "MV1", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let mut saved_glm = AnalysisSpec::new(
+        "saved-glm",
+        "mv-other",
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Poisson,
+            response_column: 0,
+            predictor_columns: vec![1],
+            compute_vif: false,
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+    saved_glm.confidence_level = ConfidenceLevel::from_percent(99.0).unwrap();
+
+    let create_glm = AnalysisSpec::new(
+        "pending-glm",
+        "mv-1",
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 3,
+            predictor_columns: vec![2],
+            compute_vif: true,
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+
+    let mut app = UiApp::from_session(Session::from_document(doc.clone()));
+    app.egui_views.stats_modals.saved_defaults.push(saved_glm);
+    let doc_snap = app.document().clone();
+    app.canvas_dialogs.open_edit_parameters_for_create(&doc_snap, create_glm, None);
+    let mut drv = make_sync_driver(app, 1120.0, 760.0);
+    drv.run_settled();
+    let glm_draft = drv.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("glm draft");
+    assert_eq!(glm_draft.confidence_level, ConfidenceLevel::from_percent(99.0).unwrap());
+    let AnalysisKind::GeneralizedLinearModel(ref glm) = glm_draft.kind else {
+        panic!("expected GLM");
+    };
+    assert_eq!(glm.family, GlmFamily::Poisson);
+    assert!(!glm.compute_vif);
+    assert_eq!(glm.response_column, 3, "response column chosen on new table must be preserved");
+    assert_eq!(glm.predictor_columns, vec![2], "predictor columns chosen on new table must be preserved");
+
+    // 2. NonlinearRegression: saved default preserves new equation_id, mv_x_columns, mv_y_column while applying fit method.
+    let mut saved_nl_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    saved_nl_spec.method = FitMethod::RobustCauchy;
+    saved_nl_spec.mv_x_columns = vec![0];
+    saved_nl_spec.mv_y_column = Some(1);
+    let saved_nl = AnalysisSpec::new("saved-nl", "mv-other", AnalysisKind::NonlinearRegression(saved_nl_spec)).unwrap();
+
+    let mut create_nl_spec = NonlinearFitSpec::new("exponential_one_phase_decay");
+    create_nl_spec.mv_x_columns = vec![2];
+    create_nl_spec.mv_y_column = Some(3);
+    let create_nl = AnalysisSpec::new("pending-nl", "mv-1", AnalysisKind::NonlinearRegression(create_nl_spec)).unwrap();
+
+    let mut app_nl = UiApp::from_session(Session::from_document(doc));
+    app_nl.egui_views.fit_modal.saved_default_spec = Some(saved_nl);
+    let doc_snap = app_nl.document().clone();
+    app_nl.canvas_dialogs.open_edit_parameters_for_create(&doc_snap, create_nl, None);
+    let mut drv_nl = make_sync_driver(app_nl, 1120.0, 760.0);
+    drv_nl.run_settled();
+    let AnalysisKind::NonlinearRegression(ref nl) = drv_nl.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("nl draft").kind else {
+        panic!("expected NonlinearRegression");
+    };
+    assert_eq!(nl.method, FitMethod::RobustCauchy);
+    assert_eq!(nl.equation_id, "exponential_one_phase_decay", "chosen equation_id must survive saved default");
+    assert_eq!(nl.mv_x_columns, vec![2]);
+    assert_eq!(nl.mv_y_column, Some(3));
+
+    // 3. OneWayAnova: Dunnett control_column = 0 saved on full table is sanitized onto selected [1, 2].
+    let (doc_anova, col_sid) = seed_column_doc(
+        "ANOVA Default",
+        "col-anova",
+        "Cols",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Excluded", &[1.0, 2.0, 3.0]), ("Ctrl", &[4.0, 5.0, 6.0]), ("Treated", &[8.0, 9.0, 10.0])],
+    )
+    .unwrap();
+    let mut app_anova = UiApp::from_session(Session::from_document(doc_anova));
+    let saved_anova = AnalysisSpec::new(
+        "saved-anova",
+        "col-other",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::Dunnett { control_column: 0 },
+                threshold: 0.01,
+                ..MultiplicitySpec::default()
+            },
+            ..OneWayAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let mut create_anova = AnalysisSpec::new("pending-anova", col_sid, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+    create_anova.selected_data_sets = vec![1, 2];
+    app_anova.egui_views.anova_modal.saved_default_spec = Some(saved_anova);
+    let doc_snap = app_anova.document().clone();
+    app_anova.canvas_dialogs.open_edit_parameters_for_create(&doc_snap, create_anova, None);
+    let mut drv_anova = make_sync_driver(app_anova, 1120.0, 760.0);
+    drv_anova.run_settled();
+    let AnalysisKind::OneWayAnova(ref an) = drv_anova.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("anova draft").kind else {
+        panic!("expected OneWayAnova");
+    };
+    assert!((an.multiplicity.threshold - 0.01).abs() < 1e-12);
+    assert_eq!(an.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 1 });
+}
+
+#[test]
+fn cb099_dunnett_defaults_and_cycles_within_analyzed_columns_and_blocks_invalid_control() {
+    use curvebook_doc::{AnalysisSpec, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec};
+    use curvebook_ui_egui::egui_shell::StatParamsIntent;
+    use curvebook_ui_egui::modal_predicates::evaluate_dialog_button;
+
+    let (doc, col_sid) = seed_column_doc(
+        "Dunnett",
+        "col-dunnett",
+        "Cols",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Excluded", &[1.0, 2.0, 3.0]), ("Ctrl", &[4.0, 5.0, 6.0]), ("Treated", &[8.0, 9.0, 10.0])],
+    )
+    .unwrap();
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let mut spec = AnalysisSpec::new("pending-dunnett", col_sid, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+    spec.selected_data_sets = vec![1, 2];
+
+    let doc_snap = app.document().clone();
+    app.canvas_dialogs.open_edit_parameters_for_create(&doc_snap, spec, None);
+    assert_eq!(app.canvas_dialogs.edit_params.control_column, 1, "must default to first analyzed column");
+
+    let mut intents = PendingUiIntents::new();
+    intents.push(UiIntent::StatParams(StatParamsIntent::SetCompareAgainstControl { enabled: true }));
+    intents.commit_if_settled(&mut app, false).unwrap();
+    assert_eq!(app.canvas_dialogs.edit_params.control_column, 1);
+
+    // Cycle twice: must alternate strictly across [1, 2], never excluded column 0.
+    intents.push(UiIntent::StatParams(StatParamsIntent::CycleControlColumn));
+    intents.commit_if_settled(&mut app, false).unwrap();
+    assert_eq!(app.canvas_dialogs.edit_params.control_column, 2);
+    intents.push(UiIntent::StatParams(StatParamsIntent::CycleControlColumn));
+    intents.commit_if_settled(&mut app, false).unwrap();
+    assert_eq!(app.canvas_dialogs.edit_params.control_column, 1);
+
+    // Force invalid excluded control column 0 -> OK disabled & commit refused rather than saving Failed ResultSheet.
+    if let Some(d) = &mut app.canvas_dialogs.edit_params.draft {
+        d.update_kind(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }));
+    }
+    let ok_en = evaluate_dialog_button(&app.canvas_dialogs, app.document(), "ok").expect("ok button enablement");
+    assert!(!ok_en.enabled);
+    assert!(ok_en.disabled_reason.as_deref().is_some_and(|r| r.contains("analyzed columns")));
+
+    let err = curvebook_ui_egui::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::new())).unwrap_err();
+    assert!(err.contains("analyzed columns"));
+    assert_eq!(app.document().result_sheets.len(), 0);
+}
+
+#[test]
+fn cb100_cb103_cb064_posthoc_memory_rank_plot_and_rank_alternatives() -> TestRes {
+    use crate::helpers::has_widget;
+    use curvebook_doc::{CellValue, MultiplicitySpec};
+    use curvebook_ui_egui::egui_shell::StatParamsIntent;
+    // CB-100 via real StatParamsIntent path: switching ANOVA method to Kruskal-Wallis and back restores Bonferroni / None.
+    let (doc_anova, col_a_sid) = seed_column_doc(
+        "PostHoc Memory",
+        "col-ph",
+        "Cols",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0]), ("C", &[7.0, 8.0, 9.0])],
+    )
+    .unwrap();
+    let mut app_ph = UiApp::from_session(Session::from_document(doc_anova));
+    let mut spec_ph = AnalysisSpec::new(
+        "pending-ph",
+        col_a_sid,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    spec_ph.selected_data_sets = vec![0, 1, 2];
+    let snap = app_ph.document().clone();
+    app_ph.canvas_dialogs.open_edit_parameters_for_create(&snap, spec_ph, None);
+    let mut intents = PendingUiIntents::new();
+    intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from("kruskal_wallis") }));
+    intents.commit_if_settled(&mut app_ph, false).unwrap();
+    intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from("ordinary_anova") }));
+    intents.commit_if_settled(&mut app_ph, false).unwrap();
+    assert!(matches!(
+        &app_ph.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
+        AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::Bonferroni
+    ));
+
+    // CB-103: Graph ranks creates `col-mw_ranks_data` with pooled ranks 1..=N and plots it on `col-mw_ranks`.
+    let (mut doc_mw, mw_sid) =
+        seed_column_doc("Ranks", "col-mw", "Col", ColumnDesignHint::UnpairedReplicates, &[("Low", &[100.0, 200.0]), ("High", &[900.0, 990.0])])
+            .unwrap();
+    let rs_mw = ResultSheet::new(
+        AnalysisSpec::new(
+            "res-mw",
+            mw_sid,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..Default::default() }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    doc_mw.add_result_sheet(rs_mw.clone()).unwrap();
+    let mut app_mw = UiApp::from_session(Session::from_document(doc_mw));
+    app_mw.canvas_dialogs.edit_params.open_for_result(&rs_mw);
+    app_mw.canvas_dialogs.edit_params.graph_ranks = true;
+    let rank_intents = app_mw.canvas_dialogs.edit_params.commit_intents(Some(app_mw.document()));
+    for i in rank_intents {
+        app_mw.execute_command(&i.command_id, i.params).map_err(|e| e.to_string())?;
+    }
+    let rank_ds = app_mw.document().data_sheet(&SheetId::new("col-mw_ranks_data")).ok_or("missing col-mw_ranks_data")?;
+    let TableArchetype::Column(rank_col) = &rank_ds.archetype else {
+        return Err(String::from("expected Column archetype for ranks data"));
+    };
+    let vals: Vec<Option<f64>> = (0..2)
+        .flat_map(|c| {
+            (0..2).map(move |r| match rank_col.data_sets[c].cells[r][0].value {
+                CellValue::Number(v) => Some(v),
+                _ => None,
+            })
+        })
+        .collect();
+    assert_eq!(vals, vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
+    let rank_gs = app_mw.document().graph_sheet(&SheetId::new("col-mw_ranks")).ok_or("missing col-mw_ranks")?;
+    assert_eq!(rank_gs.spec.primary_source_sheet_id, SheetId::new("col-mw_ranks_data"));
+
+    // CB-064 UI hook: MannWhitneyU exposes alternative hypothesis radios (`edit.tg.alt.*`) and KS hides legacy two-tailed checkbox.
+    for (method, expect_alt, expect_legacy_two_tailed) in [
+        (TwoGroupMethod::MannWhitneyU, true, false),
+        (TwoGroupMethod::OneSampleWilcoxon { hypothetical: 0.0 }, true, false),
+        (TwoGroupMethod::KolmogorovSmirnov, false, false),
+    ] {
+        let mut doc_tg = app_mw.document().clone();
+        let rs_tg = ResultSheet::new(
+            AnalysisSpec::new("res-tg", "col-mw", AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() })).unwrap(),
+        )
+        .unwrap();
+        doc_tg.result_sheets.clear();
+        doc_tg.add_result_sheet(rs_tg).unwrap();
+        let driver = open_edit_driver(doc_tg, &SheetId::new("res-tg"), 820.0);
+        let has_alt = has_widget(&driver, "edit.tg.alt.greater");
+        let has_legacy = has_widget(&driver, "edit.tg.two_tailed");
+        assert_eq!((has_alt, has_legacy), (expect_alt, expect_legacy_two_tailed), "method={method:?}");
+    }
+    Ok(())
 }

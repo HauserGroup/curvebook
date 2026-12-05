@@ -61,6 +61,31 @@ pub fn compile_layout_scene(layout: &LayoutSheet, doc: &ProjectDocument) -> Resu
     let mut panel_counter = 0_usize;
 
     for item in &layout.spec.items {
+        let item_bounds = match item {
+            LayoutItem::LiveGraph { bounds_pt, .. }
+            | LayoutItem::LiveTable { bounds_pt, .. }
+            | LayoutItem::TextCallout { bounds_pt, .. }
+            | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
+        };
+        if item_bounds.x < -0.5
+            || item_bounds.y < -0.5
+            || item_bounds.x + item_bounds.width > page_pt.width + 0.5
+            || item_bounds.y + item_bounds.height > page_pt.height + 0.5
+        {
+            scene.warnings.push(ChartWarning::new(
+                "layout_item_out_of_bounds",
+                format!(
+                    "layout item '{}' ({:.1},{:.1} {:.1}x{:.1} pt) extends outside page bounds ({:.1}x{:.1} pt)",
+                    item.id(),
+                    item_bounds.x,
+                    item_bounds.y,
+                    item_bounds.width,
+                    item_bounds.height,
+                    page_pt.width,
+                    page_pt.height
+                ),
+            ));
+        }
         match item {
             LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, badge_override, .. } => {
                 let bounds = RectPt::from(*bounds_pt);

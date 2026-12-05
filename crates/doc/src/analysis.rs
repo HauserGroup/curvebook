@@ -35,23 +35,34 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 
 /// Single term in a linear predictor formula shared by [`GlmSpec`],
 /// [`SurvivalAnalysisSpec::CoxProportionalHazards`], and [`FactorialAnovaSpec`].
+///
+/// For [`GlmSpec`] and [`SurvivalAnalysisSpec::CoxProportionalHazards`], all column indices are
+/// **zero-based sheet column indices** on the source table (for example, in a 3-column sheet
+/// `(Y, X, Z)` with `response_column: 0` and `predictor_columns: [1]`, predictor `X` is `1`, not `0`)
+/// and every referenced column must appear in `predictor_columns`. JSON shapes:
+/// `{"Main": 1}`, `{"Interaction2": [1, 2]}`, `{"Interaction3": [1, 2, 3]}`,
+/// `{"Power": {"column": 1, "degree": 2}}`, `{"Sqrt": 1}`, `{"Ln": 1}`, `{"Log10": 1}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FormulaTerm {
-    /// Main effect of zero-based predictor column index `0`.
+    /// Main effect of zero-based sheet column index (must be listed in `predictor_columns`).
     Main(usize),
-    /// Two-way interaction between predictor column indices `(a, b)`.
+    /// Two-way interaction between zero-based sheet column indices `(a, b)`.
     Interaction2(usize, usize),
-    /// Three-way interaction among predictor column indices `(a, b, c)`.
+    /// Three-way interaction among zero-based sheet column indices `(a, b, c)`.
     Interaction3(usize, usize, usize),
     /// Polynomial power transform `X_column^degree` (for example `degree = 2` or `3`).
     Power {
-        /// Zero-based continuous predictor column index.
+        /// Zero-based continuous sheet column index (must be listed in `predictor_columns`).
         column: usize,
         /// Positive integer exponent (`>= 2`).
         degree: u8,
     },
-    /// Square-root transform `sqrt(X_col)` of a non-negative continuous column.
+    /// Square-root transform `sqrt(X_col)` of a non-negative continuous sheet column (`X >= 0`).
     Sqrt(usize),
+    /// Natural-logarithm transform `ln(X_col)` of a strictly positive continuous sheet column (`X > 0`).
+    Ln(usize),
+    /// Base-10 logarithm transform `log10(X_col)` of a strictly positive continuous sheet column (`X > 0`).
+    Log10(usize),
 }
 
 /// Explicit linear-predictor formula specification shared across generalized linear models,
@@ -178,6 +189,13 @@ impl MultiplicityMethod {
             | Self::Scheffe => false,
         }
     }
+
+    /// Returns `true` when this procedure controls the false discovery rate (`Q`) rather than
+    /// the familywise error rate (`alpha`).
+    #[must_use]
+    pub const fn is_fdr(self) -> bool {
+        matches!(self, Self::BenjaminiHochbergFdr | Self::BenjaminiYekutieliFdr | Self::TwoStageBkyFdr)
+    }
 }
 
 /// Multiple-comparisons configuration shared across ANOVA, nonparametrics, and survival curves.
@@ -185,9 +203,11 @@ impl MultiplicityMethod {
 pub struct MultiplicitySpec {
     /// Selected FWER, FDR, or unadjusted post-hoc comparison procedure.
     pub method: MultiplicityMethod,
-    /// Familywise significance threshold `alpha` in `(0, 1)` (for example `0.05`) for FWER/unadjusted methods, or target false discovery rate `Q` in `(0, 1)` (for example `0.05` or `0.01`) for FDR methods (`BenjaminiHochbergFdr`, `BenjaminiYekutieliFdr`, `TwoStageBkyFdr`).
+    /// Target false discovery rate `Q` in `(0, 1)` for FDR methods (`BenjaminiHochbergFdr`,
+    /// `BenjaminiYekutieliFdr`, `TwoStageBkyFdr`), or familywise `alpha` (synced with the analysis
+    /// `ConfidenceLevel` for FWER / unadjusted procedures so stars, flags, and CIs agree).
     pub threshold: f64,
-    /// When `true`, computes simultaneous `(1 - threshold)` confidence intervals for pairwise mean differences where supported by `method`.
+    /// When `true`, computes simultaneous confidence intervals at the configured analysis `ConfidenceLevel` where supported by `method`.
     pub report_confidence_intervals: bool,
     /// Optional zero-based reference control group index restricting comparisons to the `k - 1`
     /// treatment-versus-control family instead of all `k * (k - 1) / 2` pairs.
@@ -258,6 +278,14 @@ impl MultiplicitySpec {
             MultiplicityMethod::Dunnett { control_column } => Some(control_column),
             _ => self.control_column,
         }
+    }
+
+    /// Return the effective significance alpha for post-hoc decisions and star formatting:
+    /// FDR procedures use [`Self::threshold`] (`Q`), while FWER and unadjusted procedures use
+    /// `confidence_alpha` (`1 - confidence`) so stars, flags, and intervals stay consistent.
+    #[must_use]
+    pub const fn effective_significance_alpha(&self, confidence_alpha: f64) -> f64 {
+        if self.method.is_fdr() { self.threshold } else { confidence_alpha }
     }
 
     /// Return a copy of `self` targeting `control_column` (updating the variant payload when
@@ -1402,17 +1430,17 @@ impl Default for BayesFactorSpec {
 }
 
 /// Explicit pre-specified hypothesis alternative for directional one-sample and two-group tests
-/// (parametric *t*-tests and [`TwoGroupMethod::BrunnerMunzel`]).
+/// (parametric *t*-tests and nonparametric rank/sign tests).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum AlternativeHypothesis {
-    /// Two-sided alternative (`H_1: mean != mu0`, `mean_A != mean_B`, `GM != mu0`, `GM_A != GM_B`, or `p != 0.5`).
+    /// Two-sided alternative (`H_1: mean != mu0`, `mean_A != mean_B`, `GM != mu0`, `GM_A != GM_B`, `median != mu0`, `A != B`, or `p != 0.5`).
     #[default]
     #[serde(alias = "two_sided", alias = "two-sided")]
     TwoSided,
-    /// Upper-tail one-sided alternative (`H_1: mean > mu0`, `mean_A - mean_B > 0` / `GM_A / GM_B > 1`, or for Brunner–Munzel `p = P(A < B) + 0.5 * P(A = B) > 0.5`, `W > 0`).
+    /// Upper-tail one-sided alternative (`H_1: mean > mu0`, `mean_A - mean_B > 0`, `GM_A / GM_B > 1`, `median > mu0`, `A > B`, or for Brunner–Munzel `p = P(A < B) + 0.5 * P(A = B) > 0.5`).
     #[serde(alias = "greater")]
     Greater,
-    /// Lower-tail one-sided alternative (`H_1: mean < mu0`, `mean_A - mean_B < 0` / `GM_A / GM_B < 1`, or for Brunner–Munzel `p = P(A < B) + 0.5 * P(A = B) < 0.5`, `W < 0`).
+    /// Lower-tail one-sided alternative (`H_1: mean < mu0`, `mean_A - mean_B < 0`, `GM_A / GM_B < 1`, `median < mu0`, `A < B`, or for Brunner–Munzel `p = P(A < B) + 0.5 * P(A = B) < 0.5`).
     #[serde(alias = "less")]
     Less,
 }
@@ -1429,12 +1457,13 @@ pub struct TwoGroupSpec {
     /// `true` for a two-sided *p*-value; `false` for a one-sided *p*-value (prefer [`Self::alternative`] to specify direction in advance).
     pub two_tailed: bool,
     /// Explicit pre-specified directional alternative (`TwoSided`, `Greater`, or `Less`) for
-    /// parametric *t*-tests and [`TwoGroupMethod::BrunnerMunzel`].
+    /// parametric *t*-tests and nonparametric rank/sign tests.
     ///
     /// When `None`, `two_tailed: true` selects [`AlternativeHypothesis::TwoSided`] and legacy
     /// `two_tailed: false` maps to the invariant upper-tail alternative
-    /// [`AlternativeHypothesis::Greater`] (`t > 0`, i.e., `mean > mu0` or `mean_A - mean_B > 0`, and
-    /// `p > 0.5` for Brunner–Munzel), preventing post-hoc tail selection after observing the data.
+    /// [`AlternativeHypothesis::Greater`] (`t > 0`, i.e., `mean > mu0` / `median > mu0` or
+    /// `A > B`, and `p > 0.5` for Brunner–Munzel), preventing post-hoc tail selection after
+    /// observing the data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternative: Option<AlternativeHypothesis>,
     /// When `true`, computes standardized effect sizes (Cohen's `d`, Hedges' bias-corrected `g`, Glass's `Delta` with Steiger 2004 noncentral-*t* CIs on pooled `df = n_a + n_b - 2`, or rank-biserial / Cliff's `delta` for rank tests, plus `r^2`).
@@ -1488,7 +1517,7 @@ impl Default for TwoGroupSpec {
 
 impl TwoGroupSpec {
     /// Resolve the pre-specified [`AlternativeHypothesis`] for parametric *t*-tests and
-    /// [`TwoGroupMethod::BrunnerMunzel`].
+    /// nonparametric rank/sign tests.
     ///
     /// Returns `self.alternative` when present; otherwise migrates legacy `two_tailed: true` to
     /// [`AlternativeHypothesis::TwoSided`] and legacy `two_tailed: false` to the invariant
@@ -1695,7 +1724,8 @@ pub struct PValueStackSpec {
     /// Family-wise significance level (`alpha` for FWER) or desired FDR (`Q` for FDR), in `(0.0, 1.0)`.
     #[serde(default = "default_pvalue_stack_threshold")]
     pub threshold: f64,
-    /// Optional 0-based column override; `None` resolves `AnalysisSpec::selected_data_sets`.
+    /// Optional 0-based column index used only when `AnalysisSpec::selected_data_sets` is empty
+    /// (conflicting explicit `column` and `selected_data_sets` fails cleanly).
     #[serde(default)]
     pub column: Option<usize>,
 }
@@ -2452,6 +2482,19 @@ pub struct ContingencySpec {
     /// Hypothesized success probability `p_0 in (0, 1)` for [`ContingencyMethod::ExactBinomial`]; `None` defaults to `0.5`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub null_proportion: Option<f64>,
+    /// Optional zero-based index (`0` or `1`) of the treatment/exposed row on a `2 × 2` table for
+    /// `NNTB`/`NNTH` direction (`None` reports neutral `1 / |RD|` with the higher-risk row noted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nnt_treatment_row: Option<usize>,
+    /// Optional zero-based index (`0` or `1`) of the focal outcome column on a `2 × 2` table
+    /// (`0` or `1`; defaults to `0` when `nnt_treatment_row` or `nnt_outcome_is_adverse` is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nnt_outcome_column: Option<usize>,
+    /// Whether the focal outcome column counts an adverse event (`true`, default when orientation
+    /// is specified: lower event rate in the treatment row is `NNTB`) or a favorable outcome
+    /// (`false`: higher rate in the treatment row is `NNTB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nnt_outcome_is_adverse: Option<bool>,
 }
 
 /// Partial-likelihood tied-event approximation for Cox proportional hazards regression (`crates/stats::survival`).
@@ -3117,7 +3160,10 @@ pub enum WeightingScheme {
     /// `1 / X^2` weighting inversely proportional to squared *X*.
     #[serde(alias = "inverse_x2", alias = "1/x2")]
     InverseX2,
-    /// Empirical replicate variance weighting `1 / SD_i^2` across replicates at each row.
+    /// Row-mean inverse-variance weighting `1 / SD_i^2` applied to each row's entered/mean
+    /// response as a single observation (`n` equals the number of rows; replicate count `N` is not
+    /// applied as an additional multiplier—unlike unweighted replicate-moment fitting, where
+    /// [`WeightingScheme::None`] weights each row mean by `N` with `n = sum(N)`).
     #[serde(alias = "observed_sd")]
     ObservedSd,
 }
@@ -4073,13 +4119,41 @@ pub enum PowerOneSidedDirection {
 }
 
 /// Hypothesis tail mode for power and sample-size calculations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize)]
 pub enum PowerTailMode {
     /// Two-sided rejection region splitting `alpha / 2` in each tail.
     #[default]
     TwoSided,
     /// Directional one-sided rejection region at full `alpha` (rejected for omnibus `F` / `chi^2` families).
     OneSided(PowerOneSidedDirection),
+}
+
+impl<'de> serde::Deserialize<'de> for PowerTailMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum TailInput {
+            Text(String),
+            Tagged {
+                #[serde(rename = "OneSided")]
+                one_sided: PowerOneSidedDirection,
+            },
+        }
+        match TailInput::deserialize(deserializer)? {
+            TailInput::Tagged { one_sided } => Ok(Self::OneSided(one_sided)),
+            TailInput::Text(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+                "twosided" | "two_sided" | "two-sided" => Ok(Self::TwoSided),
+                "onesided" | "one_sided" | "one-sided" | "one_sided_greater" | "one-sided-greater" => {
+                    Ok(Self::OneSided(PowerOneSidedDirection::Greater))
+                }
+                "one_sided_less" | "one-sided-less" => Ok(Self::OneSided(PowerOneSidedDirection::Less)),
+                _ => Err(serde::de::Error::unknown_variant(&raw, &["TwoSided", "OneSided", "two_sided", "one_sided_greater", "one_sided_less"])),
+            },
+        }
+    }
 }
 
 impl PowerTailMode {
@@ -4918,13 +4992,13 @@ impl AnalysisKind {
             },
             Self::BlandAltman(_) => String::from("Bland-Altman method comparison"),
             Self::MultipleRowTTests(s) => match (s.nonparametric, s.paired, s.lognormal_mode) {
-                (false, _, LognormalRowTestMode::RatioPaired) => String::from("Multiple ratio paired t tests"),
-                (false, false, LognormalRowTestMode::Lognormal) => String::from("Multiple lognormal t tests"),
-                (false, true, LognormalRowTestMode::Lognormal) => String::from("Multiple paired lognormal t tests"),
+                (_, _, LognormalRowTestMode::RatioPaired) => String::from("Multiple ratio paired t tests"),
+                (_, false, LognormalRowTestMode::Lognormal) => String::from("Multiple lognormal t tests"),
+                (_, true, LognormalRowTestMode::Lognormal) => String::from("Multiple paired lognormal t tests"),
                 (false, false, LognormalRowTestMode::None) => String::from("Multiple unpaired t tests"),
                 (false, true, LognormalRowTestMode::None) => String::from("Multiple paired t tests"),
-                (true, false, _) => String::from("Multiple Mann-Whitney tests"),
-                (true, true, _) => String::from("Multiple Wilcoxon tests"),
+                (true, false, LognormalRowTestMode::None) => String::from("Multiple Mann-Whitney tests"),
+                (true, true, LognormalRowTestMode::None) => String::from("Multiple Wilcoxon tests"),
             },
             Self::PassingBablok(_) => String::from("Passing-Bablok regression"),
             Self::OneWayAnova(s) => match s.method {
@@ -5190,6 +5264,17 @@ impl AnalysisSpec {
         }
         if let AnalysisKind::PowerAnalysis(ref p) = self.kind {
             p.validate_domain()?;
+        }
+        if let AnalysisKind::MultipleRowTTests(ref mr) = self.kind
+            && mr.nonparametric
+            && !mr.lognormal_mode.is_none()
+        {
+            return Err(DocError::InvalidCellValue {
+                archetype: TableKind::Grouped,
+                row: 0,
+                col: 0,
+                reason: "nonparametric row-wise rank tests cannot be combined with lognormal or ratio-paired parametric tests",
+            });
         }
         if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(roles), .. }) = &self.kind {
             roles.validate()?;

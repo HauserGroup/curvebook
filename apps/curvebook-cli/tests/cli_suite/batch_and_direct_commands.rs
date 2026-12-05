@@ -639,3 +639,27 @@ fn cli_run_script_executes_r23_analyses_unlink_and_chained_monte_carlo() -> Resu
     assert!(report.contains("Monte Carlo") && !report.contains("MonteCarloSimulation("));
     Ok(())
 }
+
+#[test]
+fn cli_run_script_exits_nonzero_when_result_sheet_fails() -> Result<(), String> {
+    let work = TempDir::new("cb-105-cli-run")?;
+    let (work_str, script_path) = (work.path_str(), work.child("fail_script.jsonl"));
+    let lines = [
+        json!({ "cmd": "table.importCsv", "params": { "sheet_id": "d1", "csv": "A,B\n1,5\n2,6\n3,8\n", "archetype": "column" } }).to_string(),
+        json!({ "cmd": "stats.run", "params": { "sheet_id": "r1", "source_sheet_id": "d1", "kind": "unpaired_t" } }).to_string(),
+        json!({ "cmd": "table.setCells", "params": { "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": null }, { "row": 1, "col": 0, "value": null }] } }).to_string(),
+        json!({ "cmd": "project.save", "params": { "path": "out.cbproj" } }).to_string(),
+    ]
+    .join("\n");
+    fs::write(&script_path, lines).map_err(|e| e.to_string())?;
+
+    run_cli_cases(&[CliCase {
+        label: "cb105_run_failed_analysis",
+        args: &["run", CliHarness::path_str(&script_path)?, "--workdir", &work_str],
+        stdin: None,
+        expect: CliExpect::ExitCode(1),
+        stdout_contains: &[],
+        stderr_contains: &["r1"],
+    }])?;
+    Ok(())
+}

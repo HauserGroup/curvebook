@@ -1035,7 +1035,7 @@ impl ImportState {
                 let collapsed_header = records.get(..hdr_n).filter(|_| hdr_n > 1).map(collapse_merged_header_rows);
                 let body_rows = records.get(hdr_n..).unwrap_or(&[]);
                 let (_, detected_thousands) = infer_number_separators(body_rows.iter().flatten().map(String::as_str), delim);
-                let thousands_sep = detected_thousands.filter(|&t| t != self.decimal_separator);
+                let thousands_sep = crate::i18n::effective_thousands_separator(self.decimal_separator, detected_thousands);
                 let mut out_rows = Vec::with_capacity(body_rows.len() + usize::from(collapsed_header.is_some()));
                 if let Some(hdr) = collapsed_header {
                     out_rows.push(hdr.into_iter().map(Cell::text).collect());

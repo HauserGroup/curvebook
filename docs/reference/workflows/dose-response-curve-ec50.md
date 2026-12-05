@@ -1,17 +1,17 @@
 # Fit a dose-response curve and find the EC50
 
-<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/documentation-design.md "Tutorial rules (T1–T11)" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_13_18::wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7, human_wf_32_37::wf36_human_direct_mv_4pl_dose_response, human_wf_51_58::wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50, human_wf_51_58::wf52_human_4pl_identifiability_recovery_extrapolation_and_qq_drillback -->
 
 ## Goal {#goal}
 
 Fit a dose-response standard curve to duplicate data. By the end you will have a four-parameter logistic (4PL) fit on log concentration with its $\text{EC}_{50}$, interpolated unknowns, ROUT outlier flags, a 4PL-versus-5PL comparison, and a way to rescue unstable fits with constraints.
 
-**You need:** CurveBook installed and the basics from the [first curve-fit tutorial](../desktop-gui.md), which walks through a simpler version of this fit.
+**You need:** CurveBook installed and the basics from the [Your first curve fit](../desktop-gui.md), which walks through a simpler version of this fit.
 
 ---
 
-## Seeded dataset {#dataset}
+## Example dataset {#dataset}
 
 Clean-room synthetic agonist assay (`Agonist Dose-Response`, XY table with concentration in molar units and two replicate responses; the last two rows leave `X` blank to interpolate unknown concentrations, and one replicate at `1e-7 M` is a high outlier):
 
@@ -64,7 +64,7 @@ The 4PL model used below expects log concentration.
 
 **You should see:** a results sheet with **Bottom**, **Top**, **LogEC50**, and **HillSlope** on **Best-fit values & confidence intervals**, $\text{EC}_{50}$ on **Derived values & confidence intervals**, the 98.5 spike at 10⁻⁷ M on **Outliers**, and interpolated X for the two unknowns.
 
-Profile-likelihood confidence intervals are not available together with ROUT. For asymmetric $\text{EC}_{50}$ intervals, make a second fit with the default weighting and choose **Profile-likelihood asymmetrical CIs (recommended)** on **Output**.
+On the **Output** tab, **Profile-likelihood asymmetrical CIs (recommended)** is selected by default and computes asymmetric $\text{EC}_{50}$ intervals from the retained inliers after ROUT outlier elimination (only pure Robust Cauchy regression omits parametric intervals).
 <!-- Verified GUI path: human_wf_01_06::wf01_human_xy_dose_response_format_exclude_with_reason (fit.ci.profile) -->
 
 ### 4. Compare 4PL with 5PL {#dr-compare}

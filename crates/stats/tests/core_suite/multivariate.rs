@@ -710,3 +710,124 @@ fn pillar3_clustering_all_distances_linkages_cophenetic_silhouettes_and_sweep() 
     }
     assert!(tab_by_id(&cl_res, "clustering-diagnostics").row_labels.iter().any(|l| l == "Cophenetic correlation (r)"));
 }
+
+#[test]
+fn cb171_spearman_exact_permutation_small_n_and_perfect_order_oracles() {
+    // Verified against R `stats::cor.test(..., method = "spearman", exact = TRUE)`.
+    let p4 = spearman_correlation(&[1.0, 2.0, 3.0, 4.0], &[10.0, 20.0, 30.0, 40.0]).unwrap();
+    assert_close(p4.r, 1.0, 1e-12, "n=4 rho");
+    assert_close(p4.p_value, 2.0 / 24.0, 1e-12, "n=4 exact P = 1/12");
+
+    let p5 = spearman_correlation(&[1.0, 2.0, 3.0, 4.0, 5.0], &[2.0, 3.5, 9.0, 20.0, 50.0]).unwrap();
+    assert_close(p5.r, 1.0, 1e-12, "n=5 rho");
+    assert_close(p5.p_value, 2.0 / 120.0, 1e-12, "n=5 exact P = 1/60");
+
+    let p5_neg08 = spearman_correlation(&[1.0, 2.0, 3.0, 4.0, 5.0], &[4.0, 5.0, 2.0, 3.0, 1.0]).unwrap();
+    assert_close(p5_neg08.r, -0.8, 1e-12, "n=5 rho=-0.8");
+    assert_close(p5_neg08.p_value, 16.0 / 120.0, 1e-12, "n=5 rho=-0.8 exact P = 0.133333...");
+
+    let p6 = spearman_correlation(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    assert_close(p6.p_value, 2.0 / 720.0, 1e-12, "n=6 exact P");
+
+    let x8: Vec<f64> = (1..=8).map(|v| v as f64).collect();
+    let p8 = spearman_correlation(&x8, &x8).unwrap();
+    assert_close(p8.p_value, 2.0 / 40320.0, 1e-12, "n=8 exact P");
+
+    let x10: Vec<f64> = (1..=10).map(|v| v as f64).collect();
+    let p10 = spearman_correlation(&x10, &x10).unwrap();
+    assert_close(p10.p_value, 2.0 / 3_628_800.0, 1e-14, "n=10 exact |rho|=1 P");
+}
+
+#[test]
+fn cb172_correlation_matrix_omits_diagonal_p_q_and_reports_pairwise_n_tab() {
+    use curvebook_doc::CorrelationMethod;
+
+    let sh = mv_opt_sheet(
+        "cb172",
+        &[
+            ("A", &[Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0)]),
+            ("B", &[Some(2.0), Some(4.0), Some(5.0), Some(8.0), Some(9.0), Some(11.0)]),
+            ("C", &[Some(3.0), None, Some(1.0), Some(4.0), None, Some(2.0)]),
+        ],
+    );
+    for method in [CorrelationMethod::Pearson, CorrelationMethod::Spearman, CorrelationMethod::KendallTauB] {
+        let res =
+            run_kind(&sh, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(method) })).unwrap();
+        let tab_p = tab_by_id(&res, "corr-matrix-p");
+        let tab_q = tab_by_id(&res, "corr-matrix-fdr");
+        let tab_n = tab_by_id(&res, "corr-matrix-n");
+        for i in 0..3 {
+            assert_eq!(tab_p.rows[i][i], ResultCell::Empty, "{method:?} diag P[{i},{i}] must be empty");
+            assert_eq!(tab_q.rows[i][i], ResultCell::Empty, "{method:?} diag q[{i},{i}] must be empty");
+        }
+        assert_eq!(tab_n.rows[0][0], ResultCell::Integer(6));
+        assert_eq!(tab_n.rows[0][1], ResultCell::Integer(6));
+        assert_eq!(tab_n.rows[0][2], ResultCell::Integer(4));
+        assert_eq!(tab_n.rows[2][0], ResultCell::Integer(4));
+        assert_eq!(tab_n.rows[1][2], ResultCell::Integer(4));
+        assert_eq!(tab_n.rows[2][2], ResultCell::Integer(4));
+    }
+}
+
+#[test]
+fn cb173_kendall_knight_matches_bruteforce_with_ties_scales_and_cancels() {
+    use curvebook_doc::{AnalysisSpec, CorrelationMethod};
+    use curvebook_stats::{CancellableStatsError, run_analysis_cancellable};
+    use std::sync::atomic::AtomicBool;
+
+    // Brute-force oracle across varied tie topologies (including -0.0 vs +0.0 and overlapping x/y ties).
+    let fixtures: &[(&[f64], &[f64])] = &[
+        (&[-0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 3.0, 3.0], &[5.0, 5.0, 5.0, 2.0, 8.0, 5.0, 1.0, 5.0]),
+        (&[1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 5.0], &[9.0, 3.0, 9.0, 3.0, 5.0, 5.0, 1.0, 7.0, 2.0]),
+        (&[4.0, 1.0, 2.0, 2.0, 3.0, 5.0, 5.0, 1.0], &[1.0, 4.0, 4.0, 2.0, 3.0, 1.0, 2.0, 4.0]),
+    ];
+    for &(xs, ys) in fixtures {
+        let got = kendall_tau_b(xs, ys).unwrap();
+        let mut c = 0.0_f64;
+        let mut d = 0.0_f64;
+        let mut tx = 0.0_f64;
+        let mut ty = 0.0_f64;
+        for i in 0..xs.len() {
+            for j in (i + 1)..xs.len() {
+                if xs[i] == xs[j] && ys[i] == ys[j] {
+                    tx += 1.0;
+                    ty += 1.0;
+                } else if xs[i] == xs[j] {
+                    tx += 1.0;
+                } else if ys[i] == ys[j] {
+                    ty += 1.0;
+                } else if (xs[i] > xs[j]) == (ys[i] > ys[j]) {
+                    c += 1.0;
+                } else {
+                    d += 1.0;
+                }
+            }
+        }
+        let n0 = 0.5 * (xs.len() as f64) * ((xs.len() - 1) as f64);
+        let want_tau = (c - d) / ((n0 - tx) * (n0 - ty)).sqrt();
+        assert_close(got.r, want_tau, 1e-14, "Knight O(n log n) matches brute force tau_b");
+    }
+
+    // Large scale check: 100,000 points finishes quickly in O(n log n).
+    let n_big = 100_000_usize;
+    let mut rng = DeterministicRng::from_seed(0xC8173_u64);
+    let mut big_x = Vec::with_capacity(n_big);
+    let mut big_y = Vec::with_capacity(n_big);
+    for i in 0..n_big {
+        big_x.push((i % 97) as f64 + rng.next_f64());
+        big_y.push(((i * 7) % 89) as f64 + rng.next_f64());
+    }
+    let big_res = kendall_tau_b(&big_x, &big_y).unwrap();
+    assert!(big_res.r.is_finite() && big_res.p_value.is_finite());
+
+    // Cooperative cancellation stops correlation matrix promptly.
+    let sh = mv_num_sheet("cb173-cancel", &[("A", &[1.0, 2.0, 3.0, 4.0]), ("B", &[2.0, 1.0, 4.0, 3.0]), ("C", &[4.0, 3.0, 2.0, 1.0])]);
+    let spec = AnalysisSpec::new(
+        "cb173-cancel-an",
+        sh.id.clone(),
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::KendallTauB) }),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(true);
+    assert!(matches!(run_analysis_cancellable(&sh, &spec, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+}

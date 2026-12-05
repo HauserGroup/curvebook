@@ -1,7 +1,9 @@
 //! Multiplicity adjustment, post-hoc pairwise comparisons, P-value stack oracles,
 //! linear-trend tests, and Piepho (2004) compact letter display (CLD) tests.
 
-use crate::common::{assert_close, cell_num, cell_p, col_sheet, group_input, grouped_sheet_fill, run_kind, run_kind_sel, scalar_ds, tab_by_id};
+use crate::common::{
+    assert_close, cell_num, cell_p, col_sheet, group_input, grouped_sheet_fill, run_kind, run_kind_sel, scalar, scalar_ds, tab_by_id,
+};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GroupedTable,
     MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueFormat,
@@ -1605,4 +1607,33 @@ fn multiplicity_unbalanced_dunnett_raw_p_and_multiple_row_bonferroni_adjustment(
     for r in mr_bonf {
         assert_approx_eq(r.adjusted_p_or_q, (r.raw_p * 3.0).min(1.0), 1e-12, 1e-12, "Multiple row t-test Bonferroni");
     }
+}
+
+#[test]
+fn cb146_pvalue_stack_rejects_conflicting_column_and_selected_data_sets() {
+    let ds = col_sheet("ps-cb146", &[("Screen", &[0.2, 0.4, 0.6]), ("Confirmatory", &[0.001, 0.002, 0.5])]);
+    assert!(matches!(
+        run_kind_sel(
+            &ds,
+            AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::Bonferroni, threshold: 0.05, column: Some(0) }),
+            vec![1]
+        ),
+        Err(StatsError::IncompatibleAnalysisSpec { .. })
+    ));
+
+    let ok_m = run_kind_sel(
+        &ds,
+        AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::Bonferroni, threshold: 0.05, column: Some(1) }),
+        vec![1],
+    )
+    .unwrap();
+    assert_eq!(scalar(&ok_m, "TotalDiscoveries") as usize, 2);
+
+    let ok_s = run_kind_sel(
+        &ds,
+        AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::Bonferroni, threshold: 0.05, column: None }),
+        vec![1],
+    )
+    .unwrap();
+    assert_eq!(scalar(&ok_s, "TotalDiscoveries") as usize, 2);
 }

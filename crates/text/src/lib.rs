@@ -26,7 +26,8 @@ pub use metrics::{
     system_cjk_font_candidates,
 };
 pub use number::{
-    LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_ticks_with_step, format_pvalue_label, shared_tick_decimals,
+    LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_tick_series, format_axis_tick_series_with_options,
+    format_axis_ticks_with_step, format_pvalue_label, shared_tick_decimals,
 };
 pub use shaping::{FontFamilyKind, MeasuredTextMetrics, ShapedGlyphRun, ShapedTextLine, SystemFontSet, TextMeasurer, UiTextStyle};
 

@@ -25,9 +25,9 @@ The manual exists so a scientist can get a correct result and trust it. Every ru
 
 | Type | Reader's need | Oriented to | CurveBook pages |
 |---|---|---|---|
-| **Tutorial** | "Teach me; I'm new." | Learning by doing | `reference/desktop-gui.md`, `mcp-for-beginners.md` |
-| **How-to** | "Help me do this task" or "Help me fix this." | A goal | `reference/workflows/*.md`, `reference/get-started.md`, `reference/troubleshooting.md` |
-| **Reference** | "What exactly does this do?" | Information | `reference/using-the-app.md`, `tables.md`, `analyses.md`, `fitting.md`, `graphs.md`, `files.md`, `settings.md`, `glossary.md`, `qol.md`, `automation/*` |
+| **Tutorial** | "Teach me; I'm new." | Learning by doing | `reference/desktop-gui.md` |
+| **How-to** | "Help me do this task" or "Help me fix this." | A goal | `reference/workflows/*.md`, `reference/get-started.md`, `mcp-for-beginners.md`, `reference/troubleshooting.md` |
+| **Reference** | "What exactly does this do?" | Information | `reference/using-the-app.md`, `tables.md`, `analyses.md`, `analyses/*`, `fitting.md`, `graphs.md`, `files.md`, `settings.md`, `glossary.md`, `automation/*` |
 | **Explanation** | "Help me understand why." | Understanding | `reference/concepts.md`, `reference/privacy-security.md` |
 
 - **P1 One banner per page.** Every published page MUST open with `<!-- Audience: Tier 1 Scientist Guide (<type>) — … -->` or `<!-- Audience: Tier 2 Technical Reference (<type>) — … -->`, where `<type>` is `tutorial`, `how-to`, `reference`, or `explanation`. *Check: gate `cargo xtask docs-site --check` (tier prefix); review (type).*
@@ -57,7 +57,7 @@ The manual exists so a scientist can get a correct result and trust it. Every ru
   *Check: review.*
 - **W8 No mutable counts.** Never hard-code counts that change (analyses, commands, locales, tests) in hand-written prose ([pitfall #2](pitfalls.md#2-hardcoded-headline-counts-going-stale)). *Check: review.*
 - **W9 Stable anchors.** Keep existing `{#anchor}` IDs when a heading changes, so inbound links never break. *Check: gate `cargo xtask docs-site --check` (link and fragment check).*
-- **W10 Neutral naming.** Never name competitor products; call imported project files ".pzfx files" and ".prism files" ([AGENTS.md §1](../AGENTS.md#1-non-negotiable-principles)). *Check: gate `cargo xtask brands`.*
+- **W10 Neutral naming.** Never name competitor products (except the narrow migration heading and footer non-affiliation disclaimer on the homepage explicitly permitted in [clean-room.md](clean-room.md#clean-room-boundaries--neutral-naming)); call imported project files ".pzfx files" and ".prism files" ([AGENTS.md §1](../AGENTS.md#1-non-negotiable-principles)). *Check: gate `cargo xtask brands`.*
 - **W11 Accessible pages.**
   - Headings go in order (no skipped levels).
   - Link text names the destination (never "click here").

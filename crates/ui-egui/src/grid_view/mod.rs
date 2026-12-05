@@ -27,7 +27,7 @@ pub use formatting::{
     format_cell_display, grid_tr, parse_localized_number_input, provenance_border_rgba, subcolumn_header_labels,
 };
 #[allow(unused_imports)]
-pub(crate) use formatting::{cell_existing_text, parse_grid_scalar_value};
+pub(crate) use formatting::{build_grid_paste_params, cell_existing_text, parse_grid_scalar_value};
 pub(crate) use formatting::{parse_grid_cell_widget_id, parse_x_cell_widget_id};
 #[cfg(test)]
 use formula_bar::FORMULA_BUILTINS;

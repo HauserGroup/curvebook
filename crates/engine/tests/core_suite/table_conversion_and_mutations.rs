@@ -1915,6 +1915,255 @@ fn set_x_cells_rejects_generated_x_preserving_exclusion() {
     assert_eq!(xy.raw_x_value_at(1), Some(15.0));
 }
 
+#[test]
+fn insert_rows_import_csv_and_paste_link_reject_crossing_adjacent_linked_region() {
+    let mut s = session_with(
+        "CrossInsert",
+        vec![
+            col_sheet("src", "Source", &[("V", &[100.0, 200.0, 300.0])]),
+            col_sheet("ins", "Insert", &[("I", &[99.0])]),
+            col_sheet("dst", "Dest", &[("A", &[10.0, 20.0, 30.0, 40.0]), ("B", &[0.0, 0.0, 0.0, 0.0])]),
+        ],
+    );
+    ok_cmd(
+        &mut s,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": "src",
+            "target_sheet_id": "dst",
+            "start_row": 0,
+            "start_col": 1,
+            "link_id": "lnk-b"
+        }),
+    );
+
+    let err_csv = err_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({
+            "sheet_id": "dst",
+            "csv": "99\n",
+            "has_header": false,
+            "replace": false,
+            "link": false,
+            "mode": "insert_rows",
+            "start_row": 1,
+            "start_col": 0
+        }),
+    );
+    assert_eq!(err_csv.code, ErrorCode::Conflict);
+    assert!(err_csv.message().contains("lnk-b"), "got: {}", err_csv.message());
+
+    let err_link = err_cmd(
+        &mut s,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": "ins",
+            "target_sheet_id": "dst",
+            "mode": "insert_rows",
+            "start_row": 1,
+            "start_col": 0
+        }),
+    );
+    assert_eq!(err_link.code, ErrorCode::Conflict);
+    assert!(err_link.message().contains("lnk-b"), "got: {}", err_link.message());
+
+    let col_a: Vec<Option<f64>> = (0..4).map(|r| ds(&s, "dst").cell(CellCoord::new(r, 0, 0)).and_then(Cell::active_number)).collect();
+    let col_b: Vec<Option<f64>> = (0..4).map(|r| ds(&s, "dst").cell(CellCoord::new(r, 1, 0)).and_then(Cell::active_number)).collect();
+    assert_eq!(col_a, vec![Some(10.0), Some(20.0), Some(30.0), Some(40.0)]);
+    assert_eq!(col_b, vec![Some(100.0), Some(200.0), Some(300.0), Some(0.0)]);
+}
+
+#[test]
+fn convert_column_to_xy_remaps_ragged_owned_cells_and_preserves_manual_cells() {
+    let ws = TempWorkspace::new("conv-ragged-link");
+    let csv_path = ws.workdir.join("ragged.csv");
+    std::fs::write(&csv_path, "10,20\n30\n").unwrap();
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "t1", "title": "T1", "kind": "column", "cols": 4, "rows": 2 }));
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({
+            "sheet_id": "t1",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 },
+                { "row": 1, "col": 0, "value": 2.0 },
+                { "row": 1, "col": 2, "value": 999.0 },
+                { "row": 0, "col": 3, "value": 1001.0 }
+            ]
+        }),
+    );
+    ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({
+            "sheet_id": "t1",
+            "path": csv_path.to_string_lossy(),
+            "has_header": false,
+            "replace": false,
+            "link": true,
+            "start_row": 0,
+            "start_col": 1
+        }),
+    );
+
+    let conv = ok_cmd(&mut s, "table.convertArchetype", json!({ "sheet_id": "t1", "target_kind": "XY", "allow_lossy": true }));
+    assert!(!conv.warnings.iter().any(|w| w.contains("not automatically remapped")), "unexpected false warning: {:?}", conv.warnings);
+
+    // Column 0 moved to X; linked cols 1..=2 moved to 0..=1; manual 999 is now at (row=1, col=1).
+    let recalc_same = ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert!(recalc_same.warnings.is_empty(), "unchanged CSV refresh must not conflict: {:?}", recalc_same.warnings);
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number), Some(999.0));
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number), Some(10.0));
+
+    // Editing linked cell fails; editing manual cell beside ragged link succeeds.
+    assert_err_code(&mut s, "table.setCell", json!({ "sheet_id": "t1", "row": 0, "col": 0, "value": 666.0 }), ErrorCode::Conflict);
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "t1", "row": 1, "col": 1, "value": 998.0 }));
+
+    // Empty refresh clears linked cells (10, 20, 30) and preserves manual cell 998.0.
+    std::fs::write(&csv_path, "").unwrap();
+    let recalc_empty = ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert!(recalc_empty.warnings.is_empty(), "empty refresh warnings: {:?}", recalc_empty.warnings);
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number), None);
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(0, 1, 0)).and_then(Cell::active_number), None);
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(1, 0, 0)).and_then(Cell::active_number), None);
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number), Some(998.0));
+
+    let reopened = save_and_reopen(&mut s, &ws.workdir.join("reopen.curvebook"));
+    assert_eq!(ds(&reopened, "t1").cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number), Some(998.0));
+}
+
+#[test]
+fn cb067_recode_levels_rewrites_formula_level_literals_and_recalculates() {
+    let arms = [Cell::text("Placebo"), Cell::text("Placebo"), Cell::text("Drug"), Cell::text("Drug")];
+    let resp = [Cell::number(10.0), Cell::number(12.0), Cell::number(20.0), Cell::number(24.0)];
+    let mv =
+        mv_sheet("mv-src", "Cohort", &[], &[("Arm", Some(VariableRole::Categorical), &arms), ("Response", Some(VariableRole::Continuous), &resp)]);
+    let mut doc = ProjectDocument::new("Recode Formula").unwrap();
+    doc.add_data_sheet(mv).unwrap();
+    let mut session = Session::from_document(doc);
+
+    // Add calculated column depending on literal "Placebo"
+    ok_cmd(
+        &mut session,
+        "table.setCalculatedVariable",
+        json!({
+            "sheet_id": "mv-src",
+            "title": "IsPlacebo",
+            "formula": "IF([Arm] = \"Placebo\", 1, 0)"
+        }),
+    );
+    assert_eq!(mv_table(&session, "mv-src").variables[2].cells[0].active_number(), Some(1.0));
+    assert_eq!(mv_table(&session, "mv-src").variables[2].cells[2].active_number(), Some(0.0));
+
+    // Also add downstream SelectAndTransform with filter_formula and derived column using "Placebo".
+    ok_cmd(
+        &mut session,
+        "transform.run",
+        json!({
+            "sheet_id": "mv-filtered",
+            "source_sheet_id": "mv-src",
+            "kind": "select_and_transform",
+            "target_archetype": "MultipleVariables",
+            "filter_formula": "[Arm] != \"Placebo\"",
+            "derived_columns": [
+                { "title": "CountPlacebo", "formula": "countif([Arm], \"Placebo\")" }
+            ]
+        }),
+    );
+    let filt_before = rs(&session, "mv-filtered");
+    let TableArchetype::MultipleVariables(filt_before_mv) = &filt_before.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected MV analyzable_data");
+    };
+    assert_eq!(filt_before_mv.row_count(), 2);
+
+    // Recode "Placebo" -> "Vehicle"; formulas must be rewritten and stay valid after recalculate.
+    let recode = ok_cmd(
+        &mut session,
+        "table.recodeLevels",
+        json!({
+            "sheet_id": "mv-src",
+            "col": 0,
+            "mappings": [{ "from": "Placebo", "to": "Vehicle" }]
+        }),
+    );
+    assert_eq!(recode.payload["updated_formula_literals"], json!(3));
+
+    let recalc = ok_cmd(&mut session, "project.recalculate", json!({}));
+    assert_eq!(recalc.payload["failed_count"], json!(0));
+
+    let mv = mv_table(&session, "mv-src");
+    let VariableSource::Calculated { formula, .. } = &mv.variables[2].source else {
+        panic!("expected calculated variable");
+    };
+    assert_eq!(formula, "IF([Arm] = \"Vehicle\", 1, 0)");
+    assert_eq!(mv.variables[2].cells[0].active_number(), Some(1.0));
+    assert_eq!(mv.variables[2].cells[2].active_number(), Some(0.0));
+    let filt_after = rs(&session, "mv-filtered");
+    let TableArchetype::MultipleVariables(filt_after_mv) = &filt_after.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected MV analyzable_data");
+    };
+    assert_eq!(filt_after_mv.row_count(), 2);
+    let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) = &filt_after.analysis.kind else {
+        panic!("expected SelectAndTransform");
+    };
+    assert_eq!(filter_formula.as_deref(), Some("[Arm] != \"Vehicle\""));
+    assert_eq!(derived_columns[0].formula, "countif([Arm], \"Vehicle\")");
+}
+
+#[test]
+fn cb069_uniform_random_sample_skips_blank_rows_and_reports_eligible_population() {
+    let mut doc = ProjectDocument::new("Uniform Blank Rows").unwrap();
+    doc.add_info_sheet(InfoSheet::new_preseeded("info-rs", "Sample Info").unwrap()).unwrap();
+    let mut col = col_sheet("col-sparse", "Sparse", &[("A", &[1.0, 2.0, 3.0, 4.0]), ("B", &[10.0, 20.0, 30.0, 40.0])]);
+    col.info_sheet_id = Some(SheetId::new("info-rs"));
+    // Expand to 10 rows with 6 trailing blank/empty rows.
+    let TableArchetype::Column(c) = &mut col.archetype else { panic!("expected Column") };
+    c.row_titles.resize(10, String::new());
+    for data_col in &mut c.data_sets {
+        data_col.ensure_rows(10, 1).unwrap();
+    }
+    doc.add_data_sheet(col).unwrap();
+
+    let mut session = Session::from_document(doc);
+
+    // Requesting more rows than the 4 active rows must fail cleanly instead of drawing trailing blanks.
+    assert_err_code(
+        &mut session,
+        "table.randomSampleRows",
+        json!({
+            "source_sheet_id": "col-sparse",
+            "sample_size": 6,
+            "seed": 11,
+            "sheet_id": "col-too-big"
+        }),
+        ErrorCode::BadInput,
+    );
+
+    // Sampling 3 rows must return 3 active non-blank rows and record population_size = 4.
+    let out = ok_cmd(
+        &mut session,
+        "table.randomSampleRows",
+        json!({
+            "source_sheet_id": "col-sparse",
+            "sample_size": 3,
+            "seed": 11,
+            "sheet_id": "col-sample"
+        }),
+    );
+    assert_eq!(out.payload["row_count"], json!(3));
+    assert_eq!(out.payload["population_size"], json!(4));
+    assert_eq!(info(&session, "info-rs").get_constant("sample.population_size").map(|c| &c.value), Some(&ConstantValue::Text("4".into())));
+
+    let TableArchetype::Column(sampled) = &ds(&session, "col-sample").archetype else { panic!("expected Column") };
+    for r in 0..3 {
+        assert!(sampled.data_sets[0].cells[r][0].active_number().is_some(), "sampled row {r} in col A must not be blank");
+        assert!(sampled.data_sets[1].cells[r][0].active_number().is_some(), "sampled row {r} in col B must not be blank");
+    }
+}
+
 fn seed_extract_roles_mv_session() -> Session {
     let time = num_cells(&[0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]);
     let group = txt_cells(&["Vehicle", "Vehicle", "Vehicle", "Vehicle", "Drug", "Drug", "Drug", "Drug"]);

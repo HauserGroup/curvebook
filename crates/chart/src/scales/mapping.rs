@@ -20,6 +20,8 @@ pub struct ScaleDiagnostics {
     pub zero_reciprocal_skipped: usize,
     pub non_finite_skipped: usize,
     pub boundary_clamped: usize,
+    pub break_gap_skipped: usize,
+    pub out_of_segment_skipped: usize,
 }
 
 impl ScaleDiagnostics {
@@ -33,6 +35,8 @@ impl ScaleDiagnostics {
             && self.zero_reciprocal_skipped == 0
             && self.non_finite_skipped == 0
             && self.boundary_clamped == 0
+            && self.break_gap_skipped == 0
+            && self.out_of_segment_skipped == 0
     }
 
     /// Record a domain rejection matching `scale` when `value` failed forward transformation.
@@ -92,6 +96,18 @@ impl ScaleDiagnostics {
             warnings.push(ChartWarning::new(
                 "error_bar_domain_clamped",
                 format!("clamped {} error-bar bound(s) to valid scale domain on axis '{axis_label}'", self.boundary_clamped),
+            ));
+        }
+        if self.break_gap_skipped > 0 {
+            warnings.push(ChartWarning::new(
+                "axis_break_gap_skipped",
+                format!("skipped {} observation(s) falling inside a broken-axis gap on axis '{axis_label}'", self.break_gap_skipped),
+            ));
+        }
+        if self.out_of_segment_skipped > 0 {
+            warnings.push(ChartWarning::new(
+                "axis_segment_out_of_range",
+                format!("skipped {} observation(s) outside explicit bounds on axis '{axis_label}'", self.out_of_segment_skipped),
             ));
         }
     }

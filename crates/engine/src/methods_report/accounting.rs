@@ -199,7 +199,7 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
         format_named_sample_counts("Sample sizes", "groups", &items)
     };
     match &ds.archetype {
-        TableArchetype::Column(t) => column_counts(&t.data_sets, SubcolumnMode::Single),
+        TableArchetype::Column(t) => column_counts(&t.data_sets, t.subcolumn_mode),
         TableArchetype::Grouped(t) => column_counts(&t.data_sets, t.subcolumn_mode),
         TableArchetype::Xy(t) => describe_xy_sample_sizes(ds, t, selected),
         TableArchetype::Survival(t) => {

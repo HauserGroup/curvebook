@@ -784,7 +784,7 @@ impl JournalBackend for MemoryJournalBackend {
 
     fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
         if self.journal_bytes.len() > max_bytes {
-            return Err(FormatError::InvalidPipeline {
+            return Err(FormatError::InvalidJournal {
                 reason: format!("journal size {} bytes exceeds maximum replay limit of {max_bytes} bytes", self.journal_bytes.len()),
             });
         }
@@ -1955,7 +1955,7 @@ fn stream_and_parse_journal(
             record.upgrade_verified_to_current()?;
         }
         if record.seq == 0 || record.seq <= state.prev_seq {
-            return Err(FormatError::InvalidPipeline {
+            return Err(FormatError::InvalidJournal {
                 reason: format!("non-monotonic journal sequence {} after {} at line {physical_line_no}", record.seq, state.prev_seq),
             });
         }

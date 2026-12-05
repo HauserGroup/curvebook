@@ -352,10 +352,14 @@ impl ResolvedAxis {
         if let Some(matched) = self.map_value(value) {
             return Some(matched);
         }
-        if let Some(first) = self.segments.first()
-            && scale_transform(first.scale, value).is_none()
-        {
-            diag.record_domain_rejection(first.scale, value);
+        if self.segments.first().is_some_and(|first| scale_transform(first.scale, value).is_none()) {
+            if let Some(first) = self.segments.first() {
+                diag.record_domain_rejection(first.scale, value);
+            }
+        } else if self.segments.windows(2).any(|w| value > w[0].domain_min.max(w[0].domain_max) && value < w[1].domain_min.min(w[1].domain_max)) {
+            diag.break_gap_skipped += 1;
+        } else {
+            diag.out_of_segment_skipped += 1;
         }
         None
     }

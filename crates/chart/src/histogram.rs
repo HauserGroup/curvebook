@@ -388,14 +388,22 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
     let show_legend = graph.spec.legend.visible
         && (legend_items.len() > 1 || (legend_items.len() == 1 && hist_opt.as_ref().is_some_and(|d| d.series.iter().any(|s| s.gaussian.is_some()))));
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
-    let legend_box_w = if show_legend {
-        crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_items.iter().map(|it| it.label.as_str()), doc, info_id)
+    let legend_reserve = if show_legend {
+        crate::scales::auto_legend_reserve(
+            &graph.spec.legend,
+            legend_items.iter().map(|it| it.label.as_str()),
+            doc,
+            info_id,
+            scene.width_pt,
+            scene.height_pt,
+            false,
+        )
     } else {
         None
     };
 
     let Some(data) = hist_opt else {
-        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_box_w, &[]);
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_reserve, None, &[]);
         let r = scene.plot_rect_pt;
         let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, r.x, r.right(), (0.0, 1.0));
         let y_axis = SegmentedAxis::build_exact(&graph.spec.y_axis, r.bottom(), r.y, (0.0, 1.0));
@@ -422,7 +430,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
     let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_samples, true, 0.08);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis);
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_box_w, &y_preview_ticks);
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_reserve, None, &y_preview_ticks);
     let r = scene.plot_rect_pt;
 
     let (e_first, e_last) = match (data.edges.first().copied(), data.edges.last().copied()) {

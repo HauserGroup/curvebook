@@ -20,8 +20,8 @@ use curvebook_testkit::assert_approx_eq;
 use serde_json::{Value, json};
 
 use crate::common::{
-    TempDir, approx_eq, assert_bad_input, assert_bad_inputs, assert_err_cases, col_sheet, col_sheet_hint, contingency_sheet, grouped_rep_sheet,
-    mv_sheet, ok_cmd, pow_sheet, rs, run_wire_as_typed, scalar, scalar_ds, session_with, xy_rep_sheet, xy_sheet,
+    TempDir, approx_eq, assert_bad_input, assert_bad_inputs, assert_err_cases, col_sheet, col_sheet_hint, contingency_sheet, err_cmd,
+    grouped_rep_sheet, mv_sheet, ok_cmd, pow_sheet, rs, run_wire_as_typed, scalar, scalar_ds, session_with, xy_rep_sheet, xy_sheet,
 };
 
 const HET: [&[f64]; 4] = [
@@ -1364,9 +1364,9 @@ fn cb041_project_wide_analysis_run_honors_allow_failed() {
 
     let mut session = Session::from_document(doc);
 
-    // Default allow_failed = false must return structured SolverFailed error with failed sheet details.
+    // Default allow_failed = false must return typed InsufficientData error (CB-104) with failed sheet details.
     let err = session.execute("analysis.run", json!({})).unwrap_err();
-    assert_eq!(err.code, ErrorCode::SolverFailed);
+    assert_eq!(err.code, ErrorCode::InsufficientData);
     let details = err.details.expect("CB-041 error must carry failed sheet details");
     assert_eq!(details["failed_count"], json!(1));
     assert_eq!(details["failed_result_sheets"][0]["sheet_id"], json!("res-fail"));
@@ -1517,4 +1517,178 @@ fn cb051_cb057_two_group_alternative_wiring_across_shorthand_and_update_params()
             ("analysis.updateParams", json!({ "sheet_id": "t-greater", "alternative": "bogus" })),
         ],
     );
+}
+
+#[test]
+fn cb104_validation_and_dag_preserve_bad_input_and_insufficient_data() {
+    let mut sum_grp = GroupedTable::new(SubcolumnMode::MeanSdN, 2, 2).unwrap();
+    for r in 0..2 {
+        for c in 0..2 {
+            sum_grp.data_sets[c].cells[r][0] = Cell::number(10.0 + (r + c) as f64);
+            sum_grp.data_sets[c].cells[r][1] = Cell::number(1.0);
+            sum_grp.data_sets[c].cells[r][2] = Cell::number(3.0);
+        }
+    }
+    let grp_ds = DataSheet::new("grp-sum", "Summary Grouped", TableArchetype::Grouped(sum_grp)).unwrap();
+    let col3 = groups_sheet("col3", &[&[10.0, 11.0, 12.0], &[13.0, 14.0, 15.0], &[16.0, 17.0, 18.0]]);
+    let mv_text = mv_sheet(
+        "mv-txt",
+        "Text Covariate",
+        &[],
+        &[
+            ("Group", Some(VariableRole::Categorical), &[Cell::text("A"), Cell::text("A"), Cell::text("B"), Cell::text("B")]),
+            ("Cov", Some(VariableRole::Continuous), &[Cell::text("hi"), Cell::text("lo"), Cell::text("mid"), Cell::text("hi")]),
+            ("Resp", Some(VariableRole::Continuous), &[Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)]),
+        ],
+    );
+    let mut session = session_with("CB-104", vec![grp_ds, col3, mv_text]);
+
+    // Case 1: Pre-summarized Mean/SD/N with multiple_row_t_tests -> BadInput even with allow_failed: true.
+    let e1 = err_cmd(
+        &mut session,
+        "stats.run",
+        json!({ "sheet_id": "r-mrt", "source_sheet_id": "grp-sum", "kind": "multiple_row_t_tests", "allow_failed": true }),
+    );
+    assert_eq!(e1.code, ErrorCode::BadInput, "got {e1:?}");
+
+    // Case 2: Out-of-range Dunnett control_column -> BadInput even with allow_failed: true.
+    let e2 = err_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "r-dun",
+            "source_sheet_id": "col3",
+            "kind": "one_way_anova",
+            "multiplicity": "dunnett",
+            "control_column": 9,
+            "allow_failed": true
+        }),
+    );
+    assert_eq!(e2.code, ErrorCode::BadInput, "got {e2:?}");
+
+    // Case 3: ANCOVA with text covariate -> InsufficientData (never SolverFailed).
+    let out = ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "r-anc",
+            "source_sheet_id": "mv-txt",
+            "kind": "ancova",
+            "response_column": 2,
+            "group_column": 0,
+            "covariate_columns": [1],
+            "allow_failed": true
+        }),
+    );
+    assert_eq!(out.payload["analysis_failed"], json!(true));
+    assert!(
+        matches!(rs(&session, "r-anc").status, ResultStatus::Failed { code: ErrorCode::InsufficientData, .. }),
+        "expected InsufficientData on text covariate ANCOVA, got {:?}",
+        rs(&session, "r-anc").status
+    );
+}
+
+#[test]
+fn cb176_all_xy_analyses_explain_non_numeric_x_on_kinetic_csv() {
+    let mut session = Session::new();
+    let kinetic = "Time,WellA,WellB\n0:00:00,10,0\n0:05:00,20,1\n0:10:00,35,0\n0:15:00,50,1\n0:20:00,70,1\n";
+    ok_cmd(&mut session, "table.importCsv", json!({ "sheet_id": "kin", "csv": kinetic, "archetype": "xy", "has_header": true }));
+
+    let analyses = [
+        ("transform.run", json!({ "sheet_id": "r-auc", "source_sheet_id": "kin", "kind": "auc", "allow_failed": true })),
+        ("fit.run", json!({ "sheet_id": "r-lin", "source_sheet_id": "kin", "kind": "linear", "allow_failed": true })),
+        ("fit.run", json!({ "sheet_id": "r-nlin", "source_sheet_id": "kin", "kind": "one_phase_decay", "allow_failed": true })),
+        (
+            "transform.run",
+            json!({ "sheet_id": "r-lowess", "source_sheet_id": "kin", "kind": "spline_lowess", "method": "lowess", "allow_failed": true }),
+        ),
+        (
+            "stats.run",
+            json!({ "sheet_id": "r-log", "source_sheet_id": "kin", "kind": "simple_logistic", "selected_data_sets": [1], "allow_failed": true }),
+        ),
+        ("transform.run", json!({ "sheet_id": "r-calc", "source_sheet_id": "kin", "kind": "curve_calculus", "allow_failed": true })),
+    ];
+    for (cmd, params) in analyses {
+        let sid = params["sheet_id"].as_str().unwrap().to_owned();
+        let message = match session.execute(cmd, params) {
+            Ok(out) => {
+                assert_eq!(out.payload["analysis_failed"], json!(true), "{sid}");
+                let ResultStatus::Failed { ref message, .. } = rs(&session, &sid).status else {
+                    panic!("expected Failed for {sid}");
+                };
+                message.clone()
+            }
+            Err(err) => err.message().to_owned(),
+        };
+        assert!(
+            message.contains("non-numeric X") && (message.contains("X must be numeric") || message.contains("requires numeric X")),
+            "{sid} failed message missing explanation: {message}"
+        );
+    }
+}
+
+#[test]
+fn cb073_cb146_cb147_contingency_nnt_pvalue_stack_and_row_tests() {
+    let cont = contingency_sheet("ct2x2", "2x2 Trial", &["Treated", "Control"], &["Adverse", "Safe"], &[&[5.0, 95.0], &[20.0, 80.0]]);
+    let p_col = col_sheet("pvals", "P Values", &[("Screen", &[0.10, 0.20, 0.30, 0.40]), ("Confirmatory", &[0.0001, 0.0002, 0.04, 0.50])]);
+    let grp =
+        grouped_rep_sheet("grp", "Row Tests", &["R1", "R2"], &[("Arm1", &[&[10.0, 11.0], &[30.0, 32.0]]), ("Arm2", &[&[20.0, 21.0], &[40.0, 42.0]])]);
+    let mut session = session_with("CB-073 CB-146 CB-147", vec![cont, p_col, grp]);
+
+    // CB-073: valid 2x2 NNT parameters succeed; out-of-range row/column fail with BadInput.
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "r-ct",
+            "source_sheet_id": "ct2x2",
+            "kind": "fisher_exact",
+            "compute_odds_and_risk_ratios": true,
+            "nnt_treatment_row": 0,
+            "nnt_outcome_column": 0,
+            "nnt_outcome_is_adverse": true
+        }),
+    );
+    assert_eq!(rs(&session, "r-ct").status, ResultStatus::UpToDate);
+    assert_bad_inputs(
+        &mut session,
+        &[
+            ("stats.run", json!({ "source_sheet_id": "ct2x2", "kind": "fisher_exact", "nnt_treatment_row": 2 })),
+            ("analysis.updateParams", json!({ "sheet_id": "r-ct", "params": { "nnt_outcome_column": 2 } })),
+        ],
+    );
+
+    // CB-146: conflicting explicit `column` + `selected_data_sets` is rejected; updating `selected_data_sets` switches families cleanly.
+    assert_bad_inputs(
+        &mut session,
+        &[
+            ("stats.pvalueStack", json!({ "sheet_id": "p-bad", "source_sheet_id": "pvals", "column": 0, "selected_data_sets": [1] })),
+            (
+                "stats.run",
+                json!({ "sheet_id": "p-bad2", "source_sheet_id": "pvals", "kind": "pvalue_stack", "column": 0, "selected_data_sets": [1] }),
+            ),
+        ],
+    );
+    ok_cmd(
+        &mut session,
+        "stats.pvalueStack",
+        json!({ "sheet_id": "p-ok", "source_sheet_id": "pvals", "method": "holm", "threshold": 0.05, "column": 0 }),
+    );
+    assert_eq!(scalar(&session, "p-ok", "TotalDiscoveries"), 0.0);
+    assert_bad_input(&mut session, "analysis.updateParams", json!({ "sheet_id": "p-ok", "selected_data_sets": [1], "params": { "column": 0 } }));
+    ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "p-ok", "selected_data_sets": [1] }));
+    assert_eq!(scalar(&session, "p-ok", "TotalDiscoveries"), 2.0);
+
+    // CB-147: nonparametric row tests combined with lognormal/ratio_paired are rejected on creation & updateParams.
+    assert_bad_input(
+        &mut session,
+        "stats.run",
+        json!({ "source_sheet_id": "grp", "kind": "multiple_row_t_tests", "nonparametric": true, "lognormal_mode": "lognormal" }),
+    );
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({ "sheet_id": "r-mrt-ok", "source_sheet_id": "grp", "kind": "multiple_row_t_tests", "nonparametric": true }),
+    );
+    assert_bad_input(&mut session, "analysis.updateParams", json!({ "sheet_id": "r-mrt-ok", "params": { "lognormal_mode": "ratio_paired" } }));
 }

@@ -1053,3 +1053,33 @@ fn cjk_candidates_and_bundled_font_helpers_behave_consistently() {
 
     assert_eq!(has_bundled_or_ttf_font(), !BUNDLED_FONTS.is_empty());
 }
+
+#[test]
+fn cb_127_identifiers_keep_literal_underscores_and_chemistry_tokens_parse_cleanly() {
+    for ident in ["WT_KO_ratio", "Ctrl_24h", "Day_1", "WT_rep", "time_min", "signal_au", "CO_ratio", "a_1_b"] {
+        let rich = parse_markup(ident);
+        assert_eq!(rich.plain_text(), ident, "{ident} plain text mismatch");
+        assert!(
+            rich.spans.iter().all(|s| s.script == SpanScript::Baseline),
+            "identifier {ident} must not produce subscript/superscript spans: {:?}",
+            rich.spans
+        );
+    }
+
+    let h2o = parse_markup("H_2O");
+    assert_eq!(h2o.plain_text(), "H2O");
+    assert_eq!(h2o.spans.len(), 3, "H_2O must split into H + sub(2) + O: {:?}", h2o.spans);
+    assert_eq!((h2o.spans[0].text.as_str(), h2o.spans[0].script), ("H", SpanScript::Baseline));
+    assert_eq!((h2o.spans[1].text.as_str(), h2o.spans[1].script), ("2", SpanScript::Subscript));
+    assert_eq!((h2o.spans[2].text.as_str(), h2o.spans[2].script), ("O", SpanScript::Baseline));
+
+    let ca2 = parse_markup("Ca^2+");
+    assert_eq!(ca2.plain_text(), "Ca2+");
+    assert_eq!(ca2.spans.len(), 2, "Ca^2+ must place '2+' in superscript: {:?}", ca2.spans);
+    assert_eq!((ca2.spans[0].text.as_str(), ca2.spans[0].script), ("Ca", SpanScript::Baseline));
+    assert_eq!((ca2.spans[1].text.as_str(), ca2.spans[1].script), ("2+", SpanScript::Superscript));
+
+    let co2 = parse_markup("CO_2");
+    assert_eq!(co2.plain_text(), "CO2");
+    assert_eq!(co2.spans[1].script, SpanScript::Subscript);
+}

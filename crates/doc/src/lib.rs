@@ -76,7 +76,11 @@ pub use cell::{
     parse_import_number, strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
-pub use delimited::{DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, format_linked_paste_tsv_cell, scan_delimited};
+pub use delimited::{
+    DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, decode_quoted_excluded_or_escaped_text,
+    default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, format_linked_paste_tsv_cell, is_delimited_missing_sentinel,
+    parse_delimited_field_cell, parse_delimited_token, scan_delimited,
+};
 pub use error::{
     CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELLS, MAX_RESULT_TAB_CELLS, MAX_ROWS,
     MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError, ValidationMode, truncate_utf8_to_bytes,
@@ -113,7 +117,7 @@ pub use links::{
     LinkBorderColor, LinkSource, LinkedDataRegion, PlacementMode, PlateCellOrigin, SheetCellRange, transpose_cell_grid,
 };
 pub use plate::{MAX_PLATE_WELLS, PlateGeometry, PlateWellRole};
-pub use project::{NamedCheckpoint, ProjectDocument, SheetFolderKind};
+pub use project::{LegacyLinkRef, NamedCheckpoint, ProjectDocument, SheetFolderKind};
 pub use remap::{
     pin_unscoped_info_hooks_in_document, remap_analysis_kind_references, remap_document_sheet_ids, remap_document_sheet_references,
     remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,

@@ -1,17 +1,17 @@
 # Kaplan–Meier survival with log-rank and number at risk
 
-<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/documentation-design.md "Tutorial rules (T1–T11)" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_19_24::wf21_human_kaplan_meier_survival_logistic_and_r4, human_wf_44_50::wf47_human_kaplan_meier_number_at_risk_and_pairwise, human_wf_51_58::wf53_human_kaplan_meier_display_modes_and_column_exclude_hr -->
 
 ## Goal {#goal}
 
 Compare survival across three treatment arms. By the end you will have Kaplan–Meier curves with a number-at-risk table, median survival per arm, log-rank and Gehan–Breslow–Wilcoxon tests, adjusted pairwise comparisons, and a two-arm hazard ratio, ready to export.
 
-**You need:** CurveBook installed and the basics from the [first curve-fit tutorial](../desktop-gui.md).
+**You need:** CurveBook installed and the basics from the [Your first curve fit](../desktop-gui.md).
 
 ---
 
-## Seeded dataset {#dataset}
+## Example dataset {#dataset}
 
 Clean-room synthetic preclinical survival cohort (`Survival Cohort`, Survival table: `Time` in days, event status `1` = event, `0` = right-censored; leave other arm columns blank on each subject's row):
 
@@ -66,7 +66,7 @@ Clean-room synthetic preclinical survival cohort (`Survival Cohort`, Survival ta
 The number-at-risk table is shown under a survival graph by default.
 
 1. Open the survival graph from the Navigator and click **Format** on the toolbar.
-2. On the **Axes** tab, select **X** and set **Major tick interval** (for example `20` days).
+2. On the **Axes** tab, select **X** and set **Major Tick Interval** (for example `20` days).
 3. To mark median survival, select **Y**, open **Advanced**, and add an extra tick at `0.5` with a gridline and a label such as Median 50%.
 
 **You should see:** the X axis re-ticked and a labelled 50% reference line across the plot.

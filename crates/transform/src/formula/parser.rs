@@ -681,6 +681,20 @@ struct ColRefSpan {
     kind: ColRefKind,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LevelCompareSpan {
+    var: VarRef,
+    start: usize,
+    end: usize,
+    value: String,
+}
+
+#[derive(Default)]
+struct CollectedSpans {
+    refs: Vec<ColRefSpan>,
+    levels: Vec<LevelCompareSpan>,
+}
+
 /// Parse a formula string into an [`Expr`] AST.
 ///
 /// Strips any leading `=`, enforces nesting and token bounds, and rejects trailing tokens.
@@ -688,7 +702,7 @@ pub fn parse_formula(input: &str) -> Result<Expr, TransformError> {
     parse_formula_internal(input, false).map(|(expr, _)| expr)
 }
 
-fn parse_formula_internal(input: &str, collect_refs: bool) -> Result<(Expr, Vec<ColRefSpan>), TransformError> {
+fn parse_formula_internal(input: &str, collect_refs: bool) -> Result<(Expr, CollectedSpans), TransformError> {
     if input.len() > MAX_FORMULA_BYTES {
         return Err(TransformError::ParseError {
             position: MAX_FORMULA_BYTES,
@@ -704,12 +718,13 @@ fn parse_formula_internal(input: &str, collect_refs: bool) -> Result<(Expr, Vec<
     }
     let offset = input.len() - body_with_tail.len();
     let tokens = tokenize(body, offset)?;
-    let mut parser = Parser { tokens, cursor: 0, depth: 0, in_clause_expr: 0, ref_spans: collect_refs.then(Vec::new) };
+    let mut parser =
+        Parser { tokens, cursor: 0, depth: 0, in_clause_expr: 0, ref_spans: collect_refs.then(Vec::new), level_spans: collect_refs.then(Vec::new) };
     let expr = parser.parse_expr(0)?;
     if let Some(tok) = parser.peek() {
         return Err(TransformError::ParseError { position: tok.pos, message: format!("unexpected trailing token `{:?}`", tok.kind) });
     }
-    Ok((expr, parser.ref_spans.unwrap_or_default()))
+    Ok((expr, CollectedSpans { refs: parser.ref_spans.unwrap_or_default(), levels: parser.level_spans.unwrap_or_default() }))
 }
 
 fn escape_formula_string_literal(raw: &str) -> String {
@@ -727,40 +742,7 @@ fn escape_formula_string_literal(raw: &str) -> String {
     out
 }
 
-/// Rewrite column references in `formula` according to simultaneous `(old_title, new_title)` renames.
-///
-/// Matches column names using exact trimmed case-sensitive lookup (consistent with
-/// `MultipleVariablesTable::find_variable`), preserving string literals, partial substrings,
-/// function names, window keywords, and `Info(...)` metadata lookups untouched.
-///
-/// Returns `Some(rewritten)` if at least one column reference was updated, or `None` if no
-/// references matched or `formula` could not be parsed.
-#[must_use]
-pub fn rewrite_formula_column_refs(formula: &str, renames: &[(&str, &str)]) -> Option<String> {
-    let pairs: Vec<(&str, &str)> =
-        renames.iter().map(|(old, new)| (old.trim(), new.trim())).filter(|(old, new)| !old.is_empty() && !new.is_empty() && old != new).collect();
-    if pairs.is_empty() {
-        return None;
-    }
-    let (_, spans) = parse_formula_internal(formula, true).ok()?;
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for span in spans {
-        let needle = span.name.trim();
-        let Some(&(_, new_title)) = pairs.iter().find(|&&(old, _)| old == needle) else {
-            continue;
-        };
-        let replacement = match span.kind {
-            ColRefKind::Bracketed | ColRefKind::Ident => {
-                if new_title.contains(']') {
-                    format!("col(\"{}\")", escape_formula_string_literal(new_title))
-                } else {
-                    format!("[{new_title}]")
-                }
-            }
-            ColRefKind::ColumnByName => format!("\"{}\"", escape_formula_string_literal(new_title)),
-        };
-        edits.push((span.start, span.end, replacement));
-    }
+fn splice_formula_edits(formula: &str, mut edits: Vec<(usize, usize, String)>) -> Option<String> {
     if edits.is_empty() {
         return None;
     }
@@ -777,6 +759,84 @@ pub fn rewrite_formula_column_refs(formula: &str, renames: &[(&str, &str)]) -> O
     }
     out.push_str(formula.get(cursor..)?);
     Some(out)
+}
+
+/// Rewrite column references in `formula` according to simultaneous `(old_title, new_title)` renames.
+///
+/// Matches column names using exact trimmed case-sensitive lookup (consistent with
+/// `MultipleVariablesTable::find_variable`), preserving string literals, partial substrings,
+/// function names, window keywords, and `Info(...)` metadata lookups untouched.
+///
+/// Returns `Some(rewritten)` if at least one column reference was updated, or `None` if no
+/// references matched or `formula` could not be parsed.
+#[must_use]
+pub fn rewrite_formula_column_refs(formula: &str, renames: &[(&str, &str)]) -> Option<String> {
+    let pairs: Vec<(&str, &str)> =
+        renames.iter().map(|(old, new)| (old.trim(), new.trim())).filter(|(old, new)| !old.is_empty() && !new.is_empty() && old != new).collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    let (_, collected) = parse_formula_internal(formula, true).ok()?;
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for span in collected.refs {
+        let needle = span.name.trim();
+        let Some(&(_, new_title)) = pairs.iter().find(|&&(old, _)| old == needle) else {
+            continue;
+        };
+        let replacement = match span.kind {
+            ColRefKind::Bracketed | ColRefKind::Ident => {
+                if new_title.contains(']') {
+                    format!("col(\"{}\")", escape_formula_string_literal(new_title))
+                } else {
+                    format!("[{new_title}]")
+                }
+            }
+            ColRefKind::ColumnByName => format!("\"{}\"", escape_formula_string_literal(new_title)),
+        };
+        edits.push((span.start, span.end, replacement));
+    }
+    splice_formula_edits(formula, edits)
+}
+
+fn eq_level_text(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() { a.eq_ignore_ascii_case(b) } else { a.to_lowercase() == b.to_lowercase() }
+}
+
+/// Rewrite string literals compared against a recoded categorical column (`col_idx` / `col_title`)
+/// in equality/inequality (`=`, `==`, `!=`, `<>`) or `countif(col, "level")` expressions according
+/// to simultaneous `(from, to)` level mappings.
+///
+/// Returns `Some(rewritten)` if at least one literal was updated, or `None` if nothing matched or
+/// `formula` could not be parsed.
+#[must_use]
+pub fn rewrite_formula_recoded_level_literals(formula: &str, col_idx: usize, col_title: &str, mappings: &[(String, String)]) -> Option<String> {
+    let pairs: Vec<(&str, &str)> =
+        mappings.iter().map(|(from, to)| (from.trim(), to.trim())).filter(|(from, to)| !from.is_empty() && from != to).collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    let trimmed_title = col_title.trim();
+    let (_, collected) = parse_formula_internal(formula, true).ok()?;
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for span in collected.levels {
+        let var_matches = match &span.var {
+            VarRef::Ident(name) | VarRef::Bracketed(name) | VarRef::ColumnByName(name) => name.trim() == trimmed_title,
+            VarRef::ColumnByIndex(idx) => *idx == col_idx,
+            VarRef::InfoConstant(_) | VarRef::RowOneBased | VarRef::IndexZeroBased => false,
+        };
+        if !var_matches {
+            continue;
+        }
+        let lit_trimmed = span.value.trim();
+        let matched = pairs
+            .iter()
+            .find(|&&(from, _)| span.value == from || lit_trimmed == from)
+            .or_else(|| pairs.iter().find(|&&(from, _)| eq_level_text(&span.value, from) || eq_level_text(lit_trimmed, from)));
+        if let Some(&(_, to_label)) = matched {
+            edits.push((span.start, span.end, format!("\"{}\"", escape_formula_string_literal(to_label))));
+        }
+    }
+    splice_formula_edits(formula, edits)
 }
 
 struct Lexer<'a> {
@@ -999,6 +1059,7 @@ struct Parser {
     depth: usize,
     in_clause_expr: usize,
     ref_spans: Option<Vec<ColRefSpan>>,
+    level_spans: Option<Vec<LevelCompareSpan>>,
 }
 
 impl Parser {
@@ -1030,15 +1091,58 @@ impl Parser {
         res
     }
 
+    fn single_text_token_span(&self, start_cursor: usize) -> Option<(usize, usize)> {
+        let mut slice = self.tokens.get(start_cursor..self.cursor)?;
+        while slice.first().is_some_and(|t| matches!(t.kind, TokenKind::LParen)) && slice.last().is_some_and(|t| matches!(t.kind, TokenKind::RParen))
+        {
+            slice = slice.get(1..slice.len() - 1)?;
+        }
+        if slice.len() == 1
+            && let Some(tok) = slice.first()
+            && matches!(tok.kind, TokenKind::Text(_))
+        {
+            return Some((tok.pos, tok.end));
+        }
+        None
+    }
+
+    fn record_level_compare(&mut self, lhs: &Expr, lhs_span: Option<(usize, usize)>, op: BinaryOp, rhs: &Expr, rhs_span: Option<(usize, usize)>) {
+        let Some(spans) = &mut self.level_spans else {
+            return;
+        };
+        if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            return;
+        }
+        match (lhs, rhs) {
+            (Expr::Var(var), Expr::Text(val)) => {
+                if let Some((start, end)) = rhs_span {
+                    spans.push(LevelCompareSpan { var: var.clone(), start, end, value: val.clone() });
+                }
+            }
+            (Expr::Text(val), Expr::Var(var)) => {
+                if let Some((start, end)) = lhs_span {
+                    spans.push(LevelCompareSpan { var: var.clone(), start, end, value: val.clone() });
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn parse_expr_inner(&mut self, min_bp: u8) -> Result<Expr, TransformError> {
+        let lhs_start = self.cursor;
         let mut lhs = self.parse_prefix()?;
+        let mut lhs_span = self.single_text_token_span(lhs_start);
         while let Some((op, l_bp, r_bp)) = self.peek_infix_op() {
             if l_bp < min_bp {
                 break;
             }
             self.advance();
+            let rhs_start = self.cursor;
             let rhs = self.parse_expr(r_bp)?;
+            let rhs_span = self.single_text_token_span(rhs_start);
+            self.record_level_compare(&lhs, lhs_span, op, &rhs, rhs_span);
             lhs = Expr::Binary { op, left: Box::new(lhs), right: Box::new(rhs) };
+            lhs_span = None;
         }
         Ok(lhs)
     }
@@ -1146,6 +1250,7 @@ impl Parser {
         self.advance();
         let mut args = Vec::new();
         let mut first_arg_text_span: Option<(usize, usize)> = None;
+        let mut second_arg_text_span: Option<(usize, usize)> = None;
         if !matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RParen)) {
             let saved_clause = self.in_clause_expr;
             self.in_clause_expr = 0;
@@ -1159,6 +1264,8 @@ impl Parser {
                     args.push(self.parse_expr(0)?);
                     if args.len() == 1 && self.cursor == before_cursor + 1 {
                         first_arg_text_span = arg_tok_span;
+                    } else if args.len() == 2 && self.cursor == before_cursor + 1 {
+                        second_arg_text_span = arg_tok_span;
                     }
                     match self.peek().map(|t| &t.kind) {
                         Some(TokenKind::Comma) => {
@@ -1182,6 +1289,7 @@ impl Parser {
             parse_args_res?;
         }
         let rparen_end = self.advance().map_or(end, |t| t.end);
+        let lower_name = name.to_ascii_lowercase();
         let expr = normalize_special_call(pos, name, args)?;
         if let Some(spans) = &mut self.ref_spans {
             match &expr {
@@ -1195,6 +1303,15 @@ impl Parser {
                 }
                 _ => {}
             }
+        }
+        if lower_name == "countif"
+            && let Some(level_spans) = &mut self.level_spans
+            && let Expr::Call { args: call_args, .. } = &expr
+            && call_args.len() == 2
+            && let (Expr::Var(var), Expr::Text(val)) = (&call_args[0], &call_args[1])
+            && let Some((str_start, str_end)) = second_arg_text_span
+        {
+            level_spans.push(LevelCompareSpan { var: var.clone(), start: str_start, end: str_end, value: val.clone() });
         }
         self.parse_call_postfix_clauses(expr)
     }

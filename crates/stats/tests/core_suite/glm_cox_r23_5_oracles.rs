@@ -1567,3 +1567,92 @@ fn regression_w1c_profile_ci_scale_formula_remap_median_ratio_and_aliased_oos() 
     assert!(oos[0].se_fit.is_finite() && oos[0].ci.0.is_finite());
     assert!(oos[1].fit.is_nan() && oos[1].se_fit.is_nan() && oos[1].ci.0.is_nan() && oos[1].pi.1.is_nan());
 }
+
+#[test]
+fn cb178_formula_terms_support_ln_log10_and_validate_predictor_columns() {
+    use curvebook_doc::AnalysisSpec;
+    use curvebook_stats::run_analysis;
+
+    // 3-column sheet (Y=0, X=1, Z=2) matching the CB-178 probe scenarios.
+    let y_vals = [1.0 + 2.0 * 1.0_f64.ln(), 1.0 + 2.0 * 2.0_f64.ln(), 1.0 + 2.0 * 4.0_f64.ln(), 1.0 + 2.0 * 8.0_f64.ln(), 1.0 + 2.0 * 16.0_f64.ln()];
+    let ds = crate::common::mv_num_sheet("cb178", &[("Y", &y_vals), ("X", &[1.0, 2.0, 4.0, 8.0, 16.0]), ("Z", &[10.0, 20.0, 30.0, 40.0, 50.0])]);
+
+    let f_ln = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Ln(1)] };
+    let f_log10 = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Log10(1)] };
+
+    // 1. Exact Linear GLM fit with Ln(1) recovers intercept = 1.0, slope = 2.0.
+    let spec_ln = AnalysisSpec::new(
+        "cb178-ln",
+        ds.id.clone(),
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1],
+            formula: Some(f_ln),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let res_ln = run_analysis(&ds, &spec_ln).unwrap();
+    let params = crate::common::tab_by_id(&res_ln, "glm-linear-params");
+    assert!(params.row_labels.iter().any(|l| l == "ln(X)"));
+    assert_approx_eq(crate::common::cell_num(&params.rows[0][0]), 1.0, 1e-10, 1e-10, "ln intercept");
+    assert_approx_eq(crate::common::cell_num(&params.rows[1][0]), 2.0, 1e-10, 1e-10, "ln slope");
+
+    // 2. Log10(1) scales the slope exactly by ln(10).
+    let spec_log10 = AnalysisSpec::new(
+        "cb178-log10",
+        ds.id.clone(),
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1],
+            formula: Some(f_log10),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let res_log10 = run_analysis(&ds, &spec_log10).unwrap();
+    let params10 = crate::common::tab_by_id(&res_log10, "glm-linear-params");
+    assert!(params10.row_labels.iter().any(|l| l == "log10(X)"));
+    assert_approx_eq(crate::common::cell_num(&params10.rows[1][0]), 2.0 * 10.0_f64.ln(), 1e-10, 1e-10, "log10 slope");
+
+    // 3. Formula referencing response column 0 or excluded sheet column 2 when predictor_columns=[1]
+    //    rejects cleanly with InvalidParameter (`BadInput`), never SolverFailed / MissingColumn.
+    for bad_col in [0_usize, 2_usize] {
+        let bad_spec = AnalysisSpec::new(
+            "cb178-bad-col",
+            ds.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Linear,
+                response_column: 0,
+                predictor_columns: vec![1],
+                formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(bad_col)] }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            run_analysis(&ds, &bad_spec),
+            Err(StatsError::InvalidParameter { name: "formula_predictor_column", value }) if (value - bad_col as f64).abs() < 1e-12
+        ));
+    }
+
+    // 4. Positivity guard rejects non-positive X in Ln and Log10.
+    let nonpos_ds = crate::common::mv_num_sheet("cb178-nonpos", &[("Y", &[1.0, 2.0, 3.0, 4.0]), ("X", &[0.0, 1.0, 2.0, 3.0])]);
+    for term in [FormulaTerm::Ln(1), FormulaTerm::Log10(1)] {
+        let bad_val_spec = AnalysisSpec::new(
+            "cb178-nonpos-an",
+            nonpos_ds.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Linear,
+                response_column: 0,
+                predictor_columns: vec![1],
+                formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![term] }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert!(matches!(run_analysis(&nonpos_ds, &bad_val_spec), Err(StatsError::InvalidParameter { .. })));
+    }
+}

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use curvebook_doc::{ConstantValue, GraphSheet, InfoSheet, ProjectDocument, SheetId, SimulationNoise, validate_rows};
 use curvebook_transform::{
     AllocationScheme, DistributionSimulationConfig, GroupAllocationWeight, RowSampleConfig, SimulatedColumnSpec, SimulatedDistribution,
-    SubjectRandomizationConfig, random_sample_rows, randomize_subjects_to_groups, simulate_distribution_columns, simulate_xy_sheet,
+    SubjectRandomizationConfig, random_sample_rows_with_population, randomize_subjects_to_groups, simulate_distribution_columns, simulate_xy_sheet,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -256,7 +256,7 @@ fn subject_ids_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema 
 fn randomize_scheme_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "anyOf": [
-            { "type": "string", "enum": ["complete_balanced", "permuted_block"] },
+            { "type": "string", "enum": ["complete_balanced", "complete_balanced_unbiased", "permuted_block"] },
             { "type": "null" }
         ]
     })
@@ -340,6 +340,7 @@ pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams)
     let scheme_key: String = norm_scheme.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
     let scheme = match scheme_key.as_str() {
         "completebalanced" | "complete" | "balanced" => AllocationScheme::CompleteBalanced,
+        "completebalancedunbiased" | "unbiasedcompletebalanced" => AllocationScheme::CompleteBalancedUnbiased,
         "permutedblock" | "block" => {
             let block_sizes = match p.block_sizes {
                 Some(bs) => bs,
@@ -348,7 +349,9 @@ pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams)
             AllocationScheme::PermutedBlock { block_sizes }
         }
         other => {
-            return Err(bad_input(format!("unknown randomization scheme `{other}`; use `complete_balanced` or `permuted_block`")));
+            return Err(bad_input(format!(
+                "unknown randomization scheme `{other}`; use `complete_balanced`, `complete_balanced_unbiased`, or `permuted_block`"
+            )));
         }
     };
 
@@ -446,11 +449,10 @@ pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsPara
     let doc = &mut ctx.session.doc;
     let src = require_analyzable_data_sheet(doc, &src_id)?.clone();
     let src_info_id = src.info_sheet_id.clone();
-    let population_size = src.archetype.row_count();
     let id = resolve_new_data_sheet_id(doc, p.sheet_id.as_deref(), "data")?;
     let title = p.title.unwrap_or_else(|| format!("{} (Sample n={})", src.title, p.sample_size));
 
-    let mut sampled = random_sample_rows(
+    let (mut sampled, population_size) = random_sample_rows_with_population(
         &src,
         &RowSampleConfig {
             seed,
@@ -505,6 +507,7 @@ pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsPara
             "col_count": out_cols,
             "seed": seed,
             "sample_size": p.sample_size,
+            "population_size": population_size,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
     ))

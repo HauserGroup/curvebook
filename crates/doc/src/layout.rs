@@ -390,10 +390,16 @@ impl LayoutSpec {
         }
     }
 
-    /// Physical page size converted to typographic points (`MediaBox` / `TrimBox` geometry).
+    /// Physical page size converted to typographic points (`MediaBox` / `TrimBox` geometry), honoring [`Self::orientation`].
     #[must_use]
     pub fn page_size_pt(&self) -> SizePt {
-        SizePt::new(self.unit.to_points(self.width), self.unit.to_points(self.height))
+        let w = self.unit.to_points(self.width);
+        let h = self.unit.to_points(self.height);
+        match self.orientation {
+            PageOrientation::Portrait if w > h => SizePt::new(h, w),
+            PageOrientation::Landscape if h > w => SizePt::new(h, w),
+            _ => SizePt::new(w, h),
+        }
     }
 
     /// Validate that [`Self::items`] does not exceed [`MAX_LAYOUT_ITEMS`].

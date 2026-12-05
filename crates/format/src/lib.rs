@@ -36,15 +36,18 @@ pub use archive::{
     validate_project_document_skip_checkpoints,
 };
 pub use csv::{
-    CsvMultiImportResult, CsvOptions, MAX_CSV_FILE_BYTES, collapse_merged_header_rows, decode_delimited_text_bytes, export_datasheet_to_csv,
-    format_cell_token, format_csv_field, import_csv_sheets_with_filter, import_csv_to_datasheet, import_csv_to_datasheet_with_x_mode,
-    parse_cell_token, parse_delimited_records, write_delimited_records,
+    CsvMultiImportResult, CsvOptions, MAX_CSV_FILE_BYTES, XTimeUnit, collapse_merged_header_rows, collect_xy_temporal_x_warnings,
+    convert_xy_time_x_cells, decode_delimited_text_bytes, export_datasheet_to_csv, export_datasheet_to_csv_with_neutralization, format_cell_token,
+    format_csv_field, import_csv_sheets_with_filter, import_csv_to_datasheet, import_csv_to_datasheet_with_x_mode, parse_cell_token,
+    parse_delimited_records, write_delimited_records,
 };
 pub use error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
 pub use export::{
-    ResultSheetExportJson, ensure_result_sheet_csv_exportable, export_result_sheet_json, export_result_sheet_tidy_csv, export_result_tab_csv,
-    result_sheet_export_warning, try_export_result_sheet_tidy_csv, try_export_result_sheet_tidy_csv_with_warnings, try_export_result_tab_csv,
-    try_export_result_tab_csv_with_warnings,
+    ResultSheetExportJson, ensure_result_sheet_csv_exportable, export_result_sheet_json, export_result_sheet_tidy_csv,
+    export_result_sheet_tidy_csv_for_analysis, export_result_sheet_tidy_csv_with_neutralization, export_result_tab_csv,
+    export_result_tab_csv_with_neutralization, result_sheet_export_warning, try_export_result_sheet_tidy_csv,
+    try_export_result_sheet_tidy_csv_with_warnings, try_export_result_sheet_tidy_csv_with_warnings_and_neutralization, try_export_result_tab_csv,
+    try_export_result_tab_csv_with_warnings, try_export_result_tab_csv_with_warnings_and_neutralization,
 };
 pub use image_asset::{ingest_image_asset, validate_image_asset};
 pub use plate::{

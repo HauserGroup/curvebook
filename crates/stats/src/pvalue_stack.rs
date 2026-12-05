@@ -458,12 +458,6 @@ fn resolve_target_columns(
     selected_data_sets: &[usize],
 ) -> Result<(Vec<usize>, bool), StatsError> {
     let total = sources.len();
-    if let Some(col_idx) = ps.column {
-        if col_idx >= total {
-            return Err(StatsError::MissingColumn { index: col_idx });
-        }
-        return Ok((vec![col_idx], true));
-    }
     if !selected_data_sets.is_empty() {
         let mut seen = HashSet::new();
         let mut indices = Vec::with_capacity(selected_data_sets.len());
@@ -475,7 +469,20 @@ fn resolve_target_columns(
                 indices.push(idx);
             }
         }
+        if let Some(col_idx) = ps.column
+            && indices.as_slice() != [col_idx]
+        {
+            return Err(StatsError::IncompatibleAnalysisSpec {
+                expected: "PValueStackSpec::column conflicts with AnalysisSpec::selected_data_sets; specify only one or match the single selected column",
+            });
+        }
         return Ok((indices, true));
+    }
+    if let Some(col_idx) = ps.column {
+        if col_idx >= total {
+            return Err(StatsError::MissingColumn { index: col_idx });
+        }
+        return Ok((vec![col_idx], true));
     }
     let indices: Vec<usize> = sources.iter().enumerate().filter_map(|(idx, s)| (!s.is_categorical()).then_some(idx)).collect();
     Ok((indices, false))

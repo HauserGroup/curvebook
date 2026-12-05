@@ -579,6 +579,12 @@ impl CanvasDialogState {
         self.active_dialog = ActiveDialog::ExportFigure { sheet_id: sheet_id.clone() };
     }
 
+    /// Open `Export Figure...` and seed raster pixel dimensions from `sheet_id`'s geometry (`CB-121`).
+    pub fn open_export_figure_for_doc(&mut self, doc: &ProjectDocument, sheet_id: &SheetId) {
+        self.export_figure.seed_from_sheet(doc, sheet_id);
+        self.open_export_figure(sheet_id);
+    }
+
     /// Open `Analyze...` for `source_sheet_id` (`DataSheet`, analyzable `ResultSheet`, or tabular `ResultSheet`).
     pub fn open_analyze_dialog(&mut self, doc: &ProjectDocument, source_sheet_id: &SheetId) -> bool {
         if let Some(ds) = doc.data_sheet(source_sheet_id) {

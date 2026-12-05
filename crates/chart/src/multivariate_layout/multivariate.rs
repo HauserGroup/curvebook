@@ -8,7 +8,6 @@ use curvebook_math::AxisScale;
 use curvebook_math::dist::chi2_isf;
 use curvebook_math::sum::covariance;
 use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
-use curvebook_text::parse_markup;
 
 use crate::column_grouped::{
     BoxWhiskerRenderCfg, FloatingBarRenderCfg, RawObs, ReplicateDotCtx, ViolinRenderCfg, emit_replicate_dots_oriented, render_box_whisker_obs,
@@ -261,7 +260,7 @@ fn compile_bubble_scatter(
         });
         if let Some(lbl) = &pt.label {
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: parse_markup(lbl),
+                rich: curvebook_text::RichText::plain(lbl),
                 anchor_pt: PointPt::new((px + radius + 2.5).min(r.right() - 4.0), py - radius * 0.2),
                 anchor: TextAnchor::Start,
                 font_size_pt: 7.5,
@@ -519,8 +518,19 @@ fn resolve_categorical_cld_overlay(
                 .or_else(|| (!s.sorted_obs.is_empty()).then(|| s.sorted_obs.iter().map(|o| o.value).sum::<f64>() / (s.sorted_obs.len() as f64)))
         })
         .collect();
-    let cld_slots: Vec<(usize, &str, &str, Option<f64>, f64)> =
-        levels.iter().enumerate().map(|(i, lvl)| (i, lvl.as_str(), lvl.as_str(), level_means[i], i as f64)).collect();
+    let cld_slots: Vec<crate::column_grouped::CldSlotMeta<'_>> = levels
+        .iter()
+        .enumerate()
+        .map(|(i, lvl)| crate::column_grouped::CldSlotMeta {
+            group_key: i,
+            match_label: lvl.as_str(),
+            alt_label: lvl.as_str(),
+            row_label: None,
+            col_label: lvl.as_str(),
+            summary_value: level_means[i],
+            x_pos: i as f64,
+        })
+        .collect();
     crate::column_grouped::resolve_cld_overlay(graph, doc, &cld_slots, warnings)
 }
 
@@ -745,7 +755,8 @@ fn build_categorical_slots(
                 ));
                 None
             } else {
-                let (raw_lo, raw_hi) = compute_raw_error_bounds(&raw_vals, center, eb.metric, 0.05);
+                let eff_summary = summary_for_center.unwrap_or(SummaryMeasure::Mean);
+                let (raw_lo, raw_hi) = compute_raw_error_bounds(&raw_vals, center, eff_summary, eb.metric, 0.05, warnings);
                 let eff_lo = if matches!(eb.direction, ErrorBarDirection::UpperOnly) { center } else { raw_lo.min(center) };
                 let eff_hi = if matches!(eb.direction, ErrorBarDirection::LowerOnly) { center } else { raw_hi.max(center) };
                 if !is_log_y || eff_lo > 0.0 {
@@ -825,6 +836,23 @@ fn compile_categorical_summary(
     let is_log_y = is_log_like(y_scale);
     let summary_for_center = gdo_summary_measure(gdo).or_else(|| y_error_bars.map(|_| SummaryMeasure::Mean));
     let (slots, mut data_lo, mut data_hi) = build_categorical_slots(groups, summary_for_center, y_error_bars, is_log_y, &mut scene.warnings);
+    if matches!(gdo, GraphicalDataObject::Violin { clip_to_observed_range: false, .. }) {
+        for slot in &slots {
+            let raw_vals: Vec<f64> = slot.sorted_obs.iter().map(|o| o.value).collect();
+            if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&raw_vals, crate::column_grouped::KDE_SAMPLES, false, None) {
+                if let Some(&(kde_lo, _)) = curve.points.first()
+                    && (!is_log_y || kde_lo > 0.0)
+                {
+                    data_lo = data_lo.min(kde_lo);
+                }
+                if let Some(&(kde_hi, _)) = curve.points.last()
+                    && (!is_log_y || kde_hi > 0.0)
+                {
+                    data_hi = data_hi.max(kde_hi);
+                }
+            }
+        }
+    }
     if !data_lo.is_finite() {
         draw_empty_open_frame(scene);
         return Ok(());
@@ -895,6 +923,8 @@ fn compile_categorical_summary(
             group_key: idx,
             label: levels[idx].clone(),
             alt_label: levels[idx].clone(),
+            row_label: None,
+            col_label: levels[idx].clone(),
             x_pt: cx,
             top_y_pt,
         });

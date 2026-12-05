@@ -33,12 +33,7 @@ const INTEROP_CORPUS_DEFAULT_DIR: &str = "corpus/third-party-prism";
 const PZFX_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/pzfx/export.rs";
 const PZFX_VENDOR_ROOT_ELEMENT: &str = "GraphPadPrismFile";
 const HOMEPAGE_HTML_PATH: &str = "docs/index.html";
-const HOMEPAGE_ALLOWED_PHRASES: &[&str] = &[
-    "Coming from GraphPad Prism",
-    "A GraphPad Prism Pro license costs $720 per year",
-    "*GraphPad Prism Pro annual pricing as listed in the EU on November 27, 2026.",
-    "not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics",
-];
+const HOMEPAGE_ALLOWED_PHRASES: &[&str] = &["Coming from GraphPad Prism", "not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics"];
 const PRISM_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/prism/export.rs";
 const PRISM_MIN_VERSION_KEY: &str = "minPrismVersion";
 const BINARY_ASSET_EXT: &str =
@@ -1176,7 +1171,7 @@ fn mask_generated_docs_html_tokens(path: &str, line: &str) -> Option<String> {
     changed.then_some(work)
 }
 
-fn mask_homepage_html_phrases(source: &str, line: &str, used: &mut [usize; 4]) -> Option<String> {
+fn mask_homepage_html_phrases(source: &str, line: &str, used: &mut [usize; 2]) -> Option<String> {
     if norm_rel(source) != HOMEPAGE_HTML_PATH {
         return None;
     }
@@ -1211,7 +1206,7 @@ fn scan_text_lines(path: &str, text: &str, allow_packaged: bool, is_md: bool, ou
             if matches!(path, "AGENTS.md" | "docs/clean-room.md") && line.contains("Scope:") && line.contains(PLAN_PRISM_SCOPE) {
                 work = Cow::Owned(work.replace(PLAN_PRISM_SCOPE, "plan/ref_frames"));
             }
-            if is_dev && work.contains("crates/format/src/prism/") {
+            if work.contains("crates/format/src/prism/") {
                 work = Cow::Owned(work.replace("crates/format/src/prism/", "crates/format/src/format_mod/"));
             }
             for tok in
@@ -1832,7 +1827,7 @@ fn scan_markup_metadata_checked(source: &str, doc: &str, is_html: bool, depth: u
     }
     let (mut out, mut line, mut pos, mut elem_depth, mut text_start) = (Vec::new(), 1usize, 0usize, 0usize, 1usize);
     let (mut raw_close, mut buf, is_gen_docs) = (None::<&'static str>, String::new(), is_html && is_generated_docs_html_path(source));
-    let mut homepage_phrase_used = [0usize; 4];
+    let mut homepage_phrase_used = [0usize; 2];
     let mut flush = |sl: usize, raw: &str, allow_mask: bool, include_pre: bool, out: &mut Vec<BrandHit>| -> Result<(), String> {
         if raw.trim().is_empty() {
             return Ok(());
@@ -2691,8 +2686,8 @@ mod tests {
     fn homepage_migration_heading_and_disclaimer_allowlist() {
         let ok_index = "\
             <!doctype html><html><head><title>CurveBook</title></head><body>\n\
-            <main><h2>Coming from GraphPad Prism?</h2><ul><li><strong>A GraphPad Prism Pro license costs $720 per year<a href=\"#trademark-disclaimer\">*</a>.</strong></li></ul></main>\n\
-            <footer><p id=\"trademark-disclaimer\">*GraphPad Prism Pro annual pricing as listed in the EU on November 27, 2026. CurveBook is not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics.</p></footer>\n\
+            <main><h2>Coming from GraphPad Prism?</h2><ul><li><strong>Free and open source.</strong> CurveBook has no subscription, no licence keys, and no expiring seats.</li></ul></main>\n\
+            <footer><p id=\"trademark-disclaimer\">CurveBook is not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics.</p></footer>\n\
             </body></html>\n";
         assert!(scan("docs/index.html", ok_index).is_empty(), "allowed homepage phrases must pass");
 
@@ -2701,6 +2696,7 @@ mod tests {
             ("docs/index.html", "<html><head><meta name=\"description\" content=\"Coming from GraphPad Prism\"></head></html>\n"),
             ("docs/index.html", "<html><body><!-- Coming from GraphPad Prism --></body></html>\n"),
             ("docs/index.html", "<html><body><p>Better than GraphPad Prism</p></body></html>\n"),
+            ("docs/index.html", "<html><body><p>A GraphPad Prism Pro license costs $720 per year.</p></body></html>\n"),
             ("docs/index.html", "<html><body><p>Coming from GraphPad Prism and OriginPro</p></body></html>\n"),
             ("docs/faq.html", "<html><body><h2>Coming from GraphPad Prism?</h2></body></html>\n"),
             ("docs/open-pzfx-files.html", "<html><body><h2>Coming from GraphPad Prism?</h2></body></html>\n"),
@@ -2881,5 +2877,21 @@ mod tests {
         assert!(check_mcp_rpc_response("mcp", "tools/call", Some("export"), &bad_mcp).iter().any(|h| h.brand == "graphpad"));
         let ok_mcp = serde_json::json!({ "result": { "content": [{ "type": "image", "mimeType": "image/png", "data": clean_png_b64 }] } });
         assert!(check_mcp_rpc_response("mcp", "tools/call", Some("export"), &ok_mcp).is_empty());
+    }
+
+    #[test]
+    fn md_allows_crates_format_src_prism_path_and_rejects_bare_prism() {
+        let mut ok_hits = Vec::new();
+        super::scan_file_checked(
+            "docs/audit/2026-12-03-ledger.md",
+            "See [importer](https://github.com/HauserGroup/curvebook/blob/main/crates/format/src/prism/import.rs#L1).\n",
+            &mut ok_hits,
+        )
+        .unwrap();
+        assert!(ok_hits.is_empty(), "expected repo path crates/format/src/prism/ to be allowed, got {ok_hits:?}");
+
+        let mut bad_hits = Vec::new();
+        super::scan_file_checked("docs/audit/2026-12-03-ledger.md", "Do not mention bare prism here.\n", &mut bad_hits).unwrap();
+        assert!(bad_hits.iter().any(|h| h.brand == "prism"), "bare prism must still be rejected, got {bad_hits:?}");
     }
 }

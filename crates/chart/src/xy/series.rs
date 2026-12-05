@@ -103,13 +103,17 @@ pub fn compile_xy_graph_with_options(
     let has_y2 = graph.spec.y2_axis.is_some() || has_y2_series || matches!(graph.spec.frame_preset, FramePreset::DualYSecondaryRight);
     let extracted = extract_all_xy_series(graph, doc, &mut scene.warnings);
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
-    let all_legend_labels = collect_xy_legend_labels(&extracted);
-    let legend_box_w = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, all_legend_labels.iter().map(String::as_str), doc, info_id);
+    let all_legend_labels = collect_xy_legend_labels(&graph.spec, &extracted);
+    let legend_reserve = crate::scales::auto_legend_reserve(
+        &graph.spec.legend,
+        all_legend_labels.iter().map(String::as_str),
+        doc,
+        info_id,
+        scene.width_pt,
+        scene.height_pt,
+        has_y2,
+    );
     let fit_summary_w = crate::fit_summary::reserved_adjacent_fit_summary_width_pt(graph, doc, scene.width_pt, has_y2, &options.fit_summary);
-    let right_gutter_w = match (legend_box_w, fit_summary_w) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (a, b) => a.or(b),
-    };
     let (x_vals, y_vals, y2_vals) = collect_xy_domain_values(&graph.spec, &extracted);
     let has_bar_y =
         graph.spec.series.iter().any(|s| !s.bind_to_right_y2 && s.show_raw_data && matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
@@ -120,7 +124,7 @@ pub fn compile_xy_graph_with_options(
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
     let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, has_bar_y, y_headroom);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis);
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, right_gutter_w, &y_preview_ticks);
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, legend_reserve, fit_summary_w, &y_preview_ticks);
 
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
@@ -184,8 +188,15 @@ pub fn compile_xy_graph_with_options(
     Ok(())
 }
 
-fn collect_xy_legend_labels(extracted: &[ExtractedXySeries]) -> Vec<String> {
-    let mut labels: Vec<String> = extracted.iter().map(|d| d.label.clone()).collect();
+fn xy_series_shows_in_legend(spec: &SeriesSpec, data: &ExtractedXySeries) -> bool {
+    let draws_anything = spec.show_raw_data || data.fitted_overlay.is_some() || data.direct_distribution.is_some();
+    let explicit_empty = spec.legend_label.as_ref().is_some_and(|s| s.trim().is_empty());
+    draws_anything && !explicit_empty && !data.label.trim().is_empty()
+}
+
+fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<String> {
+    let mut labels: Vec<String> =
+        spec.series.iter().zip(extracted.iter()).filter(|(s, d)| xy_series_shows_in_legend(s, d)).map(|(_, d)| d.label.clone()).collect();
     for d in extracted {
         let auto_shades = d
             .fitted_overlay
@@ -195,7 +206,7 @@ fn collect_xy_legend_labels(extracted: &[ExtractedXySeries]) -> Vec<String> {
             .map(|m| m.auto_shades.as_slice())
             .unwrap_or(&[]);
         for sh in auto_shades {
-            if !labels.iter().any(|l| l == &sh.label) {
+            if !sh.label.trim().is_empty() && !labels.iter().any(|l| l == &sh.label) {
                 labels.push(sh.label.clone());
             }
         }
@@ -206,6 +217,9 @@ fn collect_xy_legend_labels(extracted: &[ExtractedXySeries]) -> Vec<String> {
 fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<LegendItem> {
     let mut legend_items = Vec::new();
     for (series_spec, data) in spec.series.iter().zip(extracted.iter()) {
+        if !xy_series_shows_in_legend(series_spec, data) {
+            continue;
+        }
         let dist_meta =
             data.fitted_overlay.as_ref().and_then(|ov| ov.distribution.as_ref()).or_else(|| data.direct_distribution.as_ref().map(|(m, _)| m));
         let is_shade_series = dist_meta.is_some_and(|m| m.is_shade_series);
@@ -632,7 +646,7 @@ fn render_xy_series(
         }
         let shifted_x = pt.x_center + dx_data;
         let Some((sx, px)) = x_axis.map_value(shifted_x) else {
-            if !warned_x_domain && is_out_of_axis_domain(x_axis, shifted_x) {
+            if !warned_x_domain {
                 warned_x_domain = true;
                 push_domain_omission_warning(&mut scene.warnings, x_axis, "X", shifted_x);
             }
@@ -641,7 +655,7 @@ fn render_xy_series(
             continue;
         };
         let Some((sy, py)) = y_axis.map_value(pt.y_center) else {
-            if !warned_y_domain && is_out_of_axis_domain(y_axis, pt.y_center) {
+            if !warned_y_domain {
                 warned_y_domain = true;
                 push_domain_omission_warning(&mut scene.warnings, y_axis, "Y", pt.y_center);
             }
@@ -1095,15 +1109,24 @@ fn is_out_of_axis_domain(axis: &SegmentedAxis, val: f64) -> bool {
 }
 
 fn push_domain_omission_warning(warnings: &mut Vec<ChartWarning>, axis: &SegmentedAxis, axis_label: &str, val: f64) {
-    let scale = axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
-    let code = match scale {
-        AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => "non_positive_on_log_axis",
-        AxisScale::Probit => "out_of_domain_probit",
-        AxisScale::Logit(_) => "out_of_domain_logit",
-        AxisScale::Reciprocal => "zero_on_reciprocal_axis",
-        AxisScale::Linear => "invalid_axis_coordinate",
-    };
-    warnings.push(ChartWarning::new(code, format!("omitted {axis_label} coordinate {val} outside {scale:?} axis domain")));
+    if is_out_of_axis_domain(axis, val) {
+        let scale = axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
+        let code = match scale {
+            AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => "non_positive_on_log_axis",
+            AxisScale::Probit => "out_of_domain_probit",
+            AxisScale::Logit(_) => "out_of_domain_logit",
+            AxisScale::Reciprocal => "zero_on_reciprocal_axis",
+            AxisScale::Linear => "invalid_axis_coordinate",
+        };
+        warnings.push(ChartWarning::new(code, format!("omitted {axis_label} coordinate {val} outside {scale:?} axis domain")));
+    } else if axis.segments.windows(2).any(|w| val > w[0].domain_min.max(w[0].domain_max) && val < w[1].domain_min.min(w[1].domain_max)) {
+        warnings.push(ChartWarning::new("axis_break_gap_skipped", format!("omitted {axis_label} coordinate {val} inside broken-axis gap")));
+    } else {
+        warnings.push(ChartWarning::new(
+            "axis_segment_out_of_range",
+            format!("omitted {axis_label} coordinate {val} outside explicit axis segment bounds"),
+        ));
+    }
 }
 
 fn flush_run(current: &mut Vec<PointPt>, runs: &mut Vec<Vec<PointPt>>) {

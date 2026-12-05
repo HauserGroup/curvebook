@@ -25,6 +25,12 @@ pub enum LinkRefreshWarningKind {
     ExpansionConflict,
     /// Upstream [`ResultSheet`] is currently unavailable (`Failed` or `Dirty`), so linked cells were cleared.
     UpstreamResultUnavailable,
+    /// External delimited source file is missing; prior cached cells were preserved so independent branches can continue.
+    ExternalSourceUnavailable,
+    /// Upstream linked sheet retained stale/conflicted/unavailable cached cells, so this dependent link retained prior values.
+    UpstreamLinkStale,
+    /// Migrated pre-v11 linked region had no recorded footprint; non-empty cells outside the refreshed link were preserved.
+    LegacyFootprintPreserved,
 }
 
 /// Non-fatal diagnostic recorded when a [`curvebook_doc::LinkedDataRegion`] could not refresh cleanly.
@@ -614,6 +620,8 @@ fn recalculate_project_scoped(
     if !has_fallible_dirty_ds && !multi_result_cancellable {
         let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
         let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
+        let mut stale_upstream: HashSet<SheetId> =
+            doc.data_sheets.iter().filter(|ds| data_sheet_has_stale_cached_links(ds)).map(|ds| ds.id.clone()).collect();
         for sheet_id in order {
             check_recalc_cancelled(cancelled)?;
             if !in_scope(&sheet_id) {
@@ -625,7 +633,7 @@ fn recalculate_project_scoped(
                 }
             } else if let Some(res_idx) = doc.result_sheets.iter().position(|s| s.id == sheet_id) {
                 let before_rs = has_imported_results.then(|| doc.result_sheets.get(res_idx).cloned()).flatten();
-                match recompute_result_sheet(doc, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, cancelled)? {
+                match recompute_result_sheet(doc, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled)? {
                     RecomputeOutcome::Updated => {
                         let changed = before_rs.as_ref().is_some_and(|prev| doc.result_sheets.get(res_idx) != Some(prev));
                         if changed {
@@ -634,6 +642,9 @@ fn recalculate_project_scoped(
                         report.updated_result_sheets.push(sheet_id);
                     }
                     RecomputeOutcome::Unchanged => {}
+                    RecomputeOutcome::Stale => {
+                        stale_upstream.insert(sheet_id);
+                    }
                     RecomputeOutcome::Failed => {
                         let changed = before_rs.as_ref().is_some_and(|prev| doc.result_sheets.get(res_idx) != Some(prev));
                         if changed {
@@ -656,6 +667,7 @@ fn recalculate_project_scoped(
     let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
     let mut refreshed_links = 0usize;
     let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
+    let mut stale_upstream: HashSet<SheetId> = HashSet::new();
 
     for sheet_id in order {
         if let Err(err) = check_recalc_cancelled(cancelled) {
@@ -664,11 +676,14 @@ fn recalculate_project_scoped(
             return Err(err);
         }
         if !in_scope(&sheet_id) {
+            if working.data_sheet(&sheet_id).is_some_and(data_sheet_has_stale_cached_links) {
+                stale_upstream.insert(sheet_id);
+            }
             continue;
         }
         if let Some(ds_idx) = working.data_sheets.iter().position(|s| s.id == sheet_id) {
             let before_archetype = working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone());
-            let evaluated = evaluate_data_sheet_node(&mut working, ds_idx, &mut report, external_policy, cancelled);
+            let evaluated = evaluate_data_sheet_node(&mut working, ds_idx, &mut report, &mut stale_upstream, external_policy, cancelled);
             match evaluated {
                 Ok(refreshed) => {
                     refreshed_links = refreshed_links.saturating_add(refreshed);
@@ -685,7 +700,7 @@ fn recalculate_project_scoped(
             }
         } else if let Some(res_idx) = working.result_sheets.iter().position(|s| s.id == sheet_id) {
             let before_rs = has_imported_results.then(|| working.result_sheets.get(res_idx).cloned()).flatten();
-            match recompute_result_sheet(&mut working, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, cancelled) {
+            match recompute_result_sheet(&mut working, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled) {
                 Ok(RecomputeOutcome::Updated) => {
                     let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
                     if changed {
@@ -694,6 +709,9 @@ fn recalculate_project_scoped(
                     report.updated_result_sheets.push(sheet_id);
                 }
                 Ok(RecomputeOutcome::Unchanged) => {}
+                Ok(RecomputeOutcome::Stale) => {
+                    stale_upstream.insert(sheet_id);
+                }
                 Ok(RecomputeOutcome::Failed) => {
                     let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
                     if changed {
@@ -723,6 +741,7 @@ fn recalculate_project_scoped(
 enum RecomputeOutcome {
     Updated,
     Unchanged,
+    Stale,
     Failed,
 }
 
@@ -837,6 +856,7 @@ fn evaluate_data_sheet_node(
     working: &mut ProjectDocument,
     ds_idx: usize,
     report: &mut RecalcReport,
+    stale_upstream: &mut HashSet<SheetId>,
     external_policy: Option<&ExternalPathPolicy>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<usize, EngineError> {
@@ -846,6 +866,9 @@ fn evaluate_data_sheet_node(
     };
     let sheet_id = ds.id.clone();
     if ds.frozen {
+        if data_sheet_has_stale_cached_links(ds) {
+            stale_upstream.insert(sheet_id.clone());
+        }
         report.skipped_frozen_sheets.push(sheet_id);
         return Ok(0);
     }
@@ -855,7 +878,10 @@ fn evaluate_data_sheet_node(
 
     let before_active = crate::cmd::helpers::snapshot_active_series_lengths(working, &sheet_id);
     let info_sheet_id = ds.info_sheet_id.clone();
-    let refreshed = refresh_data_sheet_links(working, ds_idx, report, external_policy, cancelled)?;
+    let (refreshed, retained_stale) = refresh_data_sheet_links(working, ds_idx, report, stale_upstream, external_policy, cancelled)?;
+    if retained_stale {
+        stale_upstream.insert(sheet_id.clone());
+    }
     check_recalc_cancelled(cancelled)?;
 
     // Resolve Info constants strictly from this sheet's bound `info_sheet_id` (never fall back to `info_sheets.first()`).
@@ -960,15 +986,26 @@ pub(crate) fn resolve_internal_link_source<'a>(
 
 const UNAVAILABLE_PROVENANCE_PREFIX: &str = "[Unavailable] ";
 const CONFLICT_PROVENANCE_PREFIX: &str = "[Conflict] ";
+const STALE_PROVENANCE_PREFIX: &str = "[Stale] ";
 
 fn strip_link_status_prefix(summary: &str) -> &str {
     let stripped = summary.strip_prefix(UNAVAILABLE_PROVENANCE_PREFIX).unwrap_or(summary);
-    stripped.strip_prefix(CONFLICT_PROVENANCE_PREFIX).unwrap_or(stripped)
+    let stripped = stripped.strip_prefix(CONFLICT_PROVENANCE_PREFIX).unwrap_or(stripped);
+    stripped.strip_prefix(STALE_PROVENANCE_PREFIX).unwrap_or(stripped)
 }
 
 fn with_link_status_prefix(summary: &str, prefix: &str) -> String {
     let base = strip_link_status_prefix(summary);
     format!("{prefix}{base}")
+}
+
+fn data_sheet_has_stale_cached_links(ds: &DataSheet) -> bool {
+    ds.linked_regions.iter().any(|r| {
+        let p = r.provenance_summary.as_str();
+        p.starts_with(CONFLICT_PROVENANCE_PREFIX)
+            || p.starts_with(STALE_PROVENANCE_PREFIX)
+            || (p.starts_with(UNAVAILABLE_PROVENANCE_PREFIX) && matches!(r.spec.source, LinkSource::ExternalDelimitedFile { .. }))
+    })
 }
 
 fn normalized_range_bounds(range: SheetCellRange) -> (usize, usize, (usize, usize), (usize, usize)) {
@@ -1001,12 +1038,22 @@ fn clear_linked_region_cells(target: &mut DataSheet, region: &LinkedDataRegion) 
     }
 }
 
-fn check_expansion_coord(before: &DataSheet, reg_idx: usize, old_region: &LinkedDataRegion, coord: CellCoord) -> Option<String> {
-    if old_region.owns_coord(coord) {
+fn owns_coord_indexed(region: &LinkedDataRegion, owned_set: Option<&HashSet<CellCoord>>, coord: CellCoord) -> bool {
+    owned_set.map_or_else(|| region.owns_coord(coord), |set| set.contains(&coord))
+}
+
+fn check_expansion_coord(
+    before: &DataSheet,
+    old_region: &LinkedDataRegion,
+    old_owned: Option<&HashSet<CellCoord>>,
+    other_regions: &[(&LinkedDataRegion, Option<HashSet<CellCoord>>)],
+    coord: CellCoord,
+) -> Option<String> {
+    if owns_coord_indexed(old_region, old_owned, coord) {
         return None;
     }
-    for (other_idx, other) in before.linked_regions.iter().enumerate() {
-        if other_idx != reg_idx && other.owns_coord(coord) {
+    for (other, other_owned) in other_regions {
+        if owns_coord_indexed(other, other_owned.as_ref(), coord) {
             return Some(format!(
                 "linked region `{}` expansion on `{}` blocked: overlaps linked region `{}` at row {}, col {}",
                 old_region.id,
@@ -1049,9 +1096,17 @@ fn find_link_expansion_conflict(
     new_owned_cells: Option<&[CellCoord]>,
     staged_arch: &TableArchetype,
 ) -> Option<String> {
+    let old_owned: Option<HashSet<CellCoord>> = old_region.owned_cells.as_ref().map(|v| v.iter().copied().collect());
+    let other_regions: Vec<(&LinkedDataRegion, Option<HashSet<CellCoord>>)> = before
+        .linked_regions
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| *idx != reg_idx)
+        .map(|(_, region)| (region, region.owned_cells.as_ref().map(|v| v.iter().copied().collect())))
+        .collect();
     if let Some(coords) = new_owned_cells {
         for &coord in coords {
-            if let Some(msg) = check_expansion_coord(before, reg_idx, old_region, coord) {
+            if let Some(msg) = check_expansion_coord(before, old_region, old_owned.as_ref(), &other_regions, coord) {
                 return Some(msg);
             }
         }
@@ -1064,7 +1119,7 @@ fn find_link_expansion_conflict(
             let s_start = if c == min_col { min_sub } else { 0 };
             let s_end = if c == max_col { max_sub.min(col_subs.saturating_sub(1)) } else { col_subs.saturating_sub(1) };
             for s in s_start..=s_end {
-                if let Some(msg) = check_expansion_coord(before, reg_idx, old_region, CellCoord::new(r, c, s)) {
+                if let Some(msg) = check_expansion_coord(before, old_region, old_owned.as_ref(), &other_regions, CellCoord::new(r, c, s)) {
                     return Some(msg);
                 }
             }
@@ -1165,17 +1220,23 @@ enum ResolvedRefreshSource<'a> {
 enum RefreshSourceResolution<'a> {
     MissingOrStatic,
     UnavailableResult { detail: String },
+    UnavailableExternal { path: String },
+    UpstreamStale { upstream_id: SheetId },
     Ready(ResolvedRefreshSource<'a>),
 }
 
 fn resolve_refresh_source<'a>(
     working: &'a ProjectDocument,
     source: &LinkSource,
+    stale_upstream: &HashSet<SheetId>,
     external_policy: Option<&ExternalPathPolicy>,
 ) -> Result<RefreshSourceResolution<'a>, EngineError> {
     match source {
         LinkSource::Clipboard => Ok(RefreshSourceResolution::MissingOrStatic),
         LinkSource::InternalSheet { sheet_id, kind, tab_id, .. } => {
+            if stale_upstream.contains(sheet_id) {
+                return Ok(RefreshSourceResolution::UpstreamStale { upstream_id: sheet_id.clone() });
+            }
             if working.data_sheet(sheet_id).is_none()
                 && let Some(src_rs) = working.result_sheet(sheet_id)
                 && let Err((_, detail)) = check_upstream_result_status(src_rs, sheet_id)
@@ -1197,28 +1258,103 @@ fn resolve_refresh_source<'a>(
             let Some(policy) = external_policy else {
                 return Ok(RefreshSourceResolution::MissingOrStatic);
             };
-            let text = policy.read_delimited_text_file(path, "linked file", MAX_CSV_FILE_BYTES)?;
-            Ok(RefreshSourceResolution::Ready(ResolvedRefreshSource::Delimited {
-                text,
-                delimiter: *delimiter,
-                decimal_separator: *decimal_separator,
-            }))
+            if matches!(policy, ExternalPathPolicy::Unconstrained) && !std::path::Path::new(path).is_absolute() {
+                return Err(EngineError::with_code(
+                    ErrorCode::BadInput,
+                    format!(
+                        "external link `{path}` is a relative path with an unknown base directory; resolve or relink it to an explicit path before refreshing"
+                    ),
+                )
+                .with_remediation("Re-link the external file with an explicit path or open inside a `--workdir` session before refreshing."));
+            }
+            match policy.read_delimited_text_file_if_exists(path, "linked file", MAX_CSV_FILE_BYTES)? {
+                Some(text) => Ok(RefreshSourceResolution::Ready(ResolvedRefreshSource::Delimited {
+                    text,
+                    delimiter: *delimiter,
+                    decimal_separator: *decimal_separator,
+                })),
+                None => Ok(RefreshSourceResolution::UnavailableExternal { path: path.clone() }),
+            }
         }
     }
+}
+
+fn preserve_unwritten_legacy_cells(
+    target: &DataSheet,
+    region: &LinkedDataRegion,
+    pipe_report: &curvebook_transform::ImportPipelineReport,
+    staged: &mut DataSheet,
+    report: &mut RecalcReport,
+) {
+    let written_set: Option<HashSet<CellCoord>> = pipe_report.owned_cells.as_ref().map(|coords| coords.iter().copied().collect());
+    let (new_min_r, new_max_r, new_min_cs, new_max_cs) = normalized_range_bounds(pipe_report.target_range);
+    let (min_row, max_row, (min_col, min_sub), (max_col, max_sub)) = normalized_range_bounds(region.target_range);
+    let mut preserved = Vec::new();
+    for r in min_row..=max_row {
+        for c in min_col..=max_col {
+            let col_subs = subcolumn_count_for_col(&target.archetype, c);
+            let s_start = if c == min_col { min_sub } else { 0 };
+            let s_end = if c == max_col { max_sub.min(col_subs.saturating_sub(1)) } else { col_subs.saturating_sub(1) };
+            for s in s_start..=s_end {
+                let coord = CellCoord::new(r, c, s);
+                let is_written = if let Some(ref set) = written_set {
+                    set.contains(&coord)
+                } else if pipe_report.rows_placed > 0 && pipe_report.cols_placed > 0 {
+                    let cs = (coord.col, coord.subcol);
+                    coord.row >= new_min_r && coord.row <= new_max_r && cs >= new_min_cs && cs <= new_max_cs
+                } else {
+                    false
+                };
+                if !is_written
+                    && let Some(orig_cell) = target.archetype.data_cell(coord)
+                    && (!orig_cell.is_empty() || orig_cell.excluded)
+                    && let Some(slot) = staged.archetype.data_cell_mut(coord)
+                {
+                    *slot = orig_cell.clone();
+                    preserved.push(coord);
+                }
+            }
+        }
+    }
+    if let Some(first) = preserved.first() {
+        report.link_warnings.push(LinkRefreshWarning {
+            target_sheet_id: target.id.clone(),
+            region_id: region.id.clone(),
+            kind: LinkRefreshWarningKind::LegacyFootprintPreserved,
+            message: format!(
+                "migrated linked region `{}` on `{}` had no recorded footprint; preserved {} cell(s) outside the refreshed link (first at row {}, col {})",
+                region.id,
+                target.id,
+                preserved.len(),
+                first.row + 1,
+                first.col + 1
+            ),
+        });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshRegionOutcome {
+    Refreshed,
+    StaticUnchanged,
+    UnavailableCleared,
+    BlockedRetained,
 }
 
 fn refresh_single_region(
     working: &ProjectDocument,
     target: &mut DataSheet,
     reg_idx: usize,
+    is_legacy_unverified: bool,
+    stale_upstream: &HashSet<SheetId>,
     report: &mut RecalcReport,
     external_policy: Option<&ExternalPathPolicy>,
-) -> Result<bool, EngineError> {
+) -> Result<RefreshRegionOutcome, EngineError> {
     let Some(region) = target.linked_regions.get(reg_idx).cloned() else {
-        return Ok(false);
+        return Ok(RefreshRegionOutcome::StaticUnchanged);
     };
-    let resolved = match resolve_refresh_source(working, &region.spec.source, external_policy)? {
-        RefreshSourceResolution::MissingOrStatic => return Ok(false),
+    let resolved = match resolve_refresh_source(working, &region.spec.source, stale_upstream, external_policy)? {
+        RefreshSourceResolution::MissingOrStatic => return Ok(RefreshRegionOutcome::StaticUnchanged),
         RefreshSourceResolution::UnavailableResult { detail } => {
             clear_linked_region_cells(target, &region);
             target.prune_stale_exclusion_notes();
@@ -1232,7 +1368,37 @@ fn refresh_single_region(
                 kind: LinkRefreshWarningKind::UpstreamResultUnavailable,
                 message: format!("linked region `{}` on sheet `{}` is unavailable: {detail}", region.id, target.id),
             });
-            return Ok(false);
+            return Ok(RefreshRegionOutcome::UnavailableCleared);
+        }
+        RefreshSourceResolution::UnavailableExternal { path } => {
+            if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
+                slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, UNAVAILABLE_PROVENANCE_PREFIX);
+            }
+            report.link_warnings.push(LinkRefreshWarning {
+                target_sheet_id: target.id.clone(),
+                region_id: region.id.clone(),
+                kind: LinkRefreshWarningKind::ExternalSourceUnavailable,
+                message: format!(
+                    "failed reading linked file `{path}` for linked region `{}` on `{}` (missing source; cached cells retained)",
+                    region.id, target.id
+                ),
+            });
+            return Ok(RefreshRegionOutcome::BlockedRetained);
+        }
+        RefreshSourceResolution::UpstreamStale { upstream_id } => {
+            if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
+                slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, STALE_PROVENANCE_PREFIX);
+            }
+            report.link_warnings.push(LinkRefreshWarning {
+                target_sheet_id: target.id.clone(),
+                region_id: region.id.clone(),
+                kind: LinkRefreshWarningKind::UpstreamLinkStale,
+                message: format!(
+                    "linked region `{}` on `{}` retained earlier cached values because upstream sheet `{}` refresh was blocked or unavailable",
+                    region.id, target.id, upstream_id
+                ),
+            });
+            return Ok(RefreshRegionOutcome::BlockedRetained);
         }
         RefreshSourceResolution::Ready(resolved) => resolved,
     };
@@ -1301,11 +1467,26 @@ fn refresh_single_region(
         }
         report.link_warnings.push(LinkRefreshWarning {
             target_sheet_id: target.id.clone(),
-            region_id: region.id,
+            region_id: region.id.clone(),
             kind: LinkRefreshWarningKind::ExpansionConflict,
             message: conflict_msg,
         });
-        return Ok(false);
+        return Ok(RefreshRegionOutcome::BlockedRetained);
+    }
+
+    if let ResolvedRefreshSource::InternalResult(src_rs) = resolved
+        && region.id.starts_with("result-tab-")
+        && let LinkSource::InternalSheet { tab_id, .. } = &refresh_spec.source
+        && let Some(tab) = tab_id.as_ref().and_then(|tid| src_rs.tabs.iter().find(|t| &t.id == tid)).or_else(|| src_rs.tabs.first())
+    {
+        crate::cmd::helpers::apply_result_tab_metadata_to_region(
+            &mut staged,
+            tab,
+            Some(region.target_range),
+            pipe_report.target_range,
+            pipe_report.rows_placed,
+            pipe_report.cols_placed,
+        );
     }
 
     if let Some(conflict_detail) = find_linked_mv_header_conflict(working, target, &staged) {
@@ -1318,55 +1499,72 @@ fn refresh_single_region(
             kind: LinkRefreshWarningKind::ExpansionConflict,
             message: format!("linked region `{}` header update on `{}` blocked: {conflict_detail}", region.id, target.id),
         });
-        return Ok(false);
+        return Ok(RefreshRegionOutcome::BlockedRetained);
     }
 
+    if is_legacy_unverified && region.owned_cells.is_none() {
+        preserve_unwritten_legacy_cells(target, &region, &pipe_report, &mut staged, report);
+    }
     staged.prune_stale_exclusion_notes();
     staged.prune_stale_plate_well_origins();
-    if let ResolvedRefreshSource::InternalResult(src_rs) = resolved
-        && region.id.starts_with("result-tab-")
-        && let LinkSource::InternalSheet { tab_id, .. } = &refresh_spec.source
-        && let Some(tab) = tab_id.as_ref().and_then(|tid| src_rs.tabs.iter().find(|t| &t.id == tid)).or_else(|| src_rs.tabs.first())
-    {
-        crate::cmd::helpers::apply_result_tab_metadata_to_sheet(&mut staged, tab);
-    }
     if let Some(slot) = staged.linked_regions.get_mut(reg_idx) {
         slot.target_range = pipe_report.target_range;
         slot.provenance_summary = pipe_report.provenance_summary;
         slot.owned_cells = pipe_report.owned_cells;
     }
     *target = staged;
-    Ok(true)
+    Ok(RefreshRegionOutcome::Refreshed)
 }
 
 fn refresh_data_sheet_links(
     working: &mut ProjectDocument,
     ds_idx: usize,
     report: &mut RecalcReport,
+    stale_upstream: &HashSet<SheetId>,
     external_policy: Option<&ExternalPathPolicy>,
     cancelled: Option<&AtomicBool>,
-) -> Result<usize, EngineError> {
+) -> Result<(usize, bool), EngineError> {
     let Some(ds) = working.data_sheets.get(ds_idx) else {
-        return Ok(0);
+        return Ok((0, false));
     };
     let region_count = ds.linked_regions.len();
     if region_count == 0 {
-        return Ok(0);
+        return Ok((0, false));
     }
 
     // Clone target temporarily so `working` can be read immutably to resolve upstream payloads.
     let mut target = ds.clone();
+    let legacy_ids: HashSet<String> =
+        working.legacy_unverified_links.iter().filter(|l| l.sheet_id == target.id).map(|l| l.region_id.clone()).collect();
     let mut refreshed = 0usize;
+    let mut blocked_retained = false;
+    let mut resolved_legacy_ids = HashSet::new();
     for reg_idx in 0..region_count {
         check_recalc_cancelled(cancelled)?;
-        if refresh_single_region(working, &mut target, reg_idx, report, external_policy)? {
-            refreshed = refreshed.saturating_add(1);
+        let region_id = target.linked_regions.get(reg_idx).map(|r| r.id.clone());
+        let is_legacy = region_id.as_ref().is_some_and(|id| legacy_ids.contains(id));
+        match refresh_single_region(working, &mut target, reg_idx, is_legacy, stale_upstream, report, external_policy)? {
+            RefreshRegionOutcome::Refreshed => {
+                refreshed = refreshed.saturating_add(1);
+                if is_legacy && let Some(rid) = region_id {
+                    resolved_legacy_ids.insert(rid);
+                }
+            }
+            RefreshRegionOutcome::BlockedRetained => {
+                blocked_retained = true;
+            }
+            RefreshRegionOutcome::StaticUnchanged | RefreshRegionOutcome::UnavailableCleared => {}
         }
+    }
+    let retained_stale = blocked_retained || data_sheet_has_stale_cached_links(&target);
+    if !resolved_legacy_ids.is_empty() {
+        let target_id = target.id.clone();
+        working.legacy_unverified_links.retain(|l| !(l.sheet_id == target_id && resolved_legacy_ids.contains(&l.region_id)));
     }
     if let Some(slot) = working.data_sheets.get_mut(ds_idx) {
         *slot = target;
     }
-    Ok(refreshed)
+    Ok((refreshed, retained_stale))
 }
 
 pub(crate) fn clear_failed_result_sheet(target: &mut ResultSheet, code: ErrorCode, message: String) {
@@ -1375,6 +1573,7 @@ pub(crate) fn clear_failed_result_sheet(target: &mut ResultSheet, code: ErrorCod
     target.scalars.clear();
     target.pairwise_comparisons.clear();
     target.fitted_curves.clear();
+    target.bootstrap_distributions.clear();
     target.eliminated_outliers.clear();
     target.checklist.clear();
     target.cell_details.clear();
@@ -1448,19 +1647,26 @@ pub fn resolve_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, source_ds: &'a
     analysis.source_sheet_id.as_ref().and_then(|src| walk_origin_info_sheet_id(doc, src))
 }
 
-pub(crate) fn validate_info_constant_hooks(doc: &ProjectDocument, analysis: &AnalysisSpec, primary_info_id: Option<&SheetId>) -> Result<(), String> {
+pub(crate) fn validate_info_constant_hooks(
+    doc: &ProjectDocument,
+    analysis: &AnalysisSpec,
+    primary_info_id: Option<&SheetId>,
+) -> Result<(), (ErrorCode, String)> {
     for hook in analysis.kind.hooked_sources() {
         if let HookSource::InfoConstant { info_sheet_id, constant_name } = hook {
             let target_id = info_sheet_id.as_ref().or(primary_info_id);
             match target_id {
                 None => {
-                    return Err(format!(
-                        "info constant hook `{constant_name}` requires a bound Info sheet on source sheet `{}`",
-                        analysis.source_sheet_id.as_ref().map_or("<none>", SheetId::as_str)
+                    return Err((
+                        ErrorCode::BadInput,
+                        format!(
+                            "info constant hook `{constant_name}` requires a bound Info sheet on source sheet `{}`",
+                            analysis.source_sheet_id.as_ref().map_or("<none>", SheetId::as_str)
+                        ),
                     ));
                 }
                 Some(iid) if doc.info_sheet(iid).is_none() => {
-                    return Err(format!("referenced Info sheet `{iid}` for constant `{constant_name}` was not found"));
+                    return Err((ErrorCode::NotFound, format!("referenced Info sheet `{iid}` for constant `{constant_name}` was not found")));
                 }
                 _ => {}
             }
@@ -1475,7 +1681,21 @@ pub(crate) fn recompute_result_sheet_by_id(doc: &mut ProjectDocument, id: &Sheet
         return Ok(false);
     };
     let empty = HashSet::new();
-    recompute_result_sheet(doc, res_idx, None, &empty, cancelled).map(|outcome| matches!(outcome, RecomputeOutcome::Updated))
+    recompute_result_sheet(doc, res_idx, None, &empty, &empty, cancelled).map(|outcome| matches!(outcome, RecomputeOutcome::Updated))
+}
+
+fn analysis_uses_stale_upstream(analysis: &AnalysisSpec, stale_upstream: &HashSet<SheetId>) -> bool {
+    if stale_upstream.is_empty() {
+        return false;
+    }
+    if analysis.source_sheet_id.as_ref().is_some_and(|id| stale_upstream.contains(id)) {
+        return true;
+    }
+    analysis.kind.hooked_sources().into_iter().any(|hook| match hook {
+        HookSource::ResultScalar { result_sheet_id, .. } => stale_upstream.contains(&result_sheet_id),
+        HookSource::InfoConstant { info_sheet_id: Some(iid), .. } => stale_upstream.contains(&iid),
+        HookSource::InfoConstant { info_sheet_id: None, .. } | HookSource::ColumnTitleValue { .. } => false,
+    })
 }
 
 fn recompute_result_sheet(
@@ -1483,6 +1703,7 @@ fn recompute_result_sheet(
     res_idx: usize,
     upstream_edit_closure: Option<&HashSet<SheetId>>,
     mutated_upstream: &HashSet<SheetId>,
+    stale_upstream: &HashSet<SheetId>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<RecomputeOutcome, EngineError> {
     check_recalc_cancelled(cancelled)?;
@@ -1498,7 +1719,7 @@ fn recompute_result_sheet(
             None => false,
             Some(src_id) => {
                 let source_exists = doc.data_sheet(src_id).is_some() || doc.result_sheet(src_id).is_some();
-                if !source_exists {
+                if !source_exists || stale_upstream.contains(src_id) {
                     true
                 } else {
                     let edited_by_seed = upstream_edit_closure.is_some_and(|closure| closure.contains(src_id));
@@ -1514,6 +1735,13 @@ fn recompute_result_sheet(
             return Ok(RecomputeOutcome::Updated);
         }
         return Ok(RecomputeOutcome::Unchanged);
+    }
+
+    if analysis_uses_stale_upstream(&existing.analysis, stale_upstream) {
+        if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+            target.status = ResultStatus::Dirty;
+        }
+        return Ok(RecomputeOutcome::Stale);
     }
 
     let Some(source_id) = existing.analysis.source_sheet_id.as_ref() else {
@@ -1544,14 +1772,14 @@ fn recompute_result_sheet(
     }
 
     check_recalc_cancelled(cancelled)?;
-    let output: Result<ResultSheet, String> = match desc.recompute_strategy {
+    let output: Result<ResultSheet, (ErrorCode, String)> = match desc.recompute_strategy {
         AnalysisRecomputeStrategy::PreserveSnapshot => {
             return Ok(RecomputeOutcome::Unchanged);
         }
         AnalysisRecomputeStrategy::Transform => {
             let primary_info_id = resolve_origin_info_sheet_id(doc, &source_ds, &existing.analysis);
-            if let Err(message) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
-                Err(message)
+            if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
+                Err(err)
             } else {
                 let info_opt = primary_info_id.and_then(|id| doc.info_sheet(id));
                 let has_explicit_info_hook =
@@ -1568,14 +1796,17 @@ fn recompute_result_sheet(
                 match execute_analysis_transform_cancellable(&source_ds, &existing.analysis, &ctx, cancelled) {
                     Ok(rs) => Ok(rs),
                     Err(TransformError::Cancelled) => return Err(EngineError::from(TransformError::Cancelled)),
-                    Err(err) => Err(err.to_string()),
+                    Err(err) => {
+                        let mapped = EngineError::from(err);
+                        Err((mapped.code, mapped.message))
+                    }
                 }
             }
         }
         AnalysisRecomputeStrategy::Fit => {
             let primary_info_id = resolve_origin_info_sheet_id(doc, &source_ds, &existing.analysis);
-            if let Err(message) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
-                Err(message)
+            if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
+                Err(err)
             } else {
                 let has_explicit_info_hook =
                     existing.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: Some(_), .. }));
@@ -1586,23 +1817,29 @@ fn recompute_result_sheet(
                     primary_info_sheet_id: primary_info_id,
                     visited_sheets: HashSet::new(),
                 };
-                curvebook_fit::execute_analysis(&existing.analysis, &source_ds, &hooks).map_err(|err| err.to_string())
+                curvebook_fit::execute_analysis(&existing.analysis, &source_ds, &hooks).map_err(|err| {
+                    let mapped = EngineError::from(err);
+                    (mapped.code, mapped.message)
+                })
             }
         }
         AnalysisRecomputeStrategy::PowerWithInfoHooks => {
             if let AnalysisKind::PowerAnalysis(p_spec) = &existing.analysis.kind {
                 resolve_power_analysis_with_info_hooks(doc, &source_ds, &existing, p_spec)
             } else {
-                Err(format!("descriptor strategy mismatch: `{}` expected PowerAnalysis", desc.slug))
+                Err((ErrorCode::InternalError, format!("descriptor strategy mismatch: `{}` expected PowerAnalysis", desc.slug)))
             }
         }
         AnalysisRecomputeStrategy::Stats => {
             if !existing.analysis.kind.is_compatible_with(source_ds.kind()) {
-                Err(format!(
-                    "analysis `{}` is incompatible with {} table `{}`",
-                    existing.analysis.effective_title(),
-                    source_ds.kind().label(),
-                    source_ds.id
+                Err((
+                    ErrorCode::BadInput,
+                    format!(
+                        "analysis `{}` is incompatible with {} table `{}`",
+                        existing.analysis.effective_title(),
+                        source_ds.kind().label(),
+                        source_ds.id
+                    ),
                 ))
             } else {
                 match curvebook_stats::run_analysis_cancellable(&source_ds, &existing.analysis, cancelled) {
@@ -1610,7 +1847,10 @@ fn recompute_result_sheet(
                     Err(curvebook_stats::CancellableStatsError::Cancelled) => {
                         return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
                     }
-                    Err(curvebook_stats::CancellableStatsError::Stats(err)) => Err(err.to_string()),
+                    Err(curvebook_stats::CancellableStatsError::Stats(err)) => {
+                        let mapped = EngineError::from(err);
+                        Err((mapped.code, mapped.message))
+                    }
                 }
             }
         }
@@ -1618,7 +1858,7 @@ fn recompute_result_sheet(
             match crate::monte_carlo::execute_monte_carlo_analysis(doc, &existing, &source_ds, cancelled) {
                 Ok(rs) => Ok(rs),
                 Err(crate::monte_carlo::MonteCarloExecError::Cancelled(err)) => return Err(err),
-                Err(crate::monte_carlo::MonteCarloExecError::Domain(msg)) => Err(msg),
+                Err(crate::monte_carlo::MonteCarloExecError::Domain(msg)) => Err((ErrorCode::SolverFailed, msg)),
             }
         }
     };
@@ -1641,9 +1881,11 @@ fn recompute_result_sheet(
                 computed.scalars.clear();
                 computed.pairwise_comparisons.clear();
                 computed.fitted_curves.clear();
+                computed.bootstrap_distributions.clear();
                 computed.analyzable_data = None;
                 computed.eliminated_outliers.clear();
                 computed.observation_accounting = None;
+                let message = augment_xy_non_numeric_x_error(&source_ds, code, message);
                 computed.status = ResultStatus::Failed { code, message: message.clone() };
                 if validate_result_sheet_finite(&computed, &existing.id).is_ok() {
                     *target = computed;
@@ -1695,12 +1937,50 @@ fn recompute_result_sheet(
             *target = computed;
             Ok(RecomputeOutcome::Updated)
         }
-        Err(message) => {
+        Err((code, message)) => {
+            let message = augment_xy_non_numeric_x_error(&source_ds, code, message);
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
-                clear_failed_result_sheet(target, ErrorCode::SolverFailed, message);
+                clear_failed_result_sheet(target, code, message);
             }
             Ok(RecomputeOutcome::Failed)
         }
+    }
+}
+
+fn count_non_numeric_xy_x_cells(ds: &DataSheet) -> usize {
+    let TableArchetype::Xy(xy) = &ds.archetype else {
+        return 0;
+    };
+    xy.x_cells
+        .iter()
+        .filter(|row| {
+            row.iter().any(|cell| {
+                !cell.excluded
+                    && match &cell.value {
+                        curvebook_doc::CellValue::Text(s) => !s.trim().is_empty(),
+                        _ => false,
+                    }
+            })
+        })
+        .count()
+}
+
+fn augment_xy_non_numeric_x_error(ds: &DataSheet, code: ErrorCode, message: String) -> String {
+    if !matches!(ds.archetype, TableArchetype::Xy(_)) || message.contains("X must be numeric") {
+        return message;
+    }
+    let non_numeric_x = count_non_numeric_xy_x_cells(ds);
+    if non_numeric_x == 0 {
+        return message;
+    }
+    if code == ErrorCode::InsufficientData
+        || message.contains("requires at least")
+        || message.contains("zero active")
+        || message.contains("fewer than")
+    {
+        format!("{message} ({non_numeric_x} non-numeric X cell(s) ignored; X must be numeric)")
+    } else {
+        message
     }
 }
 
@@ -1742,29 +2022,31 @@ fn resolve_power_analysis_with_info_hooks(
     source_ds: &DataSheet,
     existing: &ResultSheet,
     base: &curvebook_doc::PowerAnalysisSpec,
-) -> Result<ResultSheet, String> {
+) -> Result<ResultSheet, (ErrorCode, String)> {
     let mut patched = base.clone();
     let info_opt = match base.info_sheet_id.as_ref() {
-        Some(id) => Some(doc.info_sheet(id).ok_or_else(|| format!("referenced Info sheet `{id}` not found"))?),
+        Some(id) => Some(doc.info_sheet(id).ok_or_else(|| (ErrorCode::NotFound, format!("referenced Info sheet `{id}` not found")))?),
         None => None,
     };
     if let Some(info) = info_opt {
-        if let Some((name, alpha)) = lookup_power_info_constant_f64(info, &["Alpha", "alpha"])? {
+        if let Some((name, alpha)) = lookup_power_info_constant_f64(info, &["Alpha", "alpha"]).map_err(|msg| (ErrorCode::BadInput, msg))? {
             if !(alpha > 0.0 && alpha < 1.0) {
-                return Err(format!("hooked Info constant `{name}` ({alpha}) must lie strictly in (0, 1)"));
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({alpha}) must lie strictly in (0, 1)")));
             }
             patched.alpha = alpha;
         }
         if patched.solve_target != curvebook_doc::PowerSolveTarget::Power
-            && let Some((name, target_power)) = lookup_power_info_constant_f64(info, &["Target Power", "target_power", "Target power"])?
+            && let Some((name, target_power)) =
+                lookup_power_info_constant_f64(info, &["Target Power", "target_power", "Target power"]).map_err(|msg| (ErrorCode::BadInput, msg))?
         {
             if !(target_power > 0.0 && target_power < 1.0) {
-                return Err(format!("hooked Info constant `{name}` ({target_power}) must lie strictly in (0, 1)"));
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({target_power}) must lie strictly in (0, 1)")));
             }
             patched.target_power = Some(target_power);
         }
         if patched.solve_target != curvebook_doc::PowerSolveTarget::DetectableEffect
-            && let Some((_, eff)) = lookup_power_info_constant_f64(info, &["Effect Size", "effect_size", "Effect size"])?
+            && let Some((_, eff)) =
+                lookup_power_info_constant_f64(info, &["Effect Size", "effect_size", "Effect size"]).map_err(|msg| (ErrorCode::BadInput, msg))?
         {
             let matches_rich_baseline = match &base.effect {
                 curvebook_doc::PowerEffectSpec::Standardized(_) | curvebook_doc::PowerEffectSpec::Unspecified => false,
@@ -1777,45 +2059,58 @@ fn resolve_power_analysis_with_info_hooks(
             }
         }
         if patched.solve_target != curvebook_doc::PowerSolveTarget::SampleSize {
-            if let Some((name, n1)) = lookup_power_info_constant_f64(info, &["N per group", "sample_size", "n1"])? {
+            if let Some((name, n1)) =
+                lookup_power_info_constant_f64(info, &["N per group", "sample_size", "n1"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+            {
                 if n1 <= 0.0 {
-                    return Err(format!("hooked Info constant `{name}` ({n1}) must be strictly positive"));
+                    return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({n1}) must be strictly positive")));
                 }
                 if base.sample_size.is_none_or(|prev| (n1 - prev).abs() > 1e-12 * prev.abs().max(1.0)) {
                     patched.sample_size = Some(n1);
                 }
             }
-            if let Some((name, n2)) = lookup_power_info_constant_f64(info, &["N group 2", "sample_size_group2", "n2"])? {
+            if let Some((name, n2)) =
+                lookup_power_info_constant_f64(info, &["N group 2", "sample_size_group2", "n2"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+            {
                 if n2 <= 0.0 {
-                    return Err(format!("hooked Info constant `{name}` ({n2}) must be strictly positive"));
+                    return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({n2}) must be strictly positive")));
                 }
                 if base.sample_size_group2.is_none_or(|prev| (n2 - prev).abs() > 1e-12 * prev.abs().max(1.0)) {
                     patched.sample_size_group2 = Some(n2);
                 }
             }
-            if let Some((name, events)) = lookup_power_info_constant_f64(info, &["Target Events", "target_events", "Events"])? {
+            if let Some((name, events)) =
+                lookup_power_info_constant_f64(info, &["Target Events", "target_events", "Events"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+            {
                 if events <= 0.0 {
-                    return Err(format!("hooked Info constant `{name}` ({events}) must be strictly positive"));
+                    return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({events}) must be strictly positive")));
                 }
                 patched.target_events = Some(events);
             }
         }
-        if let Some((name, p1)) = lookup_power_info_constant_f64(info, &["Event Prob Group 1", "event_prob_group1"])? {
+        if let Some((name, p1)) =
+            lookup_power_info_constant_f64(info, &["Event Prob Group 1", "event_prob_group1"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+        {
             if !(p1 > 0.0 && p1 <= 1.0) {
-                return Err(format!("hooked Info constant `{name}` ({p1}) must lie in (0, 1]"));
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({p1}) must lie in (0, 1]")));
             }
             patched.event_prob_group1 = Some(p1);
         }
-        if let Some((name, p2)) = lookup_power_info_constant_f64(info, &["Event Prob Group 2", "event_prob_group2"])? {
+        if let Some((name, p2)) =
+            lookup_power_info_constant_f64(info, &["Event Prob Group 2", "event_prob_group2"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+        {
             if !(p2 > 0.0 && p2 <= 1.0) {
-                return Err(format!("hooked Info constant `{name}` ({p2}) must lie in (0, 1]"));
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({p2}) must lie in (0, 1]")));
             }
             patched.event_prob_group2 = Some(p2);
         }
     }
     let mut patched_spec = existing.analysis.clone();
     patched_spec.kind = AnalysisKind::PowerAnalysis(patched);
-    curvebook_stats::run_analysis(source_ds, &patched_spec).map_err(|err| err.to_string())
+    curvebook_stats::run_analysis(source_ds, &patched_spec).map_err(|err| {
+        let mapped = EngineError::from(err);
+        (mapped.code, mapped.message)
+    })
 }
 
 fn validate_result_sheet_finite(res: &ResultSheet, sheet_id: &SheetId) -> Result<(), String> {

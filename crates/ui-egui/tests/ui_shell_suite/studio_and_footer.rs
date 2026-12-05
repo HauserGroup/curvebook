@@ -34,7 +34,8 @@ use curvebook_ui_egui::egui_shell::results_view::{ResultsViewEguiState, render_r
 use curvebook_ui_egui::egui_shell::status_footer::{QUICK_STATS_CELL_CAP, QuickStatsCache, compute_cached_quick_stats};
 use curvebook_ui_egui::egui_shell::trailing_studio::{
     GraphStudioTab, ResultsStudioTab, StudioContextSurface, TrailingStudioContext, TrailingStudioEguiState, arrange_layout_grid_items,
-    collect_info_downstream_references, render_trailing_studio, resolve_formula_operand_highlights, resolve_studio_surface, studio_formula_signature,
+    build_set_display_decimals_payloads, collect_info_downstream_references, render_trailing_studio, resolve_formula_operand_highlights,
+    resolve_studio_surface, studio_formula_signature,
 };
 use curvebook_ui_egui::egui_shell::welcome_hub::{WelcomeHubEguiState, WelcomeLeftMode, render_welcome_hub};
 use curvebook_ui_egui::egui_shell::{
@@ -696,35 +697,30 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     for (wid, expected_w) in
         [("inspector.layout.preset.85mm", 85.0_f64), ("inspector.layout.preset.114mm", 114.0), ("inspector.layout.preset.174mm", 174.0)]
     {
-        driver.click_widget_id(wid)?;
+        inspector_click(&mut driver, wid)?;
         let spec = layout_spec(&driver.state().app, "layout-1")?;
         assert!((spec.width - expected_w).abs() < 0.05 && spec.unit == PhysicalUnit::Millimeters, "{wid}: got {} {:?}", spec.width, spec.unit);
     }
-    driver.click_widget_id("inspector.layout.dpi.600")?;
+    inspector_click(&mut driver, "inspector.layout.dpi.600")?;
     assert_eq!(ts(&driver).layout_dpi, 600);
     // R27.3: Duplicate Composer/Export buttons are omitted on active layout; collapsible sections exist.
     assert!(!has_widget(&driver, "inspector.layout.export_fig") && !has_widget(&driver, "inspector.layout.more_composer"));
-    assert!(has_widget(&driver, "inspector.layout.section.page") && has_widget(&driver, "inspector.layout.section.arrange"));
-    let dock_rect = driver.state().trailing_rect_pt.ok_or("missing trailing studio rect")?;
-    for _ in 0..8 {
-        if has_widget(&driver, "inspector.layout.section.insert") {
-            break;
-        }
-        driver.wheel_at(pos2(dock_rect.center().x, dock_rect.center().y), egui::vec2(0.0, -240.0))?;
+    for section_wid in ["inspector.layout.section.page", "inspector.layout.section.arrange", "inspector.layout.section.insert"] {
+        scroll_inspector_to(&mut driver, section_wid)?;
+        assert!(has_widget(&driver, section_wid), "expected Layout Studio section `{section_wid}` after scrolling");
     }
-    assert!(has_widget(&driver, "inspector.layout.section.insert"));
     // Verify 600 DPI selection propagates into Export Figure opened from toolbar.export_figure.
     driver.click_widget_id("toolbar.export_figure")?;
     assert_eq!(driver.state().app.canvas_dialogs.export_figure.dpi, 600);
     driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::None;
     driver.run_settled();
     let snap_before = ts(&driver).snap_enabled;
-    driver.click_widget_id("inspector.layout.snap")?;
+    inspector_click(&mut driver, "inspector.layout.snap")?;
     assert_ne!(ts(&driver).snap_enabled, snap_before);
-    driver.click_widget_id("inspector.layout.grid.2x2")?;
+    inspector_click(&mut driver, "inspector.layout.grid.2x2")?;
     assert_eq!(layout_spec(&driver.state().app, "layout-1")?.grid_template, Some((2, 2)));
     let align_before = layout_spec(&driver.state().app, "layout-1")?.align_plot_origins;
-    driver.click_widget_id("inspector.layout.align_origins")?;
+    inspector_click(&mut driver, "inspector.layout.align_origins")?;
     assert_ne!(layout_spec(&driver.state().app, "layout-1")?.align_plot_origins, align_before);
     Ok(())
 }
@@ -3479,6 +3475,50 @@ fn r27_8_switch_away_and_back_restores_prior_styles() -> TestRes {
         Some(&orig_enc.size),
         "symbol size A -> B -> A must restore Variable column and radius range"
     );
+    Ok(())
+}
+
+#[test]
+fn cb120_cb068_grid_per_column_decimals_and_unbiased_randomization_option() -> TestRes {
+    // CB-120: DataGrid honors XyTable::x_display_decimals & DataSetColumn::display_decimals and falls back to auto when None.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 2).map_err(|e| e.to_string())?;
+    xy.x_display_decimals = Some(1);
+    xy.data_sets[0].display_decimals = Some(3);
+    xy.data_sets[1].display_decimals = None;
+    xy.x_cells[0][0] = Cell::number(2.5);
+    xy.data_sets[0].cells[0][0] = Cell::number(1.2);
+    xy.data_sets[1].cells[0][0] = Cell::number(1.23456);
+    let mut doc = ProjectDocument::new("CB-120 Grid Decimals").map_err(|e| e.to_string())?;
+    doc.add_data_sheet(DataSheet::new("xy-dec", "XY Decimals", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.nav.welcome.open = false;
+    app.nav.inspector_open = true;
+    app.sync_views();
+    let ds_ref = app.document().data_sheet(&SheetId::new("xy-dec")).ok_or("xy-dec")?.clone();
+
+    // Verify table.setDisplayDecimals intent payload builder for X, selected col, and whole sheet.
+    assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(3)), vec![json!({ "sheet_id": "xy-dec", "decimals": 3 })]);
+    app.grid.selection_sheet_id = Some(SheetId::new("xy-dec"));
+    app.grid.tool.select_single(GridCellCoord::new(0, 0, 0));
+    assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(4)), vec![json!({ "sheet_id": "xy-dec", "col": 0, "decimals": 4 })]);
+    app.grid.active_x_cell = Some((0, 0));
+    assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(1)), vec![json!({ "sheet_id": "xy-dec", "x_column": true, "decimals": 1 })]);
+    app.grid.active_x_cell = None;
+
+    let driver = make_merge_driver(app, 1280.0, 760.0);
+    assert_eq!(widget_value(&driver, "grid.xcell.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("2.5"));
+    assert_eq!(widget_value(&driver, "grid.cell.0.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.200"));
+    assert_eq!(widget_value(&driver, "grid.cell.0.1.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.23456"));
+
+    // CB-068: RandomizeGroupsDialogState emits `complete_balanced_unbiased`.
+    let rg = curvebook_ui_egui::dialogs_r9::RandomizeGroupsDialogState {
+        scheme: curvebook_ui_egui::dialogs_r9::RandomizationSchemeKind::CompleteBalancedUnbiased,
+        ..Default::default()
+    };
+    let intent = rg.commit_intent().ok_or("missing randomize intent")?;
+    assert_eq!(intent.command_id, "table.randomizeGroups");
+    assert_eq!(intent.params["scheme"], json!("complete_balanced_unbiased"));
     Ok(())
 }
 

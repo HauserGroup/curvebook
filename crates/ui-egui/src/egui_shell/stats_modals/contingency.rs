@@ -84,7 +84,6 @@ pub(super) fn render_contingency_design(
     enum ContToggle {
         OrRr,
         SensSpec,
-        AttrRisk,
     }
     form.check_list(
         [
@@ -95,13 +94,6 @@ pub(super) fn render_contingency_design(
                 "Diagnostic Sensitivity / Specificity / PPV / NPV",
                 c.compute_sensitivity_specificity,
                 ContToggle::SensSpec,
-            )
-            .with_enablement(two_by_two_en.clone()),
-            CheckItem::new(
-                "edit.contingency.attributable_risk",
-                "Attributable Risk (ARR & NNT / NNH)",
-                ep.contingency_attributable_risk_checked,
-                ContToggle::AttrRisk,
             )
             .with_enablement(two_by_two_en),
         ],
@@ -116,7 +108,6 @@ pub(super) fn render_contingency_design(
                     cg.compute_sensitivity_specificity = !c.compute_sensitivity_specificity;
                 }
             }),
-            ContToggle::AttrRisk => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.contingency.attributable_risk") }),
         },
     );
 
@@ -125,7 +116,12 @@ pub(super) fn render_contingency_design(
     let or_ci_en =
         r6_contingency_ci_selector(rows, cols, ep.contingency_odds_ratio_checked || c.compute_odds_and_risk_ratios, "Baptista-Pike / Woolf");
     let rr_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_relative_risk_checked || c.compute_odds_and_risk_ratios, "Koopman");
-    let arr_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_attributable_risk_checked, "Newcombe-Wilson");
+    let arr_ci_en = r6_contingency_ci_selector(
+        rows,
+        cols,
+        ep.contingency_odds_ratio_checked || ep.contingency_relative_risk_checked || c.compute_odds_and_risk_ratios,
+        "Newcombe-Wilson",
+    );
     let diag_ci_en = r6_contingency_ci_selector(rows, cols, c.compute_sensitivity_specificity, "Wilson-Brown");
     if let Some(target) = form.segmented_row([
         SegmentItem::new(

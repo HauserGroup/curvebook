@@ -15,9 +15,11 @@ use curvebook_math::sum::SummaryMoments;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::column::summarize_pre_summarized_points;
 
-pub(crate) use brackets_cld::{ResolvedCldLabels, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay};
+use crate::xy::is_log_like;
+pub use brackets_cld::is_grouped_cell_comparison;
+pub(crate) use brackets_cld::{CldSlotMeta, ResolvedCldLabels, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay};
 pub(crate) use items::{
-    BoxWhiskerRenderCfg, FloatingBarRenderCfg, HalfViolinSpec, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon,
+    BoxWhiskerRenderCfg, FloatingBarRenderCfg, HalfViolinSpec, KDE_SAMPLES, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon,
     emit_replicate_dots_oriented, render_box_whisker_obs, render_floating_bar_bounds, render_violin_obs,
 };
 
@@ -51,6 +53,8 @@ struct CategorySlotItem {
     row_index: Option<usize>,
     match_label: String,
     alt_label: String,
+    row_label: Option<String>,
+    col_label: String,
     x_pos: f64,
     slot_width_data: f64,
     bar_width_override_pt: Option<f64>,
@@ -67,6 +71,8 @@ pub(crate) struct RenderedSlotBound {
     pub(crate) group_key: usize,
     pub(crate) label: String,
     pub(crate) alt_label: String,
+    pub(crate) row_label: Option<String>,
+    pub(crate) col_label: String,
     pub(crate) x_pt: f64,
     pub(crate) top_y_pt: f64,
 }
@@ -110,16 +116,34 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     let draw_brackets =
         matches!(graph.spec.pairwise_display_mode, PairwiseDisplayMode::BracketsOnly | PairwiseDisplayMode::BracketsAndCompactLetterDisplay);
     let active_bracket_est = if draw_brackets { count_active_brackets(graph, doc, &items) } else { 0 };
-    let slot_metas: Vec<(usize, &str, &str, Option<f64>, f64)> =
-        items.iter().map(|it| (it.group_key, it.match_label.as_str(), it.alt_label.as_str(), item_summary_value(it), it.x_pos)).collect();
+    let slot_metas: Vec<CldSlotMeta<'_>> = items
+        .iter()
+        .map(|it| CldSlotMeta {
+            group_key: it.group_key,
+            match_label: it.match_label.as_str(),
+            alt_label: it.alt_label.as_str(),
+            row_label: it.row_label.as_deref(),
+            col_label: it.col_label.as_str(),
+            summary_value: item_summary_value(it),
+            x_pos: it.x_pos,
+        })
+        .collect();
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
     let bracket_margin_pt = if active_bracket_est > 0 { ((active_bracket_est.min(4) as f64) * 16.0).min(64.0) } else { 0.0 };
     let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
-    let legend_box_w = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_items.iter().map(|it| it.label.as_str()), doc, info_id);
+    let legend_reserve = crate::scales::auto_legend_reserve(
+        &graph.spec.legend,
+        legend_items.iter().map(|it| it.label.as_str()),
+        doc,
+        info_id,
+        scene.width_pt,
+        scene.height_pt,
+        has_y2,
+    );
     let Some(primary) = primary_opt else {
-        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_box_w, &[]);
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_reserve, None, &[]);
         render_empty_axes(graph, doc, scene, has_y2);
         return Ok(());
     };
@@ -136,7 +160,7 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
     let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, include_zero_y, headroom);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis);
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_box_w, &y_preview_ticks);
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_reserve, None, &y_preview_ticks);
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, include_zero_y, headroom);
@@ -169,6 +193,8 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
                 group_key: item.group_key,
                 label: item.match_label.clone(),
                 alt_label: item.alt_label.clone(),
+                row_label: item.row_label.clone(),
+                col_label: item.col_label.clone(),
                 x_pt,
                 top_y_pt: top_y.unwrap_or(r.bottom()),
             });
@@ -406,7 +432,7 @@ fn extract_column_items(
         let payload = if table.subcolumn_mode.is_pre_summarized() {
             let mut scratch = None;
             let eff_err = effective_presum_err_spec(&style.gdo, &style.y_error_bars, &mut scratch);
-            extract_column_presummarized(sheet_id, c, table, eff_err, warnings)
+            extract_column_presummarized(sheet_id, c, table, gdo_summary_measure(&style.gdo), eff_err, warnings)
         } else {
             let mut obs = Vec::new();
             for (row, subcells) in ds.cells.iter().enumerate() {
@@ -426,6 +452,8 @@ fn extract_column_items(
             row_index: None,
             match_label: ds.title.clone(),
             alt_label: label,
+            row_label: None,
+            col_label: ds.title.clone(),
             x_pos,
             slot_width_data: 0.68,
             bar_width_override_pt: style.bar_width_override_pt,
@@ -444,6 +472,7 @@ fn extract_column_presummarized(
     sheet_id: &SheetId,
     col: usize,
     table: &ColumnTable,
+    summary: SummaryMeasure,
     err_spec: Option<&ErrorBarSpec>,
     warnings: &mut Vec<ChartWarning>,
 ) -> ExtractedKind {
@@ -472,6 +501,14 @@ fn extract_column_presummarized(
         if !pooled.mean.is_finite() {
             return ExtractedKind::Raw(Vec::new());
         }
+        if matches!(summary, SummaryMeasure::Median | SummaryMeasure::GeometricMean)
+            && !warnings.iter().any(|w| w.code == "incompatible_presummarized_summary")
+        {
+            warnings.push(ChartWarning::new(
+                "incompatible_presummarized_summary",
+                format!("pre-summarized parametric ({mode:?}) table encodes arithmetic Mean; plotting Mean instead of {summary:?}"),
+            ));
+        }
         let center = pooled.mean;
         let (lower, upper) = if let Some(eb) = err_spec {
             match eb.metric {
@@ -494,7 +531,16 @@ fn extract_column_presummarized(
                         (center, center)
                     }
                 }
-                ErrorBarMetric::ExplicitSubcolumns | ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => {
+                ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => {
+                    if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                        warnings.push(ChartWarning::new(
+                            "incompatible_summary_error_bar",
+                            format!("{:?} cannot be derived from pre-summarized parametric ({mode:?}) data; error bar omitted", eb.metric),
+                        ));
+                    }
+                    (center, center)
+                }
+                ErrorBarMetric::ExplicitSubcolumns => {
                     if points.len() == 1
                         && let Some(b) = ds.cells.get(row0).and_then(|subs| mode.explicit_bounds(subs))
                     {
@@ -607,6 +653,8 @@ fn extract_nested_items(
             row_index: None,
             match_label: group.title.clone(),
             alt_label: label,
+            row_label: None,
+            col_label: group.title.clone(),
             x_pos,
             slot_width_data: 0.68,
             bar_width_override_pt: style.bar_width_override_pt,
@@ -800,7 +848,9 @@ fn push_grouped_cell(
         override_series_index: crate::override_series_index_for_col(&graph.spec, &graph.spec.primary_source_sheet_id, c),
         row_index: Some(r),
         match_label: format!("{col_title}:{row_label}"),
-        alt_label: col_title,
+        alt_label: col_title.clone(),
+        row_label: Some(row_label),
+        col_label: col_title,
         x_pos: slot.x_pos,
         slot_width_data: slot.slot_w,
         bar_width_override_pt: style.bar_width_override_pt,
@@ -857,10 +907,31 @@ fn collect_domain_values(
                 for &v in &vals {
                     target_y.push(v);
                 }
+                if matches!(it.gdo, GraphicalDataObject::Violin { clip_to_observed_range: false, .. }) {
+                    let mut sorted = vals.clone();
+                    sorted.sort_by(f64::total_cmp);
+                    if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&sorted, KDE_SAMPLES, false, None) {
+                        let target_axis = if it.bind_to_right_y2 { graph.spec.y2_axis.as_ref() } else { Some(&graph.spec.y_axis) };
+                        let has_log = target_axis.is_some_and(|ax| ax.segments.iter().any(|s| is_log_like(s.scale)));
+                        if let Some(&(kde_lo, _)) = curve.points.first()
+                            && (!has_log || kde_lo > 0.0)
+                        {
+                            target_y.push(kde_lo);
+                        }
+                        if let Some(&(kde_hi, _)) = curve.points.last()
+                            && (!has_log || kde_hi > 0.0)
+                        {
+                            target_y.push(kde_hi);
+                        }
+                    }
+                }
                 let summary = gdo_summary_measure(&it.gdo);
                 if let Some(center) = compute_central_tendency(&vals, summary, warnings) {
-                    let (lo, hi) =
-                        if let Some(eb) = &it.y_error_bars { compute_raw_error_bounds(&vals, center, eb.metric, 0.05) } else { (center, center) };
+                    let (lo, hi) = if let Some(eb) = &it.y_error_bars {
+                        compute_raw_error_bounds(&vals, center, summary, eb.metric, 0.05, warnings)
+                    } else {
+                        (center, center)
+                    };
                     if let Some(sg) = it.stack_group {
                         record_stack_extents(center, lo, hi, sg, &mut stack_pos, &mut stack_neg, target_y);
                     } else {
@@ -923,11 +994,19 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
             .data_sets
             .iter()
             .enumerate()
-            .map(|(c, ds)| {
+            .filter_map(|(c, ds)| {
                 let series_spec = graph.spec.series.iter().find(|s| s.data_set_index == c);
+                if let Some(ss) = series_spec
+                    && ((!ss.show_raw_data && ss.regression_overlay.is_none()) || ss.legend_label.as_ref().is_some_and(|l| l.trim().is_empty()))
+                {
+                    return None;
+                }
                 let label = series_spec.and_then(|s| s.legend_label.clone()).unwrap_or_else(|| ds.title.clone());
+                if label.trim().is_empty() {
+                    return None;
+                }
                 let style = resolve_series_style(graph, c);
-                legend_item_from_gdo(label, &style.gdo)
+                Some(legend_item_from_gdo(label, &style.gdo))
             })
             .collect();
     }
@@ -936,10 +1015,16 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
         .series
         .iter()
         .enumerate()
-        .map(|(idx, s)| {
+        .filter_map(|(idx, s)| {
+            if (!s.show_raw_data && s.regression_overlay.is_none()) || s.legend_label.as_ref().is_some_and(|l| l.trim().is_empty()) {
+                return None;
+            }
             let label =
                 s.legend_label.clone().or_else(|| data_set_title(&sheet.archetype, s.data_set_index)).unwrap_or_else(|| format!("Group {}", idx + 1));
-            legend_item_from_gdo(label, &s.gdo)
+            if label.trim().is_empty() {
+                return None;
+            }
+            Some(legend_item_from_gdo(label, &s.gdo))
         })
         .collect()
 }

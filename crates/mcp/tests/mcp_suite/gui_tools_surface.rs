@@ -115,6 +115,7 @@ fn gui_tools_route_through_gui_session_host_including_png_screenshot_and_tsv() {
 #[test]
 fn gui_tools_return_conflict_when_unattached_and_route_over_control_port() {
     let mut unattached = McpServerState::new();
+    call_ok_json(&mut unattached, "enable_toolset", json!({ "group": "gui" })).expect("enable gui toolset");
     run_tool_cases(
         &mut unattached,
         &[ToolCallCase {
@@ -136,6 +137,7 @@ fn gui_tools_return_conflict_when_unattached_and_route_over_control_port() {
         Err(err) if err.kind() == ErrorKind::PermissionDenied => {
             assert!(!loopback_required(), "FAIL-CLOSED loopback bind denied under CI/CURVEBOOK_REQUIRE_LOOPBACK: {err}");
             let mut attached = McpServerState::with_control_port(59999).expect("control port state");
+            call_ok_json(&mut attached, "enable_toolset", json!({ "group": "gui" })).expect("enable gui toolset");
             assert!(call_tool(&mut attached, "ui_inspect", json!({ "scope": "grid" })).expect("sandbox err").is_error);
             return;
         }
@@ -151,6 +153,7 @@ fn gui_tools_return_conflict_when_unattached_and_route_over_control_port() {
         Err(err) if err.kind() == ErrorKind::PermissionDenied => {
             assert!(!loopback_required(), "FAIL-CLOSED loopback connect denied under CI/CURVEBOOK_REQUIRE_LOOPBACK: {err}");
             let mut attached = McpServerState::with_control_port(port).expect("control port state");
+            call_ok_json(&mut attached, "enable_toolset", json!({ "group": "gui" })).expect("enable gui toolset");
             let inspect = call_tool(&mut attached, "ui_inspect", json!({ "scope": "grid" })).expect("sandbox err");
             assert!(inspect.is_error);
             let detail = inspect.structured_content.expect("structured error");
@@ -200,6 +203,7 @@ fn gui_tools_return_conflict_when_unattached_and_route_over_control_port() {
     });
 
     let mut attached = McpServerState::with_control_port(port).expect("control port state");
+    call_ok_json(&mut attached, "enable_toolset", json!({ "group": "gui" })).expect("enable gui toolset");
     let inspect = call_ok_json(&mut attached, "ui_inspect", json!({ "scope": "grid" })).expect("remote ui_inspect");
     assert_eq!(inspect["active_sheet"], json!("data-1"));
 

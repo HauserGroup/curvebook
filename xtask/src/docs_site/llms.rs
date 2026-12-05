@@ -54,7 +54,7 @@ const MANUAL_HUBS_AND_REGISTRIES: &[(&str, &str, &str)] = &[
     (
         "reference.html",
         "Reference",
-        "Grouped reference directory for CurveBook concepts, data tables, statistical analyses, curve fitting, graphs, calculators, files, settings, and glossary.",
+        "Grouped reference directory for CurveBook concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and glossary.",
     ),
     (
         "support.html",

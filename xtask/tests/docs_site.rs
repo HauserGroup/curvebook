@@ -262,6 +262,10 @@ fn docs_site_check_passes_with_absent_and_partial_analyses_md() -> Result<(), St
             fs::remove_file(p).map_err(|e| e.to_string())?;
         }
     }
+    let analyses_dir = sb.path.join("docs/reference/analyses");
+    if analyses_dir.exists() {
+        fs::remove_dir_all(&analyses_dir).map_err(|e| e.to_string())?;
+    }
     run_xtask_ok(&sb.path, &["docs-site", "--sitemap"])?;
     let out1 = ScratchDir::new(&root, "absent-out")?;
     run_xtask_ok(&sb.path, &["docs-site", "--check", "--output", out1.path.to_str().ok_or("utf8")?])?;
@@ -270,7 +274,7 @@ fn docs_site_check_passes_with_absent_and_partial_analyses_md() -> Result<(), St
 
     fs::write(
         sb.path.join("docs/reference/analyses.md"),
-        "# Statistical Analyses\n\n<!-- Audience: Tier 2 Technical Reference -->\n\n## Two-Group Comparison {#analysis-two-group-comparison}\n\nDetails.\n",
+        "# Statistical Analyses\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\n## Two-Group Comparison {#analysis-two-group-comparison}\n\nDetails.\n",
     )
     .map_err(|e| e.to_string())?;
     run_xtask_ok(&sb.path, &["docs-site", "--sitemap"])?;
@@ -292,47 +296,55 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
     let cite_ref = curvebook_doc::CURVEBOOK_CITATION.plain_text_reference(None);
     let cite_bib = curvebook_doc::CURVEBOOK_CITATION.bibtex(None);
     let get_started_stub = format!(
-        "# Get Started\n\n<!-- Audience: Tier 1 Scientist Guide -->\n\nSee [MCP](../mcp-for-beginners.md).\n\n## Linux {{#install-linux}}\n\nNotes.\n\n## FreeBSD {{#install-freebsd}}\n\nNotes.\n\n## Verify {{#verifying-downloads}}\n\nChecksums.\n\n## Cite {{#how-to-cite}}\n\nSee CITATION.cff.\n\n> {cite_ref}\n\n```bibtex\n{cite_bib}\n```\n"
+        "# Get Started\n\n<!-- Audience: Tier 1 Scientist Guide (how-to) -->\n\nSee [MCP](../mcp-for-beginners.md).\n\n## Linux {{#install-linux}}\n\nNotes.\n\n## FreeBSD {{#install-freebsd}}\n\nNotes.\n\n## Verify {{#verifying-downloads}}\n\nChecksums.\n\n## Cite {{#how-to-cite}}\n\nSee CITATION.cff.\n\n> {cite_ref}\n\n```bibtex\n{cite_bib}\n```\n"
     );
     for (name, body) in [
         ("get-started", get_started_stub.as_str()),
         (
             "desktop-gui",
-            "# Desktop GUI\n\n<!-- Audience: Tier 1 Scientist Guide -->\n\nSee [Using the app](using-the-app.md) and [Commands](../commands.md).\n\n## Show the curve {#show-the-curve}\n\nCurve.\n",
+            "# Desktop GUI\n\n<!-- Audience: Tier 1 Scientist Guide (tutorial) -->\n\nSee [Using the app](using-the-app.md) and [Commands](../commands.md).\n\n## Show the curve {#show-the-curve}\n\nCurve.\n",
         ),
-        ("using-the-app", "# Using the app\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Shortcuts](registry/shortcuts.html).\n"),
-        ("concepts", "# Concepts\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Tables](tables.md).\n"),
+        (
+            "using-the-app",
+            "# Using the app\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Shortcuts](registry/shortcuts.html).\n",
+        ),
+        ("concepts", "# Concepts\n\n<!-- Audience: Tier 2 Technical Reference (explanation) -->\n\nSee [Tables](tables.md).\n"),
         (
             "tables",
-            "# Tables\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Files](files.md).\n\n## Archetypes {#table-archetypes}\n\nXY.\n",
+            "# Tables\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Files](files.md).\n\n## Archetypes {#table-archetypes}\n\nXY.\n",
         ),
-        ("fitting", "# Fitting\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Equations](registry/equations.html#eq-michaelis_menten).\n"),
+        (
+            "fitting",
+            "# Fitting\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Equations](registry/equations.html#eq-michaelis_menten).\n",
+        ),
         (
             "graphs",
-            "# Graphs\n\n<!-- Audience: Tier 2 Technical Reference -->\n\n![Shot](../images/workspace-split-fit.png)\n\n## Families {#graph-families}\n\nPlots.\n\n## Layouts {#page-layouts}\n\nPanels.\n\n## Export {#export-capabilities}\n\nSVG.\n",
+            "# Graphs\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\n![Shot](../images/workspace-split-fit.png)\n\n## Families {#graph-families}\n\nPlots.\n\n## Layouts {#page-layouts}\n\nPanels.\n\n## Export {#export-capabilities}\n\nSVG.\n",
         ),
-        ("qol", "# QoL\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Graphs](graphs.md).\n"),
         (
             "files",
-            "# Files\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Batch](../schemas/batch-v1.schema.json).\n\n## Native {#native-formats}\n\nArchives.\n",
+            "# Files\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Batch](../schemas/batch-v1.schema.json).\n\n## Native {#native-formats}\n\nArchives.\n",
         ),
         (
             "settings",
-            "# Settings\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Prefs](../schemas/preferences.schema.json).\n\n## Storage {#storage-paths}\n\nPaths.\n",
+            "# Settings\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Prefs](../schemas/preferences.schema.json).\n\n## Storage {#storage-paths}\n\nPaths.\n",
         ),
         (
             "privacy-security",
-            "# Privacy\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Security](../../SECURITY.md).\n\n## Releases {#pages-and-releases}\n\nAttestations.\n\n## Clean-room {#clean-room}\n\nPolicy.\n",
+            "# Privacy\n\n<!-- Audience: Tier 2 Technical Reference (explanation) -->\n\nSee [Security](../../SECURITY.md).\n\n## Releases {#pages-and-releases}\n\nAttestations.\n\n## Clean-room {#clean-room}\n\nPolicy.\n",
         ),
         (
             "troubleshooting",
-            "# Troubleshooting\n\n<!-- Audience: Tier 2 Technical Reference -->\n\n## Known Issues {#known-issues}\n\n### MCP {#mcp-connection}\n\nCheck.\n\n### FUSE {#linux-fuse}\n\nExtract.\n",
+            "# Troubleshooting\n\n<!-- Audience: Tier 2 Technical Reference (how-to) -->\n\n## Known Issues {#known-issues}\n\n### MCP {#mcp-connection}\n\nCheck.\n\n### FUSE {#linux-fuse}\n\nExtract.\n",
         ),
-        ("glossary", "# Glossary\n\n<!-- Audience: Tier 2 Technical Reference -->\n\n## Reactive DAG {#term-reactive-dag}\n\nRecomputes.\n"),
+        (
+            "glossary",
+            "# Glossary\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\n## Reactive DAG {#term-reactive-dag}\n\nRecomputes.\n",
+        ),
     ] {
         fs::write(ref_dir.join(format!("{name}.md")), body).map_err(|e| e.to_string())?;
     }
-    let mut analyses = String::from("# Analyses\n\n<!-- Audience: Tier 2 Technical Reference -->\n\n");
+    let mut analyses = String::from("# Analyses\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\n");
     for slug in [
         "transform",
         "descriptive-stats",
@@ -358,6 +370,10 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
         "levene-test",
     ] {
         analyses.push_str(&format!("## {slug} {{#analysis-{slug}}}\n\nRef.\n\n"));
+    }
+    let analyses_dir = ref_dir.join("analyses");
+    if analyses_dir.exists() {
+        fs::remove_dir_all(&analyses_dir).map_err(|e| e.to_string())?;
     }
     fs::write(ref_dir.join("analyses.md"), analyses).map_err(|e| e.to_string())?;
 
@@ -458,22 +474,22 @@ fn docs_site_math_callouts_figures_leaks_and_broken_root_pages() -> Result<(), S
     let sim = &sb.path;
     SimRepoTemplate::shared()?.materialize_into(sim)?;
 
-    let qol_md = sim.join("docs/reference/qol.md");
-    let orig_qol = fs::read_to_string(&qol_md).map_err(|e| e.to_string())?;
+    let graphs_md = sim.join("docs/reference/graphs.md");
+    let orig_graphs = fs::read_to_string(&graphs_md).map_err(|e| e.to_string())?;
     let mut headings = String::new();
     for i in 1..=9 {
         headings.push_str(&format!("## Section {i}\n\n$\\frac{{{i}}}{{2}}$ $\\sqrt{{x_{i}}}$ $\\bar{{d}}$ $\\Delta\\text{{AIC}}_c$.\n\n"));
     }
     let test_md = format!(
-        "{orig_qol}\n\n## Synthetic Suite\n\n> [!NOTE]\n> $\\alpha \\chi \\ge 5\\text{{ pt}}$ $K_{{\\text{{eff}}}}$.\n\n> [!WARNING]\n> Warn.\n\n$100 $HOME `$row`.\n\n$$\n\\chi^2 = \\frac{{(O - E)^2}}{{E}}\n$$\n\n![Shot](../images/workspace-split-fit.png)\n\n{headings}"
+        "{orig_graphs}\n\n## Synthetic Suite\n\n> [!NOTE]\n> $\\alpha \\chi \\ge 5\\text{{ pt}}$ $K_{{\\text{{eff}}}}$.\n\n> [!WARNING]\n> Warn.\n\n$100 $HOME `$row`.\n\n$$\n\\chi^2 = \\frac{{(O - E)^2}}{{E}}\n$$\n\n![Shot](../images/workspace-split-fit.png)\n\n{headings}"
     );
-    fs::write(&qol_md, test_md).map_err(|e| e.to_string())?;
+    fs::write(&graphs_md, test_md).map_err(|e| e.to_string())?;
     run_xtask_ok(sim, &["docs-site", "--sitemap"])?;
 
     let out = ScratchDir::new(&root, "math-out")?;
     let out_str = out.path.to_str().ok_or("utf8")?;
     run_xtask_ok(sim, &["docs-site", "--check", "--output", out_str])?;
-    let html = fs::read_to_string(out.path.join("qol.html")).map_err(|e| e.to_string())?;
+    let html = fs::read_to_string(out.path.join("graphs.html")).map_err(|e| e.to_string())?;
     for s in [
         "callout-note",
         "callout-warning",
@@ -485,13 +501,13 @@ fn docs_site_math_callouts_figures_leaks_and_broken_root_pages() -> Result<(), S
         "$HOME",
         "<code>$row</code>",
     ] {
-        assert!(html.contains(s), "qol.html missing `{s}`");
+        assert!(html.contains(s), "graphs.html missing `{s}`");
     }
     for (leak, needle) in [("Raw \\frac{1}{2}.", "unrendered TeX macro"), ("Plain [!NOTE].", "callout marker")] {
-        fs::write(&qol_md, format!("{orig_qol}\n\n{leak}\n")).map_err(|e| e.to_string())?;
+        fs::write(&graphs_md, format!("{orig_graphs}\n\n{leak}\n")).map_err(|e| e.to_string())?;
         run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], needle)?;
     }
-    fs::write(&qol_md, &orig_qol).map_err(|e| e.to_string())?;
+    fs::write(&graphs_md, &orig_graphs).map_err(|e| e.to_string())?;
     run_xtask_ok(sim, &["docs-site", "--sitemap"])?;
     let idx = sim.join("docs/index.html");
     let orig_idx = fs::read_to_string(&idx).map_err(|e| e.to_string())?;

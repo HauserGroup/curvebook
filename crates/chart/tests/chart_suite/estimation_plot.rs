@@ -41,7 +41,7 @@ fn estimation_plot_unpaired_aligns_zero_to_group_b_mean_and_delta_to_group_a_mea
     assert!(scene.warnings.is_empty(), "unexpected warnings: {:?}", scene.warnings);
     assert_eq!(scene.plotted_points.len(), 12, "all 12 raw observations must emit PlottedPointMeta");
 
-    // Extract the two horizontal dashed alignment lines (Control/A mean -> Δ, Treated/B mean -> 0).
+    // Extract the two horizontal dashed alignment lines (Control/A mean -> 0, Treated/B mean -> Δ).
     let mut dashed_horiz_ys: Vec<(f64, f64, f64)> = Vec::new();
     for prim in &scene.primitives {
         if let ScenePrimitive::Path { path, stroke: Some(st), .. } = prim
@@ -66,7 +66,7 @@ fn estimation_plot_unpaired_aligns_zero_to_group_b_mean_and_delta_to_group_a_mea
     // Control mean (11.0) is lower in data space -> larger screen Y; Treated mean (15.0) is higher -> smaller screen Y.
     assert!(y_mean_a > y_mean_b, "higher Treated mean must lie above Control mean in screen Y");
 
-    // Verify right axis tick '0' sits at exact vertical pixel y_mean_b (Group B baseline), not y_mean_a.
+    // Verify right axis tick '0' sits at exact vertical pixel y_mean_a (Control/Group A baseline), not y_mean_b.
     let zero_tick = scene
         .primitives
         .iter()
@@ -74,23 +74,23 @@ fn estimation_plot_unpaired_aligns_zero_to_group_b_mean_and_delta_to_group_a_mea
             ScenePrimitive::Text(t) if t.rich.plain_text() == "0" && t.anchor_pt.x > right_spine_x => Some(t.anchor_pt.y - 3.0),
             _ => None,
         })
-        .expect("floating difference axis must render a '0' tick aligned with Group B mean");
-    assert!((zero_tick - y_mean_b).abs() < 1e-6, "right axis '0' tick y={zero_tick} must equal Group B mean y={y_mean_b}");
-    assert!((zero_tick - y_mean_a).abs() > 5.0, "right axis '0' tick must no longer align with Group A");
+        .expect("floating difference axis must render a '0' tick aligned with Control/Group A mean");
+    assert!((zero_tick - y_mean_a).abs() < 1e-6, "right axis '0' tick y={zero_tick} must equal Group A mean y={y_mean_a}");
+    assert!((zero_tick - y_mean_b).abs() > 5.0, "right axis '0' tick must not align with Group B");
 
-    // Verify A - B orientation in right title and footer (old B - A '+4' value must be gone).
-    // oracle: curvebook_stats::two_group::unpaired_t_test -> difference = mean(A) - mean(B) = -4.0
-    let oracle = curvebook_stats::two_group::unpaired_t_test(&a, &b, true, curvebook_math::ConfidenceLevel::DEFAULT_95).expect("oracle");
-    assert!((oracle.difference - (-4.0)).abs() < 1e-12);
-    assert!(scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control \u{2212} Treated)"))));
-    assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Treated \u{2212} Control)"))));
+    // Verify B - A (Treated - Control) orientation in right title and footer.
+    // oracle: curvebook_stats::two_group::unpaired_t_test(&b, &a, ...) -> difference = mean(B) - mean(A) = +4.0
+    let oracle = curvebook_stats::two_group::unpaired_t_test(&b, &a, true, curvebook_math::ConfidenceLevel::DEFAULT_95).expect("oracle");
+    assert!((oracle.difference - 4.0).abs() < 1e-12);
+    assert!(scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Treated \u{2212} Control)"))));
+    assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control \u{2212} Treated)"))));
     assert!(
         scene
             .primitives
             .iter()
-            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = -4 (Control \u{2212} Treated, 95% CI)")))
+            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 4 (Treated \u{2212} Control, 95% CI)")))
     );
-    assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 4 ("))));
+    assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = -4 ("))));
 }
 
 #[test]
@@ -191,7 +191,11 @@ fn estimation_plot_grouped_paired_aligns_coordinates_and_skips_incomplete_pairs(
     doc.add_graph_sheet(gs.clone()).expect("add gs");
 
     let scene = compile_graph(&gs, &doc).expect("compile grouped paired estimation plot");
-    assert!(scene.warnings.is_empty(), "warnings: {:?}", scene.warnings);
+    assert!(
+        scene.warnings.iter().any(|w| w.code == "estimation_bootstrap_degenerate"),
+        "constant paired diff must emit degenerate CI warning: {:?}",
+        scene.warnings
+    );
     // Only the 4 complete pairs (8 points total) must be plotted — no trailing unpaired points.
     assert_eq!(scene.plotted_points.len(), 8, "expected exactly 8 plotted observations (4 matched pairs)");
     assert!(
@@ -215,15 +219,15 @@ fn estimation_plot_grouped_paired_aligns_coordinates_and_skips_incomplete_pairs(
         })
         .count();
     assert_eq!(slope_count, 4, "expected exactly 4 aligned paired slope connectors");
-    // Every aligned pair has a - b == -3.0 (Baseline - FollowUp).
+    // Every aligned pair has b - a == +3.0 (FollowUp - Baseline).
     assert!(
         scene
             .primitives
             .iter()
-            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = -3 (Baseline \u{2212} FollowUp"))),
-        "aligned paired difference must equal Δ = -3 (Baseline - FollowUp)"
+            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3 (FollowUp \u{2212} Baseline"))),
+        "aligned paired difference must equal Δ = 3 (FollowUp - Baseline)"
     );
-    assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3 ("))));
+    assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = -3 ("))));
 }
 
 fn run_estimation_with_method(
@@ -257,7 +261,7 @@ fn extract_effect_val_and_ci(
     scene: &curvebook_chart::ChartScene,
     vals_a: &[f64],
     vals_b: &[f64],
-    group_b_center: f64,
+    group_a_center: f64,
     is_ratio: bool,
 ) -> (f64, Option<(f64, f64)>) {
     // Reconstruct pixel->data scale directly from raw plotted observations (affine in data).
@@ -269,9 +273,9 @@ fn extract_effect_val_and_ci(
     let d_lo = raw_y(p_lo);
     let d_hi = raw_y(p_hi);
     let y_px_to_anchor = |y_px: f64| -> f64 { d_lo + (y_px - p_lo.center_pt.y) * (d_hi - d_lo) / (p_hi.center_pt.y - p_lo.center_pt.y) };
-    let to_effect = |anchor_val: f64| if is_ratio { anchor_val / group_b_center } else { anchor_val - group_b_center };
+    let to_effect = |anchor_val: f64| if is_ratio { anchor_val / group_a_center } else { anchor_val - group_a_center };
 
-    // Leftmost horizontal dashed alignment line tracks `eff_anchor` from `mean_a_x` -> `right_spine_x`.
+    // Rightmost horizontal dashed alignment line tracks `eff_anchor` from `mean_b_x` -> `right_spine_x`.
     let eff_line = scene
         .primitives
         .iter()
@@ -288,8 +292,8 @@ fn extract_effect_val_and_ci(
             }
             _ => None,
         })
-        .min_by(|u, v| u.0.total_cmp(&v.0))
-        .expect("dashed alignment line for Group A / effect");
+        .max_by(|u, v| u.0.total_cmp(&v.0))
+        .expect("dashed alignment line for Group B / effect");
     let est = to_effect(y_px_to_anchor(eff_line.1));
 
     // Effect CI stem uses solid stroke width 2.0 (group CI stems use 1.5).
@@ -453,11 +457,9 @@ fn estimation_plot_verifies_ci_geometry_pairing_precedence_method_estimators_and
     let sc_mv = compile_graph(&gs_mv, &doc_mv).expect("compile mv unequal");
     assert!(sc_mv.warnings.iter().any(|w| w.code == "unmatched_mv_paired_observations_omitted"));
     assert_eq!(sc_mv.plotted_points.len(), 4, "unmatched S3 must be omitted from plotted points too");
-    // Paired difference (S1: 10-13=-3, S2: 12-15=-3) -> Δ = -3 (Pre - Post, exact match by subject ID).
-    assert!(
-        sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = -3 (Pre \u{2212} Post")))
-    );
-    assert!(!sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3 ("))));
+    // Paired difference (S1: 13-10=3, S2: 15-12=3) -> Δ = 3 (Post - Pre, exact match by subject ID).
+    assert!(sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3 (Post \u{2212} Pre"))));
+    assert!(!sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = -3 ("))));
 }
 
 #[test]
@@ -466,20 +468,20 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
     let b = [14.0, 18.0, 12.0, 16.0, 20.0, 15.0];
     let ds = two_group_column_sheet("col-t1f4", ColumnDesignHint::PairedRepeatedMeasures, &a, &b);
 
-    let g_b = (b.iter().map(|v| v.ln()).sum::<f64>() / (b.len() as f64)).exp();
-    // Independent R 4.6.1 `stats::t.test(log(a), log(b), ...)` reference values (exp of mean diff & 95% CI):
-    //   var.equal=TRUE:  est = 0.703080611743226, 95% CI = (0.590026416152117, 0.837796974977787)
-    //   var.equal=FALSE: est = 0.703080611743226, 95% CI = (0.580991550274721, 0.850825362908443)
-    //   paired=TRUE:     est = 0.703080611743225, 95% CI = (0.572706997822069, 0.863133065405298)
+    let g_a = (a.iter().map(|v| v.ln()).sum::<f64>() / (a.len() as f64)).exp();
+    // Independent R 4.6.1 `stats::t.test(log(b), log(a), ...)` reference values (exp of mean diff & 95% CI, Treated / Control):
+    //   var.equal=TRUE:  est = 1 / 0.703080611743226, 95% CI = (1 / 0.837796974977787, 1 / 0.590026416152117)
+    //   var.equal=FALSE: est = 1 / 0.703080611743226, 95% CI = (1 / 0.850825362908443, 1 / 0.580991550274721)
+    //   paired=TRUE:     est = 1 / 0.703080611743225, 95% CI = (1 / 0.863133065405298, 1 / 0.572706997822069)
     let ratio_cases = [
-        (TwoGroupMethod::LognormalUnpairedT, false, 0.703_080_611_743_226, (0.590_026_416_152_117, 0.837_796_974_977_787)),
-        (TwoGroupMethod::LognormalWelchT, false, 0.703_080_611_743_226, (0.580_991_550_274_721, 0.850_825_362_908_443)),
-        (TwoGroupMethod::RatioPairedT, true, 0.703_080_611_743_225, (0.572_706_997_822_069, 0.863_133_065_405_298)),
+        (TwoGroupMethod::LognormalUnpairedT, false, 1.0 / 0.703_080_611_743_226, (1.0 / 0.837_796_974_977_787, 1.0 / 0.590_026_416_152_117)),
+        (TwoGroupMethod::LognormalWelchT, false, 1.0 / 0.703_080_611_743_226, (1.0 / 0.850_825_362_908_443, 1.0 / 0.580_991_550_274_721)),
+        (TwoGroupMethod::RatioPairedT, true, 1.0 / 0.703_080_611_743_225, (1.0 / 0.863_133_065_405_298, 1.0 / 0.572_706_997_822_069)),
     ];
     for (method, paired, oracle_est, (oracle_lo, oracle_hi)) in ratio_cases {
         let sc = run_estimation_with_method(&ds, method, paired, None);
         assert!(sc.warnings.is_empty(), "{method:?} warnings: {:?}", sc.warnings);
-        let (est, ci_opt) = extract_effect_val_and_ci(&sc, &a, &b, g_b, true);
+        let (est, ci_opt) = extract_effect_val_and_ci(&sc, &a, &b, g_a, true);
         let (ci_lo, ci_hi) = ci_opt.expect("ratio CI whisker");
         assert!((est - oracle_est).abs() < 1e-8, "{method:?}: plotted est={est} vs oracle={oracle_est}");
         assert!(
@@ -487,35 +489,31 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
             "{method:?}: CI ({ci_lo},{ci_hi}) vs ({oracle_lo},{oracle_hi})"
         );
         assert!(
-            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control / Treated, 95% CI)"))),
-            "{method:?} must display Control / Treated Ratio footer"
+            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Treated / Control, 95% CI)"))),
+            "{method:?} must display Treated / Control Ratio footer"
         );
         assert!(
-            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("geometric means (Control / Treated)"))),
-            "{method:?} must label geometric mean ratio axis as Control / Treated"
+            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("geometric means (Treated / Control)"))),
+            "{method:?} must label geometric mean ratio axis as Treated / Control"
         );
     }
 
-    let mut b_sorted = b.to_vec();
-    b_sorted.sort_by(f64::total_cmp);
-    let med_b = 0.5 * (b_sorted[b_sorted.len() / 2 - 1] + b_sorted[b_sorted.len() / 2]);
-    // Independent R 4.6.1 order-statistic references for a = [10, 11, 12, 10.5, 11.5, 11],
-    // b = [14, 18, 12, 16, 20, 15] (paired diffs d = [-8.5, -7, -5.5, -4, -4, 0]):
-    //   Mann-Whitney HL:   median(outer(a, b, "-")) = -4.5; tied-sample normal-approx Moses rank
-    //                      k = floor(mn/2 - qnorm(0.975)*sqrt(mn(m+n+1)/12)) = 5 -> (d[5], d[32]) = (-8.5, -1.5)
-    //                      (unlike untied exact qwilcox(0.025, 6, 6) = 6 -> (-8.0, -2.0))
-    //   Wilcoxon paired:   Walsh pseudomedian = -4.75; n=6 all-pair Walsh order-stat CI
-    //                      (qsignrank(0.025, 6) = 1 -> w[1], w[21]) = (-8.5, 0.0)
-    //   Paired sign test:  median(d) = -4.75; exact binomial 95% CI (pbinom(0, 6, 0.5) = 0.0156 -> d[1], d[6]) = (-8.5, 0.0)
+    let mut a_sorted = a.to_vec();
+    a_sorted.sort_by(f64::total_cmp);
+    let med_a = 0.5 * (a_sorted[a_sorted.len() / 2 - 1] + a_sorted[a_sorted.len() / 2]);
+    // Independent R 4.6.1 order-statistic references for b - a (Treated - Control):
+    //   Mann-Whitney HL:   4.5, 95% CI = (1.5, 8.5)
+    //   Wilcoxon paired:   4.75, 95% CI = (0.0, 8.5)
+    //   Paired sign test:  4.75, 95% CI = (0.0, 8.5)
     let nonparam_cases = [
-        (TwoGroupMethod::MannWhitneyU, false, -4.5, (-8.5, -1.5)),
-        (TwoGroupMethod::WilcoxonSignedRank, true, -4.75, (-8.5, 0.0)),
-        (TwoGroupMethod::PairedSignTest, true, -4.75, (-8.5, 0.0)),
+        (TwoGroupMethod::MannWhitneyU, false, 4.5, (1.5, 8.5)),
+        (TwoGroupMethod::WilcoxonSignedRank, true, 4.75, (0.0, 8.5)),
+        (TwoGroupMethod::PairedSignTest, true, 4.75, (0.0, 8.5)),
     ];
     for (method, paired, oracle_est, (oracle_lo, oracle_hi)) in nonparam_cases {
         let sc = run_estimation_with_method(&ds, method, paired, None);
         assert!(sc.warnings.is_empty(), "{method:?} warnings: {:?}", sc.warnings);
-        let (est, ci_opt) = extract_effect_val_and_ci(&sc, &a, &b, med_b, false);
+        let (est, ci_opt) = extract_effect_val_and_ci(&sc, &a, &b, med_a, false);
         let (ci_lo, ci_hi) = ci_opt.expect("nonparametric CI whisker");
         assert!((est - oracle_est).abs() < 1e-8, "{method:?}: plotted est={est} vs oracle={oracle_est}");
         assert!(
@@ -523,8 +521,8 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
             "{method:?}: CI ({ci_lo},{ci_hi}) vs ({oracle_lo},{oracle_hi})"
         );
         assert!(
-            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control \u{2212} Treated, 95% CI)"))),
-            "{method:?} must display Control - Treated HL footer"
+            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Treated \u{2212} Control, 95% CI)"))),
+            "{method:?} must display Treated - Control HL footer"
         );
     }
 
@@ -540,10 +538,10 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
             "{method:?} n=2 expected estimation_plot_ci_unavailable warning, got {:?}",
             sc2.warnings
         );
-        let (_, ci_missing) = extract_effect_val_and_ci(&sc2, &a2, &b2, 16.0, false);
+        let (_, ci_missing) = extract_effect_val_and_ci(&sc2, &a2, &b2, 11.0, false);
         assert!(ci_missing.is_none(), "{method:?} n=2 must NOT draw a zero-width effect CI whisker");
         assert!(!sc2.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("95% CI"))));
-        assert!(sc2.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control \u{2212} Treated)"))));
+        assert!(sc2.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Treated \u{2212} Control)"))));
     }
 }
 
@@ -600,8 +598,8 @@ fn r26_7_bootstrap_half_violin_cumming_layouts_and_degenerate_guards() {
     let sc_boot = compile_graph(&gs2, &doc2).expect("compile boot");
     assert_eq!(count_half_violin_polygons(&sc_boot), 1, "expected 1 bootstrap half-violin polygon");
     let oracle_boot = curvebook_stats::bootstrap::bootstrap_two_group_effect_distribution(
-        &a,
         &b,
+        &a,
         false,
         EstimationEffectSize::MeanDifference,
         curvebook_math::ConfidenceLevel::DEFAULT_95,
@@ -692,4 +690,167 @@ fn r26_7_bootstrap_half_violin_cumming_layouts_and_degenerate_guards() {
     doc_const.add_graph_sheet(gs_const.clone()).unwrap();
     let sc_const = compile_graph(&gs_const, &doc_const).expect("constant groups");
     assert_eq!(sc_const.plotted_points.len(), 6);
+}
+
+#[test]
+fn cb_065_cb_136_cb_137_cb_138_cb_161_estimation_direction_methods_pairing_and_lognormal() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, CartesianOrientation, EstimationComparisonMode, EstimationEffectSize};
+
+    let a = [10.0, 11.0, 12.0, 10.5, 11.5, 11.0]; // mean = 11.0
+    let b = [14.0, 15.0, 16.0, 14.5, 15.5, 15.0]; // mean = 15.0 (Treated - Control = +4.0)
+    let ds = two_group_column_sheet("col-cb65", ColumnDesignHint::UnpairedReplicates, &a, &b);
+
+    // CB-065 + CB-136: Auto and SharedControl with/without bootstrap curve and with/without linked t-test
+    // all orient effects uniformly as Treated - Control (> 0), including Hedges' g and Cliff's delta.
+    for effect in [EstimationEffectSize::MeanDifference, EstimationEffectSize::HedgesG, EstimationEffectSize::CliffsDelta] {
+        for mode in [EstimationComparisonMode::Auto, EstimationComparisonMode::SharedControl] {
+            for show_boot in [true, false] {
+                let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cb"), &ds).expect("gs");
+                gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+                gs.spec.estimation.comparison_mode = mode;
+                gs.spec.estimation.effect_size = effect;
+                gs.spec.estimation.show_bootstrap_curve = show_boot;
+                let mut doc = ProjectDocument::default();
+                doc.add_data_sheet(ds.clone()).unwrap();
+                doc.add_graph_sheet(gs.clone()).unwrap();
+                let sc = compile_graph(&gs, &doc).expect("compile unlinked");
+                let texts: Vec<String> = sc
+                    .primitives
+                    .iter()
+                    .filter_map(|p| match p {
+                        ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    texts.iter().any(|s| s.contains("Treated \u{2212} Control")),
+                    "expected Treated - Control label for {effect:?}/{mode:?}/boot={show_boot}, got {texts:?}"
+                );
+                assert!(
+                    !texts.iter().any(|s| s.contains("Control \u{2212} Treated") || s.contains("= -")),
+                    "unexpected reversed sign for {effect:?}/{mode:?}/boot={show_boot}: {texts:?}"
+                );
+            }
+        }
+    }
+
+    // CB-137: Unlinked MedianDifference computes sample median difference (not Hodges-Lehmann)
+    // and clearly distinguishes Sample median difference vs linked Mann-Whitney Hodges-Lehmann.
+    let a_skew = [1.0, 2.0, 3.0, 4.0, 100.0]; // sample median = 3.0
+    let b_skew = [10.0, 11.0, 12.0, 13.0, 200.0]; // sample median = 12.0 -> med diff = +9.0
+    let ds_skew = two_group_column_sheet("col-cb137", ColumnDesignHint::UnpairedReplicates, &a_skew, &b_skew);
+    let mut gs_med = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cb137"), &ds_skew).unwrap();
+    gs_med.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_med.spec.estimation.effect_size = EstimationEffectSize::MedianDifference;
+    gs_med.spec.estimation.show_bootstrap_curve = false;
+    let mut doc_skew = ProjectDocument::default();
+    doc_skew.add_data_sheet(ds_skew.clone()).unwrap();
+    doc_skew.add_graph_sheet(gs_med.clone()).unwrap();
+    let sc_med = compile_graph(&gs_med, &doc_skew).expect("median diff");
+    let (med_est, _) = extract_effect_val_and_ci(&sc_med, &a_skew, &b_skew, 3.0, false);
+    assert!((med_est - 9.0).abs() < 1e-8, "expected sample median diff 9.0, got {med_est}");
+    assert!(sc_med.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("Median difference"))));
+
+    // CB-138: PairedRepeated mode on 2-group Unpaired data with paired_lines=false must still
+    // compute paired mean diff and narrower paired CI matching paired_t_test(&b, &a).
+    let a_pair = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+    let b_pair = [13.0, 22.9, 33.1, 43.0, 52.9, 63.1]; // strong pairing -> mean diff = +3.0, tiny paired SD ~ 0.09
+    let ds_pair = two_group_column_sheet("col-cb138", ColumnDesignHint::UnpairedReplicates, &a_pair, &b_pair);
+    let mut gs_pair = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cb138"), &ds_pair).unwrap();
+    gs_pair.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_pair.spec.estimation.comparison_mode = EstimationComparisonMode::PairedRepeated;
+    gs_pair.spec.estimation.show_bootstrap_curve = false;
+    gs_pair.spec.estimation_paired_lines = false;
+    let mut doc_pair = ProjectDocument::default();
+    doc_pair.add_data_sheet(ds_pair).unwrap();
+    doc_pair.add_graph_sheet(gs_pair.clone()).unwrap();
+    let sc_pair = compile_graph(&gs_pair, &doc_pair).expect("paired repeated");
+    let (_, ci_pair_opt) = extract_effect_val_and_ci(&sc_pair, &a_pair, &b_pair, 35.0, false);
+    let (p_lo, p_hi) = ci_pair_opt.expect("paired CI");
+    assert!((p_hi - p_lo) < 0.5, "paired repeated CI must reflect strong pairing (width < 0.5), got ({p_lo}, {p_hi})");
+
+    // CB-161: Cumming mode with linked LognormalUnpairedT displays ratio scale and consistent values
+    // across Vertical and Horizontal orientations, with and without bootstrap curves.
+    let mut col_cum = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    col_cum.data_sets[0].title = String::from("Ctrl");
+    col_cum.data_sets[1].title = String::from("Dose1");
+    col_cum.data_sets[2].title = String::from("Dose2");
+    for (r, v) in [1.0, 2.0, 4.0, 8.0].into_iter().enumerate() {
+        col_cum.data_sets[0].cells[r][0] = Cell::number(v);
+        col_cum.data_sets[1].cells[r][0] = Cell::number(v * 10.0);
+        col_cum.data_sets[2].cells[r][0] = Cell::number(v * 2.0);
+    }
+    let ds_cum = DataSheet::new(SheetId::new("col-cb161"), "Lognormal Cumming", TableArchetype::Column(col_cum)).unwrap();
+    let spec_log = AnalysisSpec::new(
+        SheetId::new("res-cb161"),
+        SheetId::new("col-cb161"),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::LognormalUnpairedT,
+            bootstrap_ci: Some(BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 19 }),
+            ..TwoGroupSpec::default()
+        }),
+    )
+    .unwrap();
+    let rs_log = curvebook_stats::run_analysis(&ds_cum, &spec_log).expect("run lognormal");
+    for orient in [CartesianOrientation::Vertical, CartesianOrientation::Horizontal] {
+        for show_boot in [true, false] {
+            let mut gs_cum = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cb161"), &ds_cum).unwrap();
+            gs_cum.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+            gs_cum.spec.primary_source_sheet_id = SheetId::new("res-cb161");
+            gs_cum.spec.orientation = orient;
+            gs_cum.spec.estimation.comparison_mode = EstimationComparisonMode::SharedControl;
+            gs_cum.spec.estimation.show_bootstrap_curve = show_boot;
+            gs_cum.spec.estimation.bootstrap = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 19 };
+            let mut doc_cum = ProjectDocument::default();
+            doc_cum.add_data_sheet(ds_cum.clone()).unwrap();
+            doc_cum.add_result_sheet(rs_log.clone()).unwrap();
+            doc_cum.add_graph_sheet(gs_cum.clone()).unwrap();
+            let sc_cum = compile_graph(&gs_cum, &doc_cum).expect("cumming lognormal");
+            let texts: Vec<String> = sc_cum
+                .primitives
+                .iter()
+                .filter_map(|p| match p {
+                    ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|s| s.contains("Ratio of geometric means")),
+                "expected ratio axis title for {orient:?}/boot={show_boot}: {texts:?}"
+            );
+            assert!(
+                !texts.iter().any(|s| s == "1e-12"),
+                "ratio axis must not collapse lower bound to 1e-12 for {orient:?}/boot={show_boot}: {texts:?}"
+            );
+            // Both Vertical and Horizontal must place the null ratio line (x or y dashed line) inside the effect panel.
+            let has_null_dashed = sc_cum.primitives.iter().any(|p| match p {
+                ScenePrimitive::Path { path, stroke: Some(st), .. } if st.dash == LineDashStyle::Dashed => {
+                    matches!(path.commands.as_slice(), [PathCmd::MoveTo(_), PathCmd::LineTo(_)])
+                }
+                _ => false,
+            });
+            assert!(has_null_dashed, "expected ratio null reference line for {orient:?}/boot={show_boot}");
+        }
+    }
+}
+
+#[test]
+fn cb_139_zero_variance_estimation_plot_emits_warning_and_omits_interval() {
+    let a = [5.0, 5.0, 5.0, 5.0];
+    let b = [7.0, 7.0, 7.0, 7.0];
+    let ds = two_group_column_sheet("col-cb139", ColumnDesignHint::UnpairedReplicates, &a, &b);
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cb139"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+    let sc = compile_graph(&gs, &doc).expect("compile zero var");
+    assert!(
+        sc.warnings.iter().any(|w| w.code == "estimation_bootstrap_degenerate"),
+        "expected estimation_bootstrap_degenerate warning, got {:?}",
+        sc.warnings
+    );
+    let (est, ci_opt) = extract_effect_val_and_ci(&sc, &a, &b, 5.0, false);
+    assert!((est - 2.0).abs() < 1e-6, "expected effect diff=2.0, got {est}");
+    assert!(ci_opt.is_none(), "zero-variance groups must NOT draw a zero-width effect CI whisker");
 }

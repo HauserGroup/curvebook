@@ -1040,3 +1040,34 @@ fn partial_multi_dataset_nonlinear_fit_commits_up_to_date_with_diagnostics() {
         2
     );
 }
+
+#[test]
+fn cb159_failed_recompute_clears_bootstrap_distributions_across_save_reopen() {
+    let mut session = session_with(
+        "CB-159 Bootstrap Stale",
+        vec![col_sheet("c1", "Group", &[("A", &[10.0, 12.0, 14.0, 16.0, 18.0]), ("B", &[20.0, 22.0, 24.0, 26.0, 28.0])])],
+    );
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "res-boot",
+            "source_sheet_id": "c1",
+            "kind": "unpaired_t",
+            "bootstrap_ci": { "resamples": 200, "seed": 7 }
+        }),
+    );
+    assert!(!rs(&session, "res-boot").bootstrap_distributions.is_empty());
+
+    // Clear column A values so recomputation fails cleanly, and check immediate + save/reopen state.
+    ok_cmd(&mut session, "table.clearCells", json!({ "sheet_id": "c1", "row_start": 0, "row_end": 4, "col_start": 0, "col_end": 0 }));
+    let failed_res = rs(&session, "res-boot");
+    assert!(matches!(failed_res.status, ResultStatus::Failed { .. }));
+    assert!(failed_res.bootstrap_distributions.is_empty(), "failed result must not retain stale bootstrap distributions");
+
+    let saved = save_project_bytes(session.document()).expect("save failed bootstrap project");
+    let reopened = open_project_bytes(&saved).expect("reopen failed bootstrap project");
+    let reopened_res = reopened.result_sheet(&SheetId::new("res-boot")).expect("reopened result exists");
+    assert!(matches!(reopened_res.status, ResultStatus::Failed { .. }));
+    assert!(reopened_res.bootstrap_distributions.is_empty());
+}

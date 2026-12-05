@@ -802,6 +802,46 @@ impl AnalyzeDialogState {
         }
     }
 
+    fn is_candidate_ticked(&self, v: &VariableCandidate) -> bool {
+        v.selected && (self.selected_data_sets.is_empty() || self.selected_data_sets.contains(&v.col_index))
+    }
+
+    fn resolve_mv_ancova_columns(&self, response_col: Option<usize>) -> Result<(usize, usize, Vec<usize>), &'static str> {
+        let cat_col =
+            self.variable_candidates.iter().find(|v| self.is_candidate_ticked(v) && v.role == VariableRole::Categorical).map(|v| v.col_index);
+        let selected_num_cols: Vec<usize> = self
+            .variable_candidates
+            .iter()
+            .filter(|v| self.is_candidate_ticked(v) && !matches!(v.role, VariableRole::Categorical | VariableRole::Label))
+            .map(|v| v.col_index)
+            .collect();
+        let chosen_group = self.mv_group_column.or(cat_col).ok_or("ANCOVA requires a ticked categorical grouping column.")?;
+        let chosen_resp = response_col
+            .filter(|&c| c != chosen_group)
+            .or_else(|| selected_num_cols.iter().copied().find(|&c| c != chosen_group))
+            .ok_or("ANCOVA requires a numeric response column distinct from the grouping column.")?;
+        let covs: Vec<usize> = selected_num_cols.into_iter().filter(|&c| c != chosen_group && c != chosen_resp).collect();
+        if covs.is_empty() {
+            return Err("ANCOVA requires at least one ticked numeric covariate column distinct from the group and response columns.");
+        }
+        Ok((chosen_group, chosen_resp, covs))
+    }
+
+    /// Return a blocking validation reason when the current catalog or variable choices cannot run.
+    #[must_use]
+    pub fn validation_error(&self) -> Option<String> {
+        let id = self.selected_entry_id.as_deref()?;
+        if let Some(AnalysisKind::Ancova(_)) = default_analysis_kind_for_id(id)
+            && self.source_table_kind == Some(TableKind::MultipleVariables)
+        {
+            let response_col = self.variable_candidates.iter().find(|v| v.is_response).map(|v| v.col_index);
+            if let Err(msg) = self.resolve_mv_ancova_columns(response_col) {
+                return Some(String::from(msg));
+            }
+        }
+        None
+    }
+
     /// Synthesize the configured [`AnalysisKind`] from the currently selected catalog entry and
     /// variable/equation choices.
     #[must_use]
@@ -812,7 +852,7 @@ impl AnalyzeDialogState {
         let predictor_cols: Vec<usize> = self
             .variable_candidates
             .iter()
-            .filter(|v| v.selected && !v.is_response && !matches!(v.role, VariableRole::Label))
+            .filter(|v| self.is_candidate_ticked(v) && !v.is_response && !matches!(v.role, VariableRole::Label))
             .map(|v| v.col_index)
             .collect();
 
@@ -840,7 +880,11 @@ impl AnalyzeDialogState {
                 if self.mv_group_column.is_some() {
                     tg.mv_group_column = self.mv_group_column;
                 } else if self.source_table_kind == Some(TableKind::MultipleVariables) {
-                    tg.mv_group_column = self.variable_candidates.iter().find(|v| v.role == VariableRole::Categorical).map(|v| v.col_index);
+                    tg.mv_group_column = self
+                        .variable_candidates
+                        .iter()
+                        .find(|v| self.is_candidate_ticked(v) && v.role == VariableRole::Categorical)
+                        .map(|v| v.col_index);
                 }
                 if self.mv_response_column.is_some() {
                     tg.mv_response_column = self.mv_response_column;
@@ -849,7 +893,7 @@ impl AnalyzeDialogState {
                         self.variable_candidates
                             .iter()
                             .rev()
-                            .find(|v| !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
+                            .find(|v| self.is_candidate_ticked(v) && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
                             .map(|v| v.col_index)
                     });
                 }
@@ -864,29 +908,12 @@ impl AnalyzeDialogState {
                     anc.compute_effect_sizes = ces;
                 }
                 if self.source_table_kind == Some(TableKind::MultipleVariables) {
-                    let cat_col = self.variable_candidates.iter().find(|v| v.role == VariableRole::Categorical).map(|v| v.col_index);
-                    let num_cols: Vec<usize> = self
-                        .variable_candidates
-                        .iter()
-                        .filter(|v| !matches!(v.role, VariableRole::Categorical | VariableRole::Label))
-                        .map(|v| v.col_index)
-                        .collect();
-                    let chosen_group = self.mv_group_column.or(cat_col).unwrap_or(anc.group_column);
+                    let Ok((chosen_group, chosen_resp, covs)) = self.resolve_mv_ancova_columns(response_col) else {
+                        return None;
+                    };
                     anc.group_column = chosen_group;
-                    let chosen_resp = response_col
-                        .filter(|&c| c != chosen_group)
-                        .or_else(|| num_cols.iter().copied().find(|&c| c != chosen_group))
-                        .unwrap_or(anc.response_column);
                     anc.response_column = chosen_resp;
-                    let selected_filter = &self.selected_data_sets;
-                    let covs: Vec<usize> = num_cols
-                        .into_iter()
-                        .filter(|&c| c != chosen_group && c != chosen_resp)
-                        .filter(|c| selected_filter.is_empty() || selected_filter.contains(c))
-                        .collect();
-                    if !covs.is_empty() {
-                        anc.covariate_columns = covs;
-                    }
+                    anc.covariate_columns = covs;
                 }
             }
             AnalysisKind::Contingency(cont) => {
@@ -916,8 +943,12 @@ impl AnalyzeDialogState {
                     fac.compute_effect_sizes = ces;
                 }
                 if self.source_table_kind == Some(TableKind::MultipleVariables) {
-                    let cat_cols: Vec<usize> =
-                        self.variable_candidates.iter().filter(|v| v.role == VariableRole::Categorical).map(|v| v.col_index).collect();
+                    let cat_cols: Vec<usize> = self
+                        .variable_candidates
+                        .iter()
+                        .filter(|v| self.is_candidate_ticked(v) && v.role == VariableRole::Categorical)
+                        .map(|v| v.col_index)
+                        .collect();
                     let factor_limit = if fac.three_way { 3 } else { 2 };
                     if !cat_cols.is_empty() {
                         fac.multifactor_columns = cat_cols.into_iter().take(factor_limit).collect();
@@ -1005,7 +1036,7 @@ impl AnalyzeDialogState {
             let numeric_cols: Vec<usize> = self
                 .variable_candidates
                 .iter()
-                .filter(|v| !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
+                .filter(|v| self.is_candidate_ticked(v) && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
                 .map(|v| v.col_index)
                 .collect();
             if numeric_cols.len() >= 2 {
@@ -1024,14 +1055,14 @@ impl AnalyzeDialogState {
         let first_numeric = self
             .variable_candidates
             .iter()
-            .find(|v| v.selected && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
+            .find(|v| self.is_candidate_ticked(v) && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
             .map(|v| v.col_index);
         if let Some(resp) = self.explicit_response_column.or(response_col).or(first_numeric) {
             glm.response_column = resp;
             let preds: Vec<usize> = self
                 .variable_candidates
                 .iter()
-                .filter(|v| v.selected && v.col_index != resp && !matches!(v.role, VariableRole::Label))
+                .filter(|v| self.is_candidate_ticked(v) && v.col_index != resp && !matches!(v.role, VariableRole::Label))
                 .map(|v| v.col_index)
                 .collect();
             if !preds.is_empty() {
@@ -1048,7 +1079,7 @@ impl AnalyzeDialogState {
                 let numeric_cols: Vec<usize> = self
                     .variable_candidates
                     .iter()
-                    .filter(|v| v.selected && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
+                    .filter(|v| self.is_candidate_ticked(v) && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
                     .map(|v| v.col_index)
                     .collect();
                 if let Some(tc) = self.cox_time_column.or_else(|| numeric_cols.first().copied()).or(response_col) {
@@ -1068,7 +1099,10 @@ impl AnalyzeDialogState {
                         .variable_candidates
                         .iter()
                         .filter(|v| {
-                            v.selected && !matches!(v.role, VariableRole::Label) && v.col_index != *time_column && v.col_index != *status_column
+                            self.is_candidate_ticked(v)
+                                && !matches!(v.role, VariableRole::Label)
+                                && v.col_index != *time_column
+                                && v.col_index != *status_column
                         })
                         .map(|v| v.col_index)
                         .collect();
@@ -1132,21 +1166,40 @@ impl AnalyzeDialogState {
         self.build_create_new_intent().ok_or_else(Vec::new)
     }
 
+    /// Resolve a duplicate-analysis confirmation prompt into `analysis.updateParams` or `analysis.run`,
+    /// preserving the existing `ResultSheet`'s parameters when `doc` is supplied (`CB-098`).
+    #[must_use]
+    pub fn resolve_duplicate_choice_for_doc(&self, doc: Option<&ProjectDocument>, choice: &AnalyzeDuplicateChoice) -> Option<ToolCommandIntent> {
+        match choice {
+            AnalyzeDuplicateChoice::ModifyExisting(result_sheet_id) => {
+                if let Some(rs) = doc.and_then(|d| d.result_sheet(result_sheet_id)) {
+                    return Some(ToolCommandIntent::new(
+                        "analysis.updateParams",
+                        json!({
+                            "sheet_id": result_sheet_id.as_str(),
+                            "kind": rs.analysis.kind,
+                            "selected_data_sets": rs.analysis.selected_data_sets,
+                        }),
+                    ));
+                }
+                let kind = self.build_analysis_kind()?;
+                Some(ToolCommandIntent::new(
+                    "analysis.updateParams",
+                    json!({
+                        "sheet_id": result_sheet_id.as_str(),
+                        "kind": kind,
+                        "selected_data_sets": self.selected_data_sets,
+                    }),
+                ))
+            }
+            AnalyzeDuplicateChoice::CreateNew => self.build_create_new_intent(),
+        }
+    }
+
     /// Resolve a duplicate-analysis confirmation prompt into `analysis.updateParams` or `analysis.run`.
     #[must_use]
     pub fn resolve_duplicate_choice(&self, choice: &AnalyzeDuplicateChoice) -> Option<ToolCommandIntent> {
-        let kind = self.build_analysis_kind()?;
-        match choice {
-            AnalyzeDuplicateChoice::ModifyExisting(result_sheet_id) => Some(ToolCommandIntent::new(
-                "analysis.updateParams",
-                json!({
-                    "sheet_id": result_sheet_id.as_str(),
-                    "kind": kind,
-                    "selected_data_sets": self.selected_data_sets,
-                }),
-            )),
-            AnalyzeDuplicateChoice::CreateNew => self.build_create_new_intent(),
-        }
+        self.resolve_duplicate_choice_for_doc(None, choice)
     }
 
     /// Build an unconditional `analysis.run` intent for creating a new result sheet.

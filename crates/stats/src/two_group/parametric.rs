@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 
 use super::variance::{LeveneTestResult, VarianceFTestResult, f_test_from_summary, f_test_variances, levene_variance_test};
 use crate::column::{OneSampleTResult, alternative_from_two_tailed, hedges_g_with_ci, hedges_j_factor, student_t_p_for_alternative};
-use crate::common::{t_crit_two_sided, validate_finite_slice};
+use crate::common::{exp_ratio_ci, t_ci_for_alternative, validate_finite_slice};
 use crate::error::StatsError;
 
 /// Standardized effect sizes and exact noncentral-*t* confidence intervals for two-group tests.
@@ -96,7 +96,7 @@ pub struct UnpairedTResult {
     pub difference: f64,
     /// Standard error of `difference` (`s_p sqrt(1/n_a + 1/n_b)` for Student; `sqrt(s_a^2/n_a + s_b^2/n_b)` for Welch).
     pub se_difference: f64,
-    /// Two-sided `t(df)` confidence interval `(lower, upper)` for `difference` at configured `ConfidenceLevel`.
+    /// Two-sided or matching one-sided `t(df)` confidence interval `(lower, upper)` for `difference` at configured `ConfidenceLevel` (`f64::INFINITY` / `f64::NEG_INFINITY` on open directional side).
     pub ci: (f64, f64),
     /// Two-sample *t* statistic `difference / se_difference`.
     pub t_statistic: f64,
@@ -116,7 +116,7 @@ pub struct UnpairedTResult {
     pub effect_sizes: TwoGroupEffectSizes,
     /// Present for `LognormalUnpairedT`: geometric mean ratio `exp(mean_ln_a - mean_ln_b)` and CI.
     pub geometric_mean_ratio: Option<f64>,
-    /// Present for `LognormalUnpairedT`: two-sided exponentiated *t*(df) CI `exp(ci)` for `geometric_mean_ratio`.
+    /// Present for `LognormalUnpairedT`: exponentiated *t*(df) CI `exp(ci)` for `geometric_mean_ratio` (`(0.0, exp(hi))` or `(exp(lo), +inf)` when one-sided).
     pub geometric_mean_ratio_ci: Option<(f64, f64)>,
 }
 
@@ -264,8 +264,7 @@ fn build_unpaired_t_from_moments(
     let t_stat = diff / se;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let t_crit = t_crit_two_sided(confidence, df)?;
-    let ci = (diff - t_crit * se, diff + t_crit * se);
+    let ci = t_ci_for_alternative(diff, se, df, alternative, confidence)?;
     let f_test = f_test_from_summary(sd_a, na, sd_b, nb)?;
     let effect_sizes = compute_unpaired_effect_sizes_f(diff, (sd_a, sd_b, sp), (na, nb), (t_stat, df, confidence))?;
 
@@ -394,8 +393,7 @@ pub fn one_sample_t_test_from_summary_with_alternative(
     let df = n - 1.0;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let t_crit = t_crit_two_sided(confidence, df)?;
-    let ci = (discrepancy - t_crit * sem, discrepancy + t_crit * sem);
+    let ci = t_ci_for_alternative(discrepancy, sem, df, alternative, confidence)?;
     let d = discrepancy / sd;
     let inv_sqrt_n = 1.0 / n.sqrt();
     let (g, g_ci) = hedges_g_with_ci(d, t_stat, df, inv_sqrt_n, confidence.percent())?;
@@ -461,8 +459,7 @@ pub fn unpaired_t_test_with_alternative(
     let t_stat = diff / se;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let t_crit = t_crit_two_sided(confidence, df)?;
-    let ci = (diff - t_crit * se, diff + t_crit * se);
+    let ci = t_ci_for_alternative(diff, se, df, alternative, confidence)?;
     let f_test = f_test_variances(a, b)?;
     let levene_median = Some(levene_variance_test(&[a, b], true)?);
     let effect_sizes = compute_unpaired_effect_sizes(diff, (sd_a, sd_b, sp), (a.len(), b.len()), (t_stat, df, confidence))?;
@@ -532,8 +529,7 @@ pub fn welch_t_test_with_alternative(
     let t_stat = diff / se;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let t_crit = t_crit_two_sided(confidence, df)?;
-    let ci = (diff - t_crit * se, diff + t_crit * se);
+    let ci = t_ci_for_alternative(diff, se, df, alternative, confidence)?;
     let f_test = f_test_variances(a, b)?;
     let levene_median = Some(levene_variance_test(&[a, b], true)?);
     let sd_pooled = ((ma.css + mb.css) / (na + nb - 2.0)).sqrt();
@@ -590,7 +586,7 @@ pub fn lognormal_unpaired_t_test_with_alternative(
     let mut out = unpaired_t_test_with_alternative(&la, &lb, alternative, confidence)?;
     out.method_label = "Lognormal unpaired t test";
     out.geometric_mean_ratio = Some(out.difference.exp());
-    out.geometric_mean_ratio_ci = Some((out.ci.0.exp(), out.ci.1.exp()));
+    out.geometric_mean_ratio_ci = Some(exp_ratio_ci(out.ci));
     Ok(out)
 }
 
@@ -607,7 +603,7 @@ pub struct PairedTResult {
     pub sd_of_differences: f64,
     /// Standard error of the mean difference `sd_of_differences / sqrt(n_pairs)`.
     pub sem_of_differences: f64,
-    /// Two-sided `t(df)` confidence interval `(lower, upper)` for `mean_of_differences` at configured `ConfidenceLevel`.
+    /// Two-sided or matching one-sided `t(df)` confidence interval `(lower, upper)` for `mean_of_differences` at configured `ConfidenceLevel` (`f64::INFINITY` / `f64::NEG_INFINITY` on open directional side).
     pub ci: (f64, f64),
     /// Paired Student *t* statistic `mean_of_differences / sem_of_differences`.
     pub t_statistic: f64,
@@ -631,7 +627,7 @@ pub struct PairedTResult {
     pub hedges_gz_ci: Option<(f64, f64)>,
     /// Present for `ratio_paired_t_test`: geometric mean of ratios `exp(mean(ln(a / b)))`; `None` for additive `paired_t_test`.
     pub geometric_mean_ratio: Option<f64>,
-    /// Present for `ratio_paired_t_test`: two-sided exponentiated `t(df)` CI `exp(ci)` for `geometric_mean_ratio`; `None` otherwise.
+    /// Present for `ratio_paired_t_test`: exponentiated `t(df)` CI `exp(ci)` for `geometric_mean_ratio`; `None` otherwise.
     pub geometric_mean_ratio_ci: Option<(f64, f64)>,
 }
 
@@ -660,26 +656,43 @@ pub fn paired_t_test_with_alternative(
     if a.len() != b.len() {
         return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
     }
-    let n = a.len();
+    let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
+    paired_t_test_from_diffs("Paired t test", &diffs, (a, b), "paired t-test differences", alternative, confidence)
+}
+
+/// Numerically stable within-pair log ratio `ln(a / b)` without catastrophic subtraction when `a ≈ b`.
+fn log_ratio_stable(a: f64, b: f64) -> f64 {
+    let ratio = a / b;
+    if ratio.is_finite() && ratio > 0.0 { if (0.5..=2.0).contains(&ratio) { ((a - b) / b).ln_1p() } else { ratio.ln() } } else { a.ln() - b.ln() }
+}
+
+fn paired_t_test_from_diffs(
+    method_label: &'static str,
+    diffs: &[f64],
+    pair_for_r: (&[f64], &[f64]),
+    zero_var_ctx: &'static str,
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<PairedTResult, StatsError> {
+    let n = diffs.len();
     if n < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "paired t-test", required: 2, actual: n });
     }
-    let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
-    let md = SummaryMoments::from_slice(&diffs)?;
+    let md = SummaryMoments::from_slice(diffs)?;
     let sd = md.sample_sd()?;
     if sd == 0.0 {
-        return Err(StatsError::ZeroVariance { context: "paired t-test differences" });
+        return Err(StatsError::ZeroVariance { context: zero_var_ctx });
     }
     let sem = md.sem()?;
     let df = (n - 1) as f64;
     let t_stat = md.mean / sem;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let t_crit = t_crit_two_sided(confidence, df)?;
-    let ci = (md.mean - t_crit * sem, md.mean + t_crit * sem);
+    let ci = t_ci_for_alternative(md.mean, sem, df, alternative, confidence)?;
 
+    let (pa, pb) = pair_for_r;
     let (pairing_r, pairing_p) = if n >= 3 {
-        if let Ok(r) = pearson_r(a, b) {
+        if let Ok(r) = pearson_r(pa, pb) {
             let r_clamped = r.clamp_or_lo(-1.0, 1.0);
             let one_minus_r2 = 1.0 - r_clamped * r_clamped;
             let p_r = if one_minus_r2 > 0.0 {
@@ -701,7 +714,7 @@ pub fn paired_t_test_with_alternative(
     let (gz, gz_ci) = hedges_g_with_ci(dz, t_stat, df, inv_sqrt_n, confidence.percent())?;
 
     Ok(PairedTResult {
-        method_label: "Paired t test",
+        method_label,
         n_pairs: n,
         mean_of_differences: md.mean,
         sd_of_differences: sd,
@@ -748,12 +761,13 @@ pub fn ratio_paired_t_test_with_alternative(
     if a.iter().any(|&v| v <= 0.0) || b.iter().any(|&v| v <= 0.0) {
         return Err(StatsError::InvalidParameter { name: "ratio_paired_x", value: 0.0 });
     }
+    let log_ratios: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| log_ratio_stable(x, y)).collect();
     let la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
     let lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
-    let mut out = paired_t_test_with_alternative(&la, &lb, alternative, confidence)?;
-    out.method_label = "Ratio paired t test";
+    let mut out =
+        paired_t_test_from_diffs("Ratio paired t test", &log_ratios, (&la, &lb), "ratio paired t-test log ratios", alternative, confidence)?;
     out.geometric_mean_ratio = Some(out.mean_of_differences.exp());
-    out.geometric_mean_ratio_ci = Some((out.ci.0.exp(), out.ci.1.exp()));
+    out.geometric_mean_ratio_ci = Some(exp_ratio_ci(out.ci));
     Ok(out)
 }
 

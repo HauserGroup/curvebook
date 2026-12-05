@@ -2223,7 +2223,9 @@ fn upsert_comparison_bracket(comparisons: &mut Vec<PairwiseBracketSpec>, candida
 pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: GraphAddComparisonBracketsParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res_id = parse_sheet_id(&params.result_sheet_id)?;
-    let comparisons = require_result_sheet(ctx.session.document(), &res_id)?.pairwise_comparisons.clone();
+    let res = require_result_sheet(ctx.session.document(), &res_id)?;
+    let comparisons = res.pairwise_comparisons.clone();
+    let is_factorial = matches!(res.analysis.kind, AnalysisKind::FactorialAnova(_));
 
     let style = parse_bracket_style(params.style.as_deref())?;
     let label_mode = parse_bracket_label_mode(params.label_mode.as_ref())?;
@@ -2232,10 +2234,15 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
     let font_size_pt = params.font_size_pt.unwrap_or(8.5);
     let bracket_step_pt = params.bracket_step_pt.unwrap_or(12.0);
 
-    let (added, updated, total) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
+    let (added, updated, total, skipped_marginal) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |doc, spec| {
         if params.clear_existing.unwrap_or(false) {
             spec.comparisons.clear();
         }
+        let grouped_table_opt = doc.data_sheet(&spec.primary_source_sheet_id).and_then(|ds| match &ds.archetype {
+            curvebook_doc::TableArchetype::Grouped(g) => Some(g),
+            _ => None,
+        });
+        let mut skipped_marginal = 0_usize;
         let (added, updated) = match (params.group_a.as_ref(), params.group_b.as_ref()) {
             (Some(ga_val), Some(gb_val)) => {
                 let ga = resolve_group_index(ga_val, &comparisons)?;
@@ -2243,10 +2250,20 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
                 if ga == gb {
                     return Err(bad_input(format!("comparison bracket requires two distinct groups, got index {ga} for both")));
                 }
+                if let Some(grouped) = grouped_table_opt
+                    && let Some(cmp) = comparisons.iter().find(|c| (c.group_a == ga && c.group_b == gb) || (c.group_a == gb && c.group_b == ga))
+                    && !curvebook_chart::column_grouped::is_grouped_cell_comparison(grouped, &cmp.label_a, &cmp.label_b, is_factorial)
+                {
+                    return Err(bad_input(format!(
+                        "comparison `{} vs {}` is a marginal main-effect contrast and cannot be attached to grouped cell bars",
+                        cmp.label_a, cmp.label_b
+                    ))
+                    .with_remediation("Select a cell-level simple-effect comparison pair (e.g. `Row | ColA` vs `Row | ColB`)."));
+                }
                 upsert_comparison_bracket(
                     &mut spec.comparisons,
                     PairwiseBracketSpec {
-                        result_sheet_id: res_id,
+                        result_sheet_id: res_id.clone(),
                         group_a: ga,
                         group_b: gb,
                         style,
@@ -2267,6 +2284,12 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
                 let mut added = 0_usize;
                 let mut updated = 0_usize;
                 for cmp in comparisons {
+                    if let Some(grouped) = grouped_table_opt
+                        && !curvebook_chart::column_grouped::is_grouped_cell_comparison(grouped, &cmp.label_a, &cmp.label_b, is_factorial)
+                    {
+                        skipped_marginal += 1;
+                        continue;
+                    }
                     if significant_only && !cmp.significant {
                         continue;
                     }
@@ -2290,14 +2313,26 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
                 (added, updated)
             }
         };
-        Ok((added, updated, spec.comparisons.len()))
+        Ok((added, updated, spec.comparisons.len(), skipped_marginal))
     })?;
 
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         "graph.addComparisonBrackets",
         format!("added {added} and updated {updated} comparison bracket(s) on `{id}`"),
-        json!({ "sheet_id": id.as_str(), "added": added, "updated": updated, "total_brackets": total }),
-    ))
+        json!({
+            "sheet_id": id.as_str(),
+            "added": added,
+            "updated": updated,
+            "total_brackets": total,
+            "skipped_marginal": skipped_marginal,
+        }),
+    );
+    if skipped_marginal > 0 {
+        outcome.warnings.push(format!(
+            "skipped {skipped_marginal} marginal main-effect comparison(s) from `{res_id}` that do not map to individual grouped cells on `{id}`"
+        ));
+    }
+    Ok(outcome)
 }
 
 pub(crate) fn exec_graph_add_annotation(ctx: &mut Ctx<'_>, params: GraphAddAnnotationParams) -> Result<CommandOutcome, EngineError> {

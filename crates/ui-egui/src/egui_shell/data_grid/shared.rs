@@ -15,7 +15,7 @@ use egui::{Align, Color32, CornerRadius, FontId, Id, Key, Modifiers, Pos2, Rect,
 use serde_json::json;
 
 use crate::UiApp;
-use crate::grid_view::{data_set_subcolumn_count, format_cell_display, parse_localized_number_input};
+use crate::grid_view::{data_set_subcolumn_count, format_cell_display};
 use crate::i18n::LocalePreset;
 
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, LayoutMetrics, PendingUiIntents, Tokens, UiIntent};
@@ -751,6 +751,28 @@ pub(super) fn table_display_decimals(ctx: &egui::Context) -> Option<u8> {
     crate::egui_shell::trailing_studio::studio_table_decimals(ctx)
 }
 
+/// Resolve effective fixed decimal places for a grid cell, honoring per-column / X `display_decimals`
+/// before falling back to the transient Studio setting (`CB-120`).
+pub(in crate::egui_shell) fn effective_column_display_decimals(ds: &DataSheet, is_x: bool, col: usize, fallback: Option<u8>) -> Option<u8> {
+    if is_x {
+        return match &ds.archetype {
+            TableArchetype::Xy(xy) => xy.x_display_decimals.or(fallback),
+            _ => fallback,
+        };
+    }
+    let col_dec = match &ds.archetype {
+        TableArchetype::Column(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::Xy(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::Grouped(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::Contingency(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::Survival(t) => t.cohorts.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::MultipleVariables(t) => t.variables.get(col).and_then(|v| v.display_decimals),
+        TableArchetype::Nested(_) => None,
+    };
+    col_dec.or(fallback)
+}
+
 pub(in crate::egui_shell) fn format_cell_into_with_decimals(cell: &Cell, preset: &LocalePreset, decimals: Option<u8>, out: &mut String) {
     out.clear();
     match &cell.value {
@@ -812,19 +834,20 @@ pub(super) fn parse_inline_cell_with_exclusion(app: &UiApp, draft: &str) -> Pars
     if trimmed.starts_with('=') {
         return ParsedInlineCell { value: serde_json::Value::String(trimmed.to_owned()), excluded: false };
     }
-    if let Some(stem) = trimmed.strip_suffix('*') {
-        let inner = stem.trim();
-        if !inner.is_empty() {
-            if let Some(num) = parse_localized_number_input(inner, &app.locale_preset) {
-                return ParsedInlineCell { value: json!(num), excluded: true };
-            }
-            return ParsedInlineCell { value: serde_json::Value::String(inner.to_owned()), excluded: true };
-        }
-    }
-    if let Some(num) = parse_localized_number_input(trimmed, &app.locale_preset) {
-        ParsedInlineCell { value: json!(num), excluded: false }
+    let preset = &app.locale_preset;
+    let normalized = if preset.minus_sign.is_empty() || preset.minus_sign == "-" || preset.minus_sign == "\u{2212}" {
+        trimmed.to_owned()
     } else {
-        ParsedInlineCell { value: serde_json::Value::String(draft.to_owned()), excluded: false }
+        trimmed.replace(&preset.minus_sign, "-")
+    };
+    let cell = curvebook_doc::Cell::parse_import_token_with_thousands(&normalized, preset.decimal_separator, preset.thousands_separator, true);
+    match cell.value {
+        curvebook_doc::CellValue::Empty => ParsedInlineCell { value: serde_json::Value::Null, excluded: cell.excluded },
+        curvebook_doc::CellValue::Number(num) => ParsedInlineCell { value: json!(num), excluded: cell.excluded },
+        curvebook_doc::CellValue::Text(text) => {
+            let out = if cell.excluded { text } else { draft.to_owned() };
+            ParsedInlineCell { value: serde_json::Value::String(out), excluded: cell.excluded }
+        }
     }
 }
 
@@ -858,11 +881,29 @@ pub(super) struct LinkedEdgePaint<'a> {
     pub(super) broken: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::egui_shell) enum LinkedRegionIssue {
+    Conflict,
+    Broken,
+}
+
+#[must_use]
+pub(in crate::egui_shell) fn linked_region_issue(doc: &ProjectDocument, reg: &LinkedDataRegion) -> Option<LinkedRegionIssue> {
+    if reg.provenance_summary.starts_with("[Conflict] ") {
+        return Some(LinkedRegionIssue::Conflict);
+    }
+    if reg.provenance_summary.starts_with("[Unavailable] ") {
+        return Some(LinkedRegionIssue::Broken);
+    }
+    let broken_upstream = reg.spec.source.upstream_sheet_id().is_some_and(|up_id| {
+        doc.sheet_section(up_id).is_none() || doc.result_sheet(up_id).is_some_and(|rs| matches!(rs.status, ResultStatus::Failed { .. }))
+    });
+    broken_upstream.then_some(LinkedRegionIssue::Broken)
+}
+
 #[must_use]
 pub(in crate::egui_shell) fn is_linked_region_broken(doc: &ProjectDocument, reg: &LinkedDataRegion) -> bool {
-    reg.spec.source.upstream_sheet_id().is_some_and(|up_id| {
-        doc.sheet_section(up_id).is_none() || doc.result_sheet(up_id).is_some_and(|rs| matches!(rs.status, ResultStatus::Failed { .. }))
-    })
+    linked_region_issue(doc, reg).is_some()
 }
 
 pub(super) fn paint_broken_link_glyph(painter: &egui::Painter, rect: Rect, color: Color32) {
@@ -925,12 +966,33 @@ pub(super) fn paint_linked_perimeter_edges(ui: &Ui, cell_rect: Rect, clipped: Re
     let painter = ui.painter().with_clip_rect(clipped);
     let last_sub = if coord.col == r.end.col { r.end.subcol.min(subs_per_col.saturating_sub(1)) } else { subs_per_col.saturating_sub(1) };
 
+    let (on_top, on_bottom, on_left, on_right, is_anchor) = if reg.owned_cells.is_some() {
+        let c = curvebook_doc::CellCoord::from(coord);
+        let top = c.row == 0 || !reg.owns_coord(curvebook_doc::CellCoord::new(c.row - 1, c.col, c.subcol));
+        let bottom = !reg.owns_coord(curvebook_doc::CellCoord::new(c.row + 1, c.col, c.subcol));
+        let left = if c.subcol > 0 { !reg.owns_coord(curvebook_doc::CellCoord::new(c.row, c.col, c.subcol - 1)) } else { c.col == r.start.col };
+        let right = if c.subcol + 1 < subs_per_col {
+            !reg.owns_coord(curvebook_doc::CellCoord::new(c.row, c.col, c.subcol + 1))
+        } else {
+            c.col == r.end.col || c.subcol == last_sub
+        };
+        (top, bottom, left, right, top && left)
+    } else {
+        (
+            coord.row == r.start.row,
+            coord.row == r.end.row,
+            coord.col == r.start.col && coord.subcol == r.start.subcol,
+            coord.col == r.end.col && coord.subcol == last_sub,
+            coord.row == r.start.row && coord.col == r.start.col && coord.subcol == r.start.subcol,
+        )
+    };
+
     if broken {
         let stroke = Stroke::new(2.0, color);
-        if coord.row == r.start.row {
+        if on_top {
             paint_dashed_segment(&painter, pos2(cell_rect.left(), cell_rect.top() + 1.0), pos2(cell_rect.right(), cell_rect.top() + 1.0), stroke);
         }
-        if coord.row == r.end.row {
+        if on_bottom {
             paint_dashed_segment(
                 &painter,
                 pos2(cell_rect.left(), cell_rect.bottom() - 1.0),
@@ -938,37 +1000,32 @@ pub(super) fn paint_linked_perimeter_edges(ui: &Ui, cell_rect: Rect, clipped: Re
                 stroke,
             );
         }
-        if coord.col == r.start.col && coord.subcol == r.start.subcol {
+        if on_left {
             paint_dashed_segment(&painter, pos2(cell_rect.left() + 1.0, cell_rect.top()), pos2(cell_rect.left() + 1.0, cell_rect.bottom()), stroke);
         }
-        if coord.col == r.end.col && coord.subcol == last_sub {
+        if on_right {
             paint_dashed_segment(&painter, pos2(cell_rect.right() - 1.0, cell_rect.top()), pos2(cell_rect.right() - 1.0, cell_rect.bottom()), stroke);
         }
-        if coord.row == r.start.row
-            && coord.col == r.start.col
-            && coord.subcol == r.start.subcol
-            && clipped.width() >= 14.0
-            && clipped.height() >= 14.0
-        {
+        if is_anchor && clipped.width() >= 14.0 && clipped.height() >= 14.0 {
             paint_broken_link_glyph(&painter, Rect::from_min_size(cell_rect.min + vec2(2.0, 2.0), vec2(10.0, 10.0)), color);
         }
         return;
     }
 
-    if coord.row == r.start.row {
+    if on_top {
         painter.rect_filled(Rect::from_min_size(cell_rect.min, vec2(cell_rect.width(), 2.0)), CornerRadius::ZERO, color);
     }
-    if coord.row == r.end.row {
+    if on_bottom {
         painter.rect_filled(
             Rect::from_min_size(pos2(cell_rect.left(), cell_rect.bottom() - 2.0), vec2(cell_rect.width(), 2.0)),
             CornerRadius::ZERO,
             color,
         );
     }
-    if coord.col == r.start.col && coord.subcol == r.start.subcol {
+    if on_left {
         painter.rect_filled(Rect::from_min_size(cell_rect.min, vec2(2.0, cell_rect.height())), CornerRadius::ZERO, color);
     }
-    if coord.col == r.end.col && coord.subcol == last_sub {
+    if on_right {
         painter.rect_filled(
             Rect::from_min_size(pos2(cell_rect.right() - 2.0, cell_rect.top()), vec2(2.0, cell_rect.height())),
             CornerRadius::ZERO,

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use curvebook_doc::{Cell, CellCoord, CellValue, ProjectDocument, ResultStatus, SheetId, TableArchetype};
 use curvebook_engine::Session;
+use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{ZipWriter, save_project_file, save_project_unpacked_dir, save_template_file};
 use curvebook_mcp::{ContentBlock, McpServerState, ToolCallResult, call_tool, list_tools};
 use serde_json::{Value, json};
@@ -653,5 +654,166 @@ fn r1_s12_03_mcp_save_without_path_refuses_after_project_new_and_preserves_old_f
     assert_eq!(call_ok_json(&mut state, "doc_inspect", json!({}))?["file_path"].as_str(), Some(expected_b.as_str()));
     call_ok_json(&mut state, "save_file", json!({}))?;
     assert_eq!(fs::read(&path_a).map_err(|e| e.to_string())?, original_a_bytes);
+    Ok(())
+}
+
+#[test]
+fn save_file_and_export_refuse_extension_mismatch_archive_overwrite_and_newer_files() -> TestResult {
+    use curvebook_format::ZipWriter;
+
+    let dir = TempDir::new_canonical("cb089-save-guard")?;
+    let study_path = dir.child("study.curvebook");
+    let data_pzfx_path = dir.child("data.pzfx");
+
+    let mut state = McpServerState::with_workdir(&dir.path).map_err(|e| e.to_string())?;
+    run_command_steps(
+        &mut state,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "c1", "title": "Data", "kind": "Column", "rows": 2, "cols": 2 })),
+            ("table.setCells", json!({ "sheet_id": "c1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 10.0 }] })),
+        ],
+    )?;
+
+    call_ok_json(&mut state, "save_file", json!({ "path": "study.curvebook" }))?;
+    let original_bytes = fs::read(&study_path).map_err(|e| format!("read study.curvebook: {e}"))?;
+    assert!(original_bytes.starts_with(b"PK"), "expected ZIP archive header");
+    assert_eq!(state.session().file_path(), Some(study_path.as_path()));
+    assert!(!state.session().is_dirty());
+
+    // Make session dirty so we also verify dirty/file_path state stays untouched on refused overwrites.
+    run_command_steps(&mut state, &[("table.setCells", json!({ "sheet_id": "c1", "edits": [{ "row": 1, "col": 0, "value": 2.0 }] }))])?;
+    assert!(state.session().is_dirty());
+
+    run_tool_cases(
+        &mut state,
+        &[
+            ToolCallCase {
+                label: "save_study_as_pzfx",
+                tool: "save_file",
+                args: json!({ "path": "study.curvebook", "format": "pzfx" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "save_study_as_archive",
+                tool: "save_file",
+                args: json!({ "path": "study.curvebook", "format": DESC_PRISM.id }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "save_study_as_cbtemplate",
+                tool: "save_file",
+                args: json!({ "path": "study.curvebook", "format": "cbtemplate" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "export_csv_to_study",
+                tool: "export",
+                args: json!({ "format": "csv", "sheet_id": "c1", "output_path": "study.curvebook" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "export_pzfx_to_study",
+                tool: "export",
+                args: json!({ "format": "pzfx", "output_path": "study.curvebook" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "save_pzfx_path_as_curvebook",
+                tool: "save_file",
+                args: json!({ "path": "data.pzfx", "format": "curvebook" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "export_csv_to_png_mismatch",
+                tool: "export",
+                args: json!({ "format": "csv", "sheet_id": "c1", "output_path": "out.png" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+        ],
+    )?;
+
+    assert_eq!(fs::read(&study_path).map_err(|e| e.to_string())?, original_bytes, "study.curvebook must be untouched");
+    assert!(!data_pzfx_path.exists(), "data.pzfx must not be written");
+    assert_eq!(state.session().file_path(), Some(study_path.as_path()));
+    assert!(state.session().is_dirty());
+
+    // Renamed existing native archive cannot be overwritten even when extension matches the foreign/export format.
+    let disguised_pzfx = dir.child("disguised.pzfx");
+    let disguised_csv = dir.child("disguised.csv");
+    fs::write(&disguised_pzfx, &original_bytes).map_err(|e| e.to_string())?;
+    fs::write(&disguised_csv, &original_bytes).map_err(|e| e.to_string())?;
+    run_tool_cases(
+        &mut state,
+        &[
+            ToolCallCase {
+                label: "save_pzfx_over_disguised_archive",
+                tool: "save_file",
+                args: json!({ "path": "disguised.pzfx", "format": "pzfx" }),
+                expect: ToolExpect::IsErrorCode("bad_input"),
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "export_csv_over_disguised_archive",
+                tool: "export",
+                args: json!({ "format": "csv", "sheet_id": "c1", "output_path": "disguised.csv" }),
+                expect: ToolExpect::IsErrorCode("bad_input"),
+                check: noop_check,
+            },
+        ],
+    )?;
+    assert_eq!(fs::read(&disguised_pzfx).map_err(|e| e.to_string())?, original_bytes);
+    assert_eq!(fs::read(&disguised_csv).map_err(|e| e.to_string())?, original_bytes);
+
+    // Newer-file guard prevents overwriting a future-schema `.curvebook` archive in both headless and live-attach modes.
+    let mut zip = ZipWriter::new();
+    zip.add_file("manifest.json", br#"{"format_magic":"curvebook-archive","schema_version":999}"#.to_vec()).map_err(|e| e.to_string())?;
+    let future_bytes = zip.finish().map_err(|e| e.to_string())?;
+    let future_path = dir.child("future.curvebook");
+    fs::write(&future_path, &future_bytes).map_err(|e| e.to_string())?;
+    run_tool_cases(
+        &mut state,
+        &[ToolCallCase {
+            label: "save_over_newer_archive_headless",
+            tool: "save_file",
+            args: json!({ "path": "future.curvebook" }),
+            expect: ToolExpect::IsErrorCode("unsupported_version"),
+            check: noop_check,
+        }],
+    )?;
+    assert_eq!(fs::read(&future_path).map_err(|e| e.to_string())?, future_bytes);
+
+    let mut live_state = McpServerState::with_control_port(49871)?
+        .with_control_handler(|method, _params| Err(format!("live_state should reject newer/mismatched saves before calling {method}")));
+    run_tool_cases(
+        &mut live_state,
+        &[
+            ToolCallCase {
+                label: "live_save_pzfx_over_curvebook",
+                tool: "save_file",
+                args: json!({ "path": study_path.display().to_string(), "format": "pzfx" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "live_save_over_newer_archive",
+                tool: "save_file",
+                args: json!({ "path": future_path.display().to_string() }),
+                expect: ToolExpect::IsErrorCode("unsupported_version"),
+                check: noop_check,
+            },
+        ],
+    )?;
+    assert_eq!(fs::read(&future_path).map_err(|e| e.to_string())?, future_bytes);
+
+    // Reopening `study.curvebook` still works cleanly.
+    let mut reopen_state = McpServerState::with_workdir(&dir.path).map_err(|e| e.to_string())?;
+    call_ok_json(&mut reopen_state, "open_file", json!({ "path": "study.curvebook" }))?;
     Ok(())
 }

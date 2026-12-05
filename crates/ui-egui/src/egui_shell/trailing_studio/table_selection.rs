@@ -1,6 +1,6 @@
 //! Structured Table & Selection studio surface.
 
-use curvebook_doc::{DataSheet, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, TableKind};
+use curvebook_doc::{DataSheet, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TableKind};
 use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Sense, Stroke, StrokeKind, Vec2, vec2};
 use serde_json::json;
@@ -40,6 +40,60 @@ fn localized_selection_summary(locale: &str, selection: &ResolvedGridSelection) 
             )
         }
     }
+}
+
+/// Build `table.setDisplayDecimals` payloads targeting the active X column, selected column(s),
+/// or the whole sheet when no column subset is selected (`CB-120`).
+#[must_use]
+pub fn build_set_display_decimals_payloads(app: &UiApp, ds: &DataSheet, decimals: Option<u8>) -> Vec<serde_json::Value> {
+    if matches!(ds.archetype, TableArchetype::Xy(_)) && app.grid.active_x_cell_for_sheet(&ds.id).is_some() {
+        return vec![json!({ "sheet_id": ds.id.as_str(), "x_column": true, "decimals": decimals })];
+    }
+    let total_cols = ds.archetype.column_count();
+    let selected_cols = selected_data_columns_for_sheet(app, ds);
+    if !selected_cols.is_empty() && selected_cols.len() < total_cols {
+        return selected_cols.into_iter().map(|col| json!({ "sheet_id": ds.id.as_str(), "col": col, "decimals": decimals })).collect();
+    }
+    vec![json!({ "sheet_id": ds.id.as_str(), "decimals": decimals })]
+}
+
+fn selected_data_columns_for_sheet(app: &UiApp, ds: &DataSheet) -> Vec<usize> {
+    let Some(sel) = crate::egui_shell::data_grid::resolve_grid_selection(app, ds) else {
+        return Vec::new();
+    };
+    let mut cols: Vec<usize> = match sel {
+        ResolvedGridSelection::Discontiguous(coords) => coords.into_iter().map(|c| c.col).collect(),
+        ResolvedGridSelection::Ranges(ranges) => ranges.into_iter().flat_map(|r| r.start.col..=r.end.col).collect(),
+    };
+    let max_col = ds.archetype.column_count();
+    cols.retain(|&c| c < max_col);
+    cols.sort_unstable();
+    cols.dedup();
+    cols
+}
+
+fn active_sheet_display_decimals(app: &UiApp, ds: &DataSheet, fallback: Option<u8>) -> Option<u8> {
+    if matches!(ds.archetype, TableArchetype::Xy(_)) && app.grid.active_x_cell_for_sheet(&ds.id).is_some() {
+        return crate::egui_shell::data_grid::effective_column_display_decimals(ds, true, 0, fallback);
+    }
+    let selected_cols = selected_data_columns_for_sheet(app, ds);
+    if let Some(&first) = selected_cols.first() {
+        let first_val = crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, first, fallback);
+        if selected_cols.iter().skip(1).all(|&c| crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, c, fallback) == first_val)
+        {
+            return first_val;
+        }
+        return fallback;
+    }
+    let n = ds.archetype.column_count();
+    if n == 0 {
+        return fallback;
+    }
+    let first = crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, 0, fallback);
+    let uniform = (1..n).all(|c| crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, c, fallback) == first)
+        && (!matches!(ds.archetype, TableArchetype::Xy(_))
+            || crate::egui_shell::data_grid::effective_column_display_decimals(ds, true, 0, fallback) == first);
+    if uniform { first } else { fallback }
 }
 
 fn find_downstream_graph_for_data(doc: &ProjectDocument, ds_id: &SheetId) -> Option<SheetId> {
@@ -139,6 +193,8 @@ pub(super) fn render_table_selection_studio(
 
     ui.add_space(4.0);
     widgets::subheader_name(ui, tr(locale, "inspector.table.display_decimals"));
+    let shown_decimals = active_sheet_display_decimals(app, ds, state.table_decimals);
+    let decimals_cmd_id = curvebook_engine::cmd::registry().get("table.setDisplayDecimals").map(|spec| spec.id);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         for (opt, lbl) in [(None, tr(locale, "axes.auto")), (Some(0), "0"), (Some(1), "1"), (Some(2), "2"), (Some(3), "3"), (Some(4), "4")] {
@@ -155,14 +211,14 @@ pub(super) fn render_table_selection_studio(
                 label: lbl,
                 tooltip: &tip,
                 max_w: if opt.is_none() { 96.0 } else { 46.0 },
-                selected: state.table_decimals == opt,
+                selected: shown_decimals == opt,
                 pick_one: true,
-                enabled: ctx_in.enabled,
+                enabled: ctx_in.enabled && (!ds.frozen || decimals_cmd_id.is_none()),
                 border_override: None,
                 widget_id: &wid,
                 role: "button",
-                command_id: None,
-                disabled_reason: None,
+                command_id: decimals_cmd_id,
+                disabled_reason: (ds.frozen && decimals_cmd_id.is_some()).then_some(tr(locale, "convert.subcolumns.frozen_note")),
             };
             let clicked = if opt.is_none() {
                 super::helpers::studio_chip_with_tooltip_title(ui, tokens, meta, &chip_spec, "Automatic decimals")
@@ -172,6 +228,11 @@ pub(super) fn render_table_selection_studio(
             if clicked {
                 state.table_decimals = opt;
                 super::set_studio_table_decimals(ui.ctx(), opt);
+                if let Some(cmd_id) = decimals_cmd_id {
+                    for payload in build_set_display_decimals_payloads(app, ds, opt) {
+                        intents.push_engine(cmd_id, payload);
+                    }
+                }
             }
         }
     });

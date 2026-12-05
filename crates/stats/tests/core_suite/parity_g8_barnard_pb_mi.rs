@@ -91,6 +91,7 @@ fn barnard_exact_result_sheet_and_table_caps() {
             compute_phi_and_cramers_v: true,
             expected_proportions: None,
             null_proportion: None,
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -403,4 +404,50 @@ fn multiple_imputation_run_analysis_on_mv_with_label_column_and_errors() {
         ),
         Err(StatsError::InsufficientSampleSize { .. })
     ));
+}
+
+#[test]
+fn cb145_mice_fully_excluded_row_position_invariant_and_partial_policy() {
+    let base_a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let base_b = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0];
+    let mk_sheet = |id: &str, ex_pos: Option<usize>| {
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        for i in 0..base_a.len() {
+            if ex_pos == Some(i) {
+                a.push(Cell::excluded_number(99.0));
+                b.push(Cell::excluded_number(199.0));
+            }
+            a.push(Cell::number(base_a[i]));
+            b.push(Cell::number(base_b[i]));
+        }
+        if ex_pos == Some(base_a.len()) {
+            a.push(Cell::excluded_number(99.0));
+            b.push(Cell::excluded_number(199.0));
+        }
+        mv_cells_sheet(id, &[("X1", None, &a), ("X2", None, &b)])
+    };
+
+    let spec_kind = AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
+        imputations_m: 5,
+        max_iters: 6,
+        seed: 42,
+        response_column: None,
+        predictor_columns: Vec::new(),
+    });
+    let r_none = run_kind(&mk_sheet("mi-none", None), spec_kind.clone()).unwrap();
+    let r_end = run_kind(&mk_sheet("mi-end", Some(6)), spec_kind.clone()).unwrap();
+    let r_mid = run_kind(&mk_sheet("mi-mid", Some(3)), spec_kind.clone()).unwrap();
+
+    for (tag, res) in [("end", &r_end), ("mid", &r_mid)] {
+        assert_approx_eq(scalar_by_key(res, "Total missing cells"), 0.0, 1e-12, 1e-12, &format!("{tag} zero imputed"));
+        assert_approx_eq(scalar_by_key(res, "X1: Pooled mean"), 3.5, 1e-12, 1e-12, &format!("{tag} X1 mean"));
+        assert_approx_eq(scalar_by_key(res, "X1: FMI"), 0.0, 1e-12, 1e-12, &format!("{tag} X1 FMI"));
+        assert_eq!(res.observation_accounting.as_ref().unwrap().analyzed, r_none.observation_accounting.as_ref().unwrap().analyzed);
+        assert!(
+            res.checklist.iter().any(|c| c.assumption == "Excluded observations in multiple imputation"
+                && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("1 fully excluded"))),
+            "{tag} missing exclusion policy checklist"
+        );
+    }
 }

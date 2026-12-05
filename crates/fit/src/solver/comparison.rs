@@ -21,7 +21,10 @@ use crate::solver::fit::fit_nonlinear;
 use crate::solver::identifiability::is_fit_well_defined;
 use crate::solver::inference::{compare_poisson_aicc, information_criteria_from_poisson_ll};
 use crate::solver::results::{InferenceAvailability, ModelComparisonOutcome, ModelComparisonResult, NonlinearFitResult, SolverConfig};
-use crate::types::{DataPoint, DatasetSeries, EquationCategory, HookContext, collapse_datasets_to_row_means, filter_datasets_by_range};
+use crate::types::{
+    DataPoint, DatasetSeries, EquationCategory, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n,
+    filter_datasets_by_range,
+};
 
 pub(in crate::solver) fn comparison_test_label(spec: &ModelComparisonSpec) -> &'static str {
     match spec {
@@ -304,7 +307,11 @@ pub struct SynchronizedComparisonRequest<'a> {
 fn remove_union_outliers(datasets: &[DatasetSeries], config: &SolverConfig, union: &BTreeSet<usize>) -> Result<Vec<DatasetSeries>, FitError> {
     let mut cleaned = datasets.to_vec();
     if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
-        collapse_datasets_to_row_means(&mut cleaned);
+        if config.method == FitMethod::PoissonDeviance {
+            collapse_datasets_to_row_means_preserving_n(&mut cleaned);
+        } else {
+            collapse_datasets_to_row_means(&mut cleaned);
+        }
     }
     if config.x_range_filter.is_some() || config.y_range_filter.is_some() {
         filter_datasets_by_range(&mut cleaned, config.x_range_filter, config.y_range_filter);
@@ -1055,7 +1062,11 @@ pub fn compare_vs_horizontal_line(
     } else if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly || config.x_range_filter.is_some() || config.y_range_filter.is_some() {
         let mut copy = datasets.to_vec();
         if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
-            collapse_datasets_to_row_means(&mut copy);
+            if config.method == FitMethod::PoissonDeviance {
+                collapse_datasets_to_row_means_preserving_n(&mut copy);
+            } else {
+                collapse_datasets_to_row_means(&mut copy);
+            }
         }
         if config.x_range_filter.is_some() || config.y_range_filter.is_some() {
             filter_datasets_by_range(&mut copy, config.x_range_filter, config.y_range_filter);

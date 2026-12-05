@@ -18,9 +18,9 @@ use crate::solver::fit::{finalize_fit_uncertainty, solve_lm_by_method};
 use crate::solver::identifiability;
 use crate::solver::identifiability::Assessment;
 use crate::solver::inference::{
-    ResidualDiagnosticsBundle, compute_adj_r_squared, compute_poisson_gof, compute_r_squared, compute_residual_diagnostics, compute_rmse,
-    compute_studentized_residuals, compute_weighted_gof, information_criteria_from_poisson_ll, poisson_information_criteria,
-    poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum, rout_detect_outliers_mb2006,
+    ResidualDiagnosticsBundle, compute_adj_r_squared, compute_adj_r_squared_with_df, compute_poisson_gof, compute_r_squared,
+    compute_residual_diagnostics, compute_rmse, compute_studentized_residuals, compute_weighted_gof, information_criteria_from_poisson_ll,
+    poisson_information_criteria, poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum, rout_detect_outliers_mb2006,
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
@@ -40,30 +40,38 @@ pub(in crate::solver) fn fit_single_or_shared(
 ) -> Result<NonlinearFitResult, FitError> {
     let k_free = layout.k_free();
     let use_rep_moments = uses_replicate_summary_moments(config);
-    let init_u: Vec<f64> = layout.u_init();
-    let (mut lm_out, rout_result, n_outliers_excluded) = solve_lm_by_method(model, &layout, &mut obs, &init_u, config)?;
-    let rel_bound_hits = layout.relational_bound_hits(&lm_out.theta);
-    if layout.has_relational {
-        let theta_orig = layout.u_to_theta(&lm_out.theta);
-        lm_out.j_mat = layout.jacobian_u_to_orig(&lm_out.j_mat, &theta_orig);
+    let centered = crate::solver::poly::prepare_centered_solve(model, &layout, &obs, datasets);
+    let active_model: &dyn ParametricModel = centered.as_ref().map_or(model, |c| &c.ctx.model);
+    let active_layout: &ParameterLayout = centered.as_ref().map_or(&layout, |c| &c.c_layout);
+    let init_u: Vec<f64> = active_layout.u_init();
+    let (mut lm_out, rout_result, n_outliers_excluded) = solve_lm_by_method(active_model, active_layout, &mut obs, &init_u, config)?;
+    let rel_bound_hits = active_layout.relational_bound_hits(&lm_out.theta);
+    if active_layout.has_relational {
+        let theta_orig = active_layout.u_to_theta(&lm_out.theta);
+        lm_out.j_mat = active_layout.jacobian_u_to_orig(&lm_out.j_mat, &theta_orig);
         lm_out.theta = theta_orig;
     }
 
-    let ss_within_total = if use_rep_moments { obs_ss_within(&obs) } else { 0.0 };
+    let ss_within_total = if use_rep_moments && config.method != FitMethod::PoissonDeviance { obs_ss_within(&obs) } else { 0.0 };
     lm_out.weighted_ss += ss_within_total;
     let n_obs = obs_replicate_count(&obs);
     let df = n_obs.saturating_sub(k_free);
 
     let is_robust = config.method == FitMethod::RobustCauchy;
     let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
-    let unc = finalize_fit_uncertainty(model, &layout, &obs, &mut lm_out, df, ss_within_total, config)?;
+    let unc = finalize_fit_uncertainty(active_model, active_layout, &obs, &mut lm_out, df, ss_within_total, config)?;
+    let mapped_raw = centered.as_ref().map(|c| c.ctx.transform_to_raw(&lm_out, &unc, df, config));
     let report_all = config.identifiability_mode == Some(IdentifiabilityMode::ReportAll);
+    let (sum_theta, sum_cov, sum_hougaard, sum_profile_cis) = match &mapped_raw {
+        Some(raw) => (raw.theta.as_slice(), &raw.cov, raw.hougaard.as_slice(), raw.profile_cis.as_slice()),
+        None => (lm_out.theta.as_slice(), &unc.cov, unc.hougaard.as_slice(), unc.profile_cis.as_slice()),
+    };
     let parameters = build_fitted_parameter_summaries(
         &layout,
-        &lm_out.theta,
-        &unc.cov,
-        &unc.hougaard,
-        &unc.profile_cis,
+        sum_theta,
+        sum_cov,
+        sum_hougaard,
+        sum_profile_cis,
         &unc.identifiability.unstable,
         &rel_bound_hits,
         inference_availability,
@@ -108,31 +116,35 @@ pub(in crate::solver) fn fit_single_or_shared(
     } else {
         compute_information_criteria(lm_out.weighted_ss, n_obs, k_free).ok()
     };
-    let cov = unc.cov;
-
     let all_stud = if is_robust {
         Vec::new()
     } else {
-        compute_studentized_residuals(&lm_out.j_mat, &lm_out.weighted_res, unc.cov_unscaled.as_ref(), unc.sigma_w, cov.ambiguous)
+        compute_studentized_residuals(&lm_out.j_mat, &lm_out.weighted_res, unc.cov_unscaled.as_ref(), unc.sigma_w, unc.cov.ambiguous)
     };
-    let assembled = assemble_dataset_results(
-        model,
-        &layout,
+    let mut assembled = assemble_dataset_results(
+        active_model,
+        active_layout,
         datasets,
         &obs,
         &lm_out,
         &all_stud,
         &DatasetAssemblyConfig {
             cov_unscaled: if df > 0 { unc.cov_unscaled.as_ref() } else { None },
-            cov: &cov,
+            cov: &unc.cov,
             parameters: &parameters,
             sigma_w: unc.sigma_w,
             t_crit: unc.t_crit,
             rsd,
-            ambiguous: cov.ambiguous || unc.identifiability.fit.is_ambiguous(),
+            ambiguous: unc.cov.ambiguous || unc.identifiability.fit.is_ambiguous(),
             solver: config,
         },
     )?;
+    let cov = mapped_raw.map_or(unc.cov, |raw| {
+        if let Some(ds0) = assembled.ds_results.first_mut() {
+            ds0.params = raw.theta;
+        }
+        raw.cov
+    });
 
     let raw_residuals_all: Vec<f64> = obs.iter().zip(lm_out.y_hat.iter()).map(|(o, yh)| o.point.y - yh).collect();
     let rsdr = if is_robust {
@@ -170,7 +182,7 @@ pub(in crate::solver) fn fit_single_or_shared(
     } else {
         for (ds_local_idx, ds_res) in ds_results.iter_mut().enumerate() {
             ds_res.identifiability = unc.identifiability.fit.clone();
-            ds_res.adj_r_squared = compute_adj_r_squared(ds_res.r_squared, ds_res.n_obs, ds_res.df);
+            ds_res.adj_r_squared = compute_adj_r_squared_with_df(ds_res.r_squared, ds_res.n_obs, ds_res.effective_df_or());
             ds_res.rmse = compute_rmse(ds_res.ss_residual, ds_res.n_obs);
             if is_poisson {
                 let mut ds_obs_sub = Vec::new();
@@ -273,22 +285,25 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     if n_d < min_d {
         return Err(FitError::InsufficientData { required: min_d, actual: n_d });
     }
-    let init_u: Vec<f64> = seed_override.map_or_else(|| ds_layout.u_init(), |s| ds_layout.theta_to_u(s));
+    let centered = if seed_override.is_none() { crate::solver::poly::prepare_centered_solve(model, &ds_layout, &ds_obs, ds_slice) } else { None };
+    let active_model: &dyn ParametricModel = centered.as_ref().map_or(model, |c| &c.ctx.model);
+    let active_layout: &ParameterLayout = centered.as_ref().map_or(&ds_layout, |c| &c.c_layout);
+    let init_u: Vec<f64> = seed_override.map_or_else(|| active_layout.u_init(), |s| active_layout.theta_to_u(s));
 
     let mut lm_out = match config.method {
         FitMethod::LeastSquares | FitMethod::RoutOutlierElimination { .. } => {
             if config.uses_predicted_y_weighting() {
-                fit_predicted_y_irls(model, &ds_layout, &mut ds_obs, &init_u, config)?
+                fit_predicted_y_irls(active_model, active_layout, &mut ds_obs, &init_u, config)?
             } else {
-                solve_with_warm_start(model, &ds_layout, &ds_obs, &init_u, config)?
+                solve_with_warm_start(active_model, active_layout, &ds_obs, &init_u, config)?
             }
         }
-        FitMethod::PoissonDeviance => fit_poisson_irls(model, &ds_layout, &ds_obs, &init_u, config)?,
+        FitMethod::PoissonDeviance => fit_poisson_irls(active_model, active_layout, &ds_obs, &init_u, config)?,
         FitMethod::RobustCauchy => {
             if config.uses_predicted_y_weighting() {
-                fit_cauchy_predicted_y_irls(model, &ds_layout, &mut ds_obs, &init_u, config)?
+                fit_cauchy_predicted_y_irls(active_model, active_layout, &mut ds_obs, &init_u, config)?
             } else {
-                fit_cauchy_irls(model, &ds_layout, &ds_obs, &init_u, config)?
+                fit_cauchy_irls(active_model, active_layout, &ds_obs, &init_u, config)?
             }
         }
     };
@@ -300,27 +315,31 @@ pub(in crate::solver) fn solve_single_dataset_unit(
         lm_out.status = FitStatus::ImpossibleWeights;
         failure_reason = Some("Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned());
     }
-    let rel_bound_hits = ds_layout.relational_bound_hits(&lm_out.theta);
-    if ds_layout.has_relational {
-        let theta_orig = ds_layout.u_to_theta(&lm_out.theta);
-        lm_out.j_mat = ds_layout.jacobian_u_to_orig(&lm_out.j_mat, &theta_orig);
+    let rel_bound_hits = active_layout.relational_bound_hits(&lm_out.theta);
+    if active_layout.has_relational {
+        let theta_orig = active_layout.u_to_theta(&lm_out.theta);
+        lm_out.j_mat = active_layout.jacobian_u_to_orig(&lm_out.j_mat, &theta_orig);
         lm_out.theta = theta_orig;
     }
 
-    let ss_within_d = if use_rep_moments { obs_ss_within(&ds_obs) } else { 0.0 };
+    let ss_within_d = if use_rep_moments && config.method != FitMethod::PoissonDeviance { obs_ss_within(&ds_obs) } else { 0.0 };
     lm_out.weighted_ss += ss_within_d;
     let df_d = n_d.saturating_sub(p_d);
-    let unc = finalize_fit_uncertainty(model, &ds_layout, &ds_obs, &mut lm_out, df_d, ss_within_d, config)?;
-    let cov = unc.cov;
+    let unc = finalize_fit_uncertainty(active_model, active_layout, &ds_obs, &mut lm_out, df_d, ss_within_d, config)?;
+    let mapped_raw = centered.as_ref().map(|c| c.ctx.transform_to_raw(&lm_out, &unc, df_d, config));
     let is_robust = config.method == FitMethod::RobustCauchy;
     let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
     let report_all = config.identifiability_mode == Some(IdentifiabilityMode::ReportAll);
+    let (sub_theta, sub_cov, sub_hougaard, sub_profile_cis) = match &mapped_raw {
+        Some(raw) => (raw.theta.as_slice(), &raw.cov, raw.hougaard.as_slice(), raw.profile_cis.as_slice()),
+        None => (lm_out.theta.as_slice(), &unc.cov, unc.hougaard.as_slice(), unc.profile_cis.as_slice()),
+    };
     let sub_parameters = build_fitted_parameter_summaries(
         &ds_layout,
-        &lm_out.theta,
-        &cov,
-        &unc.hougaard,
-        &unc.profile_cis,
+        sub_theta,
+        sub_cov,
+        sub_hougaard,
+        sub_profile_cis,
         &unc.identifiability.unstable,
         &rel_bound_hits,
         inference_availability,
@@ -337,29 +356,36 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     let stud_d = if is_robust || !lm_out.status.is_converged_or_ambiguous() {
         Vec::new()
     } else {
-        compute_studentized_residuals(&lm_out.j_mat, &lm_out.weighted_res, unc.cov_unscaled.as_ref(), unc.sigma_w, cov.ambiguous)
+        compute_studentized_residuals(&lm_out.j_mat, &lm_out.weighted_res, unc.cov_unscaled.as_ref(), unc.sigma_w, unc.cov.ambiguous)
     };
 
     let assembled = assemble_dataset_results(
-        model,
-        &ds_layout,
+        active_model,
+        active_layout,
         ds_slice,
         &ds_obs,
         &lm_out,
         &stud_d,
         &DatasetAssemblyConfig {
             cov_unscaled: if df_d > 0 { unc.cov_unscaled.as_ref() } else { None },
-            cov: &cov,
+            cov: &unc.cov,
             parameters: &sub_parameters,
             sigma_w: unc.sigma_w,
             t_crit: unc.t_crit,
             rsd: rsd_d,
-            ambiguous: cov.ambiguous || unc.identifiability.fit.is_ambiguous(),
+            ambiguous: unc.cov.ambiguous || unc.identifiability.fit.is_ambiguous(),
             solver: config,
         },
     )?;
 
     let mut ds_result = assembled.ds_results.into_iter().next().ok_or(FitError::EmptyInput)?;
+    let (cov, out_theta, out_hougaard, out_profile_cis) = match mapped_raw {
+        Some(raw) => {
+            ds_result.params.clone_from(&raw.theta);
+            (raw.cov, raw.theta, raw.hougaard, raw.profile_cis)
+        }
+        None => (unc.cov, lm_out.theta, unc.hougaard, unc.profile_cis),
+    };
     let converged_or_ambig = lm_out.status.is_converged_or_ambiguous();
     let derived = if converged_or_ambig { assembled.derived_scalars.into_iter().next().unwrap_or_default() } else { Vec::new() };
     let is_poisson = config.method == FitMethod::PoissonDeviance;
@@ -414,14 +440,14 @@ pub(in crate::solver) fn solve_single_dataset_unit(
 
     Ok(SingleDatasetOutcome {
         layout: ds_layout,
-        theta: lm_out.theta,
+        theta: out_theta,
         rel_bound_hits,
         status: lm_out.status,
         iterations: lm_out.iterations,
         weighted_ss: lm_out.weighted_ss,
         cov,
-        hougaard: unc.hougaard,
-        profile_cis: unc.profile_cis,
+        hougaard: out_hougaard,
+        profile_cis: out_profile_cis,
         identifiability: unc.identifiability,
         ds_result,
         derived_scalars: derived,
@@ -571,6 +597,8 @@ fn synthesize_failed_dataset_outcome(
         n_obs,
         k_free: p_d,
         df: 0,
+        effective_k_free: None,
+        effective_df: None,
         weighted_ss: f64::NAN,
         aic_c: None,
         bic: None,

@@ -12,7 +12,7 @@ This reference covers local trust boundaries, build attestations, licensing, and
 
 CurveBook's binaries (`curvebook`, `curvebook-cli`) and core libraries contain no network clients, crash reporters, analytics, or background update checks.
 
-- **Offline enforcement:** An automated repository check (`cargo xtask telemetry`) verifies that the source code and dependencies contain no telemetry, no HTTP client crates, and no outbound network calls.
+- **Offline enforcement:** An automated repository check verifies that the source code and dependencies contain no telemetry, no HTTP client crates, and no outbound network calls.
 - **Static documentation site:** The manual is static HTML and CSS, served with a strict Content-Security-Policy (`default-src 'none'`) and `Referrer-Policy: no-referrer`. It has no scripts, cookies, or third-party web fonts. Its one form is the search box, which sends your search words to `search.curvebook.org` only when you search ([Privacy Policy](../privacy.html)).
 - **Manual updates:** Shipped binaries never connect to the internet, so you install updates manually from verified release downloads ([Get started and installation](get-started.md#updating)).
 
@@ -30,7 +30,7 @@ CurveBook's binaries (`curvebook`, `curvebook-cli`) and core libraries contain n
 
 When you enable the control socket with `--control <port>` (or `CURVEBOOK_CONTROL_PORT`, with a port from `1` to `65535`):
 
-- CurveBook binds only to `127.0.0.1:<port>` (loopback), never to `0.0.0.0` or an external interface.
+- CurveBook binds only to IPv4 loopback (`127.0.0.1:<port>`), never to `0.0.0.0` or an external network interface.
 - Every request needs a bearer token, which CurveBook checks in constant time. Set the token in `CURVEBOOK_CONTROL_TOKEN` rather than passing `--control-token` on the command line. Tokens given on the command line appear in process listings, and CurveBook warns when you use one.
 
 ---
@@ -51,64 +51,13 @@ gh attestation verify <downloaded-file> \
 
 ---
 
-## Verifying downloads step by step {#verify-download-steps}
+### Download verification and what a passing check means {#verification-meaning}
 
-These steps check that an installer from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) is complete and was built by CurveBook's own release workflow. For a plain-language overview, see [Install CurveBook](get-started.md#verifying-downloads).
+Step-by-step commands to check `SHA256SUMS.txt` and `gh attestation verify` against downloaded packages live in [Verifying downloads step by step](troubleshooting.md#verify-download-steps). A passing check establishes three distinct guarantees:
 
-Download your installer and `SHA256SUMS.txt` from the same release into one folder. There are two checks:
-
-- **Checksums** confirm that your file was not corrupted during download.
-- **Build provenance** confirms that GitHub Actions built `SHA256SUMS.txt` and each package from CurveBook's repository. This check needs the [GitHub CLI](https://cli.github.com/), signed in with `gh auth login`.
-
-1. **Verify the build provenance of `SHA256SUMS.txt`:**
-
-```sh
-gh attestation verify SHA256SUMS.txt \
-  --repo HauserGroup/curvebook \
-  --signer-workflow HauserGroup/curvebook/.github/workflows/release.yml
-```
-
-   For a tagged release, also pin the tag by adding `--source-ref refs/tags/v<version>`. Always keep `--signer-workflow` in the command.
-
-2. **Check your file's SHA-256 hash against `SHA256SUMS.txt`:**
-
-   - **macOS** (prints **OK** next to the matching file):
-
-     ```sh
-     shasum -a 256 --check --ignore-missing SHA256SUMS.txt
-     ```
-
-   - **Linux** (prints **OK** next to the matching file):
-
-     ```sh
-     sha256sum --check --ignore-missing SHA256SUMS.txt
-     ```
-
-   - **FreeBSD** (finishes without error on a match and reports any mismatch):
-
-     ```sh
-     f=curvebook-<version>-freebsd-x86_64.tar.gz
-     sha256 -c "$(awk -v f="$f" '$2 == f { print $1 }' SHA256SUMS.txt)" "$f"
-     ```
-
-   - **Windows PowerShell** (prints **True** on a match; change the filename for ARM64 if needed):
-
-     ```powershell
-     $f = "curvebook-<version>-windows-x64.msi"
-     $expected = (Select-String -Path SHA256SUMS.txt -SimpleMatch "  $f").Line.Split(" ")[0]
-     (Get-FileHash $f -Algorithm SHA256).Hash -eq $expected.ToUpper()
-     ```
-
-You can also run `gh attestation verify` directly on any downloaded installer. For CycloneDX SBOM attestation commands and other release security details, see [Privacy and Security](#pages-and-releases).
-
-> [!NOTE]
-> Linux AppImages and FreeBSD archives use public Sigstore build attestations, not separate GPG or Minisign signature files.
-
-### What a passing check means {#verification-meaning}
-
-- Your file's hash matches an attestation signed by CurveBook's release workflow.
-- The attestation records the exact commit and tag that the release was built from.
-- Build provenance is not the same as operating-system code signing. Beta macOS installers are signed and notarized, but Beta Windows installers are not signed.
+- Your file's SHA-256 hash matches an attestation signed by CurveBook's release workflow, confirming the download was not corrupted or altered in transit.
+- The attestation records the exact commit and tag that the release was built from (Linux AppImages and FreeBSD archives use Sigstore build provenance attestations rather than separate GPG or Minisign signatures).
+- Build provenance is separate from operating-system code signing: Beta macOS installers are Developer ID signed and notarized, whereas Beta Windows `.msi` installers remain unsigned.
 
 ### If a check fails {#verification-fails}
 
@@ -119,7 +68,7 @@ You can also run `gh attestation verify` directly on any downloaded installer. F
 ## Licensing, dependencies, and attributions {#licensing}
 
 - **Dual licence:** CurveBook source code is dual-licensed under `MIT OR Apache-2.0` ([Cargo.toml](../../Cargo.toml), [NOTICE](../../NOTICE)).
-- **Permissive dependency allowlist:** CI checks (`cargo deny check` and `cargo xtask licenses`) allow only dependencies with permissive SPDX licences (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, `CC0-1.0`). Copyleft dependencies (`GPL-*`, `AGPL-*`, `LGPL-*`) are forbidden (see the [Licence and Attribution Policy](../licences.md)).
+- **Permissive dependency allowlist:** Automated dependency checks allow only dependencies with permissive SPDX licences (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, `CC0-1.0`). Copyleft dependencies (`GPL-*`, `AGPL-*`, `LGPL-*`) are forbidden (see the [Licence and Attribution Policy](../licences.md)).
 - **Release notices and fonts:** Releases include `THIRD-PARTY-LICENSES.html`, [`ATTRIBUTION.md`](../../ATTRIBUTION.md), and [`NOTICE`](../../NOTICE). CurveBook does not bundle any binary font files. Custom builds that use `CURVEBOOK_FONTS_DIR` read only fonts that the user supplies.
 
 ---
@@ -128,7 +77,7 @@ You can also run `gh attestation verify` directly on any downloaded installer. F
 
 CurveBook is an original, clean-room scientific software suite. Its statistical methods, nonlinear least-squares solvers, probability distributions, vector graphics renderers, container parsers, and UI components are written independently in Rust, based on peer-reviewed literature.
 
-Citations appear throughout the numerical modules, the [Analysis Kinds Registry](registry/tables.html#analysis-kinds), and the [Parametric Equations Registry](registry/equations.html). Results are validated against NIST StRD and open-source reference oracles. Automated checks (`cargo xtask brands`, `cargo xtask cleanroom`, `cargo xtask citations`) enforce the clean-room boundaries continuously. Code that reads and writes `.pzfx files` and `.prism files` is kept at the file-format import and export boundary.
+Citations appear throughout the numerical modules, the [Analysis Kinds Registry](registry/tables.html#analysis-kinds), and the [Parametric Equations Registry](registry/equations.html). Results are validated against NIST StRD and open-source reference oracles. Automated repository checks continuously enforce the clean-room, trademark, and citation rules. Code that reads and writes `.pzfx files` and `.prism files` is kept at the file-format import and export boundary.
 
 ---
 

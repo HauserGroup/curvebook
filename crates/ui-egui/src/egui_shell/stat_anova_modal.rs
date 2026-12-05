@@ -478,28 +478,22 @@ fn sync_modal_state_from_app(
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         if is_create_mode && let Some(saved) = &state.saved_default_spec {
-            let mut applied = saved.clone();
-            applied.id = spec.id.clone();
-            applied.source_sheet_id = spec.source_sheet_id.clone();
-            applied.selected_data_sets.clone_from(&spec.selected_data_sets);
-            applied.custom_title.clone_from(&spec.custom_title);
+            let applied = super::stats_modals::apply_saved_default_to_create_spec(app.document(), spec, saved);
             if applied != *spec {
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied) });
             }
             state.method_saved_as_default = true;
         } else {
-            state.method_saved_as_default = state.saved_default_spec.as_ref().is_some_and(|saved| {
-                saved.kind == spec.kind && saved.confidence_level == spec.confidence_level && saved.p_value_format == spec.p_value_format
-            });
+            state.method_saved_as_default =
+                state.saved_default_spec.as_ref().is_some_and(|saved| super::stats_modals::saved_default_matches_spec(app.document(), spec, saved));
         }
         if let Some(tab) = AnovaModalTab::from_slug(&ep.active_tab) {
             state.active_tab =
                 if !ep.paired_or_matched && tab == AnovaModalTab::AssumptionsAndTest { AnovaModalTab::ExperimentalDesign } else { tab };
         }
     } else {
-        state.method_saved_as_default = state.saved_default_spec.as_ref().is_some_and(|saved| {
-            saved.kind == spec.kind && saved.confidence_level == spec.confidence_level && saved.p_value_format == spec.p_value_format
-        });
+        state.method_saved_as_default =
+            state.saved_default_spec.as_ref().is_some_and(|saved| super::stats_modals::saved_default_matches_spec(app.document(), spec, saved));
     }
 
     let prev_ep_tab: Option<String> = ctx.data(|d| d.get_temp(key_last_ep_tab));
