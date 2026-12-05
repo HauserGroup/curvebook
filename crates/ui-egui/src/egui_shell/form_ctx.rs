@@ -5,14 +5,17 @@
 //! `FrameInspectEntryInput` boilerplate across nested layouts.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec};
 use curvebook_math::SafeClamp;
-use egui::{CornerRadius, FontId, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{CornerRadius, FontId, Id, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
 use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, TooltipMode};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use crate::grid_view::parse_localized_number_input;
+use crate::i18n::LocalePreset;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
@@ -122,6 +125,43 @@ impl<'a, T> CheckItem<'a, T> {
         self.tooltip = Some(tooltip);
         self
     }
+}
+
+/// Declarative validation bounds for [`FormCtx::f64_input`] and [`FormCtx::u32_input`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code)]
+pub(super) enum NumericBounds {
+    AnyFinite,
+    StrictlyPositive,
+    Inclusive { min: f64, max: f64 },
+}
+
+#[allow(dead_code)]
+impl NumericBounds {
+    /// Return `true` when `value` is finite and satisfies this bound.
+    #[must_use]
+    pub fn contains_f64(self, value: f64) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        match self {
+            Self::AnyFinite => true,
+            Self::StrictlyPositive => value > 0.0,
+            Self::Inclusive { min, max } => value >= min && value <= max,
+        }
+    }
+}
+
+/// Declarative configuration for a localized, self-recording numeric modal field.
+#[allow(dead_code)]
+pub(super) struct NumericFieldSpec<'a> {
+    pub widget_id: &'a str,
+    pub error_key: &'a str,
+    pub draft_id: Id,
+    pub label: &'a str,
+    pub width_pt: f32,
+    pub bounds: NumericBounds,
+    pub invalid_message: Cow<'a, str>,
 }
 
 /// Declarative configuration for [`FormCtx::stepper_row`].
@@ -701,6 +741,89 @@ impl<'a> FormCtx<'a> {
         });
         delta
     }
+
+    /// Render a labeled, localized `f64` text input with temp-draft persistence, bounds validation,
+    /// `numeric_field_errors` management, and `FrameInspectMeta` recording.
+    ///
+    /// Returns `Some(parsed)` when the user edited the field to a valid finite value within `spec.bounds`.
+    pub fn f64_input(
+        &mut self,
+        spec: NumericFieldSpec<'_>,
+        current_value: f64,
+        locale_preset: &LocalePreset,
+        numeric_field_errors: &mut BTreeMap<String, String>,
+    ) -> Option<f64> {
+        let mut draft: String = self.ui.ctx().data(|d| d.get_temp(spec.draft_id)).unwrap_or_else(|| format!("{current_value}"));
+        self.ui.label(spec.label);
+        let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
+            ui.add_sized(Vec2::new(spec.width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(spec.draft_id))
+        });
+        self.record_visible(&resp, spec.widget_id, "textbox", spec.label, None, Some(json!(draft)), true, None);
+        let mut accepted = None;
+        if resp.changed() {
+            self.ui.ctx().data_mut(|d| d.insert_temp(spec.draft_id, draft.clone()));
+            if let Some(parsed) = parse_localized_number_input(&draft, locale_preset).filter(|&v| spec.bounds.contains_f64(v)) {
+                numeric_field_errors.remove(spec.error_key);
+                accepted = Some(parsed);
+            } else {
+                numeric_field_errors.insert(String::from(spec.error_key), spec.invalid_message.into_owned());
+            }
+        } else if !resp.has_focus() && !numeric_field_errors.contains_key(spec.error_key) {
+            let canonical = format!("{current_value}");
+            if draft != canonical {
+                self.ui.ctx().data_mut(|d| d.insert_temp(spec.draft_id, canonical));
+            }
+        }
+        accepted
+    }
+
+    /// Render a labeled `u32` integer text input bounded to `min..=max` with temp-draft persistence,
+    /// `numeric_field_errors` management, and `FrameInspectMeta` recording.
+    #[allow(clippy::too_many_arguments)]
+    pub fn u32_input(
+        &mut self,
+        widget_id: &str,
+        error_key: &str,
+        draft_id: Id,
+        label: &str,
+        width_pt: f32,
+        current_value: u32,
+        min: u32,
+        max: u32,
+        invalid_message: &str,
+        numeric_field_errors: &mut BTreeMap<String, String>,
+    ) -> Option<u32> {
+        let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| format!("{current_value}"));
+        self.ui.label(label);
+        let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
+            ui.add_sized(Vec2::new(width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
+        });
+        self.record_visible(&resp, widget_id, "textbox", label, None, Some(json!(draft)), true, None);
+        let mut accepted = None;
+        if resp.changed() {
+            self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+            if let Ok(parsed) = draft.trim().parse::<u32>()
+                && (min..=max).contains(&parsed)
+            {
+                numeric_field_errors.remove(error_key);
+                accepted = Some(parsed);
+            } else {
+                numeric_field_errors.insert(String::from(error_key), String::from(invalid_message));
+            }
+        } else if !resp.has_focus() && !numeric_field_errors.contains_key(error_key) {
+            let canonical = format!("{current_value}");
+            if draft != canonical {
+                self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, canonical));
+            }
+        }
+        accepted
+    }
+
+    /// Render an inline validation alert label and record it with `"alert"` metadata.
+    pub fn inline_field_error(&mut self, widget_id: &str, message: &str) {
+        let resp = self.ui.add(egui::Label::new(egui::RichText::new(message).small().color(self.tokens.error)).wrap().selectable(true));
+        self.record_visible(&resp, widget_id, "alert", message, None, None, true, None);
+    }
 }
 
 /// Private configuration for [`render_modal_choice_row`].
@@ -773,4 +896,27 @@ fn render_modal_seg_btn_inner(
         },
     );
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NumericBounds;
+
+    #[test]
+    fn numeric_bounds_reject_non_finite_and_out_of_range_values() {
+        assert!(NumericBounds::AnyFinite.contains_f64(0.0));
+        assert!(NumericBounds::AnyFinite.contains_f64(-42.5));
+        assert!(!NumericBounds::AnyFinite.contains_f64(f64::NAN));
+        assert!(!NumericBounds::AnyFinite.contains_f64(f64::INFINITY));
+
+        assert!(NumericBounds::StrictlyPositive.contains_f64(1e-12));
+        assert!(!NumericBounds::StrictlyPositive.contains_f64(0.0));
+        assert!(!NumericBounds::StrictlyPositive.contains_f64(-1.0));
+
+        let range = NumericBounds::Inclusive { min: 1.0, max: 10.0 };
+        assert!(range.contains_f64(1.0));
+        assert!(range.contains_f64(10.0));
+        assert!(!range.contains_f64(0.999));
+        assert!(!range.contains_f64(10.001));
+    }
 }

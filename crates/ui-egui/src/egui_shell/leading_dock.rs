@@ -2655,14 +2655,13 @@ fn render_leading_dock_splitter(
                     } else {
                         metrics.center_stage_min_w
                     };
-                    let max_for_center = (vw
+                    let max_for_center = vw
                         - ctx_in.layout.trailing_dock_w_pt
                         - ctx_in.layout.leading_splitter_w_pt
                         - ctx_in.layout.trailing_splitter_w_pt
-                        - target_center_min)
-                        .max(metrics.navigator_min_w);
-                    let new_w =
-                        (ctx_in.layout.leading_dock_w_pt + dx).clamp_or_lo(metrics.navigator_min_w, metrics.navigator_max_w.min(max_for_center));
+                        - target_center_min;
+                    let new_w = crate::egui_shell::layout::pane_spec(crate::egui_shell::layout::SidePaneId::Navigator)
+                        .clamp_width_with_cap(ctx_in.layout.leading_dock_w_pt + dx, max_for_center);
                     intents.push(UiIntent::SyncLeadingWidth { width_pt: new_w });
                 }
             }

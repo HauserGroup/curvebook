@@ -1061,3 +1061,35 @@ fn sync_window_title_updates_viewport_title_when_dirty_toggles() -> Result<(), S
     );
     Ok(())
 }
+
+#[test]
+fn step_logic_runs_once_per_frame_and_independently_of_ui_pass() -> Result<(), String> {
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: true,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
+    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    let device_lost = std::sync::Arc::new(curvebook_platform::sync::Mutex::new(Some(String::from("GPU device lost test"))));
+    let mut app = CurveBookNativeApp::new(rt, win_id, None).with_device_lost_slot(std::sync::Arc::clone(&device_lost), false);
+    let ctx = egui::Context::default();
+    install_desktop_font_definitions(&ctx, None);
+
+    // Calling step_logic without ui() drains device-lost state and advances frame_seq once.
+    app.step_logic(&ctx);
+    assert_eq!(app.frame_seq, 1);
+    assert!(app.status_banner.as_deref().is_some_and(|s| s.contains("GPU device lost test")));
+
+    // Following step_logic with step_ui in the same frame must not double-increment frame_seq.
+    let mut out = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 640.0))), ..Default::default() },
+        |ui| app.step_ui(ui),
+    );
+    out.textures_delta.clear();
+    assert_eq!(app.frame_seq, 1, "step_ui must not re-run step_logic in the same frame");
+    Ok(())
+}

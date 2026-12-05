@@ -4,7 +4,7 @@ use curvebook_doc::{CellCoord, ErrorCode, SheetId};
 use curvebook_engine::EngineError;
 use curvebook_math::SafeClamp;
 
-use super::super::layout::LayoutMetrics;
+use super::super::layout::{SidePaneId, pane_spec};
 use super::super::{import_wizard, power_studio};
 use super::{UiIntent, UiIntentOutcome};
 use crate::UiApp;
@@ -407,11 +407,11 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.nav.welcome.open = open;
         }
         UiIntent::SyncLeadingWidth { width_pt } => {
-            let clamped = width_pt.clamp_or_lo(LayoutMetrics::CANONICAL.navigator_min_w, LayoutMetrics::CANONICAL.navigator_max_w);
+            let clamped = pane_spec(SidePaneId::Navigator).clamp_width(width_pt);
             app.egui_views.leading_width_pt = Some(clamped);
         }
         UiIntent::SyncTrailingWidth { width_pt } => {
-            let clamped = width_pt.clamp_or_lo(LayoutMetrics::CANONICAL.inspector_min_w, LayoutMetrics::CANONICAL.inspector_max_w);
+            let clamped = pane_spec(SidePaneId::Inspector).clamp_width(width_pt);
             app.egui_views.trailing_width_pt = Some(clamped);
         }
         UiIntent::ToggleLeadingCollapsedRail => {

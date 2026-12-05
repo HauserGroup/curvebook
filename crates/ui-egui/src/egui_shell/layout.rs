@@ -4,10 +4,112 @@
 use curvebook_math::SafeClamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    DEFAULT_INSPECTOR_WIDTH_PT, DEFAULT_NAVIGATOR_WIDTH_PT, MAX_INSPECTOR_WIDTH_PT, MAX_NAVIGATOR_WIDTH_PT, MIN_INSPECTOR_WIDTH_PT,
-    MIN_NAVIGATOR_WIDTH_PT,
-};
+/// Canonical identifier for a dockable workspace side pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SidePaneId {
+    Navigator,
+    Family,
+    Inspector,
+}
+
+/// Logical edge where a workspace side pane docks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PaneEdge {
+    Leading,
+    LeadingNested,
+    Trailing,
+}
+
+/// Declarative geometry, collapse, and persistence specification for one workspace side pane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SidePaneSpec {
+    pub id: SidePaneId,
+    pub edge: PaneEdge,
+    pub default_w_pt: f32,
+    pub min_w_pt: f32,
+    pub max_w_pt: f32,
+    pub collapse_breakpoint_w_pt: Option<f32>,
+    pub closable: bool,
+    pub collapsible_to_rail: bool,
+    pub default_open: bool,
+    pub default_collapsed_rail: bool,
+}
+
+/// Single source of truth for workspace side-pane geometry, collapse breakpoints, and defaults.
+pub const SIDE_PANES: &[SidePaneSpec] = &[
+    SidePaneSpec {
+        id: SidePaneId::Navigator,
+        edge: PaneEdge::Leading,
+        default_w_pt: 240.0,
+        min_w_pt: 180.0,
+        max_w_pt: 380.0,
+        collapse_breakpoint_w_pt: Some(760.0),
+        closable: true,
+        collapsible_to_rail: true,
+        default_open: true,
+        default_collapsed_rail: false,
+    },
+    SidePaneSpec {
+        id: SidePaneId::Family,
+        edge: PaneEdge::LeadingNested,
+        default_w_pt: 0.0,
+        min_w_pt: 0.0,
+        max_w_pt: 0.0,
+        collapse_breakpoint_w_pt: None,
+        closable: true,
+        collapsible_to_rail: false,
+        default_open: false,
+        default_collapsed_rail: false,
+    },
+    SidePaneSpec {
+        id: SidePaneId::Inspector,
+        edge: PaneEdge::Trailing,
+        default_w_pt: 280.0,
+        min_w_pt: 220.0,
+        max_w_pt: 420.0,
+        collapse_breakpoint_w_pt: Some(960.0),
+        closable: true,
+        collapsible_to_rail: true,
+        default_open: true,
+        default_collapsed_rail: true,
+    },
+];
+
+/// Look up the canonical [`SidePaneSpec`] for `id`.
+#[must_use]
+pub const fn pane_spec(id: SidePaneId) -> &'static SidePaneSpec {
+    match id {
+        SidePaneId::Navigator => &SIDE_PANES[0],
+        SidePaneId::Family => &SIDE_PANES[1],
+        SidePaneId::Inspector => &SIDE_PANES[2],
+    }
+}
+
+impl SidePaneSpec {
+    /// Clamp `width_pt` to this pane's `[min_w_pt, max_w_pt]` bounds.
+    #[must_use]
+    pub fn clamp_width(self, width_pt: f32) -> f32 {
+        width_pt.clamp_or_lo(self.min_w_pt, self.max_w_pt)
+    }
+
+    /// Clamp `width_pt` to `[min_w_pt, max_w_pt.min(max_cap_pt.max(min_w_pt))]`.
+    #[must_use]
+    pub fn clamp_width_with_cap(self, width_pt: f32, max_cap_pt: f32) -> f32 {
+        let hi = self.max_w_pt.min(max_cap_pt.max(self.min_w_pt));
+        width_pt.clamp_or_lo(self.min_w_pt, hi)
+    }
+
+    /// Clamp a persisted width to canonical bounds, quantize to `0.1 pt`, and clear near-default values.
+    #[must_use]
+    pub fn normalize_width_opt(self, width_opt: Option<f32>) -> Option<f32> {
+        let raw = width_opt?;
+        if !raw.is_finite() || raw <= 0.0 {
+            return None;
+        }
+        let clamped = (self.clamp_width(raw) * 10.0).round() / 10.0;
+        if (clamped - self.default_w_pt).abs() < 0.05 { None } else { Some(clamped) }
+    }
+}
 
 /// Canonical `1.0x` logical-point geometry, spacing, typography, radius, and motion tokens
 /// (`docs/planning/gui-layout-spec.md` §9.1 & §10).
@@ -84,14 +186,20 @@ impl LayoutMetrics {
         action_strip_label_line_h: 16.0,
         panel_header_h: 32.0,
         status_bar_h: 26.0,
-        navigator_default_w: DEFAULT_NAVIGATOR_WIDTH_PT,
-        navigator_min_w: MIN_NAVIGATOR_WIDTH_PT,
-        navigator_max_w: MAX_NAVIGATOR_WIDTH_PT,
-        navigator_collapse_breakpoint_w: 760.0,
-        inspector_default_w: DEFAULT_INSPECTOR_WIDTH_PT,
-        inspector_min_w: MIN_INSPECTOR_WIDTH_PT,
-        inspector_max_w: MAX_INSPECTOR_WIDTH_PT,
-        inspector_collapse_breakpoint_w: 960.0,
+        navigator_default_w: pane_spec(SidePaneId::Navigator).default_w_pt,
+        navigator_min_w: pane_spec(SidePaneId::Navigator).min_w_pt,
+        navigator_max_w: pane_spec(SidePaneId::Navigator).max_w_pt,
+        navigator_collapse_breakpoint_w: match pane_spec(SidePaneId::Navigator).collapse_breakpoint_w_pt {
+            Some(bp) => bp,
+            None => 760.0,
+        },
+        inspector_default_w: pane_spec(SidePaneId::Inspector).default_w_pt,
+        inspector_min_w: pane_spec(SidePaneId::Inspector).min_w_pt,
+        inspector_max_w: pane_spec(SidePaneId::Inspector).max_w_pt,
+        inspector_collapse_breakpoint_w: match pane_spec(SidePaneId::Inspector).collapse_breakpoint_w_pt {
+            Some(bp) => bp,
+            None => 960.0,
+        },
         dock_collapsed_rail_w: 36.0,
         splitter_visual_w: 4.0,
         splitter_hit_slop_w: 8.0,
@@ -428,7 +536,32 @@ impl Default for LayoutMetrics {
 
 #[cfg(test)]
 mod tests {
-    use super::{LayoutMetrics, ShellLayoutInput, SplitOrientation, ViewportTier};
+    use std::collections::HashSet;
+
+    use super::{LayoutMetrics, SIDE_PANES, ShellLayoutInput, SidePaneId, SplitOrientation, ViewportTier, pane_spec};
+
+    #[test]
+    fn side_pane_specs_are_consistent_with_canonical_metrics() {
+        let mut seen = HashSet::new();
+        for spec in SIDE_PANES {
+            assert!(seen.insert(spec.id), "duplicate SidePaneId {:?}", spec.id);
+            assert!(spec.min_w_pt <= spec.default_w_pt && spec.default_w_pt <= spec.max_w_pt);
+            if let Some(bp) = spec.collapse_breakpoint_w_pt {
+                assert!(bp.is_finite() && bp > 0.0);
+            }
+            assert_eq!(pane_spec(spec.id).id, spec.id);
+        }
+
+        let nav = pane_spec(SidePaneId::Navigator);
+        let insp = pane_spec(SidePaneId::Inspector);
+        let m = LayoutMetrics::CANONICAL;
+        assert_eq!((m.navigator_min_w, m.navigator_default_w, m.navigator_max_w), (nav.min_w_pt, nav.default_w_pt, nav.max_w_pt));
+        assert_eq!((m.inspector_min_w, m.inspector_default_w, m.inspector_max_w), (insp.min_w_pt, insp.default_w_pt, insp.max_w_pt));
+        assert_eq!(nav.normalize_width_opt(Some(nav.default_w_pt)), None);
+        assert_eq!(nav.normalize_width_opt(Some(-10.0)), None);
+        assert_eq!(nav.normalize_width_opt(Some(10.0)), Some(nav.min_w_pt));
+        assert_eq!(nav.clamp_width_with_cap(500.0, 260.0), 260.0);
+    }
 
     #[test]
     fn responsive_shell_layout_enforces_spec_breakpoints() {
