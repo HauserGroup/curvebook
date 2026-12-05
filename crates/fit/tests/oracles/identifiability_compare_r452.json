@@ -1,25 +1,60 @@
 {
   "schema_version": 1,
-  "generator": null,
+  "generator": "crates/fit/tests/reference/r18_2_identifiability_compare.R",
   "versions": {
-    "R": "4.5.2"
+    "R": "4.6.1"
   },
-  "notes": "Legacy R 4.5.2 identifiability, model-comparison, parameter-summary, and dual-interpolated-tab oracles migrated bit-for-bit from crates/fit/tests/core_suite/d1_r18_2_identifiability_compare.rs (Rule 6; produced via crates/fit/tests/reference/r18_2_identifiability_compare.R under R 4.5.2, pending R28.8 reconciliation).",
+  "notes": "Identifiability, model-comparison, parameter-summary, and dual-interpolated antilog oracles regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim.",
   "cases": [
     {
       "id": "greedy_hessian_identifiability",
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §1 (R 4.5.2)",
       "inputs": {
-        "noise": [0.02, -0.015, 0.01, -0.025, 0.015, -0.01, 0.02, -0.02, 0.005, -0.015, 0.025, -0.01]
+        "noise": [0.02, -0.014999999999999999, 0.01, -0.025000000000000001, 0.014999999999999999, -0.01, 0.02, -0.02, 0.0050000000000000001, -0.014999999999999999, 0.025000000000000001, -0.01]
       },
       "settings": {},
       "assertions": [
-        { "name": "kappa_threshold", "expected": 671088640.0, "comparator": { "kind": "abs", "tol": 0.01 } },
-        { "name": "kappa_full", "expected": 385613734578.3, "comparator": { "kind": "rel", "tol": 1e-06 } },
-        { "name": "final_kappa", "expected": 12.0710029965, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "se_a", "expected": 0.001618038989177, "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "se_b", "expected": 0.010506876265378, "comparator": { "kind": "abs", "tol": 1e-06 } }
+        {
+          "name": "kappa_threshold",
+          "expected": 671088640,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.01
+          }
+        },
+        {
+          "name": "kappa_full",
+          "expected": 385613734578.29346,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "final_kappa",
+          "expected": 12.071002996547142,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "se_a",
+          "expected": 0.0016180389891766415,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "se_b",
+          "expected": 0.010506876265375208,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        }
       ]
     },
     {
@@ -27,17 +62,51 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §2 Q1 (R 4.5.2)",
       "inputs": {
-        "x_dr": [-9.0, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.0],
-        "e_a": [0.4, -0.3, 0.2, -0.5, 0.3, -0.2, 0.4, -0.3, 0.1],
-        "e_b": [-0.3, 0.4, -0.2, 0.3, -0.4, 0.2, -0.1, 0.3, -0.2]
+        "x_dr": [-9, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4],
+        "e_a": [0.40000000000000002, -0.29999999999999999, 0.20000000000000001, -0.5, 0.29999999999999999, -0.20000000000000001, 0.40000000000000002, -0.29999999999999999, 0.10000000000000001],
+        "e_b": [-0.29999999999999999, 0.40000000000000002, -0.20000000000000001, 0.29999999999999999, -0.40000000000000002, 0.20000000000000001, -0.10000000000000001, 0.29999999999999999, -0.20000000000000001]
       },
-      "settings": { "question": "AlternativeEquation:log_agonist_vs_response_3pl" },
+      "settings": {
+        "question": "AlternativeEquation:log_agonist_vs_response_3pl"
+      },
       "assertions": [
-        { "name": "df_num", "expected": 1, "comparator": { "kind": "exact" } },
-        { "name": "df_den", "expected": 5, "comparator": { "kind": "exact" } },
-        { "name": "f_stat", "expected": 1386.763729277045, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "p_value", "expected": 2.629953764477e-07, "comparator": { "kind": "abs", "tol": 1e-09 } },
-        { "name": "preferred_complex_model", "expected": true, "comparator": { "kind": "exact" } }
+        {
+          "name": "df_num",
+          "expected": 1,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "df_den",
+          "expected": 5,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "f_stat",
+          "expected": 1386.7637292775307,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 2.6299537644750981e-07,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "preferred_complex_model",
+          "expected": true,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
       ]
     },
     {
@@ -45,13 +114,47 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §2 Q4 (R 4.5.2)",
       "inputs": {},
-      "settings": { "question": "ParameterEqualsTheoretical:HillSlope=1.0" },
+      "settings": {
+        "question": "ParameterEqualsTheoretical:HillSlope=1.0"
+      },
       "assertions": [
-        { "name": "df_num", "expected": 1, "comparator": { "kind": "exact" } },
-        { "name": "df_den", "expected": 5, "comparator": { "kind": "exact" } },
-        { "name": "f_stat", "expected": 1386.763729277045, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "p_value", "expected": 2.629953764477e-07, "comparator": { "kind": "abs", "tol": 1e-09 } },
-        { "name": "preferred_complex_model", "expected": true, "comparator": { "kind": "exact" } }
+        {
+          "name": "df_num",
+          "expected": 1,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "df_den",
+          "expected": 5,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "f_stat",
+          "expected": 1386.7637292775307,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 2.6299537644750981e-07,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "preferred_complex_model",
+          "expected": true,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
       ]
     },
     {
@@ -59,13 +162,47 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §2 Q2 (R 4.5.2)",
       "inputs": {},
-      "settings": { "question": "ParameterInvarianceAcrossDatasets:HillSlope" },
+      "settings": {
+        "question": "ParameterInvarianceAcrossDatasets:HillSlope"
+      },
       "assertions": [
-        { "name": "df_num", "expected": 1, "comparator": { "kind": "exact" } },
-        { "name": "df_den", "expected": 10, "comparator": { "kind": "exact" } },
-        { "name": "f_stat", "expected": 0.141831592899, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "p_value", "expected": 0.7143346602354, "comparator": { "kind": "abs", "tol": 0.0001 } },
-        { "name": "preferred_complex_model", "expected": false, "comparator": { "kind": "exact" } }
+        {
+          "name": "df_num",
+          "expected": 1,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "df_den",
+          "expected": 10,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "f_stat",
+          "expected": 0.1418315928990756,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.71433466023542336,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "preferred_complex_model",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
       ]
     },
     {
@@ -73,13 +210,47 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §2 Q3 (R 4.5.2)",
       "inputs": {},
-      "settings": { "question": "SingleGlobalCurveVsSeparate" },
+      "settings": {
+        "question": "SingleGlobalCurveVsSeparate"
+      },
       "assertions": [
-        { "name": "df_num", "expected": 4, "comparator": { "kind": "exact" } },
-        { "name": "df_den", "expected": 10, "comparator": { "kind": "exact" } },
-        { "name": "f_stat", "expected": 3901.601175770808, "comparator": { "kind": "abs", "tol": 0.005 } },
-        { "name": "p_value", "expected": 6.45675281746e-16, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "preferred_complex_model", "expected": true, "comparator": { "kind": "exact" } }
+        {
+          "name": "df_num",
+          "expected": 4,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "df_den",
+          "expected": 10,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "f_stat",
+          "expected": 3901.6011757708325,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0050000000000000001
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 6.4567528174596566e-16,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "preferred_complex_model",
+          "expected": true,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
       ]
     },
     {
@@ -87,11 +258,34 @@
       "kind": "regression",
       "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §2 Q1 AICc (Burnham & Anderson 2002 formula from R 4.5.2 RSS)",
       "inputs": {},
-      "settings": { "method": "Aicc" },
+      "settings": {
+        "method": "Aicc"
+      },
       "assertions": [
-        { "name": "aicc_a", "expected": 8.819225714849, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "aicc_b", "expected": 47.479228328899, "comparator": { "kind": "abs", "tol": 1e-05 } },
-        { "name": "delta_aicc", "expected": 38.66000261405, "comparator": { "kind": "abs", "tol": 1e-05 } }
+        {
+          "name": "aicc_a",
+          "expected": 8.8192257148490008,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "aicc_b",
+          "expected": 47.479228328898998,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "delta_aicc",
+          "expected": 38.660002614050001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        }
       ]
     },
     {
@@ -99,13 +293,23 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §3 (R 4.5.2 nls)",
       "inputs": {
-        "t": [0.0, 1.0, 2.0, 4.0, 8.0, 12.0, 20.0],
-        "eps": [0.1, -0.15, 0.08, -0.12, 0.09, -0.05, 0.05],
-        "concs": [1.0, 2.0, 4.0]
+        "t": [0, 1, 2, 4, 8, 12, 20],
+        "eps": [0.10000000000000001, -0.14999999999999999, 0.080000000000000002, -0.12, 0.089999999999999997, -0.050000000000000003, 0.050000000000000003],
+        "concs": [1, 2, 4]
       },
-      "settings": { "model": "one_phase_association", "summary_parameter": "K" },
+      "settings": {
+        "model": "one_phase_association",
+        "summary_parameter": "K"
+      },
       "assertions": [
-        { "name": "k_estimates", "expected": [0.179486622245069, 0.259246309003703, 0.418734145939683], "comparator": { "kind": "abs", "tol": 1e-06 } }
+        {
+          "name": "k_estimates",
+          "expected": [0.17948662224506867, 0.25924630900370316, 0.41873414593968261],
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        }
       ]
     },
     {
@@ -113,11 +317,35 @@
       "kind": "tool",
       "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §4 (R 4.5.2 lm + uniroot)",
       "inputs": {},
-      "settings": { "model": "straight_line", "interpolate_unknowns": true },
+      "settings": {
+        "model": "straight_line",
+        "interpolate_unknowns": true
+      },
       "assertions": [
-        { "name": "antilog_est", "expected": [100.0, 31.622776601684, 316.227766016838], "comparator": { "kind": "abs", "tol": 1e-06 } },
-        { "name": "antilog_lo", "expected": [79.033793211633, 24.489311011368, 247.852015958646], "comparator": { "kind": "abs", "tol": 0.05 } },
-        { "name": "antilog_hi", "expected": [126.528154522743, 40.346655891911, 408.341418644155], "comparator": { "kind": "abs", "tol": 0.05 } }
+        {
+          "name": "antilog_est",
+          "expected": [99.999999999999943, 31.622776601683761, 316.22776601683762],
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "antilog_lo",
+          "expected": [79.035535795123408, 24.489662530501167, 247.85799449151327],
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.050000000000000003
+          }
+        },
+        {
+          "name": "antilog_hi",
+          "expected": [126.52536481718889, 40.345682698333896, 408.33555740285476],
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.050000000000000003
+          }
+        }
       ]
     }
   ]

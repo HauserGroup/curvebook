@@ -55,6 +55,12 @@ update_core_distributions <- function(path) {
 
   cf <- oracle_record_versions(cf)
   oracle_save_case_file(path, cf)
+  # R lacks 64-bit integer scalars (> 2^31 - 1), so oracle_io.R serializes 1e12/1e17
+  # in scientific notation. Restore exact JSON integer tokens for u64 input fields.
+  txt <- paste(readLines(path, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+  txt <- gsub("\"n\": 1e+12", "\"n\": 1000000000000", txt, fixed = TRUE)
+  txt <- gsub("\"n\": 1e+17", "\"n\": 100000000000000000", txt, fixed = TRUE)
+  writeBin(charToRaw(paste0(txt, "\n")), path)
 }
 
 update_math_gaps <- function(path) {

@@ -8,7 +8,7 @@ source("crates/testkit/reference/oracle_io.R")
 args <- commandArgs(trailingOnly = TRUE)
 case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/comparison_and_ci.json"
 
-xs <- rep(seq(-11.0, -5.5, by = 0.5), each = 3L)
+xs <- rep(c(-13.0, -12.0, -11.0, -10.0, -9.5, -9.0, -8.5, -8.0, -7.5, -7.0, -6.0, -5.0), each = 3L)
 ys <- c(
   0.158073, 0.142182, 0.125239,
   0.142630, 0.128691, 0.127492,

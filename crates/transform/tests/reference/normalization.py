@@ -1,7 +1,7 @@
 # /// script
 # requires-python = "==3.13.*"
 # dependencies = [
-#   "mpmath==1.3.0",
+#   "mpmath==1.4.1",
 # ]
 #
 # [tool.uv]

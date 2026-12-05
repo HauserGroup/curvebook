@@ -3,6 +3,8 @@
   "generator": "crates/math/tests/reference/special_and_hypergeom_oracles.py",
   "versions": {
     "mpmath": "1.4.1",
+    "numpy": "2.5.5",
+    "python": "3.13.14",
     "scipy": "1.18.1"
   },
   "notes": "Special-function, hypergeometric, survival-power, and deep-tail oracles migrated bit-for-bit under Rule 6 from d1_hypergeom_and_survival_power.rs and special_functions_and_distributions.rs.",
@@ -11,678 +13,1367 @@
       "id": "confluent_u_800_801_1_001",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": 800.0, "b": 801.0, "x": 1.001 },
+      "inputs": {
+        "a": 800.0,
+        "b": 801.0,
+        "x": 1.001
+      },
       "expected": 0.44950861187482966,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_850_851_1_001",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": 850.0, "b": 851.0, "x": 1.001 },
+      "inputs": {
+        "a": 850.0,
+        "b": 851.0,
+        "x": 1.001
+      },
       "expected": 0.42759650083961753,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_1000_1001_1_001",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": 1000.0, "b": 1001.0, "x": 1.001 },
+      "inputs": {
+        "a": 1000.0,
+        "b": 1001.0,
+        "x": 1.001
+      },
       "expected": 0.36806330428877704,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_800_800_1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": 800.0, "b": 800.0, "x": 1.0 },
+      "inputs": {
+        "a": 800.0,
+        "b": 800.0,
+        "x": 1.0
+      },
       "expected": 0.0012499980444397316,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_1_150_1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": 1.0, "b": 150.0, "x": 1.0 },
-      "expected": 6.948808853609044e258,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": 1.0,
+        "b": 150.0,
+        "x": 1.0
+      },
+      "expected": 6.9488088536090436e+258,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_poly_neg250_neg180_1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -250.0, "b": -180.0, "x": 1.0 },
-      "expected": -6.076617332079036e160,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "a": -250.0,
+        "b": -180.0,
+        "x": 1.0
+      },
+      "expected": -6.0766173320790355e+160,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "confluent_u_poly_neg50_10_100",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -50.0, "b": 10.0, "x": 100.0 },
-      "expected": -3.813616009918506e83,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "a": -50.0,
+        "b": 10.0,
+        "x": 100.0
+      },
+      "expected": -3.8136160099185058e+83,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "confluent_u_poly_neg50_neg30_5_1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -50.0, "b": -30.5, "x": 1.0 },
-      "expected": -6.81426366810397e49,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -50.0,
+        "b": -30.5,
+        "x": 1.0
+      },
+      "expected": -6.8142636681039696e+49,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_poly_neg50_neg30_5_neg1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -50.0, "b": -30.5, "x": -1.0 },
-      "expected": -2.5625629709958345e48,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -50.0,
+        "b": -30.5,
+        "x": -1.0
+      },
+      "expected": -2.5625629709958345e+48,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_poly_neg50_neg60_5_neg1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -50.0, "b": -60.5, "x": -1.0 },
-      "expected": 2.3822277167246796e75,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -50.0,
+        "b": -60.5,
+        "x": -1.0
+      },
+      "expected": 2.3822277167246796e+75,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg60_7_20_5_0_01",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -60.7, "b": 20.5, "x": 0.01 },
-      "expected": -1.1007101527640773e138,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -60.7,
+        "b": 20.5,
+        "x": 0.01
+      },
+      "expected": -1.1007101527640773e+138,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg60_7_20_5_1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -60.7, "b": 20.5, "x": 1.0 },
-      "expected": -1.68385456779007e101,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -60.7,
+        "b": 20.5,
+        "x": 1.0
+      },
+      "expected": -1.68385456779007e+101,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg60_7_20_5_200",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -60.7, "b": 20.5, "x": 200.0 },
-      "expected": -1.098617428676008e121,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -60.7,
+        "b": 20.5,
+        "x": 200.0
+      },
+      "expected": -1.098617428676008e+121,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg60_7_20_5_500",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -60.7, "b": 20.5, "x": 500.0 },
-      "expected": 6.449896016540726e158,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -60.7,
+        "b": 20.5,
+        "x": 500.0
+      },
+      "expected": 6.449896016540726e+158,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg60_5_20_5_1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -60.5, "b": 20.5, "x": 1.0 },
-      "expected": -8.633008710534338e100,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -60.5,
+        "b": 20.5,
+        "x": 1.0
+      },
+      "expected": -8.6330087105343377e+100,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg60_7_20_1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -60.7, "b": 20.0, "x": 1.0 },
-      "expected": -4.751604948435298e100,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -60.7,
+        "b": 20.0,
+        "x": 1.0
+      },
+      "expected": -4.7516049484352979e+100,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg60_7_1_1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -60.7, "b": 1.0, "x": 1.0 },
-      "expected": 4.89890715771718e82,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -60.7,
+        "b": 1.0,
+        "x": 1.0
+      },
+      "expected": 4.89890715771718e+82,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg30_3_15_5_0_5",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -30.3, "b": 15.5, "x": 0.5 },
-      "expected": -5.89322857266983e47,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -30.3,
+        "b": 15.5,
+        "x": 0.5
+      },
+      "expected": -5.89322857266983e+47,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg30_3_neg15_5_0_5",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -30.3, "b": -15.5, "x": 0.5 },
-      "expected": 1.3427479540318509e23,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -30.3,
+        "b": -15.5,
+        "x": 0.5
+      },
+      "expected": 1.3427479540318509e+23,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg80_3_0_5_100",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -80.3, "b": 0.5, "x": 100.0 },
-      "expected": 6.214549630261387e139,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -80.3,
+        "b": 0.5,
+        "x": 100.0
+      },
+      "expected": 6.2145496302613875e+139,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg10_3_50_5_500",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -10.3, "b": 50.5, "x": 500.0 },
-      "expected": 1.671384691160829e27,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -10.3,
+        "b": 50.5,
+        "x": 500.0
+      },
+      "expected": 1.6713846911608291e+27,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "confluent_u_neg60_7_100_5_500",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#confluent_u",
-      "inputs": { "a": -60.7, "b": 100.5, "x": 500.0 },
-      "expected": 1.7675211993974404e152,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -60.7,
+        "b": 100.5,
+        "x": 500.0
+      },
+      "expected": 1.7675211993974404e+152,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp1f1_1_neg0_5_neg40",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 1.0, "b": -0.5, "x": -40.0 },
-      "expected": -0.04007571111527024,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "a": 1.0,
+        "b": -0.5,
+        "x": -40.0
+      },
+      "expected": -0.040075711115270238,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp1f1_1_neg0_5_neg60",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 1.0, "b": -0.5, "x": -60.0 },
+      "inputs": {
+        "a": 1.0,
+        "b": -0.5,
+        "x": -60.0
+      },
       "expected": -0.026107457468371936,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp1f1_10_neg0_5_neg50",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 10.0, "b": -0.5, "x": -50.0 },
-      "expected": 3.747892268453533e-9,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "a": 10.0,
+        "b": -0.5,
+        "x": -50.0
+      },
+      "expected": 3.7478922684535329e-09,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp1f1_neg5_5_neg2_5_neg40",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": -5.5, "b": -2.5, "x": -40.0 },
-      "expected": -395021844.9598336,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "a": -5.5,
+        "b": -2.5,
+        "x": -40.0
+      },
+      "expected": -395021844.95983356,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp1f1_1_2_neg701",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 1.0, "b": 2.0, "x": -701.0 },
+      "inputs": {
+        "a": 1.0,
+        "b": 2.0,
+        "x": -701.0
+      },
       "expected": 0.0014265335235378032,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp1f1_1_2_neg800",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 1.0, "b": 2.0, "x": -800.0 },
+      "inputs": {
+        "a": 1.0,
+        "b": 2.0,
+        "x": -800.0
+      },
       "expected": 0.00125,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp1f1_0_5_1_5_neg800",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 0.5, "b": 1.5, "x": -800.0 },
+      "inputs": {
+        "a": 0.5,
+        "b": 1.5,
+        "x": -800.0
+      },
       "expected": 0.031332853432887504,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp1f1_1_neg0_5_neg800",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 1.0, "b": -0.5, "x": -800.0 },
+      "inputs": {
+        "a": 1.0,
+        "b": -0.5,
+        "x": -800.0
+      },
       "expected": -0.001880885154960657,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp1f1_neg50_5_0_5_neg650",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": -50.5, "b": 0.5, "x": -650.0 },
-      "expected": 2.453309937374125e79,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -50.5,
+        "b": 0.5,
+        "x": -650.0
+      },
+      "expected": 2.4533099373741251e+79,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp1f1_1_2_neg1e6",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 1.0, "b": 2.0, "x": -1000000.0 },
-      "expected": 1e-6,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "a": 1.0,
+        "b": 2.0,
+        "x": -1000000.0
+      },
+      "expected": 9.9999999999999995e-07,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp1f1_0_5_1_5_neg1e6",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 0.5, "b": 1.5, "x": -1000000.0 },
-      "expected": 0.000886226925452758,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "a": 0.5,
+        "b": 1.5,
+        "x": -1000000.0
+      },
+      "expected": 0.00088622692545275799,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp1f1_1_neg0_5_neg1e6",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 1.0, "b": -0.5, "x": -1000000.0 },
-      "expected": -1.500003750013127e-6,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": 1.0,
+        "b": -0.5,
+        "x": -1000000.0
+      },
+      "expected": -1.5000037500131251e-06,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp1f1_1e_16_600_1000",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp1f1",
-      "inputs": { "a": 1e-16, "b": 600.0, "x": 1000.0 },
-      "expected": 1.0428222441217254e24,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": 1e-16,
+        "b": 600.0,
+        "x": 1000.0
+      },
+      "expected": 1.0428222441217254e+24,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_1_1_101_5_0_75",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 1.0, "c": 101.5, "x": 0.75 },
+      "inputs": {
+        "a": 1.0,
+        "b": 1.0,
+        "c": 101.5,
+        "x": 0.75
+      },
       "expected": 1.0074997173796048,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp2f1_1_1_101_0_75",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 1.0, "c": 101.0, "x": 0.75 },
+      "inputs": {
+        "a": 1.0,
+        "b": 1.0,
+        "c": 101.0,
+        "x": 0.75
+      },
       "expected": 1.0075374015329577,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp2f1_1_5_1_2_neg1e17",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.5, "b": 1.0, "c": 2.0, "x": -1e17 },
+      "inputs": {
+        "a": 1.5,
+        "b": 1.0,
+        "c": 2.0,
+        "x": -1e+17
+      },
       "expected": 1.9999999936754447e-17,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp2f1_1_1_2_neg1e17",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 1.0, "c": 2.0, "x": -1e17 },
+      "inputs": {
+        "a": 1.0,
+        "b": 1.0,
+        "c": 2.0,
+        "x": -1e+17
+      },
       "expected": 3.9143946580898776e-16,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp2f1_endpoint_1_0_001_1_001_0_75",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 0.001, "c": 1.001, "x": 0.75 },
+      "inputs": {
+        "a": 1.0,
+        "b": 0.001,
+        "c": 1.001,
+        "x": 0.75
+      },
       "expected": 1.0013853167353612,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_endpoint_1_0_001_1_00101_0_75",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 0.001, "c": 1.00101, "x": 0.75 },
-      "expected": 1.001385297369299,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": 1.0,
+        "b": 0.001,
+        "c": 1.00101,
+        "x": 0.75
+      },
+      "expected": 1.0013852973692989,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_endpoint_0_5_0_01_1_51_0_9",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 0.5, "b": 0.01, "c": 1.51, "x": 0.9 },
+      "inputs": {
+        "a": 0.5,
+        "b": 0.01,
+        "c": 1.51,
+        "x": 0.9
+      },
       "expected": 1.0046715744667019,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_endpoint_0_5_0_01_1_51001_0_9",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 0.5, "b": 0.01, "c": 1.51001, "x": 0.9 },
+      "inputs": {
+        "a": 0.5,
+        "b": 0.01,
+        "c": 1.51001,
+        "x": 0.9
+      },
       "expected": 1.0046715313134325,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_endpoint_1_0_999_1_001_0_75",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 0.999, "c": 1.001, "x": 0.75 },
-      "expected": 3.98893280948561,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": 1.0,
+        "b": 0.999,
+        "c": 1.001,
+        "x": 0.75
+      },
+      "expected": 3.9889328094856098,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_endpoint_1_0_999_1_00101_0_75",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 0.999, "c": 1.00101, "x": 0.75 },
-      "expected": 3.988877628923764,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": 1.0,
+        "b": 0.999,
+        "c": 1.00101,
+        "x": 0.75
+      },
+      "expected": 3.9888776289237642,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_endpoint_1_1e_8_1_00000001_0_99",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 1e-8, "c": 1.00000001, "x": 0.99 },
+      "inputs": {
+        "a": 1.0,
+        "b": 1e-08,
+        "c": 1.00000001,
+        "x": 0.99
+      },
       "expected": 1.0000000460517018,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_endpoint_1_1e_8_1_00001001_0_99",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 1e-8, "c": 1.00001001, "x": 0.99 },
+      "inputs": {
+        "a": 1.0,
+        "b": 1e-08,
+        "c": 1.00001001,
+        "x": 0.99
+      },
       "expected": 1.0000000460504825,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_endpoint_1_0_99999999_1_0_95",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 0.99999999, "c": 1.0, "x": 0.95 },
+      "inputs": {
+        "a": 1.0,
+        "b": 0.99999999,
+        "c": 1.0,
+        "x": 0.95
+      },
       "expected": 19.999999400853554,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_endpoint_1_1_2_0_9999",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 1.0, "b": 1.0, "c": 2.0, "x": 0.9999 },
-      "expected": 9.211261498125996,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": 1.0,
+        "b": 1.0,
+        "c": 2.0,
+        "x": 0.9999
+      },
+      "expected": 9.2112614981259959,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_endpoint_0_5_0_5_1_0_999",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": 0.5, "b": 0.5, "c": 1.0, "x": 0.999 },
-      "expected": 3.081960708698815,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": 0.5,
+        "b": 0.5,
+        "c": 1.0,
+        "x": 0.999
+      },
+      "expected": 3.0819607086988161,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_outside_neg0_5_neg0_5_1_0_995",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": -0.5, "b": -0.5, "c": 1.0, "x": 0.995 },
+      "inputs": {
+        "a": -0.5,
+        "b": -0.5,
+        "c": 1.0,
+        "x": 0.995
+      },
       "expected": 1.2716535576483368,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp2f1_outside_neg0_5_neg0_5_1_00001_0_995",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": -0.5, "b": -0.5, "c": 1.00001, "x": 0.995 },
-      "expected": 1.271650681484156,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "inputs": {
+        "a": -0.5,
+        "b": -0.5,
+        "c": 1.00001,
+        "x": 0.995
+      },
+      "expected": 1.2716506814841559,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_outside_neg0_5_neg0_5_1e_5_0_995",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": -0.5, "b": -0.5, "c": 1e-5, "x": 0.995 },
+      "inputs": {
+        "a": -0.5,
+        "b": -0.5,
+        "c": 1e-05,
+        "x": 0.995
+      },
       "expected": 31470.796112355063,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "hyp2f1_outside_neg1_5_neg1_5_neg1_99999_0_995",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": -1.5, "b": -1.5, "c": -1.99999, "x": 0.995 },
-      "expected": 3751.61245340726,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "a": -1.5,
+        "b": -1.5,
+        "c": -1.99999,
+        "x": 0.995
+      },
+      "expected": 3751.6124534072601,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "hyp2f1_outside_neg1_25_neg1_25_neg1_5_0_995",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": -1.25, "b": -1.25, "c": -1.5, "x": 0.995 },
-      "expected": 0.0988865795094675,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "a": -1.25,
+        "b": -1.25,
+        "c": -1.5,
+        "x": 0.995
+      },
+      "expected": 0.09888657950946754,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "hyp2f1_outside_neg1_25_neg1_25_neg3_5_0_995",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#hyp2f1",
-      "inputs": { "a": -1.25, "b": -1.25, "c": -3.5, "x": 0.995 },
-      "expected": 3.71576484025935,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "a": -1.25,
+        "b": -1.25,
+        "c": -3.5,
+        "x": 0.995
+      },
+      "expected": 3.7157648402593511,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "survival_schoenfeld_events_k1e200",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#survival_power",
-      "inputs": { "hr": 0.5, "alpha": 0.05, "power": 0.8, "k": 1e200, "two_sided": true },
-      "expected": 1.633641481471773e201,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "hr": 0.5,
+        "alpha": 0.05,
+        "power": 0.8,
+        "k": 1e+200,
+        "two_sided": true
+      },
+      "expected": 1.633641481471773e+201,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "survival_freedman_events_hr2_k1e200",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#survival_power",
-      "inputs": { "hr": 2.0, "alpha": 0.05, "power": 0.8, "k": 1e200, "two_sided": true },
-      "expected": 3.1395518937396353e201,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "hr": 2.0,
+        "alpha": 0.05,
+        "power": 0.8,
+        "k": 1e+200,
+        "two_sided": true
+      },
+      "expected": 3.1395518937396353e+201,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "survival_freedman_events_hr0_5_k1e200",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#survival_power",
-      "inputs": { "hr": 0.5, "alpha": 0.05, "power": 0.8, "k": 1e200, "two_sided": true },
-      "expected": 7.848879734349088e200,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "hr": 0.5,
+        "alpha": 0.05,
+        "power": 0.8,
+        "k": 1e+200,
+        "two_sided": true
+      },
+      "expected": 7.8488797343490883e+200,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "survival_freedman_detectable_hr_lt1_k1e307",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#survival_power",
-      "inputs": { "total_events": 100.0, "alpha": 0.05, "power": 0.8, "k": 1e307, "two_sided": true, "greater_than_one": false },
+      "inputs": {
+        "total_events": 100.0,
+        "alpha": 0.05,
+        "power": 0.8,
+        "k": 1e+307,
+        "two_sided": true,
+        "greater_than_one": false
+      },
       "expected": 1.1287458399349917e-153,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "reg_gamma_q_inv_1e8_1e_12",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#reg_gamma_q_inv",
-      "inputs": { "a": 1e8, "q": 1e-12 },
+      "inputs": {
+        "a": 100000000.0,
+        "q": 1e-12
+      },
       "expected": 100070361.00040396,
-      "comparator": { "kind": "rel", "tol": 1e-11 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
     },
     {
       "id": "nct_large_delta_1e10_df1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#nct_large_delta",
-      "inputs": { "t": 1e10, "df": 1.0, "delta": 2e9 },
+      "inputs": {
+        "t": 10000000000.0,
+        "df": 1.0,
+        "delta": 2000000000.0
+      },
       "assertions": [
-        { "name": "cdf", "expected": 0.8414805811217939, "comparator": { "kind": "rel", "tol": 1e-10 } },
-        { "name": "sf", "expected": 0.1585194188782061, "comparator": { "kind": "rel", "tol": 1e-10 } }
+        {
+          "name": "cdf",
+          "expected": 0.84148058112179391,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "sf",
+          "expected": 0.15851941887820606,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        }
       ]
     },
     {
       "id": "nct_large_delta_1_6e9_df1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#nct_large_delta",
-      "inputs": { "t": 1.6e9, "df": 1.0, "delta": 2e9 },
-      "expected": 0.2112995473337105,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "t": 1600000000.0,
+        "df": 1.0,
+        "delta": 2000000000.0
+      },
+      "expected": 0.21129954733371051,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "nct_large_delta_1e9_df10",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#nct_large_delta",
-      "inputs": { "t": 1e9, "df": 10.0, "delta": 2e9 },
-      "expected": 1.6944743930067385e-5,
-      "comparator": { "kind": "rel", "tol": 1e-9 }
+      "inputs": {
+        "t": 1000000000.0,
+        "df": 10.0,
+        "delta": 2000000000.0
+      },
+      "expected": 1.6944743930067385e-05,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-09
+      }
     },
     {
       "id": "nct_ultra_delta_1e20_df1",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#nct_large_delta",
-      "inputs": { "t": 1e20, "df": 1.0, "delta": 2e19 },
-      "expected": 0.8414805811217939,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "t": 1e+20,
+        "df": 1.0,
+        "delta": 2e+19
+      },
+      "expected": 0.84148058112179391,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "ncf_cdf_1_1_100_500",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#ncf_ncchi2_far_tails",
-      "inputs": { "f": 1.0, "df1": 1.0, "df2": 100.0, "lambda": 500.0 },
-      "expected": 4.761815340689547e-101,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "f": 1.0,
+        "df1": 1.0,
+        "df2": 100.0,
+        "lambda": 500.0
+      },
+      "expected": 4.7618153406895472e-101,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "ncf_cdf_0_05_1_10_400",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#ncf_ncchi2_far_tails",
-      "inputs": { "f": 0.05, "df1": 1.0, "df2": 10.0, "lambda": 400.0 },
-      "expected": 3.5594133800124063e-87,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "f": 0.05,
+        "df1": 1.0,
+        "df2": 10.0,
+        "lambda": 400.0
+      },
+      "expected": 3.5594133800124069e-87,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "ncchi2_cdf_0_5_1_500",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#ncf_ncchi2_far_tails",
-      "inputs": { "x": 0.5, "df": 1.0, "lambda": 500.0 },
-      "expected": 2.812313524956968e-104,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "x": 0.5,
+        "df": 1.0,
+        "lambda": 500.0
+      },
+      "expected": 2.8123135249569679e-104,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "ncf_cdf_tiny_400",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#ncf_ncchi2_far_tails",
-      "inputs": { "f": 0.010101010101010102, "df1": 0.02, "df2": 0.02, "lambda": 400.0 },
-      "expected": 7.09886378944953e-88,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "f": 0.010101010101010102,
+        "df1": 0.02,
+        "df2": 0.02,
+        "lambda": 400.0
+      },
+      "expected": 7.098863789449521e-88,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "ncf_cdf_tiny_1200",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#ncf_ncchi2_far_tails",
-      "inputs": { "f": 0.010101010101010102, "df1": 0.02, "df2": 0.02, "lambda": 1200.0 },
-      "expected": 3.432402798762158e-261,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "f": 0.010101010101010102,
+        "df1": 0.02,
+        "df2": 0.02,
+        "lambda": 1200.0
+      },
+      "expected": 3.4324027987621585e-261,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "ncchi2_sf_1500_1_200",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#ncf_ncchi2_far_tails",
-      "inputs": { "x": 1500.0, "df": 1.0, "lambda": 200.0 },
-      "expected": 8.551681058710768e-134,
-      "comparator": { "kind": "rel", "tol": 1e-10 }
+      "inputs": {
+        "x": 1500.0,
+        "df": 1.0,
+        "lambda": 200.0
+      },
+      "expected": 8.5516810587107686e-134,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     },
     {
       "id": "studentized_range_sf_5000_k3_df1_99",
       "kind": "tool",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#studentized_range (scipy.stats.studentized_range.sf)",
-      "inputs": { "q": 5000.0, "k": 3, "df": 1.99 },
-      "expected": 1.573363941353989e-7,
-      "comparator": { "kind": "rel", "tol": 1e-5 }
+      "inputs": {
+        "q": 5000.0,
+        "k": 3,
+        "df": 1.99
+      },
+      "expected": 1.573363941353989e-07,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-05
+      }
     },
     {
       "id": "subnormal_erfc_inv_and_norm_two_sided_isf",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#subnormal_and_deep_tails",
-      "inputs": { "p": 5e-324 },
+      "inputs": {
+        "p": 5e-324
+      },
       "assertions": [
-        { "name": "erfc_inv", "expected": 27.213293210812946, "comparator": { "kind": "rel", "tol": 1e-13 } },
-        { "name": "norm_two_sided_isf", "expected": 38.48540833556734, "comparator": { "kind": "rel", "tol": 1e-13 } }
+        {
+          "name": "erfc_inv",
+          "expected": 27.213293210812949,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "norm_two_sided_isf",
+          "expected": 38.485408335567342,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
       ]
     },
     {
       "id": "nct_opposite_tail_2_df10_neg10",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#subnormal_and_deep_tails",
-      "inputs": { "t": 2.0, "df": 10.0, "delta": -10.0 },
+      "inputs": {
+        "t": 2.0,
+        "df": 10.0,
+        "delta": -10.0
+      },
       "assertions": [
-        { "name": "sf", "expected": 1.54167455574844e-29, "comparator": { "kind": "rel", "tol": 1e-12 } },
-        { "name": "cdf_sym", "expected": 1.54167455574844e-29, "comparator": { "kind": "rel", "tol": 1e-12 } }
+        {
+          "name": "sf",
+          "expected": 1.5416745557484395e-29,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "cdf_sym",
+          "expected": 1.5416745557484395e-29,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        }
       ]
     },
     {
       "id": "nct_opposite_tail_2_df10_neg30",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#subnormal_and_deep_tails",
-      "inputs": { "t": 2.0, "df": 10.0, "delta": -30.0 },
-      "expected": 6.181377143351286e-208,
-      "comparator": { "kind": "rel", "tol": 1e-9 }
+      "inputs": {
+        "t": 2.0,
+        "df": 10.0,
+        "delta": -30.0
+      },
+      "expected": 6.1813771433422897e-208,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-09
+      }
     },
     {
       "id": "logit_percent_subnormal_min",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#subnormal_and_deep_tails",
-      "inputs": { "x": 5e-324 },
-      "expected": -749.0452421073693,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "inputs": {
+        "x": 5e-324
+      },
+      "expected": -749.0452421073694,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
     },
     {
       "id": "gamma_neg_half_integers",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#subnormal_and_deep_tails",
-      "inputs": { "x1": -173.5, "x2": -172.5 },
+      "inputs": {
+        "x1": -173.5,
+        "x2": -172.5
+      },
       "assertions": [
-        { "name": "gamma_neg173_5", "expected": 6.45408359e-315, "comparator": { "kind": "rel", "tol": 1e-8 } },
-        { "name": "gamma_neg172_5", "expected": -1.11978350329e-312, "comparator": { "kind": "rel", "tol": 1e-10 } }
+        {
+          "name": "gamma_neg173_5",
+          "expected": 6.4540835917305307e-315,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "gamma_neg172_5",
+          "expected": -1.1197835032887635e-312,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        }
       ]
     },
     {
       "id": "norm_ln_sf_negative_z",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#norm_ln_sf",
-      "inputs": { "zs": [-0.5, -2.0, -5.0, -8.5, -10.0, -15.0, -25.0, -35.0] },
+      "inputs": {
+        "zs": [
+          -0.5,
+          -2.0,
+          -5.0,
+          -8.5,
+          -10.0,
+          -15.0,
+          -25.0,
+          -35.0
+        ]
+      },
       "expected": [
         -0.3689464152886564,
         -0.02301290932896349,
-        -2.866516129637636e-7,
-        -9.479534822203318e-18,
-        -7.619853024160525e-24,
-        -3.670966199312751e-51,
+        -2.8665161296376358e-07,
+        -9.4795348222033177e-18,
+        -7.6198530241605255e-24,
+        -3.6709661993127508e-51,
         -3.056696706382561e-138,
         -1.1249107064724062e-268
       ],
-      "comparator": { "kind": "rel", "tol": 1e-13 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
     },
     {
       "id": "chi2_huge_df_1e7_7sigma",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#chi2_huge_df",
-      "inputs": { "df": 1e7, "k_sigma": 7.0 },
+      "inputs": {
+        "df": 10000000.0,
+        "k_sigma": 7.0
+      },
       "assertions": [
-        { "name": "cdf_lo", "expected": 1.2159444924422712e-12, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 1e-12 } },
-        { "name": "sf_hi", "expected": 1.3467118761276557e-12, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 1e-12 } }
+        {
+          "name": "cdf_lo",
+          "expected": 1.2159444924422712e-12,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "sf_hi",
+          "expected": 1.3467118761276557e-12,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        }
       ]
     },
     {
       "id": "studentized_range_ln_sf_60_k50_df5",
       "kind": "tool",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#studentized_range (scipy.stats.studentized_range.logsf)",
-      "inputs": { "q": 60.0, "k": 50, "df": 5.0 },
+      "inputs": {
+        "q": 60.0,
+        "k": 50,
+        "df": 5.0
+      },
       "expected": -11.668195232514826,
-      "comparator": { "kind": "abs", "tol": 1e-4 }
+      "comparator": {
+        "kind": "abs",
+        "tol": 0.0001
+      }
     },
     {
       "id": "norm_isf_deep_tail",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#norm_isf",
-      "inputs": { "qs": [1e-15, 1e-50, 1e-150, 1e-305] },
-      "expected": [7.941345326170997, 14.933337534788489, 26.122961190593983, 37.3563460930671],
-      "comparator": { "kind": "rel", "tol": 1e-14 }
+      "inputs": {
+        "qs": [
+          1e-15,
+          1e-50,
+          1e-150,
+          1e-305
+        ]
+      },
+      "expected": [
+        7.941345326170997,
+        14.933337534788489,
+        26.122961190593983,
+        37.356346093067103
+      ],
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
     },
     {
       "id": "gamma_integer_factorials",
       "kind": "exact",
       "source": "crates/math/tests/reference/special_and_hypergeom_oracles.py#subnormal_and_deep_tails",
-      "inputs": { "n22": 22.0, "n23": 23.0, "n171": 171.0 },
+      "inputs": {
+        "n22": 22.0,
+        "n23": 23.0,
+        "n171": 171.0
+      },
       "assertions": [
-        { "name": "gamma_22", "expected": 51090942171709440000.0, "comparator": { "kind": "exact" } },
-        { "name": "gamma_23", "expected": 1124000727777607680000.0, "comparator": { "kind": "exact" } },
-        { "name": "gamma_171", "expected": 7.257415615307999e306, "comparator": { "kind": "rel", "tol": 4.440892098500626e-16 } }
+        {
+          "name": "gamma_22",
+          "expected": 5.109094217170944e+19,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "gamma_23",
+          "expected": 1.1240007277776077e+21,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "gamma_171",
+          "expected": 7.257415615307999e+306,
+          "comparator": {
+            "kind": "rel",
+            "tol": 4.440892098500626e-16
+          }
+        }
       ]
     }
   ]

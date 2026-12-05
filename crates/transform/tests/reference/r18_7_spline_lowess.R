@@ -1,46 +1,106 @@
-# Reference oracle for CurveBook R18.7 FitSplineLowess (`crates/transform/tests/d1_r18_7_spline_lowess.rs`).
-# Run with: Rscript crates/transform/tests/reference/r18_7_spline_lowess.R
-# Verified on R 4.6.1 (2026-06-24).
+#!/usr/bin/env Rscript
+# Reference oracle generator for `crates/transform/tests/oracles/spline_lowess_legacy.json` (R28.8).
+#
+# Uses bundled base R `stats` only (`stats::splinefun`, `stats::smooth.spline`,
+# `stats::predict`, `stats::lowess`, `stats::uniroot`).
+# Updates all 4 `tool` cases, leaving the 2 `exact` cases untouched.
+#
+# Usage:
+#   Rscript crates/transform/tests/reference/r18_7_spline_lowess.R [path/to/case_file.json]
 
-options(digits = 16)
+args <- commandArgs(trailingOnly = TRUE)
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/transform/tests/oracles/spline_lowess_legacy.json"
 
-cat("=== 1. Natural Cubic Spline (de Boor 1978; stats::splinefun method='natural') ===\n")
-x_nat <- c(0.0, 1.0, 2.5, 4.0, 6.0, 9.0)
-y_nat <- c(1.2, 3.8, 2.1, 5.5, 4.9, 8.2)
-sf <- stats::splinefun(x_nat, y_nat, method = "natural")
-xq_nat <- c(-0.5, 0.0, 0.5, 1.75, 3.25, 5.0, 7.5, 9.0, 10.0)
-yq_nat <- sf(xq_nat)
-for (i in seq_along(xq_nat)) {
-  cat(sprintf("nat[%d] x=%.4f y=%.15f\n", i, xq_nat[i], yq_nat[i]))
+source("crates/testkit/reference/oracle_io.R")
+
+# Exact Reinsch (1967) natural cubic smoothing spline penalty matrix K = Q R^{-1} Q^T.
+reinsch_penalty <- function(x) {
+  n <- length(x)
+  h <- diff(x)
+  m <- n - 2L
+  Q <- matrix(0.0, nrow = n, ncol = m)
+  R <- matrix(0.0, nrow = m, ncol = m)
+  for (j in seq_len(m)) {
+    Q[j, j] <- 1.0 / h[j]
+    Q[j + 1L, j] <- -(1.0 / h[j] + 1.0 / h[j + 1L])
+    Q[j + 2L, j] <- 1.0 / h[j + 1L]
+    R[j, j] <- (h[j] + h[j + 1L]) / 3.0
+    if (j < m) {
+      R[j, j + 1L] <- h[j + 1L] / 6.0
+      R[j + 1L, j] <- h[j + 1L] / 6.0
+    }
+  }
+  Q %*% solve(R, t(Q))
 }
 
-cat("\n=== 2. Smoothing Spline (Reinsch 1967; stats::smooth.spline all.knots=TRUE) ===\n")
-x_sm <- c(0.0, 0.5, 1.2, 2.0, 2.8, 3.5, 4.4, 5.1, 6.0, 7.2, 8.5, 10.0)
-y_sm <- c(0.4, 1.9, 3.1, 3.8, 4.9, 4.2, 3.6, 4.1, 5.3, 6.8, 7.4, 8.9)
-ss5 <- stats::smooth.spline(x_sm, y_sm, df = 5.0, all.knots = TRUE)
-cat(sprintf("ss5 df=%.15f reinsch_lambda=%.15f\n", ss5$df, ss5$lambda * diff(range(x_sm))^3))
-xq_sm <- c(0.0, 1.0, 2.5, 4.0, 6.5, 9.0, 10.0)
-yq_ss5 <- stats::predict(ss5, xq_sm)$y
-for (i in seq_along(xq_sm)) {
-  cat(sprintf("ss5[%d] x=%.4f y=%.15f\n", i, xq_sm[i], yq_ss5[i]))
+cf <- oracle_load_case_file(case_path)
+
+# 1. Natural Cubic Spline
+{
+  cid <- "natural_cubic_spline_r452"
+  inp <- oracle_get_inputs(cf, cid)
+  sf <- stats::splinefun(oracle_as_num_vec(inp$x), oracle_as_num_vec(inp$y), method = "natural")
+  cf <- oracle_set_expected(cf, cid, sf(oracle_as_num_vec(inp$xq)))
 }
 
-ss8 <- stats::smooth.spline(x_sm, y_sm, df = 8.0, all.knots = TRUE)
-cat(sprintf("ss8 df=%.15f\n", ss8$df))
-yq_ss8 <- stats::predict(ss8, xq_sm)$y
-for (i in seq_along(xq_sm)) {
-  cat(sprintf("ss8[%d] x=%.4f y=%.15f\n", i, xq_sm[i], yq_ss8[i]))
+# 2. Smoothing Spline df = 5 (exact Reinsch lambda/g0 + stats::smooth.spline)
+{
+  cid <- "smoothing_spline_df5_reinsch_exact_and_r452"
+  inp <- oracle_get_inputs(cf, cid)
+  set <- oracle_get_settings(cf, cid)
+  x <- oracle_as_num_vec(inp$x)
+  y <- oracle_as_num_vec(inp$y)
+  xq <- oracle_as_num_vec(inp$xq)
+  target_df <- as.numeric(set$df)
+  K <- reinsch_penalty(x)
+  n <- length(x)
+  I_n <- diag(n)
+  lam_exact <- stats::uniroot(
+    function(lam) sum(diag(solve(I_n + lam * K))) - target_df,
+    c(1e-6, 1e4),
+    tol = 1e-14
+  )$root
+  g_exact <- as.numeric(solve(I_n + lam_exact * K, y))
+  ss <- stats::smooth.spline(x, y, df = target_df, all.knots = TRUE)
+  yq <- stats::predict(ss, xq)$y
+  cf <- oracle_set_expected(cf, cid, target_df, "effective_df")
+  cf <- oracle_set_expected(cf, cid, lam_exact, "reinsch_lambda")
+  cf <- oracle_set_expected(cf, cid, g_exact[[1L]], "reinsch_g0")
+  cf <- oracle_set_expected(cf, cid, yq, "smooth_spline_yq")
 }
 
-cat("\n=== 3. LOWESS (Cleveland 1979; stats::lowess f=0.5, iter=3, delta=0) ===\n")
-x_lo <- seq(1.0, 20.0, by = 1.0)
-y_lo <- c(
-  1.1, 2.0, 2.9, 4.2, 4.8,
-  6.1, 6.9, 8.2, 8.8, 25.0,
-  11.1, 11.9, 13.2, 13.8, 15.1,
-  16.0, 17.2, 17.9, 19.1, 20.0
-)
-lo <- stats::lowess(x_lo, y_lo, f = 0.5, iter = 3, delta = 0.0)
-for (i in seq_along(lo$x)) {
-  cat(sprintf("lowess[%d] x=%.1f y=%.15f\n", i, lo$x[i], lo$y[i]))
+# 3. Smoothing Spline df = 8
+{
+  cid <- "smoothing_spline_df8_r452"
+  inp <- oracle_get_inputs(cf, cid)
+  set <- oracle_get_settings(cf, cid)
+  x <- oracle_as_num_vec(inp$x)
+  y <- oracle_as_num_vec(inp$y)
+  xq <- oracle_as_num_vec(inp$xq)
+  target_df <- as.numeric(set$df)
+  ss <- stats::smooth.spline(x, y, df = target_df, all.knots = TRUE)
+  yq <- stats::predict(ss, xq)$y
+  cf <- oracle_set_expected(cf, cid, target_df, "effective_df")
+  cf <- oracle_set_expected(cf, cid, yq, "smooth_spline_yq")
 }
+
+# 4. LOWESS bisquare outlier
+{
+  cid <- "lowess_bisquare_outlier_r452"
+  inp <- oracle_get_inputs(cf, cid)
+  set <- oracle_get_settings(cf, cid)
+  lo <- stats::lowess(
+    oracle_as_num_vec(inp$x),
+    oracle_as_num_vec(inp$y),
+    f = as.numeric(set$span),
+    iter = as.integer(set$robustness_iters),
+    delta = 0.0
+  )
+  cf <- oracle_set_expected(cf, cid, lo$y)
+}
+
+cf$generator <- "crates/transform/tests/reference/r18_7_spline_lowess.R"
+cf$notes <- "Natural cubic spline, Reinsch smoothing spline, and LOWESS oracles regenerated under pinned R 4.6.1 (R28.8), preserving exact analytical cases verbatim."
+cf <- oracle_record_versions(cf)
+oracle_save_case_file(case_path, cf)
+cat(sprintf("Updated %s (R %s)\n", case_path, cf$versions[["R"]]))

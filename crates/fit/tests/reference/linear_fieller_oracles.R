@@ -17,14 +17,14 @@ ci99 <- stats::confint(stats::lm(y53 ~ x53), "x53", level = 0.99)
 cf <- oracle_set_expected(cf, "ols_slope_ci_99", ci99[1L], "ci_lo")
 cf <- oracle_set_expected(cf, "ols_slope_ci_99", ci99[2L], "ci_hi")
 
-# 2. Deming (1943) / Linnet (1990) LOO jackknife across lambda
+# 2. Deming (1943) / Linnet (1990) LOO jackknife across lambda = Var(error_x) / Var(error_y)
 deming_fit <- function(x, y, lam) {
   n <- length(x)
   mx <- mean(x); my <- mean(y)
   sxx <- sum((x - mx)^2); syy <- sum((y - my)^2); sxy <- sum((x - mx) * (y - my))
-  b1 <- ((syy - lam * sxx) + sqrt((syy - lam * sxx)^2 + 4 * lam * sxy^2)) / (2 * sxy)
+  b1 <- ((lam * syy - sxx) + sqrt((lam * syy - sxx)^2 + 4 * lam * sxy^2)) / (2 * lam * sxy)
   b0 <- my - b1 * mx
-  d <- (y - (b0 + b1 * x)) / sqrt(1 + b1^2 / lam)
+  d <- (y - (b0 + b1 * x)) / sqrt(1 + lam * b1^2)
   sy_x <- sqrt(sum(d^2) / (n - 2))
   c(slope = b1, intercept = b0, sy_x = sy_x)
 }

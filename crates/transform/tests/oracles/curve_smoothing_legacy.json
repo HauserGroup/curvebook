@@ -1,35 +1,123 @@
 {
   "schema_version": 1,
-  "generator": null,
+  "generator": "crates/transform/tests/reference/curve_smoothing.R",
   "versions": {
-    "R": "4.5.2"
+    "R": "4.6.1"
   },
-  "notes": "Legacy R 4.5.2 smoothing literals (Savitzky-Golay 5/7/9 and LOWESS iter 0/2) preserved bit-for-bit pending R28.8 reconciliation (reproducible with crates/transform/tests/reference/curve_smoothing.R under R 4.6.1 within 2e-11); irregular piecewise-linear AUC and Bailer SE cases are exact analytical geometry.",
+  "notes": "Curve smoothing (Savitzky-Golay 5/7/9 and LOWESS iter 0/2) oracles regenerated under pinned R 4.6.1 (R28.8), preserving exact analytical AUC case verbatim.",
   "cases": [
     {
       "id": "irregular_auc_piecewise_linear_exact",
       "kind": "exact",
       "source": "Analytical piecewise-linear geometry at x=[0,2,5,9], y-2=[-2,3,-1,2], crossings 4/5, 17/4, 19/3; Bailer (1988) SE sqrt(129/32)",
       "inputs": {
-        "x": [0.0, 2.0, 5.0, 9.0],
-        "y": [0.0, 5.0, 1.0, 4.0],
+        "x": [0, 2, 5, 9],
+        "y": [0, 5, 1, 4],
         "se": [0.125, 0.25, 0.5, 0.375]
       },
       "settings": {
-        "baseline": 2.0
+        "baseline": 2
       },
       "assertions": [
-        { "name": "total_area", "expected": 9.683333333333334, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
-        { "name": "positive_area", "expected": 7.841666666666667, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
-        { "name": "negative_area", "expected": 1.8416666666666666, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
-        { "name": "net_area", "expected": 6.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
-        { "name": "standard_error", "expected": 2.0077973005261263, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
-        { "name": "peak0_start_x", "expected": 0.8, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
-        { "name": "peak0_end_x", "expected": 4.25, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
-        { "name": "peak0_area", "expected": 5.175, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
-        { "name": "peak1_start_x", "expected": 6.333333333333333, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
-        { "name": "peak1_end_x", "expected": 9.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
-        { "name": "peak1_area", "expected": 2.6666666666666665, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } }
+        {
+          "name": "total_area",
+          "expected": 9.6833333333333336,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "positive_area",
+          "expected": 7.8416666666666668,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "negative_area",
+          "expected": 1.8416666666666666,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "net_area",
+          "expected": 6,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "standard_error",
+          "expected": 2.0077973005261263,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "peak0_start_x",
+          "expected": 0.80000000000000004,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "peak0_end_x",
+          "expected": 4.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "peak0_area",
+          "expected": 5.1749999999999998,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "peak1_start_x",
+          "expected": 6.333333333333333,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "peak1_end_x",
+          "expected": 9,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "peak1_area",
+          "expected": 2.6666666666666665,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        }
       ]
     },
     {
@@ -37,136 +125,92 @@
       "kind": "tool",
       "source": "R 4.5.2 stats::lm.fit local cubic regression (width=5), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/curve_smoothing.R)",
       "inputs": {
-        "x": [0.0, 1.0, 3.0, 4.0, 7.0, 9.0, 10.0, 14.0, 17.0, 18.0, 23.0],
-        "y": [1.0, 3.0, 0.0, 5.0, 2.0, 10.0, 4.0, 13.0, 6.0, 15.0, 11.0]
+        "x": [0, 1, 3, 4, 7, 9, 10, 14, 17, 18, 23],
+        "y": [1, 3, 0, 5, 2, 10, 4, 13, 6, 15, 11]
       },
       "settings": {
         "method": "SavitzkyGolay5"
       },
-      "expected": [
-        1.717241379310348,
-        1.326436781609197,
-        2.510344827586206,
-        2.123420796890186,
-        5.262846748522055,
-        5.638526521464284,
-        7.844393592677346,
-        9.375611832304745,
-        11.289328674637183,
-        10.834653668723215,
-        11.189873337038245
-      ],
-      "comparator": { "kind": "approx", "abs_tol": 2e-11, "rel_tol": 0.0 }
+      "expected": [1.7172413793103398, 1.3264367816091989, 2.5103448275862061, 2.1234207968901839, 5.2628467485220547, 5.6385265214642848, 7.8443935926773456, 9.3756118323047453, 11.289328674637185, 10.834653668723215, 11.189873337038252],
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1.9999999999999999e-11,
+        "rel_tol": 0
+      }
     },
     {
       "id": "irregular_savitzky_golay_7",
       "kind": "tool",
       "source": "R 4.5.2 stats::lm.fit local cubic regression (width=7), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/curve_smoothing.R)",
       "inputs": {
-        "x": [0.0, 1.0, 3.0, 4.0, 7.0, 9.0, 10.0, 14.0, 17.0, 18.0, 23.0],
-        "y": [1.0, 3.0, 0.0, 5.0, 2.0, 10.0, 4.0, 13.0, 6.0, 15.0, 11.0]
+        "x": [0, 1, 3, 4, 7, 9, 10, 14, 17, 18, 23],
+        "y": [1, 3, 0, 5, 2, 10, 4, 13, 6, 15, 11]
       },
       "settings": {
         "method": "SavitzkyGolay7"
       },
-      "expected": [
-        1.789244590494107,
-        1.529611496110986,
-        2.062055280976296,
-        2.683982827386079,
-        4.016099578150451,
-        6.564823705143311,
-        6.779876857705929,
-        10.725052911507074,
-        11.165796848707792,
-        11.142007809022097,
-        11.16523907018103
-      ],
-      "comparator": { "kind": "approx", "abs_tol": 2e-11, "rel_tol": 0.0 }
+      "expected": [1.789244590494109, 1.5296114961109895, 2.0620552809762955, 2.6839828273860795, 4.0160995781504516, 6.5648237051433105, 6.7798768577059274, 10.725052911507072, 11.165796848707792, 11.142007809022092, 11.165239070181027],
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1.9999999999999999e-11,
+        "rel_tol": 0
+      }
     },
     {
       "id": "irregular_savitzky_golay_9",
       "kind": "tool",
       "source": "R 4.5.2 stats::lm.fit local cubic regression (width=9), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/curve_smoothing.R)",
       "inputs": {
-        "x": [0.0, 1.0, 3.0, 4.0, 7.0, 9.0, 10.0, 14.0, 17.0, 18.0, 23.0],
-        "y": [1.0, 3.0, 0.0, 5.0, 2.0, 10.0, 4.0, 13.0, 6.0, 15.0, 11.0]
+        "x": [0, 1, 3, 4, 7, 9, 10, 14, 17, 18, 23],
+        "y": [1, 3, 0, 5, 2, 10, 4, 13, 6, 15, 11]
       },
       "settings": {
         "method": "SavitzkyGolay9"
       },
-      "expected": [
-        2.410676882519137,
-        1.554319506773515,
-        1.317412270203779,
-        1.786594951863473,
-        4.643083451523416,
-        6.065846202698316,
-        7.170871859635028,
-        9.965221106049745,
-        11.343047809563542,
-        11.610429818523151,
-        11.04286074756837
-      ],
-      "comparator": { "kind": "approx", "abs_tol": 2e-11, "rel_tol": 0.0 }
+      "expected": [2.4106768825191587, 1.5543195067735078, 1.3174122702037818, 1.7865949518634709, 4.6430834515234167, 6.0658462026983173, 7.1708718596350272, 9.9652211060497446, 11.343047809563538, 11.610429818523144, 11.042860747568376],
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1.9999999999999999e-11,
+        "rel_tol": 0
+      }
     },
     {
       "id": "lowess_outlier_iter_0",
       "kind": "tool",
       "source": "R 4.5.2 stats::lowess(x, y, f=0.65, iter=0, delta=0)$y, legacy values preserved pending R28.8 (script: crates/transform/tests/reference/curve_smoothing.R)",
       "inputs": {
-        "x": [0.0, 1.0, 2.0, 4.0, 5.0, 7.0, 8.0, 11.0, 12.0, 14.0, 15.0, 17.0, 20.0],
-        "y": [2.0, 4.0, 3.0, 6.0, 5.0, 8.0, 42.0, 10.0, 9.0, 13.0, 12.0, 13.0, 17.0]
+        "x": [0, 1, 2, 4, 5, 7, 8, 11, 12, 14, 15, 17, 20],
+        "y": [2, 4, 3, 6, 5, 8, 42, 10, 9, 13, 12, 13, 17]
       },
       "settings": {
-        "span": 0.65,
+        "span": 0.65000000000000002,
         "robustness_iters": 0
       },
-      "expected": [
-        -0.01065754696880089,
-        1.900199851178507,
-        4.004298528188856,
-        8.861584086683003,
-        11.51057944455084,
-        16.4429044029078,
-        16.426698166310715,
-        16.189042056973115,
-        14.76701564762614,
-        11.867050334377934,
-        12.513955443977258,
-        13.965267872714259,
-        16.23581881878025
-      ],
-      "comparator": { "kind": "approx", "abs_tol": 2e-11, "rel_tol": 0.0 }
+      "expected": [-0.010657546968801057, 1.9001998511785074, 4.0042985281888557, 8.8615840866830027, 11.51057944455084, 16.4429044029078, 16.426698166310715, 16.189042056973115, 14.76701564762614, 11.867050334377934, 12.513955443977256, 13.965267872714261, 16.235818818780253],
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1.9999999999999999e-11,
+        "rel_tol": 0
+      }
     },
     {
       "id": "lowess_outlier_iter_2",
       "kind": "tool",
       "source": "R 4.5.2 stats::lowess(x, y, f=0.65, iter=2, delta=0)$y, legacy values preserved pending R28.8 (script: crates/transform/tests/reference/curve_smoothing.R)",
       "inputs": {
-        "x": [0.0, 1.0, 2.0, 4.0, 5.0, 7.0, 8.0, 11.0, 12.0, 14.0, 15.0, 17.0, 20.0],
-        "y": [2.0, 4.0, 3.0, 6.0, 5.0, 8.0, 42.0, 10.0, 9.0, 13.0, 12.0, 13.0, 17.0]
+        "x": [0, 1, 2, 4, 5, 7, 8, 11, 12, 14, 15, 17, 20],
+        "y": [2, 4, 3, 6, 5, 8, 42, 10, 9, 13, 12, 13, 17]
       },
       "settings": {
-        "span": 0.65,
+        "span": 0.65000000000000002,
         "robustness_iters": 2
       },
-      "expected": [
-        2.311236130882126,
-        3.043408182436375,
-        3.782375318253711,
-        5.274069307223749,
-        6.034231508307229,
-        7.370504814905786,
-        7.88742082035951,
-        9.779894211791717,
-        10.396974588354592,
-        11.574016484355504,
-        12.377599003399693,
-        14.03002922795869,
-        16.475073797306766
-      ],
-      "comparator": { "kind": "approx", "abs_tol": 2e-11, "rel_tol": 0.0 }
+      "expected": [2.3112361308821239, 3.0434081824363752, 3.7823753182537119, 5.2740693072237494, 6.0342315083072275, 7.370504814905785, 7.8874208203595098, 9.7798942117917136, 10.39697458835459, 11.574016484355502, 12.377599003399695, 14.030029227958689, 16.47507379730677],
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1.9999999999999999e-11,
+        "rel_tol": 0
+      }
     }
   ]
 }

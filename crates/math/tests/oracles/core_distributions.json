@@ -10,77 +10,160 @@
       "id": "qbeta_2_5_7_5_p0_1",
       "kind": "tool",
       "source": "crates/math/tests/reference/core_distributions.R#beta_and_gamma_quantiles (R 4.6.1 stats::qbeta)",
-      "inputs": { "a": 2.5, "b": 7.5, "p": 0.1 },
+      "inputs": {
+        "a": 2.5,
+        "b": 7.5,
+        "p": 0.10000000000000001
+      },
       "assertions": [
-        { "name": "lower", "expected": 0.09333553984215319, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 2e-10 } },
-        { "name": "upper", "expected": 0.4310663325142471, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 2e-10 } }
+        {
+          "name": "lower",
+          "expected": 0.09333553984215319,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 2.0000000000000001e-10
+          }
+        },
+        {
+          "name": "upper",
+          "expected": 0.43106633251424709,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 2.0000000000000001e-10
+          }
+        }
       ]
     },
     {
       "id": "qgamma_upper_0_375_1e_60",
       "kind": "tool",
       "source": "crates/math/tests/reference/core_distributions.R#beta_and_gamma_quantiles (R 4.6.1 stats::qgamma)",
-      "inputs": { "shape": 0.375, "q": 1e-60 },
+      "inputs": {
+        "shape": 0.375,
+        "q": 9.9999999999999997e-61
+      },
       "expected": 134.22522046380402,
-      "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 2e-10 }
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 0,
+        "rel_tol": 2.0000000000000001e-10
+      }
     },
     {
       "id": "qnorm_0_975_student_t_inf_limit",
       "kind": "tool",
       "source": "crates/math/tests/reference/core_distributions.R#student_t_and_f_limits (R 4.6.1 stats::qnorm(0.975))",
-      "inputs": { "p": 0.975, "alpha": 0.05, "dfs": [1e9, 5e11, 9.9e11] },
-      "expected": 1.959963984540054,
-      "comparator": { "kind": "abs", "tol": 1e-7 }
+      "inputs": {
+        "p": 0.97499999999999998,
+        "alpha": 0.050000000000000003,
+        "dfs": [1000000000, 500000000000, 990000000000]
+      },
+      "expected": 1.9599639845400536,
+      "comparator": {
+        "kind": "abs",
+        "tol": 9.9999999999999995e-08
+      }
     },
     {
       "id": "f_pdf_df1_inf_0_5_df2_10",
       "kind": "tool",
       "source": "crates/math/tests/reference/core_distributions.R#student_t_and_f_limits (R 4.6.1 df2 * stats::dchisq(df2 / x, df2) / x^2)",
-      "inputs": { "x": 0.5, "df2": 10.0 },
+      "inputs": {
+        "x": 0.5,
+        "df2": 10
+      },
       "expected": 0.37833274802070715,
-      "comparator": { "kind": "rel", "tol": 1e-12 }
+      "comparator": {
+        "kind": "rel",
+        "tol": 9.9999999999999998e-13
+      }
     },
     {
       "id": "lbeta_20_20",
       "kind": "tool",
       "source": "crates/math/tests/reference/core_distributions.R#lbeta_f_and_lchoose (R 4.6.1 base::lbeta(20, 20))",
-      "inputs": { "a": 20.0, "b": 20.0 },
-      "expected": -27.95199188624447,
-      "comparator": { "kind": "abs", "tol": 1e-13 }
+      "inputs": {
+        "a": 20,
+        "b": 20
+      },
+      "expected": -27.951991886244471,
+      "comparator": {
+        "kind": "abs",
+        "tol": 1e-13
+      }
     },
     {
       "id": "f_density_1_5_df24_30",
       "kind": "tool",
       "source": "crates/math/tests/reference/core_distributions.R#lbeta_f_and_lchoose (R 4.6.1 stats::df(1.5, 24, 30))",
-      "inputs": { "x": 1.5, "df1": 24.0, "df2": 30.0 },
+      "inputs": {
+        "x": 1.5,
+        "df1": 24,
+        "df2": 30
+      },
       "assertions": [
-        { "name": "ln_pdf", "expected": -0.9377824240265688, "comparator": { "kind": "abs", "tol": 1e-13 } },
-        { "name": "pdf", "expected": 0.3914950434553003, "comparator": { "kind": "abs", "tol": 1e-14 } }
+        {
+          "name": "ln_pdf",
+          "expected": -0.93778242402656664,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "pdf",
+          "expected": 0.39149504345530117,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-14
+          }
+        }
       ]
     },
     {
       "id": "f_ln_sf_1e200_df24_30",
       "kind": "tool",
       "source": "crates/math/tests/reference/core_distributions.R#lbeta_f_and_lchoose (R 4.6.1 stats::pf(1e200, 24, 30, lower.tail=FALSE, log.p=TRUE))",
-      "inputs": { "x": 1e200, "df1": 24.0, "df2": 30.0 },
-      "expected": -6888.548003181137,
-      "comparator": { "kind": "abs", "tol": 1e-10 }
+      "inputs": {
+        "x": 9.9999999999999997e+199,
+        "df1": 24,
+        "df2": 30
+      },
+      "expected": -6888.5480031811367,
+      "comparator": {
+        "kind": "abs",
+        "tol": 1e-10
+      }
     },
     {
       "id": "lchoose_1e12_40",
       "kind": "tool",
       "source": "crates/math/tests/reference/core_distributions.R#lbeta_f_and_lchoose (R 4.6.1 base::lchoose(1e12, 40))",
-      "inputs": { "n": 1000000000000, "k": 40 },
-      "expected": 994.9202049216045,
-      "comparator": { "kind": "abs", "tol": 1e-11 }
+      "inputs": {
+        "n": 1000000000000,
+        "k": 40
+      },
+      "expected": 994.92020492160464,
+      "comparator": {
+        "kind": "abs",
+        "tol": 9.9999999999999994e-12
+      }
     },
     {
       "id": "lchoose_1e17_40",
       "kind": "tool",
       "source": "crates/math/tests/reference/core_distributions.R#lbeta_f_and_lchoose (R 4.6.1 base::lchoose(1e17, 40))",
-      "inputs": { "n": 100000000000000000, "k": 40 },
-      "expected": 1455.4372235211937,
-      "comparator": { "kind": "abs", "tol": 1e-11 }
+      "inputs": {
+        "n": 100000000000000000,
+        "k": 40
+      },
+      "expected": 1455.4372235211938,
+      "comparator": {
+        "kind": "abs",
+        "tol": 9.9999999999999994e-12
+      }
     }
   ]
 }

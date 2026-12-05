@@ -61,30 +61,47 @@ def nct_tail(t, df, delta, upper=False):
     t = mp.mpf(t)
     df = mp.mpf(df)
     delta = mp.mpf(delta)
-    u_peak = delta / t if t > 0 and delta > 0 else mp.mpf(1)
     shape = df / 2
     scale = 2 * shape**shape / mp.gamma(shape)
     sign = 1 if upper else -1
 
-    def integrand(u):
+    def integrand_raw(u):
         if u <= 0:
             return mp.mpf(0)
         p = mp.erfc(sign * (t * u - delta) / mp.sqrt(2)) / 2
         return p * u ** (df - 1) * mp.exp(-shape * u * u)
 
+    # Locate the mode of the integrand (works for both same-sign and opposite-sign tails)
+    # and peak-normalize so mp.quad does not terminate early when the integral is << 10^(-dps).
+    if sign * (-delta) > 0 and sign * t > 0:
+        u_mode = (t * delta + mp.sqrt((t * delta) ** 2 + 4 * (t * t + df) * max(df - 1, mp.mpf("1e-6")))) / (
+            2 * (t * t + df)
+        )
+    elif t > 0 and delta > 0:
+        u_mode = delta / t
+    else:
+        u_mode = mp.mpf(1)
+    u_mode = max(mp.mpf("1e-12"), u_mode)
+    peak = integrand_raw(u_mode)
+    if peak == 0:
+        peak = mp.mpf(1)
+
+    def integrand(u):
+        return integrand_raw(u) / peak
+
     pts = sorted(
         {
             mp.mpf(0),
-            max(mp.mpf("1e-12"), u_peak / 4),
-            u_peak,
-            u_peak * 2,
+            max(mp.mpf("1e-12"), u_mode / 4),
+            u_mode,
+            u_mode * 4,
             mp.mpf(1),
             mp.mpf(5),
             mp.mpf(15),
             mp.mpf(40),
         }
     )
-    return scale * mp.quad(integrand, pts)
+    return scale * peak * mp.quad(integrand, pts)
 
 
 def ncchi2_tail(x, df, nc, upper=False):

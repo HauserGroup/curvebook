@@ -1,30 +1,52 @@
-# Regenerate the smoothing references in d1_curve_transforms.rs with R 4.6.1.
-# Run with Rscript --vanilla. The Rust tests use the stored results offline.
+#!/usr/bin/env Rscript
+# Reference oracle generator for `crates/transform/tests/oracles/curve_smoothing_legacy.json` (R28.8).
+#
+# Uses bundled base R `stats` only (`stats::lm.fit`, `stats::lowess`).
+# Updates all 5 `tool` cases (Savitzky-Golay 5/7/9 and LOWESS iter 0/2), leaving the
+# exact analytical AUC case untouched.
+#
+# Usage:
+#   Rscript crates/transform/tests/reference/curve_smoothing.R [path/to/case_file.json]
 
-emit <- function(label, values) {
-  cat(label, "\n", sep = "")
-  cat(paste(sprintf("%.17g", values), collapse = ", "), "\n", sep = "")
-}
+args <- commandArgs(trailingOnly = TRUE)
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/transform/tests/oracles/curve_smoothing_legacy.json"
 
-x <- c(0, 1, 3, 4, 7, 9, 10, 14, 17, 18, 23)
-y <- c(1, 3, 0, 5, 2, 10, 4, 13, 6, 15, 11)
-for (width in c(5L, 7L, 9L)) {
-  fitted <- vapply(seq_along(x), function(i) {
+source("crates/testkit/reference/oracle_io.R")
+
+cf <- oracle_load_case_file(case_path)
+
+sg_smooth <- function(x, y, width) {
+  vapply(seq_along(x), function(i) {
     start <- min(max(1L, i - width %/% 2L), length(x) - width + 1L)
     rows <- seq.int(from = start, length.out = width)
-    # Fit local degree-three polynomials using R's least-squares routine.
     offsets <- x[rows] - x[i]
-    coefficients <- stats::lm.fit(outer(offsets, 0:3, `^`), y[rows])$coefficients
-    coefficients[1L]
-  }, numeric(1))
-  emit(paste("Savitzky-Golay width", width), fitted)
+    stats::lm.fit(outer(offsets, 0:3, `^`), y[rows])$coefficients[[1L]]
+  }, numeric(1L))
 }
 
-x <- c(0, 1, 2, 4, 5, 7, 8, 11, 12, 14, 15, 17, 20)
-y <- c(2, 4, 3, 6, 5, 8, 42, 10, 9, 13, 12, 13, 17)
-# 13 * 0.65 = 8.45, so either truncation or nearest-integer rounding uses eight
-# neighbors. delta = 0 requests a direct fit at each x rather than interpolation.
-for (iterations in c(0L, 2L)) {
-  emit(paste("LOWESS robustness iterations", iterations),
-       stats::lowess(x, y, f = 0.65, iter = iterations, delta = 0)$y)
+for (spec in list(
+  list(id = "irregular_savitzky_golay_5", width = 5L),
+  list(id = "irregular_savitzky_golay_7", width = 7L),
+  list(id = "irregular_savitzky_golay_9", width = 9L)
+)) {
+  inp <- oracle_get_inputs(cf, spec$id)
+  x <- oracle_as_num_vec(inp$x)
+  y <- oracle_as_num_vec(inp$y)
+  cf <- oracle_set_expected(cf, spec$id, sg_smooth(x, y, spec$width))
 }
+
+for (cid in c("lowess_outlier_iter_0", "lowess_outlier_iter_2")) {
+  inp <- oracle_get_inputs(cf, cid)
+  set <- oracle_get_settings(cf, cid)
+  x <- oracle_as_num_vec(inp$x)
+  y <- oracle_as_num_vec(inp$y)
+  span <- as.numeric(set$span)
+  iters <- as.integer(set$robustness_iters)
+  cf <- oracle_set_expected(cf, cid, stats::lowess(x, y, f = span, iter = iters, delta = 0)$y)
+}
+
+cf$generator <- "crates/transform/tests/reference/curve_smoothing.R"
+cf$notes <- "Curve smoothing (Savitzky-Golay 5/7/9 and LOWESS iter 0/2) oracles regenerated under pinned R 4.6.1 (R28.8), preserving exact analytical AUC case verbatim."
+cf <- oracle_record_versions(cf)
+oracle_save_case_file(case_path, cf)
+cat(sprintf("Updated %s (R %s)\n", case_path, cf$versions[["R"]]))
