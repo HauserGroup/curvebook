@@ -4,8 +4,8 @@ use curvebook_doc::{
     AncovaSpec, BlandAltmanSpec, Cell, DataSheet, EquivalenceBoundsUnit, FactorialAnovaSpec, FactorialComparisonFamilyMode, LeveneCenter,
     LeveneTestSpec, LognormalRowTestMode, ManovaSpec, MixedModelDfMethod, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec,
     NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, PValueStackMethod, PValueStackSpec, RemlZeroVariancePolicy, RepeatedMeasuresDesign,
-    ResidualCovariance, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RmSphericityCorrection, SumOfSquaresType, TableArchetype,
-    TwoGroupMethod, TwoGroupSpec,
+    ResidualCovariance, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RmSphericityCorrection, RuntimePValueMethod,
+    SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
 
 use super::{
@@ -14,20 +14,11 @@ use super::{
 };
 
 fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64)> {
-    if !res.is_computed_up_to_date() {
-        return None;
+    match res.runtime_p_value_method()? {
+        RuntimePValueMethod::ExactPermutation { evaluations } => Some((true, *evaluations)),
+        RuntimePValueMethod::MonteCarloPermutation { evaluations, .. } => Some((false, *evaluations)),
+        _ => None,
     }
-    let tab = res.tabs.iter().find(|t| t.id == "brunner-munzel")?;
-    let exact_idx = tab.row_labels.iter().position(|lbl| lbl == "Exact permutation used")?;
-    let exact = match tab.rows.get(exact_idx)?.first() {
-        Some(ResultCell::Boolean(b)) => *b,
-        _ => return None,
-    };
-    let eval_idx = tab.row_labels.iter().position(|lbl| lbl == "Permutations evaluated")?;
-    let eval_f = tab.rows.get(eval_idx)?.first()?.as_f64().filter(|v| v.is_finite() && *v >= 0.0)?;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let eval_n = eval_f.round() as u64;
-    Some((exact, eval_n))
 }
 
 fn two_group_tail_text(s: &TwoGroupSpec) -> String {
@@ -381,40 +372,14 @@ pub(super) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         )],
         OneWayMethod::RepeatedMeasures { geisser_greenhouse } => describe_rm_one_way_header(s, res, geisser_greenhouse),
         OneWayMethod::KruskalWallis => {
-            let exact_p_used = if res.is_computed_up_to_date() {
-                res.tabs
-                    .iter()
-                    .find(|t| t.id == "kruskal-wallis")
-                    .and_then(|tab| {
-                        let col_idx = tab.column_headers.iter().position(|h| h == "Exact P used")?;
-                        match tab.rows.first()?.get(col_idx) {
-                            Some(ResultCell::Boolean(b)) => Some(*b),
-                            _ => None,
-                        }
-                    })
-                    .or_else(|| {
-                        res.checklist.iter().find(|c| c.assumption == "Rank-based omnibus test").and_then(|c| {
-                            let m = c.diagnostic_metric.as_deref()?;
-                            if m.contains("exact P = true") {
-                                Some(true)
-                            } else if m.contains("exact P = false") {
-                                Some(false)
-                            } else {
-                                None
-                            }
-                        })
-                    })
-            } else {
-                None
-            };
-            let p_desc = match exact_p_used {
-                Some(true) => {
+            let p_desc = match res.runtime_p_value_method() {
+                Some(RuntimePValueMethod::ExactConditionalPermutation) => {
                     "Independent rank distributions were compared using the nonparametric Kruskal-Wallis H test with tie correction, epsilon-squared effect size, and exact conditional permutation P values given the observed group sizes and tie structure."
                 }
-                Some(false) => {
+                Some(RuntimePValueMethod::AsymptoticChiSquare) => {
                     "Independent rank distributions were compared using the nonparametric Kruskal-Wallis H test with tie correction, epsilon-squared effect size, and the tie-corrected asymptotic chi-square(k - 1) P-value approximation."
                 }
-                None => {
+                _ => {
                     "Independent rank distributions were compared using the nonparametric Kruskal-Wallis H test with tie correction and epsilon-squared effect size."
                 }
             };

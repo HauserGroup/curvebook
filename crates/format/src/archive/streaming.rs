@@ -1280,6 +1280,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                 let mut checklist: Option<Vec<ChecklistItem>> = None;
                 let mut cell_details: Option<Vec<ResultCellDetail>> = None;
                 let mut observation_accounting: Option<Option<ObservationAccounting>> = None;
+                let mut p_value_method: Option<Option<curvebook_doc::RuntimePValueMethod>> = None;
                 let mut bootstrap_distributions: Option<Vec<ResultBootstrapDistribution>> = None;
                 let mut floating_notes: Option<Vec<FloatingNote>> = None;
                 let mut color_tag: Option<Option<curvebook_palette::Rgba8>> = None;
@@ -1324,6 +1325,11 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                             observation_accounting =
                                 Some(map.next_value_seed(BoundedTypedSeed::<Option<ObservationAccounting>>::new(self.0, 100_000, 200_000))?);
                         }
+                        "p_value_method" => {
+                            p_value_method = Some(
+                                map.next_value_seed(BoundedTypedSeed::<Option<curvebook_doc::RuntimePValueMethod>>::new(self.0, 10_000, 50_000))?,
+                            );
+                        }
                         "bootstrap_distributions" => {
                             bootstrap_distributions = Some(map.next_value_seed(BoundedTypedSeed::<Vec<ResultBootstrapDistribution>>::new(
                                 self.0,
@@ -1356,6 +1362,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     checklist: checklist.ok_or_else(|| serde::de::Error::missing_field("checklist"))?,
                     cell_details: cell_details.unwrap_or_default(),
                     observation_accounting: observation_accounting.unwrap_or(None),
+                    p_value_method: p_value_method.unwrap_or(None),
                     bootstrap_distributions: bootstrap_distributions.unwrap_or_default(),
                     floating_notes: floating_notes.ok_or_else(|| serde::de::Error::missing_field("floating_notes"))?,
                     color_tag: color_tag.unwrap_or(None),

@@ -126,8 +126,8 @@ pub use result::{
     ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, ErrorCategory, ErrorCode, FittedCurveOverlay, MAX_BOOTSTRAP_DENSITY_POINTS,
     MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, PairwiseComparisonRecord,
     RemediationKind, ResultBootstrapDistribution, ResultCell, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus,
-    ResultTab, ResultTabKind, analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped, format_significant_digits,
-    resolve_result_excluded_cell_count,
+    ResultTab, ResultTabKind, RuntimePValueMethod, analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped,
+    format_significant_digits, resolve_result_excluded_cell_count,
 };
 pub use result_builder::{
     KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, finite_ci_cell, int_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha,

@@ -425,3 +425,156 @@ fn roc_and_brunner_munzel_methods_report_states_actual_method_and_falls_back_whe
 
     Ok(())
 }
+
+#[test]
+fn runtime_p_value_method_populated_for_variable_tests_and_none_for_fixed_tests() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{
+        ColumnTable, ContingencyMethod, ContingencySpec, ContingencyTable, CorrelationMethod, MultivariateSpec, OneWayAnovaSpec, OneWayMethod,
+        RocCiMethod, RocSpec, RuntimePValueMethod, TwoGroupMethod, TwoGroupSpec,
+    };
+
+    let mut doc = ProjectDocument::new("Runtime P-value method metadata")?;
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 8)?;
+    col.data_sets[0].title = String::from("A");
+    col.data_sets[1].title = String::from("B");
+    col.data_sets[2].title = String::from("C");
+    for (r, &(a, b, c)) in [(1.0, 4.1, 9.0), (2.0, 5.4, 8.2), (3.0, 6.8, 7.1), (2.5, 6.2, 9.7), (1.5, 7.3, 8.6), (3.5, 8.9, 10.5)].iter().enumerate()
+    {
+        col.data_sets[0].cells[r][0] = Cell::number(a);
+        col.data_sets[1].cells[r][0] = Cell::number(b);
+        col.data_sets[2].cells[r][0] = Cell::number(c);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-col", "ds-col", TableArchetype::Column(col))?)?;
+
+    let mut cont_2x2 = ContingencyTable::new(2, 2)?;
+    cont_2x2.data_sets[0].cells[0][0] = Cell::number(8.0);
+    cont_2x2.data_sets[1].cells[0][0] = Cell::number(2.0);
+    cont_2x2.data_sets[0].cells[1][0] = Cell::number(1.0);
+    cont_2x2.data_sets[1].cells[1][0] = Cell::number(9.0);
+    doc.add_data_sheet(DataSheet::new("ds-2x2", "ds-2x2", TableArchetype::Contingency(cont_2x2))?)?;
+
+    let mut cont_2x3 = ContingencyTable::new(3, 2)?;
+    for (c, &(r0, r1)) in [(5.0, 1.0), (2.0, 6.0), (4.0, 3.0)].iter().enumerate() {
+        cont_2x3.data_sets[c].cells[0][0] = Cell::number(r0);
+        cont_2x3.data_sets[c].cells[1][0] = Cell::number(r1);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-2x3", "ds-2x3", TableArchetype::Contingency(cont_2x3))?)?;
+
+    let mut session = crate::Session::from_document(doc);
+    let run = |s: &mut crate::Session, id: &str, src: &str, kind: AnalysisKind| -> Result<(), Box<dyn std::error::Error>> {
+        s.execute("analysis.run", serde_json::json!({ "spec": AnalysisSpec::new(id, src, kind)? }))?;
+        Ok(())
+    };
+
+    // Variable-method tests (all 8 families):
+    run(
+        &mut session,
+        "res-mw",
+        "ds-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..Default::default() }),
+    )?;
+    run(
+        &mut session,
+        "res-wilc",
+        "ds-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WilcoxonSignedRank, ..Default::default() }),
+    )?;
+    run(
+        &mut session,
+        "res-1sw",
+        "ds-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleWilcoxon { hypothetical: 0.7 }, ..Default::default() }),
+    )?;
+    run(
+        &mut session,
+        "res-ks",
+        "ds-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::KolmogorovSmirnov, ..Default::default() }),
+    )?;
+    run(
+        &mut session,
+        "res-bm",
+        "ds-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..Default::default() }),
+    )?;
+    run(&mut session, "res-kw", "ds-col", AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::KruskalWallis, ..Default::default() }))?;
+    run(&mut session, "res-roc", "ds-col", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }))?;
+    run(
+        &mut session,
+        "res-f22",
+        "ds-2x2",
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FisherExact, ..Default::default() }),
+    )?;
+    run(
+        &mut session,
+        "res-f23",
+        "ds-2x3",
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FisherExact, ..Default::default() }),
+    )?;
+    run(
+        &mut session,
+        "res-sp",
+        "ds-col",
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::Spearman) }),
+    )?;
+
+    // Fixed-method tests must remain None (no unnecessary golden churn):
+    run(&mut session, "res-t", "ds-col", AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }))?;
+    run(
+        &mut session,
+        "res-anova",
+        "ds-col",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
+    )?;
+    run(
+        &mut session,
+        "res-pearson",
+        "ds-col",
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::Pearson) }),
+    )?;
+
+    let d = session.document();
+    assert_eq!(
+        d.result_sheet(&SheetId::new("res-mw")).and_then(ResultSheet::runtime_p_value_method),
+        Some(&RuntimePValueMethod::ExactConditionalPermutation)
+    );
+    assert_eq!(d.result_sheet(&SheetId::new("res-wilc")).and_then(ResultSheet::runtime_p_value_method), Some(&RuntimePValueMethod::ExactSignedRank));
+    assert_eq!(d.result_sheet(&SheetId::new("res-1sw")).and_then(ResultSheet::runtime_p_value_method), Some(&RuntimePValueMethod::ExactSignedRank));
+    assert_eq!(d.result_sheet(&SheetId::new("res-ks")).and_then(ResultSheet::runtime_p_value_method), Some(&RuntimePValueMethod::ExactSmirnov));
+    assert_eq!(d.result_sheet(&SheetId::new("res-bm")).and_then(ResultSheet::runtime_p_value_method), Some(&RuntimePValueMethod::SatterthwaiteT));
+    assert_eq!(
+        d.result_sheet(&SheetId::new("res-kw")).and_then(ResultSheet::runtime_p_value_method),
+        Some(&RuntimePValueMethod::ExactConditionalPermutation)
+    );
+    assert_eq!(
+        d.result_sheet(&SheetId::new("res-roc")).and_then(ResultSheet::runtime_p_value_method),
+        Some(&RuntimePValueMethod::ExactMannWhitneyRank)
+    );
+    assert_eq!(
+        d.result_sheet(&SheetId::new("res-f22")).and_then(ResultSheet::runtime_p_value_method),
+        Some(&RuntimePValueMethod::ExactHypergeometric)
+    );
+    assert_eq!(
+        d.result_sheet(&SheetId::new("res-f23")).and_then(ResultSheet::runtime_p_value_method),
+        Some(&RuntimePValueMethod::MonteCarloPermutation { evaluations: 10_000, seed: None })
+    );
+    assert_eq!(
+        d.result_sheet(&SheetId::new("res-sp")).and_then(ResultSheet::runtime_p_value_method),
+        Some(&RuntimePValueMethod::ExactConditionalPermutation)
+    );
+
+    assert_eq!(d.result_sheet(&SheetId::new("res-t")).and_then(ResultSheet::runtime_p_value_method), None);
+    assert_eq!(d.result_sheet(&SheetId::new("res-anova")).and_then(ResultSheet::runtime_p_value_method), None);
+    assert_eq!(d.result_sheet(&SheetId::new("res-pearson")).and_then(ResultSheet::runtime_p_value_method), None);
+
+    // Verify methods_report reads typed p_value_method even if display tabs/checklist are cleared.
+    let mut stripped = d.clone();
+    let kw_sheet = stripped.result_sheet_mut(&SheetId::new("res-kw")).ok_or("missing res-kw")?;
+    kw_sheet.tabs.clear();
+    kw_sheet.checklist.clear();
+    let kw_report = generate_methods_report_with_scope(&stripped, &SheetId::new("res-kw"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(kw_report.contains("exact conditional permutation P values"), "KW must use typed metadata:\n{kw_report}");
+
+    Ok(())
+}

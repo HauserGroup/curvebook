@@ -197,13 +197,13 @@ Guards data-to-visual correctness on pre-raster `ChartScene` primitives and meta
 - [ ] Add semantic `ChartScene` assertions verifying: bracket endpoints align with named `PairwiseComparison` bar centers and stars reflect effective `alpha`; linked vs unlinked estimation plots agree on contrast sign/magnitude and survive horizontal ↔ vertical rotation; hiding an observation removes its marker, error bar, and line vertex; non-default aspect ratios and layout orientations propagate into rendered bounds; and off-scale XY line segments clip analytically at `plot_rect` without slope distortion.
 
 ### R28.20 Narrow runtime P-value method metadata and Spearman exact permutation P
-Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-171`, `CB-004`, `CB-005` follow-up) · Depends on: none · Gate: none · Est. note: 8–12 h
+Owner: open · Status: done · Was: code audit 2026-12-03 (`CB-171`, `CB-004`, `CB-005` follow-up) · Depends on: none · Gate: none · Est. note: 8–12 h
 
 Replaces fragile `"Exact P used"` cell scraping in `methods_report` with structured runtime P-value method metadata where methods can fall back or vary, paired with fixing Spearman correlation's small-`n` exact permutation *P* bug (`CB-171`).
 
 **Files:** `crates/stats/src/{multivariate/correlation.rs,two_group/nonparametric.rs,anova/nonparametric.rs,column.rs,roc.rs}`, `crates/engine/src/methods_report/`.
 
-- [ ] Add structured P-value method metadata only on tests whose method varies at runtime (Mann–Whitney, Wilcoxon, KS, Kruskal–Wallis, Brunner–Munzel, ROC, Contingency, Spearman) so `describe_groups.rs` reads typed metadata instead of scraping display cells, keeping fixed-method tests unchanged to avoid unnecessary golden-file churn.
+- [x] Add structured P-value method metadata only on tests whose method varies at runtime (Mann–Whitney, Wilcoxon, KS, Kruskal–Wallis, Brunner–Munzel, ROC, Contingency, Spearman) so `describe_groups.rs` reads typed metadata instead of scraping display cells, keeping fixed-method tests unchanged to avoid unnecessary golden-file churn.
 - [x] Implement exact/permutation Spearman *P* values for small `n` (including `|rho| = 1`, never returning `P = 0` on finite samples; `CB-171`, landed in `1130e972`) and validate against R `cor.test(method = "spearman")`.
 
 ### R28.21 All-entry-points fix checklist and desktop OS smoke-QA rows

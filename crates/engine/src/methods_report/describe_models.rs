@@ -6,7 +6,7 @@ use curvebook_doc::{
     AnalysisSpec, ClusterDirection, ClusterDistance, ClusterLinkage, CmhSpec, CompetingRisksSpec, ContingencyMethod, ContingencySpec,
     CorrelationMethod, CoxTieMethod, DataSheet, GlmDispersionMode, GlmFamily, GlmSpec, GlmWeightSpec, KMeansAlgorithm, KappaWeighting,
     MultiplicityMethod, MultiplicitySpec, MultivariateSpec, PassingBablokSpec, PcaRetentionRule, RegressionCiMethod, ResultCell, ResultSheet,
-    ResultStatus, RocCiMethod, RocSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype,
+    ResultStatus, RocCiMethod, RocSpec, RuntimePValueMethod, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype,
 };
 use curvebook_math::SafeClamp;
 
@@ -393,7 +393,6 @@ fn tab_first_row_text<'a>(res: &'a ResultSheet, tab_id: &str, header: &str) -> O
 
 pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     let recorded_ci = if res.is_computed_up_to_date() { tab_first_row_text(res, "roc-summary", "CI method") } else { None };
-    let recorded_p = if res.is_computed_up_to_date() { tab_first_row_text(res, "roc-summary", "P-value method") } else { None };
 
     let ci_method = match recorded_ci {
         Some("Wilson score") => "Wilson score interval",
@@ -407,14 +406,15 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
             RocCiMethod::Newcombe => "Newcombe (2006) score-type confidence interval",
         },
     };
-    let p_clause = match recorded_p {
-        Some("DeLong z-test") => String::from(" and P values against AUC = 0.5 via the DeLong z-test"),
-        Some("Hanley-McNeil z-test") => String::from(" and P values against AUC = 0.5 via the Hanley-McNeil z-test"),
-        Some("Newcombe score test at AUC = 0.5") => String::from(" and P values against AUC = 0.5 via the Newcombe score test at AUC = 0.5"),
-        Some("Exact Mann-Whitney rank test") => String::from(" and P values against AUC = 0.5 via the exact Mann-Whitney rank test"),
-        Some("Asymptotic Mann-Whitney rank test") => String::from(" and P values against AUC = 0.5 via the asymptotic Mann-Whitney rank test"),
-        Some(other) => format!(" and P values against AUC = 0.5 via {other}"),
-        None => String::new(),
+    let p_clause = match res.runtime_p_value_method() {
+        Some(RuntimePValueMethod::DeLongZ) => String::from(" and P values against AUC = 0.5 via the DeLong z-test"),
+        Some(RuntimePValueMethod::HanleyMcNeilZ) => String::from(" and P values against AUC = 0.5 via the Hanley-McNeil z-test"),
+        Some(RuntimePValueMethod::NewcombeScore) => String::from(" and P values against AUC = 0.5 via the Newcombe score test at AUC = 0.5"),
+        Some(RuntimePValueMethod::ExactMannWhitneyRank) => String::from(" and P values against AUC = 0.5 via the exact Mann-Whitney rank test"),
+        Some(RuntimePValueMethod::AsymptoticMannWhitneyRank) => {
+            String::from(" and P values against AUC = 0.5 via the asymptotic Mann-Whitney rank test")
+        }
+        _ => String::new(),
     };
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, Youden's J optimal cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}{p_clause}."

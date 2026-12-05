@@ -2493,6 +2493,11 @@ fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, o
         tab.push_footnote(msg);
     }
     res.tabs.push(tab.build());
+    res.p_value_method = Some(if out.exact_p_used {
+        curvebook_doc::RuntimePValueMethod::ExactConditionalPermutation
+    } else {
+        curvebook_doc::RuntimePValueMethod::AsymptoticNormal
+    });
     push_scalar(res, "PValue", None, out.p_value);
     push_scalar(res, "MannWhitneyU", None, out.u_min);
     res.pairwise_comparisons.push(PairwiseComparisonRecord {
@@ -2549,10 +2554,18 @@ fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>,
         .num("Placement variance S1^2", out.s1_sq)
         .num("Placement variance S2^2", out.s2_sq);
     if out.permutation_p_value.is_some() {
+        let eval_n = out.permutations_evaluated.unwrap_or(0) as u64;
+        res.p_value_method = Some(if out.exact_permutation_used {
+            curvebook_doc::RuntimePValueMethod::ExactPermutation { evaluations: eval_n }
+        } else {
+            curvebook_doc::RuntimePValueMethod::MonteCarloPermutation { evaluations: eval_n, seed: out.permutation_seed }
+        });
         tab.push_p("Asymptotic t P value", out.asymptotic_p_value, p_fmt, alpha).push_boolean("Exact permutation used", out.exact_permutation_used);
         if let Some(eval_n) = out.permutations_evaluated {
             tab.push_num("Permutations evaluated", eval_n as f64);
         }
+    } else {
+        res.p_value_method = Some(curvebook_doc::RuntimePValueMethod::SatterthwaiteT);
     }
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
@@ -2634,6 +2647,11 @@ fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>
         .num("Sum of positive ranks (W+)", out.w_plus)
         .num("Sum of negative ranks (W-)", out.w_minus)
         .num("Hodges-Lehmann pseudomedian", out.hodges_lehmann_pseudomedian);
+    res.p_value_method = Some(if out.exact_p_used {
+        curvebook_doc::RuntimePValueMethod::ExactSignedRank
+    } else {
+        curvebook_doc::RuntimePValueMethod::AsymptoticNormal
+    });
     let hl_warn = format_hl_ci_row_and_warn(
         &mut tab,
         &mut res.checklist,
@@ -2684,6 +2702,11 @@ fn populate_ks_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &TwoSa
             .boolean("Exact P used", out.exact_p_used)
             .build(),
     );
+    res.p_value_method = Some(if out.exact_p_used {
+        curvebook_doc::RuntimePValueMethod::ExactSmirnov
+    } else {
+        curvebook_doc::RuntimePValueMethod::AsymptoticKolmogorov
+    });
     push_scalar(res, "PValue", None, out.p_value);
     push_scalar(res, "KSD", None, out.d_statistic);
     res.pairwise_comparisons.push(PairwiseComparisonRecord {
@@ -2903,6 +2926,11 @@ fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, out: &crate::
         tab.push_footnote(msg);
     }
     res.tabs.push(tab.build());
+    res.p_value_method = Some(if out.exact_p_used {
+        curvebook_doc::RuntimePValueMethod::ExactSignedRank
+    } else {
+        curvebook_doc::RuntimePValueMethod::AsymptoticNormal
+    });
     push_scalar(res, "PValue", None, out.p_value);
     res.checklist.push(checklist_item(
         "One-sample symmetry",

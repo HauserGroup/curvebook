@@ -130,6 +130,7 @@ fn run_correlation_matrix_branch(
         tab_q.footnotes.push(msg);
     }
     out.tabs.extend([tab_r, tab_p, tab_q, tab_n]);
+    out.p_value_method = res.p_value_method;
 
     let min_n = res.n_matrix.iter().flat_map(|r| r.iter()).copied().min().unwrap_or(0);
     out.checklist.push(checklist_item(

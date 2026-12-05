@@ -65,7 +65,7 @@ pub fn pearson_correlation(x: &[f64], y: &[f64], confidence: ConfidenceLevel) ->
         None
     };
 
-    Ok(CorrelationPairResult { r, r_squared: r * r, ci, statistic: t_stat, df: Some(df), p_value: p_val, n })
+    Ok(CorrelationPairResult { r, r_squared: r * r, ci, statistic: t_stat, df: Some(df), p_value: p_val, n, exact_p_used: None })
 }
 
 /// Maximum sample size for exact multiset permutation *p*-values on Spearman rank correlation.
@@ -106,7 +106,7 @@ fn count_spearman_extreme_perms(cx: &[f64], groups: &mut [(f64, usize)], pos: us
     }
 }
 
-fn spearman_two_sided_p(rx: &[f64], ry: &[f64], rho: f64) -> Result<f64, StatsError> {
+fn spearman_two_sided_p(rx: &[f64], ry: &[f64], rho: f64) -> Result<(f64, bool), StatsError> {
     let n = rx.len();
     let mean_r = 0.5 * ((n + 1) as f64);
     let cx: Vec<f64> = rx.iter().map(|&v| v - mean_r).collect();
@@ -118,7 +118,8 @@ fn spearman_two_sided_p(rx: &[f64], ry: &[f64], rho: f64) -> Result<f64, StatsEr
         let mut hits = 0_u64;
         let mut total = 0_u64;
         count_spearman_extreme_perms(&cx, &mut groups, 0, 0.0, obs_abs, &mut hits, &mut total);
-        return Ok(if total > 0 { ((hits as f64) / (total as f64)).clamp_or_lo(0.0, 1.0) } else { 1.0 });
+        let p = if total > 0 { ((hits as f64) / (total as f64)).clamp_or_lo(0.0, 1.0) } else { 1.0 };
+        return Ok((p, true));
     }
 
     if (1.0 - rho * rho).abs() <= 1e-12 {
@@ -138,12 +139,12 @@ fn spearman_two_sided_p(rx: &[f64], ry: &[f64], rho: f64) -> Result<f64, StatsEr
         }
         let log_total = log_n_fact - log_tie_denom;
         let hits = if can_negate { 2.0_f64 } else { 1.0_f64 };
-        return Ok((hits * (-log_total).exp()).clamp_or_lo(0.0, 1.0));
+        return Ok(((hits * (-log_total).exp()).clamp_or_lo(0.0, 1.0), true));
     }
 
     let df = (n - 2) as f64;
     let t = rho * (df / (1.0 - rho * rho)).sqrt();
-    Ok(student_t_two_sided_p(t, df)?)
+    Ok((student_t_two_sided_p(t, df)?, false))
 }
 
 /// Spearman rank-order correlation (`O(n log n)` with exact average tie handling).
@@ -168,8 +169,17 @@ pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResul
     } else {
         rho * (df / (1.0 - rho * rho)).sqrt()
     };
-    let p_val = spearman_two_sided_p(&rx, &ry, rho)?;
-    Ok(CorrelationPairResult { r: rho, r_squared: rho * rho, ci: None, statistic: t_stat, df: Some(df), p_value: p_val, n })
+    let (p_val, exact_p_used) = spearman_two_sided_p(&rx, &ry, rho)?;
+    Ok(CorrelationPairResult {
+        r: rho,
+        r_squared: rho * rho,
+        ci: None,
+        statistic: t_stat,
+        df: Some(df),
+        p_value: p_val,
+        n,
+        exact_p_used: Some(exact_p_used),
+    })
 }
 
 fn merge_count_inversions(vals: &mut [f64], buf: &mut [f64]) -> u128 {
@@ -277,7 +287,7 @@ pub fn kendall_tau_b(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, Stat
     let z = s_f / var_s.sqrt();
     let p_val = norm_two_sided_p(z);
 
-    Ok(CorrelationPairResult { r: tau, r_squared: tau * tau, ci: None, statistic: z, df: None, p_value: p_val, n })
+    Ok(CorrelationPairResult { r: tau, r_squared: tau * tau, ci: None, statistic: z, df: None, p_value: p_val, n, exact_p_used: None })
 }
 
 /// Pairwise correlation matrix across columns (using pairwise complete finite observations)
@@ -315,6 +325,8 @@ pub(crate) fn correlation_matrix_with_method_cancellable(
 
     let mut upper_pairs = Vec::new();
     let mut raw_p = Vec::new();
+    let mut spearman_exact_count = 0_usize;
+    let mut spearman_asymp_count = 0_usize;
 
     for i in 0..p {
         n_mat[i][i] = columns[i].1.iter().filter(|v| v.is_some_and(f64::is_finite)).count();
@@ -345,7 +357,16 @@ pub(crate) fn correlation_matrix_with_method_cancellable(
                 Err(StatsError::InsufficientSampleSize { context: "pairwise correlation", required: 3, actual: xs.len() })
             };
             let (r_val, p_val) = match res {
-                Ok(c) => (c.r, c.p_value),
+                Ok(c) => {
+                    if let Some(exact) = c.exact_p_used {
+                        if exact {
+                            spearman_exact_count += 1;
+                        } else {
+                            spearman_asymp_count += 1;
+                        }
+                    }
+                    (c.r, c.p_value)
+                }
                 Err(_) => (f64::NAN, f64::NAN),
             };
             r_mat[i][j] = r_val;
@@ -363,6 +384,13 @@ pub(crate) fn correlation_matrix_with_method_cancellable(
         q_mat[j][i] = q;
     }
 
+    let p_value_method = match (spearman_exact_count > 0, spearman_asymp_count > 0) {
+        (true, false) => Some(curvebook_doc::RuntimePValueMethod::ExactConditionalPermutation),
+        (false, true) => Some(curvebook_doc::RuntimePValueMethod::AsymptoticStudentT),
+        (true, true) => Some(curvebook_doc::RuntimePValueMethod::MixedExactAndAsymptotic),
+        (false, false) => None,
+    };
+
     Ok(CorrelationMatrixResult {
         labels: columns.iter().map(|(l, _)| (*l).to_owned()).collect(),
         r_matrix: r_mat,
@@ -371,6 +399,7 @@ pub(crate) fn correlation_matrix_with_method_cancellable(
         n_matrix: n_mat,
         spearman: method == CorrelationMethod::Spearman,
         method,
+        p_value_method,
     })
 }
 
