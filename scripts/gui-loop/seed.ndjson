@@ -1,0 +1,14 @@
+# Default fixture for scripts/gui-loop/gui_loop.py: one sheet of each common kind so every
+# relaunch opens the same project. Data are invented round numbers. Lines starting with `#`
+# are skipped; each other line is {"cmd": <engine command id>, "params": {...}}, sent as one
+# atomic `command.batch`. Edit freely when a polish task needs other screens.
+{"cmd": "sheet.createData", "params": {"sheet_id": "col1", "title": "Group response", "kind": "column", "cols": 3, "rows": 5}}
+{"cmd": "table.setTitles", "params": {"sheet_id": "col1", "titles": ["Vehicle", "Low dose", "High dose"]}}
+{"cmd": "table.setCells", "params": {"sheet_id": "col1", "edits": [{"row": 0, "col": 0, "value": 10.0}, {"row": 1, "col": 0, "value": 12.0}, {"row": 2, "col": 0, "value": 11.0}, {"row": 3, "col": 0, "value": 9.0}, {"row": 4, "col": 0, "value": 10.5}, {"row": 0, "col": 1, "value": 14.0}, {"row": 1, "col": 1, "value": 15.5}, {"row": 2, "col": 1, "value": 13.0}, {"row": 3, "col": 1, "value": 16.0}, {"row": 4, "col": 1, "value": 14.5}, {"row": 0, "col": 2, "value": 21.0}, {"row": 1, "col": 2, "value": 23.5}, {"row": 2, "col": 2, "value": 22.0}, {"row": 3, "col": 2, "value": 20.0}, {"row": 4, "col": 2, "value": 24.0}]}}
+{"cmd": "stats.run", "params": {"sheet_id": "res-anova", "source_sheet_id": "col1", "kind": "one_way_anova"}}
+{"cmd": "graph.create", "params": {"sheet_id": "g-col", "data_sheet_id": "col1", "kind": "column", "title": "Group response"}}
+{"cmd": "sheet.createData", "params": {"sheet_id": "xy1", "title": "Dose response", "kind": "xy", "cols": 1, "rows": 7}}
+{"cmd": "table.setXCells", "params": {"sheet_id": "xy1", "values": [-9.0, -8.0, -7.0, -6.5, -6.0, -5.0, -4.0]}}
+{"cmd": "table.setCells", "params": {"sheet_id": "xy1", "edits": [{"row": 0, "col": 0, "value": 1.5}, {"row": 1, "col": 0, "value": 3.0}, {"row": 2, "col": 0, "value": 24.0}, {"row": 3, "col": 0, "value": 51.0}, {"row": 4, "col": 0, "value": 76.0}, {"row": 5, "col": 0, "value": 96.5}, {"row": 6, "col": 0, "value": 99.0}]}}
+{"cmd": "fit.run", "params": {"sheet_id": "res-fit", "source_sheet_id": "xy1", "kind": "nonlinear"}}
+{"cmd": "graph.create", "params": {"sheet_id": "g-xy", "data_sheet_id": "xy1", "kind": "xy", "title": "Dose response"}}
