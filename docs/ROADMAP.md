@@ -227,7 +227,7 @@ Relations cannot go stale and cannot mirror the implementation. They back up the
 - [ ] Prioritise the public `D1` routines listed by `R28.5` as having zero evidence or only `regression` evidence, providing the behavioural backing required for any routine that carries an explicit `D1` waiver.
 
 ### R28.11 Weekly oracle regeneration workflow
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.8`](#r288-regenerate-under-pinned-versions-and-reconcile) · Gate: none · Est. note: 4–6 h
+Owner: open · Status: in progress — chore/R28.11-weekly-oracle-workflow · Was: oracle review 2026-12-04 · Depends on: [`R28.8`](#r288-regenerate-under-pinned-versions-and-reconcile) · Gate: none · Est. note: 4–6 h
 
 **Files:** `.github/workflows/oracles.yml` (new), the action-pinning test allowlist, `docs/ci.md`.
 
