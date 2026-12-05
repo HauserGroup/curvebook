@@ -2470,7 +2470,13 @@ fn quick_analysis_preset_for_sheet(ds: &curvebook_doc::DataSheet) -> &'static st
             };
             if cont_count >= 2 { "correlation_matrix" } else { "descriptive_stats" }
         }
-        curvebook_doc::TableKind::Nested => "nested_one_way_anova",
+        curvebook_doc::TableKind::Nested => {
+            if ds.archetype.column_count() == 2 {
+                "nested_t"
+            } else {
+                "nested_anova"
+            }
+        }
     }
 }
 

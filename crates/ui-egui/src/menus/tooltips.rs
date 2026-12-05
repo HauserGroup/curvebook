@@ -425,7 +425,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
     }
 }
 
-fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
+pub(crate) fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
     match id {
         "ui.text.setFont"
         | "ui.text.setSize"

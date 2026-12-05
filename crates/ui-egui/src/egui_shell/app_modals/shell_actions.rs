@@ -131,7 +131,7 @@ fn section_items_for_doc(doc: &ProjectDocument, section: SheetSection) -> Vec<(S
 }
 
 fn record_singleline_input(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, buf: &mut String, width: f32) {
-    let resp = ui.add(egui::TextEdit::singleline(buf).desired_width(width));
+    let resp = ui.add(crate::egui_shell::ui_kit::singleline_text_edit(buf).desired_width(width));
     FormCtx::modal(ui, tokens, meta).record_input(&resp, widget_id, label, buf, true);
 }
 

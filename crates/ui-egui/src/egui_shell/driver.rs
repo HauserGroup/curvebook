@@ -1442,6 +1442,9 @@ fn duplicate_control_option_key(entry: &FrameInspectNodeMeta, command_id: &str) 
         }
         return entry.label.trim().to_ascii_lowercase();
     }
+    if command_id == "ui.analyze.quick" {
+        return entry.label.trim().to_ascii_lowercase();
+    }
     String::new()
 }
 

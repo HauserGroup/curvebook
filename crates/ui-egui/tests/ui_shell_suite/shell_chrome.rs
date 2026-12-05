@@ -4006,3 +4006,166 @@ fn r31_3_compact_toolbar_auto_and_preferences_rollback_and_platform_delta() -> T
     }
     Ok(())
 }
+
+#[test]
+fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
+    use curvebook_ui_egui::egui_shell::driver::check_duplicate_workspace_controls;
+
+    let mut app = ShellFixture::new("R31.5 Toolbar")
+        .with_xy("ds-xy", "XY Assay", "X", &[1.0, 2.0, 3.0, 4.0], &[("Y", &[2.5, 5.0, 7.5, 10.0])])
+        .with_active_sheet("ds-xy")
+        .into_app();
+    {
+        let mut doc = app.document().clone();
+        err_s(doc.add_info_sheet(err_s(InfoSheet::new_preseeded("info-1", "Info"))?))?;
+        set_doc_and_sync(&mut app, doc);
+    }
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-mv", "title": "MV Cohort", "kind": "multiple_variables", "cols": 3, "rows": 4 }))?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "ds-xy" }))?;
+    app.sync_views();
+    let info_id = String::from("info-1");
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1920.0, 1080.0, 1.0));
+
+    // 1. Data (structured): Change controls + linked-graph gating for Format Points + archetype quick analysis.
+    assert_present(
+        &driver,
+        &[
+            "toolbar.insert_col_or_rows",
+            "toolbar.decimal_format",
+            "toolbar.format_points",
+            "toolbar.quick_analyze.linear_reg",
+            "toolbar.quick_analyze.nonlinear",
+        ],
+        "r31.5 data_xy",
+    );
+    assert!(!wid_enabled(&driver, "toolbar.format_points")?, "Format Points must be disabled with no linked graph");
+    assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
+
+    // Clicking Quick Analysis Linear creates a linear regression ResultSheet.
+    let res_before = driver.state().app.document().result_sheets.len();
+    driver.click_widget_id("toolbar.quick_analyze.linear_reg")?;
+    assert_eq!(
+        driver.state().app.document().result_sheets.len(),
+        res_before + 1,
+        "quick_analyze failed: {:?}",
+        driver.state().last_intent_error
+    );
+    let rs_id = driver.state().app.document().result_sheets.last().ok_or("missing quick result")?.id.as_str().to_owned();
+
+    // Results: Decimal Format is present and opens DecimalFormat modal.
+    select_sheet(&mut driver.state_mut().app, &rs_id)?;
+    driver.run_settled();
+    assert_present(&driver, &["toolbar.decimal_format"], "r31.5 result");
+    assert!(wid_enabled(&driver, "toolbar.decimal_format")?);
+    assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
+
+    // 2. Data (MV): Change group + Recode Levels in Data + Quick Analysis.
+    select_sheet(&mut driver.state_mut().app, "ds-mv")?;
+    driver.run_settled();
+    assert_present(
+        &driver,
+        &[
+            "toolbar.insert_col_or_rows",
+            "toolbar.decimal_format",
+            "toolbar.format_points",
+            "toolbar.recode_levels",
+            "toolbar.quick_analyze.pca",
+        ],
+        "r31.5 data_mv",
+    );
+    assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
+
+    // 3. Info: Remove Constant disabled when empty, enabled + removes when constant exists.
+    select_sheet(&mut driver.state_mut().app, &info_id)?;
+    driver.run_settled();
+    let initial_consts = driver.state().app.document().info_sheet(&SheetId::from(info_id.as_str())).ok_or("missing info")?.constants.len();
+    for _ in 0..initial_consts {
+        driver.click_widget_id("toolbar.info_remove_constant")?;
+    }
+    assert!(!wid_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant disabled when empty");
+    driver.click_widget_id("toolbar.info_add_constant")?;
+    assert_eq!(driver.state().app.document().info_sheet(&SheetId::from(info_id.as_str())).ok_or("missing info")?.constants.len(), 1);
+    assert!(wid_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant enabled when constant exists");
+    driver.click_widget_id("toolbar.info_remove_constant")?;
+    assert_eq!(driver.state().app.document().info_sheet(&SheetId::from(info_id.as_str())).ok_or("missing info")?.constants.len(), 0);
+
+    // 4. Graph: Format Points enabled on linked Data + Graph Change/Draw/Write/Text + contextual Text selection.
+    exec(&mut driver.state_mut().app, "graph.create", json!({ "sheet_id": "gs-xy", "data_sheet_id": "ds-xy", "title": "XY Graph" }))?;
+    select_sheet(&mut driver.state_mut().app, "ds-xy")?;
+    driver.run_settled();
+    assert!(wid_enabled(&driver, "toolbar.format_points")?, "Format Points enabled once linked graph exists");
+
+    select_sheet(&mut driver.state_mut().app, "gs-xy")?;
+    driver.run_settled();
+    assert_present(
+        &driver,
+        &[
+            "toolbar.format_axes",
+            "toolbar.go_to_source_data",
+            "toolbar.compact_letter_display",
+            "toolbar.link_constant",
+            "toolbar.text_font",
+            "toolbar.text_size",
+            "toolbar.text_larger",
+            "toolbar.text_smaller",
+            "toolbar.text_bold",
+            "toolbar.text_italic",
+            "toolbar.text_underline",
+            "toolbar.text_color",
+            "toolbar.text_align",
+        ],
+        "r31.5 graph",
+    );
+    assert!(!wid_enabled(&driver, "toolbar.text_bold")?, "Text group must be disabled without text selection");
+    assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
+
+    // Add a TextBox via Write -> Text Box, select it, and verify Text -> Bold activates and updates markdown.
+    driver.click_widget_id("toolbar.write_text_box")?;
+    {
+        let st = driver.state_mut();
+        st.app.egui_views.canvas_view.selected_graph_annotation = Some(0);
+        st.views.canvas_view.selected_graph_annotation = Some(0);
+    }
+    driver.run_settled();
+    assert!(wid_enabled(&driver, "toolbar.text_bold")?, "Text Bold must enable when TextBox is selected");
+    driver.click_widget_id("toolbar.text_bold")?;
+    let gs = driver.state().app.document().graph_sheet(&SheetId::from("gs-xy")).ok_or("missing gs-xy")?;
+    let Some(GraphAnnotation::TextBox { markdown, .. }) = gs.spec.annotations.first() else {
+        return Err("expected TextBox annotation".into());
+    };
+    assert!(markdown.contains("<b>"), "expected bold tag after clicking toolbar.text_bold, got `{markdown}`");
+
+    // 5. Layout: Arrange -> Order, Write -> Text Box / Link Constant, Text group, Help -> Manual.
+    exec(&mut driver.state_mut().app, "layout.create", json!({ "sheet_id": "ls-1", "title": "Layout 1" }))?;
+    select_sheet(&mut driver.state_mut().app, "ls-1")?;
+    driver.run_settled();
+    assert_present(
+        &driver,
+        &["toolbar.layout_order", "toolbar.write_text_box", "toolbar.link_constant", "toolbar.text_bold"],
+        "r31.5 layout",
+    );
+    assert!(!wid_enabled(&driver, "toolbar.text_bold")?, "Layout Text Bold disabled without TextCallout selection");
+    assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
+
+    driver.click_widget_id("toolbar.layout_order")?;
+    assert_present(
+        &driver,
+        &["toolbar.layout_order.front", "toolbar.layout_order.forward", "toolbar.layout_order.backward", "toolbar.layout_order.back"],
+        "r31.5 layout order popup",
+    );
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+
+    driver.click_widget_id("toolbar.write_text_box")?;
+    {
+        let st = driver.state_mut();
+        st.app.egui_views.canvas_view.selected_panel_index = Some(0);
+        st.views.canvas_view.selected_panel_index = Some(0);
+    }
+    driver.run_settled();
+    assert!(wid_enabled(&driver, "toolbar.text_bold")?, "Layout Text Bold enabled when TextCallout selected");
+
+    driver.click_widget_id("toolbar.help")?;
+    assert_present(&driver, &["toolbar.help.cite", "toolbar.help.manual", "toolbar.help.feedback"], "r31.5 help popup");
+    Ok(())
+}

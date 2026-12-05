@@ -41,56 +41,56 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 Realigns CurveBook's top chrome, 10-menu bar, captioned-group toolbar band, and 11-slot status footer with familiar scientific-workbench placement while preserving CurveBook's neutral design language, clean-room visual identity, and native capabilities (Split Comparison, Command Palette, all-sheet Trailing Studio, Power & Sample Size Studio, and scientific footer tools).
 
 ### R31.1 Docs-first shell placement & design-language amendment
-Owner: docs-spec · Status: in progress — claimed: docs-spec, branch feature/r31-1-docs-spec · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: none · Gate: none
+Owner: docs-spec · Status: done — branch feature/r31-1-docs-spec · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: none · Gate: none
 
 Amends the tracked design, interaction, and layout specs in CurveBook's own neutral terms before shell code lands. Supersedes the [`R10.37`](history/roadmap/r10.md#r1037-simplify-the-core-desktop-workflow) retirement of the footer sheet-kind buttons and footer Gallery trigger, and supersedes the partial [`R27.4`](history/roadmap/r27.md#r274-project-navigator-one-way-to-create-a-sheet-and-decide-the-family-panes-role) toolbar duplication rule by declaring the captioned-group toolbar band and footer navigation cluster as stable `U10` catalogues (requiring zero internal duplicates inside the toolbar band itself and strict one-home across workspace surfaces).
 
 **Files:** [`docs/ROADMAP.md`](ROADMAP.md), [`docs/design-language.md`](design-language.md), [`docs/interface-design.md`](interface-design.md), [`docs/implementation/gui-layout-spec.md`](implementation/gui-layout-spec.md).
 
-- [ ] Amend `design-language.md` (`V3.7`, `V4.8`, `V8.6`, and §7 toolbar band and overflow tokens) for the macOS merged strip, two-row/compact captioned-group toolbar band, label-drop behaviour, group collapse order, `More ▾` fallback, and `560 pt` compact-mode height breakpoint.
-- [ ] Amend `interface-design.md` (`I4.4` and `U10`) to keep Project Navigator as the primary sheet browser while declaring the footer navigation cluster as a fast-switch shortcut route and adding both the captioned-group toolbar band (with zero internal duplicates) and the footer navigation cluster to `U10` catalogue exemptions.
-- [ ] Rewrite `implementation/gui-layout-spec.md` §3.1 (10-menu bar), §3.2 (per-sheet captioned-group toolbar band, primary CTAs, backed-only presence, popover Graph Type thumbnail gallery, width/height fallbacks, and OS Search/Split placement), §7 (11-slot footer with MRU kind buttons, Split Comparison non-duplication, and `640 × 420 pt` collapse cascade), and `F5.3` `RegionBudgets` catalogue-vs-clutter model.
-- [ ] Verify `cargo xtask brands`, `cargo xtask cleanroom`, `cargo xtask status`, and `cargo xtask docs-site --check` pass with zero errors.
+- [x] Amend `design-language.md` (`V3.7`, `V4.8`, `V8.6`, and §7 toolbar band and overflow tokens) for the macOS merged strip, two-row/compact captioned-group toolbar band, label-drop behaviour, group collapse order, `More ▾` fallback, and `560 pt` compact-mode height breakpoint.
+- [x] Amend `interface-design.md` (`I4.4` and `U10`) to keep Project Navigator as the primary sheet browser while declaring the footer navigation cluster as a fast-switch shortcut route and adding both the captioned-group toolbar band (with zero internal duplicates) and the footer navigation cluster to `U10` catalogue exemptions.
+- [x] Rewrite `implementation/gui-layout-spec.md` §3.1 (10-menu bar), §3.2 (per-sheet captioned-group toolbar band, primary CTAs, backed-only presence, popover Graph Type thumbnail gallery, width/height fallbacks, and OS Search/Split placement), §7 (11-slot footer with MRU kind buttons, Split Comparison non-duplication, and `640 × 420 pt` collapse cascade), and `F5.3` `RegionBudgets` catalogue-vs-clutter model.
+- [x] Verify `cargo xtask brands`, `cargo xtask cleanroom`, `cargo xtask status`, and `cargo xtask docs-site --check` pass with zero errors.
 
 ### R31.2 10-menu bar, Workspace Presets, and menu-path migration
-Owner: menus · Status: in progress — claimed: menus · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment) · Gate: none
+Owner: menus · Status: done — claimed: menus · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment) · Gate: none
 
 Replace the 8-menu top bar with the 10-menu hierarchy (`File`, `Edit`, `View`, `Insert`, `Analyze`, `Change`, `Arrange`, `Family`, `Window`, `Help`), move Workspace Presets and Split Comparison into `Window`, keep OS-adaptive `Quit`/`Settings`/`About` and the single merged macOS `Window` menu, and migrate `menu_path` metadata and manual references.
 
-**Files:** `crates/ui-egui/src/menus/{menu_bar,ui_commands,tooltips}.rs`, `crates/mcp/src/ui_catalog.rs`, `crates/ui-egui/tests/{ui_shell_suite/manual_menu_paths.rs,human_wf_suite/}`, affected manual pages under `docs/`.
+**Files:** `crates/engine/src/cmd/command.rs`, `docs/commands.md`, `crates/ui-egui/src/menus/{menu_bar,ui_commands,tooltips}.rs`, `crates/mcp/src/ui_catalog.rs`, `crates/ui-egui/tests/{ui_shell_suite/manual_menu_paths.rs,human_wf_suite/}`, affected manual pages under `docs/`.
 
-- [ ] Implement the 10-menu tree in `menu_bar.rs` with OS-adaptive `Quit`/`Settings`/`About` and macOS merged `Window` menu (`Split Comparison ▸`, `Workspace Presets ▸`, `Cycle Pane`).
-- [ ] Update `menu_path` entries in `ui_commands.rs` and `tooltips.rs`, regenerate `crates/mcp/src/ui_catalog.rs` (`cargo xtask ui-commands`), and update `manual_menu_paths.rs`, `human_wf_suite` menu paths, and affected manual docs.
+- [x] Implement the 10-menu tree in `menu_bar.rs` with OS-adaptive `Quit`/`Settings`/`About` and macOS merged `Window` menu (`Split Comparison ▸`, `Workspace Presets ▸`, `Cycle Pane`).
+- [x] Update `menu_path` entries in `crates/engine/src/cmd/command.rs` and `tooltips.rs`, regenerate `docs/commands.md` (`cargo xtask commands`) and `crates/mcp/src/ui_catalog.rs` (`cargo xtask ui-commands`), and update `manual_menu_paths.rs`, `human_wf_suite` menu paths, and affected manual docs.
 
 ### R31.3 Captioned-group toolbar band, overflow, and U10/F5.3 budget updates
-Owner: open · Status: todo · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment), [`R31.2`](#r312-10-menu-bar-workspace-presets-and-menu-path-migration) · Gate: none
+Owner: toolbar · Status: done — Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment), [`R31.2`](#r312-10-menu-bar-workspace-presets-and-menu-path-migration) · Gate: none
 
 Replace the `60 pt` single-row action card with the captioned-group toolbar band (standard two-row `~76 pt` card on `4 pt` margin and compact one-row `~36 pt` card below `560 pt` window height or user setting) and update `U10` and `F5.3` `RegionBudgets` gates.
 
 **Files:** `crates/ui-egui/src/egui_shell/{layout,top_chrome,top_bar_fit,driver}.rs`, `crates/ui-egui/tests/ui_shell_suite/{top_bar_fit,duplicate_controls,zz_overlap_probe}.rs`.
 
-- [ ] Implement per-sheet captioned groups with backed-only group presence, popover `Graph Type` thumbnail gallery, macOS vs Windows/Linux `Search`/`Split` placement (`V3.7`), label drop to icon-only before group collapse (`V8.6`), deterministic group collapse order + `More ▾` overflow, and compact one-row fallback (`< 560 pt` height or Settings toggle).
-- [ ] Update `duplicate_controls.rs` and `driver.rs` (`U10` toolbar-band catalogue exemption + internal uniqueness check across toolbar groups) and `F5.3` `RegionBudgets::CANONICAL.top_chrome` budget.
+- [x] Implement per-sheet captioned groups with backed-only group presence, popover `Graph Type` thumbnail gallery, macOS vs Windows/Linux `Search`/`Split` placement (`V3.7`), label drop to icon-only before group collapse (`V8.6`), deterministic group collapse order + `More ▾` overflow, and compact one-row fallback (`< 560 pt` height or Settings toggle).
+- [x] Update `duplicate_controls.rs` and `driver.rs` (`U10` toolbar-band catalogue exemption + internal uniqueness check across toolbar groups) and `F5.3` `RegionBudgets::CANONICAL.top_chrome` budget.
 
 ### R31.4 Status footer 11-slot navigation cluster and collapse cascade
-Owner: footer · Status: in progress — claimed: footer · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment) · Gate: none
+Owner: footer · Status: done — claimed: footer · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment) · Gate: none
 
 Restore the 11-slot status footer navigation cluster with per-kind MRU recall, Split Comparison §2.4 non-duplication, permanent sheet selector, and deterministic collapse cascade down to `640 × 420 pt`.
 
 **Files:** `crates/ui-egui/src/egui_shell/{status_footer,driver,mod}.rs`, `crates/ui-egui/tests/ui_shell_suite/{studio_and_footer,duplicate_controls}.rs`.
 
-- [ ] Implement the 11-slot footer sequence (Navigator toggle, Back/Forward, Gallery toggle, 5 sheet-kind buttons with MRU recall and Split Comparison non-duplication, permanent sheet selector, Link status, Context Readout, Preview filter, Rulers, Zoom without slider, Inspector toggle) and deterministic collapse cascade (`1280` → `960` → `640 pt`).
-- [ ] Exempt the footer navigation cluster in `duplicate_controls.rs` / `driver.rs` (`U10`) and update `RegionBudgets::CANONICAL.status_footer` (`F5.3`).
+- [x] Implement the 11-slot footer sequence (Navigator toggle, Back/Forward, Gallery toggle, 5 sheet-kind buttons with MRU recall and Split Comparison non-duplication, permanent sheet selector, Link status, Context Readout, Preview filter, Rulers, Zoom without slider, Inspector toggle) and deterministic collapse cascade (`1280` → `960` → `640 pt`).
+- [x] Exempt the footer navigation cluster in `duplicate_controls.rs` / `driver.rs` (`U10`) and update `RegionBudgets::CANONICAL.status_footer` (`F5.3`).
 
 ### R31.5 Backed new commands and N1-N13 behavioral/round-trip polish
-Owner: open · Status: todo · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment), [`R31.2`](#r312-10-menu-bar-workspace-presets-and-menu-path-migration), [`R31.3`](#r313-captioned-group-toolbar-band-overflow-and-u10f53-budget-updates), [`R31.4`](#r314-status-footer-11-slot-navigation-cluster-and-collapse-cascade) · Gate: none
+Owner: integrator · Status: done — Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment), [`R31.2`](#r312-10-menu-bar-workspace-presets-and-menu-path-migration), [`R31.3`](#r313-captioned-group-toolbar-band-overflow-and-u10f53-budget-updates), [`R31.4`](#r314-status-footer-11-slot-navigation-cluster-and-collapse-cascade) · Gate: none
 
 Add the missing backed UI/engine commands required by the 10-menu bar and per-sheet captioned toolbar groups, and close the `N1`–`N13` behavioral, round-trip, and usability checks.
 
 **Files:** `crates/engine/src/cmd/`, `docs/commands.md`, `crates/ui-egui/src/{menus/,egui_shell/}`, `crates/mcp/src/ui_catalog.rs`, `crates/ui-egui/tests/`.
 
-- [ ] Add backed commands and wire UI triggers for per-archetype quick-analysis shortcuts, table/MV editing (`Insert Column/Rows`, `Decimal Format`, `Clear Cells`, `Recode Levels`), Info/Sheet lifecycle (`Remove Constant`, `Reorder Sheets`, `Rename Sheet`), Graph/Layout actions (`Format Axes`, `Go to Source Table`, `Compact Letter Display`, `Link Constant`, `Arrange › Order ▸`, selection `Text` formatting), Family navigation (`Select Family in Navigator`, `Go to Source Data`, `Go to Downstream ▸`), and `Help` manual entry; regenerate `docs/commands.md` and `crates/mcp/src/ui_catalog.rs`.
-- [ ] Complete `N1`–`N13` behavioral and round-trip polish: Navigator active-sheet reveal and Family usability, single results-page owner and tab-overflow polish, `Chain Analysis` flow from derived result tabs, same-property Inspector/toolbar/dialog round-trips, explicit `Save as Default` scope, diagnostic banner target accuracy and navigation, and end-to-end import/export and cross-platform footer checks.
+- [x] Add backed commands and wire UI triggers for per-archetype quick-analysis shortcuts, table/MV editing (`Insert Column/Rows`, `Decimal Format`, `Clear Cells`, `Recode Levels`), Info/Sheet lifecycle (`Remove Constant`, `Reorder Sheets`, `Rename Sheet`), Graph/Layout actions (`Format Axes`, `Go to Source Table`, `Compact Letter Display`, `Link Constant`, `Arrange › Order ▸`, selection `Text` formatting), Family navigation (`Select Family in Navigator`, `Go to Source Data`, `Go to Downstream ▸`), and `Help` manual entry; regenerate `docs/commands.md` and `crates/mcp/src/ui_catalog.rs`.
+- [x] Complete `N1`–`N13` behavioral and round-trip polish: Navigator active-sheet reveal and Family usability, single results-page owner and tab-overflow polish, `Chain Analysis` flow from derived result tabs, same-property Inspector/toolbar/dialog round-trips, explicit `Save as Default` scope, diagnostic banner target accuracy and navigation, and end-to-end import/export and cross-platform footer checks.
 
 ---
 

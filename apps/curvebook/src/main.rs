@@ -32,11 +32,11 @@ use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::theme::install_fonts;
 use curvebook_ui_egui::{
     ControlAuth, ControlPostRequestContext, DEFAULT_UI_SCALE, ScreenshotRegionTarget, UiApp, UiThemeMode, WorkspaceLayoutPreferences,
-    bind_control_tcp_listener, extract_descriptive_default_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
-    extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra,
-    normalize_beta_gui_locale, normalize_locale, parse_control_port, validate_loopback_addr, write_descriptive_default_to_preferences_extra,
-    write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra,
-    write_workspace_layout_to_preferences_extra,
+    bind_control_tcp_listener, extract_compact_toolbar_from_preferences_extra, extract_descriptive_default_from_preferences_extra,
+    extract_export_figure_default_from_preferences_extra, extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra,
+    extract_workspace_layout_from_preferences_extra, normalize_beta_gui_locale, normalize_locale, parse_control_port, validate_loopback_addr,
+    write_compact_toolbar_to_preferences_extra, write_descriptive_default_to_preferences_extra, write_export_figure_default_to_preferences_extra,
+    write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
 const RECOVERY_LOCK_TTL_MS: u64 = 300_000;
@@ -1320,6 +1320,12 @@ fn load_shortcut_preferences(app: &mut UiApp, paths: &AppPaths) -> Result<usize,
                 eprintln!("curvebook preferences warning: ignoring invalid recent_items in `{}`: {err}", paths.preferences_file.display());
             }
         }
+        match extract_compact_toolbar_from_preferences_extra(&prefs.extra) {
+            Ok(compact) => app.compact_toolbar = compact,
+            Err(err) => {
+                eprintln!("curvebook preferences warning: ignoring invalid compact_toolbar in `{}`: {err}", paths.preferences_file.display());
+            }
+        }
         if prefs.shortcuts.is_empty() {
             return Ok(0);
         }
@@ -1366,6 +1372,7 @@ fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result<(), String
     write_export_figure_default_to_preferences_extra(&mut prefs.extra, app.saved_export_figure_default());
     write_workspace_layout_to_preferences_extra(&mut prefs.extra, app.workspace_layout_preferences());
     write_recent_items_to_preferences_extra(&mut prefs.extra, app.recent_items());
+    write_compact_toolbar_to_preferences_extra(&mut prefs.extra, app.compact_toolbar);
     save_preferences_file(&paths.preferences_file, &prefs)
         .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))
 }
