@@ -207,23 +207,49 @@ pub(super) fn render_print_modal(
                 None,
             );
             if os_chk.changed() {
-                let mut next = pd;
+                let mut next = pd.clone();
                 next.submit_to_os = submit_os;
                 intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
             }
+
+            if let Some(status) = pd.last_status.as_deref()
+                && !status.is_empty()
+            {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(status).small().color(tokens.text_muted));
+            }
         },
         |ui, meta, (_, intents)| {
+            let system_dialog_lbl = tr(locale, "print.system_dialog");
             let cancel_lbl = tr(locale, "btn.cancel");
             let print_lbl = tr(locale, "print.commit");
             render_trailing_modal_footer(
                 ui,
                 meta,
                 body_w,
-                &[],
+                &[system_dialog_lbl],
                 &[cancel_lbl, print_lbl],
                 tokens,
                 &mut **intents,
-                |_, _, _| {},
+                |ui, meta, intents| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "print.system_dialog",
+                            label: system_dialog_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::DialogButtonAction { action: String::from("__system_print_dialog") });
+                    }
+                },
                 |ui, meta, intents| {
                     if app_button(
                         ui,

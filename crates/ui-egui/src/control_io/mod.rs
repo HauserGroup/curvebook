@@ -20,8 +20,8 @@ pub use curvebook_platform::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_
 pub use crate::os_integration::ClipboardBundle;
 pub use crate::os_integration::{
     OsAdapterAvailability, OsAdapterStatus, build_cf_html_payload, discover_os_printers, open_os_print_preview_dialog,
-    open_os_print_preview_dialog_titled, read_os_clipboard_pdf_bytes, read_os_clipboard_text, read_os_pasteboard, submit_os_print_job,
-    submit_os_print_pdf_bytes, write_os_clipboard_bundle, write_os_pasteboard,
+    open_os_print_preview_dialog_titled, open_os_system_print_dialog_titled, read_os_clipboard_pdf_bytes, read_os_clipboard_text, read_os_pasteboard,
+    submit_os_print_job, submit_os_print_pdf_bytes, write_os_clipboard_bundle, write_os_pasteboard,
 };
 pub(crate) use dispatch::dispatch_ui_command_as_ui;
 pub use dispatch::{MAX_CONTROL_BATCH_STEPS, dispatch_gui_action, dispatch_ui_command};
