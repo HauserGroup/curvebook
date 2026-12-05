@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.11"
+# requires-python = "==3.13.*"
 # dependencies = [
-#   "mpmath>=1.3",
+#   "mpmath==1.4.1",
 # ]
+# [tool.uv]
+# exclude-newer = "2026-12-04"
 # ///
 """Independent high-precision mpmath reference generator for exact cases in
 `crates/math/tests/oracles/math_src_oracles.json` (R28.7 Slice 1b).
 
 Usage:
-    uv run crates/math/tests/reference/math_src_oracles.py [path/to/math_src_oracles.json]
+    uv run --script crates/math/tests/reference/math_src_oracles.py [path/to/math_src_oracles.json]
 """
 
 from __future__ import annotations
