@@ -2893,13 +2893,10 @@ fn render_captioned_toolbar(
     let band_h = if compact_mode { cell } else { m.toolbar_caption_pt() + (cell + gap) * 2.0 };
     let utilities_title = tr(&app.locale, "menu.help");
     let search_shortcut = format_shortcut_for_platform(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
-    let shortcut_pill_w =
-        (ui.painter().layout_no_wrap(search_shortcut.clone(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x + m.space_md)
-            .clamp_or_lo(cell, 48.0);
     let utilities_width = if compact_mode {
         cell
     } else {
-        (cell + gap + shortcut_pill_w)
+        (cell * 2.0 + gap)
             .max(ui.painter().layout_no_wrap(utilities_title.to_owned(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x + gap * 2.0)
     };
 
@@ -3021,63 +3018,110 @@ fn render_captioned_toolbar(
                     #[cfg(any(test, feature = "test-support"))]
                     meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Caption { group_id: "toolbar.group.workspace", rect });
                 }
-                // Row 1: Search icon | Search shortcut pill (two cells)
-                ui.allocate_ui_with_layout(Vec2::new(utilities_width, cell), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    render_unified_right_group(
-                        ui,
-                        UnifiedRightGroupSpec { input, search_vis: fit.search, split_toggle: false },
-                        state,
-                        anchors,
-                        meta,
-                        intents,
+                // Row 1: unified 2x1 Search pill (`🔍  ⌘K` / `🔍  Ctrl+K`) spanning both columns,
+                // or single Search icon in compact mode.
+                if compact_mode {
+                    ui.allocate_ui_with_layout(Vec2::new(utilities_width, cell), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        render_unified_right_group(
+                            ui,
+                            UnifiedRightGroupSpec { input, search_vis: fit.search, split_toggle: false },
+                            state,
+                            anchors,
+                            meta,
+                            intents,
+                        );
+                    });
+                } else {
+                    let (hit_rect, mut pill_resp) =
+                        ui.allocate_exact_size(Vec2::new(utilities_width, cell), if enabled { Sense::click() } else { Sense::hover() });
+                    pill_resp = pill_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+                    let pill_h = (cell - m.space_sm).max(24.0);
+                    let pill_rect = Rect::from_center_size(hit_rect.center(), Vec2::new(utilities_width, pill_h));
+                    let hovered = enabled && pill_resp.hovered();
+                    let pressed = enabled && pill_resp.is_pointer_button_down_on();
+                    let bg = if pressed {
+                        tokens.active_bg
+                    } else if hovered {
+                        tokens.hover_bg
+                    } else {
+                        tokens.surface_recessed
+                    };
+                    let stroke = if enabled && pill_resp.has_focus() {
+                        Stroke::new(m.stroke_focus_pt, tokens.focus_ring)
+                    } else {
+                        Stroke::new(m.stroke_thin_pt, tokens.divider)
+                    };
+                    paint_rect_snapped(ui.painter(), pill_rect, CornerRadius::same(m.radius_md), bg, stroke, StrokeKind::Inside);
+                    let icon_fg = if !enabled {
+                        tokens.text_disabled
+                    } else if hovered {
+                        tokens.text_strong
+                    } else {
+                        tokens.icon
+                    };
+                    let text_fg = if !enabled {
+                        tokens.text_disabled
+                    } else if hovered {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_muted
+                    };
+                    let icon_sz = 15.0_f32;
+                    let text_galley = ui.painter().layout_no_wrap(search_shortcut.clone(), FontId::proportional(m.font_ui_small_pt), text_fg);
+                    let inner_gap = 5.0_f32;
+                    let content_w = icon_sz + inner_gap + text_galley.size().x;
+                    let start_x = pill_rect.center().x - content_w * 0.5;
+                    let clip = ui.painter().with_clip_rect(pill_rect.shrink2(Vec2::new(3.0, 1.0)));
+                    let icon_pal = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Neutral, icon_fg, enabled, false);
+                    paint_icon_with_palette_at(
+                        &clip,
+                        Pos2::new(start_x + icon_sz * 0.5, pill_rect.center().y),
+                        icon_sz,
+                        IconId::MagnifyingGlass,
+                        IconWeight::Duotone,
+                        icon_pal,
                     );
-                    if !compact_mode {
-                        let (hit_rect, mut pill_resp) =
-                            ui.allocate_exact_size(Vec2::new(shortcut_pill_w, cell), if enabled { Sense::click() } else { Sense::hover() });
-                        pill_resp = pill_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
-                        let pill_h = (cell - m.space_md).max(20.0);
-                        let pill_rect = Rect::from_center_size(hit_rect.center(), Vec2::new(shortcut_pill_w, pill_h));
-                        let hovered = enabled && pill_resp.hovered();
-                        let bg = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
-                        let stroke = if enabled && pill_resp.has_focus() {
-                            Stroke::new(m.stroke_focus_pt, tokens.focus_ring)
-                        } else {
-                            Stroke::new(m.stroke_thin_pt, tokens.divider)
-                        };
-                        paint_rect_snapped(ui.painter(), pill_rect, CornerRadius::same(m.radius_sm), bg, stroke, StrokeKind::Inside);
-                        let fg = if !enabled {
-                            tokens.text_disabled
-                        } else if hovered {
-                            tokens.text_primary
-                        } else {
-                            tokens.text_muted
-                        };
-                        let galley = ui.painter().layout_no_wrap(search_shortcut.clone(), FontId::proportional(m.font_ui_small_pt), fg);
-                        let text_pos = Pos2::new(
-                            pill_rect.center().x - galley.size().x * 0.5,
-                            super::ui_kit::centered_singleline_text_y(pill_rect, &galley),
-                        );
-                        ui.painter().with_clip_rect(pill_rect.shrink(1.0)).galley(text_pos, galley, fg);
-                        let search_title = tr(&app.locale, "toolbar.palette");
-                        let ak_lbl = format!("{search_title} ({search_shortcut})");
-                        pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_lbl.clone()));
-                        let pill_resp = show_tooltip(
-                            &pill_resp,
-                            tokens,
-                            TooltipSpec {
-                                title: search_title,
-                                shortcut: Some(&search_shortcut),
-                                summary: command_tooltip(app, "ui.palette.open").map(|t| t.summary),
-                                disabled_reason: modal_reason(enabled),
-                            },
-                        );
-                        if pill_resp.clicked() && enabled {
-                            state.close_all_popups();
-                            intents.push(UiIntent::SetPaletteOpen { open: true });
-                        }
+                    let text_pos = Pos2::new(
+                        start_x + icon_sz + inner_gap,
+                        super::ui_kit::centered_singleline_text_y(pill_rect, &text_galley),
+                    );
+                    clip.galley(text_pos, text_galley, text_fg);
+
+                    let search_title = tr(&app.locale, "toolbar.palette");
+                    let ak_lbl = format!("{search_title} ({search_shortcut})");
+                    pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_lbl.clone()));
+                    let pill_resp = show_tooltip(
+                        &pill_resp,
+                        tokens,
+                        TooltipSpec {
+                            title: search_title,
+                            shortcut: Some(&search_shortcut),
+                            summary: command_tooltip(app, "ui.palette.open").map(|t| t.summary),
+                            disabled_reason: modal_reason(enabled),
+                        },
+                    );
+                    meta.record_response(
+                        ui,
+                        &pill_resp,
+                        FrameInspectEntryInput {
+                            widget_id: "toolbar.command_palette",
+                            role: "button",
+                            label: search_title,
+                            command_id: Some("ui.palette.open"),
+                            value: None,
+                            enabled,
+                            disabled_reason: modal_reason(enabled),
+                            z_layer: ZLayer::Workspace,
+                            ellipsized: false,
+                            full_label: None,
+                        },
+                    );
+                    if pill_resp.clicked() && enabled {
+                        state.close_all_popups();
+                        intents.push(UiIntent::SetPaletteOpen { open: true });
                     }
-                });
+                }
                 // Row 2: Cite | Help (two cells)
                 if !compact_mode {
                     let cite_lbl = tr(&app.locale, "menu.help.cite");
