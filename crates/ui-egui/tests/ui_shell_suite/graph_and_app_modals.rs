@@ -4109,6 +4109,7 @@ fn r13_5_axes_ticks_paper_fill_equalize_scaling_studio_zorder_and_context_menu()
     drv.state_mut().app.nav.inspector_open = true;
     drv.state_mut().app.egui_views.trailing_collapsed_rail = false;
     select_sheet_and_settle(&mut drv, "lay-1")?;
+    scroll_inspector_to(&mut drv, "inspector.layout.equalize_scaling")?;
     drv.click_widget_id("inspector.layout.equalize_scaling")?;
     assert!(matches!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::EqualizeScaling { .. }));
     click_all(&mut drv, &["equalize_scaling.mode.explicit", "equalize_scaling.percent.75", "modal.ok"])?;
@@ -4130,6 +4131,7 @@ fn r13_5_axes_ticks_paper_fill_equalize_scaling_studio_zorder_and_context_menu()
     // Studio Z-order chip -> Bring panel 0 (`p-a`) to front, then ContextMenu -> Bring `p-b` back to front.
     drv.state_mut().app.egui_views.canvas_view.selected_panel_index = Some(0);
     sync_app_to_driver(&mut drv);
+    scroll_inspector_to(&mut drv, "inspector.layout.zorder.front")?;
     drv.click_widget_id("inspector.layout.zorder.front")?;
     let order =
         |d: &curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'_, crate::common::ShellTestState>| -> Result<(String, String), String> {

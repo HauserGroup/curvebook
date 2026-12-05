@@ -567,7 +567,7 @@ pub struct CaptionedGroupSpec {
 
 impl CaptionedGroupSpec {
     #[must_use]
-    fn width_for(&self, mode: GroupDisplayMode) -> f32 {
+    pub(crate) fn width_for(&self, mode: GroupDisplayMode) -> f32 {
         let raw = match mode {
             GroupDisplayMode::FullLabelled => self.full_labelled_w_pt,
             GroupDisplayMode::IconOnly => self.icon_only_w_pt,
@@ -630,7 +630,7 @@ fn measure_captioned_band(input: &CaptionedToolbarFitInput<'_>, modes: &[GroupDi
         };
         let split_w = input.split_w_pt.max(0.0);
         let right_w = if search_w > 0.0 { search_w + gap + split_w } else { split_w };
-        gap + right_w
+        sep + right_w
     } else {
         0.0
     };
