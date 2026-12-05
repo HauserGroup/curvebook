@@ -100,3 +100,141 @@ cf <- oracle_set_expected(cf, "negbin_diagnostics_and_profile_ci_two_group", unn
 
 oracle_save_case_file(out_path, cf)
 cat(sprintf("Updated %s (%d cases)\n", out_path, length(cf$cases)))
+
+# ============================================================================
+# §4. Simple Logistic & NB2 Omnibus LRT (`glm_and_nb_legacy_r452.json`)
+# ============================================================================
+leg_path <- "crates/stats/tests/oracles/glm_and_nb_legacy_r452.json"
+cf_leg <- oracle_load_case_file(leg_path)
+cf_leg$generator <- "crates/stats/tests/reference/glm_and_nb_oracles.R"
+cf_leg$notes <- "Simple logistic regression and Negative Binomial omnibus LRT oracles regenerated under pinned R 4.6.1 via glm_and_nb_oracles.R."
+cf_leg$versions <- NULL
+cf_leg <- oracle_record_versions(cf_leg, packages = c("MASS", "stats"))
+
+profile_x50_ci <- function(x, y, fit, level = 0.95) {
+  b <- stats::coef(fit)
+  b0 <- unname(b[1L]); b1 <- unname(b[2L])
+  x50_hat <- -b0 / b1
+  ll_hat <- as.numeric(stats::logLik(fit))
+  ll_null <- as.numeric(stats::logLik(stats::glm(y ~ 1, family = stats::binomial())))
+  crit <- ll_hat - 0.5 * stats::qchisq(level, df = 1)
+  if (ll_null >= crit) return(c(lower = NA_real_, upper = NA_real_))
+  prof_ll <- function(x0) {
+    obj <- function(slope) {
+      eta <- slope * (x - x0)
+      sum(ifelse(eta >= 0, (y - 1) * eta - log1p(exp(-eta)), y * eta - log1p(exp(eta))))
+    }
+    opt <- stats::optimize(obj, interval = c(b1 - 50 * abs(b1) - 10, b1 + 50 * abs(b1) + 10), maximum = TRUE, tol = 1e-13)
+    opt$objective - crit
+  }
+  step <- max(abs(x50_hat) * 0.25, stats::sd(x) * 0.5, 0.5)
+  lo_b <- x50_hat - step
+  while (prof_ll(lo_b) > 0) { step <- step * 2; lo_b <- x50_hat - step }
+  lower <- stats::uniroot(prof_ll, c(lo_b, x50_hat), tol = 1e-12)$root
+  step <- max(abs(x50_hat) * 0.25, stats::sd(x) * 0.5, 0.5)
+  hi_b <- x50_hat + step
+  while (prof_ll(hi_b) > 0) { step <- step * 2; hi_b <- x50_hat + step }
+  upper <- stats::uniroot(prof_ll, c(x50_hat, hi_b), tol = 1e-12)$root
+  c(lower = lower, upper = upper)
+}
+
+run_simple_logit <- function(cf_obj, cid) {
+  inp <- oracle_get_inputs(cf_obj, cid)
+  set <- oracle_get_settings(cf_obj, cid)
+  x <- oracle_as_num_vec(inp$x)
+  y <- oracle_as_num_vec(inp$y)
+  lvl <- set$confidence_level
+  fit <- stats::glm(y ~ x, family = stats::binomial(link = "logit"), control = stats::glm.control(epsilon = 1e-14, maxit = 100))
+  s <- summary(fit)
+  ci <- suppressMessages(stats::confint(fit, level = lvl))
+  b0 <- unname(stats::coef(fit)[1L]); b1 <- unname(stats::coef(fit)[2L])
+  d0 <- fit$null.deviance; d1 <- fit$deviance; g2 <- d0 - d1
+  n <- length(y); k <- 2
+  aic <- fit$aic; aicc <- aic + (2 * k * (k + 1)) / (n - k - 1)
+  p_hat <- stats::fitted(fit)
+  tjur <- mean(p_hat[y == 1]) - mean(p_hat[y == 0])
+  cox_snell <- 1 - exp(-g2 / n)
+  x50 <- as.numeric(MASS::dose.p(fit, p = 0.5))
+  x50_ci <- profile_x50_ci(x, y, fit, lvl)
+  p1v <- p_hat[y == 1]; p0v <- p_hat[y == 0]
+  auc <- mean(outer(p1v, p0v, function(a, b) ifelse(a > b, 1, ifelse(a == b, 0.5, 0))))
+  vals <- list(
+    beta0 = b0, se_beta0 = unname(s$coefficients[1L, 2L]),
+    wald_z_beta0 = unname(s$coefficients[1L, 3L]), wald_p_beta0 = unname(s$coefficients[1L, 4L]),
+    beta1 = b1, se_beta1 = unname(s$coefficients[2L, 2L]),
+    wald_z_beta1 = unname(s$coefficients[2L, 3L]), wald_p_beta1 = unname(s$coefficients[2L, 4L]),
+    ci_beta0_lower = unname(ci[1L, 1L]), ci_beta0_upper = unname(ci[1L, 2L]),
+    ci_beta1_lower = unname(ci[2L, 1L]), ci_beta1_upper = unname(ci[2L, 2L]),
+    or_beta0 = exp(b0), or_beta1 = exp(b1),
+    ci_or_beta0_lower = exp(unname(ci[1L, 1L])), ci_or_beta0_upper = exp(unname(ci[1L, 2L])),
+    ci_or_beta1_lower = exp(unname(ci[2L, 1L])), ci_or_beta1_upper = exp(unname(ci[2L, 2L])),
+    x50 = x50,
+    ci_x50_lower = if (is.na(x50_ci["lower"])) NULL else unname(x50_ci["lower"]),
+    ci_x50_upper = if (is.na(x50_ci["upper"])) NULL else unname(x50_ci["upper"]),
+    deviance_null = d0, deviance_model = d1, lr_chi2 = g2,
+    lr_p = stats::pchisq(g2, df = 1, lower.tail = FALSE),
+    aic = aic, aicc = aicc, tjur_r2 = tjur, cox_snell_r2 = cox_snell, auc = auc
+  )
+  if (!is.null(inp$x_new) && length(inp$x_new) > 0L) {
+    xn <- oracle_as_num_vec(inp$x_new)
+    pr <- stats::predict(fit, newdata = data.frame(x = xn), type = "link", se.fit = TRUE)
+    zc <- stats::qnorm(0.5 + lvl / 2)
+    vals$pred_prob <- as.list(unname(stats::plogis(pr$fit)))
+    vals$pred_ci_lower <- as.list(unname(stats::plogis(pr$fit - zc * pr$se.fit)))
+    vals$pred_ci_upper <- as.list(unname(stats::plogis(pr$fit + zc * pr$se.fit)))
+  }
+  c_obj <- oracle_get_case(cf_obj, cid)
+  for (a in c_obj$assertions) {
+    if (a$name %in% names(vals) && !is.null(vals[[a$name]])) {
+      cf_obj <- oracle_set_expected(cf_obj, cid, vals[[a$name]], a$name)
+    }
+  }
+  cf_obj
+}
+
+for (cid in c("simple_logistic_dose_response_pos", "simple_logistic_biomarker_neg", "simple_logistic_weak_nonsig")) {
+  cf_leg <- run_simple_logit(cf_leg, cid)
+}
+
+# Shift-scale profile CI (exact Venzon & Moolgavkar profile likelihood on base & year-shifted x)
+inp_ss <- oracle_get_inputs(cf_leg, "simple_logistic_shift_scale_profile_ci")
+x_base <- oracle_as_num_vec(inp_ss$x_base)
+x_year <- oracle_as_num_vec(inp_ss$x_year)
+y_ss <- oracle_as_num_vec(inp_ss$y)
+fit_base <- stats::glm(y_ss ~ x_base, family = stats::binomial(), control = stats::glm.control(epsilon = 1e-14, maxit = 100))
+ll_hat_ss <- as.numeric(stats::logLik(fit_base))
+crit_ss <- ll_hat_ss - 0.5 * stats::qchisq(0.95, df = 1)
+prof_b1 <- function(b1_val) {
+  f0 <- stats::glm(y_ss ~ 1 + offset(b1_val * x_base), family = stats::binomial(), control = stats::glm.control(epsilon = 1e-14, maxit = 100))
+  as.numeric(stats::logLik(f0)) - crit_ss
+}
+b1_hat <- unname(stats::coef(fit_base)[2L])
+b1_lo <- stats::uniroot(prof_b1, c(b1_hat - 2, b1_hat), tol = 1e-12)$root
+b1_hi <- stats::uniroot(prof_b1, c(b1_hat, b1_hat + 4), tol = 1e-12)$root
+# For year-shifted x_year = x_base + 2010: eta = b0_y + b1*x_year, profile over b0_y
+fit_year <- stats::glm(y_ss ~ x_year, family = stats::binomial(), control = stats::glm.control(epsilon = 1e-14, maxit = 100))
+b0_y_hat <- unname(stats::coef(fit_year)[1L])
+prof_b0_y <- function(b0_val) {
+  f1 <- stats::glm(y_ss ~ 0 + x_year + offset(rep(b0_val, length(y_ss))), family = stats::binomial(), control = stats::glm.control(epsilon = 1e-14, maxit = 100))
+  as.numeric(stats::logLik(f1)) - crit_ss
+}
+b0_y_lo <- stats::uniroot(prof_b0_y, c(b0_y_hat - 3000, b0_y_hat), tol = 1e-10)$root
+b0_y_hi <- stats::uniroot(prof_b0_y, c(b0_y_hat, b0_y_hat + 2000), tol = 1e-10)$root
+cf_leg <- oracle_set_expected(cf_leg, "simple_logistic_shift_scale_profile_ci", b1_lo, "base_ci_beta1_lower")
+cf_leg <- oracle_set_expected(cf_leg, "simple_logistic_shift_scale_profile_ci", b1_hi, "base_ci_beta1_upper")
+cf_leg <- oracle_set_expected(cf_leg, "simple_logistic_shift_scale_profile_ci", b0_y_lo, "year_ci_beta0_lower")
+cf_leg <- oracle_set_expected(cf_leg, "simple_logistic_shift_scale_profile_ci", b0_y_hi, "year_ci_beta0_upper")
+
+# NB2 omnibus LRT
+inp_nb <- oracle_get_inputs(cf_leg, "negbin_omnibus_lrt_two_group")
+g0_nb <- oracle_as_num_vec(inp_nb$g0); g1_nb <- oracle_as_num_vec(inp_nb$g1)
+df_nb <- data.frame(y = c(g0_nb, g1_nb), g = factor(c(rep("A", length(g0_nb)), rep("B", length(g1_nb)))))
+m_null_nb <- MASS::glm.nb(y ~ 1, data = df_nb)
+m_full_nb <- MASS::glm.nb(y ~ g, data = df_nb)
+lrt_nb <- 2 * (as.numeric(stats::logLik(m_full_nb)) - as.numeric(stats::logLik(m_null_nb)))
+cf_leg <- oracle_set_expected(cf_leg, "negbin_omnibus_lrt_two_group", unname(m_null_nb$theta), "theta_null")
+cf_leg <- oracle_set_expected(cf_leg, "negbin_omnibus_lrt_two_group", lrt_nb, "lr_chi2")
+cf_leg <- oracle_set_expected(cf_leg, "negbin_omnibus_lrt_two_group", stats::pchisq(lrt_nb, df = 1, lower.tail = FALSE), "lr_p")
+
+oracle_save_case_file(leg_path, cf_leg)
+cat(sprintf("Updated %s (%d cases)\n", leg_path, length(cf_leg$cases)))

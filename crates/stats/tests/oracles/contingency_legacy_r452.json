@@ -1,10 +1,7 @@
 {
   "schema_version": 1,
-  "generator": null,
-  "versions": {
-    "R": "4.5.2"
-  },
-  "notes": "Legacy R 4.5.2 / R 4.6.1 contingency, Cochran-Armitage, kappa, exact binomial, and extreme-tail Boschloo/CSM references migrated bit-for-bit under Rule 6 from crates/stats/tests/core_suite/contingency_and_categorical.rs.",
+  "generator": "crates/stats/tests/reference/stats_core_and_edge_oracles.R",
+  "notes": "Contingency chi-square, Cochran-Armitage, GOF/exact binomial, and Barnard CSM boundary oracles regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R; exact/published cases preserved verbatim.",
   "cases": [
     {
       "id": "empty_margin_chisq_2x2_and_3x2",
@@ -12,11 +9,46 @@
       "source": "R 4.5.2 / 4.6.1 stats::chisq.test(..., correct = FALSE) and Cramer's V",
       "inputs": {},
       "assertions": [
-        { "name": "padded_row_chi2", "expected": 8.223776223776223, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "padded_row_p", "expected": 0.004134507669588785, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "padded_col_chi2", "expected": 8.240522875816994, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "padded_col_p", "expected": 0.01624026806517574, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "padded_col_v", "expected": 0.5074606781508111, "comparator": { "kind": "abs", "tol": 1e-12 } }
+        {
+          "name": "padded_row_chi2",
+          "expected": 8.2237762237762233,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "padded_row_p",
+          "expected": 0.0041345076695887837,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "padded_col_chi2",
+          "expected": 8.2405228758169926,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "padded_col_p",
+          "expected": 0.016240268065175749,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "padded_col_v",
+          "expected": 0.50746067815081108,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        }
       ]
     },
     {
@@ -25,8 +57,22 @@
       "source": "R 4.5.2 / 4.6.1 stats::prop.trend.test(c(15, 10, 8, 3), rep(20, 4))",
       "inputs": {},
       "assertions": [
-        { "name": "abs_z", "expected": 3.819143697985006, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "p_value", "expected": 0.0001339157382673294, "comparator": { "kind": "abs", "tol": 1e-12 } }
+        {
+          "name": "abs_z",
+          "expected": 3.8191436979850071,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.00013391573826732886,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        }
       ]
     },
     {
@@ -35,9 +81,30 @@
       "source": "R 4.5.2 / 4.6.1 stats::chisq.test(c(50,30,20)), chisq.test(c(34,33,33)), binom.test(9, 10, 0.5)",
       "inputs": {},
       "assertions": [
-        { "name": "gof_s0_p", "expected": 0.0009118819655545154, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "gof_s1_p", "expected": 0.990049833749168, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "bin_9_10_p", "expected": 0.021484375, "comparator": { "kind": "abs", "tol": 1e-12 } }
+        {
+          "name": "gof_s0_p",
+          "expected": 0.00091188196555451538,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "gof_s1_p",
+          "expected": 0.990049833749168,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "bin_9_10_p",
+          "expected": 0.021484375000000014,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        }
       ]
     },
     {
@@ -46,16 +113,86 @@
       "source": "Python exact combinatorics & nuisance maximization for extreme-tail Fisher, Boschloo, and Barnard CSM 2x2 tables",
       "inputs": {},
       "assertions": [
-        { "name": "fisher_40_0_0_40", "expected": 1.8603403656036264e-23, "comparator": { "kind": "rel", "tol": 1e-10 } },
-        { "name": "boschloo_40_0_0_40_p", "expected": 1.654361225106045e-24, "comparator": { "kind": "rel", "tol": 1e-10 } },
-        { "name": "boschloo_40_0_0_40_pi", "expected": 0.5, "comparator": { "kind": "abs", "tol": 1e-6 } },
-        { "name": "boschloo_30_0_1_30_p", "expected": 5.377642775528156e-17, "comparator": { "kind": "rel", "tol": 1e-9 } },
-        { "name": "boschloo_25_0_0_40_p", "expected": 1.5556454779833036e-19, "comparator": { "kind": "rel", "tol": 1e-8 } },
-        { "name": "boschloo_25_0_0_40_pi", "expected": 0.38481795, "comparator": { "kind": "abs", "tol": 1e-4 } },
-        { "name": "boschloo_30_0_1_15_p", "expected": 5.846276880745333e-12, "comparator": { "kind": "rel", "tol": 1e-8 } },
-        { "name": "boschloo_30_0_1_15_pi", "expected": 0.65920558, "comparator": { "kind": "abs", "tol": 1e-4 } },
-        { "name": "csm_30_5_0_35_p", "expected": 2.150379483853381e-15, "comparator": { "kind": "rel", "tol": 1e-8 } },
-        { "name": "csm_28_3_0_31_p", "expected": 4.746203430272416e-15, "comparator": { "kind": "rel", "tol": 1e-8 } }
+        {
+          "name": "fisher_40_0_0_40",
+          "expected": 1.8603403656036264e-23,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "boschloo_40_0_0_40_p",
+          "expected": 1.6543612251060451e-24,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "boschloo_40_0_0_40_pi",
+          "expected": 0.5,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "boschloo_30_0_1_30_p",
+          "expected": 5.3776427755281562e-17,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "boschloo_25_0_0_40_p",
+          "expected": 1.5556454779833036e-19,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "boschloo_25_0_0_40_pi",
+          "expected": 0.38481795000000002,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "boschloo_30_0_1_15_p",
+          "expected": 5.846276880745333e-12,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "boschloo_30_0_1_15_pi",
+          "expected": 0.65920557999999996,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "csm_30_5_0_35_p",
+          "expected": 2.150379483853381e-15,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "csm_28_3_0_31_p",
+          "expected": 4.7462034302724156e-15,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-08
+          }
+        }
       ]
     },
     {
@@ -64,13 +201,62 @@
       "source": "Fleiss, Cohen & Everitt (1969) exact SE for 2x2 [[45,5],[5,45]] and 3x3 [[40,8,2],[6,30,4],[1,3,26]] (verified in R 4.6.1)",
       "inputs": {},
       "assertions": [
-        { "name": "k2_se", "expected": 0.06, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "m3_unweighted_k", "expected": 0.695238095238095, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "m3_unweighted_se", "expected": 0.0558221630143956, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "m3_linear_k", "expected": 0.739967897271268, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "m3_linear_se", "expected": 0.0511713592966921, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "m3_quadratic_k", "expected": 0.785714285714286, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "m3_quadratic_se", "expected": 0.0517345969880026, "comparator": { "kind": "abs", "tol": 1e-12 } }
+        {
+          "name": "k2_se",
+          "expected": 0.059999999999999998,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "m3_unweighted_k",
+          "expected": 0.69523809523809499,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "m3_unweighted_se",
+          "expected": 0.055822163014395597,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "m3_linear_k",
+          "expected": 0.73996789727126799,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "m3_linear_se",
+          "expected": 0.051171359296692101,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "m3_quadratic_k",
+          "expected": 0.78571428571428603,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "m3_quadratic_se",
+          "expected": 0.051734596988002597,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        }
       ]
     },
     {
@@ -79,9 +265,30 @@
       "source": "R 4.6.1 prop.trend.test(c(20,5,5), rep(20,3)) and Python Barnard (1947) CSM exact sup_pi for (2,0; 19,481)",
       "inputs": {},
       "assertions": [
-        { "name": "ca_gap_z", "expected": -5.175491695067655, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "ca_contig_z", "expected": -4.743416490252569, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "csm_2_0_19_481_p", "expected": 0.00085499, "comparator": { "kind": "abs", "tol": 1e-5 } }
+        {
+          "name": "ca_gap_z",
+          "expected": -5.1754916950676577,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ca_contig_z",
+          "expected": -4.7434164902525682,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "csm_2_0_19_481_p",
+          "expected": 0.00085499417597233835,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        }
       ]
     },
     {
@@ -90,10 +297,35 @@
       "source": "R 4.6.1 chisq.test(c(315,101,108,32), p=c(9,3,3,1)/16) and binom.test(0, 10, 0.2)$p.value",
       "inputs": {},
       "assertions": [
-        { "name": "mendel_chi2", "expected": 0.4700239808153477, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "mendel_g2", "expected": 0.4754452389982324, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "binom_0_10_02_sterne", "expected": 0.228248064, "comparator": { "kind": "abs", "tol": 1e-12 } }
+        {
+          "name": "mendel_chi2",
+          "expected": 0.47002398081534774,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "mendel_g2",
+          "expected": 0.47544523899823243,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "binom_0_10_02_sterne",
+          "expected": 0.22824806400000019,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        }
       ]
     }
-  ]
+  ],
+  "versions": {
+    "R": "4.6.1",
+    "stats": "4.6.1"
+  }
 }

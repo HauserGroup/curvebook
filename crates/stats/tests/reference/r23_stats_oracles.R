@@ -1688,6 +1688,164 @@ payload <- list(
   r23_5_cox_and_km = cox_km_out
 )
 
-out_path <- "crates/stats/tests/reference/r23_stats_oracles.json"
-writeLines(to_json(payload), con = out_path)
-cat(sprintf("Wrote %s\n", out_path))
+source("crates/testkit/reference/oracle_io.R")
+
+.r23_resolve_path <- function(root, parts) {
+  cur <- root
+  for (p in parts) {
+    if (is.null(cur) || !(p %in% names(cur))) {
+      return(list(found = FALSE, value = NULL))
+    }
+    cur <- cur[[p]]
+  }
+  list(found = TRUE, value = cur)
+}
+
+.r23_lookup_case_root <- function(payload, cid) {
+  # Map flattened case ids back to their sub-object in `payload`.
+  map_glm <- list(
+    "r23_5_glm_5_4.linear_reduced" = c("r23_5_glm_5_4", "linear_and_wls", "reduced"),
+    "r23_5_glm_5_4.linear_full_and_nested" = c("r23_5_glm_5_4", "linear_and_wls", "full_interactions_poly_sqrt"),
+    "r23_5_glm_5_4.linear_no_intercept" = c("r23_5_glm_5_4", "linear_and_wls", "no_intercept"),
+    "r23_5_glm_5_4.linear_wls_custom" = c("r23_5_glm_5_4", "linear_and_wls", "wls_custom"),
+    "r23_5_glm_5_4.linear_wls_inv_y2" = c("r23_5_glm_5_4", "linear_and_wls", "wls_inv_y2"),
+    "r23_5_glm_5_4.logistic_reduced" = c("r23_5_glm_5_4", "logistic", "reduced"),
+    "r23_5_glm_5_4.logistic_full_and_nested" = c("r23_5_glm_5_4", "logistic", "full_interaction_poly_sqrt"),
+    "r23_5_glm_5_4.logistic_no_intercept" = c("r23_5_glm_5_4", "logistic", "no_intercept"),
+    "r23_5_glm_5_4.poisson_reduced" = c("r23_5_glm_5_4", "poisson_and_quasi", "reduced"),
+    "r23_5_glm_5_4.poisson_full_and_nested" = c("r23_5_glm_5_4", "poisson_and_quasi", "full_interaction_sqrt"),
+    "r23_5_glm_5_4.quasi_poisson_reduced" = c("r23_5_glm_5_4", "poisson_and_quasi", "quasi_poisson_reduced"),
+    "r23_4_anova_kmeans_power.spearman_heteroscedasticity_2x2" = c("r23_4_anova_kmeans_power", "spearman_heteroscedasticity", "heteroscedastic_2x2")
+  )
+  if (cid %in% names(map_glm)) {
+    res <- .r23_resolve_path(payload, map_glm[[cid]])
+    if (!res$found) stop(sprintf("Failed to resolve mapped case %s", cid))
+    return(res$value)
+  }
+  parts <- strsplit(cid, ".", fixed = TRUE)[[1L]]
+  res <- .r23_resolve_path(payload, parts)
+  if (!res$found) stop(sprintf("Failed to resolve case %s", cid))
+  res$value
+}
+
+.r23_update_case_file <- function(path, payload) {
+  cf <- oracle_load_case_file(path)
+  cf$generator <- "crates/stats/tests/reference/r23_stats_oracles.R"
+  for (i in seq_along(cf$cases)) {
+    c_obj <- cf$cases[[i]]
+    if (!identical(c_obj$kind, "tool")) next
+    cid <- c_obj$id
+    if (identical(cid, "r23_4_anova_kmeans_power.spearman_heteroscedasticity_2x2")) {
+      inp <- oracle_get_inputs(cf, cid)
+      sp_in <- suppressWarnings(stats::cor.test(
+        oracle_as_num_vec(inp$predicted),
+        oracle_as_num_vec(inp$abs_residuals),
+        method = "spearman",
+        exact = FALSE
+      ))
+      cf <- oracle_set_expected(cf, cid, unname(sp_in$estimate), "rho")
+      cf <- oracle_set_expected(cf, cid, unname(sp_in$p.value), "p_value_asymp")
+      next
+    }
+    root <- .r23_lookup_case_root(payload, cid)
+    parent_sec <- NULL
+    if (startsWith(cid, "r23_5_glm_5_4.linear_")) {
+      parent_sec <- payload$r23_5_glm_5_4$linear_and_wls
+    } else if (startsWith(cid, "r23_5_glm_5_4.logistic_")) {
+      parent_sec <- payload$r23_5_glm_5_4$logistic
+    } else if (startsWith(cid, "r23_5_glm_5_4.poisson_") || startsWith(cid, "r23_5_glm_5_4.quasi_poisson_")) {
+      parent_sec <- payload$r23_5_glm_5_4$poisson_and_quasi
+    }
+    for (j in seq_along(c_obj$assertions)) {
+      aname <- c_obj$assertions[[j]]$name
+      parts <- strsplit(aname, ".", fixed = TRUE)[[1L]]
+      res <- .r23_resolve_path(root, parts)
+      if (!res$found && length(parts) == 2L && parts[[1L]] %in% c("normal", "lognormal")) {
+        norm_leaf <- list(
+          sw_w = c("shapiro_wilk", "w"),
+          sw_p = c("shapiro_wilk", "p"),
+          dp_k2 = c("dagostino_pearson", "k2"),
+          dp_p = c("dagostino_pearson", "p_value"),
+          ad_a2_star = c("anderson_darling", "a2_star"),
+          ad_p = c("anderson_darling", "p_value"),
+          lilliefors_d = c("lilliefors_d"),
+          qq_expected = c("qq", "expected"),
+          qq_actual = c("qq", "observed")
+        )
+        if (parts[[2L]] %in% names(norm_leaf)) {
+          res <- .r23_resolve_path(root, c(parts[[1L]], norm_leaf[[parts[[2L]]]]))
+          if (!res$found && identical(parts[[1L]], "lognormal") && parts[[2L]] %in% c("qq_expected", "qq_actual")) {
+            qkey <- if (identical(parts[[2L]], "qq_expected")) "expected" else "observed"
+            res <- .r23_resolve_path(root, c("lognormal", "qq_log_space", qkey))
+          }
+        }
+      }
+      if (!res$found && identical(cid, "r23_2_lognormal_suite.unpaired_lognormal_t") && length(parts) >= 2L) {
+        p1 <- if (identical(parts[[1L]], "welch")) "welch_b_over_a" else if (identical(parts[[1L]], "equal_var")) "equal_var_b_over_a" else parts[[1L]]
+        res <- .r23_resolve_path(root, c(p1, parts[-1L]))
+      }
+      if (!res$found && identical(cid, "r23_2_lognormal_suite.lognormal_one_way_anova") && length(parts) >= 2L) {
+        if (identical(parts[[1L]], "tukey") && length(parts) == 3L) {
+          for (el in root$ordinary$tukey_gm_ratios) {
+            if (identical(el$pair, parts[[2L]])) {
+              res <- .r23_resolve_path(el, parts[[3L]])
+              break
+            }
+          }
+        } else if (identical(parts[[1L]], "gh")) {
+          res <- .r23_resolve_path(root, c("games_howell_gm_ratios", parts[-1L]))
+        } else if (identical(parts[[1L]], "reml")) {
+          res <- .r23_resolve_path(root, c("reml_missing_2_cells", parts[-1L]))
+        }
+      }
+      if (!res$found && identical(cid, "r23_2_lognormal_suite.multiple_row_lognormal_and_ratio")) {
+        if (length(parts) == 3L && grepl("^r[0-9]+$", parts[[2L]])) {
+          r_idx <- as.integer(sub("^r", "", parts[[2L]])) + 1L
+          sec_obj <- root[[parts[[1L]]]]
+          if (!is.null(sec_obj) && !is.null(sec_obj$rows) && r_idx <= length(sec_obj$rows)) {
+            res <- .r23_resolve_path(sec_obj$rows[[r_idx]], parts[[3L]])
+          }
+        } else if (length(parts) == 2L && identical(parts[[2L]], "bky_decision_q")) {
+          res <- .r23_resolve_path(root, c(parts[[1L]], "bky_q05", "bky_decision_q"))
+        } else if (length(parts) == 2L && identical(parts[[2L]], "bky_stage2_discoveries")) {
+          res <- .r23_resolve_path(root, c(parts[[1L]], "bky_q05", "stage2_discoveries"))
+        }
+      }
+      if (!res$found && length(parts) == 1L && parts[[1L]] %in% c("mauchly_w", "gg_eps", "hf_eps_lecoutre", "hf_eps_1976") && !is.null(root$sphericity)) {
+        res <- .r23_resolve_path(root, c("sphericity", parts[[1L]]))
+      }
+      if (!res$found && length(parts) == 2L && parts[[2L]] %in% c("mauchly_w", "gg_eps", "hf_eps_lecoutre", "hf_eps_1976")) {
+        res <- .r23_resolve_path(root, c(parts[[1L]], "sphericity", parts[[2L]]))
+      }
+      if (!res$found && identical(cid, "r23_4_anova_kmeans_power.two_way_one_factor_diff") && !is.null(root$pairs)) {
+        res <- .r23_resolve_path(root$pairs, parts)
+      }
+      if (!res$found && !is.null(parent_sec)) {
+        alias_map <- list(
+          diag = "diagnostics_reduced",
+          oos = "oos_reduced",
+          cls = "classification_reduced",
+          nested = if ("nested_f_test" %in% names(parent_sec)) "nested_f_test" else "nested_lrt"
+        )
+        p1 <- parts[[1L]]
+        if (p1 %in% names(alias_map)) {
+          parts2 <- c(alias_map[[p1]], parts[-1L])
+          res <- .r23_resolve_path(parent_sec, parts2)
+        }
+        if (!res$found) {
+          res <- .r23_resolve_path(parent_sec, parts)
+        }
+      }
+      if (!res$found) {
+        stop(sprintf("Assertion %s.%s not found in payload", cid, aname))
+      }
+      cf <- oracle_set_expected(cf, cid, res$value, aname)
+    }
+  }
+  cf <- oracle_record_versions(cf, packages = c("MASS", "cluster", "nlme", "stats", "survival"))
+  oracle_save_case_file(path, cf)
+  cat(sprintf("Updated %s (%d cases)\n", path, length(cf$cases)))
+}
+
+.r23_update_case_file("crates/stats/tests/oracles/glm_cox_r23_5_oracles.json", payload)
+.r23_update_case_file("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", payload)

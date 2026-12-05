@@ -137,3 +137,167 @@ for (cid in c("p_adjust_unsorted_with_ties", "p_adjust_neuhaus_1992_scrambled"))
 
 oracle_save_case_file(out_path, cf)
 cat(sprintf("Updated %s (%d cases)\n", out_path, length(cf$cases)))
+
+# ============================================================================
+# §4. Unit-Test ANCOVA, Duncan/Holm Multiplicity & Kendall tau-b
+#     (`unit_oracles_legacy_r452.json`)
+# ============================================================================
+u_path <- "crates/stats/tests/oracles/unit_oracles_legacy_r452.json"
+cf_u <- oracle_load_case_file(u_path)
+cf_u$generator <- "crates/stats/tests/reference/ancova_posthoc_oracles.R"
+cf_u$notes <- "Unit-test ANCOVA, Duncan/Holm multiplicity, and Kendall tau-b oracles regenerated under pinned R 4.6.1 via ancova_posthoc_oracles.R."
+cf_u$versions <- NULL
+cf_u <- oracle_record_versions(cf_u, packages = c("stats"))
+
+# 4.1 Single-covariate unbalanced ANCOVA
+inp_u1 <- oracle_get_inputs(cf_u, "ancova_single_covariate_unbalanced")
+lv1 <- unlist(inp_u1$group_levels)
+df_u1 <- data.frame(
+  g = factor(lv1[as.integer(unlist(inp_u1$group_indices)) + 1L], levels = lv1),
+  x = oracle_as_num_vec(inp_u1$x),
+  y = oracle_as_num_vec(inp_u1$y)
+)
+m1_add <- stats::lm(y ~ g + x, data = df_u1)
+s1_add <- summary(m1_add)
+d1_add <- stats::drop1(m1_add, ~ ., test = "F")
+t1_u1 <- stats::anova(stats::lm(y ~ x + g, data = df_u1))
+hom1 <- stats::anova(m1_add, stats::lm(y ~ g * x, data = df_u1))
+nd1 <- data.frame(g = factor(lv1, levels = lv1), x = rep(mean(df_u1$x), length(lv1)))
+pr1 <- stats::predict(m1_add, newdata = nd1, se.fit = TRUE)
+tcrit1 <- stats::qt(0.975, df = s1_add$df[2L])
+X_nd1 <- stats::model.matrix(~ g + x, data = nd1)
+V1 <- stats::vcov(m1_add)
+p1_diffs <- numeric(3); p1_ses <- numeric(3); p1_raw <- numeric(3)
+kk <- 1L
+for (i in 1:2) for (j in (i + 1L):3L) {
+  dv <- X_nd1[i, ] - X_nd1[j, ]
+  p1_diffs[kk] <- sum(dv * stats::coef(m1_add))
+  p1_ses[kk] <- sqrt(as.numeric(t(dv) %*% V1 %*% dv))
+  p1_raw[kk] <- 2 * stats::pt(-abs(p1_diffs[kk]) / p1_ses[kk], df = s1_add$df[2L])
+  kk <- kk + 1L
+}
+p1_holm <- stats::p.adjust(p1_raw, "holm")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(s1_add$r.squared), "r_squared")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(s1_add$adj.r.squared), "adjusted_r_squared")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", sum(stats::residuals(m1_add)^2), "ss_error")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", as.numeric(s1_add$df[2L]), "df_error")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", s1_add$sigma^2, "ms_error")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(d1_add["g", "Sum of Sq"]), "group_type3_ss")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(d1_add["g", "F value"]), "group_type3_f")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(d1_add["g", "Pr(>F)"]), "group_type3_p")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(d1_add["x", "Sum of Sq"]), "x_type3_ss")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(d1_add["x", "F value"]), "x_type3_f")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(d1_add["x", "Pr(>F)"]), "x_type3_p")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(s1_add$coefficients["x", "Estimate"]), "x_slope")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(s1_add$coefficients["x", "Std. Error"]), "x_se")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(hom1[2L, "Sum of Sq"]), "homogeneity_ss")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(hom1[2L, "Df"]), "homogeneity_df1")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(hom1[2L, "Res.Df"]), "homogeneity_df2")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(hom1[2L, "F"]), "homogeneity_f")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(hom1[2L, "Pr(>F)"]), "homogeneity_p")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(pr1$fit[1L]), "emm_ctrl")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(pr1$se.fit[1L]), "emm_ctrl_se")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(pr1$fit[1L] - tcrit1 * pr1$se.fit[1L]), "emm_ctrl_ci_lo")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(pr1$fit[1L] + tcrit1 * pr1$se.fit[1L]), "emm_ctrl_ci_hi")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(pr1$fit[2L]), "emm_low")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(pr1$se.fit[2L]), "emm_low_se")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(pr1$fit[3L]), "emm_high")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(pr1$se.fit[3L]), "emm_high_se")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", p1_diffs[1L], "pair_01_diff")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", p1_ses[1L], "pair_01_se")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", p1_holm[1L], "pair_01_holm_p")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", p1_diffs[2L], "pair_02_diff")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", p1_holm[2L], "pair_02_holm_p")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(t1_u1["x", "Sum Sq"]), "x_type1_ss")
+cf_u <- oracle_set_expected(cf_u, "ancova_single_covariate_unbalanced", unname(t1_u1["g", "Sum Sq"]), "group_type1_ss")
+
+# 4.2 Two-covariate unbalanced ANCOVA
+inp_u2 <- oracle_get_inputs(cf_u, "ancova_two_covariates_unbalanced")
+lv2 <- unlist(inp_u2$group_levels)
+x1_u2 <- oracle_as_num_vec(inp_u2$x1)
+x2_u2 <- oracle_as_num_vec(inp_u2$x2)
+y2_u2 <- oracle_as_num_vec(inp_u2$y_base) + 0.7 * x2_u2 + oracle_as_num_vec(inp_u2$eps)
+df_u2 <- data.frame(
+  g = factor(lv2[as.integer(unlist(inp_u2$group_indices)) + 1L], levels = lv2),
+  x1 = x1_u2, x2 = x2_u2, y = y2_u2
+)
+m2_add <- stats::lm(y ~ g + x1 + x2, data = df_u2)
+d2_add <- stats::drop1(m2_add, ~ ., test = "F")
+hom2 <- stats::anova(m2_add, stats::lm(y ~ g * (x1 + x2), data = df_u2))
+nd2 <- data.frame(g = factor(lv2, levels = lv2), x1 = rep(mean(x1_u2), 3), x2 = rep(mean(x2_u2), 3))
+pr2 <- stats::predict(m2_add, newdata = nd2)
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", sum(stats::residuals(m2_add)^2), "ss_error")
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", unname(d2_add["g", "Sum of Sq"]), "group_ss")
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", unname(d2_add["g", "F value"]), "group_f")
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", unname(d2_add["x1", "Sum of Sq"]), "x1_ss")
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", unname(d2_add["x2", "Sum of Sq"]), "x2_ss")
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", unname(pr2[1L]), "emm_ctrl")
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", unname(pr2[2L]), "emm_low")
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", unname(pr2[3L]), "emm_high")
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", unname(hom2[2L, "Sum of Sq"]), "homogeneity_ss")
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", unname(hom2[2L, "F"]), "homogeneity_f")
+cf_u <- oracle_set_expected(cf_u, "ancova_two_covariates_unbalanced", unname(hom2[2L, "Pr(>F)"]), "homogeneity_p")
+
+# 4.3 Duncan 4-mean df=12 (SE=1 -> t = diff, q = diff * sqrt(2))
+inp_d4 <- oracle_get_inputs(cf_u, "posthoc_duncan_4mean_df12")
+df_d4 <- inp_d4$df
+lm_d4 <- oracle_as_num_vec(inp_d4$level_means)
+p_span4 <- 1 - stats::ptukey((lm_d4[4L] - lm_d4[1L]) * sqrt(2), nmeans = 4, df = df_d4)^(1 / 3)
+p_span3 <- 1 - stats::ptukey((lm_d4[3L] - lm_d4[1L]) * sqrt(2), nmeans = 3, df = df_d4)^(1 / 2)
+cf_u <- oracle_set_expected(cf_u, "posthoc_duncan_4mean_df12", p_span4, "span4_adjusted_p")
+cf_u <- oracle_set_expected(cf_u, "posthoc_duncan_4mean_df12", p_span3, "span3_adjusted_p")
+
+# 4.4 & 4.5 Multiplicity Holm & Duncan (wide & moderate sep)
+compute_holm_duncan <- function(cf_obj, cid) {
+  inp <- oracle_get_inputs(cf_obj, cid)
+  ns <- oracle_as_num_vec(inp$n)
+  ms <- oracle_as_num_vec(inp$mean)
+  mse <- inp$mse
+  df <- inp$df
+  k <- length(ms)
+  raw_p <- numeric(k * (k - 1L) / 2L)
+  kk <- 1L
+  for (i in 1:(k - 1L)) for (j in (i + 1L):k) {
+    se <- sqrt(mse * (1 / ns[i] + 1 / ns[j]))
+    raw_p[kk] <- 2 * stats::pt(-abs(ms[i] - ms[j]) / se, df = df)
+    kk <- kk + 1L
+  }
+  ord <- order(ms)
+  ms_s <- ms[ord]; ns_s <- ns[ord]
+  p_d <- matrix(0, k, k)
+  for (span in k:2) {
+    for (s in 1:(k - span + 1L)) {
+      e <- s + span - 1L
+      se <- sqrt(mse * (1 / ns_s[s] + 1 / ns_s[e]))
+      q_s <- abs(ms_s[e] - ms_s[s]) / se * sqrt(2)
+      rp <- 1 - (1 - stats::ptukey(q_s, span, df, lower.tail = FALSE))^(1 / (span - 1))
+      p_d[s, e] <- rp
+      if (s > 1L) p_d[s, e] <- max(p_d[s, e], p_d[s - 1L, e])
+      if (e < k) p_d[s, e] <- max(p_d[s, e], p_d[s, e + 1L])
+    }
+  }
+  pos <- integer(k); pos[ord] <- seq_len(k)
+  dvec <- numeric(k * (k - 1L) / 2L)
+  kk <- 1L
+  for (i in 1:(k - 1L)) for (j in (i + 1L):k) {
+    dvec[kk] <- p_d[min(pos[i], pos[j]), max(pos[i], pos[j])]
+    kk <- kk + 1L
+  }
+  cf_obj <- oracle_set_expected(cf_obj, cid, unname(stats::p.adjust(raw_p, "holm")), "holm_p")
+  cf_obj <- oracle_set_expected(cf_obj, cid, unname(dvec), "duncan_p")
+  cf_obj
+}
+cf_u <- compute_holm_duncan(cf_u, "multiplicity_holm_duncan_wide_sep")
+cf_u <- compute_holm_duncan(cf_u, "multiplicity_holm_duncan_moderate_sep")
+
+# 4.6 & 4.7 Kendall tau-b (tied & untied)
+for (cid in c("kendall_tau_b_tied", "kendall_tau_b_untied")) {
+  inp_k <- oracle_get_inputs(cf_u, cid)
+  kt <- suppressWarnings(stats::cor.test(oracle_as_num_vec(inp_k$x), oracle_as_num_vec(inp_k$y), method = "kendall", exact = FALSE))
+  cf_u <- oracle_set_expected(cf_u, cid, unname(kt$estimate), "tau_b")
+  cf_u <- oracle_set_expected(cf_u, cid, unname(kt$statistic), "z")
+  cf_u <- oracle_set_expected(cf_u, cid, unname(kt$p.value), "p_value")
+}
+
+oracle_save_case_file(u_path, cf_u)
+cat(sprintf("Updated %s (%d cases)\n", u_path, length(cf_u$cases)))

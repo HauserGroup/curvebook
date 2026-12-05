@@ -1,10 +1,7 @@
 {
   "schema_version": 1,
-  "generator": null,
-  "versions": {
-    "R": "4.5.2"
-  },
-  "notes": "Published Lilliefors (1967) / Dallal & Wilkinson (1986) tables, Efron (1987) analytical BCa jackknife acceleration, and legacy unscripted R 4.5.2 qchisq SD CI values migrated bit-for-bit under Rule 6 from crates/stats/tests/core_suite/descriptive_and_outliers.rs; pending R28.8 regeneration under R 4.6.1.",
+  "generator": "crates/stats/tests/reference/stats_core_and_edge_oracles.R",
+  "notes": "Published Lilliefors (1967) / Dallal & Wilkinson (1986) tables and Efron (1987) BCa acceleration preserved verbatim; column SD CI regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R.",
   "cases": [
     {
       "id": "lilliefors_dw_1986_table1_alpha05",
@@ -12,10 +9,13 @@
       "source": "Dallal & Wilkinson (1986) Table 1 critical values at alpha = 0.05 (n = 5, 10, 20, 30, 50, 100)",
       "inputs": {
         "n": [5, 10, 20, 30, 50, 100],
-        "d_crit": [0.343, 0.262, 0.192, 0.159, 0.1246, 0.0889]
+        "d_crit": [0.34300000000000003, 0.26200000000000001, 0.192, 0.159, 0.1246, 0.088900000000000007]
       },
-      "expected": [0.05, 0.05, 0.05, 0.05, 0.05, 0.05],
-      "comparator": { "kind": "abs", "tol": 0.0015 }
+      "expected": [0.050000000000000003, 0.050000000000000003, 0.050000000000000003, 0.050000000000000003, 0.050000000000000003, 0.050000000000000003],
+      "comparator": {
+        "kind": "abs",
+        "tol": 0.0015
+      }
     },
     {
       "id": "lilliefors_1967_table1",
@@ -23,17 +23,73 @@
       "source": "Lilliefors (1967) Table 1 critical values at alpha = 0.10 and 0.01 (n = 5, 10, 20, 30)",
       "inputs": {
         "n": [5, 5, 10, 10, 20, 20, 30, 30],
-        "d_crit": [0.315, 0.405, 0.239, 0.304, 0.174, 0.226, 0.144, 0.187]
+        "d_crit": [0.315, 0.40500000000000003, 0.23899999999999999, 0.30399999999999999, 0.17399999999999999, 0.22600000000000001, 0.14399999999999999, 0.187]
       },
       "assertions": [
-        { "name": "n5_a10", "expected": 0.10, "comparator": { "kind": "abs", "tol": 0.015 } },
-        { "name": "n5_a01", "expected": 0.01, "comparator": { "kind": "abs", "tol": 0.005 } },
-        { "name": "n10_a10", "expected": 0.10, "comparator": { "kind": "abs", "tol": 0.012 } },
-        { "name": "n10_a01", "expected": 0.01, "comparator": { "kind": "abs", "tol": 0.003 } },
-        { "name": "n20_a10", "expected": 0.10, "comparator": { "kind": "abs", "tol": 0.012 } },
-        { "name": "n20_a01", "expected": 0.01, "comparator": { "kind": "abs", "tol": 0.003 } },
-        { "name": "n30_a10", "expected": 0.10, "comparator": { "kind": "abs", "tol": 0.012 } },
-        { "name": "n30_a01", "expected": 0.01, "comparator": { "kind": "abs", "tol": 0.003 } }
+        {
+          "name": "n5_a10",
+          "expected": 0.10000000000000001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.014999999999999999
+          }
+        },
+        {
+          "name": "n5_a01",
+          "expected": 0.01,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0050000000000000001
+          }
+        },
+        {
+          "name": "n10_a10",
+          "expected": 0.10000000000000001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.012
+          }
+        },
+        {
+          "name": "n10_a01",
+          "expected": 0.01,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0030000000000000001
+          }
+        },
+        {
+          "name": "n20_a10",
+          "expected": 0.10000000000000001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.012
+          }
+        },
+        {
+          "name": "n20_a01",
+          "expected": 0.01,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0030000000000000001
+          }
+        },
+        {
+          "name": "n30_a10",
+          "expected": 0.10000000000000001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.012
+          }
+        },
+        {
+          "name": "n30_a01",
+          "expected": 0.01,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0030000000000000001
+          }
+        }
       ]
     },
     {
@@ -41,11 +97,25 @@
       "kind": "tool",
       "source": "R 4.6.1 qchisq(0.975, df = 4) = 11.1432867815 and qchisq(0.025, df = 4) = 0.4844185571 for [10, 12, 14, 16, 18]",
       "inputs": {
-        "values": [10.0, 12.0, 14.0, 16.0, 18.0]
+        "values": [10, 12, 14, 16, 18]
       },
       "assertions": [
-        { "name": "sd_ci_lo", "expected": 1.894625341350447, "comparator": { "kind": "abs", "tol": 1e-6 } },
-        { "name": "sd_ci_hi", "expected": 9.086980786896534, "comparator": { "kind": "abs", "tol": 1e-6 } }
+        {
+          "name": "sd_ci_lo",
+          "expected": 1.894625341350447,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "sd_ci_hi",
+          "expected": 9.086980786896536,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        }
       ]
     },
     {
@@ -53,10 +123,17 @@
       "kind": "exact",
       "source": "Efron (1987) / Efron & Tibshirani (1993, eq. 14.15) analytical jackknife acceleration of [3, 3, 2.5, 1.5, 1.5]",
       "inputs": {
-        "jack": [3.0, 3.0, 2.5, 1.5, 1.5]
+        "jack": [3, 3, 2.5, 1.5, 1.5]
       },
-      "expected": 0.01576779392902969,
-      "comparator": { "kind": "abs", "tol": 1e-12 }
+      "expected": 0.015767793929029689,
+      "comparator": {
+        "kind": "abs",
+        "tol": 9.9999999999999998e-13
+      }
     }
-  ]
+  ],
+  "versions": {
+    "R": "4.6.1",
+    "stats": "4.6.1"
+  }
 }

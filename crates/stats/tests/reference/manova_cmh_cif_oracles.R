@@ -224,3 +224,124 @@ cf <- oracle_set_expected(cf, "ancova_covariate_scale_invariance_1cov", unname(h
 
 oracle_save_case_file(out_path, cf)
 cat(sprintf("Updated %s (%d cases)\n", out_path, length(cf$cases)))
+
+# ============================================================================
+# §6. Gray (1988) Eq. (2.5) Competing Risks & Breslow-Day/Tarone Homogeneity
+#     (`manova_cmh_cif_legacy_r452.json`) — pure Base R, zero `cmprsk`
+# ============================================================================
+leg_path <- "crates/stats/tests/oracles/manova_cmh_cif_legacy_r452.json"
+cf_leg <- oracle_load_case_file(leg_path)
+cf_leg$generator <- "crates/stats/tests/reference/manova_cmh_cif_oracles.R"
+cf_leg$notes <- "Gray (1988) eq. (2.5) competing-risks test and Breslow-Day/Tarone (1985) homogeneity oracles regenerated under pinned R 4.6.1 via manova_cmh_cif_oracles.R (zero cmprsk dependency)."
+cf_leg$versions <- NULL
+cf_leg <- oracle_record_versions(cf_leg, packages = c("stats", "survival"))
+
+gray_test_r <- function(arms, cause = 1L, rho = 0) {
+  k <- length(arms)
+  ts <- sort(unique(unlist(lapply(arms, function(a) a$t[a$s != 0L]))))
+  m <- length(ts)
+  Y <- D1 <- D2 <- Sprev <- F1prev <- F1cur <- F2prev <- matrix(0, k, m)
+  for (g in seq_len(k)) {
+    a <- arms[[g]]
+    s_km <- 1; f1 <- 0; f2 <- 0
+    for (j in seq_len(m)) {
+      tj <- ts[j]
+      y <- sum(a$t >= tj)
+      d1 <- sum(a$t == tj & a$s == cause)
+      d2 <- sum(a$t == tj & a$s != 0L & a$s != cause)
+      Y[g, j] <- y; D1[g, j] <- d1; D2[g, j] <- d2
+      Sprev[g, j] <- s_km; F1prev[g, j] <- f1; F2prev[g, j] <- f2
+      if (y > 0) {
+        f1 <- f1 + s_km * d1 / y
+        f2 <- f2 + s_km * d2 / y
+        s_km <- s_km * (1 - (d1 + d2) / y)
+      }
+      F1cur[g, j] <- f1
+    }
+  }
+  R <- matrix(0, k, m); Rpool <- D1pool <- F1pool_prev <- numeric(m)
+  sp <- 1; fp <- 0
+  for (j in seq_len(m)) {
+    yp <- sum(Y[, j]); d1p <- sum(D1[, j]); d2p <- sum(D2[, j])
+    for (g in seq_len(k)) if (Y[g, j] > 0 && Sprev[g, j] > 0) R[g, j] <- Y[g, j] * (1 - F1prev[g, j]) / Sprev[g, j]
+    Rpool[j] <- sum(R[, j]); D1pool[j] <- d1p; F1pool_prev[j] <- fp
+    if (yp > 0) { fp <- fp + sp * d1p / yp; sp <- sp * (1 - (d1p + d2p) / yp) }
+  }
+  w <- pmax(0, 1 - F1pool_prev)^rho
+  dlam <- ifelse(Rpool > 0, D1pool / Rpool, 0)
+  score <- sapply(seq_len(k), function(g) sum(w * (D1[g, ] - R[g, ] * dlam)))
+  covm <- matrix(0, k, k)
+  for (l in seq_len(k)) {
+    dm <- matrix(0, k, m); run <- numeric(k)
+    for (j in rev(seq_len(m))) {
+      dm[, j] <- run
+      if (Rpool[j] > 0 && D1pool[j] > 0 && (1 - F1pool_prev[j]) > 0) {
+        fu <- w[j] * R[l, j] * dlam[j] / (1 - F1pool_prev[j])
+        for (i in seq_len(k)) run[i] <- run[i] + fu * ((i == l) - R[i, j] / Rpool[j])
+      }
+    }
+    for (j in seq_len(m)) {
+      if (Y[l, j] <= 0) next
+      a <- b <- numeric(k)
+      for (i in seq_len(k)) {
+        dir <- if (Rpool[j] > 0) w[j] * ((i == l) - R[i, j] / Rpool[j]) else 0
+        a[i] <- dir - (F2prev[l, j] / Y[l, j]) * dm[i, j]
+        b[i] <- -((1 - F1cur[l, j]) / Y[l, j]) * dm[i, j]
+      }
+      v1 <- if (Rpool[j] > 1 && D1pool[j] > 0) R[l, j] * dlam[j] * (Rpool[j] - D1pool[j]) / (Rpool[j] - 1) else if (Rpool[j] > 0 && D1pool[j] > 0) R[l, j] * dlam[j] else 0
+      v2 <- if (Y[l, j] > 1 && D2[l, j] > 0) D2[l, j] * (Y[l, j] - D2[l, j]) / (Y[l, j] - 1) else D2[l, j]
+      covm <- covm + v1 * tcrossprod(a) + v2 * tcrossprod(b)
+    }
+  }
+  chi2 <- score[1L]^2 / covm[1L, 1L]
+  c(chi2 = chi2, p = stats::pchisq(chi2, df = 1, lower.tail = FALSE))
+}
+
+inp_g <- oracle_get_inputs(cf_leg, "gray_k_sample_competing_risks_two_arm")
+cr_arms <- list(
+  data.frame(t = oracle_as_num_vec(inp_g$arm_a_time), s = as.integer(oracle_as_num_vec(inp_g$arm_a_status))),
+  data.frame(t = oracle_as_num_vec(inp_g$arm_b_time), s = as.integer(oracle_as_num_vec(inp_g$arm_b_status)))
+)
+g_p0 <- gray_test_r(cr_arms, cause = 1L, rho = 0)
+g_p1 <- gray_test_r(cr_arms, cause = 1L, rho = 1)
+g_c0 <- gray_test_r(cr_arms, cause = 2L, rho = 0)
+cf_leg <- oracle_set_expected(cf_leg, "gray_k_sample_competing_risks_two_arm", unname(g_p0["chi2"]), "primary_rho0_chi2")
+cf_leg <- oracle_set_expected(cf_leg, "gray_k_sample_competing_risks_two_arm", 1.0, "primary_rho0_df")
+cf_leg <- oracle_set_expected(cf_leg, "gray_k_sample_competing_risks_two_arm", unname(g_p0["p"]), "primary_rho0_p")
+cf_leg <- oracle_set_expected(cf_leg, "gray_k_sample_competing_risks_two_arm", unname(g_c0["chi2"]), "competing_rho0_chi2")
+cf_leg <- oracle_set_expected(cf_leg, "gray_k_sample_competing_risks_two_arm", unname(g_c0["p"]), "competing_rho0_p")
+cf_leg <- oracle_set_expected(cf_leg, "gray_k_sample_competing_risks_two_arm", 1.0, "primary_rho1_df")
+cf_leg <- oracle_set_expected(cf_leg, "gray_k_sample_competing_risks_two_arm", unname(g_p1["chi2"]), "primary_rho1_chi2")
+cf_leg <- oracle_set_expected(cf_leg, "gray_k_sample_competing_risks_two_arm", unname(g_p1["p"]), "primary_rho1_p")
+
+# Breslow-Day (1980) & Tarone (1985) homogeneity test
+inp_bd <- oracle_get_inputs(cf_leg, "cmh_breslow_day_tarone_homogeneity")
+strata_mat <- oracle_as_num_matrix(inp_bd$strata)
+K <- nrow(strata_mat)
+arr_cmh <- array(0, dim = c(2L, 2L, K))
+for (k in seq_len(K)) {
+  arr_cmh[, , k] <- matrix(strata_mat[k, ], nrow = 2L, ncol = 2L, byrow = TRUE)
+}
+or_mh <- unname(stats::mantelhaen.test(arr_cmh, correct = FALSE)$estimate)
+a_vec <- strata_mat[, 1L]; b_vec <- strata_mat[, 2L]
+c_vec <- strata_mat[, 3L]; d_vec <- strata_mat[, 4L]
+n1_vec <- a_vec + b_vec; n2_vec <- c_vec + d_vec; m1_vec <- a_vec + c_vec; N_vec <- n1_vec + n2_vec
+e_vec <- numeric(K); v_vec <- numeric(K)
+for (k in seq_len(K)) {
+  # Solve a*(N - n1 - m1 + a) / ((n1 - a)*(m1 - a)) = or_mh
+  A_q <- or_mh - 1
+  B_q <- -((n1_vec[k] + m1_vec[k]) * or_mh + (n2_vec[k] - m1_vec[k]))
+  C_q <- or_mh * n1_vec[k] * m1_vec[k]
+  e_k <- if (abs(A_q) < 1e-14) -C_q / B_q else (-B_q - sqrt(B_q^2 - 4 * A_q * C_q)) / (2 * A_q)
+  e_vec[k] <- e_k
+  v_vec[k] <- 1 / (1 / e_k + 1 / (n1_vec[k] - e_k) + 1 / (m1_vec[k] - e_k) + 1 / (n2_vec[k] - m1_vec[k] + e_k))
+}
+bd_chi2 <- sum((a_vec - e_vec)^2 / v_vec)
+bd_tarone <- bd_chi2 - (sum(a_vec) - sum(e_vec))^2 / sum(v_vec)
+cf_leg <- oracle_set_expected(cf_leg, "cmh_breslow_day_tarone_homogeneity", bd_chi2, "breslow_day_chi2")
+cf_leg <- oracle_set_expected(cf_leg, "cmh_breslow_day_tarone_homogeneity", bd_tarone, "breslow_day_tarone_chi2")
+cf_leg <- oracle_set_expected(cf_leg, "cmh_breslow_day_tarone_homogeneity", as.numeric(K - 1L), "breslow_day_df")
+cf_leg <- oracle_set_expected(cf_leg, "cmh_breslow_day_tarone_homogeneity", stats::pchisq(bd_tarone, df = K - 1L, lower.tail = FALSE), "breslow_day_tarone_p")
+
+oracle_save_case_file(leg_path, cf_leg)
+cat(sprintf("Updated %s (%d cases)\n", leg_path, length(cf_leg$cases)))
