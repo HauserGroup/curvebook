@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" fill="none"/>
+  <polyline points="36,36 36,216 220,216" fill="none" stroke="var(--cb-muted, #8C96A5)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="48" y1="204" x2="212" y2="48" stroke="var(--cb-muted, #8C96A5)" stroke-width="12" stroke-dasharray="18 16" stroke-linecap="round"/>
+  <path d="M52,196 C64,104 114,62 212,50" fill="none" stroke="var(--cb-secondary, #0072B2)" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="104" cy="96" r="16" fill="var(--cb-primary, #1F2937)"/>
+</svg>

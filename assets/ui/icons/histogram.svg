@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" fill="none"/>
+  <polyline points="36,36 36,216 220,216" fill="none" stroke="var(--cb-muted, #8C96A5)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="52" y="150" width="38" height="58" fill="var(--cb-primary, #1F2937)" fill-opacity="0.35" stroke="var(--cb-primary, #1F2937)" stroke-width="12"/>
+  <rect x="90" y="96" width="38" height="112" fill="var(--cb-secondary, #0072B2)" fill-opacity="0.35" stroke="var(--cb-secondary, #0072B2)" stroke-width="12"/>
+  <rect x="128" y="64" width="38" height="144" fill="var(--cb-secondary, #0072B2)" fill-opacity="0.35" stroke="var(--cb-secondary, #0072B2)" stroke-width="12"/>
+  <rect x="166" y="128" width="38" height="80" fill="var(--cb-primary, #1F2937)" fill-opacity="0.35" stroke="var(--cb-primary, #1F2937)" stroke-width="12"/>
+</svg>

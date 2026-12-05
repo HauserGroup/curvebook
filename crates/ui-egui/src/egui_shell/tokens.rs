@@ -162,6 +162,9 @@ pub struct Tokens {
     pub link_green: Color32,
     pub link_red: Color32,
     pub excluded_cell_text: Color32,
+    pub graph_thumb_primary: Color32,
+    pub graph_thumb_secondary: Color32,
+    pub graph_thumb_muted: Color32,
 }
 
 impl Default for Tokens {
@@ -265,6 +268,9 @@ impl Tokens {
             link_green: rgba8_to_color32(spec.link_green),
             link_red: rgba8_to_color32(spec.link_red),
             excluded_cell_text: rgba8_to_color32(spec.excluded_cell_text),
+            graph_thumb_primary: rgba8_to_color32(p.graph_thumb_primary),
+            graph_thumb_secondary: rgba8_to_color32(p.graph_thumb_secondary),
+            graph_thumb_muted: rgba8_to_color32(p.graph_thumb_muted),
         }
     }
 
@@ -629,6 +635,12 @@ mod tests {
                 ("focus ring on active_bg", t.focus_ring, t.active_bg),
                 ("error indicator on panel_bg", t.error, t.panel_bg),
                 ("warning indicator on panel_bg", t.warning, t.panel_bg),
+                ("graph thumbnail primary on surface_bg", t.graph_thumb_primary, t.surface_bg),
+                ("graph thumbnail primary on panel_bg", t.graph_thumb_primary, t.panel_bg),
+                ("graph thumbnail primary on surface_recessed", t.graph_thumb_primary, t.surface_recessed),
+                ("graph thumbnail secondary on surface_bg", t.graph_thumb_secondary, t.surface_bg),
+                ("graph thumbnail secondary on panel_bg", t.graph_thumb_secondary, t.panel_bg),
+                ("graph thumbnail secondary on surface_recessed", t.graph_thumb_secondary, t.surface_recessed),
             ];
             for (name, fg, bg) in state_cues {
                 let ratio = color32_to_rgba8(fg).contrast_ratio(color32_to_rgba8(bg));

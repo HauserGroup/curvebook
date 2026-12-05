@@ -31,7 +31,9 @@ pub const MIN_VIEWBOX_EXTENT: f64 = 1e-4;
 /// Maximum rasterized physical icon dimension in pixels per axis.
 pub const MAX_ICON_PX: u16 = 512;
 /// Maximum cached per-size icon textures retained in `egui::Context` temporary storage.
-const MAX_CACHED_ICON_TEXTURES: usize = 256;
+const MAX_CACHED_ICON_TEXTURES: usize = 512;
+/// Maximum number of dash segments accepted in a `stroke-dasharray` attribute.
+const MAX_DASH_SEGMENTS: usize = 16;
 
 /// Curve fitting tolerance for converting circles, ellipses, and rounded rectangles to `BezPath`
 /// in SVG user units.
@@ -129,6 +131,7 @@ define_icon_registry! {
     ArrowUUpRight => ("arrow_u_up_right", "base/arrow-u-up-right.svg", None),
     Axes => ("axes", "axes.svg", None),
     BarChart => ("bar_chart", "bar_chart.svg", Some("bar_chart_fill.svg")),
+    BoxWhisker => ("box_whisker", "box_whisker.svg", None),
     CaretDoubleLeft => ("caret_double_left", "base/caret-double-left.svg", None),
     CaretDoubleRight => ("caret_double_right", "base/caret-double-right.svg", None),
     CaretLeft => ("caret_left", "base/caret-left.svg", None),
@@ -143,6 +146,7 @@ define_icon_registry! {
     Crosshair => ("crosshair", "base/crosshair.svg", Some("base/crosshair-fill.svg")),
     CurveFit => ("curve_fit", "curve_fit.svg", None),
     CurvePlus => ("curve_plus", "analyze.svg", None),
+    DiagnosticPlot => ("diagnostic_plot", "diagnostic_plot.svg", None),
     DotsThree => ("dots_three", "base/dots-three.svg", None),
     DownloadSimple => ("download_simple", "base/download-simple.svg", None),
     Export => ("export", "base/export.svg", None),
@@ -152,6 +156,8 @@ define_icon_registry! {
     Funnel => ("funnel", "base/funnel.svg", Some("base/funnel-fill.svg")),
     Gear => ("gear", "base/gear.svg", None),
     GitFork => ("git_fork", "base/git-fork.svg", Some("base/git-fork-fill.svg")),
+    HeatmapGrid => ("heatmap_grid", "heatmap_grid.svg", None),
+    Histogram => ("histogram", "histogram.svg", None),
     InfoCircle => ("info_circle", "base/info.svg", Some("base/info-fill.svg")),
     InfoCircleDoc => ("info_circle_doc", "info_sheet.svg", Some("info_sheet_fill.svg")),
     LayoutMosaic => ("layout_mosaic", "layout_mosaic.svg", Some("layout_mosaic_fill.svg")),
@@ -173,6 +179,7 @@ define_icon_registry! {
     Question => ("question", "base/question.svg", None),
     Ruler => ("ruler", "base/ruler.svg", Some("base/ruler-fill.svg")),
     ScatterCurve => ("scatter_curve", "scatter_curve.svg", Some("scatter_curve_fill.svg")),
+    ScatterDots => ("scatter_dots", "scatter_dots.svg", None),
     Sigma => ("sigma", "sigma.svg", Some("sigma_fill.svg")),
     Sliders => ("sliders", "parameters.svg", None),
     SlidersHorizontal => ("sliders_horizontal", "base/sliders-horizontal.svg", None),
@@ -185,6 +192,7 @@ define_icon_registry! {
     TextH => ("text_h", "base/text-h.svg", None),
     TextItalic => ("text_italic", "base/text-italic.svg", None),
     Trash => ("trash", "base/trash.svg", None),
+    ViolinPlot => ("violin_plot", "violin_plot.svg", None),
     WarningTriangle => ("warning_triangle", "base/warning.svg", Some("base/warning-fill.svg")),
     X => ("x", "base/x.svg", None),
     XCircle => ("x_circle", "base/x-circle.svg", Some("base/x-circle-fill.svg")),
@@ -200,6 +208,121 @@ pub const fn sheet_section_icon(section: curvebook_doc::SheetSection) -> IconId 
         curvebook_doc::SheetSection::Graphs => IconId::ScatterCurve,
         curvebook_doc::SheetSection::Layouts => IconId::LayoutMosaic,
     }
+}
+
+/// Resolve the plot-family [`IconId`] for an individual [`curvebook_doc::GraphSheet`] row in the
+/// Navigator and Family tree (`docs/design-language.md` V8.2).
+#[must_use]
+pub fn graph_sheet_icon(gs: &curvebook_doc::GraphSheet) -> IconId {
+    use curvebook_doc::{DiagnosticPlotKind, GraphKind, GraphicalDataObject};
+    let first_gdo = gs.spec.series.first().map(|s| &s.gdo);
+    match gs.spec.kind {
+        GraphKind::Xy => match first_gdo {
+            Some(GraphicalDataObject::ScatterAndLine { line: Some(_), .. }) => IconId::ScatterCurve,
+            _ => IconId::ScatterDots,
+        },
+        GraphKind::Column => match first_gdo {
+            Some(GraphicalDataObject::BoxAndWhisker { .. }) => IconId::BoxWhisker,
+            Some(GraphicalDataObject::Violin { .. }) => IconId::ViolinPlot,
+            Some(GraphicalDataObject::AlignedDotPlot { .. }) => IconId::ScatterDots,
+            Some(GraphicalDataObject::BeforeAfterLines { .. }) => IconId::ScatterCurve,
+            _ => IconId::BarChart,
+        },
+        GraphKind::Histogram => IconId::Histogram,
+        GraphKind::Grouped | GraphKind::Contingency => IconId::BarChart,
+        GraphKind::Survival => IconId::SurvivalSteps,
+        GraphKind::PartsOfWhole => IconId::ChartDonut,
+        GraphKind::MultipleVariables => IconId::ScatterDots,
+        GraphKind::Diagnostic(diag) => match diag {
+            DiagnosticPlotKind::Heatmap | DiagnosticPlotKind::ParameterCorrelationHeatmap => IconId::HeatmapGrid,
+            DiagnosticPlotKind::Volcano
+            | DiagnosticPlotKind::BlandAltman
+            | DiagnosticPlotKind::ResidualPlot
+            | DiagnosticPlotKind::HomoscedasticityPlot
+            | DiagnosticPlotKind::ActualVsPredictedPlot
+            | DiagnosticPlotKind::ResidualVsRowPlot => IconId::ScatterDots,
+            DiagnosticPlotKind::ForestPlot | DiagnosticPlotKind::EstimationPlot => IconId::BoxWhisker,
+            DiagnosticPlotKind::RocCurve
+            | DiagnosticPlotKind::NormalQqPlot
+            | DiagnosticPlotKind::LognormalQqPlot
+            | DiagnosticPlotKind::Dendrogram
+            | DiagnosticPlotKind::PcaBiplot
+            | DiagnosticPlotKind::GapStatisticPlot => IconId::DiagnosticPlot,
+        },
+    }
+}
+
+/// Declarative descriptor linking a [`ThumbnailGlyphKind`](crate::dialogs_canvas::ThumbnailGlyphKind)
+/// to its tracked two-colour schematic SVG asset (`docs/design-language.md` §7, V8.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThumbnailSpec {
+    pub kind: crate::dialogs_canvas::ThumbnailGlyphKind,
+    pub name: &'static str,
+    pub asset_path: &'static str,
+    pub svg: &'static str,
+}
+
+macro_rules! define_thumbnail_registry {
+    (
+        $(
+            $variant:ident => ($name:literal, $path:literal)
+        ),* $(,)?
+    ) => {
+        /// Complete declarative registry of two-colour graph-type thumbnail SVGs (`V8.2`).
+        pub const THUMBNAIL_REGISTRY: &[ThumbnailSpec] = &[
+            $(
+                ThumbnailSpec {
+                    kind: crate::dialogs_canvas::ThumbnailGlyphKind::$variant,
+                    name: $name,
+                    asset_path: concat!("assets/ui/thumbnails/", $path),
+                    svg: include_str!(concat!("../../../../assets/ui/thumbnails/", $path)),
+                },
+            )*
+        ];
+    };
+}
+
+define_thumbnail_registry! {
+    Scatter => ("xy_scatter", "xy_scatter.svg"),
+    ScatterLine => ("xy_scatter_line", "xy_scatter_line.svg"),
+    BarReplicates => ("bar_replicates", "bar_replicates.svg"),
+    BeforeAfter => ("before_after", "before_after.svg"),
+    BoxWhisker => ("box_whisker", "box_whisker.svg"),
+    Violin => ("violin", "violin.svg"),
+    Raincloud => ("raincloud", "raincloud.svg"),
+    AlignedDot => ("aligned_dot", "aligned_dot.svg"),
+    GroupedInterleaved => ("grouped_interleaved", "grouped_interleaved.svg"),
+    StackedBar => ("stacked_bar", "stacked_bar.svg"),
+    GroupedSuperimposed => ("grouped_superimposed", "grouped_superimposed.svg"),
+    KaplanMeier => ("kaplan_meier", "kaplan_meier.svg"),
+    Donut => ("donut", "donut.svg"),
+    BubbleScatter => ("bubble_scatter", "bubble_scatter.svg"),
+    Heatmap => ("heatmap", "heatmap.svg"),
+    Volcano => ("volcano", "volcano.svg"),
+    BlandAltman => ("bland_altman", "bland_altman.svg"),
+    RocCurve => ("roc_curve", "roc_curve.svg"),
+    ForestPlot => ("forest_plot", "forest_plot.svg"),
+    ResidualPlot => ("residual_plot", "residual_plot.svg"),
+    NormalQqPlot => ("normal_qq", "normal_qq.svg"),
+    LognormalQqPlot => ("lognormal_qq", "lognormal_qq.svg"),
+    Histogram => ("histogram", "histogram.svg"),
+    CumulativeFrequency => ("cumulative_frequency", "cumulative_frequency.svg"),
+    Dendrogram => ("dendrogram", "dendrogram.svg"),
+    PcaBiplot => ("pca_biplot", "pca_biplot.svg"),
+    EstimationPlot => ("estimation_plot", "estimation_plot.svg"),
+}
+
+/// Look up the [`ThumbnailSpec`] for `kind`.
+#[must_use]
+pub const fn thumbnail_spec(kind: crate::dialogs_canvas::ThumbnailGlyphKind) -> &'static ThumbnailSpec {
+    let mut idx = 0usize;
+    while idx < THUMBNAIL_REGISTRY.len() {
+        if (THUMBNAIL_REGISTRY[idx].kind as usize) == (kind as usize) {
+            return &THUMBNAIL_REGISTRY[idx];
+        }
+        idx += 1;
+    }
+    &THUMBNAIL_REGISTRY[0]
 }
 
 impl IconId {
@@ -293,21 +416,87 @@ impl fmt::Display for SvgIconError {
 
 impl std::error::Error for SvgIconError {}
 
-/// Single-colour mask fill specification parsed from an SVG shape.
+/// Semantic colour slot referenced by an SVG shape (`docs/design-language.md` V8.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum PaintSlot {
+    /// Primary foreground ink (`currentColor`, `var(--cb-primary, ...)`, or literal color).
+    #[default]
+    Primary,
+    /// Secondary data accent (`var(--cb-secondary, ...)`).
+    Secondary,
+    /// Muted structural scaffolding such as axes and reference guides (`var(--cb-muted, ...)`).
+    Muted,
+}
+
+/// Three-slot theme palette used to rasterize two-tone scientific icons and graph thumbnails (`V8.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IconPalette {
+    pub primary: [u8; 4],
+    pub secondary: [u8; 4],
+    pub muted: [u8; 4],
+}
+
+impl IconPalette {
+    /// Build an [`IconPalette`] from three `egui::Color32` theme tokens.
+    #[must_use]
+    pub const fn from_colors(primary: Color32, secondary: Color32, muted: Color32) -> Self {
+        Self { primary: primary.to_array(), secondary: secondary.to_array(), muted: muted.to_array() }
+    }
+
+    /// Canonical two-colour data palette for schematic graph-type thumbnails (`V8.2`).
+    #[must_use]
+    pub const fn graph_thumbnail(tokens: &super::Tokens) -> Self {
+        Self::from_colors(tokens.graph_thumb_primary, tokens.graph_thumb_secondary, tokens.graph_thumb_muted)
+    }
+
+    /// Canonical palette for 14–20 pt Navigator and Family-tree graph icons (`V8.2`).
+    ///
+    /// Resting unselected rows pair neutral foreground ink with the restrained primary data tone
+    /// and muted axes; disabled, active, and lineage-highlighted rows collapse to their state
+    /// colour with dimmed scaffolding so selection and provenance cues stay unambiguous (`V2.3`).
+    #[must_use]
+    pub fn navigator_graph(tokens: &super::Tokens, enabled: bool, active: bool, in_chain: bool) -> Self {
+        if !enabled {
+            Self::from_colors(tokens.text_disabled, tokens.text_disabled, tokens.text_disabled.gamma_multiply(0.55))
+        } else if active {
+            let fg = tokens.selected_accent_text();
+            Self::from_colors(fg, fg, fg.gamma_multiply(0.55))
+        } else if in_chain {
+            Self::from_colors(tokens.accent, tokens.accent, tokens.accent.gamma_multiply(0.55))
+        } else {
+            Self::from_colors(tokens.icon, tokens.graph_thumb_primary, tokens.graph_thumb_muted)
+        }
+    }
+
+    fn color_for(self, slot: PaintSlot, alpha_scale: f32) -> AlphaColor<Srgb> {
+        let [r, g, b, a] = match slot {
+            PaintSlot::Primary => self.primary,
+            PaintSlot::Secondary => self.secondary,
+            PaintSlot::Muted => self.muted,
+        };
+        let eff_a = (f32::from(a) / 255.0 * alpha_scale).clamp_or_lo(0.0, 1.0);
+        AlphaColor::<Srgb>::new([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, eff_a])
+    }
+}
+
+/// Fill specification parsed from an SVG shape.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SvgFillStyle {
     pub rule: FillRule,
+    pub slot: PaintSlot,
     pub alpha: f32,
 }
 
 /// Stroke specification parsed from an SVG shape.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SvgStrokeStyle {
     pub width: f64,
     pub cap: Cap,
     pub join: Join,
     pub miter_limit: f64,
+    pub slot: PaintSlot,
     pub alpha: f32,
+    pub dash_pattern: Vec<f64>,
 }
 
 /// One vector draw command parsed from an SVG icon into a [`kurbo::BezPath`].
@@ -328,10 +517,10 @@ pub struct ParsedSvgIcon {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PaintKind {
     None,
-    Solid,
+    Slot(PaintSlot),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PresentationState {
     fill: PaintKind,
     fill_rule: FillRule,
@@ -342,13 +531,14 @@ struct PresentationState {
     stroke_join: Join,
     stroke_miter_limit: f64,
     stroke_opacity: f64,
+    stroke_dasharray: Vec<f64>,
     opacity: f64,
 }
 
 impl Default for PresentationState {
     fn default() -> Self {
         Self {
-            fill: PaintKind::Solid,
+            fill: PaintKind::Slot(PaintSlot::Primary),
             fill_rule: FillRule::NonZero,
             fill_opacity: 1.0,
             stroke: PaintKind::None,
@@ -357,26 +547,30 @@ impl Default for PresentationState {
             stroke_join: Join::Miter,
             stroke_miter_limit: 4.0,
             stroke_opacity: 1.0,
+            stroke_dasharray: Vec::new(),
             opacity: 1.0,
         }
     }
 }
 
 impl PresentationState {
-    fn resolve_fill(self) -> Option<SvgFillStyle> {
-        if self.fill == PaintKind::None {
+    fn resolve_fill(&self) -> Option<SvgFillStyle> {
+        let PaintKind::Slot(slot) = self.fill else {
             return None;
-        }
+        };
         let alpha = (self.fill_opacity * self.opacity).clamp_or_lo(0.0, 1.0);
         if alpha <= 0.0 {
             return None;
         }
         #[allow(clippy::cast_possible_truncation)]
-        Some(SvgFillStyle { rule: self.fill_rule, alpha: alpha as f32 })
+        Some(SvgFillStyle { rule: self.fill_rule, slot, alpha: alpha as f32 })
     }
 
-    fn resolve_stroke(self) -> Option<SvgStrokeStyle> {
-        if self.stroke == PaintKind::None || self.stroke_width <= 0.0 {
+    fn resolve_stroke(&self) -> Option<SvgStrokeStyle> {
+        let PaintKind::Slot(slot) = self.stroke else {
+            return None;
+        };
+        if self.stroke_width <= 0.0 {
             return None;
         }
         let alpha = (self.stroke_opacity * self.opacity).clamp_or_lo(0.0, 1.0);
@@ -389,7 +583,9 @@ impl PresentationState {
             cap: self.stroke_cap,
             join: self.stroke_join,
             miter_limit: self.stroke_miter_limit,
+            slot,
             alpha: alpha as f32,
+            dash_pattern: self.stroke_dasharray.clone(),
         })
     }
 }
@@ -422,19 +618,47 @@ fn parse_paint(attr: &str, raw: &str) -> Result<PaintKind, SvgIconError> {
     if matches!(lower.as_str(), "none" | "transparent") {
         return Ok(PaintKind::None);
     }
+    if let Some(inner) = lower.strip_prefix("var(").and_then(|s| s.strip_suffix(')')) {
+        let var_name = inner.split(',').next().map_or("", str::trim);
+        return match var_name {
+            "--cb-primary" => Ok(PaintKind::Slot(PaintSlot::Primary)),
+            "--cb-secondary" => Ok(PaintKind::Slot(PaintSlot::Secondary)),
+            "--cb-muted" => Ok(PaintKind::Slot(PaintSlot::Muted)),
+            _ => Err(SvgIconError::InvalidPaint { attr: attr.to_owned(), value: raw.to_owned() }),
+        };
+    }
     if matches!(lower.as_str(), "currentcolor" | "inherit" | "black" | "white" | "red" | "green" | "blue" | "gray" | "grey") {
-        return Ok(PaintKind::Solid);
+        return Ok(PaintKind::Slot(PaintSlot::Primary));
     }
     if let Some(hex) = lower.strip_prefix('#') {
         if matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Ok(PaintKind::Solid);
+            return Ok(PaintKind::Slot(PaintSlot::Primary));
         }
         return Err(SvgIconError::InvalidPaint { attr: attr.to_owned(), value: raw.to_owned() });
     }
     if (lower.starts_with("rgb(") || lower.starts_with("rgba(")) && lower.ends_with(')') {
-        return Ok(PaintKind::Solid);
+        return Ok(PaintKind::Slot(PaintSlot::Primary));
     }
     Err(SvgIconError::InvalidPaint { attr: attr.to_owned(), value: raw.to_owned() })
+}
+
+fn parse_dasharray(raw: &str) -> Result<Vec<f64>, SvgIconError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let mut dashes = Vec::new();
+    for tok in trimmed.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|s| !s.is_empty()) {
+        if dashes.len() >= MAX_DASH_SEGMENTS {
+            return Err(SvgIconError::InvalidNumber { attr: String::from("stroke-dasharray"), value: raw.to_owned() });
+        }
+        let v = parse_non_negative_number("stroke-dasharray", tok)?;
+        dashes.push(v);
+    }
+    if dashes.iter().all(|&v| v <= 0.0) {
+        return Ok(Vec::new());
+    }
+    Ok(dashes)
 }
 
 fn parse_linecap(raw: &str) -> Result<Cap, SvgIconError> {
@@ -506,6 +730,7 @@ fn apply_presentation_pair(state: &mut PresentationState, key: &str, val: &str) 
             state.stroke_miter_limit = ml;
         }
         "stroke-opacity" => state.stroke_opacity = parse_non_negative_number("stroke-opacity", val)?.clamp_or_lo(0.0, 1.0),
+        "stroke-dasharray" => state.stroke_dasharray = parse_dasharray(val)?,
         "opacity" => state.opacity = parse_non_negative_number("opacity", val)?.clamp_or_lo(0.0, 1.0),
         _ => {}
     }
@@ -799,7 +1024,7 @@ impl SvgParseTracker {
                 Ok(())
             }
             "g" => {
-                let parent = self.style_stack.last().copied().unwrap_or_default();
+                let parent = self.style_stack.last().cloned().unwrap_or_default();
                 let next = apply_presentation_attrs(parent, &attrs)?;
                 if !is_empty {
                     self.push_style(next)?;
@@ -808,10 +1033,10 @@ impl SvgParseTracker {
             }
             "svg" => Err(SvgIconError::UnsupportedElement { tag }),
             _ => {
-                let parent = self.style_stack.last().copied().unwrap_or_default();
+                let parent = self.style_stack.last().cloned().unwrap_or_default();
                 let style = apply_presentation_attrs(parent, &attrs)?;
                 if !is_empty {
-                    self.push_style(style)?;
+                    self.push_style(style.clone())?;
                 }
                 if let Some((path, can_fill)) = shape_to_bezpath(tag.as_str(), &attrs)? {
                     let fill = if can_fill { style.resolve_fill() } else { None };
@@ -901,12 +1126,28 @@ pub fn parse_svg_icon(svg: &str) -> Result<ParsedSvgIcon, SvgIconError> {
 /// dimensions `(phys_w, phys_h)`.
 ///
 /// Pixels are premultiplied white (`[a, a, a, a]`) so `egui::Painter::image` applies any single
-/// token tint cleanly without color-channel fringing.
+/// token tint cleanly without color-channel fringing. Shapes referencing `PaintSlot::Muted`
+/// automatically dim to 50% alpha so structural scaffolding (axes, guides) recedes cleanly even
+/// under single-token tinting.
 ///
 /// # Errors
 /// Returns [`SvgIconError`] when pixel dimensions are zero/oversized or stroke geometry exceeds
 /// safe bounds.
 pub fn rasterize_svg_icon(parsed: &ParsedSvgIcon, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
+    rasterize_svg_icon_inner(parsed, None, phys_w, phys_h)
+}
+
+/// Rasterize a [`ParsedSvgIcon`] into a premultiplied RGBA [`ColorImage`] resolving semantic
+/// [`PaintSlot`]s against `palette` at exact physical pixel dimensions `(phys_w, phys_h)`.
+///
+/// # Errors
+/// Returns [`SvgIconError`] when pixel dimensions are zero/oversized or stroke geometry exceeds
+/// safe bounds.
+pub fn rasterize_svg_icon_colored(parsed: &ParsedSvgIcon, palette: IconPalette, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
+    rasterize_svg_icon_inner(parsed, Some(palette), phys_w, phys_h)
+}
+
+fn rasterize_svg_icon_inner(parsed: &ParsedSvgIcon, palette: Option<IconPalette>, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
     if phys_w == 0 || phys_h == 0 || phys_w > MAX_ICON_PX || phys_h > MAX_ICON_PX {
         return Err(SvgIconError::InvalidPixelSize { width: phys_w, height: phys_h });
     }
@@ -927,7 +1168,7 @@ pub fn rasterize_svg_icon(parsed: &ParsedSvgIcon, phys_w: u16, phys_h: u16) -> R
 
     let max_stroke_px = f64::from(MAX_ICON_PX) * 4.0;
     for cmd in &parsed.commands {
-        if let Some(stroke) = cmd.stroke {
+        if let Some(stroke) = &cmd.stroke {
             let eff_px = stroke.width * scale;
             if !eff_px.is_finite() || eff_px > max_stroke_px {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -937,19 +1178,31 @@ pub fn rasterize_svg_icon(parsed: &ParsedSvgIcon, phys_w: u16, phys_h: u16) -> R
         }
     }
 
+    let resolve_paint = |slot: PaintSlot, alpha: f32| -> AlphaColor<Srgb> {
+        if let Some(pal) = palette {
+            pal.color_for(slot, alpha)
+        } else {
+            let eff_a = if slot == PaintSlot::Muted { alpha * 0.50 } else { alpha };
+            AlphaColor::<Srgb>::new([1.0, 1.0, 1.0, eff_a.clamp_or_lo(0.0, 1.0)])
+        }
+    };
+
     let mut ctx = RenderContext::new(phys_w, phys_h);
     ctx.set_transform(transform);
 
     for cmd in &parsed.commands {
         if let Some(fill) = cmd.fill {
             ctx.set_fill_rule(fill.rule);
-            ctx.set_paint(AlphaColor::<Srgb>::new([1.0, 1.0, 1.0, fill.alpha]));
+            ctx.set_paint(resolve_paint(fill.slot, fill.alpha));
             ctx.fill_path(&cmd.path);
         }
-        if let Some(stroke) = cmd.stroke {
-            let kurbo_stroke = KurboStroke::new(stroke.width).with_caps(stroke.cap).with_join(stroke.join).with_miter_limit(stroke.miter_limit);
+        if let Some(stroke) = &cmd.stroke {
+            let mut kurbo_stroke = KurboStroke::new(stroke.width).with_caps(stroke.cap).with_join(stroke.join).with_miter_limit(stroke.miter_limit);
+            if !stroke.dash_pattern.is_empty() {
+                kurbo_stroke = kurbo_stroke.with_dashes(0.0, stroke.dash_pattern.clone());
+            }
             ctx.set_stroke(kurbo_stroke);
-            ctx.set_paint(AlphaColor::<Srgb>::new([1.0, 1.0, 1.0, stroke.alpha]));
+            ctx.set_paint(resolve_paint(stroke.slot, stroke.alpha));
             ctx.stroke_path(&cmd.path);
         }
     }
@@ -971,10 +1224,25 @@ pub fn rasterize_icon(id: IconId, weight: IconWeight, phys_w: u16, phys_h: u16) 
     rasterize_svg_icon(&parsed, phys_w, phys_h)
 }
 
+/// Parse and rasterize one registered [`IconId`] with an explicit multi-slot [`IconPalette`].
+///
+/// # Errors
+/// Returns [`SvgIconError`] if parsing or rasterization fails.
+pub fn rasterize_icon_colored(id: IconId, weight: IconWeight, palette: IconPalette, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
+    let parsed = parse_svg_icon(id.svg_source(weight))?;
+    rasterize_svg_icon_colored(&parsed, palette, phys_w, phys_h)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum IconCacheTarget {
+    Icon(IconId, IconWeight),
+    Thumbnail(crate::dialogs_canvas::ThumbnailGlyphKind),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct IconCacheKey {
-    id: IconId,
-    weight: IconWeight,
+    target: IconCacheTarget,
+    palette: Option<IconPalette>,
     phys_w: u16,
     phys_h: u16,
 }
@@ -1015,7 +1283,7 @@ fn icon_cache_id() -> Id {
 /// Returns [`SvgIconError`] if parsing or rasterization fails.
 pub fn icon_texture(ctx: &Context, id: IconId, weight: IconWeight, phys_w: u16, phys_h: u16) -> Result<TextureHandle, SvgIconError> {
     let eff_weight = id.effective_weight(weight);
-    let key = IconCacheKey { id, weight: eff_weight, phys_w, phys_h };
+    let key = IconCacheKey { target: IconCacheTarget::Icon(id, eff_weight), palette: None, phys_w, phys_h };
     let cache_id = icon_cache_id();
 
     if let Some(tex) = ctx.data_mut(|d| d.get_temp_mut_or_default::<IconTextureCache>(cache_id).get(key)) {
@@ -1034,6 +1302,44 @@ pub fn icon_texture(ctx: &Context, id: IconId, weight: IconWeight, phys_w: u16, 
         IconWeight::Fill => "fill",
     };
     let tex = ctx.load_texture(format!("curvebook-icon-{}-{weight_tag}-{phys_w}x{phys_h}", id.name()), img, options);
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<IconTextureCache>(cache_id).insert(key, tex.clone());
+    });
+    Ok(tex)
+}
+
+/// Return (or upload and cache) a multi-slot coloured [`TextureHandle`] for `(id, weight, palette, phys_w, phys_h)`.
+///
+/// # Errors
+/// Returns [`SvgIconError`] if parsing or rasterization fails.
+pub fn icon_texture_colored(
+    ctx: &Context,
+    id: IconId,
+    weight: IconWeight,
+    palette: IconPalette,
+    phys_w: u16,
+    phys_h: u16,
+) -> Result<TextureHandle, SvgIconError> {
+    let eff_weight = id.effective_weight(weight);
+    let key = IconCacheKey { target: IconCacheTarget::Icon(id, eff_weight), palette: Some(palette), phys_w, phys_h };
+    let cache_id = icon_cache_id();
+
+    if let Some(tex) = ctx.data_mut(|d| d.get_temp_mut_or_default::<IconTextureCache>(cache_id).get(key)) {
+        return Ok(tex);
+    }
+
+    let img = rasterize_icon_colored(id, eff_weight, palette, phys_w, phys_h)?;
+    let options = TextureOptions {
+        magnification: egui::TextureFilter::Linear,
+        minification: egui::TextureFilter::Linear,
+        wrap_mode: egui::TextureWrapMode::ClampToEdge,
+        mipmap_mode: None,
+    };
+    let weight_tag = match eff_weight {
+        IconWeight::Regular => "regular",
+        IconWeight::Fill => "fill",
+    };
+    let tex = ctx.load_texture(format!("curvebook-icon-pal-{}-{weight_tag}-{phys_w}x{phys_h}", id.name()), img, options);
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<IconTextureCache>(cache_id).insert(key, tex.clone());
     });
@@ -1091,6 +1397,96 @@ pub fn paint_icon(painter: &Painter, rect: Rect, id: IconId, weight: IconWeight,
 /// Paint `id` at `weight` centered on `center` with square logical extent `size_pt` and single-token `tint`.
 pub fn paint_icon_at(painter: &Painter, center: egui::Pos2, size_pt: f32, id: IconId, weight: IconWeight, tint: Color32) {
     paint_icon(painter, Rect::from_center_size(center, Vec2::splat(size_pt)), id, weight, tint);
+}
+
+/// Paint `id` at `weight` inside `rect` using multi-slot [`IconPalette`] (`V8.2`).
+///
+/// # Errors
+/// Returns [`SvgIconError`] if SVG parsing or rasterization fails.
+pub fn try_paint_icon_with_palette(painter: &Painter, rect: Rect, id: IconId, weight: IconWeight, palette: IconPalette) -> Result<(), SvgIconError> {
+    let Some((paint_rect, phys_w, phys_h)) = snap_icon_rect(painter.ctx(), rect) else {
+        return Ok(());
+    };
+    let tex = icon_texture_colored(painter.ctx(), id, weight, palette, phys_w, phys_h)?;
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    painter.image(tex.id(), paint_rect, uv, Color32::WHITE);
+    Ok(())
+}
+
+/// Paint `id` at `weight` inside `rect` with multi-slot `palette`, failing silently on invalid rect.
+pub fn paint_icon_with_palette(painter: &Painter, rect: Rect, id: IconId, weight: IconWeight, palette: IconPalette) {
+    let _ = try_paint_icon_with_palette(painter, rect, id, weight, palette);
+}
+
+/// Parse and rasterize one schematic graph-type thumbnail SVG with `palette` at exact physical pixels.
+///
+/// # Errors
+/// Returns [`SvgIconError`] if parsing or rasterization fails.
+pub fn rasterize_thumbnail(
+    kind: crate::dialogs_canvas::ThumbnailGlyphKind,
+    palette: IconPalette,
+    phys_w: u16,
+    phys_h: u16,
+) -> Result<ColorImage, SvgIconError> {
+    let parsed = parse_svg_icon(thumbnail_spec(kind).svg)?;
+    rasterize_svg_icon_colored(&parsed, palette, phys_w, phys_h)
+}
+
+/// Return (or upload and cache) the two-colour [`TextureHandle`] for `(kind, palette, phys_w, phys_h)`.
+///
+/// # Errors
+/// Returns [`SvgIconError`] if parsing or rasterization fails.
+pub fn thumbnail_texture(
+    ctx: &Context,
+    kind: crate::dialogs_canvas::ThumbnailGlyphKind,
+    palette: IconPalette,
+    phys_w: u16,
+    phys_h: u16,
+) -> Result<TextureHandle, SvgIconError> {
+    let key = IconCacheKey { target: IconCacheTarget::Thumbnail(kind), palette: Some(palette), phys_w, phys_h };
+    let cache_id = icon_cache_id();
+
+    if let Some(tex) = ctx.data_mut(|d| d.get_temp_mut_or_default::<IconTextureCache>(cache_id).get(key)) {
+        return Ok(tex);
+    }
+
+    let img = rasterize_thumbnail(kind, palette, phys_w, phys_h)?;
+    let options = TextureOptions {
+        magnification: egui::TextureFilter::Linear,
+        minification: egui::TextureFilter::Linear,
+        wrap_mode: egui::TextureWrapMode::ClampToEdge,
+        mipmap_mode: None,
+    };
+    let tex = ctx.load_texture(format!("curvebook-thumb-{}-{phys_w}x{phys_h}", thumbnail_spec(kind).name), img, options);
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<IconTextureCache>(cache_id).insert(key, tex.clone());
+    });
+    Ok(tex)
+}
+
+/// Paint schematic graph-type thumbnail `kind` inside `rect` using the theme's two-colour data palette.
+///
+/// # Errors
+/// Returns [`SvgIconError`] if parsing or rasterization fails.
+pub fn try_paint_thumbnail(
+    painter: &Painter,
+    rect: Rect,
+    kind: crate::dialogs_canvas::ThumbnailGlyphKind,
+    tokens: &super::Tokens,
+) -> Result<(), SvgIconError> {
+    let Some((paint_rect, phys_w, phys_h)) = snap_icon_rect(painter.ctx(), rect) else {
+        return Ok(());
+    };
+    let palette = IconPalette::graph_thumbnail(tokens);
+    let tex = thumbnail_texture(painter.ctx(), kind, palette, phys_w, phys_h)?;
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    painter.image(tex.id(), paint_rect, uv, Color32::WHITE);
+    Ok(())
+}
+
+/// Paint schematic graph-type thumbnail `kind` inside `rect`, failing silently on invalid rect.
+pub fn paint_thumbnail(painter: &Painter, rect: Rect, kind: crate::dialogs_canvas::ThumbnailGlyphKind, tokens: &super::Tokens) {
+    let _ = try_paint_thumbnail(painter, rect, kind, tokens);
 }
 
 /// Expose the cached [`egui::TextureId`] for a given `(IconId, IconWeight, phys_w, phys_h)` in tests.
@@ -1174,12 +1570,12 @@ mod tests {
         // Bounding rect skipped -> 7 drawable commands remain.
         assert_eq!(parsed.commands.len(), 7);
         assert!(parsed.commands[0].stroke.is_some());
-        assert_eq!(parsed.commands[0].stroke.expect("stroke").cap, Cap::Square);
-        assert_eq!(parsed.commands[0].stroke.expect("stroke").join, Join::Bevel);
+        assert_eq!(parsed.commands[0].stroke.as_ref().expect("stroke").cap, Cap::Square);
+        assert_eq!(parsed.commands[0].stroke.as_ref().expect("stroke").join, Join::Bevel);
         assert!(parsed.commands[1].fill.is_some() && parsed.commands[1].stroke.is_none());
-        assert_eq!(parsed.commands[3].stroke.expect("line stroke").cap, Cap::Round);
+        assert_eq!(parsed.commands[3].stroke.as_ref().expect("line stroke").cap, Cap::Round);
         assert!(parsed.commands[3].fill.is_none(), "<line> is never filled");
-        assert_eq!(parsed.commands[4].stroke.expect("polyline stroke").join, Join::Round);
+        assert_eq!(parsed.commands[4].stroke.as_ref().expect("polyline stroke").join, Join::Round);
         assert!(matches!(parsed.commands[5].path.elements().last(), Some(PathEl::ClosePath)));
 
         let img = rasterize_svg_icon(&parsed, 48, 32).expect("non-square arbitrary viewBox rasterizes");
@@ -1269,6 +1665,96 @@ mod tests {
                 .expect("parses within SVG coord bounds");
         assert!(matches!(rasterize_svg_icon(&tiny_vb_huge_stroke, 32, 32), Err(SvgIconError::StrokeTooWideForTarget { .. })));
         assert!(matches!(rasterize_svg_icon(&tiny_vb_huge_stroke, 0, 16), Err(SvgIconError::InvalidPixelSize { .. })));
+    }
+
+    #[test]
+    fn graph_thumbnails_are_unique_tracked_in_assets_md_and_rasterize_in_all_themes() {
+        use crate::dialogs_canvas::GRAPH_TYPE_OPTIONS;
+        use crate::theme::UiThemeMode;
+
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().and_then(|p| p.parent()).expect("ui-egui lives under crates/ui-egui");
+        let assets_md = std::fs::read_to_string(repo_root.join("ASSETS.md")).expect("read ASSETS.md");
+
+        assert_eq!(THUMBNAIL_REGISTRY.len(), GRAPH_TYPE_OPTIONS.len(), "every GRAPH_TYPE_OPTIONS entry must have its own thumbnail");
+
+        let mut seen_kinds = BTreeSet::new();
+        let mut seen_names = BTreeSet::new();
+        for opt in GRAPH_TYPE_OPTIONS {
+            assert!(seen_kinds.insert(opt.thumbnail), "duplicate ThumbnailGlyphKind {:?} for option {}", opt.thumbnail, opt.id);
+            let spec = thumbnail_spec(opt.thumbnail);
+            assert_eq!(spec.kind, opt.thumbnail, "thumbnail_spec mismatch for {:?}", opt.thumbnail);
+            assert!(seen_names.insert(spec.name), "duplicate thumbnail name {}", spec.name);
+            assert!(spec.asset_path.starts_with("assets/ui/thumbnails/"));
+            assert!(repo_root.join(spec.asset_path).is_file(), "missing thumbnail asset {}", spec.asset_path);
+            assert!(assets_md.contains(&format!("`{}`", spec.asset_path)), "{} missing from ASSETS.md", spec.asset_path);
+
+            let parsed = parse_svg_icon(spec.svg).unwrap_or_else(|e| panic!("parse thumbnail {}: {e}", spec.name));
+            assert!(!parsed.commands.is_empty(), "thumbnail {} parsed to zero commands", spec.name);
+
+            for mode in UiThemeMode::ALL {
+                let tokens = Tokens::for_mode(mode);
+                let pal = IconPalette::graph_thumbnail(&tokens);
+                for &ppp in &[1.0_f32, 1.5, 2.0] {
+                    let px = (32.0 * ppp).round() as u16;
+                    let img = rasterize_thumbnail(opt.thumbnail, pal, px, px)
+                        .unwrap_or_else(|e| panic!("rasterize thumbnail {} ({mode:?}) at {px}px: {e}", spec.name));
+                    assert_eq!(img.size, [usize::from(px), usize::from(px)]);
+                    assert!(img.pixels.iter().any(|p| p.a() > 0), "thumbnail {} rendered all-transparent", spec.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parser_resolves_semantic_paint_slots_and_stroke_dasharray() {
+        let svg = r#"
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+          <line x1="4" y1="32" x2="60" y2="32" stroke="var(--cb-muted, #888)" stroke-width="4" stroke-dasharray="6 4"/>
+          <circle cx="20" cy="24" r="8" fill="var(--cb-primary, #0072B2)"/>
+          <circle cx="44" cy="40" r="8" fill="var(--cb-secondary, #D55E00)"/>
+        </svg>"#;
+        let parsed = parse_svg_icon(svg).expect("multi-slot SVG parses");
+        assert_eq!(parsed.commands.len(), 3);
+        let st = parsed.commands[0].stroke.as_ref().expect("dashed line stroke");
+        assert_eq!(st.slot, PaintSlot::Muted);
+        assert_eq!(st.dash_pattern, vec![6.0, 4.0]);
+        assert_eq!(parsed.commands[1].fill.expect("primary circle").slot, PaintSlot::Primary);
+        assert_eq!(parsed.commands[2].fill.expect("secondary circle").slot, PaintSlot::Secondary);
+
+        let pal = IconPalette::from_colors(Color32::from_rgb(0, 114, 178), Color32::from_rgb(213, 94, 0), Color32::from_rgb(130, 140, 150));
+        let img = rasterize_svg_icon_colored(&parsed, pal, 64, 64).expect("colored rasterization");
+        assert!(img.pixels.iter().any(|p| p.b() > p.r() && p.a() > 200), "expected blue-dominant primary pixel");
+        assert!(img.pixels.iter().any(|p| p.r() > p.b() && p.a() > 200), "expected orange-dominant secondary pixel");
+
+        // Unknown CSS custom property and negative dash lengths are rejected cleanly.
+        assert!(parse_svg_icon(r#"<svg viewBox="0 0 10 10"><rect width="5" height="5" fill="var(--unknown)"/></svg>"#).is_err());
+        assert!(
+            parse_svg_icon(r#"<svg viewBox="0 0 10 10"><line x1="0" y1="0" x2="5" y2="5" stroke="currentColor" stroke-dasharray="-2 4"/></svg>"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn graph_sheet_icon_maps_each_plot_family() {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, TableArchetype};
+
+        let col = ColumnTable::new(ColumnDesignHint::default(), 2, 3).expect("create column table");
+        let ds = DataSheet::new("data-1", "Data", TableArchetype::Column(col)).expect("create data sheet");
+        let make_gs = |kind: GraphKind| {
+            let mut gs = GraphSheet::new_uninitialized_for_data("g-test", &ds).expect("create graph sheet");
+            gs.spec.kind = kind;
+            gs
+        };
+
+        assert_eq!(graph_sheet_icon(&make_gs(GraphKind::Survival)), IconId::SurvivalSteps);
+        assert_eq!(graph_sheet_icon(&make_gs(GraphKind::PartsOfWhole)), IconId::ChartDonut);
+        assert_eq!(graph_sheet_icon(&make_gs(GraphKind::Histogram)), IconId::Histogram);
+        assert_eq!(graph_sheet_icon(&make_gs(GraphKind::Grouped)), IconId::BarChart);
+        assert_eq!(graph_sheet_icon(&make_gs(GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))), IconId::HeatmapGrid);
+        assert_eq!(graph_sheet_icon(&make_gs(GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve))), IconId::DiagnosticPlot);
+        assert_eq!(graph_sheet_icon(&make_gs(GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot))), IconId::BoxWhisker);
+        assert_eq!(graph_sheet_icon(&make_gs(GraphKind::Diagnostic(DiagnosticPlotKind::Volcano))), IconId::ScatterDots);
     }
 
     proptest! {

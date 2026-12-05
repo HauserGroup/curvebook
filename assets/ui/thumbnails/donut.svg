@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" fill="none"/>
+  <path d="M128,44 A84,84 0 0,1 206,158" fill="none" stroke="var(--cb-primary, #0072B2)" stroke-width="38" stroke-linecap="butt"/>
+  <path d="M198,174 A84,84 0 0,1 66,184" fill="none" stroke="var(--cb-secondary, #D55E00)" stroke-width="38" stroke-linecap="butt"/>
+  <path d="M56,170 A84,84 0 0,1 114,46" fill="none" stroke="var(--cb-muted, #8C96A5)" stroke-width="38" stroke-linecap="butt"/>
+</svg>

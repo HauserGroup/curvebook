@@ -113,6 +113,12 @@ pub struct DerivedUiPalette {
     pub link_red: Rgba8,
     /// Neutral muted slate foreground color for excluded table cells.
     pub excluded_cell_text: Rgba8,
+    /// Primary colour-vision-safe data ink for two-colour graph-type thumbnails (distinct from UI `accent`).
+    pub graph_thumb_primary: Rgba8,
+    /// Secondary colour-vision-safe data ink for two-colour graph-type thumbnails.
+    pub graph_thumb_secondary: Rgba8,
+    /// Muted structural ink for axes, baselines, and reference guides inside graph icons and thumbnails.
+    pub graph_thumb_muted: Rgba8,
 }
 
 impl DerivedUiPalette {
@@ -215,6 +221,9 @@ impl DerivedUiPalette {
                     link_green,
                     link_red: error,
                     excluded_cell_text: n[4],
+                    graph_thumb_primary: Oklch::new(0.47, 0.125, 218.0).to_rgba8_gamut_mapped(),
+                    graph_thumb_secondary: Oklch::new(0.52, 0.155, 42.0).to_rgba8_gamut_mapped(),
+                    graph_thumb_muted: n[5],
                 }
             }
             UiThemeMode::Dark => {
@@ -299,6 +308,9 @@ impl DerivedUiPalette {
                     link_green,
                     link_red: error,
                     excluded_cell_text: n[13],
+                    graph_thumb_primary: Oklch::new(0.76, 0.115, 215.0).to_rgba8_gamut_mapped(),
+                    graph_thumb_secondary: Oklch::new(0.75, 0.145, 48.0).to_rgba8_gamut_mapped(),
+                    graph_thumb_muted: n[10],
                 }
             }
             UiThemeMode::HighContrast => {
@@ -376,6 +388,9 @@ impl DerivedUiPalette {
                     link_green,
                     link_red: error,
                     excluded_cell_text: n[14],
+                    graph_thumb_primary: Oklch::new(0.86, 0.115, 212.0).to_rgba8_gamut_mapped(),
+                    graph_thumb_secondary: Oklch::new(0.84, 0.140, 52.0).to_rgba8_gamut_mapped(),
+                    graph_thumb_muted: n[13],
                 }
             }
         }
