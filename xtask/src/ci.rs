@@ -355,11 +355,11 @@ mod tests {
             "g12_undo_cell_budget_evicts_oldest_and_keeps_oversized_newest",
             "fa_sec02_04_project_and_image_asset_deserialize_enforce_budgets",
             "issue_80_project_at_import_limit_saves_and_reopens_and_over_limit_refused_up_front",
-            "prism_multi_entry_cumulative_project_cell_budget_enforcement",
+            "multi_entry_cumulative_project_cell_budget_enforcement",
             "r1_s11_08_write_os_pasteboard_with_does_not_wait_on_backgrounded_child_stdio",
         ] {
             assert!(nextest_cfg.contains(fn_name), ".config/nextest.toml must serialize `{fn_name}`");
-            assert!(combined_crates.contains(&format!("fn {fn_name}")), "serialized test `fn {fn_name}` missing in crates/");
+            assert!(combined_crates.contains(&format!("{fn_name}(")), "serialized test `{fn_name}` missing in crates/");
         }
         assert!(!nextest_cfg.contains("audit_p5_sec"), ".config/nextest.toml contains stale audit_p5_sec module path");
         assert!(!nextest_cfg.contains("audit_sec02"), ".config/nextest.toml contains stale audit_sec02 module path");
