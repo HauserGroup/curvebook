@@ -821,6 +821,7 @@ fn compute_pooled_forest_entry(
 #[cfg(test)]
 mod tests {
     use curvebook_math::ConfidenceLevel;
+    use curvebook_testkit::oracle::CaseFile;
 
     use super::{ForestEntry, compute_pooled_forest_entry};
 
@@ -830,33 +831,39 @@ mod tests {
 
     #[test]
     fn pooled_fixed_effect_matches_inverse_variance_hand_derivation() {
-        // z = qnorm(0.975) = 1.959963984540054 (R 4.5.2).
-        let z = 1.959_963_984_540_054;
-        // Two studies with SE_1 = 1 and SE_2 = 0.5, reported as symmetric 95% intervals Y_i -/+ z SE_i.
-        // Borenstein et al. (2009) ch. 11: W = (1, 4), M = (1*2 + 4*1) / 5 = 1.2, SE_M = sqrt(1/5).
-        // R 4.5.2: w <- c(1, 4); y <- c(2, 1); M <- sum(w*y)/sum(w); se <- sqrt(1/sum(w))
-        //          c(M, M - qnorm(0.975)*se, M + qnorm(0.975)*se) -> 1.2 0.323477459423419 2.076522540576581
-        let linear = [entry("S1", 2.0, 2.0 - z, 2.0 + z), entry("S2", 1.0, 1.0 - 0.5 * z, 1.0 + 0.5 * z)];
+        let oracles = CaseFile::from_json_str(
+            "crates/chart/tests/oracles/chart_diagnostics_legacy_r452.json",
+            include_str!("../../../tests/oracles/chart_diagnostics_legacy_r452.json"),
+        )
+        .expect("load legacy chart oracles");
+        let lin_case = oracles.case("forest_pooled_fixed_effect_linear").expect("linear case");
+        let z = lin_case.input_f64(&oracles.file, "z_95").expect("z_95");
+        let lin_est = lin_case.input_f64_vec(&oracles.file, "estimates").expect("estimates");
+        let lin_se = lin_case.input_f64_vec(&oracles.file, "se").expect("se");
+        let linear = [
+            entry("S1", lin_est[0], lin_est[0] - lin_se[0] * z, lin_est[0] + lin_se[0] * z),
+            entry("S2", lin_est[1], lin_est[1] - lin_se[1] * z, lin_est[1] + lin_se[1] * z),
+        ];
         let mut warnings = Vec::new();
         let pooled = compute_pooled_forest_entry(&linear, false, ConfidenceLevel::DEFAULT_95, &mut warnings).expect("pooled entry");
         assert!(warnings.is_empty());
         assert!(pooled.is_pooled);
-        // Tolerance 1e-12: only floating-point round-off separates the closed form from the pooled sums.
-        for (got, want) in [(pooled.estimate, 1.2), (pooled.lower, 0.323_477_459_423_419), (pooled.upper, 2.076_522_540_576_581)] {
-            assert!((got - want).abs() <= 1e-12, "linear pooled {got} != {want}");
-        }
+        oracles.assert_case(
+            "forest_pooled_fixed_effect_linear",
+            &[("estimate", pooled.estimate.into()), ("lower", pooled.lower.into()), ("upper", pooled.upper.into())],
+        );
 
-        // Ratio scale: OR_1 = 1 (log 0, SE 1) and OR_2 = 2 (log 2, SE 0.5) reported as exp(log OR -/+ z SE).
-        // Pooled log OR = (0 + 4 ln 2) / 5 = 0.8 ln 2, so OR = 2^0.8.
-        // R 4.5.2: yl <- c(0, log(2)); Ml <- sum(w*yl)/sum(w)
-        //          exp(c(Ml, Ml - qnorm(0.975)*se, Ml + qnorm(0.975)*se)) -> 1.741101126592248 0.724694714592503 4.183048491978276
-        let ln2 = std::f64::consts::LN_2;
-        let ratio = [entry("S1", 1.0, (-z).exp(), z.exp()), entry("S2", 2.0, (ln2 - 0.5 * z).exp(), (ln2 + 0.5 * z).exp())];
+        let ratio_case = oracles.case("forest_pooled_fixed_effect_ratio").expect("ratio case");
+        let ratio_est = ratio_case.input_f64_vec(&oracles.file, "estimates").expect("estimates");
+        let ratio_se = ratio_case.input_f64_vec(&oracles.file, "log_se").expect("log_se");
+        let ratio = [
+            entry("S1", ratio_est[0], (ratio_est[0].ln() - ratio_se[0] * z).exp(), (ratio_est[0].ln() + ratio_se[0] * z).exp()),
+            entry("S2", ratio_est[1], (ratio_est[1].ln() - ratio_se[1] * z).exp(), (ratio_est[1].ln() + ratio_se[1] * z).exp()),
+        ];
         let pooled_or = compute_pooled_forest_entry(&ratio, true, ConfidenceLevel::DEFAULT_95, &mut warnings).expect("pooled OR");
-        for (got, want) in
-            [(pooled_or.estimate, 1.741_101_126_592_248), (pooled_or.lower, 0.724_694_714_592_503), (pooled_or.upper, 4.183_048_491_978_276)]
-        {
-            assert!((got - want).abs() <= 1e-12, "ratio pooled {got} != {want}");
-        }
+        oracles.assert_case(
+            "forest_pooled_fixed_effect_ratio",
+            &[("estimate", pooled_or.estimate.into()), ("lower", pooled_or.lower.into()), ("upper", pooled_or.upper.into())],
+        );
     }
 }

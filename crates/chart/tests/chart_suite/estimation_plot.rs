@@ -9,6 +9,12 @@ use curvebook_palette::LineDashStyle;
 
 use curvebook_chart::compile_graph;
 use curvebook_chart::scene::{PathCmd, ScenePrimitive};
+use curvebook_testkit::oracle::CaseFile;
+
+fn chart_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/chart/tests/oracles/chart_diagnostics_oracles.json", include_str!("../oracles/chart_diagnostics_oracles.json"))
+        .expect("load chart diagnostics oracles")
+}
 
 fn two_group_column_sheet(id: &str, hint: ColumnDesignHint, a: &[f64], b: &[f64]) -> DataSheet {
     let n = a.len().max(b.len());
@@ -79,9 +85,9 @@ fn estimation_plot_unpaired_aligns_zero_to_group_b_mean_and_delta_to_group_a_mea
     assert!((zero_tick - y_mean_b).abs() > 5.0, "right axis '0' tick must not align with Group B");
 
     // Verify B - A (Treated - Control) orientation in right title and footer.
-    // oracle: curvebook_stats::two_group::unpaired_t_test(&b, &a, ...) -> difference = mean(B) - mean(A) = +4.0
+    let oracles = chart_oracles();
     let oracle = curvebook_stats::two_group::unpaired_t_test(&b, &a, true, curvebook_math::ConfidenceLevel::DEFAULT_95).expect("oracle");
-    assert!((oracle.difference - 4.0).abs() < 1e-12);
+    oracles.assert_single("estimation_unpaired_mean_diff", oracle.difference);
     assert!(scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Treated \u{2212} Control)"))));
     assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control \u{2212} Treated)"))));
     assert!(
@@ -468,26 +474,19 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
     let b = [14.0, 18.0, 12.0, 16.0, 20.0, 15.0];
     let ds = two_group_column_sheet("col-t1f4", ColumnDesignHint::PairedRepeatedMeasures, &a, &b);
 
+    let oracles = chart_oracles();
     let g_a = (a.iter().map(|v| v.ln()).sum::<f64>() / (a.len() as f64)).exp();
-    // Independent R 4.6.1 `stats::t.test(log(b), log(a), ...)` reference values (exp of mean diff & 95% CI, Treated / Control):
-    //   var.equal=TRUE:  est = 1 / 0.703080611743226, 95% CI = (1 / 0.837796974977787, 1 / 0.590026416152117)
-    //   var.equal=FALSE: est = 1 / 0.703080611743226, 95% CI = (1 / 0.850825362908443, 1 / 0.580991550274721)
-    //   paired=TRUE:     est = 1 / 0.703080611743225, 95% CI = (1 / 0.863133065405298, 1 / 0.572706997822069)
     let ratio_cases = [
-        (TwoGroupMethod::LognormalUnpairedT, false, 1.0 / 0.703_080_611_743_226, (1.0 / 0.837_796_974_977_787, 1.0 / 0.590_026_416_152_117)),
-        (TwoGroupMethod::LognormalWelchT, false, 1.0 / 0.703_080_611_743_226, (1.0 / 0.850_825_362_908_443, 1.0 / 0.580_991_550_274_721)),
-        (TwoGroupMethod::RatioPairedT, true, 1.0 / 0.703_080_611_743_225, (1.0 / 0.863_133_065_405_298, 1.0 / 0.572_706_997_822_069)),
+        ("estimation_lognormal_unpaired_t", TwoGroupMethod::LognormalUnpairedT, false),
+        ("estimation_lognormal_welch_t", TwoGroupMethod::LognormalWelchT, false),
+        ("estimation_ratio_paired_t", TwoGroupMethod::RatioPairedT, true),
     ];
-    for (method, paired, oracle_est, (oracle_lo, oracle_hi)) in ratio_cases {
+    for (case_id, method, paired) in ratio_cases {
         let sc = run_estimation_with_method(&ds, method, paired, None);
         assert!(sc.warnings.is_empty(), "{method:?} warnings: {:?}", sc.warnings);
         let (est, ci_opt) = extract_effect_val_and_ci(&sc, &a, &b, g_a, true);
         let (ci_lo, ci_hi) = ci_opt.expect("ratio CI whisker");
-        assert!((est - oracle_est).abs() < 1e-8, "{method:?}: plotted est={est} vs oracle={oracle_est}");
-        assert!(
-            (ci_lo - oracle_lo).abs() < 1e-7 && (ci_hi - oracle_hi).abs() < 1e-7,
-            "{method:?}: CI ({ci_lo},{ci_hi}) vs ({oracle_lo},{oracle_hi})"
-        );
+        oracles.assert_case(case_id, &[("estimate", est.into()), ("ci_lower", ci_lo.into()), ("ci_upper", ci_hi.into())]);
         assert!(
             sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Treated / Control, 95% CI)"))),
             "{method:?} must display Treated / Control Ratio footer"
@@ -501,25 +500,17 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
     let mut a_sorted = a.to_vec();
     a_sorted.sort_by(f64::total_cmp);
     let med_a = 0.5 * (a_sorted[a_sorted.len() / 2 - 1] + a_sorted[a_sorted.len() / 2]);
-    // Independent R 4.6.1 order-statistic references for b - a (Treated - Control):
-    //   Mann-Whitney HL:   4.5, 95% CI = (1.5, 8.5)
-    //   Wilcoxon paired:   4.75, 95% CI = (0.0, 8.5)
-    //   Paired sign test:  4.75, 95% CI = (0.0, 8.5)
     let nonparam_cases = [
-        (TwoGroupMethod::MannWhitneyU, false, 4.5, (1.5, 8.5)),
-        (TwoGroupMethod::WilcoxonSignedRank, true, 4.75, (0.0, 8.5)),
-        (TwoGroupMethod::PairedSignTest, true, 4.75, (0.0, 8.5)),
+        ("estimation_mann_whitney_hl", TwoGroupMethod::MannWhitneyU, false),
+        ("estimation_wilcoxon_paired_hl", TwoGroupMethod::WilcoxonSignedRank, true),
+        ("estimation_paired_sign_median", TwoGroupMethod::PairedSignTest, true),
     ];
-    for (method, paired, oracle_est, (oracle_lo, oracle_hi)) in nonparam_cases {
+    for (case_id, method, paired) in nonparam_cases {
         let sc = run_estimation_with_method(&ds, method, paired, None);
         assert!(sc.warnings.is_empty(), "{method:?} warnings: {:?}", sc.warnings);
         let (est, ci_opt) = extract_effect_val_and_ci(&sc, &a, &b, med_a, false);
         let (ci_lo, ci_hi) = ci_opt.expect("nonparametric CI whisker");
-        assert!((est - oracle_est).abs() < 1e-8, "{method:?}: plotted est={est} vs oracle={oracle_est}");
-        assert!(
-            (ci_lo - oracle_lo).abs() < 1e-7 && (ci_hi - oracle_hi).abs() < 1e-7,
-            "{method:?}: CI ({ci_lo},{ci_hi}) vs ({oracle_lo},{oracle_hi})"
-        );
+        oracles.assert_case(case_id, &[("estimate", est.into()), ("ci_lower", ci_lo.into()), ("ci_upper", ci_hi.into())]);
         assert!(
             sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Treated \u{2212} Control, 95% CI)"))),
             "{method:?} must display Treated - Control HL footer"

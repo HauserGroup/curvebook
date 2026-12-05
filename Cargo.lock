@@ -771,6 +771,7 @@ dependencies = [
  "curvebook-math",
  "curvebook-palette",
  "curvebook-stats",
+ "curvebook-testkit",
  "curvebook-text",
  "image",
  "proptest",

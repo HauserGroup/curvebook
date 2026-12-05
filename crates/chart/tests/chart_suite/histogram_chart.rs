@@ -11,6 +11,7 @@ use curvebook_doc::{
 };
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::run_analysis;
+use curvebook_testkit::oracle::CaseFile;
 
 fn make_two_group_column_sheet() -> DataSheet {
     let a = [1.2, 2.5, 2.8, 3.1, 3.9, 4.0, 4.4, 5.2, 6.1, 7.8, 8.3, 9.5];
@@ -357,9 +358,12 @@ fn histogram_can_turn_off_cumulative_for_result_and_raw_sources() {
     assert_eq!(FrequencyOutputMode::Density.with_cumulative(true), FrequencyOutputMode::CumulativeFrequency);
     assert_eq!(FrequencyOutputMode::Percentages.with_cumulative(true), FrequencyOutputMode::CumulativePercentages);
 
-    // 6 values falling in 3 explicit width-2 bins: [0,2) -> 2, [2,4) -> 3, [4,6) -> 1.
-    // Cumulative counts would be [2, 5, 6] (max 6); non-cumulative counts are [2, 3, 1] (max 3).
-    let vals = [0.5, 1.0, 2.2, 2.5, 3.5, 4.5];
+    let oracles = CaseFile::from_json_str(
+        "crates/chart/tests/oracles/chart_diagnostics_oracles.json",
+        include_str!("../oracles/chart_diagnostics_oracles.json"),
+    )
+    .expect("load chart diagnostics oracles");
+    let vals = oracles.case("histogram_non_cumulative_counts").expect("histogram case").input_f64_vec(&oracles.file, "values").expect("values");
     let mut col = ColumnTable::new(ColumnDesignHint::default(), 1, vals.len()).unwrap();
     col.data_sets[0].title = String::from("Sample");
     let mut ds = DataSheet::new("col-t1f2", "Freq Assay", TableArchetype::Column(col)).unwrap();
@@ -404,9 +408,8 @@ fn histogram_can_turn_off_cumulative_for_result_and_raw_sources() {
 
     let sc_res = compile_graph(&g_res, &doc).expect("compile non-cumulative result histogram");
     let ys_res = parse_bin_vals(&sc_res);
-    // oracle: exact bin counts for [0.5, 1.0, 2.2, 2.5, 3.5, 4.5] in width-2 bins are [2, 3, 1], not cumulative [2, 5, 6]
     assert_eq!(ys_res.len(), 3, "expected 3 histogram bins, got {ys_res:?}");
-    assert!((ys_res[0] - 2.0).abs() < 1e-9 && (ys_res[1] - 3.0).abs() < 1e-9 && (ys_res[2] - 1.0).abs() < 1e-9, "got {ys_res:?}");
+    oracles.assert_assertion("histogram_non_cumulative_counts", "bin_counts", ys_res.clone());
     assert!(ys_res[2] < ys_res[1], "final bin must drop below middle bin rather than remaining monotonically cumulative: {ys_res:?}");
     assert!(
         sc_res.plotted_points[2].center_pt.y > sc_res.plotted_points[1].center_pt.y,
@@ -426,8 +429,7 @@ fn histogram_can_turn_off_cumulative_for_result_and_raw_sources() {
 
     let sc_raw = compile_graph(&g_raw, &doc).expect("compile non-cumulative raw histogram");
     let ys_raw = parse_bin_vals(&sc_raw);
-    // oracle: percentages [2/6, 3/6, 1/6]*100 = [33.333..., 50.0, 16.666...], not cumulative [33.333..., 83.333..., 100.0]
     let sum_pct: f64 = ys_raw.iter().sum();
-    assert!((sum_pct - 100.0).abs() < 1e-3, "non-cumulative percentages must sum to 100%, got {ys_raw:?}");
+    oracles.assert_assertion("histogram_non_cumulative_counts", "percentage_sum", sum_pct);
     assert!(ys_raw.last().copied().unwrap_or(100.0) < 50.0, "last bin must not be 100% cumulative total: {ys_raw:?}");
 }

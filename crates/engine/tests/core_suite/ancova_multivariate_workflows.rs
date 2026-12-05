@@ -3,21 +3,26 @@
 //! standalone Dendrograms, and PCA Biplots.
 
 use curvebook_doc::{AnalysisKind, Cell, ChecklistStatus, DiagnosticPlotKind, GraphKind, MultiplicityMethod, SheetId, VariableRole};
+use curvebook_testkit::oracle::CaseFile;
 use serde_json::json;
 
 use super::common::{col_sheet, mv_sheet, session_with, xy_sheet};
 
 #[test]
 fn ancova_mv_xy_multiplicity_and_methods_report_e2e() -> Result<(), Box<dyn std::error::Error>> {
-    // Populate Response (0), Treatment (1), BaselineX1 (2), CovariateX2 (3) matching the R 4.5.2 oracle dataset.
-    let g_labels = ["Ctrl", "Ctrl", "Ctrl", "Ctrl", "Ctrl", "Low", "Low", "Low", "Low", "High", "High", "High", "High", "High"];
-    let x1 = [1.0, 2.5, 4.0, 5.5, 7.0, 1.5, 3.0, 5.0, 6.5, 2.0, 3.5, 4.5, 6.0, 8.0];
-    let x2 = [5.0, 3.0, 6.0, 2.0, 8.0, 4.0, 7.0, 2.0, 5.0, 6.0, 3.0, 7.0, 4.0, 9.0];
-    let y_base = [10.2, 13.1, 16.5, 19.0, 22.4, 14.8, 17.5, 22.1, 24.9, 19.2, 22.8, 24.6, 28.0, 31.9];
-    let eps = [0.1, -0.2, 0.3, -0.1, 0.2, -0.3, 0.4, -0.2, 0.1, 0.2, -0.1, 0.3, -0.4, 0.1];
+    let oracles = CaseFile::from_json_str(
+        "crates/engine/tests/oracles/ancova_multivariate_legacy_r452.json",
+        include_str!("../oracles/ancova_multivariate_legacy_r452.json"),
+    )?;
+    let case = oracles.case("ancova_two_covariate_type3_group_f")?;
+    let g_labels = case.input_str_vec(&oracles.file, "groups")?;
+    let x1 = case.input_f64_vec(&oracles.file, "x1")?;
+    let x2 = case.input_f64_vec(&oracles.file, "x2")?;
+    let y_base = case.input_f64_vec(&oracles.file, "y_base")?;
+    let eps = case.input_f64_vec(&oracles.file, "eps")?;
 
     let y_cells: Vec<Cell> = (0..14).map(|r| Cell::number(y_base[r] + 0.7 * x2[r] + eps[r])).collect();
-    let g_cells: Vec<Cell> = g_labels.iter().map(|g| Cell::text(*g)).collect();
+    let g_cells: Vec<Cell> = g_labels.iter().map(|g| Cell::text(g.as_str())).collect();
     let x1_cells: Vec<Cell> = x1.iter().map(|&v| Cell::number(v)).collect();
     let x2_cells: Vec<Cell> = x2.iter().map(|&v| Cell::number(v)).collect();
 
@@ -67,7 +72,7 @@ fn ancova_mv_xy_multiplicity_and_methods_report_e2e() -> Result<(), Box<dyn std:
     assert!(rs.tabs.iter().any(|t| t.id == "ancova-homogeneity"));
     assert!(rs.tabs.iter().any(|t| t.id == "ancova-posthoc"));
     assert_eq!(rs.pairwise_comparisons.len(), 3);
-    assert!((rs.lookup_scalar("Group F", None).ok_or("Group F")? - 1_129.296_00).abs() < 1e-2);
+    oracles.assert_single("ancova_two_covariate_type3_group_f", rs.lookup_scalar("Group F", None).ok_or("Group F")?);
 
     // 2. Switch to Duncan post-hoc via analysis.updateParams and verify methods report across formats
     sess.execute("analysis.updateParams", json!({ "sheet_id": res_id, "multiplicity": "duncan" }))?;
