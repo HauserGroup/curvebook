@@ -1,10 +1,7 @@
 {
   "schema_version": 1,
-  "generator": null,
-  "versions": {
-    "R": "4.5.2"
-  },
-  "notes": "Legacy unscripted R 4.5.2 values from crates/stats/src/ unit tests preserved bit-for-bit under Rule 6; pending R28.8 regeneration under R 4.6.1.",
+  "generator": "crates/stats/tests/reference/ancova_posthoc_oracles.R",
+  "notes": "Unit-test ANCOVA, Duncan/Holm multiplicity, and Kendall tau-b oracles regenerated under pinned R 4.6.1 via ancova_posthoc_oracles.R.",
   "cases": [
     {
       "id": "ancova_single_covariate_unbalanced",
@@ -13,43 +10,274 @@
       "inputs": {
         "group_levels": ["Ctrl", "Low", "High"],
         "group_indices": [0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2],
-        "x": [1.0, 2.5, 4.0, 5.5, 7.0, 1.5, 3.0, 5.0, 6.5, 2.0, 3.5, 4.5, 6.0, 8.0],
-        "y": [10.2, 13.1, 16.5, 19.0, 22.4, 14.8, 17.5, 22.1, 24.9, 19.2, 22.8, 24.6, 28.0, 31.9]
+        "x": [1, 2.5, 4, 5.5, 7, 1.5, 3, 5, 6.5, 2, 3.5, 4.5, 6, 8],
+        "y": [10.199999999999999, 13.1, 16.5, 19, 22.399999999999999, 14.800000000000001, 17.5, 22.100000000000001, 24.899999999999999, 19.199999999999999, 22.800000000000001, 24.600000000000001, 28, 31.899999999999999]
       },
       "assertions": [
-        { "name": "r_squared", "expected": 0.998822236376964, "comparator": { "kind": "abs", "tol": 1e-11 } },
-        { "name": "adjusted_r_squared", "expected": 0.998468907290053, "comparator": { "kind": "abs", "tol": 1e-11 } },
-        { "name": "ss_error", "expected": 0.53720154373928, "comparator": { "kind": "abs", "tol": 1e-11 } },
-        { "name": "df_error", "expected": 10.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "ms_error", "expected": 0.053720154373928, "comparator": { "kind": "abs", "tol": 1e-11 } },
-        { "name": "group_type3_ss", "expected": 133.6265381012, "comparator": { "kind": "abs", "tol": 1e-9 } },
-        { "name": "group_type3_f", "expected": 1243.72817, "comparator": { "kind": "abs", "tol": 1e-4 } },
-        { "name": "group_type3_p", "expected": 1.0292e-12, "comparator": { "kind": "abs", "tol": 1e-15 } },
-        { "name": "x_type3_ss", "expected": 247.8222984563, "comparator": { "kind": "abs", "tol": 1e-9 } },
-        { "name": "x_type3_f", "expected": 4613.20898, "comparator": { "kind": "abs", "tol": 1e-4 } },
-        { "name": "x_type3_p", "expected": 1.1662e-14, "comparator": { "kind": "abs", "tol": 1e-16 } },
-        { "name": "x_slope", "expected": 2.06174957118353, "comparator": { "kind": "abs", "tol": 1e-11 } },
-        { "name": "x_se", "expected": 0.0303552873689397, "comparator": { "kind": "abs", "tol": 1e-11 } },
-        { "name": "homogeneity_ss", "expected": 0.08488593745791, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "homogeneity_df1", "expected": 2.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "homogeneity_df2", "expected": 8.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "homogeneity_f", "expected": 0.75068, "comparator": { "kind": "abs", "tol": 1e-4 } },
-        { "name": "homogeneity_p", "expected": 0.50259, "comparator": { "kind": "abs", "tol": 1e-4 } },
-        { "name": "emm_ctrl", "expected": 16.8290713060524, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "emm_ctrl_se", "expected": 0.104015627431602, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "emm_ctrl_ci_lo", "expected": 16.5973100453584, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "emm_ctrl_ci_hi", "expected": 17.0608325667465, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "emm_low", "expected": 20.4140713060524, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "emm_low_se", "expected": 0.116212127029352, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "emm_high", "expected": 24.2396716491056, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "emm_high_se", "expected": 0.104822436865621, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "pair_01_diff", "expected": -3.585, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "pair_01_se", "expected": 0.155480125638, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "pair_01_holm_p", "expected": 6.32146859422084e-10, "comparator": { "kind": "abs", "tol": 1e-13 } },
-        { "name": "pair_02_diff", "expected": -7.410600343053, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "pair_02_holm_p", "expected": 7.6116538460041e-13, "comparator": { "kind": "abs", "tol": 1e-15 } },
-        { "name": "x_type1_ss", "expected": 321.956260355, "comparator": { "kind": "abs", "tol": 1e-9 } },
-        { "name": "group_type1_ss", "expected": 133.6265381012, "comparator": { "kind": "abs", "tol": 1e-9 } }
+        {
+          "name": "r_squared",
+          "expected": 0.99882223637696377,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "adjusted_r_squared",
+          "expected": 0.99846890729005289,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ss_error",
+          "expected": 0.53720154373928275,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "df_error",
+          "expected": 10,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ms_error",
+          "expected": 0.053720154373928276,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "group_type3_ss",
+          "expected": 133.62653810123115,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "group_type3_f",
+          "expected": 1243.7281655140164,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "group_type3_p",
+          "expected": 1.0292253731735834e-12,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-15
+          }
+        },
+        {
+          "name": "x_type3_ss",
+          "expected": 247.8222984562606,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "x_type3_f",
+          "expected": 4613.2089779796852,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "x_type3_p",
+          "expected": 1.166204562585214e-14,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-17
+          }
+        },
+        {
+          "name": "x_slope",
+          "expected": 2.0617495711835332,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "x_se",
+          "expected": 0.030355287368939769,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "homogeneity_ss",
+          "expected": 0.08488593745791323,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "homogeneity_df1",
+          "expected": 2,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "homogeneity_df2",
+          "expected": 8,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "homogeneity_f",
+          "expected": 0.75067882937568764,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "homogeneity_p",
+          "expected": 0.50259397950094364,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "emm_ctrl",
+          "expected": 16.829071306052434,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "emm_ctrl_se",
+          "expected": 0.10401562743160189,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "emm_ctrl_ci_lo",
+          "expected": 16.597310045358352,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "emm_ctrl_ci_hi",
+          "expected": 17.060832566746516,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "emm_low",
+          "expected": 20.414071306052435,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "emm_low_se",
+          "expected": 0.11621212702935189,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "emm_high",
+          "expected": 24.23967164910561,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "emm_high_se",
+          "expected": 0.10482243686562111,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "pair_01_diff",
+          "expected": -3.5850000000000004,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "pair_01_se",
+          "expected": 0.15548012563754804,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "pair_01_holm_p",
+          "expected": 6.3214685942210237e-10,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "pair_02_diff",
+          "expected": -7.4106003430531739,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "pair_02_holm_p",
+          "expected": 7.6116538460043149e-13,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-15
+          }
+        },
+        {
+          "name": "x_type1_ss",
+          "expected": 321.95626035502937,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "group_type1_ss",
+          "expected": 133.62653810123123,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        }
       ]
     },
     {
@@ -59,23 +287,100 @@
       "inputs": {
         "group_levels": ["Ctrl", "Low", "High"],
         "group_indices": [0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2],
-        "x1": [1.0, 2.5, 4.0, 5.5, 7.0, 1.5, 3.0, 5.0, 6.5, 2.0, 3.5, 4.5, 6.0, 8.0],
-        "x2": [5.0, 3.0, 6.0, 2.0, 8.0, 4.0, 7.0, 2.0, 5.0, 6.0, 3.0, 7.0, 4.0, 9.0],
-        "y_base": [10.2, 13.1, 16.5, 19.0, 22.4, 14.8, 17.5, 22.1, 24.9, 19.2, 22.8, 24.6, 28.0, 31.9],
-        "eps": [0.1, -0.2, 0.3, -0.1, 0.2, -0.3, 0.4, -0.2, 0.1, 0.2, -0.1, 0.3, -0.4, 0.1]
+        "x1": [1, 2.5, 4, 5.5, 7, 1.5, 3, 5, 6.5, 2, 3.5, 4.5, 6, 8],
+        "x2": [5, 3, 6, 2, 8, 4, 7, 2, 5, 6, 3, 7, 4, 9],
+        "y_base": [10.199999999999999, 13.1, 16.5, 19, 22.399999999999999, 14.800000000000001, 17.5, 22.100000000000001, 24.899999999999999, 19.199999999999999, 22.800000000000001, 24.600000000000001, 28, 31.899999999999999],
+        "eps": [0.10000000000000001, -0.20000000000000001, 0.29999999999999999, -0.10000000000000001, 0.20000000000000001, -0.29999999999999999, 0.40000000000000002, -0.20000000000000001, 0.10000000000000001, 0.20000000000000001, -0.10000000000000001, 0.29999999999999999, -0.40000000000000002, 0.10000000000000001]
       },
       "assertions": [
-        { "name": "ss_error", "expected": 0.50471680656, "comparator": { "kind": "abs", "tol": 1e-9 } },
-        { "name": "group_ss", "expected": 126.66103788306, "comparator": { "kind": "abs", "tol": 1e-8 } },
-        { "name": "group_f", "expected": 1129.296, "comparator": { "kind": "abs", "tol": 1e-3 } },
-        { "name": "x1_ss", "expected": 225.98885657228, "comparator": { "kind": "abs", "tol": 1e-8 } },
-        { "name": "x2_ss", "expected": 32.43041784181, "comparator": { "kind": "abs", "tol": 1e-8 } },
-        { "name": "emm_ctrl", "expected": 20.454005719266, "comparator": { "kind": "abs", "tol": 1e-9 } },
-        { "name": "emm_low", "expected": 24.0008122142735, "comparator": { "kind": "abs", "tol": 1e-9 } },
-        { "name": "emm_high", "expected": 27.7653445093151, "comparator": { "kind": "abs", "tol": 1e-9 } },
-        { "name": "homogeneity_ss", "expected": 0.2411767969462, "comparator": { "kind": "abs", "tol": 1e-9 } },
-        { "name": "homogeneity_f", "expected": 1.14393, "comparator": { "kind": "abs", "tol": 1e-4 } },
-        { "name": "homogeneity_p", "expected": 0.43237, "comparator": { "kind": "abs", "tol": 1e-4 } }
+        {
+          "name": "ss_error",
+          "expected": 0.50471680655816809,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "group_ss",
+          "expected": 126.66103788306197,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "group_f",
+          "expected": 1129.295999395435,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "x1_ss",
+          "expected": 225.98885657228135,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "x2_ss",
+          "expected": 32.430417841812321,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "emm_ctrl",
+          "expected": 20.454005719266046,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "emm_low",
+          "expected": 24.00081221427353,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "emm_high",
+          "expected": 27.765344509315117,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "homogeneity_ss",
+          "expected": 0.24117679694624905,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "homogeneity_f",
+          "expected": 1.143928759154059,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "homogeneity_p",
+          "expected": 0.43236966118170744,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        }
       ]
     },
     {
@@ -83,12 +388,26 @@
       "kind": "tool",
       "source": "R 4.5.2 1 - ptukey(t * sqrt(2), nmeans = span, df = 12)^(1 / (span - 1)) (Duncan 1955)",
       "inputs": {
-        "df": 12.0,
-        "level_means": [0.0, 1.0, 2.5, 3.0]
+        "df": 12,
+        "level_means": [0, 1, 2.5, 3]
       },
       "assertions": [
-        { "name": "span4_adjusted_p", "expected": 0.016051, "comparator": { "kind": "abs", "tol": 1e-4 } },
-        { "name": "span3_adjusted_p", "expected": 0.034091, "comparator": { "kind": "abs", "tol": 1e-4 } }
+        {
+          "name": "span4_adjusted_p",
+          "expected": 0.016050905821640704,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "span3_adjusted_p",
+          "expected": 0.034091074639522212,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        }
       ]
     },
     {
@@ -96,22 +415,30 @@
       "kind": "tool",
       "source": "R 4.5.2 stats::p.adjust(..., 'holm') and exact Duncan Studentized range protection-level inversion",
       "inputs": {
-        "n": [5.0, 5.0, 6.0, 4.0],
-        "mean": [10.4, 12.2, 14.0, 18.0],
-        "sd": [0.45, 0.32, 0.37, 0.39],
+        "n": [5, 5, 6, 4],
+        "mean": [10.4, 12.199999999999999, 14, 18],
+        "sd": [0.45000000000000001, 0.32000000000000001, 0.37, 0.39000000000000001],
         "mse": 0.15125,
-        "df": 16.0
+        "df": 16
       },
       "assertions": [
         {
           "name": "holm_p",
-          "expected": [1.99356324389559e-6, 1.72475464972271e-10, 1.63366236498596e-14, 1.99356324389559e-6, 9.30879761061357e-13, 1.23157096104371e-10],
-          "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-7 }
+          "expected": [1.9935632438956069e-06, 1.7247546497227308e-10, 1.6336623649859775e-14, 1.9935632438956069e-06, 9.3087976106136331e-13, 1.2315709610437222e-10],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-15,
+            "rel_tol": 9.9999999999999995e-08
+          }
         },
         {
           "name": "duncan_p",
-          "expected": [1.727031745391e-6, 8.226852532883e-11, 1.032507412901e-14, 9.967831628988e-7, 3.467226505905e-13, 2.989153369271e-11],
-          "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-4 }
+          "expected": [1.727031745502039e-06, 8.2268525325446262e-11, 1.0325074129013956e-14, 9.9678316289875113e-07, 3.4672265059043639e-13, 2.9891644715007715e-11],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 0.0001
+          }
         }
       ]
     },
@@ -120,22 +447,30 @@
       "kind": "tool",
       "source": "R 4.5.2 stats::p.adjust(..., 'holm') and exact Duncan Studentized range protection-level inversion (moderate separation)",
       "inputs": {
-        "n": [5.0, 5.0, 6.0, 4.0],
-        "mean": [10.0, 10.6, 11.4, 12.1],
-        "sd": [0.6, 0.6, 0.6, 0.6],
-        "mse": 0.36,
-        "df": 16.0
+        "n": [5, 5, 6, 4],
+        "mean": [10, 10.6, 11.4, 12.1],
+        "sd": [0.59999999999999998, 0.59999999999999998, 0.59999999999999998, 0.59999999999999998],
+        "mse": 0.35999999999999999,
+        "df": 16
       },
       "assertions": [
         {
           "name": "holm_p",
-          "expected": [0.1790782948579836, 0.007026474368244311, 0.0005077734600436457, 0.1280595568850623, 0.007342298492359, 0.1790782948579836],
-          "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-9 }
+          "expected": [0.17907829485798363, 0.0070264743682443113, 0.00050777346004364466, 0.12805955688506235, 0.0073422984923589892, 0.17907829485798363],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-15,
+            "rel_tol": 1.0000000000000001e-09
+          }
         },
         {
           "name": "duncan_p",
-          "expected": [0.1334103457552309, 0.001898139963199097, 0.0001480130456178452, 0.04268651896189612, 0.002467285078554426, 0.08953914742914382],
-          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-6 }
+          "expected": [0.13341034575523081, 0.0018981399631990969, 0.00014801304561784523, 0.042686518961896014, 0.0024672850785544265, 0.089539147429143817],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999995e-07
+          }
         }
       ]
     },
@@ -144,13 +479,34 @@
       "kind": "tool",
       "source": "R 4.5.2 stats::cor.test(kx, ky, method = 'kendall', exact = FALSE)",
       "inputs": {
-        "x": [1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 8.0],
-        "y": [1.5, 2.0, 3.0, 2.0, 5.0, 4.5, 6.0, 6.0, 8.0, 7.5]
+        "x": [1, 2, 2, 3, 4, 5, 5, 6, 7, 8],
+        "y": [1.5, 2, 3, 2, 5, 4.5, 6, 6, 8, 7.5]
       },
       "assertions": [
-        { "name": "tau_b", "expected": 0.813953488372093, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "z", "expected": 3.18065011343014, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "p_value", "expected": 0.00146944986481837, "comparator": { "kind": "abs", "tol": 1e-10 } }
+        {
+          "name": "tau_b",
+          "expected": 0.81395348837209303,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "z",
+          "expected": 3.180650113430135,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.0014694498648183659,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        }
       ]
     },
     {
@@ -158,14 +514,39 @@
       "kind": "tool",
       "source": "R 4.5.2 stats::cor.test(kx2, ky2, method = 'kendall', exact = FALSE)",
       "inputs": {
-        "x": [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0],
-        "y": [12.0, 18.0, 35.0, 33.0, 55.0, 52.0, 71.0, 88.0]
+        "x": [10, 20, 30, 40, 50, 60, 70, 80],
+        "y": [12, 18, 35, 33, 55, 52, 71, 88]
       },
       "assertions": [
-        { "name": "tau_b", "expected": 0.857142857142857, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "z", "expected": 2.96922995583236, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "p_value", "expected": 0.00298547089126882, "comparator": { "kind": "abs", "tol": 1e-10 } }
+        {
+          "name": "tau_b",
+          "expected": 0.8571428571428571,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "z",
+          "expected": 2.9692299558323607,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.002985470891268817,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        }
       ]
     }
-  ]
+  ],
+  "versions": {
+    "R": "4.6.1",
+    "stats": "4.6.1"
+  }
 }

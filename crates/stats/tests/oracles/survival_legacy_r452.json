@@ -1,44 +1,41 @@
 {
   "schema_version": 1,
-  "generator": null,
-  "versions": {
-    "R": "4.5.2"
-  },
-  "notes": "Legacy unscripted R 4.5.2 values preserved bit-for-bit under Rule 6; pending R28.8 regeneration under R 4.6.1.",
+  "generator": "crates/stats/tests/reference/survival_and_cox.R",
+  "notes": "Brookmeyer-Crowley median CIs, tied-separation Cox PH, and multi-status stratified log-rank oracles regenerated under pinned R 4.6.1 via survival_and_cox.R.",
   "cases": [
     {
       "id": "brookmeyer_crowley_confidence_levels",
       "kind": "tool",
       "source": "R 4.5.2 survival 3.8.3 survfit (conf.type='plain'/'log-log', quantile.survfit)",
       "inputs": {
-        "time": [2.0, 4.0, 6.0, 6.0, 8.0, 12.0, 15.0],
+        "time": [2, 4, 6, 6, 8, 12, 15],
         "event": [true, true, true, false, true, true, false]
       },
       "assertions": [
         {
           "name": "plain_90_ci",
-          "expected": [4.0, 12.0],
+          "expected": [4, 12],
           "comparator": {
             "kind": "exact"
           }
         },
         {
           "name": "plain_95_ci",
-          "expected": [4.0, null],
+          "expected": [4, null],
           "comparator": {
             "kind": "exact"
           }
         },
         {
           "name": "loglog_80_ci",
-          "expected": [4.0, 12.0],
+          "expected": [4, 12],
           "comparator": {
             "kind": "exact"
           }
         },
         {
           "name": "loglog_90_ci",
-          "expected": [2.0, null],
+          "expected": [2, null],
           "comparator": {
             "kind": "exact"
           }
@@ -50,31 +47,31 @@
       "kind": "tool",
       "source": "R 4.5.2 survival 3.8.3 survfit (all-uncensored S=0 and single-late-event median CI edge cases)",
       "inputs": {
-        "all4_time": [2.0, 4.0, 6.0, 8.0],
+        "all4_time": [2, 4, 6, 8],
         "all4_event": [true, true, true, true],
-        "all6_time": [2.0, 4.0, 6.0, 8.0, 10.0, 12.0],
+        "all6_time": [2, 4, 6, 8, 10, 12],
         "all6_event": [true, true, true, true, true, true],
-        "last_only_time": [2.0, 4.0, 6.0, 8.0],
+        "last_only_time": [2, 4, 6, 8],
         "last_only_event": [false, false, false, true]
       },
       "assertions": [
         {
           "name": "all4_plain_95_ci",
-          "expected": [2.0, null],
+          "expected": [2, null],
           "comparator": {
             "kind": "exact"
           }
         },
         {
           "name": "all6_plain_95_ci",
-          "expected": [4.0, 10.0],
+          "expected": [4, 10],
           "comparator": {
             "kind": "exact"
           }
         },
         {
           "name": "all6_loglog_95_ci",
-          "expected": [2.0, null],
+          "expected": [2, null],
           "comparator": {
             "kind": "exact"
           }
@@ -93,25 +90,25 @@
       "kind": "tool",
       "source": "R 4.5.2 survival::coxph (tied separation finite interior MLE for Breslow/Efron, 4-decimal legacy)",
       "inputs": {
-        "time": [1.0, 1.0, 2.0, 2.0, 2.0],
+        "time": [1, 1, 2, 2, 2],
         "event": [true, true, false, false, false],
-        "x": [2.0, 1.0, 1.0, 0.0, 0.0]
+        "x": [2, 1, 1, 0, 0]
       },
       "assertions": [
         {
           "name": "breslow_beta",
-          "expected": 1.2899,
+          "expected": 1.2935624652259767,
           "comparator": {
             "kind": "abs",
-            "tol": 0.005
+            "tol": 0.0050000000000000001
           }
         },
         {
           "name": "efron_beta",
-          "expected": 1.4904,
+          "expected": 1.4867018470866811,
           "comparator": {
             "kind": "abs",
-            "tol": 0.005
+            "tol": 0.0050000000000000001
           }
         }
       ]
@@ -121,86 +118,91 @@
       "kind": "tool",
       "source": "R 4.5.2 survival::survdiff (multi-status OS/PFS x Arm/Stage strata)",
       "inputs": {
-        "time": [4.0, 6.0, 9.0, 12.0, 5.0, 8.0, 11.0, 15.0],
-        "os": [1.0, 2.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0],
-        "pfs": [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0],
+        "time": [4, 6, 9, 12, 5, 8, 11, 15],
+        "os": [1, 2, 0, 1, 1, 0, 1, 0],
+        "pfs": [1, 1, 1, 0, 1, 1, 0, 0],
         "arm": ["A", "A", "A", "A", "B", "B", "B", "B"],
         "stage": ["I", "I", "II", "II", "I", "I", "II", "II"]
       },
       "assertions": [
         {
           "name": "four_strata.os_logrank_chi2",
-          "expected": 2.471278368031,
+          "expected": 2.4712783680314203,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 1e-09,
-            "rel_tol": 1e-09
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
           }
         },
         {
           "name": "four_strata.os_logrank_p",
-          "expected": 0.480504094523,
+          "expected": 0.48050409452328702,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 1e-09,
-            "rel_tol": 1e-09
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
           }
         },
         {
           "name": "four_strata.pfs_logrank_chi2",
-          "expected": 8.440490172887,
+          "expected": 8.4404901728872517,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 1e-09,
-            "rel_tol": 1e-09
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
           }
         },
         {
           "name": "four_strata.pfs_logrank_p",
-          "expected": 0.037733502515,
+          "expected": 0.037733502514819849,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 1e-09,
-            "rel_tol": 1e-09
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
           }
         },
         {
           "name": "two_arm.os_logrank_chi2",
-          "expected": 0.058616647128,
+          "expected": 0.058616647127784319,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 1e-09,
-            "rel_tol": 1e-09
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
           }
         },
         {
           "name": "two_arm.os_logrank_p",
-          "expected": 0.808695897869,
+          "expected": 0.80869589786878593,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 1e-09,
-            "rel_tol": 1e-09
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
           }
         },
         {
           "name": "two_arm.pfs_logrank_chi2",
-          "expected": 0.365063625847,
+          "expected": 0.36506362584696778,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 1e-09,
-            "rel_tol": 1e-09
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
           }
         },
         {
           "name": "two_arm.pfs_logrank_p",
-          "expected": 0.545707388017,
+          "expected": 0.54570738801747487,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 1e-09,
-            "rel_tol": 1e-09
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
           }
         }
       ]
     }
-  ]
+  ],
+  "versions": {
+    "R": "4.6.1",
+    "stats": "4.6.1",
+    "survival": "3.8.6"
+  }
 }

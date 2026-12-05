@@ -1,10 +1,7 @@
 {
   "schema_version": 1,
-  "generator": null,
-  "versions": {
-    "R": "4.5.2"
-  },
-  "notes": "Legacy R 4.5.2 edge-matrix oracle values from crates/stats/tests/core_suite/d1_edge_matrix.rs preserved bit-for-bit under Rule 6; Tamhane T2 backed by Welch t-tests + Sidak (replacing scikit-posthocs); pending R28.8 regeneration under R 4.6.1.",
+  "generator": "crates/stats/tests/reference/edge_matrix_oracles.R",
+  "notes": "Edge-matrix tool oracles regenerated under pinned R 4.6.1 via edge_matrix_oracles.R; Baptista-Pike exact case preserved verbatim.",
   "cases": [
     {
       "id": "edge_01a_unbalanced_3way_type3_and_type1",
@@ -12,74 +9,86 @@
       "source": "R 4.5.2 stats::lm(y ~ A * B * C, contrasts=contr.sum), drop1, anova(fit)",
       "inputs": {},
       "assertions": [
-        { "name": "ss_residual", "expected": 13.241666666666694, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-11 } },
-        { "name": "df_residual", "expected": 22.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "ms_residual", "expected": 0.601893939393941, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-11 } },
-        { "name": "t3_df", "expected": [1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 2.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        {
+          "name": "ss_residual",
+          "expected": 13.241666666666692,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "df_residual",
+          "expected": 22,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ms_residual",
+          "expected": 0.60189393939394054,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "t3_df",
+          "expected": [1, 2, 1, 2, 1, 2, 2],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
         {
           "name": "t3_ss",
-          "expected": [
-            78.76906077348062,
-            687.0252652792315,
-            79.01012891344396,
-            0.948506762779536,
-            0.011786372007371,
-            10.412189280316207,
-            0.425652831066145
-          ],
-          "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 }
+          "expected": [78.769060773480604, 687.02526527923169, 79.010128913443978, 0.94850676277954271, 0.01178637200736965, 10.412189280316216, 0.42565283106614871],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
         },
         {
           "name": "t3_f",
-          "expected": [
-            130.86867239898578,
-            570.7195406976612,
-            131.26918837727604,
-            0.787935133334792,
-            0.019582141031756,
-            8.649521617380342,
-            0.353594548148087
-          ],
-          "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 }
+          "expected": [130.86867239898578, 570.7195406976615, 131.26918837727609, 0.78793513333479803, 0.019582141031753188, 8.6495216173803513, 0.35359454814809016],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
         },
         {
           "name": "t3_p",
-          "expected": [
-            9.901196911894687e-11,
-            1.105272485096524e-19,
-            9.618366602246354e-11,
-            0.4672017124165459,
-            0.889983641905989,
-            0.001692184602630792,
-            0.7060774577768505
-          ],
-          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-7 }
+          "expected": [9.9011969118947236e-11, 1.1052724850965235e-19, 9.6183666022463208e-11, 0.46720171241654312, 0.88998364190599721, 0.0016921846026307827, 0.70607745777684849],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999995e-08
+          }
         },
         {
           "name": "t1_ss",
-          "expected": [
-            56.16735294117642,
-            820.3678541632214,
-            114.56653697978626,
-            3.4139844035648568,
-            0.4556387330528294,
-            12.796901516759908,
-            0.42565283106615026
-          ],
-          "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 }
+          "expected": [56.167352941176418, 820.36785416322141, 114.56653697978631, 3.4139844035648634, 0.45563873305282376, 12.79690151675989, 0.42565283106614932],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
         },
         {
           "name": "t1_f",
-          "expected": [
-            93.31769148187895,
-            681.4887145975151,
-            190.34339687012937,
-            2.836034872690754,
-            0.7570083418876457,
-            10.630528635697337,
-            0.3535945481480919
-          ],
-          "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-8 }
+          "expected": [93.317691481878825, 681.48871459751433, 190.3433968701292, 2.8360348726907558, 0.75700834188763533, 10.630528635697308, 0.35359454814809066],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1e-08
+          }
         }
       ]
     },
@@ -89,13 +98,69 @@
       "source": "R 4.5.2 stats::lm(y ~ A + B + C, contrasts=contr.sum), drop1, and skewed 2x2x2 Type I vs Type III A SS",
       "inputs": {},
       "assertions": [
-        { "name": "add_sse", "expected": 30.333844151110423, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
-        { "name": "add_df", "expected": 29.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "add_a_ss", "expected": 78.62006946468551, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
-        { "name": "add_b_ss", "expected": 814.9005503125576, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
-        { "name": "add_c_ss", "expected": 114.5665369797863, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
-        { "name": "skewed_t1_a_ss", "expected": 536.3555844155845, "comparator": { "kind": "approx", "abs_tol": 1e-8, "rel_tol": 1e-8 } },
-        { "name": "skewed_t3_a_ss", "expected": 228.3720325203254, "comparator": { "kind": "approx", "abs_tol": 1e-8, "rel_tol": 1e-8 } }
+        {
+          "name": "add_sse",
+          "expected": 30.333844151110426,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "add_df",
+          "expected": 29,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "add_a_ss",
+          "expected": 78.6200694646855,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "add_b_ss",
+          "expected": 814.9005503125577,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "add_c_ss",
+          "expected": 114.56653697978628,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "skewed_t1_a_ss",
+          "expected": 536.35558441558476,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "skewed_t3_a_ss",
+          "expected": 228.37203252032535,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        }
       ]
     },
     {
@@ -104,13 +169,69 @@
       "source": "R 4.5.2 nlme::lme(y ~ A * B, random = ~ 1 | subj, method = 'REML') and Kenward-Roger / Satterthwaite df",
       "inputs": {},
       "assertions": [
-        { "name": "sigma2_random", "expected": 4.558845077276424, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-4 } },
-        { "name": "sigma2_error", "expected": 0.121430006359814, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-4 } },
-        { "name": "icc", "expected": 0.9740549581782026, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-4 } },
-        { "name": "reml_log_lik", "expected": -7.778436918077867, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-4 } },
-        { "name": "f_kr", "expected": [2987.98699120163, 1343.64636718348, 67.1232076516991], "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-6 } },
-        { "name": "nu_sat", "expected": [31.002456915365, 31.0058066858737, 31.0107993924324], "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-5 } },
-        { "name": "nu_kr", "expected": [31.002456915365, 31.005806951511, 31.0108003768314], "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-5 } }
+        {
+          "name": "sigma2_random",
+          "expected": 4.5588452145095353,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "sigma2_error",
+          "expected": 0.121430005539456,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "icc",
+          "expected": 0.97405494338895204,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "reml_log_lik",
+          "expected": -7.7784289677314646,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "f_kr",
+          "expected": [2987.9869985739379, 1343.6463704930368, 67.123207817031911],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "nu_sat",
+          "expected": [31.00245691533231, 31.005806685796347, 31.010799392288469],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "nu_kr",
+          "expected": [31.002456915332328, 31.005806951433712, 31.010800376687445],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        }
       ]
     },
     {
@@ -119,17 +240,105 @@
       "source": "R 4.5.2 4-stratum AI-REML (BothFactorsMatched) and nlme::lme sparse cluster REML",
       "inputs": {},
       "assertions": [
-        { "name": "s2_s", "expected": 4.46488494151292, "comparator": { "kind": "approx", "abs_tol": 1e-3, "rel_tol": 1e-3 } },
-        { "name": "s2_sr", "expected": 0.088333824264694, "comparator": { "kind": "approx", "abs_tol": 1e-3, "rel_tol": 1e-2 } },
-        { "name": "s2_sc", "expected": 0.008785904276616, "comparator": { "kind": "approx", "abs_tol": 1e-3, "rel_tol": 1e-1 } },
-        { "name": "s2_e", "expected": 0.047890562833143, "comparator": { "kind": "approx", "abs_tol": 1e-3, "rel_tol": 2e-2 } },
-        { "name": "icc", "expected": 0.9685437780736808, "comparator": { "kind": "approx", "abs_tol": 1e-3, "rel_tol": 1e-3 } },
-        { "name": "log_lik", "expected": -4.69244402725686, "comparator": { "kind": "approx", "abs_tol": 1e-3, "rel_tol": 1e-3 } },
-        { "name": "sparse_s2_u", "expected": 6.74421943340878, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-4 } },
-        { "name": "sparse_s2_e", "expected": 0.009375238795555, "comparator": { "kind": "approx", "abs_tol": 1e-5, "rel_tol": 1e-4 } },
-        { "name": "sparse_f_kr", "expected": 11555.3408364199, "comparator": { "kind": "approx", "abs_tol": 1e-1, "rel_tol": 1e-5 } },
-        { "name": "sparse_nu_sat", "expected": 12.0004275857303, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-5 } },
-        { "name": "sparse_nu_kr", "expected": 12.0004275857303, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-5 } }
+        {
+          "name": "s2_s",
+          "expected": 4.4648730707589062,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "s2_sr",
+          "expected": 0.088341715847577801,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.01
+          }
+        },
+        {
+          "name": "s2_sc",
+          "expected": 0.0088125568327116627,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.10000000000000001
+          }
+        },
+        {
+          "name": "s2_e",
+          "expected": 0.047887301285044627,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.02
+          }
+        },
+        {
+          "name": "icc",
+          "expected": 0.96853703698585292,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "log_lik",
+          "expected": -4.6924456594011374,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "sparse_s2_u",
+          "expected": 6.7442193014963685,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "sparse_s2_e",
+          "expected": 0.0093752388566442201,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "sparse_f_kr",
+          "expected": 11555.340761127629,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.10000000000000001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "sparse_nu_sat",
+          "expected": 12.000427585742425,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "sparse_nu_kr",
+          "expected": 12.000427585742424,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        }
       ]
     },
     {
@@ -138,51 +347,411 @@
       "source": "R 4.5.2 survival::coxph(Surv(time, status) ~ x1 + x2, ties='breslow'|'efron'|'exact') plus complement-symmetry & large-span cohorts",
       "inputs": {},
       "assertions": [
-        { "name": "bres_beta0", "expected": -2.5070246914113983, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "bres_se0", "expected": 1.0329584425257863, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "bres_hr0", "expected": 0.08151039740006977, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "bres_beta1", "expected": 3.3011495626910365, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "bres_se1", "expected": 0.8487038104458721, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "bres_hr1", "expected": 27.143824520283236, "comparator": { "kind": "approx", "abs_tol": 1e-5, "rel_tol": 1e-6 } },
-        { "name": "bres_ll0", "expected": -52.19287365231571, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "bres_ll", "expected": -38.14745707598395, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "bres_lr", "expected": 28.09083315266352, "comparator": { "kind": "approx", "abs_tol": 1e-5, "rel_tol": 1e-6 } },
-        { "name": "bres_wald", "expected": 18.789276166983612, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "bres_score", "expected": 25.1077156709353, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-5 } },
-        { "name": "bres_cindex", "expected": 0.921428571428571, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "efrn_beta0", "expected": -2.9942567889915983, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "efrn_se0", "expected": 1.070276579939171, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "efrn_hr0", "expected": 0.05007382868126528, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "efrn_beta1", "expected": 3.9132314991292834, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "efrn_se1", "expected": 0.89986601724541, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "efrn_hr1", "expected": 50.0604612111949, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-6 } },
-        { "name": "efrn_ll0", "expected": -50.74225666659706, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "efrn_ll", "expected": -32.89582079057897, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "efrn_lr", "expected": 35.69287175203617, "comparator": { "kind": "approx", "abs_tol": 1e-5, "rel_tol": 1e-6 } },
-        { "name": "efrn_wald", "expected": 23.208087627216862, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "efrn_score", "expected": 32.08268133184913, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-5 } },
-        { "name": "efrn_cindex", "expected": 0.921428571428571, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "exct_beta0", "expected": -4.075442513476269, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "exct_se0", "expected": 1.4948098192107415, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "exct_hr0", "expected": 0.016984697056429725, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "exct_beta1", "expected": 5.611755992824016, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "exct_se1", "expected": 1.4997243951169583, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "exct_hr1", "expected": 273.62429869482196, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-6 } },
-        { "name": "exct_ll0", "expected": -37.11375061333112, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "exct_ll", "expected": -17.79828975713591, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "exct_lr", "expected": 38.63092171239042, "comparator": { "kind": "approx", "abs_tol": 1e-5, "rel_tol": 1e-6 } },
-        { "name": "exct_wald", "expected": 15.276622686327087, "comparator": { "kind": "approx", "abs_tol": 1e-5, "rel_tol": 1e-6 } },
-        { "name": "exct_score", "expected": 29.79000374916248, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-5 } },
-        { "name": "exct_cindex", "expected": 0.921428571428571, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "comp_ll0", "expected": -11.079060882340364, "comparator": { "kind": "approx", "abs_tol": 1e-8, "rel_tol": 1e-8 } },
-        { "name": "comp_ll", "expected": -11.060268211617712, "comparator": { "kind": "approx", "abs_tol": 1e-8, "rel_tol": 1e-8 } },
-        { "name": "comp_beta", "expected": -0.1118859805337892, "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 } },
-        { "name": "comp_se", "expected": 0.5785356600110366, "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 } },
-        { "name": "comp_wald", "expected": 0.03740167721450797, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "comp_score", "expected": 0.03743912151474107, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "span120_beta", "expected": 0.2453787911795917, "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 } },
-        { "name": "span120_se", "expected": 0.3940861006096122, "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 } },
-        { "name": "span120_ll", "expected": -9.9529964492027, "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 } }
+        {
+          "name": "bres_beta0",
+          "expected": -2.5070246914113978,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "bres_se0",
+          "expected": 1.0329584425257881,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "bres_hr0",
+          "expected": 0.081510397400069809,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "bres_beta1",
+          "expected": 3.3011495626910365,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "bres_se1",
+          "expected": 0.84870381044587384,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "bres_hr1",
+          "expected": 27.143824520283236,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "bres_ll0",
+          "expected": -52.192873652315711,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "bres_ll",
+          "expected": -38.147457075983951,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "bres_lr",
+          "expected": 28.090833152663521,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "bres_wald",
+          "expected": 18.789276166983541,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "bres_score",
+          "expected": 25.107715670935292,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "bres_cindex",
+          "expected": 0.92142857142857149,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "efrn_beta0",
+          "expected": -2.9942567889915992,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "efrn_se0",
+          "expected": 1.0702765799391694,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "efrn_hr0",
+          "expected": 0.050073828681265233,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "efrn_beta1",
+          "expected": 3.9132314991292838,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "efrn_se1",
+          "expected": 0.8998660172454086,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "efrn_hr1",
+          "expected": 50.060461211194919,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "efrn_ll0",
+          "expected": -50.742256666597058,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "efrn_ll",
+          "expected": -32.895820790578966,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "efrn_lr",
+          "expected": 35.692871752036183,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "efrn_wald",
+          "expected": 23.208087627216905,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "efrn_score",
+          "expected": 32.082681331849116,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "efrn_cindex",
+          "expected": 0.92142857142857149,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "exct_beta0",
+          "expected": -4.0754425134762711,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exct_se0",
+          "expected": 1.4948098192107195,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exct_hr0",
+          "expected": 0.016984697056429694,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exct_beta1",
+          "expected": 5.6117559928240182,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exct_se1",
+          "expected": 1.499724395116929,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exct_hr1",
+          "expected": 273.62429869482241,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exct_ll0",
+          "expected": -37.113750613331121,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "exct_ll",
+          "expected": -17.798289757135919,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "exct_lr",
+          "expected": 38.630921712390403,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exct_wald",
+          "expected": 15.276622686327652,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exct_score",
+          "expected": 29.790003749162416,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "exct_cindex",
+          "expected": 0.92142857142857149,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "comp_ll0",
+          "expected": -11.079060882340364,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "comp_ll",
+          "expected": -11.060268211617712,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "comp_beta",
+          "expected": -0.11188598053378919,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "comp_se",
+          "expected": 0.57853566001103662,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "comp_wald",
+          "expected": 0.037401677214507968,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "comp_score",
+          "expected": 0.037439121514741151,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "span120_beta",
+          "expected": 0.24537879117959091,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "span120_se",
+          "expected": 0.39408610060972787,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "span120_ll",
+          "expected": -9.9529964492027005,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        }
       ]
     },
     {
@@ -191,17 +760,101 @@
       "source": "R 4.5.2 stats::glm(y_bin ~ x1 + x2, family=binomial) and auxiliary lm() VIFs",
       "inputs": {},
       "assertions": [
-        { "name": "logit_b0", "expected": -0.78342386783524, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "logit_b1", "expected": 1.02408186227001, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "logit_b2", "expected": -1.02052852332789, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "logit_dev_null", "expected": 16.300638383796613, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "logit_dev_res", "expected": 10.48987199229069, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "logit_aic", "expected": 16.48987199229069, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "logit_vif", "expected": 5.520283445094411, "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 } },
-        { "name": "near_collinear_bz1", "expected": 14.647752108302235, "comparator": { "kind": "lre", "min_digits": 8.0 } },
-        { "name": "vif_z1", "expected": 1582136.5474458325, "comparator": { "kind": "lre", "min_digits": 7.0 } },
-        { "name": "vif_z2", "expected": 100877.87635129024, "comparator": { "kind": "lre", "min_digits": 7.0 } },
-        { "name": "vif_z3", "expected": 920481.3269836204, "comparator": { "kind": "lre", "min_digits": 7.0 } }
+        {
+          "name": "logit_b0",
+          "expected": -0.78342386783540574,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "logit_b1",
+          "expected": 1.024081862270132,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "logit_b2",
+          "expected": -1.0205285233279351,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "logit_dev_null",
+          "expected": 16.300638383796617,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "logit_dev_res",
+          "expected": 10.489871992290688,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "logit_aic",
+          "expected": 16.489871992290688,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "logit_vif",
+          "expected": 5.5202834450944112,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "near_collinear_bz1",
+          "expected": 14.647752108302068,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 8
+          }
+        },
+        {
+          "name": "vif_z1",
+          "expected": 1582136.5474458325,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 7
+          }
+        },
+        {
+          "name": "vif_z2",
+          "expected": 100877.87635129024,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 7
+          }
+        },
+        {
+          "name": "vif_z3",
+          "expected": 920481.32698362041,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 7
+          }
+        }
       ]
     },
     {
@@ -210,19 +863,122 @@
       "source": "R 4.5.2 stats::glm(..., family=poisson) baseline, log-exposure, and overdispersed fixtures",
       "inputs": {},
       "assertions": [
-        { "name": "b0", "expected": 1.199847125704637, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "b_dose", "expected": 0.488073784267687, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "b_grp", "expected": 0.463801847786576, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "dev_null", "expected": 94.0980974836813, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "dev_res", "expected": 1.688535471289937, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "aic", "expected": 51.18435773796967, "comparator": { "kind": "approx", "abs_tol": 1e-5, "rel_tol": 1e-6 } },
-        { "name": "dispersion", "expected": 0.235448816672422, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "exp_b_dose", "expected": 0.4668385214973924, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "exp_b_logexp", "expected": 0.15668057651419523, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "exp_aic", "expected": 52.92186559652247, "comparator": { "kind": "approx", "abs_tol": 1e-5, "rel_tol": 1e-6 } },
-        { "name": "od_dev_res", "expected": 142.00201985175153, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-5 } },
-        { "name": "od_dispersion", "expected": 20.979590398940587, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-5 } },
-        { "name": "sheet_exp_b_dose", "expected": 0.4668385214973924, "comparator": { "kind": "abs", "tol": 1e-5 } }
+        {
+          "name": "b0",
+          "expected": 1.1998471257046373,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "b_dose",
+          "expected": 0.48807378426768666,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "b_grp",
+          "expected": 0.46380184778657602,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "dev_null",
+          "expected": 94.0980974836813,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "dev_res",
+          "expected": 1.6885354712899439,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "aic",
+          "expected": 51.184357737969677,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "dispersion",
+          "expected": 0.23544881667242198,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exp_b_dose",
+          "expected": 0.46683852149739274,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exp_b_logexp",
+          "expected": 0.15668057651419512,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "exp_aic",
+          "expected": 52.921865596522466,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "od_dev_res",
+          "expected": 142.00201985175153,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "od_dispersion",
+          "expected": 20.979590400547579,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "sheet_exp_b_dose",
+          "expected": 0.46683852149739274,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        }
       ]
     },
     {
@@ -233,34 +989,57 @@
       "assertions": [
         {
           "name": "pca_cor_eig",
-          "expected": [3.8234756792878084, 0.11435777044511795, 0.04071341974053977, 0.021453130526533856],
-          "comparator": { "kind": "approx", "abs_tol": 1e-8, "rel_tol": 1e-8 }
+          "expected": [3.8234756792878066, 0.114357770445118, 0.040713419740539769, 0.02145313052653389],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
         },
         {
           "name": "pca_cor_pc1_abs",
-          "expected": [0.5036254933902228, 0.49275948699753946, 0.5040211128820269, 0.499511929938154],
-          "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 }
+          "expected": [0.50362549339022278, 0.49275948699753946, 0.50402111288202678, 0.49951192993815391],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-08
+          }
         },
         {
           "name": "pca_cov_eig",
-          "expected": [3.2886976959204457, 0.09592964365187708, 0.03217771393188304, 0.0198616131624611],
-          "comparator": { "kind": "approx", "abs_tol": 1e-8, "rel_tol": 1e-8 }
+          "expected": [3.2886976959204466, 0.095929643651877103, 0.032177713931883074, 0.019861613162461121],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
         },
-        { "name": "horn_eig0", "expected": 3.9510788609997256, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-4 } },
-        { "name": "horn_eig1", "expected": 1.967558523118268, "comparator": { "kind": "approx", "abs_tol": 1e-4, "rel_tol": 1e-4 } },
+        {
+          "name": "horn_eig0",
+          "expected": 3.9510787676619383,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "horn_eig1",
+          "expected": 1.9675586376087018,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
         {
           "name": "ward_d2_heights",
-          "expected": [
-            0.22360679774997835,
-            0.22360679774997835,
-            0.223606797749979,
-            0.2886751345948129,
-            0.3696845502136467,
-            0.45092497528228853,
-            17.147691778584466,
-            22.43521537424789
-          ],
-          "comparator": { "kind": "approx", "abs_tol": 1e-8, "rel_tol": 1e-8 }
+          "expected": [0.22360679774997835, 0.22360679774997835, 0.22360679774997899, 0.28867513459481292, 0.36968455021364671, 0.45092497528228853, 17.147691778584466, 22.435215374247889],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
         }
       ]
     },
@@ -270,71 +1049,131 @@
       "source": "R 4.5.2 stats::oneway.test(var.equal=FALSE), exact Studentized range/SMM integrals, and Welch t-tests + Sidak for Tamhane T2",
       "inputs": {},
       "assertions": [
-        { "name": "welch_w", "expected": 996.6040503746713, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "welch_df1", "expected": 3.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "welch_df2", "expected": 7.9618080558645, "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 } },
-        { "name": "welch_p", "expected": 1.367115649907929e-10, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 1e-5 } },
-        { "name": "bf_f_star", "expected": 744.510468909772, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-7 } },
-        { "name": "bf_df2", "expected": 13.041286760889, "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 } },
-        { "name": "bf_p", "expected": 7.958126429552e-15, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 1e-6 } },
-        { "name": "gh_diff", "expected": [-5.70, -11.30, -22.45, -5.60, -16.75, -11.15], "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
+        {
+          "name": "welch_w",
+          "expected": 996.60405037467149,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "welch_df1",
+          "expected": 3,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "welch_df2",
+          "expected": 7.9618080558644984,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "welch_p",
+          "expected": 1.3671156499079392e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "bf_f_star",
+          "expected": 744.5104689097725,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "bf_df2",
+          "expected": 13.041286760889296,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-08
+          }
+        },
+        {
+          "name": "bf_p",
+          "expected": 7.9581264295523321e-15,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "gh_diff",
+          "expected": [-5.6999999999999993, -11.300000000000001, -22.450000000000003, -5.6000000000000014, -16.750000000000004, -11.150000000000002],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
         {
           "name": "gh_se",
-          "expected": [0.708284312029, 1.227075501228, 0.71705415881, 1.039574088612, 0.298607881119, 1.045568881382],
-          "comparator": { "kind": "approx", "abs_tol": 1e-8, "rel_tol": 1e-8 }
+          "expected": [0.70828431202919295, 1.2270755012281382, 0.71705415880996537, 1.0395740886123925, 0.29860788111948194, 1.0455688813819424],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
         },
         {
           "name": "gh_df",
-          "expected": [2.343895760585, 7.860349469621, 2.461917940712, 6.448222548068, 102.996881151063, 6.597872099383],
-          "comparator": { "kind": "approx", "abs_tol": 1e-8, "rel_tol": 1e-8 }
+          "expected": [2.3438957605847213, 7.8603494696214842, 2.4619179407124632, 6.4482225480677915, 102.99688115106322, 6.5978720993830597],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
         },
         {
           "name": "gh_q",
-          "expected": [
-            11.38104740059216,
-            13.02333330801831,
-            44.27712228454607,
-            7.61811590172578,
-            79.32837218571667,
-            15.08124570545675
-          ],
-          "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 }
+          "expected": [11.381047368439237, 13.02333331471578, 44.277122007028446, 7.6181159534865754, 79.328372315367787, 15.081245723015973],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-08
+          }
         },
         {
           "name": "gh_p",
-          "expected": [
-            0.02494885266696142,
-            8.107326400088916e-5,
-            0.0008042602415458355,
-            0.005506947540820726,
-            2.778178660583967e-78,
-            9.209989747804312e-5
-          ],
-          "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-6 }
+          "expected": [0.024948852666961324, 8.1073264000831844e-05, 0.00080426024154581287, 0.005506947540820646, 7.0708793860781017e-80, 9.2099897478003075e-05],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 9.9999999999999995e-07
+          }
         },
         {
           "name": "t3_p",
-          "expected": [
-            0.03053191512786472,
-            9.69320430002034e-5,
-            0.0009883323017295944,
-            0.006820958622630774,
-            2.75594552649893e-80,
-            0.0001121145897378736
-          ],
-          "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-6 }
+          "expected": [0.030531915127876934, 9.6932043000128116e-05, 0.00098833230172849004, 0.0068209586226329654, 6.3641891239125906e-78, 0.00011211458973781654],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 9.9999999999999995e-07
+          }
         },
         {
           "name": "t2_p",
-          "expected": [
-            0.05453943465007033,
-            0.0001053791712176798,
-            0.001735716262799942,
-            0.007994441986404217,
-            3.046233487981483e-78,
-            0.0001269364942647559
-          ],
-          "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 1e-6 }
+          "expected": [0.05453943465007012, 0.00010537917121768014, 0.0017357162627999305, 0.0079944419864042097, 3.0462334879826138e-78, 0.00012693649426475593],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 9.9999999999999995e-07
+          }
         }
       ]
     },
@@ -344,12 +1183,60 @@
       "source": "R 4.5.2 stats::kruskal.test and stats::friedman.test on dense tie matrices plus exact KW permutation p",
       "inputs": {},
       "assertions": [
-        { "name": "kw_h", "expected": 10.080555555555566, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
-        { "name": "kw_asymp_p", "expected": 0.01789364980525992, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-8 } },
-        { "name": "kw_exact_p", "expected": 0.010266994787118626, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "fr_q", "expected": 13.568181818181818, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
-        { "name": "fr_p", "expected": 0.003555940280396475, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-8 } },
-        { "name": "fr_w", "expected": 0.753787878787879, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } }
+        {
+          "name": "kw_h",
+          "expected": 10.080555555555549,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "kw_asymp_p",
+          "expected": 0.017893649805260075,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "kw_exact_p",
+          "expected": 0.010266994787118617,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "fr_q",
+          "expected": 13.568181818181818,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "fr_p",
+          "expected": 0.0035559402803964752,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "fr_w",
+          "expected": 0.75378787878787878,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        }
       ]
     },
     {
@@ -358,9 +1245,31 @@
       "source": "Baptista & Pike (1977) exact conditional noncentral hypergeometric 95% OR CI for [[1e6, 3e6], [2e6, 12e6]]",
       "inputs": {},
       "assertions": [
-        { "name": "lo", "expected": 1.9945798, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "hi", "expected": 2.0054358, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } }
+        {
+          "name": "lo",
+          "expected": 1.9945797999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "hi",
+          "expected": 2.0054357999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        }
       ]
     }
-  ]
+  ],
+  "versions": {
+    "nlme": "3.1.169",
+    "R": "4.6.1",
+    "stats": "4.6.1",
+    "survival": "3.8.6"
+  }
 }

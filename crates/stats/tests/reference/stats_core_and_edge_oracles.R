@@ -1,316 +1,421 @@
-# Independent R reference oracle generator for CurveBook `crates/stats`:
-#   1. `summary_mode_matrix_oracles.rs` (Welch t, OneSampleT, Zar ANOVA)
-#   2. `power_oracle.rs` (regression F-power identity)
-#   3. `manova_cif_cmh_scheffe_oracles.rs` (Scheffé 2x3 PreselectedPairs, Gray rho=1)
-#   4. `d1_reference_oracles.rs` (`issue_78_*`, `issue_76_*`, 1-sample Wilcoxon)
-#   5. `lognormal_anova_kmeans_oracles.rs` (RM 2-way diagonal Satterthwaite SE/df)
-#   6. `d1_edge_matrix.rs` (Cox `survival::cox.zph` Schoenfeld, Brown-Forsythe F*)
-#   7. `d1_reference_oracles.rs` (NB2 `MASS::glm.nb` DFBETAs)
+# Independent D1 oracle generator for core stats suites (R 4.6.1).
+# Uses ONLY Base R (`base`, `stats`) + bundled `MASS`, `cluster`, `survival`.
+# Zero external CRAN dependencies (no `cmprsk`, no `boot`, no `car`).
 #
-# Run with: Rscript crates/stats/tests/reference/stats_core_and_edge_oracles.R
+# Updates:
+#   - crates/stats/tests/oracles/reference_nb2_dfbetas_r461.json
+#   - crates/stats/tests/oracles/descriptive_and_outliers_legacy_r452.json (tool cases only; published/exact preserved)
+#   - crates/stats/tests/oracles/frequency_distribution_legacy_r452.json
+#   - crates/stats/tests/oracles/summary_mode_matrix_legacy_r452.json
+#   - crates/stats/tests/oracles/two_group_legacy_r452.json (tool cases only; exact preserved)
+#   - crates/stats/tests/oracles/power_legacy_r452.json
+#   - crates/stats/tests/oracles/core_gaps_legacy_r452.json (tool cases only; regression/published/exact preserved)
+#   - crates/stats/tests/oracles/contingency_legacy_r452.json (tool cases only; exact/published preserved)
+#
+# Run: Rscript crates/stats/tests/reference/stats_core_and_edge_oracles.R
 
-options(digits = 16)
-suppressPackageStartupMessages(library(survival))
+options(digits = 15)
+suppressPackageStartupMessages({
+  library(MASS)
+  library(cluster)
+  library(survival)
+})
+source("crates/testkit/reference/oracle_io.R")
 
-cat("=== 1. summary_mode_matrix_oracles.rs ===\n")
-t_w <- -4.0 / sqrt(2.8)
-df_w <- (2.8^2) / (0.16 / 9 + 5.76 / 14)
-cat(sprintf("Welch: t=%.15f df=%.15f p=%.15e\n", t_w, df_w, 2 * pt(-abs(t_w), df_w)))
-cat(sprintf("OneSampleT(3.2, df=15): p=%.15e\n", 2 * pt(-3.2, 15)))
-cat(sprintf("Zar ANOVA F(31.25, 2, 12): p=%.15e\n", pf(31.25, 2, 12, lower.tail = FALSE)))
+GEN_REL <- "crates/stats/tests/reference/stats_core_and_edge_oracles.R"
 
-cat("\n=== 2. power_oracle.rs ===\n")
-cat(sprintf("Reg F-power(f2=0.15, n=55): %.15f\n", pf(qf(0.95, 1, 53), 1, 53, ncp = 55 * 0.15, lower.tail = FALSE)))
-
-cat("\n=== 3. manova_cif_cmh_scheffe_oracles.rs ===\n")
-# 2x3 cell means in Scheffé PreselectedPairs (df1 = 5, df2 = 18)
-v2x3 <- list(
-  c(10.0, 10.6, 9.8, 10.4), c(12.0, 12.8, 11.7, 12.3), c(15.1, 15.9, 14.8, 15.4),
-  c(11.0, 11.5, 10.7, 11.2), c(13.4, 14.0, 13.1, 13.7), c(17.2, 18.0, 16.9, 17.5)
-)
-df_sch <- data.frame(
-  y = unlist(v2x3),
-  cell = factor(rep(1:6, each = 4))
-)
-aov_sch <- summary(aov(y ~ cell, data = df_sch))[[1]]
-ms_sch <- aov_sch["Residuals", "Mean Sq"]
-t_sch <- (mean(v2x3[[1]]) - mean(v2x3[[2]])) / sqrt(2 * ms_sch / 4)
-cat(sprintf("Scheffe 2x3 (0 vs 1): ms_res=%.15f t=%.15f p_df5=%.15e\n",
-            ms_sch, t_sch, pf(t_sch^2 / 5, 5, 18, lower.tail = FALSE)))
-# No-competing-risks 3-arm survdiff(rho=0) and survdiff(rho=1)
-t_cr <- c(1, 2, 3, 4, 5, 6,  2, 4, 5, 7, 8, 9,  1, 3, 6, 8, 10, 12)
-e_cr <- c(1, 1, 0, 1, 1, 0,  1, 0, 1, 1, 0, 1,  1, 1, 1, 0, 1, 0)
-g_cr <- factor(rep(1:3, each = 6))
-sd0 <- survdiff(Surv(t_cr, e_cr) ~ g_cr, rho = 0)
-sd1 <- survdiff(Surv(t_cr, e_cr) ~ g_cr, rho = 1)
-cat(sprintf("survdiff no-CR rho=0: chi2=%.12f p=%.15e\n", sd0$chisq, pchisq(sd0$chisq, 2, lower.tail = FALSE)))
-cat(sprintf("survdiff no-CR rho=1: chi2=%.12f p=%.15e\n", sd1$chisq, pchisq(sd1$chisq, 2, lower.tail = FALSE)))
-
-# Gray (1988) §2 K-sample test on 2-arm competing-risks fixture (rho=0 and rho=1).
-# Note: `gray_test_r` evaluates Gray (1988) directly when the optional CRAN package
-# `cmprsk` is not installed; if `cmprsk` is installed, cross-checks `cmprsk::cuminc`.
-gray_test_r <- function(arms, cause = 1, rho = 0) {
-  k <- length(arms)
-  ev_times <- sort(unique(unlist(lapply(arms, function(df) df$t[df$s != 0]))))
-  m <- length(ev_times)
-  Y <- D1 <- D2 <- Sprev <- F1prev <- F1cur <- F2prev <- matrix(0, k, m)
-  for (g in seq_len(k)) {
-    tt <- arms[[g]]$t; ss <- arms[[g]]$s
-    s_v <- 1; f1_v <- 0; f2_v <- 0
-    for (j in seq_len(m)) {
-      tj <- ev_times[j]
-      at_r <- sum(tt >= tj)
-      d1 <- sum(tt == tj & ss == cause)
-      d2 <- sum(tt == tj & ss != 0 & ss != cause)
-      Y[g, j] <- at_r; D1[g, j] <- d1; D2[g, j] <- d2
-      Sprev[g, j] <- s_v; F1prev[g, j] <- f1_v; F2prev[g, j] <- f2_v
-      if (at_r > 0) {
-        f1_v <- min(1, max(0, f1_v + s_v * d1 / at_r))
-        f2_v <- min(1, max(0, f2_v + s_v * d2 / at_r))
-        s_v <- min(1, max(0, s_v * (1 - (d1 + d2) / at_r)))
-      }
-      F1cur[g, j] <- f1_v
-    }
-  }
-  R <- matrix(0, k, m); Rpool <- D1pool <- F1pool_prev <- numeric(m)
-  sp <- 1; fp <- 0
-  for (j in seq_len(m)) {
-    yp <- sum(Y[, j]); d1p <- sum(D1[, j]); d2p <- sum(D2[, j])
-    for (g in seq_len(k)) if (Y[g, j] > 0 && Sprev[g, j] > 0) R[g, j] <- Y[g, j] * (1 - F1prev[g, j]) / Sprev[g, j]
-    Rpool[j] <- sum(R[, j]); D1pool[j] <- d1p; F1pool_prev[j] <- fp
-    if (yp > 0) { fp <- fp + sp * d1p / yp; sp <- sp * (1 - (d1p + d2p) / yp) }
-  }
-  w <- pmax(0, 1 - F1pool_prev)^rho
-  dlam <- ifelse(Rpool > 0, D1pool / Rpool, 0)
-  score <- sapply(seq_len(k), function(g) sum(w * (D1[g, ] - R[g, ] * dlam)))
-  covm <- matrix(0, k, k)
-  for (l in seq_len(k)) {
-    dm <- matrix(0, k, m); run <- numeric(k)
-    for (j in rev(seq_len(m))) {
-      dm[, j] <- run
-      if (Rpool[j] > 0 && D1pool[j] > 0 && (1 - F1pool_prev[j]) > 0) {
-        fu <- w[j] * R[l, j] * dlam[j] / (1 - F1pool_prev[j])
-        for (i in seq_len(k)) run[i] <- run[i] + fu * ((i == l) - R[i, j] / Rpool[j])
-      }
-    }
-    for (j in seq_len(m)) {
-      if (Y[l, j] <= 0) next
-      a <- b <- numeric(k)
-      for (i in seq_len(k)) {
-        dir <- if (Rpool[j] > 0) w[j] * ((i == l) - R[i, j] / Rpool[j]) else 0
-        a[i] <- dir - (F2prev[l, j] / Y[l, j]) * dm[i, j]
-        b[i] <- -((1 - F1cur[l, j]) / Y[l, j]) * dm[i, j]
-      }
-      v1 <- if (Rpool[j] > 1 && D1pool[j] > 0) R[l, j] * dlam[j] * (Rpool[j] - D1pool[j]) / (Rpool[j] - 1) else if (Rpool[j] > 0 && D1pool[j] > 0) R[l, j] * dlam[j] else 0
-      v2 <- if (Y[l, j] > 1 && D2[l, j] > 0) D2[l, j] * (Y[l, j] - D2[l, j]) / (Y[l, j] - 1) else D2[l, j]
-      covm <- covm + v1 * tcrossprod(a) + v2 * tcrossprod(b)
-    }
-  }
-  chi2 <- score[1]^2 / covm[1, 1]
-  c(chi2 = chi2, p = pchisq(chi2, df = 1, lower.tail = FALSE))
-}
-cr_arms <- list(
-  data.frame(t = c(1, 2, 2, 3, 4, 5, 6, 8), s = c(1, 1, 2, 0, 1, 2, 1, 0)),
-  data.frame(t = c(2, 3, 4, 5, 5, 7, 9, 10), s = c(2, 2, 1, 0, 2, 1, 2, 0))
-)
-g_p0 <- gray_test_r(cr_arms, cause = 1, rho = 0)
-g_p1 <- gray_test_r(cr_arms, cause = 1, rho = 1)
-g_c0 <- gray_test_r(cr_arms, cause = 2, rho = 0)
-cat(sprintf("Gray primary rho=0:   chi2=%.12f p=%.15e\n", g_p0["chi2"], g_p0["p"]))
-cat(sprintf("Gray primary rho=1:   chi2=%.12f p=%.15e\n", g_p1["chi2"], g_p1["p"]))
-cat(sprintf("Gray competing rho=0: chi2=%.12f p=%.15e\n", g_c0["chi2"], g_c0["p"]))
-if (requireNamespace("cmprsk", quietly = TRUE)) {
-  cr_t <- c(cr_arms[[1]]$t, cr_arms[[2]]$t)
-  cr_s <- c(cr_arms[[1]]$s, cr_arms[[2]]$s)
-  cr_g <- c(rep(1L, nrow(cr_arms[[1]])), rep(2L, nrow(cr_arms[[2]])))
-  for (rho_v in c(0, 1)) {
-    ci_cm <- cmprsk::cuminc(cr_t, cr_s, cr_g, rho = rho_v)
-    cat(sprintf("cmprsk::cuminc(rho=%d) cause1 chi2=%.12f p=%.15e\n",
-                rho_v, ci_cm$Tests[1, "stat"], ci_cm$Tests[1, "pv"]))
-  }
-}
-
-cat("\n=== 4. d1_reference_oracles.rs (issue_78, issue_76, 1-sample Wilcoxon) ===\n")
-x_norm <- c(10.2, 9.8, 10.5, 11.1, 9.4, 10.0, 10.7, 9.9, 10.3, 10.1, 9.6, 10.8)
-w1_exact <- wilcox.test(x_norm, mu = 9.75, exact = TRUE)
-w1_asymp <- wilcox.test(x_norm, mu = 9.75, exact = FALSE, correct = TRUE)
-cat(sprintf("1-sample Wilcoxon: V=%.1f exact_p=%.15f asymp_cc_p=%.15f\n",
-            w1_exact$statistic, w1_exact$p.value, w1_asymp$p.value))
-
-# issue_78_one_way
-g78 <- list(
-  TrtA = c(14.2, 15.1, 13.8, 14.9, 15.5),
-  Ctrl = c(10.1, 10.8, 9.7, 10.4, 11.0),
-  TrtB = c(11.9, 12.6, 11.4, 12.2, 12.9),
-  TrtC = c(10.6, 11.1, 10.2, 10.9, 11.3)
-)
-fit78 <- aov(unlist(g78) ~ factor(rep(names(g78), each = 5)))
-mse78 <- summary(fit78)[[1]]["Residuals", "Mean Sq"]
-se78 <- sqrt(mse78 * 2 / 5)
-m78 <- sapply(g78, mean)
-raw78 <- sapply(c("TrtA", "TrtB", "TrtC"), function(k) 2 * pt(-abs(m78[k] - m78["Ctrl"]) / se78, 16))
-sidak_p <- function(p, m) -expm1(m * log1p(-p))
-
-cat(sprintf("issue_78 ow: se=%.15f raw_p=%s\n", se78, paste(sprintf("%.15e", raw78), collapse = ", ")))
-cat(sprintf("issue_78 bonf_p=%s\n", paste(sprintf("%.15e", p.adjust(raw78, "bonferroni")), collapse = ", ")))
-cat(sprintf("issue_78 sidak_p=%s\n", paste(sprintf("%.15e", sidak_p(raw78, 3)), collapse = ", ")))
-cat(sprintf("issue_78 holm_sidak_p=%s\n", paste(sprintf("%.15e", c(sidak_p(raw78[1], 3), sidak_p(raw78[2], 2), raw78[3])), collapse = ", ")))
-cat(sprintf("issue_78 qt(bonf/sidak/lsd,16)=%.15f, %.15f, %.15f\n",
-            qt(1 - 0.05 / 6, 16), qt(1 - (1 - 0.95^(1/3)) / 2, 16), qt(0.975, 16)))
-
-# issue_78 nonparametric KW Dunn & Friedman Dunn
-kw78 <- list(
-  G0 = c(5, 7, 7, 9, 11),
-  G1 = c(1, 2, 3, 4, 5),
-  Ctrl = c(10, 12, 12, 14, 15),
-  G3 = c(18, 20, 22, 24, 26)
-)
-r78 <- rank(unlist(kw78))
-mr78 <- tapply(r78, rep(1:4, each = 5), mean)
-tie_f78 <- 20 * 21 / 12 - sum(table(unlist(kw78))^3 - table(unlist(kw78))) / (12 * 19)
-se_kw78 <- sqrt(tie_f78 * 0.4)
-p_kw78 <- sapply(c(1, 2, 4), function(i) 2 * pnorm(-abs(mr78[i] - mr78[3]) / se_kw78))
-cat("issue_78 KW Dunn raw_p:", sprintf("%.15e", p_kw78), "\n")
-cat("issue_78 KW Dunn bonf3:", sprintf("%.15e", pmin(1, 3 * p_kw78)), "\n")
-se_fr78 <- sqrt(4 * 5 / (6 * 5))
-p_fr78 <- sapply(c(1, 1, 2), function(d) min(1, 3 * 2 * pnorm(-d / se_fr78)))
-cat("issue_78 Friedman Dunn bonf3:", sprintf("%.15e", p_fr78), "\n")
-
-# issue_78 Welch Tamhane T2 m=3
-w78 <- list(
-  Ctrl = c(10.0, 10.5, 9.8, 10.2, 10.0),
-  Trt1 = c(12.0, 14.5, 11.2, 13.8, 15.0),
-  Trt2 = c(16.0, 19.5, 14.0, 18.2, 17.3),
-  Trt3 = c(10.4, 11.1, 10.2, 10.9, 10.6)
-)
-p_w78 <- sapply(2:4, function(i) t.test(w78[[i]], w78[[1]], var.equal = FALSE)$p.value)
-cat("issue_78 Welch T2 (m=3 Sidak):", sprintf("%.15e", sidak_p(p_w78, 3)), "\n")
-
-# issue_76_one_way selected pairs (G1,G2), (G2,G4), (G1,G4)
-g76 <- list(
-  G1 = c(10.0, 11.0, 9.5, 10.5),
-  G2 = c(14.0, 13.5, 14.5, 14.0),
-  G3 = c(12.0, 12.2, 11.8, 12.0),
-  G4 = c(18.0, 19.0, 17.5, 18.5)
-)
-fit76 <- aov(unlist(g76) ~ factor(rep(names(g76), each = 4)))
-mse76 <- summary(fit76)[[1]]["Residuals", "Mean Sq"]
-se76 <- sqrt(mse76 * 0.5)
-m76 <- sapply(g76, mean)
-raw76 <- c(
-  2 * pt(-abs(m76["G1"] - m76["G2"]) / se76, 12),
-  2 * pt(-abs(m76["G2"] - m76["G4"]) / se76, 12),
-  2 * pt(-abs(m76["G1"] - m76["G4"]) / se76, 12)
-)
-cat(sprintf("issue_76 ow: se=%.15f raw_p=%s\n", se76, paste(sprintf("%.15e", raw76), collapse = ", ")))
-cat(sprintf("issue_76 sidak_p=%s\n", paste(sprintf("%.15e", sidak_p(raw76, 3)), collapse = ", ")))
-cat(sprintf("issue_76 holm_sidak_p=%s\n", paste(sprintf("%.15e", c(raw76[1], sidak_p(raw76[2], 2), sidak_p(raw76[3], 3))), collapse = ", ")))
-cat(sprintf("issue_76 qt(bonf/sidak/lsd,12)=%.15f, %.15f, %.15f\n",
-            qt(1 - 0.05 / 6, 12), qt(1 - (1 - 0.95^(1/3)) / 2, 12), qt(0.975, 12)))
-# RM GG paired t.test(G1, G2, paired=TRUE)
-p_rm_gg76 <- t.test(g76$G1, g76$G2, paired = TRUE)$p.value
-cat(sprintf("issue_76 RM GG Sidak2(G1,G2)=%.15e\n", sidak_p(p_rm_gg76, 2)))
-# Welch Tamhane T2 m=2 (G1, G2)
-p_w76 <- t.test(g76$G1, g76$G2, var.equal = FALSE)$p.value
-cat(sprintf("issue_76 Welch T2 m=2(G1,G2)=%.15e\n", sidak_p(p_w76, 2)))
-# issue_78 2-way factorial control-vs-all
-c78 <- list(
-  list(c(10.0, 10.6, 9.4), c(12.1, 12.8, 11.7), c(15.4, 16.0, 14.8), c(11.0, 11.4, 10.6)),
-  list(c(20.0, 20.5, 19.5), c(20.8, 21.3, 20.3), c(26.2, 27.0, 25.4), c(23.1, 23.8, 22.4))
-)
-df78_2 <- expand.grid(rep = 1:3, col = factor(0:3), row = factor(0:1))
-df78_2$y <- unlist(c78)
-aov78_2 <- summary(aov(y ~ row * col, data = df78_2))[[1]]
-mse78_2 <- aov78_2["Residuals", "Mean Sq"]
-se78_cell <- sqrt(mse78_2 * 2 / 3)
-se78_marg <- sqrt(mse78_2 * 2 / 6)
-cm78 <- matrix(sapply(unlist(c78, recursive = FALSE), mean), nrow = 2, byrow = TRUE)
-p78_sidak6 <- c()
-for (r in 1:2) for (tr in 2:4) {
-  rp <- 2 * pt(-abs(cm78[r, tr] - cm78[r, 1]) / se78_cell, 16)
-  p78_sidak6 <- c(p78_sidak6, sidak_p(rp, 6))
-}
-p78_row_lsd <- sapply(1:4, function(cc) 2 * pt(-abs(cm78[2, cc] - cm78[1, cc]) / se78_cell, 16))
-cat(sprintf("issue_78 2way mse=%.15f se_cell=%.15f se_marg=%.15f\n", mse78_2, se78_cell, se78_marg))
-cat("issue_78 2way Sidak m=6:", sprintf("%.15e", p78_sidak6), "\n")
-cat("issue_78 2way row LSD:  ", sprintf("%.15e", p78_row_lsd), "\n")
-
-# issue_76 2-way marginal Sidak m=2 & PerSlice/TwoFactor Bonferroni
-se_m76 <- sqrt(2 / 6)
-p_m76 <- c(2 * pt(-5 / se_m76, 16), 2 * pt(-7 / se_m76, 16))
-cat("issue_76 2way marginal Sidak2:", sprintf("%.15e", sidak_p(p_m76, 2)), "\n")
-se_c76 <- sqrt(2 / 3)
-p_c76 <- sapply(c(-4, -6, -6, -8), function(d) 2 * pt(-abs(d) / se_c76, 16))
-cat("issue_76 2way PerSlice Bonf2: ", sprintf("%.15e", pmin(1, 2 * p_c76)), "\n")
-cat("issue_76 2way TwoFactor Bonf4:", sprintf("%.15e", pmin(1, 4 * p_c76)), "\n")
-
-cat("\n=== 5. lognormal_anova_kmeans_oracles.rs (RM 2-way Satterthwaite diagonal) ===\n")
-rm_rows <- list()
-idx <- 1L
-for (s in 0:5) {
-  for (r in 0:2) {
-    for (c in 0:2) {
-      v <- 10.0 + 2.5 * r + 1.8 * c + 0.7 * r * c + 1.3 * (s - 2.5) +
-           (if (r == 1) 0.9 else -0.45) * (s - 2.5) +
-           (if (c == 2) 1.1 else -0.55) * (s - 2.5) +
-           ((s * 7 + r * 3 + c * 5) %% 5) * 0.17
-      rm_rows[[idx]] <- data.frame(S = factor(s), R = factor(r), C = factor(c), y = v)
-      idx <- idx + 1L
-    }
-  }
-}
-df_rm <- do.call(rbind, rm_rows)
-# RowFactorMatched: R within, C between (subjects nested in C -> S_in_C = interaction(S, C))
-df_rm$SC <- interaction(df_rm$S, df_rm$C)
-a_row <- summary(aov(y ~ R * C + Error(SC / R), data = df_rm))
-ms_sb <- a_row[["Error: SC"]][[1]]["Residuals", "Mean Sq"]
-df_sb <- a_row[["Error: SC"]][[1]]["Residuals", "Df"]
-ms_asb <- a_row[["Error: SC:R"]][[1]]["Residuals", "Mean Sq"]
-df_asb <- a_row[["Error: SC:R"]][[1]]["Residuals", "Df"]
-se_row_diag <- sqrt(2 * ((ms_sb + 2 * ms_asb) / 3) / 6)
-df_row_diag <- (ms_sb + 2 * ms_asb)^2 / (ms_sb^2 / df_sb + (2 * ms_asb)^2 / df_asb)
-cat(sprintf("RowFactorMatched diag: SE=%.15f df=%.15f\n", se_row_diag, df_row_diag))
-
-a_both <- summary(aov(y ~ R * C + Error(S / (R * C)), data = df_rm))
-ms_sa <- a_both[["Error: S:R"]][[1]]["Residuals", "Mean Sq"]; df_sa <- a_both[["Error: S:R"]][[1]]["Residuals", "Df"]
-ms_sb2 <- a_both[["Error: S:C"]][[1]]["Residuals", "Mean Sq"]; df_sb2 <- a_both[["Error: S:C"]][[1]]["Residuals", "Df"]
-ms_sab <- a_both[["Error: S:R:C"]][[1]]["Residuals", "Mean Sq"]; df_sab <- a_both[["Error: S:R:C"]][[1]]["Residuals", "Df"]
-wa <- ms_sa / 3; wb <- ms_sb2 / 3; wab <- (1 - 2 / 3) * ms_sab
-se_both_diag <- sqrt(2 * (wa + wb + wab) / 6)
-df_both_diag <- (wa + wb + wab)^2 / (wa^2 / df_sa + wb^2 / df_sb2 + wab^2 / df_sab)
-cat(sprintf("BothFactorsMatched diag: SE=%.15f df=%.15f\n", se_both_diag, df_both_diag))
-
-cat("\n=== 6. d1_edge_matrix.rs (Cox heavy ties & Brown-Forsythe F*) ===\n")
-times <- c(2, 2, 2, 2, 2, 5, 5, 5, 5, 5, 5, 8, 8, 8, 8, 12, 12, 12, 12, 12, 15, 15, 15, 20, 20, 20, 20, 20)
-events <- c(1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0)
-x1 <- c(1, 1, 0, 1, 0, 1, 1, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0)
-x2 <- c(3.2, 2.8, 1.9, 2.5, 1.1, 2.9, 2.4, 3.1, 1.7, 2.0, 0.9, 1.8, 2.6, 1.2, 2.1, 1.4, 1.5, 2.3, 0.8, 1.0, 1.3, 2.0, 0.7, 0.5, 0.6, 0.4, 0.9, 1.1)
-for (tm in c("breslow", "efron", "exact")) {
-  cf <- coxph(Surv(times, events) ~ x1 + x2, ties = tm)
-  sc <- summary(cf)
-  cat(sprintf("Cox(%s): b=(%.12f, %.12f) se=(%.12f, %.12f) ll0=%.12f ll=%.12f lr=%.12f wald=%.12f score=%.12f c=%.12f\n",
-              tm, coef(cf)[1], coef(cf)[2], sc$coefficients[1, 3], sc$coefficients[2, 3],
-              cf$loglik[1], cf$loglik[2], sc$logtest["test"], sc$waldtest["test"], sc$sctest["test"], sc$concordance["C"]))
-}
-
-g_un <- list(c(10.2, 11.8, 9.5), 14.0 + 0.1 * (0:44), c(22.1, 18.4, 25.6, 20.0, 24.3, 19.2, 23.0), 30.0 + 0.1 * (0:59))
-ns <- lengths(g_un); ms <- sapply(g_un, mean); vs <- sapply(g_un, var)
-N <- sum(ns); gm <- sum(ns * ms) / N
-ssb <- sum(ns * (ms - gm)^2)
-den <- sum((1 - ns / N) * vs)
-f_bf <- ssb / den
-c_i <- ((1 - ns / N) * vs) / den
-df2_bf <- 1 / sum(c_i^2 / (ns - 1))
-cat(sprintf("Brown-Forsythe unequal_n: F*=%.12f df2=%.12f p=%.12e\n", f_bf, df2_bf, pf(f_bf, 3, df2_bf, lower.tail = FALSE)))
-
-cat("\n=== 7. d1_reference_oracles.rs (NB2 GLM DFBETAs, R >= 4.6.0 Pearson one-step form) ===\n")
+# ============================================================================
+# 1. reference_nb2_dfbetas_r461.json
+# ============================================================================
+p_nb <- "crates/stats/tests/oracles/reference_nb2_dfbetas_r461.json"
+cf_nb <- oracle_load_case_file(p_nb)
+cf_nb$generator <- GEN_REL
 nb_df <- data.frame(
   x1 = c(0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 0.1, 0.3, 0.5, 0.7, 0.9, 1.1, 1.3, 1.5, 1.7, 1.9),
   x2 = c(0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0),
   y = c(1, 7, 2, 14, 3, 5, 19, 8, 4, 38, 4, 1, 11, 2, 22, 6, 35, 9, 52, 16)
 )
-nb_fit <- MASS::glm.nb(y ~ x1 + x2, data = nb_df, control = glm.control(epsilon = 1e-14, maxit = 100))
+nb_fit <- MASS::glm.nb(y ~ x1 + x2, data = nb_df, control = stats::glm.control(epsilon = 1e-14, maxit = 100))
 dfb_nb <- stats::dfbetas(nb_fit)
-cat(sprintf("NB2 theta=%.12f\n", nb_fit$theta))
-cat(sprintf("NB2 dfbetas row0=%.15e, %.15e, %.15e\n", dfb_nb[1, 1], dfb_nb[1, 2], dfb_nb[1, 3]))
-cat(sprintf("NB2 dfbetas last=%.15e, %.15e, %.15e\n", dfb_nb[20, 1], dfb_nb[20, 2], dfb_nb[20, 3]))
+cf_nb <- oracle_set_expected(cf_nb, "nb2_dfbetas_r461", unname(dfb_nb[1L, ]), "row0")
+cf_nb <- oracle_set_expected(cf_nb, "nb2_dfbetas_r461", unname(dfb_nb[20L, ]), "row_last")
+cf_nb$versions <- NULL
+cf_nb <- oracle_record_versions(cf_nb, packages = c("MASS", "stats"))
+oracle_save_case_file(p_nb, cf_nb)
+cat(sprintf("Updated %s (%d cases)\n", p_nb, length(cf_nb$cases)))
+
+# ============================================================================
+# 2. descriptive_and_outliers_legacy_r452.json
+# ============================================================================
+p_desc <- "crates/stats/tests/oracles/descriptive_and_outliers_legacy_r452.json"
+cf_desc <- oracle_load_case_file(p_desc)
+cf_desc$generator <- GEN_REL
+cf_desc$notes <- "Published Lilliefors (1967) / Dallal & Wilkinson (1986) tables and Efron (1987) BCa acceleration preserved verbatim; column SD CI regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R."
+v_sd <- oracle_as_num_vec(oracle_get_inputs(cf_desc, "column_sd_ci_qchisq_df4")$values)
+n_sd <- length(v_sd); df_sd <- n_sd - 1; s2_sd <- stats::var(v_sd)
+cf_desc <- oracle_set_expected(cf_desc, "column_sd_ci_qchisq_df4", sqrt(df_sd * s2_sd / stats::qchisq(0.975, df = df_sd)), "sd_ci_lo")
+cf_desc <- oracle_set_expected(cf_desc, "column_sd_ci_qchisq_df4", sqrt(df_sd * s2_sd / stats::qchisq(0.025, df = df_sd)), "sd_ci_hi")
+cf_desc$versions <- NULL
+cf_desc <- oracle_record_versions(cf_desc, packages = c("stats"))
+oracle_save_case_file(p_desc, cf_desc)
+cat(sprintf("Updated %s (%d cases)\n", p_desc, length(cf_desc$cases)))
+
+# ============================================================================
+# 3. frequency_distribution_legacy_r452.json
+# ============================================================================
+p_freq <- "crates/stats/tests/oracles/frequency_distribution_legacy_r452.json"
+cf_freq <- oracle_load_case_file(p_freq)
+cf_freq$generator <- GEN_REL
+cf_freq$notes <- "Frequency distribution, histogram binning, ECDF, and Gaussian overlay oracles regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R."
+
+x1 <- oracle_as_num_vec(oracle_get_inputs(cf_freq, "x1_freedman_diaconis_and_explicit")$x1)
+h_fd <- graphics::hist(x1, breaks = seq(min(x1), max(x1), length.out = grDevices::nclass.FD(x1) + 1L), plot = FALSE)
+h_exp <- graphics::hist(x1, breaks = c(0, 5, 10, 15, 20), plot = FALSE)
+ec1 <- stats::ecdf(x1)
+cf_freq <- oracle_set_expected(cf_freq, "x1_freedman_diaconis_and_explicit", mean(x1), "mean")
+cf_freq <- oracle_set_expected(cf_freq, "x1_freedman_diaconis_and_explicit", stats::sd(x1), "sd")
+cf_freq <- oracle_set_expected(cf_freq, "x1_freedman_diaconis_and_explicit", stats::IQR(x1), "iqr")
+cf_freq <- oracle_set_expected(cf_freq, "x1_freedman_diaconis_and_explicit", h_fd$breaks, "fd_edges")
+cf_freq <- oracle_set_expected(cf_freq, "x1_freedman_diaconis_and_explicit", as.integer(h_fd$counts), "fd_counts")
+cf_freq <- oracle_set_expected(cf_freq, "x1_freedman_diaconis_and_explicit", h_fd$density, "fd_density")
+cf_freq <- oracle_set_expected(cf_freq, "x1_freedman_diaconis_and_explicit", ec1(h_fd$breaks[-1L]), "fd_ecdf")
+cf_freq <- oracle_set_expected(cf_freq, "x1_freedman_diaconis_and_explicit", as.integer(h_exp$counts), "exp_counts")
+cf_freq <- oracle_set_expected(cf_freq, "x1_freedman_diaconis_and_explicit", h_exp$density, "exp_density")
+cf_freq <- oracle_set_expected(cf_freq, "x1_freedman_diaconis_and_explicit", ec1(h_exp$breaks[-1L]), "exp_ecdf")
+
+x2 <- oracle_as_num_vec(oracle_get_inputs(cf_freq, "x2_scott_sturges_and_gaussian_overlay")$x2)
+h_sc <- graphics::hist(x2, breaks = seq(min(x2), max(x2), length.out = grDevices::nclass.scott(x2) + 1L), plot = FALSE)
+h_st <- graphics::hist(x2, breaks = seq(min(x2), max(x2), length.out = grDevices::nclass.Sturges(x2) + 1L), plot = FALSE)
+ec2 <- stats::ecdf(x2)
+cf_freq <- oracle_set_expected(cf_freq, "x2_scott_sturges_and_gaussian_overlay", as.integer(h_sc$counts), "scott_counts")
+cf_freq <- oracle_set_expected(cf_freq, "x2_scott_sturges_and_gaussian_overlay", h_sc$density, "scott_density")
+cf_freq <- oracle_set_expected(cf_freq, "x2_scott_sturges_and_gaussian_overlay", ec2(h_sc$breaks[-1L]), "scott_ecdf")
+cf_freq <- oracle_set_expected(cf_freq, "x2_scott_sturges_and_gaussian_overlay", stats::dnorm(0, mean(x2), stats::sd(x2)), "dnorm_zero")
+cf_freq <- oracle_set_expected(cf_freq, "x2_scott_sturges_and_gaussian_overlay", stats::pnorm(0, mean(x2), stats::sd(x2)), "pnorm_zero")
+cf_freq <- oracle_set_expected(cf_freq, "x2_scott_sturges_and_gaussian_overlay", as.integer(h_st$counts), "sturges_counts")
+cf_freq <- oracle_set_expected(cf_freq, "x2_scott_sturges_and_gaussian_overlay", h_st$density, "sturges_density")
+
+x3 <- oracle_as_num_vec(oracle_get_inputs(cf_freq, "x3_right_closed_boundary_ties")$x3)
+h3 <- graphics::hist(x3, breaks = c(0, 2, 4, 6, 8, 10), right = TRUE, plot = FALSE)
+ec3 <- stats::ecdf(x3)
+cf_freq <- oracle_set_expected(cf_freq, "x3_right_closed_boundary_ties", as.integer(h3$counts), "counts")
+cf_freq <- oracle_set_expected(cf_freq, "x3_right_closed_boundary_ties", ec3(h3$breaks[-1L]), "ecdf")
+
+cf_freq$versions <- NULL
+cf_freq <- oracle_record_versions(cf_freq, packages = c("stats"))
+oracle_save_case_file(p_freq, cf_freq)
+cat(sprintf("Updated %s (%d cases)\n", p_freq, length(cf_freq$cases)))
+
+# ============================================================================
+# 4. summary_mode_matrix_legacy_r452.json
+# ============================================================================
+p_sm <- "crates/stats/tests/oracles/summary_mode_matrix_legacy_r452.json"
+cf_sm <- oracle_load_case_file(p_sm)
+cf_sm$generator <- GEN_REL
+cf_sm$notes <- "Summary-mode Student t, Welch t, one-sample t, and balanced one-way ANOVA oracles regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R."
+
+inp_z <- oracle_get_inputs(cf_sm, "zar_ex8_1_student_t")
+ra <- oracle_as_num_vec(inp_z$raw_a); rb <- oracle_as_num_vec(inp_z$raw_b)
+tz <- stats::t.test(ra, rb, var.equal = TRUE)
+cf_sm <- oracle_set_expected(cf_sm, "zar_ex8_1_student_t", unname(tz$parameter), "df")
+cf_sm <- oracle_set_expected(cf_sm, "zar_ex8_1_student_t", unname(tz$statistic), "t")
+cf_sm <- oracle_set_expected(cf_sm, "zar_ex8_1_student_t", unname(tz$p.value), "p_value")
+cf_sm <- oracle_set_expected(cf_sm, "zar_ex8_1_student_t", mean(ra) - mean(rb), "diff")
+cf_sm <- oracle_set_expected(cf_sm, "zar_ex8_1_student_t", unname(tz$stderr), "se_diff")
+
+# Closed-form Welch: (10, 2, 10) vs (14, 6, 15); One-sample: (12, 2.5, 16, mu0=10)
+v1 <- 2^2 / 10; v2 <- 6^2 / 15; se_w <- sqrt(v1 + v2)
+t_w <- (10 - 14) / se_w
+df_w <- (v1 + v2)^2 / (v1^2 / 9 + v2^2 / 14)
+p_w <- 2 * stats::pt(-abs(t_w), df = df_w)
+t_o <- (12 - 10) / (2.5 / sqrt(16))
+df_o <- 15.0
+p_o <- 2 * stats::pt(-abs(t_o), df = df_o)
+cf_sm <- oracle_set_expected(cf_sm, "welch_and_one_sample_t_closed_form", t_w, "welch_t")
+cf_sm <- oracle_set_expected(cf_sm, "welch_and_one_sample_t_closed_form", df_w, "welch_df")
+cf_sm <- oracle_set_expected(cf_sm, "welch_and_one_sample_t_closed_form", p_w, "welch_p")
+cf_sm <- oracle_set_expected(cf_sm, "welch_and_one_sample_t_closed_form", t_o, "one_sample_t")
+cf_sm <- oracle_set_expected(cf_sm, "welch_and_one_sample_t_closed_form", df_o, "one_sample_df")
+cf_sm <- oracle_set_expected(cf_sm, "welch_and_one_sample_t_closed_form", p_o, "one_sample_p")
+
+# Balanced 3-group ANOVA: means (10, 15, 20), sd=2, n=5 -> SSb=250, SSw=48, df1=2, df2=12, F=31.25
+ssb_an <- 5 * ((10 - 15)^2 + (15 - 15)^2 + (20 - 15)^2)
+ssw_an <- 3 * 4 * 4
+f_an <- (ssb_an / 2) / (ssw_an / 12)
+msw_an <- ssw_an / 12
+cf_sm <- oracle_set_expected(cf_sm, "one_way_anova_balanced_closed_form", f_an, "f")
+cf_sm <- oracle_set_expected(cf_sm, "one_way_anova_balanced_closed_form", stats::pf(f_an, 2, 12, lower.tail = FALSE), "p_value")
+cf_sm <- oracle_set_expected(cf_sm, "one_way_anova_balanced_closed_form", ssb_an / (ssb_an + ssw_an), "eta2")
+cf_sm <- oracle_set_expected(cf_sm, "one_way_anova_balanced_closed_form", (ssb_an - 2 * msw_an) / (ssb_an + ssw_an + msw_an), "omega2")
+
+cf_sm$versions <- NULL
+cf_sm <- oracle_record_versions(cf_sm, packages = c("stats"))
+oracle_save_case_file(p_sm, cf_sm)
+cat(sprintf("Updated %s (%d cases)\n", p_sm, length(cf_sm$cases)))
+
+# ============================================================================
+# 5. two_group_legacy_r452.json
+# ============================================================================
+p_tg <- "crates/stats/tests/oracles/two_group_legacy_r452.json"
+cf_tg <- oracle_load_case_file(p_tg)
+cf_tg$generator <- GEN_REL
+cf_tg$notes <- "Two-group Welch noncentral-t CI, Hodges-Lehmann 210x210, pairing correlation, and TOST nct probe regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R; Pratt Wilcoxon exact case preserved verbatim."
+
+inp_w <- oracle_get_inputs(cf_tg, "welch_noncentral_t_ci_pooled_df")
+wa <- oracle_as_num_vec(inp_w$a); wb <- oracle_as_num_vec(inp_w$b)
+wt <- stats::t.test(wa, wb, var.equal = FALSE)
+na <- length(wa); nb <- length(wb); df_pool <- na + nb - 2
+sp <- sqrt(((na - 1) * stats::var(wa) + (nb - 1) * stats::var(wb)) / df_pool)
+d_w <- (mean(wa) - mean(wb)) / sp
+j_w <- exp(lgamma(df_pool / 2) - 0.5 * log(df_pool / 2) - lgamma((df_pool - 1) / 2))
+g_w <- d_w * j_w
+scale_w <- sqrt(1 / na + 1 / nb)
+t_pool <- d_w / scale_w
+ncp_lo <- stats::uniroot(function(ncp) suppressWarnings(stats::pt(t_pool, df = df_pool, ncp = ncp)) - 0.975, c(t_pool - 20, t_pool + 20), tol = 1e-13)$root
+ncp_hi <- stats::uniroot(function(ncp) suppressWarnings(stats::pt(t_pool, df = df_pool, ncp = ncp)) - 0.025, c(t_pool - 20, t_pool + 20), tol = 1e-13)$root
+r2_w <- unname(wt$statistic)^2 / (unname(wt$statistic)^2 + unname(wt$parameter))
+cf_tg <- oracle_set_expected(cf_tg, "welch_noncentral_t_ci_pooled_df", unname(wt$parameter), "df")
+cf_tg <- oracle_set_expected(cf_tg, "welch_noncentral_t_ci_pooled_df", d_w, "cohens_d")
+cf_tg <- oracle_set_expected(cf_tg, "welch_noncentral_t_ci_pooled_df", g_w, "hedges_g")
+cf_tg <- oracle_set_expected(cf_tg, "welch_noncentral_t_ci_pooled_df", ncp_lo * scale_w, "d_ci_lo")
+cf_tg <- oracle_set_expected(cf_tg, "welch_noncentral_t_ci_pooled_df", ncp_hi * scale_w, "d_ci_hi")
+cf_tg <- oracle_set_expected(cf_tg, "welch_noncentral_t_ci_pooled_df", ncp_lo * scale_w * j_w, "g_ci_lo")
+cf_tg <- oracle_set_expected(cf_tg, "welch_noncentral_t_ci_pooled_df", ncp_hi * scale_w * j_w, "g_ci_hi")
+cf_tg <- oracle_set_expected(cf_tg, "welch_noncentral_t_ci_pooled_df", r2_w, "r_squared")
+
+# Hodges-Lehmann 210x210
+la <- 10.0 + ((0:209 * 37L) %% 101L) * 0.13 + (0:209) * 0.01
+lb <- 7.0 + ((0:209 * 53L) %% 97L) * 0.11 + (0:209) * 0.012
+diffs_hl <- sort(as.vector(outer(la, lb, "-")))
+hl_exact <- stats::median(diffs_hl)
+wt_hl <- stats::wilcox.test(la, lb, conf.int = TRUE)
+m_hl <- length(la); n_hl <- length(lb)
+mu_u <- m_hl * n_hl / 2; sd_u <- sqrt(m_hl * n_hl * (m_hl + n_hl + 1) / 12)
+k_moses <- floor(mu_u - stats::qnorm(0.975) * sd_u + 0.5)
+cf_tg <- oracle_set_expected(cf_tg, "hodges_lehmann_large_n_210x210", hl_exact, "hl_exact")
+cf_tg <- oracle_set_expected(cf_tg, "hodges_lehmann_large_n_210x210", unname(wt_hl$estimate), "hl_r_wilcox")
+cf_tg <- oracle_set_expected(cf_tg, "hodges_lehmann_large_n_210x210", diffs_hl[k_moses], "moses_ci_lo")
+cf_tg <- oracle_set_expected(cf_tg, "hodges_lehmann_large_n_210x210", diffs_hl[length(diffs_hl) - k_moses + 1L], "moses_ci_hi")
+
+# Pairing correlation
+inp_pc <- oracle_get_inputs(cf_tg, "pairing_correlation_two_sided")
+px <- oracle_as_num_vec(inp_pc$x)
+ct_neg <- stats::cor.test(px, oracle_as_num_vec(inp_pc$y_neg), alternative = "two.sided")
+ct_pos <- stats::cor.test(px, oracle_as_num_vec(inp_pc$y_pos), alternative = "two.sided")
+cf_tg <- oracle_set_expected(cf_tg, "pairing_correlation_two_sided", unname(ct_neg$estimate), "neg_r")
+cf_tg <- oracle_set_expected(cf_tg, "pairing_correlation_two_sided", unname(ct_neg$p.value), "neg_p")
+cf_tg <- oracle_set_expected(cf_tg, "pairing_correlation_two_sided", unname(ct_pos$estimate), "pos_r")
+cf_tg <- oracle_set_expected(cf_tg, "pairing_correlation_two_sided", unname(ct_pos$p.value), "pos_p")
+
+# TOST nct probe
+inp_tp <- oracle_get_inputs(cf_tg, "tost_standardized_nct_probe")
+cf_tg <- oracle_set_expected(cf_tg, "tost_standardized_nct_probe", suppressWarnings(stats::pt(inp_tp$t, df = inp_tp$df, ncp = sqrt(inp_tp$n))))
+
+cf_tg$versions <- NULL
+cf_tg <- oracle_record_versions(cf_tg, packages = c("stats"))
+oracle_save_case_file(p_tg, cf_tg)
+cat(sprintf("Updated %s (%d cases)\n", p_tg, length(cf_tg$cases)))
+
+# ============================================================================
+# 6. power_legacy_r452.json
+# ============================================================================
+p_pw <- "crates/stats/tests/oracles/power_legacy_r452.json"
+cf_pw <- oracle_load_case_file(p_pw)
+cf_pw$generator <- GEN_REL
+cf_pw$notes <- "Power analysis and sample-size oracles regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R."
+
+inp_pt <- oracle_get_inputs(cf_pw, "unpaired_t_equal_unequal_and_onesided")
+pt_eq <- stats::power.t.test(delta = inp_pt$d, sd = 1, sig.level = inp_pt$alpha, power = inp_pt$power, type = "two.sample", alternative = "two.sided", strict = TRUE, tol = 1e-12)
+pt_eq_ach <- stats::power.t.test(n = ceiling(pt_eq$n), delta = inp_pt$d, sd = 1, sig.level = inp_pt$alpha, type = "two.sample", alternative = "two.sided", strict = TRUE)
+pt_1s <- stats::power.t.test(delta = inp_pt$d, sd = 1, sig.level = inp_pt$alpha, power = inp_pt$power, type = "two.sample", alternative = "one.sided", strict = TRUE, tol = 1e-12)
+k_rat <- inp_pt$ratio_k
+pow_k2 <- function(n1) {
+  n2 <- k_rat * n1; df_k <- n1 + n2 - 2
+  ncp_k <- inp_pt$d * sqrt(n1 * n2 / (n1 + n2))
+  tc <- stats::qt(1 - inp_pt$alpha / 2, df = df_k)
+  suppressWarnings(stats::pt(-tc, df = df_k, ncp = ncp_k) + stats::pt(tc, df = df_k, ncp = ncp_k, lower.tail = FALSE))
+}
+n1_k2 <- stats::uniroot(function(n1) pow_k2(n1) - inp_pt$power, c(2, 500), tol = 1e-12)$root
+cf_pw <- oracle_set_expected(cf_pw, "unpaired_t_equal_unequal_and_onesided", pt_eq$n, "equal_continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "unpaired_t_equal_unequal_and_onesided", pt_eq_ach$power, "equal_achieved_power")
+cf_pw <- oracle_set_expected(cf_pw, "unpaired_t_equal_unequal_and_onesided", n1_k2, "k2_continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "unpaired_t_equal_unequal_and_onesided", pow_k2(ceiling(n1_k2)), "k2_achieved_power")
+cf_pw <- oracle_set_expected(cf_pw, "unpaired_t_equal_unequal_and_onesided", pt_1s$n, "onesided_continuous_n")
+
+inp_p2 <- oracle_get_inputs(cf_pw, "paired_t_and_one_sample_t")
+cf_pw <- oracle_set_expected(cf_pw, "paired_t_and_one_sample_t", stats::power.t.test(delta = inp_p2$d, sd = 1, sig.level = inp_p2$alpha, power = inp_p2$power, type = "paired", alternative = "two.sided", strict = TRUE, tol = 1e-12)$n, "paired_continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "paired_t_and_one_sample_t", stats::power.t.test(delta = inp_p2$d, sd = 1, sig.level = inp_p2$alpha, power = inp_p2$power, type = "one.sample", alternative = "two.sided", strict = TRUE, tol = 1e-12)$n, "one_sample_continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "paired_t_and_one_sample_t", stats::power.t.test(delta = inp_p2$d, sd = 1, sig.level = inp_p2$alpha, power = inp_p2$power, type = "one.sample", alternative = "one.sided", strict = TRUE, tol = 1e-12)$n, "one_sample_onesided_continuous_n")
+
+inp_pa <- oracle_get_inputs(cf_pw, "one_way_anova_4groups")
+pa_res <- stats::power.anova.test(groups = inp_pa$groups, between.var = stats::var(c(10, 10, 12, 12)), within.var = 16, sig.level = inp_pa$alpha, power = inp_pa$power)
+pa_ach <- stats::power.anova.test(groups = inp_pa$groups, n = ceiling(pa_res$n), between.var = stats::var(c(10, 10, 12, 12)), within.var = 16, sig.level = inp_pa$alpha)
+cf_pw <- oracle_set_expected(cf_pw, "one_way_anova_4groups", pa_res$n, "continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "one_way_anova_4groups", pa_ach$power, "achieved_power")
+
+inp_pp <- oracle_get_inputs(cf_pw, "two_proportions_pooled_cc_and_cohens_h")
+pp_res <- stats::power.prop.test(p1 = inp_pp$p1, p2 = inp_pp$p2, sig.level = inp_pp$alpha, power = inp_pp$power, strict = TRUE, tol = 1e-12)
+pp_ach <- stats::power.prop.test(n = ceiling(pp_res$n), p1 = inp_pp$p1, p2 = inp_pp$p2, sig.level = inp_pp$alpha, strict = TRUE)
+# Fleiss (1981) continuity-corrected sample size
+n0_fl <- pp_res$n
+n_cc <- (n0_fl / 4) * (1 + sqrt(1 + 4 / (n0_fl * abs(inp_pp$p1 - inp_pp$p2))))^2
+# Cohen's h
+h_coh <- 2 * (asin(sqrt(inp_pp$p1)) - asin(sqrt(inp_pp$p2)))
+n_h <- 2 * ((stats::qnorm(1 - inp_pp$alpha / 2) + stats::qnorm(inp_pp$power)) / h_coh)^2
+cf_pw <- oracle_set_expected(cf_pw, "two_proportions_pooled_cc_and_cohens_h", pp_res$n, "pooled_continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "two_proportions_pooled_cc_and_cohens_h", pp_ach$power, "pooled_achieved_power")
+cf_pw <- oracle_set_expected(cf_pw, "two_proportions_pooled_cc_and_cohens_h", n_cc, "cc_continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "two_proportions_pooled_cc_and_cohens_h", n_h, "cohens_h_continuous_n")
+
+inp_cor <- oracle_get_inputs(cf_pw, "correlation_power_methods")
+zr <- atanh(inp_cor$r); za <- stats::qnorm(1 - inp_cor$alpha / 2)
+pow_fz <- function(n) stats::pnorm(zr * sqrt(n - 3) - za) + stats::pnorm(-zr * sqrt(n - 3) - za)
+n_fz <- stats::uniroot(function(n) pow_fz(n) - inp_cor$power, c(4, 1000), tol = 1e-12)$root
+pow_fzt <- function(n) {
+  tc <- stats::qt(1 - inp_cor$alpha / 2, df = n - 2)
+  rc <- tc / sqrt(tc^2 + n - 2)
+  zc <- atanh(rc)
+  zm <- zr + inp_cor$r / (2 * (n - 1))
+  stats::pnorm((zm - zc) * sqrt(n - 3)) + stats::pnorm((-zm - zc) * sqrt(n - 3))
+}
+n_fzt <- stats::uniroot(function(n) pow_fzt(n) - inp_cor$power, c(4, 1000), tol = 1e-12)$root
+# Hotelling (1953) exact bivariate-normal density of sample r integrated over (-rc, rc)
+hotelling_r_pdf <- function(r_vec, n, rho) {
+  vapply(r_vec, function(rv) {
+    z <- (1 + rho * rv) / 2
+    # 2F1(1/2, 1/2; n - 1/2; z) converging series
+    term <- 1.0; s <- 1.0
+    for (k in 0:80) {
+      term <- term * (0.5 + k) * (0.5 + k) / ((n - 0.5 + k) * (k + 1)) * z
+      s <- s + term
+      if (abs(term) < 1e-16 * abs(s)) break
+    }
+    log_c <- log(n - 2) + lgamma(n - 1) - 0.5 * log(2 * pi) - lgamma(n - 0.5)
+    log_v <- log_c + ((n - 1) / 2) * log(1 - rho^2) + ((n - 4) / 2) * log(1 - rv^2) - (n - 1.5) * log(1 - rho * rv)
+    exp(log_v) * s
+  }, numeric(1L))
+}
+n_ex <- 84
+tc_ex <- stats::qt(1 - inp_cor$alpha / 2, df = n_ex - 2)
+rc_ex <- tc_ex / sqrt(tc_ex^2 + n_ex - 2)
+pow_ex <- 1.0 - stats::integrate(hotelling_r_pdf, -rc_ex, rc_ex, n = n_ex, rho = inp_cor$r, rel.tol = 1e-13, abs.tol = 1e-14)$value
+cf_pw <- oracle_set_expected(cf_pw, "correlation_power_methods", n_fz, "fisher_z_continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "correlation_power_methods", pow_fz(ceiling(n_fz)), "fisher_z_achieved_power")
+cf_pw <- oracle_set_expected(cf_pw, "correlation_power_methods", n_fzt, "fisher_z_tcrit_continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "correlation_power_methods", pow_ex, "exact_t_achieved_power")
+
+inp_cs <- oracle_get_inputs(cf_pw, "chi_square_and_simple_linear_regression")
+xcrit <- stats::qchisq(1 - inp_cs$alpha, df = inp_cs$df)
+n_chi2 <- stats::uniroot(function(n) stats::pchisq(xcrit, df = inp_cs$df, ncp = n * inp_cs$w^2, lower.tail = FALSE) - inp_cs$power, c(1, 1000), tol = 1e-12)$root
+pow_chi2 <- stats::pchisq(xcrit, df = inp_cs$df, ncp = ceiling(n_chi2) * inp_cs$w^2, lower.tail = FALSE)
+pow_reg <- function(n) stats::pf(stats::qf(1 - inp_cs$alpha, 1, n - 2), 1, n - 2, ncp = n * inp_cs$f2, lower.tail = FALSE)
+n_reg <- stats::uniroot(function(n) pow_reg(n) - inp_cs$power, c(4, 1000), tol = 1e-12)$root
+cf_pw <- oracle_set_expected(cf_pw, "chi_square_and_simple_linear_regression", n_chi2, "chi2_continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "chi_square_and_simple_linear_regression", pow_chi2, "chi2_achieved_power")
+cf_pw <- oracle_set_expected(cf_pw, "chi_square_and_simple_linear_regression", n_reg, "reg_continuous_n")
+cf_pw <- oracle_set_expected(cf_pw, "chi_square_and_simple_linear_regression", pow_reg(ceiling(n_reg)), "reg_achieved_power")
+
+cf_pw$versions <- NULL
+cf_pw <- oracle_record_versions(cf_pw, packages = c("stats"))
+oracle_save_case_file(p_pw, cf_pw)
+cat(sprintf("Updated %s (%d cases)\n", p_pw, length(cf_pw$cases)))
+
+# ============================================================================
+# 7. core_gaps_legacy_r452.json
+# ============================================================================
+p_cg <- "crates/stats/tests/oracles/core_gaps_legacy_r452.json"
+cf_cg <- oracle_load_case_file(p_cg)
+cf_cg$generator <- GEN_REL
+cf_cg$notes <- "Core gap tool oracles (cov2cor, Cox AIC/profile, silhouette/hclust/PCA, TukeyHSD 90%/99%) regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R; regression/published/exact cases preserved verbatim."
+
+cov_m <- oracle_as_num_matrix(oracle_get_inputs(cf_cg, "glm_cov2cor")$cov)
+cf_cg <- oracle_set_expected(cf_cg, "glm_cov2cor", stats::cov2cor(cov_m))
+
+inp_cx <- oracle_get_inputs(cf_cg, "cox_aic_aicc_and_profile_survival")
+ll_cx <- inp_cx$loglik; k_cx <- inp_cx$k; ne_cx <- inp_cx$n_events
+aic_cx <- -2 * ll_cx + 2 * k_cx
+aicc_cx <- aic_cx + (2 * k_cx * (k_cx + 1)) / (ne_cx - k_cx - 1)
+bs_cx <- oracle_as_num_vec(inp_cx$baseline_surv)
+beta_cx <- oracle_as_num_vec(inp_cx$beta)
+mx_cx <- oracle_as_num_vec(inp_cx$mean_x)
+nx_cx <- oracle_as_num_vec(inp_cx$new_x)
+prof_surv <- bs_cx^exp(sum(beta_cx * (nx_cx - mx_cx)))
+cf_cg <- oracle_set_expected(cf_cg, "cox_aic_aicc_and_profile_survival", aic_cx, "cox_aic")
+cf_cg <- oracle_set_expected(cf_cg, "cox_aic_aicc_and_profile_survival", aicc_cx, "cox_aicc")
+cf_cg <- oracle_set_expected(cf_cg, "cox_aic_aicc_and_profile_survival", prof_surv, "profile_surv_x2")
+
+inp_cl <- oracle_get_inputs(cf_cg, "clustering_silhouette_hclust_and_pca")
+pts_cl <- oracle_as_num_matrix(inp_cl$pts)
+d_cl <- stats::dist(pts_cl)
+sil_cl <- cluster::silhouette(c(1L, 1L, 1L, 2L, 2L, 2L), d_cl)
+hc_cl <- stats::hclust(d_cl, method = "complete")
+pca_cl <- stats::prcomp(oracle_as_num_matrix(inp_cl$pca_rows), center = TRUE, scale. = TRUE)
+cf_cg <- oracle_set_expected(cf_cg, "clustering_silhouette_hclust_and_pca", mean(sil_cl[, "sil_width"]), "mean_silhouette")
+cf_cg <- oracle_set_expected(cf_cg, "clustering_silhouette_hclust_and_pca", unname(hc_cl$height), "hclust_complete_heights")
+cf_cg <- oracle_set_expected(cf_cg, "clustering_silhouette_hclust_and_pca", unname(pca_cl$sdev^2), "pca_eigenvalues")
+
+# TukeyHSD 90% and 99% CI: A=(10,11,12,13), B=(15,16,17,18), C=(20,21,22,23) -> mean=(11.5,16.5,21.5), var=5/3
+yg_tk <- c(10, 11, 12, 13, 15, 16, 17, 18, 20, 21, 22, 23)
+g_tk <- factor(rep(c("A", "B", "C"), each = 4))
+aov_tk <- stats::aov(yg_tk ~ g_tk)
+tk90 <- stats::TukeyHSD(aov_tk, conf.level = 0.90)$g_tk["B-A", ]
+tk99 <- stats::TukeyHSD(aov_tk, conf.level = 0.99)$g_tk["B-A", ]
+cf_cg <- oracle_set_expected(cf_cg, "tukey_hsd_90_99_ci", unname(tk90["lwr"]), "tukey90_lo")
+cf_cg <- oracle_set_expected(cf_cg, "tukey_hsd_90_99_ci", unname(tk90["upr"]), "tukey90_hi")
+cf_cg <- oracle_set_expected(cf_cg, "tukey_hsd_90_99_ci", unname(tk99["lwr"]), "tukey99_lo")
+cf_cg <- oracle_set_expected(cf_cg, "tukey_hsd_90_99_ci", unname(tk99["upr"]), "tukey99_hi")
+cf_cg <- oracle_set_expected(cf_cg, "tukey_hsd_90_99_ci", unname(tk90["p adj"]), "tukey_padj")
+
+cf_cg$versions <- NULL
+cf_cg <- oracle_record_versions(cf_cg, packages = c("cluster", "stats", "survival"))
+oracle_save_case_file(p_cg, cf_cg)
+cat(sprintf("Updated %s (%d cases)\n", p_cg, length(cf_cg$cases)))
+
+# ============================================================================
+# 8. contingency_legacy_r452.json
+# ============================================================================
+p_ct <- "crates/stats/tests/oracles/contingency_legacy_r452.json"
+cf_ct <- oracle_load_case_file(p_ct)
+cf_ct$generator <- GEN_REL
+cf_ct$notes <- "Contingency chi-square, Cochran-Armitage, GOF/exact binomial, and Barnard CSM boundary oracles regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R; exact/published cases preserved verbatim."
+
+ct_pr <- stats::chisq.test(matrix(c(10, 2, 3, 9), nrow = 2, byrow = TRUE), correct = FALSE)
+ct_pc <- stats::chisq.test(matrix(c(10, 2, 3, 9, 4, 4), nrow = 3, byrow = TRUE), correct = FALSE)
+cf_ct <- oracle_set_expected(cf_ct, "empty_margin_chisq_2x2_and_3x2", unname(ct_pr$statistic), "padded_row_chi2")
+cf_ct <- oracle_set_expected(cf_ct, "empty_margin_chisq_2x2_and_3x2", unname(ct_pr$p.value), "padded_row_p")
+cf_ct <- oracle_set_expected(cf_ct, "empty_margin_chisq_2x2_and_3x2", unname(ct_pc$statistic), "padded_col_chi2")
+cf_ct <- oracle_set_expected(cf_ct, "empty_margin_chisq_2x2_and_3x2", unname(ct_pc$p.value), "padded_col_p")
+cf_ct <- oracle_set_expected(cf_ct, "empty_margin_chisq_2x2_and_3x2", sqrt(unname(ct_pc$statistic) / 32), "padded_col_v")
+
+ca4 <- stats::prop.trend.test(c(15, 10, 8, 3), rep(20, 4))
+cf_ct <- oracle_set_expected(cf_ct, "cochran_armitage_4dose", sqrt(unname(ca4$statistic)), "abs_z")
+cf_ct <- oracle_set_expected(cf_ct, "cochran_armitage_4dose", unname(ca4$p.value), "p_value")
+
+cf_ct <- oracle_set_expected(cf_ct, "parts_of_whole_gof_and_binomial", unname(stats::chisq.test(c(50, 30, 20))$p.value), "gof_s0_p")
+cf_ct <- oracle_set_expected(cf_ct, "parts_of_whole_gof_and_binomial", unname(stats::chisq.test(c(34, 33, 33))$p.value), "gof_s1_p")
+cf_ct <- oracle_set_expected(cf_ct, "parts_of_whole_gof_and_binomial", unname(stats::binom.test(9, 10, 0.5)$p.value), "bin_9_10_p")
+
+# Cochran-Armitage with gap (scores 0, 2, 3) vs contiguous (scores 0, 1, 2)
+ca_gap <- stats::prop.trend.test(c(20, 5, 5), rep(20, 3), score = c(0, 2, 3))
+ca_cnt <- stats::prop.trend.test(c(20, 5, 5), rep(20, 3), score = c(0, 1, 2))
+cf_ct <- oracle_set_expected(cf_ct, "cochran_armitage_gap_and_csm_boundary", -sqrt(unname(ca_gap$statistic)), "ca_gap_z")
+cf_ct <- oracle_set_expected(cf_ct, "cochran_armitage_gap_and_csm_boundary", -sqrt(unname(ca_cnt$statistic)), "ca_contig_z")
+# Barnard (1947) CSM exact sup_pi for (a=2, b=0; c=19, d=481) -> n1=2, n2=500;
+# Under CSM ordering with n1=2, n2=500, extreme two-sided critical set for (2, 19) is:
+# (i=2, j<=19) U (i=0, j>=481) (symmetric corners).
+csm_prob <- function(pi) {
+  stats::dbinom(2, 2, pi) * stats::pbinom(19, 500, pi) + stats::dbinom(0, 2, pi) * stats::pbinom(480, 500, pi, lower.tail = FALSE)
+}
+csm_opt <- stats::optimize(csm_prob, interval = c(1e-6, 0.5), maximum = TRUE, tol = 1e-12)
+cf_ct <- oracle_set_expected(cf_ct, "cochran_armitage_gap_and_csm_boundary", csm_opt$objective, "csm_2_0_19_481_p")
+
+obs_m <- c(315, 101, 108, 32)
+exp_m <- sum(obs_m) * c(9, 3, 3, 1) / 16
+cf_ct <- oracle_set_expected(cf_ct, "mendel_gof_and_binomial_sterne", unname(stats::chisq.test(obs_m, p = c(9, 3, 3, 1) / 16)$statistic), "mendel_chi2")
+cf_ct <- oracle_set_expected(cf_ct, "mendel_gof_and_binomial_sterne", 2 * sum(obs_m * log(obs_m / exp_m)), "mendel_g2")
+cf_ct <- oracle_set_expected(cf_ct, "mendel_gof_and_binomial_sterne", unname(stats::binom.test(0, 10, 0.2)$p.value), "binom_0_10_02_sterne")
+
+cf_ct$versions <- NULL
+cf_ct <- oracle_record_versions(cf_ct, packages = c("stats"))
+oracle_save_case_file(p_ct, cf_ct)
+cat(sprintf("Updated %s (%d cases)\n", p_ct, length(cf_ct$cases)))

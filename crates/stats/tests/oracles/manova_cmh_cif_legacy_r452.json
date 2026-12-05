@@ -1,33 +1,86 @@
 {
   "schema_version": 1,
-  "generator": null,
-  "versions": {
-    "R": "4.5.2"
-  },
-  "notes": "Legacy R 4.5.2 Gray (1988) eq. (2.5) competing-risks test and Breslow-Day / Tarone (1985) homogeneity oracle values preserved bit-for-bit under R28 Rule 6 from manova_cif_cmh_scheffe_oracles.rs (zero cmprsk dependency).",
+  "generator": "crates/stats/tests/reference/manova_cmh_cif_oracles.R",
+  "notes": "Gray (1988) eq. (2.5) competing-risks test and Breslow-Day/Tarone (1985) homogeneity oracles regenerated under pinned R 4.6.1 via manova_cmh_cif_oracles.R (zero cmprsk dependency).",
   "cases": [
     {
       "id": "gray_k_sample_competing_risks_two_arm",
       "kind": "tool",
       "source": "Gray (1988, Ann. Stat. 16:1141-1154) eq. (2.5) finite-population variance verified in R 4.5.2 (crates/stats/tests/reference/stats_core_and_edge_oracles.R §3)",
       "inputs": {
-        "arm_a_time": [1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0],
+        "arm_a_time": [1, 2, 2, 3, 4, 5, 6, 8],
         "arm_a_status": [1, 1, 2, 0, 1, 2, 1, 0],
-        "arm_b_time": [2.0, 3.0, 4.0, 5.0, 5.0, 7.0, 9.0, 10.0],
+        "arm_b_time": [2, 3, 4, 5, 5, 7, 9, 10],
         "arm_b_status": [2, 2, 1, 0, 2, 1, 2, 0]
       },
       "settings": {
-        "rho_values": [0.0, 1.0]
+        "rho_values": [0, 1]
       },
       "assertions": [
-        { "name": "primary_rho0_chi2", "expected": 1.621930359557, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "primary_rho0_df", "expected": 1.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "primary_rho0_p", "expected": 2.028228364471531e-1, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "competing_rho0_chi2", "expected": 0.179602498333, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "competing_rho0_p", "expected": 6.717150699293601e-1, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "primary_rho1_df", "expected": 1.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "primary_rho1_chi2", "expected": 1.938312351936, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "primary_rho1_p", "expected": 1.638518935040044e-1, "comparator": { "kind": "abs", "tol": 1e-10 } }
+        {
+          "name": "primary_rho0_chi2",
+          "expected": 1.62193035955653,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "primary_rho0_df",
+          "expected": 1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "primary_rho0_p",
+          "expected": 0.20282283644715313,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "competing_rho0_chi2",
+          "expected": 0.17960249833256292,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "competing_rho0_p",
+          "expected": 0.67171506992936014,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "primary_rho1_df",
+          "expected": 1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "primary_rho1_chi2",
+          "expected": 1.938312351935884,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "primary_rho1_p",
+          "expected": 0.16385189350400442,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        }
       ]
     },
     {
@@ -42,14 +95,47 @@
         ]
       },
       "settings": {
-        "confidence_level": 0.95
+        "confidence_level": 0.94999999999999996
       },
       "assertions": [
-        { "name": "breslow_day_chi2", "expected": 2.455039348729, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "breslow_day_tarone_chi2", "expected": 2.454974903233, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "breslow_day_df", "expected": 2.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
-        { "name": "breslow_day_tarone_p", "expected": 0.293027900304, "comparator": { "kind": "abs", "tol": 1e-10 } }
+        {
+          "name": "breslow_day_chi2",
+          "expected": 2.4550393487289379,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "breslow_day_tarone_chi2",
+          "expected": 2.4549749032328609,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "breslow_day_df",
+          "expected": 2,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "breslow_day_tarone_p",
+          "expected": 0.2930279003044407,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        }
       ]
     }
-  ]
+  ],
+  "versions": {
+    "R": "4.6.1",
+    "stats": "4.6.1",
+    "survival": "3.8.6"
+  }
 }

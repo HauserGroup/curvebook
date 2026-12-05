@@ -1,9 +1,6 @@
 {
   "schema_version": 1,
   "generator": "crates/stats/tests/reference/stats_core_and_edge_oracles.R",
-  "versions": {
-    "R": "4.6.1"
-  },
   "notes": "R 4.6.1 stats::dfbetas(MASS::glm.nb(...)) influence diagnostics for NB2 regression (Pregibon 1981; Williams 1987).",
   "cases": [
     {
@@ -12,9 +9,30 @@
       "source": "R 4.6.1 stats::dfbetas(MASS::glm.nb(y_od ~ x1 + x2))",
       "inputs": {},
       "assertions": [
-        { "name": "row0", "expected": [-1.296438123571629e-1, 1.032733554326687e-1, 6.950399004406167e-2], "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
-        { "name": "row_last", "expected": [1.52143786641748e-4, -1.513267019409435e-3, 1.203079130338915e-3], "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } }
+        {
+          "name": "row0",
+          "expected": [-0.12964381235716282, 0.10327335543266869, 0.069503990044061603],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "row_last",
+          "expected": [0.00015214378664174747, -0.0015132670194094367, 0.0012030791303389169],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        }
       ]
     }
-  ]
+  ],
+  "versions": {
+    "MASS": "7.3.65",
+    "R": "4.6.1",
+    "stats": "4.6.1"
+  }
 }

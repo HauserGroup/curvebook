@@ -10,9 +10,21 @@
 # ///
 """Independent black-box SciPy 1.18.1 + statsmodels 0.15.0 D1 reference generator.
 
+Updates:
+  - crates/stats/tests/oracles/scipy_statsmodels_oracles.json
+  - crates/stats/tests/oracles/reference_python_and_exact_oracles.json (tool cases only; exact cases preserved)
+  - crates/stats/tests/oracles/barnard_pb_mi_legacy_r452.json (tool cases only; regression cases preserved)
+
 Run via:
     uv run --script crates/stats/tests/reference/scipy_statsmodels_oracles.py
 """
+
+from __future__ import annotations
+
+import itertools
+import math
+import pathlib
+import sys
 
 import numpy as np
 import scipy
@@ -22,81 +34,459 @@ from statsmodels.stats.diagnostic import lilliefors, normal_ad
 from statsmodels.stats.inter_rater import cohens_kappa
 from statsmodels.stats.multitest import multipletests
 
-print(f"scipy={scipy.__version__} statsmodels={statsmodels.__version__} numpy={np.__version__}")
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
+import oracle_io  # noqa: E402
 
-dp_norm = np.array([
-    9.2, 9.5, 9.7, 9.8, 9.9, 10.0, 10.1, 10.1, 10.2, 10.2,
-    10.3, 10.4, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 11.1, 11.4,
-])
-dp_skew = np.array([
-    1.1, 1.2, 1.2, 1.3, 1.4, 1.5, 1.5, 1.6, 1.7, 1.8,
-    2.0, 2.1, 2.3, 2.6, 2.9, 3.3, 3.8, 4.5, 5.4, 6.8,
-    8.5, 10.9, 14.2, 19.0, 26.5,
-])
+ORACLES_DIR = REPO_ROOT / "crates" / "stats" / "tests" / "oracles"
+GENERATOR_REL = "crates/stats/tests/reference/scipy_statsmodels_oracles.py"
 
-print("\n=== 1. D'Agostino-Pearson K^2 (scipy.stats.normaltest) ===")
-for name, arr in [("norm", dp_norm), ("skew", dp_skew)]:
-    res = stats.normaltest(arr)
-    print(f"  {name}: K2={res.statistic:.15e} p={res.pvalue:.15e}")
 
-print("\n=== 2. Anderson-Darling A2* (scipy.stats.anderson + statsmodels normal_ad) ===")
-for name, arr in [("norm", dp_norm), ("skew", dp_skew)]:
-    n = len(arr)
-    ad_raw = stats.anderson(arr, dist="norm", method="interpolate").statistic
-    ad_star = ad_raw * (1.0 + 0.75 / n + 2.25 / (n * n))
-    sm_stat, sm_p = normal_ad(arr)
-    print(f"  {name}: scipy_A2={ad_raw:.15e} scipy_A2*={ad_star:.15e} sm_A2={sm_stat:.15e} sm_p={sm_p:.15e}")
-
-print("\n=== 3. Lilliefors KS (statsmodels.stats.diagnostic.lilliefors) ===")
-dp_mid = np.array([
-    1.0, 1.3, 1.5, 1.8, 2.0, 2.2, 2.5, 2.8, 3.1, 3.5,
-    4.0, 4.6, 5.3, 6.2, 7.5, 9.2,
-])
-for name, arr in [("norm", dp_norm), ("mid", dp_mid), ("skew", dp_skew)]:
-    d_stat, p_val = lilliefors(arr, dist="norm", pvalmethod="table")
-    print(f"  {name}: D={d_stat:.15e} p_table={p_val:.15e}")
-
-print("\n=== 4. Levene / Brown-Forsythe (scipy.stats.levene) ===")
-g1 = [10.2, 10.8, 9.9, 11.1, 10.5, 10.3]
-g2 = [12.1, 14.8, 11.2, 15.6, 13.4, 16.2, 12.9, 14.1]
-g3 = [18.5, 22.0, 16.4, 24.1, 19.8]
-g4 = [25.0, 25.4, 24.8, 25.7, 25.1, 25.5, 24.9]
-for center in ["median", "mean"]:
-    res = stats.levene(g1, g2, g3, g4, center=center)
-    print(f"  het ({center}): F={res.statistic:.15e} p={res.pvalue:.15e}")
-
-print("\n=== 5. Two-stage BKY FDR (statsmodels multipletests fdr_tsbky) ===")
-raw_p = np.array([0.001, 0.004, 0.012, 0.031, 0.049, 0.120, 0.450, 0.890])
-for alpha in [0.05, 0.10]:
-    rej, qvals, _, _ = multipletests(raw_p, alpha=alpha, method="fdr_tsbky")
-    print(f"  alpha={alpha}: reject={rej.tolist()}")
-    print("    qvals=", [f"{q:.15e}" for q in qvals])
-
-print("\n=== 6. Cohen's Kappa (statsmodels cohens_kappa: unweighted, linear, quadratic) ===")
-table = np.array([
-    [22,  5,  1],
-    [ 3, 18,  4],
-    [ 0,  2, 15],
-])
-for wt in [None, "linear", "quadratic"]:
-    res = cohens_kappa(table, wt=wt, return_results=True)
-    ci_lo, ci_hi = res.kappa - 1.959963984540054 * res.std_kappa, res.kappa + 1.959963984540054 * res.std_kappa
-    print(f"  wt={str(wt):9s}: kappa={res.kappa:.15e} se={res.std_kappa:.15e} se0={res.std_kappa0:.15e} "
-          f"z={res.z_value:.15e} p={res.pvalue_two_sided:.15e} ci=[{ci_lo:.15e}, {ci_hi:.15e}]")
-
-print("\n=== 7. Noncentral-t & Noncentral-F effect-size CIs (scipy.stats.nct / ncf + brentq) ===")
-def nct_ci(t_obs, df, conf=0.95):
+def nct_ci(t_obs: float, df: float, conf: float = 0.95) -> tuple[float, float]:
     a = (1.0 - conf) / 2.0
-    lo = optimize.brentq(lambda ncp: stats.nct.cdf(t_obs, df, ncp) - (1.0 - a), t_obs - 25.0, t_obs + 25.0, xtol=1e-13)
-    hi = optimize.brentq(lambda ncp: stats.nct.cdf(t_obs, df, ncp) - a, t_obs - 25.0, t_obs + 25.0, xtol=1e-13)
+    lo = optimize.brentq(
+        lambda ncp: stats.nct.cdf(t_obs, df, ncp) - (1.0 - a),
+        t_obs - 30.0,
+        t_obs + 30.0,
+        xtol=1e-13,
+    )
+    hi = optimize.brentq(
+        lambda ncp: stats.nct.cdf(t_obs, df, ncp) - a,
+        t_obs - 30.0,
+        t_obs + 30.0,
+        xtol=1e-13,
+    )
+    return float(lo), float(hi)
+
+
+def ncf_ci(f_obs: float, df1: float, df2: float, conf: float = 0.95) -> tuple[float, float]:
+    a = (1.0 - conf) / 2.0
+    # Lower bound: F_ncf(f_obs; df1, df2, ncp_lo) = 1 - a; if central CDF < 1 - a, ncp_lo = 0
+    if stats.f.cdf(f_obs, df1, df2) <= 1.0 - a:
+        lo = 0.0
+    else:
+        hi_bracket = max(10.0, f_obs * df1 * 4.0)
+        while stats.ncf.cdf(f_obs, df1, df2, hi_bracket) > 1.0 - a:
+            hi_bracket *= 2.0
+        lo = float(
+            optimize.brentq(
+                lambda ncp: stats.ncf.cdf(f_obs, df1, df2, ncp) - (1.0 - a),
+                0.0,
+                hi_bracket,
+                xtol=1e-13,
+            )
+        )
+    if stats.f.cdf(f_obs, df1, df2) <= a:
+        hi = 0.0
+    else:
+        hi_bracket = max(10.0, f_obs * df1 * 4.0)
+        while stats.ncf.cdf(f_obs, df1, df2, hi_bracket) > a:
+            hi_bracket *= 2.0
+        hi = float(
+            optimize.brentq(
+                lambda ncp: stats.ncf.cdf(f_obs, df1, df2, ncp) - a,
+                0.0,
+                hi_bracket,
+                xtol=1e-13,
+            )
+        )
     return lo, hi
 
-ea = np.array([12.4, 13.1, 11.8, 12.9, 13.5, 12.2, 12.7])
-eb = np.array([10.1, 10.8, 9.7, 11.0, 10.4, 10.2, 9.9, 10.6])
-na, nb = len(ea), len(eb)
-df_ab = na + nb - 2
-sp = np.sqrt(((na - 1) * np.var(ea, ddof=1) + (nb - 1) * np.var(eb, ddof=1)) / df_ab)
-t_ab = (np.mean(ea) - np.mean(eb)) / (sp * np.sqrt(1.0 / na + 1.0 / nb))
-lo, hi = nct_ci(t_ab, df_ab)
-scale = np.sqrt(1.0 / na + 1.0 / nb)
-print(f"  unpaired d_ci=[{lo * scale:.15f}, {hi * scale:.15f}]")
+
+def hedges_j(df: float) -> float:
+    return math.exp(
+        math.lgamma(df / 2.0) - 0.5 * math.log(df / 2.0) - math.lgamma((df - 1.0) / 2.0)
+    )
+
+
+def update_scipy_statsmodels_oracles() -> None:
+    path = ORACLES_DIR / "scipy_statsmodels_oracles.json"
+    cf = oracle_io.load_case_file(path)
+    cf["generator"] = GENERATOR_REL
+    cf["notes"] = "Values regenerated by SciPy 1.18.1 and statsmodels 0.15.0 via scipy_statsmodels_oracles.py."
+
+    # 1. Levene / Brown-Forsythe
+    g1 = [10.2, 10.8, 9.9, 11.1, 10.5, 10.3]
+    g2 = [12.1, 14.8, 11.2, 15.6, 13.4, 16.2, 12.9, 14.1]
+    g3 = [18.5, 22.0, 16.4, 24.1, 19.8]
+    g4 = [25.0, 25.4, 24.8, 25.7, 25.1, 25.5, 24.9]
+    lev_med = stats.levene(g1, g2, g3, g4, center="median")
+    lev_mean = stats.levene(g1, g2, g3, g4, center="mean")
+    oracle_io.set_expected_many(
+        cf,
+        "levene_het_4groups",
+        {
+            "median_f": float(lev_med.statistic),
+            "df_between": float(4 - 1),
+            "df_within": float(len(g1) + len(g2) + len(g3) + len(g4) - 4),
+            "median_p": float(lev_med.pvalue),
+            "mean_f": float(lev_mean.statistic),
+            "mean_p": float(lev_mean.pvalue),
+        },
+    )
+
+    # 2. Normality: D'Agostino-Pearson, Anderson-Darling, Lilliefors
+    dp_norm = np.array([
+        9.2, 9.5, 9.7, 9.8, 9.9, 10.0, 10.1, 10.1, 10.2, 10.2,
+        10.3, 10.4, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 11.1, 11.4,
+    ])
+    dp_skew = np.array([
+        1.1, 1.2, 1.2, 1.3, 1.4, 1.5, 1.5, 1.6, 1.7, 1.8,
+        2.0, 2.1, 2.3, 2.6, 2.9, 3.3, 3.8, 4.5, 5.4, 6.8,
+        8.5, 10.9, 14.2, 19.0, 26.5,
+    ])
+    dp_mid = np.array([
+        1.0, 1.3, 1.5, 1.8, 2.0, 2.2, 2.5, 2.8, 3.1, 3.5,
+        4.0, 4.6, 5.3, 6.2, 7.5, 9.2,
+    ])
+    nt_norm = stats.normaltest(dp_norm)
+    nt_skew = stats.normaltest(dp_skew)
+    ad_norm_raw, ad_norm_p = normal_ad(dp_norm)
+    ad_norm_star = ad_norm_raw * (1.0 + 0.75 / len(dp_norm) + 2.25 / (len(dp_norm) ** 2))
+    ad_skew_raw, ad_skew_p = normal_ad(dp_skew)
+    ad_skew_star = ad_skew_raw * (1.0 + 0.75 / len(dp_skew) + 2.25 / (len(dp_skew) ** 2))
+    lf_norm_d, _ = lilliefors(dp_norm, dist="norm", pvalmethod="table")
+    lf_mid_d, lf_mid_p = lilliefors(dp_mid, dist="norm", pvalmethod="table")
+    lf_skew_d, _ = lilliefors(dp_skew, dist="norm", pvalmethod="table")
+    oracle_io.set_expected_many(
+        cf,
+        "normality_dagostino_ad_lilliefors",
+        {
+            "dp_norm_k2": float(nt_norm.statistic),
+            "dp_norm_p": float(nt_norm.pvalue),
+            "dp_skew_k2": float(nt_skew.statistic),
+            "dp_skew_p": float(nt_skew.pvalue),
+            "ad_norm_a2": float(ad_norm_star),
+            "ad_norm_p": float(ad_norm_p),
+            "ad_skew_a2": float(ad_skew_star),
+            "ad_skew_p": float(ad_skew_p),
+            "lf_norm_d": float(lf_norm_d),
+            "lf_mid_d": float(lf_mid_d),
+            "lf_mid_p": float(lf_mid_p),
+            "lf_skew_d": float(lf_skew_d),
+        },
+    )
+
+    # 3. Two-stage BKY FDR
+    raw_p = np.array([0.001, 0.004, 0.012, 0.031, 0.049, 0.120, 0.450, 0.890])
+    _, q05, _, _ = multipletests(raw_p, alpha=0.05, method="fdr_tsbky")
+    _, q10, _, _ = multipletests(raw_p, alpha=0.10, method="fdr_tsbky")
+    oracle_io.set_expected_many(
+        cf,
+        "two_stage_bky_fdr",
+        {
+            "q05": [float(v) for v in q05],
+            "q10": [float(v) for v in q10],
+        },
+    )
+
+    # 4. Cohen's Kappa (3x3)
+    table = np.array([[22, 5, 1], [3, 18, 4], [0, 2, 15]])
+    z975 = float(stats.norm.ppf(0.975))
+    kappa_map: dict[str, float] = {}
+    for prefix, wt in [("unweighted", None), ("linear", "linear"), ("quadratic", "quadratic")]:
+        res = cohens_kappa(table, wt=wt, return_results=True)
+        kappa_map[f"{prefix}_kappa"] = float(res.kappa)
+        kappa_map[f"{prefix}_se"] = float(res.std_kappa)
+        kappa_map[f"{prefix}_z"] = float(res.z_value)
+        kappa_map[f"{prefix}_p"] = float(res.pvalue_two_sided)
+        kappa_map[f"{prefix}_ci_lo"] = float(res.kappa - z975 * res.std_kappa)
+        kappa_map[f"{prefix}_ci_hi"] = float(res.kappa + z975 * res.std_kappa)
+    oracle_io.set_expected_many(cf, "cohens_kappa_3x3", kappa_map)
+
+    # 5. Noncentral-t & Noncentral-F effect-size CIs
+    ea = np.array([12.4, 13.1, 11.8, 12.9, 13.5, 12.2, 12.7])
+    eb = np.array([10.1, 10.8, 9.7, 11.0, 10.4, 10.2, 9.9, 10.6])
+    na, nb = len(ea), len(eb)
+    df_ab = na + nb - 2
+    sp = math.sqrt(((na - 1) * float(np.var(ea, ddof=1)) + (nb - 1) * float(np.var(eb, ddof=1))) / df_ab)
+    unpaired_d = float((np.mean(ea) - np.mean(eb)) / sp)
+    scale_ab = math.sqrt(1.0 / na + 1.0 / nb)
+    t_ab = unpaired_d / scale_ab
+    lo_ab, hi_ab = nct_ci(t_ab, df_ab)
+    j_ab = hedges_j(df_ab)
+
+    za = np.array([10.0, 10.5, 9.5, 10.2, 9.8, 10.1])
+    zb = np.array([10.1, 9.9, 10.4, 9.6, 10.2, 9.9])
+    nza, nzb = len(za), len(zb)
+    df_z = nza + nzb - 2
+    sp_z = math.sqrt(((nza - 1) * float(np.var(za, ddof=1)) + (nzb - 1) * float(np.var(zb, ddof=1))) / df_z)
+    zero_d = float((np.mean(za) - np.mean(zb)) / sp_z)
+    scale_z = math.sqrt(1.0 / nza + 1.0 / nzb)
+    lo_z, hi_z = nct_ci(zero_d / scale_z, df_z)
+
+    pa = np.array([120.0, 132.0, 118.0, 140.0, 125.0, 135.0, 128.0, 144.0])
+    pb = np.array([112.0, 124.0, 115.0, 129.0, 121.0, 126.0, 120.0, 133.0])
+    diffs = pa - pb
+    np_n = len(diffs)
+    df_p = np_n - 1
+    paired_dz = float(np.mean(diffs) / np.std(diffs, ddof=1))
+    j_p = hedges_j(df_p)
+    paired_gz = paired_dz * j_p
+    lo_p, hi_p = nct_ci(paired_dz * math.sqrt(np_n), df_p)
+
+    # One-way ANOVA sig & low-F (Steiger 2004 noncentral-F CI)
+    sig_groups = [
+        np.array([10.0, 11.4, 9.2, 10.8, 10.1]),
+        np.array([10.6, 12.1, 9.8, 11.3, 10.7]),
+        np.array([11.3, 12.7, 10.4, 11.9, 11.2]),
+        np.array([13.8, 15.2, 12.9, 14.6, 14.0]),
+    ]
+    f_sig = float(stats.f_oneway(*sig_groups).statistic)
+    df1_sig, df2_sig = len(sig_groups) - 1, sum(len(g) for g in sig_groups) - len(sig_groups)
+    n_sig = df1_sig + df2_sig + 1
+    eta2_sig = (f_sig * df1_sig) / (f_sig * df1_sig + df2_sig)
+    ncp_sig_lo, ncp_sig_hi = ncf_ci(f_sig, df1_sig, df2_sig, conf=0.95)
+    eta2_sig_lo = ncp_sig_lo / (ncp_sig_lo + n_sig)
+    eta2_sig_hi = ncp_sig_hi / (ncp_sig_hi + n_sig)
+
+    low_groups = [
+        np.array([10.0, 11.2, 9.4, 10.6, 9.8]),
+        np.array([10.5, 11.1, 9.7, 10.8, 10.2]),
+        np.array([9.9, 11.0, 9.6, 10.4, 10.1]),
+    ]
+    f_low = float(stats.f_oneway(*low_groups).statistic)
+    df1_low, df2_low = len(low_groups) - 1, sum(len(g) for g in low_groups) - len(low_groups)
+    n_low = df1_low + df2_low + 1
+    eta2_low = (f_low * df1_low) / (f_low * df1_low + df2_low)
+    ncp_low_lo, ncp_low_hi = ncf_ci(f_low, df1_low, df2_low, conf=0.95)
+    eta2_low_lo = ncp_low_lo / (ncp_low_lo + n_low)
+    eta2_low_hi = ncp_low_hi / (ncp_low_hi + n_low)
+
+    oracle_io.set_expected_many(
+        cf,
+        "noncentral_t_and_f_effect_size_cis",
+        {
+            "unpaired_d": unpaired_d,
+            "unpaired_d_ci_lo": lo_ab * scale_ab,
+            "unpaired_d_ci_hi": hi_ab * scale_ab,
+            "unpaired_g": unpaired_d * j_ab,
+            "unpaired_g_ci_lo": lo_ab * scale_ab * j_ab,
+            "unpaired_g_ci_hi": hi_ab * scale_ab * j_ab,
+            "zero_d": zero_d,
+            "zero_d_ci_lo": lo_z * scale_z,
+            "zero_d_ci_hi": hi_z * scale_z,
+            "paired_dz": paired_dz,
+            "paired_gz": paired_gz,
+            "paired_gz_ci_lo": lo_p / math.sqrt(np_n) * j_p,
+            "paired_gz_ci_hi": hi_p / math.sqrt(np_n) * j_p,
+            "anova_sig_f": f_sig,
+            "anova_sig_eta2": eta2_sig,
+            "anova_sig_eta2_ci_lo": eta2_sig_lo,
+            "anova_sig_eta2_ci_hi": eta2_sig_hi,
+            "anova_low_f": f_low,
+            "anova_low_eta2": eta2_low,
+            "anova_low_eta2_ci_lo": eta2_low_lo,
+            "anova_low_eta2_ci_hi": eta2_low_hi,
+        },
+    )
+
+    oracle_io.record_versions(cf, packages=("numpy", "scipy", "statsmodels"))
+    oracle_io.save_case_file(path, cf)
+    print(f"Updated {path} ({len(cf['cases'])} cases)")
+
+
+def update_reference_python_and_exact_oracles() -> None:
+    path = ORACLES_DIR / "reference_python_and_exact_oracles.json"
+    cf = oracle_io.load_case_file(path)
+    cf["generator"] = GENERATOR_REL
+
+    pairs = [
+        (
+            np.array([1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 4.0, 1.0, 1.0]),
+            np.array([3.0, 3.0, 4.0, 3.0, 1.0, 2.0, 3.0, 1.0, 1.0, 5.0, 4.0]),
+        ),
+        (
+            np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+            np.array([3.1, 3.2, 3.3, 3.4, 3.5, 100.0, 200.0, 300.0]),
+        ),
+        (
+            np.array([1.0, 1.0, 2.0, 2.0, 3.0]),
+            np.array([2.0, 2.0, 3.0, 3.0, 4.0, 4.0]),
+        ),
+        (
+            np.array([5.0, 5.0, 5.0, 5.0]),
+            np.array([1.0, 3.0, 5.0, 7.0, 9.0]),
+        ),
+        (
+            np.array([1.0, 3.0, 5.0]),
+            np.array([2.0, 4.0, 6.0, 8.0]),
+        ),
+    ]
+
+    ws: list[float] = []
+    p2s: list[float] = []
+    p1s: list[float] = []
+    phats: list[float] = []
+    ses: list[float] = []
+    dfs: list[float] = []
+    t1_ci_lo = 0.0
+    t1_ci_hi = 0.0
+
+    for idx, (a, b) in enumerate(pairs):
+        res2 = stats.brunnermunzel(a, b, alternative="two-sided", distribution="t")
+        res1 = stats.brunnermunzel(a, b, alternative="less", distribution="t")
+        n1, n2 = len(a), len(b)
+        pooled = np.concatenate([a, b])
+        ranks = stats.rankdata(pooled)
+        r1 = ranks[:n1]
+        r2 = ranks[n1:]
+        r1_in = stats.rankdata(a)
+        r2_in = stats.rankdata(b)
+        p_hat = float((np.mean(r2) - (n2 + 1) / 2.0) / n1)
+        s1_sq = float(np.sum((r1 - r1_in - np.mean(r1) + (n1 + 1) / 2.0) ** 2) / (n1 - 1))
+        s2_sq = float(np.sum((r2 - r2_in - np.mean(r2) + (n2 + 1) / 2.0) ** 2) / (n2 - 1))
+        v1 = s1_sq / (n1 * n2 * n2)
+        v2 = s2_sq / (n2 * n1 * n1)
+        se = math.sqrt(v1 + v2)
+        df = (v1 + v2) ** 2 / (v1 ** 2 / (n1 - 1) + v2 ** 2 / (n2 - 1))
+        ws.append(float(res2.statistic))
+        p2s.append(float(res2.pvalue))
+        p1s.append(float(res1.pvalue))
+        phats.append(p_hat)
+        ses.append(se)
+        dfs.append(float(df))
+        if idx == 0:
+            tcrit = float(stats.t.ppf(0.975, df))
+            t1_ci_lo = max(0.0, p_hat - tcrit * se)
+            t1_ci_hi = min(1.0, p_hat + tcrit * se)
+
+    # Complete separation exact permutation (n1=5, n2=5 -> C(10,5)=252; 2 extreme splits)
+    n_comb = math.comb(10, 5)
+    perm_p2 = 2.0 / n_comb
+    perm_p1 = 1.0 / n_comb
+
+    oracle_io.set_expected_many(
+        cf,
+        "brunner_munzel_scipy_and_permutation",
+        {
+            "w": ws,
+            "p2": p2s,
+            "p1": p1s,
+            "p_hat": phats,
+            "se": ses,
+            "df": dfs,
+            "t1_ci_lo": t1_ci_lo,
+            "t1_ci_hi": t1_ci_hi,
+            "perm_p2": perm_p2,
+            "perm_p1": perm_p1,
+        },
+    )
+
+    oracle_io.record_versions(cf, packages=("numpy", "scipy", "statsmodels"))
+    oracle_io.save_case_file(path, cf)
+    print(f"Updated {path} ({len(cf['cases'])} cases; exact cases preserved)")
+
+
+def update_barnard_pb_mi() -> None:
+    path = ORACLES_DIR / "barnard_pb_mi_legacy_r452.json"
+    cf = oracle_io.load_case_file(path)
+    cf["generator"] = GENERATOR_REL
+    cf["notes"] = (
+        "Barnard exact (Suissa & Shuster 1985 / scipy.stats.barnard_exact) and "
+        "Rubin/Barnard-Rubin pooling (scipy.stats.t) regenerated via scipy_statsmodels_oracles.py; "
+        "Passing-Bablok regression cases preserved verbatim."
+    )
+
+    # 1. Barnard exact score tables
+    b_inp = oracle_io.get_inputs(cf, "barnard_exact_score_tables")
+    tables = b_inp["tables"]
+    b_out: dict[str, float] = {}
+    for row in tables:
+        a, b, c, d = row
+        # CurveBook fixes row margins (n1 = a + b, n2 = c + d); scipy.stats.barnard_exact
+        # fixes column margins, so pass the transposed table [[a, c], [b, d]].
+        res = stats.barnard_exact([[a, c], [b, d]], alternative="two-sided", pooled=True, n=5000)
+        key = f"{a}_{b}_{c}_{d}"
+        b_out[f"p_{key}"] = float(res.pvalue)
+        # Estimate maximizing nuisance parameter on fine grid for recorded pi assertions
+        if key in ("3_1_1_3", "1_19_6_14"):
+            n1, n2 = a + b, c + d
+            obs_s = abs(float(res.statistic))
+            i_grid, j_grid = np.meshgrid(np.arange(n1 + 1), np.arange(n2 + 1), indexing="ij")
+            p_pool = (i_grid + j_grid) / (n1 + n2)
+            denom = np.sqrt(p_pool * (1.0 - p_pool) * (1.0 / n1 + 1.0 / n2))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                z_grid = np.where(denom > 0, (i_grid / n1 - j_grid / n2) / denom, 0.0)
+            mask = np.abs(z_grid) >= obs_s - 1e-12
+            log_comb = np.array(
+                [[math.lgamma(n1 + 1) - math.lgamma(i + 1) - math.lgamma(n1 - i + 1)
+                  + math.lgamma(n2 + 1) - math.lgamma(j + 1) - math.lgamma(n2 - j + 1)
+                  for j in range(n2 + 1)] for i in range(n1 + 1)]
+            )
+            ii = i_grid[mask]
+            jj = j_grid[mask]
+            lc = log_comb[mask]
+            tot = n1 + n2
+
+            def neg_prob(pi: float) -> float:
+                if pi <= 0.0 or pi >= 1.0:
+                    return 0.0
+                lp = lc + (ii + jj) * math.log(pi) + (tot - ii - jj) * math.log(1.0 - pi)
+                return -float(np.sum(np.exp(lp)))
+
+            grid = np.linspace(1e-5, 1.0 - 1e-5, 2001)
+            vals = [neg_prob(float(g)) for g in grid]
+            best_idx = int(np.argmin(vals))
+            lo_g = grid[max(0, best_idx - 1)]
+            hi_g = grid[min(len(grid) - 1, best_idx + 1)]
+            opt = optimize.minimize_scalar(neg_prob, bounds=(float(lo_g), float(hi_g)), method="bounded", options={"xatol": 1e-12})
+            b_out[f"pi_{key}"] = float(opt.x)
+
+    oracle_io.set_expected_many(cf, "barnard_exact_score_tables", b_out)
+
+    # 2. Rubin pooling + Barnard-Rubin (1999) df
+    r_inp = oracle_io.get_inputs(cf, "rubin_pooling_barnard_rubin_df")
+    q = np.array(r_inp["q"], dtype=float)
+    u = np.array(r_inp["u"], dtype=float)
+    df_com = float(r_inp["df_com"])
+    m = len(q)
+    q_bar = float(np.mean(q))
+    u_bar = float(np.mean(u))
+    b_var = float(np.var(q, ddof=1))
+    t_var = u_bar + (1.0 + 1.0 / m) * b_var
+    se = math.sqrt(t_var)
+    riv = (1.0 + 1.0 / m) * b_var / u_bar
+    lam = (1.0 + 1.0 / m) * b_var / t_var
+    df_old = (m - 1.0) / (lam ** 2)
+    df_obs = ((df_com + 1.0) / (df_com + 3.0)) * df_com * (1.0 - lam)
+    df_br = (df_old * df_obs) / (df_old + df_obs)
+    fmi = (riv + 2.0 / (df_br + 3.0)) / (riv + 1.0)
+    t_stat = q_bar / se
+    p_val = float(2.0 * stats.t.sf(abs(t_stat), df_br))
+    t_crit = float(stats.t.ppf(0.975, df_br))
+    oracle_io.set_expected_many(
+        cf,
+        "rubin_pooling_barnard_rubin_df",
+        {
+            "estimate": q_bar,
+            "within_variance": u_bar,
+            "between_variance": b_var,
+            "total_variance": t_var,
+            "pooled_se": se,
+            "riv": riv,
+            "lambda": lam,
+            "df": df_br,
+            "fmi": fmi,
+            "t_statistic": t_stat,
+            "p_value": p_val,
+            "ci_lo": q_bar - t_crit * se,
+            "ci_hi": q_bar + t_crit * se,
+        },
+    )
+
+    cf["versions"] = {}
+    oracle_io.record_versions(cf, packages=("numpy", "scipy", "statsmodels"))
+    oracle_io.save_case_file(path, cf)
+    print(f"Updated {path} ({len(cf['cases'])} cases; regression cases preserved)")
+
+
+def main() -> None:
+    print(f"scipy={scipy.__version__} statsmodels={statsmodels.__version__} numpy={np.__version__}")
+    update_scipy_statsmodels_oracles()
+    update_reference_python_and_exact_oracles()
+    update_barnard_pb_mi()
+
+
+if __name__ == "__main__":
+    main()

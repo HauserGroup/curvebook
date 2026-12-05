@@ -885,3 +885,186 @@ qt_res <- t.test(hm_a^2, hm_b^2, var.equal = TRUE)
 cat(sprintf("Harmonic t=%.12f p=%.12e | Quadratic t=%.12f p=%.12e\n",
             ht$statistic, ht$p.value, qt_res$statistic, qt_res$p.value))
 
+# ============================================================================
+# Persist all 9 `tool` cases in `extended_stats_legacy_r452.json` via oracle_io.R
+# (Published and regression cases in the same file are preserved verbatim.)
+# ============================================================================
+source("crates/testkit/reference/oracle_io.R")
+ext_path <- "crates/stats/tests/oracles/extended_stats_legacy_r452.json"
+cf_ext <- oracle_load_case_file(ext_path)
+cf_ext$generator <- "crates/stats/tests/reference/stats_extended_oracles.R"
+cf_ext$notes <- "Extended stats tool oracles regenerated under pinned R 4.6.1 via stats_extended_oracles.R; published and regression cases preserved verbatim."
+
+# 1. KS two-sample
+cf_ext <- oracle_set_expected(cf_ext, "ks_two_sample_overlap_ties_asymptotic", unname(r_ks1$statistic), "overlap_d")
+cf_ext <- oracle_set_expected(cf_ext, "ks_two_sample_overlap_ties_asymptotic", unname(r_ks1$p.value), "overlap_p")
+cf_ext <- oracle_set_expected(cf_ext, "ks_two_sample_overlap_ties_asymptotic", unname(r_ks2$statistic), "ties_d")
+cf_ext <- oracle_set_expected(cf_ext, "ks_two_sample_overlap_ties_asymptotic", unname(r_ks2$p.value), "ties_p")
+cf_ext <- oracle_set_expected(cf_ext, "ks_two_sample_overlap_ties_asymptotic", unname(r_ks3$statistic), "large_d")
+cf_ext <- oracle_set_expected(cf_ext, "ks_two_sample_overlap_ties_asymptotic", unname(r_ks3$p.value), "large_p")
+
+# 2. Games-Howell & Dunnett T3 on `het`
+gh_qs <- numeric(m); gh_dfs <- numeric(m); gh_ps <- numeric(m); gh_lo <- numeric(m); gh_hi <- numeric(m)
+dt3_ps <- numeric(m); dt3_lo <- numeric(m); dt3_hi <- numeric(m)
+kk <- 1L
+for (i in 1:(k - 1)) {
+  for (j in (i + 1):k) {
+    wt <- stats::t.test(het[[i]], het[[j]], var.equal = FALSE)
+    diff_ij <- ms[i] - ms[j]; se_ij <- abs(diff_ij / unname(wt$statistic)); df_ij <- unname(wt$parameter)
+    se_q <- se_ij / sqrt(2); q_ij <- abs(diff_ij) / se_q
+    gh_qs[kk] <- q_ij; gh_dfs[kk] <- df_ij; gh_ps[kk] <- q_sf_exact(q_ij, k, df_ij)
+    qc <- stats::qtukey(0.95, k, df_ij)
+    gh_lo[kk] <- diff_ij - qc * se_q; gh_hi[kk] <- diff_ij + qc * se_q
+    dt3_ps[kk] <- smm_sf(abs(unname(wt$statistic)), m, df_ij)
+    tc_dt3 <- smm_crit(0.05, m, df_ij)
+    dt3_lo[kk] <- diff_ij - tc_dt3 * se_ij; dt3_hi[kk] <- diff_ij + tc_dt3 * se_ij
+    kk <- kk + 1L
+  }
+}
+cf_ext <- oracle_set_expected(cf_ext, "games_howell_het_4groups", gh_qs, "q")
+cf_ext <- oracle_set_expected(cf_ext, "games_howell_het_4groups", gh_dfs, "df")
+cf_ext <- oracle_set_expected(cf_ext, "games_howell_het_4groups", gh_ps, "adj_p")
+cf_ext <- oracle_set_expected(cf_ext, "games_howell_het_4groups", gh_lo, "ci_lo")
+cf_ext <- oracle_set_expected(cf_ext, "games_howell_het_4groups", gh_hi, "ci_hi")
+for (idx in seq_len(m)) {
+  cf_ext <- oracle_set_expected(cf_ext, "dunnett_t3_het_4groups", dt3_ps[idx], sprintf("adj_p_%d", idx - 1L))
+}
+cf_ext <- oracle_set_expected(cf_ext, "dunnett_t3_het_4groups", dt3_lo, "ci_lo")
+cf_ext <- oracle_set_expected(cf_ext, "dunnett_t3_het_4groups", dt3_hi, "ci_hi")
+
+# 3. Harmonic and quadratic mean CIs
+hm_ci_r <- function(x, cl) {
+  ci <- stats::t.test(1 / x, conf.level = cl)$conf.int
+  c(1 / ci[2L], 1 / ci[1L])
+}
+rms_ci_r <- function(x, cl) {
+  ci <- stats::t.test(x^2, conf.level = cl)$conf.int
+  c(sqrt(max(0, ci[1L])), sqrt(max(0, ci[2L])))
+}
+pair_v <- c(1.0, 100.0); skew4_v <- c(0.1, 0.2, 0.3, 15.0); base_v <- c(10.0, 12.0, 14.0, 16.0, 18.0)
+hm95 <- hm_ci_r(pk, 0.95); rms95 <- rms_ci_r(pk, 0.95)
+hm90 <- hm_ci_r(pk, 0.90); rms90 <- rms_ci_r(pk, 0.90)
+hm99 <- hm_ci_r(pk, 0.99); rms99 <- rms_ci_r(pk, 0.99)
+sg_rms95 <- rms_ci_r(signed_v, 0.95); sg_rms99 <- rms_ci_r(signed_v, 0.99)
+pr_rms95 <- rms_ci_r(pair_v, 0.95); sk_rms95 <- rms_ci_r(skew4_v, 0.95)
+bs_hm95 <- hm_ci_r(base_v, 0.95); bs_rms95 <- rms_ci_r(base_v, 0.95)
+hq_vals <- list(
+  pk95_hm = 1 / mean(1 / pk), pk95_hm_ci_lo = hm95[1L], pk95_hm_ci_hi = hm95[2L],
+  pk95_rms = sqrt(mean(pk^2)), pk95_rms_ci_lo = rms95[1L], pk95_rms_ci_hi = rms95[2L],
+  pk90_hm_ci_lo = hm90[1L], pk90_hm_ci_hi = hm90[2L], pk90_rms_ci_lo = rms90[1L], pk90_rms_ci_hi = rms90[2L],
+  pk99_hm_ci_lo = hm99[1L], pk99_hm_ci_hi = hm99[2L], pk99_rms_ci_lo = rms99[1L], pk99_rms_ci_hi = rms99[2L],
+  signed95_rms = sqrt(mean(signed_v^2)), signed95_rms_ci_lo = sg_rms95[1L], signed95_rms_ci_hi = sg_rms95[2L],
+  signed99_rms_ci_lo = sg_rms99[1L], signed99_rms_ci_hi = sg_rms99[2L],
+  pair_hm = 1 / mean(1 / pair_v), pair_rms = sqrt(mean(pair_v^2)), pair_rms_ci_lo = pr_rms95[1L], pair_rms_ci_hi = pr_rms95[2L],
+  skew4_hm = 1 / mean(1 / skew4_v), skew4_rms_ci_lo = sk_rms95[1L], skew4_rms_ci_hi = sk_rms95[2L],
+  base_hm = 1 / mean(1 / base_v), base_hm_ci_lo = bs_hm95[1L], base_hm_ci_hi = bs_hm95[2L],
+  base_rms = sqrt(mean(base_v^2)), base_rms_ci_lo = bs_rms95[1L], base_rms_ci_hi = bs_rms95[2L]
+)
+for (nm in names(hq_vals)) cf_ext <- oracle_set_expected(cf_ext, "harmonic_and_quadratic_mean_cis", unname(hq_vals[[nm]]), nm)
+
+# 4. mean_sd_gmean_cis_r_t_test
+pk_m_lo <- numeric(3); pk_m_hi <- numeric(3); pk_g_lo <- numeric(3); pk_g_hi <- numeric(3); pk_sd_lo <- numeric(3); pk_sd_hi <- numeric(3)
+cls <- c(0.90, 0.95, 0.99)
+for (ci_i in 1:3) {
+  cl <- cls[ci_i]; al <- 1 - cl; df_pk <- length(pk) - 1L; s_pk <- stats::sd(pk)
+  tm <- stats::t.test(pk, conf.level = cl)$conf.int; tg <- exp(stats::t.test(log(pk), conf.level = cl)$conf.int)
+  pk_m_lo[ci_i] <- tm[1L]; pk_m_hi[ci_i] <- tm[2L]
+  pk_g_lo[ci_i] <- tg[1L]; pk_g_hi[ci_i] <- tg[2L]
+  pk_sd_lo[ci_i] <- sqrt(df_pk * s_pk^2 / stats::qchisq(1 - al / 2, df_pk))
+  pk_sd_hi[ci_i] <- sqrt(df_pk * s_pk^2 / stats::qchisq(al / 2, df_pk))
+}
+cf_ext <- oracle_set_expected(cf_ext, "mean_sd_gmean_cis_r_t_test", mean(pk), "pk_mean")
+cf_ext <- oracle_set_expected(cf_ext, "mean_sd_gmean_cis_r_t_test", pk_m_lo, "pk_m_lo")
+cf_ext <- oracle_set_expected(cf_ext, "mean_sd_gmean_cis_r_t_test", pk_m_hi, "pk_m_hi")
+cf_ext <- oracle_set_expected(cf_ext, "mean_sd_gmean_cis_r_t_test", pk_g_lo, "pk_g_lo")
+cf_ext <- oracle_set_expected(cf_ext, "mean_sd_gmean_cis_r_t_test", pk_g_hi, "pk_g_hi")
+cf_ext <- oracle_set_expected(cf_ext, "mean_sd_gmean_cis_r_t_test", pk_sd_lo, "pk_sd_lo")
+cf_ext <- oracle_set_expected(cf_ext, "mean_sd_gmean_cis_r_t_test", pk_sd_hi, "pk_sd_hi")
+cf_ext <- oracle_set_expected(cf_ext, "mean_sd_gmean_cis_r_t_test", mean(signed_v), "signed_mean")
+cf_ext <- oracle_set_expected(cf_ext, "mean_sd_gmean_cis_r_t_test", unname(tt_sg$conf.int[1L]), "signed_m_lo")
+cf_ext <- oracle_set_expected(cf_ext, "mean_sd_gmean_cis_r_t_test", unname(tt_sg$conf.int[2L]), "signed_m_hi")
+
+# 5. Fisher LSD, Newman-Keuls, Tamhane T2, Multiple Row t-tests
+lsd_d <- numeric(6); lsd_t <- numeric(6); lsd_p <- numeric(6); lsd_lo <- numeric(6); lsd_hi <- numeric(6)
+snk_q <- numeric(6); snk_rp <- numeric(6); snk_ap <- numeric(6)
+sc_q <- numeric(6); sc_rp <- numeric(6); sc_ap <- numeric(6)
+t2_t <- numeric(6); t2_df <- numeric(6); t2_rp <- numeric(6); t2_ap <- numeric(6); t2_lo <- numeric(6); t2_hi <- numeric(6)
+kk <- 1L
+for (i in 1:3) for (j in (i + 1):4) {
+  d_l <- mean(clhm[[i]]) - mean(clhm[[j]])
+  se_l <- sqrt(msw_c * (1 / length(clhm[[i]]) + 1 / length(clhm[[j]])))
+  lsd_d[kk] <- d_l; lsd_t[kk] <- d_l / se_l; lsd_p[kk] <- 2 * stats::pt(-abs(d_l / se_l), df2_c)
+  lsd_lo[kk] <- d_l - tc_lsd * se_l; lsd_hi[kk] <- d_l + tc_lsd * se_l
+  se_sq <- sqrt(0.5 * mse_snk * (1 / snk_ns[i] + 1 / snk_ns[j]))
+  snk_q[kk] <- abs(snk_ms[i] - snk_ms[j]) / se_sq; snk_rp[kk] <- q_sf_exact(snk_q[kk], 2, df_snk)
+  snk_ap[kk] <- p_mat[min(pos_of[i], pos_of[j]), max(pos_of[i], pos_of[j])]
+  se_cq <- sqrt(0.5 * mse_c * (1 / snk_c_ns[i] + 1 / snk_c_ns[j]))
+  sc_q[kk] <- abs(snk_c_ms[i] - snk_c_ms[j]) / se_cq; sc_rp[kk] <- q_sf_exact(sc_q[kk], 2, df_c); sc_ap[kk] <- p_mc[i, j]
+  wt <- stats::t.test(het[[i]], het[[j]], var.equal = FALSE)
+  d_h <- ms[i] - ms[j]; se_h <- abs(d_h / unname(wt$statistic)); df_h <- unname(wt$parameter)
+  t2_t[kk] <- unname(wt$statistic); t2_df[kk] <- df_h; t2_rp[kk] <- unname(wt$p.value)
+  t2_ap[kk] <- -expm1(m * log1p(-t2_rp[kk]))
+  tc_h <- stats::qt(1 - alpha_sid / 2, df_h); t2_lo[kk] <- d_h - tc_h * se_h; t2_hi[kk] <- d_h + tc_h * se_h
+  kk <- kk + 1L
+}
+mr_stu <- lapply(seq_along(mr_a), function(i) stats::t.test(mr_a[[i]], mr_b[[i]], var.equal = TRUE))
+mr_wel <- lapply(seq_along(mr_a), function(i) stats::t.test(mr_a[[i]], mr_b[[i]], var.equal = FALSE))
+stu_rp <- sapply(mr_stu, function(r) r$p.value); wel_rp <- sapply(mr_wel, function(r) r$p.value)
+fl_map <- list(
+  lsd_diff = lsd_d, lsd_t = lsd_t, lsd_p = lsd_p, lsd_ci_lo = lsd_lo, lsd_ci_hi = lsd_hi,
+  snk_q = snk_q, snk_raw_p = snk_rp, snk_adj_p = snk_ap,
+  snk_clamp_q = sc_q[4L], snk_clamp_raw_p = sc_rp[4L], snk_clamp_adj_p = sc_ap[4L],
+  t2_t = t2_t, t2_df = t2_df, t2_raw_p = t2_rp, t2_adj_p = t2_ap, t2_ci_lo = t2_lo, t2_ci_hi = t2_hi,
+  stu_t = unname(sapply(mr_stu, function(r) r$statistic)), stu_raw_p = stu_rp,
+  stu_holm = stats::p.adjust(stu_rp, "holm"), stu_bh = stats::p.adjust(stu_rp, "BH"), stu_by = stats::p.adjust(stu_rp, "BY"),
+  wel_df = unname(sapply(mr_wel, function(r) r$parameter)), wel_raw_p = wel_rp,
+  wel_holm = stats::p.adjust(wel_rp, "holm"), wel_bh = stats::p.adjust(wel_rp, "BH")
+)
+for (nm in names(fl_map)) cf_ext <- oracle_set_expected(cf_ext, "fisher_lsd_newman_keuls_tamhane_multiple_row", unname(fl_map[[nm]]), nm)
+
+# 6. Paired sign & exact binomial
+bp_lo <- numeric(5); bp_hi <- numeric(5); bp_st <- numeric(5); bp_2t <- numeric(5)
+bcp_lo <- numeric(5); bcp_hi <- numeric(5); bw_lo <- numeric(5); bw_hi <- numeric(5); bac_lo <- numeric(5); bac_hi <- numeric(5)
+for (bi in seq_along(b_cases)) {
+  k0 <- b_cases[[bi]]["k"]; n0 <- b_cases[[bi]]["n"]; p0 <- b_cases[[bi]]["p0"]
+  b2 <- stats::binom.test(k0, n0, p = p0, alternative = "two.sided")
+  bl <- stats::binom.test(k0, n0, p = p0, alternative = "less")
+  bg <- stats::binom.test(k0, n0, p = p0, alternative = "greater")
+  pw <- stats::prop.test(k0, n0, correct = FALSE)
+  z <- stats::qnorm(0.975); z2 <- z^2; nt <- n0 + z2; pt_ac <- (k0 + 0.5 * z2) / nt
+  bp_lo[bi] <- bl$p.value; bp_hi[bi] <- bg$p.value; bp_st[bi] <- b2$p.value; bp_2t[bi] <- min(1, 2 * min(bl$p.value, bg$p.value))
+  bcp_lo[bi] <- b2$conf.int[1L]; bcp_hi[bi] <- b2$conf.int[2L]
+  bw_lo[bi] <- pw$conf.int[1L]; bw_hi[bi] <- pw$conf.int[2L]
+  bac_lo[bi] <- max(0, pt_ac - z * sqrt(pt_ac * (1 - pt_ac) / nt))
+  bac_hi[bi] <- min(1, pt_ac + z * sqrt(pt_ac * (1 - pt_ac) / nt))
+}
+sb_map <- list(
+  sign_2sided_p = bt_2s$p.value, sign_median_diff = stats::median(d_s),
+  sign_ci_lo = sd_sorted[k_lo + 1L], sign_ci_hi = sd_sorted[n_tot - k_lo],
+  sign_actual_conf = 100 * actual_cov, sign_1sided_p = bt_1s$p.value,
+  binom_p_lo = bp_lo, binom_p_hi = bp_hi, binom_p_sterne = bp_st, binom_p_2tail = bp_2t,
+  binom_cp_lo = bcp_lo, binom_cp_hi = bcp_hi, binom_wilson_lo = bw_lo, binom_wilson_hi = bw_hi,
+  binom_ac_lo = bac_lo, binom_ac_hi = bac_hi
+)
+for (nm in names(sb_map)) cf_ext <- oracle_set_expected(cf_ext, "paired_sign_and_exact_binomial", unname(sb_map[[nm]]), nm)
+
+# 7. Lloyd k-means & Type-6 quantiles
+cf_ext <- oracle_set_expected(cf_ext, "lloyd_kmeans_and_type6_quantiles", unname(km_fit$tot.withinss), "lloyd_wcss")
+cf_ext <- oracle_set_expected(cf_ext, "lloyd_kmeans_and_type6_quantiles", unname(km_fit$centers[, 1L]), "lloyd_cx")
+cf_ext <- oracle_set_expected(cf_ext, "lloyd_kmeans_and_type6_quantiles", unname(km_fit$centers[, 2L]), "lloyd_cy")
+for (nm in names(q_samples)) {
+  cf_ext <- oracle_set_expected(cf_ext, "lloyd_kmeans_and_type6_quantiles", unname(stats::quantile(q_samples[[nm]], probs = q_probs, type = 6, names = FALSE)), paste0("q_", nm))
+}
+
+# 8. norm_qq_blom_convention
+cf_ext <- oracle_set_expected(cf_ext, "norm_qq_blom_convention", unname(exp_qq8_norm), "qn8")
+cf_ext <- oracle_set_expected(cf_ext, "norm_qq_blom_convention", unname(exp_qq8_ln), "qln8")
+cf_ext <- oracle_set_expected(cf_ext, "norm_qq_blom_convention", mean(qq15) + stats::sd(qq15) * z_blom15[1L], "qn15_first")
+cf_ext <- oracle_set_expected(cf_ext, "norm_qq_blom_convention", mean(qq15) + stats::sd(qq15) * z_blom15[8L], "qn15_center")
+cf_ext <- oracle_set_expected(cf_ext, "norm_qq_blom_convention", mean(qq15) + stats::sd(qq15) * z_blom15[15L], "qn15_last")
+
+cf_ext$versions <- NULL
+cf_ext <- oracle_record_versions(cf_ext, packages = c("stats"))
+oracle_save_case_file(ext_path, cf_ext)
+cat(sprintf("Updated %s (%d cases)\n", ext_path, length(cf_ext$cases)))
+

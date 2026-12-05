@@ -372,3 +372,66 @@ cf <- compute_rmst_case(cf, "rmst_two_cohort_tau10_ci90")
 cf <- oracle_record_versions(cf, packages = c("stats", "survival"))
 oracle_save_case_file(target_path, cf)
 cat(sprintf("Updated %s (%d cases)\n", target_path, length(cf$cases)))
+
+# ============================================================================
+# §8. Brookmeyer-Crowley CIs, Tied Separation Cox, Multi-Status Strata
+#     (`survival_legacy_r452.json`)
+# ============================================================================
+leg_path <- "crates/stats/tests/oracles/survival_legacy_r452.json"
+cf_leg <- oracle_load_case_file(leg_path)
+cf_leg$generator <- "crates/stats/tests/reference/survival_and_cox.R"
+cf_leg$notes <- "Brookmeyer-Crowley median CIs, tied-separation Cox PH, and multi-status stratified log-rank oracles regenerated under pinned R 4.6.1 via survival_and_cox.R."
+cf_leg$versions <- NULL
+cf_leg <- oracle_record_versions(cf_leg, packages = c("stats", "survival"))
+
+bc_median_ci <- function(time, event, conf_type, conf_int) {
+  fit <- survival::survfit(survival::Surv(time, as.integer(event)) ~ 1, conf.type = conf_type, conf.int = conf_int)
+  q <- stats::quantile(fit, probs = 0.5)
+  lo <- if (is.na(q$lower[1L])) NULL else unname(as.numeric(q$lower[1L]))
+  hi <- if (is.na(q$upper[1L])) NULL else unname(as.numeric(q$upper[1L]))
+  list(lo, hi)
+}
+
+inp_bc <- oracle_get_inputs(cf_leg, "brookmeyer_crowley_confidence_levels")
+t_bc <- oracle_as_num_vec(inp_bc$time)
+e_bc <- as.logical(unlist(inp_bc$event))
+cf_leg <- oracle_set_expected(cf_leg, "brookmeyer_crowley_confidence_levels", bc_median_ci(t_bc, e_bc, "plain", 0.90), "plain_90_ci")
+cf_leg <- oracle_set_expected(cf_leg, "brookmeyer_crowley_confidence_levels", bc_median_ci(t_bc, e_bc, "plain", 0.95), "plain_95_ci")
+cf_leg <- oracle_set_expected(cf_leg, "brookmeyer_crowley_confidence_levels", bc_median_ci(t_bc, e_bc, "log-log", 0.80), "loglog_80_ci")
+cf_leg <- oracle_set_expected(cf_leg, "brookmeyer_crowley_confidence_levels", bc_median_ci(t_bc, e_bc, "log-log", 0.90), "loglog_90_ci")
+
+inp_s0 <- oracle_get_inputs(cf_leg, "brookmeyer_crowley_s_zero_edge_cases")
+cf_leg <- oracle_set_expected(cf_leg, "brookmeyer_crowley_s_zero_edge_cases", bc_median_ci(oracle_as_num_vec(inp_s0$all4_time), as.logical(unlist(inp_s0$all4_event)), "plain", 0.95), "all4_plain_95_ci")
+cf_leg <- oracle_set_expected(cf_leg, "brookmeyer_crowley_s_zero_edge_cases", bc_median_ci(oracle_as_num_vec(inp_s0$all6_time), as.logical(unlist(inp_s0$all6_event)), "plain", 0.95), "all6_plain_95_ci")
+cf_leg <- oracle_set_expected(cf_leg, "brookmeyer_crowley_s_zero_edge_cases", bc_median_ci(oracle_as_num_vec(inp_s0$all6_time), as.logical(unlist(inp_s0$all6_event)), "log-log", 0.95), "all6_loglog_95_ci")
+cf_leg <- oracle_set_expected(cf_leg, "brookmeyer_crowley_s_zero_edge_cases", bc_median_ci(oracle_as_num_vec(inp_s0$last_only_time), as.logical(unlist(inp_s0$last_only_event)), "plain", 0.95), "last_only_plain_95_ci")
+
+inp_sep <- oracle_get_inputs(cf_leg, "cox_tied_separation_breslow_efron")
+df_sep <- data.frame(time = oracle_as_num_vec(inp_sep$time), event = as.integer(as.logical(unlist(inp_sep$event))), x = oracle_as_num_vec(inp_sep$x))
+fit_sep_b <- survival::coxph(survival::Surv(time, event) ~ x, data = df_sep, ties = "breslow")
+fit_sep_e <- survival::coxph(survival::Surv(time, event) ~ x, data = df_sep, ties = "efron")
+cf_leg <- oracle_set_expected(cf_leg, "cox_tied_separation_breslow_efron", unname(stats::coef(fit_sep_b)[1L]), "breslow_beta")
+cf_leg <- oracle_set_expected(cf_leg, "cox_tied_separation_breslow_efron", unname(stats::coef(fit_sep_e)[1L]), "efron_beta")
+
+inp_mv <- oracle_get_inputs(cf_leg, "mv_km_multi_status_strata")
+t_mv <- oracle_as_num_vec(inp_mv$time)
+os_ev <- as.integer(oracle_as_num_vec(inp_mv$os) == 1)
+pfs_ev <- as.integer(oracle_as_num_vec(inp_mv$pfs) == 1)
+arm_f <- factor(unlist(inp_mv$arm))
+stg_f <- factor(unlist(inp_mv$stage))
+four_f <- interaction(arm_f, stg_f, drop = TRUE)
+sd_4_os <- survival::survdiff(survival::Surv(t_mv, os_ev) ~ four_f)
+sd_4_pfs <- survival::survdiff(survival::Surv(t_mv, pfs_ev) ~ four_f)
+sd_2_os <- survival::survdiff(survival::Surv(t_mv, os_ev) ~ arm_f)
+sd_2_pfs <- survival::survdiff(survival::Surv(t_mv, pfs_ev) ~ arm_f)
+cf_leg <- oracle_set_expected(cf_leg, "mv_km_multi_status_strata", unname(sd_4_os$chisq), "four_strata.os_logrank_chi2")
+cf_leg <- oracle_set_expected(cf_leg, "mv_km_multi_status_strata", unname(sd_4_os$pvalue), "four_strata.os_logrank_p")
+cf_leg <- oracle_set_expected(cf_leg, "mv_km_multi_status_strata", unname(sd_4_pfs$chisq), "four_strata.pfs_logrank_chi2")
+cf_leg <- oracle_set_expected(cf_leg, "mv_km_multi_status_strata", unname(sd_4_pfs$pvalue), "four_strata.pfs_logrank_p")
+cf_leg <- oracle_set_expected(cf_leg, "mv_km_multi_status_strata", unname(sd_2_os$chisq), "two_arm.os_logrank_chi2")
+cf_leg <- oracle_set_expected(cf_leg, "mv_km_multi_status_strata", unname(sd_2_os$pvalue), "two_arm.os_logrank_p")
+cf_leg <- oracle_set_expected(cf_leg, "mv_km_multi_status_strata", unname(sd_2_pfs$chisq), "two_arm.pfs_logrank_chi2")
+cf_leg <- oracle_set_expected(cf_leg, "mv_km_multi_status_strata", unname(sd_2_pfs$pvalue), "two_arm.pfs_logrank_p")
+
+oracle_save_case_file(leg_path, cf_leg)
+cat(sprintf("Updated %s (%d cases)\n", leg_path, length(cf_leg$cases)))
