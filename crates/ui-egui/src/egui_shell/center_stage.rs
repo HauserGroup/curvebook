@@ -2077,12 +2077,13 @@ fn render_bottom_banner(
         BottomBannerKind::DataLinkedRegion { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary),
     };
 
+    let stroke_color = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { border } else { tokens.divider };
     super::ui_kit::paint_rect_snapped(
         ui.painter(),
         rect,
         CornerRadius::ZERO,
         bg,
-        Stroke::new(tokens.metrics.stroke_thin_pt, border),
+        Stroke::new(tokens.metrics.stroke_thin_pt, stroke_color),
         StrokeKind::Inside,
     );
 
@@ -2131,7 +2132,7 @@ fn render_bottom_banner(
         _ => false,
     };
 
-    let text_reserve = if is_nl_result { 410.0 } else { 250.0 };
+    let text_reserve = if is_nl_result { 455.0 } else { 250.0 };
     let text_budget = (inner.width() - text_reserve).max(90.0);
     let lbl_resp = bar_ui
         .add_sized(

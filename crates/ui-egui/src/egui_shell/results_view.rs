@@ -935,6 +935,14 @@ pub(super) fn render_results_view_for_sheet_with_options(
         if let Some(target_x) = scroll_to_x {
             scroll_area = scroll_area.horizontal_scroll_offset(target_x);
         }
+        let style = ui.style_mut();
+        style.spacing.scroll.bar_width = 6.0;
+        style.spacing.scroll.bar_inner_margin = 2.0;
+        style.spacing.scroll.bar_outer_margin = 2.0;
+        style.spacing.scroll.foreground_color = false;
+        style.visuals.widgets.inactive.bg_fill = tokens.border;
+        style.visuals.widgets.hovered.bg_fill = tokens.text_muted;
+        style.visuals.widgets.active.bg_fill = tokens.text_primary;
         let high_contrast = app.theme.mode == crate::UiThemeMode::HighContrast;
         let scroll_out = scroll_area.show_viewport(ui, |ui, viewport| {
             let natural_w = render_result_tab_table(

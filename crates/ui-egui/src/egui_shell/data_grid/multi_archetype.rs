@@ -488,6 +488,14 @@ fn render_multi_body(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGri
 
     let scroll_out =
         ui.scope_builder(UiBuilder::new().id_salt(("r15_4_multi_grid_body", mctx.pane_salt, ds.id.as_str())).max_rect(b_rect), |body_parent| {
+            let style = body_parent.style_mut();
+            style.spacing.scroll.bar_width = 6.0;
+            style.spacing.scroll.bar_inner_margin = 2.0;
+            style.spacing.scroll.bar_outer_margin = 2.0;
+            style.spacing.scroll.foreground_color = false;
+            style.visuals.widgets.inactive.bg_fill = tokens.border;
+            style.visuals.widgets.hovered.bg_fill = tokens.text_muted;
+            style.visuals.widgets.active.bg_fill = tokens.text_primary;
             if blocked {
                 body_parent.disable();
             }

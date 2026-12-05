@@ -551,12 +551,13 @@ fn render_regression_overlay_controls(
     let any_overlay = targets.iter().any(|s| s.regression_overlay.is_some());
     if !compatible_fits.is_empty() || any_overlay {
         studio_section_header(ui, tokens, tr(locale, "fg.regression_overlay"), None, true);
-        if compatible_fits.len() == 1 && !any_overlay {
-            let rs = compatible_fits[0];
-            let mut eligible = targets.iter().filter(|s| is_overlay_eligible_for_series(rs, s)).peekable();
-            let selected =
-                eligible.peek().is_some() && eligible.all(|s| s.regression_overlay.as_ref().is_some_and(|o| o.result_sheet_id == rs.id));
-            studio_two_col_row(ui, tokens, tr_or_fallback(locale, "inspector.graph.curve_overlay_short", "Curve"), ctx_in.enabled, |row, right_w| {
+        ui.horizontal_wrapped(|row| {
+            row.spacing_mut().item_spacing = Vec2::splat(gap);
+            let chip_max_w = row.available_width().max(140.0);
+            for (idx, rs) in compatible_fits.iter().enumerate() {
+                let mut eligible = targets.iter().filter(|s| is_overlay_eligible_for_series(rs, s)).peekable();
+                let selected =
+                    eligible.peek().is_some() && eligible.all(|s| s.regression_overlay.as_ref().is_some_and(|o| o.result_sheet_id == rs.id));
                 if studio_chip(
                     row,
                     tokens,
@@ -564,12 +565,12 @@ fn render_regression_overlay_controls(
                     &StudioChipSpec {
                         label: rs.title(),
                         tooltip: tr(locale, "studio.tip.attach_overlay"),
-                        max_w: right_w,
+                        max_w: chip_max_w,
                         selected,
                         pick_one: false,
                         enabled: ctx_in.enabled,
                         border_override: Some(tokens.divider),
-                        widget_id: "inspector.graph.overlay.attach.0",
+                        widget_id: &format!("inspector.graph.overlay.attach.{idx}"),
                         role: "button",
                         command_id: Some("graph.setRegressionOverlay"),
                         disabled_reason: None,
@@ -594,85 +595,38 @@ fn render_regression_overlay_controls(
                     }
                     intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
                 }
-            });
-        } else {
-            ui.horizontal_wrapped(|row| {
-                row.spacing_mut().item_spacing = Vec2::splat(gap);
-                let chip_max_w = row.available_width().max(140.0);
-                for (idx, rs) in compatible_fits.iter().enumerate() {
-                    let mut eligible = targets.iter().filter(|s| is_overlay_eligible_for_series(rs, s)).peekable();
-                    let selected =
-                        eligible.peek().is_some() && eligible.all(|s| s.regression_overlay.as_ref().is_some_and(|o| o.result_sheet_id == rs.id));
-                    if studio_chip(
-                        row,
-                        tokens,
-                        meta,
-                        &StudioChipSpec {
-                            label: rs.title(),
-                            tooltip: tr(locale, "studio.tip.attach_overlay"),
-                            max_w: chip_max_w,
-                            selected,
-                            pick_one: false,
-                            enabled: ctx_in.enabled,
-                            border_override: Some(tokens.divider),
-                            widget_id: &format!("inspector.graph.overlay.attach.{idx}"),
-                            role: "button",
-                            command_id: Some("graph.setRegressionOverlay"),
-                            disabled_reason: None,
-                        },
-                    ) {
-                        let mut payload = Map::new();
-                        payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
-                        if selected {
-                            payload.insert(String::from("clear"), json!(true));
-                        } else {
-                            let existing_ov = targets.iter().find_map(|s| s.regression_overlay.as_ref());
-                            let show_ci = existing_ov.is_none_or(|o| o.show_confidence_band);
-                            let show_pi = existing_ov.is_some_and(|o| o.show_prediction_band);
-                            payload.insert(String::from("result_sheet_id"), json!(rs.id.as_str()));
-                            payload.insert(String::from("show_confidence_band"), json!(show_ci));
-                            payload.insert(String::from("show_prediction_band"), json!(show_pi));
-                        }
-                        if apply_all {
-                            payload.insert(String::from("all_series"), json!(true));
-                        } else {
-                            payload.insert(String::from("series_index"), json!(sel_idx));
-                        }
-                        intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
-                    }
+            }
+            if any_overlay
+                && studio_chip(
+                    row,
+                    tokens,
+                    meta,
+                    &StudioChipSpec {
+                        label: tr(locale, "fg.clear_overlay"),
+                        tooltip: tr(locale, "studio.tip.clear_overlay"),
+                        max_w: 120.0,
+                        selected: false,
+                        pick_one: false,
+                        enabled: ctx_in.enabled,
+                        border_override: Some(tokens.divider),
+                        widget_id: "inspector.graph.overlay.clear",
+                        role: "button",
+                        command_id: Some("graph.setRegressionOverlay"),
+                        disabled_reason: None,
+                    },
+                )
+            {
+                let mut payload = Map::new();
+                payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
+                payload.insert(String::from("clear"), json!(true));
+                if apply_all {
+                    payload.insert(String::from("all_series"), json!(true));
+                } else {
+                    payload.insert(String::from("series_index"), json!(sel_idx));
                 }
-                if any_overlay
-                    && studio_chip(
-                        row,
-                        tokens,
-                        meta,
-                        &StudioChipSpec {
-                            label: tr(locale, "fg.clear_overlay"),
-                            tooltip: tr(locale, "studio.tip.clear_overlay"),
-                            max_w: 120.0,
-                            selected: false,
-                            pick_one: false,
-                            enabled: ctx_in.enabled,
-                            border_override: Some(tokens.divider),
-                            widget_id: "inspector.graph.overlay.clear",
-                            role: "button",
-                            command_id: Some("graph.setRegressionOverlay"),
-                            disabled_reason: None,
-                        },
-                    )
-                {
-                    let mut payload = Map::new();
-                    payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
-                    payload.insert(String::from("clear"), json!(true));
-                    if apply_all {
-                        payload.insert(String::from("all_series"), json!(true));
-                    } else {
-                        payload.insert(String::from("series_index"), json!(sel_idx));
-                    }
-                    intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
-                }
-            });
-        }
+                intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
+            }
+        });
     }
 
     if any_overlay {

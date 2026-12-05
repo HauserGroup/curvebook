@@ -814,12 +814,23 @@ fn render_navigator_pane(
         ui.spacing_mut().item_spacing.x = 4.0;
         let clear_w = if state.search_draft.is_empty() { 0.0 } else { tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs };
         let search_w = (inner_w - clear_w).max(60.0);
-        let search_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
-            ui.add_enabled(
-                enabled,
-                super::ui_kit::singleline_text_edit(&mut state.search_draft).hint_text(tr(locale, "nav.search_label")).desired_width(search_w),
-            )
-        });
+        let search_resp = ui
+            .scope(|ui| {
+                let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+                    tokens.input_border
+                } else {
+                    tokens.divider
+                };
+                let visuals = &mut ui.style_mut().visuals;
+                visuals.extreme_bg_color = tokens.input_bg;
+                visuals.widgets.inactive.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, border_col);
+                visuals.widgets.hovered.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border);
+                ui.add_enabled(
+                    enabled,
+                    super::ui_kit::singleline_text_edit(&mut state.search_draft).hint_text(tr(locale, "nav.search_label")).desired_width(search_w),
+                )
+            })
+            .inner;
         if search_resp.changed() && enabled {
             state.last_synced_query = state.search_draft.clone();
             intents.push(UiIntent::SetNavigatorSearch { query: state.search_draft.clone() });
@@ -956,12 +967,22 @@ fn render_kind_filter_dropdown(
     let active_label = format!("{} ({cur_count})", state.kind_chip.label(locale));
     let mut chosen_chip = None;
 
-    let combo = super::widgets::dropdown("nav.kind_filter", egui::RichText::new(&active_label).size(tokens.metrics.font_ui_body_pt))
-        .width(avail_w)
-        .height(tokens.metrics.min_hit_target_pt)
-        .enabled(enabled)
-        .accessible_name(active_label.clone())
-        .show_ui(ui, |popup_ui| {
+    let combo = ui
+        .scope(|ui| {
+            let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+                tokens.input_border
+            } else {
+                tokens.divider
+            };
+            let visuals = &mut ui.style_mut().visuals;
+            visuals.widgets.inactive.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, border_col);
+            visuals.widgets.hovered.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border);
+            super::widgets::dropdown("nav.kind_filter", egui::RichText::new(&active_label).size(tokens.metrics.font_ui_body_pt))
+                .width(avail_w)
+                .height(tokens.metrics.min_hit_target_pt)
+                .enabled(enabled)
+                .accessible_name(active_label.clone())
+                .show_ui(ui, |popup_ui| {
             let row_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
             let icon_w = tokens.metrics.space_lg + tokens.metrics.space_xxs;
             let gap = tokens.metrics.space_sm;
@@ -1052,7 +1073,9 @@ fn render_kind_filter_dropdown(
                     chosen_chip = Some(chip);
                 }
             }
-        });
+        })
+        })
+        .inner;
 
     if let Some(chip) = chosen_chip {
         state.kind_chip = chip;
