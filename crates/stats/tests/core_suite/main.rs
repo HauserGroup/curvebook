@@ -31,6 +31,7 @@ mod power_oracle;
 mod prop_stats;
 mod regression;
 mod relations;
+mod seeded_stats;
 mod stats_v9_no_n_modes;
 mod summary_mode_matrix_oracles;
 mod survival;
