@@ -306,7 +306,7 @@ jobs:
             -p curvebook-tools --test spike_s1_grid_perf \
             -p curvebook-cli --test pdf17_and_perf_gate \
             -p curvebook-ui-egui --lib --test r10_perf_suite \
-            -E '(package(=curvebook-fit) & binary(=perf_96_and_fit_parity)) | (package(=curvebook-tools) & binary(=spike_s1_grid_perf)) | (package(=curvebook-cli) & binary(=pdf17_and_perf_gate) & test(=perf_gate_passes_100k_mv_and_96_curve_budgets)) | (package(=curvebook-ui-egui) & kind(=lib) & test(/one_million_row_/)) | (package(=curvebook-ui-egui) & binary(=r10_perf_suite) & (test(/^grid_perf_s1::spike_s1/) | test(=perf_gates::r10_22_b1_cold_startup_under_3s_budget)))' \
+            -E '(package(=curvebook-fit) & binary(=perf_96_and_fit_parity)) | (package(=curvebook-tools) & binary(=spike_s1_grid_perf)) | (package(=curvebook-cli) & binary(=pdf17_and_perf_gate) & test(=perf_gate_passes_100k_mv_and_96_curve_budgets)) | (package(=curvebook-ui-egui) & kind(=lib) & test(/one_million_row_/)) | (package(=curvebook-ui-egui) & binary(=r10_perf_suite) & (test(/^grid_perf_s1::spike_s1/) | test(=perf_gates::r10_22_b1_cold_startup_under_3s_budget) | test(=perf_gates::r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency)))' \
             2>&1 | tee "$RUNNER_TEMP/release-perf.log"
           status=$?
           set -e

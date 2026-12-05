@@ -378,10 +378,18 @@ mod tests {
                 wf_src.contains("perf_gates::r10_22_b1_cold_startup_under_3s_budget"),
                 "{wf_name} must run `perf_gates::r10_22_b1_cold_startup_under_3s_budget`"
             );
+            assert!(
+                wf_src.contains("perf_gates::r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency"),
+                "{wf_name} must run `perf_gates::r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency`"
+            );
         }
         assert!(
             perf_gates_src.contains("fn r10_22_b1_cold_startup_under_3s_budget"),
             "perf_gates.rs missing `fn r10_22_b1_cold_startup_under_3s_budget`"
+        );
+        assert!(
+            perf_gates_src.contains("fn r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency"),
+            "perf_gates.rs missing `fn r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency`"
         );
 
         assert!(setup_yml.contains("shared-key:"), "ci-setup must set shared-key on Swatinem/rust-cache");

@@ -266,7 +266,7 @@ jobs:
           cargo test --release --locked -p curvebook-tools --test spike_s1_grid_perf
           cargo test --release --locked -p curvebook-cli --test pdf17_and_perf_gate perf_gate_passes_100k_mv_and_96_curve_budgets -- --exact
           cargo test --release --locked -p curvebook-ui-egui --lib -- one_million_row_
-          cargo test --release --locked -p curvebook-ui-egui --test r10_perf_suite -- --test-threads=1 grid_perf_s1::spike_s1 perf_gates::r10_22_b1_cold_startup_under_3s_budget
+          cargo test --release --locked -p curvebook-ui-egui --test r10_perf_suite -- --test-threads=1 grid_perf_s1::spike_s1 perf_gates::r10_22_b1_cold_startup_under_3s_budget perf_gates::r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency
       - name: Build Linux AppImage
         env:
           INPUT_VERSION: ${{ inputs.version }}
