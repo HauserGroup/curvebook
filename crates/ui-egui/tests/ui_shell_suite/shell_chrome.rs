@@ -4286,3 +4286,52 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     assert_present(&driver, &["toolbar.help.cite", "toolbar.help.manual", "toolbar.help.feedback"], "r31.5 help popup");
     Ok(())
 }
+
+#[test]
+fn split_and_menu_buttons_open_on_alt_down_and_meet_wcag_target_size() -> TestRes {
+    let mut app = seed_r29_13_column_graph_app()?;
+    app.host_draws_menu_bar = false;
+    let mut driver = ShellFixture::driver_for_locale(app, "en", 1.0, 1440.0, 900.0);
+    select_sheet(&mut driver.state_mut().app, "ds-col13")?;
+    driver.run_settled();
+
+    // 1. Both halves of every split button meet WCAG 2.5.8 (>= 24x24 pt).
+    for id in [
+        "toolbar.new",
+        "toolbar.new.options",
+        "toolbar.save",
+        "toolbar.save.options",
+        "toolbar.paste",
+        "toolbar.paste_special",
+    ] {
+        let entry = driver.frame_meta().entries.iter().find(|e| e.widget_id == id).ok_or_else(|| format!("missing split half `{id}`"))?;
+        assert!(
+            entry.unclipped_rect.width() >= 24.0 && entry.unclipped_rect.height() >= 24.0,
+            "split half `{id}` below WCAG 2.5.8 24x24 pt minimum: {:?}",
+            entry.unclipped_rect
+        );
+    }
+
+    // 2. Default action appears first in New, Save, and Paste dropdown lists.
+    for (trigger_id, default_opt_id) in [
+        ("toolbar.new.options", "toolbar.new.project"),
+        ("toolbar.save.options", "toolbar.save.default"),
+        ("toolbar.paste_special", "toolbar.paste_special.default"),
+    ] {
+        driver.click_widget_id(trigger_id)?;
+        assert!(has_widget(&driver, default_opt_id), "expected default option `{default_opt_id}` in `{trigger_id}` dropdown");
+        driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    }
+
+    // 3. Alt+Down on a focused split button opens its dropdown menu.
+    let new_egui_id = driver.frame_meta().entries.iter().find(|e| e.widget_id == "toolbar.new").ok_or("missing toolbar.new")?.egui_id;
+    driver.ctx().memory_mut(|m| m.request_focus(new_egui_id));
+    driver.run_settled();
+    driver.press_egui_key(Key::ArrowDown, Modifiers::ALT);
+    assert!(
+        has_widget(&driver, "toolbar.new.project") && has_widget(&driver, "toolbar.new.template"),
+        "Alt+Down on focused toolbar.new should open its split dropdown"
+    );
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    Ok(())
+}

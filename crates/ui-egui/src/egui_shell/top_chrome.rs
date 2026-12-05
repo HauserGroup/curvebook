@@ -2488,6 +2488,206 @@ fn toggle_band_dropdown(clicked: bool, widget_id: &str, state: &mut TopChromeEgu
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_split_band_button(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    act: &Tier2ActionSpec,
+    trigger: &Tier2ActionSpec,
+    selected: bool,
+    trig_open: bool,
+    main_size: Vec2,
+    icon_pt: f32,
+) -> (bool, Rect, bool) {
+    let m = tokens.metrics;
+    let total_size = Vec2::new(main_size.x + SPLIT_CHEVRON_W_PT, main_size.y);
+    let (outer_rect, _) = ui.allocate_exact_size(total_size, Sense::hover());
+    let left_rect = Rect::from_min_size(outer_rect.min, main_size);
+    let right_rect = Rect::from_min_size(Pos2::new(left_rect.right(), outer_rect.top()), Vec2::new(SPLIT_CHEVRON_W_PT, main_size.y));
+
+    let mut left_resp = ui.interact(
+        left_rect,
+        ui.make_persistent_id(("split_main", &act.widget_id)),
+        if act.enabled { Sense::click() } else { Sense::hover() },
+    );
+    let mut right_resp = ui.interact(
+        right_rect,
+        ui.make_persistent_id(("split_trig", &trigger.widget_id)),
+        if trigger.enabled { Sense::click() } else { Sense::hover() },
+    );
+    left_resp = left_resp.on_hover_cursor(if act.enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+    right_resp = right_resp.on_hover_cursor(if trigger.enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+
+    let left_hov = act.enabled && left_resp.hovered();
+    let right_hov = trigger.enabled && right_resp.hovered();
+    let left_press = act.enabled && left_resp.is_pointer_button_down_on();
+    let right_press = trigger.enabled && right_resp.is_pointer_button_down_on();
+    let any_hov = left_hov || right_hov;
+    let any_focus = (act.enabled && left_resp.has_focus()) || (trigger.enabled && right_resp.has_focus());
+
+    let role = if act.rank == ActionRank::Primary && act.enabled { ButtonRole::Primary } else { ButtonRole::Ghost };
+    let radius = super::ui_kit::nested_corner_radius(m.radius_lg, 2.0, tokens);
+
+    // Unified outer frame: quiet at rest, one bounded control on hover/open/focus.
+    let (mut outer_bg, mut outer_stroke) =
+        super::ui_kit::role_colors(tokens, role, selected || trig_open, act.enabled || trigger.enabled, any_hov, left_press || right_press, None);
+    if role == ButtonRole::Primary {
+        outer_bg = tokens.toolbar_cta_fill(act.ink, any_hov, left_press || right_press);
+    } else if any_hov && !selected && !trig_open {
+        outer_bg = tokens.hover_bg.linear_multiply(0.55);
+        outer_stroke = Stroke::new(m.stroke_thin_pt, tokens.border);
+    }
+    if any_focus {
+        outer_stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
+    }
+    if outer_bg != Color32::TRANSPARENT || outer_stroke != Stroke::NONE {
+        paint_rect_snapped(ui.painter(), outer_rect, radius, outer_bg, outer_stroke, StrokeKind::Inside);
+    }
+
+    // Distinct half-highlight on the hovered or open segment.
+    if role == ButtonRole::Ghost {
+        if left_hov || left_press {
+            let half_r = CornerRadius { nw: radius.nw, sw: radius.sw, ne: 0, se: 0 };
+            let bg = if left_press { tokens.active_bg } else { tokens.hover_bg };
+            paint_rect_snapped(ui.painter(), left_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+        } else if right_hov || right_press || trig_open {
+            let half_r = CornerRadius { nw: 0, sw: 0, ne: radius.ne, se: radius.se };
+            let bg = if right_press || trig_open { tokens.active_bg } else { tokens.hover_bg };
+            paint_rect_snapped(ui.painter(), right_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+        }
+    }
+
+    // Hover/open-only hairline divider between halves (V7.6).
+    if any_hov || trig_open || any_focus {
+        let inset = m.space_sm;
+        let div_col = if role == ButtonRole::Primary { tokens.on_accent.gamma_multiply(0.45) } else { tokens.divider };
+        super::ui_kit::paint_vline_snapped(
+            ui.painter(),
+            left_rect.right(),
+            outer_rect.top() + inset,
+            outer_rect.bottom() - inset,
+            Stroke::new(m.stroke_thin_pt, div_col),
+        );
+    }
+
+    let left_fg = if !act.enabled {
+        tokens.text_disabled
+    } else if role == ButtonRole::Primary {
+        tokens.on_accent
+    } else if selected {
+        tokens.selected_accent_text()
+    } else if left_hov {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
+    let right_fg = if !trigger.enabled {
+        tokens.text_disabled
+    } else if role == ButtonRole::Primary {
+        tokens.on_accent
+    } else if trig_open {
+        tokens.selected_accent_text()
+    } else if right_hov {
+        tokens.text_strong
+    } else {
+        tokens.text_muted
+    };
+
+    let icon_rect = Rect::from_center_size(left_rect.center(), Vec2::splat(icon_pt));
+    if act.active_fill && act.icon.has_fill() {
+        paint_icon_at(ui.painter(), icon_rect.center(), icon_rect.width(), act.icon, IconWeight::Fill, left_fg);
+    } else {
+        let palette = IconPalette::toolbar_duotone(tokens, act.ink, left_fg, act.enabled, role == ButtonRole::Primary);
+        paint_icon_with_palette_at(ui.painter(), icon_rect.center(), icon_rect.width(), act.icon, IconWeight::Duotone, palette);
+    }
+    let chev_icon_rect = Rect::from_center_size(right_rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
+    paint_chevron_down(ui.painter(), Pos2::new(right_rect.center().x - 2.0, right_rect.center().y), right_fg, 5.5);
+
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Cell { widget_id: act.widget_id.clone(), rect: left_rect, icon: icon_rect });
+        meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Cell {
+            widget_id: trigger.widget_id.clone(),
+            rect: right_rect,
+            icon: chev_icon_rect,
+        });
+        meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Split { rect: outer_rect });
+    }
+
+    let main_ak = act.label.clone();
+    let main_en = act.enabled;
+    left_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, main_en, selected, main_ak.clone()));
+    let trig_ak = trigger.label.clone();
+    let trig_en = trigger.enabled;
+    right_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, trig_en, trig_open, trig_ak.clone()));
+
+    let left_resp = show_tooltip(
+        &left_resp,
+        tokens,
+        TooltipSpec {
+            title: &act.label,
+            shortcut: (!act.shortcut.is_empty()).then_some(act.shortcut.as_str()),
+            summary: (!act.tooltip.is_empty()).then_some(act.tooltip.as_str()),
+            disabled_reason: act.disabled_reason.as_deref(),
+        },
+    );
+    let right_resp = show_tooltip(
+        &right_resp,
+        tokens,
+        TooltipSpec {
+            title: &trigger.label,
+            shortcut: (!trigger.shortcut.is_empty()).then_some(trigger.shortcut.as_str()),
+            summary: (!trigger.tooltip.is_empty()).then_some(trigger.tooltip.as_str()),
+            disabled_reason: trigger.disabled_reason.as_deref(),
+        },
+    );
+
+    if left_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_ranked_response(
+            ui,
+            &left_resp,
+            FrameInspectEntryInput {
+                widget_id: &act.widget_id,
+                role: "button",
+                label: &act.label,
+                command_id: (!act.command_id.is_empty()).then_some(act.command_id.as_str()),
+                value: Some(json!(selected)),
+                enabled: act.enabled,
+                disabled_reason: act.disabled_reason.as_deref(),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+            act.rank,
+        );
+    }
+    if right_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_ranked_response(
+            ui,
+            &right_resp,
+            FrameInspectEntryInput {
+                widget_id: &trigger.widget_id,
+                role: "button",
+                label: &trigger.label,
+                command_id: (!trigger.command_id.is_empty()).then_some(trigger.command_id.as_str()),
+                value: Some(json!(trig_open)),
+                enabled: trigger.enabled,
+                disabled_reason: trigger.disabled_reason.as_deref(),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+            trigger.rank,
+        );
+    }
+
+    let alt_down = any_focus && trigger.enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown));
+    let main_clicked = act.enabled && left_resp.clicked();
+    let trig_activated = (trigger.enabled && right_resp.clicked()) || alt_down;
+    (main_clicked, outer_rect, trig_activated)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_band_slot(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -2514,47 +2714,15 @@ fn render_band_slot(
     };
 
     if let Some(trigger) = &item.split_trigger {
-        let total_w = size.x + SPLIT_CHEVRON_W_PT;
-        let mut resp_opt = None;
-        let mut clicked = false;
-        let mut opt_rect = Rect::NOTHING;
-        let mut opt_clicked = false;
-        ui.allocate_ui_with_layout(Vec2::new(total_w, size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let (r, c) = render_band_item_button_sized(ui, tokens, meta, act, selected, false, false, size, icon_pt);
-            let trig_sel = state.open_dropdown_id.as_deref() == Some(trigger.widget_id.as_str());
-            let (or, oc) = render_band_item_button_sized(
-                ui,
-                tokens,
-                meta,
-                trigger,
-                trig_sel,
-                true,
-                false,
-                Vec2::new(SPLIT_CHEVRON_W_PT, size.y),
-                ICON_TOOLBAR_PT,
-            );
-            let inset = tokens.metrics.space_md;
-            super::ui_kit::paint_vline_snapped(
-                ui.painter(),
-                r.rect.right(),
-                r.rect.top() + inset,
-                r.rect.bottom() - inset,
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
-            );
-            #[cfg(any(test, feature = "test-support"))]
-            meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Split { rect: r.rect.union(or.rect) });
-            resp_opt = Some(r);
-            clicked = c;
-            opt_rect = or.rect;
-            opt_clicked = oc;
-        });
+        let trig_open = state.open_dropdown_id.as_deref() == Some(trigger.widget_id.as_str());
+        let (clicked, outer_rect, opt_activated) =
+            render_split_band_button(ui, tokens, meta, act, trigger, selected, trig_open, size, icon_pt);
         if clicked {
             state.close_all_popups();
             emit_tier2_action_intent(act, intents);
         }
-        if toggle_band_dropdown(opt_clicked, &trigger.widget_id, state) {
-            anchors.dropdown_trigger = Some(opt_rect);
+        if toggle_band_dropdown(opt_activated, &trigger.widget_id, state) {
+            anchors.dropdown_trigger = Some(outer_rect);
             *active_dropdown =
                 Some(ActiveDropdownState { id: trigger.widget_id.clone(), title: trigger.label.clone(), items: item.dropdown_items.clone() });
         }
@@ -2562,10 +2730,11 @@ fn render_band_slot(
     }
 
     let (resp, clicked) = render_band_item_button_sized(ui, tokens, meta, act, selected, false, has_indicator, size, icon_pt);
+    let alt_down = resp.has_focus() && act.enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown));
 
     if item.opens_split_menu {
         anchors.split = Some(resp.rect);
-        if clicked {
+        if clicked || alt_down {
             let next = !state.split_menu_open;
             state.close_all_popups();
             state.split_menu_open = next;
@@ -2581,7 +2750,7 @@ fn render_band_slot(
             anchors.graph_type_gallery = Some(resp.rect);
             state.graph_type_gallery_open
         };
-        if clicked {
+        if clicked || alt_down {
             state.close_all_popups();
             state.palette_gallery_open = !open && item.opens_palette_gallery;
             state.graph_type_gallery_open = !open && item.opens_graph_type_gallery;
@@ -2594,7 +2763,7 @@ fn render_band_slot(
         emit_tier2_action_intent(act, intents);
     }
 
-    if normal_dropdown && toggle_band_dropdown(clicked, &act.widget_id, state) {
+    if normal_dropdown && toggle_band_dropdown(clicked || alt_down, &act.widget_id, state) {
         anchors.dropdown_trigger = Some(resp.rect);
         *active_dropdown = Some(ActiveDropdownState { id: act.widget_id.clone(), title: act.label.clone(), items: item.dropdown_items.clone() });
     }
@@ -2761,10 +2930,16 @@ fn render_captioned_toolbar(
                 }
                 paint_toolbar_divider(ui, tokens, band_h);
             } else {
-                let toggled = render_brand_home_grid_column(ui, app, tokens, ctx_in.launcher_open, enabled, meta);
-                if toggled && enabled {
-                    state.close_all_popups();
-                    intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
+                match render_brand_home_grid_column(ui, app, tokens, ctx_in.launcher_open, enabled, meta) {
+                    BrandHomeGridAction::OpenAbout if enabled => {
+                        state.close_all_popups();
+                        intents.push_ui("app.about", json!({}));
+                    }
+                    BrandHomeGridAction::ToggleLauncher if enabled => {
+                        state.close_all_popups();
+                        intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
+                    }
+                    _ => {}
                 }
                 paint_band_divider(ui, tokens, band_h, meta);
             }
@@ -3079,12 +3254,14 @@ fn collect_captioned_groups(
             )
             .with_ink(ToolbarIconInk::Create);
         let new_options = b.ui_act("toolbar.new.options", IconId::FilePlus, tr(locale, "toolbar.new_options"), "", true, false).with_dropdown(vec![
+            b.cmd_opt("toolbar.new.project", tr(locale, "toolbar.new"), "project.new", true, json!({}), None),
             b.cmd_opt("toolbar.new.template", tr(locale, "menu.file.new_from_template"), "project.instantiateTemplate", true, json!({}), None),
             b.cmd_opt("toolbar.new.example", tr(locale, "menu.file.open_example"), "ui.project.openExample", false, json!({}), None),
         ]);
         let open_btn = b.ui_act("toolbar.open", IconId::FolderOpen, tr(locale, "toolbar.open"), "project.open", true, false);
         let save_options =
             b.ui_act("toolbar.save.options", IconId::FloppyDisk, tr(locale, "toolbar.save_options"), "", true, false).with_dropdown(vec![
+                b.cmd_opt("toolbar.save.default", tr(locale, "toolbar.save"), "project.save", false, json!({}), None),
                 b.cmd_opt("toolbar.save_as", tr(locale, "menu.file.save_as"), "file.save_as", false, json!({}), None),
                 b.cmd_opt("toolbar.save_template", tr(locale, "menu.file.save_template"), "project.saveTemplate", false, json!({}), None),
             ]);
@@ -3210,6 +3387,7 @@ fn collect_captioned_groups(
         let paste_btn = b.ui_act("toolbar.paste", IconId::ClipboardText, tr(locale, "menu.edit.paste"), "edit.paste", true, false);
         let paste_sp_btn =
             b.ui_act("toolbar.paste_special", IconId::ClipboardText, tr(locale, "menu.edit.paste_special"), "", true, false).with_dropdown(vec![
+                b.cmd_opt("toolbar.paste_special.default", tr(locale, "menu.edit.paste"), "edit.paste", false, json!({}), None),
                 b.cmd_opt("toolbar.paste_special.paste", tr(locale, "menu.edit.paste_special"), "table.paste", false, json!({}), None),
                 b.cmd_opt("toolbar.paste_special.transpose", tr(locale, "menu.edit.paste_transpose"), "table.pasteTranspose", false, json!({}), None),
                 b.cmd_opt("toolbar.paste_special.link", tr(locale, "menu.edit.paste_link"), "table.pasteLink", true, json!({}), None),
@@ -4285,6 +4463,13 @@ fn paint_toolbar_divider(ui: &mut egui::Ui, tokens: &Tokens, height_pt: f32) {
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrandHomeGridAction {
+    None,
+    OpenAbout,
+    ToggleLauncher,
+}
+
 fn render_brand_home_grid_column(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -4292,14 +4477,15 @@ fn render_brand_home_grid_column(
     launcher_open: bool,
     enabled: bool,
     meta: &mut FrameInspectMeta,
-) -> bool {
+) -> BrandHomeGridAction {
     let m = tokens.metrics;
     let cell = m.toolbar_cell_pt();
     let full_h = m.toolbar_caption_pt() + (cell + m.space_xs) * 2.0;
     let home_label = localized_home_label(&app.locale);
+    let about_label = tr(&app.locale, "menu.help.about");
     let caption_w = ui.painter().layout_no_wrap(home_label.to_owned(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x;
     let col_w = cell.max(caption_w + m.space_xs * 2.0);
-    let mut toggled = false;
+    let mut action = BrandHomeGridAction::None;
 
     ui.allocate_ui_with_layout(Vec2::new(col_w, full_h), egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.y = m.space_xs;
@@ -4308,9 +4494,25 @@ fn render_brand_home_grid_column(
         #[cfg(any(test, feature = "test-support"))]
         meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Caption { group_id: "toolbar.group.home", rect: cap_rect });
 
-        // Row 1: 2x2 Flexoki Phosphor-style CurveBook mark locked to the exact 20 pt icon grid.
+        // Row 1: Warm Prism CurveBook mark (`toolbar.brand_mark`) — opens About CurveBook.
         let (logo_rect, logo_resp) = ui.allocate_exact_size(Vec2::splat(cell), if enabled { Sense::click() } else { Sense::hover() });
         let logo_resp = logo_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+        let logo_radius = super::ui_kit::nested_corner_radius(m.radius_lg, 2.0, tokens);
+        paint_interactive_chrome_with_focus(
+            ui,
+            logo_rect,
+            tokens,
+            InteractiveChromeSpec {
+                radius: logo_radius,
+                base_bg: Color32::TRANSPARENT,
+                base_border: None,
+                hovered: logo_resp.hovered(),
+                selected: false,
+                pressed: logo_resp.is_pointer_button_down_on(),
+                enabled,
+            },
+            logo_resp.has_focus(),
+        );
         let logo_fg = if !enabled {
             tokens.text_disabled
         } else if logo_resp.hovered() {
@@ -4328,6 +4530,36 @@ fn render_brand_home_grid_column(
             IconWeight::Duotone,
             brand_pal,
         );
+        let ak_about = about_label.to_owned();
+        logo_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_about.clone()));
+        let logo_resp = show_tooltip(
+            &logo_resp,
+            tokens,
+            TooltipSpec {
+                title: about_label,
+                shortcut: None,
+                summary: Some("Version, citation, GitHub, and contact"),
+                disabled_reason: modal_reason(enabled),
+            },
+        );
+        if logo_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+            meta.record_response(
+                ui,
+                &logo_resp,
+                FrameInspectEntryInput {
+                    widget_id: "toolbar.brand_mark",
+                    role: "button",
+                    label: about_label,
+                    command_id: Some("app.about"),
+                    value: None,
+                    enabled,
+                    disabled_reason: modal_reason(enabled),
+                    z_layer: ZLayer::Workspace,
+                    ellipsized: false,
+                    full_label: None,
+                },
+            );
+        }
         #[cfg(any(test, feature = "test-support"))]
         meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Cell {
             widget_id: String::from("toolbar.brand_mark"),
@@ -4335,7 +4567,7 @@ fn render_brand_home_grid_column(
             icon: logo_icon_rect,
         });
         if logo_resp.clicked() && enabled {
-            toggled = true;
+            action = BrandHomeGridAction::OpenAbout;
         }
 
         // Row 2: Phosphor duotone House (`toolbar.home`) button aligned to the second grid row.
@@ -4407,10 +4639,10 @@ fn render_brand_home_grid_column(
             );
         }
         if resp.clicked() && enabled {
-            toggled = true;
+            action = BrandHomeGridAction::ToggleLauncher;
         }
     });
-    toggled
+    action
 }
 
 fn render_brand_home_button(
