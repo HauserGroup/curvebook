@@ -553,15 +553,23 @@ mod tests {
 
     #[test]
     fn bessel_j_and_y_satisfy_wronskian_and_dlmf_reference_values() {
-        // DLMF §10.2 / Abramowitz & Stegun Table 9.1 reference values:
-        // J_0(1) = 0.7651976865579666, J_1(1) = 0.4400505857449335,
-        // Y_0(1) = 0.08825696421567696, Y_1(1) = -0.7812128213002887.
-        // oracle: NIST DLMF §10.2 / Abramowitz & Stegun Table 9.1 / R 4.6.1 base::besselJ(1, 0:1)
-        assert!((bessel_j(0, 1.0).unwrap() - 0.765_197_686_557_966_6).abs() < 1e-14);
-        assert!((bessel_j(1, 1.0).unwrap() - 0.440_050_585_744_933_5).abs() < 1e-14);
-        // oracle: NIST DLMF §10.2 / Abramowitz & Stegun Table 9.1 / R 4.6.1 base::besselY(1, 0:1)
-        assert!((bessel_y(0, 1.0).unwrap() - 0.088_256_964_215_676_96).abs() < 1e-14);
-        assert!((bessel_y(1, 1.0).unwrap() - (-0.781_212_821_300_288_7)).abs() < 1e-14);
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/published_tables.json",
+            include_str!("../../tests/oracles/published_tables.json"),
+        )
+        .unwrap();
+        for case_id in ["bessel_j0_1", "bessel_j1_1"] {
+            let case = cf.case(case_id).unwrap();
+            let n = i32::try_from(case.input_i64(&cf.file, "n").unwrap()).unwrap();
+            let x = case.input_f64(&cf.file, "x").unwrap();
+            cf.assert_single(case_id, bessel_j(n, x).unwrap());
+        }
+        for case_id in ["bessel_y0_1", "bessel_y1_1"] {
+            let case = cf.case(case_id).unwrap();
+            let n = i32::try_from(case.input_i64(&cf.file, "n").unwrap()).unwrap();
+            let x = case.input_f64(&cf.file, "x").unwrap();
+            cf.assert_single(case_id, bessel_y(n, x).unwrap());
+        }
 
         // Exact Wronskian J_{n+1}(x) Y_n(x) - J_n(x) Y_{n+1}(x) = 2 / (pi * x) across all branches.
         for &x in &[0.05, 0.5, 2.5, 4.0, 4.5, 10.0, 20.0, 34.5, 35.5, 100.0] {
@@ -588,15 +596,23 @@ mod tests {
 
     #[test]
     fn bessel_i_and_k_satisfy_wronskian_and_dlmf_reference_values() {
-        // Abramowitz & Stegun Table 9.8:
-        // I_0(1) = 1.2660658777520084, I_1(1) = 0.5651591039924851,
-        // K_0(1) = 0.4210244382407083, K_1(1) = 0.6019072301972346.
-        // oracle: Abramowitz & Stegun Table 9.8 / R 4.6.1 base::besselI(1, 0:1)
-        assert!((bessel_i(0, 1.0).unwrap() - 1.266_065_877_752_008_4).abs() < 1e-14);
-        assert!((bessel_i(1, 1.0).unwrap() - 0.565_159_103_992_485_1).abs() < 1e-14);
-        // oracle: Abramowitz & Stegun Table 9.8 / R 4.6.1 base::besselK(1, 0:1)
-        assert!((bessel_k(0, 1.0).unwrap() - 0.421_024_438_240_708_3).abs() < 1e-14);
-        assert!((bessel_k(1, 1.0).unwrap() - 0.601_907_230_197_234_6).abs() < 1e-14);
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/published_tables.json",
+            include_str!("../../tests/oracles/published_tables.json"),
+        )
+        .unwrap();
+        for case_id in ["bessel_i0_1", "bessel_i1_1"] {
+            let case = cf.case(case_id).unwrap();
+            let n = i32::try_from(case.input_i64(&cf.file, "n").unwrap()).unwrap();
+            let x = case.input_f64(&cf.file, "x").unwrap();
+            cf.assert_single(case_id, bessel_i(n, x).unwrap());
+        }
+        for case_id in ["bessel_k0_1", "bessel_k1_1"] {
+            let case = cf.case(case_id).unwrap();
+            let n = i32::try_from(case.input_i64(&cf.file, "n").unwrap()).unwrap();
+            let x = case.input_f64(&cf.file, "x").unwrap();
+            cf.assert_single(case_id, bessel_k(n, x).unwrap());
+        }
 
         // Exact Wronskian I_n(x) K_{n+1}(x) + I_{n+1}(x) K_n(x) = 1 / x across small, intermediate, and large x.
         for &x in &[0.05, 0.5, 1.9, 2.0, 2.1, 5.0, 15.0, 39.5, 40.5, 100.0] {
@@ -621,11 +637,17 @@ mod tests {
 
     #[test]
     fn bessel_i_series_converges_when_half_x_exceeds_max_series_iters() {
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/math_src_oracles.json",
+            include_str!("../../tests/oracles/math_src_oracles.json"),
+        )
+        .unwrap();
         // With x = 4200, half_x = 2100 > MAX_SERIES_ITERS (2048), so the monotonic power series
         // must terminate via its geometric tail bound rather than waiting for k > half_x.
-        let val = bessel_i(6_000, 4_200.0).unwrap();
-        let expected = 1.298_417_541_190_366_4e170;
-        assert!((val - expected).abs() <= 1e-12 * expected, "I_6000(4200) = {val:e} vs {expected:e}");
+        let case = cf.case("bessel_i_6000_4200").unwrap();
+        let n = i32::try_from(case.input_i64(&cf.file, "n").unwrap()).unwrap();
+        let x = case.input_f64(&cf.file, "x").unwrap();
+        cf.assert_single("bessel_i_6000_4200", bessel_i(n, x).unwrap());
         // Overflow and underflow short-circuits in the strictly positive series.
         assert_eq!(bessel_i(6_000, 6_000.0).unwrap(), f64::INFINITY);
         assert_eq!(bessel_i(100_000, 50_000.0).unwrap(), 0.0);

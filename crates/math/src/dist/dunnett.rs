@@ -415,18 +415,33 @@ mod tests {
 
     #[test]
     fn dunnett_1964_equal_and_unequal_group_critical_values() {
-        // Dunnett (1964) Biometrics 20:482 / Bechhofer-Tamhane certified equal-n (rho = 0.5) tables:
-        // Two-sided alpha = 0.05, m = 3 treatments vs control, df = 20 -> d = 2.540... (specifically 2.54037)
-        let d_two = dunnett_two_sided_crit(0.05, 20.0, 6.0, &[6.0, 6.0, 6.0]).unwrap();
-        // oracle: Dunnett (1964) Biometrics 20:482 (two-sided alpha = 0.05, m = 3, df = 20, rho = 0.5; R 4.6.1 quadrature 2.54035)
-        assert!((d_two - 2.540_37).abs() < 5e-5, "d_two = {d_two}");
-        assert!((dunnett_two_sided_p(d_two, 20.0, 6.0, &[6.0, 6.0, 6.0]).unwrap() - 0.05).abs() < 1e-10);
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/published_tables.json",
+            include_str!("../../tests/oracles/published_tables.json"),
+        )
+        .unwrap();
 
-        // One-sided alpha = 0.05, m = 3 treatments vs control, df = 20 -> Dunnett (1964) table 2.19 (exact 2.19228346...):
-        let d_one = dunnett_one_sided_crit(0.05, 20.0, 6.0, &[6.0, 6.0, 6.0]).unwrap();
-        // oracle: Dunnett (1964) Biometrics 20:482 (one-sided alpha = 0.05, m = 3, df = 20, rho = 0.5; R 4.6.1 quadrature 2.1922834624)
-        assert!((d_one - 2.192_283_46).abs() < 1e-6, "d_one = {d_one}");
-        assert!((dunnett_one_sided_p(d_one, 20.0, 6.0, &[6.0, 6.0, 6.0]).unwrap() - 0.05).abs() < 1e-10);
+        // Dunnett (1964) Biometrics 20:482 two-sided & one-sided equal-n (rho = 0.5) critical values:
+        for case_id in ["dunnett_1964_two_sided_m3_df20_alpha05", "dunnett_1964_one_sided_m3_df20_alpha05"] {
+            let case = cf.case(case_id).unwrap();
+            let alpha = case.input_f64(&cf.file, "alpha").unwrap();
+            let df = case.input_f64(&cf.file, "df").unwrap();
+            let n_control = case.input_f64(&cf.file, "n_control").unwrap();
+            let n_treatments = case.input_f64_vec(&cf.file, "n_treatments").unwrap();
+            let two_sided = case.setting_bool(&cf.file, "two_sided").unwrap();
+            let d = if two_sided {
+                dunnett_two_sided_crit(alpha, df, n_control, &n_treatments).unwrap()
+            } else {
+                dunnett_one_sided_crit(alpha, df, n_control, &n_treatments).unwrap()
+            };
+            cf.assert_single(case_id, d);
+            let p_back = if two_sided {
+                dunnett_two_sided_p(d, df, n_control, &n_treatments).unwrap()
+            } else {
+                dunnett_one_sided_p(d, df, n_control, &n_treatments).unwrap()
+            };
+            assert!((p_back - alpha).abs() < 1e-10);
+        }
 
         // Unequal group sizes (larger control reduces correlation & critical value slightly vs smaller control):
         let d_unequal = dunnett_two_sided_crit(0.01, 28.0, 12.0, &[5.0, 8.0, 15.0, 4.0]).unwrap();

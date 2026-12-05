@@ -397,23 +397,25 @@ mod tests {
 
     #[test]
     fn shapiro_wilk_matches_royston_as_r94_oracles() {
-        // D1 Provenance: Shapiro & Wilk (1965) / Royston (1992, 1995 AS R94); cross-checked
-        // against published AS R94 reference values on n = 3..6 and n = 12+.
-        let oracles: &[(&[f64], f64, f64, &str)] = &[
-            (&[1.0, 2.0, 3.0], 1.0, 1.0, "n=3 symmetric"),
-            (&[1.0, 1.0, 2.0], 0.75, 0.0, "n=3 extreme"),
-            (&[1.0, 1.5, 10.0], 0.791_530_944_625_407_1, 0.094_436_484_202_600_3, "n=3 skewed"),
-            (&[1.0, 2.0, 3.0, 4.0], 0.992_912_006_800_619_5, 0.971_877_057_620_898_6, "n=4 uniform"),
-            (&[1.0, 2.0, 3.0, 10.0], 0.806_885_664_567_700_2, 0.115_152_981_754_536_6, "n=4 skewed"),
-            (&[1.0, 1.0, 1.0, 10.0], 0.629_776_264_913_707_5, 0.001_240_725_931_977_3, "n=4 outlier"),
-            (&[1.0, 2.0, 3.0, 4.0, 5.0], 0.986_762_155_447_719_4, 0.967_173_935_968_039_8, "n=5 uniform"),
-            (&[1.0, 2.0, 3.0, 4.0, 20.0], 0.687_579_225_298_494, 0.007_068_598_540_515_0, "n=5 skewed"),
-            (&[1.0, 2.0, 3.0, 4.0, 5.0, 15.0], 0.758_802_835_602_816_8, 0.024_258_247_776_970_1, "n=6 skewed"),
-        ];
-        for &(sample, exp_w, exp_p, label) in oracles {
-            let res = shapiro_wilk(sample).unwrap();
-            assert_close(res.statistic, exp_w, 1e-11, 1e-11, &format!("{label} W"));
-            assert_close(res.p_value, exp_p, 1e-9, 1e-9, &format!("{label} p"));
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/published_tables.json",
+            include_str!("../tests/oracles/published_tables.json"),
+        )
+        .unwrap();
+        for case_id in [
+            "sw_n3_symmetric",
+            "sw_n3_extreme",
+            "sw_n3_skewed",
+            "sw_n4_uniform",
+            "sw_n4_skewed",
+            "sw_n4_outlier",
+            "sw_n5_uniform",
+            "sw_n5_skewed",
+            "sw_n6_skewed",
+        ] {
+            let sample = cf.case(case_id).unwrap().input_f64_vec(&cf.file, "sample").unwrap();
+            let res = shapiro_wilk(&sample).unwrap();
+            cf.assert_case(case_id, &[("w", res.statistic.into()), ("p_value", res.p_value.into())]);
         }
 
         // n >= 12 branch: symmetric normal quantile sample should pass cleanly.

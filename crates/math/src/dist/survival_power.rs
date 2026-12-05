@@ -317,16 +317,59 @@ mod tests {
 
     #[test]
     fn schoenfeld_and_freedman_match_published_benchmarks_and_arm_symmetry() {
-        // Classic benchmark: HR = 0.5, alpha = 0.05 (two-sided), power = 0.80, k = 1.
-        // z_{0.975} = 1.959963984540054, z_{0.80} = 0.8416212335729143, (z_a + z_b)^2 = 7.84887973432116.
-        // Schoenfeld: 4 * 7.84887973432116 / (ln 2)^2 = 65.34565925887097 (~66 events).
-        // Freedman:   9 * 7.84887973432116 = 70.6399176088904 (~71 events).
-        let d_sch = schoenfeld_logrank_events(0.5, 0.05, 0.80, 1.0, true).unwrap();
-        // oracle: analytical Schoenfeld (1983) 4 * (qnorm(0.975) + qnorm(0.80))^2 / (ln 2)^2, verified in R 4.6.1
-        assert!((d_sch - 65.345_659_258_870_97).abs() < 1e-10, "d_sch={d_sch}");
-        let d_fre = freedman_logrank_events(0.5, 0.05, 0.80, 1.0, true).unwrap();
-        // oracle: analytical Freedman (1982) 9 * (qnorm(0.975) + qnorm(0.80))^2, verified in R 4.6.1
-        assert!((d_fre - 70.639_917_609_141_85).abs() < 1e-10, "d_fre={d_fre}");
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/published_tables.json",
+            include_str!("../../tests/oracles/published_tables.json"),
+        )
+        .unwrap();
+
+        // Preserved closed-form regression mirrors (Rule 6) alongside published Schoenfeld (1983) /
+        // Freedman (1982) integer event-count table benchmarks:
+        let mut d_sch = 0.0_f64;
+        for case_id in [
+            "schoenfeld_1983_hr05_alpha05_power80_regression",
+            "schoenfeld_1983_published_hr05_power80",
+            "schoenfeld_1983_published_hr05_power90",
+            "schoenfeld_1983_published_hr07_power80",
+            "schoenfeld_1983_published_hr07_power90",
+        ] {
+            let case = cf.case(case_id).unwrap();
+            let events = schoenfeld_logrank_events(
+                case.input_f64(&cf.file, "hazard_ratio").unwrap(),
+                case.input_f64(&cf.file, "alpha").unwrap(),
+                case.input_f64(&cf.file, "power").unwrap(),
+                case.input_f64(&cf.file, "allocation_ratio").unwrap(),
+                case.setting_bool(&cf.file, "two_sided").unwrap(),
+            )
+            .unwrap();
+            cf.assert_single(case_id, events);
+            if case_id == "schoenfeld_1983_hr05_alpha05_power80_regression" {
+                d_sch = events;
+            }
+        }
+
+        let mut d_fre = 0.0_f64;
+        for case_id in [
+            "freedman_1982_hr05_alpha05_power80_regression",
+            "freedman_1982_published_hr05_power80",
+            "freedman_1982_published_hr05_power90",
+            "freedman_1982_published_hr07_power80",
+            "freedman_1982_published_hr07_power90",
+        ] {
+            let case = cf.case(case_id).unwrap();
+            let events = freedman_logrank_events(
+                case.input_f64(&cf.file, "hazard_ratio").unwrap(),
+                case.input_f64(&cf.file, "alpha").unwrap(),
+                case.input_f64(&cf.file, "power").unwrap(),
+                case.input_f64(&cf.file, "allocation_ratio").unwrap(),
+                case.setting_bool(&cf.file, "two_sided").unwrap(),
+            )
+            .unwrap();
+            cf.assert_single(case_id, events);
+            if case_id == "freedman_1982_hr05_alpha05_power80_regression" {
+                d_fre = events;
+            }
+        }
 
         // Arm-relabeling invariance: (HR, k) <-> (1/HR, 1/k).
         for &(hr, k) in &[(0.6, 2.0), (1.75, 0.5), (0.4, 1.5)] {

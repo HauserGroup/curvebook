@@ -1272,10 +1272,17 @@ mod tests {
             let rhs = 0.5 * x.powf(-1.5) * x.exp();
             assert!((lhs - rhs).abs() <= 1e-12 * rhs.abs(), "Wronskian mismatch at x={x}: lhs={lhs} vs rhs={rhs}");
         }
-        // Exact 60-digit series values for M(-0.5, 1.5, x) = sum_{k>=0} (-1 / (4k^2 - 1)) * x^k / k!:
-        for &(x, expected) in &[(20.0_f64, -3.601_108_394_590_896e5_f64), (30.0, -3.309_595_998_369_159e9), (40.0, -3.983_125_449_785_358e13)] {
-            let actual = hyp1f1(-0.5, 1.5, x).unwrap();
-            assert!((actual - expected).abs() <= 1e-13 * expected.abs(), "M(-0.5, 1.5, {x}): {actual} vs {expected}");
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/math_src_oracles.json",
+            include_str!("../../tests/oracles/math_src_oracles.json"),
+        )
+        .unwrap();
+        for case_id in ["hyp1f1_neg0_5_1_5_x20", "hyp1f1_neg0_5_1_5_x30", "hyp1f1_neg0_5_1_5_x40"] {
+            let case = cf.case(case_id).unwrap();
+            let a = case.input_f64(&cf.file, "a").unwrap();
+            let b = case.input_f64(&cf.file, "b").unwrap();
+            let x = case.input_f64(&cf.file, "x").unwrap();
+            cf.assert_single(case_id, hyp1f1(a, b, x).unwrap());
         }
         // Negative x with b < a (Kummer avoids alternating cancellation):
         // M(5, 1.5, -20) = exp(-20) * M(-3.5, 1.5, 20)
@@ -1304,8 +1311,16 @@ mod tests {
             assert!((lhs - rhs).abs() <= 1e-11 * lhs.abs(), "Kummer U reflection a={a}, b={b}, x={x}: {lhs} vs {rhs}");
         }
         // U(1, 1, x) = e^x * E_1(x); at x = 1, e * E_1(1) = 0.5963473623231941 (DLMF §6.2 / §13.6.6)
-        // oracle: NIST DLMF §6.2 / §13.6.6 U(1, 1, 1) = e * E_1(1), verified via R 4.6.1 integrate(exp(-t)/(1+t), 0, Inf) = 0.5963473623231941
-        assert!((confluent_u(1.0, 1.0, 1.0).unwrap() - 0.596_347_362_323_194_1).abs() < 1e-12);
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/published_tables.json",
+            include_str!("../../tests/oracles/published_tables.json"),
+        )
+        .unwrap();
+        let case = cf.case("confluent_u_1_1_1").unwrap();
+        let a = case.input_f64(&cf.file, "a").unwrap();
+        let b = case.input_f64(&cf.file, "b").unwrap();
+        let x = case.input_f64(&cf.file, "x").unwrap();
+        cf.assert_single("confluent_u_1_1_1", confluent_u(a, b, x).unwrap());
         // Polynomial U(-2, 1, x) = 2 - 4x + x^2 = 2! L_2(x)
         assert!((confluent_u(-2.0, 1.0, 3.0).unwrap() - (2.0 - 12.0 + 9.0)).abs() < 1e-14);
         // x == 0 with b < 1 and a - b + 1 non-positive integer -> 0

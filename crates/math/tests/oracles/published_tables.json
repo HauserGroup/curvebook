@@ -1,0 +1,577 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {},
+  "notes": "Published-table and literature reference values migrated from crates/math/src/ inline tests under R28.7 (Rule 6 bit-exact preservation), plus newly added published Schoenfeld (1983) / Freedman (1982) event-count table cases alongside the preserved survival_power.rs regression mirrors.",
+  "cases": [
+    {
+      "id": "dunnett_1964_two_sided_m3_df20_alpha05",
+      "kind": "published",
+      "source": "Dunnett, C. W. (1964). New tables for multiple comparisons with a control. Biometrics, 20(3), 482-491 (two-sided alpha=0.05, p=3, df=20, rho=0.5; table prints 2.54; value 2.54037 refined by quadrature)",
+      "inputs": {
+        "alpha": 0.05,
+        "df": 20.0,
+        "n_control": 6.0,
+        "n_treatments": [6.0, 6.0, 6.0]
+      },
+      "settings": {
+        "two_sided": true
+      },
+      "notes": "Existing tolerance 5e-5 is tighter than Dunnett (1964) printed 2-decimal table (2.54); preserved verbatim under Rule 6.",
+      "expected": 2.54037,
+      "comparator": {
+        "kind": "abs",
+        "tol": 5e-5
+      }
+    },
+    {
+      "id": "dunnett_1964_one_sided_m3_df20_alpha05",
+      "kind": "published",
+      "source": "Dunnett, C. W. (1964). New tables for multiple comparisons with a control. Biometrics, 20(3), 482-491 (one-sided alpha=0.05, p=3, df=20, rho=0.5; table prints 2.19; value 2.19228346 refined by quadrature)",
+      "inputs": {
+        "alpha": 0.05,
+        "df": 20.0,
+        "n_control": 6.0,
+        "n_treatments": [6.0, 6.0, 6.0]
+      },
+      "settings": {
+        "two_sided": false
+      },
+      "notes": "Existing tolerance 1e-6 is tighter than Dunnett (1964) printed 2-decimal table (2.19); preserved verbatim under Rule 6.",
+      "expected": 2.19228346,
+      "comparator": {
+        "kind": "abs",
+        "tol": 1e-6
+      }
+    },
+    {
+      "id": "harter_1960_k3_df10_alpha05",
+      "kind": "published",
+      "source": "Harter, H. L. (1960). Tables of range and studentized range. Annals of Mathematical Statistics, 31(4), 1122-1147 (alpha=0.05, k=3, df=10; refined via stats::qtukey)",
+      "inputs": {
+        "alpha": 0.05,
+        "k": 3,
+        "df": 10.0
+      },
+      "notes": "Existing tolerance 1e-6 is tighter than Harter (1960) printed 4-significant-figure table (3.877); preserved verbatim under Rule 6.",
+      "expected": 3.8767767,
+      "comparator": {
+        "kind": "abs",
+        "tol": 1e-6
+      }
+    },
+    {
+      "id": "harter_1960_k5_df20_alpha05",
+      "kind": "published",
+      "source": "Harter, H. L. (1960). Tables of range and studentized range. Annals of Mathematical Statistics, 31(4), 1122-1147 (alpha=0.05, k=5, df=20; refined via stats::qtukey)",
+      "inputs": {
+        "alpha": 0.05,
+        "k": 5,
+        "df": 20.0
+      },
+      "notes": "Existing tolerance 1e-6 is tighter than Harter (1960) printed 4-significant-figure table (4.232); preserved verbatim under Rule 6.",
+      "expected": 4.2318565,
+      "comparator": {
+        "kind": "abs",
+        "tol": 1e-6
+      }
+    },
+    {
+      "id": "harter_1960_k10_dfinf_alpha01",
+      "kind": "published",
+      "source": "Harter, H. L. (1960). Tables of range and studentized range. Annals of Mathematical Statistics, 31(4), 1122-1147 (alpha=0.01, k=10, df=inf; refined via quadrature H_10^-1(0.99))",
+      "inputs": {
+        "alpha": 0.01,
+        "k": 10,
+        "df": null
+      },
+      "notes": "Existing tolerance 1e-9 is tighter than Harter (1960) printed table (5.16 / 5.157); preserved verbatim under Rule 6.",
+      "expected": 5.15663496009,
+      "comparator": {
+        "kind": "abs",
+        "tol": 1e-9
+      }
+    },
+    {
+      "id": "copenhaver_holland_1988_t1_r2_c3_df5",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 1 (alpha=0.05, r=2, c=3, df=5)",
+      "inputs": { "alpha": 0.05, "r": 2, "c": 3, "df": 5.0 },
+      "expected": 5.37,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t1_r2_c3_df10",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 1 (alpha=0.05, r=2, c=3, df=10)",
+      "inputs": { "alpha": 0.05, "r": 2, "c": 3, "df": 10.0 },
+      "expected": 4.42,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t1_r2_c3_df20",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 1 (alpha=0.05, r=2, c=3, df=20)",
+      "inputs": { "alpha": 0.05, "r": 2, "c": 3, "df": 20.0 },
+      "expected": 4.02,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t1_r2_c3_df60",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 1 (alpha=0.05, r=2, c=3, df=60)",
+      "inputs": { "alpha": 0.05, "r": 2, "c": 3, "df": 60.0 },
+      "expected": 3.79,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t1_r2_c3_dfinf",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 1 (alpha=0.05, r=2, c=3, df=inf)",
+      "inputs": { "alpha": 0.05, "r": 2, "c": 3, "df": null },
+      "expected": 3.68,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t1_r3_c4_df15",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 1 (alpha=0.05, r=3, c=4, df=15)",
+      "inputs": { "alpha": 0.05, "r": 3, "c": 4, "df": 15.0 },
+      "expected": 4.82,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t1_r4_c5_df20",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 1 (alpha=0.05, r=4, c=5, df=20)",
+      "inputs": { "alpha": 0.05, "r": 4, "c": 5, "df": 20.0 },
+      "expected": 5.08,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t1_r5_c6_df40",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 1 (alpha=0.05, r=5, c=6, df=40)",
+      "inputs": { "alpha": 0.05, "r": 5, "c": 6, "df": 40.0 },
+      "expected": 5.08,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t1_r10_c10_df120",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 1 (alpha=0.05, r=10, c=10, df=120)",
+      "inputs": { "alpha": 0.05, "r": 10, "c": 10, "df": 120.0 },
+      "expected": 5.57,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t1_r20_c20_dfinf",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 1 (alpha=0.05, r=20, c=20, df=inf)",
+      "inputs": { "alpha": 0.05, "r": 20, "c": 20, "df": null },
+      "expected": 6.11,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t2_r2_c3_df5",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 2 (alpha=0.10, r=2, c=3, df=5)",
+      "inputs": { "alpha": 0.1, "r": 2, "c": 3, "df": 5.0 },
+      "expected": 4.41,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t2_r2_c3_df10",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 2 (alpha=0.10, r=2, c=3, df=10)",
+      "inputs": { "alpha": 0.1, "r": 2, "c": 3, "df": 10.0 },
+      "expected": 3.8,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t2_r2_c3_df20",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 2 (alpha=0.10, r=2, c=3, df=20)",
+      "inputs": { "alpha": 0.1, "r": 2, "c": 3, "df": 20.0 },
+      "expected": 3.54,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t2_r2_c3_dfinf",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 2 (alpha=0.10, r=2, c=3, df=inf)",
+      "inputs": { "alpha": 0.1, "r": 2, "c": 3, "df": null },
+      "expected": 3.3,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t2_r3_c3_df15",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 2 (alpha=0.10, r=3, c=3, df=15)",
+      "inputs": { "alpha": 0.1, "r": 3, "c": 3, "df": 15.0 },
+      "expected": 3.9,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t2_r4_c4_df20",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 2 (alpha=0.10, r=4, c=4, df=20)",
+      "inputs": { "alpha": 0.1, "r": 4, "c": 4, "df": 20.0 },
+      "expected": 4.34,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t2_r6_c5_df60",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 2 (alpha=0.10, r=6, c=5, df=60)",
+      "inputs": { "alpha": 0.1, "r": 6, "c": 5, "df": 60.0 },
+      "expected": 4.52,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t2_r10_c8_df120",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 2 (alpha=0.10, r=10, c=8, df=120)",
+      "inputs": { "alpha": 0.1, "r": 10, "c": 8, "df": 120.0 },
+      "expected": 5.08,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_t2_r20_c20_dfinf",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), 1-15, Table 2 (alpha=0.10, r=20, c=20, df=inf)",
+      "inputs": { "alpha": 0.1, "r": 20, "c": 20, "df": null },
+      "expected": 5.87,
+      "comparator": { "kind": "abs", "tol": 0.006 }
+    },
+    {
+      "id": "copenhaver_holland_1988_sugar_cane_alpha05",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), Sec. 5 p. 14 sugar cane RCBD example (r=3, c=3, df=24, se=3.3132, alpha=0.05)",
+      "inputs": { "alpha": 0.05, "r": 3, "c": 3, "df": 24.0, "se": 3.3132 },
+      "expected": 13.93,
+      "comparator": { "kind": "abs", "tol": 0.005 }
+    },
+    {
+      "id": "copenhaver_holland_1988_sugar_cane_alpha10",
+      "kind": "published",
+      "source": "Copenhaver, M. D., & Holland, B. (1988). JSCS 30(1), Sec. 5 p. 14 sugar cane RCBD example (r=3, c=3, df=24, se=3.3132, alpha=0.10)",
+      "inputs": { "alpha": 0.1, "r": 3, "c": 3, "df": 24.0, "se": 3.3132 },
+      "expected": 12.43,
+      "comparator": { "kind": "abs", "tol": 0.005 }
+    },
+    {
+      "id": "bessel_j0_1",
+      "kind": "published",
+      "source": "NIST DLMF §10.2 / Abramowitz & Stegun (1964) Table 9.1: J_0(1)",
+      "inputs": { "n": 0, "x": 1.0 },
+      "expected": 0.7651976865579666,
+      "comparator": { "kind": "abs", "tol": 1e-14 }
+    },
+    {
+      "id": "bessel_j1_1",
+      "kind": "published",
+      "source": "NIST DLMF §10.2 / Abramowitz & Stegun (1964) Table 9.1: J_1(1)",
+      "inputs": { "n": 1, "x": 1.0 },
+      "expected": 0.4400505857449335,
+      "comparator": { "kind": "abs", "tol": 1e-14 }
+    },
+    {
+      "id": "bessel_y0_1",
+      "kind": "published",
+      "source": "NIST DLMF §10.2 / Abramowitz & Stegun (1964) Table 9.1: Y_0(1)",
+      "inputs": { "n": 0, "x": 1.0 },
+      "expected": 0.08825696421567696,
+      "comparator": { "kind": "abs", "tol": 1e-14 }
+    },
+    {
+      "id": "bessel_y1_1",
+      "kind": "published",
+      "source": "NIST DLMF §10.2 / Abramowitz & Stegun (1964) Table 9.1: Y_1(1)",
+      "inputs": { "n": 1, "x": 1.0 },
+      "expected": -0.7812128213002887,
+      "comparator": { "kind": "abs", "tol": 1e-14 }
+    },
+    {
+      "id": "bessel_i0_1",
+      "kind": "published",
+      "source": "NIST DLMF §10.25 / Abramowitz & Stegun (1964) Table 9.8: I_0(1)",
+      "inputs": { "n": 0, "x": 1.0 },
+      "notes": "16-digit value and 1e-14 tolerance exceed A&S Table 9.8 printed 9-10 digits (verified to f64 via DLMF/R); preserved verbatim under Rule 6.",
+      "expected": 1.2660658777520084,
+      "comparator": { "kind": "abs", "tol": 1e-14 }
+    },
+    {
+      "id": "bessel_i1_1",
+      "kind": "published",
+      "source": "NIST DLMF §10.25 / Abramowitz & Stegun (1964) Table 9.8: I_1(1)",
+      "inputs": { "n": 1, "x": 1.0 },
+      "notes": "16-digit value and 1e-14 tolerance exceed A&S Table 9.8 printed 9-10 digits (verified to f64 via DLMF/R); preserved verbatim under Rule 6.",
+      "expected": 0.5651591039924851,
+      "comparator": { "kind": "abs", "tol": 1e-14 }
+    },
+    {
+      "id": "bessel_k0_1",
+      "kind": "published",
+      "source": "NIST DLMF §10.25 / Abramowitz & Stegun (1964) Table 9.8: K_0(1)",
+      "inputs": { "n": 0, "x": 1.0 },
+      "notes": "16-digit value and 1e-14 tolerance exceed A&S Table 9.8 printed 9-10 digits (verified to f64 via DLMF/R); preserved verbatim under Rule 6.",
+      "expected": 0.4210244382407083,
+      "comparator": { "kind": "abs", "tol": 1e-14 }
+    },
+    {
+      "id": "bessel_k1_1",
+      "kind": "published",
+      "source": "NIST DLMF §10.25 / Abramowitz & Stegun (1964) Table 9.8: K_1(1)",
+      "inputs": { "n": 1, "x": 1.0 },
+      "notes": "16-digit value and 1e-14 tolerance exceed A&S Table 9.8 printed 9-10 digits (verified to f64 via DLMF/R); preserved verbatim under Rule 6.",
+      "expected": 0.6019072301972346,
+      "comparator": { "kind": "abs", "tol": 1e-14 }
+    },
+    {
+      "id": "erf_0_5",
+      "kind": "published",
+      "source": "NIST DLMF §7.2 / Abramowitz & Stegun (1964) Table 7.1: erf(0.5)",
+      "inputs": { "x": 0.5 },
+      "expected": 0.5204998778130465,
+      "comparator": { "kind": "abs", "tol": 1e-15 }
+    },
+    {
+      "id": "erf_1_0",
+      "kind": "published",
+      "source": "NIST DLMF §7.2 / Abramowitz & Stegun (1964) Table 7.1: erf(1.0)",
+      "inputs": { "x": 1.0 },
+      "expected": 0.8427007929497149,
+      "comparator": { "kind": "abs", "tol": 1e-15 }
+    },
+    {
+      "id": "erfc_1_0",
+      "kind": "published",
+      "source": "NIST DLMF §7.2 / Abramowitz & Stegun (1964) Table 7.1: erfc(1.0)",
+      "inputs": { "x": 1.0 },
+      "expected": 0.1572992070502851,
+      "comparator": { "kind": "abs", "tol": 1e-15 }
+    },
+    {
+      "id": "erfc_2_0",
+      "kind": "published",
+      "source": "NIST DLMF §7.2 / Abramowitz & Stegun (1964) Table 7.1: erfc(2.0)",
+      "inputs": { "x": 2.0 },
+      "notes": "Existing tolerance 1e-17 is tighter than A&S Table 7.1 printed 15 decimal places; preserved verbatim under Rule 6.",
+      "expected": 0.004677734981047266,
+      "comparator": { "kind": "abs", "tol": 1e-17 }
+    },
+    {
+      "id": "erfc_5_0",
+      "kind": "published",
+      "source": "NIST DLMF §7.2 / Abramowitz & Stegun (1964) Table 7.1: erfc(5.0)",
+      "inputs": { "x": 5.0 },
+      "expected": 1.537459794428035e-12,
+      "comparator": { "kind": "rel", "tol": 1e-14 }
+    },
+    {
+      "id": "erfc_10_0",
+      "kind": "published",
+      "source": "NIST DLMF §7.2 / Abramowitz & Stegun (1964) Table 7.1: erfc(10.0)",
+      "inputs": { "x": 10.0 },
+      "expected": 2.088487583762545e-45,
+      "comparator": { "kind": "rel", "tol": 1e-14 }
+    },
+    {
+      "id": "erfcx_100_0",
+      "kind": "published",
+      "source": "NIST DLMF §7.12.1 asymptotic expansion: erfcx(100.0) = exp(100^2) * erfc(100)",
+      "inputs": { "x": 100.0 },
+      "expected": 0.005641613782989433,
+      "comparator": { "kind": "abs", "tol": 1e-16 }
+    },
+    {
+      "id": "confluent_u_1_1_1",
+      "kind": "published",
+      "source": "NIST DLMF §6.2 / §13.6.6: U(1, 1, 1) = e * E_1(1)",
+      "inputs": { "a": 1.0, "b": 1.0, "x": 1.0 },
+      "expected": 0.5963473623231941,
+      "comparator": { "kind": "abs", "tol": 1e-12 }
+    },
+    {
+      "id": "sw_n3_symmetric",
+      "kind": "published",
+      "source": "Shapiro & Wilk (1965) / Royston (1992, 1995) AS R94 (n=3 symmetric)",
+      "inputs": { "sample": [1.0, 2.0, 3.0] },
+      "assertions": [
+        { "name": "w", "expected": 1.0, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "p_value", "expected": 1.0, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "sw_n3_extreme",
+      "kind": "published",
+      "source": "Shapiro & Wilk (1965) / Royston (1992, 1995) AS R94 (n=3 extreme)",
+      "inputs": { "sample": [1.0, 1.0, 2.0] },
+      "assertions": [
+        { "name": "w", "expected": 0.75, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "p_value", "expected": 0.0, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "sw_n3_skewed",
+      "kind": "published",
+      "source": "Shapiro & Wilk (1965) / Royston (1992, 1995) AS R94 (n=3 skewed)",
+      "inputs": { "sample": [1.0, 1.5, 10.0] },
+      "assertions": [
+        { "name": "w", "expected": 0.7915309446254071, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "p_value", "expected": 0.0944364842026003, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "sw_n4_uniform",
+      "kind": "published",
+      "source": "Shapiro & Wilk (1965) / Royston (1992, 1995) AS R94 (n=4 uniform)",
+      "inputs": { "sample": [1.0, 2.0, 3.0, 4.0] },
+      "assertions": [
+        { "name": "w", "expected": 0.9929120068006195, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "p_value", "expected": 0.9718770576208986, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "sw_n4_skewed",
+      "kind": "published",
+      "source": "Shapiro & Wilk (1965) / Royston (1992, 1995) AS R94 (n=4 skewed)",
+      "inputs": { "sample": [1.0, 2.0, 3.0, 10.0] },
+      "assertions": [
+        { "name": "w", "expected": 0.8068856645677002, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "p_value", "expected": 0.1151529817545366, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "sw_n4_outlier",
+      "kind": "published",
+      "source": "Shapiro & Wilk (1965) / Royston (1992, 1995) AS R94 (n=4 outlier)",
+      "inputs": { "sample": [1.0, 1.0, 1.0, 10.0] },
+      "assertions": [
+        { "name": "w", "expected": 0.6297762649137075, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "p_value", "expected": 0.0012407259319773, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "sw_n5_uniform",
+      "kind": "published",
+      "source": "Shapiro & Wilk (1965) / Royston (1992, 1995) AS R94 (n=5 uniform)",
+      "inputs": { "sample": [1.0, 2.0, 3.0, 4.0, 5.0] },
+      "assertions": [
+        { "name": "w", "expected": 0.9867621554477194, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "p_value", "expected": 0.9671739359680398, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "sw_n5_skewed",
+      "kind": "published",
+      "source": "Shapiro & Wilk (1965) / Royston (1992, 1995) AS R94 (n=5 skewed)",
+      "inputs": { "sample": [1.0, 2.0, 3.0, 4.0, 20.0] },
+      "assertions": [
+        { "name": "w", "expected": 0.687579225298494, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "p_value", "expected": 0.007068598540515, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "sw_n6_skewed",
+      "kind": "published",
+      "source": "Shapiro & Wilk (1965) / Royston (1992, 1995) AS R94 (n=6 skewed)",
+      "inputs": { "sample": [1.0, 2.0, 3.0, 4.0, 5.0, 15.0] },
+      "assertions": [
+        { "name": "w", "expected": 0.7588028356028168, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "p_value", "expected": 0.0242582477769701, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "schoenfeld_1983_hr05_alpha05_power80_regression",
+      "kind": "regression",
+      "source": "Analytical closed-form mirror of Schoenfeld (1983) Biometrics 39(2):499-503: 4 * (qnorm(0.975) + qnorm(0.80))^2 / (ln 2)^2; preserved bit-for-bit under Rule 6.",
+      "inputs": { "hazard_ratio": 0.5, "alpha": 0.05, "power": 0.8, "allocation_ratio": 1.0 },
+      "settings": { "two_sided": true },
+      "expected": 65.34565925887097,
+      "comparator": { "kind": "abs", "tol": 1e-10 }
+    },
+    {
+      "id": "freedman_1982_hr05_alpha05_power80_regression",
+      "kind": "regression",
+      "source": "Analytical closed-form mirror of Freedman (1982) Statistics in Medicine 1(2):121-129: 9 * (qnorm(0.975) + qnorm(0.80))^2; preserved bit-for-bit under Rule 6.",
+      "inputs": { "hazard_ratio": 0.5, "alpha": 0.05, "power": 0.8, "allocation_ratio": 1.0 },
+      "settings": { "two_sided": true },
+      "expected": 70.63991760914185,
+      "comparator": { "kind": "abs", "tol": 1e-10 }
+    },
+    {
+      "id": "schoenfeld_1983_published_hr05_power80",
+      "kind": "published",
+      "source": "Schoenfeld, D. A. (1983). Biometrics, 39(2), 499-503; Collett (2015) Modelling Survival Data in Medical Research (3rd ed., Ch. 10): two-sided alpha=0.05, power=0.80, k=1, HR=0.5 -> 66 events (rounded up)",
+      "inputs": { "hazard_ratio": 0.5, "alpha": 0.05, "power": 0.8, "allocation_ratio": 1.0 },
+      "settings": { "two_sided": true },
+      "expected": 66.0,
+      "comparator": { "kind": "abs", "tol": 1.0 }
+    },
+    {
+      "id": "schoenfeld_1983_published_hr05_power90",
+      "kind": "published",
+      "source": "Schoenfeld, D. A. (1983). Biometrics, 39(2), 499-503; Collett (2015) Ch. 10: two-sided alpha=0.05, power=0.90, k=1, HR=0.5 -> 88 events (rounded up)",
+      "inputs": { "hazard_ratio": 0.5, "alpha": 0.05, "power": 0.9, "allocation_ratio": 1.0 },
+      "settings": { "two_sided": true },
+      "expected": 88.0,
+      "comparator": { "kind": "abs", "tol": 1.0 }
+    },
+    {
+      "id": "schoenfeld_1983_published_hr07_power80",
+      "kind": "published",
+      "source": "Schoenfeld, D. A. (1983). Biometrics, 39(2), 499-503; Collett (2015) Ch. 10: two-sided alpha=0.05, power=0.80, k=1, HR=0.7 -> 247 events (rounded up)",
+      "inputs": { "hazard_ratio": 0.7, "alpha": 0.05, "power": 0.8, "allocation_ratio": 1.0 },
+      "settings": { "two_sided": true },
+      "expected": 247.0,
+      "comparator": { "kind": "abs", "tol": 1.0 }
+    },
+    {
+      "id": "schoenfeld_1983_published_hr07_power90",
+      "kind": "published",
+      "source": "Schoenfeld, D. A. (1983). Biometrics, 39(2), 499-503; Collett (2015) Ch. 10: two-sided alpha=0.05, power=0.90, k=1, HR=0.7 -> 331 events (rounded up)",
+      "inputs": { "hazard_ratio": 0.7, "alpha": 0.05, "power": 0.9, "allocation_ratio": 1.0 },
+      "settings": { "two_sided": true },
+      "expected": 331.0,
+      "comparator": { "kind": "abs", "tol": 1.0 }
+    },
+    {
+      "id": "freedman_1982_published_hr05_power80",
+      "kind": "published",
+      "source": "Freedman, L. S. (1982). Statistics in Medicine, 1(2), 121-129; Collett (2015) Ch. 10: two-sided alpha=0.05, power=0.80, k=1, HR=0.5 -> 71 events (rounded up)",
+      "inputs": { "hazard_ratio": 0.5, "alpha": 0.05, "power": 0.8, "allocation_ratio": 1.0 },
+      "settings": { "two_sided": true },
+      "expected": 71.0,
+      "comparator": { "kind": "abs", "tol": 1.0 }
+    },
+    {
+      "id": "freedman_1982_published_hr05_power90",
+      "kind": "published",
+      "source": "Freedman, L. S. (1982). Statistics in Medicine, 1(2), 121-129; Collett (2015) Ch. 10: two-sided alpha=0.05, power=0.90, k=1, HR=0.5 -> 95 events (rounded up)",
+      "inputs": { "hazard_ratio": 0.5, "alpha": 0.05, "power": 0.9, "allocation_ratio": 1.0 },
+      "settings": { "two_sided": true },
+      "expected": 95.0,
+      "comparator": { "kind": "abs", "tol": 1.0 }
+    },
+    {
+      "id": "freedman_1982_published_hr07_power80",
+      "kind": "published",
+      "source": "Freedman, L. S. (1982). Statistics in Medicine, 1(2), 121-129; Collett (2015) Ch. 10: two-sided alpha=0.05, power=0.80, k=1, HR=0.7 -> 253 events (rounded up)",
+      "inputs": { "hazard_ratio": 0.7, "alpha": 0.05, "power": 0.8, "allocation_ratio": 1.0 },
+      "settings": { "two_sided": true },
+      "expected": 253.0,
+      "comparator": { "kind": "abs", "tol": 1.0 }
+    },
+    {
+      "id": "freedman_1982_published_hr07_power90",
+      "kind": "published",
+      "source": "Freedman, L. S. (1982). Statistics in Medicine, 1(2), 121-129; Collett (2015) Ch. 10: two-sided alpha=0.05, power=0.90, k=1, HR=0.7 -> 338 events (rounded up)",
+      "inputs": { "hazard_ratio": 0.7, "alpha": 0.05, "power": 0.9, "allocation_ratio": 1.0 },
+      "settings": { "two_sided": true },
+      "expected": 338.0,
+      "comparator": { "kind": "abs", "tol": 1.0 }
+    }
+  ]
+}
