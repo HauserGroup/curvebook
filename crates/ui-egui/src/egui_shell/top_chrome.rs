@@ -3045,7 +3045,7 @@ fn render_captioned_toolbar(
                     } else if hovered {
                         tokens.hover_bg
                     } else {
-                        tokens.surface_recessed
+                        tokens.input_bg
                     };
                     let stroke = if enabled && pill_resp.has_focus() {
                         Stroke::new(m.stroke_focus_pt, tokens.focus_ring)
