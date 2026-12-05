@@ -107,9 +107,43 @@ pub(crate) fn render_about_modal(
                     });
                 });
                 ui.add_space(8.0);
-                crate::egui_shell::ui_kit::wrapped_prose(ui, "Copyright © 2026 CurveBook Contributors");
-                crate::egui_shell::ui_kit::wrapped_prose(ui, "Licensed under MIT OR Apache-2.0.");
-                crate::egui_shell::ui_kit::wrapped_prose(ui, "Developed by the Hauser Group · hausergroup.org");
+                let citation_ref = CURVEBOOK_CITATION.plain_text_reference(Some(env!("CARGO_PKG_VERSION")));
+                ui.label(egui::RichText::new(tr(locale, "dialog.cite.reference_heading")).strong().small());
+                crate::egui_shell::ui_kit::wrapped_prose(ui, egui::RichText::new(&citation_ref).small().color(tokens.text_muted));
+                ui.add_space(8.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens.metrics.space_md;
+                    let mut gh_spec = ui_kit::LinkButtonSpec::new("dialog.about.github_link", "GitHub ↗", ZLayer::ModalDialog);
+                    gh_spec.font_size = tokens.metrics.font_ui_body_pt;
+                    gh_spec.tooltip = Some(ui_kit::TooltipSpec {
+                        title: "Open GitHub in browser",
+                        shortcut: None,
+                        summary: Some(CURVEBOOK_CITATION.repository_url),
+                        disabled_reason: None,
+                    });
+                    gh_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
+                    if ui_kit::link_button(ui, tokens, meta, gh_spec).clicked() {
+                        intents.push(UiIntent::OpenRepositoryUrl);
+                    }
+                    ui.label(egui::RichText::new("(opens in browser)").small().color(tokens.text_muted));
+                    ui.label(egui::RichText::new("·").small().color(tokens.text_muted));
+                    ui.label(egui::RichText::new("Help:").small().color(tokens.text_muted));
+                    let mut mail_spec = ui_kit::LinkButtonSpec::new("dialog.about.help_email", "jakob@curvebook.org", ZLayer::ModalDialog);
+                    mail_spec.font_size = tokens.metrics.font_ui_body_pt;
+                    mail_spec.tooltip = Some(ui_kit::TooltipSpec {
+                        title: "Email for help",
+                        shortcut: None,
+                        summary: Some(crate::os_integration::HELP_MAILTO_URL),
+                        disabled_reason: None,
+                    });
+                    mail_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
+                    if ui_kit::link_button(ui, tokens, meta, mail_spec).clicked() {
+                        intents.push(UiIntent::OpenHelpEmail);
+                    }
+                });
+                ui.add_space(8.0);
+                crate::egui_shell::ui_kit::wrapped_prose(ui, "Copyright © 2026 CurveBook Contributors · MIT OR Apache-2.0");
                 crate::egui_shell::ui_kit::wrapped_prose(
                     ui,
                     egui::RichText::new("See NOTICE and ATTRIBUTION.md in the distribution for third-party licenses and clean-room notices.")

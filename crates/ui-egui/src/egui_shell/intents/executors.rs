@@ -456,6 +456,12 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         UiIntent::OpenCitationUrl => {
             app.open_citation_url().map_err(EngineError::new)?;
         }
+        UiIntent::OpenRepositoryUrl => {
+            app.open_repository_url().map_err(EngineError::new)?;
+        }
+        UiIntent::OpenHelpEmail => {
+            app.open_help_email().map_err(EngineError::new)?;
+        }
         UiIntent::OpenRetargetDialog { result_sheet_id, target_data_sheet_id } => {
             let doc = app.session.document();
             if let Some(rs) = doc.result_sheet(&result_sheet_id) {

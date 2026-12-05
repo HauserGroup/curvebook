@@ -1477,6 +1477,22 @@ impl UiApp {
         self.open_allowlisted_url(&url)
     }
 
+    /// Open CurveBook's GitHub repository in the user's browser (exact-match allowlisted).
+    ///
+    /// # Errors
+    /// Returns an error string if the OS launcher fails.
+    pub fn open_repository_url(&mut self) -> Result<OsAdapterStatus, String> {
+        self.open_allowlisted_url(curvebook_doc::CURVEBOOK_CITATION.repository_url)
+    }
+
+    /// Open the CurveBook help `mailto:` address in the user's mail client (exact-match allowlisted).
+    ///
+    /// # Errors
+    /// Returns an error string if the OS launcher fails.
+    pub fn open_help_email(&mut self) -> Result<OsAdapterStatus, String> {
+        self.open_allowlisted_url(crate::os_integration::HELP_MAILTO_URL)
+    }
+
     fn open_allowlisted_url(&mut self, url: &str) -> Result<OsAdapterStatus, String> {
         let status = if !self.url_opener.is_custom && self.is_human_path_only() {
             validate_external_url(url)?;

@@ -235,6 +235,8 @@ pub enum UiIntent {
     },
     /// Open CurveBook's allowlisted citation URL (DOI or repository) in the OS browser (`R14.7`).
     OpenCitationUrl,
+    OpenRepositoryUrl,
+    OpenHelpEmail,
     OpenRetargetDialog {
         result_sheet_id: SheetId,
         target_data_sheet_id: Option<SheetId>,
