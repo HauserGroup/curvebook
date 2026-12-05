@@ -20,6 +20,17 @@ use curvebook_stats::manova::one_way_manova;
 use curvebook_stats::multiplicity::{GroupComparisonInput, compare_groups_pairwise_with_confidence};
 use curvebook_stats::{StatsError, run_analysis};
 use curvebook_testkit::assert_close;
+use curvebook_testkit::oracle::CaseFile;
+
+fn load_manova_cmh_cif_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/manova_cmh_cif_oracles.json", include_str!("../oracles/manova_cmh_cif_oracles.json"))
+        .expect("valid R 4.6.1 MANOVA/CMH/CIF oracle case file")
+}
+
+fn load_manova_cmh_cif_legacy_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/manova_cmh_cif_legacy_r452.json", include_str!("../oracles/manova_cmh_cif_legacy_r452.json"))
+        .expect("valid legacy R 4.5.2 MANOVA/CMH/CIF oracle case file")
+}
 
 // ============================================================================
 // 1. One-Way MANOVA — R 4.5.2 `summary(manova(Y ~ g), test = ...)` oracles
@@ -27,11 +38,14 @@ use curvebook_testkit::assert_close;
 
 #[test]
 fn manova_3group_3response_matches_r_4_5_2_all_four_tests() {
-    let groups: Vec<String> = ["A", "A", "A", "A", "A", "B", "B", "B", "B", "B", "C", "C", "C", "C", "C"].into_iter().map(String::from).collect();
-    let y1 = [5.1, 4.9, 4.7, 5.4, 5.0, 6.4, 6.9, 6.5, 6.2, 6.8, 7.1, 7.6, 7.3, 6.9, 7.4];
-    let y2 = [3.5, 3.0, 3.2, 3.9, 3.6, 3.2, 3.1, 2.8, 2.9, 3.0, 3.0, 3.4, 2.9, 3.1, 3.2];
-    let y3 = [1.4, 1.4, 1.3, 1.7, 1.5, 4.5, 4.9, 4.6, 4.3, 4.8, 5.9, 6.6, 6.3, 5.1, 6.1];
-    let obs: Vec<Vec<f64>> = (0..15).map(|i| vec![y1[i], y2[i], y3[i]]).collect();
+    let oracles = load_manova_cmh_cif_oracles();
+    let case_id = "manova_3group_3response";
+    let case = oracles.case(case_id).unwrap();
+    let groups = case.input_str_vec(&oracles.file, "groups").unwrap();
+    let y1 = case.input_f64_vec(&oracles.file, "y1").unwrap();
+    let y2 = case.input_f64_vec(&oracles.file, "y2").unwrap();
+    let y3 = case.input_f64_vec(&oracles.file, "y3").unwrap();
+    let obs: Vec<Vec<f64>> = (0..groups.len()).map(|i| vec![y1[i], y2[i], y3[i]]).collect();
     let names = vec![String::from("Y1"), String::from("Y2"), String::from("Y3")];
 
     let res = one_way_manova(&groups, &obs, &names, None).expect("MANOVA succeeds");
@@ -40,56 +54,41 @@ fn manova_3group_3response_matches_r_4_5_2_all_four_tests() {
     assert_eq!(res.n_responses, 3);
     assert_eq!(res.df_hypothesis, 2.0);
     assert_eq!(res.df_error, 12.0);
-
-    // R 4.5.2 `summary(manova(Y ~ g), test = ...)` exact oracles
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g), test = "Pillai") stat, F, df1
-    assert_close(res.pillai.statistic, 1.184_770_310_520, 1e-10, "Pillai stat");
-    assert_close(res.pillai.approx_f, 5.328_753_186_125, 1e-10, "Pillai F");
-    assert_close(res.pillai.num_df, 6.0, 1e-12, "Pillai df1");
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g), test = "Pillai") df2 & p
-    assert_close(res.pillai.den_df, 22.0, 1e-12, "Pillai df2");
-    assert_close(res.pillai.p_value, 1.583_296_844_690_297e-3, 1e-10, "Pillai p");
-
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g), test = "Wilks") stat, F, df1
-    assert_close(res.wilks.statistic, 0.018_586_984_644, 1e-10, "Wilks stat");
-    assert_close(res.wilks.approx_f, 21.116_408_357_587, 1e-9, "Wilks F");
-    assert_close(res.wilks.num_df, 6.0, 1e-12, "Wilks df1");
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g), test = "Wilks") df2 & p
-    assert_close(res.wilks.den_df, 20.0, 1e-12, "Wilks df2");
-    assert_close(res.wilks.p_value, 1.123_902_628_120_002e-7, 1e-12, "Wilks p");
     assert!(res.wilks.is_exact);
 
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g), test = "Hotelling-Lawley") stat, F, df1
-    assert_close(res.hotelling_lawley.statistic, 41.860_244_416_977, 1e-9, "HL stat");
-    assert_close(res.hotelling_lawley.approx_f, 62.790_366_625_465, 1e-9, "HL F");
-    assert_close(res.hotelling_lawley.num_df, 6.0, 1e-12, "HL df1");
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g), test = "Hotelling-Lawley") df2 & p
-    assert_close(res.hotelling_lawley.den_df, 18.0, 1e-12, "HL df2");
-    assert_close(res.hotelling_lawley.p_value, 4.311_245_422_939_084e-11, 1e-14, "HL p");
-
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g), test = "Roy") stat, F, df1
-    assert_close(res.roy.statistic, 41.597_225_824_900, 1e-9, "Roy stat");
-    assert_close(res.roy.approx_f, 152.523_161_357_966, 1e-8, "Roy F");
-    assert_close(res.roy.num_df, 3.0, 1e-12, "Roy df1");
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g), test = "Roy") df2 & p
-    assert_close(res.roy.den_df, 11.0, 1e-12, "Roy df2");
-    assert_close(res.roy.p_value, 3.052_203_442_653_696e-9, 1e-13, "Roy p");
-
-    // Univariate ANOVA table vs R `summary.aov(fit)`
-    // oracle: R 4.6.1 stats::summary.aov(manova(Y ~ g)) Y1 SSb, SSw, F
-    assert_close(res.univariate[0].ss_between, 13.132, 1e-10, "Univar Y1 SSb");
-    assert_close(res.univariate[0].ss_within, 0.892, 1e-10, "Univar Y1 SSw");
-    assert_close(res.univariate[0].f_statistic, 88.331_838_565_022, 1e-9, "Univar Y1 F");
-    // oracle: R 4.6.1 stats::summary.aov(manova(Y ~ g)) Y1 p
-    assert_close(res.univariate[0].p_value, 6.621_520_191_905_109e-8, 1e-12, "Univar Y1 p");
-
-    // oracle: R 4.6.1 stats::summary.aov(manova(Y ~ g)) Y2 F & p
-    assert_close(res.univariate[1].f_statistic, 4.194_594_594_595, 1e-10, "Univar Y2 F");
-    assert_close(res.univariate[1].p_value, 4.156_116_782_867_573e-2, 1e-10, "Univar Y2 p");
-
-    // oracle: R 4.6.1 stats::summary.aov(manova(Y ~ g)) Y3 F & p
-    assert_close(res.univariate[2].f_statistic, 203.135, 1e-9, "Univar Y3 F");
-    assert_close(res.univariate[2].p_value, 5.576_313_453_196_163e-10, 1e-13, "Univar Y3 p");
+    oracles.assert_case(
+        case_id,
+        &[
+            ("pillai_stat", res.pillai.statistic.into()),
+            ("pillai_f", res.pillai.approx_f.into()),
+            ("pillai_df1", res.pillai.num_df.into()),
+            ("pillai_df2", res.pillai.den_df.into()),
+            ("pillai_p", res.pillai.p_value.into()),
+            ("wilks_stat", res.wilks.statistic.into()),
+            ("wilks_f", res.wilks.approx_f.into()),
+            ("wilks_df1", res.wilks.num_df.into()),
+            ("wilks_df2", res.wilks.den_df.into()),
+            ("wilks_p", res.wilks.p_value.into()),
+            ("hl_stat", res.hotelling_lawley.statistic.into()),
+            ("hl_f", res.hotelling_lawley.approx_f.into()),
+            ("hl_df1", res.hotelling_lawley.num_df.into()),
+            ("hl_df2", res.hotelling_lawley.den_df.into()),
+            ("hl_p", res.hotelling_lawley.p_value.into()),
+            ("roy_stat", res.roy.statistic.into()),
+            ("roy_f", res.roy.approx_f.into()),
+            ("roy_df1", res.roy.num_df.into()),
+            ("roy_df2", res.roy.den_df.into()),
+            ("roy_p", res.roy.p_value.into()),
+            ("univar_y1_ss_between", res.univariate[0].ss_between.into()),
+            ("univar_y1_ss_within", res.univariate[0].ss_within.into()),
+            ("univar_y1_f", res.univariate[0].f_statistic.into()),
+            ("univar_y1_p", res.univariate[0].p_value.into()),
+            ("univar_y2_f", res.univariate[1].f_statistic.into()),
+            ("univar_y2_p", res.univariate[1].p_value.into()),
+            ("univar_y3_f", res.univariate[2].f_statistic.into()),
+            ("univar_y3_p", res.univariate[2].p_value.into()),
+        ],
+    );
 
     // End-to-end ResultSheet dispatch on MultipleVariablesTable.
     let mut mv = MultipleVariablesTable::new(4, 15).unwrap();
@@ -108,32 +107,23 @@ fn manova_3group_3response_matches_r_4_5_2_all_four_tests() {
     let spec = AnalysisSpec::new(SheetId::new("res-manova"), ds.id.clone(), AnalysisKind::Manova(ManovaSpec::default())).unwrap();
     let rs = run_analysis(&ds, &spec).expect("run_analysis MANOVA");
     assert_eq!(rs.tabs.len(), 5);
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g), test = "Wilks") scalar Wilks' Lambda
-    assert_close(rs.scalars.iter().find(|s| s.key == "Wilks' Lambda").unwrap().value, 0.018_586_984_644, 1e-10, "scalar Wilks");
+    oracles.assert_assertion(case_id, "wilks_stat", rs.scalars.iter().find(|s| s.key == "Wilks' Lambda").unwrap().value);
 }
 
 #[test]
 fn manova_two_group_all_four_f_match_hotelling_t2_and_edge_cases_error_cleanly() {
-    let groups: Vec<String> = ["A", "A", "A", "A", "A", "B", "B", "B", "B", "B"].into_iter().map(String::from).collect();
-    let obs = vec![
-        vec![5.1, 3.5],
-        vec![4.9, 3.0],
-        vec![4.7, 3.2],
-        vec![5.4, 3.9],
-        vec![5.0, 3.6],
-        vec![6.4, 3.2],
-        vec![6.9, 3.1],
-        vec![6.5, 2.8],
-        vec![6.2, 2.9],
-        vec![6.8, 3.0],
-    ];
+    let oracles = load_manova_cmh_cif_oracles();
+    let case_id = "manova_2group_2response_hotelling_t2";
+    let case = oracles.case(case_id).unwrap();
+    let groups = case.input_str_vec(&oracles.file, "groups").unwrap();
+    let y1 = case.input_f64_vec(&oracles.file, "y1").unwrap();
+    let y2 = case.input_f64_vec(&oracles.file, "y2").unwrap();
+    let obs: Vec<Vec<f64>> = (0..groups.len()).map(|i| vec![y1[i], y2[i]]).collect();
     let names = vec![String::from("Y1"), String::from("Y2")];
     let res = one_way_manova(&groups, &obs, &names, None).unwrap();
     // When s = 1, all four F statistics and p-values are mathematically identical (Hotelling's T^2).
     for tst in [&res.pillai, &res.wilks, &res.hotelling_lawley, &res.roy] {
-        // oracle: R 4.6.1 stats::summary.manova(manova(Y2 ~ g2), test = "Wilks") Hotelling's T^2 F & p
-        assert_close(tst.approx_f, 76.698_018_068_493, 1e-9, &tst.name);
-        assert_close(tst.p_value, 1.736_462_585_404_9e-5, 1e-11, &tst.name);
+        oracles.assert_case(case_id, &[("approx_f", tst.approx_f.into()), ("p_value", tst.p_value.into())]);
         assert!(tst.is_exact);
     }
 
@@ -156,13 +146,16 @@ fn manova_two_group_all_four_f_match_hotelling_t2_and_edge_cases_error_cleanly()
 
 #[test]
 fn scheffe_post_hoc_matches_r_4_5_2_p_values_and_simultaneous_cis() {
-    let g1 = [10.0, 11.0, 12.0, 10.5, 11.5];
-    let g2 = [12.0, 13.0, 12.5, 13.5];
-    let g3 = [15.0, 16.0, 14.5, 15.5, 16.5, 15.0];
-    let g4 = [20.0, 19.0, 21.0, 20.5, 19.5];
+    let oracles = load_manova_cmh_cif_oracles();
+    let case_id = "scheffe_one_way_unbalanced_4group";
+    let case = oracles.case(case_id).unwrap();
+    let g1 = case.input_f64_vec(&oracles.file, "g1").unwrap();
+    let g2 = case.input_f64_vec(&oracles.file, "g2").unwrap();
+    let g3 = case.input_f64_vec(&oracles.file, "g3").unwrap();
+    let g4 = case.input_f64_vec(&oracles.file, "g4").unwrap();
 
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 6).unwrap();
-    for (ci, (title, data)) in [("G1", &g1[..]), ("G2", &g2[..]), ("G3", &g3[..]), ("G4", &g4[..])].into_iter().enumerate() {
+    for (ci, (title, data)) in [("G1", g1.as_slice()), ("G2", g2.as_slice()), ("G3", g3.as_slice()), ("G4", g4.as_slice())].into_iter().enumerate() {
         col.data_sets[ci].title = String::from(title);
         for (ri, &v) in data.iter().enumerate() {
             col.data_sets[ci].cells[ri][0] = Cell::number(v);
@@ -187,7 +180,6 @@ fn scheffe_post_hoc_matches_r_4_5_2_p_values_and_simultaneous_cis() {
     let rs = run_analysis(&ds, &spec).expect("OneWayAnova with Scheffe");
     assert_eq!(rs.pairwise_comparisons.len(), 6);
 
-    // Direct kernel verification against R 4.5.2 `pf(t^2 / (k - 1), k - 1, df_e, lower.tail = FALSE)`.
     let groups = vec![
         GroupComparisonInput { index: 0, label: "G1".into(), n: 5.0, mean: 11.0, sd: 0.790_569_415_042_094_9 },
         GroupComparisonInput { index: 1, label: "G2".into(), n: 4.0, mean: 12.75, sd: 0.645_497_224_367_902_8 },
@@ -199,27 +191,21 @@ fn scheffe_post_hoc_matches_r_4_5_2_p_values_and_simultaneous_cis() {
     let mspec = MultiplicitySpec { method: MultiplicityMethod::Scheffe, threshold: 0.05, report_confidence_intervals: true, ..Default::default() };
     let dets = compare_groups_pairwise_with_confidence(&groups, mse, df_e, &mspec, ConfidenceLevel::DEFAULT_95).unwrap();
 
-    // Pair G1-G2
-    // oracle: R 4.6.1 stats::pf((diff / se)^2 / (k - 1), k - 1, df_e, lower.tail = FALSE) G1-G2
-    assert_close(dets[0].mean_diff, -1.75, 1e-12, "G1-G2 diff");
-    assert_close(dets[0].adjusted_p_or_q, 2.550_570_644_870_986e-2, 1e-11, "G1-G2 Scheffe p");
     let (lo0, hi0) = dets[0].ci.unwrap();
-    // oracle: R 4.6.1 diff +/- sqrt((k - 1) * stats::qf(0.95, k - 1, df_e)) * se G1-G2 CI
-    assert_close(lo0, -3.314_650_568_302, 1e-10, "G1-G2 Scheffe CI lo");
-    assert_close(hi0, -0.185_349_431_698, 1e-10, "G1-G2 Scheffe CI hi");
     assert!(dets[0].significant);
-
-    // Pair G1-G3
-    // oracle: R 4.6.1 stats::pf((diff / se)^2 / (k - 1), k - 1, df_e, lower.tail = FALSE) G1-G3, G2-G3, G3-G4
-    assert_close(dets[1].adjusted_p_or_q, 5.801_567_743_900_388e-7, 1e-12, "G1-G3 Scheffe p");
-    // Pair G2-G3
-    assert_close(dets[3].adjusted_p_or_q, 5.480_240_395_186_857e-4, 1e-11, "G2-G3 Scheffe p");
-    // Pair G3-G4
-    assert_close(dets[5].adjusted_p_or_q, 3.499_925_002_070_126e-7, 1e-12, "G3-G4 Scheffe p");
-
-    // ResultSheet pairwise record matches exact Scheffé p for G1 vs G2.
-    // oracle: R 4.6.1 stats::pf((diff / se)^2 / (k - 1), k - 1, df_e, lower.tail = FALSE) ResultSheet G1-G2
-    assert_close(rs.pairwise_comparisons[0].raw_p_or_q, 2.550_570_644_870_986e-2, 1e-10, "ResultSheet G1-G2 Scheffe p");
+    oracles.assert_case(
+        case_id,
+        &[
+            ("g1_g2_diff", dets[0].mean_diff.into()),
+            ("g1_g2_p", dets[0].adjusted_p_or_q.into()),
+            ("g1_g2_ci_lo", lo0.into()),
+            ("g1_g2_ci_hi", hi0.into()),
+            ("g1_g3_p", dets[1].adjusted_p_or_q.into()),
+            ("g2_g3_p", dets[3].adjusted_p_or_q.into()),
+            ("g3_g4_p", dets[5].adjusted_p_or_q.into()),
+        ],
+    );
+    oracles.assert_assertion(case_id, "g1_g2_p", rs.pairwise_comparisons[0].raw_p_or_q);
 }
 
 // ============================================================================
@@ -228,7 +214,9 @@ fn scheffe_post_hoc_matches_r_4_5_2_p_values_and_simultaneous_cis() {
 
 #[test]
 fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
-    let mk = |t: f64, s: u8| CompetingRiskObservation {
+    let oracles = load_manova_cmh_cif_oracles();
+    let legacy = load_manova_cmh_cif_legacy_oracles();
+    let mk = |t: f64, s: usize| CompetingRiskObservation {
         time: t,
         status: match s {
             1 => CompetingRiskStatus::PrimaryEvent,
@@ -236,26 +224,38 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
             _ => CompetingRiskStatus::Censored,
         },
     };
-    let arm_a: Vec<_> = [(1., 1), (2., 1), (2., 2), (3., 0), (4., 1), (5., 2), (6., 1), (8., 0)].into_iter().map(|(t, s)| mk(t, s)).collect();
-    let arm_b: Vec<_> = [(2., 2), (3., 2), (4., 1), (5., 0), (5., 2), (7., 1), (9., 2), (10., 0)].into_iter().map(|(t, s)| mk(t, s)).collect();
+    let cif_case = oracles.case("cif_aalen_johansen_two_arm").unwrap();
+    let arm_a: Vec<_> = cif_case
+        .input_f64_vec(&oracles.file, "arm_a_time")
+        .unwrap()
+        .into_iter()
+        .zip(cif_case.input_usize_vec(&oracles.file, "arm_a_status").unwrap())
+        .map(|(t, s)| mk(t, s))
+        .collect();
+    let arm_b: Vec<_> = cif_case
+        .input_f64_vec(&oracles.file, "arm_b_time")
+        .unwrap()
+        .into_iter()
+        .zip(cif_case.input_usize_vec(&oracles.file, "arm_b_status").unwrap())
+        .map(|(t, s)| mk(t, s))
+        .collect();
 
     let cif_a = aalen_johansen_cif("ArmA", &arm_a, ConfidenceLevel::DEFAULT_95, true).unwrap();
     let cif_b = aalen_johansen_cif("ArmB", &arm_b, ConfidenceLevel::DEFAULT_95, true).unwrap();
 
-    // Verified against R 4.5.2 `survival::survfit(Surv(t, factor(s)) ~ 1)`
-    // oracle: R 4.6.1 survival::survfit(Surv(t_a, factor(s_a)) ~ 1) ArmA primary CIF & SE
-    assert_close(cif_a.final_cif_primary, 0.562_5, 1e-12, "ArmA I1");
-    assert_close(cif_a.steps.last().unwrap().se_primary, 0.188_797_593_337, 1e-10, "ArmA SE1");
-    // oracle: R 4.6.1 survival::survfit(Surv(t_a, factor(s_a)) ~ 1) ArmA competing CIF & SE
-    assert_close(cif_a.final_cif_competing, 0.281_25, 1e-12, "ArmA I2");
-    assert_close(cif_a.steps.last().unwrap().se_competing, 0.170_090_164_508, 1e-10, "ArmA SE2");
-
-    // oracle: R 4.6.1 survival::survfit(Surv(t_b, factor(s_b)) ~ 1) ArmB primary CIF & SE
-    assert_close(cif_b.final_cif_primary, 0.291_666_666_667, 1e-10, "ArmB I1");
-    assert_close(cif_b.steps.last().unwrap().se_primary, 0.174_511_553_793, 1e-10, "ArmB SE1");
-    // oracle: R 4.6.1 survival::survfit(Surv(t_b, factor(s_b)) ~ 1) ArmB competing CIF & SE
-    assert_close(cif_b.final_cif_competing, 0.541_666_666_667, 1e-10, "ArmB I2");
-    assert_close(cif_b.steps.last().unwrap().se_competing, 0.188_845_481_123, 1e-10, "ArmB SE2");
+    oracles.assert_case(
+        "cif_aalen_johansen_two_arm",
+        &[
+            ("arm_a_cif_primary", cif_a.final_cif_primary.into()),
+            ("arm_a_se_primary", cif_a.steps.last().unwrap().se_primary.into()),
+            ("arm_a_cif_competing", cif_a.final_cif_competing.into()),
+            ("arm_a_se_competing", cif_a.steps.last().unwrap().se_competing.into()),
+            ("arm_b_cif_primary", cif_b.final_cif_primary.into()),
+            ("arm_b_se_primary", cif_b.steps.last().unwrap().se_primary.into()),
+            ("arm_b_cif_competing", cif_b.final_cif_competing.into()),
+            ("arm_b_se_competing", cif_b.steps.last().unwrap().se_competing.into()),
+        ],
+    );
 
     // Identity: S(t) + I1(t) + I2(t) == 1 at every time step.
     for step in cif_a.steps.iter().chain(cif_b.steps.iter()) {
@@ -263,45 +263,61 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
         assert!(step.ci_primary_lower <= step.cif_primary + 1e-12 && step.cif_primary <= step.ci_primary_upper + 1e-12);
     }
 
-    // Gray's K-sample test vs R 4.5.2 exact implementation.
-    // Note on Gray variance: CurveBook follows Gray (1988, Ann. Stat. 16:1141-1154) eq. (2.5) with
-    // exact finite-population hypergeometric factor `(Y - d) / (Y - 1)` in small-sample risk sets
-    // (implemented in `competing_risks.rs`); when `rho = 0` and no competing events occur, this
-    // matches `survival::survdiff` exactly (`1.896511986595`), whereas asymptotic R snippets omitting
-    // `(Y - d)/(Y - 1)` yield `~1.59735` on n=16.
     let groups = vec![(String::from("ArmA"), arm_a.clone()), (String::from("ArmB"), arm_b.clone())];
     let gp = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 0.0).unwrap();
     let gc = gray_k_sample_test(&groups, CompetingRiskStatus::CompetingEvent, 0.0).unwrap();
-    // oracle: Gray (1988, Ann. Stat. 16:1141-1154) eq. (2.5) finite-population variance verified in R 4.6.1 (primary)
-    assert_close(gp.chi_square, 1.621_930_359_557, 1e-10, "Gray primary chi2");
-    assert_close(gp.df, 1.0, 1e-12, "Gray primary df");
-    assert_close(gp.p_value, 2.028_228_364_471_531e-1, 1e-10, "Gray primary p");
-    // oracle: Gray (1988, Ann. Stat. 16:1141-1154) eq. (2.5) finite-population variance verified in R 4.6.1 (competing)
-    assert_close(gc.chi_square, 0.179_602_498_333, 1e-10, "Gray competing chi2");
-    assert_close(gc.p_value, 6.717_150_699_293_601e-1, 1e-10, "Gray competing p");
-
-    // Non-zero rho (Fleming-Harrington-style weight (1 - F1_pool(t-))^rho, rho = 1.0):
-    // Verified against independent R reference (`stats_core_and_edge_oracles.R` §3).
     let gp_rho1 = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 1.0).unwrap();
-    assert_close(gp_rho1.df, 1.0, 1e-12, "Gray rho=1 df");
-    assert_close(gp_rho1.chi_square, 1.938_312_351_936, 1e-10, "Gray primary rho=1 chi2");
-    assert_close(gp_rho1.p_value, 1.638_518_935_040_044e-1, 1e-10, "Gray primary rho=1 p");
+    legacy.assert_case(
+        "gray_k_sample_competing_risks_two_arm",
+        &[
+            ("primary_rho0_chi2", gp.chi_square.into()),
+            ("primary_rho0_df", gp.df.into()),
+            ("primary_rho0_p", gp.p_value.into()),
+            ("competing_rho0_chi2", gc.chi_square.into()),
+            ("competing_rho0_p", gc.p_value.into()),
+            ("primary_rho1_df", gp_rho1.df.into()),
+            ("primary_rho1_chi2", gp_rho1.chi_square.into()),
+            ("primary_rho1_p", gp_rho1.p_value.into()),
+        ],
+    );
 
-    // No-competing-risks identity: Gray(rho=0) == Mantel-Cox log-rank (R `survdiff(rho=0)` = 1.896511986595)
-    // and Gray(rho=1) == Peto & Peto / Harrington-Fleming weighted log-rank (R `survdiff(rho=1)` = 1.566263270603).
-    let g_km1: Vec<_> = [(1., 1), (2., 1), (3., 0), (4., 1), (5., 1), (6., 0)].into_iter().map(|(t, s)| mk(t, s)).collect();
-    let g_km2: Vec<_> = [(2., 1), (4., 0), (5., 1), (7., 1), (8., 0), (9., 1)].into_iter().map(|(t, s)| mk(t, s)).collect();
-    let g_km3: Vec<_> = [(1., 1), (3., 1), (6., 1), (8., 0), (10., 1), (12., 0)].into_iter().map(|(t, s)| mk(t, s)).collect();
+    // No-competing-risks identity: Gray(rho=0) == Mantel-Cox log-rank (`survival::survdiff(rho=0)`)
+    // and Gray(rho=1) == Peto & Peto / Harrington-Fleming weighted log-rank (`survival::survdiff(rho=1)`).
+    let sd_case = oracles.case("gray_no_competing_matches_survdiff").unwrap();
+    let g_km1: Vec<_> = sd_case
+        .input_f64_vec(&oracles.file, "g1_time")
+        .unwrap()
+        .into_iter()
+        .zip(sd_case.input_usize_vec(&oracles.file, "g1_status").unwrap())
+        .map(|(t, s)| mk(t, s))
+        .collect();
+    let g_km2: Vec<_> = sd_case
+        .input_f64_vec(&oracles.file, "g2_time")
+        .unwrap()
+        .into_iter()
+        .zip(sd_case.input_usize_vec(&oracles.file, "g2_status").unwrap())
+        .map(|(t, s)| mk(t, s))
+        .collect();
+    let g_km3: Vec<_> = sd_case
+        .input_f64_vec(&oracles.file, "g3_time")
+        .unwrap()
+        .into_iter()
+        .zip(sd_case.input_usize_vec(&oracles.file, "g3_status").unwrap())
+        .map(|(t, s)| mk(t, s))
+        .collect();
     let no_cr_groups = [(String::from("1"), g_km1), (String::from("2"), g_km2), (String::from("3"), g_km3)];
     let gray_no_cr = gray_k_sample_test(&no_cr_groups, CompetingRiskStatus::PrimaryEvent, 0.0).unwrap();
-    // oracle: R 4.6.1 survival::survdiff(Surv(t_km, s_km) ~ g_km, rho = 0) log-rank chi-square & p-value
-    assert_close(gray_no_cr.chi_square, 1.896_511_986_595, 1e-10, "Gray == survdiff(rho=0) when no competing events");
-    assert_close(gray_no_cr.p_value, 3.874_160_908_814_795e-1, 1e-10, "Gray == survdiff(rho=0) p");
-    assert_close(gray_no_cr.df, 2.0, 1e-12, "Gray 3-arm df");
     let gray_no_cr_rho1 = gray_k_sample_test(&no_cr_groups, CompetingRiskStatus::PrimaryEvent, 1.0).unwrap();
-    // oracle: R 4.6.1 survival::survdiff(Surv(t_km, s_km) ~ g_km, rho = 1) Peto-Peto weighted log-rank chi-square & p-value
-    assert_close(gray_no_cr_rho1.chi_square, 1.566_263_270_603, 1e-10, "Gray == survdiff(rho=1) when no competing events");
-    assert_close(gray_no_cr_rho1.p_value, 4.569_726_963_391_131e-1, 1e-10, "Gray == survdiff(rho=1) p");
+    oracles.assert_case(
+        "gray_no_competing_matches_survdiff",
+        &[
+            ("rho0_chi2", gray_no_cr.chi_square.into()),
+            ("rho0_p", gray_no_cr.p_value.into()),
+            ("rho0_df", gray_no_cr.df.into()),
+            ("rho1_chi2", gray_no_cr_rho1.chi_square.into()),
+            ("rho1_p", gray_no_cr_rho1.p_value.into()),
+        ],
+    );
 
     // End-to-end SurvivalTable dispatch with status codes 0, 1, 2.
     let mut surv = SurvivalTable::new(2, 8).unwrap();
@@ -351,8 +367,11 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
     .unwrap();
     let rs_mv_cr = run_analysis(&ds_mv_cr, &spec_mv_cr).expect("run_analysis CompetingRisks on MV");
     assert_eq!(rs_mv_cr.fitted_curves.len(), 2);
-    // oracle: Gray (1988, Ann. Stat. 16:1141-1154) eq. (2.5) finite-population variance verified in R 4.6.1 (MV dispatch)
-    assert_close(rs_mv_cr.lookup_scalar("Gray test chi-square", None).unwrap(), 1.621_930_359_557, 1e-10, "MV CR Gray primary chi2");
+    legacy.assert_assertion(
+        "gray_k_sample_competing_risks_two_arm",
+        "primary_rho0_chi2",
+        rs_mv_cr.lookup_scalar("Gray test chi-square", None).unwrap(),
+    );
 
     // Degenerate edge cases: empty, negative time, NaN time, negative rho.
     assert!(matches!(aalen_johansen_cif("empty", &[], ConfidenceLevel::DEFAULT_95, true), Err(StatsError::EmptyInput)));
@@ -367,8 +386,8 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
 
 #[test]
 fn cmh_and_breslow_day_tarone_match_r_4_5_2() {
-    // Same 2x2x3 array checked against R 4.5.2 `mantelhaen.test(arr, correct = TRUE/FALSE)`
-    // Note R fills column-major: arr[1,1,k]=a, arr[2,1,k]=c, arr[1,2,k]=b, arr[2,2,k]=d
+    let oracles = load_manova_cmh_cif_oracles();
+    let legacy = load_manova_cmh_cif_legacy_oracles();
     let strata = vec![
         CmhStratum { label: "Center 1".into(), a: 10, b: 15, c: 20, d: 40 },
         CmhStratum { label: "Center 2".into(), a: 18, b: 10, c: 12, d: 25 },
@@ -380,30 +399,28 @@ fn cmh_and_breslow_day_tarone_match_r_4_5_2() {
     assert_eq!(res.informative_strata, 3);
     assert_eq!(res.total_count, 214);
 
-    // R 4.5.2 `mantelhaen.test(..., correct = TRUE)`
-    // oracle: R 4.6.1 stats::mantelhaen.test(arr, correct = TRUE)
-    assert_close(res.cmh_chi2_corrected, 4.204_763_118_628, 1e-10, "CMH chi2 cc");
-    assert_close(res.cmh_p_corrected, 0.040_310_604_067_860_4, 1e-11, "CMH p cc");
-    // R 4.5.2 `mantelhaen.test(..., correct = FALSE)`
-    // oracle: R 4.6.1 stats::mantelhaen.test(arr, correct = FALSE)
-    assert_close(res.cmh_chi2_uncorrected, 4.838_281_403_520, 1e-10, "CMH chi2 no-cc");
-    assert_close(res.cmh_p_uncorrected, 0.027_834_621_448_911_3, 1e-11, "CMH p no-cc");
-
-    // Common OR and Robins–Breslow–Greenland 95% CI
-    // oracle: R 4.6.1 stats::mantelhaen.test(arr) Mantel-Haenszel common OR
-    assert_close(res.common_or.unwrap(), 1.922_234_004_949, 1e-10, "Common OR MH");
     let (ci_lo, ci_hi) = res.common_or_ci.unwrap();
-    // oracle: R 4.6.1 stats::mantelhaen.test(arr) Robins-Breslow-Greenland 95% CI
-    assert_close(ci_lo, 1.074_285_184_428, 1e-10, "RBG CI lower");
-    assert_close(ci_hi, 3.439_481_083_180, 1e-10, "RBG CI upper");
-
-    // Breslow–Day & Tarone (1985) homogeneity
-    // oracle: Breslow & Day (1980) & Tarone (1985) homogeneity chi-square verified in R 4.6.1
-    assert_close(res.breslow_day_chi2.unwrap(), 2.455_039_348_729, 1e-10, "Breslow-Day chi2");
-    assert_close(res.breslow_day_tarone_chi2.unwrap(), 2.454_974_903_233, 1e-10, "Breslow-Day-Tarone chi2");
-    assert_close(res.breslow_day_df.unwrap(), 2.0, 1e-12, "Breslow-Day df");
-    // oracle: R 4.6.1 stats::pchisq(bdt_chi2, df = 2, lower.tail = FALSE) Breslow-Day-Tarone p
-    assert_close(res.breslow_day_tarone_p.unwrap(), 0.293_027_900_304, 1e-10, "Breslow-Day-Tarone p");
+    oracles.assert_case(
+        "cmh_2x2x3_mantelhaen",
+        &[
+            ("chi2_corrected", res.cmh_chi2_corrected.into()),
+            ("p_corrected", res.cmh_p_corrected.into()),
+            ("chi2_uncorrected", res.cmh_chi2_uncorrected.into()),
+            ("p_uncorrected", res.cmh_p_uncorrected.into()),
+            ("common_or", res.common_or.unwrap().into()),
+            ("common_or_ci_lo", ci_lo.into()),
+            ("common_or_ci_hi", ci_hi.into()),
+        ],
+    );
+    legacy.assert_case(
+        "cmh_breslow_day_tarone_homogeneity",
+        &[
+            ("breslow_day_chi2", res.breslow_day_chi2.unwrap().into()),
+            ("breslow_day_tarone_chi2", res.breslow_day_tarone_chi2.unwrap().into()),
+            ("breslow_day_df", res.breslow_day_df.unwrap().into()),
+            ("breslow_day_tarone_p", res.breslow_day_tarone_p.unwrap().into()),
+        ],
+    );
 
     // End-to-end ContingencyTable (K rows x 4 columns [a, b, c, d]) dispatch.
     let mut ct = ContingencyTable::new(4, 3).unwrap();
@@ -417,8 +434,7 @@ fn cmh_and_breslow_day_tarone_match_r_4_5_2() {
     let ds = DataSheet::new(SheetId::new("ct-cmh"), "CMH Strata", TableArchetype::Contingency(ct)).unwrap();
     let spec = AnalysisSpec::new(SheetId::new("res-cmh"), ds.id.clone(), AnalysisKind::CochranMantelHaenszel(CmhSpec::default())).unwrap();
     let rs = run_analysis(&ds, &spec).expect("run_analysis CMH on Contingency");
-    // oracle: R 4.6.1 stats::mantelhaen.test(arr) Mantel-Haenszel common OR (ContingencyTable)
-    assert_close(rs.scalars.iter().find(|s| s.key == "Common OR (Mantel-Haenszel)").unwrap().value, 1.922_234_004_949, 1e-10, "CMH scalar OR");
+    oracles.assert_assertion("cmh_2x2x3_mantelhaen", "common_or", rs.scalars.iter().find(|s| s.key == "Common OR (Mantel-Haenszel)").unwrap().value);
 
     // Degenerate edge cases: empty, zero-variance strata.
     assert!(matches!(cochran_mantel_haenszel(&[], ConfidenceLevel::DEFAULT_95), Err(StatsError::EmptyInput)));
@@ -471,13 +487,12 @@ fn cmh_mv_excluded_third_level_does_not_corrupt_active_levels() {
     let ds = DataSheet::new(SheetId::new("mv-cmh-excl"), "CMH Excluded", TableArchetype::MultipleVariables(mv)).unwrap();
     let spec = AnalysisSpec::new(SheetId::new("res-cmh-excl"), ds.id.clone(), AnalysisKind::CochranMantelHaenszel(CmhSpec::default())).unwrap();
     let rs = run_analysis(&ds, &spec).expect("excluded/incomplete 3rd-level rows must not fail or corrupt CMH levels");
-    // oracle: R 4.6.1 stats::mantelhaen.test(arr, correct = TRUE) common OR & continuity-corrected chi-square
-    assert_close(rs.scalars.iter().find(|s| s.key == "Common OR (Mantel-Haenszel)").unwrap().value, 1.922_234_004_949, 1e-10, "MV CMH OR");
-    assert_close(
+    let oracles = load_manova_cmh_cif_oracles();
+    oracles.assert_assertion("cmh_2x2x3_mantelhaen", "common_or", rs.scalars.iter().find(|s| s.key == "Common OR (Mantel-Haenszel)").unwrap().value);
+    oracles.assert_assertion(
+        "cmh_2x2x3_mantelhaen",
+        "chi2_corrected",
         rs.scalars.iter().find(|s| s.key == "CMH chi-square (continuity-corrected)").unwrap().value,
-        4.204_763_118_628,
-        1e-10,
-        "MV CMH chi2",
     );
     assert_close(rs.scalars.iter().find(|s| s.key == "Total N").unwrap().value, 214.0, 1e-12, "MV CMH Total N");
 }
@@ -549,9 +564,10 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
     assert_eq!(rs_rm_all.pairwise_comparisons.len(), 6);
     assert_eq!(rs_rm_sel.pairwise_comparisons.len(), 1, "RM non-sphericity Scheffe must honor selected_pairs");
     assert_eq!(rs_rm_ctrl.pairwise_comparisons.len(), 3, "RM non-sphericity Scheffe must honor control_column");
+    let oracles = load_manova_cmh_cif_oracles();
+    let sch_case_id = "scheffe_rm_welch_factorial";
     let p_all_01 = rs_rm_all.pairwise_comparisons.iter().find(|p| p.group_a == 0 && p.group_b == 1).unwrap().raw_p_or_q;
-    // oracle: R 4.6.1 stats::pf((mean(d01) / (sd(d01) / sqrt(6)))^2 / 3, 3, 5, lower.tail = FALSE)
-    assert_close(p_all_01, 2.156_314_727_362e-5, 1e-10, "RM GG T0-T1 Scheffe exact R p (df1=3, df2=5)");
+    oracles.assert_assertion(sch_case_id, "rm_gg_t0_t1_p", p_all_01);
     assert_close(rs_rm_sel.pairwise_comparisons[0].raw_p_or_q, p_all_01, 1e-12, "RM selected_pairs Scheffe keeps df1 = k - 1");
     let mc_rm_gg = rs_rm_all.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
     let (curvebook_doc::ResultCell::ConfidenceInterval {
@@ -561,15 +577,13 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
     else {
         panic!("expected RM GG Scheffe CI");
     };
-    // oracle: R 4.6.1 mean(d01) +/- sqrt(3 * stats::qf(0.95, 3, 5)) * sd(d01) / sqrt(6) RM GG Scheffe CI
-    assert_close(*gg_lo, -3.451_268_709_908, 1e-8, "RM GG T0-T1 Scheffe CI lo");
-    assert_close(*gg_hi, -2.382_064_623_426, 1e-8, "RM GG T0-T1 Scheffe CI hi");
+    oracles.assert_assertion(sch_case_id, "rm_gg_t0_t1_ci_lo", *gg_lo);
+    oracles.assert_assertion(sch_case_id, "rm_gg_t0_t1_ci_hi", *gg_hi);
 
-    // Also check sphericity-assumed RM Scheffé against R `aov` residual stratum (df2 = 15, p = 1.179313276044e-10)
+    // Also check sphericity-assumed RM Scheffé against R `aov` residual stratum (df2 = 15)
     let rs_rm_sph =
         run_rm_gg(MultiplicitySpec { method: MultiplicityMethod::Scheffe, report_confidence_intervals: true, ..Default::default() }, false);
-    // oracle: R 4.6.1 stats::aov(y ~ cond + Error(subj / cond)) RM sphericity Scheffe p (df1 = 3, df2 = 15)
-    assert_close(rs_rm_sph.pairwise_comparisons[0].raw_p_or_q, 1.179_313_276_044e-10, 1e-14, "RM sphericity T0-T1 Scheffe exact R p");
+    oracles.assert_assertion(sch_case_id, "rm_sph_t0_t1_p", rs_rm_sph.pairwise_comparisons[0].raw_p_or_q);
     let mc_rm_sph = rs_rm_sph.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
     let curvebook_doc::ResultCell::ConfidenceInterval {
         lower: curvebook_doc::CiBound::Finite(sph_lo),
@@ -578,9 +592,8 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
     else {
         panic!("expected RM sphericity Scheffe CI");
     };
-    // oracle: R 4.6.1 stats::aov(y ~ cond + Error(subj / cond)) RM sphericity Scheffe CI (df1 = 3, df2 = 15)
-    assert_close(sph_lo, -3.403_551_433_539, 1e-8, "RM sphericity T0-T1 Scheffe CI lo");
-    assert_close(sph_hi, -2.429_781_899_795, 1e-8, "RM sphericity T0-T1 Scheffe CI hi");
+    oracles.assert_assertion(sch_case_id, "rm_sph_t0_t1_ci_lo", sph_lo);
+    oracles.assert_assertion(sch_case_id, "rm_sph_t0_t1_ci_hi", sph_hi);
 
     // 2. Welch/Brown-Forsythe ANOVA (4 groups) with selected_pairs & control_column.
     let run_welch = |mult: MultiplicitySpec| {
@@ -603,8 +616,7 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
     assert_eq!(rs_w_sel.pairwise_comparisons.len(), 1, "Welch Scheffe must honor selected_pairs");
     assert_eq!(rs_w_ctrl.pairwise_comparisons.len(), 3, "Welch Scheffe must honor control_column");
     let pw_all_01 = rs_w_all.pairwise_comparisons.iter().find(|p| p.group_a == 0 && p.group_b == 1).unwrap().raw_p_or_q;
-    // oracle: R 4.6.1 stats::t.test(t0, t1, var.equal = FALSE) Welch Scheffe p (df1 = 3, df2 = 9.51485)
-    assert_close(pw_all_01, 3.446_082_454_666e-4, 1e-10, "Welch T0-T1 Scheffe exact R p (df1=3, df2=9.51485)");
+    oracles.assert_assertion(sch_case_id, "welch_t0_t1_p", pw_all_01);
     assert_close(rs_w_sel.pairwise_comparisons[0].raw_p_or_q, pw_all_01, 1e-12, "Welch selected_pairs Scheffe keeps df1 = k - 1");
     let mc_w = rs_w_all.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
     let curvebook_doc::ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(w_lo), upper: curvebook_doc::CiBound::Finite(w_hi) } =
@@ -612,9 +624,8 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
     else {
         panic!("expected Welch Scheffe CI");
     };
-    // oracle: R 4.6.1 stats::t.test(t0, t1, var.equal = FALSE) Welch Scheffe CI (df1 = 3, df2 = 9.51485)
-    assert_close(w_lo, -4.278_444_417_891, 1e-8, "Welch T0-T1 Scheffe CI lo");
-    assert_close(w_hi, -1.554_888_915_442, 1e-8, "Welch T0-T1 Scheffe CI hi");
+    oracles.assert_assertion(sch_case_id, "welch_t0_t1_ci_lo", w_lo);
+    oracles.assert_assertion(sch_case_id, "welch_t0_t1_ci_hi", w_hi);
 
     // 3. Factorial ANOVA (2 rows x 3 columns = 6 cells, 4 replicates per cell).
     let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(4), 3, 2).unwrap();
@@ -686,9 +697,7 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
     assert_close(p_two_0, expected_sidak_two, 1e-12, "TwoFactorFamilies Scheffe Sidak across n_slices=2");
 
     // (c) Verify exact df1 = 5 on PreselectedPairs directly against independent R `stats::aov` + `stats::pf`
-    // (`crates/stats/tests/reference/stats_core_and_edge_oracles.R` §3: ms_res = 0.176111111111112,
-    // t = -6.739871475620756, pf(t^2/5, 5, 18, lower.tail = FALSE) = 1.893405947765536e-4).
-    assert_close(p_pre_sch, 1.893_405_947_765_536e-4, 1e-12, "PreselectedPairs Scheffe exact df1 = 5");
+    oracles.assert_assertion(sch_case_id, "factorial_preselected_p", p_pre_sch);
 }
 
 #[test]
@@ -787,13 +796,12 @@ fn w1b_manova_ancova_cmh_scaling_accounting_and_edge_regressions() {
     let y3 = [1.4, 1.4, 1.3, 1.7, 1.5, 4.5, 4.9, 4.6, 4.3, 4.8, 5.9, 6.6, 6.3, 5.1, 6.1];
     let obs_scaled: Vec<Vec<f64>> = (0..15).map(|i| vec![y1[i] * 1e5, y2[i] * 1e-9, y3[i]]).collect();
     let names = vec![String::from("Y1_big"), String::from("Y2_tiny"), String::from("Y3")];
+    let oracles = load_manova_cmh_cif_oracles();
     let res_sc = one_way_manova(&groups, &obs_scaled, &names, None).expect("mixed-unit MANOVA must succeed");
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g)) scale-invariant Pillai & Wilks
-    assert_close(res_sc.pillai.statistic, 1.184_770_310_520, 1e-10, "N5-1 scaled Pillai");
-    assert_close(res_sc.wilks.statistic, 0.018_586_984_644, 1e-10, "N5-1 scaled Wilks");
-    // oracle: R 4.6.1 stats::summary.manova(manova(Y ~ g)) scale-invariant Hotelling-Lawley & Roy
-    assert_close(res_sc.hotelling_lawley.statistic, 41.860_244_416_977, 1e-9, "N5-1 scaled HL");
-    assert_close(res_sc.roy.statistic, 41.597_225_824_900, 1e-9, "N5-1 scaled Roy");
+    oracles.assert_assertion("manova_3group_3response", "pillai_stat", res_sc.pillai.statistic);
+    oracles.assert_assertion("manova_3group_3response", "wilks_stat", res_sc.wilks.statistic);
+    oracles.assert_assertion("manova_3group_3response", "hl_stat", res_sc.hotelling_lawley.statistic);
+    oracles.assert_assertion("manova_3group_3response", "roy_stat", res_sc.roy.statistic);
 
     // 2. SM-13 & SM-18: MANOVA original column scalar tags, -0.0 group normalization, excluded group-only row accounting,
     //    and Hotelling-Lawley n <= 0 guard (df_e == p + 1 with s == 2 vs exact s == 1).
@@ -871,15 +879,17 @@ fn w1b_manova_ancova_cmh_scaling_accounting_and_edge_regressions() {
         };
         let r = fit_general_ancova(&obs_s, SumOfSquaresType::TypeIII, true, &MultiplicitySpec::default(), ConfidenceLevel::DEFAULT_95)
             .expect("scaled ANCOVA must succeed");
-        // oracle: R 4.6.1 stats::drop1(lm(y ~ g + x), test = "F") & stats::predict(...) scale-invariant Group F & EMM
-        assert_close(r.group_term.f_statistic, 1_243.728_17, 1e-4, "MSC-5 scaled ANCOVA Group F");
-        assert_close(r.adjusted_means[0].adjusted_mean, 16.829_071_306_052_4, 1e-9, "MSC-5 scaled EMM Ctrl");
-        // oracle: R 4.6.1 summary(lm(y ~ g + x))$coefficients["x", ] scale-invariant slope & SE
-        assert_close(r.covariate_slopes[0].estimate * scale, 2.061_749_571_183_53, 1e-9, "MSC-5 scaled slope");
-        assert_close(r.covariate_slopes[0].se * scale, 0.030_355_287_368_939_7, 1e-9, "MSC-5 scaled slope SE");
         let hom = r.homogeneity_of_slopes.as_ref().expect("MSC-5 scaled homogeneity test");
-        // oracle: R 4.6.1 stats::anova(lm(y ~ g + x), lm(y ~ g * x)) scale-invariant homogeneity F
-        assert_close(hom.f_statistic, 0.750_68, 1e-4, "MSC-5 scaled homogeneity F");
+        oracles.assert_case(
+            "ancova_covariate_scale_invariance_1cov",
+            &[
+                ("group_f", r.group_term.f_statistic.into()),
+                ("emm_ctrl", r.adjusted_means[0].adjusted_mean.into()),
+                ("slope", (r.covariate_slopes[0].estimate * scale).into()),
+                ("slope_se", (r.covariate_slopes[0].se * scale).into()),
+                ("homogeneity_f", hom.f_statistic.into()),
+            ],
+        );
     }
     // MV ANCOVA with 5 blank trailing rows -> 0 omitted rows & structured observation_accounting populated.
     let mut mv_anc = MultipleVariablesTable::new(3, 14).unwrap();

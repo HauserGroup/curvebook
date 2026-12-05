@@ -26,12 +26,10 @@ use curvebook_stats::run_analysis;
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::CaseFile;
 
-// Poisson IRLS terminates once log-likelihood change < 1e-9 and step < 1e-7
-// (`crates/stats/src/regression.rs`), while R uses deviance epsilon = 1e-14.
-// Observed differences across estimates, model-based SEs (dispersion = 1), Wald stats,
-// rate ratios, Wald CIs, residual deviance, and row residuals stay within 1e-9.
-const POISSON_ABS_TOL: f64 = 1e-9;
-const POISSON_REL_TOL: f64 = 1e-9;
+fn load_poisson_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb_oracles.json", include_str!("../oracles/glm_and_nb_oracles.json"))
+        .expect("valid R 4.6.1 GLM/NB oracle case file")
+}
 
 fn tab_by_id<'a>(sheet: &'a ResultSheet, id: &str) -> Option<&'a ResultTab> {
     sheet.tabs.iter().find(|t| t.id == id)
@@ -70,31 +68,12 @@ fn cell_ci(cell: &ResultCell, label: &str) -> (f64, f64) {
 
 #[test]
 fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
-    let events = [0.0, 1.0, 6.0, 3.0, 0.0, 2.0, 0.0, 4.0, 2.0, 3.0, 1.0, 12.0, 0.0, 2.0, 7.0, 0.0, 7.0, 15.0, 3.0, 4.0, 8.0];
-    let programs = [
-        "Control",
-        "Focused",
-        "Intensive",
-        "Control",
-        "Focused",
-        "Intensive",
-        "Control",
-        "Focused",
-        "Intensive",
-        "Control",
-        "Focused",
-        "Intensive",
-        "Control",
-        "Focused",
-        "Intensive",
-        "Control",
-        "Focused",
-        "Intensive",
-        "Control",
-        "Focused",
-        "Intensive",
-    ];
-    let scores = [0.8, 1.5, 1.2, 2.4, 0.9, 2.1, 1.6, 2.8, 1.9, 3.2, 3.6, 3.4, 2.9, 1.4, 3.1, 4.1, 4.3, 4.5, 3.7, 4.8, 4.0];
+    let oracles = load_poisson_oracles();
+    let case_id = "glm_poisson_result_sheet_explicit_ref_zeros";
+    let case = oracles.case(case_id).unwrap();
+    let events = case.input_f64_vec(&oracles.file, "events").unwrap();
+    let programs = case.input_str_vec(&oracles.file, "programs").unwrap();
+    let scores = case.input_f64_vec(&oracles.file, "scores").unwrap();
 
     let n = events.len();
     let mut mv = MultipleVariablesTable::new(3, n).unwrap();
@@ -105,7 +84,7 @@ fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
 
     for r in 0..n {
         mv.variables[0].cells[r] = Cell::number(events[r]);
-        mv.variables[1].cells[r] = Cell::text(programs[r]);
+        mv.variables[1].cells[r] = Cell::text(&programs[r]);
         mv.variables[2].cells[r] = Cell::number(scores[r]);
     }
     assert_eq!(mv.variables[1].ordered_levels().first().map(|s| s.level.as_str()), Some("Control"), "Focused must be a non-default reference level");
@@ -135,90 +114,32 @@ fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
     let params_tab = tab_by_id(&result, "glm-poisson-params").unwrap();
     assert_eq!(params_tab.kind, ResultTabKind::ParametersAndConfidenceIntervals);
     assert_eq!(params_tab.column_headers, vec!["beta", "SE", "Wald z", "P value", "Rate Ratio", "95% CI (RR)"]);
-    assert_eq!(
-        params_tab.row_labels,
-        vec![
-            String::from("Intercept"),
-            String::from("Program[Control vs Focused]"),
-            String::from("Program[Intensive vs Focused]"),
-            String::from("Score"),
-        ]
-    );
-
-    let expected_params = [
-        (
-            "Intercept",
-            -0.435_243_997_400_681_65,
-            0.441_453_100_217_549_2,
-            -0.985_934_852_844_373_1,
-            0.324_165_082_648_330_44,
-            0.647_106_755_447_511_6,
-            0.272_402_051_184_122_25,
-            1.537_239_353_101_514_3,
-        ),
-        (
-            "Program[Control vs Focused]",
-            -0.619_363_020_260_221,
-            0.407_691_339_821_340_4,
-            -1.519_195_920_452_075_5,
-            0.128_713_187_891_596_3,
-            0.538_287_206_459_370_6,
-            0.242_095_412_713_097_62,
-            1.196_855_047_316_462_5,
-        ),
-        (
-            "Program[Intensive vs Focused]",
-            1.026_899_479_357_497,
-            0.268_887_226_910_024_37,
-            3.819_071_255_850_767_3,
-            0.000_133_955_067_224_212_53,
-            2.792_394_521_996_209,
-            1.648_540_248_917_798_3,
-            4.729_922_227_615_108,
-        ),
-        (
-            "Score",
-            0.448_555_892_660_485_3,
-            0.104_706_533_019_100_81,
-            4.283_934_151_259_298,
-            1.836_172_767_687_327_2e-5,
-            1.566_049_008_880_739_3,
-            1.275_495_663_814_082,
-            1.922_789_365_573_121_4,
-        ),
+    let row_labels = vec![
+        String::from("Intercept"),
+        String::from("Program[Control vs Focused]"),
+        String::from("Program[Intensive vs Focused]"),
+        String::from("Score"),
     ];
+    assert_eq!(params_tab.row_labels, row_labels);
+    assert_eq!(params_tab.rows.len(), row_labels.len());
 
-    assert_eq!(params_tab.rows.len(), expected_params.len());
-    for (i, (label, beta, se, z, p, rr, ci_lo, ci_hi)) in expected_params.into_iter().enumerate() {
-        let row = &params_tab.rows[i];
-        assert_approx_eq(cell_num(&row[0], label), beta, POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} beta"));
-        assert_approx_eq(cell_num(&row[1], label), se, POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} se"));
-        assert_approx_eq(cell_num(&row[2], label), z, POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} wald z"));
-        assert_approx_eq(cell_p_val(&row[3], label), p, POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} p"));
-        assert_approx_eq(cell_num(&row[4], label), rr, POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} RR"));
-        let (actual_lo, actual_hi) = cell_ci(&row[5], label);
-        assert_approx_eq(actual_lo, ci_lo, POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} RR CI lo"));
-        assert_approx_eq(actual_hi, ci_hi, POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} RR CI hi"));
+    let mut beta = Vec::with_capacity(row_labels.len());
+    let mut se = Vec::with_capacity(row_labels.len());
+    let mut wald_z = Vec::with_capacity(row_labels.len());
+    let mut p_value = Vec::with_capacity(row_labels.len());
+    let mut rate_ratio = Vec::with_capacity(row_labels.len());
+    let mut rr_ci_lo = Vec::with_capacity(row_labels.len());
+    let mut rr_ci_hi = Vec::with_capacity(row_labels.len());
+    for (row, label) in params_tab.rows.iter().zip(&row_labels) {
+        beta.push(cell_num(&row[0], label));
+        se.push(cell_num(&row[1], label));
+        wald_z.push(cell_num(&row[2], label));
+        p_value.push(cell_p_val(&row[3], label));
+        rate_ratio.push(cell_num(&row[4], label));
+        let (lo, hi) = cell_ci(&row[5], label);
+        rr_ci_lo.push(lo);
+        rr_ci_hi.push(hi);
     }
-
-    // oracle: R 4.6.1 deviance(glm(events ~ program + score, family = poisson("log")))
-    assert_approx_eq(
-        scalar_val(&result, "Residual deviance").unwrap(),
-        29.040_380_050_132_644,
-        POISSON_ABS_TOL,
-        POISSON_REL_TOL,
-        "residual deviance",
-    );
-    // oracle: R 4.6.1 sum(residuals(fit, type = "pearson")^2) / df.residual(fit)
-    assert_approx_eq(
-        scalar_val(&result, "Pearson dispersion").unwrap(),
-        1.478_894_596_761_119_6,
-        POISSON_ABS_TOL,
-        POISSON_REL_TOL,
-        "pearson dispersion",
-    );
-    // oracle: R 4.6.1 AIC(glm(events ~ program + score, family = poisson("log")))
-    assert_approx_eq(scalar_val(&result, "AIC").unwrap(), 88.492_935_463_225_68, POISSON_ABS_TOL, POISSON_REL_TOL, "poisson AIC");
 
     // Fitted counts, Pearson residuals, deviance residuals, and row order preservation.
     let resid_tab = tab_by_id(&result, "glm-poisson-residuals").unwrap();
@@ -226,86 +147,37 @@ fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
     assert_eq!(resid_tab.column_headers, vec!["Observed Y", "Predicted count", "Pearson residual", "Deviance residual"]);
     let expected_row_labels: Vec<String> = (1..=n).map(|r| format!("Row {r}")).collect();
     assert_eq!(resid_tab.row_labels, expected_row_labels);
-
-    let expected_fitted = [
-        0.498_694_146_741_356_2,
-        1.268_188_927_782_523_1,
-        3.095_416_760_561_887_4,
-        1.022_169_290_887_176_5,
-        0.968_948_618_281_806_1,
-        4.634_938_158_045_648,
-        0.713_967_675_979_940_8,
-        2.272_118_149_775_1,
-        4.237_238_153_071_111,
-        1.463_413_673_173_277_4,
-        3.252_933_537_614_032_5,
-        8.304_068_014_845_994,
-        1.279_161_865_719_237_2,
-        1.212_560_515_559_684_6,
-        7.258_540_308_630_907,
-        2.191_249_967_117_619_8,
-        4.452_858_907_593_676,
-        13.601_186_055_858_053,
-        1.831_343_380_381_391_7,
-        5.572_391_343_393_183,
-        10.868_612_548_986_418,
-    ];
-    let expected_pearson = [
-        -0.706_182_799_805_656_7,
-        -0.238_149_056_574_863_32,
-        1.650_913_284_016_011,
-        1.956_265_072_905_265,
-        -0.984_351_877_268_391_2,
-        -1.223_907_101_831_862,
-        -0.844_966_079_780_686,
-        1.146_300_778_531_307_7,
-        -1.086_852_928_647_049_6,
-        1.270_203_807_136_961_5,
-        -1.249_139_049_264_071,
-        1.282_562_452_551_426,
-        -1.131_000_382_722_851_6,
-        0.715_097_857_117_062_1,
-        -0.095_962_955_808_006_51,
-        -1.480_287_123_201_988_7,
-        1.207_072_998_374_325_8,
-        0.379_290_148_047_939_3,
-        0.863_578_918_508_614_1,
-        -0.666_100_622_858_481_8,
-        -0.870_131_398_631_653,
-    ];
-    let expected_deviance = [
-        -0.998_693_292_999_764,
-        -0.247_382_643_661_502,
-        1.460_437_096_922_582_8,
-        1.582_545_280_691_026_5,
-        -1.392_083_774_980_375_4,
-        -1.381_294_180_164_290_2,
-        -1.194_962_489_771_073,
-        1.033_871_932_165_637_3,
-        -1.213_020_328_079_894_1,
-        1.110_797_031_522_551_3,
-        -1.465_180_071_825_280_3,
-        1.201_666_849_232_695_6,
-        -1.599_476_080_295_818_1,
-        0.653_278_458_288_010_3,
-        -0.096_541_261_519_212_1,
-        -2.093_442_125_838_505,
-        1.113_018_925_000_859,
-        0.373_052_512_271_986_2,
-        0.789_975_810_815_802,
-        -0.701_814_275_138_594,
-        -0.913_359_142_544_763_9,
-    ];
-
     assert_eq!(resid_tab.rows.len(), n);
-    for i in 0..n {
-        let row = &resid_tab.rows[i];
+
+    let mut fitted_counts = Vec::with_capacity(n);
+    let mut pearson_residuals = Vec::with_capacity(n);
+    let mut deviance_residuals = Vec::with_capacity(n);
+    for (i, row) in resid_tab.rows.iter().enumerate() {
         let label = format!("Row {}", i + 1);
         assert_approx_eq(cell_num(&row[0], &label), events[i], 0.0, 0.0, &format!("{label} observed count"));
-        assert_approx_eq(cell_num(&row[1], &label), expected_fitted[i], POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} fitted count"));
-        assert_approx_eq(cell_num(&row[2], &label), expected_pearson[i], POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} pearson residual"));
-        assert_approx_eq(cell_num(&row[3], &label), expected_deviance[i], POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} deviance residual"));
+        fitted_counts.push(cell_num(&row[1], &label));
+        pearson_residuals.push(cell_num(&row[2], &label));
+        deviance_residuals.push(cell_num(&row[3], &label));
     }
+
+    oracles.assert_case(
+        case_id,
+        &[
+            ("beta", beta.into()),
+            ("se", se.into()),
+            ("wald_z", wald_z.into()),
+            ("p_value", p_value.into()),
+            ("rate_ratio", rate_ratio.into()),
+            ("rr_ci_lo", rr_ci_lo.into()),
+            ("rr_ci_hi", rr_ci_hi.into()),
+            ("residual_deviance", scalar_val(&result, "Residual deviance").unwrap().into()),
+            ("pearson_dispersion", scalar_val(&result, "Pearson dispersion").unwrap().into()),
+            ("aic", scalar_val(&result, "AIC").unwrap().into()),
+            ("fitted_counts", fitted_counts.into()),
+            ("pearson_residuals", pearson_residuals.into()),
+            ("deviance_residuals", deviance_residuals.into()),
+        ],
+    );
 }
 
 #[test]

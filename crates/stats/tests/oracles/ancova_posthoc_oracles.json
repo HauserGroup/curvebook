@@ -1,0 +1,582 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats/tests/reference/ancova_posthoc_oracles.R",
+  "versions": {
+    "R": "4.6.1",
+    "stats": "4.6.1"
+  },
+  "notes": "R 4.6.1 base stats oracles for General ANCOVA (Type I/III, EMMs, homogeneity of slopes, Holm-Bonferroni), One-Way ANOVA Duncan/Holm-Bonferroni, and stats::p.adjust multiplicity vectors.",
+  "cases": [
+    {
+      "id": "ancova_general_3group_2cov",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/ancova_posthoc_oracles.R \u00a71 (stats::lm, drop1, anova, predict, p.adjust)",
+      "inputs": {
+        "group": [
+          "Ctrl",
+          "Ctrl",
+          "Ctrl",
+          "Ctrl",
+          "Ctrl",
+          "Ctrl",
+          "Low",
+          "Low",
+          "Low",
+          "Low",
+          "Low",
+          "High",
+          "High",
+          "High",
+          "High",
+          "High",
+          "High",
+          "High"
+        ],
+        "x1": [
+          1.2,
+          2.0,
+          3.1,
+          4.0,
+          5.2,
+          6.1,
+          1.5,
+          2.8,
+          3.6,
+          4.9,
+          6.0,
+          1.0,
+          2.2,
+          3.0,
+          4.1,
+          5.0,
+          5.8,
+          6.7
+        ],
+        "x2": [
+          10.0,
+          8.5,
+          11.2,
+          9.4,
+          12.1,
+          7.8,
+          9.2,
+          11.5,
+          8.0,
+          10.6,
+          12.8,
+          7.5,
+          10.2,
+          11.8,
+          8.9,
+          9.6,
+          12.4,
+          10.1
+        ],
+        "y": [
+          24.1,
+          24.8,
+          30.2,
+          31.0,
+          37.5,
+          36.4,
+          29.6,
+          35.8,
+          34.4,
+          42.1,
+          47.9,
+          32.8,
+          39.2,
+          43.0,
+          44.1,
+          47.8,
+          53.5,
+          54.0
+        ]
+      },
+      "settings": {
+        "levels": [
+          "Ctrl",
+          "Low",
+          "High"
+        ]
+      },
+      "assertions": [
+        {
+          "name": "residual_ms",
+          "expected": 0.242407297938,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "residual_df",
+          "expected": 13.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "r_squared",
+          "expected": 0.997691832538,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "type3_group_f",
+          "expected": 1089.88141,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "type3_group_p",
+          "expected": 3.3434e-15,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-18,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "x1_slope",
+          "expected": 3.175751789889,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "x1_slope_se",
+          "expected": 0.070699609161,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "x2_slope",
+          "expected": 1.028275767382,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "x2_slope_se",
+          "expected": 0.078840658984,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "emm",
+          "expected": [
+            31.529312478643,
+            37.71127040873,
+            44.35253901207
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "emm_se",
+          "expected": [
+            0.20200114074,
+            0.221817443836,
+            0.186574419839
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "homogeneity_f",
+          "expected": 4.7807,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "homogeneity_p",
+          "expected": 0.02409,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "pair_diff",
+          "expected": [
+            -6.181957930087,
+            -12.823226533427,
+            -6.641268603339
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "pair_se",
+          "expected": [
+            0.301326973222,
+            0.275211018191,
+            0.290458529738
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "pair_holm_p",
+          "expected": [
+            2.753955253848e-11,
+            2.240465979374e-15,
+            1.394428502385e-11
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-18,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "type1_group_f",
+          "expected": 1089.88141,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "type1_x1_ss",
+          "expected": 783.0438690956,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "type1_x2_ss",
+          "expected": 50.69441872972,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "type1_group_ss",
+          "expected": 528.39041730149,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "type1_resid_ss",
+          "expected": 3.151294873188,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_way_anova_duncan_and_holm_4group",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/ancova_posthoc_oracles.R \u00a72 (stats::aov, ptukey, p.adjust)",
+      "inputs": {
+        "a": [
+          9.2,
+          9.8,
+          10.1,
+          10.4,
+          10.5
+        ],
+        "b": [
+          9.8,
+          10.3,
+          10.7,
+          11.0,
+          11.2
+        ],
+        "c": [
+          10.6,
+          11.1,
+          11.5,
+          11.8,
+          12.0
+        ],
+        "d": [
+          11.3,
+          11.8,
+          12.1,
+          12.5,
+          12.8
+        ]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "holm_p",
+          "expected": [
+            0.1303644899612705,
+            0.004492344893542068,
+            0.0001245794219755065,
+            0.1137520310224957,
+            0.003103276985034754,
+            0.1303644899612705
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "duncan_p",
+          "expected": [
+            0.1090493837813707,
+            0.001522734795097236,
+            3.697790725754047e-05,
+            0.03791734367436927,
+            0.00084907520302413,
+            0.0651822449808126
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "p_adjust_unsorted_with_ties",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/ancova_posthoc_oracles.R \u00a73 (stats::p.adjust)",
+      "inputs": {
+        "raw": [
+          0.04,
+          0.002,
+          0.04,
+          0.8,
+          0.015
+        ]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "bonferroni",
+          "expected": [
+            0.2,
+            0.01,
+            0.2,
+            1.0,
+            0.075
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "holm",
+          "expected": [
+            0.12,
+            0.01,
+            0.12,
+            0.8,
+            0.06
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "bh",
+          "expected": [
+            0.05,
+            0.01,
+            0.05,
+            0.8,
+            0.0375
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "by",
+          "expected": [
+            0.11416666666666667,
+            0.022833333333333334,
+            0.11416666666666667,
+            1.0,
+            0.085625
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "p_adjust_neuhaus_1992_scrambled",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/ancova_posthoc_oracles.R \u00a73 (stats::p.adjust on Neuhaus 1992 / BH 1995 m=15 scrambled)",
+      "inputs": {
+        "raw": [
+          0.0344,
+          0.0001,
+          0.6528,
+          0.0095,
+          1,
+          0.0278,
+          0.0004,
+          0.324,
+          0.0201,
+          0.5719,
+          0.0019,
+          0.759,
+          0.0298,
+          0.0459,
+          0.4262
+        ]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "bonferroni",
+          "expected": [
+            0.516,
+            0.0015,
+            1,
+            0.1425,
+            1,
+            0.417,
+            0.006,
+            1,
+            0.3015,
+            1,
+            0.0285,
+            1,
+            0.447,
+            0.6885,
+            1
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "holm",
+          "expected": [
+            0.27799999999999997,
+            0.0015,
+            1,
+            0.11399999999999999,
+            1,
+            0.27799999999999997,
+            0.0056,
+            1,
+            0.2211,
+            1,
+            0.0247,
+            1,
+            0.27799999999999997,
+            0.32130000000000003,
+            1
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "bh",
+          "expected": [
+            0.0645,
+            0.0015,
+            0.7532307692307693,
+            0.035625,
+            1,
+            0.06385714285714286,
+            0.003,
+            0.486,
+            0.0603,
+            0.7148749999999999,
+            0.0095,
+            0.8132142857142857,
+            0.06385714285714286,
+            0.07650000000000001,
+            0.5811818181818181
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "by",
+          "expected": [
+            0.21402577006327006,
+            0.00497734348984349,
+            1,
+            0.11821190788378289,
+            1,
+            0.21189262285333715,
+            0.00995468697968698,
+            1,
+            0.2000892082917083,
+            1,
+            0.031523175435675434,
+            1,
+            0.21189262285333715,
+            0.253844517982018,
+            1
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        }
+      ]
+    }
+  ]
+}
