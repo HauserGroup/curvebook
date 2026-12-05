@@ -2462,8 +2462,9 @@ mod tests {
 
     #[test]
     fn ui_commands_table_covers_parity_surface() {
-        assert_eq!(UI_COMMANDS.len(), 69);
+        assert_eq!(UI_COMMANDS.len(), 70);
         for required in [
+            "ui.project.openExample",
             "ui.import.data.open",
             "ui.export.pzfx.open",
             "ui.export.archive.open",
