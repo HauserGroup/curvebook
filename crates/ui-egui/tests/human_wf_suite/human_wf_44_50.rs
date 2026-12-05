@@ -301,6 +301,7 @@ fn wf45_human_grouped_and_mv_cross_tab_heatmaps() -> TestRes {
 
     run.select_sheet(&grp_hm_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.family.mv_diag")?;
     run.click("graph_type.show_all")?;
     let scroll_pos = run.widget_center("graph_type.show_all")? + Vec2::new(0.0, 100.0);

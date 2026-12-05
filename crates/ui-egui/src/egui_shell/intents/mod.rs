@@ -200,6 +200,9 @@ pub enum UiIntent {
     SetPreviewFilter {
         filter: CanvasPreviewFilter,
     },
+    SetCompactToolbar {
+        compact: bool,
+    },
     SetPaletteOpen {
         open: bool,
     },

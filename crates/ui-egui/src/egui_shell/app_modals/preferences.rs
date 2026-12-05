@@ -52,7 +52,14 @@ pub(super) fn render_preferences_modal(
         state.preferences.staged_shortcuts = Some(app.shortcuts.clone());
     }
     if state.preferences.initial_snapshot.is_none() {
-        state.preferences.capture_live_snapshot(&app.locale, app.theme.mode, app.theme.ui_scale, app.nav.nesting_mode, app.preview_filter);
+        state.preferences.capture_live_snapshot(
+            &app.locale,
+            app.theme.mode,
+            app.theme.ui_scale,
+            app.nav.nesting_mode,
+            app.preview_filter,
+            app.compact_toolbar,
+        );
     }
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "prefs.title");
@@ -359,6 +366,28 @@ fn render_prefs_appearance(
                         }
                     }
                 });
+            },
+        );
+
+        settings_row_divider(ui, tokens);
+        settings_row(
+            ui,
+            tokens,
+            meta,
+            SettingsRowSpec {
+                title: "Compact toolbar",
+                description: Some("Use a single-row toolbar with dropdown groups (also activates automatically when window height is below 560 pt)."),
+                tooltip: None,
+                enabled: true,
+                compact: false,
+            },
+            |ui, meta| {
+                let mut compact = app.compact_toolbar;
+                let chk = ui.checkbox(&mut compact, "Compact one-row toolbar");
+                FormCtx::modal(ui, tokens, meta).record_checkbox(&chk, "prefs.appearance.compact_toolbar", "Compact one-row toolbar", compact);
+                if chk.changed() {
+                    intents.push(UiIntent::SetCompactToolbar { compact });
+                }
             },
         );
     });

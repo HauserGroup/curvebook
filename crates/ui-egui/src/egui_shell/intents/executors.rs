@@ -389,6 +389,9 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         UiIntent::SetPreviewFilter { filter } => {
             app.preview_filter = filter;
         }
+        UiIntent::SetCompactToolbar { compact } => {
+            app.compact_toolbar = compact;
+        }
         UiIntent::SetPaletteOpen { open } => {
             if open {
                 app.canvas_dialogs.open_command_palette();
@@ -1322,6 +1325,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                 app.theme.ui_scale,
                 app.nav.nesting_mode,
                 app.preview_filter,
+                app.compact_toolbar,
             );
         }
         UiIntent::ClosePreferences { save } => {
@@ -1342,6 +1346,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                     let _ = app.set_locale(&snap.locale);
                     app.nav.nesting_mode = snap.nesting_mode;
                     app.preview_filter = snap.preview_filter;
+                    app.compact_toolbar = snap.compact_toolbar;
                 }
                 app.egui_views.app_modals.preferences.reset_scale_spinner();
             }

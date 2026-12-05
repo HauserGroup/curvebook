@@ -149,7 +149,7 @@ pub fn render_egui_shell_frame_with_host(
     handle_shell_global_shortcuts(&ctx, app, views, &decision, intents);
 
     let content_rect = ctx.content_rect();
-    let layout = tokens.metrics.solve_split_shell_layout(
+    let layout = tokens.metrics.solve_split_shell_layout_with_compact(
         ShellLayoutInput {
             viewport_w_pt: content_rect.width(),
             viewport_h_pt: content_rect.height(),
@@ -165,6 +165,7 @@ pub fn render_egui_shell_frame_with_host(
             is_rtl: crate::i18n::is_rtl_locale(&app.locale),
         },
         app.split.enabled,
+        app.compact_toolbar,
     );
     views.last_shell_layout = Some(layout);
 

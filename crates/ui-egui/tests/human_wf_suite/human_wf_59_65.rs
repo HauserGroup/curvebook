@@ -104,6 +104,7 @@ fn wf59_human_layout_equalize_scaling_transparent_overlay_and_inset() -> TestRes
     let g_ba_id = graph_for_source(run.document(), &col_id)?;
     run.select_sheet(&g_ba_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.card.col.before_after")?;
     run.commit_modal_ok()?;
 
@@ -128,6 +129,7 @@ fn wf59_human_layout_equalize_scaling_transparent_overlay_and_inset() -> TestRes
         .ok_or("WF-59 missing second paired graph")?;
     run.select_sheet(&g_box_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.card.col.box_whisker")?;
     run.commit_modal_ok()?;
     run.click("inspector.graph.tab.canvas")?;
@@ -456,6 +458,7 @@ fn wf61_human_per_column_normalized_heatmap_and_vertical_column_titles() -> Test
     let g_raw_id = graph_for_source(run.document(), &sid)?;
     run.select_sheet(&g_raw_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.card.diag.heatmap")?;
     run.commit_modal_ok()?;
     run.ensure_graph_inspector_advanced("data")?;
@@ -479,6 +482,7 @@ fn wf61_human_per_column_normalized_heatmap_and_vertical_column_titles() -> Test
     let g_norm_id = graph_for_source(run.document(), &norm_id)?;
     run.select_sheet(&g_norm_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.card.diag.heatmap")?;
     run.commit_modal_ok()?;
     run.ensure_graph_inspector_advanced("data")?;
@@ -772,6 +776,7 @@ fn wf63_human_forest_plot_upper_lower_limits_and_null_reference_line() -> TestRe
     let gs_id = graph_for_source(run.document(), &sid)?;
     run.select_sheet(&gs_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.card.diag.forest")?;
     run.commit_modal_ok()?;
 
@@ -882,6 +887,7 @@ fn wf64_human_population_pyramid_horizontal_stacked_and_unsigned_ticks() -> Test
     let gs_id = graph_for_source(run.document(), &sid)?;
     run.select_sheet(&gs_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.card.grouped.stacked")?;
     run.commit_modal_ok()?;
 
@@ -1133,6 +1139,7 @@ fn wf66_human_estimation_plot_bootstrap_and_cumming_modes() -> TestRes {
     // Stage 2: Switch graph type to EstimationPlot and operate R26.7 Inspector controls.
     run.select_sheet(&est_gs_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.show_all")?;
     run.click("graph_type.card.diag.estimation_plot")?;
     run.commit_modal_ok()?;
@@ -1555,10 +1562,12 @@ fn r29_13_human_graph_type_and_palette_galleries() -> TestRes {
     // colour scheme through the Palette popover gallery (also verifying More… opens the modal).
     run.select_sheet(&graph_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     ensure(matches!(run.app().canvas_dialogs.active_dialog, ActiveDialog::ChangeGraphType { .. }), "More… must open Change Graph Type")?;
     run.click("graph_type.card.col.violin")?;
     run.commit_modal_ok()?;
 
+    run.click("toolbar.graph_type")?;
     run.click("toolbar.graph_type.card.col.box_whisker")?;
     ensure(
         run.document()
@@ -1567,6 +1576,7 @@ fn r29_13_human_graph_type_and_palette_galleries() -> TestRes {
         "expected inline gallery click to switch graph to BoxAndWhisker",
     )?;
     let undo_after_type = run.app().session().undo_depth();
+    run.click("toolbar.graph_type")?;
     run.click("toolbar.graph_type.card.col.box_whisker")?;
     ensure(run.app().session().undo_depth() == undo_after_type, "I3.5: re-clicking active gallery thumbnail must not add undo step")?;
 

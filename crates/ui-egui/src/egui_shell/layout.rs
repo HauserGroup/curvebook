@@ -120,6 +120,8 @@ pub struct LayoutMetrics {
     pub macos_traffic_lights_inset_w: f32,
     pub card_margin: f32,
     pub action_strip_h: f32,
+    pub compact_action_strip_h: f32,
+    pub compact_toolbar_max_h_pt: f32,
     pub action_strip_label_line_h: f32,
     pub panel_header_h: f32,
     pub status_bar_h: f32,
@@ -182,7 +184,9 @@ impl LayoutMetrics {
         top_strip_h: 38.0,
         macos_traffic_lights_inset_w: 78.0,
         card_margin: 4.0,
-        action_strip_h: 60.0,
+        action_strip_h: 76.0,
+        compact_action_strip_h: 36.0,
+        compact_toolbar_max_h_pt: 560.0,
         action_strip_label_line_h: 16.0,
         panel_header_h: 32.0,
         status_bar_h: 26.0,
@@ -258,19 +262,35 @@ impl LayoutMetrics {
         (safe_pt * safe_scale).round()
     }
 
-    /// Total top chrome height with in-window menu bar (`96 pt`: `28 pt` menu bar + `4 pt` margin + `60 pt` action card + `4 pt` margin).
+    /// Total top chrome height with in-window menu bar (`112 pt`: `28 pt` menu bar + `4 pt` margin + `76 pt` two-row band + `4 pt` margin).
     #[must_use]
     pub const fn top_chrome_height(self) -> f32 {
         self.app_bar_h + self.action_strip_h + self.card_margin * 2.0
     }
 
+    /// Whether the toolbar band uses compact one-row mode for `viewport_h_pt` and `compact_pref` (`V4.8`).
+    #[must_use]
+    pub fn is_compact_toolbar(self, viewport_h_pt: f32, compact_pref: bool) -> bool {
+        compact_pref || (viewport_h_pt.is_finite() && viewport_h_pt > 0.0 && viewport_h_pt < self.compact_toolbar_max_h_pt)
+    }
+
     /// Total top chrome height conditioned on whether the host OS renders the menu bar (`R20.9`, `V3.7`, `V4.8`, `R29.12`).
     ///
-    /// - `host_draws_menu_bar == true` (macOS): `38 pt` merged top strip + `4 pt` margin + `60 pt` action card + `4 pt` margin = `106 pt`.
-    /// - `host_draws_menu_bar == false` (Windows / Linux / `--in-window-menus`): `28 pt` in-window menu bar + `68 pt` action strip = `96 pt`.
+    /// - `host_draws_menu_bar == true` (macOS): `38 pt` merged top strip + `4 pt` margin + `76 pt` two-row band + `4 pt` margin = `122 pt`.
+    /// - `host_draws_menu_bar == false` (Windows / Linux / `--in-window-menus`): `28 pt` in-window menu bar + `84 pt` toolbar band = `112 pt`.
     #[must_use]
     pub const fn top_chrome_height_for_host(self, host_draws_menu_bar: bool) -> f32 {
-        let strip_outer = self.action_strip_h + self.card_margin * 2.0;
+        self.top_chrome_height_for_mode(host_draws_menu_bar, false)
+    }
+
+    /// Total top chrome height conditioned on host menu bar ownership and toolbar density mode (`V3.7`, `V4.8`).
+    ///
+    /// - Standard two-row mode: `122 pt` (macOS) / `112 pt` (Windows/Linux).
+    /// - Compact one-row mode (`viewport_h_pt < 560 pt` or user preference): `82 pt` (macOS) / `72 pt` (Windows/Linux).
+    #[must_use]
+    pub const fn top_chrome_height_for_mode(self, host_draws_menu_bar: bool, compact_toolbar: bool) -> f32 {
+        let card_h = if compact_toolbar { self.compact_action_strip_h } else { self.action_strip_h };
+        let strip_outer = card_h + self.card_margin * 2.0;
         if host_draws_menu_bar { self.top_strip_h + strip_outer } else { self.app_bar_h + strip_outer }
     }
 
@@ -296,8 +316,15 @@ impl LayoutMetrics {
     /// `720 pt` hard horizontal floor / `< 720 × 520 pt` compact single-pane flip; `gui-layout-spec.md` §2.3).
     #[must_use]
     pub fn solve_split_shell_layout(self, input: ShellLayoutInput, split_active: bool) -> ResponsiveShellLayout {
+        self.solve_split_shell_layout_with_compact(input, split_active, false)
+    }
+
+    /// Solve responsive dock collapse, Split Comparison degradation, and toolbar density mode (`V4.8`).
+    #[must_use]
+    pub fn solve_split_shell_layout_with_compact(self, input: ShellLayoutInput, split_active: bool, compact_pref: bool) -> ResponsiveShellLayout {
         let w = sanitize_nonneg(input.viewport_w_pt);
         let h = sanitize_nonneg(input.viewport_h_pt);
+        let compact_toolbar = self.is_compact_toolbar(h, compact_pref);
         let tier = if w >= self.wide_desktop_breakpoint_w {
             ViewportTier::WideDesktop
         } else if w >= self.inspector_collapse_breakpoint_w {
@@ -310,7 +337,8 @@ impl LayoutMetrics {
 
         let tier1_target_h = if input.host_draws_menu_bar { self.top_strip_h } else { self.app_bar_h };
         let tier1_app_bar_h_pt = tier1_target_h.min(h * 0.45).max(0.0);
-        let tier2_outer_h = self.action_strip_h + self.card_margin * 2.0;
+        let strip_card_h = if compact_toolbar { self.compact_action_strip_h } else { self.action_strip_h };
+        let tier2_outer_h = strip_card_h + self.card_margin * 2.0;
         let tier2_action_strip_h_pt = tier2_outer_h.min((h - tier1_app_bar_h_pt).max(0.0) * 0.65).max(0.0);
         let top_chrome_h_pt = tier1_app_bar_h_pt + tier2_action_strip_h_pt;
         let status_bar_h_pt = self.status_bar_h.min((h - top_chrome_h_pt).max(0.0)).max(0.0);
@@ -331,6 +359,7 @@ impl LayoutMetrics {
         if w < 420.0 {
             return ResponsiveShellLayout {
                 tier,
+                compact_toolbar,
                 top_chrome_h_pt,
                 tier1_app_bar_h_pt,
                 tier2_action_strip_h_pt,
@@ -358,6 +387,7 @@ impl LayoutMetrics {
             let center_w = (w - lead_w - trail_w).max(0.0);
             return ResponsiveShellLayout {
                 tier,
+                compact_toolbar,
                 top_chrome_h_pt,
                 tier1_app_bar_h_pt,
                 tier2_action_strip_h_pt,
@@ -443,6 +473,7 @@ impl LayoutMetrics {
         let final_center_w = center_w.max(0.0);
         ResponsiveShellLayout {
             tier,
+            compact_toolbar,
             top_chrome_h_pt,
             tier1_app_bar_h_pt,
             tier2_action_strip_h_pt,
@@ -509,6 +540,7 @@ pub struct ShellLayoutInput {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResponsiveShellLayout {
     pub tier: ViewportTier,
+    pub compact_toolbar: bool,
     pub top_chrome_h_pt: f32,
     pub tier1_app_bar_h_pt: f32,
     pub tier2_action_strip_h_pt: f32,
@@ -613,12 +645,44 @@ mod tests {
         assert!(tablet_640.trailing_collapsed_to_rail);
         assert_eq!(tablet_640.split_orientation, SplitOrientation::Vertical);
         assert!(tablet_640.center_stage_w_pt >= 360.0);
+    }
 
-        assert_eq!(metrics.top_chrome_height_for_host(false), 96.0);
-        assert_eq!(metrics.top_chrome_height_for_host(true), 106.0);
-        assert_eq!((wide.tier1_app_bar_h_pt, wide.tier2_action_strip_h_pt, wide.top_chrome_h_pt), (28.0, 68.0, 96.0));
+    #[test]
+    fn compact_toolbar_and_host_chrome_height_match_spec() {
+        let metrics = LayoutMetrics::CANONICAL;
+        let base_in = ShellLayoutInput {
+            viewport_w_pt: 1440.0,
+            viewport_h_pt: 900.0,
+            empty_workspace: false,
+            navigator_open: true,
+            inspector_open: true,
+            family_open: false,
+            leading_user_collapsed: false,
+            trailing_user_collapsed: false,
+            leading_width_override_pt: None,
+            trailing_width_override_pt: None,
+            host_draws_menu_bar: false,
+            is_rtl: false,
+        };
+        assert_eq!(metrics.top_chrome_height_for_host(false), 112.0);
+        assert_eq!(metrics.top_chrome_height_for_host(true), 122.0);
+        assert_eq!(metrics.top_chrome_height_for_mode(false, true), 72.0);
+        assert_eq!(metrics.top_chrome_height_for_mode(true, true), 82.0);
+        let wide = metrics.solve_shell_layout(base_in);
+        assert!(!wide.compact_toolbar);
+        assert_eq!((wide.tier1_app_bar_h_pt, wide.tier2_action_strip_h_pt, wide.top_chrome_h_pt), (28.0, 84.0, 112.0));
         let host_menu_wide = metrics.solve_shell_layout(ShellLayoutInput { host_draws_menu_bar: true, ..base_in });
-        assert_eq!((host_menu_wide.tier1_app_bar_h_pt, host_menu_wide.tier2_action_strip_h_pt, host_menu_wide.top_chrome_h_pt), (38.0, 68.0, 106.0));
+        assert_eq!((host_menu_wide.tier1_app_bar_h_pt, host_menu_wide.tier2_action_strip_h_pt, host_menu_wide.top_chrome_h_pt), (38.0, 84.0, 122.0));
         assert_eq!(wide.center_stage_h_pt - host_menu_wide.center_stage_h_pt, 10.0);
+
+        let compact_auto = metrics.solve_shell_layout(ShellLayoutInput { viewport_h_pt: 559.0, ..base_in });
+        assert!(compact_auto.compact_toolbar);
+        assert_eq!((compact_auto.tier1_app_bar_h_pt, compact_auto.tier2_action_strip_h_pt, compact_auto.top_chrome_h_pt), (28.0, 44.0, 72.0));
+        let standard_at_560 = metrics.solve_shell_layout(ShellLayoutInput { viewport_h_pt: 560.0, ..base_in });
+        assert!(!standard_at_560.compact_toolbar);
+        assert_eq!(standard_at_560.tier2_action_strip_h_pt, 84.0);
+        let compact_pref_layout = metrics.solve_split_shell_layout_with_compact(base_in, false, true);
+        assert!(compact_pref_layout.compact_toolbar);
+        assert_eq!(compact_pref_layout.tier2_action_strip_h_pt, 44.0);
     }
 }

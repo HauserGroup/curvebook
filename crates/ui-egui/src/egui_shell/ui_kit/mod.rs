@@ -40,8 +40,8 @@ pub use controls::{
 };
 #[allow(unused_imports)]
 pub(crate) use gallery::{
-    GalleryItemSpec, GalleryMoreSpec, GalleryOutput, GalleryWellSpec, PopoverGallerySpec, measure_gallery_more_width, measure_inline_gallery_width,
-    popover_gallery, render_gallery_well,
+    GalleryItemSpec, GalleryMoreSpec, GalleryOutput, GalleryWellSpec, PopoverGallerySpec, measure_gallery_more_width, popover_gallery,
+    render_gallery_well,
 };
 pub use tooltips::{TooltipMode, TooltipSpec};
 #[allow(unused_imports)]

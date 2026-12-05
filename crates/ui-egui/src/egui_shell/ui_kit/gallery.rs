@@ -68,6 +68,7 @@ pub(crate) struct PopoverGallerySpec<'a> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct GalleryOutput {
     pub clicked_index: Option<usize>,
+    pub hovered_index: Option<usize>,
     pub more_clicked: bool,
     pub dismissed: bool,
     #[cfg(test)]
@@ -81,25 +82,6 @@ pub(crate) fn measure_gallery_more_width(painter: &egui::Painter, tokens: &Token
     let font = FontId::proportional(m.font_ui_small_pt);
     let galley = painter.layout_no_wrap(label.to_owned(), font, tokens.text_primary);
     (galley.size().x.ceil() + m.space_lg).max(m.min_toolbar_target_pt + m.space_md)
-}
-
-/// Measure the total logical width of a single-row inline gallery well with `visible_cards`
-/// thumbnails and an optional **More…** button.
-#[must_use]
-pub(crate) fn measure_inline_gallery_width(
-    painter: &egui::Painter,
-    tokens: &Tokens,
-    visible_cards: usize,
-    card_w: f32,
-    more_label: Option<&str>,
-) -> f32 {
-    let m = tokens.metrics;
-    let gap = m.space_xxs;
-    let pad_x = m.space_xs;
-    let count = visible_cards.max(1);
-    let cards_w = (count as f32) * card_w + ((count.saturating_sub(1)) as f32) * gap;
-    let more_w = more_label.map_or(0.0, |lbl| m.space_xs + measure_gallery_more_width(painter, tokens, lbl));
-    pad_x * 2.0 + cards_w + more_w
 }
 
 /// Render a `surface_recessed` gallery well containing thumbnail cards (either one row or a
@@ -170,9 +152,12 @@ pub(crate) fn render_gallery_well(
                 let idx = idx_base + col_idx;
                 let card_x = start_x + (col_idx as f32) * (card_w + gap);
                 let card_rect = Rect::from_min_size(Pos2::new(card_x, row_y), Vec2::new(card_w, card_h));
-                let (focus_id, clicked) =
+                let (focus_id, clicked, hovered) =
                     render_gallery_card(grid_ui, tokens, meta.as_deref_mut(), spec, item, card_rect, card_radius, idx, &mut paint_thumb);
                 focus_targets.push((focus_id, item.enabled));
+                if hovered {
+                    output.hovered_index = Some(idx);
+                }
                 if clicked {
                     output.clicked_index = Some(idx);
                 }
@@ -223,14 +208,14 @@ fn render_gallery_card(
     card_radius: CornerRadius,
     idx: usize,
     paint_thumb: &mut impl FnMut(&egui::Painter, Rect, usize, bool),
-) -> (Id, bool) {
+) -> (Id, bool, bool) {
     let m = tokens.metrics;
     let card_id = grid_ui.make_persistent_id(("egui_shell.gallery.card", spec.gallery_id, item.widget_id));
     let mut resp = grid_ui.interact(card_rect, card_id, if item.enabled { Sense::click() } else { Sense::hover() });
     resp = if item.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
     let focus_id = resp.id;
     if !ui_rect_visible(grid_ui, card_rect) {
-        return (focus_id, false);
+        return (focus_id, false, false);
     }
 
     let hovered = item.enabled && resp.hovered();
@@ -304,7 +289,7 @@ fn render_gallery_card(
             full_label: ellipsized.then_some(item.accessible_name),
         },
     );
-    (focus_id, item.enabled && resp.clicked())
+    (focus_id, item.enabled && resp.clicked(), hovered)
 }
 
 fn render_gallery_more_button(

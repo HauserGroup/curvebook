@@ -229,6 +229,7 @@ fn wf20_human_roc_curve_and_cochran_armitage_trend() -> TestRes {
     // Switch linked GraphSheet to Diagnostic ROC Curve via Change Graph Type modal.
     run.select_sheet(&roc_gs_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.family.mv_diag")?;
     run.click("graph_type.card.diag.roc")?;
     run.commit_modal_ok()?;
@@ -665,6 +666,7 @@ fn wf22_human_pca_clustering_glm_volcano_format_points() -> TestRes {
 
     run.select_sheet(&volc_gs_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.show_all")?;
     run.click("graph_type.card.diag.volcano")?;
     run.commit_modal_ok()?;
@@ -786,6 +788,7 @@ fn wf23_human_stacked_superimposed_pcr_r10_and_chaining() -> TestRes {
 
     run.select_sheet(&grp_gs_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.card.grouped.stacked")?;
     run.commit_modal_ok()?;
     {
@@ -794,6 +797,7 @@ fn wf23_human_stacked_superimposed_pcr_r10_and_chaining() -> TestRes {
     }
 
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.card.grouped.superimposed")?;
     run.commit_modal_ok()?;
     {

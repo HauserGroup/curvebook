@@ -23,6 +23,7 @@ pub mod menus;
 pub mod modal_predicates;
 pub mod os_integration;
 pub mod power_wizard;
+pub mod preferences;
 pub mod search_engine;
 pub mod text_bridge;
 pub mod theme;
@@ -87,6 +88,7 @@ pub use os_integration::{
     write_os_clipboard_bundle, write_os_pasteboard,
 };
 pub use power_wizard::{PowerWizardStage, PowerWizardState};
+pub use preferences::{extract_compact_toolbar_from_preferences_extra, write_compact_toolbar_to_preferences_extra};
 #[cfg(any(test, feature = "test-support"))]
 pub use text_bridge::DesktopTextMeasurer;
 pub use text_bridge::{FontFamilyKind, MeasuredTextMetrics, ShapedGlyphRun, ShapedTextLine, TextMeasurer, UiTextStyle};
@@ -873,6 +875,7 @@ pub(crate) struct UiShellSnapshot {
     pub power_wizards_by_sheet: std::collections::BTreeMap<SheetId, PowerWizardState>,
     pub human_path_only: bool,
     pub host_draws_menu_bar: bool,
+    pub compact_toolbar: bool,
     pub egui_views: egui_shell::EguiShellViewState,
     pub clipboard_adapter: ClipboardAdapterSlot,
     pub mutation_seq: MutationCounter,
@@ -1014,6 +1017,7 @@ pub struct UiApp {
     pub power_wizards_by_sheet: std::collections::BTreeMap<SheetId, PowerWizardState>,
     pub human_path_only: bool,
     pub host_draws_menu_bar: bool,
+    pub compact_toolbar: bool,
     pub egui_views: egui_shell::EguiShellViewState,
     pub(crate) clipboard_adapter: ClipboardAdapterSlot,
     pub(crate) url_opener: UrlOpenerSlot,
@@ -1062,6 +1066,7 @@ impl UiApp {
             power_wizards_by_sheet: std::collections::BTreeMap::new(),
             human_path_only: false,
             host_draws_menu_bar: false,
+            compact_toolbar: false,
             egui_views: egui_shell::EguiShellViewState::default(),
             clipboard_adapter: ClipboardAdapterSlot::default(),
             url_opener: UrlOpenerSlot::default(),
@@ -1151,6 +1156,7 @@ impl UiApp {
             power_wizards_by_sheet: self.power_wizards_by_sheet.clone(),
             human_path_only: self.human_path_only,
             host_draws_menu_bar: self.host_draws_menu_bar,
+            compact_toolbar: self.compact_toolbar,
             egui_views: self.egui_views.clone(),
             clipboard_adapter: self.clipboard_adapter.clone(),
             mutation_seq: self.mutation_seq,
@@ -1202,6 +1208,7 @@ impl UiApp {
         self.power_wizards_by_sheet = snap.power_wizards_by_sheet;
         self.human_path_only = snap.human_path_only;
         self.host_draws_menu_bar = snap.host_draws_menu_bar;
+        self.compact_toolbar = snap.compact_toolbar;
         {
             self.egui_views = snap.egui_views;
             if let Ok(mut guard) = self.headless_egui.inner.lock() {
@@ -2635,7 +2642,7 @@ mod tests {
 
     #[test]
     fn ui_commands_table_covers_parity_surface() {
-        assert_eq!(UI_COMMANDS.len(), 70);
+        assert_eq!(UI_COMMANDS.len(), 75);
         for required in [
             "ui.project.openExample",
             "ui.import.data.open",
