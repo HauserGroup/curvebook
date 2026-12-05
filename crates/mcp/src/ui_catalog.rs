@@ -94,6 +94,7 @@ pub fn command_needs_more_input(command_id: &str) -> bool {
             | "ui.table.randomSampleRows"
             | "ui.clonePipeline.open"
             | "ui.analyze.open"
+            | "analysis.add"
             | "ui.editParams.open"
             | "analysis.retargetData"
             | "ui.powerWizard.open"
@@ -137,12 +138,48 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         rank: ActionRank::Secondary,
     },
     UiCommandSpec {
+        id: "ui.inspector.openAxes",
+        label: "Format Axes",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional GraphSheetId\",\"axis\":\"optional x|y|y2\"}",
+        summary: "Open the Format Inspector on the Axes tab for the active graph.",
+        beginner: "Expands the right-hand Format Inspector directly on the Axes tab to adjust axis scales, limits, ticks, and breaks.",
+        rank: ActionRank::Secondary,
+    },
+    UiCommandSpec {
         id: "ui.family.toggle",
         label: "Family Pane",
         shortcut: "Cmd+Shift+L",
         params_doc: "{}",
         summary: "Show or hide the bottom linked-sheet Family Strip.",
         beginner: "Displays linked data tables, analyses, graphs, and layouts connected to the current sheet.",
+        rank: ActionRank::Overflow,
+    },
+    UiCommandSpec {
+        id: "ui.family.selectInNavigator",
+        label: "Select Family in Navigator",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional SheetId\"}",
+        summary: "Highlight and reveal the active sheet's linked family in the Project Navigator.",
+        beginner: "Opens the Project Navigator and selects the current sheet together with its linked upstream and downstream sheets.",
+        rank: ActionRank::Overflow,
+    },
+    UiCommandSpec {
+        id: "ui.family.goToSource",
+        label: "Go to Source Data",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional SheetId\"}",
+        summary: "Jump to the upstream source sheet feeding the active result, graph, or layout.",
+        beginner: "Selects the primary upstream data or result sheet that feeds the current sheet.",
+        rank: ActionRank::Overflow,
+    },
+    UiCommandSpec {
+        id: "ui.family.goToDownstream",
+        label: "Go to Downstream",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional SheetId\",\"target_sheet_id\":\"optional SheetId\"}",
+        summary: "Jump to a downstream analysis, graph, or layout linked to the active sheet.",
+        beginner: "Selects the first (or requested) downstream sheet derived from the current sheet.",
         rank: ActionRank::Overflow,
     },
     UiCommandSpec {
@@ -377,6 +414,15 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         params_doc: "{\"filter\":\"normal|deuteranopia|protanopia|tritanopia|grayscale\"}",
         summary: "Simulate color-vision deficiency or grayscale printing on the canvas.",
         beginner: "Previews graphs under deuteranopia, protanopia, tritanopia, or grayscale to verify accessible palettes.",
+        rank: ActionRank::Overflow,
+    },
+    UiCommandSpec {
+        id: "ui.workspace.preset",
+        label: "Workspace Presets",
+        shortcut: "",
+        params_doc: "{\"preset\":\"default|data_prep|modeling|publication|compact\"}",
+        summary: "Apply a named workspace layout preset (Default, Data Prep, Modeling, Publication, or Compact).",
+        beginner: "Reconfigures Navigator, Family Pane, and Trailing Studio visibility and widths for a specific workflow.",
         rank: ActionRank::Overflow,
     },
     UiCommandSpec {

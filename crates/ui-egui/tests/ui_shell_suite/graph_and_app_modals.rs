@@ -1129,7 +1129,7 @@ fn fa_sec14_08_command_palette_ui_metadata_enablement_schema_and_activation() {
 
     let pal_ui = CommandPaletteState { query: "ui.inspector.open".into(), ..Default::default() };
     let ui_entry = pal_ui.matches_for_session(&empty_sess).into_iter().find(|e| e.id == "ui.inspector.open").unwrap();
-    assert_eq!((ui_entry.menu_path, ui_entry.enabled), ("Graph/Format Inspector", false));
+    assert_eq!((ui_entry.menu_path, ui_entry.enabled), ("Change/Format Graph", false));
     assert!(pal_ui.activate_selected_for_session(Some(&empty_sess)).is_none());
 
     let mut doc = ProjectDocument::new("SEC14-08 Palette").unwrap();
@@ -1209,14 +1209,17 @@ fn fa_sec14_12_menus_tooltips_complete_coverage_data_bucket_and_gating() {
         let tip = command_tooltip(&app, spec.id).unwrap_or_else(|| panic!("missing tooltip for {}", spec.id));
         assert_ne!(tip.menu_path, "UI", "`{}` fell back to `UI`", spec.id);
     }
-    for cmd in [
-        "ui.clonePipeline.open",
-        "ui.table.convertArchetype.open",
-        "ui.table.randomizeGroups",
-        "ui.table.randomSampleRows",
-        "ui.table.openFormulaBar",
+    for (cmd, prefix) in [
+        ("ui.clonePipeline.open", "Insert/"),
+        ("ui.table.openFormulaBar", "Insert/"),
+        ("ui.table.convertArchetype.open", "Change/"),
+        ("ui.table.randomizeGroups", "Change/"),
+        ("ui.table.randomSampleRows", "Change/"),
+        ("ui.family.goToSource", "Family/"),
+        ("ui.workspace.preset", "Window/"),
+        ("ui.layout.equalizeScaling.open", "Arrange/"),
     ] {
-        assert!(command_tooltip(&app, cmd).unwrap().menu_path.starts_with("Data/"), "`{cmd}`");
+        assert!(command_tooltip(&app, cmd).unwrap().menu_path.starts_with(prefix), "`{cmd}` -> expected prefix `{prefix}`");
     }
     let gated = ["ui.brush.point", "ui.zoom.fitSheet", "ui.view.rowTitles.toggle"];
     for cmd in gated {

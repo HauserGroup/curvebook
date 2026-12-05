@@ -140,7 +140,7 @@ fn wf25_human_violin_boxplot_bars_and_error_bars() -> TestRes {
     run.select_sheet(&graph_id)?;
 
     // 1. Box-and-Whisker plot via Change Graph Type.
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.col.box_whisker")?;
     run.commit_modal_ok()?;
     ensure(
@@ -152,10 +152,10 @@ fn wf25_human_violin_boxplot_bars_and_error_bars() -> TestRes {
     let box_shot = run.screenshot_png(ScreenshotRegionTarget::Canvas)?;
 
     // 2. Violin / Half-Violin (Raincloud) plot via Change Graph Type + Graph Inspector.
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.col.violin")?;
     run.commit_modal_ok()?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
     run.inspector_click("inspector.graph.apply_all")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.half_violin_with_points")?;
@@ -169,11 +169,11 @@ fn wf25_human_violin_boxplot_bars_and_error_bars() -> TestRes {
     ensure(violin_shot != box_shot, "expected Violin canvas PNG to differ from BoxAndWhisker PNG")?;
 
     // 3. Switch to Bar with Replicates + non-default SEM UpperOnly error bars + scatter overlay.
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.col.bar_replicates")?;
     run.click("graph_type.eb.sem")?;
     run.commit_modal_ok()?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
     if !run.state().views.trailing_studio.graph_inspector.apply_all_series {
         run.inspector_click("inspector.graph.apply_all")?;
     }
@@ -258,7 +258,7 @@ fn wf26_human_bubble_volcano_heatmap_and_r7_to_r10() -> TestRes {
 
     let corr_hm_id = find_graph_for_source(run.document(), &corr_id, |g| g.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))?;
     run.select_sheet(&corr_hm_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.heatmap.cmap.Plasma")?;
     run.inspector_click("inspector.graph.heatmap.annotate_cells")?;
@@ -277,7 +277,7 @@ fn wf26_human_bubble_volcano_heatmap_and_r7_to_r10() -> TestRes {
     // 3. Configure 5-channel Bubble Scatter graph.
     let bubble_id = find_graph_for_source(run.document(), &mv_ds_id, |g| g.spec.kind == GraphKind::MultipleVariables)?;
     run.select_sheet(&bubble_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.mv.color_continuous")?;
     run.inspector_click("inspector.graph.mv.confidence_ellipses")?;
@@ -300,7 +300,7 @@ fn wf26_human_bubble_volcano_heatmap_and_r7_to_r10() -> TestRes {
 
     let volcano_id = find_graph_for_source(run.document(), &grp_ds_id, |_| true)?;
     run.select_sheet(&volcano_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.family.all")?;
     run.click("graph_type.card.diag.volcano")?;
     run.commit_modal_ok()?;
@@ -390,7 +390,7 @@ fn wf27_human_multi_panel_layout_drag_snap_and_style() -> TestRes {
 
     // Style donor graph with non-default palette, bordered legend, and PlainBoxed frame via Graph Inspector.
     run.select_sheet(&donor_g)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.adv_palette.PaulTolVibrant")?;
     run.click("inspector.graph.tab.legends")?;
@@ -398,9 +398,9 @@ fn wf27_human_multi_panel_layout_drag_snap_and_style() -> TestRes {
     run.click("inspector.graph.tab.axes")?;
     run.inspector_click("inspector.graph.frame.PlainBoxed")?;
 
-    // Clone styling from Donor onto Target via Graph > Apply Style From...
+    // Clone styling from Donor onto Target via Change > Apply Style From...
     run.select_sheet(&target_g)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.applyStyleFrom.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.applyStyleFrom.open")?;
     run.click("apply_style.donor.0")?;
     run.click("apply_style.target.select_all")?;
     run.commit_modal_ok()?;
@@ -445,7 +445,7 @@ fn wf27_human_multi_panel_layout_drag_snap_and_style() -> TestRes {
         format!("expected panel 1 move & corner resize, before={b1_before:?}, after={b1_after:?}"),
     )?;
 
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.canvas.preflight")?;
+    run.open_menu_and_click("menu.file", &["menu.file.export"], "menu.ui.canvas.preflight")?;
 
     let ref_target = run.document().data_sheet(&target_ds).ok_or("missing target_ds")?.clone();
     let ref_target_id = ref_target.id.clone();
@@ -500,8 +500,8 @@ fn wf28_human_canvas_preset_cvd_print_export_and_themes() -> TestRes {
     ensure(run.frame_meta().find_by_widget_id("toolbar.export_figure").is_some(), "R27.3: expected toolbar.export_figure on GraphSheet")?;
     ensure(run.frame_meta().find_by_widget_id("inspector.graph.export_fig").is_none(), "R27.3: duplicate inspector.graph.export_fig must be hidden")?;
 
-    // 1. Journal canvas preset via Graph > Apply Canvas Preset > SingleColumn88mm.
-    run.open_menu_and_click("menu.graph", &["menu.ui.canvas.applyPreset"], "popup.menu.ui.canvas.applyPreset.opt.SingleColumn88mm")?;
+    // 1. Journal canvas preset via Change > Canvas Preset > SingleColumn88mm.
+    run.open_menu_and_click("menu.change", &["menu.ui.canvas.applyPreset"], "popup.menu.ui.canvas.applyPreset.opt.SingleColumn88mm")?;
     let expected_pt = FigureCanvasPreset::SingleColumn88mm.dimensions_pt();
     let actual_pt = run.document().graph_sheet(&graph_id).ok_or("missing graph")?.spec.canvas_size_pt;
     ensure(

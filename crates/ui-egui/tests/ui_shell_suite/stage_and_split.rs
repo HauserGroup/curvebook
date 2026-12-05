@@ -485,8 +485,9 @@ fn floating_note_human_path_create_edit_color_drag_collapse_undo_and_delete() ->
     let col_id = SheetId::new("col-1");
     assert!(driver.state().app.document().data_sheet(&col_id).ok_or("missing col-1")?.floating_notes.is_empty());
 
-    // 1. Create via Insert > Floating Note menu.
+    // 1. Create via Insert > Insert Object > Floating Note menu.
     driver.click_widget_id("menu.insert")?;
+    driver.hover_widget_id("menu.insert.object")?;
     driver.click_widget_id("menu.sheet.addFloatingNote")?;
     let nid = first_note(&driver, "col-1")?.id.as_str().to_owned();
     let wid = |s: &str| format!("floating_note.col-1.{nid}.{s}");

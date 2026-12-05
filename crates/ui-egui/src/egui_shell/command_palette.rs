@@ -864,6 +864,10 @@ fn resolve_palette_ui_route(app: &UiApp, command_id: &str) -> Option<PaletteComm
             command_id: String::from("ui.previewFilter.set"),
             params: json!({ "filter": next_preview_filter_slug(app.preview_filter) }),
         }),
+        "ui.workspace.preset" => Some(PaletteCommandRoute::UiCommand {
+            command_id: String::from("ui.workspace.preset"),
+            params: json!({ "preset": app.next_workspace_preset().as_str() }),
+        }),
         "ui.canvas.applyPreset" => {
             let mut params = sheet_id_param(resolve_renderable_sheet_id(doc));
             if let Some(obj) = params.as_object_mut() {
@@ -887,6 +891,7 @@ fn resolve_palette_ui_route(app: &UiApp, command_id: &str) -> Option<PaletteComm
             Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.brush.point"), params })
         }
         "ui.inspector.open"
+        | "ui.inspector.openAxes"
         | "ui.changeGraphType.open"
         | "ui.formatPoints.open"
         | "ui.applyStyleFrom.open"

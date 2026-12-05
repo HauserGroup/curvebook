@@ -206,10 +206,14 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "app.about" => ("menu.help", "Help/About"),
         "app.cite" => ("menu.help", "Help/Cite CurveBook"),
         "app.feedback" => ("menu.help", "Help/Send Feedback"),
-        "ui.navigator.toggle" => ("menu.view", "View/Navigator"),
-        "ui.inspector.toggle" => ("menu.view", "View/Format Inspector"),
-        "ui.inspector.open" => ("menu.graph", "Graph/Format Inspector"),
-        "ui.family.toggle" => ("menu.view", "View/Family Pane"),
+        "ui.navigator.toggle" => ("menu.view", "View/Project Navigator"),
+        "ui.inspector.toggle" => ("menu.view", "View/Inspector"),
+        "ui.inspector.open" => ("menu.change", "Change/Format Graph"),
+        "ui.inspector.openAxes" => ("menu.change", "Change/Format Axes"),
+        "ui.family.toggle" => ("menu.family", "Family/Show Family Pane"),
+        "ui.family.selectInNavigator" => ("menu.family", "Family/Select Family in Navigator"),
+        "ui.family.goToSource" => ("menu.family", "Family/Go to Source Data"),
+        "ui.family.goToDownstream" => ("menu.family", "Family/Go to Downstream"),
         "ui.palette.open" => ("menu.view", "View/Command Palette"),
         "ui.sheet.find" => ("menu.edit", "Edit/Find in Sheet"),
         "ui.zoom.in" => ("menu.view", "View/Zoom/Zoom In"),
@@ -217,14 +221,15 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.zoom.fitSheet" => ("menu.view", "View/Zoom/Zoom to Fit"),
         "ui.gallery.toggle" => ("menu.view", "View/Gallery"),
         "ui.rulers.toggle" => ("menu.view", "View/Canvas Rulers"),
-        "ui.pane.cycle" => ("menu.view", "View/Cycle Focus Pane"),
+        "ui.pane.cycle" => ("menu.window", "Window/Cycle Pane"),
         "ui.shortcut.set" => ("menu.edit", "Edit/Settings/Keyboard Shortcuts"),
         "ui.shortcut.reset" => ("menu.edit", "Edit/Settings/Reset Shortcuts"),
         "ui.locale.set" => ("menu.view", "View/Language"),
         "ui.theme.set" => ("menu.view", "View/Theme"),
         "ui.previewFilter.set" => ("menu.view", "View/Color Vision Preview"),
-        "ui.workspace.reset" => ("menu.view", "View/Reset Workspace"),
-        "ui.split.toggle" => ("menu.view", "View/Split Workspace"),
+        "ui.workspace.preset" => ("menu.window", "Window/Workspace Presets"),
+        "ui.workspace.reset" => ("menu.window", "Window/Reset Workspace"),
+        "ui.split.toggle" => ("menu.window", "Window/Split Comparison"),
         "ui.screenshot" => ("menu.view", "View/Capture Screenshot"),
         "ui.event.dispatch" => ("menu.view", "Tools/Dispatch UI Event"),
         "ui.powerWizard.open" => ("menu.analyze", "Analyze/Power and Sample Size"),
@@ -234,16 +239,16 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.result.applyRemediation" => ("menu.analyze", "Analyze/Diagnostic Remediation (Disabled)"),
         "ui.result.inspectDiagnostics" => ("menu.analyze", "Analyze/Inspect Diagnostics"),
         "ui.result.appendClusterColumn" => ("menu.analyze", "Analyze/Append Cluster Column"),
-        "ui.formatPoints.open" => ("menu.graph", "Graph/Format Selected Points"),
-        "ui.graph.insertModelEquation" => ("menu.graph", "Draw/Insert Model Equation"),
-        "ui.graph.bubblePlot.open" => ("menu.graph", "Graph/Bubble Plot Channels"),
-        "ui.graph.pairwise.open" => ("menu.graph", "Format/Pairwise Comparison Brackets"),
-        "ui.applyStyleFrom.open" => ("menu.graph", "Graph/Apply Style From"),
-        "ui.layout.composer.open" => ("menu.graph", "Layout/Page Layout Composer"),
-        "ui.changeGraphType.open" => ("menu.graph", "Graph/Change Graph Type"),
-        "ui.canvas.applyPreset" => ("menu.graph", "Graph/Canvas Preset"),
-        "ui.canvas.preflight" => ("menu.graph", "Graph/Publication Preflight"),
-        "ui.brush.point" => ("menu.graph", "Graph/Brush Point"),
+        "ui.formatPoints.open" => ("menu.change", "Change/Format Selected Points"),
+        "ui.graph.insertModelEquation" => ("menu.insert", "Insert/Insert Object/Insert Fitted Model Equation"),
+        "ui.graph.bubblePlot.open" => ("menu.change", "Change/Bubble Plot Channels"),
+        "ui.graph.pairwise.open" => ("menu.insert", "Insert/Pairwise Comparisons"),
+        "ui.applyStyleFrom.open" => ("menu.change", "Change/Apply Style From"),
+        "ui.layout.composer.open" => ("menu.arrange", "Arrange/Page Layout Composer"),
+        "ui.changeGraphType.open" => ("menu.change", "Change/Change Graph Type"),
+        "ui.canvas.applyPreset" => ("menu.change", "Change/Canvas Preset"),
+        "ui.canvas.preflight" => ("menu.file", "File/Export/Check Before Export"),
+        "ui.brush.point" => ("menu.change", "Change/Brush Point"),
         "ui.project.openExample" => ("menu.file", "File/Open Example"),
         "ui.print.open" => ("menu.file", "File/Print"),
         "ui.export.figure.open" => ("menu.file", "File/Export/Figure"),
@@ -256,22 +261,22 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.import.data.open" => ("menu.file", "File/Import/Import Data"),
         "ui.import.warnings.open" => ("menu.file", "File/Import/Import Warnings"),
         "ui.import.reshape.open" => ("menu.file", "File/Import/Plate Map Editor"),
-        "ui.clonePipeline.open" => ("menu.data", "Data/Clone Pipeline"),
-        "ui.table.convertArchetype.open" => ("menu.data", "Data/Convert Table Format"),
-        "ui.table.randomizeGroups" => ("menu.data", "Data/Randomize Groups"),
-        "ui.table.randomSampleRows" => ("menu.data", "Data/Sample Rows"),
-        "ui.table.sortRowsAsc" => ("menu.data", "Data/Sort Rows/Sort Rows Ascending"),
-        "ui.table.sortRowsDesc" => ("menu.data", "Data/Sort Rows/Sort Rows Descending"),
-        "ui.table.sortByRowTitles" => ("menu.data", "Data/Sort Rows/Sort by Row Titles"),
+        "ui.clonePipeline.open" => ("menu.insert", "Insert/Clone Analysis Pipeline"),
+        "ui.table.convertArchetype.open" => ("menu.change", "Change/Convert Table Format"),
+        "ui.table.randomizeGroups" => ("menu.change", "Change/Randomize Groups"),
+        "ui.table.randomSampleRows" => ("menu.change", "Change/Sample Rows"),
+        "ui.table.sortRowsAsc" => ("menu.edit", "Edit/Sort Rows/Sort Rows Ascending"),
+        "ui.table.sortRowsDesc" => ("menu.edit", "Edit/Sort Rows/Sort Rows Descending"),
+        "ui.table.sortByRowTitles" => ("menu.edit", "Edit/Sort Rows/Sort by Row Titles"),
         "ui.table.simulateDistributions" => ("menu.insert", "Insert/Simulate Distributions"),
-        "ui.table.openFormulaBar" => ("menu.data", "Data/Open Formula Bar"),
+        "ui.table.openFormulaBar" => ("menu.insert", "Insert/Calculated Variable"),
         "ui.grid.excludeWithReason" => ("menu.edit", "Edit/Exclusions/Exclude with Reason"),
         "ui.view.rowTitles.toggle" => ("menu.view", "View/Row Titles"),
         "ui.gridOverlay.toggle" => ("menu.view", "View/Canvas Grid"),
         "ui.graph.create.open" => ("menu.insert", "Insert/New Graph"),
-        "ui.layout.equalizeScaling.open" => ("menu.graph", "Arrange/Equalize Scaling"),
-        "ui.embeddedTable.format.open" => ("menu.graph", "Graph/Format Embedded Table"),
-        "ui.image.format.open" => ("menu.graph", "Graph/Format Image"),
+        "ui.layout.equalizeScaling.open" => ("menu.arrange", "Arrange/Equalize Scaling"),
+        "ui.embeddedTable.format.open" => ("menu.change", "Change/Format Embedded Table"),
+        "ui.image.format.open" => ("menu.change", "Change/Format Image"),
         "ui.clipboard.copyForSlides" => ("menu.edit", "Edit/Copy for Slides & Documents"),
         _ => ("menu.view", "UI"),
     }
@@ -291,10 +296,20 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         "ui.formatPoints.open"
         | "ui.changeGraphType.open"
         | "ui.inspector.open"
+        | "ui.inspector.openAxes"
         | "ui.graph.insertModelEquation"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
         | "ui.applyStyleFrom.open" => !doc.graph_sheets.is_empty(),
+        "ui.family.selectInNavigator" => doc.total_sheet_count() > 0,
+        "ui.family.goToSource" => doc
+            .active_sheet_id
+            .as_ref()
+            .is_some_and(|id| crate::control_io::ui_commands::resolve_source_sheet_for(doc, id).is_some()),
+        "ui.family.goToDownstream" => doc
+            .active_sheet_id
+            .as_ref()
+            .is_some_and(|id| !crate::control_io::ui_commands::collect_downstream_sheets_in_nav_order(doc, id).is_empty()),
         "ui.editParams.open"
         | "ui.result.copyMethodsReport"
         | "ui.result.applyRemediation"
@@ -404,6 +419,7 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         "ui.formatPoints.open"
         | "ui.changeGraphType.open"
         | "ui.inspector.open"
+        | "ui.inspector.openAxes"
         | "ui.graph.insertModelEquation"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
@@ -451,7 +467,7 @@ pub struct MenuSectionTooltips {
 }
 
 /// Collect all menu sections with localized section titles and per-item [`CommandTooltip`] metadata
-/// derived directly from the curated 8-menu hierarchy ([`super::menu_bar::curated_menu_bar`]).
+/// derived directly from the curated 10-menu hierarchy ([`super::menu_bar::curated_menu_bar`]).
 #[must_use]
 pub fn menu_bar_tooltips(app: &UiApp) -> Vec<MenuSectionTooltips> {
     super::menu_bar::curated_menu_bar(app)
@@ -514,9 +530,9 @@ mod tests {
         )?;
         assert!(w == 480 && h == 320 && frame.len() > 8);
 
-        // Curated 8-menu bar exposes non-duplicate actions with non-empty summary & beginner guidance.
+        // Curated 10-menu bar exposes non-duplicate actions with non-empty summary & beginner guidance.
         let sections = menu_bar_tooltips(&app);
-        assert_eq!(sections.len(), 8);
+        assert_eq!(sections.len(), 10);
         let mut seen = HashSet::new();
         for sec in &sections {
             assert!(!sec.title.is_empty());
@@ -542,6 +558,7 @@ mod tests {
         let sections = menu_bar_tooltips(&app);
         let file = sections.iter().find(|s| s.menu_key == "menu.file").ok_or("missing menu.file")?;
         assert!(file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.localized_label == "Figure\u{2026}"));
+        assert!(file.items.iter().any(|i| i.command_id == "ui.canvas.preflight" && i.localized_label == "Check Before Export"));
         for removed in ["export.pdf", "export.png", "export.svg", "export.tiff"] {
             assert!(!file.items.iter().any(|i| i.command_id == removed), "duplicate `{removed}` in File menu");
         }
@@ -562,12 +579,24 @@ mod tests {
         let gallery = view.items.iter().find(|i| i.command_id == "ui.gallery.toggle").ok_or("missing View > Gallery")?;
         assert_eq!(gallery.localized_label, "Gallery");
 
-        let data = sections.iter().find(|s| s.menu_key == "menu.data").ok_or("missing menu.data")?;
-        let rand = data.items.iter().find(|i| i.command_id == "ui.table.randomizeGroups").ok_or("missing Data > Randomize Groups")?;
-        let sample = data.items.iter().find(|i| i.command_id == "ui.table.randomSampleRows").ok_or("missing Data > Sample Rows")?;
+        let change = sections.iter().find(|s| s.menu_key == "menu.change").ok_or("missing menu.change")?;
+        let rand = change.items.iter().find(|i| i.command_id == "ui.table.randomizeGroups").ok_or("missing Change > Randomize Groups")?;
+        let sample = change.items.iter().find(|i| i.command_id == "ui.table.randomSampleRows").ok_or("missing Change > Sample Rows")?;
         assert_eq!(rand.localized_label, "Randomize Groups\u{2026}");
         assert_eq!(sample.localized_label, "Sample Rows\u{2026}");
         assert!(rand.enabled && sample.enabled);
+        assert!(change.items.iter().any(|i| i.command_id == "ui.graph.bubblePlot.open"));
+        assert!(change.items.iter().any(|i| i.command_id == "ui.inspector.openAxes"));
+
+        let family = sections.iter().find(|s| s.menu_key == "menu.family").ok_or("missing menu.family")?;
+        for req in ["ui.family.toggle", "ui.family.selectInNavigator", "ui.family.goToSource", "ui.family.goToDownstream"] {
+            assert!(family.items.iter().any(|i| i.command_id == req), "missing `{req}` in Family menu");
+        }
+
+        let window = sections.iter().find(|s| s.menu_key == "menu.window").ok_or("missing menu.window")?;
+        for req in ["ui.split.toggle", "ui.workspace.preset", "ui.workspace.reset", "ui.pane.cycle"] {
+            assert!(window.items.iter().any(|i| i.command_id == req), "missing `{req}` in Window menu");
+        }
 
         let emf_out = crate::control_io::dispatch_ui_command(&mut app, "ui.export.figure.open", &json!({ "format": "emf", "dpi": 600 }))?
             .ok_or("missing emf export payload")?;

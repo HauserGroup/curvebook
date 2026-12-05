@@ -17,8 +17,8 @@ use super::params::{
 };
 use super::transport::MAX_CONTROL_LINE_BYTES;
 use super::ui_commands::{
-    active_dialog_name, active_pane_name, dispatch_ui_command_detailed, lookup_sheet_dialog, lookup_ui_command_handler, physical_unit_name,
-    theme_mode_name,
+    active_dialog_name, active_pane_name, dispatch_ui_command_detailed, dispatch_ui_command_detailed_with_caller, lookup_sheet_dialog,
+    lookup_ui_command_handler, physical_unit_name, theme_mode_name,
 };
 use super::{
     ControlCallError, ControlLoopAction, ControlPostRequestContext, ControlRecordedStep, ControlRequest, ControlResponse, engine_error_detail,
@@ -55,7 +55,7 @@ pub fn dispatch_gui_action(app: &mut UiApp, method: &str, params: Value) -> Resu
 /// Dispatch a UI command using `Caller::Ui` privileges (invoked internally by menus, shortcuts,
 /// and the command palette).
 pub(crate) fn dispatch_ui_command_as_ui(app: &mut UiApp, command_id: &str, params: &Value) -> Result<Option<Value>, EngineError> {
-    dispatch_ui_command_detailed(app, command_id, params).map_err(|err| {
+    dispatch_ui_command_detailed_with_caller(app, command_id, params, true).map_err(|err| {
         if let Some(detail) = err.detail
             && let Ok(parsed) = serde_json::from_value::<EngineError>(detail)
         {

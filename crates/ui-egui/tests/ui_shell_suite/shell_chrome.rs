@@ -454,8 +454,8 @@ fn top_chrome_split_presets_and_reset_workspace() -> TestRes {
     driver.run_settled();
     let app = &driver.state().app;
     assert!(app.family_open && app.egui_views.leading_collapsed_rail && !app.egui_views.trailing_collapsed_rail);
-    driver.click_widget_id("menu.view")?;
-    assert!(!has_widget(&driver, "menu.ui.workspacePreset.set"));
+    driver.click_widget_id("menu.window")?;
+    assert!(has_widget(&driver, "menu.ui.workspace.preset"));
     let reset_entry = settled_widget(&driver, "menu.ui.workspace.reset")?;
     assert_eq!((reset_entry.label.as_str(), reset_entry.z_layer, reset_entry.enabled), ("Reset Workspace", ZLayer::DropdownMenu, true));
     driver.click_widget_id("menu.ui.workspace.reset")?;
@@ -725,7 +725,8 @@ fn check_menu_container(nodes: &[CuratedMenuNode], locale: &str, path: &str, glo
 #[test]
 #[allow(clippy::cognitive_complexity)]
 fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
-    const EXPECTED_KEYS: &[&str] = &["menu.file", "menu.edit", "menu.view", "menu.insert", "menu.data", "menu.analyze", "menu.graph", "menu.help"];
+    const EXPECTED_KEYS: &[&str] =
+        &["menu.file", "menu.edit", "menu.view", "menu.insert", "menu.analyze", "menu.change", "menu.arrange", "menu.family", "menu.window", "menu.help"];
     for &loc in BETA_ACTIVE_LOCALES {
         let mut app = UiApp::new();
         app.locale = loc.to_owned();
@@ -752,7 +753,7 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
     for (path, expected_cmd) in [
         ("File/Import/Import Data", "ui.import.data.open"),
         ("File/Import/Plate Map Editor", "ui.import.reshape.open"),
-        ("Data/Convert Table Format", "ui.table.convertArchetype.open"),
+        ("Change/Convert Table Format", "ui.table.convertArchetype.open"),
     ] {
         let res = err_s(dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "path": path })))?;
         assert_eq!(res["command_id"], expected_cmd);
@@ -769,8 +770,8 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
         ("menu.file.export", "menu.ui.export.figure.open"),
         ("menu.file.checkpoints", "menu.project.listCheckpoints"),
     ];
-    let graph_subs = [("menu.graph.layout", "menu.ui.layout.composer.open")];
-    for (top, submenus) in [("menu.file", &file_subs[..]), ("menu.graph", &graph_subs[..])] {
+    let insert_subs = [("menu.insert.object", "menu.graph.insertImage")];
+    for (top, submenus) in [("menu.file", &file_subs[..]), ("menu.insert", &insert_subs[..])] {
         driver.click_widget_id(top)?;
         if top == "menu.file" {
             assert!(has_widget(&driver, "menu.project.saveTemplate"));
@@ -790,6 +791,7 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
                 assert_present(&driver, &imp_req, sub);
                 assert_absent(&driver, &imp_abs, sub);
             } else if sub == "menu.file.export" {
+                assert_present(&driver, &["menu.ui.canvas.preflight"], sub);
                 assert_absent(&driver, &["menu.export.pdf", "menu.export.png", "menu.export.svg", "menu.export.tiff"], sub);
             }
         }
@@ -797,13 +799,20 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
     }
     driver.click_widget_id("menu.view")?;
     assert_eq!(widget_label(&driver, "menu.ui.gallery.toggle")?, "Gallery");
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    driver.click_widget_id("menu.window")?;
     let re = settled_widget(&driver, "menu.ui.workspace.reset")?;
     assert_eq!((re.label.as_str(), re.enabled), ("Reset Workspace", true));
-    assert!(!has_widget(&driver, "menu.ui.workspacePreset.set"));
+    assert!(has_widget(&driver, "menu.ui.workspace.preset"));
+    assert!(has_widget(&driver, "menu.ui.split.toggle"));
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    driver.click_widget_id("menu.data")?;
+    driver.click_widget_id("menu.arrange")?;
+    assert!(has_widget(&driver, "menu.ui.layout.composer.open"));
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    driver.click_widget_id("menu.change")?;
     let (rand_e, samp_e) = (settled_widget(&driver, "menu.ui.table.randomizeGroups")?, settled_widget(&driver, "menu.ui.table.randomSampleRows")?);
     assert_eq!((rand_e.label.as_str(), samp_e.label.as_str(), rand_e.enabled, samp_e.enabled), ("Randomize Groups…", "Sample Rows…", true, true));
+    assert!(has_widget(&driver, "menu.ui.graph.bubblePlot.open"));
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert_eq!(driver.state().last_intent_error, None);
     for &loc in LOCALES {
@@ -1254,8 +1263,8 @@ fn r15_gui_30_inline_menus_synthesize_parameters_and_open_dialogs() -> TestRes {
     let mut driver = make_merge_driver(seed_xy_row_titled_app()?, 1440.0, 800.0);
     for (menu, item, check) in [
         ("menu.analyze", "menu.ui.analyze.open", (|d: &ActiveDialog| matches!(d, ActiveDialog::AnalyzeSheet { .. })) as fn(&ActiveDialog) -> bool),
-        ("menu.graph", "menu.ui.changeGraphType.open", |d| matches!(d, ActiveDialog::ChangeGraphType { .. })),
-        ("menu.data", "menu.ui.table.convertArchetype.open", |d| matches!(d, ActiveDialog::ConvertArchetype { .. })),
+        ("menu.change", "menu.ui.changeGraphType.open", |d| matches!(d, ActiveDialog::ChangeGraphType { .. })),
+        ("menu.change", "menu.ui.table.convertArchetype.open", |d| matches!(d, ActiveDialog::ConvertArchetype { .. })),
     ] {
         click_seq(&mut driver, &[menu, item])?;
         assert!(driver.state().last_intent_error.is_none() && check(&driver.state().app.canvas_dialogs.active_dialog));
@@ -1264,13 +1273,13 @@ fn r15_gui_30_inline_menus_synthesize_parameters_and_open_dialogs() -> TestRes {
     }
     driver.state_mut().app.nav.inspector_open = false;
     driver.run_settled();
-    click_seq(&mut driver, &["menu.graph", "menu.ui.inspector.open"])?;
+    click_seq(&mut driver, &["menu.change", "menu.ui.inspector.open"])?;
     assert!(
         driver.state().last_intent_error.is_none() && driver.state().app.nav.inspector_open && !driver.state().app.egui_views.trailing_collapsed_rail
     );
     driver.click_widget_id("nav.sheet.ds-xy")?;
     let before = driver.state().app.document().data_sheets.len();
-    click_seq(&mut driver, &["menu.data", "menu.sheet.duplicate"])?;
+    click_seq(&mut driver, &["menu.insert", "menu.sheet.duplicate"])?;
     assert!(driver.state().last_intent_error.is_none() && driver.state().app.document().data_sheets.len() == before + 1);
     Ok(())
 }
@@ -3178,7 +3187,7 @@ fn r10_23_undo_redo_shortcuts_cmd_and_ctrl_human_path() -> TestRes {
     assert_eq!(cell_y0_value(h.app()), Some(87.5));
     let edited_png = h.screenshot_png(ScreenshotRegionTarget::FullWindow)?;
     assert_ne!(edited_png, initial_png);
-    h.click("menu.data")?;
+    h.click("menu.insert")?;
     h.click("menu.sheet.duplicate")?;
     assert_eq!(h.app().document().data_sheets.len(), 2);
     for (base_mod, check_png) in [(Modifiers::COMMAND, true), (Modifiers::CTRL, false)] {

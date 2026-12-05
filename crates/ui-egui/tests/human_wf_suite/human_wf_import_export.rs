@@ -2022,9 +2022,9 @@ fn desktop_workflow_mv_toolbar_and_data_menu_randomize_sample() -> TestRes {
     )?;
     run.click("toolbar.formula_bar")?;
 
-    // Run and commit Data > Randomize Groups from the Data menu.
+    // Run and commit Change > Randomize Groups from the Change menu.
     let ds_before_rand = run.document().data_sheets.len();
-    run.open_menu_and_click("menu.data", &[], "menu.ui.table.randomizeGroups")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.table.randomizeGroups")?;
     ensure(
         matches!(run.active_dialog(), ActiveDialog::RandomizeGroups),
         format!("Data > Randomize Groups must open RandomizeGroups modal, got {:?}", run.active_dialog()),
@@ -2045,10 +2045,10 @@ fn desktop_workflow_mv_toolbar_and_data_menu_randomize_sample() -> TestRes {
         .ok_or_else(|| format!("missing linked InfoSheet `{}` for Randomize Groups", rand_info_id.as_str()))?;
     ensure(!rand_info.constants.is_empty(), "Data > Randomize Groups must record ARRIVE constants on its linked InfoSheet")?;
 
-    // Select the MV table again, then run and commit Data > Sample Rows from the Data menu.
+    // Select the MV table again, then run and commit Change > Sample Rows from the Change menu.
     run.select_sheet(&mv_id)?;
     let ds_before_sample = run.document().data_sheets.len();
-    run.open_menu_and_click("menu.data", &[], "menu.ui.table.randomSampleRows")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.table.randomSampleRows")?;
     ensure(
         matches!(run.active_dialog(), ActiveDialog::RandomSampleRows { .. }),
         format!("Data > Sample Rows must open RandomSampleRows modal, got {:?}", run.active_dialog()),

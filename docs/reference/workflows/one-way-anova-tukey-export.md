@@ -72,7 +72,7 @@ Click **OK**. **You should see:** the results sheet recalculated with the new me
 <!-- Verified GUI path: human_wf_07_12::wf11_human_kruskal_wallis_and_dunns_multiple_comparisons (Graph menu), human_wf_19_24::wf24_human_significance_brackets_stars_and_axes (Auto-Add), human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba (CLD Only, live update) -->
 
 1. Open the column graph from the Navigator.
-2. Choose **Graph › Pairwise Comparisons…**.
+2. Choose **Insert › Pairwise Comparisons…**.
 3. Click **Auto-Add Comparisons**.
 4. Under **Display Mode**, choose **Brackets Only**, **CLD Only**, or **Brackets + CLD**. Under **Labels**, choose **Stars** or **Numeric p/q**.
 

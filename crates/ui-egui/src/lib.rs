@@ -349,6 +349,123 @@ impl WorkspaceLayoutPreferences {
     }
 }
 
+/// Named desktop workspace layout presets exposed under `Window › Workspace Presets` (`R31.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkspacePreset {
+    Default,
+    DataPrep,
+    Modeling,
+    Publication,
+    Compact,
+}
+
+impl WorkspacePreset {
+    /// Ordered list of all shipped workspace presets.
+    pub const ALL: [Self; 5] = [Self::Default, Self::DataPrep, Self::Modeling, Self::Publication, Self::Compact];
+
+    /// Parse a preset slug (`default`, `data_prep`, `modeling`, `publication`, `compact`).
+    #[must_use]
+    pub fn from_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+            "default" => Some(Self::Default),
+            "data_prep" | "dataprep" => Some(Self::DataPrep),
+            "modeling" | "modelling" => Some(Self::Modeling),
+            "publication" | "pub" => Some(Self::Publication),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+
+    /// Canonical wire/parameter slug for this preset.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::DataPrep => "data_prep",
+            Self::Modeling => "modeling",
+            Self::Publication => "publication",
+            Self::Compact => "compact",
+        }
+    }
+
+    /// Pane visibility, collapsed-rail, and width settings for this preset.
+    #[must_use]
+    pub fn preferences(self) -> WorkspaceLayoutPreferences {
+        match self {
+            Self::Default => WorkspaceLayoutPreferences::default(),
+            Self::DataPrep => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: false,
+                inspector_open: true,
+                leading_collapsed_rail: false,
+                trailing_collapsed_rail: false,
+                leading_width_pt: Some(220.0),
+                trailing_width_pt: None,
+            }
+            .normalized(),
+            Self::Modeling => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: true,
+                inspector_open: true,
+                leading_collapsed_rail: false,
+                trailing_collapsed_rail: false,
+                leading_width_pt: None,
+                trailing_width_pt: Some(300.0),
+            }
+            .normalized(),
+            Self::Publication => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: false,
+                inspector_open: true,
+                leading_collapsed_rail: true,
+                trailing_collapsed_rail: false,
+                leading_width_pt: None,
+                trailing_width_pt: Some(320.0),
+            }
+            .normalized(),
+            Self::Compact => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: false,
+                inspector_open: true,
+                leading_collapsed_rail: true,
+                trailing_collapsed_rail: true,
+                leading_width_pt: None,
+                trailing_width_pt: None,
+            }
+            .normalized(),
+        }
+    }
+
+    /// Default Navigator / Family vertical split fraction for this preset.
+    #[must_use]
+    pub const fn nav_split_fraction(self) -> f32 {
+        match self {
+            Self::DataPrep => 0.65,
+            Self::Modeling => 0.60,
+            Self::Default | Self::Publication | Self::Compact => 0.62,
+        }
+    }
+
+    /// Identify which preset (if any) matches `prefs` exactly.
+    #[must_use]
+    pub fn from_preferences(prefs: WorkspaceLayoutPreferences) -> Option<Self> {
+        let fp = prefs.fingerprint();
+        Self::ALL.into_iter().find(|preset| preset.preferences().fingerprint() == fp)
+    }
+
+    /// Return the next preset in cyclic order (`Default -> DataPrep -> Modeling -> Publication -> Compact -> Default`).
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Default => Self::DataPrep,
+            Self::DataPrep => Self::Modeling,
+            Self::Modeling => Self::Publication,
+            Self::Publication => Self::Compact,
+            Self::Compact => Self::Default,
+        }
+    }
+}
+
 /// Extract persisted [`WorkspaceLayoutPreferences`] from a `PreferencesFile.extra` map (`R10.41`).
 ///
 /// # Errors
@@ -1597,15 +1714,31 @@ impl UiApp {
         self.reconcile_focus_after_pane_visibility_change();
     }
 
+    /// Apply one of the named [`WorkspacePreset`] configurations to pane visibility, rail state,
+    /// dock widths, and Navigator/Family split ratio (`R31.2`).
+    pub fn apply_workspace_preset(&mut self, preset: WorkspacePreset) {
+        self.apply_workspace_layout_preferences(preset.preferences());
+        self.egui_views.leading_dock.nav_split_fraction = preset.nav_split_fraction();
+        self.egui_views.leading_flyout_open = false;
+        self.egui_views.trailing_flyout_open = false;
+    }
+
+    /// Return the [`WorkspacePreset`] matching the current layout preferences, if any.
+    #[must_use]
+    pub fn active_workspace_preset(&self) -> Option<WorkspacePreset> {
+        WorkspacePreset::from_preferences(self.workspace_layout_preferences())
+    }
+
+    /// Return the next [`WorkspacePreset`] to apply when cycling presets without an explicit argument.
+    #[must_use]
+    pub fn next_workspace_preset(&self) -> WorkspacePreset {
+        self.active_workspace_preset().map_or(WorkspacePreset::Default, WorkspacePreset::next)
+    }
+
     /// Restore the default workspace layout (Navigator shown, Family collapsed, Inspector collapsed to rail,
     /// default pane widths; `R10.41`, `I4.6`).
     pub fn reset_workspace_layout(&mut self) {
-        self.apply_workspace_layout_preferences(WorkspaceLayoutPreferences::default());
-        {
-            self.egui_views.leading_dock.nav_split_fraction = 0.62;
-            self.egui_views.leading_flyout_open = false;
-            self.egui_views.trailing_flyout_open = false;
-        }
+        self.apply_workspace_preset(WorkspacePreset::Default);
     }
 
     pub(crate) fn reconcile_focus_after_pane_visibility_change(&mut self) {

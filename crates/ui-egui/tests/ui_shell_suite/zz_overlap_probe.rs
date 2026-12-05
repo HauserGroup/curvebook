@@ -188,11 +188,11 @@ fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
 }
 
 #[test]
-fn all_eight_menu_bar_menus_pass_overlap_target_size_and_budgets() {
+fn all_ten_menu_bar_menus_pass_overlap_target_size_and_budgets() {
     let mut base = ShellFixture::rich_workspace_app();
     base.execute_command("sheet.select", json!({ "sheet_id": "ds-xy" })).unwrap();
     let menu_keys: Vec<String> = menu_bar_tooltips(&base).into_iter().map(|s| s.menu_key.to_owned()).collect();
-    assert_eq!(menu_keys.len(), 8);
+    assert_eq!(menu_keys.len(), 10);
 
     let configs = [("800x600_en", "en", 800.0, 600.0), ("1280x800_en", "en", 1280.0, 800.0), ("1024x700_de", "de", 1024.0, 700.0)];
     let mut max_menu = 0usize;

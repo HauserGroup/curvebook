@@ -184,7 +184,7 @@ Registered commands: 124
 ### `sheet.clonePipeline` — Clone Pipeline
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Change/Clone Pipeline`
+- **Menu:** `Insert/Clone Pipeline`
 - **Summary:** Clone a table structure and downstream analysis/graph/layout pipeline for a new experimental run.
 - **Beginner note:** Creates a new table preserving X coordinates, analyses, graphs, and layouts while clearing Y replicates for new measurements.
 - **Parameters:** `clear_column_titles` (boolean|null), `clear_data` (boolean|null), `clear_results` (boolean|null), `clear_row_titles` (boolean|null), `clear_y_values` (boolean|null), `clone_analyses` (boolean|null), `clone_graphs` (boolean|null), `clone_layouts` (boolean|null), `keep_x_values` (boolean|null), `new_sheet_id` (string|null), `override_replicates` (integer|null), `prefix` (string|null), `sheet_id*` (string), `title` (string|null)
@@ -217,7 +217,7 @@ Registered commands: 124
 ### `sheet.duplicate` — Duplicate Sheet
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Edit/Duplicate Sheet`
+- **Menu:** `Insert/Duplicate Sheet`
 - **Summary:** Duplicate a single sheet within its section.
 - **Beginner note:** Creates an independent copy of one Data, Info, Result, Graph, or Layout sheet.
 - **Parameters:** `frozen` (boolean|null), `new_sheet_id` (string|null), `sheet_id*` (string), `title` (string|null)
@@ -225,7 +225,7 @@ Registered commands: 124
 ### `sheet.duplicateFamily` — Duplicate Family
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Edit/Duplicate Family`
+- **Menu:** `Insert/Duplicate Family`
 - **Summary:** Duplicate a data sheet together with its paired info, analyses, graphs, and layouts.
 - **Beginner note:** Clones a complete linked family of sheets so all formulas, analyses, and figures remain wired to the copied table.
 - **Parameters:** `clear_data` (boolean|null), `new_sheet_id` (string|null), `prefix` (string|null), `sheet_id*` (string), `title` (string|null)
@@ -241,7 +241,7 @@ Registered commands: 124
 ### `sheet.freeze` — Freeze Sheet
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Freeze Sheet`
+- **Menu:** `Edit/Freeze Sheet`
 - **Summary:** Lock a DataSheet against accidental cell, link, or structural edits.
 - **Beginner note:** Prevents mutations, link refreshes, renaming, and deletion on a DataSheet while allowing downstream reads and graphs.
 - **Parameters:** `sheet_id*` (string)
@@ -249,7 +249,7 @@ Registered commands: 124
 ### `sheet.rename` — Rename Sheet
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Change/Rename Sheet`
+- **Menu:** `Edit/Rename Sheet`
 - **Summary:** Rename any sheet in Data, Info, Results, Graphs, or Layouts.
 - **Beginner note:** Updates the display title of a sheet (refusing frozen DataSheets) and refreshes dependent labels.
 - **Parameters:** `sheet_id*` (string), `title*` (string)
@@ -257,7 +257,7 @@ Registered commands: 124
 ### `sheet.reorder` — Reorder Sheet
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Change/Reorder Sheet`
+- **Menu:** `Edit/Reorder Sheet`
 - **Summary:** Reorder sheets within a project navigator folder.
 - **Beginner note:** Moves a sheet to a new index by (`sheet_id`, `index`), by (`folder`, `from_index`, `to_index`), or by explicit `order` array.
 - **Parameters:** `folder` (string|null), `from_index` (integer|null), `index` (integer|null), `order` (array|null), `section` (string|null), `sheet_id` (string|null), `to_index` (integer|null)
@@ -273,7 +273,7 @@ Registered commands: 124
 ### `sheet.unfreeze` — Unfreeze Sheet
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Unfreeze Sheet`
+- **Menu:** `Edit/Unfreeze Sheet`
 - **Summary:** Unlock a frozen DataSheet and recalculate linked dependents.
 - **Beginner note:** Restores mutability to a frozen DataSheet and triggers immediate link/DAG recalculation.
 - **Parameters:** `sheet_id*` (string)
@@ -281,7 +281,7 @@ Registered commands: 124
 ### `sheet.updateFloatingNote` — Update Floating Note
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Floating Note`
+- **Menu:** `Change/Floating Note`
 - **Summary:** Update the Markdown text, bounds, fill color, or minimized state of an existing floating note on a sheet.
 - **Beginner note:** Edits an existing sticky note's text, position, size, background color, or collapsed state.
 - **Parameters:** `body_markdown` (string|null), `bounds_pt` (any), `fill_color` (any), `minimized` (boolean|null), `note_id*` (string), `sheet_id*` (string)
@@ -413,7 +413,7 @@ Registered commands: 124
 ### `table.randomSampleRows` — Random Sample Rows
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Data/Random Sample Rows`
+- **Menu:** `Change/Random Sample Rows`
 - **Summary:** Draw a reproducible Fisher-Yates random sample of rows (optional stratification) into a new data sheet.
 - **Beginner note:** Creates a new table containing a seeded simple or stratified random subset of rows from a source sheet.
 - **Parameters:** `info_sheet_id` (string|null), `proportional_allocation` (boolean|null), `sample_size*` (integer), `seed` (integer|null), `sheet_id` (string|null), `source_sheet_id*` (string), `stratify_column` (integer|null), `title` (string|null)
@@ -421,7 +421,7 @@ Registered commands: 124
 ### `table.randomizeGroups` — Randomize Subjects to Groups
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Data/Randomize Groups`
+- **Menu:** `Change/Randomize Groups`
 - **Summary:** Deterministically allocate subjects across treatment groups (complete-balanced or permuted-block) and upsert ARRIVE constants on an InfoSheet.
 - **Beginner note:** Randomizes subjects into balanced or blocked treatment arms and stores reproducibility metadata on an Info sheet.
 - **Parameters:** `block_sizes` (any), `groups*` (array), `info_sheet_id` (string|null), `scheme` (any), `seed` (integer|null), `sheet_id` (string|null), `subject_count` (integer|null), `subject_ids` (any), `title` (string|null)
@@ -429,7 +429,7 @@ Registered commands: 124
 ### `table.recodeLevels` — Recode Categorical Levels
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Data/Recode Levels`
+- **Menu:** `Change/Recode Levels`
 - **Summary:** Map and rewrite categorical values in a MultipleVariables column.
 - **Beginner note:** Rename or merge category labels within a MultipleVariables column.
 - **Parameters:** `col` (any), `mappings*` (any), `sheet_id*` (string), `title` (string|null)
@@ -437,7 +437,7 @@ Registered commands: 124
 ### `table.setCalculatedVariable` — Add / Update Calculated Variable
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Calculated Variable`
+- **Menu:** `Insert/Calculated Variable`
 - **Summary:** Create or update a formula-driven variable column in a MultipleVariables table and evaluate it.
 - **Beginner note:** Add a computed column whose values update automatically from other variables via a formula.
 - **Parameters:** `col` (any), `formula*` (string), `sheet_id*` (string), `title` (string|null)
@@ -445,7 +445,7 @@ Registered commands: 124
 ### `table.setCategoricalOrder` — Set Categorical Order
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Set Categorical Order`
+- **Menu:** `Change/Set Categorical Order`
 - **Summary:** Configure display/reference ordering of categorical levels in a MultipleVariables column.
 - **Beginner note:** Choose how categories are ordered (explicit list, alphabetical, entry order, or frequency).
 - **Parameters:** `col` (any), `levels` (array|null), `order` (any), `order_spec` (object|null), `reference_level` (string|null), `reversed` (boolean|null), `sheet_id*` (string), `title` (string|null)
@@ -453,7 +453,7 @@ Registered commands: 124
 ### `table.setCell` — Set Cell Value
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Set Cell Value`
+- **Menu:** `Edit/Set Cell Value`
 - **Summary:** Set or update a single data cell value and optional exclusion flag, then recalculate downstream sheets.
 - **Beginner note:** Enter or edit one cell in a data table. Connected analyses and graphs refresh automatically.
 - **Parameters:** `col` (integer|null), `coord` (any), `decimal_separator` (string|null), `excluded` (boolean|null), `parse_asterisk_exclusion` (boolean|null), `row` (integer|null), `sheet_id*` (string), `subcol` (integer|null), `value` (any)
@@ -461,7 +461,7 @@ Registered commands: 124
 ### `table.setCells` — Set Multiple Cells
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Set Multiple Cells`
+- **Menu:** `Edit/Set Multiple Cells`
 - **Summary:** Apply a batch of cell edits or a 2D row/column block to a data table, then recalculate.
 - **Beginner note:** Update multiple cells in a data table at once from a list of edits or a 2D grid.
 - **Parameters:** `edits` (array|null), `rows` (array|null), `sheet_id*` (string), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null)
@@ -469,7 +469,7 @@ Registered commands: 124
 ### `table.setDisplayDecimals` — Set Display Decimals
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Display Decimals`
+- **Menu:** `Change/Display Decimals`
 - **Summary:** Set fixed decimal places (or null for automatic) on one column, the XY X column, or all columns in a data table.
 - **Beginner note:** Persist per-column fixed decimal formatting in the project document and exported .pzfx/.prism files.
 - **Parameters:** `col` (integer|null), `decimals` (integer|null), `sheet_id*` (string), `x_column` (boolean|null)
@@ -477,7 +477,7 @@ Registered commands: 124
 ### `table.setGroupTitles` — Set Group Column Titles
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Set Column Titles`
+- **Menu:** `Change/Set Column Titles`
 - **Summary:** Set group/dataset titles, X/time title, factor titles, or row titles on a data table.
 - **Beginner note:** Rename columns, X/time headers, or factor titles in a data table.
 - **Parameters:** `col` (integer|null), `column_factor_title` (string|null), `row_factor_title` (string|null), `row_titles` (array|null), `sheet_id*` (string), `start_col` (integer|null), `title` (string|null), `titles` (array|null), `x_title` (string|null)
@@ -485,7 +485,7 @@ Registered commands: 124
 ### `table.setRowTitles` — Set Row Titles
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Set Row Titles`
+- **Menu:** `Change/Set Row Titles`
 - **Summary:** Set or clear one or more row titles (or PartsOfWhole slice labels) in a data table.
 - **Beginner note:** Label rows along the left edge of a data table.
 - **Parameters:** `row` (integer|null), `sheet_id*` (string), `start_row` (integer|null), `title` (string|null), `titles` (array|null)
@@ -501,7 +501,7 @@ Registered commands: 124
 ### `table.setSubcolumnTitles` — Set Subcolumn Titles
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Set Subcolumn Titles`
+- **Menu:** `Change/Set Subcolumn Titles`
 - **Summary:** Set explicit subcolumn titles on a Nested data table across one or all groups.
 - **Beginner note:** Rename nested replicate subcolumns for a specific group or all groups.
 - **Parameters:** `col` (integer|null), `sheet_id*` (string), `start_subcol` (integer|null), `subcol` (integer|null), `title` (string|null), `titles` (array|null)
@@ -509,7 +509,7 @@ Registered commands: 124
 ### `table.setTitles` — Set Column Titles
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Set Column Titles`
+- **Menu:** `Change/Set Column Titles`
 - **Summary:** Set dataset column titles, X/time title, factor titles, or row titles on a data table.
 - **Beginner note:** Rename column headers, X/time title, or factor titles in a data table.
 - **Parameters:** `col` (integer|null), `column_factor_title` (string|null), `row_factor_title` (string|null), `row_titles` (array|null), `sheet_id*` (string), `start_col` (integer|null), `title` (string|null), `titles` (array|null), `x_title` (string|null)
@@ -517,7 +517,7 @@ Registered commands: 124
 ### `table.setVariableRole` — Set Variable Role
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Variable Properties`
+- **Menu:** `Change/Variable Properties`
 - **Summary:** Lock or re-infer the analytical role of a column in a MultipleVariables table.
 - **Beginner note:** Mark a variable column as continuous, categorical, label, calculated, or auto-inferred.
 - **Parameters:** `col` (any), `role*` (string), `sheet_id*` (string), `title` (string|null)
@@ -525,7 +525,7 @@ Registered commands: 124
 ### `table.setXCells` — Set X / Time Column
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Set X Values`
+- **Menu:** `Edit/Set X Values`
 - **Summary:** Set one or more X or elapsed-time column cells on an XY or Survival table.
 - **Beginner note:** Fill or edit values in the X (or Survival time) column.
 - **Parameters:** `decimal_separator` (string|null), `edits` (array|null), `excluded` (boolean|null), `parse_asterisk_exclusion` (boolean|null), `row` (integer|null), `sheet_id*` (string), `start_row` (integer|null), `subcol` (integer|null), `value` (any), `values` (array|null)
@@ -549,7 +549,7 @@ Registered commands: 124
 ### `table.sortRows` — Sort Rows
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Data/Sort Rows`
+- **Menu:** `Edit/Sort Rows`
 - **Summary:** Stably sort rows of a data table ascending or descending by a column, X/time column, or row titles.
 - **Beginner note:** Reorder rows in a data table by a column, X/time values, or row titles while keeping exclusions, well origins, and graph overrides aligned.
 - **Parameters:** `by` (string|null), `col` (integer|null), `direction` (string|null), `empty_placement` (string|null), `row_end` (integer|null), `row_start` (integer|null), `sheet_id*` (string), `subcol` (integer|null)
@@ -557,7 +557,7 @@ Registered commands: 124
 ### `table.unlinkCalculatedVariable` — Unlink Calculated Variable
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Data/Unlink Calculated Variable`
+- **Menu:** `Change/Unlink Calculated Variable`
 - **Summary:** Freeze evaluated values of a calculated variable into an editable entered column and remove its live formula.
 - **Beginner note:** Converts a formula-driven column into static entered values while preserving its cells, exclusions, and role.
 - **Parameters:** `col` (any), `sheet_id*` (string), `title` (string|null)
@@ -567,7 +567,7 @@ Registered commands: 124
 ### `info.removeConstant` — Remove Info Constant
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Info/Remove Constant`
+- **Menu:** `Change/Remove Constant`
 - **Summary:** Remove a named constant from an InfoSheet and recalculate dependents.
 - **Beginner note:** Deletes a constant from an InfoSheet and re-evaluates any sheets that depended on it.
 - **Parameters:** `if_exists` (boolean|null), `name*` (string), `sheet_id*` (string)
@@ -575,7 +575,7 @@ Registered commands: 124
 ### `info.setConstant` — Set Info Constant
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Info/Set Constant`
+- **Menu:** `Change/Set Constant`
 - **Summary:** Create or update a named InfoSheet constant and recalculate dependents.
 - **Beginner note:** Sets a hookable constant (number, date, or text with optional units) used by formulas, fits, and graph titles.
 - **Parameters:** `kind` (string|null), `name*` (string), `sheet_id*` (string), `units` (string|null), `value*` (any)
@@ -583,7 +583,7 @@ Registered commands: 124
 ### `info.setNote` — Set Info Note
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Info/Edit Note`
+- **Menu:** `Change/Edit Note`
 - **Summary:** Set or append markdown notes on an InfoSheet.
 - **Beginner note:** Updates experiment notes on an InfoSheet (or the InfoSheet linked to a given DataSheet ID).
 - **Parameters:** `append` (boolean|null), `sheet_id*` (string), `text*` (string)
@@ -732,7 +732,7 @@ Registered commands: 124
 ### `graph.addAnnotation` — Add Graph Annotation
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Draw/Annotation`
+- **Menu:** `Insert/Annotation`
 - **Summary:** Add a text box, line/arrow, shape, live embedded result table, or live fitted model equation annotation to a graph.
 - **Beginner note:** Places labels, arrows, geometric callouts, embedded result summaries, or model equations onto a graph.
 - **Parameters:** `annotation` (object|null), `bordered` (boolean|null), `bounds_pt` (any), `data_set_index` (integer|null), `font_size_pt` (number|null), `kind` (string|null), `mode` (any), `result_sheet_id` (string|null), `sheet_id*` (string), `text` (string|null)
@@ -740,7 +740,7 @@ Registered commands: 124
 ### `graph.addComparisonBrackets` — Add Pairwise Significance Brackets
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Draw/Pairwise Comparison Brackets`
+- **Menu:** `Insert/Pairwise Comparison Brackets`
 - **Summary:** Add statistical comparison brackets (stars or numeric P/q values) driven by a result sheet's pairwise comparisons.
 - **Beginner note:** Draws significance brackets above compared groups using P values from your statistical test.
 - **Parameters:** `bracket_step_pt` (number|null), `clear_existing` (boolean|null), `font_size_pt` (number|null), `group_a` (any), `group_b` (any), `hide_if_non_significant` (boolean|null), `label_mode` (any), `result_sheet_id*` (string), `sheet_id*` (string), `significant_only` (boolean|null), `stroke_width_pt` (number|null), `style` (string|null)
@@ -748,7 +748,7 @@ Registered commands: 124
 ### `graph.applyCanvasPreset` — Apply Graph Canvas Preset
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Canvas Size Preset`
+- **Menu:** `Change/Canvas Size Preset`
 - **Summary:** Resize a graph canvas to a journal column, slide, or poster preset (`KeepTypographyPt` or `ProportionalScale`).
 - **Beginner note:** Resizes a graph to standard journal figure widths and runs a publication preflight check.
 - **Parameters:** `preset*` (string), `resize_mode` (string|null), `sheet_id*` (string)
@@ -756,7 +756,7 @@ Registered commands: 124
 ### `graph.applyStyleFrom` — Apply Graph Style From
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Apply Style From`
+- **Menu:** `Change/Apply Style From`
 - **Summary:** Copy visual styling (palette, frame, axis styling, legend, and series appearances) from a donor graph.
 - **Beginner note:** Copies the visual style of another graph sheet onto this graph without changing its data.
 - **Parameters:** `clone_error_bars_and_legend` (boolean|null), `clone_frame_and_axes` (boolean|null), `clone_palette` (boolean|null), `donor_sheet_id*` (string), `sheet_id` (string|null), `target_sheet_ids` (array|null)
@@ -772,7 +772,7 @@ Registered commands: 124
 ### `graph.formatSelectedPoints` — Format Selected Points
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Selected Points`
+- **Menu:** `Change/Selected Points`
 - **Summary:** Apply, merge, replace, or clear per-point visual overrides across one or more selected graph points.
 - **Beginner note:** Highlights or hides specific data points (changing color, symbol, size, border, or visibility) without modifying the whole series.
 - **Parameters:** `border_width_pt` (number|null), `clear` (boolean|null), `color` (any), `fill_color` (any), `fill_mode` (string|null), `hidden` (boolean|null), `mode` (any), `overrides` (array|null), `points` (array|null), `sheet_id*` (string), `size_pt` (number|null), `symbol` (string|null)
@@ -780,7 +780,7 @@ Registered commands: 124
 ### `graph.initialize` — Initialize Graph
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Graph/Initialize`
+- **Menu:** `Change/Initialize`
 - **Summary:** Initialize an uninitialized graph sheet, applying its graph kind and default series styling.
 - **Beginner note:** Chooses an initial plot type for a newly created graph sheet.
 - **Parameters:** `kind` (any), `option_id` (string|null), `sheet_id*` (string), `title` (string|null)
@@ -796,7 +796,7 @@ Registered commands: 124
 ### `graph.preflightCheck` — Preflight Check Figure
 
 - **Effects:** `IDEMPOTENT`
-- **Menu:** `Analyze/Preflight Check`
+- **Menu:** `File/Export/Check Before Export`
 - **Summary:** Compile a graph or layout sheet and check typography, hairlines, clipping, and overlap readiness.
 - **Beginner note:** Audits a graph or layout for publication print issues like tiny fonts or clipped labels.
 - **Parameters:** `sheet_id*` (string)
@@ -804,7 +804,7 @@ Registered commands: 124
 ### `graph.setAdditionalTicks` — Set Additional Axis Ticks
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Additional Ticks`
+- **Menu:** `Change/Additional Ticks`
 - **Summary:** Set custom callout ticks and optional gridlines along the `x`, `y`, or `y2` axis.
 - **Beginner note:** Places custom reference ticks and gridlines at specific axis coordinates.
 - **Parameters:** `axis*` (string), `sheet_id*` (string), `ticks*` (array)
@@ -812,7 +812,7 @@ Registered commands: 124
 ### `graph.setAxes` — Format Axes
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Axes`
+- **Menu:** `Change/Format Axes`
 - **Summary:** Configure X, Y, and right-hand Y2 axes including log/probit/logit scales, segmented breaks, thresholds, and frame presets.
 - **Beginner note:** Adjusts axis limits, log scales, titles, broken-axis gaps, and frame styling.
 - **Parameters:** `axis` (string|null), `frame_preset` (any), `sheet_id*` (string), `x_axis` (object|null), `y2_axis` (object|null), `y_axis` (object|null)
@@ -820,7 +820,7 @@ Registered commands: 124
 ### `graph.setCompactLetterDisplay` — Compact Letter Display
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Draw/Compact Letter Display`
+- **Menu:** `Insert/Compact Letter Display`
 - **Summary:** Configure or toggle Piepho (2004) compact letter display significance grouping letters and pairwise display mode on a graph.
 - **Beginner note:** Places shared grouping letters (a, b, ab) above graph groups to summarize all-pairwise statistical comparisons.
 - **Parameters:** `alpha_override` (number|null), `color` (any), `enabled` (boolean|null), `font_size_pt` (number|null), `offset_pt` (number|null), `ordering` (string|null), `pairwise_display_mode` (string|null), `result_sheet_id` (string|null), `sheet_id*` (string), `uppercase` (boolean|null)
@@ -836,7 +836,7 @@ Registered commands: 124
 ### `graph.setRegressionOverlay` — Overlay Regression Curve
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Graph/Regression Overlay`
+- **Menu:** `Change/Regression Overlay`
 - **Summary:** Bind or clear a fitted curve overlay with optional confidence/prediction bands on one or all graph series.
 - **Beginner note:** Overlays a curve fit line and confidence ribbons from a result sheet onto your graph.
 - **Parameters:** `all_series` (boolean|null), `clear` (boolean|null), `data_set_index` (integer|null), `result_sheet_id` (string|null), `sample_segments` (integer|null), `series_index` (integer|null), `shaded_ribbon` (boolean|null), `sheet_id*` (string), `show_confidence_band` (boolean|null), `show_prediction_band` (boolean|null)
@@ -844,7 +844,7 @@ Registered commands: 124
 ### `graph.setSeries` — Format Data Series
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Data on Graph`
+- **Menu:** `Change/Data on Graph`
 - **Summary:** Style one or all data series: colors, markers, connecting lines, error bars, right-Y binding, or multivariate encoding.
 - **Beginner note:** Customizes markers, connecting lines, error bars, and colors for curves or bars.
 - **Parameters:** `all_series` (boolean|null), `data_set_index` (integer|null), `mode` (any), `multivariate` (object|null), `series` (array|null), `series_index` (integer|null), `sheet_id*` (string)
@@ -852,7 +852,7 @@ Registered commands: 124
 ### `graph.setSpec` — Update Graph Specification
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Graph`
+- **Menu:** `Change/Format Graph`
 - **Summary:** Patch a graph's full GraphSpec, palette, frame, legend, title, survival options, or multivariate encoding.
 - **Beginner note:** Updates visual graph settings such as palette, frame style, legend, or multivariate channels.
 - **Parameters:** `estimation` (object|null), `estimation_paired_lines` (boolean|null), `forest_show_pooled_diamond` (boolean|null), `heatmap_labels` (object|null), `histogram` (object|null), `initialized` (boolean|null), `multivariate` (object|null), `orientation` (any), `paper_fill` (any), `sheet_id*` (string), `spec` (object|null), `survival_number_at_risk` (boolean|null), `title` (string|null), `volcano` (object|null)
@@ -860,7 +860,7 @@ Registered commands: 124
 ### `graph.updateImage` — Format Embedded Graph Image
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Embedded Image`
+- **Menu:** `Change/Embedded Image`
 - **Summary:** Update placement bounds, aspect-ratio lock, rotation, crop insets, or border on an embedded graph image.
 - **Beginner note:** Crops, rotates, resizes, or frames an embedded image on a graph.
 - **Parameters:** `annotation_index*` (integer), `border` (any), `bounds_pt` (any), `crop` (any), `height_pt` (number|null), `lock_aspect_ratio` (boolean|null), `rotation_deg` (number|null), `sheet_id*` (string), `width_pt` (number|null)
@@ -886,7 +886,7 @@ Registered commands: 124
 ### `layout.applyCanvasPreset` — Apply Layout Canvas Preset
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Layout Canvas Size Preset`
+- **Menu:** `Change/Layout Canvas Size Preset`
 - **Summary:** Resize a layout page to a standard publication canvas preset while optionally preserving typography sizes.
 - **Beginner note:** Resizes a whole layout figure to a journal column width or slide preset and runs preflight checks.
 - **Parameters:** `preset*` (string), `resize_mode` (string|null), `sheet_id*` (string)
@@ -926,7 +926,7 @@ Registered commands: 124
 ### `layout.setSpec` — Format Layout
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Layout`
+- **Menu:** `Arrange/Page Layout Composer`
 - **Summary:** Update a layout sheet's page dimensions, journal preset, grid template, origin alignment, badge style, or background.
 - **Beginner note:** Changes the page setup, grid arrangement, or panel lettering of an existing figure layout.
 - **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `grid_template` (array|null), `height` (number|null), `orientation` (any), `panel_badges` (any), `preset` (any), `sheet_id*` (string), `spec` (object|null), `title` (string|null), `unit` (any), `width` (number|null)
@@ -934,7 +934,7 @@ Registered commands: 124
 ### `layout.updateImage` — Format Embedded Layout Image
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Format/Layout Image`
+- **Menu:** `Change/Layout Image`
 - **Summary:** Update placement bounds, aspect-ratio lock, rotation, crop insets, border, or badge override on a layout image.
 - **Beginner note:** Crops, rotates, resizes, frames, or labels an embedded image panel on a layout sheet.
 - **Parameters:** `badge_override` (string|null), `border` (any), `bounds_pt` (any), `crop` (any), `height_pt` (number|null), `item_index` (integer|null), `lock_aspect_ratio` (boolean|null), `panel_id` (string|null), `rotation_deg` (number|null), `sheet_id*` (string), `width_pt` (number|null)

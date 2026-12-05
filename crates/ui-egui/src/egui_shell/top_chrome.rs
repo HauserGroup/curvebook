@@ -60,6 +60,19 @@ pub fn submenu_variants_for_command(command_id: &str) -> Option<&'static [(&'sta
             ("Tritanopia", "tritanopia"),
             ("Grayscale Print", "grayscale"),
         ]),
+        "ui.workspace.preset" => Some(&[
+            ("Default", "default"),
+            ("Data Prep", "data_prep"),
+            ("Modeling", "modeling"),
+            ("Publication", "publication"),
+            ("Compact", "compact"),
+        ]),
+        "ui.split.toggle" => Some(&[
+            ("Split Workspace", "toggle"),
+            ("Data + Graph", "data_graph"),
+            ("Data + Results", "data_results"),
+            ("2-Up", "two_up"),
+        ]),
         "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => Some(&[
             ("88 mm", "SingleColumn88mm"),
             ("130 mm", "ColumnAndHalf130mm"),
@@ -98,6 +111,8 @@ fn is_submenu_variant_selected(app: &UiApp, command_id: &str, variant: &str) -> 
             Some(active == variant)
         }
         "ui.previewFilter.set" => Some(app.preview_filter.as_str() == variant),
+        "ui.workspace.preset" => Some(app.active_workspace_preset().map(|p| p.as_str()) == Some(variant)),
+        "ui.split.toggle" => (variant == "toggle").then_some(app.split.enabled),
         _ => None,
     }
 }
@@ -417,6 +432,7 @@ pub fn render_top_chrome(
             ui.spacing_mut().item_spacing.y = 0.0;
             if show_menu_bar {
                 let tier1_resp = ui.allocate_ui(Vec2::new(ui.available_width(), tier1_h), |ui| {
+                    ui.set_min_size(Vec2::new(ui.available_width(), tier1_h));
                     #[allow(clippy::cast_possible_truncation)]
                     let h_pad = tokens.metrics.space_md as i8;
                     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(h_pad, 0)).show(ui, |ui| {
@@ -565,7 +581,7 @@ fn render_tier1_menu_bar(
                 (galley.size().x + 14.0).clamp_or_lo(32.0, 108.0) + 4.0
             })
             .sum();
-        let title_reserve = if total_w >= all_menus_w + 64.0 { (total_w - all_menus_w - 8.0).min(desired_title_w) } else { 0.0 };
+        let title_reserve = if total_w >= all_menus_w + desired_title_w + 8.0 { desired_title_w } else { 0.0 };
         let menu_budget = (total_w - title_reserve - if title_reserve > 0.0 { 8.0 } else { 0.0 }).max(54.0);
         render_inline_menu_bar(ui, input, &sections, menu_budget, state, meta, intents);
 
@@ -818,18 +834,34 @@ fn render_menu_leaf_item(
                     for &(v_fallback, variant) in variants {
                         let v_label = localized_submenu_variant_label(mctx.app.locale.as_str(), &item.command_id, variant, v_fallback);
                         let is_selected = is_submenu_variant_selected(mctx.app, &item.command_id, variant);
+                        let v_enabled = item.enabled
+                            && if item.command_id == "ui.split.toggle" {
+                                let doc = mctx.app.document();
+                                match variant {
+                                    "data_graph" => !doc.data_sheets.is_empty() && !doc.graph_sheets.is_empty(),
+                                    "data_results" => !doc.data_sheets.is_empty() && !doc.result_sheets.is_empty(),
+                                    "two_up" => {
+                                        doc.data_sheets.len() + doc.result_sheets.len() + doc.graph_sheets.len() + doc.layout_sheets.len() >= 2
+                                    }
+                                    _ => true,
+                                }
+                            } else {
+                                true
+                            };
                         let mut btn = egui_button(
                             ui,
                             v_label,
                             if is_selected == Some(true) { ButtonRole::Toggle } else { ButtonRole::Secondary },
                             is_selected == Some(true),
                         );
-                        let opt_shortcut = (item.command_id == "ui.canvas.applyPreset" && !item.shortcut.is_empty() && variant == "SingleColumn88mm")
+                        let opt_shortcut = (!item.shortcut.is_empty()
+                            && ((item.command_id == "ui.canvas.applyPreset" && variant == "SingleColumn88mm")
+                                || (item.command_id == "ui.split.toggle" && variant == "toggle")))
                             .then(|| format_shortcut_for_platform(&item.shortcut));
                         if let Some(sc) = opt_shortcut.as_deref() {
                             btn = btn.shortcut_text(sc);
                         }
-                        let mut resp = ui.add_enabled(item.enabled, btn);
+                        let mut resp = ui.add_enabled(v_enabled, btn);
                         resp = show_tooltip_for_control(
                             &resp,
                             mctx.tokens,
@@ -846,10 +878,10 @@ fn render_menu_leaf_item(
                                 label: v_label,
                                 command_id: Some(&item.command_id),
                                 selected: is_selected,
-                                enabled: item.enabled,
+                                enabled: v_enabled,
                             },
                         );
-                        if resp.clicked() {
+                        if resp.clicked() && v_enabled {
                             push_menu_command_intent(mctx.app, &item.command_id, Some(variant), intents);
                             ui.close();
                         }
@@ -982,6 +1014,14 @@ fn push_menu_command_intent(app: &UiApp, command_id: &str, variant: Option<&str>
             "ui.theme.set" => intents.push_ui("ui.theme.set", json!({ "mode": var })),
             "ui.locale.set" => intents.push_ui("ui.locale.set", json!({ "locale": var })),
             "ui.previewFilter.set" => intents.push_ui("ui.previewFilter.set", json!({ "filter": var })),
+            "ui.workspace.preset" => intents.push_ui("ui.workspace.preset", json!({ "preset": var })),
+            "ui.split.toggle" => {
+                if var == "toggle" {
+                    intents.push_ui("ui.split.toggle", json!({}));
+                } else {
+                    intents.push_ui("ui.split.toggle", json!({ "preset": var }));
+                }
+            }
             "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => {
                 let mut params = json!({ "preset": var, "resize_mode": "KeepTypographyPt" });
                 if let Some(sid) = crate::control_io::host_routing::resolve_renderable_sheet_id(app.document())

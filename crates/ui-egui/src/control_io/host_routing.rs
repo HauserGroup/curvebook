@@ -98,7 +98,14 @@ pub fn split_variant_command(command_id: &str) -> (&str, Option<&str>) {
     };
     if matches!(
         prefix,
-        "ui.theme.set" | "ui.locale.set" | "ui.previewFilter.set" | "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset"
+        "ui.theme.set"
+            | "ui.locale.set"
+            | "ui.previewFilter.set"
+            | "ui.workspace.preset"
+            | "ui.split.toggle"
+            | "ui.canvas.applyPreset"
+            | "graph.applyCanvasPreset"
+            | "layout.applyCanvasPreset"
     ) && !suffix.trim().is_empty()
     {
         (prefix, Some(suffix.trim()))
@@ -118,6 +125,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "app.feedback"
             | "app.preferences"
             | "ui.previewFilter.set"
+            | "ui.workspace.preset"
             | "ui.workspace.reset"
             | "ui.rulers.toggle"
             | "ui.theme.set"
@@ -133,7 +141,11 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.navigator.toggle"
             | "ui.inspector.toggle"
             | "ui.inspector.open"
+            | "ui.inspector.openAxes"
             | "ui.family.toggle"
+            | "ui.family.selectInNavigator"
+            | "ui.family.goToSource"
+            | "ui.family.goToDownstream"
             | "ui.zoom.in"
             | "ui.zoom.out"
             | "ui.zoom.fitSheet"
@@ -745,6 +757,7 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         "ui.theme.set" => json!({ "mode": next_theme_mode_name(app.theme.mode) }),
         "ui.locale.set" => json!({ "locale": next_supported_locale_code(&app.locale) }),
         "ui.previewFilter.set" => json!({ "filter": next_preview_filter_name(app.preview_filter) }),
+        "ui.workspace.preset" => json!({ "preset": app.next_workspace_preset().as_str() }),
         "ui.brush.point" => {
             if let (Some(d), Some(c)) = (data_str, app.grid.tool.active) {
                 json!({ "sheet_id": d, "row": c.row, "col": c.col, "subcol": c.subcol })
@@ -1376,7 +1389,16 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
         "ui.previewFilter.set" => {
             HostCommandRoute::ui("ui.previewFilter.set", json!({ "filter": variant.unwrap_or_else(|| next_preview_filter_name(app.preview_filter)) }))
         }
+        "ui.workspace.preset" => HostCommandRoute::ui(
+            "ui.workspace.preset",
+            json!({ "preset": variant.unwrap_or_else(|| app.next_workspace_preset().as_str()) }),
+        ),
         "ui.workspace.reset" => HostCommandRoute::ui("ui.workspace.reset", json!({})),
+        "ui.split.toggle" => match variant {
+            Some(v) if !v.eq_ignore_ascii_case("toggle") => HostCommandRoute::ui("ui.split.toggle", json!({ "preset": v })),
+            _ => HostCommandRoute::ui("ui.split.toggle", json!({})),
+        },
+        "ui.inspector.openAxes" => HostCommandRoute::ui_sheet("ui.inspector.openAxes", resolve_graph_sheet_id(doc)),
         "ui.locale.set" => HostCommandRoute::ui("ui.locale.set", json!({ "locale": variant.unwrap_or_else(|| next_locale_code(&app.locale)) })),
         "ui.canvas.applyPreset" => canvas_preset_route(resolve_renderable_sheet_id(doc), variant),
         "ui.shortcut.set" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, None, Some("shortcut")),
@@ -1880,6 +1902,7 @@ fn shortcut_uses_desktop_routing(command_id: &str) -> bool {
                 | "ui.theme.set"
                 | "ui.locale.set"
                 | "ui.previewFilter.set"
+                | "ui.workspace.preset"
                 | "ui.workspace.reset"
                 | "ui.canvas.applyPreset"
                 | "ui.shortcut.set"
