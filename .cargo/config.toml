@@ -1,2 +1,3 @@
 [alias]
 xtask = "run --package xtask --"
+xtask-full = "run --package xtask --features docs-site --"
