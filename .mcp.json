@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "curvebook-gui": {
+      "command": "python3",
+      "args": ["scripts/gui-loop/gui_loop.py", "mcp"]
+    }
+  }
+}
