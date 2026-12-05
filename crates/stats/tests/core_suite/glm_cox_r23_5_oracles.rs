@@ -50,6 +50,16 @@ fn load_oracles() -> CaseFile {
         .expect("valid glm/cox oracle case file")
 }
 
+fn load_survival_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/survival_and_cox.json", include_str!("../oracles/survival_and_cox.json"))
+        .expect("valid survival_and_cox oracle case file")
+}
+
+fn load_legacy_survival_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/survival_legacy_r452.json", include_str!("../oracles/survival_legacy_r452.json"))
+        .expect("valid survival_legacy_r452 oracle case file")
+}
+
 fn explicit_levels(levels: &[&str]) -> LevelOrderSpec {
     LevelOrderSpec { order: LevelOrderKind::Explicit(levels.iter().map(|s| (*s).to_owned()).collect()), reversed: false }
 }
@@ -699,7 +709,7 @@ fn oracle_poisson_and_quasi_glm_interactions_nested_profile_ci_diagnostics_oos_a
 // ============================================================================
 
 fn make_cox_oracle_sheet(oracles: &CaseFile) -> DataSheet {
-    let case = oracles.case("r23_5_cox_and_km.cox_reduced_efron").unwrap();
+    let case = oracles.case("cox_formula_reduced_efron").unwrap();
     let times = case.input_f64_vec(&oracles.file, "time").unwrap();
     let status = case.input_f64_vec(&oracles.file, "status").unwrap();
     let arm = case.input_str_vec(&oracles.file, "arm").unwrap();
@@ -838,7 +848,7 @@ fn run_km_oracle(
 
 #[test]
 fn oracle_cox_ph_formula_ties_profile_ci_nested_lrt_profiles_and_cox_snell() {
-    let oracles = load_oracles();
+    let oracles = load_survival_oracles();
     let sheet = make_cox_oracle_sheet(&oracles);
 
     let red_formula = ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(2), FormulaTerm::Main(3)] };
@@ -849,9 +859,9 @@ fn oracle_cox_ph_formula_ties_profile_ci_nested_lrt_profiles_and_cox_snell() {
 
     // 4A-4B. Reduced Efron, Full Efron (Wald), and Full Breslow (Wald).
     for (tie, form, cid, check_fin) in [
-        (CoxTieMethod::Efron, &red_formula, "r23_5_cox_and_km.cox_reduced_efron", true),
-        (CoxTieMethod::Efron, &full_formula, "r23_5_cox_and_km.cox_full_efron", false),
-        (CoxTieMethod::Breslow, &full_formula, "r23_5_cox_and_km.cox_full_breslow", false),
+        (CoxTieMethod::Efron, &red_formula, "cox_formula_reduced_efron", true),
+        (CoxTieMethod::Efron, &full_formula, "cox_formula_full_efron", false),
+        (CoxTieMethod::Breslow, &full_formula, "cox_formula_full_breslow", false),
     ] {
         let res = run_cox_oracle(&sheet, tie, Some(form.clone()), vec![], None, false, RegressionCiMethod::Wald).unwrap();
         if check_fin {
@@ -878,7 +888,7 @@ fn oracle_cox_ph_formula_ties_profile_ci_nested_lrt_profiles_and_cox_snell() {
         run_cox_oracle(&sheet, CoxTieMethod::Efron, Some(full_formula), profiles, Some(red_formula), true, RegressionCiMethod::ProfileLikelihood)
             .unwrap();
     assert_all_sheet_numbers_finite(&res_full_all, "cox_full_efron_all");
-    let cid_full = "r23_5_cox_and_km.cox_full_efron";
+    let cid_full = "cox_formula_full_efron";
     assert_cox_matches_oracle(&res_full_all, &oracles, cid_full, false, "cox_full_efron_prof");
 
     let ph_tab = tab_by_id(&res_full_all, "cox-ph");
@@ -933,13 +943,14 @@ fn oracle_cox_ph_formula_ties_profile_ci_nested_lrt_profiles_and_cox_snell() {
 
 #[test]
 fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() {
-    let oracles = load_oracles();
+    let oracles = load_survival_oracles();
+    let legacy = load_legacy_survival_oracles();
     let sheet = make_cox_oracle_sheet(&oracles);
 
     // 5A. Standard two-arm KM + ratio of median survival + CI.
     let res_km = run_km_oracle(&sheet, true, false, false, Some(0), Some(1), Some(2), None, SurvivalOtherValuePolicy::Exclude, true, vec![], vec![]);
     assert_all_sheet_numbers_finite(&res_km, "km_med_ratio");
-    let cid_km = "r23_5_cox_and_km.km_median_and_ratio";
+    let cid_km = "km_median_and_ratio";
     let sum_tab = tab_by_id(&res_km, "km-summary");
     for (r, med_k, ci_k) in [(0, "ctrl_median", "ctrl_ci95"), (1, "drug_median", "drug_ci95")] {
         oracles.assert_assertion(cid_km, med_k, cell_num(&sum_tab.rows[r][3]));
@@ -961,7 +972,7 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     assert_approx_eq(ir_hi, 1.0 / r_lo, 1e-12, 1e-12, "reciprocal ratio CI hi");
 
     // 5B. Reverse-KM median follow-up (Schemper & Smith 1996): event_code = 0, censored_code = 1.
-    let cid_rev = "r23_5_cox_and_km.reverse_km_median_followup";
+    let cid_rev = "reverse_km_median_followup";
     let res_rev_all = run_km_oracle(
         &sheet,
         false,
@@ -1009,7 +1020,7 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     };
     oracles.assert_assertion(cid_rev, "drug_ci95_lo", dlo);
 
-    let cox_case = oracles.case("r23_5_cox_and_km.cox_reduced_efron").unwrap();
+    let cox_case = oracles.case("cox_formula_reduced_efron").unwrap();
     let pairs: Vec<(f64, bool)> = cox_case
         .input_f64_vec(&oracles.file, "time")
         .unwrap()
@@ -1022,23 +1033,25 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     oracles.assert_assertion(cid_rev, "overall_median", cell_num(&tab_by_id(&res_rev_st, "km-summary").rows[0][3]));
 
     // 5C. SurvivalOtherValuePolicy (Exclude / Censor / Event) + multi-status & multi-group MV KM.
+    let cid_multi = "mv_km_multi_status_strata";
+    let case_multi = legacy.case(cid_multi).unwrap();
     let mut mv = MultipleVariablesTable::new(5, 8).unwrap();
     for (i, t) in ["Time", "OS", "PFS", "Arm", "Stage"].iter().enumerate() {
         mv.variables[i].title = (*t).to_owned();
     }
     mv.variables[3].lock_role(VariableRole::Categorical);
     mv.variables[4].lock_role(VariableRole::Categorical);
-    let t_vals = [4.0, 6.0, 9.0, 12.0, 5.0, 8.0, 11.0, 15.0];
-    let os_vals = [1.0, 2.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0];
-    let pfs_vals = [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0];
-    let arms = ["A", "A", "A", "A", "B", "B", "B", "B"];
-    let stages = ["I", "I", "II", "II", "I", "I", "II", "II"];
+    let t_vals = case_multi.input_f64_vec(&legacy.file, "time").unwrap();
+    let os_vals = case_multi.input_f64_vec(&legacy.file, "os").unwrap();
+    let pfs_vals = case_multi.input_f64_vec(&legacy.file, "pfs").unwrap();
+    let arms = case_multi.input_str_vec(&legacy.file, "arm").unwrap();
+    let stages = case_multi.input_str_vec(&legacy.file, "stage").unwrap();
     for r in 0..8 {
         mv.variables[0].cells[r] = Cell::number(t_vals[r]);
         mv.variables[1].cells[r] = Cell::number(os_vals[r]);
         mv.variables[2].cells[r] = Cell::number(pfs_vals[r]);
-        mv.variables[3].cells[r] = Cell::text(arms[r]);
-        mv.variables[4].cells[r] = Cell::text(stages[r]);
+        mv.variables[3].cells[r] = Cell::text(arms[r].as_str());
+        mv.variables[4].cells[r] = Cell::text(stages[r].as_str());
     }
     let sh_multi = DataSheet::new(SheetId::new("mv-km-multi"), "mv-km-multi", TableArchetype::MultipleVariables(mv)).unwrap();
 
@@ -1074,13 +1087,13 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     assert_eq!(m_sum.rows.len(), 8);
     assert!(m_sum.row_labels.iter().any(|l| l == "OS: A / I") && m_sum.row_labels.iter().any(|l| l == "PFS: B / II"));
     assert!(res_multi.tabs.iter().any(|t| t.id == "curve-comparison") && res_multi.tabs.iter().any(|t| t.id == "survival-pairwise"));
-    for (k, exp) in [
-        ("OS: Log-rank chi-square", 2.471278368031),
-        ("OS: Log-rank P value", 0.480504094523),
-        ("PFS: Log-rank chi-square", 8.440490172887),
-        ("PFS: Log-rank P value", 0.037733502515),
+    for (k, ak) in [
+        ("OS: Log-rank chi-square", "four_strata.os_logrank_chi2"),
+        ("OS: Log-rank P value", "four_strata.os_logrank_p"),
+        ("PFS: Log-rank chi-square", "four_strata.pfs_logrank_chi2"),
+        ("PFS: Log-rank P value", "four_strata.pfs_logrank_p"),
     ] {
-        assert_approx_eq(res_multi.lookup_scalar(k, None).unwrap(), exp, 1e-9, 1e-9, k);
+        legacy.assert_assertion(cid_multi, ak, res_multi.lookup_scalar(k, None).unwrap());
     }
     let pw_tab = tab_by_id(&res_multi, "survival-pairwise");
     assert_eq!(pw_tab.rows.len(), 12);
@@ -1102,13 +1115,13 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
         vec![1, 2],
         vec![3],
     );
-    for (k, exp) in [
-        ("OS: Log-rank chi-square", 0.058616647128),
-        ("OS: Log-rank P value", 0.808695897869),
-        ("PFS: Log-rank chi-square", 0.365063625847),
-        ("PFS: Log-rank P value", 0.545707388017),
+    for (k, ak) in [
+        ("OS: Log-rank chi-square", "two_arm.os_logrank_chi2"),
+        ("OS: Log-rank P value", "two_arm.os_logrank_p"),
+        ("PFS: Log-rank chi-square", "two_arm.pfs_logrank_chi2"),
+        ("PFS: Log-rank P value", "two_arm.pfs_logrank_p"),
     ] {
-        assert_approx_eq(res_multi_2grp.lookup_scalar(k, None).unwrap(), exp, 1e-9, 1e-9, k);
+        legacy.assert_assertion(cid_multi, ak, res_multi_2grp.lookup_scalar(k, None).unwrap());
     }
     assert_eq!(tab_by_id(&res_multi_2grp, "hazard-ratio").rows.len(), 6);
     let mr_tab = tab_by_id(&res_multi_2grp, "km-median-ratio");
@@ -1287,7 +1300,8 @@ fn regression_r23_5_cox_ext_dimension_guards_and_high_phi_quasi_profile_ci() {
 fn regression_r23_5_cox_profiles_per_row_oos_filtering_and_poisson_footnote() {
     // 6C. Strict Cox covariate profile validation: reject unknown, excluded, local-overlap, and wrong-role indices.
     let oracles = load_oracles();
-    let cox_sheet = make_cox_oracle_sheet(&oracles);
+    let surv_oracles = load_survival_oracles();
+    let cox_sheet = make_cox_oracle_sheet(&surv_oracles);
     let run_cox_with_profile = |formula: Option<ModelFormulaSpec>, prof: CovariateProfile| {
         run_kind(
             &cox_sheet,
@@ -1459,11 +1473,12 @@ fn regression_w1c_profile_ci_scale_formula_remap_median_ratio_and_aliased_oos() 
     assert_approx_eq(lt_lo * 1e-5, lb_lo, 1e-5, 1e-5, "SM-3 logistic profile CI lo scale-invariant");
     assert_approx_eq(lt_hi * 1e-5, lb_hi, 1e-5, 1e-5, "SM-3 logistic profile CI hi scale-invariant");
 
-    let ccase = oracles.case("r23_5_cox_and_km.cox_reduced_efron").unwrap();
-    let ctimes = ccase.input_f64_vec(&oracles.file, "time").unwrap();
-    let cstat = ccase.input_f64_vec(&oracles.file, "status").unwrap();
-    let cbio = ccase.input_f64_vec(&oracles.file, "biomarker").unwrap();
-    let cage = ccase.input_f64_vec(&oracles.file, "age").unwrap();
+    let surv_oracles = load_survival_oracles();
+    let ccase = surv_oracles.case("cox_formula_reduced_efron").unwrap();
+    let ctimes = ccase.input_f64_vec(&surv_oracles.file, "time").unwrap();
+    let cstat = ccase.input_f64_vec(&surv_oracles.file, "status").unwrap();
+    let cbio = ccase.input_f64_vec(&surv_oracles.file, "biomarker").unwrap();
+    let cage = ccase.input_f64_vec(&surv_oracles.file, "age").unwrap();
     let subs_base: Vec<CoxSubject> =
         (0..ctimes.len()).map(|i| CoxSubject { time: ctimes[i], event: cstat[i] == 1.0, x: vec![cbio[i], cage[i]] }).collect();
     let subs_shift: Vec<CoxSubject> =

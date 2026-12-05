@@ -13,10 +13,22 @@ use curvebook_doc::{
 use curvebook_math::SafeClamp;
 use curvebook_stats::multiplicity::{adjust_holm_sidak, adjust_sidak};
 use curvebook_stats::survival::{
-    CoxSubject, compare_survival_curves, cox_ph_regression, kaplan_meier_curve, log_rank_trend_test, two_cohort_hazard_ratio,
+    CoxSubject, compare_rmst_groups, compare_survival_curves, cox_ph_regression, kaplan_meier_curve, kaplan_meier_rmst_group, log_rank_trend_test,
+    two_cohort_hazard_ratio,
 };
 use curvebook_stats::{StatsError, run_analysis};
+use curvebook_testkit::oracle::CaseFile;
 use curvebook_testkit::{assert_approx_eq, assert_rel_close};
+
+fn load_survival_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/survival_and_cox.json", include_str!("../oracles/survival_and_cox.json"))
+        .expect("valid survival_and_cox oracle case file")
+}
+
+fn load_legacy_survival_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/survival_legacy_r452.json", include_str!("../oracles/survival_legacy_r452.json"))
+        .expect("valid survival_legacy_r452 oracle case file")
+}
 
 pub(crate) fn cox_kind(time: usize, status: usize, preds: Vec<usize>, refs: Vec<(usize, String)>, tie: CoxTieMethod) -> AnalysisKind {
     AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
@@ -297,15 +309,14 @@ fn audit_16_cox_concordance_separation_schoenfeld_time_and_complete_case() {
     ));
 
     // 4. Categorical complete-case filtering R oracle & finite curve overlays (R2-S02-14).
-    let t_cox = [4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 5.0, 7.0];
-    let e_cox = [1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0];
-    let g_cox: Vec<Cell> = ["A", "A", "A", "B", "B", "B", "A", "B", "A", "B", "C", "C"].into_iter().map(Cell::text).collect();
-    let x_cox: Vec<Cell> = [Some(1.2), Some(2.1), Some(0.8), Some(3.0), Some(2.5), Some(1.8), Some(0.9), Some(3.4), Some(1.1), Some(2.9), None, None]
-        .into_iter()
-        .map(|v| v.map_or_else(Cell::empty, Cell::number))
-        .collect();
-    let t_cells: Vec<Cell> = t_cox.into_iter().map(Cell::number).collect();
-    let e_cells: Vec<Cell> = e_cox.into_iter().map(Cell::number).collect();
+    let oracles = load_survival_oracles();
+    let cid_cc = "cox_complete_case_droplevels_efron";
+    let case_cc = oracles.case(cid_cc).unwrap();
+    let t_cells: Vec<Cell> = case_cc.input_f64_vec(&oracles.file, "time").unwrap().into_iter().map(Cell::number).collect();
+    let e_cells: Vec<Cell> = case_cc.input_f64_vec(&oracles.file, "event").unwrap().into_iter().map(Cell::number).collect();
+    let g_cox: Vec<Cell> = case_cc.input_str_vec(&oracles.file, "arm").unwrap().into_iter().map(|s| Cell::text(&s)).collect();
+    let x_cox: Vec<Cell> =
+        case_cc.input_opt_f64_vec(&oracles.file, "x").unwrap().into_iter().map(|v| v.map_or_else(Cell::empty, Cell::number)).collect();
     let sh_cc = mv_cells_sheet(
         "cox-cc",
         &[("Time", None, &t_cells), ("Event", None, &e_cells), ("Arm", Some(VariableRole::Categorical), &g_cox), ("X", None, &x_cox)],
@@ -313,13 +324,11 @@ fn audit_16_cox_concordance_separation_schoenfeld_time_and_complete_case() {
     let r_cc = run_kind(&sh_cc, cox_kind(0, 1, vec![2, 3], vec![(2, "A".into())], CoxTieMethod::Efron)).unwrap();
     let ph = tab_by_id(&r_cc, "cox-ph");
     assert_eq!(ph.row_labels, vec!["Arm[B vs A]", "X"]);
-    // oracle: R 4.6.1 survival::coxph(Surv(t, e) ~ droplevels(g) + x, ties = "efron") coefs and SEs
-    assert_close(cell_num(&ph.rows[0][0]), 1.105_599_189_738_33, 1e-7, "Cox coef Arm");
-    assert_close(cell_num(&ph.rows[0][1]), 1.922_725_378_395_87, 1e-7, "Cox SE Arm");
-    assert_close(cell_num(&ph.rows[1][0]), -1.319_374_615_050_9, 1e-7, "Cox coef X");
-    // oracle: R 4.6.1 survival::coxph(Surv(t, e) ~ droplevels(g) + x, ties = "efron") SE(X) and AIC
-    assert_close(cell_num(&ph.rows[1][1]), 1.186_728_572_958_91, 1e-7, "Cox SE X");
-    assert_close(scalar(&r_cc, "AIC"), 21.294_461_191_473_5, 1e-7, "Cox AIC");
+    oracles.assert_assertion(cid_cc, "beta_arm", cell_num(&ph.rows[0][0]));
+    oracles.assert_assertion(cid_cc, "se_arm", cell_num(&ph.rows[0][1]));
+    oracles.assert_assertion(cid_cc, "beta_x", cell_num(&ph.rows[1][0]));
+    oracles.assert_assertion(cid_cc, "se_x", cell_num(&ph.rows[1][1]));
+    oracles.assert_assertion(cid_cc, "aic", scalar(&r_cc, "AIC"));
     assert!(r_cc.fitted_curves.iter().all(|c| c.points.iter().all(|p| p.y.is_finite() && (0.0..=1.0).contains(&p.y))));
 }
 #[test]
@@ -346,14 +355,17 @@ fn audit_aud05_survival_cox_ties_multiscale_signed_zero_and_design_guards() {
     assert_close(r_sym.concordance.unwrap(), r_sw.concordance.unwrap(), 1e-12, "Harrell C-index swap symmetry");
 
     // AUD-05-29 (Cox 1972): Separation respects tie method (Breslow/Efron finite interior MLE; Exact monotone separation).
-    let tie_sub: Vec<_> = [(1.0, true, 2.0), (1.0, true, 1.0), (2.0, false, 1.0), (2.0, false, 0.0), (2.0, false, 0.0)]
-        .into_iter()
-        .map(|(time, event, x)| CoxSubject { time, event, x: vec![x] })
-        .collect();
-    for (tie, exp_b) in [(CoxTieMethod::Breslow, 1.289_9), (CoxTieMethod::Efron, 1.490_4)] {
+    let legacy = load_legacy_survival_oracles();
+    let cid_sep = "cox_tied_separation_breslow_efron";
+    let case_sep = legacy.case(cid_sep).unwrap();
+    let sep_t = case_sep.input_f64_vec(&legacy.file, "time").unwrap();
+    let sep_e: Vec<bool> = case_sep.input_value(&legacy.file, "event").unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect();
+    let sep_x = case_sep.input_f64_vec(&legacy.file, "x").unwrap();
+    let tie_sub: Vec<_> = (0..sep_t.len()).map(|i| CoxSubject { time: sep_t[i], event: sep_e[i], x: vec![sep_x[i]] }).collect();
+    for (tie, key) in [(CoxTieMethod::Breslow, "breslow_beta"), (CoxTieMethod::Efron, "efron_beta")] {
         let r = cox_ph_regression(&tie_sub, &["X".into()], tie, conf).unwrap();
         assert!(r.converged && r.covariates[0].se.is_finite() && r.covariates[0].se > 0.0);
-        assert_close(r.covariates[0].beta, exp_b, 5e-3, "tied Cox beta");
+        legacy.assert_assertion(cid_sep, key, r.covariates[0].beta);
     }
     assert!(!cox_ph_regression(&tie_sub, &["X".into()], CoxTieMethod::Exact, conf).unwrap().converged);
 
@@ -621,31 +633,31 @@ fn surv_conf(percent: f64) -> ConfidenceLevel {
 }
 #[test]
 fn r35_surv_oe_hr_genuine_mh_and_peto_oracles() {
-    // D1 Provenance: R 4.5.2 (survival 3.8.3 survdiff) + closed-form Berry, Kitchin & Mock (1991)
-    // and Greenland & Robins (1985) variance evaluation, 2026-11-16.
-    // Dataset A (within-arm ties only, 95% CI):
-    let a = surv_obs(&[2.0, 4.0, 6.0, 6.0, 8.0, 12.0, 15.0], &[true, true, true, false, true, true, false]);
-    let b = surv_obs(&[3.0, 7.0, 9.0, 11.0, 14.0, 18.0, 22.0], &[true, false, true, true, false, true, false]);
+    let oracles = load_survival_oracles();
+    let cid_a = "two_cohort_hr_within_arm_ties_ci95";
+    let case_a = oracles.case(cid_a).unwrap();
+    let a = surv_obs(
+        &case_a.input_f64_vec(&oracles.file, "time_a").unwrap(),
+        &case_a.input_value(&oracles.file, "event_a").unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect::<Vec<_>>(),
+    );
+    let b = surv_obs(
+        &case_a.input_f64_vec(&oracles.file, "time_b").unwrap(),
+        &case_a.input_value(&oracles.file, "event_b").unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect::<Vec<_>>(),
+    );
 
-    let hr_a = two_cohort_hazard_ratio(&a, &b, surv_conf(95.0)).unwrap();
-    // oracle: R 4.6.1 survival::survdiff observed/expected HR (Dataset A, 95% CI)
-    assert_approx_eq(hr_a.log_rank_hr, 2.148_656_482_559_67, 1e-11, 1e-11, "A OE HR");
+    let hr_a = two_cohort_hazard_ratio(&a, &b, surv_conf(case_a.setting_f64(&oracles.file, "confidence_percent").unwrap())).unwrap();
+    oracles.assert_assertion(cid_a, "log_rank_hr", hr_a.log_rank_hr);
     let lr_ci = hr_a.log_rank_ci.expect("A OE CI must be Some");
-    // oracle: Berry, Kitchin & Mock (1991) log-rank OE 95% CI sqrt(1/Ea + 1/Eb) (verified in R 4.6.1)
-    assert_approx_eq(lr_ci.0, 0.554_315_675_588_536, 1e-11, 1e-11, "A OE CI lo (sqrt(1/Ea+1/Eb))");
-    assert_approx_eq(lr_ci.1, 8.328_692_265_727_42, 1e-11, 1e-11, "A OE CI hi (sqrt(1/Ea+1/Eb))");
-    // oracle: Mantel-Haenszel stratified event-time rate ratio (Dataset A; verified in R 4.6.1)
-    assert_approx_eq(hr_a.mantel_haenszel_hr, 2.563_844_375_963_02, 1e-11, 1e-11, "A genuine MH HR");
+    oracles.assert_assertion(cid_a, "log_rank_ci_lo", lr_ci.0);
+    oracles.assert_assertion(cid_a, "log_rank_ci_hi", lr_ci.1);
+    oracles.assert_assertion(cid_a, "mantel_haenszel_hr", hr_a.mantel_haenszel_hr);
     let mh_ci = hr_a.mantel_haenszel_ci.expect("A MH GR CI must be Some");
-    // oracle: Greenland & Robins (1985) Mantel-Haenszel rate-ratio 95% CI (verified in R 4.6.1)
-    assert_approx_eq(mh_ci.0, 0.538_626_076_139_008, 1e-11, 1e-11, "A MH GR CI lo");
-    assert_approx_eq(mh_ci.1, 12.203_824_276_901_1, 1e-11, 1e-11, "A MH GR CI hi");
-    // oracle: Peto one-step HR exp((Oa - Ea) / V) from R 4.6.1 survival::survdiff (Dataset A)
-    assert_approx_eq(hr_a.peto_one_step_hr, 2.436_952_630_793_2, 1e-11, 1e-11, "A Peto HR");
+    oracles.assert_assertion(cid_a, "mantel_haenszel_ci_lo", mh_ci.0);
+    oracles.assert_assertion(cid_a, "mantel_haenszel_ci_hi", mh_ci.1);
+    oracles.assert_assertion(cid_a, "peto_one_step_hr", hr_a.peto_one_step_hr);
     let peto_ci = hr_a.peto_one_step_ci.expect("A Peto CI must be Some");
-    // oracle: Peto one-step HR 95% CI exp((Oa - Ea) / V +/- z / sqrt(V)) (verified in R 4.6.1)
-    assert_approx_eq(peto_ci.0, 0.587_292_184_703_270, 1e-11, 1e-11, "A Peto CI lo");
-    assert_approx_eq(peto_ci.1, 10.112_067_348_095_993, 1e-11, 1e-11, "A Peto CI hi");
+    oracles.assert_assertion(cid_a, "peto_one_step_ci_lo", peto_ci.0);
+    oracles.assert_assertion(cid_a, "peto_one_step_ci_hi", peto_ci.1);
 
     // Reciprocal symmetry when cohorts are swapped: HR(B, A) == 1 / HR(A, B) and bounds invert.
     let hr_a_rev = two_cohort_hazard_ratio(&b, &a, surv_conf(95.0)).unwrap();
@@ -657,27 +669,29 @@ fn r35_surv_oe_hr_genuine_mh_and_peto_oracles() {
     assert_approx_eq(mh_ci_rev.1, 1.0 / mh_ci.0, 1e-12, 1e-12, "MH CI upper reciprocal");
 
     // Dataset B (cross-group event ties + censor ties, 90% CI):
-    let b_a = surv_obs(&[2.0, 4.0, 4.0, 7.0, 10.0, 14.0], &[true, true, false, true, true, false]);
-    let b_b = surv_obs(&[4.0, 6.0, 8.0, 10.0, 12.0, 16.0], &[true, true, false, true, false, true]);
-    let hr_b = two_cohort_hazard_ratio(&b_a, &b_b, surv_conf(90.0)).unwrap();
-    // oracle: R 4.6.1 survival::survdiff observed/expected HR (Dataset B, 90% CI)
-    assert_approx_eq(hr_b.log_rank_hr, 1.655_458_562_345_08, 1e-11, 1e-11, "B OE HR (90%)");
+    let cid_b = "two_cohort_hr_cross_arm_ties_ci90";
+    let case_b = oracles.case(cid_b).unwrap();
+    let b_a = surv_obs(
+        &case_b.input_f64_vec(&oracles.file, "time_a").unwrap(),
+        &case_b.input_value(&oracles.file, "event_a").unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect::<Vec<_>>(),
+    );
+    let b_b = surv_obs(
+        &case_b.input_f64_vec(&oracles.file, "time_b").unwrap(),
+        &case_b.input_value(&oracles.file, "event_b").unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect::<Vec<_>>(),
+    );
+    let hr_b = two_cohort_hazard_ratio(&b_a, &b_b, surv_conf(case_b.setting_f64(&oracles.file, "confidence_percent").unwrap())).unwrap();
+    oracles.assert_assertion(cid_b, "log_rank_hr", hr_b.log_rank_hr);
     let b_lr_ci = hr_b.log_rank_ci.unwrap();
-    // oracle: Berry, Kitchin & Mock (1991) log-rank OE 90% CI sqrt(1/Ea + 1/Eb) (verified in R 4.6.1)
-    assert_approx_eq(b_lr_ci.0, 0.498_502_407_925_136, 1e-11, 1e-11, "B OE CI lo (90%)");
-    assert_approx_eq(b_lr_ci.1, 5.497_552_284_748_864, 1e-11, 1e-11, "B OE CI hi (90%)");
-    // oracle: Mantel-Haenszel stratified event-time rate ratio (Dataset B; verified in R 4.6.1)
-    assert_approx_eq(hr_b.mantel_haenszel_hr, 1.803_010_298_389_226, 1e-11, 1e-11, "B genuine MH HR (90%)");
+    oracles.assert_assertion(cid_b, "log_rank_ci_lo", b_lr_ci.0);
+    oracles.assert_assertion(cid_b, "log_rank_ci_hi", b_lr_ci.1);
+    oracles.assert_assertion(cid_b, "mantel_haenszel_hr", hr_b.mantel_haenszel_hr);
     let b_mh_ci = hr_b.mantel_haenszel_ci.unwrap();
-    // oracle: Greenland & Robins (1985) Mantel-Haenszel rate-ratio 90% CI (verified in R 4.6.1)
-    assert_approx_eq(b_mh_ci.0, 0.490_906_523_477_688, 1e-11, 1e-11, "B MH GR CI lo (90%)");
-    assert_approx_eq(b_mh_ci.1, 6.622_128_614_360_038, 1e-11, 1e-11, "B MH GR CI hi (90%)");
-    // oracle: Peto one-step HR exp((Oa - Ea) / V) from R 4.6.1 survival::survdiff (Dataset B)
-    assert_approx_eq(hr_b.peto_one_step_hr, 1.902_149_719_257_808, 1e-11, 1e-11, "B Peto HR (90%)");
+    oracles.assert_assertion(cid_b, "mantel_haenszel_ci_lo", b_mh_ci.0);
+    oracles.assert_assertion(cid_b, "mantel_haenszel_ci_hi", b_mh_ci.1);
+    oracles.assert_assertion(cid_b, "peto_one_step_hr", hr_b.peto_one_step_hr);
     let b_peto_ci = hr_b.peto_one_step_ci.unwrap();
-    // oracle: Peto one-step HR 90% CI exp((Oa - Ea) / V +/- z / sqrt(V)) (verified in R 4.6.1)
-    assert_approx_eq(b_peto_ci.0, 0.504_395_986_141_404, 1e-11, 1e-11, "B Peto CI lo (90%)");
-    assert_approx_eq(b_peto_ci.1, 7.173_279_831_489_833, 1e-11, 1e-11, "B Peto CI hi (90%)");
+    oracles.assert_assertion(cid_b, "peto_one_step_ci_lo", b_peto_ci.0);
+    oracles.assert_assertion(cid_b, "peto_one_step_ci_hi", b_peto_ci.1);
 
     // Non-estimable O/E HR when O_B == 0 must NOT silently switch to Peto's estimator:
     let early_events = surv_obs(&[1.0, 2.0, 3.0, 4.0], &[true, true, true, true]);
@@ -770,35 +784,43 @@ fn r35_surv_oe_hr_genuine_mh_and_peto_oracles() {
 }
 #[test]
 fn r35_surv_brookmeyer_crowley_confidence_and_s_zero_oracles() {
-    // D1 Provenance: R 4.5.2 survival 3.8.3 (survfit conf.type="plain"/"log-log", quantile.survfit).
-    // Dataset 1:
-    let c1 = surv_obs(&[2.0, 4.0, 6.0, 6.0, 8.0, 12.0, 15.0], &[true, true, true, false, true, true, false]);
+    let legacy = load_legacy_survival_oracles();
+    let cid_c1 = "brookmeyer_crowley_confidence_levels";
+    let case_c1 = legacy.case(cid_c1).unwrap();
+    let c1 = surv_obs(
+        &case_c1.input_f64_vec(&legacy.file, "time").unwrap(),
+        &case_c1.input_value(&legacy.file, "event").unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect::<Vec<_>>(),
+    );
     let km_p90 = kaplan_meier_curve("C1", &c1, false, surv_conf(90.0)).unwrap();
     let km_p95 = kaplan_meier_curve("C1", &c1, false, surv_conf(95.0)).unwrap();
-    assert_eq!(km_p90.median_ci, (Some(4.0), Some(12.0)));
-    assert_eq!(km_p95.median_ci, (Some(4.0), None));
+    legacy.assert_assertion(cid_c1, "plain_90_ci", vec![km_p90.median_ci.0, km_p90.median_ci.1]);
+    legacy.assert_assertion(cid_c1, "plain_95_ci", vec![km_p95.median_ci.0, km_p95.median_ci.1]);
 
     // Log-log CIs must also respond to confidence level (80% -> (4, 12) vs 90% -> (2, None)):
     let km_ll80 = kaplan_meier_curve("C1", &c1, true, surv_conf(80.0)).unwrap();
     let km_ll90 = kaplan_meier_curve("C1", &c1, true, surv_conf(90.0)).unwrap();
-    assert_eq!(km_ll80.median_ci, (Some(4.0), Some(12.0)));
-    assert_eq!(km_ll90.median_ci, (Some(2.0), None));
+    legacy.assert_assertion(cid_c1, "loglog_80_ci", vec![km_ll80.median_ci.0, km_ll80.median_ci.1]);
+    legacy.assert_assertion(cid_c1, "loglog_90_ci", vec![km_ll90.median_ci.0, km_ll90.median_ci.1]);
 
     // All-uncensored n=4 & n=6 edge cases where final step reaches S = 0.0 (indeterminate Greenwood SE):
-    let all4 = surv_obs(&[2.0, 4.0, 6.0, 8.0], &[true, true, true, true]);
+    let cid_sz = "brookmeyer_crowley_s_zero_edge_cases";
+    let case_sz = legacy.case(cid_sz).unwrap();
+    let bool_vec =
+        |k: &str| case_sz.input_value(&legacy.file, k).unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect::<Vec<_>>();
+    let all4 = surv_obs(&case_sz.input_f64_vec(&legacy.file, "all4_time").unwrap(), &bool_vec("all4_event"));
     let km_all4 = kaplan_meier_curve("All4", &all4, false, surv_conf(95.0)).unwrap();
-    assert_eq!(km_all4.median_ci, (Some(2.0), None));
+    legacy.assert_assertion(cid_sz, "all4_plain_95_ci", vec![km_all4.median_ci.0, km_all4.median_ci.1]);
 
-    let all6 = surv_obs(&[2.0, 4.0, 6.0, 8.0, 10.0, 12.0], &[true, true, true, true, true, true]);
+    let all6 = surv_obs(&case_sz.input_f64_vec(&legacy.file, "all6_time").unwrap(), &bool_vec("all6_event"));
     let km_all6_plain = kaplan_meier_curve("All6", &all6, false, surv_conf(95.0)).unwrap();
     let km_all6_ll = kaplan_meier_curve("All6", &all6, true, surv_conf(95.0)).unwrap();
-    assert_eq!(km_all6_plain.median_ci, (Some(4.0), Some(10.0)));
-    assert_eq!(km_all6_ll.median_ci, (Some(2.0), None));
+    legacy.assert_assertion(cid_sz, "all6_plain_95_ci", vec![km_all6_plain.median_ci.0, km_all6_plain.median_ci.1]);
+    legacy.assert_assertion(cid_sz, "all6_loglog_95_ci", vec![km_all6_ll.median_ci.0, km_all6_ll.median_ci.1]);
 
     // Single late event at end (S drops straight from 1.0 to 0.0): no finite-variance steps -> (None, None).
-    let last_only = surv_obs(&[2.0, 4.0, 6.0, 8.0], &[false, false, false, true]);
+    let last_only = surv_obs(&case_sz.input_f64_vec(&legacy.file, "last_only_time").unwrap(), &bool_vec("last_only_event"));
     let km_last = kaplan_meier_curve("LastOnly", &last_only, false, surv_conf(95.0)).unwrap();
-    assert_eq!(km_last.median_ci, (None, None));
+    legacy.assert_assertion(cid_sz, "last_only_plain_95_ci", vec![km_last.median_ci.0, km_last.median_ci.1]);
 }
 #[test]
 fn wf39_cox_categorical_reference_levels_aic_covariance_and_breslow_overlays() {
@@ -1021,12 +1043,15 @@ fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
     use curvebook_stats::survival::{SchoenfeldTimeTransform, cox_ph_regression_with_schoenfeld_transform};
 
     let conf = ConfidenceLevel::DEFAULT_95;
+    let oracles = load_survival_oracles();
 
     // 1. Two-covariate untied cohort cross-validated against R `survival::cox.zph` (>= 3.0) for `km` (default) and `rank`.
-    let t = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 15.0];
-    let e = [true, true, true, false, true, true, true, false, true, true, true, false];
-    let x1 = [2.1, -1.3, 0.5, 1.2, -0.7, 1.8, -0.2, 0.9, -1.5, 0.3, -2.0, 1.1];
-    let x2 = [0.4, 1.2, -0.8, 0.3, 1.5, -1.1, 0.7, -0.4, 1.9, -0.6, 0.2, -1.3];
+    let cid_u = "schoenfeld_ph_untied_efron";
+    let case_u = oracles.case(cid_u).unwrap();
+    let t = case_u.input_f64_vec(&oracles.file, "time").unwrap();
+    let e: Vec<bool> = case_u.input_value(&oracles.file, "event").unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect();
+    let x1 = case_u.input_f64_vec(&oracles.file, "x1").unwrap();
+    let x2 = case_u.input_f64_vec(&oracles.file, "x2").unwrap();
     let subjects: Vec<CoxSubject> = (0..t.len()).map(|i| CoxSubject { time: t[i], event: e[i], x: vec![x1[i], x2[i]] }).collect();
     let names = vec![String::from("x1"), String::from("x2")];
 
@@ -1034,40 +1059,35 @@ fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
     let fit_km_explicit =
         cox_ph_regression_with_schoenfeld_transform(&subjects, &names, CoxTieMethod::Efron, conf, SchoenfeldTimeTransform::Km).unwrap();
     assert_approx_eq(fit_km_default.global_schoenfeld_chi2, fit_km_explicit.global_schoenfeld_chi2, 1e-14, 1e-14, "KM default matches explicit");
-    // oracle: R survival::cox.zph (>= 3.0, transform="km")
-    assert_approx_eq(fit_km_default.covariates[0].schoenfeld_p, 0.233_293_4, 1e-5, 1e-5, "untied KM x1 p");
-    assert_approx_eq(fit_km_default.covariates[1].schoenfeld_p, 0.230_587_5, 1e-5, 1e-5, "untied KM x2 p");
-    // oracle: R survival::cox.zph (>= 3.0, transform="km")
-    assert_approx_eq(fit_km_default.global_schoenfeld_chi2, 1.554_501, 1e-5, 1e-5, "untied KM global chi2");
-    assert_approx_eq(fit_km_default.global_schoenfeld_p, 0.459_668_2, 1e-5, 1e-5, "untied KM global p");
+    oracles.assert_assertion(cid_u, "km.x1_p", fit_km_default.covariates[0].schoenfeld_p);
+    oracles.assert_assertion(cid_u, "km.x2_p", fit_km_default.covariates[1].schoenfeld_p);
+    oracles.assert_assertion(cid_u, "km.global_chi2", fit_km_default.global_schoenfeld_chi2);
+    oracles.assert_assertion(cid_u, "km.global_p", fit_km_default.global_schoenfeld_p);
 
     let fit_rank = cox_ph_regression_with_schoenfeld_transform(&subjects, &names, CoxTieMethod::Efron, conf, SchoenfeldTimeTransform::Rank).unwrap();
-    // oracle: R survival::cox.zph (>= 3.0, transform="rank")
-    assert_approx_eq(fit_rank.covariates[0].schoenfeld_p, 0.259_994_3, 1e-5, 1e-5, "untied Rank x1 p");
-    assert_approx_eq(fit_rank.covariates[1].schoenfeld_p, 0.232_861_2, 1e-5, 1e-5, "untied Rank x2 p");
-    // oracle: R survival::cox.zph (>= 3.0, transform="rank")
-    assert_approx_eq(fit_rank.global_schoenfeld_chi2, 1.488_584, 1e-5, 1e-5, "untied Rank global chi2");
-    assert_approx_eq(fit_rank.global_schoenfeld_p, 0.475_070_6, 1e-5, 1e-5, "untied Rank global p");
+    oracles.assert_assertion(cid_u, "rank.x1_p", fit_rank.covariates[0].schoenfeld_p);
+    oracles.assert_assertion(cid_u, "rank.x2_p", fit_rank.covariates[1].schoenfeld_p);
+    oracles.assert_assertion(cid_u, "rank.global_chi2", fit_rank.global_schoenfeld_chi2);
+    oracles.assert_assertion(cid_u, "rank.global_p", fit_rank.global_schoenfeld_p);
 
     // 2. Tied failure times across Breslow, Efron, and Exact tie handlers (`km` and `rank`).
-    let t_tie = [2.0, 2.0, 4.0, 6.0, 6.0, 6.0, 8.0, 10.0, 12.0, 14.0];
-    let e_tie = [true, true, true, true, true, false, true, true, false, true];
-    let x_tie = [0.5, 1.2, -0.4, 0.8, -0.9, 1.1, 0.3, -1.2, 0.7, -0.1];
+    let cid_t = "schoenfeld_ph_tied_breslow_and_efron";
+    let case_t = oracles.case(cid_t).unwrap();
+    let t_tie = case_t.input_f64_vec(&oracles.file, "time").unwrap();
+    let e_tie: Vec<bool> = case_t.input_value(&oracles.file, "event").unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect();
+    let x_tie = case_t.input_f64_vec(&oracles.file, "x").unwrap();
     let sub_tie: Vec<CoxSubject> = (0..t_tie.len()).map(|i| CoxSubject { time: t_tie[i], event: e_tie[i], x: vec![x_tie[i]] }).collect();
     let single_name = vec![String::from("x")];
 
-    for (tie, exp_km_chi2, exp_km_p, exp_rk_chi2, exp_rk_p) in [
-        (CoxTieMethod::Breslow, 1.811_861, 0.178_285_1, 1.524_353, 0.216_962_0),
-        (CoxTieMethod::Efron, 1.940_897, 0.163_571_1, 1.644_775, 0.199_671_5),
-    ] {
+    for (tie, prefix) in [(CoxTieMethod::Breslow, "breslow"), (CoxTieMethod::Efron, "efron")] {
         let km = cox_ph_regression(&sub_tie, &single_name, tie, conf).unwrap();
-        assert_approx_eq(km.global_schoenfeld_chi2, exp_km_chi2, 1e-5, 1e-5, &format!("{tie:?} KM global chi2"));
-        assert_approx_eq(km.global_schoenfeld_p, exp_km_p, 1e-5, 1e-5, &format!("{tie:?} KM global p"));
-        assert_approx_eq(km.covariates[0].schoenfeld_p, exp_km_p, 1e-5, 1e-5, &format!("{tie:?} KM x p"));
+        oracles.assert_assertion(cid_t, &format!("{prefix}.km_global_chi2"), km.global_schoenfeld_chi2);
+        oracles.assert_assertion(cid_t, &format!("{prefix}.km_global_p"), km.global_schoenfeld_p);
+        oracles.assert_assertion(cid_t, &format!("{prefix}.km_global_p"), km.covariates[0].schoenfeld_p);
 
         let rk = cox_ph_regression_with_schoenfeld_transform(&sub_tie, &single_name, tie, conf, SchoenfeldTimeTransform::Rank).unwrap();
-        assert_approx_eq(rk.global_schoenfeld_chi2, exp_rk_chi2, 1e-5, 1e-5, &format!("{tie:?} Rank global chi2"));
-        assert_approx_eq(rk.global_schoenfeld_p, exp_rk_p, 1e-5, 1e-5, &format!("{tie:?} Rank global p"));
+        oracles.assert_assertion(cid_t, &format!("{prefix}.rank_global_chi2"), rk.global_schoenfeld_chi2);
+        oracles.assert_assertion(cid_t, &format!("{prefix}.rank_global_p"), rk.global_schoenfeld_p);
     }
 
     // Exact conditional tie handler uses conditional moments `mu_d / d` and `cov_d`
@@ -1093,4 +1113,42 @@ fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
     ];
     let deg = cox_ph_regression(&one_t, &single_name, CoxTieMethod::Efron, conf).unwrap();
     assert!(deg.global_schoenfeld_p.is_nan() && deg.covariates[0].schoenfeld_p.is_nan());
+}
+
+#[test]
+fn oracle_rmst_group_and_comparison_match_r_survfit_rmean() {
+    let oracles = load_survival_oracles();
+    for cid in ["rmst_two_cohort_tau12_ci95", "rmst_two_cohort_tau10_ci90"] {
+        let case = oracles.case(cid).unwrap();
+        let ev_a: Vec<bool> = case.input_value(&oracles.file, "event_a").unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect();
+        let ev_b: Vec<bool> = case.input_value(&oracles.file, "event_b").unwrap().as_array().unwrap().iter().map(|v| v.as_bool().unwrap()).collect();
+        let obs_a = surv_obs(&case.input_f64_vec(&oracles.file, "time_a").unwrap(), &ev_a);
+        let obs_b = surv_obs(&case.input_f64_vec(&oracles.file, "time_b").unwrap(), &ev_b);
+        let tau = case.setting_f64(&oracles.file, "tau").unwrap();
+        let conf = surv_conf(case.setting_f64(&oracles.file, "confidence_percent").unwrap());
+
+        let km_a = kaplan_meier_curve("Arm A", &obs_a, true, conf).unwrap();
+        let km_b = kaplan_meier_curve("Arm B", &obs_b, true, conf).unwrap();
+        let ra = kaplan_meier_rmst_group(&km_a, tau, conf).unwrap();
+        let rb = kaplan_meier_rmst_group(&km_b, tau, conf).unwrap();
+        let cmp = compare_rmst_groups(&ra, &rb, conf).unwrap();
+
+        oracles.assert_assertion(cid, "rmst_a", ra.rmst);
+        oracles.assert_assertion(cid, "se_a", ra.se);
+        oracles.assert_assertion(cid, "ci_a_lo", ra.ci.0);
+        oracles.assert_assertion(cid, "ci_a_hi", ra.ci.1);
+        oracles.assert_assertion(cid, "rmst_b", rb.rmst);
+        oracles.assert_assertion(cid, "se_b", rb.se);
+        oracles.assert_assertion(cid, "ci_b_lo", rb.ci.0);
+        oracles.assert_assertion(cid, "ci_b_hi", rb.ci.1);
+        oracles.assert_assertion(cid, "diff", cmp.diff);
+        oracles.assert_assertion(cid, "diff_se", cmp.diff_se);
+        oracles.assert_assertion(cid, "diff_ci_lo", cmp.diff_ci.0);
+        oracles.assert_assertion(cid, "diff_ci_hi", cmp.diff_ci.1);
+        oracles.assert_assertion(cid, "diff_p", cmp.diff_p_value);
+        oracles.assert_assertion(cid, "ratio", cmp.ratio.unwrap());
+        oracles.assert_assertion(cid, "ratio_ci_lo", cmp.ratio_ci.unwrap().0);
+        oracles.assert_assertion(cid, "ratio_ci_hi", cmp.ratio_ci.unwrap().1);
+        oracles.assert_assertion(cid, "ratio_p", cmp.ratio_p_value.unwrap());
+    }
 }

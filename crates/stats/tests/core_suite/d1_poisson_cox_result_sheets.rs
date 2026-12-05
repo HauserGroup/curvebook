@@ -24,6 +24,7 @@ use curvebook_doc::{
 };
 use curvebook_stats::run_analysis;
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::CaseFile;
 
 // Poisson IRLS terminates once log-likelihood change < 1e-9 and step < 1e-7
 // (`crates/stats/src/regression.rs`), while R uses deviance epsilon = 1e-14.
@@ -31,13 +32,6 @@ use curvebook_testkit::assert_approx_eq;
 // rate ratios, Wald CIs, residual deviance, and row residuals stay within 1e-9.
 const POISSON_ABS_TOL: f64 = 1e-9;
 const POISSON_REL_TOL: f64 = 1e-9;
-// Cox PH Newton-Raphson terminates once partial log-likelihood change < 1e-10 and
-// linear-predictor step < 1e-8 (`crates/stats/src/survival.rs`), matching R's `coxph`
-// (default eps = 1e-9) and `survfit` at retained design-column means within 1e-10.
-const COX_ABS_TOL: f64 = 1e-10;
-const COX_REL_TOL: f64 = 1e-10;
-const COX_BASELINE_ABS_TOL: f64 = 1e-10;
-const COX_BASELINE_REL_TOL: f64 = 1e-10;
 
 fn tab_by_id<'a>(sheet: &'a ResultSheet, id: &str) -> Option<&'a ResultTab> {
     sheet.tabs.iter().find(|t| t.id == id)
@@ -316,33 +310,14 @@ fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
 
 #[test]
 fn cox_ph_result_sheets_match_r_across_tie_methods_and_efron_baseline() {
-    let times = [15.0, 5.0, 22.0, 7.0, 10.0, 3.0, 10.0, 11.0, 5.0, 28.0, 12.0, 14.0, 10.0, 24.0, 15.0, 30.0, 8.0, 17.0, 26.0];
-    let statuses = [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0];
-    let regimens = [
-        "Control", "ArmA", "ArmB", "Control", "ArmB", "Control", "ArmA", "ArmA", "ArmB", "ArmB", "ArmB", "Control", "Control", "Control", "ArmA",
-        "Control", "ArmA", "Control", "ArmA",
-    ];
-    let biomarkers = [
-        Some(3.6),
-        Some(2.8),
-        Some(1.9),
-        Some(2.2),
-        Some(4.4),
-        Some(4.1),
-        Some(3.3),
-        None,
-        Some(3.9),
-        Some(1.4),
-        Some(3.1),
-        Some(1.8),
-        Some(2.9),
-        Some(2.5),
-        Some(2.7),
-        Some(1.6),
-        Some(3.5),
-        Some(2.1),
-        Some(2.0),
-    ];
+    let oracles = CaseFile::from_json_str("crates/stats/tests/oracles/survival_and_cox.json", include_str!("../oracles/survival_and_cox.json"))
+        .expect("valid survival_and_cox oracle case file");
+    let cid = "cox_result_sheet_ties_and_efron_baseline";
+    let case = oracles.case(cid).unwrap();
+    let times = case.input_f64_vec(&oracles.file, "time").unwrap();
+    let statuses = case.input_f64_vec(&oracles.file, "status").unwrap();
+    let regimens = case.input_str_vec(&oracles.file, "regimen").unwrap();
+    let biomarkers = case.input_opt_f64_vec(&oracles.file, "biomarker").unwrap();
 
     let n = times.len();
     let mut mv = MultipleVariablesTable::new(4, n).unwrap();
@@ -355,7 +330,7 @@ fn cox_ph_result_sheets_match_r_across_tie_methods_and_efron_baseline() {
     for r in 0..n {
         mv.variables[0].cells[r] = Cell::number(times[r]);
         mv.variables[1].cells[r] = Cell::number(statuses[r]);
-        mv.variables[2].cells[r] = Cell::text(regimens[r]);
+        mv.variables[2].cells[r] = Cell::text(regimens[r].as_str());
         mv.variables[3].cells[r] = biomarkers[r].map_or_else(Cell::empty, Cell::number);
     }
     assert_eq!(mv.variables[2].ordered_levels().first().map(|s| s.level.as_str()), Some("Control"), "ArmA must be a non-default reference level");
@@ -367,129 +342,12 @@ fn cox_ph_result_sheets_match_r_across_tie_methods_and_efron_baseline() {
     let mean_ctrl = retained_indices.iter().filter(|&&r| regimens[r] == "Control").count() as f64 / retained_n;
     let mean_arm_b = retained_indices.iter().filter(|&&r| regimens[r] == "ArmB").count() as f64 / retained_n;
     let mean_bio = retained_indices.iter().filter_map(|&r| biomarkers[r]).sum::<f64>() / retained_n;
-    // oracle: analytical retained complete-case design means (8/18, 5/18, 49.8/18; verified in R 4.6.1)
-    assert_approx_eq(mean_ctrl, 0.444_444_444_444_444_4, 1e-15, 0.0, "retained mean Control dummy");
-    assert_approx_eq(mean_arm_b, 0.277_777_777_777_777_8, 1e-15, 0.0, "retained mean ArmB dummy");
-    assert_approx_eq(mean_bio, 2.766_666_666_666_667, 1e-15, 0.0, "retained mean Biomarker");
+    oracles.assert_assertion(cid, "design_means", vec![mean_ctrl, mean_arm_b, mean_bio]);
 
     let sheet = DataSheet::new(SheetId::new("cox-oracle-data"), "Cox oracle data", TableArchetype::MultipleVariables(mv)).unwrap();
 
-    let expected_cases = [
-        (
-            CoxTieMethod::Efron,
-            14.505_499_947_552_174,
-            0.002_291_923_640_368_326_5,
-            [
-                (
-                    "Regimen[Control vs ArmA]",
-                    -0.497_164_735_815_274_4,
-                    0.787_498_902_340_960_9,
-                    -0.631_321_179_416_728_3,
-                    0.527_830_541_411_133_7,
-                    0.608_252_774_540_668_1,
-                    0.129_946_269_920_166_97,
-                    2.847_110_871_006_257_6,
-                ),
-                (
-                    "Regimen[ArmB vs ArmA]",
-                    -0.166_291_546_117_151_6,
-                    0.814_105_468_506_362,
-                    -0.204_262_902_719_774_68,
-                    0.838_148_058_113_851_3,
-                    0.846_799_317_144_375_7,
-                    0.171_716_753_083_520_22,
-                    4.175_883_078_614_992_5,
-                ),
-                (
-                    "Biomarker",
-                    1.586_711_720_680_589_4,
-                    0.489_403_233_103_871_35,
-                    3.242_135_755_044_806_4,
-                    0.001_186_374_948_244_553_2,
-                    4.887_650_514_684_068,
-                    1.872_920_561_044_802_8,
-                    12.755_013_773_977_126,
-                ),
-            ],
-        ),
-        (
-            CoxTieMethod::Breslow,
-            13.302_397_787_014_883,
-            0.004_026_263_641_592_193,
-            [
-                (
-                    "Regimen[Control vs ArmA]",
-                    -0.469_597_602_741_750_2,
-                    0.784_533_028_496_279_3,
-                    -0.598_569_576_658_654_7,
-                    0.549_459_948_880_378_9,
-                    0.625_253_818_089_939_7,
-                    0.134_357_102_015_234_2,
-                    2.909_725_881_045_872,
-                ),
-                (
-                    "Regimen[ArmB vs ArmA]",
-                    -0.165_238_733_387_394_9,
-                    0.817_047_607_691_310_5,
-                    -0.202_238_806_933_541_5,
-                    0.839_730_036_337_582_4,
-                    0.847_691_307_712_135_6,
-                    0.170_909_240_939_914_3,
-                    4.204_456_992_605_44,
-                ),
-                (
-                    "Biomarker",
-                    1.499_268_353_373_223_6,
-                    0.483_856_293_211_412_1,
-                    3.098_581_902_123_046,
-                    0.001_944_492_157_225_825_4,
-                    4.478_411_256_894_286,
-                    1.734_861_260_350_881_5,
-                    11.560_675_106_562_14,
-                ),
-            ],
-        ),
-        (
-            CoxTieMethod::Exact,
-            14.904_698_929_139_194,
-            0.001_899_928_165_906_084_8,
-            [
-                (
-                    "Regimen[Control vs ArmA]",
-                    -0.468_062_038_840_436_84,
-                    0.817_440_249_486_102,
-                    -0.572_594_803_271_177_5,
-                    0.566_919_079_164_947_8,
-                    0.626_214_672_820_271_7,
-                    0.126_158_593_195_251_5,
-                    3.108_348_044_500_546_7,
-                ),
-                (
-                    "Regimen[ArmB vs ArmA]",
-                    -0.071_578_722_374_342_53,
-                    0.845_216_193_623_312_7,
-                    -0.084_686_880_012_905_9,
-                    0.932_510_326_727_111_5,
-                    0.930_922_990_242_100_6,
-                    0.177_608_778_522_832_74,
-                    4.879_362_500_935_644,
-                ),
-                (
-                    "Biomarker",
-                    1.775_766_486_858_686_4,
-                    0.573_054_165_754_912_1,
-                    3.098_775_984_848_453_3,
-                    0.001_943_218_888_299_500_8,
-                    5.904_805_357_929_266,
-                    1.920_529_560_533_902_6,
-                    18.154_745_978_154_75,
-                ),
-            ],
-        ),
-    ];
-
     let mut efron_result = None;
-    for (tie_method, lr_chi2, lr_p, rows) in expected_cases {
+    for (tie_method, prefix) in [(CoxTieMethod::Efron, "efron"), (CoxTieMethod::Breslow, "breslow"), (CoxTieMethod::Exact, "exact")] {
         let spec = AnalysisSpec::new(
             SheetId::new(format!("cox-oracle-{tie_method:?}")),
             SheetId::new("cox-oracle-data"),
@@ -535,28 +393,23 @@ fn cox_ph_result_sheets_match_r_across_tie_methods_and_efron_baseline() {
         assert_eq!(ph_tab.column_headers, vec!["beta", "SE", "Wald z", "P value", "Hazard Ratio", "95% CI (HR)", "Schoenfeld P"]);
         assert_eq!(ph_tab.row_labels, vec!["Regimen[Control vs ArmA]", "Regimen[ArmB vs ArmA]", "Biomarker"]);
 
-        assert_approx_eq(
-            scalar_val(&result, "Likelihood ratio chi2").unwrap(),
-            lr_chi2,
-            COX_ABS_TOL,
-            COX_REL_TOL,
-            &format!("{tie_method:?} LR chi2"),
-        );
-        assert_approx_eq(scalar_val(&result, "Likelihood ratio P").unwrap(), lr_p, COX_ABS_TOL, COX_REL_TOL, &format!("{tie_method:?} LR P"));
+        oracles.assert_assertion(cid, &format!("{prefix}.lr_chi2"), scalar_val(&result, "Likelihood ratio chi2").unwrap());
+        oracles.assert_assertion(cid, &format!("{prefix}.lr_p"), scalar_val(&result, "Likelihood ratio P").unwrap());
 
-        assert_eq!(ph_tab.rows.len(), rows.len());
-        for (i, (label, beta, se, z, p, hr, ci_lo, ci_hi)) in rows.into_iter().enumerate() {
-            let row = &ph_tab.rows[i];
-            let ctx = format!("{tie_method:?} {label}");
-            assert_approx_eq(cell_num(&row[0], &ctx), beta, COX_ABS_TOL, COX_REL_TOL, &format!("{ctx} beta"));
-            assert_approx_eq(cell_num(&row[1], &ctx), se, COX_ABS_TOL, COX_REL_TOL, &format!("{ctx} se"));
-            assert_approx_eq(cell_num(&row[2], &ctx), z, COX_ABS_TOL, COX_REL_TOL, &format!("{ctx} wald z"));
-            assert_approx_eq(cell_p_val(&row[3], &ctx), p, COX_ABS_TOL, COX_REL_TOL, &format!("{ctx} p"));
-            assert_approx_eq(cell_num(&row[4], &ctx), hr, COX_ABS_TOL, COX_REL_TOL, &format!("{ctx} HR"));
-            let (actual_lo, actual_hi) = cell_ci(&row[5], &ctx);
-            assert_approx_eq(actual_lo, ci_lo, COX_ABS_TOL, COX_REL_TOL, &format!("{ctx} HR CI lo"));
-            assert_approx_eq(actual_hi, ci_hi, COX_ABS_TOL, COX_REL_TOL, &format!("{ctx} HR CI hi"));
-        }
+        assert_eq!(ph_tab.rows.len(), 3);
+        let beta: Vec<f64> = ph_tab.rows.iter().map(|r| cell_num(&r[0], prefix)).collect();
+        let se: Vec<f64> = ph_tab.rows.iter().map(|r| cell_num(&r[1], prefix)).collect();
+        let wald_z: Vec<f64> = ph_tab.rows.iter().map(|r| cell_num(&r[2], prefix)).collect();
+        let p_vals: Vec<f64> = ph_tab.rows.iter().map(|r| cell_p_val(&r[3], prefix)).collect();
+        let hr: Vec<f64> = ph_tab.rows.iter().map(|r| cell_num(&r[4], prefix)).collect();
+        let (ci_lo, ci_hi): (Vec<f64>, Vec<f64>) = ph_tab.rows.iter().map(|r| cell_ci(&r[5], prefix)).unzip();
+        oracles.assert_assertion(cid, &format!("{prefix}.beta"), beta);
+        oracles.assert_assertion(cid, &format!("{prefix}.se"), se);
+        oracles.assert_assertion(cid, &format!("{prefix}.wald_z"), wald_z);
+        oracles.assert_assertion(cid, &format!("{prefix}.p"), p_vals);
+        oracles.assert_assertion(cid, &format!("{prefix}.hr"), hr);
+        oracles.assert_assertion(cid, &format!("{prefix}.hr_ci_lo"), ci_lo);
+        oracles.assert_assertion(cid, &format!("{prefix}.hr_ci_hi"), ci_hi);
 
         if tie_method == CoxTieMethod::Efron {
             efron_result = Some(result);
@@ -570,36 +423,25 @@ fn cox_ph_result_sheets_match_r_across_tie_methods_and_efron_baseline() {
     assert_eq!(base_tab.column_headers, vec!["Time", "Cumulative Hazard H0(t)", "Baseline Survival S0(t)"]);
     assert!(base_tab.footnotes.iter().any(|f| f.contains("sample covariate means")));
 
-    let expected_baseline = [
-        (3.0, 0.021_802_430_556_094_803, 0.978_433_524_523_872_9),
-        (5.0, 0.075_634_050_288_996_72, 0.927_155_436_749_134_9),
-        (8.0, 0.108_001_237_253_408_24, 0.897_626_485_838_318_8),
-        (10.0, 0.198_517_717_164_567_04, 0.819_945_243_506_899_4),
-        (12.0, 0.324_798_867_401_418_67, 0.722_672_692_061_913_3),
-        (15.0, 0.758_845_505_220_401_5, 0.468_206_657_244_974_5),
-        (17.0, 1.342_213_487_435_395_3, 0.261_266_717_469_797_35),
-        (22.0, 2.037_472_973_220_324, 0.130_357_712_435_735_5),
-        (24.0, 2.900_522_706_482_091_5, 0.054_994_466_578_087_61),
-        (28.0, 6.880_351_176_384_446, 0.001_027_783_048_656_692),
-    ];
-
-    assert_eq!(base_tab.rows.len(), expected_baseline.len() + 1);
+    assert_eq!(base_tab.rows.len(), 11);
     assert_approx_eq(cell_num(&base_tab.rows[0][0], "t0"), 0.0, 0.0, 0.0, "baseline t=0");
     assert_approx_eq(cell_num(&base_tab.rows[0][1], "H0(0)"), 0.0, 0.0, 0.0, "baseline H0(0)");
     assert_approx_eq(cell_num(&base_tab.rows[0][2], "S0(0)"), 1.0, 0.0, 0.0, "baseline S0(0)");
 
     let base_curve =
         efron.fitted_curves.iter().find(|c| c.equation_id == "cox_baseline" && c.data_set_index == 0).expect("missing cox_baseline overlay");
-    assert_eq!(base_curve.points.len(), expected_baseline.len() + 1);
+    assert_eq!(base_curve.points.len(), 11);
     assert_approx_eq(base_curve.points[0].x, 0.0, 0.0, 0.0, "baseline curve t=0");
     assert_approx_eq(base_curve.points[0].y, 1.0, 0.0, 0.0, "baseline curve S0(0)");
 
-    for (idx, &(t, h0, s0)) in expected_baseline.iter().enumerate() {
-        let row = &base_tab.rows[idx + 1];
-        assert_approx_eq(cell_num(&row[0], "time"), t, 0.0, 0.0, &format!("baseline time[{idx}]"));
-        assert_approx_eq(cell_num(&row[1], "H0"), h0, COX_BASELINE_ABS_TOL, COX_BASELINE_REL_TOL, &format!("H0(t={t})"));
-        assert_approx_eq(cell_num(&row[2], "S0"), s0, COX_BASELINE_ABS_TOL, COX_BASELINE_REL_TOL, &format!("S0(t={t})"));
-        assert_approx_eq(base_curve.points[idx + 1].x, t, 0.0, 0.0, &format!("baseline curve time[{idx}]"));
-        assert_approx_eq(base_curve.points[idx + 1].y, s0, COX_BASELINE_ABS_TOL, COX_BASELINE_REL_TOL, &format!("baseline curve S0(t={t})"));
-    }
+    let tab_times: Vec<f64> = base_tab.rows[1..].iter().map(|r| cell_num(&r[0], "time")).collect();
+    let tab_h0: Vec<f64> = base_tab.rows[1..].iter().map(|r| cell_num(&r[1], "H0")).collect();
+    let tab_s0: Vec<f64> = base_tab.rows[1..].iter().map(|r| cell_num(&r[2], "S0")).collect();
+    let curve_times: Vec<f64> = base_curve.points[1..].iter().map(|p| p.x).collect();
+    let curve_s0: Vec<f64> = base_curve.points[1..].iter().map(|p| p.y).collect();
+    oracles.assert_assertion(cid, "efron.baseline_times", tab_times);
+    oracles.assert_assertion(cid, "efron.baseline_cumhaz", tab_h0);
+    oracles.assert_assertion(cid, "efron.baseline_surv", tab_s0);
+    oracles.assert_assertion(cid, "efron.baseline_times", curve_times);
+    oracles.assert_assertion(cid, "efron.baseline_surv", curve_s0);
 }
