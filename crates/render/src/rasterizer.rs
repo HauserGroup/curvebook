@@ -1176,9 +1176,8 @@ struct PathStyleEnv {
 struct EllipseEvalGeom {
     cx: f64,
     cy: f64,
-    rx: f64,
-    ry: f64,
     has_stroke: bool,
+    is_circle: bool,
     r: f64,
     r_sq: f64,
     r_out: f64,
@@ -1187,20 +1186,30 @@ struct EllipseEvalGeom {
     r_in_sq: f64,
     inv_rx_sq: f64,
     inv_ry_sq: f64,
+    inv_rx_out_sq: f64,
+    inv_ry_out_sq: f64,
+    has_inner_ellipse: bool,
+    inv_rx_in_sq: f64,
+    inv_ry_in_sq: f64,
     max_outer: f64,
 }
 
 impl EllipseEvalGeom {
     fn new(cx: f64, cy: f64, rx: f64, ry: f64, sr: f64, has_stroke: bool) -> Self {
+        let is_circle = (rx - ry).abs() < 1e-4;
         let r = 0.5 * (rx + ry);
         let r_out = r + sr;
         let r_in = (r - sr).max(0.0);
+        let rx_out = rx + sr;
+        let ry_out = ry + sr;
+        let has_inner_ellipse = rx > sr && ry > sr;
+        let rx_in = (rx - sr).max(1e-6);
+        let ry_in = (ry - sr).max(1e-6);
         Self {
             cx,
             cy,
-            rx,
-            ry,
             has_stroke,
+            is_circle,
             r,
             r_sq: r * r,
             r_out,
@@ -1209,7 +1218,12 @@ impl EllipseEvalGeom {
             r_in_sq: r_in * r_in,
             inv_rx_sq: 1.0 / (rx * rx),
             inv_ry_sq: 1.0 / (ry * ry),
-            max_outer: if has_stroke { r_out } else { rx.max(ry) },
+            inv_rx_out_sq: 1.0 / (rx_out * rx_out),
+            inv_ry_out_sq: 1.0 / (ry_out * ry_out),
+            has_inner_ellipse,
+            inv_rx_in_sq: 1.0 / (rx_in * rx_in),
+            inv_ry_in_sq: 1.0 / (ry_in * ry_in),
+            max_outer: if has_stroke { rx_out.max(ry_out) } else { rx.max(ry) },
         }
     }
 
@@ -1221,13 +1235,13 @@ impl EllipseEvalGeom {
         if dist_c - 0.55 > self.max_outer {
             return (0, 0);
         }
-        if !self.has_stroke && (self.rx - self.ry).abs() <= 1e-6 && dist_c + 0.55 < self.r {
+        if !self.has_stroke && self.is_circle && dist_c + 0.55 < self.r {
             return (16, 0);
         }
-        if self.has_stroke && dist_c + 0.55 < self.r && self.r_in > 0.0 && dist_c + 0.55 < self.r_in {
+        if self.has_stroke && self.is_circle && dist_c + 0.55 < self.r && self.r_in > 0.0 && dist_c + 0.55 < self.r_in {
             return (16, 0);
         }
-        if self.has_stroke && dist_c + 0.55 < self.r_out && (self.r_in <= 0.0 || dist_c - 0.55 > self.r_in) {
+        if self.has_stroke && self.is_circle && dist_c + 0.55 < self.r_out && (self.r_in <= 0.0 || dist_c - 0.55 > self.r_in) {
             let fill_hits = if dist_c + 0.55 < self.r {
                 16
             } else if dist_c - 0.55 > self.r {
@@ -1242,17 +1256,30 @@ impl EllipseEvalGeom {
         let mut s_hits = 0u8;
         for &dy_off in &SUBPIXEL_OFFSETS {
             let sy_d = (py_f + dy_off) - self.cy;
+            let sy_d2 = sy_d * sy_d;
             for &dx_off in &SUBPIXEL_OFFSETS {
                 let sx_d = (px_f + dx_off) - self.cx;
+                let sx_d2 = sx_d * sx_d;
                 if self.has_stroke {
-                    let d2 = sx_d * sx_d + sy_d * sy_d;
-                    if d2 <= self.r_sq {
-                        f_hits += 1;
+                    if self.is_circle {
+                        let d2 = sx_d2 + sy_d2;
+                        if d2 <= self.r_sq {
+                            f_hits += 1;
+                        }
+                        if d2 <= self.r_out_sq && (self.r_in <= 0.0 || d2 >= self.r_in_sq) {
+                            s_hits += 1;
+                        }
+                    } else {
+                        if sx_d2 * self.inv_rx_sq + sy_d2 * self.inv_ry_sq <= 1.0 {
+                            f_hits += 1;
+                        }
+                        if sx_d2 * self.inv_rx_out_sq + sy_d2 * self.inv_ry_out_sq <= 1.0
+                            && (!self.has_inner_ellipse || sx_d2 * self.inv_rx_in_sq + sy_d2 * self.inv_ry_in_sq >= 1.0)
+                        {
+                            s_hits += 1;
+                        }
                     }
-                    if d2 <= self.r_out_sq && (self.r_in <= 0.0 || d2 >= self.r_in_sq) {
-                        s_hits += 1;
-                    }
-                } else if sx_d * sx_d * self.inv_rx_sq + sy_d * sy_d * self.inv_ry_sq <= 1.0 {
+                } else if sx_d2 * self.inv_rx_sq + sy_d2 * self.inv_ry_sq <= 1.0 {
                     f_hits += 1;
                 }
             }
@@ -1270,21 +1297,34 @@ impl EllipseEvalGeom {
                 continue;
             }
             let sy_d = y_sub - self.cy;
+            let sy_d2 = sy_d * sy_d;
             for &dx_off in &SUBPIXEL_OFFSETS {
                 let x_sub = px_f + dx_off;
                 if x_sub < clip.min_x || x_sub >= clip.max_x {
                     continue;
                 }
                 let sx_d = x_sub - self.cx;
+                let sx_d2 = sx_d * sx_d;
                 if self.has_stroke {
-                    let d2 = sx_d * sx_d + sy_d * sy_d;
-                    if d2 <= self.r_sq {
-                        f_hits += 1;
+                    if self.is_circle {
+                        let d2 = sx_d2 + sy_d2;
+                        if d2 <= self.r_sq {
+                            f_hits += 1;
+                        }
+                        if d2 <= self.r_out_sq && (self.r_in <= 0.0 || d2 >= self.r_in_sq) {
+                            s_hits += 1;
+                        }
+                    } else {
+                        if sx_d2 * self.inv_rx_sq + sy_d2 * self.inv_ry_sq <= 1.0 {
+                            f_hits += 1;
+                        }
+                        if sx_d2 * self.inv_rx_out_sq + sy_d2 * self.inv_ry_out_sq <= 1.0
+                            && (!self.has_inner_ellipse || sx_d2 * self.inv_rx_in_sq + sy_d2 * self.inv_ry_in_sq >= 1.0)
+                        {
+                            s_hits += 1;
+                        }
                     }
-                    if d2 <= self.r_out_sq && (self.r_in <= 0.0 || d2 >= self.r_in_sq) {
-                        s_hits += 1;
-                    }
-                } else if sx_d * sx_d * self.inv_rx_sq + sy_d * sy_d * self.inv_ry_sq <= 1.0 {
+                } else if sx_d2 * self.inv_rx_sq + sy_d2 * self.inv_ry_sq <= 1.0 {
                     f_hits += 1;
                 }
             }
@@ -1303,8 +1343,9 @@ fn try_rasterize_ellipse_path(
     scratch: &mut RasterScratch,
 ) -> bool {
     let is_exact_circle = (ellipse.rx - ellipse.ry).abs() < 1e-4;
+    let near_circle = ellipse.rx.max(ellipse.ry) <= 1.25 * ellipse.rx.min(ellipse.ry);
     if let Some(sp) = stroke_paint
-        && (sp.dash != LineDashStyle::Solid || !is_exact_circle)
+        && (sp.dash != LineDashStyle::Solid || !near_circle)
     {
         return false;
     }
@@ -1323,7 +1364,7 @@ fn try_rasterize_ellipse_path(
     }
 
     if half_w <= MAX_STAMP_RADIUS_PX && half_h <= MAX_STAMP_RADIUS_PX {
-        let (rx_eff_raw, ry_eff_raw) = if stroke_color.is_some() {
+        let (rx_eff_raw, ry_eff_raw) = if stroke_color.is_some() && is_exact_circle {
             let r = 0.5 * (ellipse.rx + ellipse.ry);
             (r, r)
         } else {
@@ -3538,6 +3579,27 @@ mod tests {
         assert_eq!(img_1.rgba, img_2.rgba);
         let non_white = img_1.rgba.as_chunks::<4>().0.iter().filter(|px| *px != &[255, 255, 255, 255]).count();
         assert!(non_white > 10_000, "expected rasterized marker ink, got {non_white}");
+    }
+
+    #[test]
+    fn stroked_near_circle_ellipse_under_non_uniform_scale_uses_stamp_cache_deterministically() {
+        let mut scene = ChartScene::new("aniso-circle", "AnisoCircle", 100.0, 100.0, Some(Rgba8::WHITE));
+        scene.primitives.push(ScenePrimitive::Path {
+            path: cubic_circle_path(50.0, 50.0, 4.0, false),
+            fill: Some(FillPaint::solid(Rgba8::rgb(40, 120, 220))),
+            stroke: Some(StrokePaint::solid(Rgba8::rgb(10, 10, 10), 1.0)),
+            clip: None,
+        });
+        // Non-uniform target scaling (sx = 1.12, sy = 1.00) produces a near-circle stroked ellipse.
+        let target = RenderTargetSpec { width_px: 112, height_px: 100, dpi: 72 };
+        let img_a = render_scene(&scene, target).expect("aniso render a");
+        let img_b = render_scene(&scene, target).expect("aniso render b");
+        assert_eq!(img_a.rgba, img_b.rgba);
+        // Center pixel (56, 50) should be the blue fill; rim pixel (60, 50) should have dark stroke ink.
+        let center_idx = (50 * 112 + 56) * 4;
+        assert_eq!(&img_a.rgba[center_idx..center_idx + 4], &[40, 120, 220, 255]);
+        let dark_stroke_pixels = img_a.rgba.as_chunks::<4>().0.iter().filter(|px| px[0] < 35 && px[1] < 35 && px[2] < 35).count();
+        assert!(dark_stroke_pixels >= 8, "expected dark stroke rim pixels, got {dark_stroke_pixels}");
     }
 
     #[test]
