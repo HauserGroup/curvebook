@@ -594,7 +594,7 @@ pub fn write_descriptive_default_to_preferences_extra(
     }
 }
 
-/// Extract persisted [`ExportFigureState`] default from a `PreferencesFile.extra` map (`R10.33`).
+/// Extract persisted [`dialogs_canvas::ExportFigureState`] default from a `PreferencesFile.extra` map (`R10.33`).
 ///
 /// # Errors
 /// Returns an error if a present `"export_figure_default"` entry is malformed.

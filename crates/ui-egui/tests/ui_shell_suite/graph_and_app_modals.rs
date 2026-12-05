@@ -2409,17 +2409,22 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
 #[test]
 fn export_figure_modal_gates_unsupported_vector_dimensions_and_color_spaces() -> TestRes {
     let mut driver = make_export_driver("gs-exp")?;
-    let gating: [(&str, &[&str], &[&str]); 3] = [
+    let gating: [(&str, &[&str], &[&str]); 4] = [
         (
             "export.fmt.pdf",
-            &["export.cs.srgb", "export.cs.cmyk"],
-            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.preset.85mm", "export.cs.p3", "export.cs.gray"],
+            &["export.cs.srgb", "export.cs.cmyk", "export.cs.gray"],
+            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.preset.85mm", "export.cs.p3"],
         ),
-        ("export.fmt.svg", &[], &["export.cs.cmyk", "export.width"]),
+        ("export.fmt.svg", &[], &["export.cs.cmyk", "export.cs.gray", "export.width"]),
         (
             "export.fmt.png",
-            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.preset.85mm", "export.cs.srgb"],
-            &["export.cs.cmyk"],
+            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.preset.85mm", "export.cs.srgb", "export.cs.gray"],
+            &["export.cs.cmyk", "export.cs.p3"],
+        ),
+        (
+            "export.fmt.jpg",
+            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.preset.85mm", "export.cs.srgb", "export.cs.gray"],
+            &["export.cs.cmyk", "export.cs.p3"],
         ),
     ];
     for (fmt_wid, enabled_wids, disabled_wids) in gating {
