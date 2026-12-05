@@ -258,11 +258,18 @@ mod tests {
     }
 
     #[test]
-    fn gauss_kronrod_exact_to_degree_21_and_adaptive_converges() {
-        for m in 0..11_i32 {
+    fn gauss_kronrod_exact_to_degree_23_and_adaptive_converges() {
+        // 15-point Gauss-Kronrod (G7/K15) has theoretical degree of exactness 3*7 + 2 = 23.
+        for m in 0..=11_i32 {
             let exact = 2.0 / (2.0 * f64::from(m) + 1.0);
             let (approx, err) = gauss_kronrod_15_panel(&mut |x| x.powi(2 * m), -1.0, 1.0);
-            assert!((approx - exact).abs() < 1e-14, "m={m}: {approx} vs {exact} (err={err})");
+            assert!((approx - exact).abs() < 1e-14, "even deg {}: {approx} vs {exact} (err={err})", 2 * m);
+        }
+        // Check all degrees 0..=23 on asymmetric [0, 1] so odd degrees (including 23) are non-trivial.
+        for deg in 0..=23_i32 {
+            let exact = 1.0 / (f64::from(deg) + 1.0);
+            let (approx, err) = gauss_kronrod_15_panel(&mut |x| x.powi(deg), 0.0, 1.0);
+            assert!((approx - exact).abs() < 1e-14, "deg {deg} on [0,1]: {approx} vs {exact} (err={err})");
         }
         let val = integrate_adaptive(|x| 1.0 / (1.0 + x * x), 0.0, 1.0, QuadOptions::default()).unwrap();
         assert!((val - std::f64::consts::FRAC_PI_4).abs() < 1e-14);

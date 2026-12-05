@@ -212,7 +212,7 @@ Hand-picked cases miss the inputs that break routines. Seeded generators cover m
 - [ ] Keep committed case files small and diffable. Run larger sets in the slower suites alongside the NIST StRD tests rather than in the quick test path.
 
 ### R28.10 Relation tests that need no oracle
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 8–12 h
+Owner: open · Status: in progress — slice 1: test/R28.10-relation-helpers-and-invariants · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 8–12 h
 
 Relations cannot go stale and cannot mirror the implementation. They back up the point values.
 

@@ -26,6 +26,7 @@ pub mod harness;
 pub mod metrics;
 pub mod nist_strd;
 pub mod oracle;
+pub mod relations;
 pub mod sha256;
 pub mod wf_datasets;
 pub mod wf_extended_datasets;
@@ -41,6 +42,10 @@ pub use metrics::{
 };
 pub use oracle::{
     ActualValue, Assertion, Case, CaseFile, Comparator, ExpectedValue, FloatElement, Kind, NonFiniteKind, OracleError, assert_assertion, assert_case,
+};
+pub use relations::{
+    assert_ci_pvalue_duality, assert_empirical_coverage_within, assert_equivalence_ci_pvalue_duality, assert_noncentral_t_equivalence_boundary_fpr,
+    assert_permutation_invariant, assert_scale_invariant, assert_shift_invariant,
 };
 pub use sha256::{CorpusError, CorpusManifestEntry, load_verified_corpus_file, sha256_bytes, sha256_hex, verify_blob};
 

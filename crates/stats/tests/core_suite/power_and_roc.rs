@@ -649,17 +649,7 @@ fn roc_newcombe_score_ci_pvalue_inversion_duality() {
             let alpha = c.alpha();
             let res = roc_curve_analysis(&controls, cases, RocCiMethod::Newcombe, c).unwrap();
             assert_eq!(res.p_value_method, RocPValueMethod::NewcombeScoreTest, "{label}: expected NewcombeScoreTest");
-            assert!((res.p_value_vs_05 - alpha).abs() > 1e-10, "{label} conf={}: sits on exact boundary", c.percent());
-            let excludes_half = res.ci.0 > 0.5 || res.ci.1 < 0.5;
-            let rejects = res.p_value_vs_05 < alpha;
-            assert_eq!(
-                rejects,
-                excludes_half,
-                "{label} conf={}: p={:.12} vs alpha={alpha} disagreed with Newcombe score CI {:?}",
-                c.percent(),
-                res.p_value_vs_05,
-                res.ci
-            );
+            curvebook_testkit::assert_ci_pvalue_duality(res.p_value_vs_05, res.ci, 0.5, alpha, &format!("{label} conf={}", c.percent()));
         }
     }
 }
