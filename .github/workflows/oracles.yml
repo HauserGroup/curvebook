@@ -1,0 +1,82 @@
+name: Oracle regeneration
+
+on:
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oracles-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  regenerate:
+    name: Regenerate and drift-check oracles
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read pinned R version from rproj.toml
+        id: r-version
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import re
+          from pathlib import Path
+
+          text = Path("rproj.toml").read_text(encoding="utf-8")
+          match = re.search(r'^\s*R\s*=\s*"==\s*([0-9]+\.[0-9]+\.[0-9]+)"', text, re.MULTILINE)
+          if not match:
+              raise SystemExit("failed to parse pinned R version from rproj.toml")
+          print(f"version={match.group(1)}")
+          PY
+
+      - name: Set up pinned R
+        uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: ${{ steps.r-version.outputs.version }}
+          use-public-rspm: true
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+
+      - name: Restore the verified NIST StRD corpus
+        id: corpus-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: corpus/nist-strd
+          key: nist-strd-${{ hashFiles('crates/testkit/src/nist_strd/corpus.rs') }}
+          restore-keys: nist-strd-
+
+      - name: Set up Rust toolchain for NIST StRD corpus fetch
+        if: steps.corpus-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+
+      - name: Download and verify the full NIST StRD corpus
+        if: steps.corpus-cache.outputs.cache-hit != 'true'
+        run: cargo run --locked -p xtask -- corpus --fetch-only
+
+      - name: Save the verified NIST StRD corpus
+        if: steps.corpus-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: corpus/nist-strd
+          key: nist-strd-${{ hashFiles('crates/testkit/src/nist_strd/corpus.rs') }}
+
+      - name: Regenerate oracles and check numerical drift
+        run: |
+          set -euo pipefail
+          Rscript --version
+          uv --version
+          python3 crates/testkit/reference/check_oracle_drift.py
