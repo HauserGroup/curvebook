@@ -54,7 +54,7 @@ fn audit_security_categorical_overflow_hang_and_dos_guards() {
         assert!(matches!(res, Err(StatsError::InvalidParameter { name, .. }) if name == expected_name), "({a},{b},{c},{d}) -> {res:?}");
     }
     assert_close(fisher_exact_2x2(0, 0, 0, 0).unwrap(), 1.0, 1e-12, "fisher 0");
-    // oracle: R 4.6.1 fisher.test(matrix(c(14, 5, 6, 15), nrow = 2))$p.value
+    // oracle: tests/oracles/reference_categorical_survival_glm_legacy_r452.json (contingency_fisher_chi2_mcnemar_kappa_ratios_koopman::fisher_2x2)
     assert_close(fisher_exact_2x2(14, 6, 5, 15).unwrap(), 0.010_386_702_198_860_637, 1e-12, "fisher 14,6,5,15");
 
     // Large-N symmetric / twin-mode / mirror Fisher 2x2 & modal 3x3 (RV-01).

@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::rust_lex::{
-    CfgTestSubmoduleCache, blank_comments_and_literals, blank_comments_and_literals_both, count_newlines, find_char_literal_span,
+    CfgTestSubmoduleCache, RustLexer, blank_comments_and_literals, blank_comments_and_literals_both, count_newlines, find_char_literal_span,
     find_matching_delim, find_raw_string_span, is_cfg_test_only, is_ident_byte, skip_block_comment_end, skip_line_comment_end,
     skip_quoted_string_end,
 };
-use crate::scan_util::{format_error_list, is_real_dir, is_regular_file, read_dir_paths_sorted, rel_slash};
+use crate::scan_util::{WordBoundary, contains_bounded_span, format_error_list, is_real_dir, is_regular_file, read_dir_paths_sorted, rel_slash};
 
 pub const NUMERICAL_SRC_DIRS: &[&str] = &["crates/math/src", "crates/stats/src", "crates/fit/src", "crates/transform/src"];
 const ORACLE_CRATE_DIRS: &[&str] = &["crates/math", "crates/stats", "crates/fit", "crates/transform", "crates/chart", "crates/engine"];
@@ -54,6 +54,29 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/transform/src/simulate.rs", "Synthetic XY table scaffolding evaluating preset curves and DeterministicRng noise"),
 ];
 
+pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
+    allow("crates/math/src/format.rs", "Decimal/significant-figure string formatting primitives verified by exact unit tests"),
+    allow(
+        "crates/stats/src/categorical/sheet.rs",
+        "ResultSheet wrapper delegating numerical computation to oracle-verified categorical submodules via run_analysis",
+    ),
+    allow(
+        "crates/stats/src/multivariate/sheet.rs",
+        "ResultSheet wrapper delegating numerical computation to oracle-verified multivariate submodules via run_analysis",
+    ),
+    allow(
+        "crates/stats/src/two_group/sheet.rs",
+        "ResultSheet wrapper delegating numerical computation to oracle-verified two_group submodules via run_analysis",
+    ),
+    allow("crates/fit/src/library/curves.rs", "Model-library lookup table exercised through library::resolve_model by oracle-verified fit suites"),
+    allow(
+        "crates/fit/src/library/nist.rs",
+        "NIST StRD model-library lookup table exercised through library::resolve_model by crates/fit/tests/nist_strd.rs",
+    ),
+];
+
+const GENERIC_METHOD_NAMES: &str = "new default from into len is_empty get set clear push pop iter fmt clone eq cmp hash as_slice as_str name id kind value values count size dim rows cols width height with_capacity builder build";
+
 const NON_AUTHOR_CAPITALIZED_WORDS: &str = "Algorithm Audit Chapter Column Columns Computes Default Equation Error Example Examples Figure Item Layer Maximum Minimum Mode Model Module Note Notes Option Output Part Phase Port Returns Row Rows Rule Rules Section See Sheet Stage Step Supports Table Tables Test Tests Value Values Version Wave";
 const EXPLICIT_REFERENCE_MARKERS: &str = "doi:10.|doi.org/10.|dlmf.nist.gov|nist digital library of mathematical functions|nist strd|statistical reference datasets|itl.nist.gov/div898/strd|abramowitz & stegun|abramowitz and stegun";
 
@@ -87,7 +110,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err(format!("usage: cargo xtask citations (unexpected args: `{}`)", args.join(" ")));
     }
-    let (stats, violations) = check_workspace_with_allowlist(root, NUMERICAL_SRC_DIRS, ALLOWLIST)?;
+    let (stats, violations) = check_workspace_with_allowlists(root, NUMERICAL_SRC_DIRS, ALLOWLIST, ORACLE_COVERAGE_ALLOWLIST)?;
     if violations.is_empty() {
         println!(
             "citations: 0 violations ({} cited numerical module(s), {} public routine(s), {} allow-listed plumbing/error/re-export module(s), {} private-only module(s))",
@@ -98,32 +121,46 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     Err(format_error_list("D1 citation violation(s) found", &violations))
 }
 
-pub fn check_workspace_with_allowlist(
+fn validate_allowlist<'a>(
     root: &Path,
     src_dirs: &[&str],
-    allowlist: &[AllowlistedModule],
-) -> Result<(CitationStats, Vec<CitationViolation>), String> {
-    let (mut stats, mut violations, mut allow_map) = (CitationStats::default(), Vec::new(), BTreeMap::new());
+    allowlist: &'a [AllowlistedModule],
+    violations: &mut Vec<CitationViolation>,
+) -> BTreeMap<&'a str, &'a str> {
+    let mut allow_map = BTreeMap::new();
     for entry in allowlist {
         let path = entry.path.trim();
         if path.is_empty() {
-            push_cit(&mut violations, "<allowlist>", 1, "allow-list contains an empty module path");
+            push_cit(violations, "<allowlist>", 1, "allow-list contains an empty module path");
             continue;
         }
         if entry.reason.trim().is_empty() {
-            push_cit(&mut violations, path, 1, "allow-listed module must provide a non-empty stated reason");
+            push_cit(violations, path, 1, "allow-listed module must provide a non-empty stated reason");
         }
         if allow_map.insert(path, entry.reason).is_some() {
-            push_cit(&mut violations, path, 1, "duplicate allow-list entry");
+            push_cit(violations, path, 1, "duplicate allow-list entry");
             continue;
         }
         let ok_dir = src_dirs.iter().any(|d| path.starts_with(d) && path.as_bytes().get(d.len()) == Some(&b'/'));
         if !ok_dir || !Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("rs")) {
-            push_cit(&mut violations, path, 1, format!("allow-listed path `{path}` is not a `.rs` module inside {src_dirs:?}"));
+            push_cit(violations, path, 1, format!("allow-listed path `{path}` is not a `.rs` module inside {src_dirs:?}"));
         } else if !is_regular_file(&root.join(path)) {
-            push_cit(&mut violations, path, 1, format!("stale or symlinked allow-list entry: `{path}` is not a regular file on disk"));
+            push_cit(violations, path, 1, format!("stale or symlinked allow-list entry: `{path}` is not a regular file on disk"));
         }
     }
+    allow_map
+}
+
+pub fn check_workspace_with_allowlists(
+    root: &Path,
+    src_dirs: &[&str],
+    allowlist: &[AllowlistedModule],
+    coverage_allowlist: &[AllowlistedModule],
+) -> Result<(CitationStats, Vec<CitationViolation>), String> {
+    let (mut stats, mut violations) = (CitationStats::default(), Vec::new());
+    let allow_map = validate_allowlist(root, src_dirs, allowlist, &mut violations);
+    let coverage_allow_map = validate_allowlist(root, src_dirs, coverage_allowlist, &mut violations);
+    let mut d1_modules = Vec::new();
     for &src_rel in src_dirs {
         let dir = root.join(src_rel);
         if !is_real_dir(&dir) {
@@ -147,16 +184,20 @@ pub fn check_workspace_with_allowlist(
             let report = scan_module_source(&rel, &std::fs::read_to_string(root.join(&rel)).map_err(|e| format!("{rel}: {e}"))?);
             if report.public_routines == 0 {
                 stats.private_only_modules += 1;
-            } else if report.violations.is_empty() {
-                (stats.cited_modules, stats.verified_public_routines) =
-                    (stats.cited_modules + 1, stats.verified_public_routines + report.public_routines);
             } else {
-                violations.extend(report.violations);
+                d1_modules.push((rel, report.public_routine_names));
+                if report.violations.is_empty() {
+                    (stats.cited_modules, stats.verified_public_routines) =
+                        (stats.cited_modules + 1, stats.verified_public_routines + report.public_routines);
+                } else {
+                    violations.extend(report.violations);
+                }
             }
         }
     }
-    check_d1_test_oracles(root, src_dirs, &mut violations)?;
-    check_oracle_case_files(root, &mut violations)?;
+    let oracle_kinds = check_oracle_case_files(root, &mut violations)?;
+    let test_evidence = check_d1_test_oracles(root, src_dirs, &oracle_kinds, &mut violations)?;
+    check_d1_oracle_coverage(&d1_modules, &coverage_allow_map, &test_evidence, &mut violations);
     violations.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.line.cmp(&b.line)).then_with(|| a.detail.cmp(&b.detail)));
     Ok((stats, violations))
 }
@@ -179,6 +220,7 @@ fn collect_rs_files_fail_closed(root: &Path, dir: &Path, violations: &mut Vec<Ci
 pub struct ModuleScanReport {
     pub module_cited: bool,
     pub public_routines: usize,
+    pub public_routine_names: Vec<String>,
     pub violations: Vec<CitationViolation>,
 }
 
@@ -196,7 +238,7 @@ enum Token {
 pub fn scan_module_source(rel_path: &str, source: &str) -> ModuleScanReport {
     let tokens = lex_module(source);
     let module_doc: Vec<&str> = tokens.iter().map_while(|t| if let Token::InnerDoc(s) = t { Some(s.as_str()) } else { None }).collect();
-    let mut report = ModuleScanReport { module_cited: cites_published_reference(&module_doc.join("\n")), public_routines: 0, violations: Vec::new() };
+    let mut report = ModuleScanReport { module_cited: cites_published_reference(&module_doc.join("\n")), ..ModuleScanReport::default() };
     parse_container_items(&tokens, 0, tokens.len(), rel_path, &mut report);
     report
 }
@@ -226,6 +268,7 @@ fn inspect_item(tokens: &[Token], idx: usize, end: usize, item_doc: &str, rel_pa
     let Some(Token::Ident { text: kw, .. }) = tokens.get(kw_idx) else { return skip_item(tokens, idx, end) };
     if is_bare_pub && let Some((fn_name, fn_line, after)) = match_fn_signature(tokens, kw_idx, end) {
         report.public_routines += 1;
+        report.public_routine_names.push(fn_name.clone());
         if !report.module_cited && !cites_published_reference(item_doc) {
             push_cit(
                 &mut report.violations,
@@ -550,65 +593,225 @@ fn lex_attribute(source: &str, start: usize, line: &mut usize, tokens: &mut Vec<
     i
 }
 
-fn check_d1_test_oracles(root: &Path, src_dirs: &[&str], violations: &mut Vec<CitationViolation>) -> Result<(), String> {
+struct FileOracleEvidence {
+    rel: String,
+    has_non_reg: bool,
+    has_reg: bool,
+    idents: BTreeSet<String>,
+}
+
+fn collect_idents(blanked: &str) -> BTreeSet<String> {
+    let (bytes, mut out, mut i) = (blanked.as_bytes(), BTreeSet::new(), 0usize);
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let s = i;
+            while i < bytes.len() && is_ident_byte(bytes[i]) {
+                i += 1;
+            }
+            if let Some(id) = blanked.get(s..i) {
+                out.insert(id.to_owned());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn oracle_comment_tail(comment_body: &str) -> Option<&str> {
+    let t = comment_body.trim_start_matches(['/', '!', '*', ' ', '\t']);
+    t.get(..7).filter(|p| p.eq_ignore_ascii_case("oracle:")).and_then(|_| t.get(7..))
+}
+
+fn oracle_comment_has_valid_source(tail: &str) -> bool {
+    let low = tail.to_ascii_lowercase();
+    cites_published_reference(tail)
+        || low.contains("tests/oracles/")
+        || low.contains(".json")
+        || low.contains("closed-form")
+        || low.contains("closed form")
+        || low.contains("by definition")
+        || [
+            "nist",
+            "strd",
+            "dlmf",
+            "iso",
+            "iec",
+            "textbook",
+            "analytical",
+            "analytic",
+            "derivation",
+            "derived",
+            "exact",
+            "identity",
+            "formula",
+            "algebraic",
+        ]
+        .iter()
+        .any(|w| contains_bounded_span(&low, w, WordBoundary::NonIdent, WordBoundary::NonIdent))
+}
+
+fn check_oracle_comments_in_ranges(rel: &str, raw: &str, ranges: &[(usize, usize)], violations: &mut Vec<CitationViolation>) -> bool {
+    let (mut has_valid, bytes) = (false, raw.as_bytes());
+    for &(start, end) in ranges {
+        let base_line = count_newlines(&bytes[..start]);
+        let Some(slice) = raw.get(start..end) else { continue };
+        let mut lex = RustLexer::new(slice);
+        while !lex.is_eof() {
+            if let Some((rel_line, body)) = lex.try_read_comment() {
+                for (off, sub) in body.lines().enumerate() {
+                    if let Some(tail) = oracle_comment_tail(sub) {
+                        if oracle_comment_has_valid_source(tail) {
+                            has_valid = true;
+                        } else {
+                            push_cit(
+                                violations,
+                                rel,
+                                base_line + rel_line + off,
+                                "oracle comment must name a case file (`tests/oracles/*.json`), NIST StRD dataset, published citation, or derivation note (`analytical`/`derivation`/`exact`/`closed-form`/`identity`/`formula`)",
+                            );
+                        }
+                    }
+                }
+            } else if lex.try_skip_char_literal() || lex.try_read_raw_string().is_some() || lex.try_read_quoted_string().is_some() {
+            } else {
+                lex.advance_one();
+            }
+        }
+    }
+    has_valid
+}
+
+fn check_d1_test_oracles(
+    root: &Path,
+    src_dirs: &[&str],
+    oracle_kinds: &BTreeMap<String, BTreeSet<String>>,
+    violations: &mut Vec<CitationViolation>,
+) -> Result<Vec<FileOracleEvidence>, String> {
+    let d1_crates: BTreeSet<&str> = src_dirs.iter().filter_map(|d| d.strip_suffix("/src")).collect();
+    let mut crate_dirs: BTreeSet<&str> = d1_crates.clone();
+    crate_dirs.extend(ORACLE_CRATE_DIRS.iter().copied().filter(|c| is_real_dir(&root.join(c))));
     let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut test_files = Vec::new();
-    for &src_rel in src_dirs {
-        let src_dir = root.join(src_rel);
+    for crate_rel in crate_dirs {
+        let is_d1 = d1_crates.contains(crate_rel);
+        let src_dir = root.join(crate_rel).join("src");
         if is_real_dir(&src_dir) {
             let mut src_rs = Vec::new();
             collect_rs_files_fail_closed(root, &src_dir, violations, &mut src_rs)?;
             for rel in src_rs {
                 let whole_file = cfg_test_cache.is_cfg_test_only_submodule(root, &rel);
-                test_files.push((rel, whole_file));
+                test_files.push((rel, whole_file, is_d1));
             }
         }
-        if let Some(crate_rel) = src_rel.strip_suffix("/src") {
-            let tests_dir = root.join(crate_rel).join("tests");
-            if is_real_dir(&tests_dir) {
-                let mut t_rs = Vec::new();
-                collect_rs_files_fail_closed(root, &tests_dir, violations, &mut t_rs)?;
-                test_files.extend(t_rs.into_iter().map(|r| (r, true)));
-            }
+        let tests_dir = root.join(crate_rel).join("tests");
+        if is_real_dir(&tests_dir) {
+            let mut t_rs = Vec::new();
+            collect_rs_files_fail_closed(root, &tests_dir, violations, &mut t_rs)?;
+            test_files.extend(t_rs.into_iter().map(|r| (r, true, is_d1)));
         }
     }
     test_files.sort();
     test_files.dedup();
-    for (rel, whole_file) in test_files {
+    let mut evidence = Vec::new();
+    for (rel, whole_file, is_d1) in test_files {
         let raw = std::fs::read_to_string(root.join(&rel)).map_err(|e| format!("{rel}: {e}"))?;
-        if file_loads_reference_oracles(&raw) {
+        let blanked = blank_comments_and_literals(&raw);
+        let ranges = test_code_ranges(&blanked, whole_file);
+        let has_valid_comment = check_oracle_comments_in_ranges(&rel, &raw, &ranges, violations);
+        if is_d1 && !file_loads_reference_oracles(&raw) {
+            for (ln, lit) in find_unannotated_d1_oracle_assertions(&raw, &blanked, &ranges) {
+                push_cit(
+                    violations,
+                    &rel,
+                    ln,
+                    format!(
+                        "D1 test assertion compares against non-trivial numeric literal `{lit}` without `tests/reference/` / `nist_strd` loader or `// oracle: <source>` within 3 lines"
+                    ),
+                );
+            }
+        }
+        if is_d1 {
+            let (mut has_non_reg, mut has_reg) = (
+                has_valid_comment
+                    || raw.contains("nist_strd")
+                    || raw.contains("nist/GEAR.DAT")
+                    || raw.contains("curvebook_testkit::relations")
+                    || rel.ends_with("/relations.rs"),
+                false,
+            );
+            for inc in extract_include_str_paths(&raw) {
+                if let Some(resolved) = resolve_repo_rel_path(&rel, &inc)
+                    && let Some(kinds) = oracle_kinds.get(&resolved)
+                {
+                    has_non_reg |= kinds.iter().any(|k| matches!(k.as_str(), "certified" | "published" | "tool" | "exact"));
+                    has_reg |= kinds.contains("regression");
+                }
+            }
+            if has_non_reg || has_reg {
+                evidence.push(FileOracleEvidence { rel, has_non_reg, has_reg, idents: collect_idents(&blanked) });
+            }
+        }
+    }
+    Ok(evidence)
+}
+
+fn check_d1_oracle_coverage(
+    d1_modules: &[(String, Vec<String>)],
+    coverage_allow_map: &BTreeMap<&str, &str>,
+    evidence: &[FileOracleEvidence],
+    violations: &mut Vec<CitationViolation>,
+) {
+    let generic: BTreeSet<&str> = GENERIC_METHOD_NAMES.split_ascii_whitespace().collect();
+    for (mod_rel, pub_fns) in d1_modules {
+        if coverage_allow_map.contains_key(mod_rel.as_str()) {
             continue;
         }
-        for (ln, lit) in find_unannotated_d1_oracle_assertions(&raw, whole_file) {
+        let crate_tests_prefix = mod_rel.split_once("/src/").map_or("", |(c, _)| c);
+        let tests_prefix = format!("{crate_tests_prefix}/tests/");
+        let mut targets: Vec<&str> = pub_fns.iter().map(String::as_str).filter(|n| !generic.contains(n)).collect();
+        if targets.is_empty() {
+            let p = Path::new(mod_rel);
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let fallback = if stem == "mod" { p.parent().and_then(|d| d.file_name()).and_then(|s| s.to_str()).unwrap_or("") } else { stem };
+            if !fallback.is_empty() {
+                targets.push(fallback);
+            }
+        }
+        let (mut has_non_reg, mut has_reg) = (false, false);
+        for ev in evidence {
+            if ev.rel == *mod_rel || (ev.rel.starts_with(&tests_prefix) && targets.iter().any(|t| ev.idents.contains(*t))) {
+                has_non_reg |= ev.has_non_reg;
+                has_reg |= ev.has_reg;
+            }
+        }
+        if !has_non_reg {
+            let status = if has_reg { "only `regression` oracle evidence" } else { "zero oracle evidence" };
             push_cit(
                 violations,
-                &rel,
-                ln,
+                mod_rel,
+                1,
                 format!(
-                    "D1 test assertion compares against non-trivial numeric literal `{lit}` without `tests/reference/` / `nist_strd` loader or `// oracle: <source>` within 3 lines"
+                    "D1 module has {status}; add non-`regression` oracle evidence (`tool`/`certified`/`published`/`exact`/`R28.10` relation) or an explicit `ORACLE_COVERAGE_ALLOWLIST` entry"
                 ),
             );
         }
     }
-    Ok(())
 }
 
 fn file_loads_reference_oracles(raw: &str) -> bool {
-    ["tests/reference", "nist_strd", "include_str!(", "load_reference", "read_to_string", "oracle_dataset", "reference_dir", "load_oracle"]
+    ["tests/reference", "tests/oracles", "nist_strd", "load_reference", "read_to_string", "oracle_dataset", "reference_dir", "load_oracle"]
         .iter()
         .any(|m| raw.contains(m))
+        || extract_include_str_paths(raw).iter().any(|p| p.contains("oracles/") || p.contains("reference/") || p.contains("nist"))
 }
 
 fn has_oracle_comment_near(raw_lines: &[&str], stmt_line: usize, lit_line: usize) -> bool {
     let start = stmt_line.saturating_sub(4);
     let end = lit_line.min(raw_lines.len());
-    raw_lines[start..end].iter().any(|line| {
-        line.find("//").is_some_and(|c| {
-            let comment = line.get(c + 2..).unwrap_or("").trim_start();
-            comment.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("oracle:"))
-                && comment.get(7..).is_some_and(|tail| tail.chars().any(|ch| ch.is_ascii_alphanumeric()))
-        })
-    })
+    raw_lines[start..end]
+        .iter()
+        .any(|line| line.find("//").and_then(|c| line.get(c + 2..)).and_then(oracle_comment_tail).is_some_and(oracle_comment_has_valid_source))
 }
 
 fn test_code_ranges(blanked: &str, whole_file: bool) -> Vec<(usize, usize)> {
@@ -654,7 +857,7 @@ fn next_item_brace_span(blanked: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
-fn find_unannotated_d1_oracle_assertions(raw: &str, whole_file: bool) -> Vec<(usize, String)> {
+fn find_unannotated_d1_oracle_assertions(raw: &str, blanked: &str, ranges: &[(usize, usize)]) -> Vec<(usize, String)> {
     const ASSERT_FNS: &[&str] = &[
         "assert_eq",
         "assert_ne",
@@ -667,11 +870,10 @@ fn find_unannotated_d1_oracle_assertions(raw: &str, whole_file: bool) -> Vec<(us
         "assert_same_f64",
         "assert",
     ];
-    let blanked = blank_comments_and_literals(raw);
     let raw_lines: Vec<&str> = raw.lines().collect();
     let bytes = blanked.as_bytes();
     let mut out = Vec::new();
-    for (range_start, range_end) in test_code_ranges(&blanked, whole_file) {
+    for &(range_start, range_end) in ranges {
         let mut i = range_start;
         while i < range_end {
             let b = bytes[i];
@@ -946,7 +1148,8 @@ fn parse_rust_string_lit(raw: &str) -> Option<String> {
     (end_idx == s.len()).then(|| s.get(cs..end_idx.saturating_sub(1 + h)).map(str::to_owned)).flatten()
 }
 
-fn check_oracle_case_files(root: &Path, violations: &mut Vec<CitationViolation>) -> Result<(), String> {
+fn check_oracle_case_files(root: &Path, violations: &mut Vec<CitationViolation>) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let mut oracle_kinds = BTreeMap::new();
     for &crate_rel in ORACLE_CRATE_DIRS {
         let oracles_dir = root.join(crate_rel).join("tests/oracles");
         if !is_real_dir(&oracles_dir) {
@@ -967,10 +1170,11 @@ fn check_oracle_case_files(root: &Path, violations: &mut Vec<CitationViolation>)
             if !included.contains(&rel) {
                 push_cit(violations, &rel, 1, format!("orphan oracle case file: no `include_str!` in `{crate_rel}` resolves to `{rel}`"));
             }
-            check_oracle_case_file_tools(root, &path, &rel, violations)?;
+            let kinds = check_oracle_case_file_tools(root, &path, &rel, violations)?;
+            oracle_kinds.insert(rel, kinds);
         }
     }
-    Ok(())
+    Ok(oracle_kinds)
 }
 
 fn collect_crate_included_paths(root: &Path, crate_rel: &str, violations: &mut Vec<CitationViolation>) -> Result<BTreeSet<String>, String> {
@@ -1065,42 +1269,31 @@ fn source_script_path(source: &str) -> Option<&str> {
     (!head.is_empty() && !head.contains(char::is_whitespace) && (head.starts_with("crates/") || head.starts_with("scripts/"))).then_some(head)
 }
 
-fn check_oracle_case_file_tools(root: &Path, path: &Path, rel: &str, violations: &mut Vec<CitationViolation>) -> Result<(), String> {
+fn check_oracle_case_file_tools(root: &Path, path: &Path, rel: &str, violations: &mut Vec<CitationViolation>) -> Result<BTreeSet<String>, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("{rel}: {e}"))?;
     let val: serde_json::Value = match serde_json::from_str(&raw) {
         Ok(v) => v,
         Err(e) => {
             push_cit(violations, rel, 1, format!("invalid oracle case-file JSON: {e}"));
-            return Ok(());
+            return Ok(BTreeSet::new());
         }
     };
     let Some(cases) = val.get("cases").and_then(serde_json::Value::as_array) else {
-        return Ok(());
+        return Ok(BTreeSet::new());
     };
+    let kinds: BTreeSet<String> = cases.iter().filter_map(|c| c.get("kind").and_then(serde_json::Value::as_str).map(str::to_owned)).collect();
     let tool_cases: Vec<&serde_json::Value> = cases.iter().filter(|c| c.get("kind").and_then(serde_json::Value::as_str) == Some("tool")).collect();
     if tool_cases.is_empty() {
-        return Ok(());
+        return Ok(kinds);
     }
-    match val.get("generator") {
-        None | Some(serde_json::Value::Null) => {
-            // Temporary Stage 1 exemption (removed in Stage 2 after R28.8): allow legacy unscripted R 4.5.2 provenance in `notes`.
-            let legacy_r452 = val.get("notes").and_then(serde_json::Value::as_str).is_some_and(|n| !n.trim().is_empty() && n.contains("R 4.5.2"));
-            if !legacy_r452 {
-                push_cit(
-                    violations,
-                    rel,
-                    1,
-                    "oracle case file with `kind: \"tool\"` cases must declare a `generator` script path (or temporary legacy `R 4.5.2` `notes` pending R28.8)",
-                );
-            }
-        }
-        Some(serde_json::Value::String(gen_s)) => {
+    match val.get("generator").and_then(serde_json::Value::as_str) {
+        Some(gen_s) => {
             let gp = gen_s.trim();
             if gp.is_empty() || !is_repo_regular_file(root, gp) {
                 push_cit(violations, rel, 1, format!("oracle case-file `generator` script `{gp}` does not exist as a regular file"));
             }
         }
-        Some(_) => push_cit(violations, rel, 1, "oracle case-file `generator` must be a string path or null"),
+        None => push_cit(violations, rel, 1, "oracle case file with `kind: \"tool\"` cases must declare an existing `generator` script path"),
     }
     let mut checked = BTreeSet::new();
     for case in tool_cases {
@@ -1112,13 +1305,32 @@ fn check_oracle_case_file_tools(root: &Path, path: &Path, rel: &str, violations:
             push_cit(violations, rel, 1, format!("`tool` case `source` script `{script}` does not exist as a regular file"));
         }
     }
-    Ok(())
+    Ok(kinds)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ALLOWLIST, AllowlistedModule, NUMERICAL_SRC_DIRS, check_workspace_with_allowlist, cites_published_reference, scan_module_source};
+    use super::{
+        ALLOWLIST, AllowlistedModule, NUMERICAL_SRC_DIRS, ORACLE_COVERAGE_ALLOWLIST, check_workspace_with_allowlists, cites_published_reference,
+        scan_module_source,
+    };
     use crate::scan_util::test_support::TestDir;
+
+    fn seed_d1_workspace(name: &str) -> TestDir {
+        let ws = TestDir::new(name);
+        for d in NUMERICAL_SRC_DIRS {
+            std::fs::create_dir_all(ws.join(d)).unwrap();
+        }
+        for (p, b) in [
+            ("crates/math/src/lib.rs", "//! Abramowitz & Stegun\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/stats/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/transform/src/lib.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+        ] {
+            ws.write(p, b);
+        }
+        ws
+    }
 
     #[test]
     fn citation_detector_and_module_scanner_rules() {
@@ -1144,55 +1356,40 @@ mod tests {
         );
         assert!(!mixed.module_cited && mixed.public_routines == 6 && mixed.violations.len() == 4, "{mixed:?}");
 
-        let ws = TestDir::new("citations-allow");
-        for d in NUMERICAL_SRC_DIRS {
-            std::fs::create_dir_all(ws.join(d)).unwrap();
-        }
-        for (p, b) in [
-            ("crates/math/src/lib.rs", "pub fn a() {}\n"),
-            ("crates/stats/src/a.rs", "//! Zar (2010).\npub fn f() {}\n"),
-            ("crates/fit/src/a.rs", "//! Marquardt (1963).\npub fn f() {}\n"),
-            ("crates/transform/src/a.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n"),
-        ] {
-            ws.write(p, b);
-        }
+        let ws = seed_d1_workspace("citations-allow");
+        ws.write("crates/math/src/lib.rs", "pub fn a() {}\n");
         assert!(
-            check_workspace_with_allowlist(
+            check_workspace_with_allowlists(
                 ws.path(),
                 NUMERICAL_SRC_DIRS,
-                &[AllowlistedModule { path: "crates/math/src/lib.rs", reason: "plumbing" }]
+                &[AllowlistedModule { path: "crates/math/src/lib.rs", reason: "plumbing" }],
+                &[],
             )
             .unwrap()
             .1
             .is_empty()
         );
         assert!(
-            !check_workspace_with_allowlist(
+            !check_workspace_with_allowlists(
                 ws.path(),
                 NUMERICAL_SRC_DIRS,
-                &[AllowlistedModule { path: "crates/math/src/ghost.rs", reason: "stale" }]
+                &[AllowlistedModule { path: "crates/math/src/ghost.rs", reason: "stale" }],
+                &[],
             )
             .unwrap()
             .1
             .is_empty()
         );
 
-        let (stats, violations) = check_workspace_with_allowlist(&crate::workspace_root().unwrap(), NUMERICAL_SRC_DIRS, ALLOWLIST).unwrap();
+        let (stats, violations) =
+            check_workspace_with_allowlists(&crate::workspace_root().unwrap(), NUMERICAL_SRC_DIRS, ALLOWLIST, ORACLE_COVERAGE_ALLOWLIST).unwrap();
         assert!(violations.is_empty() && stats.cited_modules >= 40, "{stats:?} {violations:?}");
     }
 
     #[test]
     fn d1_test_oracle_guard_enforces_oracle_comments_and_allows_trivial_and_ref_loaders() {
-        let ws = TestDir::new("citations-d1-oracles");
-        for d in NUMERICAL_SRC_DIRS {
-            std::fs::create_dir_all(ws.join(d)).unwrap();
-        }
-        ws.write("crates/math/src/lib.rs", "//! Abramowitz & Stegun\npub fn f() {}\n");
-        ws.write("crates/stats/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n");
-        ws.write("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n");
-        ws.write("crates/transform/src/lib.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n");
-
-        // Near-misses that must PASS cleanly:
+        let ws = seed_d1_workspace("citations-d1-oracles");
+        // Near-misses and valid Stage 2 oracle comments that must PASS cleanly:
         ws.write(
             "crates/math/tests/near_miss.rs",
             concat!(
@@ -1206,8 +1403,12 @@ mod tests {
                 "  assert_eq!(count_rows(), 42);\n",
                 "  assert!(p > 0.0 && dep > 0.9999 && fit_ms < 50.0);\n",
                 "  assert_eq!(format_p(0.0369), \"*\");\n",
-                "  // oracle: R 4.5.2 stats::qt(0.975, df = 10)\n",
+                "  // oracle: analytical (closed-form identity)\n",
                 "  let _pad = 1;\n",
+                "  assert!((t_val - 2.228_138_851_964_938).abs() < 1e-12);\n",
+                "  // oracle: tests/oracles/core_distributions.json (qt_975)\n",
+                "  assert!((t_val - 2.228_138_851_964_938).abs() < 1e-12);\n",
+                "  // oracle: Wolfinger (1993) / NIST StRD Norris\n",
                 "  assert!((t_val - 2.228_138_851_964_938).abs() < 1e-12);\n",
                 "}\n",
             ),
@@ -1218,10 +1419,10 @@ mod tests {
         );
         ws.write("crates/fit/tests/nist_loader.rs", "use curvebook_testkit::nist_strd;\n#[test] fn t() { assert_eq!(got, 13.0577); }\n");
 
-        let ok_hits = check_workspace_with_allowlist(ws.path(), NUMERICAL_SRC_DIRS, &[]).unwrap().1;
+        let ok_hits = check_workspace_with_allowlists(ws.path(), NUMERICAL_SRC_DIRS, &[], &[]).unwrap().1;
         assert!(ok_hits.is_empty(), "expected clean near-misses/ref-loaders to pass, got: {ok_hits:?}");
 
-        // Negative cases: missing oracle comment, empty oracle comment, comment > 3 lines away, and #[cfg(test)] in src/ (no legacy grandfathering).
+        // Negative cases: missing/bare oracle comments (including inside include_str! files and chart/engine), comment > 3 lines away, and #[cfg(test)] in src/.
         ws.write(
             "crates/stats/tests/unannotated.rs",
             concat!(
@@ -1229,7 +1430,9 @@ mod tests {
                 "  assert!((a - 1.7272).abs() < 5e-4);\n",
                 "  // oracle:   \n",
                 "  assert_approx_eq(b, 0.049_867, 1e-6, 1e-6, \"p\");\n",
-                "  // oracle: R 4.5.2 too far above\n",
+                "  // oracle: R 4.5.2 stats::qt(0.975, df = 10)\n",
+                "  assert!((t_val - 2.228_138_851_964_938).abs() < 1e-12);\n",
+                "  // oracle: analytical too far above\n",
                 "  let l1 = 1;\n",
                 "  let l2 = 2;\n",
                 "  let l3 = 3;\n",
@@ -1237,6 +1440,10 @@ mod tests {
                 "  assert_eq!(c, 13.0577);\n",
                 "}\n",
             ),
+        );
+        ws.write(
+            "crates/chart/tests/bare_in_migrated.rs",
+            "const DATA: &str = include_str!(\"../oracles/foo.json\");\n#[test] fn t() {\n  // oracle: computed by hand\n  assert!(true);\n}\n",
         );
         ws.write(
             "crates/math/src/lib.rs",
@@ -1247,36 +1454,27 @@ mod tests {
             "//! Brent (1973).\npub fn r() {}\n#[cfg(test)]\nmod tests {\n  #[test] fn a() { assert!((x - 0.739_085).abs() < 1e-6); }\n  #[test] fn b() { assert!((y - 1.234_567).abs() < 1e-6); }\n}\n",
         );
 
-        let bad_hits = check_workspace_with_allowlist(ws.path(), NUMERICAL_SRC_DIRS, &[]).unwrap().1;
+        let bad_hits = check_workspace_with_allowlists(ws.path(), NUMERICAL_SRC_DIRS, &[], &[]).unwrap().1;
         assert!(bad_hits.iter().any(|h| h.path == "crates/stats/tests/unannotated.rs" && h.detail.contains("1.7272")), "{bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "crates/stats/tests/unannotated.rs" && h.detail.contains("0.049_867")), "{bad_hits:?}");
+        assert!(bad_hits.iter().any(|h| h.path == "crates/stats/tests/unannotated.rs" && h.detail.contains("2.228_138_851_964_938")), "{bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "crates/stats/tests/unannotated.rs" && h.detail.contains("13.0577")), "{bad_hits:?}");
+        assert!(bad_hits.iter().any(|h| h.path == "crates/chart/tests/bare_in_migrated.rs" && h.detail.contains("oracle comment")), "{bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/lib.rs" && h.detail.contains("3.876_776_7")), "{bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/roots.rs" && h.detail.contains("0.739_085")), "{bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/roots.rs" && h.detail.contains("1.234_567")), "{bad_hits:?}");
     }
 
     #[test]
-    fn oracle_case_file_guard_checks_orphans_cross_crate_collisions_generators_and_legacy_notes() {
-        let ws = TestDir::new("citations-oracle-casefiles");
-        for d in NUMERICAL_SRC_DIRS {
-            std::fs::create_dir_all(ws.join(d)).unwrap();
-        }
-        ws.write("crates/math/src/lib.rs", "//! Abramowitz & Stegun\npub fn f() {}\n");
-        ws.write("crates/stats/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n");
-        ws.write("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n");
-        ws.write("crates/transform/src/lib.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n");
+    fn oracle_case_file_guard_rejects_null_generator_and_checks_d1_coverage_gaps() {
+        let ws = seed_d1_workspace("citations-oracle-casefiles");
 
-        // Valid tool file with existing generator + source script, valid legacy R 4.5.2 tool file, and valid non-tool file (with comparator.kind).
+        // Valid tool file with existing generator + source script and valid non-tool file.
         ws.write("crates/stats/tests/reference/gen.R", "# R script\n");
         ws.write("crates/stats/tests/reference/aux.py", "# py script\n");
         ws.write(
             "crates/stats/tests/oracles/ok.json",
             r#"{"generator":"crates/stats/tests/reference/gen.R","cases":[{"id":"c1","kind":"tool","source":"crates/stats/tests/reference/aux.py §1","expected":1.0,"comparator":{"kind":"abs","tol":1e-6}}]}"#,
-        );
-        ws.write(
-            "crates/stats/tests/oracles/legacy.json",
-            r#"{"generator":null,"notes":"Legacy unscripted R 4.5.2 provenance pending R28.8","cases":[{"id":"c1","kind":"tool","source":"R 4.5.2 stats::qt","expected":2.0,"comparator":{"kind":"rel","tol":1e-6}}]}"#,
         );
         ws.write(
             "crates/stats/tests/oracles/exact.json",
@@ -1286,36 +1484,49 @@ mod tests {
             "crates/stats/tests/core_suite/loader.rs",
             concat!(
                 "const A: &str = include_str!(\"../oracles/ok.json\");\n",
-                "const B: &str = include_str!(\"../oracles/legacy.json\");\n",
                 "const C: &str = include_str!(\"../oracles/exact.json\");\n",
+                "#[test] fn uses_tool() { let _ = covered_fn(); }\n",
             ),
         );
-        let ok = check_workspace_with_allowlist(ws.path(), NUMERICAL_SRC_DIRS, &[]).unwrap().1;
-        assert!(ok.is_empty(), "expected valid oracle case files to pass, got: {ok:?}");
+        ws.write("crates/stats/src/covered.rs", "//! Zar (2010).\npub fn covered_fn() {}\n");
+        ws.write("crates/stats/src/allowed_gap.rs", "//! Zar (2010).\npub fn allowed_fn() {}\n");
+        let cov_allow = [AllowlistedModule { path: "crates/stats/src/allowed_gap.rs", reason: "backed by relation tests" }];
+        let ok = check_workspace_with_allowlists(ws.path(), NUMERICAL_SRC_DIRS, &[], &cov_allow).unwrap().1;
+        assert!(ok.is_empty(), "expected valid oracle case files & covered/allowlisted D1 modules to pass, got: {ok:?}");
 
-        // 1. Cross-crate same-name collision: crates/math/tests/oracles/ok.json is NOT referenced in crates/math even though stats references ok.json.
+        // 1. Stage 2: generator: null is NOW rejected even with legacy R 4.5.2 notes.
+        ws.write(
+            "crates/stats/tests/oracles/legacy.json",
+            r#"{"generator":null,"notes":"Legacy unscripted R 4.5.2 provenance","cases":[{"id":"c1","kind":"tool","source":"R 4.5.2 stats::qt","expected":2.0,"comparator":{"kind":"rel","tol":1e-6}}]}"#,
+        );
+        // 2. Regression-only case file backing a D1 module -> must fail D1 coverage-gap guard.
+        ws.write(
+            "crates/stats/tests/oracles/reg_only.json",
+            r#"{"cases":[{"id":"c1","kind":"regression","source":"pinned","expected":1.0,"comparator":{"kind":"exact"}}]}"#,
+        );
+        ws.write("crates/stats/src/reg_only_mod.rs", "//! Zar (2010).\npub fn reg_only_fn() {}\n");
+        ws.write("crates/stats/src/zero_ev_mod.rs", "//! Zar (2010).\npub fn zero_ev_fn() {}\n");
+        ws.write("crates/stats/tests/core_suite/legacy_loader.rs", "const L: &str = include_str!(\"../oracles/legacy.json\");\n");
+        ws.write(
+            "crates/stats/tests/core_suite/reg_loader.rs",
+            "const R: &str = include_str!(\"../oracles/reg_only.json\");\n#[test] fn uses_reg() { let _ = reg_only_fn(); }\n",
+        );
+        // 3. Cross-crate orphan & missing generator/source scripts.
         ws.write(
             "crates/math/tests/oracles/ok.json",
             r#"{"cases":[{"id":"c1","kind":"exact","source":"closed form","expected":1.0,"comparator":{"kind":"exact"}}]}"#,
         );
-        // 2. Missing generator without legacy R 4.5.2 notes.
-        ws.write(
-            "crates/fit/tests/oracles/no_gen.json",
-            r#"{"notes":"Migrated without version note","cases":[{"id":"c1","kind":"tool","source":"R script","expected":1.0,"comparator":{"kind":"exact"}}]}"#,
-        );
-        // 3. Nonexistent generator script and nonexistent tool source script.
         ws.write(
             "crates/fit/tests/oracles/bad_scripts.json",
             r#"{"generator":"crates/fit/tests/reference/missing_gen.R","cases":[{"id":"c1","kind":"tool","source":"crates/fit/tests/reference/missing_src.py §2","expected":1.0,"comparator":{"kind":"exact"}}]}"#,
         );
-        ws.write(
-            "crates/fit/tests/core_suite/loader.rs",
-            "const A: &str = include_str!(\"../oracles/no_gen.json\");\nconst B: &str = include_str!(\"../oracles/bad_scripts.json\");\n",
-        );
+        ws.write("crates/fit/tests/core_suite/loader.rs", "const B: &str = include_str!(\"../oracles/bad_scripts.json\");\n");
 
-        let hits = check_workspace_with_allowlist(ws.path(), NUMERICAL_SRC_DIRS, &[]).unwrap().1;
+        let hits = check_workspace_with_allowlists(ws.path(), NUMERICAL_SRC_DIRS, &[], &cov_allow).unwrap().1;
+        assert!(hits.iter().any(|h| h.path == "crates/stats/tests/oracles/legacy.json" && h.detail.contains("generator")), "{hits:?}");
+        assert!(hits.iter().any(|h| h.path == "crates/stats/src/reg_only_mod.rs" && h.detail.contains("only `regression`")), "{hits:?}");
+        assert!(hits.iter().any(|h| h.path == "crates/stats/src/zero_ev_mod.rs" && h.detail.contains("zero oracle evidence")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/math/tests/oracles/ok.json" && h.detail.contains("orphan")), "{hits:?}");
-        assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/no_gen.json" && h.detail.contains("generator")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_gen.R")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_src.py")), "{hits:?}");
     }
