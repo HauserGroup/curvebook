@@ -1,27 +1,35 @@
-"""Independent 120-dps mpmath reference generator for `crates/math` special-function,
-distribution, hypergeometric, and survival-power D1 oracle suites.
-
-Covers:
-- `crates/math/tests/math_suite/d1_hypergeom_and_survival_power.rs`
-- `crates/math/tests/math_suite/special_functions_and_distributions.rs`
-  (`rv_44`, `s4_notes`, `r1_s01_05`, `fa_sec01_03`, `fa_sec01_04`, `fa_sec01_07`,
-   `rv_47`, `rv_70`)
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "mpmath==1.4.1",
+#   "numpy==2.5.5",
+#   "scipy==1.18.1",
+# ]
+#
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
+"""Independent 120-dps mpmath + scipy reference generator for
+`crates/math/tests/oracles/special_and_hypergeom.json`.
 
 Run with:
-    uv run --with mpmath --with scipy python3 crates/math/tests/reference/special_and_hypergeom_oracles.py
+    uv run --script crates/math/tests/reference/special_and_hypergeom_oracles.py [case_file.json] [dps]
 """
 
+from __future__ import annotations
+
+import pathlib
 import sys
+
 from mpmath import mp
 from scipy.stats import studentized_range
 
-mp.dps = int(sys.argv[1]) if len(sys.argv) > 1 else 120
-if mp.dps < 120:
-    raise ValueError("use at least 120 decimal digits")
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
+import oracle_io  # noqa: E402
 
-
-def fmt(val):
-    return format(float(val), ".17g")
+DEFAULT_CASE_FILE = REPO_ROOT / "crates" / "math" / "tests" / "oracles" / "special_and_hypergeom.json"
 
 
 def norm_sf(z):
@@ -37,26 +45,31 @@ def norm_ln_sf(z):
 
 def norm_isf(q):
     target = mp.mpf(q)
-    # Solve log(norm_sf(z)) = log(q) cleanly in log space for deep tails down to 1e-305.
     log_q = mp.log(target)
     z0 = mp.sqrt(-2 * log_q - mp.log(-4 * mp.pi * log_q))
     return mp.findroot(lambda z: mp.log(norm_sf(z)) - log_q, z0, tol=mp.mpf("1e-80"))
 
 
-def nct_cdf(t, df, delta):
+def erfc_inv(p):
+    target = mp.mpf(p)
+    log_p = mp.log(target)
+    z0 = mp.sqrt(-log_p - mp.log(mp.pi * (-log_p)) / 2)
+    return mp.findroot(lambda z: mp.log(mp.erfc(z)) - log_p, z0, tol=mp.mpf("1e-80"))
+
+
+def nct_tail(t, df, delta, upper=False):
     t = mp.mpf(t)
     df = mp.mpf(df)
     delta = mp.mpf(delta)
-    # Exact conditional-normal integral over chi-square variable V = df * u^2.
-    # For large delta and positive t, peak of normal tail occurs near u = delta / t.
-    u_peak = delta / t if t > 0 else mp.mpf(1)
+    u_peak = delta / t if t > 0 and delta > 0 else mp.mpf(1)
     shape = df / 2
     scale = 2 * shape**shape / mp.gamma(shape)
+    sign = 1 if upper else -1
 
     def integrand(u):
         if u <= 0:
             return mp.mpf(0)
-        p = mp.erfc((delta - t * u) / mp.sqrt(2)) / 2
+        p = mp.erfc(sign * (t * u - delta) / mp.sqrt(2)) / 2
         return p * u ** (df - 1) * mp.exp(-shape * u * u)
 
     pts = sorted(
@@ -79,7 +92,6 @@ def ncchi2_tail(x, df, nc, upper=False):
     df = mp.mpf(df)
     nc = mp.mpf(nc)
     lam = nc / 2
-    # Start near Poisson mode and sum both sides until omitted mass < 1e-100 of total.
     k0 = int(lam)
     total = mp.mpf(0)
     for k in range(k0, -1, -1):
@@ -135,145 +147,149 @@ def ncf_cdf(f, df1, df2, nc):
     return total
 
 
-def main():
-    print("=== rv_44: norm_ln_sf(z) ===")
-    for z in ["-0.5", "-2.0", "-5.0", "-8.5", "-10.0", "-15.0", "-25.0", "-35.0"]:
-        print(f"norm_ln_sf({z}) = {fmt(norm_ln_sf(z))}")
+def update_case_file(path: pathlib.Path) -> None:
+    cf = oracle_io.load_case_file(path)
 
-    print("\n=== s4_notes: norm_isf(q) ===")
-    for q in ["1e-15", "1e-50", "1e-150", "1e-305"]:
-        print(f"norm_isf({q}) = {fmt(norm_isf(q))}")
+    for case in cf["cases"]:
+        cid = case["id"]
+        inp = case.get("inputs", {})
 
-    print("\n=== r1_s01_05: reg_gamma_q_inv(1e8, 1e-12) ===")
-    a = mp.mpf("1e8")
-    log_q = mp.log(mp.mpf("1e-12"))
-    # Initial guess via Wilson-Hilferty / normal approx: a + z * sqrt(a)
-    z12 = norm_isf("1e-12")
-    x0 = a + z12 * mp.sqrt(a)
-    x_inv = mp.findroot(
-        lambda x: mp.log(mp.gammainc(a, x, mp.inf, regularized=True)) - log_q,
-        x0,
-        tol=mp.mpf("1e-40"),
-    )
-    print(f"reg_gamma_q_inv(1e8, 1e-12) = {fmt(x_inv)}")
+        if cid.startswith("confluent_u_"):
+            val = mp.hyperu(mp.mpf(str(inp["a"])), mp.mpf(str(inp["b"])), mp.mpf(str(inp["x"])))
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid.startswith("hyp1f1_"):
+            val = mp.hyp1f1(mp.mpf(str(inp["a"])), mp.mpf(str(inp["b"])), mp.mpf(str(inp["x"])))
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid.startswith("hyp2f1_"):
+            val = mp.hyp2f1(
+                mp.mpf(str(inp["a"])),
+                mp.mpf(str(inp["b"])),
+                mp.mpf(str(inp["c"])),
+                mp.mpf(str(inp["x"])),
+            )
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid == "survival_schoenfeld_events_k1e200":
+            z_a = norm_isf(mp.mpf(str(inp["alpha"])) / 2)
+            z_b = norm_isf(1 - mp.mpf(str(inp["power"])))
+            s_z = z_a + z_b
+            k_v = mp.mpf(str(inp["k"]))
+            hr_v = mp.mpf(str(inp["hr"]))
+            val = (s_z**2) * (1 + k_v) ** 2 / (k_v * mp.log(hr_v) ** 2)
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid in ("survival_freedman_events_hr2_k1e200", "survival_freedman_events_hr0_5_k1e200"):
+            z_a = norm_isf(mp.mpf(str(inp["alpha"])) / 2)
+            z_b = norm_isf(1 - mp.mpf(str(inp["power"])))
+            s_z = z_a + z_b
+            k_v = mp.mpf(str(inp["k"]))
+            hr_v = mp.mpf(str(inp["hr"]))
+            val = (s_z**2) * (1 + k_v * hr_v) ** 2 / (k_v * (hr_v - 1) ** 2)
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid == "survival_freedman_detectable_hr_lt1_k1e307":
+            z_a = norm_isf(mp.mpf(str(inp["alpha"])) / 2)
+            z_b = norm_isf(1 - mp.mpf(str(inp["power"])))
+            s_z = z_a + z_b
+            k_v = mp.mpf(str(inp["k"]))
+            d_v = mp.mpf(str(inp["total_events"]))
+            r_dk = mp.sqrt(d_v * k_v)
+            val = (r_dk - s_z) / (r_dk + s_z * k_v)
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid == "reg_gamma_q_inv_1e8_1e_12":
+            a_v = mp.mpf(str(inp["a"]))
+            q_v = mp.mpf(str(inp["q"]))
+            log_q = mp.log(q_v)
+            x0 = a_v + norm_isf(q_v) * mp.sqrt(a_v)
+            val = mp.findroot(lambda x: mp.log(mp.gammainc(a_v, x, mp.inf, regularized=True)) - log_q, x0, tol=mp.mpf("1e-40"))
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid == "nct_large_delta_1e10_df1":
+            cdf_v = nct_tail(str(inp["t"]), str(inp["df"]), str(inp["delta"]), upper=False)
+            oracle_io.set_expected_many(cf, cid, {"cdf": float(cdf_v), "sf": float(1 - cdf_v)})
+        elif cid in ("nct_large_delta_1_6e9_df1", "nct_large_delta_1e9_df10", "nct_ultra_delta_1e20_df1"):
+            val = nct_tail(str(inp["t"]), str(inp["df"]), str(inp["delta"]), upper=False)
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid.startswith("ncf_cdf_"):
+            val = ncf_cdf(mp.mpf(inp["f"]), str(inp["df1"]), str(inp["df2"]), str(inp["lambda"]))
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid == "ncchi2_cdf_0_5_1_500":
+            val = ncchi2_tail(str(inp["x"]), str(inp["df"]), str(inp["lambda"]), upper=False)
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid == "ncchi2_sf_1500_1_200":
+            val = ncchi2_tail(str(inp["x"]), str(inp["df"]), str(inp["lambda"]), upper=True)
+            oracle_io.set_expected(cf, cid, float(val))
+        elif cid == "studentized_range_sf_5000_k3_df1_99":
+            oracle_io.set_expected(cf, cid, float(studentized_range.sf(inp["q"], inp["k"], inp["df"])))
+        elif cid == "subnormal_erfc_inv_and_norm_two_sided_isf":
+            p_v = mp.mpf(inp["p"])
+            oracle_io.set_expected_many(
+                cf,
+                cid,
+                {
+                    "erfc_inv": float(erfc_inv(p_v)),
+                    "norm_two_sided_isf": float(norm_isf(p_v / 2)),
+                },
+            )
+        elif cid == "nct_opposite_tail_2_df10_neg10":
+            sf_v = nct_tail(str(inp["t"]), str(inp["df"]), str(inp["delta"]), upper=True)
+            cdf_sym = nct_tail(str(-inp["t"]), str(inp["df"]), str(-inp["delta"]), upper=False)
+            oracle_io.set_expected_many(cf, cid, {"sf": float(sf_v), "cdf_sym": float(cdf_sym)})
+        elif cid == "nct_opposite_tail_2_df10_neg30":
+            sf_v = nct_tail(str(inp["t"]), str(inp["df"]), str(inp["delta"]), upper=True)
+            oracle_io.set_expected(cf, cid, float(sf_v))
+        elif cid == "logit_percent_subnormal_min":
+            x_v = mp.mpf(inp["x"])
+            oracle_io.set_expected(cf, cid, float(mp.log(x_v / (100 - x_v))))
+        elif cid == "gamma_neg_half_integers":
+            oracle_io.set_expected_many(
+                cf,
+                cid,
+                {
+                    "gamma_neg173_5": float(mp.gamma(mp.mpf(str(inp["x1"])))),
+                    "gamma_neg172_5": float(mp.gamma(mp.mpf(str(inp["x2"])))),
+                },
+            )
+        elif cid == "norm_ln_sf_negative_z":
+            vals = [float(norm_ln_sf(str(z))) for z in inp["zs"]]
+            oracle_io.set_expected(cf, cid, vals)
+        elif cid == "chi2_huge_df_1e7_7sigma":
+            df_v = mp.mpf(str(inp["df"]))
+            k_sig = mp.mpf(str(inp["k_sigma"]))
+            sd_v = mp.sqrt(2 * df_v)
+            x_lo = df_v - k_sig * sd_v
+            x_hi = df_v + k_sig * sd_v
+            oracle_io.set_expected_many(
+                cf,
+                cid,
+                {
+                    "cdf_lo": float(mp.gammainc(df_v / 2, 0, x_lo / 2, regularized=True)),
+                    "sf_hi": float(mp.gammainc(df_v / 2, x_hi / 2, mp.inf, regularized=True)),
+                },
+            )
+        elif cid == "studentized_range_ln_sf_60_k50_df5":
+            oracle_io.set_expected(cf, cid, float(studentized_range.logsf(inp["q"], inp["k"], inp["df"])))
+        elif cid == "norm_isf_deep_tail":
+            vals = [float(norm_isf(str(q))) for q in inp["qs"]]
+            oracle_io.set_expected(cf, cid, vals)
+        elif cid == "gamma_integer_factorials":
+            oracle_io.set_expected_many(
+                cf,
+                cid,
+                {
+                    "gamma_22": float(mp.gamma(mp.mpf(str(inp["n22"])))),
+                    "gamma_23": float(mp.gamma(mp.mpf(str(inp["n23"])))),
+                    "gamma_171": float(mp.gamma(mp.mpf(str(inp["n171"])))),
+                },
+            )
 
-    print("\n=== rv_47: chi2(df=1e7, df +/- 7*sqrt(2*df)) ===")
-    df = mp.mpf("1e7")
-    sd = mp.sqrt(2 * df)
-    x_lo = df - 7 * sd
-    x_hi = df + 7 * sd
-    print(f"chi2_cdf(x_lo, 1e7) = {fmt(mp.gammainc(df / 2, 0, x_lo / 2, regularized=True))}")
-    print(f"chi2_sf(x_hi, 1e7)  = {fmt(mp.gammainc(df / 2, x_hi / 2, mp.inf, regularized=True))}")
+    oracle_io.record_versions(cf, packages=("mpmath", "numpy", "scipy"))
+    oracle_io.save_case_file(path, cf)
 
-    print("\n=== fa_sec01_03: nct_cdf large delta ===")
-    for t, d, nc in [("1e10", "1", "2e9"), ("1.6e9", "1", "2e9"), ("1e9", "10", "2e9")]:
-        print(f"nct_cdf({t}, {d}, {nc}) = {fmt(nct_cdf(t, d, nc))}")
 
-    print("\n=== fa_sec01_04: ncf_cdf / ncchi2 far tails ===")
-    print(f"ncf_cdf(1,1,100,500) = {fmt(ncf_cdf(1, 1, 100, 500))}")
-    print(f"ncf_cdf(0.05,1,10,400) = {fmt(ncf_cdf('0.05', 1, 10, 400))}")
-    print(f"ncchi2_cdf(0.5,1,500) = {fmt(ncchi2_tail('0.5', 1, 500, upper=False))}")
-    print(f"ncf_cdf(1/99,0.02,0.02,400) = {fmt(ncf_cdf(mp.mpf(1)/99, '0.02', '0.02', 400))}")
-    print(f"ncf_cdf(1/99,0.02,0.02,1200) = {fmt(ncf_cdf(mp.mpf(1)/99, '0.02', '0.02', 1200))}")
-    print(f"ncchi2_sf(1500,1,200) = {fmt(ncchi2_tail(1500, 1, 200, upper=True))}")
-
-    print("\n=== d1_hypergeom_and_survival_power: confluent_u ===")
-    for a_v, b_v, x_v in [
-        ("800", "801", "1.001"),
-        ("850", "851", "1.001"),
-        ("1000", "1001", "1.001"),
-        ("800", "800", "1"),
-        ("1", "150", "1"),
-        ("-250", "-180", "1"),
-        ("-50", "10", "100"),
-        ("-50", "-30.5", "1"),
-        ("-50", "-30.5", "-1"),
-        ("-50", "-60.5", "-1"),
-        ("-60.7", "20.5", "0.01"),
-        ("-60.7", "20.5", "1"),
-        ("-60.7", "20.5", "200"),
-        ("-60.7", "20.5", "500"),
-        ("-60.5", "20.5", "1"),
-        ("-60.7", "20", "1"),
-        ("-60.7", "1", "1"),
-        ("-30.3", "15.5", "0.5"),
-        ("-30.3", "-15.5", "0.5"),
-        ("-80.3", "0.5", "100"),
-        ("-10.3", "50.5", "500"),
-        ("-60.7", "100.5", "500"),
-    ]:
-        val = mp.hyperu(mp.mpf(a_v), mp.mpf(b_v), mp.mpf(x_v))
-        print(f"U({a_v}, {b_v}, {x_v}) = {fmt(val)}")
-
-    print("\n=== d1_hypergeom_and_survival_power: hyp1f1 ===")
-    for a_v, b_v, x_v in [
-        ("1", "-0.5", "-40"),
-        ("1", "-0.5", "-60"),
-        ("10", "-0.5", "-50"),
-        ("-5.5", "-2.5", "-40"),
-        ("1", "2", "-701"),
-        ("1", "2", "-800"),
-        ("0.5", "1.5", "-800"),
-        ("1", "-0.5", "-800"),
-        ("-50.5", "0.5", "-650"),
-        ("1", "2", "-1e6"),
-        ("0.5", "1.5", "-1e6"),
-        ("1", "-0.5", "-1e6"),
-        ("1e-16", "600", "1000"),
-    ]:
-        val = mp.hyp1f1(mp.mpf(a_v), mp.mpf(b_v), mp.mpf(x_v))
-        print(f"1F1({a_v}; {b_v}; {x_v}) = {fmt(val)}")
-
-    print("\n=== d1_hypergeom_and_survival_power: hyp2f1 ===")
-    for a_v, b_v, c_v, x_v in [
-        ("1", "1", "101.5", "0.75"),
-        ("1", "1", "101", "0.75"),
-        ("1.5", "1", "2", "-1e17"),
-        ("1", "1", "2", "-1e17"),
-        ("1", "0.001", "1.001", "0.75"),
-        ("1", "0.001", "1.00101", "0.75"),
-        ("0.5", "0.01", "1.51", "0.9"),
-        ("0.5", "0.01", "1.51001", "0.9"),
-        ("1", "0.999", "1.001", "0.75"),
-        ("1", "0.999", "1.00101", "0.75"),
-        ("1", "1e-8", "1.00000001", "0.99"),
-        ("1", "1e-8", "1.00001001", "0.99"),
-        ("1", "0.99999999", "1", "0.95"),
-        ("1", "1", "2", "0.9999"),
-        ("0.5", "0.5", "1", "0.999"),
-        ("-0.5", "-0.5", "1", "0.995"),
-        ("-0.5", "-0.5", "1.00001", "0.995"),
-        ("-0.5", "-0.5", "1e-5", "0.995"),
-        ("-1.5", "-1.5", "-1.99999", "0.995"),
-        ("-1.25", "-1.25", "-1.5", "0.995"),
-        ("-1.25", "-1.25", "-3.5", "0.995"),
-    ]:
-        val = mp.hyp2f1(mp.mpf(a_v), mp.mpf(b_v), mp.mpf(c_v), mp.mpf(x_v))
-        print(f"2F1({a_v}, {b_v}; {c_v}; {x_v}) = {fmt(val)}")
-
-    print("\n=== d1_hypergeom_and_survival_power: survival_power ===")
-    z_a = norm_isf("0.025")
-    z_b = norm_isf("0.20")
-    s_z = z_a + z_b
-    k200 = mp.mpf("1e200")
-    k307 = mp.mpf("1e307")
-    # Schoenfeld (1983): D = (z_a + z_b)^2 * (1 + k)^2 / (k * ln(HR)^2)
-    d_sch = (s_z**2) * (1 + k200) ** 2 / (k200 * mp.log(mp.mpf("0.5")) ** 2)
-    # Freedman (1982): D = (z_a + z_b)^2 * (1 + k * HR)^2 / (k * (HR - 1)^2)
-    d_fr2 = (s_z**2) * (1 + k200 * 2) ** 2 / (k200 * (2 - 1) ** 2)
-    d_fr05 = (s_z**2) * (1 + k200 * mp.mpf("0.5")) ** 2 / (k200 * (mp.mpf("0.5") - 1) ** 2)
-    # Freedman detectable HR < 1 for D = 100, k = 1e307:
-    # sqrt(D * k) * (1 - HR) / (1 + k * HR) = s_z => HR = (sqrt(D*k) - s_z) / (sqrt(D*k) + s_z * k)
-    r_dk = mp.sqrt(100 * k307)
-    hr_fr = (r_dk - s_z) / (r_dk + s_z * k307)
-    print(f"schoenfeld_events(0.5, 0.05, 0.8, 1e200) = {fmt(d_sch)}")
-    print(f"freedman_events(2.0, 0.05, 0.8, 1e200)   = {fmt(d_fr2)}")
-    print(f"freedman_events(0.5, 0.05, 0.8, 1e200)   = {fmt(d_fr05)}")
-    print(f"freedman_detectable_hr(100, 0.05, 0.8, 1e307, <1) = {fmt(hr_fr)}")
-
-    print("\n=== fa_sec01_07 & rv_70: scipy.stats.studentized_range ===")
-    print(f"studentized_range.sf(5000, 3, 1.99)   = {fmt(studentized_range.sf(5000, 3, 1.99))}")
-    print(f"studentized_range.logsf(60, 50, 5)    = {fmt(studentized_range.logsf(60, 50, 5))}")
+def main() -> None:
+    case_path = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CASE_FILE
+    dps = int(sys.argv[2]) if len(sys.argv) > 2 else 120
+    if dps < 120:
+        raise ValueError("use at least 120 decimal digits")
+    mp.dps = dps
+    update_case_file(case_path)
 
 
 if __name__ == "__main__":

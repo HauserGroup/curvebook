@@ -1,0 +1,336 @@
+{
+  "schema_version": 1,
+  "generator": "crates/math/tests/reference/core_distributions.R",
+  "versions": {
+    "MASS": "7.3.65",
+    "R": "4.6.1"
+  },
+  "notes": "New R 4.6.1 tool oracles closing core D1 coverage gaps in curvebook-math (R28.7).",
+  "cases": [
+    {
+      "id": "studentized_range_cache_isf_k4_df15",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#studentized_range_cache_isf (R 4.6.1 stats::qtukey)",
+      "inputs": {
+        "alpha": 0.050000000000000003,
+        "k": 4,
+        "df": 15
+      },
+      "expected": 4.0759737224295112,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 9.9999999999999995e-08,
+        "rel_tol": 9.9999999999999995e-07
+      }
+    },
+    {
+      "id": "studentized_range_cache_isf_k5_df20",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#studentized_range_cache_isf (R 4.6.1 stats::qtukey)",
+      "inputs": {
+        "alpha": 0.01,
+        "k": 5,
+        "df": 20
+      },
+      "expected": 5.2932525116882481,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 9.9999999999999995e-08,
+        "rel_tol": 9.9999999999999995e-07
+      }
+    },
+    {
+      "id": "max_studentized_range_r2_c4_df15",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#max_studentized_range (R 4.6.1 stats::ptukey with nranges=2)",
+      "inputs": {
+        "q": 4.2000000000000002,
+        "qs": [3.5, 4.2000000000000002, 5.0999999999999996],
+        "r": 2,
+        "c": 4,
+        "df": 15
+      },
+      "assertions": [
+        {
+          "name": "cdf",
+          "expected": 0.92076176680470867,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "sf",
+          "expected": 0.07923823319529133,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "max_sf_batch",
+          "expected": [0.18901882402304171, 0.07923823319529133, 0.023707769155409952],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "sf_batch",
+          "expected": [0.10511008848183589, 0.04237729157683201, 0.012350171604650129],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-08,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "svd_pseudoinverse_rect_3x2",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#svd_pseudoinverse (R 4.6.1 MASS::ginv)",
+      "inputs": {
+        "a": [
+          [1, 2],
+          [3, 4],
+          [5, 6]
+        ]
+      },
+      "expected": [
+        [-1.3333333333333337, -0.33333333333333293, 0.66666666666666663],
+        [1.0833333333333339, 0.33333333333333304, -0.41666666666666669]
+      ],
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 9.9999999999999998e-13
+      }
+    },
+    {
+      "id": "svd_pseudoinverse_rank_deficient_3x3",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#svd_pseudoinverse (R 4.6.1 MASS::ginv)",
+      "inputs": {
+        "a": [
+          [1, 2, 3],
+          [2, 4, 6],
+          [1, 0, 1]
+        ]
+      },
+      "expected": [
+        [-0.033333333333333964, -0.066666666666666513, 0.83333333333333404],
+        [0.066666666666667151, 0.13333333333333311, -0.66666666666666674],
+        [0.033333333333333236, 0.06666666666666668, 0.16666666666666671]
+      ],
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 9.9999999999999998e-13
+      }
+    },
+    {
+      "id": "norm_two_sided_isf_and_p",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#norm_two_sided (R 4.6.1 stats::qnorm / stats::pnorm)",
+      "inputs": {
+        "alphas": [0.10000000000000001, 0.050000000000000003, 0.01, 9.9999999999999995e-07],
+        "zs": [0, 1, 1.96, -2.5758293035489004, 5]
+      },
+      "assertions": [
+        {
+          "name": "isf",
+          "expected": [1.6448536269514726, 1.9599639845400538, 2.5758293035488999, 4.8916384756985902],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "two_sided_p",
+          "expected": [1, 0.31731050786291409, 0.049995790296440856, 0.010000000000000007, 5.7330314375838782e-07],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-15,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "student_t_log_1_5_df3",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#student_t_log (R 4.6.1 stats::dt / stats::pt with log=TRUE)",
+      "inputs": {
+        "t": 1.5,
+        "df": 3
+      },
+      "assertions": [
+        {
+          "name": "ln_pdf",
+          "expected": -2.1201204254943549,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ln_sf",
+          "expected": -2.1602878227377675,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ln_two_sided_p",
+          "expected": -1.4671406421778221,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "student_t_log_neg4_df10",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#student_t_log (R 4.6.1 stats::dt / stats::pt with log=TRUE)",
+      "inputs": {
+        "t": -4,
+        "df": 10
+      },
+      "assertions": [
+        {
+          "name": "ln_pdf",
+          "expected": -6.1992102998018517,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ln_sf",
+          "expected": -0.0012599597283678475,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ln_two_sided_p",
+          "expected": -5.9841582533008211,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "student_t_log_8_df30",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#student_t_log (R 4.6.1 stats::dt / stats::pt with log=TRUE)",
+      "inputs": {
+        "t": 8,
+        "df": 30
+      },
+      "assertions": [
+        {
+          "name": "ln_pdf",
+          "expected": -18.629780034800497,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ln_sf",
+          "expected": -19.581303156737292,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ln_two_sided_p",
+          "expected": -18.888155976177348,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "gauss_kronrod_15_panel_smooth",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#gauss_kronrod_15_panel (R 4.6.1 stats::integrate)",
+      "inputs": {
+        "a": 0,
+        "b": 1
+      },
+      "assertions": [
+        {
+          "name": "exp_neg_x2",
+          "expected": 0.7468241328124271,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "inv_1_plus_x2",
+          "expected": 0.78539816339744839,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "summary_moments_sem_and_pop_sd",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/core_distributions.R#summary_moments (R 4.6.1 stats::t.test$stderr / stats::var)",
+      "inputs": {
+        "x": [2.2999999999999998, 3.1000000000000001, 2.7999999999999998, 3.5, 2.8999999999999999, 3, 3.2999999999999998, 2.7000000000000002]
+      },
+      "assertions": [
+        {
+          "name": "sem",
+          "expected": 0.13093073414159542,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "population_sd",
+          "expected": 0.34641016151377546,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    }
+  ]
+}
