@@ -38,16 +38,27 @@ oracle, performance budget, warning policy, or assertion.
 ## Builds, caching, and test execution
 
 The build job creates a nextest archive before running tests and saves its cache
-when that job ends. Later test failures therefore do not discard the completed
-build cache. Only the build job writes that shared cache. Native correctness and
-performance jobs download the exact archive produced for their revision, rather
-than compiling their test binaries again. Other stages reuse the build cache and
-compile any different metadata, feature, doctest, or target configuration they
-need. Jobs that build or unpack full test archives reclaim unused preinstalled
-runner SDK directories beforehand so cold-cache compilations and multi-gigabyte
-archive extractions do not exhaust runner disk space. Uploaded archives are
-removed before the build cache is saved, avoiding a second cached copy.
-Artifacts are retained for two days.
+when that job ends, using a `shared-key` in `.github/actions/ci-setup/action.yml`
+so downstream `checks` stages, `docs-policy`, `pages`, and `search` restore the
+same `Swatinem/rust-cache` entry instead of cold-compiling dependencies per job
+name. The setup action also installs `clang` and `lld` on Linux for faster
+linking. Later test failures therefore do not discard the completed build cache.
+Only the build job writes that shared debug cache (`ci-build`), and the
+parallel `release-performance` job reads and (on `main`) writes a separate
+`ci-release` cache so release benchmarks compile independently of `build`.
+Native correctness and performance jobs download the exact archive produced for
+their revision, rather than compiling their test binaries again, and `checks`
+jobs reuse prebuilt `xtask` / `xtask-docs-site` binaries from `build` (with
+`--features docs-site` running `i18n-report`, `commands`, and `schemas` in
+process). Other stages reuse the build cache and compile any different metadata,
+feature, doctest, or target configuration they need. Jobs that build or unpack
+full test archives reclaim unused preinstalled runner SDK directories beforehand
+so cold-cache compilations and multi-gigabyte archive extractions do not exhaust
+runner disk space. Uploaded archives are removed before the build cache is
+saved, avoiding a second cached copy. Artifacts are retained for two days, and
+`prune-caches` on `main` prunes superseded `ci-build`, `ci-release`, and Windows
+Store (`msix-*`) caches plus stale PR caches to stay under GitHub's 10 GB cache
+cap.
 
 The hosted correctness job fetches the locked workspace dependencies for audit
 tests that call Cargo metadata offline, including dependencies for other targets.

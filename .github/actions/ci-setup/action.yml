@@ -31,6 +31,9 @@ inputs:
   install-pdf-qa:
     description: Install poppler-utils (pdftoppm), ghostscript (gs), and DejaVu Sans fonts required by PDF external viewer QA tests.
     default: 'false'
+  install-linker:
+    description: Install clang and lld for faster Linux linking across shared-cache CI jobs.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -38,16 +41,20 @@ runs:
       if: inputs.reclaim-disk == 'true'
       shell: bash
       run: |
-        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+        sudo rm -rf /usr/local/lib/android & p1=$!
+        sudo rm -rf /usr/share/dotnet & p2=$!
+        sudo rm -rf /opt/ghc & p3=$!
+        wait "$p1" "$p2" "$p3"
         df -h /
     - name: Install system libraries
-      if: inputs.install-gui-libs == 'true' || inputs.install-linters == 'true' || inputs.install-libarchive == 'true' || inputs.install-pdf-qa == 'true'
+      if: inputs.install-gui-libs == 'true' || inputs.install-linters == 'true' || inputs.install-libarchive == 'true' || inputs.install-pdf-qa == 'true' || inputs.install-linker == 'true'
       shell: bash
       env:
         INSTALL_GUI_LIBS: ${{ inputs.install-gui-libs }}
         INSTALL_LINTERS: ${{ inputs.install-linters }}
         INSTALL_LIBARCHIVE: ${{ inputs.install-libarchive }}
         INSTALL_PDF_QA: ${{ inputs.install-pdf-qa }}
+        INSTALL_LINKER: ${{ inputs.install-linker }}
       run: |
         set -euo pipefail
         pkgs=()
@@ -66,6 +73,9 @@ runs:
         fi
         if [ "$INSTALL_PDF_QA" = "true" ]; then
           pkgs+=(poppler-utils ghostscript fonts-dejavu-core)
+        fi
+        if [ "$INSTALL_LINKER" = "true" ]; then
+          pkgs+=(clang lld)
         fi
         if [ "${#pkgs[@]}" -eq 0 ]; then
           exit 0
@@ -86,6 +96,9 @@ runs:
           fi
           sleep $((attempt * 5))
         done
+        if [ "$INSTALL_LINKER" = "true" ]; then
+          echo 'RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld' >> "$GITHUB_ENV"
+        fi
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
       with:
@@ -95,6 +108,7 @@ runs:
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         prefix-key: v0-rust-${{ inputs.cache-key }}
+        shared-key: ${{ runner.os }}-${{ runner.arch }}
         save-if: ${{ inputs.save-cache == 'true' }}
     - name: Install pinned verification tools
       shell: bash
