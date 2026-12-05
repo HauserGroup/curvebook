@@ -78,8 +78,8 @@ pub use modal_predicates::ControlEnablement;
 pub use os_integration::{
     ClipboardBundle, FIGURE_CLIPBOARD_DPI, GITHUB_FEEDBACK_URL, OsAdapterAvailability, OsAdapterStatus, PlatformClipboardAdapter, PlatformUrlOpener,
     SystemPlatformClipboardAdapter, SystemPlatformUrlOpener, build_cf_html_payload, discover_os_printers, open_allowlisted_external_url,
-    open_github_issue_url, open_os_print_preview_dialog, open_os_print_preview_dialog_titled, read_os_clipboard_pdf_bytes, read_os_clipboard_text,
-    validate_external_url, validate_github_issue_url,
+    open_github_issue_url, open_os_print_preview_dialog, open_os_print_preview_dialog_titled, open_os_system_print_dialog_titled,
+    read_os_clipboard_pdf_bytes, read_os_clipboard_text, validate_external_url, validate_github_issue_url,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use os_integration::{StubPlatformClipboardAdapter, StubPlatformUrlOpener};
@@ -1021,6 +1021,7 @@ pub struct UiApp {
     pub egui_views: egui_shell::EguiShellViewState,
     pub(crate) clipboard_adapter: ClipboardAdapterSlot,
     pub(crate) url_opener: UrlOpenerSlot,
+    pub(crate) allow_live_os_print_dialog: bool,
     pub(crate) headless_egui: HeadlessEguiCtxSlot,
     pub(crate) batch_undo_log: Option<BatchUndoTracker>,
     pub(crate) mutation_seq: MutationCounter,
@@ -1070,6 +1071,7 @@ impl UiApp {
             egui_views: egui_shell::EguiShellViewState::default(),
             clipboard_adapter: ClipboardAdapterSlot::default(),
             url_opener: UrlOpenerSlot::default(),
+            allow_live_os_print_dialog: false,
             headless_egui: HeadlessEguiCtxSlot::default(),
             batch_undo_log: None,
             mutation_seq: MutationCounter(0),
@@ -2263,6 +2265,33 @@ impl UiApp {
             ));
         }
         Ok(spool)
+    }
+
+    /// Enable or disable live OS system print dialog launches for this [`UiApp`].
+    ///
+    /// Interactive desktop windows enable this at startup; headless and test sessions leave it
+    /// `false` so OS print dialogs never spawn unless `CURVEBOOK_ALLOW_OS_GUI_DIALOG` is set.
+    pub const fn set_live_os_print_dialog(&mut self, allow: bool) {
+        self.allow_live_os_print_dialog = allow;
+    }
+
+    /// Returns whether live OS system print dialog launches are enabled for this [`UiApp`].
+    #[must_use]
+    pub const fn live_os_print_dialog(&self) -> bool {
+        self.allow_live_os_print_dialog
+    }
+
+    /// Spool the active `PrintDialogState` and open the native OS system print dialog (falling back
+    /// to OS PDF preview when a native print portal is unavailable).
+    ///
+    /// # Errors
+    /// Returns an error if spooling or staging fails.
+    pub fn open_system_print_dialog(&mut self) -> Result<OsAdapterStatus, String> {
+        let spool = self.execute_print_dialog_spool(false)?;
+        let title = self.canvas_dialogs.print.job.title.as_deref().unwrap_or("curvebook-print");
+        let status = os_integration::open_os_system_print_dialog_titled(&spool, title, self.allow_live_os_print_dialog)?;
+        self.canvas_dialogs.print.last_status = Some(status.detail.clone());
+        Ok(status)
     }
 
     /// Spool the active `PrintDialogState` and stage a `<title>.pdf` preview via [`open_os_print_preview_dialog_titled`].

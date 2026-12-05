@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: renders-${{ github.ref }}-${{ github.run_id }}
-  cancel-in-progress: false
+  group: renders-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CI: 'true'
@@ -40,7 +40,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v0-rust-renders
-          save-if: 'false'
+          shared-key: ${{ runner.os }}-${{ runner.arch }}
+          save-if: 'true'
       - name: Render screenshots at 1.0x and 2.0x
         shell: bash
         run: |

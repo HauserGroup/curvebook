@@ -45,6 +45,8 @@ pub(in crate::egui_shell) fn common_palette_label(locale: &str, pal: PaletteId) 
         PaletteId::OkabeIto => "Okabe-Ito",
         PaletteId::PaulTolBright => "Tol Bright",
         PaletteId::PaulTolMuted => "Tol Muted",
+        PaletteId::ColorBrewerSet2 => "Set2",
+        PaletteId::ColorBrewerDark2 => "Dark2",
         PaletteId::MonochromePrint => tr(locale, "inspector.palette.mono"),
         _ => advanced_palette_label(locale, pal),
     }
@@ -57,6 +59,8 @@ fn advanced_palette_label(locale: &str, pal: PaletteId) -> &'static str {
         PaletteId::PaulTolMuted => "Paul Tol Muted",
         PaletteId::PaulTolHighContrast => tr(locale, "inspector.palette.paul_tol_high_contrast"),
         PaletteId::PaulTolVibrant => "Paul Tol Vibrant",
+        PaletteId::ColorBrewerSet2 => "ColorBrewer Set2",
+        PaletteId::ColorBrewerDark2 => "ColorBrewer Dark2",
         PaletteId::MonochromePrint => tr(locale, "inspector.palette.monochrome_print"),
     }
 }

@@ -7,16 +7,19 @@ The final **Workspace CI gate** requires `classify` and the selected branch to p
 (`build` and every check stage on full runs, or `docs-policy` on docs-only pull
 requests); cancelled or skipped dependencies fail that gate.
 
-On `pull_request` events, a fast `classify` job inspects the PR diff and takes a
-`docs-policy` fast path (`cargo fmt --all -- --check` and `cargo xtask ci policy`,
-skipping the native build and full 6-stage matrix) only when every changed file
-matches a strict documentation allowlist (`docs/**` excluding
-`docs/control-protocol.md` and `docs/schemas/**`, `plan/**`,
-`.claude/skills/**`, `.agents/skills/**`, `.agents/skills.json`, and root
-prose docs `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`,
-`ROADMAP.md`, `SECURITY.md`). Any other path, as well as every `push` to
-`main` and `workflow_dispatch` run, always executes the full build and all 6
-stages.
+On `pull_request` and `push` to `main` events, a fast `classify` job inspects
+the diff and takes a `docs-policy` fast path (`cargo fmt --all -- --check` and
+`cargo xtask ci policy`, skipping the native build, independent Rust stages, and
+release performance gates) only when every changed file matches a strict
+documentation allowlist (`docs/**` excluding `docs/control-protocol.md` and
+`docs/schemas/**`, `plan/**`, `.claude/skills/**`, `.agents/skills/**`,
+`.agents/skills.json`, `site/search-worker/**`, and root prose docs `README.md`,
+`CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`, `ROADMAP.md`, `SECURITY.md`). Any
+other path, as well as `workflow_dispatch` runs (or pushes without a reachable
+base commit), executes the full build, all 6 stages (`lint`, `doctests`, and
+`features` in parallel with `build` and `release-performance`; `policy`, `tests`,
+and `performance` consuming `build` artifacts), and emits concise stage and
+release-benchmark summaries to `$GITHUB_STEP_SUMMARY`.
 
 | Stage | Checks |
 |---|---|
@@ -38,16 +41,27 @@ oracle, performance budget, warning policy, or assertion.
 ## Builds, caching, and test execution
 
 The build job creates a nextest archive before running tests and saves its cache
-when that job ends. Later test failures therefore do not discard the completed
-build cache. Only the build job writes that shared cache. Native correctness and
-performance jobs download the exact archive produced for their revision, rather
-than compiling their test binaries again. Other stages reuse the build cache and
-compile any different metadata, feature, doctest, or target configuration they
-need. Jobs that build or unpack full test archives reclaim unused preinstalled
-runner SDK directories beforehand so cold-cache compilations and multi-gigabyte
-archive extractions do not exhaust runner disk space. Uploaded archives are
-removed before the build cache is saved, avoiding a second cached copy.
-Artifacts are retained for two days.
+when that job ends, using a `shared-key` in `.github/actions/ci-setup/action.yml`
+so downstream `checks` stages, `docs-policy`, `pages`, and `search` restore the
+same `Swatinem/rust-cache` entry instead of cold-compiling dependencies per job
+name. The setup action also installs `clang` and `lld` on Linux for faster
+linking. Later test failures therefore do not discard the completed build cache.
+Only the build job writes that shared debug cache (`ci-build`), and the
+parallel `release-performance` job reads and (on `main`) writes a separate
+`ci-release` cache so release benchmarks compile independently of `build`.
+Native correctness and performance jobs download the exact archive produced for
+their revision, rather than compiling their test binaries again, and `checks`
+jobs reuse prebuilt `xtask` / `xtask-docs-site` binaries from `build` (with
+`--features docs-site` running `i18n-report`, `commands`, and `schemas` in
+process). Other stages reuse the build cache and compile any different metadata,
+feature, doctest, or target configuration they need. Jobs that build or unpack
+full test archives reclaim unused preinstalled runner SDK directories beforehand
+so cold-cache compilations and multi-gigabyte archive extractions do not exhaust
+runner disk space. Uploaded archives are removed before the build cache is
+saved, avoiding a second cached copy. Artifacts are retained for two days, and
+`prune-caches` on `main` prunes superseded `ci-build`, `ci-release`, and Windows
+Store (`msix-*`) caches plus stale PR caches to stay under GitHub's 10 GB cache
+cap.
 
 The hosted correctness job fetches the locked workspace dependencies for audit
 tests that call Cargo metadata offline, including dependencies for other targets.
@@ -58,10 +72,12 @@ datasets. It runs the archived tests with `CURVEBOOK_REQUIRE_CORPUS=1` and
 fail the required check. For the same required-corpus behavior locally, fetch
 the corpus first and run `CURVEBOOK_REQUIRE_CORPUS=1 cargo xtask ci`.
 
-Hosted jobs use the pinned nextest and actionlint binaries and SHA-256 checksums
-in `.github/actions/ci-setup/action.yml`, install `cargo-deny` only in the
-shared-cache writer and `policy` stage, and install `cargo-about` only in the
-shared-cache writer and `tests` stage. `.config/nextest.toml` keeps the existing
+Hosted jobs use the pinned prebuilt `cargo-nextest`, `actionlint`, `cargo-deny`,
+and `cargo-about` binaries with SHA-256 checksums in
+`.github/actions/ci-setup/action.yml` (downloading `cargo-deny` only in `policy`
+/ `docs-policy` / `search` and `cargo-about` only in `tests`), and `pages.yml`
+caches immutable release manual snapshots keyed by release tag while
+`renders.yml` caches per-OS builds and cancels superseded PR runs. `.config/nextest.toml` keeps the existing
 minimum-version requirement and adds a `ci` profile: no retries, failing
 five-minute per-test deadlines, and a one-minute deadline for `control_loopback`.
 The live macOS clipboard test reserves all test slots while it runs, preventing

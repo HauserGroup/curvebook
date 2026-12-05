@@ -1521,23 +1521,73 @@ fn build_windows_preview_candidate(stage_dir: &std::path::Path, pdf_path: &std::
 /// # Errors
 /// Returns an error if `spool` does not contain a valid `%PDF-` payload or if atomic staging fails.
 pub fn open_os_print_preview_dialog_titled(spool: &crate::PrintSpoolOutput, title: &str) -> Result<OsAdapterStatus, String> {
+    open_os_print_dialog_impl(spool, title, false, false)
+}
+
+/// Stage a print spool PDF cleanly under `<safe_title>.pdf` and open the native OS print dialog
+/// (falling back to OS PDF preview when a direct native print portal is unavailable).
+///
+/// Interactive desktop sessions pass `allow_live_launch = true`; headless and test sessions pass
+/// `false` so OS dialogs never spawn unless `CURVEBOOK_ALLOW_OS_GUI_DIALOG` is explicitly set.
+///
+/// # Errors
+/// Returns an error if `spool` does not contain a valid `%PDF-` payload or if atomic staging fails.
+pub fn open_os_system_print_dialog_titled(spool: &crate::PrintSpoolOutput, title: &str, allow_live_launch: bool) -> Result<OsAdapterStatus, String> {
+    open_os_print_dialog_impl(spool, title, allow_live_launch, true)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn try_open_xdg_print_portal(pdf_path: &std::path::Path, title: &str) -> Option<OsAdapterStatus> {
+    use std::collections::HashMap;
+    use zbus::zvariant::{Fd, OwnedObjectPath, Value};
+
+    let file = curvebook_platform::open_regular_file_readonly(pdf_path).ok()?;
+    let conn = zbus::blocking::Connection::session().ok()?;
+    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+    options.insert("modal", Value::from(false));
+    let fd = Fd::from(&file);
+    let reply = conn
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Print"),
+            "Print",
+            &("", title, fd, options),
+        )
+        .ok()?;
+    let _handle: OwnedObjectPath = reply.body().deserialize().ok()?;
+    Some(OsAdapterStatus::submitted("org.freedesktop.portal.Print", format!("opened system print dialog for `{title}`")))
+}
+
+fn open_os_print_dialog_impl(
+    spool: &crate::PrintSpoolOutput,
+    title: &str,
+    allow_live_launch: bool,
+    prefer_native_portal: bool,
+) -> Result<OsAdapterStatus, String> {
     if !spool.pdf_bytes.starts_with(b"%PDF-") {
         return Err(String::from("print preview payload must start with `%PDF-` signature"));
     }
     let safe_title = sanitize_print_title(title);
-    let mut stage_dir = StageDirGuard::create("print-preview")?;
+    let mut stage_dir = StageDirGuard::create(if prefer_native_portal { "print-dialog" } else { "print-preview" })?;
     let pdf_path = stage_dir.path().join(format!("{safe_title}.pdf"));
     curvebook_platform::write_atomic(&pdf_path, &spool.pdf_bytes)
         .map_err(|err| format!("failed to stage print preview PDF '{}': {err}", pdf_path.display()))?;
 
-    if std::env::var_os("CURVEBOOK_ALLOW_OS_GUI_DIALOG").is_none() {
+    if !allow_live_launch && std::env::var_os("CURVEBOOK_ALLOW_OS_GUI_DIALOG").is_none() {
+        let backend = if prefer_native_portal { "os-print-dialog" } else { "os-print-preview" };
         return Ok(OsAdapterStatus::unavailable(
-            "os-print-preview",
+            backend,
             format!(
                 "staged {} PDF bytes as `{safe_title}.pdf` (GUI launch disabled unless CURVEBOOK_ALLOW_OS_GUI_DIALOG is set)",
                 spool.pdf_bytes.len()
             ),
         ));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if prefer_native_portal && let Some(status) = try_open_xdg_print_portal(&pdf_path, &safe_title) {
+        return Ok(status);
     }
 
     #[cfg(target_os = "macos")]
@@ -2096,6 +2146,7 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
 
         let bad_spool = PrintSpoolOutput { pdf_bytes: b"bad".to_vec(), page_count: 1, page_sizes_pt: vec![(612.0, 792.0)], scale_percent: 100.0 };
         assert!(super::open_os_print_preview_dialog(&bad_spool).is_err());
+        assert!(super::open_os_system_print_dialog_titled(&bad_spool, "Bad", false).is_err());
 
         let valid_spool = PrintSpoolOutput {
             pdf_bytes: b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".to_vec(),
@@ -2107,6 +2158,11 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
             let status = super::open_os_print_preview_dialog_titled(&valid_spool, "Dose Response Figure").expect("stage print preview");
             assert_eq!(status.availability, OsAdapterAvailability::Unavailable);
             assert!(status.detail.contains("Dose-Response-Figure.pdf"));
+
+            let sys_status = super::open_os_system_print_dialog_titled(&valid_spool, "Dose Response Figure", false).expect("stage system print");
+            assert_eq!(sys_status.availability, OsAdapterAvailability::Unavailable);
+            assert_eq!(sys_status.backend, "os-print-dialog");
+            assert!(sys_status.detail.contains("Dose-Response-Figure.pdf"));
         }
     }
 

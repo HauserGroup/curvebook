@@ -1,6 +1,8 @@
 //! License-clean, colorblind-safe categorical palettes from published scientific literature:
 //! - Okabe & Ito (2008), *Color Universal Design (CUD)* / Wong (2011), *Nature Methods* 8:441.
 //! - Paul Tol (2021), *Colour Schemes*, SRON/EPS/TN/09-002 (Bright, Muted, High-Contrast, Vibrant).
+//! - Cynthia A. Brewer, Mark Harrower & The Pennsylvania State University, *ColorBrewer 2.0*
+//!   (`Set2`, `Dark2`, Apache-2.0 Licence).
 //! - Publication monochrome grayscale steps for print journals.
 
 use crate::cvd::{CvdKind, simulate_cvd};
@@ -71,6 +73,32 @@ pub const PAUL_TOL_VIBRANT: &[Rgba8] = &[
     Rgba8::rgb(0xBB, 0xBB, 0xBB), // grey
 ];
 
+/// ColorBrewer 2.0 8-colour `Set2` qualitative scheme (soft fills for bars, boxes, and ribbons;
+/// Apache-2.0).
+pub const COLORBREWER_SET2: &[Rgba8] = &[
+    Rgba8::rgb(0x66, 0xC2, 0xA5), // teal
+    Rgba8::rgb(0xFC, 0x8D, 0x62), // coral
+    Rgba8::rgb(0x8D, 0xA0, 0xCB), // periwinkle
+    Rgba8::rgb(0xE7, 0x8A, 0xC3), // pink
+    Rgba8::rgb(0xA6, 0xD8, 0x54), // lime
+    Rgba8::rgb(0xFF, 0xD9, 0x2F), // yellow
+    Rgba8::rgb(0xE5, 0xC4, 0x94), // tan
+    Rgba8::rgb(0xB3, 0xB3, 0xB3), // grey
+];
+
+/// ColorBrewer 2.0 8-colour `Dark2` qualitative scheme (deep saturated tones for lines and
+/// markers on white paper; Apache-2.0).
+pub const COLORBREWER_DARK2: &[Rgba8] = &[
+    Rgba8::rgb(0x1B, 0x9E, 0x77), // teal
+    Rgba8::rgb(0xD9, 0x5F, 0x02), // burnt orange
+    Rgba8::rgb(0x75, 0x70, 0xB3), // slate purple
+    Rgba8::rgb(0xE7, 0x29, 0x8A), // magenta
+    Rgba8::rgb(0x66, 0xA6, 0x1E), // leaf green
+    Rgba8::rgb(0xE6, 0xAB, 0x02), // mustard
+    Rgba8::rgb(0xA6, 0x76, 0x1D), // ochre brown
+    Rgba8::rgb(0x66, 0x66, 0x66), // charcoal grey
+];
+
 /// Monochrome grayscale palette for black-and-white print journal submission.
 pub const MONOCHROME_PRINT: &[Rgba8] = &[
     Rgba8::rgb(0x14, 0x14, 0x14),
@@ -92,12 +120,22 @@ pub enum PaletteId {
     PaulTolMuted,
     PaulTolHighContrast,
     PaulTolVibrant,
+    ColorBrewerSet2,
+    ColorBrewerDark2,
     MonochromePrint,
 }
 
 impl PaletteId {
-    pub const ALL: [Self; 6] =
-        [Self::OkabeIto, Self::PaulTolBright, Self::PaulTolMuted, Self::PaulTolHighContrast, Self::PaulTolVibrant, Self::MonochromePrint];
+    pub const ALL: [Self; 8] = [
+        Self::OkabeIto,
+        Self::PaulTolBright,
+        Self::PaulTolMuted,
+        Self::PaulTolHighContrast,
+        Self::PaulTolVibrant,
+        Self::ColorBrewerSet2,
+        Self::ColorBrewerDark2,
+        Self::MonochromePrint,
+    ];
 
     /// Human-readable display title.
     #[must_use]
@@ -108,6 +146,8 @@ impl PaletteId {
             Self::PaulTolMuted => "Paul Tol Muted",
             Self::PaulTolHighContrast => "Paul Tol High-Contrast",
             Self::PaulTolVibrant => "Paul Tol Vibrant",
+            Self::ColorBrewerSet2 => "ColorBrewer Set2",
+            Self::ColorBrewerDark2 => "ColorBrewer Dark2",
             Self::MonochromePrint => "Monochrome Print",
         }
     }
@@ -121,6 +161,8 @@ impl PaletteId {
             Self::PaulTolMuted => PAUL_TOL_MUTED,
             Self::PaulTolHighContrast => PAUL_TOL_HIGH_CONTRAST,
             Self::PaulTolVibrant => PAUL_TOL_VIBRANT,
+            Self::ColorBrewerSet2 => COLORBREWER_SET2,
+            Self::ColorBrewerDark2 => COLORBREWER_DARK2,
             Self::MonochromePrint => MONOCHROME_PRINT,
         }
     }

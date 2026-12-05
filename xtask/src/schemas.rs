@@ -32,8 +32,14 @@ pub fn render_schema_json(schema: &serde_json::Value) -> Result<String, String> 
 }
 
 pub fn run(root: &Path, check: bool) -> Result<(), String> {
-    let raw = crate::run_workspace_example(root, "curvebook-format", "gen_schemas", &[])?;
-    let schemas: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&raw).map_err(|e| format!("parse gen_schemas JSON output: {e}"))?;
+    #[cfg(feature = "docs-site")]
+    let schemas: BTreeMap<String, serde_json::Value> =
+        curvebook_format::schemas::all_persisted_schemas().into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+    #[cfg(not(feature = "docs-site"))]
+    let schemas: BTreeMap<String, serde_json::Value> = {
+        let raw = crate::run_workspace_example(root, "curvebook-format", "gen_schemas", &[])?;
+        serde_json::from_slice(&raw).map_err(|e| format!("parse gen_schemas JSON output: {e}"))?
+    };
     let dir = root.join("docs/schemas");
 
     if check {

@@ -1803,6 +1803,29 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
 }
 
 #[test]
+fn print_modal_system_print_dialog_button_stages_pdf_and_reports_status() -> TestRes {
+    let (doc, _, _, _, g_xy, _) = build_rich_project_doc()?;
+    let mut driver = make_human_driver(doc);
+    driver.state_mut().app.open_print_dialog_for(Some(&g_xy));
+    sync_app_to_driver(&mut driver);
+
+    assert!(driver.frame_meta().find_by_widget_id("print.system_dialog").is_some(), "System Print Dialog button must render in Print modal");
+    driver.click_widget_id("print.system_dialog")?;
+    commit_shell_intents(&mut driver)?;
+
+    if std::env::var_os("CURVEBOOK_ALLOW_OS_GUI_DIALOG").is_none() {
+        assert!(
+            matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::Print { .. }),
+            "Print modal stays open with status when OS GUI launch is guarded"
+        );
+        let status = driver.state().app.canvas_dialogs.print.last_status.as_deref().unwrap_or("");
+        assert!(status.contains("staged") && status.contains(".pdf"), "expected staged PDF status message, got `{status}`");
+        assert!(driver.state().app.canvas_dialogs.print.last_spool_bytes > 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn fa_sec18_15_anova_assume_sphericity_blocked_unless_geisser_greenhouse() -> TestRes {
     let (doc, col_id, _, _, _, _) = build_rich_project_doc()?;
     let mut driver = make_human_driver(doc);

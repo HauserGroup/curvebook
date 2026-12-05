@@ -277,8 +277,14 @@ mod tests {
     fn workflow_runs_every_hosted_stage() {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let setup = include_str!("../../.github/actions/ci-setup/action.yml");
-        let expected = format!("stage: [{}]", HOSTED_STAGES.join(", "));
-        assert!(workflow.contains(&expected), "hosted CI must include every hosted quality stage");
+        assert!(workflow.contains("stage: [lint, doctests, features]"), "hosted CI must run independent quality stages in parallel with build");
+        assert!(workflow.contains("stage: [policy, tests, performance]"), "hosted CI must run build-dependent quality stages");
+        for stage in HOSTED_STAGES {
+            assert!(
+                workflow.contains(&format!("[{stage},")) || workflow.contains(&format!(", {stage},")) || workflow.contains(&format!(", {stage}]")),
+                "hosted CI missing stage `{stage}`"
+            );
+        }
         assert!(!HOSTED_STAGES.contains(&"wasm"));
         assert!(!workflow.contains("./packaging/web/package.sh"));
         assert!(!setup.contains("wasm32-unknown-unknown"));
@@ -326,5 +332,77 @@ mod tests {
         assert!(archived.windows(2).any(|w| w == ["--archive-file", "target/ci-xtask-docs-site-tests.tar.zst"]));
         assert!(archived.windows(2).any(|w| w == ["-E", super::DOCS_SITE_NEXTEST_FILTER]));
         assert!(!archived.iter().any(|arg| ["--locked", "--features", "--all-targets"].contains(&arg.as_str())));
+    }
+
+    #[test]
+    fn ci_filters_and_cache_config_match_real_tests_and_gates() {
+        let root = crate::workspace_root().expect("workspace root");
+        let nextest_cfg = std::fs::read_to_string(root.join(".config/nextest.toml")).expect("read .config/nextest.toml");
+        let ci_yml = include_str!("../../.github/workflows/ci.yml");
+        let release_yml = include_str!("../../.github/workflows/release.yml");
+        let setup_yml = include_str!("../../.github/actions/ci-setup/action.yml");
+
+        let mut rust_sources = Vec::new();
+        crate::scan_util::walk_rel_files(
+            &root,
+            &root.join("crates"),
+            &|p| p.file_name().is_some_and(|n| n == "target"),
+            &|p| p.extension().and_then(|e| e.to_str()) == Some("rs"),
+            &mut rust_sources,
+        )
+        .expect("walk crates sources");
+        let combined_crates: String =
+            rust_sources.iter().map(|rel| std::fs::read_to_string(root.join(rel)).expect("read crate source")).collect::<Vec<_>>().join("\n");
+
+        for fn_name in [
+            "s07_05_doc_constructors_and_create_data_reject_oversized_cell_products_without_oom",
+            "fa_sec11_03_extract_result_tab_enforces_max_project_cells",
+            "fa_sec12_02_project_cell_budget_enforced_across_import_replace_and_generators",
+            "g12_undo_cell_budget_evicts_oldest_and_keeps_oversized_newest",
+            "fa_sec02_04_project_and_image_asset_deserialize_enforce_budgets",
+            "issue_80_project_at_import_limit_saves_and_reopens_and_over_limit_refused_up_front",
+            "multi_entry_cumulative_project_cell_budget_enforcement",
+            "r1_s11_08_write_os_pasteboard_with_does_not_wait_on_backgrounded_child_stdio",
+        ] {
+            assert!(nextest_cfg.contains(fn_name), ".config/nextest.toml must serialize `{fn_name}`");
+            assert!(combined_crates.contains(&format!("{fn_name}(")), "serialized test `{fn_name}` missing in crates/");
+        }
+        assert!(!nextest_cfg.contains("audit_p5_sec"), ".config/nextest.toml contains stale audit_p5_sec module path");
+        assert!(!nextest_cfg.contains("audit_sec02"), ".config/nextest.toml contains stale audit_sec02 module path");
+
+        let perf_gates_src = std::fs::read_to_string(root.join("crates/ui-egui/tests/r10_perf_suite/perf_gates.rs")).expect("read perf_gates.rs");
+        for (wf_name, wf_src) in [("ci.yml", ci_yml), ("release.yml", release_yml)] {
+            assert!(!wf_src.contains("r10_phase7_gates"), "{wf_name} contains stale r10_phase7_gates filter");
+            assert!(!wf_src.contains("r10_22_b2_and_r10_1"), "{wf_name} contains retired r10_22_b2_and_r10_1 filter");
+            assert!(
+                wf_src.contains("perf_gates::r10_22_b1_cold_startup_under_3s_budget"),
+                "{wf_name} must run `perf_gates::r10_22_b1_cold_startup_under_3s_budget`"
+            );
+        }
+        assert!(
+            perf_gates_src.contains("fn r10_22_b1_cold_startup_under_3s_budget"),
+            "perf_gates.rs missing `fn r10_22_b1_cold_startup_under_3s_budget`"
+        );
+
+        assert!(setup_yml.contains("shared-key:"), "ci-setup must set shared-key on Swatinem/rust-cache");
+        assert!(
+            setup_yml.contains("9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"),
+            "ci-setup must pin cargo-deny 0.20.2 SHA-256"
+        );
+        assert!(
+            setup_yml.contains("3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4"),
+            "ci-setup must pin cargo-about 0.9.3 SHA-256"
+        );
+        assert!(ci_yml.contains("release-performance:") && ci_yml.contains("RELEASE_PERF_RESULT"), "ci.yml must wire release-performance into gate");
+        assert!(
+            ci_yml.contains("checks-independent:") && ci_yml.contains("CHECKS_INDEPENDENT_RESULT"),
+            "ci.yml must wire checks-independent into gate"
+        );
+        assert!(ci_yml.contains("GITHUB_STEP_SUMMARY"), "ci.yml must emit GitHub step summaries");
+
+        let renders_yml = include_str!("../../.github/workflows/renders.yml");
+        let pages_yml = include_str!("../../.github/workflows/pages.yml");
+        assert!(renders_yml.contains("shared-key:"), "renders.yml must set shared-key on Swatinem/rust-cache");
+        assert!(pages_yml.contains("pages-release-manual-"), "pages.yml must cache immutable release manual snapshots");
     }
 }

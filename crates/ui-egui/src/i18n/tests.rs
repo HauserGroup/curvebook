@@ -5,131 +5,13 @@ use std::collections::HashSet;
 use curvebook_math::{AxisScale, PValueFormat};
 
 use super::{
-    CATALOG, EXTRA_SHARD_CATALOGS, LOCALES, LocalePreset, all_keys, catalog_len, command_label, is_draft_translation_locale, is_rtl_locale,
-    locale_display_name, locale_picker_label, mirror_x_for_rtl, missing_translations, normalize_locale, tr, translate_command_label, try_tr,
-    try_tr_command, try_tr_in_slices,
+    CATALOG, EXTRA_SHARD_CATALOGS, LOCALES, LocalePreset, all_keys, catalog_len, normalize_locale, tr, try_tr, try_tr_command, try_tr_in_slices,
 };
-
-fn assert_rtl_and_non_latin_scripts() {
-    for rtl_tag in ["ar", "he", "fa", "ur", "ar-EG", "AR_SA", "he-IL", "he_IL", "fa-IR", "ur-PK", " ar-EG "] {
-        assert!(is_rtl_locale(rtl_tag), "expected RTL for `{rtl_tag}`");
-    }
-    for ltr_tag in ["en", "en-US", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "", "  ", "ar2", "zz"]
-    {
-        assert!(!is_rtl_locale(ltr_tag), "expected LTR for `{ltr_tag}`");
-    }
-
-    assert_eq!(mirror_x_for_rtl(10, 20, 100, false), 10);
-    assert_eq!(mirror_x_for_rtl(10, 20, 100, true), 70);
-    assert_eq!(mirror_x_for_rtl(70, 20, 100, true), 10);
-    assert_eq!(mirror_x_for_rtl(15, 0, 100, true), 85);
-    assert_eq!(mirror_x_for_rtl(95, 20, 100, true), 0);
-    assert_eq!(mirror_x_for_rtl(u32::MAX, 10, 100, true), 0);
-    assert_eq!(mirror_x_for_rtl(10, u32::MAX, 100, true), 0);
-
-    let has_cyrillic = |s: &str| s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
-    let has_arabic = |s: &str| s.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
-    let has_hebrew = |s: &str| s.chars().any(|c| ('\u{0590}'..='\u{05FF}').contains(&c));
-
-    assert!(has_cyrillic(locale_display_name("ru")));
-    assert!(has_arabic(locale_display_name("ar")));
-    assert!(has_hebrew(locale_display_name("he")));
-    for tag in ["en", "en-US", "es", "es-ES", "da", "da-DK"] {
-        assert!(!is_draft_translation_locale(tag));
-    }
-    assert_eq!(
-        (locale_picker_label("en").as_str(), locale_picker_label("es").as_str(), locale_picker_label("da").as_str()),
-        ("English (en)", "Español (es)", "Dansk (da)")
-    );
-    for &loc in &LOCALES[1..] {
-        let expect_draft = !matches!(loc, "es" | "da");
-        assert_eq!(is_draft_translation_locale(loc), expect_draft, "unexpected draft status for `{loc}`");
-        let suffix = if expect_draft { " [Draft]" } else { "" };
-        assert_eq!(locale_picker_label(loc), format!("{} ({loc}){suffix}", locale_display_name(loc)));
-    }
-
-    for key in all_keys() {
-        if matches!(key, "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header") {
-            continue;
-        }
-        assert!(has_cyrillic(try_tr("ru", key).unwrap()), "expected Cyrillic in ru:{key}");
-        assert!(has_arabic(try_tr("ar", key).unwrap()), "expected Arabic script in ar:{key}");
-        assert!(has_hebrew(try_tr("he", key).unwrap()), "expected Hebrew script in he:{key}");
-    }
-}
 
 #[test]
 fn untranslated_report() {
-    assert!(!LOCALES.is_empty(), "expected at least one registered locale");
-    assert_eq!(LOCALES[0], "en", "English must remain the reference first locale");
-    let unique_locales: HashSet<&str> = LOCALES.iter().copied().collect();
-    assert_eq!(unique_locales.len(), LOCALES.len(), "duplicate locale tag in LOCALES");
-    assert!(!CATALOG.is_empty());
-    let key_count = all_keys().count();
-    assert_eq!(catalog_len(), key_count);
-
-    let mut seen_keys = HashSet::new();
-    for entry in super::all_entries() {
-        assert!(seen_keys.insert(entry.key), "duplicate i18n catalog key: {}", entry.key);
-    }
-
-    let missing = missing_translations();
-    assert!(missing.is_empty(), "missing catalog translations: {missing:?}");
-
-    for &locale in LOCALES {
-        let preset = LocalePreset::for_locale(locale);
-        assert_eq!(preset.locale, locale);
-        assert_eq!(preset.is_rtl(), matches!(locale, "ar" | "he"));
-        assert!(!locale_display_name(locale).is_empty());
-        for key in all_keys() {
-            let direct = try_tr(locale, key).unwrap();
-            assert_eq!(tr(locale, key), direct);
-        }
-    }
-
-    verify_command_catalog_coverage();
-    assert_rtl_and_non_latin_scripts();
-
-    println!(
-        "i18n: {} locale(s) registered ({}); {} locales x {} keys = {} translations verified; 0 missing catalog or command keys",
-        LOCALES.len(),
-        LOCALES.join(", "),
-        LOCALES.len(),
-        catalog_len(),
-        LOCALES.len() * catalog_len()
-    );
-}
-
-fn verify_command_catalog_coverage() {
-    let engine_specs: Vec<_> = curvebook_engine::cmd::registry().specs().collect();
-    assert!(!engine_specs.is_empty(), "expected non-empty engine CommandSpec registry");
-    assert!(!crate::menus::UI_COMMANDS.is_empty(), "expected non-empty UiCommandSpec registry");
-
-    let mut missing_cmd = Vec::new();
-    for spec in &engine_specs {
-        verify_single_command_entry(spec.id, spec.label, &mut missing_cmd);
-    }
-    for spec in crate::menus::UI_COMMANDS {
-        verify_single_command_entry(spec.id, spec.label, &mut missing_cmd);
-    }
-    assert!(missing_cmd.is_empty(), "untranslated command labels across {} locales: {missing_cmd:?}", LOCALES.len());
-}
-
-fn verify_single_command_entry(command_id: &str, english_label: &'static str, missing: &mut Vec<String>) {
-    match try_tr_command("en", command_id) {
-        Some(en) if en == english_label => {}
-        other => missing.push(format!("en:{command_id} (expected `{english_label}`, got {other:?})")),
-    }
-    for &locale in LOCALES {
-        match try_tr_command(locale, command_id) {
-            Some(text) if !text.trim().is_empty() => {
-                assert_eq!(command_label(locale, command_id, ""), text);
-                let by_label = translate_command_label(locale, english_label);
-                assert!(!by_label.trim().is_empty(), "empty label translation for `{english_label}` in {locale}");
-            }
-            _ => missing.push(format!("{locale}:{command_id}")),
-        }
-    }
+    let summary = super::verify_untranslated_report().expect("i18n catalog verification failed");
+    println!("{summary}");
 }
 
 #[test]
@@ -164,7 +46,7 @@ fn locale_normalization_and_presets_work_without_panics() {
 
 #[test]
 fn rtl_helpers_and_non_latin_scripts_behave_cleanly() {
-    assert_rtl_and_non_latin_scripts();
+    super::verify_rtl_and_non_latin_scripts().expect("RTL and non-Latin script check failed");
 }
 
 fn collect_rs_paths(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {

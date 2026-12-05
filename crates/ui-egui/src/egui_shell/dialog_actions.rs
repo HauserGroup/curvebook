@@ -71,8 +71,26 @@ fn try_execute_internal_modal_action(app: &mut UiApp, action: &str) -> Result<Op
         "__import_project_mode_replace" => commit_import_project_mode_action(app, false).map(Some),
         "__import_project_mode_merge" => commit_import_project_mode_action(app, true).map(Some),
         "__save_edit_params_default" => Ok(Some(commit_save_edit_params_default_action(app))),
+        "__system_print_dialog" => commit_system_print_dialog_action(app).map(Some),
         _ => Ok(None),
     }
+}
+
+fn commit_system_print_dialog_action(app: &mut UiApp) -> Result<Value, EngineError> {
+    if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::Print { .. }) {
+        return Err(EngineError::with_code(ErrorCode::Conflict, "print dialog is not open"));
+    }
+    let status = app.open_system_print_dialog().map_err(bad_input)?;
+    if status.available {
+        app.canvas_dialogs.close_dialog();
+    }
+    Ok(json!({
+        "action": "__system_print_dialog",
+        "opened": status.available,
+        "backend": status.backend,
+        "detail": status.detail,
+        "closed": status.available,
+    }))
 }
 
 fn commit_manage_vars_ok_action(app: &mut UiApp) -> Result<Value, EngineError> {
