@@ -264,16 +264,16 @@ pub(super) fn render_results_interpret_studio(
                         let insp_lbl = tr_or_fallback(locale, "w5.banner.inspect", "Inspect Details");
                         let link_text = format!("{insp_lbl} ↗");
                         let font = egui::FontId::proportional(small);
-                        let galley = r.ctx().fonts_mut(|f| f.layout_no_wrap(link_text.clone(), font, tokens.accent));
+                        let galley = r.ctx().fonts_mut(|f| f.layout_no_wrap(link_text.clone(), font, tokens.text_primary));
                         let btn_size = egui::Vec2::new(galley.size().x + 4.0, tokens.metrics.min_hit_target_pt.min(22.0));
                         let (btn_rect, mut resp) = r.allocate_exact_size(btn_size, if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() });
                         if r.is_rect_visible(btn_rect) {
                             let fg = if !ctx_in.enabled {
                                 tokens.text_disabled
                             } else if resp.hovered() {
-                                tokens.accent_hover
+                                tokens.text_strong
                             } else {
-                                tokens.accent
+                                tokens.text_primary
                             };
                             r.painter().text(
                                 btn_rect.center(),

@@ -31,15 +31,6 @@ use super::super::helpers::{
 use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::{GraphInspectorPopup, advanced_mv_heatmap, push_per_series_patches, push_series_patch, series_primary_color, set_series_primary_color};
 
-const ALL_PALETTES: [PaletteId; 6] = [
-    PaletteId::OkabeIto,
-    PaletteId::PaulTolBright,
-    PaletteId::PaulTolMuted,
-    PaletteId::PaulTolHighContrast,
-    PaletteId::PaulTolVibrant,
-    PaletteId::MonochromePrint,
-];
-
 pub(in crate::egui_shell) fn common_palette_label(locale: &str, pal: PaletteId) -> &'static str {
     match pal {
         PaletteId::OkabeIto => "Okabe-Ito",
@@ -859,7 +850,7 @@ fn render_palette_dropdown(
         state.graph_inspector.active_popup = if is_open { None } else { Some(GraphInspectorPopup::Palette) };
     }
     if state.graph_inspector.active_popup == Some(GraphInspectorPopup::Palette) && ctx_in.enabled {
-        let choices: Vec<(String, &'static str, PaletteId)> = ALL_PALETTES
+        let choices: Vec<(String, &'static str, PaletteId)> = PaletteId::ALL
             .iter()
             .map(|&pal| (format!("inspector.graph.palette.{pal:?}"), advanced_palette_label(locale, pal), pal))
             .collect();
