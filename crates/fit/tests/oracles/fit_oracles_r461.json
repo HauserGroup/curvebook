@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/fit_edge_and_core_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Lilliefors, ROUT RSDR/BH, and Poisson AICc/BIC/LRT D1 oracles generated via R 4.6.1 fit_edge_and_core_oracles.R \u00a72.",
+  "cases": [
+    {
+      "id": "lilliefors_benchmarks",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R \u00a72 + statsmodels.stats.diagnostic.lilliefors",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "n5_skew_dn",
+          "expected": 0.460078328775022,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "normal_15_dn",
+          "expected": 0.060841228659583,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "skewed_12_dn",
+          "expected": 0.287612984496296,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "skewed_12_p",
+          "expected": 0.007640443352833,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 0.15
+          }
+        },
+        {
+          "name": "exp_100_dn",
+          "expected": 0.156972565028624,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "rout20_rsdr_and_bh",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R \u00a72 (R stats::quantile type=7 & stats::pt)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "rsdr",
+          "expected": 0.111111111111111,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p_rank_1",
+          "expected": 1.08556354620694e-20,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-30,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_rank_2",
+          "expected": 3.170029801935842e-18,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-28,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_rank_3",
+          "expected": 0.037195186351161,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "q_rank_2",
+          "expected": 3.170029801935842e-17,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-27,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "q_rank_3",
+          "expected": 0.247967909007737,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "poisson_decay_ic_and_lrt",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R \u00a72 (R stats::glm Poisson / BIC / optim)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "aicc_2",
+          "expected": 55.085919612105,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "bic_2",
+          "expected": 53.976804083807,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "aicc_3",
+          "expected": 59.346884878018,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "delta_aicc",
+          "expected": 4.260965265913,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "lrt_stat",
+          "expected": 7.782974827949,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "lrt_p",
+          "expected": 0.005274087881163,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    }
+  ]
+}

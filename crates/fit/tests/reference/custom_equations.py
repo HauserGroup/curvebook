@@ -1,6 +1,17 @@
-"""Generate independent D1 numerical references for custom equations with mpmath 1.3.0.
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "mpmath==1.4.1",
+# ]
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
+"""Generate independent D1 numerical references for custom equations with mpmath.
 
-Run in an isolated Python environment. The Rust tests use stored values offline.
+Run with:
+    uv run --script crates/fit/tests/reference/custom_equations.py
+
+The Rust tests load stored values offline from `crates/fit/tests/oracles/custom_equations.json`.
 An optional CLI argument sets decimal precision (at least 80 digits) for
 reproducibility checks between 80 and 120 digits.
 """

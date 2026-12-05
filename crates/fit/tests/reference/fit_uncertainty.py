@@ -1,7 +1,18 @@
-"""Generate independent high-precision fitting uncertainty oracles with mpmath 1.3.0.
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "mpmath==1.4.1",
+# ]
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
+"""Generate independent high-precision fitting uncertainty oracles with mpmath.
 
-Run in an isolated Python environment. The Rust integration tests in
-`crates/fit/tests/d1_fit_uncertainty.rs` store the verified binary64 values offline.
+Run with:
+    uv run --script crates/fit/tests/reference/fit_uncertainty.py
+
+The Rust integration tests in `crates/fit/tests/core_suite/d1_fit_uncertainty.rs`
+load the verified binary64 values offline from `crates/fit/tests/oracles/fit_uncertainty.json`.
 An optional CLI argument sets decimal working precision (`dps >= 80`, default 80)
 for reproducibility checks (e.g. comparing 80 vs 120 digits).
 """

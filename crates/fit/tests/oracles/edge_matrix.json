@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/fit_edge_and_core_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Edge-matrix D1 weighted regression, F-distribution, and AICc oracles from R 4.6.1 stats (lm, nls, pf) plus synthetic recovery/bound-clamp regression cases.",
+  "cases": [
+    {
+      "id": "edge_02a_active_box_constraint_clamp",
+      "kind": "regression",
+      "source": "Synthetic one_phase_decay upper box constraint clamping K to bound 0.45",
+      "notes": "Analytical bound-clamp regression: true K=0.8 > upper bound 0.45 so active box constraint clamps K to 0.45.",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "k_clamped",
+          "expected": 0.45,
+          "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 }
+        }
+      ]
+    },
+    {
+      "id": "edge_02b_shared_global_4pl_hill_slope",
+      "kind": "regression",
+      "source": "Synthetic 3-curve 4PL global-fit parameter recovery (shared HillSlope = 1.35)",
+      "notes": "Synthetic recovery regression with alternating +/-0.15 jitter on 3 curves sharing Bottom=12.0 and HillSlope=1.35.",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "hill_slope",
+          "expected": 1.35,
+          "comparator": { "kind": "approx", "abs_tol": 0.05, "rel_tol": 0.02 }
+        }
+      ]
+    },
+    {
+      "id": "edge_03a_wls_1_over_y2",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R §1 (1/Y^2 WLS)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        { "name": "y_intercept", "expected": 4.790189325950841e-13, "comparator": { "kind": "lre", "min_digits": 8.0 } },
+        { "name": "slope", "expected": 0.8004557696147121, "comparator": { "kind": "lre", "min_digits": 8.0 } },
+        { "name": "weighted_ss", "expected": 0.003934660923134964, "comparator": { "kind": "lre", "min_digits": 8.0 } }
+      ]
+    },
+    {
+      "id": "edge_03a_wls_1_over_sd2",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R §1 (1/SD^2 WLS)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        { "name": "y_intercept", "expected": 4.791812178521521e-13, "comparator": { "kind": "lre", "min_digits": 8.0 } },
+        { "name": "slope", "expected": 0.800971757923287, "comparator": { "kind": "lre", "min_digits": 8.0 } },
+        { "name": "weighted_ss", "expected": 17.83481962963079, "comparator": { "kind": "lre", "min_digits": 8.0 } }
+      ]
+    },
+    {
+      "id": "edge_03a_exp_10_decades_1_over_y2",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R §1 (10-decade exp 1/Y^2 WLS)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        { "name": "y0", "expected": 0.01003182871256514, "comparator": { "kind": "lre", "min_digits": 8.0 } },
+        { "name": "k", "expected": 2.303461763630347, "comparator": { "kind": "lre", "min_digits": 8.0 } },
+        { "name": "weighted_ss", "expected": 0.004098716924374951, "comparator": { "kind": "lre", "min_digits": 8.0 } }
+      ]
+    },
+    {
+      "id": "edge_04a_extra_ss_f_sig",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::pf(5.60, 1, 7, lower.tail = FALSE)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        { "name": "f_stat", "expected": 5.6, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "p_value", "expected": 0.049867230568885, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+      ]
+    },
+    {
+      "id": "edge_04a_extra_ss_f_ns",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::pf(5.58, 1, 7, lower.tail = FALSE)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        { "name": "f_stat", "expected": 5.58, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "p_value", "expected": 0.050178449434496, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+      ]
+    },
+    {
+      "id": "edge_04a_small_sample_aicc",
+      "kind": "tool",
+      "source": "Burnham & Anderson (2002) AICc = n*ln(SS/n) + 2*K + 2*K*(K+1)/(n-K-1), verified in R 4.6.1",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        { "name": "aicc_a", "expected": 13.785148410513678, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "aicc_b", "expected": 35.913395009872076, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } }
+      ]
+    }
+  ]
+}

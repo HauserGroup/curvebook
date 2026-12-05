@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/residual_normality_anderson_darling.py",
+  "versions": {
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1",
+    "statsmodels": "0.15.0"
+  },
+  "notes": "Independent scipy.stats.anderson + statsmodels.stats.diagnostic.normal_ad tool oracles closing the diagnostics::anderson_darling_test D1 gap (R28.7).",
+  "cases": [
+    {
+      "id": "anderson_darling_near_normal_residuals",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/residual_normality_anderson_darling.py §anderson_darling_near_normal_residuals (scipy.stats.anderson + statsmodels.stats.diagnostic.normal_ad)",
+      "inputs": {
+        "values": [
+          -1.4,
+          -0.9,
+          -0.6,
+          -0.3,
+          -0.1,
+          0.1,
+          0.3,
+          0.6,
+          0.9,
+          1.4
+        ]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "statistic",
+          "expected": 0.087409835478341039,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.998172440268556,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "passed",
+          "expected": true,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "anderson_darling_skewed_residuals",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/residual_normality_anderson_darling.py §anderson_darling_skewed_residuals (scipy.stats.anderson + statsmodels.stats.diagnostic.normal_ad)",
+      "inputs": {
+        "values": [
+          0.05,
+          0.08,
+          0.12,
+          0.15,
+          0.22,
+          0.35,
+          0.6,
+          1.1,
+          2.4,
+          5.8
+        ]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "statistic",
+          "expected": 1.6930772418125071,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.00024389789647015587,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "passed",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    }
+  ]
+}

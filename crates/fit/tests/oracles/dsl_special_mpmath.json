@@ -1,0 +1,466 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/dsl_special_oracles.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "120-dps mpmath and high-precision DLMF special-function oracles migrated bit-for-bit from crates/fit/tests/core_suite/d1_r18_4_dsl_builtins_and_init_rules.rs (Rule 6).",
+  "cases": [
+    {
+      "id": "special_fn_rel_oracles",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/dsl_special_oracles.py \u00a7d1_r18_4 (120-dps mpmath)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "Y = hyp1f1(1e-16, 600, 1000)",
+          "expected": 1.0428222441217254e+24,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = hyp1f1(1e-15, 200, 350)",
+          "expected": 15.36490432597118,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = hyp2f1(1e-16, 500, 180, 0.6)",
+          "expected": 913211340.6555673,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = hyp2f1(1e-15, 300, 120, 0.7)",
+          "expected": 4362635361.6139345,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = hyp1f1(0.5, 1e8, 8.5e7)",
+          "expected": 2.581988586557395,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(1, 1, 10, 0.5)",
+          "expected": 1.055220678650444,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = besselk(1000, 750)",
+          "expected": 6.3498015737831e-68,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "Y = besselk(1150, 750)",
+          "expected": 137531785.8038887,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "Y = besselk(1500, 800)",
+          "expected": 1.871598682931527e+163,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "Y = besselk(100, 730)",
+          "expected": 3.974943e-316,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "Y = confluent_u(50, 1.02, 0.01)",
+          "expected": 8.686752514972594e-64,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = confluent_u(50, 1.02, 0.001)",
+          "expected": 3.748827276028872e-63,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = confluent_u(50, 1.02, 0.0001)",
+          "expected": 7.847919236215557e-63,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = confluent_u(100, 1.02, 0.0001)",
+          "expected": 4.320475514115335e-156,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = confluent_u(50, 0.98, 0.0001)",
+          "expected": 6.037002932619733e-63,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = confluent_u(0.5, 0.99, 1e-30)",
+          "expected": 28.754763246955378,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = confluent_u(2.0, 0.99, 1e-40)",
+          "expected": 58.96541621458294,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = confluent_u(1.0, 0.99, 1e-60)",
+          "expected": 74.73363822496282,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = besseli0(705)",
+          "expected": 2.2620505526554727e+304,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = besseli1(705)",
+          "expected": 2.260445691777057e+304,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "special_fn_eval_oracles",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/dsl_special_oracles.py \u00a7d1_r18_4 (120-dps mpmath + exact identities)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "Y = hyp1f1(1e-322, 10, 1)",
+          "expected": 1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = hyp2f1(1e-322, 1, 10, 0.5)",
+          "expected": 1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = lngamma(-0.5)",
+          "expected": 1.2655121234846454,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = lngamma(-3.5)",
+          "expected": -1.309006684993042,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = min(3, 1, 2)",
+          "expected": 1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = max(3, 1, 5, 2)",
+          "expected": 5.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = min(-2, -10, 4, -5)",
+          "expected": -10.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = lngamma(-100.25)",
+          "expected": -363.4009232278215,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "hyp_negative_a_oracles",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/dsl_special_oracles.py \u00a7d1_r18_4 (80-digit Python Decimal / 120-dps mpmath DLMF \u00a713.2.2/\u00a715.2.1)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "Y = hyp1f1(-3.5, 3, 5)",
+          "expected": 0.23923174754154725,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp1f1(-8.5, 3, 25)",
+          "expected": 181.09190887949373,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(-3.5, 4, 3, 0.5)",
+          "expected": -0.01473139127471974,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(-5.5, 4, 3, 0.5)",
+          "expected": -0.018414239093399676,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "hyp2f1_full_domain_oracles",
+      "kind": "exact",
+      "source": "100-digit Python AGM/series & analytical DLMF \u00a715.4.17/\u00a715.4.6 identities",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "Y = hyp2f1(1, 1, 2, -2000)",
+          "expected": 0.0038007011672918666,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(1, 1, 2, -10000)",
+          "expected": 0.0009210440366976516,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(1, 1, 2, -1e6)",
+          "expected": 1.3815511557963774e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(0.5, 1, 1.5, -100000)",
+          "expected": 0.004957294166231184,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(0.5, 1, 1.5, -1e8)",
+          "expected": 0.000157069632679523,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(0.5, 0.5, 1, -2000)",
+          "expected": 0.07382717676607523,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(0.5, 0.5, 1, -10000)",
+          "expected": 0.038142053588218115,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(1, 1, 2, 0.9999)",
+          "expected": 9.211261498125996,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(1, 1, 2, 0.999999)",
+          "expected": 13.815524373488648,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = hyp2f1(0.5, 0.5, 1, 0.9999)",
+          "expected": 3.814364242073591,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = hyp2f1(0.5, 1, 1.5, 0.9999)",
+          "expected": 5.298557300099017,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "rk45_unclamped_retry_steps",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/dsl_special_oracles.py (Dormand-Prince 1980 / Hairer-Norsett-Wanner 1993 \u00a7II.4 eq. 4.13)",
+      "inputs": {
+        "lambdas": [
+          5.0,
+          6.0
+        ]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "h_retry_lam5",
+          "expected": 0.018452089523984222,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "h_retry_lam6",
+          "expected": 0.015317469879887394,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    }
+  ]
+}

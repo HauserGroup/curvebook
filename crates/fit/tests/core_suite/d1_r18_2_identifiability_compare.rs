@@ -25,6 +25,7 @@ use curvebook_fit::{
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::linalg::DenseMatrix;
+use curvebook_testkit::oracle::{ActualValue, CaseFile};
 use curvebook_testkit::{assert_approx_eq, assert_close};
 
 use common::{
@@ -32,37 +33,42 @@ use common::{
     xy_sheet_single,
 };
 
+fn load_oracles() -> CaseFile {
+    CaseFile::from_json_str(
+        "crates/fit/tests/oracles/identifiability_compare_r452.json",
+        include_str!("../oracles/identifiability_compare_r452.json"),
+    )
+    .expect("valid identifiability_compare_r452.json")
+}
+
 #[test]
 fn r18_2_greedy_hessian_identifiability_and_three_modes_r_oracle() {
-    // R 4.5.2 oracle from r18_2_identifiability_compare.R §1, X = 0..11.
+    let oracles = load_oracles();
+    let case_id = "greedy_hessian_identifiability";
+    let case = oracles.case(case_id).unwrap();
     let xs: Vec<f64> = (0..12).map(f64::from).collect();
-    let noise = [0.02, -0.015, 0.01, -0.025, 0.015, -0.01, 0.02, -0.02, 0.005, -0.015, 0.025, -0.01];
+    let noise = case.input_f64_vec(&oracles.file, "noise").unwrap();
     let ys: Vec<f64> = xs.iter().zip(noise).map(|(&x, e)| 1.5 + 2.5 * x + e).collect();
 
-    assert_close(hessian_kappa_threshold(), 6.710_886_4e8, 1e-2, "10 / sqrt(eps_mach)");
+    oracles.assert_assertion(case_id, "kappa_threshold", hessian_kappa_threshold());
 
-    // Raw unscaled condition number oracle on [X, 1, 1e-6 * X^2] remains exact, while AUD-03-05
-    // correlation-equilibrated `greedy_hessian_reduction` is unit-scale invariant and keeps all 3.
     let j_unit: Vec<f64> = xs.iter().flat_map(|&x| [x, 1.0, x * x]).collect();
     let h_unit = assemble_objective_hessian(&DenseMatrix::from_row_major(xs.len(), 3, j_unit).unwrap(), false).unwrap();
     let red_unit = greedy_hessian_reduction(&h_unit, hessian_kappa_threshold()).unwrap();
     let j_scaled: Vec<f64> = xs.iter().flat_map(|&x| [x, 1.0, 1e-6 * x * x]).collect();
     let h_scaled = assemble_objective_hessian(&DenseMatrix::from_row_major(xs.len(), 3, j_scaled).unwrap(), false).unwrap();
-    assert_close(hessian_condition_number(&h_scaled).unwrap() / 3.856_137_345_783e11, 1.0, 1e-6, "kappa(H_full) relative");
+    oracles.assert_assertion(case_id, "kappa_full", hessian_condition_number(&h_scaled).unwrap());
     let red_scaled = greedy_hessian_reduction(&h_scaled, hessian_kappa_threshold()).unwrap();
     assert_eq!(red_unit.unstable_indices, red_scaled.unstable_indices);
     assert!(red_scaled.unstable_indices.is_empty(), "pure unit rescaling must not trigger false instability (AUD-03-05)");
     assert_approx_eq(red_unit.final_kappa, red_scaled.final_kappa, 1e-6, 1e-9, "scale-invariant kappa");
 
-    // Truly collinear parameterization Y = A*X + B + C*(X + 1 + 1e-5 * X^2) spans the exact same
-    // subspace span{X, 1, X^2}, so RSS_full and the R 4.5.2 reduced-subspace SE(A), SE(B) are
-    // mathematically identical while equilibrated kappa(H_eq) >> 6.71e8 uniquely drops C (index 2).
     let j_col: Vec<f64> = xs.iter().flat_map(|&x| [x, 1.0, x + 1.0 + 1e-5 * x * x]).collect();
     let h_col = assemble_objective_hessian(&DenseMatrix::from_row_major(xs.len(), 3, j_col).unwrap(), false).unwrap();
     let red = greedy_hessian_reduction(&h_col, hessian_kappa_threshold()).unwrap();
     assert_eq!(red.unstable_indices, vec![2], "greedy reduction must drop C (index 2)");
     assert_eq!(red.stable_indices, vec![0, 1], "A and B must remain well-conditioned");
-    assert_close(red.final_kappa, 12.071_002_996_5, 1e-6, "equilibrated kappa(H_eq_{-3})");
+    oracles.assert_assertion(case_id, "final_kappa", red.final_kappa);
 
     let sheet = xy_sheet_single("xy-hess", "Ill-Conditioned Quadratic", "A", &xs, &ys);
 
@@ -81,8 +87,8 @@ fn r18_2_greedy_hessian_identifiability_and_three_modes_r_oracle() {
         tab_row(&res_u, "nonlinear_parameters", "B"),
         tab_row(&res_u, "nonlinear_parameters", "C (Unstable)"),
     );
-    assert_close(cell_num(&row_a[1]), 0.001_618_038_989_177, 1e-6, "reduced-subspace SE(A)");
-    assert_close(cell_num(&row_b[1]), 0.010_506_876_265_378, 1e-6, "reduced-subspace SE(B)");
+    oracles.assert_assertion(case_id, "se_a", cell_num(&row_a[1]));
+    oracles.assert_assertion(case_id, "se_b", cell_num(&row_b[1]));
     assert!(matches!(row_a[2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
     assert!(matches!(row_b[2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
     assert_eq!(
@@ -189,10 +195,11 @@ fn aud_03_04_05_06_greedy_cov_masking_large_k_and_rank_deficient_nan() {
 
 #[test]
 fn r18_2_four_model_comparison_questions_and_prefer_well_defined_r_oracle() {
-    // R 4.5.2 oracle from r18_2_identifiability_compare.R §2
-    let x_dr = [-9.0, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.0];
-    let e_a = [0.4, -0.3, 0.2, -0.5, 0.3, -0.2, 0.4, -0.3, 0.1];
-    let e_b = [-0.3, 0.4, -0.2, 0.3, -0.4, 0.2, -0.1, 0.3, -0.2];
+    let oracles = load_oracles();
+    let q1_case = oracles.case("model_comparison_q1_extra_ss_f").unwrap();
+    let x_dr = q1_case.input_f64_vec(&oracles.file, "x_dr").unwrap();
+    let e_a = q1_case.input_f64_vec(&oracles.file, "e_a").unwrap();
+    let e_b = q1_case.input_f64_vec(&oracles.file, "e_b").unwrap();
     let y_a: Vec<f64> = x_dr.iter().zip(e_a).map(|(&x, e)| 10.0 + 90.0 / (1.0 + 10.0_f64.powf((-6.5 - x) * 1.8)) + e).collect();
     let y_b: Vec<f64> = x_dr.iter().zip(e_b).map(|(&x, e)| 10.0 + 90.0 / (1.0 + 10.0_f64.powf((-5.8 - x) * 1.8)) + e).collect();
     let (ds_a, ds_b) = (series_xy(0, "A", &x_dr, &y_a), series_xy(1, "B", &x_dr, &y_b));
@@ -210,54 +217,39 @@ fn r18_2_four_model_comparison_questions_and_prefer_well_defined_r_oracle() {
     // Q1, Q4, Q2, Q3 Extra-SS F oracles
     let f_cases = [
         (
-            "Q1 Extra-SS F",
+            "model_comparison_q1_extra_ss_f",
             &primary_a,
             std::slice::from_ref(&ds_a),
             ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "log_agonist_vs_response_3pl".to_owned() },
-            (1, 5),
-            (1_386.763_729_277_045, 1e-4),
-            (2.629_953_764_477e-7, 1e-9),
-            true,
         ),
         (
-            "Q4 HillSlope=1.0",
+            "model_comparison_q4_hill_slope_1",
             &primary_a,
             std::slice::from_ref(&ds_a),
             ModelComparisonQuestion::ParameterEqualsTheoretical { param: "HillSlope".to_owned(), theoretical_value: 1.0 },
-            (1, 5),
-            (1_386.763_729_277_045, 1e-4),
-            (2.629_953_764_477e-7, 1e-9),
-            true,
         ),
         (
-            "Q2 Shared HillSlope",
+            "model_comparison_q2_shared_hill_slope",
             &primary_ab,
             &both[..],
             ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: vec!["HillSlope".to_owned()] },
-            (1, 10),
-            (0.141_831_592_899, 1e-4),
-            (0.714_334_660_235_4, 1e-4),
-            false,
         ),
-        (
-            "Q3 Global vs Separate",
-            &primary_ab,
-            &both[..],
-            ModelComparisonQuestion::SingleGlobalCurveVsSeparate,
-            (4, 10),
-            (3_901.601_175_770_808, 5e-3),
-            (6.456_752_817_460e-16, 1e-12),
-            true,
-        ),
+        ("model_comparison_q3_global_vs_separate", &primary_ab, &both[..], ModelComparisonQuestion::SingleGlobalCurveVsSeparate),
     ];
-    for (lbl, fit, ds, q, dfs, (f_exp, f_tol), (p_exp, p_tol), pref_complex) in f_cases {
+    for (case_id, fit, ds, q) in f_cases {
         let ModelComparisonOutcome::ExtraSumOfSquaresF(f) = run_q(fit, ds, ModelComparisonMethod::ExtraSumOfSquaresF, q, false, None).outcome else {
-            panic!("{lbl}: expected ExtraSumOfSquaresF");
+            panic!("{case_id}: expected ExtraSumOfSquaresF");
         };
-        assert_eq!((f.df_num, f.df_den), dfs, "{lbl} df");
-        assert_close(f.f_stat, f_exp, f_tol, &format!("{lbl} F"));
-        assert_close(f.p_value, p_exp, p_tol, &format!("{lbl} p"));
-        assert_eq!(f.preferred_complex_model, pref_complex, "{lbl} preferred_complex_model");
+        oracles.assert_case(
+            case_id,
+            &[
+                ("df_num", ActualValue::from(f.df_num)),
+                ("df_den", ActualValue::from(f.df_den)),
+                ("f_stat", ActualValue::from(f.f_stat)),
+                ("p_value", ActualValue::from(f.p_value)),
+                ("preferred_complex_model", ActualValue::from(f.preferred_complex_model)),
+            ],
+        );
     }
 
     // Q1 AICc oracle
@@ -273,9 +265,10 @@ fn r18_2_four_model_comparison_questions_and_prefer_well_defined_r_oracle() {
     else {
         panic!("expected Aicc");
     };
-    assert_close(a1.aicc_a, 8.819_225_714_849, 1e-5, "Q1 AICc 4PL");
-    assert_close(a1.aicc_b, 47.479_228_328_899, 1e-5, "Q1 AICc 3PL");
-    assert_close(a1.delta_aicc, 38.660_002_614_050, 1e-5, "Q1 delta AICc");
+    oracles.assert_case(
+        "model_comparison_q1_aicc",
+        &[("aicc_a", ActualValue::from(a1.aicc_a)), ("aicc_b", ActualValue::from(a1.aicc_b)), ("delta_aicc", ActualValue::from(a1.delta_aicc))],
+    );
 
     // Pre-check `prefer_well_defined_fit`
     let strict_flags = FitFlagRules { min_r_squared: Some(0.99), ..FitFlagRules::default() };
@@ -387,14 +380,15 @@ fn r18_2_fit_flag_rules_all_six_criteria() {
 
 #[test]
 fn r18_2_parameter_summary_and_significant_digits_r_oracle() {
-    // R 4.5.2 oracle from r18_2_identifiability_compare.R §3
-    let t_kin: [f64; 7] = [0.0, 1.0, 2.0, 4.0, 8.0, 12.0, 20.0];
-    let e_kin = [0.1, -0.15, 0.08, -0.12, 0.09, -0.05, 0.05];
-    let concs: [f64; 3] = [1.0, 2.0, 4.0];
-    let expected_k = [0.179_486_622_245_069, 0.259_246_309_003_703, 0.418_734_145_939_683];
+    let oracles = load_oracles();
+    let case_id = "parameter_summary_kinetics";
+    let case = oracles.case(case_id).unwrap();
+    let t_kin = case.input_f64_vec(&oracles.file, "t").unwrap();
+    let e_kin = case.input_f64_vec(&oracles.file, "eps").unwrap();
+    let concs = case.input_f64_vec(&oracles.file, "concs").unwrap();
 
     let ys: Vec<Vec<f64>> =
-        concs.iter().map(|&c| t_kin.iter().zip(e_kin).map(|(&t, e)| 5.0 + 95.0 * (1.0 - (-(0.10 + 0.08 * c) * t).exp()) + e).collect()).collect();
+        concs.iter().map(|&c| t_kin.iter().zip(&e_kin).map(|(&t, &e)| 5.0 + 95.0 * (1.0 - (-(0.10 + 0.08 * c) * t).exp()) + e).collect()).collect();
     let sheet = xy_sheet("xy-kin", "Association Kinetics", &t_kin, &[("1", &ys[0]), ("2", &ys[1]), ("4", &ys[2])]);
 
     let mut nl = nl_fast("one_phase_association");
@@ -408,12 +402,16 @@ fn r18_2_parameter_summary_and_significant_digits_r_oracle() {
     let TableArchetype::Xy(sum_xy) = &res.analyzable_data.as_ref().expect("expected analyzable_data").archetype else {
         panic!("expected XyTable analyzable_data for numeric column-title summary");
     };
-    for (idx, (&conc, &exp_k)) in concs.iter().zip(&expected_k).enumerate() {
+    let mut tab_k = Vec::with_capacity(3);
+    let mut xy_k = Vec::with_capacity(3);
+    for (idx, &conc) in concs.iter().enumerate() {
         assert_close(cell_num(&sum_tab.rows[idx][0]), conc, 1e-12, "summary X [L]");
-        assert_close(cell_num(&sum_tab.rows[idx][1]), exp_k, 1e-6, "summary K vs R nls");
         assert_close(sum_xy.x_cells[idx][0].active_number().unwrap(), conc, 1e-12, "analyzable X");
-        assert_close(sum_xy.data_sets[0].cells[idx][0].active_number().unwrap(), exp_k, 1e-6, "analyzable K");
+        tab_k.push(cell_num(&sum_tab.rows[idx][1]));
+        xy_k.push(sum_xy.data_sets[0].cells[idx][0].active_number().unwrap());
     }
+    oracles.assert_assertion(case_id, "k_estimates", ActualValue::from(tab_k));
+    oracles.assert_assertion(case_id, "k_estimates", ActualValue::from(xy_k));
 
     for (val, sig, exp) in [(0.179_486_6, 4, "0.1795"), (9.999, 3, "10.0"), (0.0, 3, "0.00"), (1.2345e-6, 3, "1.23e-6")] {
         assert_eq!(format_significant_digits(val, sig), exp);
@@ -475,16 +473,13 @@ fn r18_2_dual_interpolated_tabs_analyzable_data_and_antilog_r_oracle() {
     assert_eq!(ixy.x_title, "Interpolated X");
     assert_eq!(ixy.x_cells.len(), 3, "1 Mean X row + 2 Replicate rows");
 
-    let oracles = [
-        ("MeanX", 100.0_f64, 79.033_793_211_633_f64, 126.528_154_522_743_f64),
-        ("Rep1", 31.622_776_601_684_f64, 24.489_311_011_368_f64, 40.346_655_891_911_f64),
-        ("Rep2", 316.227_766_016_838_f64, 247.852_015_958_646_f64, 408.341_418_644_155_f64),
-    ];
-    for (r, &(lbl, exp_est, exp_lo, exp_hi)) in oracles.iter().enumerate() {
-        assert_close(10.0_f64.powf(ixy.x_cells[r][0].active_number().unwrap()), exp_est, 1e-6, &format!("{lbl} 10^X"));
-        assert_close(10.0_f64.powf(ixy.x_cells[r][1].active_number().unwrap()), exp_lo, 5e-2, &format!("{lbl} 10^CI_lo"));
-        assert_close(10.0_f64.powf(ixy.x_cells[r][2].active_number().unwrap()), exp_hi, 5e-2, &format!("{lbl} 10^CI_hi"));
-    }
+    let ests: Vec<f64> = (0..3).map(|r| 10.0_f64.powf(ixy.x_cells[r][0].active_number().unwrap())).collect();
+    let los: Vec<f64> = (0..3).map(|r| 10.0_f64.powf(ixy.x_cells[r][1].active_number().unwrap())).collect();
+    let his: Vec<f64> = (0..3).map(|r| 10.0_f64.powf(ixy.x_cells[r][2].active_number().unwrap())).collect();
+    load_oracles().assert_case(
+        "dual_interpolated_antilog",
+        &[("antilog_est", ActualValue::from(ests)), ("antilog_lo", ActualValue::from(los)), ("antilog_hi", ActualValue::from(his))],
+    );
 }
 
 #[test]

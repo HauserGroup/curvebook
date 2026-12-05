@@ -1,0 +1,985 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/linear_fieller_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "OLS 99% CI, Deming (1943)/Linnet (1990) 50-digit LOO jackknife, and Fieller (1940) inverse calibration oracles verified in R 4.6.1.",
+  "cases": [
+    {
+      "id": "ols_slope_ci_99",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/linear_fieller_oracles.R (R 4.6.1 stats::confint(lm(y ~ x), level = 0.99))",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "ci_lo",
+          "expected": 1.7272,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0005,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 2.1823,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0005,
+            "rel_tol": 0.0005
+          }
+        }
+      ]
+    },
+    {
+      "id": "deming_50_digit_lam_0_25",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/linear_fieller_oracles.R (Deming 1943 / Linnet 1990 LOO jackknife, lambda=0.25)",
+      "inputs": {
+        "lambda": 0.25
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 2.02949322559537,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.592478478618312,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.400631050601127,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.0601927793851763,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.336311373799274,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.89068842742372,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 2.16829802376702,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_intercept_lo",
+          "expected": -0.183056940079009,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_intercept_hi",
+          "expected": 1.36801389731563,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "deming_50_digit_lam_0_5",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/linear_fieller_oracles.R (Deming 1943 / Linnet 1990 LOO jackknife, lambda=0.5)",
+      "inputs": {
+        "lambda": 0.5
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 2.03193411593234,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.578614221504309,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.326286233543534,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.0594887517784926,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.334136812412184,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.894752808333,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 2.16911542353168,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_intercept_lo",
+          "expected": -0.191906649642126,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_intercept_hi",
+          "expected": 1.34913509265074,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "deming_50_digit_lam_1_0",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/linear_fieller_oracles.R (Deming 1943 / Linnet 1990 LOO jackknife, lambda=1.0)",
+      "inputs": {
+        "lambda": 1.0
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 2.03386994884982,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.567618690533048,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.252195157547999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.0589071926191547,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.332365466308344,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.89802971907678,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 2.16971017862285,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_intercept_lo",
+          "expected": -0.198817449173055,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_intercept_hi",
+          "expected": 1.33405483023915,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "deming_50_digit_lam_2_0",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/linear_fieller_oracles.R (Deming 1943 / Linnet 1990 LOO jackknife, lambda=2.0)",
+      "inputs": {
+        "lambda": 2.0
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 2.03515148175101,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.560339583654243,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.187692882900988,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.0585114424438626,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.331173641649463,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.90022385351871,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 2.17007910998332,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_intercept_lo",
+          "expected": -0.203348203460041,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_intercept_hi",
+          "expected": 1.32402737076853,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "deming_50_digit_lam_4_0",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/linear_fieller_oracles.R (Deming 1943 / Linnet 1990 LOO jackknife, lambda=4.0)",
+      "inputs": {
+        "lambda": 4.0
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 2.03590178032018,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.556077887781378,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.136442782224106,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.0582759140971371,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.330469729402452,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.90151728142938,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 2.17028627921098,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_intercept_lo",
+          "expected": -0.205986674780479,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_intercept_hi",
+          "expected": 1.31814245034323,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "deming_50_digit_high_lambda_sy_x",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/linear_fieller_oracles.R (Deming high-lambda limit lambda=1e12)",
+      "inputs": {
+        "lambda": 1000000000000.0
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "sy_x",
+          "expected": 2.80991346054739e-07,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_cal_y10_m1",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) inverse calibration (m=1, 95%, y0=10)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "est",
+          "expected": 4.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": 4.36275043271667,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 4.63724956728333,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_lo",
+          "expected": 4.08825129815002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": 4.91174870184998,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_cal_y10_m1_result_sheet",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) inverse calibration ResultSheet parity (m=1, 95%, y0=10)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "ci_lo",
+          "expected": 4.36275043271667,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 4.63724956728333,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "pi_lo",
+          "expected": 4.08825129815002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": 4.91174870184998,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_cal_y15_m1",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) inverse calibration (m=1, 95%, y0=15)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "est",
+          "expected": 7.01196172248804,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": 6.81711382177765,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 7.22483588513093,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_lo",
+          "expected": 6.5825015133389,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": 7.45944819356968,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_cal_y10_m4",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) inverse calibration quadratic (m=4, 95%, y0=10)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "pi_lo",
+          "expected": 4.26227677614844,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": 4.73772322385156,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_cal_y15_m4",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) inverse calibration quadratic (m=4, 95%, y0=15)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "pi_lo",
+          "expected": 6.73948913858551,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": 7.30246056832306,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_cal_y10_m4_99pct",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) mean-response and calibration inverse intervals (m=4, 99%, y0=10)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "ci_lo",
+          "expected": 4.2915618304968,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 4.7084381695032,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_lo",
+          "expected": 4.1389745001838,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": 4.8610254998162,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_cal_neg_slope_m3",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) negative-slope inverse calibration (m=3, 95%, y0=10)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "est",
+          "expected": 3.69033909149072,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": 3.60004977907215,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 3.78169173213196,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_lo",
+          "expected": 3.53421064238806,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": 3.84753086881605,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_cal_origin_y10_m4",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) through-origin inverse calibration (m=4, 95%, y0=10)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "ci_lo",
+          "expected": 4.40296620039816,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 4.8127284780737,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_lo",
+          "expected": 4.22968960339296,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": 4.98600507507889,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_weak_y8_two_rays",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) g > 1 exclusive TwoRays mean-response bounds (y0=8)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "left_upper",
+          "expected": -0.893513901870457,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "right_lower",
+          "expected": 5.36151822184623,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_weak_y15_two_rays",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) g > 1 exclusive TwoRays mean & calibration bounds (y0=15)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "mean_left_upper",
+          "expected": -6.07168016895739,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "mean_right_lower",
+          "expected": 8.72206249568408,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "cal_left_upper",
+          "expected": -5.3226945860617,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "cal_right_lower",
+          "expected": 7.97307691278839,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "fieller_weak_y_neg10_two_rays",
+      "kind": "tool",
+      "source": "R 4.6.1 Fieller (1940) g > 1 exclusive TwoRays mean & calibration bounds (y0=-10)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "mean_left_upper",
+          "expected": -2.34895997825302,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "mean_right_lower",
+          "expected": 11.4908494237264,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "cal_left_upper",
+          "expected": -1.54180919847425,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "cal_right_lower",
+          "expected": 10.6836986439477,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    }
+  ]
+}

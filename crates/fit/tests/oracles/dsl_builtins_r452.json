@@ -1,0 +1,937 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy R 4.5.2 DSL built-ins, noisy cumulative-normal fit, high-order Bessel K, and confluent U Laplace quadrature oracles migrated bit-for-bit from crates/fit/tests/core_suite/d1_r18_4_dsl_builtins_and_init_rules.rs (Rule 6; pending R28.8 reconciliation).",
+  "cases": [
+    {
+      "id": "incomplete_beta_and_gamma",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_4_dsl_builtins.R \u00a7ibeta_igamma (R 4.5.2)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "Y = ibeta(2.5, 3.5, 0.4)",
+          "expected": 0.4869041915261176,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = ibeta(0.5, 0.5, 0.25)",
+          "expected": 0.33333333333333326,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = ibeta(12.0, 8.0, 0.72)",
+          "expected": 0.8662193673584954,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = igamma(2.5, 1.8)",
+          "expected": 0.3916867079185314,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = igammac(2.5, 1.8)",
+          "expected": 0.6083132920814686,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = igamma(10.0, 15.0)",
+          "expected": 0.9301463393005902,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = igammac(10.0, 15.0)",
+          "expected": 0.06985366069940978,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "normal_t_f_chi2_binomial",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_4_dsl_builtins.R \u00a7distributions (R 4.5.2)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "Y = zdist(-1.96)",
+          "expected": 0.024997895148220428,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = zdist(2.5)",
+          "expected": 0.9937903346742238,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = normcdf(2.5)",
+          "expected": 0.9937903346742238,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = zinv(0.975)",
+          "expected": 1.9599639845400534,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = norminv(0.975)",
+          "expected": 1.9599639845400534,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = zinv(1e-6)",
+          "expected": -4.753424308822899,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = zpdf(1.5)",
+          "expected": 0.12951759566589174,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-14
+          }
+        },
+        {
+          "name": "Y = normdist(115, 100, 15)",
+          "expected": 0.8413447460685429,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = norminv(0.9, 100, 15)",
+          "expected": 119.22327348316901,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = normpdf(115, 100, 15)",
+          "expected": 0.016131381634609556,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-14
+          }
+        },
+        {
+          "name": "Y = tdist(2.22813885, 10)",
+          "expected": 0.025000000084188193,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = tdist(-1.5, 7.5)",
+          "expected": 0.912759714706768,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = tinv(0.05, 10)",
+          "expected": 2.2281388519862735,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = tinv(0.01, 25)",
+          "expected": 2.7874358136769706,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = tpdf(1.25, 8)",
+          "expected": 0.1732632662836462,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = fdist(3.5, 4, 20)",
+          "expected": 0.025385230866441295,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = finv(0.05, 4, 20)",
+          "expected": 2.866081402015659,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = finv(0.01, 2, 15)",
+          "expected": 6.358873480667182,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = fpdf(2.4, 5, 12)",
+          "expected": 0.10125358886257174,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = chidist(9.487729, 4)",
+          "expected": 0.05000000075944005,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = chisqc(9.487729, 4)",
+          "expected": 0.94999999924056,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = chiinv(0.05, 4)",
+          "expected": 9.487729036781154,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = chiinv(0.01, 12)",
+          "expected": 26.216967305535857,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "Y = binomial(3, 10, 0.25)",
+          "expected": 0.4744071960449222,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = binomial(2.3, 10, 0.25)",
+          "expected": 0.4744071960449222,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = binomial(15, 25, 0.4)",
+          "expected": 0.03439151809067862,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = binomial(0, 10, 0.3)",
+          "expected": 1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = binomial(11, 10, 0.3)",
+          "expected": 0.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        }
+      ]
+    },
+    {
+      "id": "helpers_bessel_and_aliases",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_4_dsl_builtins.R \u00a7helpers_bessel (R 4.5.2)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "Y = fact(0)",
+          "expected": 1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = fact(12)",
+          "expected": 479001600.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = fact(100)",
+          "expected": 9.332621544394225e+157,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = logit(0.2)",
+          "expected": -1.3862943611198906,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-14
+          }
+        },
+        {
+          "name": "Y = logit(0.999)",
+          "expected": 6.906754778648553,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = probit(0.5)",
+          "expected": 5.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-14
+          }
+        },
+        {
+          "name": "Y = probit(0.975)",
+          "expected": 6.959963984540053,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = probit(0.1)",
+          "expected": 3.718448434455399,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = perc(37.5)",
+          "expected": 0.375,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = deg(PI / 2)",
+          "expected": 90.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = rad(180)",
+          "expected": 3.141592653589793,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-14
+          }
+        },
+        {
+          "name": "Y = sqr(-3.5)",
+          "expected": 12.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = int(-3.9)",
+          "expected": -3.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = int(3.9)",
+          "expected": 3.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = sgn(-4.2)",
+          "expected": -1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = mod(17.5, 5)",
+          "expected": 2.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = besseli(0, 2.5)",
+          "expected": 3.2898391440501227,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = besseli(1, 2.5)",
+          "expected": 2.5167162452886984,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = besseli(3, 2.5)",
+          "expected": 0.47437040877803555,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = besseli(-3, 2.5)",
+          "expected": 0.47437040877803555,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = besseli(3, -2.5)",
+          "expected": -0.47437040877803555,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = besseli(4, -2.5)",
+          "expected": 0.13797716675187885,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = besseli(5, 30.0)",
+          "expected": 512151465476.935,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = besseli(10, 40.0)",
+          "expected": 4228469210516758.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = besseli(0, 0)",
+          "expected": 1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = besseli(3, 0)",
+          "expected": 0.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        },
+        {
+          "name": "Y = besselk(0, 1.5)",
+          "expected": 0.21380556264752573,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "Y = besselk(1, 1.5)",
+          "expected": 0.2773878004568438,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "Y = besselk(3, 1.5)",
+          "expected": 1.8338037024745792,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "Y = besselk(-3, 1.5)",
+          "expected": 1.8338037024745792,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "Y = besselk(5, 4.0)",
+          "expected": 0.15434254872599712,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "noisy_cumulative_normal_fit",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R \u00a75 (R stats::nls)",
+      "inputs": {
+        "true_params": [
+          10.0,
+          90.0,
+          5.0,
+          1.5
+        ]
+      },
+      "settings": {
+        "n": 25
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 6.322671090271,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Bottom.est",
+          "expected": 10.076583961789,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Bottom.se",
+          "expected": 0.260764361255,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "param.Top.est",
+          "expected": 89.949166405169,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Top.se",
+          "expected": 0.189796655332,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "param.Mu.est",
+          "expected": 5.000851639715,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Mu.se",
+          "expected": 0.015060431103,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "param.Sigma.est",
+          "expected": 1.495254278017,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Sigma.se",
+          "expected": 0.020287946662,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 0.002
+          }
+        }
+      ]
+    },
+    {
+      "id": "besselk_high_order_and_large_x",
+      "kind": "tool",
+      "source": "R 4.5.2 besselK(x, nu) (high-order and x >= 700)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "Y = besselk(21, 1.5)",
+          "expected": 4.972818165746492e+20,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = besselk(21, 30)",
+          "expected": 2.313367100441277e-11,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = besselk(60, 30)",
+          "expected": 46713096.23599468,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = besselk(25, 10)",
+          "expected": 375566.36625468207,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = besselk(50, 700)",
+          "expected": 2.7793358770120587e-305,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "Y = besselk0(700)",
+          "expected": 4.6697764316853765e-306,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = besselk1(700)",
+          "expected": 4.673110796707966e-306,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "Y = besselk(0, 705)",
+          "expected": 3.135297023712879e-308,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = besselk(1, 705)",
+          "expected": 3.1375198512233786e-308,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "confluent_u_laplace_quadrature",
+      "kind": "tool",
+      "source": "R 4.5.2 integrate() of DLMF \u00a713.4.4 Laplace integral",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "Y = confluent_u(40, 1, 3)",
+          "expected": 3.8221252714876904e-56,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(40, 2, 3)",
+          "expected": 1.6232144173162053e-55,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(40, 0, 3)",
+          "expected": 9.307514176255679e-57,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(30, 1, 4)",
+          "expected": 1.438970828395679e-40,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(30, 1, 3)",
+          "expected": 1.8002186368085552e-39,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(50, 5, 2)",
+          "expected": 6.999563576097655e-69,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(25, 1, 3)",
+          "expected": 1.4116442593395074e-31,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(30, 2, 2)",
+          "expected": 1.7811442544493166e-37,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(40, 1, 1)",
+          "expected": 1.9378588960371296e-52,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(20, 1, 2)",
+          "expected": 5.563688729557625e-23,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(20, 3, 1.5)",
+          "expected": 5.0182622246625e-21,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "Y = confluent_u(25, -1, 2)",
+          "expected": 1.5419826519415633e-31,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    }
+  ]
+}

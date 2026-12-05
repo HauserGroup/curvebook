@@ -22,17 +22,25 @@ use curvebook_fit::{
     compare_models, compare_models_question, compare_models_synchronized, fit_nonlinear, get_builtin_model,
 };
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::{ActualValue, CaseFile};
 
 use common::{
     assert_converged, cfg_fast, exec_nl, find_param, fit_with, mean_sd_n, nl_fast, param_val, rule_local_init, rule_shared, series_from_pts,
     series_replicates, series_xy, xy_sheet_replicates, xy_sheet_single,
 };
 
+fn load_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/solver_weighting_rout_r452.json", include_str!("../oracles/solver_weighting_rout_r452.json"))
+        .expect("valid solver_weighting_rout_r452.json")
+}
+
 #[test]
 fn d1_r18_1_predicted_y_irls_matches_r_oracle_and_handles_zero_y_obs() {
+    let oracles = load_oracles();
+    let base = oracles.case("predicted_y_irls_relative_square").unwrap();
     let model = get_builtin_model("one_phase_decay").unwrap();
-    let xs = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 10.0, 12.0, 12.0];
-    let ys = [114.2, 116.8, 82.1, 59.5, 44.0, 34.2, 27.5, 23.1, 18.4, 0.0, 32.2, 15.8, 16.4];
+    let xs = base.input_f64_vec(&oracles.file, "x").unwrap();
+    let ys = base.input_f64_vec(&oracles.file, "y").unwrap();
     let ds = series_xy(0, "DecayZeroObs", &xs, &ys);
 
     // ObservedY must reject y_obs == 0.0 as ImpossibleWeights.
@@ -40,50 +48,26 @@ fn d1_r18_1_predicted_y_irls_matches_r_oracle_and_handles_zero_y_obs() {
     let obs_err = fit_nonlinear(model.as_ref(), std::slice::from_ref(&ds), &HookContext::default(), &obs_cfg).unwrap_err();
     assert!(matches!(obs_err, FitError::ImpossibleWeights { .. }), "expected ObservedY ImpossibleWeights, got {obs_err:?}");
 
-    // PredictedY IRLS succeeds even with y_obs == 0.0 and matches R 4.5.2 oracle for k = 2.0, 1.0, 1.5.
-    let cases = [
-        (
-            WeightingScheme::RelativeSquare,
-            116.378_945_491_601,
-            15.011_016_453_335,
-            0.419_137_160_580,
-            1.898_350_201_419,
-            30.928_069_450_198,
-            4.268_728_772_349,
-            0.154_647_229_125,
-        ),
-        (
-            WeightingScheme::Relative,
-            115.853_950_616_323,
-            14.912_996_417_020,
-            0.414_494_002_727,
-            31.501_888_836_633,
-            12.454_616_373_306,
-            3.980_718_205_241,
-            0.097_176_703_163,
-        ),
-        (
-            WeightingScheme::GeneralPowerY(1.5),
-            116.052_936_868_724,
-            14.963_796_130_504,
-            0.416_647_851_611,
-            7.733_112_099_059,
-            19.699_926_598_624,
-            4.117_459_007_806,
-            0.122_333_218_056,
-        ),
-    ];
-    for (scheme, r_y0, r_pl, r_k, r_wss, r_se_y0, r_se_pl, r_se_k) in cases {
+    for (case_id, scheme) in [
+        ("predicted_y_irls_relative_square", WeightingScheme::RelativeSquare),
+        ("predicted_y_irls_relative", WeightingScheme::Relative),
+        ("predicted_y_irls_general_power_1_5", WeightingScheme::GeneralPowerY(1.5)),
+    ] {
         let cfg = SolverConfig { weighting: scheme, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
         let fit = fit_with(model.as_ref(), std::slice::from_ref(&ds), &cfg);
         assert_converged(&fit, &format!("scheme={scheme:?}"));
-        assert!((param_val(&fit, "Y0") - r_y0).abs() < 1e-5, "Y0 mismatch for {scheme:?}");
-        assert!((param_val(&fit, "Plateau") - r_pl).abs() < 1e-5, "Plateau mismatch for {scheme:?}");
-        assert!((param_val(&fit, "K") - r_k).abs() < 1e-6, "K mismatch for {scheme:?}");
-        assert!((fit.weighted_ss - r_wss).abs() < 1e-5, "WSS mismatch for {scheme:?}");
-        assert!((find_param(&fit, "Y0").se - r_se_y0).abs() < 1e-4, "SE_Y0 mismatch for {scheme:?}");
-        assert!((find_param(&fit, "Plateau").se - r_se_pl).abs() < 1e-4, "SE_Pl mismatch for {scheme:?}");
-        assert!((find_param(&fit, "K").se - r_se_k).abs() < 1e-5, "SE_K mismatch for {scheme:?}");
+        oracles.assert_case(
+            case_id,
+            &[
+                ("Y0", ActualValue::from(param_val(&fit, "Y0"))),
+                ("Plateau", ActualValue::from(param_val(&fit, "Plateau"))),
+                ("K", ActualValue::from(param_val(&fit, "K"))),
+                ("weighted_ss", ActualValue::from(fit.weighted_ss)),
+                ("Y0.se", ActualValue::from(find_param(&fit, "Y0").se)),
+                ("Plateau.se", ActualValue::from(find_param(&fit, "Plateau").se)),
+                ("K.se", ActualValue::from(find_param(&fit, "K").se)),
+            ],
+        );
     }
 }
 
@@ -191,8 +175,11 @@ fn d1_r18_1_predicted_y_robust_and_rout_weight_iteratively() {
 
 #[test]
 fn d1_r18_1_rout_identify_count_only_and_cleaned_data_tab() {
+    let oracles = load_oracles();
+    let case_id = "rout_identify_count_only_and_cleaned";
+    let case = oracles.case(case_id).unwrap();
     let xs: Vec<f64> = (1..=14).map(f64::from).collect();
-    let jitter = [0.1, -0.1, 0.05, -0.08, 0.12, -0.05, 0.07, -0.09, 0.06, -0.04, 0.08, -0.07, 0.03, 40.0];
+    let jitter = case.input_f64_vec(&oracles.file, "jitter").unwrap();
     let ys: Vec<f64> = xs.iter().zip(jitter).map(|(&x, e)| 2.0 * x + 5.0 + e).collect();
     let sheet = xy_sheet_single("xy-rout", "ROUT Test", "A", &xs, &ys);
 
@@ -204,9 +191,9 @@ fn d1_r18_1_rout_identify_count_only_and_cleaned_data_tab() {
     assert_eq!(rs_count.status, ResultStatus::UpToDate);
     assert!(rs_count.eliminated_outliers.is_empty(), "IdentifyAndCountOnly must not mark cells eliminated");
     assert!(rs_count.tabs.iter().any(|t| t.id == "nonlinear_outliers" && t.title == "Outliers"));
-    assert!((rs_count.lookup_scalar("YIntercept", Some(0)).unwrap() - (-0.700_989_010_989)).abs() < 1e-6);
-    assert!((rs_count.lookup_scalar("Slope", Some(0)).unwrap() - 3.141_846_153_846).abs() < 1e-6);
-    assert!((rs_count.lookup_scalar("RSS", None).unwrap() - 1_188.715_510_329_67).abs() < 1e-4);
+    oracles.assert_assertion(case_id, "count_intercept", rs_count.lookup_scalar("YIntercept", Some(0)).unwrap());
+    oracles.assert_assertion(case_id, "count_slope", rs_count.lookup_scalar("Slope", Some(0)).unwrap());
+    oracles.assert_assertion(case_id, "count_rss", rs_count.lookup_scalar("RSS", None).unwrap());
     assert_eq!(rs_count.lookup_scalar("ROUT outliers", None), Some(1.0));
 
     // 2. Eliminate + emit_cleaned_data_tab: excludes outlier, emits "Cleaned data" tab & analyzable_data.
@@ -226,18 +213,20 @@ fn d1_r18_1_rout_identify_count_only_and_cleaned_data_tab() {
 
     // Secondary analysis bound directly to cleaned analyzable_data matches R clean OLS oracle.
     let rs_sec = exec_nl(cleaned_ds, nl_fast("straight_line"));
-    assert!((rs_sec.lookup_scalar("YIntercept", Some(0)).unwrap() - 5.013_461_538_462).abs() < 1e-6);
-    assert!((rs_sec.lookup_scalar("Slope", Some(0)).unwrap() - 1.998_956_043_956).abs() < 1e-6);
-    assert!((rs_sec.lookup_scalar("RSS", None).unwrap() - 0.075_509_340_659).abs() < 1e-6);
+    oracles.assert_assertion(case_id, "clean_intercept", rs_sec.lookup_scalar("YIntercept", Some(0)).unwrap());
+    oracles.assert_assertion(case_id, "clean_slope", rs_sec.lookup_scalar("Slope", Some(0)).unwrap());
+    oracles.assert_assertion(case_id, "clean_rss", rs_sec.lookup_scalar("RSS", None).unwrap());
 }
 
 #[test]
 fn d1_r18_1_rout_union_of_outliers_model_comparison_matches_r_oracle() {
+    let oracles = load_oracles();
+    let case_id = "rout_union_of_outliers_comparison";
+    let case = oracles.case(case_id).unwrap();
     let m1 = get_builtin_model("straight_line").unwrap();
     let m2 = get_builtin_model("quadratic").unwrap();
     let xs: Vec<f64> = (0..21).map(|i| 0.5 * (i as f64)).collect();
-    let noise =
-        [0.05, -0.04, 0.03, -0.06, 0.02, -0.03, 0.04, -0.05, 0.06, -0.02, 0.03, -0.04, 0.05, -0.03, 0.02, -0.05, 0.04, -0.02, 0.03, -0.04, 0.05];
+    let noise = case.input_f64_vec(&oracles.file, "noise").unwrap();
     let mut ys: Vec<f64> = xs.iter().zip(noise).map(|(&x, e)| 2.0 + 1.5 * x + 0.18 * x * x + e).collect();
     ys[3] += 25.0;
     ys[18] -= 3.2;
@@ -265,22 +254,19 @@ fn d1_r18_1_rout_union_of_outliers_model_comparison_matches_r_oracle() {
     };
     let (eff1, comp_f) = sync_cmp(&ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "quadratic".to_owned() });
     assert_eq!((eff1.n_obs, comp_f.alternative_fit.n_obs, eff1.n_outliers_excluded), (19, 19, 2));
-    assert!(
-        matches!(&comp_f.outcome, ModelComparisonOutcome::ExtraSumOfSquaresF(f) if (f.f_stat - 24_553.976_671_347_755).abs() < 1e-3 && f.p_value < 1e-20),
-        "unexpected F outcome: {:?}",
-        comp_f.outcome
-    );
+    let ModelComparisonOutcome::ExtraSumOfSquaresF(f) = &comp_f.outcome else { panic!("expected F outcome: {:?}", comp_f.outcome) };
+    oracles.assert_assertion(case_id, "f_stat", f.f_stat);
+    assert!(f.p_value < 1e-20, "expected p_value < 1e-20, got {}", f.p_value);
 
     let (_, comp_aicc) = sync_cmp(&ModelComparisonSpec::Aicc { alternative_equation_id: "quadratic".to_owned() });
-    assert!(
-        matches!(&comp_aicc.outcome, ModelComparisonOutcome::Aicc(a) if (a.delta_aicc - (-136.140_001_225_017)).abs() < 1e-5),
-        "unexpected AICc outcome: {:?}",
-        comp_aicc.outcome
-    );
+    let ModelComparisonOutcome::Aicc(a) = &comp_aicc.outcome else { panic!("expected AICc outcome: {:?}", comp_aicc.outcome) };
+    oracles.assert_assertion(case_id, "delta_aicc", a.delta_aicc);
 }
 
 #[test]
 fn d1_r18_1_replicate_fit_mode_row_means_only_matches_r_oracle() {
+    let oracles = load_oracles();
+    let case_id = "replicate_fit_mode_individual_and_row_means";
     let model = get_builtin_model("michaelis_menten").unwrap();
     let ds = series_replicates(
         0,
@@ -288,15 +274,13 @@ fn d1_r18_1_replicate_fit_mode_row_means_only_matches_r_oracle() {
         &[1.0, 2.0, 4.0, 8.0, 16.0, 32.0],
         &[[19.2, 21.1, 19.7], [32.5, 34.0, 33.4], [51.2, 49.0, 50.1], [66.1, 68.2, 65.8], [79.5, 81.2, 79.9], [88.0, 89.6, 88.8]],
     );
-    for (mode, exp_n, exp_df, exp_vmax, exp_km, exp_rss) in [
-        (ReplicateFitMode::IndividualReplicates, 18, 16, 100.019_135_480_162, 3.993_380_132_104, 11.928_249_097_406),
-        (ReplicateFitMode::RowMeansOnly, 6, 4, 100.019_135_477_250, 3.993_380_131_699, 0.049_416_365_802),
-    ] {
+    for (mode, prefix, exp_n, exp_df) in [(ReplicateFitMode::IndividualReplicates, "indiv", 18, 16), (ReplicateFitMode::RowMeansOnly, "means", 6, 4)]
+    {
         let fit = fit_with(model.as_ref(), std::slice::from_ref(&ds), &SolverConfig { replicate_fit_mode: mode, ..cfg_fast() });
         assert_eq!((fit.n_obs, fit.df), (exp_n, exp_df));
-        assert!((param_val(&fit, "Vmax") - exp_vmax).abs() < 1e-6);
-        assert!((param_val(&fit, "Km") - exp_km).abs() < 1e-6);
-        assert!((fit.rss - exp_rss).abs() < 1e-6);
+        oracles.assert_assertion(case_id, &format!("{prefix}.Vmax"), param_val(&fit, "Vmax"));
+        oracles.assert_assertion(case_id, &format!("{prefix}.Km"), param_val(&fit, "Km"));
+        oracles.assert_assertion(case_id, &format!("{prefix}.rss"), fit.rss);
     }
 }
 
@@ -366,15 +350,10 @@ fn d1_r18_1_multivar_multi_response_mv_y_columns_matches_r_oracle() {
     assert_eq!(rs.status, ResultStatus::UpToDate);
     assert_eq!(rs.fitted_curves.len(), 4, "expected M=2 responses x G=2 groups = 4 curves");
 
-    for (ds_idx, r_int, r_slope) in [
-        (0, 1.046_000_000_000, 1.986_857_142_857),
-        (1, 2.454_000_000_000, 3.513_142_857_143),
-        (2, 10.022_000_000_000, 0.493_714_285_714),
-        (3, 14.978_000_000_000, -1.193_714_285_714),
-    ] {
-        assert!((rs.lookup_scalar("YIntercept", Some(ds_idx)).unwrap() - r_int).abs() < 1e-8);
-        assert!((rs.lookup_scalar("Slope", Some(ds_idx)).unwrap() - r_slope).abs() < 1e-8);
-    }
+    let intercepts: Vec<f64> = (0..4).map(|i| rs.lookup_scalar("YIntercept", Some(i)).unwrap()).collect();
+    let slopes: Vec<f64> = (0..4).map(|i| rs.lookup_scalar("Slope", Some(i)).unwrap()).collect();
+    load_oracles()
+        .assert_case("multivar_multi_response_mv_y_columns", &[("intercepts", ActualValue::from(intercepts)), ("slopes", ActualValue::from(slopes))]);
 }
 
 #[test]
@@ -408,16 +387,17 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
     assert_eq!((single_imp.status, single_imp.rout.is_none(), single_imp.n_outliers_excluded), (FitStatus::ImpossibleWeights, true, 0));
 
     // AUD-03-09: PredictedY AICc & LRT include exact -sum ln w_i = sum 2 ln|y_hat_i| Jacobian term.
-    // Independent R IRLS/MLE references (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §3a).
-    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
-    let noise = [0.1, -0.2, 0.15, -0.1, 0.25, -0.3, 0.2, -0.4, 0.3, -0.2];
+    let oracles = load_oracles();
+    let py_case = oracles.case("predicted_y_jacobian_aicc_and_lrt").unwrap();
+    let xs = py_case.input_f64_vec(&oracles.file, "x").unwrap();
+    let noise = py_case.input_f64_vec(&oracles.file, "noise").unwrap();
     let ys: Vec<f64> = xs.iter().zip(noise).map(|(&x, e)| 5.0 + 2.0 * x + 0.15 * x * x + e * (1.0 + 0.1 * x)).collect();
     let ds = [series_xy(0, "Curve", &xs, &ys)];
     let cfg_py = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
     let (fit_lin, fit_quad) = (fit_with(m_lin.as_ref(), &ds, &cfg_py), fit_with(m_quad.as_ref(), &ds, &cfg_py));
-    assert_approx_eq(fit_lin.predicted_y_neg_log_weight_sum.unwrap(), 58.934_640_347_139, 1e-5, 1e-6, "neg_log_w_sum");
-    assert_approx_eq(fit_lin.aic_c.unwrap(), 13.617_356_488_778, 1e-5, 1e-6, "PredictedY lin AICc");
-    assert_approx_eq(fit_quad.aic_c.unwrap(), -5.980_497_174_554, 1e-5, 1e-6, "PredictedY quad AICc");
+    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "neg_log_w_sum", fit_lin.predicted_y_neg_log_weight_sum.unwrap());
+    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "lin_aicc", fit_lin.aic_c.unwrap());
+    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "quad_aicc", fit_quad.aic_c.unwrap());
 
     let (_, ModelComparisonOutcome::Aicc(aicc)) = compare_models(
         &fit_lin,
@@ -430,8 +410,8 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
     .unwrap() else {
         panic!("expected Aicc");
     };
-    assert_approx_eq(aicc.aicc_a, 13.617_356_488_778, 1e-5, 1e-6, "compare aicc_a");
-    assert_approx_eq(aicc.aicc_b, -5.980_497_174_554, 1e-5, 1e-6, "compare aicc_b");
+    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "lin_aicc", aicc.aicc_a);
+    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "quad_aicc", aicc.aicc_b);
     let (_, ModelComparisonOutcome::LikelihoodRatioTest(lrt)) = compare_models(
         &fit_lin,
         m_quad.as_ref(),
@@ -443,7 +423,7 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
     .unwrap() else {
         panic!("expected LRT");
     };
-    assert_approx_eq(lrt.lr_statistic, 25.597_853_663_331, 1e-5, 1e-6, "PredictedY LRT");
+    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "lrt_statistic", lrt.lr_statistic);
 
     // AUD-03-12: ObservedSd keeps CI bands while omitting dimensionally invalid prediction bands.
     let pts: Vec<DataPoint> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
@@ -582,12 +562,8 @@ fn aud_03_21_24_35_rout_row_means_union_and_shared_robust_rsdr() {
         &ds4,
         &SolverConfig { method: FitMethod::RobustCauchy, parameter_rules: vec![rule_shared("Slope"), rule_shared("YIntercept")], ..cfg_fast() },
     );
-    // Independent R Lorentzian IRLS + Type-7 p68 apportioned RSDR (5 / 4.5) references
-    // (`fit_edge_and_core_oracles.R`; no self-oracle call to `compute_rsdr(&d.residuals)`).
-    let expected_ds_rsdr = [0.219_689_758_392_931, 0.108_578_647_281_819, 0.002_532_463_829_295, 0.113_643_574_940_406];
-    for (d, &exp_rsdr) in fit_sh.datasets.iter().zip(&expected_ds_rsdr) {
-        assert_approx_eq(d.rsdr.unwrap(), exp_rsdr, 0.0, 5e-3, "apportioned ds_rsdr");
-    }
+    let got_ds_rsdr: Vec<f64> = fit_sh.datasets.iter().map(|d| d.rsdr.unwrap()).collect();
+    load_oracles().assert_assertion("shared_robust_apportioned_ds_rsdr", "ds_rsdr", ActualValue::from(got_ds_rsdr));
     let mut ys_out = [3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0, 17.0];
     ys_out[7] = 200.0;
     let fit_py = fit_with(
@@ -688,23 +664,22 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     nl_pois.profile_likelihood_ci = false;
     let rs_pois = exec_nl(&sheet_pois, nl_pois);
     assert_eq!(rs_pois.status, ResultStatus::UpToDate);
-    // Independent R `stats::glm(..., family = poisson(link = "log"))` GOF references
-    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §3b).
+    let oracles = load_oracles();
+    let gof_case_id = "poisson_and_weighted_extra_gof";
     let gof_pois = common::find_tab(&rs_pois, "nonlinear_gof");
-    for (label, exp0, exp1) in [
-        ("Adjusted R squared", 0.999_741_899_0, 0.999_436_152_7),
-        ("RMSE", 0.217_883_864_8, 0.243_086_807_9),
-        ("Poisson NLL", 15.004_895_008_7, 14.226_359_331_2),
-        ("Poisson Null Deviance", 49.264_754_486_2, 36.501_307_149_1),
-        ("Poisson Deviance Pseudo-R squared", 0.999_793_071_3, 0.999_557_774_9),
-        ("Poisson Pearson Chi-square", 0.010_191_256_7, 0.016_153_154_9),
-        ("Poisson Dispersion (phi)", 0.002_547_814_2, 0.004_038_288_7),
+    for label in [
+        "Adjusted R squared",
+        "RMSE",
+        "Poisson NLL",
+        "Poisson Null Deviance",
+        "Poisson Deviance Pseudo-R squared",
+        "Poisson Pearson Chi-square",
+        "Poisson Dispersion (phi)",
     ] {
         let row = common::tab_row(&rs_pois, "nonlinear_gof", label);
         let ResultCell::Number { value: v0, .. } = row[0] else { panic!("missing {label} DS0: {row:?}") };
         let ResultCell::Number { value: v1, .. } = row[1] else { panic!("missing {label} DS1: {row:?}") };
-        assert_approx_eq(v0, exp0, 0.0, 1e-4, &format!("Poisson {label} DS0"));
-        assert_approx_eq(v1, exp1, 0.0, 1e-4, &format!("Poisson {label} DS1"));
+        oracles.assert_assertion(gof_case_id, &format!("pois.{label}"), vec![v0, v1]);
     }
     assert!(gof_pois.row_labels.iter().any(|r| r == "Poisson NLL"));
 
@@ -714,17 +689,11 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     nl_w.emit_extra_gof = true;
     nl_w.profile_likelihood_ci = false;
     let rs_w = exec_nl(&sheet_pois, nl_w);
-    for (label, exp0, exp1) in [
-        ("Weighted R squared", 0.999_715_425_8, 0.999_359_161_4),
-        ("Weighted Adjusted R squared", 0.999_644_282_2, 0.999_198_951_7),
-        ("Weighted RMSE", 0.008_244_059_3, 0.011_973_270_4),
-        ("Weighted Sy.x", 0.010_096_869_3, 0.014_664_201_5),
-    ] {
+    for label in ["Weighted R squared", "Weighted Adjusted R squared", "Weighted RMSE", "Weighted Sy.x"] {
         let row = common::tab_row(&rs_w, "nonlinear_gof", label);
         let ResultCell::Number { value: v0, .. } = row[0] else { panic!("missing {label} DS0: {row:?}") };
         let ResultCell::Number { value: v1, .. } = row[1] else { panic!("missing {label} DS1: {row:?}") };
-        assert_approx_eq(v0, exp0, 0.0, 1e-4, &format!("Weighted {label} DS0"));
-        assert_approx_eq(v1, exp1, 0.0, 1e-4, &format!("Weighted {label} DS1"));
+        oracles.assert_assertion(gof_case_id, &format!("wls.{label}"), vec![v0, v1]);
     }
 
     // FT-20: Single-dataset Poisson fit populates `datasets[0].poisson_ll` and `datasets[0].poisson_gof`.

@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy R 4.5.2 stats::nls(..., algorithm='port') noisy fitting oracles migrated bit-for-bit from crates/fit/tests/core_suite/d1_non_nist_fitting.rs (Rule 6; produced via crates/fit/tests/reference/d1_extended_fit_oracles.R under R 4.5.2, pending R28.8 reconciliation).",
+  "cases": [
+    {
+      "id": "exponential_growth_noisy",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/d1_extended_fit_oracles.R §exponential_growth (R 4.5.2 stats::nls)",
+      "inputs": {
+        "x": [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0],
+        "eps": [0.15, -0.22, 0.18, -0.14, 0.3, -0.25, 0.42, -0.35, 0.5, -0.45, 0.38]
+      },
+      "settings": { "model": "exponential_growth" },
+      "assertions": [
+        { "name": "param.Y0.est", "expected": 2.503135124786, "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 1e-06 } },
+        { "name": "param.Y0.se", "expected": 0.096637652983, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-05 } },
+        { "name": "param.k.est", "expected": 0.45086540581, "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 1e-06 } },
+        { "name": "param.k.se", "expected": 0.009022505504, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-05 } },
+        { "name": "df", "expected": 9.0, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0 } },
+        { "name": "rss", "expected": 1.133557802767, "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 1e-06 } },
+        { "name": "doubling_time", "expected": 1.537370513745, "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 1e-06 } }
+      ]
+    },
+    {
+      "id": "one_site_specific_hill_noisy",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/d1_extended_fit_oracles.R §one_site_specific_hill (R 4.5.2 stats::nls)",
+      "inputs": {
+        "x": [0.1, 0.25, 0.5, 1.0, 2.0, 3.5, 5.0, 8.0, 12.0, 20.0, 35.0, 60.0],
+        "eps": [0.3, -0.4, 0.5, -0.6, 0.8, -0.9, 0.7, -0.8, 0.6, -0.5, 0.4, -0.3]
+      },
+      "settings": { "model": "one_site_specific_hill" },
+      "assertions": [
+        { "name": "param.Bmax.est", "expected": 139.988536240297, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-05 } },
+        { "name": "param.Bmax.se", "expected": 0.549001053408, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 0.0001 } },
+        { "name": "param.Kd.est", "expected": 4.202640384657, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-05 } },
+        { "name": "param.Kd.se", "expected": 0.038482358565, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 0.0001 } },
+        { "name": "param.h.est", "expected": 1.64694300007, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-05 } },
+        { "name": "param.h.se", "expected": 0.022058318078, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 0.0001 } },
+        { "name": "df", "expected": 9.0, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0 } },
+        { "name": "rss", "expected": 4.271470674671, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-05 } }
+      ]
+    },
+    {
+      "id": "mixed_model_inhibition_global",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/d1_extended_fit_oracles.R §mixed_model_inhibition (R 4.5.2 stats::nls)",
+      "inputs": {
+        "s": [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0],
+        "i_concs": [0.0, 2.0, 6.0, 15.0],
+        "base_err": [0.45, -0.35, 0.5, -0.4, 0.3, -0.45, 0.35, -0.3],
+        "scales": [1.0, -1.0, 0.8, -0.9]
+      },
+      "settings": { "model": "mixed_model_inhibition" },
+      "assertions": [
+        { "name": "param.Vmax.est", "expected": 114.891577618823, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 1e-05 } },
+        { "name": "param.Vmax.se", "expected": 0.343953711532, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 0.0001 } },
+        { "name": "param.Km.est", "expected": 5.485555470056, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 1e-05 } },
+        { "name": "param.Km.se", "expected": 0.058138155343, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 0.0001 } },
+        { "name": "param.Ki.est", "expected": 3.982108793574, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 1e-05 } },
+        { "name": "param.Ki.se", "expected": 0.088140320371, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 0.0001 } },
+        { "name": "param.Alpha.est", "expected": 3.232365590623, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 1e-05 } },
+        { "name": "param.Alpha.se", "expected": 0.113983005096, "comparator": { "kind": "approx", "abs_tol": 0.0001, "rel_tol": 0.0001 } },
+        { "name": "df", "expected": 28.0, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0 } },
+        { "name": "rss", "expected": 4.256888126034, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-05 } }
+      ]
+    },
+    {
+      "id": "linear_quadratic_survival_noisy",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/d1_extended_fit_oracles.R §linear_quadratic_survival (R 4.5.2 stats::nls)",
+      "inputs": {
+        "d": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0],
+        "eps": [0.005, -0.012, 0.01, -0.008, 0.006, -0.004, 0.003, -0.0015, 0.0005]
+      },
+      "settings": { "model": "linear_quadratic_survival" },
+      "assertions": [
+        { "name": "param.Alpha.est", "expected": 0.285609768765, "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 1e-06 } },
+        { "name": "param.Alpha.se", "expected": 0.009491270218, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-05 } },
+        { "name": "param.Beta.est", "expected": 0.033347202384, "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 1e-06 } },
+        { "name": "param.Beta.se", "expected": 0.003037273518, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-05 } },
+        { "name": "df", "expected": 7.0, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0 } },
+        { "name": "rss", "expected": 0.000377592278, "comparator": { "kind": "approx", "abs_tol": 1e-09, "rel_tol": 1e-06 } },
+        { "name": "alpha_over_beta", "expected": 8.564729522912, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 1e-05 } }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/residual_normality_shapiro_wilk.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Independent R 4.6.1 stats::shapiro.test tool oracles closing the diagnostics::shapiro_wilk_test D1 gap (R28.7).",
+  "cases": [
+    {
+      "id": "shapiro_wilk_near_normal_residuals",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/residual_normality_shapiro_wilk.R §shapiro_wilk_near_normal_residuals (R stats::shapiro.test)",
+      "inputs": {
+        "values": [-1.3999999999999999, -0.90000000000000002, -0.59999999999999998, -0.29999999999999999, -0.10000000000000001, 0.10000000000000001, 0.29999999999999999, 0.59999999999999998, 0.90000000000000002, 1.3999999999999999]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "statistic",
+          "expected": 0.99670187658610809,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.99997034845948041,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "passed",
+          "expected": true,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "shapiro_wilk_skewed_residuals",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/residual_normality_shapiro_wilk.R §shapiro_wilk_skewed_residuals (R stats::shapiro.test)",
+      "inputs": {
+        "values": [0.050000000000000003, 0.080000000000000002, 0.12, 0.14999999999999999, 0.22, 0.34999999999999998, 0.59999999999999998, 1.1000000000000001, 2.3999999999999999, 5.7999999999999998]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "statistic",
+          "expected": 0.63911379816013303,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.00016240546258966933,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "passed",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    }
+  ]
+}

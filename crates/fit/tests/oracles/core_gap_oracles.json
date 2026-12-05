@@ -1,0 +1,244 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy unscripted R 4.5.2 and exact Swed & Eisenhart (1943) core-gap oracles migrated bit-for-bit from crates/fit/tests/core_suite/d1_core_gap_oracles.rs (Rule 6; pending R28.8 reconciliation).",
+  "cases": [
+    {
+      "id": "gaussian_lrt_20_obs",
+      "kind": "tool",
+      "source": "R 4.5.2 g2 = 20 * log(120 / 45); pchisq(g2, df = 2, lower.tail = FALSE)",
+      "inputs": {
+        "ss_null": 120.0,
+        "df_null": 18,
+        "ss_alt": 45.0,
+        "df_alt": 16,
+        "n_obs": 20,
+        "alpha": 0.05
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "df_diff",
+          "expected": 2,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "preferred_complex_model",
+          "expected": true,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "lr_statistic",
+          "expected": 19.616585060234524,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 5.499366670846942e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "homoscedasticity_spearman_monotone",
+      "kind": "tool",
+      "source": "R 4.5.2 cor.test(yh, abs(res_h), method = \"spearman\")$estimate",
+      "inputs": {
+        "y_hat": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+        "residuals": [0.1, -0.2, 0.4, -0.5, 0.8, -1.1, 1.5, -2.0],
+        "alpha": 0.05
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "spearman_rho",
+          "expected": 1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "homoscedastic",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "runs_test_swed_eisenhart_4_4",
+      "kind": "exact",
+      "source": "Swed & Eisenhart (1943) exact E[R] = 1 + 2*4*4/8 = 5.0, P(R <= 2 | n1=4, n2=4) = 2 / C(8, 4) = 2/70",
+      "inputs": {
+        "residuals": [-1.0, -0.5, 0.0, -0.2, -0.1, 0.1, 0.2, 0.5, 1.0]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "n_above",
+          "expected": 4,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "n_below",
+          "expected": 4,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "runs",
+          "expected": 2,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "expected_runs",
+          "expected": 5.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-14
+          }
+        },
+        {
+          "name": "p_too_few_runs",
+          "expected": 0.028571428571428571,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "deviates_significantly",
+          "expected": true,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "quadratic_profile_likelihood_cis",
+      "kind": "tool",
+      "source": "R 4.5.2 2.5 +/- 0.5 * qt(0.975, 10) and 2.5 +/- 0.5 * qnorm(0.975)",
+      "inputs": {
+        "theta_hat": [2.5],
+        "ss_min": 10.0,
+        "df": 10
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "gauss_profile_lo",
+          "expected": 1.3859305740175307,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "gauss_profile_hi",
+          "expected": 3.6140694259824695,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "deviance_profile_lo",
+          "expected": 1.5200180077299734,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "deviance_profile_hi",
+          "expected": 3.4799819922700266,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_phase_decay_nls_and_horizontal_line",
+      "kind": "tool",
+      "source": "R 4.5.2 nls(y_nl ~ a * exp(-k * x_nl), start = list(a = 10, k = 0.5)) and extra-SS F-test vs lm(y_nl ~ 1)",
+      "inputs": {
+        "x": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0],
+        "y": [10.1, 6.2, 3.8, 2.4, 1.4, 0.9, 0.55, 0.25]
+      },
+      "settings": {
+        "model": "one_phase_decay",
+        "plateau": 0.0
+      },
+      "assertions": [
+        {
+          "name": "nls_y0",
+          "expected": 10.093491426467457,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "nls_k",
+          "expected": 0.485801224692438,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "horiz_f_stat",
+          "expected": 69355.92955536062,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "horiz_p_val",
+          "expected": 2.0228066040474472e-13,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 0.01
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/comparison_and_ci_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Nearly-flat 3PL log-agonist least-squares RSS oracle verified with R 4.6.1 stats::nlminb / stats::optim BFGS.",
+  "cases": [
+    {
+      "id": "nearly_flat_3pl_dataset_a_rss",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/comparison_and_ci_oracles.R (R 4.6.1 stats::nlminb / stats::optim BFGS 3PL RSS)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.004784543,
+          "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 }
+        }
+      ]
+    }
+  ]
+}

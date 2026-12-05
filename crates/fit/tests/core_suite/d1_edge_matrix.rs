@@ -12,6 +12,11 @@ use curvebook_fit::linear::{DemingOptions, SimpleLinearOptions, deming_regressio
 use curvebook_fit::solver::{ModelComparisonOutcome, SolverConfig, compare_models};
 use curvebook_fit::types::{DataPoint, HookContext};
 use curvebook_testkit::metrics::{assert_approx_eq, assert_lre_at_least};
+use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+fn edge_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/edge_matrix.json", include_str!("../oracles/edge_matrix.json")).expect("valid edge_matrix.json")
+}
 
 use crate::common::{
     cfg_rules, dsl_compile, find_param, fit_default, fit_with, param_val, rule_const, rule_local_bounds, rule_shared, rule_shared_bounds,
@@ -83,12 +88,12 @@ fn edge_02a_active_box_constraints_and_slack_invariance() {
         assert!(!ps.notes.contains(&ParameterNote::HitLowerBound) && !ps.notes.contains(&ParameterNote::HitUpperBound));
     }
 
+    let oracles = edge_oracles();
     let cfg_active = cfg_rules(vec![rule_local_bounds("Plateau", None, Some(15.0), None), rule_local_bounds("K", None, None, Some(0.45))]);
     let res_act = fit_with(decay.as_ref(), &ds, &cfg_active);
     let (pp, pk) = (find_param(&res_act, "Plateau"), find_param(&res_act, "K"));
     assert_approx_eq(pp.estimate, 15.0, 1e-6, 1e-6, "clamped Plateau");
-    // oracle: analytical (active upper box constraint clamps K to bound 0.45)
-    assert_approx_eq(pk.estimate, 0.45, 1e-6, 1e-6, "clamped K");
+    oracles.assert_case("edge_02a_active_box_constraint_clamp", &[("k_clamped", ActualValue::from(pk.estimate))]);
     assert!(
         pp.notes.contains(&ParameterNote::HitLowerBound) && pk.notes.contains(&ParameterNote::HitUpperBound) && res_act.rss > res_free.rss + 100.0
     );
@@ -118,9 +123,9 @@ fn edge_02b_shared_global_parameter_and_permutation_invariance() {
     let (gb, gh) = (find_param(&res_g, "Bottom"), find_param(&res_g, "HillSlope"));
     assert!(gb.dataset_index.is_none() && gh.dataset_index.is_none());
     assert!(gb.notes.contains(&ParameterNote::SharedGlobal) && gh.notes.contains(&ParameterNote::SharedGlobal));
+    let oracles = edge_oracles();
     assert_approx_eq(gb.estimate, 12.0, 0.2, 0.02, "shared Bottom");
-    // oracle: analytical (synthetic 4PL global-fit parameter recovery: shared HillSlope = 1.35)
-    assert_approx_eq(gh.estimate, 1.35, 0.05, 0.02, "shared HillSlope");
+    oracles.assert_case("edge_02b_shared_global_4pl_hill_slope", &[("hill_slope", ActualValue::from(gh.estimate))]);
     for d in 0..3 {
         assert_approx_eq(res_g.datasets[d].params[0], gb.estimate, 1e-13, 1e-13, "ds Bottom");
         assert_approx_eq(res_g.datasets[d].params[3], gh.estimate, 1e-13, 1e-13, "ds Hill");
@@ -157,24 +162,40 @@ fn edge_03a_multi_decade_1e_minus_12_to_1e_minus_2_weighting_1y2_and_1sd2() {
 
     assert!(param_val(&fit_default(line.as_ref(), &ds_dec), "YIntercept").abs() > 1e-7);
 
+    let oracles = edge_oracles();
     let res_y2 = fit_with(line.as_ref(), &ds_dec, &SolverConfig { weighting: WeightingScheme::RelativeSquare, ..Default::default() });
-    assert_lre_at_least(param_val(&res_y2, "YIntercept"), 4.790_189_325_950_841e-13, 8.0, "1/Y^2 b0");
-    assert_lre_at_least(param_val(&res_y2, "Slope"), 8.004_557_696_147_121e-1, 8.0, "1/Y^2 slope");
-    assert_lre_at_least(res_y2.weighted_ss, 3.934_660_923_134_964e-3, 8.0, "1/Y^2 wSS");
+    oracles.assert_case(
+        "edge_03a_wls_1_over_y2",
+        &[
+            ("y_intercept", ActualValue::from(param_val(&res_y2, "YIntercept"))),
+            ("slope", ActualValue::from(param_val(&res_y2, "Slope"))),
+            ("weighted_ss", ActualValue::from(res_y2.weighted_ss)),
+        ],
+    );
 
     let res_sd2 = fit_with(line.as_ref(), &ds_dec, &SolverConfig { weighting: WeightingScheme::ObservedSd, ..Default::default() });
-    assert_lre_at_least(param_val(&res_sd2, "YIntercept"), 4.791_812_178_521_521e-13, 8.0, "1/SD^2 b0");
-    assert_lre_at_least(param_val(&res_sd2, "Slope"), 8.009_717_579_232_87e-1, 8.0, "1/SD^2 slope");
-    assert_lre_at_least(res_sd2.weighted_ss, 1.783_481_962_963_079e1, 8.0, "1/SD^2 wSS");
+    oracles.assert_case(
+        "edge_03a_wls_1_over_sd2",
+        &[
+            ("y_intercept", ActualValue::from(param_val(&res_sd2, "YIntercept"))),
+            ("slope", ActualValue::from(param_val(&res_sd2, "Slope"))),
+            ("weighted_ss", ActualValue::from(res_sd2.weighted_ss)),
+        ],
+    );
 
     let t_dec: Vec<f64> = (0..=10).map(|i| i as f64).collect();
     let y_exp: Vec<f64> = t_dec.iter().zip(rel_err).map(|(&t, e)| 1e-2 * (-std::f64::consts::LN_10 * t).exp() * (1.0 + e)).collect();
     let cfg_exp =
         SolverConfig { weighting: WeightingScheme::RelativeSquare, parameter_rules: vec![rule_const("Plateau", 0.0)], ..Default::default() };
     let res_exp = fit_with(get_builtin_model("one_phase_decay").unwrap().as_ref(), &[series_xy(0, "Exp10Decades", &t_dec, &y_exp)], &cfg_exp);
-    assert_lre_at_least(param_val(&res_exp, "Y0"), 1.003_182_871_256_514e-2, 8.0, "10-dec exp Y0");
-    assert_lre_at_least(param_val(&res_exp, "K"), 2.303_461_763_630_347, 8.0, "10-dec exp K");
-    assert_lre_at_least(res_exp.weighted_ss, 4.098_716_924_374_951e-3, 8.0, "10-dec exp wSS");
+    oracles.assert_case(
+        "edge_03a_exp_10_decades_1_over_y2",
+        &[
+            ("y0", ActualValue::from(param_val(&res_exp, "Y0"))),
+            ("k", ActualValue::from(param_val(&res_exp, "K"))),
+            ("weighted_ss", ActualValue::from(res_exp.weighted_ss)),
+        ],
+    );
 }
 
 #[test]
@@ -204,22 +225,17 @@ fn edge_03b_rout_20_percent_outlier_contamination_and_clean_guard() {
 
 #[test]
 fn edge_04a_extra_ss_f_boundary_aicc_small_sample_flip_and_guardrails() {
+    let oracles = edge_oracles();
     let f_sig = compare_models_f_test(12.60, 8, 7.0, 7, 0.05).unwrap();
-    // oracle: analytical F = ((12.60 - 7.0) / 1) / (7.0 / 7) = 5.60; R 4.6.1 stats::pf(5.60, 1, 7, lower.tail = FALSE) = 0.0498672305688851
-    assert_approx_eq(f_sig.f_stat, 5.60, 1e-12, 1e-12, "F just sig");
-    assert_approx_eq(f_sig.p_value, 0.049_867_230_568_885, 1e-10, 1e-10, "p just below 0.05");
+    oracles.assert_case("edge_04a_extra_ss_f_sig", &[("f_stat", ActualValue::from(f_sig.f_stat)), ("p_value", ActualValue::from(f_sig.p_value))]);
     assert!(f_sig.preferred_complex_model);
 
     let f_ns = compare_models_f_test(12.58, 8, 7.0, 7, 0.05).unwrap();
-    // oracle: analytical F = ((12.58 - 7.0) / 1) / (7.0 / 7) = 5.58; R 4.6.1 stats::pf(5.58, 1, 7, lower.tail = FALSE) = 0.0501784494344961
-    assert_approx_eq(f_ns.f_stat, 5.58, 1e-12, 1e-12, "F just ns");
-    assert_approx_eq(f_ns.p_value, 0.050_178_449_434_496, 1e-10, 1e-10, "p just above 0.05");
+    oracles.assert_case("edge_04a_extra_ss_f_ns", &[("f_stat", ActualValue::from(f_ns.f_stat)), ("p_value", ActualValue::from(f_ns.p_value))]);
     assert!(!f_ns.preferred_complex_model);
 
     let aicc = compare_models_aicc(10.0, 2, 4.8, 4, 8).unwrap();
-    // oracle: analytical Burnham & Anderson (2002) AICc = n*ln(SS/n) + 2*K + 2*K*(K+1)/(n - K - 1) with K = p + 1, verified in R 4.6.1
-    assert_approx_eq(aicc.aicc_a, 13.785_148_410_513_678, 1e-11, 1e-11, "small-n AICc A");
-    assert_approx_eq(aicc.aicc_b, 35.913_395_009_872_076, 1e-11, 1e-11, "small-n AICc B");
+    oracles.assert_case("edge_04a_small_sample_aicc", &[("aicc_a", ActualValue::from(aicc.aicc_a)), ("aicc_b", ActualValue::from(aicc.aicc_b))]);
     assert_approx_eq(aicc.weight_a + aicc.weight_b, 1.0, 1e-12, 1e-12, "weights sum");
     assert!(aicc.preferred_index == 0 && aicc.evidence_ratio > 63_000.0);
 
