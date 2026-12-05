@@ -1980,8 +1980,22 @@ fn detect_bottom_banner(
     if let Some(ds) = doc.data_sheet(sheet_id)
         && !ds.linked_regions.is_empty()
     {
-        let upstream = ds.linked_regions.iter().find_map(|r| r.spec.source.upstream_sheet_id().cloned());
-        return Some(BottomBannerKind::DataLinkedRegion { sheet_id: sheet_id.clone(), region_count: ds.linked_regions.len(), upstream_id: upstream });
+        let active_regions: Vec<_> = ds
+            .linked_regions
+            .iter()
+            .filter(|r| match r.spec.source.upstream_sheet_id() {
+                Some(id) => doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some(),
+                None => !matches!(r.spec.source, curvebook_doc::LinkSource::Clipboard),
+            })
+            .collect();
+        if !active_regions.is_empty() {
+            let upstream = active_regions.iter().filter_map(|r| r.spec.source.upstream_sheet_id()).next().cloned();
+            return Some(BottomBannerKind::DataLinkedRegion {
+                sheet_id: sheet_id.clone(),
+                region_count: active_regions.len(),
+                upstream_id: upstream,
+            });
+        }
     }
 
     None

@@ -490,7 +490,7 @@ fn wf03_human_column_brushing_format_and_undo_redo() -> TestRes {
 
     // Switch Column graph to scatter_bar so plotted points render on canvas, then hover & click-brush a point.
     run.select_sheet(&graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.col.bar_replicates")?;
     run.commit_modal_ok()?;
 
@@ -512,8 +512,8 @@ fn wf03_human_column_brushing_format_and_undo_redo() -> TestRes {
         return Err(String::from("expected canvas click on plotted point to populate brushed_points"));
     }
 
-    // Open Format Selected Points for the canvas-brushed point via Graph > Format Selected Points...
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.formatPoints.open")?;
+    // Open Format Selected Points for the canvas-brushed point via Change > Format Selected Points...
+    run.open_menu_and_click("menu.change", &[], "menu.ui.formatPoints.open")?;
     run.click("fmt_pts.col.Red")?;
     run.click("fmt_pts.sym.Diamond")?;
     run.commit_modal_ok()?;
@@ -610,9 +610,9 @@ fn wf04_human_import_reshape_and_convert_archetype() -> TestRes {
     run.click("import_paste.btn.paste_clipboard")?;
     run.commit_modal_ok()?;
 
-    // 3. Convert Table Archetype via Data > Convert Table Archetype...
+    // 3. Convert Table Format via Change > Convert Table Type...
     run.select_sheet(&plate_id)?;
-    run.open_menu_and_click("menu.data", &[], "menu.ui.table.convertArchetype.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.table.convertArchetype.open")?;
     run.click("convert.target.column")?;
     run.click("convert.allow_lossy")?;
     run.commit_modal_ok()?;

@@ -124,16 +124,15 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
     for &(cfg_name, locale, w, h) in &configs {
         let mut drv = ShellFixture::driver_for_locale(base.clone(), locale, 1.0, w, h);
 
-        // 0. Inline search dropdown (`toolbar.search_dropdown`) at wide viewports, vs `toolbar.overflow` at narrow viewports.
-        select_sheet_and_settle(&mut drv, "ds-xy").unwrap();
+        // 0. The native title strip retains inline search. The in-window band shows a search icon.
         if w >= 1000.0 {
-            assert!(
-                drv.frame_meta().find_by_widget_id("toolbar.search_input").is_some_and(|e| e.enabled),
-                "[{cfg_name}] expected `toolbar.search_input` visible and enabled on wide viewport"
-            );
-            drv.click_widget_id("toolbar.search_input").unwrap();
+            let mut native = base.clone();
+            native.host_draws_menu_bar = true;
+            let mut search_drv = ShellFixture::driver_for_locale(native, locale, 1.0, w, h);
+            select_sheet_and_settle(&mut search_drv, "ds-xy").unwrap();
+            search_drv.click_widget_id("toolbar.search_input").unwrap();
             verify_open_popup_and_dismiss(
-                &mut drv,
+                &mut search_drv,
                 "toolbar.search_dropdown",
                 ZLayer::DropdownMenu,
                 &format!("search_dropdown/{cfg_name}"),

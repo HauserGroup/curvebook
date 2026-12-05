@@ -1,5 +1,5 @@
-//! Declarative hierarchical 8-menu bar specification shared across `egui::MenuBar`
-//! and native macOS `muda` (`docs/planning/gui-layout-spec.md` §3.1, `R15-GUI-34`).
+//! Declarative hierarchical 10-menu bar specification shared across `egui::MenuBar`
+//! and native macOS `muda` (`docs/implementation/gui-layout-spec.md` §3.1, `R31.2`).
 
 use crate::{UiApp, i18n};
 
@@ -12,11 +12,12 @@ pub enum CuratedMenuNode {
     Action(CommandTooltip),
     /// Visual divider between semantic action groups.
     Separator,
-    /// Nested submenu (`File › Import ▸`, `File › Export ▸`, `File › Checkpoints ▸`, `Graph › Layout ▸`).
+    /// Nested submenu (`File › Import ▸`, `File › Export ▸`, `File › Checkpoints ▸`, `Edit › Sort Rows ▸`).
     Submenu { id: &'static str, label_key: &'static str, title: String, children: Vec<Self> },
 }
 
-/// Top-level curated menu bar section (`File`, `Edit`, `View`, `Insert`, `Data`, `Analyze`, `Graph`, `Help`).
+/// Top-level curated menu bar section (`File`, `Edit`, `View`, `Insert`, `Analyze`, `Change`,
+/// `Arrange`, `Family`, `Window`, `Help`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CuratedMenuSection {
     pub menu_key: &'static str,
@@ -245,6 +246,7 @@ fn build_file_menu(app: &UiApp) -> CuratedMenuSection {
 
     let mut export_children = Vec::new();
     push_action(&mut export_children, app, "ui.export.figure.open", Some("menu.file.export_figure"));
+    push_action(&mut export_children, app, "ui.canvas.preflight", Some("menu.file.check_before_export"));
     export_children.push(CuratedMenuNode::Separator);
     push_action(&mut export_children, app, "ui.export.tableCsv.open", Some("menu.file.export_data_table_csv"));
     push_action(&mut export_children, app, "ui.export.allTablesCsv.open", Some("menu.file.export_all_tables_csv"));
@@ -290,14 +292,27 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut paste_special_children, app, "edit.pasteResultTable", None);
     push_action(&mut paste_special_children, app, "edit.pasteImage", None);
     nodes.push(submenu_node("menu.edit.paste_special", "menu.edit.paste_special", app, paste_special_children));
+    push_action(&mut nodes, app, "ui.table.clear", None);
     nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.sheet.find", Some("menu.edit.find_in_sheet"));
+    nodes.push(CuratedMenuNode::Separator);
+    let mut sort_children = Vec::new();
+    push_action(&mut sort_children, app, "ui.table.sortRowsAsc", None);
+    push_action(&mut sort_children, app, "ui.table.sortRowsDesc", None);
+    push_action(&mut sort_children, app, "ui.table.sortByRowTitles", None);
+    nodes.push(submenu_node("menu.edit.sort_rows", "menu.data.sort_rows", app, sort_children));
     nodes.push(CuratedMenuNode::Separator);
     let mut exclusions_children = Vec::new();
     push_action(&mut exclusions_children, app, "table.excludeCells", None);
     push_action(&mut exclusions_children, app, "ui.grid.excludeWithReason", None);
     push_action(&mut exclusions_children, app, "table.exclusionAuditReport", None);
     nodes.push(submenu_node("menu.edit.exclusions", "menu.edit.exclusions", app, exclusions_children));
+    nodes.push(CuratedMenuNode::Separator);
+    let active_frozen = app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| ds.frozen);
+    push_action(&mut nodes, app, if active_frozen { "sheet.unfreeze" } else { "sheet.freeze" }, None);
+    push_action(&mut nodes, app, "ui.sheet.rename.open", None);
+    push_action(&mut nodes, app, "ui.sheet.reorder.open", None);
+    push_action(&mut nodes, app, "sheet.delete", None);
     push_os_adaptive_app_item(&mut nodes, app, "app.preferences", None, true);
     CuratedMenuSection { menu_key: "menu.edit", title: app.tr("menu.edit"), nodes }
 }
@@ -308,10 +323,8 @@ fn build_view_menu(app: &UiApp) -> CuratedMenuSection {
     nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.navigator.toggle", Some("menu.view.navigator"));
     push_action(&mut nodes, app, "ui.inspector.toggle", Some("menu.view.inspector"));
-    push_action(&mut nodes, app, "ui.family.toggle", Some("menu.view.family_pane"));
-    push_action(&mut nodes, app, "ui.split.toggle", None);
+    nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.gallery.toggle", Some("w5.gallery.status_prefix"));
-    push_action(&mut nodes, app, "ui.workspace.reset", None);
     nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.rulers.toggle", None);
     push_action(&mut nodes, app, "ui.gridOverlay.toggle", None);
@@ -332,40 +345,30 @@ fn build_view_menu(app: &UiApp) -> CuratedMenuSection {
 fn build_insert_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
     push_action(&mut nodes, app, "sheet.createData", Some("menu.insert.new_data_table"));
+    push_action(&mut nodes, app, "analysis.add", Some("menu.insert.new_analysis"));
     push_action(&mut nodes, app, "ui.graph.create.open", None);
     push_action(&mut nodes, app, "layout.create", Some("menu.insert.new_layout"));
-    nodes.push(CuratedMenuNode::Separator);
-    push_action(&mut nodes, app, "graph.addAnnotation", None);
-    push_action(&mut nodes, app, "ui.graph.insertModelEquation", None);
-    push_action(&mut nodes, app, "graph.insertImage", Some("menu.insert.image_on_graph"));
-    push_action(&mut nodes, app, "layout.insertImage", Some("menu.insert.image_on_layout"));
-    push_action(&mut nodes, app, "sheet.addFloatingNote", Some("menu.insert.floating_note"));
-    nodes.push(CuratedMenuNode::Separator);
-    push_action(&mut nodes, app, "ui.table.simulateDistributions", Some("menu.insert.simulate_distributions"));
-    CuratedMenuSection { menu_key: "menu.insert", title: app.tr("menu.insert"), nodes }
-}
-
-fn build_data_menu(app: &UiApp) -> CuratedMenuSection {
-    let mut nodes = Vec::new();
-    push_action(&mut nodes, app, "ui.table.convertArchetype.open", Some("menu.data.convert_table"));
-    push_action(&mut nodes, app, "ui.table.openFormulaBar", None);
-    push_action(&mut nodes, app, "ui.table.randomizeGroups", Some("menu.data.randomize_groups"));
-    push_action(&mut nodes, app, "ui.table.randomSampleRows", Some("menu.data.random_sample"));
-    let mut sort_children = Vec::new();
-    push_action(&mut sort_children, app, "ui.table.sortRowsAsc", None);
-    push_action(&mut sort_children, app, "ui.table.sortRowsDesc", None);
-    push_action(&mut sort_children, app, "ui.table.sortByRowTitles", None);
-    nodes.push(submenu_node("menu.data.sort_rows", "menu.data.sort_rows", app, sort_children));
     nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "sheet.duplicate", None);
     push_action(&mut nodes, app, "sheet.duplicateFamily", None);
     push_action(&mut nodes, app, "ui.clonePipeline.open", Some("menu.data.clone_pipeline"));
     push_action(&mut nodes, app, "sheet.extractResultTab", None);
+    push_action(&mut nodes, app, "ui.table.insertColumnOrRows.open", None);
     nodes.push(CuratedMenuNode::Separator);
-    let active_frozen = app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| ds.frozen);
-    push_action(&mut nodes, app, if active_frozen { "sheet.unfreeze" } else { "sheet.freeze" }, None);
-    push_action(&mut nodes, app, "sheet.delete", None);
-    CuratedMenuSection { menu_key: "menu.data", title: app.tr("menu.data"), nodes }
+    push_action(&mut nodes, app, "ui.table.openFormulaBar", Some("menu.insert.calculated_variable"));
+    push_action(&mut nodes, app, "ui.table.simulateDistributions", Some("menu.insert.simulate_distributions"));
+    nodes.push(CuratedMenuNode::Separator);
+    let mut object_children = Vec::new();
+    push_action(&mut object_children, app, "graph.addAnnotation", None);
+    push_action(&mut object_children, app, "ui.graph.insertModelEquation", None);
+    push_action(&mut object_children, app, "ui.graph.linkConstant.open", None);
+    push_action(&mut object_children, app, "graph.insertImage", Some("menu.insert.image_on_graph"));
+    push_action(&mut object_children, app, "layout.insertImage", Some("menu.insert.image_on_layout"));
+    push_action(&mut object_children, app, "sheet.addFloatingNote", Some("menu.insert.floating_note"));
+    nodes.push(submenu_node("menu.insert.object", "menu.insert.object", app, object_children));
+    push_action(&mut nodes, app, "ui.graph.pairwise.open", Some("menu.graph.pairwise_brackets"));
+    push_action(&mut nodes, app, "ui.graph.compactLetterDisplay", None);
+    CuratedMenuSection { menu_key: "menu.insert", title: app.tr("menu.insert"), nodes }
 }
 
 fn build_analyze_menu(app: &UiApp) -> CuratedMenuSection {
@@ -383,40 +386,76 @@ fn build_analyze_menu(app: &UiApp) -> CuratedMenuSection {
     CuratedMenuSection { menu_key: "menu.analyze", title: app.tr("menu.analyze"), nodes }
 }
 
-fn build_graph_menu(app: &UiApp) -> CuratedMenuSection {
+fn build_change_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
+    push_action(&mut nodes, app, "ui.table.convertArchetype.open", Some("menu.data.convert_table"));
+    push_action(&mut nodes, app, "ui.table.randomizeGroups", Some("menu.data.randomize_groups"));
+    push_action(&mut nodes, app, "ui.table.randomSampleRows", Some("menu.data.random_sample"));
+    push_action(&mut nodes, app, "ui.table.decimalFormat.open", None);
+    push_action(&mut nodes, app, "ui.table.recodeLevels.open", None);
+    push_action(&mut nodes, app, "ui.info.removeConstant", None);
+    nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.changeGraphType.open", Some("menu.graph.change_type"));
-    push_action(&mut nodes, app, "ui.inspector.open", Some("menu.graph.format"));
-    push_action(&mut nodes, app, "ui.formatPoints.open", None);
-    push_action(&mut nodes, app, "ui.graph.pairwise.open", Some("menu.graph.pairwise_brackets"));
+    push_action(&mut nodes, app, "ui.inspector.open", Some("menu.change.format_graph"));
+    push_action(&mut nodes, app, "ui.inspector.openAxes", None);
     push_action(&mut nodes, app, "ui.graph.bubblePlot.open", None);
+    push_action(&mut nodes, app, "ui.formatPoints.open", None);
     push_action(&mut nodes, app, "ui.applyStyleFrom.open", Some("menu.graph.apply_style_from"));
-    nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.canvas.applyPreset", None);
-    push_action(&mut nodes, app, "ui.canvas.preflight", None);
     nodes.push(CuratedMenuNode::Separator);
+    push_action(&mut nodes, app, "ui.embeddedTable.format.open", None);
+    push_action(&mut nodes, app, "ui.image.format.open", None);
+    CuratedMenuSection { menu_key: "menu.change", title: app.tr("menu.change"), nodes }
+}
 
-    let mut layout_children = Vec::new();
-    push_action(&mut layout_children, app, "ui.layout.composer.open", None);
-    push_action(&mut layout_children, app, "ui.layout.equalizeScaling.open", None);
-    push_action(&mut layout_children, app, "layout.alignOrigins", None);
-    push_action(&mut layout_children, app, "ui.embeddedTable.format.open", None);
-    push_action(&mut layout_children, app, "ui.image.format.open", None);
-    nodes.push(submenu_node("menu.graph.layout", "menu.graph.layout", app, layout_children));
+fn build_arrange_menu(app: &UiApp) -> CuratedMenuSection {
+    let mut nodes = Vec::new();
+    push_action(&mut nodes, app, "ui.layout.composer.open", None);
+    push_action(&mut nodes, app, "ui.layout.equalizeScaling.open", None);
+    push_action(&mut nodes, app, "layout.alignOrigins", None);
+    let mut order_children = Vec::new();
+    push_action(&mut order_children, app, "ui.layout.bringToFront", None);
+    push_action(&mut order_children, app, "ui.layout.bringForward", None);
+    push_action(&mut order_children, app, "ui.layout.sendBackward", None);
+    push_action(&mut order_children, app, "ui.layout.sendToBack", None);
+    nodes.push(submenu_node("menu.arrange.order", "menu.arrange.order", app, order_children));
+    CuratedMenuSection { menu_key: "menu.arrange", title: app.tr("menu.arrange"), nodes }
+}
 
-    CuratedMenuSection { menu_key: "menu.graph", title: app.tr("menu.graph"), nodes }
+fn build_family_menu(app: &UiApp) -> CuratedMenuSection {
+    let mut nodes = Vec::new();
+    push_action(&mut nodes, app, "ui.family.toggle", Some("menu.family.show_family_pane"));
+    nodes.push(CuratedMenuNode::Separator);
+    push_action(&mut nodes, app, "ui.family.selectInNavigator", None);
+    nodes.push(CuratedMenuNode::Separator);
+    push_action(&mut nodes, app, "ui.family.goToSource", None);
+    push_action(&mut nodes, app, "ui.family.goToDownstream", None);
+    CuratedMenuSection { menu_key: "menu.family", title: app.tr("menu.family"), nodes }
+}
+
+fn build_window_menu(app: &UiApp) -> CuratedMenuSection {
+    let mut nodes = Vec::new();
+    push_action(&mut nodes, app, "ui.split.toggle", Some("menu.window.split_comparison"));
+    nodes.push(CuratedMenuNode::Separator);
+    push_action(&mut nodes, app, "ui.workspace.preset", None);
+    push_action(&mut nodes, app, "ui.workspace.reset", None);
+    nodes.push(CuratedMenuNode::Separator);
+    push_action(&mut nodes, app, "ui.pane.cycle", Some("menu.window.cycle_pane"));
+    CuratedMenuSection { menu_key: "menu.window", title: app.tr("menu.window"), nodes }
 }
 
 fn build_help_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
     push_os_adaptive_app_item(&mut nodes, app, "app.about", Some("menu.help.about"), false);
     push_action(&mut nodes, app, "app.cite", Some("menu.help.cite"));
+    push_action(&mut nodes, app, "app.manual", None);
     push_action(&mut nodes, app, "app.feedback", Some("menu.help.feedback"));
     CuratedMenuSection { menu_key: "menu.help", title: app.tr("menu.help"), nodes }
 }
 
-/// Build the single curated, hierarchical 8-menu bar (`File`, `Edit`, `View`, `Insert`,
-/// `Data`, `Analyze`, `Graph`, `Help`) shared across native and in-window desktop menus.
+/// Build the single curated, hierarchical 10-menu bar (`File`, `Edit`, `View`, `Insert`,
+/// `Analyze`, `Change`, `Arrange`, `Family`, `Window`, `Help`) shared across native and in-window
+/// desktop menus.
 #[must_use]
 pub fn curated_menu_bar(app: &UiApp) -> Vec<CuratedMenuSection> {
     vec![
@@ -424,9 +463,11 @@ pub fn curated_menu_bar(app: &UiApp) -> Vec<CuratedMenuSection> {
         build_edit_menu(app),
         build_view_menu(app),
         build_insert_menu(app),
-        build_data_menu(app),
         build_analyze_menu(app),
-        build_graph_menu(app),
+        build_change_menu(app),
+        build_arrange_menu(app),
+        build_family_menu(app),
+        build_window_menu(app),
         build_help_menu(app),
     ]
 }

@@ -50,7 +50,7 @@ fn verify_footer_contract(app: UiApp, exp: FooterExpectation) -> DynRes {
         let save_default = meta.find_by_widget_id("dialog.button.save_default");
         if exp.has_save_default {
             let btn = save_default.ok_or_else(|| format!("{label}: missing dialog.button.save_default"))?;
-            assert_eq!(btn.label, "Save as Default", "{label}: save_default label");
+            assert_eq!(btn.label, "Save as Default for Future Analyses", "{label}: save_default label");
         } else {
             assert!(save_default.is_none(), "{label}: unexpected dialog.button.save_default");
         }

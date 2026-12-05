@@ -479,6 +479,336 @@ pub fn fit_unified_toolbar_with_gallery(input: &UnifiedToolbarFitInput<'_>, gall
     }
 }
 
+// ---------------------------------------------------------------------------
+// R31.3 Captioned-group toolbar band solver
+// ---------------------------------------------------------------------------
+
+/// Stable identity of a captioned group in the Tier-2 toolbar band (`R31.3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CaptionedGroupId {
+    File,
+    Sheet,
+    Undo,
+    Clipboard,
+    Analysis,
+    Interpret,
+    Change,
+    Data,
+    Arrange,
+    Draw,
+    Write,
+    Text,
+    Import,
+    Export,
+    Print,
+    Help,
+}
+
+impl CaptionedGroupId {
+    /// Whole-group collapse priority (`Help -> Print -> Text -> Write -> Arrange -> Draw ->
+    /// Import -> Sheet -> File -> Export -> Data / Interpret -> Clipboard`).
+    ///
+    /// Returns `None` for groups that NEVER collapse (`Undo`, `Analysis`, `Change`).
+    #[must_use]
+    pub const fn collapse_priority(self) -> Option<u8> {
+        match self {
+            Self::Help => Some(0),
+            Self::Print => Some(1),
+            Self::Text => Some(2),
+            Self::Write => Some(3),
+            Self::Arrange => Some(4),
+            Self::Draw => Some(5),
+            Self::Import => Some(6),
+            Self::Sheet => Some(7),
+            Self::File => Some(8),
+            Self::Export => Some(9),
+            Self::Data | Self::Interpret => Some(10),
+            Self::Clipboard => Some(11),
+            Self::Undo | Self::Analysis | Self::Change => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_collapsible(self) -> bool {
+        self.collapse_priority().is_some()
+    }
+}
+
+/// Resolved presentation mode for one toolbar group (`R31.3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupDisplayMode {
+    /// Two-row group with `14 pt` bottom caption and full icon + label controls (`>= 28 pt`).
+    FullLabelled,
+    /// Two-row group with `14 pt` bottom caption and icon-only controls (`V8.6`).
+    IconOnly,
+    /// Two-row uncollapsible group keeping primary CTA labels while dropping secondary labels (`V8.6`).
+    PrimaryLabelOnly,
+    /// Single captioned dropdown trigger button representing the collapsed group.
+    CollapsedDropdown,
+    /// Compact one-row dropdown button (`viewport_h < 560 pt` or `compact_toolbar` pref).
+    CompactDropdown,
+    /// Ultra-narrow compact one-row icon + chevron dropdown button when labelled compact dropdowns overflow.
+    CompactIconDropdown,
+    /// Merged into the single trailing `More ▾` overflow button at the narrowest breakpoint.
+    InMoreMenu,
+}
+
+/// Measured widths for one captioned group across presentation modes (`R31.3`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptionedGroupSpec {
+    pub id: CaptionedGroupId,
+    pub full_labelled_w_pt: f32,
+    pub icon_only_w_pt: f32,
+    pub primary_only_w_pt: f32,
+    pub collapsed_dropdown_w_pt: f32,
+    pub compact_dropdown_w_pt: f32,
+    pub compact_icon_dropdown_w_pt: f32,
+}
+
+impl CaptionedGroupSpec {
+    #[must_use]
+    pub(crate) fn width_for(&self, mode: GroupDisplayMode) -> f32 {
+        let raw = match mode {
+            GroupDisplayMode::FullLabelled => self.full_labelled_w_pt,
+            GroupDisplayMode::IconOnly => self.icon_only_w_pt,
+            GroupDisplayMode::PrimaryLabelOnly => self.primary_only_w_pt,
+            GroupDisplayMode::CollapsedDropdown => self.collapsed_dropdown_w_pt,
+            GroupDisplayMode::CompactDropdown => self.compact_dropdown_w_pt,
+            GroupDisplayMode::CompactIconDropdown => self.compact_icon_dropdown_w_pt,
+            GroupDisplayMode::InMoreMenu => 0.0,
+        };
+        if raw.is_finite() { raw.max(0.0) } else { 0.0 }
+    }
+}
+
+/// Inputs to [`fit_captioned_toolbar_groups`] (`R31.3`).
+#[derive(Clone, Copy, Debug)]
+pub struct CaptionedToolbarFitInput<'a> {
+    pub avail_width_pt: f32,
+    pub compact_mode: bool,
+    pub include_trailing_utility: bool,
+    pub group_sep_w_pt: f32,
+    pub more_btn_w_pt: f32,
+    pub search_field_w_pt: f32,
+    pub search_icon_w_pt: f32,
+    pub split_w_pt: f32,
+    pub utility_gap_pt: f32,
+    pub groups: &'a [CaptionedGroupSpec],
+}
+
+/// Output plan from [`fit_captioned_toolbar_groups`] (`R31.3`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptionedToolbarFit {
+    pub modes: Vec<GroupDisplayMode>,
+    pub compact_mode: bool,
+    pub show_more_button: bool,
+    pub search: SearchVisibility,
+    pub split_toggle: bool,
+    pub used_width_pt: f32,
+}
+
+fn measure_captioned_band(input: &CaptionedToolbarFitInput<'_>, modes: &[GroupDisplayMode], show_more: bool, search: SearchVisibility) -> f32 {
+    let sep = if input.group_sep_w_pt.is_finite() && input.group_sep_w_pt >= 0.0 { input.group_sep_w_pt } else { 0.0 };
+    let gap = if input.utility_gap_pt.is_finite() && input.utility_gap_pt >= 0.0 { input.utility_gap_pt } else { 0.0 };
+    let more_w = if input.more_btn_w_pt.is_finite() && input.more_btn_w_pt >= 0.0 { input.more_btn_w_pt } else { 44.0 };
+    let mut visible_groups = 0usize;
+    let mut groups_w = 0.0_f32;
+    for (spec, &mode) in input.groups.iter().zip(modes.iter()) {
+        if mode == GroupDisplayMode::InMoreMenu {
+            continue;
+        }
+        groups_w += spec.width_for(mode);
+        visible_groups += 1;
+    }
+    let sep_cost = if visible_groups > 1 { (visible_groups - 1) as f32 * sep } else { 0.0 };
+    let more_cost = if show_more { (if visible_groups > 0 { gap } else { 0.0 }) + more_w } else { 0.0 };
+    let utility_cost = if input.include_trailing_utility {
+        let search_w = match search {
+            SearchVisibility::Field => input.search_field_w_pt.max(0.0),
+            SearchVisibility::Icon => input.search_icon_w_pt.max(0.0),
+            SearchVisibility::Hidden => 0.0,
+        };
+        let split_w = input.split_w_pt.max(0.0);
+        let right_w = if search_w > 0.0 { search_w + gap + split_w } else { split_w };
+        sep + right_w
+    } else {
+        0.0
+    };
+    groups_w + sep_cost + more_cost + utility_cost
+}
+
+/// Deterministic overflow solver for the captioned-group toolbar band (`R31.3`, `V4.8`, `V8.6`):
+///
+/// 1. Compact mode (`viewport_h < 560 pt` or `compact_toolbar` pref): single-row group dropdowns
+///    with captions hidden; shrinks `Search` field to icon, then merges collapsible groups into
+///    `More ▾` in collapse priority order if width is still tight.
+/// 2. Standard mode:
+///    - Stage (a): Full two-row groups with icon + label (`Search` capsule first, then `Search` icon if needed);
+///    - Stage (b): Drop labels to icon-only inside collapsible groups (`V8.6`) before collapsing any group;
+///    - Stage (c): Collapse groups to captioned dropdown triggers in exact priority (`Help -> Print -> Write(Text) -> Arrange -> Draw -> Import -> Sheet -> File -> Export -> Data/Interpret -> Clipboard`), while NEVER collapsing `Undo`, `Analysis`, `Change`, `Search`, `Split`;
+///    - Stage (d): Merge collapsed groups into one trailing `More ▾` button and move remaining collapsible groups into `More ▾` if needed;
+///    - Stage (e): At ultra-narrow widths, drop secondary labels on `Undo`/`Change`/`Analysis`, keeping primary CTA labels and captions visible so targets stay `>= 28 pt`.
+#[must_use]
+pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> CaptionedToolbarFit {
+    let avail = if input.avail_width_pt.is_finite() { input.avail_width_pt.max(0.0) } else { 0.0 };
+    let n = input.groups.len();
+    let initial_search = if input.include_trailing_utility { SearchVisibility::Field } else { SearchVisibility::Hidden };
+
+    let collapsible_order = |groups: &[CaptionedGroupSpec]| -> Vec<usize> {
+        let mut indices: Vec<(u8, usize)> =
+            groups.iter().enumerate().filter_map(|(idx, spec)| spec.id.collapse_priority().map(|prio| (prio, idx))).collect();
+        indices.sort_by_key(|&(prio, idx)| (prio, idx));
+        indices.into_iter().map(|(_, idx)| idx).collect()
+    };
+    let collapse_seq = collapsible_order(input.groups);
+
+    if input.compact_mode {
+        let mut modes = vec![GroupDisplayMode::CompactDropdown; n];
+        if input.include_trailing_utility {
+            let w_field = measure_captioned_band(input, &modes, false, SearchVisibility::Field);
+            if w_field <= avail + 0.5 {
+                return CaptionedToolbarFit {
+                    modes,
+                    compact_mode: true,
+                    show_more_button: false,
+                    search: SearchVisibility::Field,
+                    split_toggle: true,
+                    used_width_pt: w_field,
+                };
+            }
+        }
+        let search = if input.include_trailing_utility { SearchVisibility::Icon } else { SearchVisibility::Hidden };
+        let w_icon = measure_captioned_band(input, &modes, false, search);
+        if w_icon <= avail + 0.5 {
+            return CaptionedToolbarFit { modes, compact_mode: true, show_more_button: false, search, split_toggle: true, used_width_pt: w_icon };
+        }
+        let mut show_more = false;
+        for &idx in &collapse_seq {
+            modes[idx] = GroupDisplayMode::InMoreMenu;
+            show_more = true;
+            let w = measure_captioned_band(input, &modes, show_more, search);
+            if w <= avail + 0.5 {
+                return CaptionedToolbarFit { modes, compact_mode: true, show_more_button: show_more, search, split_toggle: true, used_width_pt: w };
+            }
+        }
+        // Extreme narrow compact fallback: keep uncollapsible groups visible as icon + chevron triggers.
+        for (idx, spec) in input.groups.iter().enumerate() {
+            if !spec.id.is_collapsible() {
+                modes[idx] = GroupDisplayMode::CompactIconDropdown;
+            }
+        }
+        let used_width_pt = measure_captioned_band(input, &modes, show_more, search);
+        return CaptionedToolbarFit { modes, compact_mode: true, show_more_button: show_more, search, split_toggle: true, used_width_pt };
+    }
+
+    // Stage (a): Full two-row groups with labels + Search capsule (then Search icon).
+    let full_modes = vec![GroupDisplayMode::FullLabelled; n];
+    let w_full = measure_captioned_band(input, &full_modes, false, initial_search);
+    if w_full <= avail + 0.5 {
+        return CaptionedToolbarFit {
+            modes: full_modes,
+            compact_mode: false,
+            show_more_button: false,
+            search: initial_search,
+            split_toggle: true,
+            used_width_pt: w_full,
+        };
+    }
+
+    let search = if input.include_trailing_utility { SearchVisibility::Icon } else { SearchVisibility::Hidden };
+    if input.include_trailing_utility {
+        let w_search_icon = measure_captioned_band(input, &full_modes, false, search);
+        if w_search_icon <= avail + 0.5 {
+            return CaptionedToolbarFit {
+                modes: full_modes,
+                compact_mode: false,
+                show_more_button: false,
+                search,
+                split_toggle: true,
+                used_width_pt: w_search_icon,
+            };
+        }
+    }
+
+    // Stage (b): Drop labels to icon-only inside collapsible groups BEFORE collapsing any group.
+    let mut modes = vec![GroupDisplayMode::FullLabelled; n];
+    for &idx in &collapse_seq {
+        modes[idx] = GroupDisplayMode::IconOnly;
+    }
+    let w_icon_only = measure_captioned_band(input, &modes, false, search);
+    if w_icon_only <= avail + 0.5 {
+        return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: false, search, split_toggle: true, used_width_pt: w_icon_only };
+    }
+
+    // Stage (c): Collapse whole groups in exact priority order into captioned dropdown triggers.
+    for &idx in &collapse_seq {
+        if input.groups[idx].collapsed_dropdown_w_pt < input.groups[idx].icon_only_w_pt || collapse_seq.len() <= 1 {
+            modes[idx] = GroupDisplayMode::CollapsedDropdown;
+            let w = measure_captioned_band(input, &modes, false, search);
+            if w <= avail + 0.5 {
+                return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: false, search, split_toggle: true, used_width_pt: w };
+            }
+        } else {
+            modes[idx] = GroupDisplayMode::CollapsedDropdown;
+        }
+    }
+
+    // Stage (e): Merge collapsed groups into one trailing `More ▾` overflow button.
+    let mut show_more = false;
+    for &idx in &collapse_seq {
+        if modes[idx] == GroupDisplayMode::CollapsedDropdown {
+            modes[idx] = GroupDisplayMode::InMoreMenu;
+            show_more = true;
+        }
+    }
+    if show_more {
+        let w = measure_captioned_band(input, &modes, true, search);
+        if w <= avail + 0.5 {
+            return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: true, search, split_toggle: true, used_width_pt: w };
+        }
+    }
+    for &idx in &collapse_seq {
+        if modes[idx] != GroupDisplayMode::InMoreMenu {
+            modes[idx] = GroupDisplayMode::InMoreMenu;
+            show_more = true;
+            let w = measure_captioned_band(input, &modes, true, search);
+            if w <= avail + 0.5 {
+                return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: true, search, split_toggle: true, used_width_pt: w };
+            }
+        }
+    }
+
+    // Final ultra-narrow safeguard: keep Undo / Analysis / Change, Search, and Split visible
+    // (never in `More ▾`), dropping secondary button labels inside those uncollapsible groups
+    // while keeping primary CTA (`Analyze`) and group captions visible (`V8.6`).
+    for (idx, spec) in input.groups.iter().enumerate() {
+        if !spec.id.is_collapsible() {
+            modes[idx] = GroupDisplayMode::PrimaryLabelOnly;
+        }
+    }
+    let w_primary_only = measure_captioned_band(input, &modes, show_more, search);
+    if w_primary_only <= avail + 0.5 {
+        return CaptionedToolbarFit {
+            modes,
+            compact_mode: false,
+            show_more_button: show_more,
+            search,
+            split_toggle: true,
+            used_width_pt: w_primary_only,
+        };
+    }
+
+    // Extreme sub-640pt fallback: uncollapsible groups degrade secondary + non-CTA labels to IconOnly
+    // (keeping `Analyze` CTA label via `primary_only_w_pt` or full icon-only as floor).
+    for (idx, spec) in input.groups.iter().enumerate() {
+        if !spec.id.is_collapsible() && spec.id != CaptionedGroupId::Analysis {
+            modes[idx] = GroupDisplayMode::IconOnly;
+        }
+    }
+    let used_width_pt = measure_captioned_band(input, &modes, show_more, search);
+    CaptionedToolbarFit { modes, compact_mode: false, show_more_button: show_more, search, split_toggle: true, used_width_pt }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -697,5 +1027,128 @@ mod tests {
         assert_eq!(very_narrow.gallery_mode, InlineGalleryMode::PickerButton);
         assert!(!very_narrow.show_labels);
         assert!(!very_narrow.ranked.overflow_indices.is_empty());
+    }
+
+    fn sample_captioned_groups() -> [super::CaptionedGroupSpec; 11] {
+        use super::{CaptionedGroupId, CaptionedGroupSpec};
+        let grp = |id: CaptionedGroupId, full: f32, icon: f32, collapsed: f32| CaptionedGroupSpec {
+            id,
+            full_labelled_w_pt: full,
+            icon_only_w_pt: icon,
+            primary_only_w_pt: icon,
+            collapsed_dropdown_w_pt: collapsed,
+            compact_dropdown_w_pt: collapsed,
+            compact_icon_dropdown_w_pt: 36.0,
+        };
+        [
+            grp(CaptionedGroupId::File, 130.0, 68.0, 56.0),
+            grp(CaptionedGroupId::Sheet, 130.0, 68.0, 60.0),
+            grp(CaptionedGroupId::Undo, 72.0, 36.0, 60.0),
+            grp(CaptionedGroupId::Clipboard, 130.0, 68.0, 72.0),
+            CaptionedGroupSpec {
+                id: CaptionedGroupId::Analysis,
+                full_labelled_w_pt: 150.0,
+                icon_only_w_pt: 110.0,
+                primary_only_w_pt: 110.0,
+                collapsed_dropdown_w_pt: 74.0,
+                compact_dropdown_w_pt: 74.0,
+                compact_icon_dropdown_w_pt: 36.0,
+            },
+            CaptionedGroupSpec {
+                id: CaptionedGroupId::Change,
+                full_labelled_w_pt: 280.0,
+                icon_only_w_pt: 140.0,
+                primary_only_w_pt: 140.0,
+                collapsed_dropdown_w_pt: 74.0,
+                compact_dropdown_w_pt: 74.0,
+                compact_icon_dropdown_w_pt: 36.0,
+            },
+            grp(CaptionedGroupId::Draw, 110.0, 64.0, 56.0),
+            grp(CaptionedGroupId::Write, 140.0, 92.0, 56.0),
+            grp(CaptionedGroupId::Export, 110.0, 64.0, 60.0),
+            grp(CaptionedGroupId::Print, 80.0, 44.0, 56.0),
+            grp(CaptionedGroupId::Help, 80.0, 44.0, 56.0),
+        ]
+    }
+
+    fn run_sample_captioned_fit(groups: &[super::CaptionedGroupSpec], avail_width_pt: f32, compact_mode: bool) -> super::CaptionedToolbarFit {
+        super::fit_captioned_toolbar_groups(&super::CaptionedToolbarFitInput {
+            avail_width_pt,
+            compact_mode,
+            include_trailing_utility: true,
+            group_sep_w_pt: 9.0,
+            more_btn_w_pt: 52.0,
+            search_field_w_pt: 176.0,
+            search_icon_w_pt: 28.0,
+            split_w_pt: 28.0,
+            utility_gap_pt: 4.0,
+            groups,
+        })
+    }
+
+    #[test]
+    fn captioned_toolbar_fit_drops_labels_then_collapses_in_exact_order() {
+        use super::{GroupDisplayMode, SearchVisibility};
+
+        let groups = sample_captioned_groups();
+
+        let wide = run_sample_captioned_fit(&groups, 1800.0, false);
+        assert!(!wide.show_more_button);
+        assert_eq!(wide.search, SearchVisibility::Field);
+        assert!(wide.modes.iter().all(|&m| m == GroupDisplayMode::FullLabelled));
+
+        let icon_dropped = run_sample_captioned_fit(&groups, 1240.0, false);
+        assert!(!icon_dropped.show_more_button);
+        assert_eq!(
+            (icon_dropped.modes[2], icon_dropped.modes[4], icon_dropped.modes[5]),
+            (GroupDisplayMode::FullLabelled, GroupDisplayMode::FullLabelled, GroupDisplayMode::FullLabelled)
+        );
+        assert_eq!((icon_dropped.modes[7], icon_dropped.modes[0]), (GroupDisplayMode::IconOnly, GroupDisplayMode::IconOnly));
+
+        let collapsed_some = run_sample_captioned_fit(&groups, 1160.0, false);
+        assert_eq!(
+            (collapsed_some.modes[7], collapsed_some.modes[9], collapsed_some.modes[10]),
+            (GroupDisplayMode::CollapsedDropdown, GroupDisplayMode::CollapsedDropdown, GroupDisplayMode::CollapsedDropdown)
+        );
+        assert_eq!(collapsed_some.modes[0], GroupDisplayMode::IconOnly);
+        assert_ne!(collapsed_some.modes[2], GroupDisplayMode::CollapsedDropdown);
+        assert_ne!(collapsed_some.modes[4], GroupDisplayMode::CollapsedDropdown);
+        assert_ne!(collapsed_some.modes[5], GroupDisplayMode::CollapsedDropdown);
+    }
+
+    #[test]
+    fn captioned_toolbar_fit_more_and_compact_modes() {
+        use super::{GroupDisplayMode, SearchVisibility};
+
+        let groups = sample_captioned_groups();
+
+        let narrow = run_sample_captioned_fit(&groups, 620.0, false);
+        assert!(narrow.show_more_button);
+        assert_eq!(narrow.search, SearchVisibility::Icon);
+        assert!(narrow.split_toggle);
+        assert!(!matches!(narrow.modes[2], GroupDisplayMode::CollapsedDropdown | GroupDisplayMode::InMoreMenu));
+        assert!(!matches!(narrow.modes[4], GroupDisplayMode::CollapsedDropdown | GroupDisplayMode::InMoreMenu));
+        assert!(!matches!(narrow.modes[5], GroupDisplayMode::CollapsedDropdown | GroupDisplayMode::InMoreMenu));
+
+        let compact_wide = run_sample_captioned_fit(&groups, 1280.0, true);
+        assert!(compact_wide.compact_mode);
+        assert!(!compact_wide.show_more_button);
+        assert!(compact_wide.modes.iter().all(|&m| m == GroupDisplayMode::CompactDropdown));
+
+        let compact_narrow = run_sample_captioned_fit(&groups, 500.0, true);
+        assert!(compact_narrow.compact_mode);
+        assert!(compact_narrow.show_more_button);
+        assert_eq!(
+            (compact_narrow.modes[2], compact_narrow.modes[4], compact_narrow.modes[5]),
+            (GroupDisplayMode::CompactDropdown, GroupDisplayMode::CompactDropdown, GroupDisplayMode::CompactDropdown)
+        );
+
+        let compact_ultra_narrow = run_sample_captioned_fit(&groups, 320.0, true);
+        assert!(compact_ultra_narrow.compact_mode);
+        assert!(compact_ultra_narrow.show_more_button);
+        assert_eq!(
+            (compact_ultra_narrow.modes[2], compact_ultra_narrow.modes[4], compact_ultra_narrow.modes[5]),
+            (GroupDisplayMode::CompactIconDropdown, GroupDisplayMode::CompactIconDropdown, GroupDisplayMode::CompactIconDropdown)
+        );
     }
 }

@@ -143,7 +143,7 @@ T8\tTreated\t10.3\t52.0";
         (enc.x_column, enc.y_column, cols)
     };
     run.select_sheet(&mv_graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
     run.ensure_graph_inspector_advanced("data")?;
     for _ in 0..((1 + n_cols - (start_x % n_cols)) % n_cols) {
         run.inspector_click("inspector.graph.mv.x_next")?;
@@ -358,7 +358,7 @@ fn wf34_human_qpcr_ddct_calculated_variables_and_welch() -> TestRes {
         (enc.x_column, enc.y_column, cols)
     };
     run.select_sheet(&mv_graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.bubblePlot.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.graph.bubblePlot.open")?;
     for _ in 0..((n_cols - (start_x % n_cols)) % n_cols) {
         run.click("bubble.x_next")?;
     }
@@ -485,7 +485,7 @@ H06\tHighDose\t90\t0";
     run.commit_modal_ok()?;
     let km_graph_id = find_graph_for_source(run.document(), &mv_ds_id, |g| g.spec.kind == GraphKind::Survival)?;
     run.select_sheet(&km_graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
     run.click("inspector.graph.tab.axes")?;
     run.inspector_click("inspector.graph.axes.target.Y")?;
     run.ensure_graph_inspector_advanced("axes")?;
@@ -694,7 +694,7 @@ fn wf37_human_hierarchical_clustering_and_dendrogram() -> TestRes {
 
     let hm_graph_id = find_graph_for_source(run.document(), &mv_ds_id, |g| g.spec.kind == GraphKind::MultipleVariables)?;
     run.select_sheet(&hm_graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.family.mv_diag")?;
     run.click("graph_type.card.diag.heatmap")?;
     run.commit_modal_ok()?;

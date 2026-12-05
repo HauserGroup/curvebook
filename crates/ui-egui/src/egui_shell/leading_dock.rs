@@ -272,8 +272,11 @@ fn sync_navigator_selection(doc: &ProjectDocument, state: &mut LeadingDockEguiSt
         state.selected_sheet_ids.clear();
         if let Some(active) = &doc.active_sheet_id {
             state.selected_sheet_ids.insert(active.clone());
+            let upstream = doc.upstream_dependencies(active);
+            state.nested_collapsed_parents.retain(|p| !upstream.contains(p));
         }
         state.selection_anchor_sheet_id = doc.active_sheet_id.clone();
+        state.scroll_to_sheet = doc.active_sheet_id.clone();
     }
 }
 

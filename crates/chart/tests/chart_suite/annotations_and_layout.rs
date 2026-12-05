@@ -996,6 +996,7 @@ fn r2_s08_06_preflight_checks_clipped_text_and_sub_5pt_scripts() {
                 script: SpanScript::Superscript,
                 weight: SpanWeight::Regular,
                 slope: SpanSlope::Upright,
+                underline: false,
                 color: None,
                 font_family: None,
                 scale: 0.7,
@@ -1047,6 +1048,7 @@ fn r2_s08_06_preflight_checks_clipped_text_and_sub_5pt_scripts() {
                 script: SpanScript::Subscript,
                 weight: SpanWeight::Regular,
                 slope: SpanSlope::Upright,
+                underline: false,
                 color: None,
                 font_family: None,
                 scale: 1.0, // effective 0.7 * 6.0 = 4.2 pt

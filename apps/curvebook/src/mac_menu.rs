@@ -72,8 +72,8 @@ pub const MACOS_WINDOW_SUBMENU_ITEMS: [&str; 4] = ["Minimize", "Zoom", "Enter Fu
 #[cfg(target_os = "macos")]
 const MACOS_APP_SUBMENU_OWNED_COMMANDS: [&str; 3] = ["app.about", "app.preferences", "app.quit"];
 
-/// Canonical 8-menu top-level bar titles specified in `docs/planning/gui-layout-spec.md` §3.1.
-pub const NATIVE_MENU_BAR_TITLES: [&str; 8] = ["File", "Edit", "View", "Insert", "Data", "Analyze", "Graph", "Help"];
+/// Canonical 10-menu top-level bar titles specified in `docs/implementation/gui-layout-spec.md` §3.1.
+pub const NATIVE_MENU_BAR_TITLES: [&str; 10] = ["File", "Edit", "View", "Insert", "Analyze", "Change", "Arrange", "Family", "Window", "Help"];
 
 /// Cross-platform parity snapshot of one menu item's `command_id`, label, shortcut, and enablement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -558,6 +558,14 @@ impl MacNativeMenuHost {
         let mut window_inserted = false;
 
         for sec in &self.section_specs {
+            if sec.menu_key == "menu.window" {
+                let win_sub = muda::Submenu::with_id(muda::MenuId::new(&sec.menu_key), &sec.title, true);
+                append_muda_nodes_filtered(&win_sub, &sec.nodes, &mut next_items, &mut next_variants, &mut flat_idx)?;
+                append_macos_window_predefined_items(&win_sub)?;
+                menu.append(&win_sub).map_err(|err| format!("append Window submenu: {err}"))?;
+                window_inserted = true;
+                continue;
+            }
             if !window_inserted && sec.menu_key == "menu.help" {
                 let win_sub = build_macos_window_submenu(locale)?;
                 menu.append(&win_sub).map_err(|err| format!("append Window submenu: {err}"))?;
@@ -577,6 +585,17 @@ impl MacNativeMenuHost {
         self.live_variant_items = next_variants;
         Ok(())
     }
+}
+
+#[cfg(target_os = "macos")]
+fn append_macos_window_predefined_items(win_sub: &muda::Submenu) -> Result<(), String> {
+    win_sub.append(&muda::PredefinedMenuItem::separator()).map_err(|err| format!("append Window separator: {err}"))?;
+    win_sub.append(&muda::PredefinedMenuItem::minimize(None)).map_err(|err| format!("append Minimize: {err}"))?;
+    win_sub.append(&muda::PredefinedMenuItem::maximize(None)).map_err(|err| format!("append Zoom: {err}"))?;
+    win_sub.append(&muda::PredefinedMenuItem::fullscreen(None)).map_err(|err| format!("append Fullscreen: {err}"))?;
+    win_sub.append(&muda::PredefinedMenuItem::separator()).map_err(|err| format!("append Window separator: {err}"))?;
+    win_sub.append(&muda::PredefinedMenuItem::bring_all_to_front(None)).map_err(|err| format!("append Bring All to Front: {err}"))?;
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -641,8 +660,13 @@ fn append_muda_nodes_filtered(
                 } else {
                     let nested = muda::Submenu::new(&item.label, true);
                     for (v_label, v_cmd) in &item.variants {
-                        let accel =
-                            if item.command_id == "ui.canvas.applyPreset" && v_cmd.ends_with("SingleColumn88mm") { item.accelerator } else { None };
+                        let accel = if (item.command_id == "ui.canvas.applyPreset" && v_cmd.ends_with("SingleColumn88mm"))
+                            || (item.command_id == "ui.split.toggle" && v_cmd.ends_with(":toggle"))
+                        {
+                            item.accelerator
+                        } else {
+                            None
+                        };
                         let v_item = muda::MenuItem::with_id(muda::MenuId::new(v_cmd), v_label, item.enabled, accel);
                         nested.append(&v_item).map_err(|err| format!("append variant `{v_cmd}`: {err}"))?;
                         next_variants.push((item.command_id.clone(), v_item));
@@ -825,6 +849,7 @@ mod tests {
         assert_eq!(localized_app_submenu_labels("en").1, "Settings");
         assert_eq!(localized_window_submenu_title("en"), "Window");
 
+        assert_eq!(NATIVE_MENU_BAR_TITLES, ["File", "Edit", "View", "Insert", "Analyze", "Change", "Arrange", "Family", "Window", "Help"]);
         #[cfg(target_os = "macos")]
         {
             use crate::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
@@ -837,7 +862,26 @@ mod tests {
             let mut mac_host = MacNativeMenuHost::new();
             mac_host.sync_from_chrome(&chrome_native)?;
             let section_keys: Vec<&str> = mac_host.muda_section_specs().iter().map(|s| s.menu_key.as_str()).collect();
-            assert_eq!(section_keys, ["menu.file", "menu.edit", "menu.view", "menu.insert", "menu.data", "menu.analyze", "menu.graph", "menu.help"]);
+            assert_eq!(
+                section_keys,
+                [
+                    "menu.file",
+                    "menu.edit",
+                    "menu.view",
+                    "menu.insert",
+                    "menu.analyze",
+                    "menu.change",
+                    "menu.arrange",
+                    "menu.family",
+                    "menu.window",
+                    "menu.help"
+                ]
+            );
+            assert_eq!(section_keys.iter().filter(|&&k| k == "menu.window").count(), 1);
+            let win_sec = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.window").ok_or("missing macOS menu.window")?;
+            for expected_cmd in ["ui.split.toggle", "ui.workspace.preset", "ui.workspace.reset", "ui.pane.cycle"] {
+                assert!(win_sec.items.iter().any(|i| i.command_id == expected_cmd), "macOS Window missing `{expected_cmd}`");
+            }
             for forbidden in ["app.about", "app.preferences", "app.quit"] {
                 assert!(
                     !mac_host.muda_section_specs().iter().flat_map(|s| s.items.iter()).any(|i| i.command_id == forbidden),
@@ -910,13 +954,24 @@ mod tests {
         let gallery_item = view_sec.items.iter().find(|i| i.command_id == "ui.gallery.toggle").ok_or("missing View > Gallery item")?;
         assert_eq!(gallery_item.localized_label, "Gallery");
 
-        let data_sec = chrome.sections.iter().find(|s| s.menu_key == "menu.data").ok_or("missing menu.data")?;
-        let rand_item = data_sec.items.iter().find(|i| i.command_id == "ui.table.randomizeGroups").ok_or("missing Data > Randomize Groups")?;
-        let sample_item = data_sec.items.iter().find(|i| i.command_id == "ui.table.randomSampleRows").ok_or("missing Data > Sample Rows")?;
+        let change_sec = chrome.sections.iter().find(|s| s.menu_key == "menu.change").ok_or("missing menu.change")?;
+        let rand_item = change_sec.items.iter().find(|i| i.command_id == "ui.table.randomizeGroups").ok_or("missing Change > Randomize Groups")?;
+        let sample_item = change_sec.items.iter().find(|i| i.command_id == "ui.table.randomSampleRows").ok_or("missing Change > Sample Rows")?;
         assert_eq!(rand_item.localized_label, "Randomize Groups…");
         assert_eq!(sample_item.localized_label, "Sample Rows…");
         assert!(rand_item.enabled);
         assert!(sample_item.enabled);
+        assert!(change_sec.items.iter().any(|i| i.command_id == "ui.graph.bubblePlot.open"));
+        assert!(change_sec.items.iter().any(|i| i.command_id == "ui.inspector.openAxes"));
+
+        let window_sec = chrome.sections.iter().find(|s| s.menu_key == "menu.window").ok_or("missing menu.window")?;
+        for req in ["ui.split.toggle", "ui.workspace.preset", "ui.workspace.reset", "ui.pane.cycle"] {
+            assert!(window_sec.items.iter().any(|i| i.command_id == req), "Window menu missing `{req}`");
+        }
+        let family_sec = chrome.sections.iter().find(|s| s.menu_key == "menu.family").ok_or("missing menu.family")?;
+        for req in ["ui.family.toggle", "ui.family.selectInNavigator", "ui.family.goToSource", "ui.family.goToDownstream"] {
+            assert!(family_sec.items.iter().any(|i| i.command_id == req), "Family menu missing `{req}`");
+        }
 
         // Verify desktop command routing resolves toolbar & menu actions cleanly.
         let app = rt.window(wid)?.app();
@@ -944,9 +999,12 @@ mod tests {
             }
             let mac_view = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.view").ok_or("missing macOS menu.view")?;
             assert!(mac_view.items.iter().any(|i| i.command_id == "ui.gallery.toggle" && i.label == "Gallery"));
-            let mac_data = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.data").ok_or("missing macOS menu.data")?;
-            assert!(mac_data.items.iter().any(|i| i.command_id == "ui.table.randomizeGroups" && i.label == "Randomize Groups…" && i.enabled));
-            assert!(mac_data.items.iter().any(|i| i.command_id == "ui.table.randomSampleRows" && i.label == "Sample Rows…" && i.enabled));
+            let mac_change = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.change").ok_or("missing macOS menu.change")?;
+            assert!(mac_change.items.iter().any(|i| i.command_id == "ui.table.randomizeGroups" && i.label == "Randomize Groups…" && i.enabled));
+            assert!(mac_change.items.iter().any(|i| i.command_id == "ui.table.randomSampleRows" && i.label == "Sample Rows…" && i.enabled));
+            let mac_window = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.window").ok_or("missing macOS menu.window")?;
+            assert!(mac_window.items.iter().any(|i| i.command_id == "ui.workspace.preset" && i.variants.len() == 5));
+            assert!(mac_window.items.iter().any(|i| i.command_id == "ui.split.toggle" && i.variants.len() == 4));
         }
 
         Ok(())

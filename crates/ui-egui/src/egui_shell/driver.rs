@@ -1009,9 +1009,9 @@ pub struct RegionBudgets {
 
 impl RegionBudgets {
     /// Canonical per-region control-count ceilings anchored to measured workspace and dialog views
-    /// (`R15.10` F5 non-overlap gate).
+    /// (`R15.10` F5 non-overlap gate, `R31.3` 10-menu + captioned-group toolbar band).
     pub const CANONICAL: Self =
-        Self { top_chrome: 24, navigator: 38, center_stage: 24, inspector: 38, status_footer: 14, dropdown_menu: 16, modal_dialog: 44 };
+        Self { top_chrome: 64, navigator: 38, center_stage: 24, inspector: 38, status_footer: 18, dropdown_menu: 16, modal_dialog: 44 };
 
     /// Ceiling configured for `region`.
     #[must_use]
@@ -1357,6 +1357,27 @@ const DUPLICATE_CONTROL_EXEMPTIONS: &[(&str, &str, bool, &str)] = &[
         false,
         "Data Inspector Table Format button alongside toolbar Format Table (not consolidated in R27.2-R27.4)",
     ),
+    (
+        "status.nav_toggle",
+        "ui.navigator.toggle",
+        false,
+        "footer navigation cluster Navigator toggle alongside Navigator rail/header (R31.4, I4.4, U10)",
+    ),
+    (
+        "status.gallery",
+        "ui.gallery.toggle",
+        false,
+        "footer navigation cluster Gallery toggle alongside View menu and Gallery header (R31.4, I4.4, U10)",
+    ),
+    ("status.kind.", "sheet.select", true, "footer navigation cluster per-kind MRU buttons alongside Navigator (R31.4, I4.4, U10)"),
+    ("status.sheet_switcher", "sheet.select", false, "footer navigation cluster permanent sheet selector alongside Navigator (R31.4, I4.4, U10)"),
+    ("status.sheet_picker", "sheet.select", false, "footer navigation cluster permanent sheet selector alias alongside Navigator (R31.4, I4.4, U10)"),
+    (
+        "status.inspector_toggle",
+        "ui.inspector.toggle",
+        false,
+        "footer navigation cluster Inspector toggle alongside Inspector rail/header (R31.4, I4.4, U10)",
+    ),
 ];
 
 /// Workspace commands governed by the U10 one-home-per-action duplicate-control gate (`R27.1` 1b).
@@ -1436,6 +1457,9 @@ fn duplicate_control_option_key(entry: &FrameInspectNodeMeta, command_id: &str) 
         }
         return entry.label.trim().to_ascii_lowercase();
     }
+    if command_id == "ui.analyze.quick" {
+        return entry.label.trim().to_ascii_lowercase();
+    }
     String::new()
 }
 
@@ -1465,17 +1489,18 @@ fn duplicate_control_target_key(entry: &FrameInspectNodeMeta, split_active: bool
     String::from("active")
 }
 
-/// Assert U10 ("No two controls do the same thing in the same place", `R27.1` 1b):
-/// no two visible, enabled workspace controls may invoke the same governed action on the same
-/// effective target with the same outcome-affecting options, except for explicitly documented
-/// intentional exceptions in [`DUPLICATE_CONTROL_EXEMPTIONS`].
+/// Verify U10 one-home-per-action uniqueness on a rendered frame (`R27.1` 1b, `R31.3` `U10`):
 ///
-/// Menu bar items, command palette entries, modal dialogs, popups, and keyboard shortcuts are
-/// excluded from this workspace guard per `docs/interface-design.md` §11.
+/// 1. Cross-surface guard (`Navigator`, `CenterStage`, `Inspector`): governed workspace commands
+///    appear in one primary non-catalogue home, exempting `toolbar.*` (catalogue band, `I4.4`),
+///    menu bar items, footer navigation cluster, modal dialogs, and explicit exemptions.
+/// 2. Intra-band toolbar guard: no `command_id` (+ target/option key) may appear more than once
+///    across controls inside the captioned-group toolbar band in the same frame.
 #[must_use]
 pub fn check_duplicate_workspace_controls(meta: &FrameInspectMeta) -> Vec<ParityViolation> {
     let split_active = meta.entries.iter().any(|e| e.widget_id == "split.header.secondary" && e.clipped_rect.is_positive());
-    let mut seen: std::collections::BTreeMap<(String, String, String), Vec<&str>> = std::collections::BTreeMap::new();
+    let mut workspace_seen: std::collections::BTreeMap<(String, String, String), Vec<&str>> = std::collections::BTreeMap::new();
+    let mut toolbar_seen: std::collections::BTreeMap<(String, String, String), Vec<&str>> = std::collections::BTreeMap::new();
 
     for entry in &meta.entries {
         if !entry.enabled || !entry.clipped_rect.is_positive() || entry.z_layer != ZLayer::Workspace {
@@ -1493,25 +1518,42 @@ pub fn check_duplicate_workspace_controls(meta: &FrameInspectMeta) -> Vec<Parity
         let Some(cmd) = entry.command_id.as_deref() else {
             continue;
         };
+        let target_key = duplicate_control_target_key(entry, split_active);
+        let option_key = duplicate_control_option_key(entry, cmd);
+        if entry.widget_id.starts_with("toolbar.") {
+            let list = toolbar_seen.entry((cmd.to_owned(), target_key, option_key)).or_default();
+            if !list.contains(&entry.widget_id.as_str()) {
+                list.push(entry.widget_id.as_str());
+            }
+            continue;
+        }
         if !is_u10_guarded_workspace_command(cmd) || is_duplicate_control_exempt(&entry.widget_id, cmd) {
             continue;
         }
-        let target_key = duplicate_control_target_key(entry, split_active);
-        let option_key = duplicate_control_option_key(entry, cmd);
-        let list = seen.entry((cmd.to_owned(), target_key, option_key)).or_default();
+        let list = workspace_seen.entry((cmd.to_owned(), target_key, option_key)).or_default();
         if !list.contains(&entry.widget_id.as_str()) {
             list.push(entry.widget_id.as_str());
         }
     }
 
     let mut violations = Vec::new();
-    for ((cmd, target_key, option_key), ids) in seen {
+    for ((cmd, target_key, option_key), ids) in workspace_seen {
         if ids.len() > 1 {
             let opt_note = if option_key.is_empty() { String::new() } else { format!(" option=`{option_key}`") };
             violations.push(ParityViolation {
                 widget_id: String::from(ids[0]),
                 check: String::from("duplicate_workspace_control"),
                 detail: format!("U10 duplicate controls for command `{cmd}` (target=`{target_key}`{opt_note}): {ids:?}"),
+            });
+        }
+    }
+    for ((cmd, target_key, option_key), ids) in toolbar_seen {
+        if ids.len() > 1 {
+            let opt_note = if option_key.is_empty() { String::new() } else { format!(" option=`{option_key}`") };
+            violations.push(ParityViolation {
+                widget_id: String::from(ids[0]),
+                check: String::from("duplicate_toolbar_control"),
+                detail: format!("U10 intra-band duplicate toolbar command `{cmd}` (target=`{target_key}`{opt_note}): {ids:?}"),
             });
         }
     }

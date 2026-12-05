@@ -836,6 +836,9 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             if span.slope == SpanSlope::Italic {
                 ctx.body.push_str(" font-style=\"italic\"");
             }
+            if span.underline {
+                ctx.body.push_str(" text-decoration=\"underline\"");
+            }
             if let Some(fam) = &span.font_family
                 && !fam.is_empty()
             {

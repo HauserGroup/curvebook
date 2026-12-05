@@ -42,10 +42,14 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.brush.point" => Some(|app, p| map_ui_err(dispatch_ui_brush_point(app, p))),
         "ui.result.copyMethodsReport" => Some(dispatch_ui_result_copy_methods_report),
         "ui.result.applyRemediation" => Some(|app, p| dispatch_ui_result_apply_remediation(app, p)),
-        "ui.result.inspectDiagnostics" => Some(|app, p| map_ui_err(dispatch_ui_result_inspect_diagnostics(app, p))),
+        "ui.result.inspectDiagnostics" => Some(|app, p| map_ui_err(dispatch_ui_result_inspect_diagnostics(app, p, false))),
         "ui.canvas.applyPreset" => Some(dispatch_ui_canvas_apply_preset),
         "ui.canvas.preflight" => Some(dispatch_ui_canvas_preflight),
+        "ui.workspace.preset" => Some(|app, p| map_ui_err(dispatch_ui_workspace_preset(app, p))),
         "ui.workspace.reset" => Some(|app, _| Ok(dispatch_ui_workspace_reset(app))),
+        "ui.family.selectInNavigator" => Some(|app, p| map_ui_err(dispatch_ui_family_select_in_navigator(app, p))),
+        "ui.family.goToSource" => Some(|app, p| map_ui_err(dispatch_ui_family_go_to_source(app, p))),
+        "ui.family.goToDownstream" => Some(|app, p| map_ui_err(dispatch_ui_family_go_to_downstream(app, p))),
         "ui.grid.excludeWithReason" => Some(dispatch_ui_grid_exclude_with_reason),
         "ui.table.sortRowsAsc" => Some(|app, p| dispatch_ui_sort_rows(app, "ui.table.sortRowsAsc", p)),
         "ui.table.sortRowsDesc" => Some(|app, p| dispatch_ui_sort_rows(app, "ui.table.sortRowsDesc", p)),
@@ -70,6 +74,31 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.image.format.open" => Some(|app, p| map_ui_err(dispatch_ui_embedded_object_format_open(app, p, true))),
         "ui.clipboard.copyForSlides" => Some(dispatch_ui_copy_for_slides),
         "ui.project.openExample" => Some(dispatch_ui_open_example),
+        "ui.table.clear" => Some(|app, p| map_ui_err(dispatch_ui_table_clear(app, p))),
+        "ui.sheet.reorder.open" => Some(|app, _| Ok(dispatch_ui_sheet_reorder_open(app))),
+        "ui.sheet.rename.open" => Some(|app, p| map_ui_err(dispatch_ui_sheet_rename_open(app, p))),
+        "ui.table.decimalFormat.open" => Some(|app, p| map_ui_err(dispatch_ui_decimal_format_open(app, p))),
+        "ui.table.recodeLevels.open" => Some(|app, p| map_ui_err(dispatch_ui_recode_levels_open(app, p))),
+        "ui.info.removeConstant" => Some(|app, p| map_ui_err(dispatch_ui_info_remove_constant(app, p))),
+        "ui.graph.compactLetterDisplay" => Some(|app, p| map_ui_err(dispatch_ui_compact_letter_display(app, p))),
+        "ui.layout.bringToFront" => Some(|app, p| map_ui_err(dispatch_ui_layout_order(app, p, "bring_to_front"))),
+        "ui.layout.bringForward" => Some(|app, p| map_ui_err(dispatch_ui_layout_order(app, p, "bring_forward"))),
+        "ui.layout.sendBackward" => Some(|app, p| map_ui_err(dispatch_ui_layout_order(app, p, "send_backward"))),
+        "ui.layout.sendToBack" => Some(|app, p| map_ui_err(dispatch_ui_layout_order(app, p, "send_to_back"))),
+        "ui.table.insertColumnOrRows.open" => Some(|app, p| map_ui_err(dispatch_ui_insert_col_or_rows_open(app, p))),
+        "ui.graph.goToSourceData" => Some(|app, p| map_ui_err(dispatch_ui_graph_go_to_source_data(app, p))),
+        "ui.graph.linkConstant.open" => Some(|app, p| map_ui_err(dispatch_ui_graph_link_constant_open(app, p))),
+        "ui.text.setFont" => Some(|app, p| map_ui_err(dispatch_ui_text_style(app, "ui.text.setFont", p))),
+        "ui.text.setSize" => Some(|app, p| map_ui_err(dispatch_ui_text_style(app, "ui.text.setSize", p))),
+        "ui.text.larger" => Some(|app, p| map_ui_err(dispatch_ui_text_style(app, "ui.text.larger", p))),
+        "ui.text.smaller" => Some(|app, p| map_ui_err(dispatch_ui_text_style(app, "ui.text.smaller", p))),
+        "ui.text.toggleBold" => Some(|app, p| map_ui_err(dispatch_ui_text_style(app, "ui.text.toggleBold", p))),
+        "ui.text.toggleItalic" => Some(|app, p| map_ui_err(dispatch_ui_text_style(app, "ui.text.toggleItalic", p))),
+        "ui.text.toggleUnderline" => Some(|app, p| map_ui_err(dispatch_ui_text_style(app, "ui.text.toggleUnderline", p))),
+        "ui.text.setColor" => Some(|app, p| map_ui_err(dispatch_ui_text_style(app, "ui.text.setColor", p))),
+        "ui.text.setAlign" => Some(|app, p| map_ui_err(dispatch_ui_text_style(app, "ui.text.setAlign", p))),
+        "ui.analyze.quick" => Some(|app, p| map_ui_err(dispatch_ui_analyze_quick(app, p))),
+        "app.manual" => Some(|app, _| Ok(dispatch_ui_app_manual(app))),
         _ => None,
     }
 }
@@ -138,8 +167,21 @@ fn dispatch_ui_app_feedback(app: &mut UiApp, _params: &Value) -> Result<Value, C
 }
 
 pub(super) fn dispatch_ui_command_detailed(app: &mut UiApp, command_id: &str, params: &Value) -> Result<Option<Value>, ControlCallError> {
+    dispatch_ui_command_detailed_with_caller(app, command_id, params, false)
+}
+
+pub(super) fn dispatch_ui_command_detailed_with_caller(
+    app: &mut UiApp,
+    command_id: &str,
+    params: &Value,
+    from_ui: bool,
+) -> Result<Option<Value>, ControlCallError> {
     if command_id == "analysis.updateParams" && (params.is_null() || params.as_object().is_some_and(Map::is_empty)) {
         return map_ui_err(dispatch_ui_edit_params_open(app, params)).map(Some);
+    }
+    if command_id == "ui.result.inspectDiagnostics" {
+        require_params_object_or_null(params, command_id).map_err(ControlCallError::from)?;
+        return map_ui_err(dispatch_ui_result_inspect_diagnostics(app, params, from_ui)).map(Some);
     }
     if let Some(spec) = lookup_sheet_dialog(command_id) {
         require_params_object_or_null(params, command_id).map_err(ControlCallError::from)?;
@@ -457,7 +499,21 @@ fn open_sheet_dialog_spec(app: &mut UiApp, params: &Value, spec: &SheetDialogSpe
 
 fn dispatch_ui_format_points_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
     let doc = app.document().clone();
-    let graph_id = resolve_target_graph_id(&doc, params)?;
+    let has_explicit_target = params.get("sheet_id").and_then(Value::as_str).is_some()
+        || params.get("graph_id").and_then(Value::as_str).is_some()
+        || params.get("graph_sheet_id").and_then(Value::as_str).is_some();
+    let graph_id = if !has_explicit_target
+        && let Some(active_id) = &doc.active_sheet_id
+        && let Some(ds) = doc.data_sheet(active_id)
+    {
+        doc.graph_sheets
+            .iter()
+            .find(|g| g.spec.primary_source_sheet_id == ds.id || g.spec.series.iter().any(|s| s.source_sheet_id == ds.id))
+            .map(|g| g.id.clone())
+            .ok_or_else(|| String::from("Create or link a graph for this data table first"))?
+    } else {
+        resolve_target_graph_id(&doc, params)?
+    };
     let _graph = doc.graph_sheet(&graph_id).ok_or_else(|| format!("graph sheet `{}` not found", graph_id.as_str()))?;
     let mut points: Vec<(usize, usize, Option<usize>)> = match params.get("points") {
         Some(v) if !v.is_null() => parse_selected_points_with_subcols(v, "points")?,
@@ -504,11 +560,90 @@ fn dispatch_ui_event_cmd(app: &mut UiApp, params: &Value) -> Result<Value, Strin
 }
 
 fn dispatch_ui_split_toggle(app: &mut UiApp, params: &Value) -> Result<Value, String> {
-    let enabled_opt = opt_bool_param(params, &["enabled"])?;
-    let ratio_opt = opt_finite_f64_param(params, &["ratio"])?;
-    let auto_pin_graph_opt = opt_bool_param(params, &["auto_pin_graph"])?;
-    let primary_opt = opt_non_empty_str_param(params, &["primary_sheet_id"])?.map(SheetId::try_new).transpose().map_err(|e| e.to_string())?;
-    let secondary_opt = opt_non_empty_str_param(params, &["secondary_sheet_id"])?.map(SheetId::try_new).transpose().map_err(|e| e.to_string())?;
+    let preset_opt = opt_non_empty_str_param(params, &["preset"])?;
+    let mut enabled_opt = opt_bool_param(params, &["enabled"])?;
+    let mut ratio_opt = opt_finite_f64_param(params, &["ratio"])?;
+    let mut auto_pin_graph_opt = opt_bool_param(params, &["auto_pin_graph"])?;
+    let mut primary_opt = opt_non_empty_str_param(params, &["primary_sheet_id"])?.map(SheetId::try_new).transpose().map_err(|e| e.to_string())?;
+    let mut secondary_opt = opt_non_empty_str_param(params, &["secondary_sheet_id"])?.map(SheetId::try_new).transpose().map_err(|e| e.to_string())?;
+
+    if let Some(preset_raw) = preset_opt {
+        let doc = app.session.document();
+        match preset_raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+            "toggle" => {}
+            "data_graph" | "datagraph" => {
+                let ds = doc
+                    .active_sheet_id
+                    .as_ref()
+                    .filter(|id| doc.data_sheet(id).is_some())
+                    .cloned()
+                    .or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
+                    .ok_or_else(|| String::from("Data + Graph split requires a DataSheet"))?;
+                let gs = doc
+                    .active_sheet_id
+                    .as_ref()
+                    .filter(|id| doc.graph_sheet(id).is_some())
+                    .cloned()
+                    .or_else(|| doc.graph_sheets.iter().find(|g| g.spec.primary_source_sheet_id == ds).map(|g| g.id.clone()))
+                    .or_else(|| doc.graph_sheets.first().map(|s| s.id.clone()))
+                    .ok_or_else(|| String::from("Data + Graph split requires a GraphSheet"))?;
+                enabled_opt.get_or_insert(true);
+                ratio_opt.get_or_insert(crate::dialogs_canvas::SplitWorkspaceState::DATA_GRAPH_DEFAULT_RATIO);
+                auto_pin_graph_opt.get_or_insert(true);
+                primary_opt.get_or_insert(ds);
+                secondary_opt.get_or_insert(gs);
+            }
+            "data_results" | "dataresults" => {
+                let ds = doc
+                    .active_sheet_id
+                    .as_ref()
+                    .filter(|id| doc.data_sheet(id).is_some())
+                    .cloned()
+                    .or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
+                    .ok_or_else(|| String::from("Data + Results split requires a DataSheet"))?;
+                let rs = doc
+                    .active_sheet_id
+                    .as_ref()
+                    .filter(|id| doc.result_sheet(id).is_some())
+                    .cloned()
+                    .or_else(|| doc.result_sheets.iter().find(|r| r.analysis.source_sheet_id.as_ref() == Some(&ds)).map(|r| r.id.clone()))
+                    .or_else(|| doc.result_sheets.first().map(|s| s.id.clone()))
+                    .ok_or_else(|| String::from("Data + Results split requires a ResultSheet"))?;
+                enabled_opt.get_or_insert(true);
+                ratio_opt.get_or_insert(0.5);
+                auto_pin_graph_opt.get_or_insert(false);
+                primary_opt.get_or_insert(ds);
+                secondary_opt.get_or_insert(rs);
+            }
+            "two_up" | "2_up" | "twoup" | "2up" => {
+                let ids: Vec<SheetId> = doc
+                    .data_sheets
+                    .iter()
+                    .map(|s| s.id.clone())
+                    .chain(doc.result_sheets.iter().map(|s| s.id.clone()))
+                    .chain(doc.graph_sheets.iter().map(|s| s.id.clone()))
+                    .chain(doc.layout_sheets.iter().map(|s| s.id.clone()))
+                    .collect();
+                if ids.len() < 2 {
+                    return Err(String::from("2-Up split requires at least two sheets"));
+                }
+                let p = doc
+                    .active_sheet_id
+                    .as_ref()
+                    .filter(|id| ids.contains(id))
+                    .or(app.split.primary_sheet_id.as_ref().filter(|id| ids.contains(id)))
+                    .cloned()
+                    .unwrap_or_else(|| ids[0].clone());
+                let s = ids.iter().find(|id| *id != &p).cloned().unwrap_or_else(|| ids[1].clone());
+                enabled_opt.get_or_insert(true);
+                ratio_opt.get_or_insert(0.5);
+                auto_pin_graph_opt.get_or_insert(false);
+                primary_opt.get_or_insert(p);
+                secondary_opt.get_or_insert(s);
+            }
+            other => return Err(format!("unknown split preset `{other}`; expected toggle, data_graph, data_results, or two_up")),
+        }
+    }
 
     let was_enabled = app.split.enabled;
     let prev_primary = app.split.primary_sheet_id.clone();
@@ -668,7 +803,7 @@ fn dispatch_ui_result_apply_remediation(app: &UiApp, params: &Value) -> Result<V
     .into())
 }
 
-fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &Value, from_ui: bool) -> Result<Value, String> {
     let doc = app.document().clone();
     let rs_id = resolve_target_result_sheet_id(&doc, params)?;
     let rs = doc.result_sheet(&rs_id).ok_or_else(|| format!("result sheet `{}` not found", rs_id.as_str()))?;
@@ -711,6 +846,24 @@ fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &Value) -> Re
     }
     let active_tab_id = app.canvas_dialogs.result_view.active_tab(rs).map(|t| t.id.clone());
 
+    if from_ui {
+        if app.document().active_sheet_id.as_ref() != Some(&rs_id) {
+            if app.split.enabled {
+                app.split.inspector_target_sheet_id = Some(rs_id.clone());
+                app.split.sync_pin_invariants(&doc);
+            } else {
+                let prev_active = app.document().active_sheet_id.clone();
+                app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": rs_id.as_str() })).map_err(|err| err.to_string())?;
+                app.sync_split_after_sheet_select(prev_active.as_ref());
+            }
+        }
+        app.nav.inspector_open = true;
+        app.egui_views.trailing_collapsed_rail = false;
+        app.egui_views.trailing_studio.results_tab = crate::egui_shell::trailing_studio::ResultsStudioTab::Assumptions;
+        app.canvas_dialogs.active_inspector = ActiveInspector::ResultDetails;
+        app.nav.active_pane = ActiveWorkspacePane::Inspector;
+    }
+
     Ok(json!({
         "result_sheet_id": rs_id.as_str(),
         "active_tab_index": app.canvas_dialogs.result_view.active_tab_index,
@@ -718,6 +871,7 @@ fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &Value) -> Re
         "active_tab_id": active_tab_id,
         "detail_tab_ids": detail_tab_ids,
         "banner": banner,
+        "inspector_open": app.nav.inspector_open && !app.egui_views.trailing_collapsed_rail,
         "mutated": false,
     }))
 }
@@ -756,11 +910,31 @@ fn dispatch_ui_canvas_preflight(app: &mut UiApp, params: &Value) -> Result<Value
     }))
 }
 
+fn dispatch_ui_workspace_preset(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let raw = opt_non_empty_str_param(params, &["preset", "mode", "value"])?
+        .ok_or_else(|| String::from("ui.workspace.preset requires `preset` (default | data_prep | modeling | publication | compact)"))?;
+    let preset = crate::WorkspacePreset::from_name(raw)
+        .ok_or_else(|| format!("unknown workspace preset `{raw}`; expected default, data_prep, modeling, publication, or compact"))?;
+    app.apply_workspace_preset(preset);
+    let prefs = app.workspace_layout_preferences();
+    Ok(json!({
+        "preset": preset.as_str(),
+        "navigator_open": prefs.navigator_open,
+        "family_open": prefs.family_open,
+        "inspector_open": prefs.inspector_open,
+        "leading_collapsed_rail": prefs.leading_collapsed_rail,
+        "trailing_collapsed_rail": prefs.trailing_collapsed_rail,
+        "leading_width_pt": prefs.leading_width_pt,
+        "trailing_width_pt": prefs.trailing_width_pt,
+    }))
+}
+
 fn dispatch_ui_workspace_reset(app: &mut UiApp) -> Value {
     app.reset_workspace_layout();
     let prefs = app.workspace_layout_preferences();
     json!({
         "reset": true,
+        "preset": crate::WorkspacePreset::Default.as_str(),
         "navigator_open": prefs.navigator_open,
         "family_open": prefs.family_open,
         "inspector_open": prefs.inspector_open,
@@ -769,6 +943,188 @@ fn dispatch_ui_workspace_reset(app: &mut UiApp) -> Value {
         "leading_width_pt": prefs.leading_width_pt,
         "trailing_width_pt": prefs.trailing_width_pt,
     })
+}
+
+pub(crate) fn resolve_source_sheet_for(doc: &ProjectDocument, sheet_id: &SheetId) -> Option<SheetId> {
+    let non_info_dep = || {
+        doc.upstream_dependencies(sheet_id).into_iter().find(|id| doc.sheet_section(id).is_some_and(|sec| sec != curvebook_doc::SheetSection::Info))
+    };
+    if let Some(rs) = doc.result_sheet(sheet_id) {
+        return rs.analysis.source_sheet_id.as_ref().filter(|id| doc.sheet_section(id).is_some()).cloned().or_else(non_info_dep);
+    }
+    if let Some(gs) = doc.graph_sheet(sheet_id) {
+        if doc.sheet_section(&gs.spec.primary_source_sheet_id).is_some() {
+            return Some(gs.spec.primary_source_sheet_id.clone());
+        }
+        return non_info_dep();
+    }
+    if let Some(ls) = doc.layout_sheet(sheet_id) {
+        for item in &ls.spec.items {
+            match item {
+                curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } if doc.sheet_section(graph_sheet_id).is_some() => {
+                    return Some(graph_sheet_id.clone());
+                }
+                curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } if doc.sheet_section(source_sheet_id).is_some() => {
+                    return Some(source_sheet_id.clone());
+                }
+                _ => {}
+            }
+        }
+        return non_info_dep();
+    }
+    if let Some(ds) = doc.data_sheet(sheet_id) {
+        return ds.linked_regions.iter().filter_map(|r| r.spec.source.upstream_sheet_id()).find(|id| doc.sheet_section(id).is_some()).cloned();
+    }
+    None
+}
+
+pub(crate) fn collect_downstream_sheets_in_nav_order(doc: &ProjectDocument, source_id: &SheetId) -> Vec<SheetId> {
+    let mut out = Vec::new();
+    let ordered = doc
+        .data_sheets
+        .iter()
+        .map(|s| &s.id)
+        .chain(doc.info_sheets.iter().map(|s| &s.id))
+        .chain(doc.result_sheets.iter().map(|s| &s.id))
+        .chain(doc.graph_sheets.iter().map(|s| &s.id))
+        .chain(doc.layout_sheets.iter().map(|s| &s.id));
+    for cand_id in ordered {
+        if cand_id != source_id && doc.upstream_dependencies(cand_id).contains(source_id) {
+            out.push(cand_id.clone());
+        }
+    }
+    out
+}
+
+fn resolve_family_command_sheet(doc: &ProjectDocument, params: &Value) -> Result<(Option<SheetId>, bool), String> {
+    if let Some(explicit) = resolve_sheet_id_param(params)? {
+        if doc.sheet_section(&explicit).is_none() {
+            return Err(format!("sheet `{}` not found", explicit.as_str()));
+        }
+        return Ok((Some(explicit), true));
+    }
+    Ok((doc.active_sheet_id.clone(), false))
+}
+
+fn dispatch_ui_family_select_in_navigator(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let (target_opt, _) = resolve_family_command_sheet(&doc, params)?;
+    let Some(target_id) = target_opt.or_else(|| doc.data_sheets.first().map(|s| s.id.clone())) else {
+        return Ok(json!({ "navigator_open": app.nav.navigator_open, "selected_sheet_ids": [] }));
+    };
+
+    app.nav.navigator_open = true;
+    app.egui_views.leading_collapsed_rail = false;
+    app.nav.search_query.clear();
+    app.egui_views.leading_dock.search_draft.clear();
+    app.egui_views.leading_dock.last_synced_query.clear();
+    app.egui_views.leading_dock.kind_chip = crate::egui_shell::leading_dock::NavigatorKindChip::All;
+    app.sync_views();
+
+    let mut family_ids: Vec<SheetId> = Vec::new();
+    let mut push_unique = |id: SheetId| {
+        if !family_ids.contains(&id) && doc.sheet_section(&id).is_some() {
+            family_ids.push(id);
+        }
+    };
+    push_unique(target_id.clone());
+    let anchor = doc.family_anchor_sheet_id.as_ref().filter(|id| doc.sheet_section(id).is_some()).unwrap_or(&target_id);
+    if anchor == &target_id || app.nav.family_nodes.iter().any(|node| node.sheet_id == target_id) {
+        for node in &app.nav.family_nodes {
+            push_unique(node.sheet_id.clone());
+        }
+    } else {
+        for dep in doc.upstream_dependencies(&target_id) {
+            push_unique(dep);
+        }
+        for down in crate::workspace_nav::collect_downstream_dependents(&doc, &target_id) {
+            push_unique(down);
+        }
+    }
+
+    for id in &family_ids {
+        if let Some(sec) = doc.sheet_section(id) {
+            app.nav.collapsed_sections.retain(|s| *s != sec);
+        }
+    }
+    app.egui_views.leading_dock.selected_sheet_ids = family_ids.iter().cloned().collect();
+    app.egui_views.leading_dock.selection_anchor_sheet_id = Some(target_id.clone());
+    app.egui_views.leading_dock.last_synced_active_sheet_id = doc.active_sheet_id.clone();
+    app.egui_views.leading_dock.scroll_to_sheet = Some(target_id.clone());
+    app.nav.active_pane = ActiveWorkspacePane::Navigator;
+    app.sync_views();
+
+    let selected: Vec<&str> = family_ids.iter().map(SheetId::as_str).collect();
+    Ok(json!({
+        "navigator_open": true,
+        "sheet_id": target_id.as_str(),
+        "selected_sheet_ids": selected,
+    }))
+}
+
+fn dispatch_ui_family_go_to_source(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let (sheet_opt, explicit) = resolve_family_command_sheet(&doc, params)?;
+    let Some(sheet_id) = sheet_opt else {
+        return Ok(json!({ "navigated": false, "source_sheet_id": Value::Null }));
+    };
+    let Some(source_id) = resolve_source_sheet_for(&doc, &sheet_id) else {
+        if explicit {
+            return Err(format!("sheet `{}` has no upstream source sheet", sheet_id.as_str()));
+        }
+        return Ok(json!({ "navigated": false, "sheet_id": sheet_id.as_str(), "source_sheet_id": Value::Null }));
+    };
+    let mode = if doc.data_sheet(&source_id).is_some() { "navigator" } else { "family" };
+    let prev_active = doc.active_sheet_id.clone();
+    app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": source_id.as_str(), "mode": mode })).map_err(|err| err.to_string())?;
+    app.sync_split_after_sheet_select(prev_active.as_ref());
+    app.sync_views();
+    Ok(json!({
+        "navigated": true,
+        "from_sheet_id": sheet_id.as_str(),
+        "source_sheet_id": source_id.as_str(),
+    }))
+}
+
+fn dispatch_ui_family_go_to_downstream(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let (sheet_opt, explicit) = resolve_family_command_sheet(&doc, params)?;
+    let target_override =
+        opt_non_empty_str_param(params, &["target_sheet_id", "downstream_sheet_id"])?.map(SheetId::try_new).transpose().map_err(|e| e.to_string())?;
+    let Some(sheet_id) = sheet_opt else {
+        return Ok(json!({ "navigated": false, "downstream_sheet_id": Value::Null }));
+    };
+    let downstream = collect_downstream_sheets_in_nav_order(&doc, &sheet_id);
+    let target = match target_override {
+        Some(t) => {
+            if doc.sheet_section(&t).is_none() {
+                return Err(format!("downstream sheet `{}` not found", t.as_str()));
+            }
+            if !downstream.contains(&t) {
+                return Err(format!("sheet `{}` is not directly downstream of `{}`", t.as_str(), sheet_id.as_str()));
+            }
+            t
+        }
+        None => match downstream.first() {
+            Some(first) => first.clone(),
+            None => {
+                if explicit {
+                    return Err(format!("sheet `{}` has no downstream sheets", sheet_id.as_str()));
+                }
+                return Ok(json!({ "navigated": false, "sheet_id": sheet_id.as_str(), "downstream_sheet_id": Value::Null }));
+            }
+        },
+    };
+    let prev_active = doc.active_sheet_id.clone();
+    app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": target.as_str(), "mode": "family" })).map_err(|err| err.to_string())?;
+    app.sync_split_after_sheet_select(prev_active.as_ref());
+    app.sync_views();
+    Ok(json!({
+        "navigated": true,
+        "from_sheet_id": sheet_id.as_str(),
+        "downstream_sheet_id": target.as_str(),
+        "downstream_count": downstream.len(),
+    }))
 }
 
 fn dispatch_ui_grid_exclude_with_reason(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
@@ -1434,6 +1790,12 @@ fn handle_ui_inspector_open(app: &mut UiApp, params: &Value) -> Result<Value, St
     open_graph_inspector_impl(app, sheet_id.as_ref(), tab_raw, axis_raw, series_index)
 }
 
+fn handle_ui_inspector_open_axes(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let sheet_id = opt_non_empty_str_param(params, &["sheet_id"])?.map(SheetId::new);
+    let axis_raw = opt_non_empty_str_param(params, &["axis", "target_axis"])?;
+    open_graph_inspector_impl(app, sheet_id.as_ref(), Some("axes"), axis_raw, None)
+}
+
 fn step_canvas_zoom(app: &mut UiApp, factor: f64) -> Result<Value, String> {
     let next = crate::egui_shell::canvas_view::step_focused_manual_zoom(app, factor);
     Ok(json!({ "zoom": next, "fit": false }))
@@ -1443,6 +1805,7 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     ("ui.navigator.toggle", |a, _| Ok(json!({ "navigator_open": a.toggle_navigator_pane() }))),
     ("ui.inspector.toggle", |a, _| Ok(json!({ "inspector_open": a.toggle_inspector_pane() }))),
     ("ui.inspector.open", handle_ui_inspector_open),
+    ("ui.inspector.openAxes", handle_ui_inspector_open_axes),
     ("ui.family.toggle", |a, _| Ok(json!({ "family_open": a.toggle_family_pane() }))),
     ("ui.zoom.in", |a, _| step_canvas_zoom(a, 1.25)),
     ("ui.zoom.out", |a, _| step_canvas_zoom(a, 1.0 / 1.25)),
@@ -1615,4 +1978,525 @@ pub(super) const fn active_dialog_name(dialog: &ActiveDialog) -> &'static str {
         ActiveDialog::PzfxExportConfirm { .. } => "PzfxExportConfirm",
         ActiveDialog::ArchiveExportConfirm { .. } => "ArchiveExportConfirm",
     }
+}
+
+fn open_shell_action_modal(app: &mut UiApp, modal: crate::egui_shell::app_modals::ShellActionModal) {
+    app.canvas_dialogs.active_dialog = ActiveDialog::None;
+    app.egui_views.app_modals.close_all();
+    app.egui_views.app_modals.shell_action = Some(modal);
+    app.mutation_seq.0 = app.mutation_seq.0.wrapping_add(1);
+}
+
+fn dispatch_ui_app_manual(app: &mut UiApp) -> Value {
+    open_shell_action_modal(app, crate::egui_shell::app_modals::ShellActionModal::UserManual { section: 0 });
+    json!({ "dialog": "UserManual", "open": true })
+}
+
+fn dispatch_ui_sheet_reorder_open(app: &mut UiApp) -> Value {
+    let modal = crate::egui_shell::app_modals::build_reorder_sheets_modal(app.document());
+    open_shell_action_modal(app, modal);
+    json!({ "dialog": "ReorderSheets", "open": true })
+}
+
+fn dispatch_ui_sheet_rename_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let sheet_id = match resolve_sheet_id_param(params)? {
+        Some(id) => id,
+        None => match doc.active_sheet_id.clone() {
+            Some(id) => id,
+            None => return Ok(json!({ "applied": false, "reason": "no active sheet to rename" })),
+        },
+    };
+    let modal =
+        crate::egui_shell::app_modals::build_rename_sheet_modal(&doc, &sheet_id).ok_or_else(|| format!("sheet `{}` not found", sheet_id.as_str()))?;
+    open_shell_action_modal(app, modal);
+    Ok(json!({ "dialog": "RenameSheet", "sheet_id": sheet_id.as_str() }))
+}
+
+fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let sheet_id = match resolve_sheet_id_param(params)? {
+        Some(id) => id,
+        None => match doc
+            .active_sheet_id
+            .clone()
+            .filter(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some())
+            .or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
+            .or_else(|| doc.result_sheets.first().map(|s| s.id.clone()))
+        {
+            Some(id) => id,
+            None => return Ok(json!({ "applied": false, "reason": "no data or result sheet available" })),
+        },
+    };
+    let preferred_col =
+        params.get("col").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).or_else(|| app.grid.tool.active.map(|c| c.col));
+    let Some(modal) = crate::egui_shell::app_modals::build_decimal_format_modal(&doc, &sheet_id, preferred_col) else {
+        return Err(format!("sheet `{}` does not support Decimal Format", sheet_id.as_str()));
+    };
+    open_shell_action_modal(app, modal);
+    Ok(json!({ "dialog": "DecimalFormat", "sheet_id": sheet_id.as_str() }))
+}
+
+fn dispatch_ui_recode_levels_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let sheet_id = match resolve_sheet_id_param(params)? {
+        Some(id) => id,
+        None => match doc
+            .active_sheet_id
+            .clone()
+            .filter(|id| doc.data_sheet(id).is_some_and(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_))))
+            .or_else(|| doc.data_sheets.iter().find(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_))).map(|ds| ds.id.clone()))
+        {
+            Some(id) => id,
+            None => return Ok(json!({ "applied": false, "reason": "no Multiple Variables table available" })),
+        },
+    };
+    let preferred_col =
+        params.get("col").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).or_else(|| app.grid.tool.active.map(|c| c.col));
+    let Some(modal) = crate::egui_shell::app_modals::build_recode_levels_modal(&doc, &sheet_id, preferred_col) else {
+        return Err(format!("sheet `{}` is not an editable Multiple Variables table", sheet_id.as_str()));
+    };
+    open_shell_action_modal(app, modal);
+    Ok(json!({ "dialog": "RecodeLevels", "sheet_id": sheet_id.as_str() }))
+}
+
+fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let sheet_id = match resolve_sheet_id_param(params)? {
+        Some(id) => id,
+        None => match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()).or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
+        {
+            Some(id) => id,
+            None => return Ok(json!({ "applied": false, "reason": "no data sheet available" })),
+        },
+    };
+    let default_column = params.get("column").and_then(Value::as_bool).unwrap_or(false);
+    let at_row = app.grid.tool.active.map(|c| c.row);
+    let at_col = app.grid.tool.active.map(|c| c.col);
+    let modal = crate::egui_shell::app_modals::build_insert_col_or_rows_modal(&doc, &sheet_id, default_column, at_row, at_col)
+        .ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
+    open_shell_action_modal(app, modal);
+    Ok(json!({ "dialog": "InsertColumnOrRows", "sheet_id": sheet_id.as_str() }))
+}
+
+fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let explicit_sheet = resolve_sheet_id_param(params)?;
+    let ds_id = match explicit_sheet {
+        Some(id) => id,
+        None => match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()) {
+            Some(id) => id,
+            None => return Ok(json!({ "applied": false, "reason": "select a data table first" })),
+        },
+    };
+    let mut payload = match params.as_object() {
+        Some(obj) if obj.contains_key("cells") || obj.contains_key("all") || obj.contains_key("row_start") || obj.contains_key("range") => {
+            let mut m = obj.clone();
+            m.entry("sheet_id").or_insert_with(|| json!(ds_id.as_str()));
+            Value::Object(m)
+        }
+        _ => {
+            let coords: Vec<Value> = app.grid.selected_coords.iter().map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol })).collect();
+            if !coords.is_empty() {
+                json!({ "sheet_id": ds_id.as_str(), "cells": coords })
+            } else if let Some(c) = app.grid.tool.active {
+                json!({ "sheet_id": ds_id.as_str(), "cells": [{ "row": c.row, "col": c.col, "subcol": c.subcol }] })
+            } else {
+                return Ok(json!({ "applied": false, "reason": "no grid cells selected to clear" }));
+            }
+        }
+    };
+    if payload.get("sheet_id").is_none()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(String::from("sheet_id"), json!(ds_id.as_str()));
+    }
+    let out = app.execute_command("table.clearCells", payload).map_err(|e| e.message().to_owned())?;
+    Ok(out.payload)
+}
+
+fn dispatch_ui_info_remove_constant(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let explicit_sheet = resolve_sheet_id_param(params)?;
+    let explicit_name = opt_non_empty_str_param(params, &["name"])?;
+    let info_id = match explicit_sheet {
+        Some(id) => id,
+        None => match doc.active_sheet_id.clone().filter(|id| doc.info_sheet(id).is_some()) {
+            Some(id) => id,
+            None => return Ok(json!({ "applied": false, "reason": "select an Info sheet with a constant first" })),
+        },
+    };
+    let Some(info) = doc.info_sheet(&info_id) else {
+        return Err(format!("info sheet `{}` not found", info_id.as_str()));
+    };
+    let name = match explicit_name {
+        Some(n) => n.to_owned(),
+        None => {
+            let selected = app.egui_views.info_view.selected_row.and_then(|r| info.constants.get(r)).or_else(|| info.constants.last());
+            match selected {
+                Some(c) => c.name.clone(),
+                None => return Ok(json!({ "applied": false, "reason": "no constant on Info sheet" })),
+            }
+        }
+    };
+    let out =
+        app.execute_command("info.removeConstant", json!({ "sheet_id": info_id.as_str(), "name": name })).map_err(|e| e.message().to_owned())?;
+    app.egui_views.info_view.selected_row = None;
+    Ok(out.payload)
+}
+
+fn dispatch_ui_compact_letter_display(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let has_explicit = resolve_sheet_id_param(params)?.is_some();
+    let graph_id = match resolve_target_graph_id(&doc, params) {
+        Ok(id) => id,
+        Err(msg) => {
+            if has_explicit {
+                return Err(msg);
+            }
+            return Ok(json!({ "applied": false, "reason": msg }));
+        }
+    };
+    let Some(gs) = doc.graph_sheet(&graph_id) else {
+        return Err(format!("graph sheet `{}` not found", graph_id.as_str()));
+    };
+    let is_cat_graph =
+        matches!(gs.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::MultipleVariables);
+    if !is_cat_graph && !has_explicit {
+        return Ok(json!({ "applied": false, "reason": "select a categorical graph (Column or Grouped) for Compact Letter Display" }));
+    }
+    let currently_enabled = gs.spec.compact_letter_display.is_some();
+    let desired = params.get("enabled").and_then(Value::as_bool).unwrap_or(!currently_enabled);
+    if !desired {
+        let out = app
+            .execute_command("graph.setCompactLetterDisplay", json!({ "sheet_id": graph_id.as_str(), "enabled": false }))
+            .map_err(|e| e.message().to_owned())?;
+        return Ok(out.payload);
+    }
+    let result_id = match opt_non_empty_str_param(params, &["result_sheet_id"])? {
+        Some(id) => Some(id.to_owned()),
+        None => gs.spec.compact_letter_display.as_ref().map(|c| c.result_sheet_id.as_str().to_owned()).or_else(|| {
+            doc.result_sheets
+                .iter()
+                .find(|rs| {
+                    rs.analysis.source_sheet_id.as_ref() == Some(&gs.spec.primary_source_sheet_id)
+                        && matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::OneWayAnova(_) | curvebook_doc::AnalysisKind::FactorialAnova(_))
+                })
+                .map(|rs| rs.id.as_str().to_owned())
+        }),
+    };
+    if let Some(res_id) = result_id {
+        let out = app
+            .execute_command(
+                "graph.setCompactLetterDisplay",
+                json!({
+                    "sheet_id": graph_id.as_str(),
+                    "enabled": true,
+                    "result_sheet_id": res_id,
+                    "pairwise_display_mode": "compact_letter_display_only",
+                }),
+            )
+            .map_err(|e| e.message().to_owned())?;
+        Ok(out.payload)
+    } else if !has_explicit {
+        app.canvas_dialogs.open_pairwise_comparisons(&doc, &graph_id);
+        Ok(json!({ "dialog": "PairwiseComparisons", "graph_sheet_id": graph_id.as_str(), "opened_for_cld": true }))
+    } else {
+        Err(String::from("no compatible ANOVA result sheet found for compact letter display"))
+    }
+}
+
+fn dispatch_ui_layout_order(app: &mut UiApp, params: &Value, action: &'static str) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let has_explicit_sheet = resolve_sheet_id_param(params)?.is_some();
+    let layout_id = match resolve_target_layout_id(&doc, params) {
+        Ok(id) => id,
+        Err(msg) => {
+            if has_explicit_sheet {
+                return Err(msg);
+            }
+            return Ok(json!({ "applied": false, "reason": msg }));
+        }
+    };
+    let Some(ls) = doc.layout_sheet(&layout_id) else {
+        return Err(format!("layout sheet `{}` not found", layout_id.as_str()));
+    };
+    if ls.spec.items.len() < 2 && !has_explicit_sheet {
+        return Ok(json!({ "applied": false, "reason": "layout requires at least 2 items to change stacking order" }));
+    }
+    let panel_index = params
+        .get("panel_index")
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .or_else(|| app.egui_views.canvas_view.selection_for_sheet(Some(&layout_id)).0)
+        .unwrap_or(0);
+    if panel_index >= ls.spec.items.len() {
+        return if has_explicit_sheet || params.get("panel_index").is_some() {
+            Err(format!("panel_index {panel_index} out of bounds"))
+        } else {
+            Ok(json!({ "applied": false, "reason": "select a layout item first" }))
+        };
+    }
+    let out = app
+        .execute_command("layout.reorderPanel", json!({ "sheet_id": layout_id.as_str(), "panel_index": panel_index, "action": action }))
+        .map_err(|e| e.message().to_owned())?;
+    Ok(out.payload)
+}
+
+fn dispatch_ui_graph_go_to_source_data(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let has_explicit = resolve_sheet_id_param(params)?.is_some();
+    let graph_id = match resolve_target_graph_id(&doc, params) {
+        Ok(id) => id,
+        Err(msg) => {
+            if has_explicit {
+                return Err(msg);
+            }
+            return Ok(json!({ "applied": false, "reason": msg }));
+        }
+    };
+    let Some(gs) = doc.graph_sheet(&graph_id) else {
+        return Err(format!("graph sheet `{}` not found", graph_id.as_str()));
+    };
+    let source_id = std::iter::once(&gs.spec.primary_source_sheet_id)
+        .chain(gs.spec.series.iter().map(|s| &s.source_sheet_id))
+        .find(|sid| doc.data_sheet(sid).is_some() || doc.result_sheet(sid).is_some())
+        .cloned();
+    let Some(src) = source_id else {
+        return Ok(json!({ "applied": false, "reason": "graph has no existing source sheet" }));
+    };
+    let out = app.execute_command("sheet.select", json!({ "sheet_id": src.as_str() })).map_err(|e| e.message().to_owned())?;
+    Ok(out.payload)
+}
+
+fn dispatch_ui_graph_link_constant_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let explicit = resolve_sheet_id_param(params)?;
+    let target_id = match explicit {
+        Some(id) => {
+            if doc.graph_sheet(&id).is_none() && doc.layout_sheet(&id).is_none() {
+                return Err(format!("sheet `{}` is neither a graph nor a layout", id.as_str()));
+            }
+            id
+        }
+        None => match doc
+            .active_sheet_id
+            .clone()
+            .filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some())
+            .or_else(|| doc.graph_sheets.first().map(|g| g.id.clone()))
+            .or_else(|| doc.layout_sheets.first().map(|l| l.id.clone()))
+        {
+            Some(id) => id,
+            None => return Ok(json!({ "applied": false, "reason": "no graph or layout sheet available" })),
+        },
+    };
+    app.canvas_dialogs.open_hook_picker(&doc, &target_id, None);
+    Ok(json!({ "dialog": "ConstantHookPicker", "target_sheet_id": target_id.as_str() }))
+}
+
+#[derive(Clone)]
+enum SelectedTextTarget {
+    GraphTextBox { sheet_id: SheetId, ann_index: usize },
+    LayoutCallout { sheet_id: SheetId, item_index: usize },
+}
+
+fn resolve_selected_text_target(app: &UiApp, params: &Value) -> Option<SelectedTextTarget> {
+    let doc = app.document();
+    let sheet_id = resolve_sheet_id_param(params).ok().flatten().or_else(|| doc.active_sheet_id.clone())?;
+    if let Some(gs) = doc.graph_sheet(&sheet_id) {
+        let idx = params
+            .get("annotation_index")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .or_else(|| app.egui_views.canvas_view.selection_for_sheet(Some(&sheet_id)).1)?;
+        if matches!(gs.spec.annotations.get(idx), Some(curvebook_doc::GraphAnnotation::TextBox { .. })) {
+            return Some(SelectedTextTarget::GraphTextBox { sheet_id, ann_index: idx });
+        }
+        return None;
+    }
+    if let Some(ls) = doc.layout_sheet(&sheet_id) {
+        let idx = params
+            .get("item_index")
+            .or_else(|| params.get("panel_index"))
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .or_else(|| app.egui_views.canvas_view.selection_for_sheet(Some(&sheet_id)).0)?;
+        if matches!(ls.spec.items.get(idx), Some(curvebook_doc::LayoutItem::TextCallout { .. })) {
+            return Some(SelectedTextTarget::LayoutCallout { sheet_id, item_index: idx });
+        }
+    }
+    None
+}
+
+/// Return whether a Graph `TextBox` or Layout `TextCallout` is currently selected for text formatting.
+#[must_use]
+pub(crate) fn has_selected_text_annotation(app: &UiApp) -> bool {
+    resolve_selected_text_target(app, &json!({})).is_some()
+}
+
+fn parse_hex_color_arg(raw: &str) -> Option<curvebook_palette::Rgba8> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if !hex.is_ascii() {
+        return None;
+    }
+    match hex.len() {
+        6 => {
+            let r = u8::from_str_radix(hex.get(0..2)?, 16).ok()?;
+            let g = u8::from_str_radix(hex.get(2..4)?, 16).ok()?;
+            let b = u8::from_str_radix(hex.get(4..6)?, 16).ok()?;
+            Some(curvebook_palette::Rgba8::rgb(r, g, b))
+        }
+        8 => {
+            let r = u8::from_str_radix(hex.get(0..2)?, 16).ok()?;
+            let g = u8::from_str_radix(hex.get(2..4)?, 16).ok()?;
+            let b = u8::from_str_radix(hex.get(4..6)?, 16).ok()?;
+            let a = u8::from_str_radix(hex.get(6..8)?, 16).ok()?;
+            Some(curvebook_palette::Rgba8::rgba(r, g, b, a))
+        }
+        _ => None,
+    }
+}
+
+fn build_text_style_patch(cmd_id: &str, params: &Value) -> Result<curvebook_text::TextBoxStylePatch, String> {
+    let mut patch = curvebook_text::TextBoxStylePatch::default();
+    match cmd_id {
+        "ui.text.setFont" => {
+            let font = params.get("font_family").or_else(|| params.get("font")).and_then(Value::as_str).unwrap_or("ChartSans");
+            patch.font_family = Some(font.to_owned());
+        }
+        "ui.text.setSize" => {
+            let pt =
+                params.get("font_size_pt").or_else(|| params.get("size_pt")).or_else(|| params.get("size")).and_then(Value::as_f64).unwrap_or(10.0);
+            if !pt.is_finite() || pt <= 0.0 {
+                return Err(String::from("`font_size_pt` must be a finite positive number"));
+            }
+            patch.font_size_pt = Some(curvebook_math::SafeClamp::clamp_or_lo(pt, 4.0, 96.0));
+        }
+        "ui.text.larger" => patch.delta_size_pt = Some(2.0),
+        "ui.text.smaller" => patch.delta_size_pt = Some(-2.0),
+        "ui.text.toggleBold" => patch.toggle_bold = true,
+        "ui.text.toggleItalic" => patch.toggle_italic = true,
+        "ui.text.toggleUnderline" => patch.toggle_underline = true,
+        "ui.text.setColor" => {
+            let raw = params.get("color").and_then(Value::as_str).unwrap_or("#000000");
+            let rgba = parse_hex_color_arg(raw).ok_or_else(|| String::from("`color` must be #RRGGBB or #RRGGBBAA"))?;
+            patch.color = Some(rgba);
+        }
+        "ui.text.setAlign" => {
+            let raw = params.get("align").and_then(Value::as_str).unwrap_or("left");
+            patch.align = Some(match raw.to_ascii_lowercase().as_str() {
+                "center" => curvebook_text::TextBoxAlign::Center,
+                "right" => curvebook_text::TextBoxAlign::Right,
+                "left" => curvebook_text::TextBoxAlign::Left,
+                _ => return Err(String::from("`align` must be left, center, or right")),
+            });
+        }
+        _ => {}
+    }
+    Ok(patch)
+}
+
+fn dispatch_ui_text_style(app: &mut UiApp, cmd_id: &str, params: &Value) -> Result<Value, String> {
+    let has_explicit = resolve_sheet_id_param(params)?.is_some();
+    let Some(target) = resolve_selected_text_target(app, params) else {
+        return if has_explicit {
+            Err(String::from("target text box or layout callout not found"))
+        } else {
+            Ok(json!({ "applied": false, "reason": "select a graph text box or layout callout first" }))
+        };
+    };
+    let patch = build_text_style_patch(cmd_id, params)?;
+    let doc = app.document().clone();
+    match target {
+        SelectedTextTarget::GraphTextBox { sheet_id, ann_index } => {
+            let Some(gs) = doc.graph_sheet(&sheet_id) else {
+                return Err(String::from("graph sheet not found"));
+            };
+            let mut annotations = gs.spec.annotations.clone();
+            let Some(curvebook_doc::GraphAnnotation::TextBox { markdown, .. }) = annotations.get_mut(ann_index) else {
+                return Err(String::from("annotation is not a TextBox"));
+            };
+            let (next_md, _) = curvebook_text::apply_text_box_style_patch(markdown, 8.5, &patch);
+            *markdown = next_md;
+            let out = app
+                .execute_command("graph.setSpec", json!({ "sheet_id": sheet_id.as_str(), "spec": { "annotations": annotations } }))
+                .map_err(|e| e.message().to_owned())?;
+            Ok(out.payload)
+        }
+        SelectedTextTarget::LayoutCallout { sheet_id, item_index } => {
+            let Some(ls) = doc.layout_sheet(&sheet_id) else {
+                return Err(String::from("layout sheet not found"));
+            };
+            let mut items = ls.spec.items.clone();
+            let Some(curvebook_doc::LayoutItem::TextCallout { markdown, font_size_pt, .. }) = items.get_mut(item_index) else {
+                return Err(String::from("layout item is not a TextCallout"));
+            };
+            let (next_md, resolved_pt) = curvebook_text::apply_text_box_style_patch(markdown, *font_size_pt, &patch);
+            *markdown = next_md;
+            if let Some(pt) = resolved_pt {
+                *font_size_pt = pt;
+            }
+            let out = app
+                .execute_command("layout.setSpec", json!({ "sheet_id": sheet_id.as_str(), "spec": { "items": items } }))
+                .map_err(|e| e.message().to_owned())?;
+            Ok(out.payload)
+        }
+    }
+}
+
+fn quick_analysis_preset_for_sheet(ds: &curvebook_doc::DataSheet) -> &'static str {
+    let entries = crate::dialogs_canvas::curated_entry_ids_for_table_kind(ds.kind());
+    let _first = entries.first().copied().unwrap_or("");
+    match ds.kind() {
+        curvebook_doc::TableKind::Xy => "linear_regression",
+        curvebook_doc::TableKind::Column => {
+            if ds.archetype.column_count() == 2 {
+                "t_test"
+            } else if ds.archetype.column_count() >= 3 {
+                "one_way_anova"
+            } else {
+                "descriptive_stats"
+            }
+        }
+        curvebook_doc::TableKind::Grouped => "two_way_anova",
+        curvebook_doc::TableKind::Contingency | curvebook_doc::TableKind::PartsOfWhole => "contingency",
+        curvebook_doc::TableKind::Survival => "kaplan_meier",
+        curvebook_doc::TableKind::MultipleVariables => {
+            let cont_count = match &ds.archetype {
+                curvebook_doc::TableArchetype::MultipleVariables(mv) => {
+                    mv.variables.iter().filter(|v| v.role == curvebook_doc::VariableRole::Continuous).count()
+                }
+                _ => 0,
+            };
+            if cont_count >= 2 { "correlation_matrix" } else { "descriptive_stats" }
+        }
+        curvebook_doc::TableKind::Nested => {
+            if ds.archetype.column_count() == 2 {
+                "nested_t"
+            } else {
+                "nested_anova"
+            }
+        }
+    }
+}
+
+fn dispatch_ui_analyze_quick(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let doc = app.document().clone();
+    let has_explicit = resolve_sheet_id_param(params)?.is_some();
+    let ds_id = match resolve_target_data_id(&doc, params) {
+        Ok(id) => id,
+        Err(msg) => {
+            return if has_explicit { Err(msg) } else { Ok(json!({ "applied": false, "reason": msg })) };
+        }
+    };
+    let Some(ds) = doc.data_sheet(&ds_id) else {
+        return Err(format!("data sheet `{}` not found", ds_id.as_str()));
+    };
+    let preset = match opt_non_empty_str_param(params, &["preset", "kind"])? {
+        Some(raw) => raw.to_owned(),
+        None => quick_analysis_preset_for_sheet(ds).to_owned(),
+    };
+    let out =
+        app.execute_command("analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": preset })).map_err(|e| e.message().to_owned())?;
+    Ok(out.payload)
 }

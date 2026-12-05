@@ -1,0 +1,968 @@
+//! Shell action modals for sheet reorder, sheet rename, decimal/P-value format,
+//! categorical level recoding, row/column insertion, and the offline CurveBook User Manual.
+
+use std::collections::BTreeSet;
+
+use curvebook_doc::{AnalysisKind, PValueFormat, ProjectDocument, SheetId, SheetSection, TableArchetype, VariableRole};
+use egui::scroll_area::ScrollBarVisibility;
+use egui::{Context, Key, Ui};
+use serde_json::{Map, Value, json};
+
+use crate::UiApp;
+use crate::i18n::{normalize_locale, tr};
+use crate::inspect::ZLayer;
+use crate::modal_predicates::ControlEnablement;
+
+use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
+use super::super::ui_kit;
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_modal_close_x_button, render_trailing_modal_footer, report_from_capture};
+use super::{AppModalFrameReport, AppModalsEguiState};
+
+/// Active shell action dialog rendered through [`super::render_app_modal`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShellActionModal {
+    ReorderSheets {
+        section: SheetSection,
+        items: Vec<(SheetId, String)>,
+        selected_idx: usize,
+    },
+    RenameSheet {
+        sheet_id: SheetId,
+        original_title: String,
+        title: String,
+    },
+    DecimalFormat(DecimalFormatModalState),
+    RecodeLevels {
+        sheet_id: SheetId,
+        columns: Vec<(usize, String)>,
+        selected_col_pos: usize,
+        mappings: Vec<(String, String)>,
+    },
+    InsertColumnOrRows {
+        sheet_id: SheetId,
+        is_mv: bool,
+        insert_column: bool,
+        row_count: usize,
+        at_row: Option<usize>,
+        insert_rows_at_selection: bool,
+        col_title: String,
+        at_col: Option<usize>,
+        insert_col_at_selection: bool,
+        mv_role_idx: usize,
+    },
+    UserManual {
+        section: usize,
+    },
+}
+
+/// Target state for `Change › Decimal Format…`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DecimalFormatModalState {
+    DataTable {
+        sheet_id: SheetId,
+        is_xy: bool,
+        column_labels: Vec<String>,
+        selected_target: usize,
+        automatic: bool,
+        decimals: u8,
+    },
+    ResultSheet {
+        sheet_id: SheetId,
+        supports_sig_digits: bool,
+        is_nonlinear: bool,
+        automatic_sig: bool,
+        sig_digits: u8,
+        p_value_format: PValueFormat,
+    },
+}
+
+const fn bound_u8(value: u8, lo: u8, hi: u8) -> u8 {
+    if value < lo {
+        lo
+    } else if value > hi {
+        hi
+    } else {
+        value
+    }
+}
+
+const fn bound_usize(value: usize, lo: usize, hi: usize) -> usize {
+    if value < lo {
+        lo
+    } else if value > hi {
+        hi
+    } else {
+        value
+    }
+}
+
+const ALL_SECTIONS: [SheetSection; 5] = [SheetSection::Data, SheetSection::Info, SheetSection::Analyses, SheetSection::Graphs, SheetSection::Layouts];
+
+fn section_api_name(section: SheetSection) -> &'static str {
+    match section {
+        SheetSection::Data => "data",
+        SheetSection::Info => "info",
+        SheetSection::Analyses => "analyses",
+        SheetSection::Graphs => "graphs",
+        SheetSection::Layouts => "layouts",
+    }
+}
+
+fn section_display_name(section: SheetSection) -> &'static str {
+    match section {
+        SheetSection::Data => "Data Tables",
+        SheetSection::Info => "Info Sheets",
+        SheetSection::Analyses => "Results",
+        SheetSection::Graphs => "Graphs",
+        SheetSection::Layouts => "Layouts",
+    }
+}
+
+fn section_items_for_doc(doc: &ProjectDocument, section: SheetSection) -> Vec<(SheetId, String)> {
+    match section {
+        SheetSection::Data => doc.data_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
+        SheetSection::Info => doc.info_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
+        SheetSection::Analyses => doc.result_sheets.iter().map(|s| (s.id.clone(), s.title().to_owned())).collect(),
+        SheetSection::Graphs => doc.graph_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
+        SheetSection::Layouts => doc.layout_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
+    }
+}
+
+fn record_singleline_input(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, buf: &mut String, width: f32) {
+    let resp = ui.add(crate::egui_shell::ui_kit::singleline_text_edit(buf).desired_width(width));
+    FormCtx::modal(ui, tokens, meta).record_input(&resp, widget_id, label, buf, true);
+}
+
+/// Build the initial [`ShellActionModal::ReorderSheets`] state from the document.
+#[must_use]
+pub fn build_reorder_sheets_modal(doc: &ProjectDocument) -> ShellActionModal {
+    let active_sec = doc.active_sheet_id.as_ref().and_then(|id| doc.sheet_section(id)).unwrap_or(SheetSection::Data);
+    let mut section = active_sec;
+    let mut items = section_items_for_doc(doc, section);
+    if items.len() < 2 {
+        for cand in ALL_SECTIONS {
+            let cand_items = section_items_for_doc(doc, cand);
+            if cand_items.len() >= 2 {
+                section = cand;
+                items = cand_items;
+                break;
+            }
+        }
+    }
+    let selected_idx = doc.active_sheet_id.as_ref().and_then(|active| items.iter().position(|(id, _)| id == active)).unwrap_or(0);
+    ShellActionModal::ReorderSheets { section, items, selected_idx }
+}
+
+/// Build [`ShellActionModal::RenameSheet`] for `sheet_id`.
+#[must_use]
+pub fn build_rename_sheet_modal(doc: &ProjectDocument, sheet_id: &SheetId) -> Option<ShellActionModal> {
+    let original_title = super::super::doc_sheet_title(doc, sheet_id)?.to_owned();
+    Some(ShellActionModal::RenameSheet { sheet_id: sheet_id.clone(), title: original_title.clone(), original_title })
+}
+
+/// Build [`ShellActionModal::DecimalFormat`] for an active Data or Result sheet.
+#[must_use]
+pub fn build_decimal_format_modal(doc: &ProjectDocument, sheet_id: &SheetId, preferred_col: Option<usize>) -> Option<ShellActionModal> {
+    if let Some(ds) = doc.data_sheet(sheet_id) {
+        let (is_xy, column_labels, current_dec) = match &ds.archetype {
+            TableArchetype::Xy(t) => (
+                true,
+                t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
+                preferred_col.and_then(|c| t.data_sets.get(c)).and_then(|c| c.display_decimals).or(t.x_display_decimals),
+            ),
+            TableArchetype::Column(t) => (
+                false,
+                t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
+                preferred_col.and_then(|c| t.data_sets.get(c)).and_then(|c| c.display_decimals),
+            ),
+            TableArchetype::Grouped(t) => (
+                false,
+                t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
+                preferred_col.and_then(|c| t.data_sets.get(c)).and_then(|c| c.display_decimals),
+            ),
+            TableArchetype::Contingency(t) => (
+                false,
+                t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
+                preferred_col.and_then(|c| t.data_sets.get(c)).and_then(|c| c.display_decimals),
+            ),
+            TableArchetype::PartsOfWhole(t) => (
+                false,
+                t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
+                preferred_col.and_then(|c| t.data_sets.get(c)).and_then(|c| c.display_decimals),
+            ),
+            TableArchetype::Survival(t) => (
+                false,
+                t.cohorts.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
+                preferred_col.and_then(|c| t.cohorts.get(c)).and_then(|c| c.display_decimals),
+            ),
+            TableArchetype::MultipleVariables(t) => (
+                false,
+                t.variables.iter().map(|v| v.title.clone()).collect::<Vec<_>>(),
+                preferred_col.and_then(|c| t.variables.get(c)).and_then(|v| v.display_decimals),
+            ),
+            TableArchetype::Nested(_) => return None,
+        };
+        let selected_target = match preferred_col {
+            Some(c) if c < column_labels.len() => usize::from(is_xy) + 1 + c,
+            _ => 0,
+        };
+        return Some(ShellActionModal::DecimalFormat(DecimalFormatModalState::DataTable {
+            sheet_id: sheet_id.clone(),
+            is_xy,
+            column_labels,
+            selected_target,
+            automatic: current_dec.is_none(),
+            decimals: current_dec.unwrap_or(3),
+        }));
+    }
+
+    if let Some(rs) = doc.result_sheet(sheet_id) {
+        let is_nonlinear = matches!(rs.analysis.kind, AnalysisKind::NonlinearRegression(_));
+        let is_descriptive = matches!(rs.analysis.kind, AnalysisKind::DescriptiveStats(_));
+        let current_sig = rs.analysis.kind.output_significant_digits();
+        return Some(ShellActionModal::DecimalFormat(DecimalFormatModalState::ResultSheet {
+            sheet_id: sheet_id.clone(),
+            supports_sig_digits: is_nonlinear || is_descriptive,
+            is_nonlinear,
+            automatic_sig: current_sig.is_none(),
+            sig_digits: bound_u8(current_sig.unwrap_or(4), 1, 15),
+            p_value_format: rs.analysis.p_value_format,
+        }));
+    }
+    None
+}
+
+fn distinct_mv_levels(doc: &ProjectDocument, sheet_id: &SheetId, col: usize) -> Vec<(String, String)> {
+    let Some(ds) = doc.data_sheet(sheet_id) else {
+        return Vec::new();
+    };
+    let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+        return Vec::new();
+    };
+    let Some(var) = mv.variables.get(col) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    for cell in &var.cells {
+        if cell.excluded || cell.is_empty() {
+            continue;
+        }
+        let s = match &cell.value {
+            curvebook_doc::CellValue::Empty => String::new(),
+            curvebook_doc::CellValue::Number(v) => format!("{v}"),
+            curvebook_doc::CellValue::Text(t) => t.clone(),
+        };
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            seen.insert(trimmed.to_owned());
+        }
+    }
+    seen.into_iter().map(|lvl| (lvl.clone(), lvl)).collect()
+}
+
+/// Build [`ShellActionModal::RecodeLevels`] for a MultipleVariables sheet.
+#[must_use]
+pub fn build_recode_levels_modal(doc: &ProjectDocument, sheet_id: &SheetId, preferred_col: Option<usize>) -> Option<ShellActionModal> {
+    let ds = doc.data_sheet(sheet_id)?;
+    let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+        return None;
+    };
+    let columns: Vec<(usize, String)> =
+        mv.variables.iter().enumerate().filter(|(_, v)| !matches!(v.role, VariableRole::Calculated)).map(|(i, v)| (i, v.title.clone())).collect();
+    if columns.is_empty() {
+        return None;
+    }
+    let selected_col_pos = preferred_col
+        .and_then(|c| columns.iter().position(|(idx, _)| *idx == c))
+        .or_else(|| columns.iter().position(|(idx, _)| mv.variables.get(*idx).is_some_and(|v| v.role == VariableRole::Categorical)))
+        .unwrap_or(0);
+    let col_idx = columns.get(selected_col_pos).map_or(0, |(idx, _)| *idx);
+    let mappings = distinct_mv_levels(doc, sheet_id, col_idx);
+    Some(ShellActionModal::RecodeLevels { sheet_id: sheet_id.clone(), columns, selected_col_pos, mappings })
+}
+
+/// Build [`ShellActionModal::InsertColumnOrRows`] for `sheet_id`.
+#[must_use]
+pub fn build_insert_col_or_rows_modal(
+    doc: &ProjectDocument,
+    sheet_id: &SheetId,
+    default_column: bool,
+    at_row: Option<usize>,
+    at_col: Option<usize>,
+) -> Option<ShellActionModal> {
+    let ds = doc.data_sheet(sheet_id)?;
+    let is_mv = matches!(ds.archetype, TableArchetype::MultipleVariables(_));
+    let next_label = if is_mv {
+        format!("Variable {}", curvebook_doc::default_column_label(ds.archetype.column_count()))
+    } else {
+        curvebook_doc::default_column_label(ds.archetype.column_count())
+    };
+    Some(ShellActionModal::InsertColumnOrRows {
+        sheet_id: sheet_id.clone(),
+        is_mv,
+        insert_column: default_column,
+        row_count: 1,
+        at_row,
+        insert_rows_at_selection: at_row.is_some(),
+        col_title: next_label,
+        at_col,
+        insert_col_at_selection: false,
+        mv_role_idx: 0,
+    })
+}
+
+pub(crate) fn render_shell_action_modal(
+    ctx: &Context,
+    app: &UiApp,
+    state: &mut AppModalsEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> AppModalFrameReport {
+    let Some(mut dialog) = state.shell_action.take() else {
+        return AppModalFrameReport::default();
+    };
+    let doc = app.document();
+    let locale = normalize_locale(&app.locale);
+    let close_lbl = tr(locale, "btn.close");
+    let cancel_lbl = tr(locale, "btn.cancel");
+    let apply_lbl = tr(locale, "btn.apply");
+
+    let (widget_id, title_owned, preferred_w) = match &dialog {
+        ShellActionModal::ReorderSheets { .. } => ("dialog.sheet.reorder", String::from("Reorder Sheets"), 440.0),
+        ShellActionModal::RenameSheet { .. } => ("dialog.sheet.rename", String::from("Rename Sheet"), 400.0),
+        ShellActionModal::DecimalFormat(_) => ("dialog.table.decimal_format", String::from("Decimal Format"), 420.0),
+        ShellActionModal::RecodeLevels { .. } => ("dialog.table.recode_levels", String::from("Recode Levels"), 480.0),
+        ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
+        ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 640.0),
+    };
+    let title: &str = &title_owned;
+    let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
+
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        intents.push(UiIntent::CloseShellActionModal);
+        return AppModalFrameReport::default();
+    }
+
+    let mut close_now = false;
+    let mut keep_open = true;
+
+    let modal_resp = egui::Modal::new(egui::Id::unique(("egui_shell_app_modal", widget_id))).backdrop_color(tokens.scrim).show(ctx, |ui| {
+        ui.set_min_width(inner_w);
+        ui.set_max_width(inner_w);
+        ui.set_max_height(max_h);
+        ui_kit::apply_platform_scroll_style(ui, tokens);
+
+        ui.horizontal(|ui| {
+            ui.set_width(inner_w);
+            ui.heading(title);
+            if render_modal_close_x_button(ui, &format!("{widget_id}.close"), close_lbl, tokens, meta) {
+                close_now = true;
+            }
+        });
+        ui.add_space(4.0);
+
+        let is_manual = matches!(dialog, ShellActionModal::UserManual { .. });
+        let mut can_commit = true;
+        egui::ScrollArea::vertical()
+            .id_salt((widget_id, "scroll"))
+            .max_height((max_h - 110.0).max(120.0))
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+            .show(ui, |ui| {
+                ui.set_width(body_w);
+                ui.set_max_width(body_w);
+                can_commit = match &mut dialog {
+                    ShellActionModal::ReorderSheets { section, items, selected_idx } => {
+                        render_reorder_body(ui, doc, tokens, meta, section, items, selected_idx)
+                    }
+                    ShellActionModal::RenameSheet { sheet_id, title: edit_title, .. } => render_rename_body(ui, tokens, meta, sheet_id, edit_title),
+                    ShellActionModal::DecimalFormat(df) => render_decimal_format_body(ui, tokens, meta, df),
+                    ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
+                        render_recode_levels_body(ui, doc, tokens, meta, RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings })
+                    }
+                    ShellActionModal::InsertColumnOrRows {
+                        is_mv,
+                        insert_column,
+                        row_count,
+                        at_row,
+                        insert_rows_at_selection,
+                        col_title,
+                        at_col,
+                        insert_col_at_selection,
+                        mv_role_idx,
+                        ..
+                    } => render_insert_body(
+                        ui,
+                        tokens,
+                        meta,
+                        *is_mv,
+                        insert_column,
+                        row_count,
+                        *at_row,
+                        insert_rows_at_selection,
+                        col_title,
+                        *at_col,
+                        insert_col_at_selection,
+                        mv_role_idx,
+                    ),
+                    ShellActionModal::UserManual { section } => {
+                        render_user_manual_body(ui, tokens, meta, section);
+                        false
+                    }
+                };
+            });
+
+        ui.add_space(8.0);
+        let leading: &[&str] = &[];
+        let trailing: &[&str] = if is_manual { &[close_lbl] } else { &[cancel_lbl, apply_lbl] };
+        let mut footer_ctx = (&mut keep_open, &dialog, &mut close_now);
+        render_trailing_modal_footer(
+            ui,
+            meta,
+            body_w,
+            leading,
+            trailing,
+            tokens,
+            &mut footer_ctx,
+            |_, _, _| {},
+            |ui, meta, (keep_ref, dlg_ref, close_ref)| {
+                if is_manual {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn { widget_id: "modal.ok", label: close_lbl, command_id: None, selected: true, enabled: true, disabled_reason: None },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        **close_ref = true;
+                    }
+                    return;
+                }
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn { widget_id: "modal.cancel", label: cancel_lbl, command_id: None, selected: false, enabled: true, disabled_reason: None },
+                    tokens,
+                )
+                .clicked()
+                {
+                    **close_ref = true;
+                }
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: "modal.ok",
+                        label: apply_lbl,
+                        command_id: None,
+                        selected: true,
+                        enabled: can_commit,
+                        disabled_reason: (!can_commit).then_some("Enter valid values before applying"),
+                    },
+                    tokens,
+                )
+                .clicked()
+                {
+                    emit_shell_action_commit(dlg_ref, intents);
+                    **keep_ref = false;
+                }
+            },
+        );
+    });
+
+    if modal_resp.backdrop_response.clicked() || close_now || !keep_open {
+        intents.push(UiIntent::CloseShellActionModal);
+    } else {
+        state.shell_action = Some(dialog);
+    }
+
+    modal_resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, title));
+    let capture = finalize_egui_modal_response(ctx, &modal_resp, ModalCaptureSpec { widget_id, title, z_dialog: ZLayer::ModalDialog }, meta);
+    report_from_capture(capture)
+}
+
+fn render_reorder_body(
+    ui: &mut Ui,
+    doc: &ProjectDocument,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    section: &mut SheetSection,
+    items: &mut Vec<(SheetId, String)>,
+    selected_idx: &mut usize,
+) -> bool {
+    let mut fctx = FormCtx::modal(ui, tokens, meta);
+    fctx.section_title("Section");
+    let sec_items = [
+        RadioItem::new("dialog.sheet.reorder.sec.data", section_display_name(SheetSection::Data), SheetSection::Data),
+        RadioItem::new("dialog.sheet.reorder.sec.info", section_display_name(SheetSection::Info), SheetSection::Info),
+        RadioItem::new("dialog.sheet.reorder.sec.analyses", section_display_name(SheetSection::Analyses), SheetSection::Analyses),
+        RadioItem::new("dialog.sheet.reorder.sec.graphs", section_display_name(SheetSection::Graphs), SheetSection::Graphs),
+        RadioItem::new("dialog.sheet.reorder.sec.layouts", section_display_name(SheetSection::Layouts), SheetSection::Layouts),
+    ];
+    if let Some(picked_sec) = fctx.radio_grid(sec_items, |s| s == section)
+        && picked_sec != *section
+    {
+        *section = picked_sec;
+        *items = section_items_for_doc(doc, picked_sec);
+        *selected_idx = 0;
+    }
+    ui.add_space(6.0);
+
+    if items.is_empty() {
+        ui.label(egui::RichText::new("No sheets in this section.").color(tokens.text_muted));
+        return false;
+    }
+    if *selected_idx >= items.len() {
+        *selected_idx = 0;
+    }
+
+    for (idx, (sid, label)) in items.iter().enumerate() {
+        let selected = idx == *selected_idx;
+        let disp = if label.trim().is_empty() { sid.as_str() } else { label.as_str() };
+        let resp = FormCtx::modal(ui, tokens, meta).modal_button(ui_kit::ModalButtonSpec {
+            widget_id: &format!("dialog.sheet.reorder.row.{idx}"),
+            label: &format!("{}. {}", idx + 1, disp),
+            command_id: None,
+            selected,
+            primary: false,
+            enabled: true,
+            disabled_reason: None,
+            ranked: false,
+        });
+        if resp.clicked() {
+            *selected_idx = idx;
+        }
+    }
+
+    ui.add_space(6.0);
+    let count = items.len();
+    ui.horizontal(|ui| {
+        let can_up = *selected_idx > 0 && count > 1;
+        let can_down = *selected_idx + 1 < count;
+        if app_button(
+            ui,
+            meta,
+            AppBtn {
+                widget_id: "dialog.sheet.reorder.up",
+                label: "Move Up",
+                command_id: None,
+                selected: false,
+                enabled: can_up,
+                disabled_reason: None,
+            },
+            tokens,
+        )
+        .clicked()
+            && can_up
+        {
+            items.swap(*selected_idx, *selected_idx - 1);
+            *selected_idx -= 1;
+        }
+        if app_button(
+            ui,
+            meta,
+            AppBtn {
+                widget_id: "dialog.sheet.reorder.down",
+                label: "Move Down",
+                command_id: None,
+                selected: false,
+                enabled: can_down,
+                disabled_reason: None,
+            },
+            tokens,
+        )
+        .clicked()
+            && can_down
+        {
+            items.swap(*selected_idx, *selected_idx + 1);
+            *selected_idx += 1;
+        }
+    });
+    items.len() >= 2
+}
+
+fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sheet_id: &SheetId, title: &mut String) -> bool {
+    ui.label(egui::RichText::new(format!("Sheet ID: {}", sheet_id.as_str())).small().color(tokens.text_muted));
+    ui.add_space(4.0);
+    ui.label("Sheet name:");
+    record_singleline_input(ui, tokens, meta, "dialog.sheet.rename.input", "Sheet name", title, 280.0);
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        ui.label(egui::RichText::new("Name cannot be empty.").small().color(tokens.error));
+        false
+    } else if trimmed.len() > curvebook_doc::MAX_TITLE_BYTES {
+        ui.label(egui::RichText::new(format!("Name must be <= {} bytes.", curvebook_doc::MAX_TITLE_BYTES)).small().color(tokens.error));
+        false
+    } else {
+        true
+    }
+}
+
+fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, state: &mut DecimalFormatModalState) -> bool {
+    match state {
+        DecimalFormatModalState::DataTable { is_xy, column_labels, selected_target, automatic, decimals, .. } => {
+            let mut choices: Vec<String> = vec![String::from("All Columns")];
+            if *is_xy {
+                choices.push(String::from("X Column"));
+            }
+            for (idx, lbl) in column_labels.iter().enumerate() {
+                let text = if lbl.trim().is_empty() { curvebook_doc::default_column_label(idx) } else { lbl.clone() };
+                choices.push(text);
+            }
+            ui.label("Target column:");
+            let cur_lbl = choices.get(*selected_target).map_or("All Columns", String::as_str).to_owned();
+            let _ = crate::egui_shell::widgets::dropdown("dialog.table.decimal_format.col", cur_lbl).show_ui(ui, |ui| {
+                for (i, ch) in choices.iter().enumerate() {
+                    let _ = ui.selectable_value(selected_target, i, ch);
+                }
+            });
+            ui.add_space(6.0);
+            let mut fctx = FormCtx::modal(ui, tokens, meta);
+            let mode_items = [
+                RadioItem::new("dialog.table.decimal_format.auto", "Automatic", true),
+                RadioItem::new("dialog.table.decimal_format.fixed", "Fixed Decimal Places", false),
+            ];
+            if let Some(next_auto) = fctx.radio_grid(mode_items, |v| v == automatic) {
+                *automatic = next_auto;
+            }
+            if !*automatic {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Decimals (0-15):");
+                    let mut val = u32::from(*decimals);
+                    ui.add(egui::DragValue::new(&mut val).range(0..=15));
+                    *decimals = u8::try_from(val).unwrap_or(3).min(15);
+                });
+            }
+            true
+        }
+        DecimalFormatModalState::ResultSheet { supports_sig_digits, automatic_sig, sig_digits, p_value_format, .. } => {
+            if *supports_sig_digits {
+                let mut fctx = FormCtx::modal(ui, tokens, meta);
+                fctx.section_title("Significant Digits");
+                let mode_items = [
+                    RadioItem::new("dialog.table.decimal_format.sig_auto", "Automatic", true),
+                    RadioItem::new("dialog.table.decimal_format.sig_fixed", "Custom", false),
+                ];
+                if let Some(next_auto) = fctx.radio_grid(mode_items, |v| v == automatic_sig) {
+                    *automatic_sig = next_auto;
+                }
+                if !*automatic_sig {
+                    ui.horizontal(|ui| {
+                        ui.label("Digits (1-15):");
+                        let mut val = u32::from(*sig_digits);
+                        ui.add(egui::DragValue::new(&mut val).range(1..=15));
+                        *sig_digits = bound_u8(u8::try_from(val).unwrap_or(4), 1, 15);
+                    });
+                }
+                ui.add_space(6.0);
+            }
+            let mut fctx = FormCtx::modal(ui, tokens, meta);
+            fctx.section_title("P-Value Format");
+            let mut picked = match p_value_format {
+                PValueFormat::Apa => PValueFormat::Apa,
+                PValueFormat::Nejm => PValueFormat::Nejm,
+                _ => PValueFormat::FourDecimal,
+            };
+            let p_items = [
+                RadioItem::new("dialog.table.decimal_format.p_4dec", "Four Decimal (0.0012)", PValueFormat::FourDecimal),
+                RadioItem::new("dialog.table.decimal_format.p_apa", "APA (.001)", PValueFormat::Apa),
+                RadioItem::new("dialog.table.decimal_format.p_nejm", "NEJM (0.001)", PValueFormat::Nejm),
+            ];
+            if let Some(next_p) = fctx.radio_grid(p_items, |v| *v == picked) {
+                picked = next_p;
+            }
+            *p_value_format = picked;
+            true
+        }
+    }
+}
+
+struct RecodeLevelsView<'a> {
+    sheet_id: &'a SheetId,
+    columns: &'a [(usize, String)],
+    selected_col_pos: &'a mut usize,
+    mappings: &'a mut Vec<(String, String)>,
+}
+
+fn render_recode_levels_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens, meta: &mut FrameInspectMeta, view: RecodeLevelsView<'_>) -> bool {
+    let RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings } = view;
+    if columns.is_empty() {
+        ui.label("No editable variables found.");
+        return false;
+    }
+    let prev_pos = *selected_col_pos;
+    ui.label("Variable column:");
+    let cur_lbl = columns.get(*selected_col_pos).map_or("", |(_, l)| l.as_str()).to_owned();
+    let _ = crate::egui_shell::widgets::dropdown("dialog.table.recode_levels.col", cur_lbl).show_ui(ui, |ui| {
+        for (i, (_, lbl)) in columns.iter().enumerate() {
+            let _ = ui.selectable_value(selected_col_pos, i, lbl);
+        }
+    });
+    if *selected_col_pos != prev_pos
+        && let Some((col_idx, _)) = columns.get(*selected_col_pos)
+    {
+        *mappings = distinct_mv_levels(doc, sheet_id, *col_idx);
+    }
+
+    ui.add_space(6.0);
+    if mappings.is_empty() {
+        ui.label(egui::RichText::new("Selected column has no non-empty values to recode.").color(tokens.text_muted));
+        return false;
+    }
+    let mut has_change = false;
+    for (idx, (from, to)) in mappings.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{from} ->")).strong());
+            record_singleline_input(ui, tokens, meta, &format!("dialog.table.recode_levels.to.{idx}"), "New label", to, 180.0);
+        });
+        if to.trim() != from.trim() && !to.trim().is_empty() {
+            has_change = true;
+        }
+    }
+    has_change
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_insert_body(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    is_mv: bool,
+    insert_column: &mut bool,
+    row_count: &mut usize,
+    at_row: Option<usize>,
+    insert_rows_at_selection: &mut bool,
+    col_title: &mut String,
+    at_col: Option<usize>,
+    insert_col_at_selection: &mut bool,
+    mv_role_idx: &mut usize,
+) -> bool {
+    let mut fctx = FormCtx::modal(ui, tokens, meta);
+    fctx.section_title("Insert Type");
+    let kind_items = [
+        RadioItem::new("dialog.table.insert.mode.rows", "Insert Rows", false),
+        RadioItem::new("dialog.table.insert.mode.column", "Insert Column", true),
+    ];
+    if let Some(next_col_mode) = fctx.radio_grid(kind_items, |v| v == insert_column) {
+        *insert_column = next_col_mode;
+    }
+    ui.add_space(6.0);
+
+    if !*insert_column {
+        ui.horizontal(|ui| {
+            ui.label("Number of blank rows:");
+            let mut val = u32::try_from(*row_count).unwrap_or(1).max(1);
+            ui.add(egui::DragValue::new(&mut val).range(1..=500));
+            *row_count = bound_usize(val as usize, 1, 500);
+        });
+        if let Some(sel_r) = at_row {
+            let label = format!("Insert above selected row {}", sel_r + 1);
+            if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+                "dialog.table.insert.at_row",
+                &label,
+                *insert_rows_at_selection,
+                &ControlEnablement::enabled(),
+            ) {
+                *insert_rows_at_selection = !*insert_rows_at_selection;
+            }
+        }
+        true
+    } else {
+        ui.label("Column title (optional):");
+        record_singleline_input(ui, tokens, meta, "dialog.table.insert.col_title", "Column title", col_title, 260.0);
+        if let Some(sel_c) = at_col {
+            let label = format!("Insert before selected column {}", sel_c + 1);
+            if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+                "dialog.table.insert.at_col",
+                &label,
+                *insert_col_at_selection,
+                &ControlEnablement::enabled(),
+            ) {
+                *insert_col_at_selection = !*insert_col_at_selection;
+            }
+        }
+        if is_mv {
+            ui.add_space(4.0);
+            let mut fctx = FormCtx::modal(ui, tokens, meta);
+            fctx.section_title("Variable Role");
+            let role_items = [
+                RadioItem::new("dialog.table.insert.role.auto", "Auto / Continuous", 0usize),
+                RadioItem::new("dialog.table.insert.role.cat", "Categorical", 1usize),
+                RadioItem::new("dialog.table.insert.role.lbl", "Label", 2usize),
+            ];
+            if let Some(next_role) = fctx.radio_grid(role_items, |v| v == mv_role_idx) {
+                *mv_role_idx = next_role;
+            }
+        }
+        col_title.trim().len() <= curvebook_doc::MAX_TITLE_BYTES
+    }
+}
+
+fn render_user_manual_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, section: &mut usize) {
+    const SECTIONS: [(&str, &str); 5] = [
+        (
+            "1. Tables & Archetypes",
+            "CurveBook supports eight scientific table structures: XY (dose-response & curves), Column (one-way groups), Grouped (two-factor designs), Contingency (counts), Survival (time-to-event), Parts of Whole, Multiple Variables (regression, PCA, clustering), and Nested (hierarchical biological/technical units).\n\nUse Insert > Insert Column or Rows… to expand tables cleanly, Change > Decimal Format… to set display precision, and Info sheets to store linked experiment constants.",
+        ),
+        (
+            "2. Variables & Formulas",
+            "In Multiple Variables tables, assign roles (Continuous, Categorical, Label), recode categorical levels via Change > Recode Levels…, or add live Calculated Variables (`= [Dose] / [Weight]`).\n\nLive Paste Link and row/column exclusions maintain upstream-to-downstream provenance across the project.",
+        ),
+        (
+            "3. Analyses & Curve Fitting",
+            "Use Analyze or the Quick Analysis toolbar presets matched to your active table archetype.\n\nEach Result sheet tracks its source data, parameters, exclusion count, and diagnostics. Click Save as Default for Future Analyses in parameter dialogs to persist statistical method preferences across new analyses. Derived numeric result tables (such as Normalize or Transform) can be extracted or chained into downstream analyses and graphs.",
+        ),
+        (
+            "4. Graphs, Annotations & Text",
+            "Select any data table or graph and click Format Graph or Format Points to customize symbols, lines, error bars, and axes — linked Data/MV tables resolve automatically to their graphs.\n\nUse Insert > Insert Object… > Link Constant to embed live Info/Analysis constants inside titles, text boxes, and layout callouts, and use Compact Letter Display or Pairwise Brackets for post-hoc comparisons. Select any Text Box or Layout Callout to adjust font, size, weight, color, and alignment.",
+        ),
+        (
+            "5. Keyboard Shortcuts & Export",
+            "Press Cmd/Ctrl+K to open the Command Palette for any action or command ID.\n\nExport publication figures cleanly to SVG, PDF, PNG, TIFF, or EMF, and share tabular data or scripts offline without network dependencies or telemetry.",
+        ),
+    ];
+
+    if *section >= SECTIONS.len() {
+        *section = 0;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (idx, (tab_lbl, _)) in SECTIONS.iter().enumerate() {
+            if app_button(
+                ui,
+                meta,
+                AppBtn {
+                    widget_id: &format!("dialog.help.manual.sec.{idx}"),
+                    label: tab_lbl,
+                    command_id: None,
+                    selected: *section == idx,
+                    enabled: true,
+                    disabled_reason: None,
+                },
+                tokens,
+            )
+            .clicked()
+            {
+                *section = idx;
+            }
+        }
+    });
+    ui.add_space(8.0);
+    let (heading, body) = SECTIONS[*section];
+    ui.label(egui::RichText::new(heading).strong().size(tokens.metrics.font_ui_section_pt));
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(body).color(tokens.text_primary));
+}
+
+fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIntents) {
+    match dialog {
+        ShellActionModal::ReorderSheets { section, items, .. } => {
+            let order: Vec<&str> = items.iter().map(|(id, _)| id.as_str()).collect();
+            intents.push_engine("sheet.reorder", json!({ "section": section_api_name(*section), "order": order }));
+        }
+        ShellActionModal::RenameSheet { sheet_id, title, .. } => {
+            let trimmed = title.trim();
+            if !trimmed.is_empty() {
+                intents.push_engine("sheet.rename", json!({ "sheet_id": sheet_id.as_str(), "title": trimmed }));
+            }
+        }
+        ShellActionModal::DecimalFormat(DecimalFormatModalState::DataTable { sheet_id, is_xy, selected_target, automatic, decimals, .. }) => {
+            let dec_val = (!*automatic).then_some(*decimals);
+            let mut payload = json!({
+                "sheet_id": sheet_id.as_str(),
+                "decimals": dec_val,
+            });
+            if let Some(obj) = payload.as_object_mut() {
+                if *is_xy && *selected_target == 1 {
+                    obj.insert(String::from("x_column"), json!(true));
+                } else if *selected_target > usize::from(*is_xy) {
+                    let col_idx = selected_target.saturating_sub(1 + usize::from(*is_xy));
+                    obj.insert(String::from("col"), json!(col_idx));
+                    if *is_xy {
+                        obj.insert(String::from("x_column"), json!(false));
+                    }
+                }
+            }
+            intents.push_engine("table.setDisplayDecimals", payload);
+        }
+        ShellActionModal::DecimalFormat(DecimalFormatModalState::ResultSheet {
+            sheet_id,
+            supports_sig_digits,
+            is_nonlinear,
+            automatic_sig,
+            sig_digits,
+            p_value_format,
+        }) => {
+            let mut payload = json!({
+                "sheet_id": sheet_id.as_str(),
+                "p_value_format": p_value_format,
+            });
+            if *supports_sig_digits && let Some(obj) = payload.as_object_mut() {
+                let sig_val = if *automatic_sig { Value::Null } else { json!(*sig_digits) };
+                let key = if *is_nonlinear { "output_significant_digits" } else { "significant_digits" };
+                let mut inner = Map::new();
+                inner.insert(String::from(key), sig_val);
+                obj.insert(String::from("params"), Value::Object(inner));
+            }
+            intents.push_engine("analysis.updateParams", payload);
+        }
+        ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
+            if let Some((col_idx, _)) = columns.get(*selected_col_pos) {
+                let mut map = Map::new();
+                for (from, to) in mappings {
+                    let next = to.trim();
+                    if !next.is_empty() && next != from.trim() {
+                        map.insert(from.clone(), Value::String(next.to_owned()));
+                    }
+                }
+                if !map.is_empty() {
+                    intents.push_engine("table.recodeLevels", json!({ "sheet_id": sheet_id.as_str(), "col": *col_idx, "mappings": map }));
+                }
+            }
+        }
+        ShellActionModal::InsertColumnOrRows {
+            sheet_id,
+            is_mv,
+            insert_column,
+            row_count,
+            at_row,
+            insert_rows_at_selection,
+            col_title,
+            at_col,
+            insert_col_at_selection,
+            mv_role_idx,
+        } => {
+            if !*insert_column {
+                let mut payload = json!({ "sheet_id": sheet_id.as_str(), "count": (*row_count).max(1) });
+                if *insert_rows_at_selection
+                    && let Some(r) = at_row
+                    && let Some(obj) = payload.as_object_mut()
+                {
+                    obj.insert(String::from("at_row"), json!(*r));
+                }
+                intents.push_engine("table.insertRows", payload);
+            } else {
+                let mut payload = json!({ "sheet_id": sheet_id.as_str() });
+                if let Some(obj) = payload.as_object_mut() {
+                    let trimmed = col_title.trim();
+                    if !trimmed.is_empty() {
+                        obj.insert(String::from("title"), json!(trimmed));
+                    }
+                    if *insert_col_at_selection && let Some(c) = at_col {
+                        obj.insert(String::from("at_col"), json!(*c));
+                    }
+                    if *is_mv && *mv_role_idx > 0 {
+                        let role = if *mv_role_idx == 1 { "categorical" } else { "label" };
+                        obj.insert(String::from("role"), json!(role));
+                    }
+                }
+                intents.push_engine("table.insertColumn", payload);
+            }
+        }
+        ShellActionModal::UserManual { .. } => {}
+    }
+}

@@ -393,10 +393,16 @@ fn preferences_preserve_forward_fields_and_refuse_newer_version_overwrite() -> R
         ..curvebook_doc::DescriptiveSpec::default()
     };
     app.set_saved_descriptive_default(Some(desc_default.clone()));
+    app.compact_toolbar = true;
     super::save_shortcut_preferences(&app, &paths)?;
     let mut reloaded_desc = UiApp::new();
     super::load_shortcut_preferences(&mut reloaded_desc, &paths)?;
     assert_eq!(reloaded_desc.saved_descriptive_default(), Some(&desc_default));
+    assert!(reloaded_desc.compact_toolbar, "compact_toolbar must hydrate from preferences.json");
+    app.compact_toolbar = false;
+    super::save_shortcut_preferences(&app, &paths)?;
+    super::load_shortcut_preferences(&mut reloaded_desc, &paths)?;
+    assert!(!reloaded_desc.compact_toolbar, "clearing compact_toolbar must hydrate false on reload");
 
     std::fs::write(&paths.preferences_file, r#"{"locale":"ar","theme":"dark","scale":1.35}"#)?;
     let mut scale_app = UiApp::new();

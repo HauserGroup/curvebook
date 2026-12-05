@@ -3023,11 +3023,23 @@ fn paint_canvas_grid_overlay(
     }
 }
 
-fn graph_annotation_embedded_bounds(ann: &GraphAnnotation) -> Option<(DocRectPt, bool, f64, bool)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmbeddedAnnKind {
+    ResultTable,
+    Image,
+    TextBox,
+}
+
+fn graph_annotation_embedded_bounds(ann: &GraphAnnotation) -> Option<(DocRectPt, EmbeddedAnnKind, f64, bool)> {
     match ann {
-        GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } => Some((*bounds_pt, false, 0.0, false)),
+        GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } => Some((*bounds_pt, EmbeddedAnnKind::ResultTable, 0.0, false)),
         GraphAnnotation::EmbeddedImage { bounds_pt, rotation_deg, lock_aspect_ratio, .. } => {
-            Some((*bounds_pt, true, *rotation_deg, *lock_aspect_ratio))
+            Some((*bounds_pt, EmbeddedAnnKind::Image, *rotation_deg, *lock_aspect_ratio))
+        }
+        GraphAnnotation::TextBox { bounds_pt, .. } => {
+            let rect =
+                if bounds_pt.width > 0.0 && bounds_pt.height > 0.0 { *bounds_pt } else { DocRectPt::new(bounds_pt.x, bounds_pt.y, 120.0, 24.0) };
+            Some((rect, EmbeddedAnnKind::TextBox, 0.0, false))
         }
         _ => None,
     }
@@ -3049,8 +3061,8 @@ fn render_graph_embedded_objects(
 
     let selected_img = state.selected_graph_annotation.and_then(|sel_idx| {
         let ann = gs.spec.annotations.get(sel_idx)?;
-        let (bounds, is_img, rot, lock) = graph_annotation_embedded_bounds(ann)?;
-        is_img.then_some((sel_idx, bounds, rot, lock))
+        let (bounds, kind, rot, lock) = graph_annotation_embedded_bounds(ann)?;
+        (kind == EmbeddedAnnKind::Image).then_some((sel_idx, bounds, rot, lock))
     });
     let ptr_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
     let resize_or_rot_active = state.image_gesture.as_ref().is_some_and(|g| !g.is_layout && g.kind != ImageGestureKind::Move);
@@ -3064,9 +3076,10 @@ fn render_graph_embedded_objects(
     let mut claimed_click = false;
     let mut opened_ctx_menu = false;
     for (ann_idx, ann) in gs.spec.annotations.iter().enumerate() {
-        let Some((init_bounds, is_image, _, _)) = graph_annotation_embedded_bounds(ann) else {
+        let Some((init_bounds, kind, _, _)) = graph_annotation_embedded_bounds(ann) else {
             continue;
         };
+        let is_image = kind == EmbeddedAnnKind::Image;
         let bounds = active_gesture_bounds(state, &gs.id, false, ann_idx, init_bounds);
         let r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, bounds);
         let r_vis = r.intersect(ov.mat_rect).intersect(ui.clip_rect()).intersect(meta.viewport_rect);
@@ -3083,7 +3096,11 @@ fn render_graph_embedded_objects(
         }
 
         let wid = format!("canvas.graph_ann.{ann_idx}");
-        let lbl = if is_image { "Embedded Image" } else { "Embedded Result Table" };
+        let lbl = match kind {
+            EmbeddedAnnKind::Image => "Embedded Image",
+            EmbeddedAnnKind::ResultTable => "Embedded Result Table",
+            EmbeddedAnnKind::TextBox => "Text Box",
+        };
         meta.record_response(
             ui,
             &resp,
@@ -3095,7 +3112,7 @@ fn render_graph_embedded_objects(
                 value: Some(json!({ "selected": selected, "x": bounds.x, "y": bounds.y })),
                 enabled: ov.enabled,
                 disabled_reason: (!ov.enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::FloatingOverlay,
+                z_layer: if kind == EmbeddedAnnKind::TextBox { ZLayer::Workspace } else { ZLayer::FloatingOverlay },
                 ellipsized: false,
                 full_label: None,
             },
@@ -3111,8 +3128,10 @@ fn render_graph_embedded_objects(
         if resp.double_clicked() || resp.triple_clicked() {
             state.selected_graph_annotation = Some(ann_idx);
             claimed_click = true;
-            let cmd = if is_image { "ui.image.format.open" } else { "ui.embeddedTable.format.open" };
-            intents.push_ui(cmd, json!({ "sheet_id": gs.id.as_str(), "annotation_index": ann_idx }));
+            if kind != EmbeddedAnnKind::TextBox {
+                let cmd = if is_image { "ui.image.format.open" } else { "ui.embeddedTable.format.open" };
+                intents.push_ui(cmd, json!({ "sheet_id": gs.id.as_str(), "annotation_index": ann_idx }));
+            }
         }
         if resp.secondary_clicked() {
             let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r_vis.center());
@@ -3159,7 +3178,7 @@ fn render_graph_embedded_objects(
                 .as_ref()
                 .is_some_and(|g| !g.is_layout && g.sheet_id == gs.id && g.target_index == ann_idx && g.kind == ImageGestureKind::Move);
         if finish_move && let Some(g) = state.image_gesture.take() {
-            commit_graph_embedded_move(gs, ann_idx, is_image, g.current_bounds_pt, intents);
+            commit_graph_embedded_move(gs, ann_idx, kind, g.current_bounds_pt, intents);
         }
     }
 
@@ -3177,8 +3196,8 @@ fn render_graph_embedded_objects(
     (claimed_click, opened_ctx_menu)
 }
 
-fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, is_image: bool, bounds: DocRectPt, intents: &mut PendingUiIntents) {
-    if is_image {
+fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnnKind, bounds: DocRectPt, intents: &mut PendingUiIntents) {
+    if kind == EmbeddedAnnKind::Image {
         intents.push_engine(
             "graph.updateImage",
             json!({
@@ -3190,7 +3209,7 @@ fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, is_image: bool, b
         return;
     }
     let mut updated = gs.spec.annotations.clone();
-    if let Some(GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }) = updated.get_mut(ann_idx) {
+    if let Some(GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } | GraphAnnotation::TextBox { bounds_pt, .. }) = updated.get_mut(ann_idx) {
         *bounds_pt = bounds;
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
     }

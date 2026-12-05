@@ -5,7 +5,7 @@ use std::fmt::Write as FmtWrite;
 
 use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
-use curvebook_text::{measure_text_pt, parse_markup};
+use curvebook_text::{TextBoxAlign, measure_text_pt, parse_markup, parse_text_box_directives};
 
 use super::ticks::{resolve_paired_info_id, resolve_template_hooks_with_info};
 use crate::markers::ellipse_path;
@@ -724,20 +724,26 @@ fn render_textbox_annotation(rect: RectPt, markdown: &str, bordered: bool, doc: 
         });
     }
     let expanded = resolve_template_hooks_with_info(markdown, doc, info_id);
-    let font_size = 8.5_f64;
+    let (align, explicit_size, body) = parse_text_box_directives(&expanded);
+    let font_size = explicit_size.unwrap_or(8.5_f64);
     let line_h = font_size * 1.3;
+    let (anchor_x, anchor) = match align {
+        TextBoxAlign::Left => (rect.x + 4.0, TextAnchor::Start),
+        TextBoxAlign::Center => (rect.x + rect.width * 0.5, TextAnchor::Middle),
+        TextBoxAlign::Right => (rect.x + (rect.width - 4.0).max(0.0), TextAnchor::End),
+    };
     if has_box {
         scene.primitives.push(ScenePrimitive::PushClip { rect });
     }
-    for (idx, line) in expanded.lines().enumerate() {
+    for (idx, line) in body.lines().enumerate() {
         let y_pt = rect.y + 4.0 + font_size + (idx as f64) * line_h;
         if has_box && y_pt > rect.bottom() + line_h {
             break;
         }
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: parse_markup(line),
-            anchor_pt: PointPt::new(rect.x + 4.0, y_pt),
-            anchor: TextAnchor::Start,
+            anchor_pt: PointPt::new(anchor_x, y_pt),
+            anchor,
             font_size_pt: font_size,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,

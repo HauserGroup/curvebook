@@ -372,53 +372,68 @@ fn render_mv_function_reference(
     let fn_inner_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
     let chip_max_w = fn_inner_max_w.min(132.0);
     ui.add_space(tokens.metrics.space_xs);
-    ui.scope(|ui| {
-        crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
-        egui::ScrollArea::vertical().id_salt("egui_shell.mv_fn_ref.scroll").max_height(fn_scroll_h).auto_shrink([false, true]).show(ui, |ui| {
-            ui.set_max_width(fn_inner_max_w);
-            let mut matched_any = false;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
-                for (idx, func) in STUDIO_FORMULA_FUNCS.iter().enumerate() {
-                    if !filter_lower.is_empty()
-                        && !func.name.to_ascii_lowercase().contains(&filter_lower)
-                        && !func.signature.to_ascii_lowercase().contains(&filter_lower)
-                        && !func.summary.to_ascii_lowercase().contains(&filter_lower)
-                    {
-                        continue;
+    let fn_scroll_top = ui.cursor().top();
+    let avail_vis_h = (vis_clip.bottom() - fn_scroll_top).max(0.0);
+    let fully_above_clip = fn_scroll_top + fn_scroll_h <= vis_clip.top();
+    let too_clipped_for_scrollbar = avail_vis_h < 68.0_f32.min(fn_scroll_h);
+    if fully_above_clip || too_clipped_for_scrollbar {
+        // Reserve full layout height inside the outer inspector ScrollArea without spawning an
+        // offscreen/straddling nested ScrollBar whose handle would bleed across `vis_clip` (`1440x600`).
+        ui.allocate_space(Vec2::new(fn_inner_max_w + SCROLL_BAR_RESERVE_PT, fn_scroll_h));
+    } else {
+        let clamped_h = fn_scroll_h.min(avail_vis_h);
+        let resp = ui.scope(|ui| {
+            crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
+            egui::ScrollArea::vertical().id_salt("egui_shell.mv_fn_ref.scroll").max_height(clamped_h).auto_shrink([false, true]).show(ui, |ui| {
+                ui.set_max_width(fn_inner_max_w);
+                let mut matched_any = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
+                    for (idx, func) in STUDIO_FORMULA_FUNCS.iter().enumerate() {
+                        if !filter_lower.is_empty()
+                            && !func.name.to_ascii_lowercase().contains(&filter_lower)
+                            && !func.signature.to_ascii_lowercase().contains(&filter_lower)
+                            && !func.summary.to_ascii_lowercase().contains(&filter_lower)
+                        {
+                            continue;
+                        }
+                        matched_any = true;
+                        let wid = format!("inspector.mv.fn.{idx}");
+                        let r = studio_chip(
+                            ui,
+                            tokens,
+                            meta,
+                            &StudioChipSpec {
+                                label: func.name,
+                                tooltip: func.summary,
+                                max_w: chip_max_w,
+                                selected: state.mv_selected_fn == func.name,
+                                pick_one: true,
+                                enabled: editable,
+                                border_override: None,
+                                widget_id: &wid,
+                                role: "button",
+                                command_id: None,
+                                disabled_reason: frozen_reason,
+                            },
+                        );
+                        if r {
+                            state.mv_selected_fn = String::from(func.name);
+                            state.mv_formula_draft.push_str(func.insert);
+                            state.mv_draft_dirty = true;
+                        }
                     }
-                    matched_any = true;
-                    let wid = format!("inspector.mv.fn.{idx}");
-                    let r = studio_chip(
-                        ui,
-                        tokens,
-                        meta,
-                        &StudioChipSpec {
-                            label: func.name,
-                            tooltip: func.summary,
-                            max_w: chip_max_w,
-                            selected: state.mv_selected_fn == func.name,
-                            pick_one: true,
-                            enabled: editable,
-                            border_override: None,
-                            widget_id: &wid,
-                            role: "button",
-                            command_id: None,
-                            disabled_reason: frozen_reason,
-                        },
-                    );
-                    if r {
-                        state.mv_selected_fn = String::from(func.name);
-                        state.mv_formula_draft.push_str(func.insert);
-                        state.mv_draft_dirty = true;
-                    }
+                });
+                if !matched_any {
+                    widgets::dim_name(ui, tr(locale, "mv.panel.no_matching_funcs"));
                 }
             });
-            if !matched_any {
-                widgets::dim_name(ui, tr(locale, "mv.panel.no_matching_funcs"));
-            }
         });
-    });
+        let used_h = resp.response.rect.height();
+        if used_h + 0.5 < fn_scroll_h && clamped_h + 0.5 < fn_scroll_h {
+            ui.allocate_space(Vec2::new(1.0, (fn_scroll_h - used_h).max(0.0)));
+        }
+    }
 
     if let Some(spec) = STUDIO_FORMULA_FUNCS.iter().find(|f| f.name == state.mv_selected_fn) {
         egui::Frame::NONE

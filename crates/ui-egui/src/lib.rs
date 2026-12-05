@@ -23,6 +23,7 @@ pub mod menus;
 pub mod modal_predicates;
 pub mod os_integration;
 pub mod power_wizard;
+pub mod preferences;
 pub mod search_engine;
 pub mod text_bridge;
 pub mod theme;
@@ -87,6 +88,7 @@ pub use os_integration::{
     write_os_clipboard_bundle, write_os_pasteboard,
 };
 pub use power_wizard::{PowerWizardStage, PowerWizardState};
+pub use preferences::{extract_compact_toolbar_from_preferences_extra, write_compact_toolbar_to_preferences_extra};
 #[cfg(any(test, feature = "test-support"))]
 pub use text_bridge::DesktopTextMeasurer;
 pub use text_bridge::{FontFamilyKind, MeasuredTextMetrics, ShapedGlyphRun, ShapedTextLine, TextMeasurer, UiTextStyle};
@@ -345,6 +347,123 @@ impl WorkspaceLayoutPreferences {
             trailing_collapsed_rail: norm.trailing_collapsed_rail,
             leading_width_bits: norm.leading_width_pt.map(f32::to_bits),
             trailing_width_bits: norm.trailing_width_pt.map(f32::to_bits),
+        }
+    }
+}
+
+/// Named desktop workspace layout presets exposed under `Window › Workspace Presets` (`R31.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkspacePreset {
+    Default,
+    DataPrep,
+    Modeling,
+    Publication,
+    Compact,
+}
+
+impl WorkspacePreset {
+    /// Ordered list of all shipped workspace presets.
+    pub const ALL: [Self; 5] = [Self::Default, Self::DataPrep, Self::Modeling, Self::Publication, Self::Compact];
+
+    /// Parse a preset slug (`default`, `data_prep`, `modeling`, `publication`, `compact`).
+    #[must_use]
+    pub fn from_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+            "default" => Some(Self::Default),
+            "data_prep" | "dataprep" => Some(Self::DataPrep),
+            "modeling" | "modelling" => Some(Self::Modeling),
+            "publication" | "pub" => Some(Self::Publication),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+
+    /// Canonical wire/parameter slug for this preset.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::DataPrep => "data_prep",
+            Self::Modeling => "modeling",
+            Self::Publication => "publication",
+            Self::Compact => "compact",
+        }
+    }
+
+    /// Pane visibility, collapsed-rail, and width settings for this preset.
+    #[must_use]
+    pub fn preferences(self) -> WorkspaceLayoutPreferences {
+        match self {
+            Self::Default => WorkspaceLayoutPreferences::default(),
+            Self::DataPrep => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: false,
+                inspector_open: true,
+                leading_collapsed_rail: false,
+                trailing_collapsed_rail: false,
+                leading_width_pt: Some(220.0),
+                trailing_width_pt: None,
+            }
+            .normalized(),
+            Self::Modeling => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: true,
+                inspector_open: true,
+                leading_collapsed_rail: false,
+                trailing_collapsed_rail: false,
+                leading_width_pt: None,
+                trailing_width_pt: Some(300.0),
+            }
+            .normalized(),
+            Self::Publication => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: false,
+                inspector_open: true,
+                leading_collapsed_rail: true,
+                trailing_collapsed_rail: false,
+                leading_width_pt: None,
+                trailing_width_pt: Some(320.0),
+            }
+            .normalized(),
+            Self::Compact => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: false,
+                inspector_open: true,
+                leading_collapsed_rail: true,
+                trailing_collapsed_rail: true,
+                leading_width_pt: None,
+                trailing_width_pt: None,
+            }
+            .normalized(),
+        }
+    }
+
+    /// Default Navigator / Family vertical split fraction for this preset.
+    #[must_use]
+    pub const fn nav_split_fraction(self) -> f32 {
+        match self {
+            Self::DataPrep => 0.65,
+            Self::Modeling => 0.60,
+            Self::Default | Self::Publication | Self::Compact => 0.62,
+        }
+    }
+
+    /// Identify which preset (if any) matches `prefs` exactly.
+    #[must_use]
+    pub fn from_preferences(prefs: WorkspaceLayoutPreferences) -> Option<Self> {
+        let fp = prefs.fingerprint();
+        Self::ALL.into_iter().find(|preset| preset.preferences().fingerprint() == fp)
+    }
+
+    /// Return the next preset in cyclic order (`Default -> DataPrep -> Modeling -> Publication -> Compact -> Default`).
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Default => Self::DataPrep,
+            Self::DataPrep => Self::Modeling,
+            Self::Modeling => Self::Publication,
+            Self::Publication => Self::Compact,
+            Self::Compact => Self::Default,
         }
     }
 }
@@ -756,6 +875,7 @@ pub(crate) struct UiShellSnapshot {
     pub power_wizards_by_sheet: std::collections::BTreeMap<SheetId, PowerWizardState>,
     pub human_path_only: bool,
     pub host_draws_menu_bar: bool,
+    pub compact_toolbar: bool,
     pub egui_views: egui_shell::EguiShellViewState,
     pub clipboard_adapter: ClipboardAdapterSlot,
     pub mutation_seq: MutationCounter,
@@ -897,6 +1017,7 @@ pub struct UiApp {
     pub power_wizards_by_sheet: std::collections::BTreeMap<SheetId, PowerWizardState>,
     pub human_path_only: bool,
     pub host_draws_menu_bar: bool,
+    pub compact_toolbar: bool,
     pub egui_views: egui_shell::EguiShellViewState,
     pub(crate) clipboard_adapter: ClipboardAdapterSlot,
     pub(crate) url_opener: UrlOpenerSlot,
@@ -945,6 +1066,7 @@ impl UiApp {
             power_wizards_by_sheet: std::collections::BTreeMap::new(),
             human_path_only: false,
             host_draws_menu_bar: false,
+            compact_toolbar: false,
             egui_views: egui_shell::EguiShellViewState::default(),
             clipboard_adapter: ClipboardAdapterSlot::default(),
             url_opener: UrlOpenerSlot::default(),
@@ -1034,6 +1156,7 @@ impl UiApp {
             power_wizards_by_sheet: self.power_wizards_by_sheet.clone(),
             human_path_only: self.human_path_only,
             host_draws_menu_bar: self.host_draws_menu_bar,
+            compact_toolbar: self.compact_toolbar,
             egui_views: self.egui_views.clone(),
             clipboard_adapter: self.clipboard_adapter.clone(),
             mutation_seq: self.mutation_seq,
@@ -1085,6 +1208,7 @@ impl UiApp {
         self.power_wizards_by_sheet = snap.power_wizards_by_sheet;
         self.human_path_only = snap.human_path_only;
         self.host_draws_menu_bar = snap.host_draws_menu_bar;
+        self.compact_toolbar = snap.compact_toolbar;
         {
             self.egui_views = snap.egui_views;
             if let Ok(mut guard) = self.headless_egui.inner.lock() {
@@ -1455,6 +1579,7 @@ impl UiApp {
         let shell_modal = self.egui_views.app_modals.unsaved_changes_open
             || self.egui_views.app_modals.preferences_open
             || self.egui_views.app_modals.find_replace_open
+            || self.egui_views.app_modals.shell_action.is_some()
             || self.egui_views.transform_modals.open_kind.is_some()
             || self.egui_views.leading_dock.delete_confirm.is_some()
             || self.egui_views.progress_modal.is_some();
@@ -1597,15 +1722,31 @@ impl UiApp {
         self.reconcile_focus_after_pane_visibility_change();
     }
 
+    /// Apply one of the named [`WorkspacePreset`] configurations to pane visibility, rail state,
+    /// dock widths, and Navigator/Family split ratio (`R31.2`).
+    pub fn apply_workspace_preset(&mut self, preset: WorkspacePreset) {
+        self.apply_workspace_layout_preferences(preset.preferences());
+        self.egui_views.leading_dock.nav_split_fraction = preset.nav_split_fraction();
+        self.egui_views.leading_flyout_open = false;
+        self.egui_views.trailing_flyout_open = false;
+    }
+
+    /// Return the [`WorkspacePreset`] matching the current layout preferences, if any.
+    #[must_use]
+    pub fn active_workspace_preset(&self) -> Option<WorkspacePreset> {
+        WorkspacePreset::from_preferences(self.workspace_layout_preferences())
+    }
+
+    /// Return the next [`WorkspacePreset`] to apply when cycling presets without an explicit argument.
+    #[must_use]
+    pub fn next_workspace_preset(&self) -> WorkspacePreset {
+        self.active_workspace_preset().map_or(WorkspacePreset::Default, WorkspacePreset::next)
+    }
+
     /// Restore the default workspace layout (Navigator shown, Family collapsed, Inspector collapsed to rail,
     /// default pane widths; `R10.41`, `I4.6`).
     pub fn reset_workspace_layout(&mut self) {
-        self.apply_workspace_layout_preferences(WorkspaceLayoutPreferences::default());
-        {
-            self.egui_views.leading_dock.nav_split_fraction = 0.62;
-            self.egui_views.leading_flyout_open = false;
-            self.egui_views.trailing_flyout_open = false;
-        }
+        self.apply_workspace_preset(WorkspacePreset::Default);
     }
 
     pub(crate) fn reconcile_focus_after_pane_visibility_change(&mut self) {
@@ -2254,6 +2395,7 @@ impl UiApp {
         self.grid.import.path_policy = self.session.path_policy().clone();
         self.nav.sync_from_document(self.session.document());
         self.grid.refresh_selection_stats(self.session.document());
+        self.egui_views.sync_kind_mru_with_document(self.session.document());
     }
 
     /// Visible row/column slice when the active sheet is a data table.
@@ -2501,7 +2643,7 @@ mod tests {
 
     #[test]
     fn ui_commands_table_covers_parity_surface() {
-        assert_eq!(UI_COMMANDS.len(), 70);
+        assert_eq!(UI_COMMANDS.len(), 100);
         for required in [
             "ui.project.openExample",
             "ui.import.data.open",
@@ -2549,6 +2691,31 @@ mod tests {
             "app.about",
             "app.cite",
             "app.feedback",
+            "app.manual",
+            "ui.table.clear",
+            "ui.sheet.reorder.open",
+            "ui.sheet.rename.open",
+            "ui.table.decimalFormat.open",
+            "ui.table.recodeLevels.open",
+            "ui.info.removeConstant",
+            "ui.graph.compactLetterDisplay",
+            "ui.layout.bringToFront",
+            "ui.layout.bringForward",
+            "ui.layout.sendBackward",
+            "ui.layout.sendToBack",
+            "ui.table.insertColumnOrRows.open",
+            "ui.graph.goToSourceData",
+            "ui.graph.linkConstant.open",
+            "ui.text.setFont",
+            "ui.text.setSize",
+            "ui.text.larger",
+            "ui.text.smaller",
+            "ui.text.toggleBold",
+            "ui.text.toggleItalic",
+            "ui.text.toggleUnderline",
+            "ui.text.setColor",
+            "ui.text.setAlign",
+            "ui.analyze.quick",
         ] {
             assert!(UI_COMMANDS.iter().any(|spec| spec.id == required), "missing UI command {required}");
         }

@@ -389,6 +389,9 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         UiIntent::SetPreviewFilter { filter } => {
             app.preview_filter = filter;
         }
+        UiIntent::SetCompactToolbar { compact } => {
+            app.compact_toolbar = compact;
+        }
         UiIntent::SetPaletteOpen { open } => {
             if open {
                 app.canvas_dialogs.open_command_palette();
@@ -667,6 +670,7 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
         | UiIntent::ResolveUnsavedChanges { .. }
         | UiIntent::OpenFindReplace { .. }
         | UiIntent::CloseFindReplace
+        | UiIntent::CloseShellActionModal
         | UiIntent::ExecuteFindReplace { .. }
         | UiIntent::CopyImportWarnings
         | UiIntent::UpdateCsvExportOptions(_) => apply_wave4_app_modal_intent(app, intent),
@@ -1322,6 +1326,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                 app.theme.ui_scale,
                 app.nav.nesting_mode,
                 app.preview_filter,
+                app.compact_toolbar,
             );
         }
         UiIntent::ClosePreferences { save } => {
@@ -1342,6 +1347,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                     let _ = app.set_locale(&snap.locale);
                     app.nav.nesting_mode = snap.nesting_mode;
                     app.preview_filter = snap.preview_filter;
+                    app.compact_toolbar = snap.compact_toolbar;
                 }
                 app.egui_views.app_modals.preferences.reset_scale_spinner();
             }
@@ -1480,6 +1486,9 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.egui_views.app_modals.find_replace_open = false;
             app.egui_views.app_modals.find_replace.match_count = 0;
             app.egui_views.app_modals.find_replace.status_message = None;
+        }
+        UiIntent::CloseShellActionModal => {
+            app.egui_views.app_modals.shell_action = None;
         }
         UiIntent::ExecuteFindReplace { replace_all, find_query, replace_with, match_case, match_entire_cell } => {
             return apply_find_replace_on_active_sheet(app, replace_all, &find_query, &replace_with, match_case, match_entire_cell);
