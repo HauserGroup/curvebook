@@ -330,7 +330,7 @@ fn command_replaces_project_depth(command_id: &str, params: &Value, depth: usize
     }
     let trimmed = command_id.trim();
     match trimmed {
-        "project.new" | "file.new" | "project.open" | "project.instantiateTemplate" => true,
+        "project.new" | "file.new" | "project.open" | "project.instantiateTemplate" | "ui.project.openExample" => true,
         "table.importPrism" | "table.importPzfx" | "table.importXlsx" => params.get("merge").and_then(Value::as_bool) != Some(true),
         "command.run" | "engine.execute" => extract_control_subcommand(trimmed, Some(params))
             .is_some_and(|(inner, inner_params)| command_replaces_project_depth(&inner, &inner_params, depth + 1)),

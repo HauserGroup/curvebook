@@ -19,8 +19,8 @@ mod tests;
 pub use gallery::{build_sample_creation_intent, build_sample_creation_intent_with_options};
 
 use gallery::{
-    ensure_clone_source_default, render_clone_options_submodal, render_middle_import_data, render_middle_new_table, render_middle_reuse_analysis,
-    render_middle_sample_data, render_right_pane,
+    ensure_clone_source_default, render_clone_options_submodal, render_middle_import_data, render_middle_new_table, render_middle_open_example,
+    render_middle_reuse_analysis, render_middle_sample_data, render_right_pane,
 };
 use hero_recent::{render_card_footer, render_card_header, render_left_rail, render_middle_open_file};
 
@@ -202,6 +202,7 @@ pub enum WelcomeLeftMode {
     OpenFile,
     ImportData,
     NewTableArchetype(WelcomeArchetypeChoice),
+    OpenExample,
     SampleData,
     StarterTemplates,
     ClonePipeline,
@@ -225,6 +226,7 @@ pub struct WelcomeSchemaDraft {
     pub auto_graph: bool,
     pub auto_info: bool,
     pub entry_mode_sample: bool,
+    pub selected_example_index: usize,
     pub selected_sample_index: usize,
     pub include_sample_notes: bool,
     pub x_mode_kind: usize,
@@ -264,6 +266,7 @@ impl Default for WelcomeSchemaDraft {
             auto_graph: true,
             auto_info: true,
             entry_mode_sample: false,
+            selected_example_index: 0,
             selected_sample_index: 0,
             include_sample_notes: false,
             x_mode_kind: 0,
@@ -757,6 +760,9 @@ fn render_middle_pane(
             }
             WelcomeLeftMode::NewTableArchetype(arch) => {
                 render_middle_new_table(ui, &mut cx, arch);
+            }
+            WelcomeLeftMode::OpenExample => {
+                render_middle_open_example(ui, &mut cx);
             }
             WelcomeLeftMode::SampleData => {
                 render_middle_sample_data(ui, &mut cx);
