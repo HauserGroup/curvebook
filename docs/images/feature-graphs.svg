@@ -2,7 +2,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="48" height="48" viewBox="0 0 48 48">
   <title>Colour-blind-safe dot plot</title>
   <g id="Layer_1" data-name="Layer 1">
-    <path d="M10 0 L38 0 C43.523 0 48 4.477 48 10 L48 38 C48 43.523 43.523 48 38 48 L10 48 C4.477 48 0 43.523 0 38 L0 10 C0 4.477 4.477 0 10 0 Z" fill="#e9eef5"/>
+    <path d="M10 0 L38 0 C43.523 0 48 4.477 48 10 L48 38 C48 43.523 43.523 48 38 48 L10 48 C4.477 48 0 43.523 0 38 L0 10 C0 4.477 4.477 0 10 0 Z" fill="#eceae4"/>
     <polyline points="12,10 12,37 39,37" fill="none" stroke="#243752" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     <line x1="14.9" y1="28.5" x2="22.1" y2="28.5" fill="none" stroke="#243752" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
     <line x1="22.4" y1="18" x2="29.6" y2="18" fill="none" stroke="#243752" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
