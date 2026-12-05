@@ -114,11 +114,10 @@ pub(crate) fn render_about_modal(
             .show(ui, |ui| {
                 let card_inner_w = (inner_w - 28.0).max(120.0);
                 ui.set_width(card_inner_w);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let citation_ref = CURVEBOOK_CITATION.plain_text_reference(Some(env!("CARGO_PKG_VERSION")));
                 crate::egui_shell::ui_kit::wrapped_prose(ui, egui::RichText::new(&citation_ref).small().color(tokens.text_muted));
                 ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(6.0);
                 let cite_label_arrow = format!("{cite_lbl} →");
                 ui.horizontal(|ui| {
                     let mut cite_spec = ui_kit::LinkButtonSpec::new("dialog.about.cite", &cite_label_arrow, ZLayer::ModalDialog);
@@ -136,17 +135,17 @@ pub(crate) fn render_about_modal(
                 });
             });
 
-        ui.add_space(12.0);
+        ui.add_space(10.0);
 
-        // 4. Footer: License on the left, GitHub SVG + ↗ offsite link on the right.
+        // 4. Footer: License on the left, official GitHub Invertocat + ↗ offsite link on the right.
         ui.horizontal(|ui| {
             ui.set_width(inner_w);
             ui.label(egui::RichText::new("© 2026 CurveBook Contributors · MIT OR Apache-2.0").small().color(tokens.text_muted));
-            let gh_btn_w = 34.0_f32;
+            let gh_btn_w = 40.0_f32;
             let spacer = (ui.available_width() - gh_btn_w).max(4.0);
             ui.add_space(spacer);
 
-            let (gh_rect, gh_resp) = ui.allocate_exact_size(egui::Vec2::new(gh_btn_w, 24.0), egui::Sense::click());
+            let (gh_rect, gh_resp) = ui.allocate_exact_size(egui::Vec2::new(gh_btn_w, 28.0), egui::Sense::click());
             let gh_resp = gh_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             if gh_resp.hovered() {
                 ui.painter().rect_filled(gh_rect, egui::CornerRadius::same(tokens.metrics.radius_md), tokens.hover_bg);
@@ -154,8 +153,8 @@ pub(crate) fn render_about_modal(
             let gh_col = if gh_resp.hovered() { tokens.text_strong } else { tokens.icon };
             crate::egui_shell::icons::paint_icon_at(
                 ui.painter(),
-                egui::pos2(gh_rect.left() + 10.0, gh_rect.center().y),
-                crate::egui_shell::icons::ICON_INLINE_PT,
+                egui::pos2(gh_rect.left() + 13.0, gh_rect.center().y),
+                crate::egui_shell::icons::ICON_TOOLBAR_PT,
                 crate::egui_shell::icons::IconId::GithubLogo,
                 crate::egui_shell::icons::IconWeight::Regular,
                 gh_col,
@@ -163,7 +162,7 @@ pub(crate) fn render_about_modal(
             let arrow_galley =
                 ui.painter().layout_no_wrap(String::from("↗"), egui::FontId::proportional(tokens.metrics.font_ui_small_pt), gh_col);
             ui.painter().galley(
-                egui::pos2(gh_rect.left() + 21.0, gh_rect.center().y - arrow_galley.size().y * 0.5),
+                egui::pos2(gh_rect.left() + 26.0, gh_rect.center().y - arrow_galley.size().y * 0.5),
                 arrow_galley,
                 gh_col,
             );

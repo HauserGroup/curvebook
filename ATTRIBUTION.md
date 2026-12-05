@@ -41,7 +41,7 @@ The complete asset manifest is [ASSETS.md](ASSETS.md). Every non-code asset in t
 | `assets/ui/icons/base/funnel-fill.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/fill/funnel-fill.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | General UI icon |
 | `assets/ui/icons/base/gear.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/regular/gear.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | General UI icon |
 | `assets/ui/icons/base/git-fork.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/regular/git-fork.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | General UI icon |
-| `assets/ui/icons/base/github-logo.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/regular/github-logo.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | General UI icon |
+| `assets/ui/icons/base/github-logo.svg` | Simple Icons (GitHub Invertocat) | `simple-icons` v14 (`icons/github.svg`) | CC0-1.0 | GitHub repository link icon |
 | `assets/ui/icons/base/git-fork-fill.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/fill/git-fork-fill.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | General UI icon |
 | `assets/ui/icons/base/info.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/regular/info.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | General UI icon |
 | `assets/ui/icons/base/info-fill.svg` | Phosphor Icons | `@phosphor-icons/core` v2.1.1 (`assets/fill/info-fill.svg`) | MIT (`assets/ui/icons/base/LICENSE.txt`) | General UI icon |
