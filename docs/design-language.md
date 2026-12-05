@@ -38,6 +38,8 @@ When laying out a new dialog, inspector section, card, or empty state that no nu
 
 ## 2. Colour
 
+> **Adopted direction (2026-12-05): Flexoki is CurveBook's interface palette of choice.** [Flexoki](https://stephango.com/flexoki) (Steph Ango, MIT licence) is an ink-on-paper palette with matching light and dark versions. It will replace the slate-and-blue seeds below, and it gives toolbar icons one semantic ink each: Data = blue, Create = cyan, Analysis = purple, Graph = orange, Destructive = red (not Flexoki's olive green). Shape stays the primary cue (V2.5). Missing hover and tint shades may come from the closest [Radix Colors](https://www.radix-ui.com/colors) scale. This is a decision, not shipped behaviour yet: `ThemeSeeds`, V2.2, V8.2 (single-tone action icons), and the licence entry in [`ATTRIBUTION.md`](../ATTRIBUTION.md) change when the palette is implemented. Figure palettes (§10) are unaffected.
+
 All interface colours are derived from perceptual seeds in `ThemeSeeds`: a near-neutral cool slate, one clear mid-blue accent, and status seeds for error, warning, stale, and live-link provenance. Ramps step evenly in OKLab lightness; hue steps use OKLCH with chroma-reduction gamut mapping so no colour clips in sRGB (Ottosson, 2020).
 
 - **V2.1 Derive, don't pick.** UI code MUST take colours from `Tokens`. New raw colour literals in `crates/ui-egui/src` are allowed only for plotted data, palette swatches, and canvas geometry, each marked `// design-token-exempt: <reason>`. *Check: gate `cargo xtask design-tokens` (raw-colour ceiling).*
