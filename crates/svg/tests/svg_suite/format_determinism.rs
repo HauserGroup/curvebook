@@ -353,12 +353,18 @@ fn r29_2_golden_dose_response_svg_unchanged_apart_from_labels() -> TestResult {
     validate_svg_structure(&svg)?;
 
     // Shared-decimal tick labels on Y axis (`0.00`, `0.25`, `0.50`, `0.75`, `1.00`) replaced the
-    // pre-R29.2 unpadded `0`, `0.25`, `0.5`, `0.75`, `1` while all plot paths, coordinates,
-    // markers, and titles remain byte-identical.
+    // pre-R29.2 unpadded `0`, `0.25`, `0.5`, `0.75`, `1`, and CB-082 scoped `<clipPath>` IDs with
+    // a per-scene `cb-<12hex>-` prefix, while all plot paths, coordinates, markers, and titles
+    // remain byte-identical.
     for expected in [">0.00<", ">0.25<", ">0.50<", ">0.75<", ">1.00<"] {
         assert!(svg.contains(expected), "missing shared-decimal tick label {expected} in SVG");
     }
-    let legacy_svg_equivalent = svg.replace(">0.00<", ">0<").replace(">0.50<", ">0.5<").replace(">1.00<", ">1<");
+    let (_, after_id) = svg.split_once("id=\"cb-").ok_or("missing CB-082 scoped clipPath id")?;
+    let (hex_suffix, _) = after_id.split_once("-clip-0\"").ok_or("missing -clip-0 suffix")?;
+    assert_eq!(hex_suffix.len(), 12, "expected 12-hex cb-<hex> prefix, got {hex_suffix:?}");
+    assert!(hex_suffix.bytes().all(|b| b.is_ascii_hexdigit()), "expected hex prefix, got {hex_suffix:?}");
+    let legacy_svg_equivalent =
+        svg.replace(&format!("cb-{hex_suffix}-clip-"), "clip-").replace(">0.00<", ">0<").replace(">0.50<", ">0.5<").replace(">1.00<", ">1<");
     assert_ne!(svg, legacy_svg_equivalent);
     assert!(legacy_svg_equivalent.contains("d=\"M56.000 216.000 L274.000 216.000\""));
     assert!(legacy_svg_equivalent.contains("d=\"M56.000 216.000 L56.000 32.000\""));
