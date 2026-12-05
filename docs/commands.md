@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 123
+Registered commands: 124
 
 ## Project & Files (`project`)
 
@@ -941,6 +941,14 @@ Registered commands: 123
 
 ## Vector & Raster Export (`export`)
 
+### `export.jpg` — Export JPG
+
+- **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
+- **Menu:** `File/Export/JPG`
+- **Summary:** Rasterize a graph or layout sheet to a JPEG image at the requested pixel dimensions, DPI, quality, and color space.
+- **Beginner note:** Renders a graph or layout to a JPEG image, returning base64 bytes and optionally saving to disk.
+- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `quality` (integer|null), `sheet_id*` (string), `width_px` (integer|null)
+
 ### `export.pdf` — Export PDF
 
 - **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
@@ -955,7 +963,7 @@ Registered commands: 123
 - **Menu:** `File/Export/PNG`
 - **Summary:** Rasterize a graph or layout sheet to a PNG image at the requested pixel dimensions or DPI.
 - **Beginner note:** Renders a graph or layout to a high-DPI PNG image, returning base64 bytes and optionally saving to disk.
-- **Parameters:** `dpi` (integer|null), `height_px` (integer|null), `path` (string|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
+- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
 
 ### `export.svg` — Export SVG
 
@@ -971,7 +979,7 @@ Registered commands: 123
 - **Menu:** `File/Export/TIFF`
 - **Summary:** Rasterize a graph or layout sheet to a TIFF image with selectable compression (`none`, `lzw`, `deflate`).
 - **Beginner note:** Renders a publication TIFF image at custom DPI or resolution with lossless compression.
-- **Parameters:** `compression` (string|null), `dpi` (integer|null), `height_px` (integer|null), `path` (string|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
+- **Parameters:** `compression` (string|null), `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
 
 ### `graph.exportEmf` — Export Graph EMF
 
@@ -995,7 +1003,7 @@ Registered commands: 123
 - **Menu:** `File/Export/PNG`
 - **Summary:** Export a graph sheet to a raster PNG image.
 - **Beginner note:** Exports the active graph to a PNG bitmap at configurable DPI and size.
-- **Parameters:** `dpi` (integer|null), `height_px` (integer|null), `path` (string|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
+- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
 
 ### `graph.exportSvg` — Export Graph SVG
 

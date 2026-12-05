@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
     BaselineOperation, Cell, CellCoord, CellValue, CiBound, DataSetColumn, DataSheet, DelimitedField, DelimitedScanError, DelimitedScanOptions,
-    DelimitedVisitorError, ImportFilterSpec, ImportLinkSpec, InfoSheet, LinkSource, LinkedDataRegion, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS,
-    NestedGroupColumn, PlacementMode, ResultCell, ResultSheet, SheetCellRange, SheetId, TableArchetype, VariableColumn, XColumnMode,
+    DelimitedVisitorError, ImportFilterSpec, ImportLinkSpec, ImportReshapeMode, InfoSheet, LinkSource, LinkedDataRegion, MAX_DATA_SETS, MAX_ROWS,
+    MAX_SUBCOLUMNS, NestedGroupColumn, PlacementMode, ResultCell, ResultSheet, SheetCellRange, SheetId, TableArchetype, VariableColumn, XColumnMode,
     default_column_label, default_missing_sentinels, parse_delimited_field_cell, scan_delimited, transpose_cell_grid, validate_data_sets,
     validate_rows, validate_sheet_cells, validate_subcolumns, validate_title,
 };
@@ -215,6 +215,10 @@ pub fn apply_import_link_pipeline(
             header_row = row_headers;
         }
     }
+    if !spec.placement.reshape.is_none() {
+        shaped = apply_stage3_reshape(shaped, &spec.placement.reshape)?;
+        header_row.clear();
+    }
 
     let rows_placed = shaped.len();
     let cols_placed = shaped.iter().map(Vec::len).max().unwrap_or(0);
@@ -387,13 +391,25 @@ fn extract_stage1(source: &LinkSource, filter: &ImportFilterSpec, payload: Impor
             Ok(ExtractedStage1 { grid, raw_text: Vec::new(), col_headers: headers, row_headers: Vec::new() })
         }
         (LinkSource::ExternalDelimitedFile { delimiter, decimal_separator, .. }, ImportSourcePayload::DelimitedText { text, .. }) => {
-            let (grid, raw_text) =
-                parse_delimited_text_and_raw_with_blanks(text, *delimiter, *decimal_separator, filter.parse_asterisk_exclusions, true)?;
+            let (grid, raw_text) = parse_delimited_text_and_raw_with_blanks(
+                text,
+                *delimiter,
+                *decimal_separator,
+                filter.parse_asterisk_exclusions,
+                &filter.missing_sentinels,
+                true,
+            )?;
             Ok(ExtractedStage1::delimited(grid, raw_text))
         }
         (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator }) => {
-            let (grid, raw_text) =
-                parse_delimited_text_and_raw_with_blanks(text, delimiter, decimal_separator, filter.parse_asterisk_exclusions, true)?;
+            let (grid, raw_text) = parse_delimited_text_and_raw_with_blanks(
+                text,
+                delimiter,
+                decimal_separator,
+                filter.parse_asterisk_exclusions,
+                &filter.missing_sentinels,
+                true,
+            )?;
             Ok(ExtractedStage1::delimited(grid, raw_text))
         }
         (LinkSource::Clipboard, ImportSourcePayload::InternalData(sheet) | ImportSourcePayload::InternalDataWithoutTitles(sheet)) => {
@@ -509,7 +525,7 @@ fn map_delimited_scan_error(err: DelimitedScanError) -> TransformError {
 
 #[cfg(test)]
 fn parse_delimited_text(text: &str, delimiter: char, decimal_sep: char, parse_asterisk: bool) -> Result<Vec<Vec<Cell>>, TransformError> {
-    Ok(parse_delimited_text_and_raw_with_blanks(text, delimiter, decimal_sep, parse_asterisk, false)?.0)
+    Ok(parse_delimited_text_and_raw_with_blanks(text, delimiter, decimal_sep, parse_asterisk, &[], false)?.0)
 }
 
 type ParsedGridWithRaw = (Vec<Vec<Cell>>, Vec<Vec<String>>);
@@ -519,6 +535,7 @@ fn parse_delimited_text_and_raw_with_blanks(
     delimiter: char,
     decimal_sep: char,
     parse_asterisk: bool,
+    custom_missing_sentinels: &[String],
     preserve_blank_lines: bool,
 ) -> Result<ParsedGridWithRaw, TransformError> {
     if decimal_sep != '.' && decimal_sep != ',' {
@@ -570,14 +587,20 @@ fn parse_delimited_text_and_raw_with_blanks(
     } else {
         None
     };
-    let sentinels = default_missing_sentinels();
+    let default_sentinels;
+    let sentinels: &[String] = if custom_missing_sentinels.is_empty() {
+        default_sentinels = default_missing_sentinels();
+        &default_sentinels
+    } else {
+        custom_missing_sentinels
+    };
     let mut cell_rows = Vec::with_capacity(raw_rows.len());
     let mut raw_text_rows = Vec::with_capacity(raw_rows.len());
     for row in raw_rows {
         let mut cells = Vec::with_capacity(row.len());
         let mut raws = Vec::with_capacity(row.len());
         for field in row {
-            cells.push(parse_delimited_field_cell(&field.text, field.quoted, decimal_sep, thousands, parse_asterisk, &sentinels));
+            cells.push(parse_delimited_field_cell(&field.text, field.quoted, decimal_sep, thousands, parse_asterisk, sentinels));
             raws.push(field.text);
         }
         cell_rows.push(cells);
@@ -718,6 +741,8 @@ fn apply_stage2_filter(
         apply_row_exclusion_predicate(&mut grid, header_row, pred, info_sheet)?;
     }
 
+    apply_filter_pattern(&mut grid, filter.filter_pattern.as_deref());
+
     for &(r, c) in &opts.exclude_coords {
         if let Some(cell) = grid.get_mut(r).and_then(|row| row.get_mut(c)) {
             cell.excluded = true;
@@ -725,6 +750,109 @@ fn apply_stage2_filter(
     }
 
     Ok(grid)
+}
+
+fn apply_filter_pattern(grid: &mut [Vec<Cell>], pattern: Option<&str>) {
+    let Some(pat) = pattern.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let needle = pat.to_ascii_lowercase();
+    for row in grid {
+        for cell in row.iter_mut() {
+            if !cell.is_empty() && cell_display_trimmed(cell).to_ascii_lowercase().contains(&needle) {
+                cell.excluded = true;
+            }
+        }
+    }
+}
+
+fn apply_stage3_reshape(grid: Vec<Vec<Cell>>, reshape: &ImportReshapeMode) -> Result<Vec<Vec<Cell>>, TransformError> {
+    match reshape {
+        ImportReshapeMode::None => Ok(grid),
+        ImportReshapeMode::ByRows { values_per_row, wrap_after_rows } => {
+            let per_row = *values_per_row;
+            if per_row == 0 {
+                return Err(TransformError::InvalidSpec { message: String::from("reshape.values_per_row must be >= 1") });
+            }
+            if let Some(0) = wrap_after_rows {
+                return Err(TransformError::InvalidSpec { message: String::from("reshape.wrap_after_rows must be >= 1") });
+            }
+            let flat: Vec<Cell> = grid.into_iter().flatten().collect();
+            if flat.is_empty() {
+                return Ok(Vec::new());
+            }
+            if let Some(max_rows) = *wrap_after_rows {
+                let block_cells = per_row
+                    .checked_mul(max_rows)
+                    .ok_or_else(|| TransformError::InvalidSpec { message: String::from("reshape block size overflow") })?;
+                let num_blocks = flat.len().div_ceil(block_cells);
+                let out_cols = num_blocks
+                    .checked_mul(per_row)
+                    .ok_or_else(|| TransformError::InvalidSpec { message: String::from("reshape column count overflow") })?;
+                let out_rows = if num_blocks > 1 { max_rows } else { flat.len().div_ceil(per_row) };
+                validate_rows(out_rows)?;
+                validate_data_sets(out_cols)?;
+                check_transform_cell_budget(out_rows.checked_mul(out_cols), "reshaped import")?;
+                let mut out = vec![vec![Cell::empty(); out_cols]; out_rows];
+                for (idx, cell) in flat.into_iter().enumerate() {
+                    let block = idx / block_cells;
+                    let rem = idx % block_cells;
+                    let r = rem / per_row;
+                    let c = block * per_row + (rem % per_row);
+                    if let Some(slot) = out.get_mut(r).and_then(|row| row.get_mut(c)) {
+                        *slot = cell;
+                    }
+                }
+                Ok(out)
+            } else {
+                let out_rows = flat.len().div_ceil(per_row);
+                validate_rows(out_rows)?;
+                validate_data_sets(per_row)?;
+                check_transform_cell_budget(out_rows.checked_mul(per_row), "reshaped import")?;
+                Ok(flat.chunks(per_row).map(<[Cell]>::to_vec).collect())
+            }
+        }
+        ImportReshapeMode::ByColumns { values_per_col } => {
+            if let Some(0) = values_per_col {
+                return Err(TransformError::InvalidSpec { message: String::from("reshape.values_per_col must be >= 1") });
+            }
+            let max_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+            if max_cols == 0 {
+                return Ok(Vec::new());
+            }
+            let mut flat = Vec::new();
+            for c in 0..max_cols {
+                for row in &grid {
+                    if let Some(cell) = row.get(c) {
+                        flat.push(cell.clone());
+                    }
+                }
+            }
+            if flat.is_empty() {
+                return Ok(Vec::new());
+            }
+            if let Some(per_col) = *values_per_col {
+                let out_cols = flat.len().div_ceil(per_col);
+                let out_rows = per_col.min(flat.len());
+                validate_rows(out_rows)?;
+                validate_data_sets(out_cols)?;
+                check_transform_cell_budget(out_rows.checked_mul(out_cols), "reshaped import")?;
+                let mut out = vec![vec![Cell::empty(); out_cols]; out_rows];
+                for (idx, cell) in flat.into_iter().enumerate() {
+                    let c = idx / per_col;
+                    let r = idx % per_col;
+                    if let Some(slot) = out.get_mut(r).and_then(|row| row.get_mut(c)) {
+                        *slot = cell;
+                    }
+                }
+                Ok(out)
+            } else {
+                validate_rows(flat.len())?;
+                check_transform_cell_budget(Some(flat.len()), "reshaped import")?;
+                Ok(flat.into_iter().map(|c| vec![c]).collect())
+            }
+        }
+    }
 }
 
 fn cell_display_trimmed(cell: &Cell) -> String {
@@ -1560,5 +1688,66 @@ mod import_pipeline_tests {
         lnk.linked_regions.remove(0);
         csv(&mut lnk, &file_spec, "3\n").unwrap();
         assert!(lnk.linked_regions.len() == 2 && lnk.linked_regions[0].id != lnk.linked_regions[1].id);
+    }
+
+    #[test]
+    fn r10_33_live_link_missing_sentinels_filter_pattern_and_plate_reshapes() {
+        use super::ImportReshapeMode;
+        // 1. Custom missing_sentinels + filter_pattern persist on ImportFilterSpec.
+        let mut target = col_dst("dst-filt", 2, 1);
+        let filt_spec = ImportLinkSpec {
+            source: LinkSource::ExternalDelimitedFile { path: String::from("plate.csv"), delimiter: ',', decimal_separator: '.' },
+            filter: Ifs {
+                missing_sentinels: vec![String::from("BLQ"), String::from("ND")],
+                filter_pattern: Some(String::from("ctrl")),
+                ..Default::default()
+            },
+            placement: Ips::default(),
+        };
+        csv(&mut target, &filt_spec, "10.0,BLQ\nCtrl_1,20.0\nND,30.0\n").unwrap();
+        assert_eq!(target.cell(Cc::new(0, 0, 0)).unwrap().value, CellValue::Number(10.0));
+        assert!(target.cell(Cc::new(0, 1, 0)).unwrap().is_empty());
+        let ctrl_cell = target.cell(Cc::new(1, 0, 0)).unwrap();
+        assert!(ctrl_cell.excluded, "filter_pattern must exclude matching cell");
+        assert!(target.cell(Cc::new(2, 0, 0)).unwrap().is_empty());
+        assert_eq!(target.linked_regions[0].spec.filter.missing_sentinels, vec!["BLQ", "ND"]);
+        assert_eq!(target.linked_regions[0].spec.filter.filter_pattern.as_deref(), Some("ctrl"));
+
+        // 2. ByRows with values_per_row + wrap_after_rows (e.g. two 2x3 plate blocks side-by-side -> 2x6).
+        let mut plate = col_dst("dst-plate", 1, 1);
+        let by_rows_spec = ImportLinkSpec {
+            source: LinkSource::ExternalDelimitedFile { path: String::from("wells.csv"), delimiter: ',', decimal_separator: '.' },
+            filter: Ifs::default(),
+            placement: Ips { reshape: ImportReshapeMode::ByRows { values_per_row: 3, wrap_after_rows: Some(2) }, ..Default::default() },
+        };
+        csv(&mut plate, &by_rows_spec, "1,2,3,4,5,6,7,8,9,10,11,12\n").unwrap();
+        // Block 0 (cols 0..3): row 0 = [1,2,3], row 1 = [4,5,6]; Block 1 (cols 3..6): row 0 = [7,8,9], row 1 = [10,11,12].
+        assert_eq!(plate.cell(Cc::new(0, 0, 0)).unwrap().value, CellValue::Number(1.0));
+        assert_eq!(plate.cell(Cc::new(1, 2, 0)).unwrap().value, CellValue::Number(6.0));
+        assert_eq!(plate.cell(Cc::new(0, 3, 0)).unwrap().value, CellValue::Number(7.0));
+        assert_eq!(plate.cell(Cc::new(1, 5, 0)).unwrap().value, CellValue::Number(12.0));
+
+        // 3. ByColumns stacking (2x2 -> 4x1).
+        let mut stacked = col_dst("dst-stack", 1, 1);
+        let by_cols_spec = ImportLinkSpec {
+            source: LinkSource::ExternalDelimitedFile { path: String::from("cols.csv"), delimiter: ',', decimal_separator: '.' },
+            filter: Ifs::default(),
+            placement: Ips { reshape: ImportReshapeMode::ByColumns { values_per_col: None }, ..Default::default() },
+        };
+        csv(&mut stacked, &by_cols_spec, "1,3\n2,4\n").unwrap();
+        for (r, expected) in [1.0, 2.0, 3.0, 4.0].iter().enumerate() {
+            assert_eq!(stacked.cell(Cc::new(r, 0, 0)).unwrap().value, CellValue::Number(*expected));
+        }
+
+        // 4. Reject zero values_per_row / wrap_after_rows / values_per_col.
+        let mut bad = col_dst("dst-bad", 1, 1);
+        let zero_vpr =
+            clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByRows { values_per_row: 0, wrap_after_rows: None }, ..Default::default() });
+        assert!(matches!(csv(&mut bad, &zero_vpr, "1,2\n"), Err(TransformError::InvalidSpec { .. })));
+        let zero_wrap =
+            clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByRows { values_per_row: 2, wrap_after_rows: Some(0) }, ..Default::default() });
+        assert!(matches!(csv(&mut bad, &zero_wrap, "1,2\n"), Err(TransformError::InvalidSpec { .. })));
+        let zero_col = clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByColumns { values_per_col: Some(0) }, ..Default::default() });
+        assert!(matches!(csv(&mut bad, &zero_col, "1,2\n"), Err(TransformError::InvalidSpec { .. })));
     }
 }

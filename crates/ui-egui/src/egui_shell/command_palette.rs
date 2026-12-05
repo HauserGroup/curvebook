@@ -1076,7 +1076,7 @@ fn resolve_palette_sheet_engine_route(doc: &ProjectDocument, command_id: &str) -
             }
             eng(params)
         }
-        "export.svg" | "export.pdf" | "export.png" | "export.tiff" => eng(sheet_id_param(resolve_renderable_sheet_id(doc))),
+        "export.svg" | "export.pdf" | "export.png" | "export.tiff" | "export.jpg" => eng(sheet_id_param(resolve_renderable_sheet_id(doc))),
         "graph.exportSvg" | "graph.exportPdf" | "graph.exportPng" | "graph.exportEmf" => eng(sheet_id_param(resolve_graph_sheet_id(doc))),
         "layout.exportEmf" => eng(sheet_id_param(resolve_layout_sheet_id(doc))),
         "table.exportCsv" => {

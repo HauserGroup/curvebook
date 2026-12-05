@@ -2554,7 +2554,7 @@ fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>,
         .num("Placement variance S1^2", out.s1_sq)
         .num("Placement variance S2^2", out.s2_sq);
     if out.permutation_p_value.is_some() {
-        let eval_n = out.permutations_evaluated.unwrap_or(0) as u64;
+        let eval_n = out.permutations_evaluated.unwrap_or(0);
         res.p_value_method = Some(if out.exact_permutation_used {
             curvebook_doc::RuntimePValueMethod::ExactPermutation { evaluations: eval_n }
         } else {

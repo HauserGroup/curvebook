@@ -127,6 +127,7 @@ pub(crate) fn should_bypass_native_file_picker(command_id: &str, params: &serde_
         | "file.export_png"
         | "graph.exportPng"
         | "export.tiff"
+        | "export.jpg"
         | "graph.exportEmf"
         | "layout.exportEmf"
         | "table.exportCsv"
@@ -643,10 +644,13 @@ impl CurveBookNativeApp {
             }
         }
 
-        let prev_prefs =
-            self.runtime.window(window_id).ok().map(|w| {
-                (curvebook_ui_egui::control_io::host_routing::capture_pref_fingerprint(w.app()), w.app().saved_descriptive_default().cloned())
-            });
+        let prev_prefs = self.runtime.window(window_id).ok().map(|w| {
+            (
+                curvebook_ui_egui::control_io::host_routing::capture_pref_fingerprint(w.app()),
+                w.app().saved_descriptive_default().cloned(),
+                w.app().saved_export_figure_default().cloned(),
+            )
+        });
         let (intent_committed, unsaved_action, unsaved_context) = self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs);
         self.flush_changed_window_preferences(ctx, window_id, prev_prefs, intent_committed);
         if let Some(action) = unsaved_action {
@@ -746,19 +750,24 @@ impl CurveBookNativeApp {
         &mut self,
         ctx: &egui::Context,
         window_id: DesktopWindowId,
-        prev_prefs: Option<(curvebook_ui_egui::control_io::host_routing::HostPrefFingerprint, Option<curvebook_doc::DescriptiveSpec>)>,
+        prev_prefs: Option<(
+            curvebook_ui_egui::control_io::host_routing::HostPrefFingerprint,
+            Option<curvebook_doc::DescriptiveSpec>,
+            Option<curvebook_ui_egui::dialogs_canvas::ExportFigureState>,
+        )>,
         intent_committed: bool,
     ) {
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         let mut notify_now = false;
-        if intent_committed && let (Some((prev_fp, prev_desc)), Ok(win)) = (prev_prefs, self.runtime.window(window_id)) {
+        if intent_committed && let (Some((prev_fp, prev_desc, prev_export)), Ok(win)) = (prev_prefs, self.runtime.window(window_id)) {
             let cur_fp = curvebook_ui_egui::control_io::host_routing::capture_pref_fingerprint(win.app());
             let other_changed = cur_fp.locale != prev_fp.locale
                 || cur_fp.theme_mode != prev_fp.theme_mode
                 || cur_fp.ui_scale_bits != prev_fp.ui_scale_bits
                 || cur_fp.shortcuts_json != prev_fp.shortcuts_json
                 || cur_fp.recent_items != prev_fp.recent_items
-                || win.app().saved_descriptive_default() != prev_desc.as_ref();
+                || win.app().saved_descriptive_default() != prev_desc.as_ref()
+                || win.app().saved_export_figure_default() != prev_export.as_ref();
             let workspace_changed = cur_fp.workspace_layout != prev_fp.workspace_layout;
             if workspace_changed && pointer_down && !other_changed {
                 self.pending_workspace_layout_persist = true;

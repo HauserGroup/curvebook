@@ -1091,6 +1091,7 @@ fn import_link_pipeline_row_match_col_window_decimate_and_neg_zero() {
             propagate_title_header: false,
             skip_contiguous_blanks: false,
             transpose: false,
+            ..ImportPlacementSpec::default()
         },
     };
     let typed_grid = vec![vec![Cell::number(-0.0), Cell::number(42.0)], vec![Cell::number(1.0), Cell::number(99.0)]];

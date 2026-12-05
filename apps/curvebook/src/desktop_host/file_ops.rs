@@ -389,6 +389,7 @@ pub(super) fn native_export_spec_for_command(command_id: &str) -> Option<NativeE
         "export.pdf" | "file.export_pdf" => NativeExportSpec::new("export.pdf", "PDF Document", &["pdf"], "figure.pdf", Renderable),
         "export.png" | "file.export_png" => NativeExportSpec::new("export.png", "PNG Image", &["png"], "figure.png", Renderable),
         "export.tiff" => NativeExportSpec::new("export.tiff", "TIFF Image", &["tiff", "tif"], "figure.tiff", Renderable),
+        "export.jpg" => NativeExportSpec::new("export.jpg", "JPEG Image", &["jpg", "jpeg"], "figure.jpg", Renderable),
         "graph.exportSvg" => NativeExportSpec::new("graph.exportSvg", "SVG Vector", &["svg"], "figure.svg", Graph),
         "graph.exportPdf" => NativeExportSpec::new("graph.exportPdf", "PDF Document", &["pdf"], "figure.pdf", Graph),
         "graph.exportPng" => NativeExportSpec::new("graph.exportPng", "PNG Image", &["png"], "figure.png", Graph),

@@ -5538,7 +5538,7 @@ mod linear_spec_tests {
 
     #[test]
     fn linear_regression_spec_backward_compat_and_deming_error_spec() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 12);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 13);
 
         let levene_default: LeveneTestSpec = serde_json::from_str("{}").unwrap();
         assert_eq!(levene_default.center, LeveneCenter::Median);

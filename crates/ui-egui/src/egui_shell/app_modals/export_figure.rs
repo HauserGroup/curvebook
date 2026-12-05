@@ -218,7 +218,13 @@ pub(crate) fn export_figure_command_and_params(
         }
         ExportFigureFormat::Pdf => {
             let cmd = if is_layout { "export.pdf" } else { "graph.exportPdf" };
-            let cs = if ef.color_space == "CMYK-Proof" { "cmyk" } else { "srgb" };
+            let cs = if ef.color_space == "CMYK-Proof" {
+                "cmyk"
+            } else if ef.color_space.eq_ignore_ascii_case("grayscale") {
+                "grayscale"
+            } else {
+                "srgb"
+            };
             (cmd, json!({ "sheet_id": sheet_id.as_str(), "color_space": cs }))
         }
         ExportFigureFormat::Png => {
@@ -229,10 +235,13 @@ pub(crate) fn export_figure_command_and_params(
                 "height_px": ef.height_px,
                 "dpi": ef.dpi,
             });
-            if ef.transparent_bg
-                && let Some(obj) = params.as_object_mut()
-            {
-                obj.insert(String::from("transparent_bg"), json!(true));
+            if let Some(obj) = params.as_object_mut() {
+                if ef.transparent_bg {
+                    obj.insert(String::from("transparent_bg"), json!(true));
+                }
+                if ef.color_space.eq_ignore_ascii_case("grayscale") {
+                    obj.insert(String::from("grayscale"), json!(true));
+                }
             }
             (cmd, params)
         }
@@ -249,12 +258,29 @@ pub(crate) fn export_figure_command_and_params(
                 "dpi": ef.dpi,
                 "compression": comp,
             });
-            if ef.transparent_bg
-                && let Some(obj) = params.as_object_mut()
-            {
-                obj.insert(String::from("transparent_bg"), json!(true));
+            if let Some(obj) = params.as_object_mut() {
+                if ef.transparent_bg {
+                    obj.insert(String::from("transparent_bg"), json!(true));
+                }
+                if ef.color_space.eq_ignore_ascii_case("grayscale") {
+                    obj.insert(String::from("grayscale"), json!(true));
+                }
             }
             ("export.tiff", params)
+        }
+        ExportFigureFormat::Jpg => {
+            let mut params = json!({
+                "sheet_id": sheet_id.as_str(),
+                "width_px": ef.width_px,
+                "height_px": ef.height_px,
+                "dpi": ef.dpi,
+            });
+            if ef.color_space.eq_ignore_ascii_case("grayscale")
+                && let Some(obj) = params.as_object_mut()
+            {
+                obj.insert(String::from("grayscale"), json!(true));
+            }
+            ("export.jpg", params)
         }
     }
 }
@@ -333,6 +359,7 @@ fn render_export_body(
             ("export.fmt.pdf", "PDF (Vector)", ExportFigureFormat::Pdf),
             ("export.fmt.svg", "SVG (Vector)", ExportFigureFormat::Svg),
             ("export.fmt.png", "PNG (Raster)", ExportFigureFormat::Png),
+            ("export.fmt.jpg", "JPG (Raster)", ExportFigureFormat::Jpg),
             ("export.fmt.tiff_deflate", "TIFF (Deflate)", ExportFigureFormat::Tiff(TiffCompression::Deflate)),
             ("export.fmt.tiff_lzw", "TIFF (LZW)", ExportFigureFormat::Tiff(TiffCompression::Lzw)),
             ("export.fmt.tiff_none", "TIFF (None)", ExportFigureFormat::Tiff(TiffCompression::None)),
@@ -349,7 +376,7 @@ fn render_export_body(
                 state.export_emf_selected = false;
                 let mut next = ef.clone();
                 next.format = fmt;
-                if matches!(fmt, ExportFigureFormat::Pdf) {
+                if matches!(fmt, ExportFigureFormat::Pdf | ExportFigureFormat::Jpg) {
                     next.transparent_bg = false;
                 }
                 intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
@@ -378,7 +405,7 @@ fn render_export_body(
     });
 
     let is_vector = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Svg);
-    let is_opaque_vector = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf);
+    let is_opaque_format = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Jpg);
 
     ui.add_space(6.0);
     // DPI (only active for Raster PNG/TIFF; conditionally disabled for pure Vector).
@@ -530,10 +557,10 @@ fn render_export_body(
     }
 
     ui.add_space(6.0);
-    // Transparency (blocked for opaque PDF / EMF).
-    let mut transparent = ef.transparent_bg && !is_opaque_vector;
-    let trans_chk = ui.add_enabled(!is_opaque_vector, egui::Checkbox::new(&mut transparent, "Transparent Canvas Background"));
-    let trans_tip = if is_opaque_vector { Some("PDF and EMF exports require opaque page backgrounds") } else { None };
+    // Transparency (blocked for opaque PDF / EMF / JPG).
+    let mut transparent = ef.transparent_bg && !is_opaque_format;
+    let trans_chk = ui.add_enabled(!is_opaque_format, egui::Checkbox::new(&mut transparent, "Transparent Canvas Background"));
+    let trans_tip = if is_opaque_format { Some("PDF, EMF, and JPG exports require opaque page backgrounds") } else { None };
     if let Some(reason) = trans_tip {
         trans_chk.clone().on_disabled_hover_text(reason);
     }
@@ -544,10 +571,10 @@ fn render_export_body(
         "Transparent Canvas Background",
         None,
         Some(Value::Bool(transparent)),
-        !is_opaque_vector,
+        !is_opaque_format,
         trans_tip,
     );
-    if trans_chk.changed() && !is_opaque_vector {
+    if trans_chk.changed() && !is_opaque_format {
         let mut next = ef.clone();
         next.transparent_bg = !next.transparent_bg;
         intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
@@ -555,6 +582,8 @@ fn render_export_body(
 
     ui.add_space(4.0);
     let is_pdf_export = !state.export_emf_selected && matches!(ef.format, ExportFigureFormat::Pdf);
+    let supports_grayscale = !state.export_emf_selected
+        && matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Png | ExportFigureFormat::Tiff(_) | ExportFigureFormat::Jpg);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(body_w);
         ui.label(tr(normalize_locale(&app.locale), "w5.export.colorspace"));
@@ -563,16 +592,20 @@ fn render_export_body(
         {
             let cs_enabled = match slug {
                 "srgb" => true,
+                "gray" => supports_grayscale,
                 "cmyk" => is_pdf_export,
                 _ => false,
             };
             let cs_reason = match slug {
                 "cmyk" if !is_pdf_export => Some("CMYK color space is supported for PDF exports only"),
-                "p3" | "gray" => Some("Display-P3 and Grayscale color spaces are not yet supported"),
+                "gray" if !supports_grayscale => Some("Grayscale color space is supported for PDF, PNG, TIFF, and JPG exports"),
+                "p3" => Some("Display-P3 color space is not yet supported"),
                 _ => None,
             };
             let cs_selected = if is_pdf_export && ef.color_space == "CMYK-Proof" {
                 slug == "cmyk"
+            } else if supports_grayscale && ef.color_space.eq_ignore_ascii_case("grayscale") {
+                slug == "gray"
             } else {
                 let _ = val;
                 slug == "srgb"
@@ -596,6 +629,46 @@ fn render_export_body(
                 next.color_space = String::from(val);
                 intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
             }
+        }
+    });
+
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.set_max_width(body_w);
+        let mut open_folder = ef.open_folder_after_export;
+        let open_chk = ui.checkbox(&mut open_folder, "Open folder after export");
+        FormCtx::modal(ui, ctx.tokens, meta).record_response(
+            &open_chk,
+            "export.open_folder_after_export",
+            "checkbox",
+            "Open folder after export",
+            None,
+            Some(Value::Bool(open_folder)),
+            true,
+            None,
+        );
+        if open_chk.changed() {
+            let mut next = ef.clone();
+            next.open_folder_after_export = open_folder;
+            intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+        }
+        let is_saved_default = app.saved_export_figure_default().is_some_and(|saved| saved == ef);
+        if app_button(
+            ui,
+            meta,
+            AppBtn {
+                widget_id: "export.save_as_default",
+                label: "Save as default",
+                command_id: None,
+                selected: is_saved_default,
+                enabled: true,
+                disabled_reason: None,
+            },
+            tokens,
+        )
+        .clicked()
+        {
+            intents.push(UiIntent::SaveExportFigureDefault);
         }
     });
 }

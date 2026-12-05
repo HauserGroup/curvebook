@@ -1579,6 +1579,23 @@ impl DesktopHostRuntime {
                         let path_str = path.to_string_lossy().into_owned();
                         let export_params = Self::build_native_export_params(spec.command, &target_sheet_id, &path, &path_str, params);
                         let export_outcome = self.window_mut(window_id)?.execute_and_journal(spec.command, export_params)?;
+                        if self.window(window_id)?.app().canvas_dialogs.export_figure.open_folder_after_export
+                            && matches!(
+                                spec.command,
+                                "export.svg"
+                                    | "graph.exportSvg"
+                                    | "export.pdf"
+                                    | "graph.exportPdf"
+                                    | "export.png"
+                                    | "graph.exportPng"
+                                    | "export.tiff"
+                                    | "export.jpg"
+                                    | "graph.exportEmf"
+                                    | "layout.exportEmf"
+                            )
+                        {
+                            let _ = curvebook_platform::reveal_in_file_manager(&path);
+                        }
                         Self::completed_file_dialog_outcome_with_warnings(window_id, spec.command, &path, &export_outcome.warnings)
                     }
                     None => Self::cancelled_file_dialog_outcome(window_id, spec.command),
@@ -1619,8 +1636,9 @@ impl DesktopHostRuntime {
                 &["pretty", "include_xml_declaration", "include_metadata", "embed_fonts", "precision", "outline_text", "transparent_bg"]
             }
             "export.pdf" | "graph.exportPdf" => &["color_space", "compress_streams", "title", "outline_text", "sheet_ids"],
-            "export.png" | "graph.exportPng" => &["width_px", "height_px", "dpi", "transparent_bg"],
-            "export.tiff" => &["width_px", "height_px", "dpi", "compression", "transparent_bg"],
+            "export.png" | "graph.exportPng" => &["width_px", "height_px", "dpi", "transparent_bg", "grayscale"],
+            "export.tiff" => &["width_px", "height_px", "dpi", "compression", "transparent_bg", "grayscale"],
+            "export.jpg" => &["width_px", "height_px", "dpi", "quality", "grayscale"],
             "table.exportCsv" => &["delimiter", "decimal_separator"],
             "analysis.exportJson" => &["pretty"],
             "analysis.exportCsv" => &["tab_id", "tab_index", "delimiter", "decimal_separator"],

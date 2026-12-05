@@ -25,8 +25,8 @@ pub use fs::{
 };
 pub use path_guard::PATH_PARAM_KEYS;
 pub use path_guard::{PathResolver, WorkdirGuard, ensure_regular_file};
-pub use process::local_host_fingerprint;
 pub use process::{DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_WALL_TIMEOUT, ProcessCommand, ProcessOutput};
+pub use process::{local_host_fingerprint, reveal_in_file_manager};
 pub use sha256::{Sha256, sha256_bytes, sha256_hex};
 
 /// Kind of timeout deadline exceeded while executing a child process.

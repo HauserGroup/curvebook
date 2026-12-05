@@ -2412,6 +2412,7 @@ impl PlacementFields {
             propagate_title_header: self.propagate_title_header.unwrap_or(default_propagate),
             skip_contiguous_blanks: self.skip_contiguous_blanks.unwrap_or(false),
             transpose,
+            ..ImportPlacementSpec::default()
         })
     }
 }

@@ -303,6 +303,72 @@ pub fn local_host_fingerprint() -> Option<String> {
     CACHED_HOST.get_or_init(detect_local_host_fingerprint).clone()
 }
 
+/// Reveal an exported file (or open its containing folder) in the native OS file manager
+/// using a bounded, clean-environment subprocess (`R10.33`).
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] when `path` does not exist or cannot be represented as UTF-8,
+/// or [`PlatformError::Io`] / [`PlatformError::ProgramNotFound`] when the OS file manager cannot be launched.
+pub fn reveal_in_file_manager(path: &Path) -> Result<(), PlatformError> {
+    if path.as_os_str().is_empty() {
+        return Err(PlatformError::InvalidPath { reason: String::from("target path is empty") });
+    }
+    let canonical =
+        std::fs::canonicalize(path).map_err(|err| PlatformError::InvalidPath { reason: format!("cannot resolve `{}`: {err}", path.display()) })?;
+    let folder = if canonical.is_dir() {
+        canonical.as_path()
+    } else {
+        canonical.parent().ok_or_else(|| PlatformError::InvalidPath { reason: format!("`{}` has no parent directory", canonical.display()) })?
+    };
+
+    #[cfg(target_os = "macos")]
+    let cmd = {
+        let target_str = canonical.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("path is not valid UTF-8") })?;
+        let mut c = ProcessCommand::new("/usr/bin/open");
+        if canonical.is_dir() {
+            c = c.arg(target_str);
+        } else {
+            c = c.arg("-R").arg(target_str);
+        }
+        c
+    };
+
+    #[cfg(target_os = "windows")]
+    let cmd = {
+        let target_str = canonical.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("path is not valid UTF-8") })?;
+        let mut c = ProcessCommand::new("explorer.exe");
+        if canonical.is_dir() {
+            c = c.arg(target_str);
+        } else {
+            c = c.arg(format!("/select,{target_str}"));
+        }
+        c
+    };
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cmd = {
+        let folder_str = folder.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("folder path is not valid UTF-8") })?;
+        let mut c = ProcessCommand::new("xdg-open").arg(folder_str);
+        for key in ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME"] {
+            if let Ok(val) = std::env::var(key) {
+                c = c.env(key, val);
+            }
+        }
+        c
+    };
+
+    let _ = folder;
+    let output = cmd.wall_timeout(Duration::from_secs(5)).idle_timeout(Duration::from_secs(5)).max_output_bytes(16 * 1024).run()?;
+    if output.success {
+        Ok(())
+    } else {
+        Err(PlatformError::Io {
+            context: String::from("reveal_in_file_manager"),
+            message: format!("file manager exited with status {:?}", output.status_code),
+        })
+    }
+}
+
 fn sanitize_host_token(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

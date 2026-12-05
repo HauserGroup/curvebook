@@ -932,6 +932,7 @@ dependencies = [
  "curvebook-testkit",
  "curvebook-text",
  "flate2",
+ "image",
  "png",
  "serde",
  "weezl 0.2.1",

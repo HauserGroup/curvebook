@@ -113,8 +113,9 @@ pub use layout::{
     PanelBadgeStyle, PhysicalUnit,
 };
 pub use links::{
-    CellExclusionNote, CloneDataSheetOptions, ColumnEqualsFilter, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InternalLinkKind,
-    LinkBorderColor, LinkSource, LinkedDataRegion, PlacementMode, PlateCellOrigin, SheetCellRange, transpose_cell_grid,
+    CellExclusionNote, CloneDataSheetOptions, ColumnEqualsFilter, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec,
+    ImportReshapeMode, InternalLinkKind, LinkBorderColor, LinkSource, LinkedDataRegion, PlacementMode, PlateCellOrigin, SheetCellRange,
+    transpose_cell_grid,
 };
 pub use plate::{MAX_PLATE_WELLS, PlateGeometry, PlateWellRole};
 pub use project::{LegacyLinkRef, NamedCheckpoint, ProjectDocument, SheetFolderKind};

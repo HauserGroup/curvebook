@@ -2157,6 +2157,7 @@ pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractRe
             propagate_title_header: false,
             skip_contiguous_blanks: false,
             transpose: false,
+            ..ImportPlacementSpec::default()
         },
     };
     let opts = ImportPipelineOptions {

@@ -513,7 +513,7 @@ fn v11_estimation_volcano_and_bootstrap_distributions_roundtrip_and_migration() 
     };
     doc.add_graph_sheet(gs).unwrap();
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
     let bytes = super::save_project_bytes(&doc).unwrap();
     let reopened = super::open_project_bytes(&bytes).unwrap();
     assert_eq!(reopened.graph_sheets[0].spec.estimation, doc.graph_sheets[0].spec.estimation);
@@ -545,7 +545,7 @@ fn schema_v12_extract_role_bindings_roundtrip_v11_migration_and_v13_refusal() {
         AnalysisKind, AnalysisSpec, ExtractColumnRef, ExtractRoleBindings, MultipleVariablesTable, ResultSheet, TransformAnalysisSpec,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
     let mut doc = ProjectDocument::new("V12 Extract Roles").unwrap();
     let mv = MultipleVariablesTable::new(4, 2).unwrap();
     doc.add_data_sheet(DataSheet::new("mv-1", "Long Data", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
@@ -577,7 +577,7 @@ fn schema_v12_extract_role_bindings_roundtrip_v11_migration_and_v13_refusal() {
 
     let bytes = super::save_project_bytes(&doc).unwrap();
     let reopened = super::open_project_bytes(&bytes).unwrap();
-    assert_eq!(reopened.schema_version, 12);
+    assert_eq!(reopened.schema_version, 13);
     assert_eq!(
         reopened.result_sheets[0].analysis.kind,
         AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
@@ -599,17 +599,24 @@ fn schema_v12_extract_role_bindings_roundtrip_v11_migration_and_v13_refusal() {
     v11_val["result_sheets"][0]["analysis"]["kind"]["Transform"]["SelectAndTransform"].as_object_mut().unwrap().remove("roles");
     let migrated_v11 = super::migration::migrate_document_json(v11_val, 11).unwrap();
     let mig_v11_doc: ProjectDocument = serde_json::from_value(migrated_v11).unwrap();
-    assert_eq!(mig_v11_doc.schema_version, 12);
+    assert_eq!(mig_v11_doc.schema_version, 13);
     assert!(matches!(
         &mig_v11_doc.result_sheets[0].analysis.kind,
         AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: None, .. })
     ));
 
-    // v13 must be rejected with UnsupportedSchemaVersion.
-    let mut v13_val = serde_json::to_value(&doc).unwrap();
-    v13_val["schema_version"] = serde_json::json!(13);
+    // v12 -> v13 migration succeeds cleanly.
+    let mut v12_val = serde_json::to_value(&doc).unwrap();
+    v12_val["schema_version"] = serde_json::json!(12);
+    let migrated_v12 = super::migration::migrate_document_json(v12_val, 12).unwrap();
+    let mig_v12_doc: ProjectDocument = serde_json::from_value(migrated_v12).unwrap();
+    assert_eq!(mig_v12_doc.schema_version, 13);
+
+    // v14 must be rejected with UnsupportedSchemaVersion.
+    let mut v14_val = serde_json::to_value(&doc).unwrap();
+    v14_val["schema_version"] = serde_json::json!(14);
     assert!(matches!(
-        super::migration::migrate_document_json(v13_val, 13),
-        Err(crate::error::FormatError::UnsupportedSchemaVersion { version: 13, max_supported: 12 })
+        super::migration::migrate_document_json(v14_val, 14),
+        Err(crate::error::FormatError::UnsupportedSchemaVersion { version: 14, max_supported: 13 })
     ));
 }

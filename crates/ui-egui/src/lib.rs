@@ -106,6 +106,7 @@ pub fn is_figure_export_command(command_id: &str) -> bool {
             | "export.pdf"
             | "export.png"
             | "export.tiff"
+            | "export.jpg"
             | "graph.exportSvg"
             | "graph.exportPdf"
             | "graph.exportPng"
@@ -593,6 +594,42 @@ pub fn write_descriptive_default_to_preferences_extra(
     }
 }
 
+/// Extract persisted [`ExportFigureState`] default from a `PreferencesFile.extra` map (`R10.33`).
+///
+/// # Errors
+/// Returns an error if a present `"export_figure_default"` entry is malformed.
+pub fn extract_export_figure_default_from_preferences_extra(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<dialogs_canvas::ExportFigureState>, String> {
+    let Some(val) = extra.get("export_figure_default") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let state: dialogs_canvas::ExportFigureState =
+        serde_json::from_value(val.clone()).map_err(|err| format!("`export_figure_default` preference is invalid: {err}"))?;
+    Ok(Some(state))
+}
+
+/// Store or clear the user's persisted Export Figure default inside a `PreferencesFile.extra` map (`R10.33`).
+pub fn write_export_figure_default_to_preferences_extra(
+    extra: &mut serde_json::Map<String, serde_json::Value>,
+    state: Option<&dialogs_canvas::ExportFigureState>,
+) {
+    let Some(state) = state else {
+        extra.remove("export_figure_default");
+        return;
+    };
+    if *state == dialogs_canvas::ExportFigureState::default() {
+        extra.remove("export_figure_default");
+        return;
+    }
+    if let Ok(val) = serde_json::to_value(state) {
+        extra.insert(String::from("export_figure_default"), val);
+    }
+}
+
 /// Migrate a raw `preferences.json` JSON object (`v0` -> `v1`), extracting normalized `ui_scale`
 /// while refusing any schema version newer than [`CURRENT_UI_PREFERENCES_VERSION`].
 ///
@@ -971,6 +1008,20 @@ impl UiApp {
             }
         }
         self.canvas_dialogs.saved_descriptive_default = normalized;
+    }
+
+    /// Return the user's persisted default [`dialogs_canvas::ExportFigureState`], if saved (`R10.33`).
+    #[must_use]
+    pub fn saved_export_figure_default(&self) -> Option<&dialogs_canvas::ExportFigureState> {
+        self.canvas_dialogs.saved_export_figure_default.as_ref()
+    }
+
+    /// Update (or clear with `None`) the user's persisted default [`dialogs_canvas::ExportFigureState`] (`R10.33`).
+    pub fn set_saved_export_figure_default(&mut self, state: Option<dialogs_canvas::ExportFigureState>) {
+        if let Some(ref saved) = state {
+            self.canvas_dialogs.export_figure = saved.clone();
+        }
+        self.canvas_dialogs.saved_export_figure_default = state;
     }
 
     /// Capture only the UI shell fields (excluding `Session` and its undo history) for lightweight rollback.
@@ -2148,6 +2199,7 @@ impl UiApp {
         let rulers_visible = self.canvas_dialogs.rulers_visible;
         let layout_prefs = self.workspace_layout_preferences();
         let saved_descriptive_default = self.saved_descriptive_default().cloned();
+        let saved_export_figure_default = self.saved_export_figure_default().cloned();
         let saved_stats_defaults = std::mem::take(&mut self.egui_views.stats_modals.saved_defaults);
         self.session = session;
         self.nav = WorkspaceNavState::default();
@@ -2171,6 +2223,7 @@ impl UiApp {
         }
         self.apply_workspace_layout_preferences(layout_prefs);
         self.set_saved_descriptive_default(saved_descriptive_default);
+        self.set_saved_export_figure_default(saved_export_figure_default);
         self.batch_undo_log = None;
         self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
         self.sync_views();

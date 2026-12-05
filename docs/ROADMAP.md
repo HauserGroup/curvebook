@@ -244,10 +244,10 @@ Scientists move figures and results into manuscripts and slide decks. Today that
 - [ ] **Verify.** Test that every required part, content type, and relationship is present and well-formed, that output is byte-identical across runs, and that the existing ZIP reader opens it. Smoke-test locally in LibreOffice, Word, and PowerPoint (combining with the interactive clipboard paste check from archived [`R17.2`](history/roadmap/r17.md#r172-downstream-vector-and-document-export-interoperability)) and record results under `docs/evidence/`.
 
 ### R10.33 Live-link import reshape persistence & Export Figure polish
-Owner: open · Status: todo · Was: import/export spec audit 2026-11-24 (trimmed 2026-12-04; legacy text-import flags, OS file-watcher, and 1-bit/BMP export moved to [Parked](#parked)) · Depends on: [`R10.29`](history/roadmap/r10.md#r1029-desktop-import-and-export-gaps-beta-gate) (done) · Gate: post-Beta · Est. note: 7–11 h
+Owner: open · Status: done · Was: import/export spec audit 2026-11-24 (trimmed 2026-12-04; legacy text-import flags, OS file-watcher, and 1-bit/BMP export moved to [Parked](#parked)) · Depends on: [`R10.29`](history/roadmap/r10.md#r1029-desktop-import-and-export-gaps-beta-gate) (done) · Gate: post-Beta · Est. note: 7–11 h
 
-- [ ] Persist `missing_sentinels`, `filter_pattern`, `ByRows` (`values_per_row` + `wrap_after_rows` for 96/384-well plate reshapes), and `ByColumns` stacking in `ImportFilterSpec` / `ImportPlacementSpec` (`crates/doc/src/links.rs`, `crates/transform/src/import.rs`) with a forward migration and regenerated schemas so block/plate reshapes work on live-linked imports as well as static pastes.
-- [ ] Complete practical `Export Figure` options (`crates/ui-egui/src/egui_shell/app_modals/export_figure.rs`, `crates/render/`, `crates/platform/`): `Grayscale` color space, `JPG` raster output, `Save as default`, and `Open folder after export` *(alpha-channel `transparent_bg` export for SVG/PNG/TIFF already landed)*.
+- [x] Persist `missing_sentinels`, `filter_pattern`, `ByRows` (`values_per_row` + `wrap_after_rows` for 96/384-well plate reshapes), and `ByColumns` stacking in `ImportFilterSpec` / `ImportPlacementSpec` (`crates/doc/src/links.rs`, `crates/transform/src/import.rs`) with a forward migration and regenerated schemas so block/plate reshapes work on live-linked imports as well as static pastes.
+- [x] Complete practical `Export Figure` options (`crates/ui-egui/src/egui_shell/app_modals/export_figure.rs`, `crates/render/`, `crates/platform/`): `Grayscale` color space, `JPG` raster output, `Save as default`, and `Open folder after export` *(alpha-channel `transparent_bg` export for SVG/PNG/TIFF already landed)*.
 
 ---
 

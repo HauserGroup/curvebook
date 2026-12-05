@@ -312,6 +312,7 @@ pub(super) fn handle_render_preview(app: &UiApp, params: &Value) -> Result<Value
                 dpi: Some(dpi),
                 sizing: RasterSizingPolicy::CapToLimits { default_dpi: DEFAULT_PREVIEW_DPI },
                 transparent_bg: false,
+                grayscale: false,
             },
         },
         None,

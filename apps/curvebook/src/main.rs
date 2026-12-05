@@ -32,10 +32,11 @@ use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::theme::install_fonts;
 use curvebook_ui_egui::{
     ControlAuth, ControlPostRequestContext, DEFAULT_UI_SCALE, ScreenshotRegionTarget, UiApp, UiThemeMode, WorkspaceLayoutPreferences,
-    bind_control_tcp_listener, extract_descriptive_default_from_preferences_extra, extract_recent_items_from_preferences_extra,
-    extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra, normalize_beta_gui_locale, normalize_locale,
-    parse_control_port, validate_loopback_addr, write_descriptive_default_to_preferences_extra, write_recent_items_to_preferences_extra,
-    write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
+    bind_control_tcp_listener, extract_descriptive_default_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
+    extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra,
+    normalize_beta_gui_locale, normalize_locale, parse_control_port, validate_loopback_addr, write_descriptive_default_to_preferences_extra,
+    write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra,
+    write_workspace_layout_to_preferences_extra,
 };
 
 const RECOVERY_LOCK_TTL_MS: u64 = 300_000;
@@ -937,6 +938,7 @@ fn should_persist_preferences(app: &UiApp, paths: &AppPaths) -> Result<bool, Str
         || app.theme.mode != UiThemeMode::default()
         || (app.ui_scale() - DEFAULT_UI_SCALE).abs() > 0.001
         || app.saved_descriptive_default().is_some()
+        || app.saved_export_figure_default().is_some()
         || app.workspace_layout_preferences() != WorkspaceLayoutPreferences::default()
         || !app.recent_items().is_empty()
     {
@@ -1298,6 +1300,12 @@ fn load_shortcut_preferences(app: &mut UiApp, paths: &AppPaths) -> Result<usize,
                 );
             }
         }
+        match extract_export_figure_default_from_preferences_extra(&prefs.extra) {
+            Ok(state) => app.set_saved_export_figure_default(state),
+            Err(err) => {
+                eprintln!("curvebook preferences warning: ignoring invalid export_figure_default in `{}`: {err}", paths.preferences_file.display());
+            }
+        }
         match extract_workspace_layout_from_preferences_extra(&prefs.extra) {
             Ok(Some(layout_prefs)) => app.apply_workspace_layout_preferences(layout_prefs),
             Ok(None) => {}
@@ -1355,6 +1363,7 @@ fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result<(), String
     prefs.shortcuts = shortcuts;
     write_ui_scale_to_preferences_extra(&mut prefs.extra, app.ui_scale());
     write_descriptive_default_to_preferences_extra(&mut prefs.extra, app.saved_descriptive_default());
+    write_export_figure_default_to_preferences_extra(&mut prefs.extra, app.saved_export_figure_default());
     write_workspace_layout_to_preferences_extra(&mut prefs.extra, app.workspace_layout_preferences());
     write_recent_items_to_preferences_extra(&mut prefs.extra, app.recent_items());
     save_preferences_file(&paths.preferences_file, &prefs)

@@ -711,6 +711,7 @@ pub(super) fn import_into_existing_sheet(
                 propagate_title_header: p.placement.propagate_title_header.unwrap_or(csv_opts.header_rows >= 1),
                 skip_contiguous_blanks: p.placement.skip_contiguous_blanks.unwrap_or(false),
                 transpose: p.placement.transpose.unwrap_or(false),
+                ..ImportPlacementSpec::default()
             };
             let effective_filter =
                 configure_header_placement_for_pipeline(filter, csv_opts.header_rows, p.placement.propagate_title_header, &mut placement);

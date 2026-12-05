@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 flate2 = { workspace = true }
+image = { workspace = true }
 png = { workspace = true }
 weezl = { workspace = true }
 curvebook-chart = { workspace = true }
