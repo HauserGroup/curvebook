@@ -407,34 +407,28 @@ fn r017_lilliefors_edge_cases_invariance_and_math_primitive_parity() {
 }
 #[test]
 fn r017_lilliefors_dallal_wilkinson_1986_and_lilliefors_1967_table1_oracles() {
-    // Published Dallal & Wilkinson (1986) Table 1 critical values at alpha = 0.05 (1M MC trials)
-    // and alpha = 0.10, 0.01 at n = 5, 10, 20, 30, 50, 100.
-    // Tolerance: <= 0.0015 absolute at alpha = 0.05 (3-digit table rounding accounts for ~0.001).
-    let dw_table1_alpha05: &[(usize, f64)] = &[(5, 0.343), (10, 0.262), (20, 0.192), (30, 0.159), (50, 0.1246), (100, 0.0889)];
-    for &(n, d_crit) in dw_table1_alpha05 {
-        let p = lilliefors_p_value(d_crit, n).unwrap();
-        assert!((p - 0.05).abs() < 0.0015, "D&W 1986 Table 1 alpha=0.05 at n={n} (D={d_crit}): got p={p}");
-    }
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "descriptive_and_outliers_legacy_r452.json",
+        include_str!("../oracles/descriptive_and_outliers_legacy_r452.json"),
+    )
+    .unwrap();
+    let dw_case = oracles.case("lilliefors_dw_1986_table1_alpha05").unwrap();
+    let dw_ns = dw_case.input_usize_vec(&oracles.file, "n").unwrap();
+    let dw_ds = dw_case.input_f64_vec(&oracles.file, "d_crit").unwrap();
+    let dw_ps: Vec<f64> = dw_ns.iter().zip(&dw_ds).map(|(&n, &d_crit)| lilliefors_p_value(d_crit, n).unwrap()).collect();
+    oracles.assert_single("lilliefors_dw_1986_table1_alpha05", dw_ps);
 
-    // Published Lilliefors (1967) Table 1 critical values (1,000-sample MC table has ~0.015 p tolerance
-    // at small n; verify p_value sits close to the nominal alpha).
-    let lilliefors_1967_table1: &[(usize, f64, f64, f64)] = &[
-        (5, 0.315, 0.10, 0.015),
-        (5, 0.405, 0.01, 0.005),
-        (10, 0.239, 0.10, 0.012),
-        (10, 0.304, 0.01, 0.003),
-        (20, 0.174, 0.10, 0.012),
-        (20, 0.226, 0.01, 0.003),
-        (30, 0.144, 0.10, 0.012),
-        (30, 0.187, 0.01, 0.003),
-    ];
-    for &(n, d_crit, alpha, tol) in lilliefors_1967_table1 {
+    let l67_case = oracles.case("lilliefors_1967_table1").unwrap();
+    let l67_ns = l67_case.input_usize_vec(&oracles.file, "n").unwrap();
+    let l67_ds = l67_case.input_f64_vec(&oracles.file, "d_crit").unwrap();
+    let l67_names = ["n5_a10", "n5_a01", "n10_a10", "n10_a01", "n20_a10", "n20_a01", "n30_a10", "n30_a01"];
+    for ((&n, &d_crit), name) in l67_ns.iter().zip(&l67_ds).zip(l67_names) {
         let p = lilliefors_p_value(d_crit, n).unwrap();
-        assert!((p - alpha).abs() <= tol, "Lilliefors 1967 Table 1 n={n} alpha={alpha} D={d_crit}: got p={p}");
+        oracles.assert_assertion("lilliefors_1967_table1", name, p);
     }
 
     // Dallal & Wilkinson (1986) eq. (1) analytic formula check inside its valid region (5 <= n <= 100, p <= 0.10).
-    for &(n, d_crit) in dw_table1_alpha05 {
+    for (&n, &d_crit) in dw_ns.iter().zip(&dw_ds) {
         let nf = n as f64;
         let s = (nf + 2.78019).sqrt();
         let p_dw = (-7.01256 * d_crit * d_crit * (nf + 2.78019) + 2.99587 * d_crit * s - 0.122_119 + 0.974_598 / nf.sqrt() + 1.67997 / nf).exp();
@@ -516,13 +510,15 @@ fn r017_lilliefors_independent_seeded_mc_calibration_including_large_n() {
 }
 #[test]
 fn pillar2_column_sd_confidence_interval() {
-    let vals = [10.0, 12.0, 14.0, 16.0, 18.0];
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "descriptive_and_outliers_legacy_r452.json",
+        include_str!("../oracles/descriptive_and_outliers_legacy_r452.json"),
+    )
+    .unwrap();
+    let vals = oracles.case("column_sd_ci_qchisq_df4").unwrap().input_f64_vec(&oracles.file, "values").unwrap();
     let s = summarize_column("Sample", &vals, 0, ConfidenceLevel::DEFAULT_95, None).unwrap();
-    let sd = s.sd.unwrap();
     let (lo, hi) = s.sd_ci.unwrap();
-    // oracle: R 4.6.1 qchisq(0.975, df = 4) and qchisq(0.025, df = 4)
-    assert_close(lo, sd * (4.0_f64 / 11.143_286_781_5).sqrt(), 1e-6, "SD CI lower");
-    assert_close(hi, sd * (4.0_f64 / 0.484_418_557_1).sqrt(), 1e-6, "SD CI upper");
+    oracles.assert_case("column_sd_ci_qchisq_df4", &[("sd_ci_lo", lo.into()), ("sd_ci_hi", hi.into())]);
     assert!(summarize_column("One", &[42.0], 0, ConfidenceLevel::DEFAULT_95, None).unwrap().sd_ci.is_none());
 
     let out = run_kind(&col_sheet("col-1", &[("Sample", &vals)]), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
@@ -615,13 +611,17 @@ fn cb016_bca_median_interval_is_translation_invariant_under_large_offset() {
     let offset = 1.0e15;
     let shifted: Vec<f64> = base.iter().map(|&v| v + offset).collect();
 
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "descriptive_and_outliers_legacy_r452.json",
+        include_str!("../oracles/descriptive_and_outliers_legacy_r452.json"),
+    )
+    .unwrap();
     // Direct jackknife acceleration is invariant under additive offset and zero on constant inputs.
-    let jack_base = [3.0, 3.0, 2.5, 1.5, 1.5];
+    let jack_base = oracles.case("bca_jackknife_acceleration_efron_1987").unwrap().input_f64_vec(&oracles.file, "jack").unwrap();
     let jack_shifted: Vec<f64> = jack_base.iter().map(|&v| v + offset).collect();
     let a_base = bca_jackknife_acceleration(&jack_base).unwrap();
     let a_shift = bca_jackknife_acceleration(&jack_shifted).unwrap();
-    // oracle: Efron (1987) / Efron & Tibshirani (1993, eq. 14.15) analytical jackknife acceleration of [3, 3, 2.5, 1.5, 1.5]
-    assert_approx(a_base, 0.015_767_793_929_029_69, 1e-12, "CB-016 analytical jackknife acceleration");
+    oracles.assert_single("bca_jackknife_acceleration_efron_1987", a_base);
     assert_approx(a_shift, a_base, 1e-12, "CB-016 shifted jackknife acceleration");
     assert_approx(bca_jackknife_acceleration(&[offset; 5]).unwrap(), 0.0, 1e-15, "constant 1e15 jackknife -> a = 0");
 

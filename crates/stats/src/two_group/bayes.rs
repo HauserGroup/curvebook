@@ -375,11 +375,10 @@ mod tests {
                 assert!((res.bf10 - 1.0).abs() < 1e-9, "as r -> 0, BF10 -> 1.0 (r={r:e}, t={t}, got {})", res.bf10);
             }
         }
-        // oracle: mpmath 30-digit log-space JZS quadrature (Rouder et al. 2009)
+        let oracles =
+            curvebook_testkit::oracle::CaseFile::from_json_str("bayes_jzs.json", include_str!("../../tests/oracles/bayes_jzs.json")).unwrap();
         let small_df = jzs_t_bayes_factor(1.5, 2.0, 1.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
-        assert!((small_df.bf10 - 0.891_287_699_519_621).abs() < 1e-7);
-        // oracle: mpmath 30-digit log-space JZS quadrature (Rouder et al. 2009)
         let big_t = jzs_t_bayes_factor(25.0, 30.0, 29.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
-        assert!((big_t.log_bf10 - 41.441_414_529_501_1).abs() < 1e-7);
+        oracles.assert_case("jzs_small_df_and_big_t", &[("small_df_bf10", small_df.bf10.into()), ("big_t_log_bf10", big_t.log_bf10.into())]);
     }
 }

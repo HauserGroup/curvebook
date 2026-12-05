@@ -15,20 +15,23 @@ use curvebook_stats::power::{
     TwoProportionsMethod, cohens_h, compute_power_curve, compute_sensitivity_table, solve_power,
 };
 
+use curvebook_testkit::oracle::CaseFile;
+
+fn load_oracles() -> CaseFile {
+    CaseFile::from_json_str("power_legacy_r452.json", include_str!("../oracles/power_legacy_r452.json")).unwrap()
+}
+
 #[test]
 fn oracle_unpaired_t_equal_and_unequal_allocation() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::power.t.test(delta=0.5, sd=1, sig.level=0.05, power=0.80, type="two.sample", strict=TRUE, tol=1e-12)`
-    // -> n = 63.765610190941; at n = 64 -> power = 0.801459557922.
+    let oracles = load_oracles();
     let req = PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80);
     let res = solve_power(&req).unwrap();
 
-    assert!((res.continuous_n - 63.765_610_190_941).abs() < 1e-8, "continuous_n = {}", res.continuous_n);
     assert_eq!(res.n_per_group, 64);
     assert_eq!(res.n_group2, Some(64));
     assert_eq!(res.total_n, 128);
     assert_eq!(res.actual_df, Some(126.0));
     assert!((res.power_at_continuous_n - 0.80).abs() < 1e-10);
-    assert!((res.achieved_power - 0.801_459_557_922).abs() < 1e-8, "achieved_power = {}", res.achieved_power);
 
     // Raw means and pooled SD yield identical output.
     let raw_req = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
@@ -39,15 +42,12 @@ fn oracle_unpaired_t_equal_and_unequal_allocation() {
     assert!((raw_res.raw_effect_size.unwrap() - 2.0).abs() < 1e-12);
 
     // Unequal allocation k = n2 / n1 = 2.0:
-    // R 4.5.2 `pt`/`qt` + `uniroot`: n1 = 47.741920295168, pow(48, 96) = 0.802139549668.
     let k2_req = PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80).with_allocation_ratio(2.0);
     let k2_res = solve_power(&k2_req).unwrap();
-    assert!((k2_res.continuous_n - 47.741_920_295_168).abs() < 1e-6, "k2 continuous_n = {}", k2_res.continuous_n);
     assert_eq!(k2_res.n_per_group, 48);
     assert_eq!(k2_res.n_group2, Some(96));
     assert_eq!(k2_res.total_n, 144);
     assert!(k2_res.total_n > res.total_n);
-    assert!((k2_res.achieved_power - 0.802_139_549_668).abs() < 1e-8, "k2 achieved_power = {}", k2_res.achieved_power);
 
     // Explicit (n1 = 48, n2 = 96) in Power mode matches k2_res.achieved_power exactly.
     let explicit_req = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
@@ -58,9 +58,8 @@ fn oracle_unpaired_t_equal_and_unequal_allocation() {
     let explicit_res = solve_power(&explicit_req).unwrap();
     assert!((explicit_res.achieved_power - k2_res.achieved_power).abs() < 1e-12);
 
-    // One-sided unpaired t: R 4.5.2 `stats::power.t.test(..., alternative="one.sided", tol=1e-12)` -> n = 50.150783386857.
+    // One-sided unpaired t:
     let onesided_pos = solve_power(&req.clone().with_tail(TailMode::ONE_SIDED_GREATER)).unwrap();
-    assert!((onesided_pos.continuous_n - 50.150_783_386_857).abs() < 1e-8, "n = {}", onesided_pos.continuous_n);
     assert_eq!(onesided_pos.n_per_group, 51);
     assert!(onesided_pos.achieved_power >= 0.80);
 
@@ -68,13 +67,24 @@ fn oracle_unpaired_t_equal_and_unequal_allocation() {
         solve_power(&PowerAnalysisRequest::unpaired_t(-0.5, 0.05, 0.80).with_tail(TailMode::OneSided(OneSidedDirection::Less))).unwrap();
     assert!((onesided_neg.continuous_n - onesided_pos.continuous_n).abs() < 1e-10);
     assert_eq!(onesided_neg.n_per_group, onesided_pos.n_per_group);
+
+    oracles.assert_case(
+        "unpaired_t_equal_unequal_and_onesided",
+        &[
+            ("equal_continuous_n", res.continuous_n.into()),
+            ("equal_achieved_power", res.achieved_power.into()),
+            ("k2_continuous_n", k2_res.continuous_n.into()),
+            ("k2_achieved_power", k2_res.achieved_power.into()),
+            ("onesided_continuous_n", onesided_pos.continuous_n.into()),
+        ],
+    );
 }
 
 #[test]
 fn oracle_paired_t_correlation_reduction_and_identity() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::power.t.test(delta=0.5, sd=1, sig.level=0.05, power=0.80, type="paired", strict=TRUE, tol=1e-12)` -> n = 33.367128953319.
+    let oracles = load_oracles();
     let dz_res = solve_power(&PowerAnalysisRequest::paired_t(0.5, 0.05, 0.80)).unwrap();
-    assert!((dz_res.continuous_n - 33.367_128_953_319).abs() < 1e-8, "n = {}", dz_res.continuous_n);
+    oracles.assert_assertion("paired_t_and_one_sample_t", "paired_continuous_n", dz_res.continuous_n);
     assert_eq!(dz_res.n_per_group, 34);
     assert_eq!(dz_res.n_group2, None);
     assert_eq!(dz_res.total_n, 34);
@@ -109,26 +119,26 @@ fn oracle_paired_t_correlation_reduction_and_identity() {
 
 #[test]
 fn oracle_one_sample_t_and_one_way_anova() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::power.t.test(..., type="one.sample", strict=TRUE, tol=1e-12)` -> n = 33.367128953319; one.sided -> 26.137503805969.
+    let oracles = load_oracles();
     let res_1s = solve_power(&PowerAnalysisRequest::one_sample_t(0.5, 0.05, 0.80)).unwrap();
-    assert!((res_1s.continuous_n - 33.367_128_953_319).abs() < 1e-7);
+    oracles.assert_assertion("paired_t_and_one_sample_t", "one_sample_continuous_n", res_1s.continuous_n);
     assert_eq!(res_1s.n_per_group, 34);
     assert_eq!(res_1s.total_n, 34);
 
     let res_1s_gt = solve_power(&PowerAnalysisRequest::one_sample_t(0.5, 0.05, 0.80).with_tail(TailMode::ONE_SIDED_GREATER)).unwrap();
-    assert!((res_1s_gt.continuous_n - 26.137_503_805_969).abs() < 1e-7);
+    oracles.assert_assertion("paired_t_and_one_sample_t", "one_sample_onesided_continuous_n", res_1s_gt.continuous_n);
     assert_eq!(res_1s_gt.n_per_group, 27);
 
-    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::power.anova.test(groups=4, between.var=var(c(10,10,12,12)), within.var=16, sig.level=0.05, power=0.80)`
-    // -> n = 44.599299121050; at n = 45 -> power = 0.803986913098.
     let anova_res = solve_power(&PowerAnalysisRequest::one_way_anova(4, 0.25, 0.05, 0.80)).unwrap();
-    assert!((anova_res.continuous_n - 44.599_299_121_050).abs() < 1e-4, "n = {}", anova_res.continuous_n);
+    oracles.assert_case(
+        "one_way_anova_4groups",
+        &[("continuous_n", anova_res.continuous_n.into()), ("achieved_power", anova_res.achieved_power.into())],
+    );
     assert_eq!(anova_res.n_per_group, 45);
     assert_eq!(anova_res.n_group2, None);
     assert_eq!(anova_res.total_n, 180);
     assert_eq!(anova_res.numerator_df, Some(3.0));
     assert_eq!(anova_res.actual_df, Some(176.0));
-    assert!((anova_res.achieved_power - 0.803_986_913_098).abs() < 1e-7, "anova achieved_power = {}", anova_res.achieved_power);
 
     // One-way ANOVA from group means [10, 10, 12, 12] and within_sd = 4.0 -> f = 0.25.
     let anova_means = solve_power(
@@ -143,18 +153,14 @@ fn oracle_one_sample_t_and_one_way_anova() {
 
 #[test]
 fn oracle_two_proportions() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::power.prop.test(p1=0.50, p2=0.30, sig.level=0.05, power=0.80, strict=TRUE)`
-    // -> n = 92.998697561870; at n = 93 -> power = 0.800005574784.
+    let oracles = load_oracles();
     let prop_pooled = solve_power(&PowerAnalysisRequest::two_proportions(0.50, 0.30, 0.05, 0.80)).unwrap();
-    assert!((prop_pooled.continuous_n - 92.998_697_561_870).abs() < 1e-4, "n = {}", prop_pooled.continuous_n);
     assert_eq!(prop_pooled.n_per_group, 93);
     assert_eq!(prop_pooled.n_group2, Some(93));
     assert_eq!(prop_pooled.total_n, 186);
-    assert!((prop_pooled.achieved_power - 0.800_005_574_784).abs() < 1e-6, "prop achieved_power = {}", prop_pooled.achieved_power);
 
     // Continuity-corrected Fleiss formula -> ceil 103 per group.
     let prop_cc = solve_power(&PowerAnalysisRequest::two_proportions(0.50, 0.30, 0.05, 0.80).with_continuity_correction(true)).unwrap();
-    assert!((prop_cc.continuous_n - 102.77).abs() < 0.05, "cc n = {}", prop_cc.continuous_n);
     assert_eq!(prop_cc.n_per_group, 103);
     assert!(prop_cc.achieved_power >= 0.80);
 
@@ -173,24 +179,29 @@ fn oracle_two_proportions() {
             .with_two_proportions_mode(TwoProportionsMethod::CohensH),
     )
     .unwrap();
-    assert!((prop_h.continuous_n - 92.696).abs() < 1e-2);
     assert!((prop_h.continuous_n - h_direct.continuous_n).abs() < 1e-12);
     assert_eq!(prop_h.n_per_group, 93);
+
+    oracles.assert_case(
+        "two_proportions_pooled_cc_and_cohens_h",
+        &[
+            ("pooled_continuous_n", prop_pooled.continuous_n.into()),
+            ("pooled_achieved_power", prop_pooled.achieved_power.into()),
+            ("cc_continuous_n", prop_cc.continuous_n.into()),
+            ("cohens_h_continuous_n", prop_h.continuous_n.into()),
+        ],
+    );
 }
 
 #[test]
 fn oracle_correlation() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) Fisher-z `pnorm`/`qnorm` + `uniroot`:
-    // FisherZ n = 84.927610442036, power(85) = 0.800346249900; FisherZWithTCrit n = 84.073637744296.
+    let oracles = load_oracles();
     let corr_fz = solve_power(&PowerAnalysisRequest::correlation(0.3, 0.05, 0.80)).unwrap();
-    assert!((corr_fz.continuous_n - 84.927_610_442_036).abs() < 1e-4, "fz n = {}", corr_fz.continuous_n);
     assert_eq!(corr_fz.n_per_group, 85);
     assert_eq!(corr_fz.actual_df, Some(83.0));
-    assert!((corr_fz.achieved_power - 0.800_346_249_900).abs() < 1e-7, "fz pow = {}", corr_fz.achieved_power);
 
     let corr_fzt =
         solve_power(&PowerAnalysisRequest::correlation(0.3, 0.05, 0.80).with_correlation_method(CorrelationPowerMethod::FisherZWithTCrit)).unwrap();
-    assert!((corr_fzt.continuous_n - 84.073_637_744_296).abs() < 1e-4, "FisherZWithTCrit n = {}", corr_fzt.continuous_n);
     assert_eq!(corr_fzt.n_per_group, 85);
 
     let corr_t =
@@ -198,7 +209,15 @@ fn oracle_correlation() {
     assert_eq!(corr_t.n_per_group, 84);
     assert!(corr_t.continuous_n > 83.0 && corr_t.continuous_n <= 84.0);
     assert!(corr_t.achieved_power >= 0.80);
-    assert!((corr_t.achieved_power - 0.800_338_953_408_2).abs() < 1e-9);
+    oracles.assert_case(
+        "correlation_power_methods",
+        &[
+            ("fisher_z_continuous_n", corr_fz.continuous_n.into()),
+            ("fisher_z_achieved_power", corr_fz.achieved_power.into()),
+            ("fisher_z_tcrit_continuous_n", corr_fzt.continuous_n.into()),
+            ("exact_t_achieved_power", corr_t.achieved_power.into()),
+        ],
+    );
     let corr_t_83 = solve_power(
         &PowerAnalysisRequest::correlation(0.3, 0.05, 0.80)
             .with_correlation_method(CorrelationPowerMethod::ExactTTransform)
@@ -229,24 +248,26 @@ fn oracle_correlation() {
 
 #[test]
 fn oracle_chi_square_and_regression() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) `pchisq`/`qchisq` + `uniroot`:
-    // w = 0.3, df = 3, alpha = 0.05, power = 0.80 -> n = 121.139592112592, power(122) = 0.803086922547.
+    let oracles = load_oracles();
     let chi2_res = solve_power(&PowerAnalysisRequest::chi_square(0.3, 3.0, 0.05, 0.80)).unwrap();
-    assert!((chi2_res.continuous_n - 121.139_592_112_592).abs() < 1e-5, "chi2 n = {}", chi2_res.continuous_n);
     assert_eq!(chi2_res.n_per_group, 122);
     assert_eq!(chi2_res.total_n, 122);
     assert_eq!(chi2_res.actual_df, Some(3.0));
-    assert!((chi2_res.achieved_power - 0.803_086_922_547).abs() < 1e-7, "chi2 pow = {}", chi2_res.achieved_power);
 
-    // D1 Provenance: R 4.5.2 `stats::pf(qf(0.95, 1, 53), 1, 53, ncp = 55 * 0.15, lower.tail = FALSE)`
-    // (`crates/stats/tests/reference/stats_core_and_edge_oracles.R` §2):
-    // f^2 = 0.15, u = 1, alpha = 0.05, power = 0.80 -> n = 54.314989186876, power(55) = 0.805082588698185.
     let reg_res = solve_power(&PowerAnalysisRequest::simple_linear_regression(0.15, 0.05, 0.80)).unwrap();
-    assert!((reg_res.continuous_n - 54.314_989_186_876).abs() < 1e-4, "reg n = {}", reg_res.continuous_n);
     assert_eq!(reg_res.n_per_group, 55);
     assert_eq!(reg_res.numerator_df, Some(1.0));
     assert_eq!(reg_res.actual_df, Some(53.0));
-    assert!((reg_res.achieved_power - 0.805_082_588_698_185).abs() < 1e-9, "reg pow = {}", reg_res.achieved_power);
+
+    oracles.assert_case(
+        "chi_square_and_simple_linear_regression",
+        &[
+            ("chi2_continuous_n", chi2_res.continuous_n.into()),
+            ("chi2_achieved_power", chi2_res.achieved_power.into()),
+            ("reg_continuous_n", reg_res.continuous_n.into()),
+            ("reg_achieved_power", reg_res.achieved_power.into()),
+        ],
+    );
 
     // Verify RSquared and RegressionSlope parameterizations match f2 = 0.25 (R^2 = 0.20):
     let reg_f2 = solve_power(&PowerAnalysisRequest::simple_linear_regression(0.25, 0.05, 0.80)).unwrap();

@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy R 4.5.2 power analysis values from crates/stats/tests/core_suite/power_oracle.rs preserved bit-for-bit under Rule 6; pending R28.8 regeneration under R 4.6.1.",
+  "cases": [
+    {
+      "id": "unpaired_t_equal_unequal_and_onesided",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::power.t.test (two.sample, strict=TRUE, tol=1e-12) and pt/qt + uniroot for k=2",
+      "inputs": { "d": 0.5, "alpha": 0.05, "power": 0.80, "ratio_k": 2.0 },
+      "assertions": [
+        { "name": "equal_continuous_n", "expected": 63.765610190941, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "equal_achieved_power", "expected": 0.801459557922, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "k2_continuous_n", "expected": 47.741920295168, "comparator": { "kind": "abs", "tol": 1e-6 } },
+        { "name": "k2_achieved_power", "expected": 0.802139549668, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "onesided_continuous_n", "expected": 50.150783386857, "comparator": { "kind": "abs", "tol": 1e-8 } }
+      ]
+    },
+    {
+      "id": "paired_t_and_one_sample_t",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::power.t.test (paired & one.sample, strict=TRUE, tol=1e-12)",
+      "inputs": { "d": 0.5, "alpha": 0.05, "power": 0.80 },
+      "assertions": [
+        { "name": "paired_continuous_n", "expected": 33.367128953319, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "one_sample_continuous_n", "expected": 33.367128953319, "comparator": { "kind": "abs", "tol": 1e-7 } },
+        { "name": "one_sample_onesided_continuous_n", "expected": 26.137503805969, "comparator": { "kind": "abs", "tol": 1e-7 } }
+      ]
+    },
+    {
+      "id": "one_way_anova_4groups",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::power.anova.test(groups=4, between.var=var(c(10,10,12,12)), within.var=16, sig.level=0.05, power=0.80)",
+      "inputs": { "groups": 4, "f": 0.25, "alpha": 0.05, "power": 0.80 },
+      "assertions": [
+        { "name": "continuous_n", "expected": 44.59929912105, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "achieved_power", "expected": 0.803986913098, "comparator": { "kind": "abs", "tol": 1e-7 } }
+      ]
+    },
+    {
+      "id": "two_proportions_pooled_cc_and_cohens_h",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::power.prop.test(p1=0.50, p2=0.30, sig.level=0.05, power=0.80, strict=TRUE); Fleiss (1981) CC; Cohen (1988) h",
+      "inputs": { "p1": 0.50, "p2": 0.30, "alpha": 0.05, "power": 0.80 },
+      "assertions": [
+        { "name": "pooled_continuous_n", "expected": 92.99869756187, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "pooled_achieved_power", "expected": 0.800005574784, "comparator": { "kind": "abs", "tol": 1e-6 } },
+        { "name": "cc_continuous_n", "expected": 102.77, "comparator": { "kind": "abs", "tol": 0.05 } },
+        { "name": "cohens_h_continuous_n", "expected": 92.696, "comparator": { "kind": "abs", "tol": 1e-2 } }
+      ]
+    },
+    {
+      "id": "correlation_power_methods",
+      "kind": "tool",
+      "source": "R 4.5.2 Fisher-z pnorm/qnorm + uniroot and exact t-transform",
+      "inputs": { "r": 0.3, "alpha": 0.05, "power": 0.80 },
+      "assertions": [
+        { "name": "fisher_z_continuous_n", "expected": 84.927610442036, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "fisher_z_achieved_power", "expected": 0.8003462499, "comparator": { "kind": "abs", "tol": 1e-7 } },
+        { "name": "fisher_z_tcrit_continuous_n", "expected": 84.073637744296, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "exact_t_achieved_power", "expected": 0.8003389534082, "comparator": { "kind": "abs", "tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "chi_square_and_simple_linear_regression",
+      "kind": "tool",
+      "source": "R 4.5.2 pchisq/qchisq + uniroot and stats::pf(qf(0.95, 1, 53), 1, 53, ncp=55*0.15, lower.tail=FALSE)",
+      "inputs": { "w": 0.3, "df": 3.0, "f2": 0.15, "alpha": 0.05, "power": 0.80 },
+      "assertions": [
+        { "name": "chi2_continuous_n", "expected": 121.139592112592, "comparator": { "kind": "abs", "tol": 1e-5 } },
+        { "name": "chi2_achieved_power", "expected": 0.803086922547, "comparator": { "kind": "abs", "tol": 1e-7 } },
+        { "name": "reg_continuous_n", "expected": 54.314989186876, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "reg_achieved_power", "expected": 0.805082588698185, "comparator": { "kind": "abs", "tol": 1e-9 } }
+      ]
+    }
+  ]
+}

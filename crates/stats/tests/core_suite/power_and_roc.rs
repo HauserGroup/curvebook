@@ -212,12 +212,20 @@ fn audit_41_power_cohens_h_welch_allocation_bounds_and_mde() {
             .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 10.0, sd: 10.0, sd_group2: Some(1.0), within_pair_correlation: None }),
     )
     .unwrap();
-    // oracle: R 4.6.1 Welch-Satterthwaite df, ncp = diff / sqrt(v1 + v2), and qt(0.975, df)
-    assert_close(welch.actual_df.unwrap(), 4.016_013_322_658_279, 1e-10, "Welch df");
-    assert_close(welch.noncentrality_param, 2.233_835_258_044_689, 1e-10, "Welch ncp");
-    assert_close(welch.critical_value, 2.772_084_483_361_45, 1e-10, "Welch crit");
-    // oracle: R 4.6.1 pt(-crit, df, ncp) + pt(crit, df, ncp, lower.tail = FALSE)
-    assert_close(welch.achieved_power, 0.401_502_1, 1e-6, "Welch power");
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "power_and_roc_legacy_r452.json",
+        include_str!("../oracles/power_and_roc_legacy_r452.json"),
+    )
+    .unwrap();
+    oracles.assert_case(
+        "welch_unpaired_t_power_n5_n25",
+        &[
+            ("df", welch.actual_df.unwrap().into()),
+            ("ncp", welch.noncentrality_param.into()),
+            ("crit", welch.critical_value.into()),
+            ("power", welch.achieved_power.into()),
+        ],
+    );
     let wmde = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
         .with_target(PowerSolveTarget::DetectableEffect)
         .with_sample_size(8.0)
@@ -336,8 +344,12 @@ fn audit_fa_sec05_08_power_one_sided_mde_and_bounds() {
     )
     .unwrap();
     assert_eq!((trap.n_per_group, trap.n_group2), (51, Some(3)));
-    // oracle: R 4.6.1 pooled-null / unpooled-alt two-proportion normal power at (n1 = 51, n2 = 3)
-    assert_close(trap.achieved_power, 0.701_269, 1e-5, "(51,3) R power");
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "power_and_roc_legacy_r452.json",
+        include_str!("../oracles/power_and_roc_legacy_r452.json"),
+    )
+    .unwrap();
+    oracles.assert_single("two_proportions_pooled_null_unpooled_alt_51_3", trap.achieved_power);
 
     assert!(matches!(
         solve_power(
@@ -563,8 +575,12 @@ fn cb004_cb005_roc_newcombe_score_pvalue_method_label_and_exact_singleton_mw() {
     let nc = roc_curve_analysis(&controls, &cases, RocCiMethod::Newcombe, conf).unwrap();
     assert_close(nc.auc, 0.75, 1e-12, "CB-004 AUC");
     assert!(nc.ci.0 < 0.5 && nc.ci.1 > 0.5, "95% Newcombe score CI {:?} includes 0.5", nc.ci);
-    // oracle: Newcombe (2006) Part 2 Method 5 score variance at null AUC = 0.5 (21/1200; P = 2 * Phi(-0.25 / sqrt(0.0175)))
-    assert_close(nc.p_value_vs_05, 0.058_781_721_355_358_86, 1e-12, "CB-004 Newcombe score P at AUC = 0.5");
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "power_and_roc_legacy_r452.json",
+        include_str!("../oracles/power_and_roc_legacy_r452.json"),
+    )
+    .unwrap();
+    oracles.assert_single("roc_newcombe_score_pvalue_null_05", nc.p_value_vs_05);
     assert!(nc.p_value_vs_05 >= 0.05, "score P must agree with 95% score CI containing 0.5");
     assert_eq!(nc.p_value_method, RocPValueMethod::NewcombeScoreTest);
 

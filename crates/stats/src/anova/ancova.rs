@@ -1197,141 +1197,119 @@ mod tests {
     use super::{AncovaObservations, fit_general_ancova, run_ancova_analysis};
     use crate::error::StatsError;
 
-    fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
-        assert!((actual - expected).abs() <= tol, "{label}: expected {expected:.12}, got {actual:.12} (diff {:.3e})", (actual - expected).abs());
-    }
-
     /// Cross-validated against R 4.5.2 (`lm(y ~ g + x)`, `drop1(..., test="F")`, `anova(lm(y ~ x + g))`,
     /// `anova(lm(y ~ g + x), lm(y ~ g * x))`, `predict(..., se.fit=TRUE)`, and `p.adjust(..., "holm")`).
     #[test]
     fn d1_oracle_ancova_single_covariate_unbalanced_matches_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
+        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "unit_oracles_legacy_r452.json",
+            include_str!("../../tests/oracles/unit_oracles_legacy_r452.json"),
+        )?;
+        let c = oracles.case("ancova_single_covariate_unbalanced")?;
+        let group_levels = c.input_str_vec(&oracles.file, "group_levels")?;
+        let group_indices = c.input_usize_vec(&oracles.file, "group_indices")?;
+        let xs = c.input_f64_vec(&oracles.file, "x")?;
+        let ys = c.input_f64_vec(&oracles.file, "y")?;
+        let rows: Vec<_> = group_indices.into_iter().zip(xs).zip(ys).map(|((g, x), y)| (g, vec![x], y)).collect();
         let obs = AncovaObservations {
             response_name: String::from("Y"),
             group_name: String::from("Group"),
-            group_levels: vec![String::from("Ctrl"), String::from("Low"), String::from("High")],
+            group_levels,
             covariate_names: vec![String::from("X")],
-            rows: vec![
-                (0, vec![1.0], 10.2),
-                (0, vec![2.5], 13.1),
-                (0, vec![4.0], 16.5),
-                (0, vec![5.5], 19.0),
-                (0, vec![7.0], 22.4),
-                (1, vec![1.5], 14.8),
-                (1, vec![3.0], 17.5),
-                (1, vec![5.0], 22.1),
-                (1, vec![6.5], 24.9),
-                (2, vec![2.0], 19.2),
-                (2, vec![3.5], 22.8),
-                (2, vec![4.5], 24.6),
-                (2, vec![6.0], 28.0),
-                (2, vec![8.0], 31.9),
-            ],
+            rows,
             omitted_rows: 0,
         };
         let mult = MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, ..MultiplicitySpec::default() };
         let res = fit_general_ancova(&obs, SumOfSquaresType::TypeIII, true, &mult, ConfidenceLevel::DEFAULT_95)?;
-
-        // Additive model summary vs R 4.5.2
-        // oracle: R 4.6.1 stats::lm(y ~ g + x) summary (R2, AdjR2, SSE)
-        assert_close(res.r_squared, 0.998_822_236_376_964, 1e-11, "R2");
-        assert_close(res.adjusted_r_squared, 0.998_468_907_290_053, 1e-11, "AdjR2");
-        assert_close(res.ss_error, 0.537_201_543_739_28, 1e-11, "SSE");
-        // oracle: R 4.6.1 stats::lm(y ~ g + x) residual df & MSE
-        assert_close(res.df_error, 10.0, 1e-12, "df_error");
-        assert_close(res.ms_error, 0.053_720_154_373_928, 1e-11, "MSE");
-
-        // Type III SS (`drop1`) vs R 4.5.2
-        // oracle: R 4.6.1 stats::drop1(lm(y ~ g + x), test = "F") Group term
-        assert_close(res.group_term.ss, 133.626_538_101_2, 1e-9, "Group Type III SS");
-        assert_close(res.group_term.f_statistic, 1_243.728_17, 1e-4, "Group Type III F");
-        assert_close(res.group_term.p_value, 1.029_2e-12, 1e-15, "Group Type III P");
-        // oracle: R 4.6.1 stats::drop1(lm(y ~ g + x), test = "F") covariate X term
-        assert_close(res.covariate_terms[0].ss, 247.822_298_456_3, 1e-9, "X Type III SS");
-        assert_close(res.covariate_terms[0].f_statistic, 4_613.208_98, 1e-4, "X Type III F");
-        assert_close(res.covariate_terms[0].p_value, 1.166_2e-14, 1e-16, "X Type III P");
-
-        // Common covariate slope vs R 4.5.2
-        // oracle: R 4.6.1 summary(lm(y ~ g + x))$coefficients["x", ]
-        assert_close(res.covariate_slopes[0].estimate, 2.061_749_571_183_53, 1e-11, "X slope");
-        assert_close(res.covariate_slopes[0].se, 0.030_355_287_368_939_7, 1e-11, "X SE");
-
-        // Homogeneity of slopes (`anova(m_add, m_int)`) vs R 4.5.2
         let hom = res.homogeneity_of_slopes.as_ref().ok_or("missing homogeneity test")?;
-        // oracle: R 4.6.1 stats::anova(lm(y ~ g + x), lm(y ~ g * x)) interaction SS & df
-        assert_close(hom.ss_interaction, 0.084_885_937_457_91, 1e-10, "Homogeneity SS");
-        assert_close(hom.df_interaction, 2.0, 1e-12, "Homogeneity df1");
-        assert_close(hom.df_residual_full, 8.0, 1e-12, "Homogeneity df2");
-        // oracle: R 4.6.1 stats::anova(lm(y ~ g + x), lm(y ~ g * x)) interaction F & P
-        assert_close(hom.f_statistic, 0.750_68, 1e-4, "Homogeneity F");
-        assert_close(hom.p_value, 0.502_59, 1e-4, "Homogeneity P");
-
-        // Adjusted means (EMMs at grand mean x = 4.28571428571429) vs R 4.5.2
-        // oracle: R 4.6.1 stats::predict(lm(y ~ g + x), newdata at mean(x), se.fit = TRUE, interval = "confidence") Ctrl
-        assert_close(res.adjusted_means[0].adjusted_mean, 16.829_071_306_052_4, 1e-10, "EMM Ctrl");
-        assert_close(res.adjusted_means[0].se, 0.104_015_627_431_602, 1e-10, "EMM Ctrl SE");
-        assert_close(res.adjusted_means[0].ci.0, 16.597_310_045_358_4, 1e-10, "EMM Ctrl CI lo");
-        // oracle: R 4.6.1 stats::predict(lm(y ~ g + x), newdata at mean(x), se.fit = TRUE, interval = "confidence") Ctrl CI hi & Low
-        assert_close(res.adjusted_means[0].ci.1, 17.060_832_566_746_5, 1e-10, "EMM Ctrl CI hi");
-        assert_close(res.adjusted_means[1].adjusted_mean, 20.414_071_306_052_4, 1e-10, "EMM Low");
-        assert_close(res.adjusted_means[1].se, 0.116_212_127_029_352, 1e-10, "EMM Low SE");
-        // oracle: R 4.6.1 stats::predict(lm(y ~ g + x), newdata at mean(x), se.fit = TRUE) High
-        assert_close(res.adjusted_means[2].adjusted_mean, 24.239_671_649_105_6, 1e-10, "EMM High");
-        assert_close(res.adjusted_means[2].se, 0.104_822_436_865_621, 1e-10, "EMM High SE");
-
-        // Pairwise contrast SEs and Holm-Bonferroni adjusted P values vs R 4.5.2
         assert_eq!(res.pairwise_comparisons.len(), 3);
-        // oracle: R 4.6.1 stats::vcov(lm(y ~ g + x)) & stats::p.adjust(..., "holm") pair 0-1
-        assert_close(res.pairwise_comparisons[0].mean_diff, -3.585_0, 1e-10, "Pair 0-1 diff");
-        assert_close(res.pairwise_comparisons[0].se_diff, 0.155_480_125_638, 1e-10, "Pair 0-1 SE");
-        assert_close(res.pairwise_comparisons[0].adjusted_p_or_q, 6.321_468_594_220_84e-10, 1e-13, "Pair 0-1 Holm P");
-        // oracle: R 4.6.1 stats::vcov(lm(y ~ g + x)) & stats::p.adjust(..., "holm") pair 0-2
-        assert_close(res.pairwise_comparisons[1].mean_diff, -7.410_600_343_053, 1e-10, "Pair 0-2 diff");
-        assert_close(res.pairwise_comparisons[1].adjusted_p_or_q, 7.611_653_846_004_1e-13, 1e-15, "Pair 0-2 Holm P");
-
-        // Type I SS (`anova(lm(y ~ x + g))`) vs R 4.5.2
         let res_t1 = fit_general_ancova(&obs, SumOfSquaresType::TypeI, false, &MultiplicitySpec::default(), ConfidenceLevel::DEFAULT_95)?;
-        // oracle: R 4.6.1 stats::anova(lm(y ~ x + g)) Type I sequential SS
-        assert_close(res_t1.covariate_terms[0].ss, 321.956_260_355_0, 1e-9, "X Type I SS");
-        assert_close(res_t1.group_term.ss, 133.626_538_101_2, 1e-9, "Group Type I SS");
+
+        oracles.assert_case(
+            "ancova_single_covariate_unbalanced",
+            &[
+                ("r_squared", res.r_squared.into()),
+                ("adjusted_r_squared", res.adjusted_r_squared.into()),
+                ("ss_error", res.ss_error.into()),
+                ("df_error", res.df_error.into()),
+                ("ms_error", res.ms_error.into()),
+                ("group_type3_ss", res.group_term.ss.into()),
+                ("group_type3_f", res.group_term.f_statistic.into()),
+                ("group_type3_p", res.group_term.p_value.into()),
+                ("x_type3_ss", res.covariate_terms[0].ss.into()),
+                ("x_type3_f", res.covariate_terms[0].f_statistic.into()),
+                ("x_type3_p", res.covariate_terms[0].p_value.into()),
+                ("x_slope", res.covariate_slopes[0].estimate.into()),
+                ("x_se", res.covariate_slopes[0].se.into()),
+                ("homogeneity_ss", hom.ss_interaction.into()),
+                ("homogeneity_df1", hom.df_interaction.into()),
+                ("homogeneity_df2", hom.df_residual_full.into()),
+                ("homogeneity_f", hom.f_statistic.into()),
+                ("homogeneity_p", hom.p_value.into()),
+                ("emm_ctrl", res.adjusted_means[0].adjusted_mean.into()),
+                ("emm_ctrl_se", res.adjusted_means[0].se.into()),
+                ("emm_ctrl_ci_lo", res.adjusted_means[0].ci.0.into()),
+                ("emm_ctrl_ci_hi", res.adjusted_means[0].ci.1.into()),
+                ("emm_low", res.adjusted_means[1].adjusted_mean.into()),
+                ("emm_low_se", res.adjusted_means[1].se.into()),
+                ("emm_high", res.adjusted_means[2].adjusted_mean.into()),
+                ("emm_high_se", res.adjusted_means[2].se.into()),
+                ("pair_01_diff", res.pairwise_comparisons[0].mean_diff.into()),
+                ("pair_01_se", res.pairwise_comparisons[0].se_diff.into()),
+                ("pair_01_holm_p", res.pairwise_comparisons[0].adjusted_p_or_q.into()),
+                ("pair_02_diff", res.pairwise_comparisons[1].mean_diff.into()),
+                ("pair_02_holm_p", res.pairwise_comparisons[1].adjusted_p_or_q.into()),
+                ("x_type1_ss", res_t1.covariate_terms[0].ss.into()),
+                ("group_type1_ss", res_t1.group_term.ss.into()),
+            ],
+        );
         Ok(())
     }
 
     /// Cross-validated against R 4.5.2 (`lm(y2 ~ g + x + x2)`, `drop1`, `anova(m2_add, m2_int)`, `predict`).
     #[test]
     fn d1_oracle_ancova_two_covariates_matches_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
-        let g = [0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2];
-        let x1 = [1.0, 2.5, 4.0, 5.5, 7.0, 1.5, 3.0, 5.0, 6.5, 2.0, 3.5, 4.5, 6.0, 8.0];
-        let x2 = [5.0, 3.0, 6.0, 2.0, 8.0, 4.0, 7.0, 2.0, 5.0, 6.0, 3.0, 7.0, 4.0, 9.0];
-        let y_base = [10.2, 13.1, 16.5, 19.0, 22.4, 14.8, 17.5, 22.1, 24.9, 19.2, 22.8, 24.6, 28.0, 31.9];
-        let eps = [0.1, -0.2, 0.3, -0.1, 0.2, -0.3, 0.4, -0.2, 0.1, 0.2, -0.1, 0.3, -0.4, 0.1];
-        let rows: Vec<_> = (0..14).map(|i| (g[i], vec![x1[i], x2[i]], y_base[i] + 0.7 * x2[i] + eps[i])).collect();
+        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "unit_oracles_legacy_r452.json",
+            include_str!("../../tests/oracles/unit_oracles_legacy_r452.json"),
+        )?;
+        let c = oracles.case("ancova_two_covariates_unbalanced")?;
+        let group_levels = c.input_str_vec(&oracles.file, "group_levels")?;
+        let g = c.input_usize_vec(&oracles.file, "group_indices")?;
+        let x1 = c.input_f64_vec(&oracles.file, "x1")?;
+        let x2 = c.input_f64_vec(&oracles.file, "x2")?;
+        let y_base = c.input_f64_vec(&oracles.file, "y_base")?;
+        let eps = c.input_f64_vec(&oracles.file, "eps")?;
+        let rows: Vec<_> = (0..g.len()).map(|i| (g[i], vec![x1[i], x2[i]], y_base[i] + 0.7 * x2[i] + eps[i])).collect();
 
         let obs = AncovaObservations {
             response_name: String::from("Y2"),
             group_name: String::from("Group"),
-            group_levels: vec![String::from("Ctrl"), String::from("Low"), String::from("High")],
+            group_levels,
             covariate_names: vec![String::from("X1"), String::from("X2")],
             rows,
             omitted_rows: 0,
         };
         let res = fit_general_ancova(&obs, SumOfSquaresType::TypeIII, true, &MultiplicitySpec::default(), ConfidenceLevel::DEFAULT_95)?;
-        // oracle: R 4.6.1 stats::lm(y2 ~ g + x + x2) & stats::drop1(..., test = "F") SSE & Group
-        assert_close(res.ss_error, 0.504_716_806_56, 1e-9, "2-cov SSE");
-        assert_close(res.group_term.ss, 126.661_037_883_06, 1e-8, "2-cov Group SS");
-        assert_close(res.group_term.f_statistic, 1_129.296_00, 1e-3, "2-cov Group F");
-        // oracle: R 4.6.1 stats::drop1(lm(y2 ~ g + x + x2), test = "F") covariate X1 & X2 Type III SS
-        assert_close(res.covariate_terms[0].ss, 225.988_856_572_28, 1e-8, "2-cov X1 SS");
-        assert_close(res.covariate_terms[1].ss, 32.430_417_841_81, 1e-8, "2-cov X2 SS");
-        // oracle: R 4.6.1 stats::predict(lm(y2 ~ g + x + x2), newdata at grand covariate means)
-        assert_close(res.adjusted_means[0].adjusted_mean, 20.454_005_719_266_0, 1e-9, "2-cov EMM Ctrl");
-        assert_close(res.adjusted_means[1].adjusted_mean, 24.000_812_214_273_5, 1e-9, "2-cov EMM Low");
-        assert_close(res.adjusted_means[2].adjusted_mean, 27.765_344_509_315_1, 1e-9, "2-cov EMM High");
         let hom = res.homogeneity_of_slopes.as_ref().ok_or("missing 2-cov homogeneity")?;
-        // oracle: R 4.6.1 stats::anova(lm(y2 ~ g + x + x2), lm(y2 ~ g * x + g * x2)) homogeneity of slopes
-        assert_close(hom.ss_interaction, 0.241_176_796_946_2, 1e-9, "2-cov Homogeneity SS");
-        assert_close(hom.f_statistic, 1.143_93, 1e-4, "2-cov Homogeneity F");
-        assert_close(hom.p_value, 0.432_37, 1e-4, "2-cov Homogeneity P");
         assert_eq!(hom.per_covariate_interactions.len(), 2);
+
+        oracles.assert_case(
+            "ancova_two_covariates_unbalanced",
+            &[
+                ("ss_error", res.ss_error.into()),
+                ("group_ss", res.group_term.ss.into()),
+                ("group_f", res.group_term.f_statistic.into()),
+                ("x1_ss", res.covariate_terms[0].ss.into()),
+                ("x2_ss", res.covariate_terms[1].ss.into()),
+                ("emm_ctrl", res.adjusted_means[0].adjusted_mean.into()),
+                ("emm_low", res.adjusted_means[1].adjusted_mean.into()),
+                ("emm_high", res.adjusted_means[2].adjusted_mean.into()),
+                ("homogeneity_ss", hom.ss_interaction.into()),
+                ("homogeneity_f", hom.f_statistic.into()),
+                ("homogeneity_p", hom.p_value.into()),
+            ],
+        );
         Ok(())
     }
 

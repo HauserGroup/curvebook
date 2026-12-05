@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {},
+  "notes": "mpmath 30-digit log-space JZS quadrature (Rouder et al. 2009) migrated bit-for-bit under Rule 6 from crates/stats/src/two_group/bayes.rs.",
+  "cases": [
+    {
+      "id": "jzs_small_df_and_big_t",
+      "kind": "exact",
+      "source": "mpmath 30-digit log-space JZS quadrature (Rouder et al. 2009)",
+      "inputs": {
+        "small_df": [1.5, 2.0, 1.0],
+        "big_t": [25.0, 30.0, 29.0]
+      },
+      "assertions": [
+        { "name": "small_df_bf10", "expected": 0.891287699519621, "comparator": { "kind": "abs", "tol": 1e-7 } },
+        { "name": "big_t_log_bf10", "expected": 41.4414145295011, "comparator": { "kind": "abs", "tol": 1e-7 } }
+      ]
+    }
+  ]
+}

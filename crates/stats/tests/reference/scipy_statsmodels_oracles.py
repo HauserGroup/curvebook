@@ -1,8 +1,17 @@
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "numpy==2.5.5",
+#   "scipy==1.18.1",
+#   "statsmodels==0.15.0",
+# ]
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
 """Independent black-box SciPy 1.18.1 + statsmodels 0.15.0 D1 reference generator.
 
-Run offline (once cached via uv):
-    uv run --offline --python 3.13 --with scipy --with statsmodels \
-        python crates/stats/tests/reference/scipy_statsmodels_oracles.py
+Run via:
+    uv run --script crates/stats/tests/reference/scipy_statsmodels_oracles.py
 """
 
 import numpy as np

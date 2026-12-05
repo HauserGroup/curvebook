@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy unscripted R 4.5.2 values from crates/stats/tests/core_suite/d1_core_gap_oracles.rs preserved bit-for-bit under Rule 6; HC0/HC1 matrix-product mirror marked regression per Rule 1; pending R28.8 regeneration under R 4.6.1.",
+  "cases": [
+    {
+      "id": "glm_cov2cor",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::cov2cor(matrix(c(4,1.2,-0.8, 1.2,9,2.7, -0.8,2.7,16), 3, 3, byrow=TRUE))",
+      "inputs": {
+        "cov": [[4.0, 1.2, -0.8], [1.2, 9.0, 2.7], [-0.8, 2.7, 16.0]]
+      },
+      "expected": [[1.0, 0.2, -0.1], [0.2, 1.0, 0.225], [-0.1, 0.225, 1.0]],
+      "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-13 }
+    },
+    {
+      "id": "glm_sandwich_hc0_hc1",
+      "kind": "regression",
+      "source": "Derivation note (white-box mirror per Rule 1): R 4.5.2 direct matrix product B %*% t(X) %*% diag(u^2) %*% X %*% B for HC0 (scale=1) and HC1 (scale=6/4)",
+      "inputs": {
+        "u": [0.5, -0.8, 0.3, 1.2, -0.6, -0.6]
+      },
+      "assertions": [
+        {
+          "name": "hc0",
+          "expected": [[0.30968888888888846, -0.06860952380952375], [-0.06860952380952375, 0.021044897959183653]],
+          "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "hc1",
+          "expected": [[0.4645333333333327, -0.10291428571428562], [-0.10291428571428562, 0.03156734693877548]],
+          "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "hosmer_lemeshow_totals",
+      "kind": "published",
+      "source": "Hosmer & Lemeshow (2000) exact bin conservation totals sum(y) = 7, sum(p) = 5.92",
+      "inputs": {
+        "y": [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        "p": [0.05, 0.12, 0.18, 0.25, 0.35, 0.45, 0.55, 0.62, 0.72, 0.80, 0.88, 0.95]
+      },
+      "assertions": [
+        { "name": "total_obs", "expected": 7.0, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-13 } },
+        { "name": "total_exp", "expected": 5.92, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-13 } }
+      ]
+    },
+    {
+      "id": "cox_aic_aicc_and_profile_survival",
+      "kind": "tool",
+      "source": "R 4.5.2 survival::coxph(Surv(time, status) ~ x, ties='breslow'), AIC(), and survfit(fit_cox, newdata=data.frame(x=2), stype=2, ctype=1)$surv",
+      "inputs": {
+        "loglik": -11.389644348879605,
+        "k": 1,
+        "n_events": 7,
+        "baseline_times": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+        "baseline_surv": [
+          0.905386547660548,
+          0.706451842977944,
+          0.5964462219770584,
+          0.46116477250197613,
+          0.31990887978239774,
+          0.1872540185325673,
+          0.1872540185325673
+        ],
+        "beta": [-0.14252124199080082],
+        "mean_x": [1.0],
+        "new_x": [2.0]
+      },
+      "assertions": [
+        { "name": "cox_aic", "expected": 24.77928869775921, "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 } },
+        { "name": "cox_aicc", "expected": 25.57928869775921, "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 } },
+        {
+          "name": "profile_surv_x2",
+          "expected": [
+            0.9174191676581813,
+            0.7398250913201404,
+            0.6388256591110386,
+            0.5111006191773226,
+            0.37219803938673063,
+            0.2339239817285743,
+            0.2339239817285743
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "clustering_silhouette_hclust_and_pca",
+      "kind": "tool",
+      "source": "R 4.5.2 cluster::silhouette, stats::hclust(dist(pts), method='complete')$height, stats::prcomp(X_pca, center=TRUE, scale.=TRUE)$sdev^2",
+      "inputs": {
+        "pts": [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [10.0, 10.0], [10.0, 11.0], [11.0, 10.0]],
+        "pca_rows": [
+          [2.5, 2.4, 1.0], [0.5, 0.7, 3.0], [2.2, 2.9, 1.5], [1.9, 2.2, 2.0], [3.1, 3.0, 0.5],
+          [2.3, 2.7, 1.2], [2.0, 1.6, 2.5], [1.0, 1.1, 3.2], [1.5, 1.6, 2.8], [1.1, 0.9, 3.1]
+        ]
+      },
+      "assertions": [
+        { "name": "mean_silhouette", "expected": 0.9196222281154851, "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 } },
+        {
+          "name": "hclust_complete_heights",
+          "expected": [1.0, 1.0, 1.4142135623730951, 1.4142135623730951, 14.866068747318506],
+          "comparator": { "kind": "approx", "abs_tol": 1e-13, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "pca_eigenvalues",
+          "expected": [2.858447233386132, 0.07436191692494698, 0.0671908496889208],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-11 }
+        }
+      ]
+    },
+    {
+      "id": "power_effect_size_converters_cohen_1988",
+      "kind": "exact",
+      "source": "Cohen (1988) ch. 2, 8, 9 exact algebraic effect-size definitions",
+      "inputs": {},
+      "assertions": [
+        { "name": "cohens_d_from_means", "expected": 0.5, "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-14 } },
+        { "name": "paired_sd_from_correlation", "expected": 5.0, "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-14 } },
+        { "name": "cohens_dz_from_correlation", "expected": 0.5, "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-14 } },
+        { "name": "cohens_f_from_means", "expected": 0.408248290463863, "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-14 } },
+        { "name": "cohens_f2_from_r_squared", "expected": 0.25, "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-14 } },
+        { "name": "cohens_f2_from_slope", "expected": 2.25, "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-14 } }
+      ]
+    },
+    {
+      "id": "tukey_hsd_90_99_ci",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::TukeyHSD(aov(y_g ~ g), conf.level = 0.90 | 0.99)$g['B-A', ]",
+      "inputs": {},
+      "assertions": [
+        { "name": "tukey90_lo", "expected": 2.8596874039697093, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "tukey90_hi", "expected": 7.140312596030287, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "tukey99_lo", "expected": 1.4962134361013115, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "tukey99_hi", "expected": 8.503786563898686, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "tukey_padj", "expected": 0.0010201998227951092, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-5 } }
+      ]
+    }
+  ]
+}

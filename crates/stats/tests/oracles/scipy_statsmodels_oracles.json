@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats/tests/reference/scipy_statsmodels_oracles.py",
+  "versions": {
+    "scipy": "1.18.1",
+    "statsmodels": "0.15.0"
+  },
+  "notes": "Values produced by SciPy 1.18.1 and statsmodels 0.15.0 via scipy_statsmodels_oracles.py (preserved bit-for-bit under Rule 6).",
+  "cases": [
+    {
+      "id": "levene_het_4groups",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.levene(center='median'|'mean') and R 4.5.2 anova(lm)",
+      "inputs": {},
+      "assertions": [
+        { "name": "median_f", "expected": 6.458547396160991, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "df_between", "expected": 3.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "df_within", "expected": 22.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "median_p", "expected": 2.657922147045504e-3, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "mean_f", "expected": 7.89549574624047, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "mean_p", "expected": 9.328792479575741e-4, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+      ]
+    },
+    {
+      "id": "normality_dagostino_ad_lilliefors",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.normaltest / scipy.stats.anderson and statsmodels 0.15.0 normal_ad / lilliefors",
+      "inputs": {},
+      "assertions": [
+        { "name": "dp_norm_k2", "expected": 6.26886752976453e-2, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "dp_norm_p", "expected": 9.691418036045973e-1, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "dp_skew_k2", "expected": 2.411074882803205e1, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "dp_skew_p", "expected": 5.813228776448127e-6, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-9 } },
+        { "name": "ad_norm_a2", "expected": 8.149615743467194e-2, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "ad_norm_p", "expected": 9.987434797717529e-1, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "ad_skew_a2", "expected": 3.263284860426419, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "ad_skew_p", "expected": 3.605135649092591e-8, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-4 } },
+        { "name": "lf_norm_d", "expected": 6.956126979099897e-2, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "lf_mid_d", "expected": 1.556038506772208e-1, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "lf_mid_p", "expected": 3.794646176550191e-1, "comparator": { "kind": "approx", "abs_tol": 2e-2, "rel_tol": 5e-2 } },
+        { "name": "lf_skew_d", "expected": 2.653739463886268e-1, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } }
+      ]
+    },
+    {
+      "id": "two_stage_bky_fdr",
+      "kind": "tool",
+      "source": "statsmodels 0.15.0 multipletests(..., method='fdr_tsbky')",
+      "inputs": {},
+      "assertions": [
+        { "name": "q05", "expected": [5.25e-3, 1.05e-2, 2.1e-2, 4.06875e-2, 5.145e-2, 1.05e-1, 3.375e-1, 5.840625e-1], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "q10", "expected": [3.3e-3, 6.6e-3, 1.32e-2, 2.5575e-2, 3.234e-2, 6.6e-2, 2.121428571428572e-1, 3.67125e-1], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } }
+      ]
+    },
+    {
+      "id": "cohens_kappa_3x3",
+      "kind": "tool",
+      "source": "statsmodels 0.15.0 inter_rater.cohens_kappa (unweighted, linear, quadratic)",
+      "inputs": {},
+      "assertions": [
+        { "name": "unweighted_kappa", "expected": 6.754250386398762e-1, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "unweighted_se", "expected": 7.433558336166253e-2, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "unweighted_z", "expected": 7.96664560128656, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "unweighted_p", "expected": 1.630393662604256e-15, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-8 } },
+        { "name": "unweighted_ci_lo", "expected": 5.297299724812428e-1, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "unweighted_ci_hi", "expected": 8.211201047985097e-1, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "linear_kappa", "expected": 7.345971563981043e-1, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "linear_se", "expected": 6.451325551304678e-2, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "linear_z", "expected": 7.892213696868386, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "linear_p", "expected": 2.968728132651254e-15, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-8 } },
+        { "name": "linear_ci_lo", "expected": 6.081534990671025e-1, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "linear_ci_hi", "expected": 8.610408137291061e-1, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "quadratic_kappa", "expected": 7.964458804523425e-1, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "quadratic_se", "expected": 5.933748437711975e-2, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "quadratic_z", "expected": 6.703340745790584, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "quadratic_p", "expected": 2.037076870995326e-11, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-8 } },
+        { "name": "quadratic_ci_lo", "expected": 6.801465481399798e-1, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "quadratic_ci_hi", "expected": 9.127452127647053e-1, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+      ]
+    },
+    {
+      "id": "noncentral_t_and_f_effect_size_cis",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.nct + brentq and R 4.5.2 pt/pf + uniroot",
+      "inputs": {},
+      "assertions": [
+        { "name": "unpaired_d", "expected": 4.551960375228, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "unpaired_d_ci_lo", "expected": 2.525161580869, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "unpaired_d_ci_hi", "expected": 6.534660813427, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "unpaired_g", "expected": 4.283314905712, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "unpaired_g_ci_lo", "expected": 2.376132775119, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "unpaired_g_ci_hi", "expected": 6.149001256293, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "zero_d", "expected": 0.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "zero_d_ci_lo", "expected": -1.131585734076, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "zero_d_ci_hi", "expected": 1.131585734076, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "paired_dz", "expected": 2.658228069709, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "paired_gz", "expected": 2.361045900773, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "paired_gz_ci_lo", "expected": 0.991429193722, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "paired_gz_ci_hi", "expected": 3.703489594935, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "anova_sig_f", "expected": 19.178082191781, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "anova_sig_eta2", "expected": 0.782414307004, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "anova_sig_eta2_ci_lo", "expected": 0.452940337112, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "anova_sig_eta2_ci_hi", "expected": 0.851353053380, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "anova_low_f", "expected": 0.313543599258, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "anova_low_eta2", "expected": 0.049662062886, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "anova_low_eta2_ci_lo", "expected": 0.0, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } },
+        { "name": "anova_low_eta2_ci_hi", "expected": 0.271778259118, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } }
+      ]
+    }
+  ]
+}

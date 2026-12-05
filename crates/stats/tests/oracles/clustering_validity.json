@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats/tests/reference/clustering_validity.R",
+  "versions": {
+    "cluster": "2.1.8.2",
+    "R": "4.6.1"
+  },
+  "notes": "Independent D1 clustering validity oracles (bundled cluster::silhouette, stats::aov 1-D CH identity, and exact-symmetry geometric CH/DB fixtures).",
+  "cases": [
+    {
+      "id": "silhouette_cluster_pkg_15x2",
+      "kind": "tool",
+      "source": "R 4.6.1 cluster::silhouette(labels, dist(pts)) (Rousseeuw 1987)",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "mean_silhouette",
+          "expected": 0.78568124481619017,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "calinski_harabasz_1d_anova_f_identity",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::aov(x ~ factor(labels)) 1-D exact ANOVA F-statistic identity (Calinski & Harabasz 1974)",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "calinski_harabasz_1d",
+          "expected": 195.37065354697131,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "calinski_harabasz_davies_bouldin_exact_symmetry",
+      "kind": "exact",
+      "source": "Analytical exact-symmetry 2D geometric fixtures (k=2 squares: CH=75, DB=sqrt(2)/5; k=3 equilateral squares: CH=108, DB=sqrt(2)/6)",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "k2_ch",
+          "expected": 75,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "k2_db",
+          "expected": 0.28284271247461901,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "k3_ch",
+          "expected": 108,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "k3_db",
+          "expected": 0.23570226039551587,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    }
+  ]
+}

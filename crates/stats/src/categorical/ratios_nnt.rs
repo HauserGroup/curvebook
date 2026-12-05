@@ -977,53 +977,45 @@ mod tests {
 
     #[test]
     fn koopman_published_reference_and_zero_cell_values() {
+        let oracles =
+            curvebook_testkit::oracle::CaseFile::from_json_str("ratios_nnt_exact.json", include_str!("../../tests/oracles/ratios_nnt_exact.json"))
+                .unwrap();
         let conf_95 = ConfidenceLevel::DEFAULT_95;
         let conf_99 = ConfidenceLevel::PERCENT_99;
         let conf_9999 = ConfidenceLevel::from_percent(99.99).unwrap();
 
         // Koopman (1984), Biometrics 40:513-517, p. 516 example: x1=36/40, x2=16/80 (RR = 4.5).
         let (lo_36_95, hi_36_95) = koopman_rr_ci(36, 4, 16, 64, conf_95).unwrap();
-        // oracle: Koopman (1984) Biometrics 40:513-517 p. 516 score CI (verified in R 4.6.1 uniroot)
-        assert!((lo_36_95 - 2.939_569_192_214_994).abs() < 1e-9, "lo={lo_36_95}");
-        assert!((hi_36_95 - 7.152_223_434_866_03).abs() < 1e-9, "hi={hi_36_95}");
+        oracles.assert_case("koopman_1984_p516_95", &[("lo", lo_36_95.into()), ("hi", hi_36_95.into())]);
 
         let (lo_36_99, hi_36_99) = koopman_rr_ci(36, 4, 16, 64, conf_99).unwrap();
-        // oracle: Koopman (1984) score CI for (36, 4, 16, 64) at 99% (verified in R 4.6.1 uniroot)
-        assert!((lo_36_99 - 2.598_049_751_056_122).abs() < 1e-9, "lo99={lo_36_99}");
-        assert!((hi_36_99 - 8.284_221_357_270_2).abs() < 1e-9, "hi99={hi_36_99}");
+        oracles.assert_case("koopman_1984_p516_99", &[("lo", lo_36_99.into()), ("hi", hi_36_99.into())]);
 
         let (lo_16, hi_16) = koopman_rr_ci(16, 4, 2, 18, conf_95).unwrap();
-        // oracle: Koopman (1984) score CI for (16, 4, 2, 18) at 95% (verified in R 4.6.1 uniroot)
-        assert!((lo_16 - 2.565_778_683_398_19).abs() < 1e-9, "lo16={lo_16}");
-        assert!((hi_16 - 29.093_901_260_350_407).abs() < 1e-8, "hi16={hi_16}");
+        oracles.assert_case("koopman_16_4_2_18_95", &[("lo", lo_16.into()), ("hi", hi_16.into())]);
 
         // Zero-cell edge cases: a = 0 gives [0, upper], c = 0 gives [lower, +inf), symmetric under group swap.
-        let a_zero_cases =
-            [(0_u64, 10_u64, 5_u64, 5_u64, 0.612_860_577_425_767), (0, 15, 4, 11, 0.841_877_258_244_93), (0, 10, 10, 0, 0.277_532_799_862_889)];
-        for (a, b, c, d, expected_hi) in a_zero_cases {
+        let a_zero_cases = [(0_u64, 10_u64, 5_u64, 5_u64, "hi_0_10_5_5"), (0, 15, 4, 11, "hi_0_15_4_11"), (0, 10, 10, 0, "hi_0_10_10_0")];
+        for (a, b, c, d, name) in a_zero_cases {
             let (lo, hi) = koopman_rr_ci(a, b, c, d, conf_95).unwrap();
             assert_eq!(lo, 0.0);
-            assert!((hi - expected_hi).abs() < 1e-9, "a=0 hi={hi} expected={expected_hi}");
+            oracles.assert_assertion("koopman_zero_cell_a0_cases_95", name, hi);
 
             let (swap_lo, swap_hi) = koopman_rr_ci(c, d, a, b, conf_95).unwrap();
-            assert!((swap_lo - 1.0 / expected_hi).abs() < 1e-9, "swap_lo={swap_lo} expected={}", 1.0 / expected_hi);
+            assert!((swap_lo - 1.0 / hi).abs() < 1e-9, "swap_lo={swap_lo} expected={}", 1.0 / hi);
             assert!(swap_hi.is_infinite());
         }
 
         let (lo_9999, hi_9999) = koopman_rr_ci(0, 10, 10, 0, conf_9999).unwrap();
         assert_eq!(lo_9999, 0.0);
-        // oracle: Koopman (1984) score CI for (0, 10, 10, 0) at 99.99% (verified in R 4.6.1 uniroot)
-        assert!((hi_9999 - 0.756_835_261_331_17).abs() < 1e-9, "hi9999={hi_9999}");
+        oracles.assert_single("koopman_0_10_10_0_9999", hi_9999);
 
         let (lo_c0_a, hi_c0_a) = koopman_rr_ci(5, 5, 0, 10, conf_95).unwrap();
-        // oracle: Koopman (1984) score CI for (5, 5, 0, 10) at 95% (verified in R 4.6.1 uniroot)
-        assert!((lo_c0_a - 1.631_692_487_384_906).abs() < 1e-9);
         assert!(hi_c0_a.is_infinite());
 
         let (lo_c0_b, hi_c0_b) = koopman_rr_ci(9, 1, 0, 10, conf_95).unwrap();
-        // oracle: Koopman (1984) score CI for (9, 1, 0, 10) at 95% (verified in R 4.6.1 uniroot)
-        assert!((lo_c0_b - 3.186_579_700_647_302).abs() < 1e-9);
         assert!(hi_c0_b.is_infinite());
+        oracles.assert_case("koopman_c0_cases_95", &[("lo_5_5_0_10", lo_c0_a.into()), ("lo_9_1_0_10", lo_c0_b.into())]);
     }
 
     #[test]
@@ -1263,17 +1255,15 @@ mod tests {
 
     #[test]
     fn noncentral_hypergeom_extreme_tail_uses_relative_log_space_tolerance() {
-        // D1 Python exact rational / Decimal(prec=60) references for Fisher's noncentral hypergeometric two-sided tail P:
-        // - (40, 40, 40, 40, OR=1.0): 2 / C(80, 40) = 1.8603403656036264e-23
-        // - (35, 35, 35, 35, OR=0.5): 1.6644787521087209e-26
-        // - (30, 30, 30, 30, OR=2.0): 1.2510776526992096e-13
-        // - (40, 40, 40, 40, OR=0.5): 2.644451551880381e-30 (beyond windowed -65.0 log cutoff; unwindowed stays exact)
+        let oracles =
+            curvebook_testkit::oracle::CaseFile::from_json_str("ratios_nnt_exact.json", include_str!("../../tests/oracles/ratios_nnt_exact.json"))
+                .unwrap();
         let windowed_cases = [
-            (40_u64, 40_u64, 40_u64, 40_u64, 1.0_f64, 1.860_340_365_603_626_4e-23_f64),
-            (35, 35, 35, 35, 0.5, 1.664_478_752_108_721e-26),
-            (30, 30, 30, 30, 2.0, 1.251_077_652_699_209_6e-13),
+            (40_u64, 40_u64, 40_u64, 40_u64, 1.0_f64, "p_40_or1_pub", "p_40_or1_win"),
+            (35, 35, 35, 35, 0.5, "p_35_or05_pub", "p_35_or05_win"),
+            (30, 30, 30, 30, 2.0, "p_30_or2_pub", "p_30_or2_win"),
         ];
-        for (a, r1, r2, c1, or_val, expected_p) in windowed_cases {
+        for (a, r1, r2, c1, or_val, pub_name, win_name) in windowed_cases {
             let p_pub = noncentral_hypergeom_p(a, r1, r2, c1, or_val).unwrap();
             let lo = c1.saturating_sub(r2);
             let hi = r1.min(c1);
@@ -1283,9 +1273,9 @@ mod tests {
             let (p_log, m_log) = noncentral_hypergeom_p_and_mean_log_or(ctx, span_usize, or_val.ln()).unwrap();
             let (p_win, m_win) = noncentral_hypergeom_p_and_mean_windowed(ctx, or_val.ln(), true).unwrap();
 
-            assert!((p_pub - expected_p).abs() <= 1e-11 * expected_p, "p_pub={p_pub} expected={expected_p}");
-            assert!((p_log - expected_p).abs() <= 1e-11 * expected_p, "p_log={p_log} expected={expected_p}");
-            assert!((p_win - expected_p).abs() <= 1e-10 * expected_p, "p_win={p_win} expected={expected_p}");
+            oracles.assert_assertion("noncentral_hypergeom_extreme_tails", pub_name, p_pub);
+            oracles.assert_assertion("noncentral_hypergeom_extreme_tails", pub_name, p_log);
+            oracles.assert_assertion("noncentral_hypergeom_extreme_tails", win_name, p_win);
             assert!((m_log - m_win).abs() < 1e-11, "mean mismatch: {m_log} vs {m_win}");
         }
 
@@ -1293,9 +1283,8 @@ mod tests {
         let ctx_40 =
             NoncentralHypergeomCtx { a_obs: 40, margins: HypergeomMargins { r1: 40, r2: 40, c1: 40 }, lo: 0, hi: 40, span: 41, windowed: false };
         let (p_40_half_log, _) = noncentral_hypergeom_p_and_mean_log_or(ctx_40, 41, 0.5_f64.ln()).unwrap();
-        let expected_40_half = 2.644_451_551_880_381e-30_f64;
-        assert!((p_40_half - expected_40_half).abs() <= 1e-11 * expected_40_half, "p_40_half={p_40_half}");
-        assert!((p_40_half_log - expected_40_half).abs() <= 1e-11 * expected_40_half, "p_40_half_log={p_40_half_log}");
+        oracles.assert_assertion("noncentral_hypergeom_extreme_tails", "p_40_or05_unwindowed", p_40_half);
+        oracles.assert_assertion("noncentral_hypergeom_extreme_tails", "p_40_or05_unwindowed", p_40_half_log);
 
         // Exact unit-OR parity against Fisher's exact test even far below 1e-12.
         let p_fisher_40 = fisher_exact_2x2(40, 0, 0, 40).unwrap();

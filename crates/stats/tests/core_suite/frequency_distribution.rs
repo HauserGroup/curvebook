@@ -11,11 +11,14 @@ use curvebook_stats::frequency::{
 };
 use curvebook_stats::{StatsError, run_analysis};
 use curvebook_testkit::assert_close;
+use curvebook_testkit::oracle::CaseFile;
 
 #[test]
 fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
-    // Vector x1 validated against local R 4.5.2 (`nclass.Sturges`, `nclass.scott`, `nclass.FD`, `hist`, `ecdf`).
-    let x1 = [1.2, 2.5, 2.8, 3.1, 3.9, 4.0, 4.4, 5.2, 6.1, 7.8, 8.3, 9.5, 10.2, 11.1, 12.0, 12.4, 13.7, 15.0, 16.2, 18.5];
+    let oracles =
+        CaseFile::from_json_str("frequency_distribution_legacy_r452.json", include_str!("../oracles/frequency_distribution_legacy_r452.json"))
+            .unwrap();
+    let x1 = oracles.case("x1_freedman_diaconis_and_explicit").unwrap().input_f64_vec(&oracles.file, "x1").unwrap();
     assert_eq!(nclass_sturges(x1.len()), 6);
 
     let spec_fd = FrequencyDistributionSpec {
@@ -24,29 +27,16 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
         ..FrequencyDistributionSpec::default()
     };
     let res_fd = compute_histogram(&x1, &spec_fd).expect("FD histogram");
+    let res_fd_direct = compute_frequency_distribution(&[(0, "X1", &x1, 0)], &spec_fd).expect("FD compute_frequency_distribution");
+    assert_eq!(res_fd.edges, res_fd_direct.edges);
     assert_eq!(res_fd.series.len(), 1);
     let s1 = &res_fd.series[0];
     assert_eq!(s1.bins.len(), 3);
-    // oracle: R 4.6.1 mean(x1) and sd(x1)
-    assert_close(s1.mean, 8.395, 1e-12, "x1 mean");
-    assert_close(s1.sd.unwrap(), 5.092_871_695_346_66, 1e-12, "x1 sd");
-    assert_close(s1.iqr, 8.125, 1e-12, "x1 IQR");
     assert_eq!(nclass_scott(x1.len(), s1.sd.unwrap(), 18.5 - 1.2), Some(3));
     assert_eq!(nclass_freedman_diaconis(x1.len(), s1.iqr, 18.5 - 1.2), Some(3));
-
-    let expected_fd_edges = [1.2, 6.966_666_666_666_667, 12.733_333_333_333_333, 18.5];
-    for (i, (&actual, &exp)) in res_fd.edges.iter().zip(expected_fd_edges.iter()).enumerate() {
-        assert_close(actual, exp, 1e-12, &format!("x1 FD edge[{i}]"));
-    }
-    let expected_fd_counts = [9_usize, 7, 4];
-    let expected_fd_density = [0.078_034_682_080_924_86, 0.060_693_641_618_497_12, 0.034_682_080_924_855_49];
-    let expected_fd_ecdf = [0.45, 0.80, 1.0];
-    for (j, bin) in s1.bins.iter().enumerate() {
-        assert_eq!(bin.count, expected_fd_counts[j], "x1 FD count[{j}]");
-        assert_close(bin.density, expected_fd_density[j], 1e-12, &format!("x1 FD density[{j}]"));
-        assert_close(bin.cumulative_frequency, expected_fd_ecdf[j], 1e-12, &format!("x1 FD ecdf[{j}]"));
-        assert_close(bin.percentage, 100.0 * bin.relative_frequency, 1e-12, &format!("x1 FD pct[{j}]"));
-        assert_close(bin.cumulative_percentage, 100.0 * expected_fd_ecdf[j], 1e-12, &format!("x1 FD cumpct[{j}]"));
+    for bin in &s1.bins {
+        assert_close(bin.percentage, 100.0 * bin.relative_frequency, 1e-12, "x1 FD pct");
+        assert_close(bin.cumulative_percentage, 100.0 * bin.cumulative_frequency, 1e-12, "x1 FD cumpct");
     }
 
     // Explicit bin width = 5.0 with first_bin_center = 2.5, last_bin_center = 17.5 -> edges [0, 5, 10, 15, 20].
@@ -59,17 +49,24 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
     };
     let res_exp = compute_histogram(&x1, &spec_exp).expect("explicit width histogram");
     assert_eq!(res_exp.edges, vec![0.0, 5.0, 10.0, 15.0, 20.0]);
-    let exp_counts = [7_usize, 5, 6, 2];
-    let exp_dens = [0.07, 0.05, 0.06, 0.02];
-    let exp_ecdf = [0.35, 0.60, 0.90, 1.0];
-    for (j, bin) in res_exp.series[0].bins.iter().enumerate() {
-        assert_eq!(bin.count, exp_counts[j]);
-        assert_close(bin.density, exp_dens[j], 1e-12, &format!("x1 exp density[{j}]"));
-        assert_close(bin.cumulative_frequency, exp_ecdf[j], 1e-12, &format!("x1 exp ecdf[{j}]"));
-    }
+    oracles.assert_case(
+        "x1_freedman_diaconis_and_explicit",
+        &[
+            ("mean", s1.mean.into()),
+            ("sd", s1.sd.unwrap().into()),
+            ("iqr", s1.iqr.into()),
+            ("fd_edges", res_fd.edges.clone().into()),
+            ("fd_counts", s1.bins.iter().map(|b| b.count as i64).collect::<Vec<_>>().into()),
+            ("fd_density", s1.bins.iter().map(|b| b.density).collect::<Vec<_>>().into()),
+            ("fd_ecdf", s1.bins.iter().map(|b| b.cumulative_frequency).collect::<Vec<_>>().into()),
+            ("exp_counts", res_exp.series[0].bins.iter().map(|b| b.count as i64).collect::<Vec<_>>().into()),
+            ("exp_density", res_exp.series[0].bins.iter().map(|b| b.density).collect::<Vec<_>>().into()),
+            ("exp_ecdf", res_exp.series[0].bins.iter().map(|b| b.cumulative_frequency).collect::<Vec<_>>().into()),
+        ],
+    );
 
     // Vector x2 validated against R 4.5.2 Scott, Sturges, dnorm(0), pnorm(0).
-    let x2 = [-3.4, -2.1, -1.8, -1.5, -0.9, -0.4, -0.2, 0.0, 0.1, 0.3, 0.5, 0.7, 0.8, 1.1, 1.4, 1.9, 2.2, 2.8, 3.5, 4.9, 5.2, 6.0, 7.1, 8.4, 10.0];
+    let x2 = oracles.case("x2_scott_sturges_and_gaussian_overlay").unwrap().input_f64_vec(&oracles.file, "x2").unwrap();
     let res_scott = compute_histogram(
         &x2,
         &FrequencyDistributionSpec {
@@ -81,15 +78,6 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
     )
     .expect("x2 Scott histogram");
     assert_eq!(res_scott.series[0].bins.len(), 4);
-    let scott_counts = [7_usize, 11, 4, 3];
-    let scott_dens = [0.083_582_089_552_238_81, 0.131_343_283_582_089_55, 0.047_761_194_029_850_75, 0.035_820_895_522_388_07];
-    let scott_ecdf = [0.28, 0.72, 0.88, 1.0];
-    for (j, bin) in res_scott.series[0].bins.iter().enumerate() {
-        assert_eq!(bin.count, scott_counts[j]);
-        assert_close(bin.density, scott_dens[j], 1e-12, &format!("x2 Scott density[{j}]"));
-        assert_close(bin.cumulative_frequency, scott_ecdf[j], 1e-12, &format!("x2 Scott ecdf[{j}]"));
-    }
-    // Check Gaussian density overlay against R dnorm(0, mean(x2), sd(x2)) = 0.10104292189232744.
     let gauss = res_scott.series[0].gaussian_overlay.as_ref().expect("Gaussian overlay present");
     assert_eq!(gauss.len(), 201);
     let eval_at_zero = curvebook_stats::frequency::evaluate_gaussian_overlay(
@@ -102,9 +90,6 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
         2,
     )
     .unwrap();
-    // oracle: R 4.6.1 dnorm(0, mean(x2), sd(x2))
-    assert_close(eval_at_zero[0].1, 0.101_042_921_892_327_44, 1e-12, "x2 dnorm(0)");
-
     let eval_cdf_zero = curvebook_stats::frequency::evaluate_gaussian_overlay(
         res_scott.series[0].mean,
         res_scott.series[0].sd.unwrap(),
@@ -115,31 +100,26 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
         2,
     )
     .unwrap();
-    // oracle: R 4.6.1 pnorm(0, mean(x2), sd(x2))
-    assert_close(eval_cdf_zero[0].1, 0.291_553_758_511_709_5, 1e-12, "x2 pnorm(0)");
-
-    // Sturges on x2 -> 6 bins: counts [4, 9, 5, 3, 2, 2].
     let res_sturges = compute_histogram(
         &x2,
         &FrequencyDistributionSpec { binning_rule: FrequencyBinningRule::AutoSturges, ..FrequencyDistributionSpec::default() },
     )
     .expect("x2 Sturges histogram");
-    let st_counts: Vec<usize> = res_sturges.series[0].bins.iter().map(|b| b.count).collect();
-    assert_eq!(st_counts, vec![4, 9, 5, 3, 2, 2]);
-    let st_dens = [
-        0.071_641_791_044_776_11,
-        0.161_194_029_850_746_27,
-        0.089_552_238_805_970_14,
-        0.053_731_343_283_582_1,
-        0.035_820_895_522_388_05,
-        0.035_820_895_522_388_07,
-    ];
-    for (j, bin) in res_sturges.series[0].bins.iter().enumerate() {
-        assert_close(bin.density, st_dens[j], 1e-12, &format!("x2 Sturges density[{j}]"));
-    }
+    oracles.assert_case(
+        "x2_scott_sturges_and_gaussian_overlay",
+        &[
+            ("scott_counts", res_scott.series[0].bins.iter().map(|b| b.count as i64).collect::<Vec<_>>().into()),
+            ("scott_density", res_scott.series[0].bins.iter().map(|b| b.density).collect::<Vec<_>>().into()),
+            ("scott_ecdf", res_scott.series[0].bins.iter().map(|b| b.cumulative_frequency).collect::<Vec<_>>().into()),
+            ("dnorm_zero", eval_at_zero[0].1.into()),
+            ("pnorm_zero", eval_cdf_zero[0].1.into()),
+            ("sturges_counts", res_sturges.series[0].bins.iter().map(|b| b.count as i64).collect::<Vec<_>>().into()),
+            ("sturges_density", res_sturges.series[0].bins.iter().map(|b| b.density).collect::<Vec<_>>().into()),
+        ],
+    );
 
     // Exact boundary ties: right-closed (e_j, e_{j+1}] with leftmost [e_0, e_1] matches R hist().
-    let x3 = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0];
+    let x3 = oracles.case("x3_right_closed_boundary_ties").unwrap().input_f64_vec(&oracles.file, "x3").unwrap();
     let res_b = compute_histogram(
         &x3,
         &FrequencyDistributionSpec {
@@ -150,12 +130,13 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
         },
     )
     .expect("boundary ties histogram");
-    let b_counts: Vec<usize> = res_b.series[0].bins.iter().map(|b| b.count).collect();
-    assert_eq!(b_counts, vec![2, 1, 1, 1, 1]);
-    let b_ecdf: Vec<f64> = res_b.series[0].bins.iter().map(|b| b.cumulative_frequency).collect();
-    for (actual, exp) in b_ecdf.iter().zip([2.0 / 6.0, 3.0 / 6.0, 4.0 / 6.0, 5.0 / 6.0, 1.0]) {
-        assert_close(*actual, exp, 1e-12, "boundary ecdf");
-    }
+    oracles.assert_case(
+        "x3_right_closed_boundary_ties",
+        &[
+            ("counts", res_b.series[0].bins.iter().map(|b| b.count as i64).collect::<Vec<_>>().into()),
+            ("ecdf", res_b.series[0].bins.iter().map(|b| b.cumulative_frequency).collect::<Vec<_>>().into()),
+        ],
+    );
 }
 
 #[test]

@@ -18,7 +18,6 @@ use curvebook_stats::categorical::{
     barnard_exact_2x2_with_ordering, clopper_pearson_ci, cochran_armitage_trend, cohens_kappa, exact_binomial_test, fisher_exact_2x2,
     fisher_exact_rxc, fleiss_kappa, mcnemar_detailed, mcnemar_test, wilson_score_ci,
 };
-use curvebook_testkit::assert_rel_close;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -168,18 +167,24 @@ fn audit_security_contingency_ratios_kappa_and_binomial_overflow_guards() {
 fn audit_17_18_22_88_89_contingency_parts_boschloo_csm_and_baptista_pike() {
     let conf = ConfidenceLevel::DEFAULT_95;
 
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
+            .unwrap();
     // 1. Empty margin reduction (#17) against R 4.5.2 oracles + <2x2 rejection.
     let r_pr = analyze_contingency(&[vec![10, 2], vec![3, 9], vec![0, 0]], false, conf).unwrap();
     assert_eq!((r_pr.n_rows, r_pr.n_cols, r_pr.dropped_empty_rows, r_pr.dropped_empty_cols), (2, 2, 1, 0));
-    // oracle: R 4.6.1 chisq.test(matrix(c(10, 3, 2, 9), nrow = 2), correct = FALSE)
-    assert_close(r_pr.chi_square, 8.223_776_223_776_223, 1e-12, "padded row chi2");
-    assert_close(r_pr.chi_square_p, 0.004_134_507_669_588_785, 1e-12, "padded row P");
     let r_pc = analyze_contingency(&[vec![10, 2, 0], vec![3, 9, 0], vec![4, 4, 0]], false, conf).unwrap();
     assert_eq!((r_pc.n_rows, r_pc.n_cols, r_pc.dropped_empty_rows, r_pc.dropped_empty_cols), (3, 2, 0, 1));
-    // oracle: R 4.6.1 chisq.test(matrix(c(10, 3, 4, 2, 9, 4), nrow = 3), correct = FALSE) and Cramer's V
-    assert_close(r_pc.chi_square, 8.240_522_875_816_994, 1e-12, "padded col chi2");
-    assert_close(r_pc.chi_square_p, 0.016_240_268_065_175_74, 1e-12, "padded col P");
-    assert_close(r_pc.cramers_v, 0.507_460_678_150_811_1, 1e-12, "padded col V");
+    oracles.assert_case(
+        "empty_margin_chisq_2x2_and_3x2",
+        &[
+            ("padded_row_chi2", r_pr.chi_square.into()),
+            ("padded_row_p", r_pr.chi_square_p.into()),
+            ("padded_col_chi2", r_pc.chi_square.into()),
+            ("padded_col_p", r_pc.chi_square_p.into()),
+            ("padded_col_v", r_pc.cramers_v.into()),
+        ],
+    );
 
     let sh_sub = contingency_sheet("ct-sub", &[&[10, 2, 1], &[3, 9, 1], &[0, 0, 8]]);
     let out_sub = run_kind_sel(&sh_sub, ct_kind(ContingencyMethod::PearsonChiSquare { yates_continuity: true }), vec![0, 1]).unwrap();
@@ -232,12 +237,13 @@ fn audit_22_contingency_method_df_yates_label_and_no_silent_fallback() {
         run_kind(&contingency_sheet("ca", &[&[15, 5], &[10, 10], &[8, 12], &[3, 17]]), ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
     let ca_t = tab_by_id(&ca_res, "contingency-main");
     assert_eq!(ca_t.row_labels[0], "Cochran-Armitage trend");
-    // oracle: R 4.6.1 sqrt(prop.trend.test(c(15, 10, 8, 3), rep(20, 4))$statistic)
-    assert_close(cell_num(&ca_t.rows[0][0]).abs(), 3.819_143_697_985_006, 1e-10, "CA |z|");
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
+            .unwrap();
     // AUD-05-60: Cochran-Armitage emits signed standard normal z (not z^2), so df is Empty.
     assert_eq!(ca_t.rows[0][1], ResultCell::Empty);
-    // oracle: R 4.6.1 prop.trend.test(c(15, 10, 8, 3), rep(20, 4))$p.value
-    assert_close(cell_p(&ca_t.rows[0][2]), 0.000_133_915_738_267_329_4, 1e-12, "CA P");
+    oracles
+        .assert_case("cochran_armitage_4dose", &[("abs_z", cell_num(&ca_t.rows[0][0]).abs().into()), ("p_value", cell_p(&ca_t.rows[0][2]).into())]);
 
     let s2 = contingency_sheet("s2", &[&[14, 6], &[5, 15]]);
     let s3 = contingency_sheet("s3", &[&[10, 4, 2], &[3, 12, 5], &[1, 3, 14]]);
@@ -305,15 +311,14 @@ fn audit_88_89_parts_of_whole_and_extreme_tail_boschloo_csm() {
     ] {
         assert!(matches!(run_kind(&sh, ct_kind(m)), Err(StatsError::InvalidParameter { name: "goodness_of_fit_count", .. })));
     }
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
+            .unwrap();
     let multi_gof = parts_multi_sheet("mg", &["A", "B", "C"], &[("S0", &[50.0, 30.0, 20.0]), ("S1", &[34.0, 33.0, 33.0])]);
     let r0 = run_kind_sel(&multi_gof, ct_kind(ContingencyMethod::PearsonChiSquare { yates_continuity: false }), vec![0]).unwrap();
     assert_close(scalar_ds(&r0, "Goodness-of-fit chi-square", None), 14.0, 1e-12, "GOF S0 chi2");
-    // oracle: R 4.6.1 chisq.test(c(50, 30, 20))$p.value
-    assert_close(scalar_ds(&r0, "P value", None), 0.000_911_881_965_554_515_4, 1e-12, "GOF S0 P");
     let r1 = run_kind_sel(&multi_gof, ct_kind(ContingencyMethod::PearsonChiSquare { yates_continuity: false }), vec![1]).unwrap();
     assert_close(scalar_ds(&r1, "Goodness-of-fit chi-square", None), 0.02, 1e-12, "GOF S1 chi2");
-    // oracle: R 4.6.1 chisq.test(c(34, 33, 33))$p.value
-    assert_close(scalar_ds(&r1, "P value", None), 0.990_049_833_749_168, 1e-12, "GOF S1 P");
     for (sel, is_oob) in [(vec![0, 1], false), (vec![], false), (vec![5], true)] {
         let err = run_kind_sel(&multi_gof, ct_kind(ContingencyMethod::PearsonChiSquare { yates_continuity: false }), sel).unwrap_err();
         assert!(if is_oob {
@@ -325,11 +330,17 @@ fn audit_88_89_parts_of_whole_and_extreme_tail_boschloo_csm() {
     let multi_bin = parts_multi_sheet("mb", &["S", "F"], &[("Skew", &[9.0, 1.0]), ("Bal", &[5.0, 5.0])]);
     let b0 = run_kind_sel(&multi_bin, ct_kind(ContingencyMethod::ExactBinomial), vec![0]).unwrap();
     assert_close(scalar_ds(&b0, "successes", None), 9.0, 1e-12, "Bin S0 successes");
-    // oracle: analytical 2 * (1 + 10) / 2^10 = 11/512 (verified in R 4.6.1 binom.test(9, 10, 0.5))
-    assert_close(scalar_ds(&b0, "p_value", None), 0.021_484_375, 1e-12, "Bin S0 P");
     let b1 = run_kind_sel(&multi_bin, ct_kind(ContingencyMethod::ExactBinomial), vec![1]).unwrap();
     assert_close(scalar_ds(&b1, "successes", None), 5.0, 1e-12, "Bin S1 successes");
     assert_close(scalar_ds(&b1, "p_value", None), 1.0, 1e-12, "Bin S1 P");
+    oracles.assert_case(
+        "parts_of_whole_gof_and_binomial",
+        &[
+            ("gof_s0_p", scalar_ds(&r0, "P value", None).into()),
+            ("gof_s1_p", scalar_ds(&r1, "P value", None).into()),
+            ("bin_9_10_p", scalar_ds(&b0, "p_value", None).into()),
+        ],
+    );
     for (sel, is_oob) in [(vec![0, 1], false), (vec![], false), (vec![3], true)] {
         let err = run_kind_sel(&multi_bin, ct_kind(ContingencyMethod::ExactBinomial), sel).unwrap_err();
         assert!(if is_oob {
@@ -340,20 +351,20 @@ fn audit_88_89_parts_of_whole_and_extreme_tail_boschloo_csm() {
     }
 
     // 5. Extreme-tail Boschloo & CSM D1 Python oracles (FA-SEC05-04) + signed Z symmetry (FA-SEC05-13).
-    assert_rel_close(fisher_exact_2x2(40, 0, 0, 40).unwrap(), 1.860_340_365_603_626_4e-23, 1e-10, "Fisher 40");
-    for (a, b, c, d, ord, exp_p, rel, exp_pi) in [
-        (40, 0, 0, 40, BarnardOrdering::Boschloo, 1.654_361_225_106_045e-24, 1e-10, Some((0.5, 1e-6))),
-        (30, 0, 1, 30, BarnardOrdering::Boschloo, 5.377_642_775_528_156e-17, 1e-9, None),
-        (25, 0, 0, 40, BarnardOrdering::Boschloo, 1.555_645_477_983_303_6e-19, 1e-8, Some((0.384_817_95, 1e-4))),
-        (30, 0, 1, 15, BarnardOrdering::Boschloo, 5.846_276_880_745_333e-12, 1e-8, Some((0.659_205_58, 1e-4))),
-        (30, 5, 0, 35, BarnardOrdering::Csm, 2.150_379_483_853_381e-15, 1e-8, None),
-        (28, 3, 0, 31, BarnardOrdering::Csm, 4.746_203_430_272_416e-15, 1e-8, None),
+    oracles.assert_assertion("extreme_tail_fisher_boschloo_csm", "fisher_40_0_0_40", fisher_exact_2x2(40, 0, 0, 40).unwrap());
+    for (a, b, c, d, ord, p_name, pi_name) in [
+        (40, 0, 0, 40, BarnardOrdering::Boschloo, "boschloo_40_0_0_40_p", Some("boschloo_40_0_0_40_pi")),
+        (30, 0, 1, 30, BarnardOrdering::Boschloo, "boschloo_30_0_1_30_p", None),
+        (25, 0, 0, 40, BarnardOrdering::Boschloo, "boschloo_25_0_0_40_p", Some("boschloo_25_0_0_40_pi")),
+        (30, 0, 1, 15, BarnardOrdering::Boschloo, "boschloo_30_0_1_15_p", Some("boschloo_30_0_1_15_pi")),
+        (30, 5, 0, 35, BarnardOrdering::Csm, "csm_30_5_0_35_p", None),
+        (28, 3, 0, 31, BarnardOrdering::Csm, "csm_28_3_0_31_p", None),
     ] {
         let r = barnard_exact_2x2_with_ordering(a, b, c, d, ord).unwrap();
         assert!(!r.used_asymptotic_fallback);
-        assert_rel_close(r.p_value, exp_p, rel, &format!("{ord:?} ({a},{b},{c},{d})"));
-        if let Some((pi, tol)) = exp_pi {
-            assert_close(r.nuisance_pi, pi, tol, "nuisance pi");
+        oracles.assert_assertion("extreme_tail_fisher_boschloo_csm", p_name, r.p_value);
+        if let Some(pin) = pi_name {
+            oracles.assert_assertion("extreme_tail_fisher_boschloo_csm", pin, r.nuisance_pi);
         }
     }
     let bp = barnard_exact_2x2_with_ordering(10, 2, 3, 9, BarnardOrdering::Boschloo).unwrap();
@@ -366,29 +377,30 @@ fn audit_90_kappa_se_coverage_pe_one_and_erfc_tail() {
     let conf = ConfidenceLevel::DEFAULT_95;
     let z95 = 1.959_963_984_540_054;
 
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
+            .unwrap();
     // 1. Cohen's kappa Fleiss-Cohen-Everitt (1969) SE oracles (R2-S02-02) + p_e == 1 ZeroVariance + erfc tail (S3 #3/#5).
     let k2 = cohens_kappa(&[vec![45, 5], vec![5, 45]], KappaWeighting::Unweighted, conf).unwrap();
     assert_close(k2.kappa, 0.8, 1e-12, "2x2 kappa");
-    // oracle: Fleiss, Cohen & Everitt (1969) exact SE = 0.06 for [[45, 5], [5, 45]] (verified in R 4.6.1)
-    assert_close(k2.se, 0.06, 1e-12, "2x2 kappa SE");
+    oracles.assert_assertion("cohens_kappa_fleiss_cohen_everitt_1969", "k2_se", k2.se);
     assert_close(k2.ci.0, 0.8 - z95 * 0.06, 1e-10, "2x2 kappa CI lo");
     let m3 = vec![vec![40, 8, 2], vec![6, 30, 4], vec![1, 3, 26]];
-    for (wt, exp_k, exp_se) in [
-        (KappaWeighting::Unweighted, 0.695_238_095_238_095, 0.055_822_163_014_395_6),
-        (KappaWeighting::Linear, 0.739_967_897_271_268, 0.051_171_359_296_692_1),
-        (KappaWeighting::Quadratic, 0.785_714_285_714_286, 0.051_734_596_988_002_6),
+    for (wt, k_name, se_name) in [
+        (KappaWeighting::Unweighted, "m3_unweighted_k", "m3_unweighted_se"),
+        (KappaWeighting::Linear, "m3_linear_k", "m3_linear_se"),
+        (KappaWeighting::Quadratic, "m3_quadratic_k", "m3_quadratic_se"),
     ] {
         let r = cohens_kappa(&m3, wt, conf).unwrap();
-        assert_close(r.kappa, exp_k, 1e-12, "3x3 kappa");
-        assert_close(r.se, exp_se, 1e-12, "3x3 SE");
+        oracles.assert_assertion("cohens_kappa_fleiss_cohen_everitt_1969", k_name, r.kappa);
+        oracles.assert_assertion("cohens_kappa_fleiss_cohen_everitt_1969", se_name, r.se);
     }
     let sh_k = run_kind(
         &contingency_sheet("k3", &[&[40, 8, 2], &[6, 30, 4], &[1, 3, 26]]),
         ct_kind(ContingencyMethod::CohenKappa { weighting: KappaWeighting::Quadratic }),
     )
     .unwrap();
-    // oracle: Fleiss, Cohen & Everitt (1969) quadratic-weighted kappa SE for [[40, 8, 2], [6, 30, 4], [1, 3, 26]] (verified in R 4.6.1)
-    assert_close(scalar_ds(&sh_k, "se", None), 0.051_734_596_988_002_6, 1e-12, "sheet kappa SE");
+    oracles.assert_assertion("cohens_kappa_fleiss_cohen_everitt_1969", "m3_quadratic_se", scalar_ds(&sh_k, "se", None));
 
     let single = [vec![12_u64, 0, 0], vec![0, 0, 0], vec![0, 0, 0]];
     for wt in [KappaWeighting::Unweighted, KappaWeighting::Linear, KappaWeighting::Quadratic] {
@@ -552,26 +564,35 @@ fn audit_aud05_categorical_kappa_mcnemar_ca_barnard_fisher_and_nnt() {
     let ac_3x3 = analyze_contingency(&asym_3x3, false, conf).unwrap();
     assert_eq!((ac_3x3.mcnemar_chi2, ac_3x3.mcnemar_exact_p), (None, None));
 
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
+            .unwrap();
     let with_gap = vec![vec![20_u64, 0], vec![0, 0], vec![5, 15], vec![5, 15]];
-    let exp_gap = -5.175_491_695_067_655;
-    assert_close(cochran_armitage_trend(&with_gap).unwrap().0, exp_gap, 1e-12, "CA gap [1,3,4]");
-    // oracle: R 4.6.1 -sqrt(prop.trend.test(c(20, 5, 5), rep(20, 3))$statistic)
-    assert_close(cochran_armitage_trend(&[vec![20, 0], vec![5, 15], vec![5, 15]]).unwrap().0, -4.743_416_490_252_569, 1e-12, "CA contig");
-    assert_close(analyze_contingency(&with_gap, false, conf).unwrap().cochran_armitage_z.unwrap(), exp_gap, 1e-12, "analyze_contingency CA gap");
+    let ca_gap = cochran_armitage_trend(&with_gap).unwrap().0;
+    oracles.assert_assertion("cochran_armitage_gap_and_csm_boundary", "ca_gap_z", ca_gap);
+    oracles.assert_assertion(
+        "cochran_armitage_gap_and_csm_boundary",
+        "ca_contig_z",
+        cochran_armitage_trend(&[vec![20, 0], vec![5, 15], vec![5, 15]]).unwrap().0,
+    );
+    oracles.assert_assertion(
+        "cochran_armitage_gap_and_csm_boundary",
+        "ca_gap_z",
+        analyze_contingency(&with_gap, false, conf).unwrap().cochran_armitage_z.unwrap(),
+    );
     for (id, rows) in
         [("ca42", &[&[20_u64, 0][..], &[0, 0], &[5, 15], &[5, 15]][..]), ("ca43", &[&[20_u64, 0, 0][..], &[0, 0, 0], &[5, 15, 0], &[5, 15, 0]][..])]
     {
         let rs = run_kind(&contingency_sheet(id, rows), ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
         let tab = tab_by_id(&rs, "contingency-main");
         assert_eq!(tab.rows[0][1], ResultCell::Empty);
-        assert_close(cell_num(&tab.rows[0][0]), exp_gap, 1e-12, id);
+        oracles.assert_assertion("cochran_armitage_gap_and_csm_boundary", "ca_gap_z", cell_num(&tab.rows[0][0]));
     }
 
     // AUD-05-06 (Barnard 1947 CSM), AUD-05-16 (Fisher RxC cell cap), AUD-05-51/52/60 (symmetry, "∞" ratios, signed NNT).
     let csm = barnard_exact_2x2_with_ordering(2, 0, 19, 481, BarnardOrdering::Csm).unwrap();
     assert!(!csm.used_asymptotic_fallback);
-    // oracle: Barnard (1947) CSM exact sup_pi P_pi(X1=2, X2<=19 or X1=0, X2>=481) for (2, 0; 19, 481) (verified in Python)
-    assert_close(csm.p_value, 0.000_854_99, 1e-5, "Barnard CSM boundary oracle");
+    oracles.assert_assertion("cochran_armitage_gap_and_csm_boundary", "csm_2_0_19_481_p", csm.p_value);
 
     let mut diag100 = vec![vec![0_u64; 100]; 100];
     for (i, row) in diag100.iter_mut().enumerate() {
@@ -753,9 +774,11 @@ fn pillar2_parts_of_whole_custom_expected_proportions_and_validation() {
         }),
     )
     .unwrap();
-    // oracle: R 4.6.1 chisq.test(c(315, 101, 108, 32), p = c(9, 3, 3, 1) / 16) and 2 * sum(O * log(O / E))
-    assert_close(scalar(&res, "Goodness-of-fit chi-square"), 0.470_023_980_815_347_7, 1e-10, "Mendel GOF chi2");
-    assert_close(scalar(&res, "Likelihood-ratio G-squared"), 0.475_445_238_998_232_4, 1e-10, "Mendel GOF G2");
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
+            .unwrap();
+    oracles.assert_assertion("mendel_gof_and_binomial_sterne", "mendel_chi2", scalar(&res, "Goodness-of-fit chi-square"));
+    oracles.assert_assertion("mendel_gof_and_binomial_sterne", "mendel_g2", scalar(&res, "Likelihood-ratio G-squared"));
     assert_eq!(tab_by_id(&res, "parts-gof-categories").rows.len(), 4);
 
     for bad in [vec![0.5, 0.5], vec![0.3, 0.3, 0.4, -0.1], vec![0.0, 0.0, 0.0, 0.0], vec![1.0, 1.0, 1.0, 0.0]] {
@@ -767,8 +790,10 @@ fn pillar2_exact_binomial_all_table_inputs_p_methods_and_cis() {
     let conf = ConfidenceLevel::DEFAULT_95;
     let asym = exact_binomial_test(0, 10, 0.2, conf).unwrap();
     assert_close(asym.p_value_lower, 0.8_f64.powi(10), 1e-12, "lower P(X<=0)");
-    // oracle: R 4.6.1 binom.test(0, 10, 0.2)$p.value
-    assert_close(asym.p_value_sterne, 0.228_248_064, 1e-12, "Sterne P");
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
+            .unwrap();
+    oracles.assert_assertion("mendel_gof_and_binomial_sterne", "binom_0_10_02_sterne", asym.p_value_sterne);
     assert_close(asym.p_value_doubled_tail, 2.0 * 0.8_f64.powi(10), 1e-12, "doubled tail P");
 
     let kind =

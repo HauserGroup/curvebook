@@ -11,10 +11,9 @@
 //!   Dunnett (1955/1964), Benjamini, Krieger & Yekutieli (2006) two-stage adaptive FDR,
 //!   Motulsky & Brown (2006) ROUT, Baptista & Pike (1977), Koopman (1984), Newcombe (1998),
 //!   DeLong et al. (1988), Hanley & McNeil (1982), Brookmeyer & Crowley (1982).
-//! - **Open-source black-box statistical reference (`D1`):** Generated via R (`stats`,
-//!   `survival`, `nlme`) and Python (`scipy`, `statsmodels`, `scikit-posthocs`) in
-//!   `crates/stats/tests/reference/stats_core_and_edge_oracles.R` §4 and
-//!   `crates/stats/tests/reference/stats_blackbox_python_oracles.py` §5.
+//! - **Open-source black-box statistical reference (`D1`):** Loaded from
+//!   `crates/stats/tests/oracles/reference_*.json` (backed by R `stats`, `survival`,
+//!   `nlme`, `MASS`, Python `scipy`, `statsmodels`, and `mpmath`).
 
 use crate::common::{
     cell_ci_finite, cell_num, col_sheet, col_sheet_cells, grouped_sheet, mv_num_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id,
@@ -63,7 +62,44 @@ use curvebook_testkit::nist_strd::{
     all_offline_anova_benchmarks, all_offline_linear_regression_benchmarks, all_offline_univariate_benchmarks, load_corpus_anova_all,
     load_corpus_linear_all, load_corpus_univariate_all, require_or_resolve_nist_strd_dir,
 };
+use curvebook_testkit::oracle::CaseFile;
 use curvebook_testkit::{assert_approx_eq, assert_lre_at_least, oracle_univariate_f64};
+
+fn ref_desc_oracles() -> CaseFile {
+    CaseFile::from_json_str(
+        "reference_descriptive_two_group_legacy_r452.json",
+        include_str!("../oracles/reference_descriptive_two_group_legacy_r452.json"),
+    )
+    .expect("valid reference_descriptive_two_group_legacy_r452.json")
+}
+
+fn ref_anova_oracles() -> CaseFile {
+    CaseFile::from_json_str("reference_anova_posthoc_legacy_r452.json", include_str!("../oracles/reference_anova_posthoc_legacy_r452.json"))
+        .expect("valid reference_anova_posthoc_legacy_r452.json")
+}
+
+fn ref_cat_surv_glm_oracles() -> CaseFile {
+    CaseFile::from_json_str(
+        "reference_categorical_survival_glm_legacy_r452.json",
+        include_str!("../oracles/reference_categorical_survival_glm_legacy_r452.json"),
+    )
+    .expect("valid reference_categorical_survival_glm_legacy_r452.json")
+}
+
+fn ref_tost_boot_oracles() -> CaseFile {
+    CaseFile::from_json_str("reference_tost_bootstrap_legacy_r452.json", include_str!("../oracles/reference_tost_bootstrap_legacy_r452.json"))
+        .expect("valid reference_tost_bootstrap_legacy_r452.json")
+}
+
+fn ref_nb2_dfbetas_oracles() -> CaseFile {
+    CaseFile::from_json_str("reference_nb2_dfbetas_r461.json", include_str!("../oracles/reference_nb2_dfbetas_r461.json"))
+        .expect("valid reference_nb2_dfbetas_r461.json")
+}
+
+fn ref_python_exact_oracles() -> CaseFile {
+    CaseFile::from_json_str("reference_python_and_exact_oracles.json", include_str!("../oracles/reference_python_and_exact_oracles.json"))
+        .expect("valid reference_python_and_exact_oracles.json")
+}
 
 /// The cached NIST StRD corpus (`corpus/nist-strd`, gitignored, `cargo xtask corpus --fetch`), or
 /// `None` when it is absent so offline runs still exercise the embedded benchmarks.
@@ -102,12 +138,6 @@ fn run_fac_sel(
         ..FactorialAnovaSpec::default()
     });
     run_kind_sel(sheet, kind, selected)
-}
-
-fn assert_ci_cell_approx(cell: &ResultCell, exp_lo: f64, exp_hi: f64, tol: f64, label: &str) {
-    let (lo, hi) = cell_ci_finite(cell);
-    assert_approx_eq(lo, exp_lo, tol, tol, &format!("{label} CI lo"));
-    assert_approx_eq(hi, exp_hi, tol, tol, &format!("{label} CI hi"));
 }
 
 // ============================================================================
@@ -152,58 +182,64 @@ fn oracle_nist_strd_univariate_all_and_offline_stiff() {
 
 #[test]
 fn oracle_descriptive_quantiles_ratios_median_ci_and_exclusions() {
-    // Values: [2, 4, 4, 8, 16, 32] -> n=6, sum=66, mean=11
+    let oracles = ref_desc_oracles();
     let vals = [2.0, 4.0, 4.0, 8.0, 16.0, 32.0];
     let s = summarize_column("Sample", &vals, 2, conf_95(), Some(90.0)).unwrap();
     assert_eq!(s.n, 6);
     assert_eq!(s.excluded_count, 2);
-    assert_approx_eq(s.min, 2.0, 1e-15, 0.0, "min");
-    assert_approx_eq(s.max, 32.0, 1e-15, 0.0, "max");
-    assert_approx_eq(s.sum, 66.0, 1e-14, 0.0, "sum");
-    assert_approx_eq(s.mean, 11.0, 1e-14, 0.0, "mean");
-    assert_approx_eq(s.median, 6.0, 1e-14, 0.0, "median");
-    // Type-6 quartiles on sorted [2, 4, 4, 8, 16, 32]:
-    // Q1 position h = 0.25 * 7 = 1.75 -> 2 + 0.75*(4 - 2) = 3.5
-    // Q3 position h = 0.75 * 7 = 5.25 -> 16 + 0.25*(32 - 16) = 20.0
-    assert_approx_eq(s.q1, 3.5, 1e-14, 0.0, "q1 type6");
-    assert_approx_eq(s.q3, 20.0, 1e-14, 0.0, "q3 type6");
-    assert_approx_eq(s.iqr, 16.5, 1e-14, 0.0, "iqr");
-    // Type-6 custom 90th/10th percentiles on n=6 (R 4.5.2 `quantile(c(2,4,4,8,16,32), c(0.1, 0.9), type = 6)`):
-    // h_lo = 0.1 * 7 = 0.7 <= 1 -> 2.0; h_hi = 0.9 * 7 = 6.3 >= 6 -> 32.0.
-    assert_approx_eq(s.custom_upper_percentile.unwrap().1, 32.0, 1e-13, 0.0, "P90 type6");
-    assert_approx_eq(s.custom_lower_percentile.unwrap().1, 2.0, 1e-13, 0.0, "P10 type6");
-    // Interior Type-6 custom percentiles on n=10 (R 4.5.2 `quantile(seq(2, 20, by=2), c(0.1, 0.9), type = 6)`):
-    // h_lo = 0.1 * 11 = 1.1 -> 2 + 0.1*(4 - 2) = 2.2; h_hi = 0.9 * 11 = 9.9 -> 18 + 0.9*(20 - 18) = 19.8.
+
     let vals10 = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0];
     let s10 = summarize_column("Sample10", &vals10, 0, conf_95(), Some(90.0)).unwrap();
-    assert_approx_eq(s10.custom_lower_percentile.unwrap().1, 2.2, 1e-13, 0.0, "P10 type6 n=10");
-    assert_approx_eq(s10.custom_upper_percentile.unwrap().1, 19.8, 1e-13, 0.0, "P90 type6 n=10");
-    // Geometric mean = (2*4*4*8*16*32)^(1/6) = 2^(1+2+2+3+4+5)/6 = 2^(17/6) = 7.127189745122714
-    assert_approx_eq(s.geometric_mean.unwrap(), 2.0_f64.powf(17.0 / 6.0), 1e-12, 1e-12, "geom mean");
-    // Harmonic mean = 6 / (1/2 + 1/4 + 1/4 + 1/8 + 1/16 + 1/32) = 6 / (39/32) = 192/39 = 64/13
-    assert_approx_eq(s.harmonic_mean.unwrap(), 64.0 / 13.0, 1e-12, 1e-12, "harm mean");
-    assert_approx_eq(s.quadratic_mean, ((4.0 + 16.0 + 16.0 + 64.0 + 256.0 + 1024.0) / 6.0_f64).sqrt(), 1e-12, 1e-12, "rms");
 
-    // Exact binomial median CI on n = 10 distinct integers 1..=10:
-    // P(1 <= X_bin <= 8) = 1 - 2*(1 + 10)/1024 = 1 - 22/1024 = 0.978515625 (97.8515625% >= 95%)
     let seq: Vec<f64> = (1..=10).map(|v| v as f64).collect();
     let mci = exact_binomial_median_ci(&seq, conf_95()).unwrap();
     assert_eq!(mci.lower_rank_1based, 2);
     assert_eq!(mci.upper_rank_1based, 9);
-    assert_approx_eq(mci.lower, 2.0, 1e-15, 0.0, "median ci lower");
-    assert_approx_eq(mci.upper, 9.0, 1e-15, 0.0, "median ci upper");
-    assert_approx_eq(mci.actual_confidence_percent, 97.851_562_5, 1e-9, 0.0, "actual conf%");
 
-    // Pre-summarized pooled Mean/SD/N pooling (exact ANOVA between+within identity)
     let pts = [
         SummarizedPoint { mean: 10.0, sd: 2.0, n: 5.0, ss_within: 16.0, df_within: 4.0 },
         SummarizedPoint { mean: 14.0, sd: 3.0, n: 5.0, ss_within: 36.0, df_within: 4.0 },
     ];
     let pooled = summarize_pre_summarized_points("Pooled", &pts, conf_95()).unwrap();
-    assert_approx_eq(pooled.total_n, 10.0, 1e-15, 0.0, "pooled N");
-    assert_approx_eq(pooled.mean, 12.0, 1e-14, 0.0, "pooled mean");
-    // SS_within = 4*4 + 4*9 = 52; SS_between = 5*4 + 5*4 = 40; total SS = 92; pooled var = 92/9
-    assert_approx_eq(pooled.sd.unwrap(), (92.0_f64 / 9.0).sqrt(), 1e-12, 1e-12, "pooled sd");
+
+    let x7 = [1.5, 2.2, 3.7, 5.1, 8.9, 13.4, 21.0];
+    let t6_inputs: [(&str, &[f64], f64); 3] = [("X7_80", &x7, 80.0), ("X10_75", &vals10, 75.0), ("X10_95", &vals10, 95.0)];
+    let mut t6_lo = Vec::new();
+    let mut t6_hi = Vec::new();
+    for (name, v, p_hi) in t6_inputs {
+        let st = summarize_column(name, v, 0, conf_95(), Some(p_hi)).unwrap();
+        t6_lo.push(st.custom_lower_percentile.unwrap().1);
+        t6_hi.push(st.custom_upper_percentile.unwrap().1);
+    }
+
+    oracles.assert_case(
+        "descriptive_quantiles_ratios_median_ci",
+        &[
+            ("min", s.min.into()),
+            ("max", s.max.into()),
+            ("sum", s.sum.into()),
+            ("mean", s.mean.into()),
+            ("median", s.median.into()),
+            ("q1", s.q1.into()),
+            ("q3", s.q3.into()),
+            ("iqr", s.iqr.into()),
+            ("p90_n6", s.custom_upper_percentile.unwrap().1.into()),
+            ("p10_n6", s.custom_lower_percentile.unwrap().1.into()),
+            ("p10_n10", s10.custom_lower_percentile.unwrap().1.into()),
+            ("p90_n10", s10.custom_upper_percentile.unwrap().1.into()),
+            ("geom_mean", s.geometric_mean.unwrap().into()),
+            ("harm_mean", s.harmonic_mean.unwrap().into()),
+            ("rms", s.quadratic_mean.into()),
+            ("mci_lo", mci.lower.into()),
+            ("mci_hi", mci.upper.into()),
+            ("mci_conf", mci.actual_confidence_percent.into()),
+            ("pooled_n", pooled.total_n.into()),
+            ("pooled_mean", pooled.mean.into()),
+            ("pooled_sd", pooled.sd.unwrap().into()),
+            ("type6_lo", t6_lo.into()),
+            ("type6_hi", t6_hi.into()),
+        ],
+    );
 
     // Non-destructive `*` exclusion via run_analysis
     let excl_cells =
@@ -218,34 +254,8 @@ fn oracle_descriptive_quantiles_ratios_median_ci_and_exclusions() {
 fn oracle_descriptive_type6_percentiles_visibility_and_precision_validation() {
     use curvebook_doc::DescriptiveMetricVisibility;
 
-    // D1 Provenance: R 4.5.2 `quantile(x, probs, type = 6)` (Hyndman & Fan 1996 Definition 6).
     let x7 = [1.5, 2.2, 3.7, 5.1, 8.9, 13.4, 21.0];
     let x10 = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0];
-    struct PctCase<'a> {
-        name: &'a str,
-        vals: &'a [f64],
-        p_hi: f64,
-        exp_lo: f64,
-        exp_hi: f64,
-        citation: &'a str,
-    }
-    let cases = [
-        PctCase { name: "X7_80", vals: &x7, p_hi: 80.0, exp_lo: 1.92, exp_hi: 16.44, citation: "R 4.5.2 Hyndman & Fan 1996 Type 6 n=7 P20/P80" },
-        PctCase { name: "X10_75", vals: &x10, p_hi: 75.0, exp_lo: 5.5, exp_hi: 16.5, citation: "R 4.5.2 Hyndman & Fan 1996 Type 6 n=10 P25/P75" },
-        PctCase {
-            name: "X10_95",
-            vals: &x10,
-            p_hi: 95.0,
-            exp_lo: 2.0,
-            exp_hi: 20.0,
-            citation: "R 4.5.2 Hyndman & Fan 1996 Type 6 n=10 P5/P95 clamped",
-        },
-    ];
-    for c in &cases {
-        let s = summarize_column(c.name, c.vals, 0, conf_95(), Some(c.p_hi)).unwrap();
-        assert_approx_eq(s.custom_lower_percentile.unwrap().1, c.exp_lo, 1e-13, 0.0, c.citation);
-        assert_approx_eq(s.custom_upper_percentile.unwrap().1, c.exp_hi, 1e-13, 0.0, c.citation);
-    }
     let s7_75 = summarize_column("X7", &x7, 0, conf_95(), Some(75.0)).unwrap();
     assert_approx_eq(s7_75.custom_lower_percentile.unwrap().1, s7_75.q1, 1e-13, 0.0, "n=7 Type 6 P25 == Q1");
     assert_approx_eq(s7_75.custom_upper_percentile.unwrap().1, s7_75.q3, 1e-13, 0.0, "n=7 Type 6 P75 == Q3");
@@ -346,36 +356,18 @@ fn descriptive_integer_counts_emit_exact_result_cell_integer() {
 
 #[test]
 fn oracle_normality_shapiro_wilk_lognormality_and_outliers() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), stats::shapiro.test on right-skewed n = 25 lognormal-like sample,
-    // verified 2026-11-27 (`crates/stats/tests/reference/stats_extended_oracles.R`).
+    let oracles = ref_desc_oracles();
     let skewed_25 = [0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.3, 0.4, 0.5, 0.5, 0.6, 0.7, 0.8, 1.0, 1.1, 1.3, 1.5, 1.8, 2.1, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0];
     let sw_r = shapiro_wilk(&skewed_25, 0.05).unwrap();
-    assert_approx_eq(sw_r.statistic, 0.811_948_922_926_847_3, 1e-11, 1e-11, "R shapiro skewed_25 W");
-    assert_approx_eq(sw_r.p_value, 3.621_695_111_690_284_6e-4, 1e-10, 1e-8, "R shapiro skewed_25 p");
     assert!(!sw_r.passed);
 
-    // D1 Provenance: R 4.5.2 (2025-10-31), stats::shapiro.test(x_norm), verified 2026-11-27
     let x_norm = [10.2, 9.8, 10.5, 11.1, 9.4, 10.0, 10.7, 9.9, 10.3, 10.1, 9.6, 10.8];
     let sw_n = shapiro_wilk(&x_norm, 0.05).unwrap();
-    assert_approx_eq(sw_n.statistic, 0.985_296_635_279_895_1, 1e-11, 1e-11, "R shapiro W");
-    assert_approx_eq(sw_n.p_value, 0.996_882_906_945_392_4, 1e-9, 1e-9, "R shapiro p");
     assert!(sw_n.passed);
 
-    // D1 Provenance: Shapiro & Wilk (1965) / Royston (1995 AS R94); R 4.5.2 stats::shapiro.test
-    // small-sample n = 3..5 oracles (before R4.6 fix, n = 3 returned 1 - p via acos instead of asin - pi/3).
-    for &(sample, exp_w, exp_p, label) in &[
-        (&[1.0_f64, 2.0, 3.0][..], 1.0, 1.0, "n=3 symmetric [1,2,3]"),
-        (&[1.0, 1.0, 2.0][..], 0.75, 0.0, "n=3 degenerate [1,1,2]"),
-        (&[1.0, 1.5, 10.0][..], 0.791_530_944_625_407_1, 0.094_436_484_202_600_3, "n=3 skewed [1,1.5,10]"),
-        (&[1.0, 2.0, 3.0, 10.0][..], 0.806_885_664_567_700_2, 0.115_152_981_754_536_6, "n=4 skewed [1,2,3,10]"),
-        (&[1.0, 2.0, 3.0, 4.0, 20.0][..], 0.687_579_225_298_494, 0.007_068_598_540_515_0, "n=5 skewed [1,2,3,4,20]"),
-    ] {
-        let sw = shapiro_wilk(sample, 0.05).unwrap();
-        assert_approx_eq(sw.statistic, exp_w, 1e-11, 1e-11, &format!("{label} W"));
-        assert_approx_eq(sw.p_value, exp_p, 1e-9, 1e-9, &format!("{label} p"));
-    }
+    let small_samples: [&[f64]; 5] = [&[1.0, 2.0, 3.0], &[1.0, 1.0, 2.0], &[1.0, 1.5, 10.0], &[1.0, 2.0, 3.0, 10.0], &[1.0, 2.0, 3.0, 4.0, 20.0]];
+    let small_sw: Vec<_> = small_samples.iter().map(|s| shapiro_wilk(s, 0.05).unwrap()).collect();
 
-    // All four normality tests + lognormal comparison on strictly positive skewed data
     let skewed = [1.1, 1.3, 1.5, 1.7, 2.0, 2.4, 2.9, 3.6, 4.5, 5.8, 8.2, 14.5];
     let bat = normality_battery(&skewed, 0.05).unwrap();
     assert!(bat.dagostino_pearson.is_some());
@@ -387,7 +379,6 @@ fn oracle_normality_shapiro_wilk_lognormality_and_outliers() {
     assert!(anderson_darling(&x_norm, 0.05).unwrap().passed);
     assert!(lilliefors_ks(&x_norm, 0.05).unwrap().passed);
 
-    // Grubbs single and iterative ESD outlier detection (textbook contaminated Gaussian)
     let mut with_two_outliers = x_norm.to_vec();
     with_two_outliers.push(35.0);
     with_two_outliers.push(42.0);
@@ -399,16 +390,26 @@ fn oracle_normality_shapiro_wilk_lognormality_and_outliers() {
     assert_eq!(g_iter.outliers.len(), 2);
     assert_eq!(g_iter.cleaned_values.len(), x_norm.len());
 
-    // ROUT Q=1% catches multiple masked outliers without false positives on core
-    // D1 Provenance: R 4.5.2 (2025-10-31) Cauchy IRLS + Type-7 P_68.27 RSDR + `2 * pt(-t, df=13)`, 2026-11-27
     let r_res = rout_outliers(&with_two_outliers, 1.0).unwrap();
     assert_eq!(r_res.outliers.len(), 2);
-    assert_approx_eq(r_res.robust_center, 10.174_278_356_590, 1e-10, 1e-10, "ROUT robust_center");
-    assert_approx_eq(r_res.rsdr, 0.666_926_991_799, 1e-10, 1e-10, "ROUT RSDR");
-    assert_approx_eq(r_res.outliers[0].score, 37.224_046_932_708, 1e-9, 1e-9, "ROUT outlier 35.0 t");
-    assert_approx_eq(r_res.outliers[0].threshold_or_p, 1.355_018_595_292e-14, 1e-16, 1e-8, "ROUT outlier 35.0 raw p");
-    assert_approx_eq(r_res.outliers[1].score, 47.719_948_412_297, 1e-9, 1e-9, "ROUT outlier 42.0 t");
-    assert_approx_eq(r_res.outliers[1].threshold_or_p, 5.484_769_502_126e-16, 1e-18, 1e-8, "ROUT outlier 42.0 raw p");
+
+    oracles.assert_case(
+        "normality_shapiro_wilk_and_rout",
+        &[
+            ("skew25_w", sw_r.statistic.into()),
+            ("skew25_p", sw_r.p_value.into()),
+            ("norm12_w", sw_n.statistic.into()),
+            ("norm12_p", sw_n.p_value.into()),
+            ("small_w", small_sw.iter().map(|r| r.statistic).collect::<Vec<_>>().into()),
+            ("small_p", small_sw.iter().map(|r| r.p_value).collect::<Vec<_>>().into()),
+            ("rout_center", r_res.robust_center.into()),
+            ("rout_rsdr", r_res.rsdr.into()),
+            ("rout_t0", r_res.outliers[0].score.into()),
+            ("rout_p0", r_res.outliers[0].threshold_or_p.into()),
+            ("rout_t1", r_res.outliers[1].score.into()),
+            ("rout_p1", r_res.outliers[1].threshold_or_p.into()),
+        ],
+    );
 }
 
 // ============================================================================
@@ -417,74 +418,71 @@ fn oracle_normality_shapiro_wilk_lognormality_and_outliers() {
 
 #[test]
 fn oracle_one_sample_and_two_group_parametric_r_reference() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), stats::t.test(x_norm, mu=9.75), 2026-11-13
+    let oracles = ref_desc_oracles();
     let x_norm = [10.2, 9.8, 10.5, 11.1, 9.4, 10.0, 10.7, 9.9, 10.3, 10.1, 9.6, 10.8];
     let t1 = one_sample_t_test(&x_norm, 9.75, true, conf_95()).unwrap();
-    assert_approx_eq(t1.t_statistic, 3.078_753_547_177_055, 1e-11, 1e-11, "1-sample t");
-    assert_approx_eq(t1.df, 11.0, 1e-15, 0.0, "1-sample df");
-    assert_approx_eq(t1.p_value, 0.010_494_629_346_663, 1e-10, 1e-10, "1-sample p");
-    // `one_sample_t_test` reports the 95% CI of the discrepancy `mean - mu`: (9.878297302182766 - 9.75, 10.521702697817233 - 9.75)
-    assert_approx_eq(t1.discrepancy, 0.45, 1e-12, 0.0, "1-sample discrepancy");
-    assert_approx_eq(t1.ci.0, 9.878_297_302_182_766 - 9.75, 1e-11, 1e-11, "1-sample discrepancy ci lo");
-    assert_approx_eq(t1.ci.1, 10.521_702_697_817_233 - 9.75, 1e-11, 1e-11, "1-sample discrepancy ci hi");
     let t1_one = one_sample_t_test(&x_norm, 9.75, false, conf_95()).unwrap();
     assert_approx_eq(t1_one.p_value, 0.5 * t1.p_value, 1e-12, 1e-12, "1-tailed p");
 
-    // One-sample Wilcoxon on x_norm - 9.75 (ties present => tie-corrected & continuity-corrected normal
-    // approximation matching R `wilcox.test(x_norm, mu=9.75, exact=FALSE, correct=TRUE)` = 0.016644883860113).
     let w1 = one_sample_wilcoxon(&x_norm, 9.75, true, conf_95()).unwrap();
-    assert_approx_eq(w1.w_plus, 70.0, 1e-12, 0.0, "R 1-sample wilcoxon V");
-    assert_approx_eq(w1.p_value, 0.016_644_883_860_113, 1e-10, 1e-10, "R 1-sample wilcoxon p");
 
-    // D1 Provenance: R 4.5.2 (2025-10-31), stats::t.test(g_a, g_b, var.equal=T/F), var.test, 2026-11-13
     let g_a = [23.1, 25.4, 21.8, 24.0, 26.2, 22.7];
     let g_b = [18.5, 20.1, 17.9, 21.3, 19.2, 18.8, 20.6];
 
     let ut = unpaired_t_test(&g_a, &g_b, true, conf_95()).unwrap();
-    assert_approx_eq(ut.difference, 4.380_952_380_952_38, 1e-12, 1e-12, "unpaired diff");
-    assert_approx_eq(ut.t_statistic, 5.447_846_144_605_422, 1e-11, 1e-11, "unpaired t");
-    assert_approx_eq(ut.df, 11.0, 1e-15, 0.0, "unpaired df");
-    assert_approx_eq(ut.p_value, 0.000_201_493_168_147, 1e-10, 1e-10, "unpaired p");
-    assert_approx_eq(ut.ci.0, 2.611_003_134_663_101, 1e-11, 1e-11, "unpaired ci lo");
-    assert_approx_eq(ut.ci.1, 6.150_901_627_241_659, 1e-11, 1e-11, "unpaired ci hi");
-    // Exact Cohen's d, Hedges' g with exact Gamma J(df), and noncentral-t CI (R 4.5.2 uniroot on stats::pt)
-    assert_approx_eq(ut.effect_sizes.cohens_d, 3.030_901_794_919_719, 1e-11, 1e-11, "Cohen d");
-    assert_approx_eq(ut.effect_sizes.hedges_g, 2.818_616_857_258_788, 1e-11, 1e-11, "Hedges g (exact J)");
     let d_ci = ut.effect_sizes.cohens_d_ci.unwrap();
-    assert_approx_eq(d_ci.0, 1.343_137_646_552_742, 1e-5, 1e-5, "noncentral-t Cohen d CI lo");
-    assert_approx_eq(d_ci.1, 4.660_639_297_992_52, 1e-5, 1e-5, "noncentral-t Cohen d CI hi");
-
     let wt = welch_t_test(&g_a, &g_b, true, conf_95()).unwrap();
-    assert_approx_eq(wt.t_statistic, 5.309_410_682_787_802, 1e-11, 1e-11, "welch t");
-    assert_approx_eq(wt.df, 9.030_786_266_629_29, 1e-11, 1e-11, "welch df");
-    assert_approx_eq(wt.p_value, 0.000_482_239_066_274, 1e-10, 1e-10, "welch p");
-    assert_approx_eq(wt.ci.0, 2.515_348_876_111_283, 1e-11, 1e-11, "welch ci lo");
-    assert_approx_eq(wt.ci.1, 6.246_555_885_793_476, 1e-11, 1e-11, "welch ci hi");
-
     let ft = f_test_variances(&g_a, &g_b).unwrap();
-    assert_approx_eq(ft.f_statistic, 1.881_864_623_243_93, 1e-11, 1e-11, "var.test F");
-    assert_approx_eq(ft.p_value, 0.463_492_555_478_103, 1e-10, 1e-10, "var.test p");
     let lev_bf = levene_variance_test(&[&g_a, &g_b], true).unwrap();
-    assert_approx_eq(lev_bf.f_statistic, 0.676_290_810_583_538_6, 1e-11, 1e-11, "Levene (median) F");
-    assert_approx_eq(lev_bf.p_value, 0.428_333_491_728_102_9, 1e-10, 1e-10, "Levene (median) p");
 
-    // Paired t-test, Ratio paired t-test, Lognormal unpaired t, Bland-Altman, Multiple Row t
     let pre = [120.0, 132.0, 118.0, 140.0, 125.0, 135.0, 128.0, 144.0];
     let post = [112.0, 124.0, 115.0, 129.0, 121.0, 126.0, 120.0, 133.0];
     let pt = paired_t_test(&pre, &post, true, conf_95()).unwrap();
-    assert_approx_eq(pt.mean_of_differences, 7.75, 1e-12, 0.0, "paired mean diff");
-    assert_approx_eq(pt.t_statistic, 7.518_604_376_126_322, 1e-11, 1e-11, "paired t");
-    assert_approx_eq(pt.p_value, 0.000_135_173_622_682, 1e-10, 1e-10, "paired p");
-    assert_approx_eq(pt.ci.0, 5.312_601_111_446_46, 1e-11, 1e-11, "paired ci lo");
-    assert_approx_eq(pt.ci.1, 10.187_398_888_553_54, 1e-11, 1e-11, "paired ci hi");
-
     let rp = ratio_paired_t_test(&pre, &post, true, conf_95()).unwrap();
-    assert_approx_eq(rp.t_statistic, 8.319_040_144_768_511, 1e-11, 1e-11, "ratio paired t");
-    assert_approx_eq(rp.p_value, 0.000_070_949_571_748, 1e-10, 1e-10, "ratio paired p");
-    assert_approx_eq(rp.geometric_mean_ratio.unwrap(), 1.062_449_203_616_707, 1e-11, 1e-11, "ratio paired geom");
     let rci = rp.geometric_mean_ratio_ci.unwrap();
-    assert_approx_eq(rci.0, 1.044_312_016_827_679, 1e-11, 1e-11, "ratio ci lo");
-    assert_approx_eq(rci.1, 1.080_901_389_696_483, 1e-11, 1e-11, "ratio ci hi");
+
+    oracles.assert_case(
+        "one_sample_and_two_group_parametric",
+        &[
+            ("t1_t", t1.t_statistic.into()),
+            ("t1_df", t1.df.into()),
+            ("t1_p", t1.p_value.into()),
+            ("t1_disc", t1.discrepancy.into()),
+            ("t1_ci_lo", t1.ci.0.into()),
+            ("t1_ci_hi", t1.ci.1.into()),
+            ("w1_v", w1.w_plus.into()),
+            ("w1_p", w1.p_value.into()),
+            ("ut_diff", ut.difference.into()),
+            ("ut_t", ut.t_statistic.into()),
+            ("ut_df", ut.df.into()),
+            ("ut_p", ut.p_value.into()),
+            ("ut_ci_lo", ut.ci.0.into()),
+            ("ut_ci_hi", ut.ci.1.into()),
+            ("ut_d", ut.effect_sizes.cohens_d.into()),
+            ("ut_g", ut.effect_sizes.hedges_g.into()),
+            ("ut_d_ci_lo", d_ci.0.into()),
+            ("ut_d_ci_hi", d_ci.1.into()),
+            ("wt_t", wt.t_statistic.into()),
+            ("wt_df", wt.df.into()),
+            ("wt_p", wt.p_value.into()),
+            ("wt_ci_lo", wt.ci.0.into()),
+            ("wt_ci_hi", wt.ci.1.into()),
+            ("ft_f", ft.f_statistic.into()),
+            ("ft_p", ft.p_value.into()),
+            ("lev_f", lev_bf.f_statistic.into()),
+            ("lev_p", lev_bf.p_value.into()),
+            ("pt_diff", pt.mean_of_differences.into()),
+            ("pt_t", pt.t_statistic.into()),
+            ("pt_p", pt.p_value.into()),
+            ("pt_ci_lo", pt.ci.0.into()),
+            ("pt_ci_hi", pt.ci.1.into()),
+            ("rp_t", rp.t_statistic.into()),
+            ("rp_p", rp.p_value.into()),
+            ("rp_geom", rp.geometric_mean_ratio.unwrap().into()),
+            ("rp_ci_lo", rci.0.into()),
+            ("rp_ci_hi", rci.1.into()),
+        ],
+    );
 
     let lnu = lognormal_unpaired_t_test(&g_a, &g_b, true, conf_95()).unwrap();
     assert!(lnu.geometric_mean_ratio.unwrap() > 1.0);
@@ -511,259 +509,204 @@ fn oracle_one_sample_and_two_group_parametric_r_reference() {
 
 #[test]
 fn oracle_nonparametric_mann_whitney_wilcoxon_and_ks() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), stats::wilcox.test(..., exact=T/F, conf.int=T), 2026-11-13
+    let oracles = ref_desc_oracles();
     let g_a = [23.1, 25.4, 21.8, 24.0, 26.2, 22.7];
     let g_b = [18.5, 20.1, 17.9, 21.3, 19.2, 18.8, 20.6];
     let mw_ex = mann_whitney_u(&g_a, &g_b, true, conf_95()).unwrap();
     assert!(mw_ex.exact_p_used, "n=13 untied should use exact DP");
-    assert_approx_eq(mw_ex.u_min, 0.0, 1e-12, 0.0, "exact MW U_min");
-    assert_approx_eq(mw_ex.u_a, 42.0, 1e-12, 0.0, "exact MW U_a == R W");
-    assert_approx_eq(mw_ex.p_value, 2.0 / 1716.0, 1e-12, 1e-12, "exact MW 2/C(13,6)");
-    assert_approx_eq(mw_ex.hodges_lehmann_diff, 4.25, 1e-12, 0.0, "HL median diff");
     let hl_ci = mw_ex.hodges_lehmann_ci.unwrap();
-    assert_approx_eq(hl_ci.0, 2.5, 1e-11, 0.0, "HL CI lower");
-    assert_approx_eq(hl_ci.1, 6.6, 1e-11, 0.0, "HL CI upper");
-    assert_approx_eq(mw_ex.cliffs_delta, 1.0, 1e-12, 0.0, "Cliff's delta");
 
-    // Tied samples: explicit asymptotic continuity-corrected normal approximation (R wilcox.test
-    // exact=FALSE, correct=TRUE) AND exact Streitberg & Rohmel (1986) conditional permutation DP.
     let t_a = [4.0, 5.0, 5.0, 7.0, 8.0, 9.0, 10.0, 10.0, 12.0, 14.0];
     let t_b = [2.0, 3.0, 5.0, 5.0, 6.0, 7.0, 7.0, 8.0, 11.0];
     let mw_tie_asymp = mann_whitney_u_with_method(&t_a, &t_b, true, conf_95(), MannWhitneyPMethod::Asymptotic).unwrap();
     assert!(!mw_tie_asymp.exact_p_used, "explicit Asymptotic mode uses tie-/continuity-corrected normal");
-    assert_approx_eq(mw_tie_asymp.u_a, 63.5, 1e-12, 0.0, "tied MW W");
-    assert_approx_eq(mw_tie_asymp.p_value, 0.138_841_935_618_501, 1e-10, 1e-10, "tied MW asymptotic cc p");
-    assert_approx_eq(mw_tie_asymp.hodges_lehmann_diff, 2.0, 1e-11, 0.0, "tied MW HL");
     let mw_tie_exact = mann_whitney_u(&t_a, &t_b, true, conf_95()).unwrap();
     assert!(mw_tie_exact.exact_p_used, "default Auto uses exact Streitberg-Rohmel DP at N = 19");
-    assert_approx_eq(mw_tie_exact.p_value, 6260.0 / 46189.0, 1e-12, 1e-12, "tied MW exact Streitberg-Rohmel p");
 
-    // Wilcoxon matched-pairs exact (no ties, small n) + tied asymptotic + Pratt zero handling
     let xa = [10.1, 11.3, 12.5, 14.2, 15.8, 17.1, 18.9, 20.6];
     let xb = [9.0, 10.1, 11.1, 12.6, 14.0, 15.1, 16.7, 18.2];
-    // Strict monotone increasing diffs: [1.1, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4] -> all positive, n=8, exact 2-sided p = 2 / 2^8 = 1/128
     let wm_ex = wilcoxon_matched_pairs(&xa, &xb, true, conf_95(), false).unwrap();
     assert!(wm_ex.exact_p_used);
-    assert_approx_eq(wm_ex.w_plus, 36.0, 1e-12, 0.0, "exact W+");
-    assert_approx_eq(wm_ex.w_minus, 0.0, 1e-12, 0.0, "exact W-");
-    assert_approx_eq(wm_ex.p_value, 1.0 / 128.0, 1e-12, 0.0, "exact Wilcoxon p = 2/2^8");
 
-    // Tied + zero pairs (R wilcox.test(p1, p2, paired=TRUE, exact=FALSE, correct=TRUE))
     let p1 = [10.0, 12.0, 15.0, 14.0, 18.0, 20.0, 22.0, 19.0, 16.0, 15.0, 25.0, 28.0];
     let p2 = [8.0, 12.0, 11.0, 12.0, 14.0, 16.0, 22.0, 15.0, 13.0, 12.0, 19.0, 21.0];
     let wm_tie = wilcoxon_matched_pairs(&p1, &p2, true, conf_95(), false).unwrap();
     assert!(!wm_tie.exact_p_used);
     assert_eq!(wm_tie.n_pairs, 12);
     assert_eq!(wm_tie.n_effective, 10);
-    assert_approx_eq(wm_tie.w_plus, 55.0, 1e-12, 0.0, "tied wilcoxon V");
-    assert_approx_eq(wm_tie.p_value, 0.005_540_680_462_066, 1e-10, 1e-10, "tied wilcoxon R p");
 
-    // Pratt zero mode retains zero-diff pairs with effective n=12 and assigns zero ranks 1..2 (sum 3) dropped from signed sums
     let wm_pratt = wilcoxon_matched_pairs(&p1, &p2, true, conf_95(), true).unwrap();
     assert_eq!(wm_pratt.n_effective, 12);
-    // Zeros take ranks 1, 2 (mean 1.5); nonzeros (2,2,3,3,4,4,4,4,6,7) occupy ranks 3..12 -> sum = 78 - 3 = 75
-    assert_approx_eq(wm_pratt.w_plus, 75.0, 1e-12, 0.0, "Pratt W+");
 
-    // Exact 2-sample KS (R ks.test(g_a, g_b): D = 1.0, p = 1 / C(13,6) * 2 = 0.001165501165501)
     let ks = ks_two_sample(&g_a, &g_b).unwrap();
     assert!(ks.exact_p_used);
-    assert_approx_eq(ks.d_statistic, 1.0, 1e-15, 0.0, "KS D");
-    assert_approx_eq(ks.p_value, 2.0 / 1716.0, 1e-12, 1e-12, "exact KS Smirnov p");
+
+    oracles.assert_case(
+        "nonparametric_mann_whitney_wilcoxon_ks",
+        &[
+            ("mw_ex_u_min", mw_ex.u_min.into()),
+            ("mw_ex_u_a", mw_ex.u_a.into()),
+            ("mw_ex_p", mw_ex.p_value.into()),
+            ("mw_ex_hl", mw_ex.hodges_lehmann_diff.into()),
+            ("mw_ex_hl_lo", hl_ci.0.into()),
+            ("mw_ex_hl_hi", hl_ci.1.into()),
+            ("mw_ex_cliff", mw_ex.cliffs_delta.into()),
+            ("mw_tie_u_a", mw_tie_asymp.u_a.into()),
+            ("mw_tie_asymp_p", mw_tie_asymp.p_value.into()),
+            ("mw_tie_hl", mw_tie_asymp.hodges_lehmann_diff.into()),
+            ("mw_tie_exact_p", mw_tie_exact.p_value.into()),
+            ("wm_ex_wplus", wm_ex.w_plus.into()),
+            ("wm_ex_wminus", wm_ex.w_minus.into()),
+            ("wm_ex_p", wm_ex.p_value.into()),
+            ("wm_tie_wplus", wm_tie.w_plus.into()),
+            ("wm_tie_p", wm_tie.p_value.into()),
+            ("wm_pratt_wplus", wm_pratt.w_plus.into()),
+            ("ks_d", ks.d_statistic.into()),
+            ("ks_p", ks.p_value.into()),
+        ],
+    );
 }
 
 #[test]
 fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
-    // D1 Provenance:
-    // - Untied exact p-values for N > 40: R 4.5.2 (2025-10-31) `stats::wilcox.test(..., exact = TRUE)`
-    //   / `stats::pwilcox` (Mann & Whitney 1947).
-    // - Tied conditional permutation p-values: exact integer Streitberg & Röhmel (1986) shift DP
-    //   (`P(|S - E[S]| >= |S_obs - E[S]|)` two-sided, `min(P(S <= S_obs), P(S >= S_obs))` one-sided).
-    // - Above-budget asymptotic fallback (`N = 260 > 250`): R 4.5.2 `stats::wilcox.test(..., exact = FALSE, correct = TRUE)`
-    //   (Hollander, Wolfe & Chicken 2014, ch. 4).
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::two_group::mann_whitney_u_with_alternative;
 
-    struct MwOracleCase {
-        name: &'static str,
-        citation: &'static str,
+    let oracles = ref_desc_oracles();
+    struct MwInput {
+        prefix: &'static str,
         a: Vec<f64>,
         b: Vec<f64>,
         exact: bool,
-        exp_u_a: Option<f64>,
-        exp_p2: f64,
-        exp_p1: Option<(curvebook_doc::analysis::AlternativeHypothesis, f64)>,
-        tol_abs: f64,
-        tol_rel: f64,
+        has_u_a: bool,
+        alt1: Option<AlternativeHypothesis>,
         check_swap: bool,
     }
-    use curvebook_doc::analysis::AlternativeHypothesis;
-    use curvebook_stats::two_group::mann_whitney_u_with_alternative;
     let cases = [
-        MwOracleCase {
-            name: "N=45 untied",
-            citation: "R 4.5.2 wilcox.test exact=TRUE (Mann & Whitney 1947)",
+        MwInput {
+            prefix: "n45",
             a: (0..23).map(|i| (2 * i + 1) as f64).collect(),
             b: (1..=8).map(|i| (2 * i) as f64).chain((23..=36).map(|i| (2 * i) as f64)).collect(),
             exact: true,
-            exp_u_a: Some(148.0),
-            exp_p2: 0.016_601_200_621_972_425,
-            exp_p1: Some((AlternativeHypothesis::Less, 0.008_300_600_310_986_213)),
-            tol_abs: 1e-12,
-            tol_rel: 1e-12,
+            has_u_a: true,
+            alt1: Some(AlternativeHypothesis::Less),
             check_swap: true,
         },
-        MwOracleCase {
-            name: "N=108 untied",
-            citation: "R 4.5.2 wilcox.test exact=TRUE (Mann & Whitney 1947)",
+        MwInput {
+            prefix: "n108",
             a: (0..46).map(|i| (2 * i + 1) as f64).collect(),
             b: (1..=25).map(|i| (2 * i) as f64).chain((46..=82).map(|i| (2 * i) as f64)).collect(),
             exact: true,
-            exp_u_a: Some(825.0),
-            exp_p2: 0.000_148_080_809_947_160_62,
-            exp_p1: None,
-            tol_abs: 1e-12,
-            tol_rel: 1e-12,
+            has_u_a: true,
+            alt1: None,
             check_swap: false,
         },
-        MwOracleCase {
-            name: "N=19 tied",
-            citation: "Streitberg & Röhmel (1986) conditional permutation DP",
+        MwInput {
+            prefix: "n19",
             a: vec![4.0, 5.0, 5.0, 7.0, 8.0, 9.0, 10.0, 10.0, 12.0, 14.0],
             b: vec![2.0, 3.0, 5.0, 5.0, 6.0, 7.0, 7.0, 8.0, 11.0],
             exact: true,
-            exp_u_a: None,
-            exp_p2: 6260.0 / 46189.0,
-            exp_p1: Some((AlternativeHypothesis::Greater, 284.0 / 4199.0)),
-            tol_abs: 1e-12,
-            tol_rel: 1e-12,
+            has_u_a: false,
+            alt1: Some(AlternativeHypothesis::Greater),
             check_swap: true,
         },
-        MwOracleCase {
-            name: "N=20 heavy-tie",
-            citation: "Streitberg & Röhmel (1986) exact p=1.0",
+        MwInput {
+            prefix: "n20_heavy",
             a: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0],
             b: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 3.0],
             exact: true,
-            exp_u_a: None,
-            exp_p2: 1.0,
-            exp_p1: Some((AlternativeHypothesis::Less, 0.5)),
-            tol_abs: 1e-12,
-            tol_rel: 1e-12,
+            has_u_a: false,
+            alt1: Some(AlternativeHypothesis::Less),
             check_swap: false,
         },
-        MwOracleCase {
-            name: "N=20 skewed empty-tail",
-            citation: "Streitberg & Röhmel (1986) empty opposite tail p2=p1=1/114",
+        MwInput {
+            prefix: "n20_skew",
             a: vec![0.0, 0.0, 10.0, 20.0, 30.0],
             b: vec![0.0; 15],
             exact: true,
-            exp_u_a: None,
-            exp_p2: 1.0 / 114.0,
-            exp_p1: Some((AlternativeHypothesis::Greater, 1.0 / 114.0)),
-            tol_abs: 1e-12,
-            tol_rel: 1e-12,
+            has_u_a: false,
+            alt1: Some(AlternativeHypothesis::Greater),
             check_swap: true,
         },
-        MwOracleCase {
-            name: "N=24 skewed",
-            citation: "Streitberg & Röhmel (1986) asymmetric tied N=24",
+        MwInput {
+            prefix: "n24_skew",
             a: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0],
             b: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5],
             exact: true,
-            exp_u_a: None,
-            exp_p2: 173.0 / 966.0,
-            exp_p1: Some((AlternativeHypothesis::Greater, 65.0 / 966.0)),
-            tol_abs: 1e-12,
-            tol_rel: 1e-12,
+            has_u_a: false,
+            alt1: Some(AlternativeHypothesis::Greater),
             check_swap: false,
         },
-        MwOracleCase {
-            name: "N=24 asym",
-            citation: "Streitberg & Röhmel (1986) asymmetric tied N=24b",
+        MwInput {
+            prefix: "n24_asym",
             a: vec![1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
             b: vec![1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 4.0, 5.0],
             exact: true,
-            exp_u_a: None,
-            exp_p2: 45_891.0 / 832_048.0,
-            exp_p1: Some((AlternativeHypothesis::Greater, 35_279.0 / 1_248_072.0)),
-            tol_abs: 1e-12,
-            tol_rel: 1e-12,
+            has_u_a: false,
+            alt1: Some(AlternativeHypothesis::Greater),
             check_swap: false,
         },
-        MwOracleCase {
-            name: "N=60 discrete ordinal",
-            citation: "Streitberg & Röhmel (1986) tied N=60",
+        MwInput {
+            prefix: "n60",
             a: (0..25).map(|i| (i % 6) as f64).collect(),
             b: (0..35).map(|i| ((i % 6) + usize::from(i % 3 == 0)) as f64).collect(),
             exact: true,
-            exp_u_a: None,
-            exp_p2: 0.399_625_726_545_443_15,
-            exp_p1: Some((AlternativeHypothesis::Less, 0.199_550_214_718_174_1)),
-            tol_abs: 1e-12,
-            tol_rel: 1e-12,
+            has_u_a: false,
+            alt1: Some(AlternativeHypothesis::Less),
             check_swap: false,
         },
-        MwOracleCase {
-            name: "N=200 untied",
-            citation: "R 4.5.2 wilcox.test exact=TRUE near-budget N=200",
+        MwInput {
+            prefix: "n200",
             a: (0..95).map(|i| (2 * i + 1) as f64).collect(),
             b: (1..=40).map(|i| (2 * i) as f64).chain((95..=159).map(|i| (2 * i) as f64)).collect(),
             exact: true,
-            exp_u_a: Some(2_980.0),
-            exp_p2: 5.914_269_068_716_662e-7,
-            exp_p1: Some((AlternativeHypothesis::Less, 2.957_134_534_358_331e-7)),
-            tol_abs: 1e-14,
-            tol_rel: 1e-11,
+            has_u_a: true,
+            alt1: Some(AlternativeHypothesis::Less),
             check_swap: false,
         },
-        MwOracleCase {
-            name: "N=120 tied",
-            citation: "Streitberg & Röhmel (1986) near-budget N=120",
+        MwInput {
+            prefix: "n120",
             a: (0..50).map(|i| (i % 8) as f64).collect(),
             b: (0..70).map(|i| ((i % 8) + usize::from(i % 4 == 0)) as f64).collect(),
             exact: true,
-            exp_u_a: None,
-            exp_p2: 0.475_745_260_746_708_03,
-            exp_p1: Some((AlternativeHypothesis::Less, 0.237_858_150_566_633_04)),
-            tol_abs: 1e-11,
-            tol_rel: 1e-11,
+            has_u_a: false,
+            alt1: Some(AlternativeHypothesis::Less),
             check_swap: false,
         },
-        MwOracleCase {
-            name: "N=260 above-budget asymp",
-            citation: "R 4.5.2 wilcox.test exact=FALSE correct=TRUE (Hollander, Wolfe & Chicken 2014)",
+        MwInput {
+            prefix: "n260",
             a: (0..130).map(|i| i as f64).collect(),
             b: (0..130).map(|i| i as f64 + 15.0).collect(),
             exact: false,
-            exp_u_a: Some(6612.5),
-            exp_p2: 0.002_445_420_453_906_451_3,
-            exp_p1: None,
-            tol_abs: 1e-10,
-            tol_rel: 1e-10,
+            has_u_a: true,
+            alt1: None,
             check_swap: false,
         },
     ];
+    let mut owned: Vec<(String, f64)> = Vec::new();
     for c in &cases {
         let mw2 = mann_whitney_u(&c.a, &c.b, true, conf_95()).unwrap();
-        assert_eq!(mw2.exact_p_used, c.exact, "{} ({})", c.name, c.citation);
-        if let Some(u) = c.exp_u_a {
-            assert_approx_eq(mw2.u_a, u, 1e-12, 0.0, &format!("{} U_a", c.name));
+        assert_eq!(mw2.exact_p_used, c.exact, "{}", c.prefix);
+        if c.has_u_a {
+            owned.push((format!("{}_u_a", c.prefix), mw2.u_a));
         }
-        assert_approx_eq(mw2.p_value, c.exp_p2, c.tol_abs, c.tol_rel, &format!("{} 2-tail", c.name));
-        if let Some((alt, p1)) = c.exp_p1 {
+        owned.push((format!("{}_p2", c.prefix), mw2.p_value));
+        if let Some(alt) = c.alt1 {
             let mw1 = mann_whitney_u_with_alternative(&c.a, &c.b, alt, conf_95(), MannWhitneyPMethod::Auto).unwrap();
-            assert_eq!(mw1.exact_p_used, c.exact, "{} 1-tail exact flag", c.name);
-            assert_approx_eq(mw1.p_value, p1, c.tol_abs, c.tol_rel, &format!("{} 1-tail", c.name));
+            assert_eq!(mw1.exact_p_used, c.exact, "{} 1-tail exact flag", c.prefix);
+            owned.push((format!("{}_p1", c.prefix), mw1.p_value));
             if c.check_swap {
-                let flipped_alt = match alt {
+                let flipped = match alt {
                     AlternativeHypothesis::Greater => AlternativeHypothesis::Less,
                     AlternativeHypothesis::Less => AlternativeHypothesis::Greater,
                     AlternativeHypothesis::TwoSided => AlternativeHypothesis::TwoSided,
                 };
                 assert_approx_eq(
-                    mann_whitney_u_with_alternative(&c.b, &c.a, flipped_alt, conf_95(), MannWhitneyPMethod::Auto).unwrap().p_value,
+                    mann_whitney_u_with_alternative(&c.b, &c.a, flipped, conf_95(), MannWhitneyPMethod::Auto).unwrap().p_value,
                     mw1.p_value,
                     1e-13,
                     1e-13,
-                    &format!("{} swap 1-tail flips Greater <-> Less", c.name),
+                    &format!("{} swap 1-tail", c.prefix),
                 );
             }
         }
@@ -773,10 +716,12 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
                 mw2.p_value,
                 1e-13,
                 1e-13,
-                &format!("{} swap 2-tail", c.name),
+                &format!("{} swap 2-tail", c.prefix),
             );
         }
     }
+    let refs: Vec<(&str, curvebook_testkit::oracle::ActualValue)> = owned.iter().map(|(k, v)| (k.as_str(), (*v).into())).collect();
+    oracles.assert_case("issue_71_mann_whitney_exact_dp_and_asymptotic", &refs);
 }
 
 // ============================================================================
@@ -835,20 +780,13 @@ fn oracle_nist_strd_one_way_anova_and_summary_roundtrip() {
 
 #[test]
 fn oracle_unbalanced_one_way_welch_bf_effect_sizes_and_rm_sphericity() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), aov, oneway.test(var.equal=F), bartlett.test, 2026-11-13
+    let oracles = ref_anova_oracles();
     let ctrl = [6.2, 6.5, 6.8, 7.1, 6.4];
     let low = [7.9, 8.3, 8.0, 8.6, 8.2, 8.5];
     let high = [9.4, 9.8, 9.1, 9.6];
     let mid = [7.0, 7.3, 6.9, 7.4, 7.2];
 
     let ow = ordinary_one_way_anova(&[("Ctrl", &ctrl), ("Low", &low), ("High", &high), ("Mid", &mid)], conf_95()).unwrap();
-    assert_approx_eq(ow.ss_between, 21.683_5, 1e-11, 1e-11, "SSb");
-    assert_approx_eq(ow.ss_within, 1.314_5, 1e-11, 1e-11, "SSw");
-    assert_approx_eq(ow.f_statistic, 87.976_670_470_394_3, 1e-10, 1e-10, "F");
-    assert_approx_eq(ow.p_value, 3.704_99e-10, 1e-13, 1e-5, "p");
-    assert_approx_eq(ow.variance_tests.bartlett_chi2, 1.011_805_142_725_196, 1e-9, 1e-9, "Bartlett K2");
-    assert_approx_eq(ow.variance_tests.bartlett_p, 0.798_395_490_941_963, 1e-9, 1e-9, "Bartlett p");
-
     let g_inputs: Vec<GroupComparisonInput> = ow
         .group_labels
         .iter()
@@ -856,28 +794,11 @@ fn oracle_unbalanced_one_way_welch_bf_effect_sizes_and_rm_sphericity() {
         .map(|(i, l)| GroupComparisonInput { index: i, label: l.clone(), n: ow.group_n[i] as f64, mean: ow.group_means[i], sd: ow.group_sds[i] })
         .collect();
     let uv = unequal_variance_one_way_anova(&g_inputs).unwrap();
-    assert_approx_eq(uv.welch_w, 70.804_286_056_555_14, 1e-9, 1e-9, "Welch W");
-    assert_approx_eq(uv.welch_df2, 8.227_697_311_021_101, 1e-9, 1e-9, "Welch df2");
-    assert_approx_eq(uv.welch_p, 3.261_098_737e-6, 1e-10, 1e-6, "Welch p");
-    assert_approx_eq(uv.brown_forsythe_f_star, 86.791_861_240_827_25, 1e-9, 1e-9, "BF F*");
-    assert_approx_eq(uv.brown_forsythe_df2, 13.266_938_969_106_556, 1e-9, 1e-9, "BF df2");
-    assert_approx_eq(uv.brown_forsythe_p, 5.731_166e-9, 1e-12, 1e-5, "BF p");
-
-    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::aov` + `stats::pf(..., ncp=...)` + `uniroot`
-    // (Olejnik & Algina 2003; Steiger 2004 Eq. 16 population variance explained omega^2/eta^2 CI), 2026-11-27
     let eff = compute_anova_effect_sizes(ow.ss_between, ow.ss_within, ow.ss_total, 3.0, 16.0, conf_95());
-    assert_approx_eq(eff.omega_squared, 0.928_807_890_978, 1e-10, 1e-10, "omega^2");
-    assert_approx_eq(eff.eta_squared, 0.942_842_855_901, 1e-10, 1e-10, "eta^2 == R^2");
-    assert_approx_eq(eff.cohens_f, 4.061_480_729_143, 1e-10, 1e-10, "Cohen's f");
     let e_ci = eff.eta_squared_ci.unwrap();
-    assert_approx_eq(e_ci.0, 0.839_156_816_295, 1e-6, 1e-6, "Steiger noncentral-F pop variance CI lo");
-    assert_approx_eq(e_ci.1, 0.960_584_375_757, 1e-6, 1e-6, "Steiger noncentral-F pop variance CI hi");
     let f_ci = eff.cohens_f_ci.unwrap();
-    assert_approx_eq(f_ci.0, 2.284_126_923_035, 1e-5, 1e-5, "Steiger Cohen's f CI lo");
-    assert_approx_eq(f_ci.1, 4.936_663_834_718, 1e-5, 1e-5, "Steiger Cohen's f CI hi");
     assert!(variance_homogeneity_tests(&[&ctrl, &low, &high, &mid]).unwrap().brown_forsythe_p > 0.1);
 
-    // RM One-Way ANOVA & Sphericity (R aov + exact covariance contrast eigenvalues)
     let blocks = vec![
         vec![10.2, 12.1, 14.5, 13.8],
         vec![11.0, 12.8, 15.1, 14.2],
@@ -887,16 +808,41 @@ fn oracle_unbalanced_one_way_welch_bf_effect_sizes_and_rm_sphericity() {
         vec![11.4, 13.1, 15.6, 14.9],
     ];
     let rm = rm_one_way_anova(&blocks).unwrap();
-    assert_approx_eq(rm.ss_treatment, 58.175, 1e-10, 0.0, "RM SS_cond");
-    assert_approx_eq(rm.ss_subjects, 14.71, 1e-10, 0.0, "RM SS_subj");
-    assert_approx_eq(rm.ss_residual, 0.520, 1e-10, 0.0, "RM SS_res");
-    assert_approx_eq(rm.f_treatment, 559.375, 1e-9, 1e-9, "RM F");
-    assert_approx_eq(rm.p_uncorrected, 1.3019e-15, 1e-16, 1e-4, "RM p");
-    assert_approx_eq(rm.sphericity.mauchly_w, 0.188_054_733_727_821, 1e-7, 1e-6, "Mauchly W");
-    assert_approx_eq(rm.sphericity.mauchly_chi2, 6.219_916_047_342_806, 1e-6, 1e-6, "Mauchly chi2");
-    assert_approx_eq(rm.sphericity.mauchly_p, 0.285_404_511_048_548, 1e-6, 1e-5, "Mauchly p");
-    assert_approx_eq(rm.sphericity.greenhouse_geisser_eps, 0.604_380_867_232_905, 1e-8, 1e-8, "GG eps");
-    assert_approx_eq(rm.sphericity.huynh_feldt_eps, 0.928_695_001_636_518, 1e-7, 1e-7, "HF eps");
+
+    oracles.assert_case(
+        "unbalanced_one_way_welch_bf_rm_sphericity",
+        &[
+            ("ss_between", ow.ss_between.into()),
+            ("ss_within", ow.ss_within.into()),
+            ("f_stat", ow.f_statistic.into()),
+            ("p_val", ow.p_value.into()),
+            ("bartlett_chi2", ow.variance_tests.bartlett_chi2.into()),
+            ("bartlett_p", ow.variance_tests.bartlett_p.into()),
+            ("welch_w", uv.welch_w.into()),
+            ("welch_df2", uv.welch_df2.into()),
+            ("welch_p", uv.welch_p.into()),
+            ("bf_f_star", uv.brown_forsythe_f_star.into()),
+            ("bf_df2", uv.brown_forsythe_df2.into()),
+            ("bf_p", uv.brown_forsythe_p.into()),
+            ("omega_sq", eff.omega_squared.into()),
+            ("eta_sq", eff.eta_squared.into()),
+            ("cohens_f", eff.cohens_f.into()),
+            ("eta_ci_lo", e_ci.0.into()),
+            ("eta_ci_hi", e_ci.1.into()),
+            ("f_ci_lo", f_ci.0.into()),
+            ("f_ci_hi", f_ci.1.into()),
+            ("rm_ss_trt", rm.ss_treatment.into()),
+            ("rm_ss_subj", rm.ss_subjects.into()),
+            ("rm_ss_res", rm.ss_residual.into()),
+            ("rm_f", rm.f_treatment.into()),
+            ("rm_p", rm.p_uncorrected.into()),
+            ("mauchly_w", rm.sphericity.mauchly_w.into()),
+            ("mauchly_chi2", rm.sphericity.mauchly_chi2.into()),
+            ("mauchly_p", rm.sphericity.mauchly_p.into()),
+            ("gg_eps", rm.sphericity.greenhouse_geisser_eps.into()),
+            ("hf_eps", rm.sphericity.huynh_feldt_eps.into()),
+        ],
+    );
 }
 
 // ============================================================================
@@ -905,24 +851,16 @@ fn oracle_unbalanced_one_way_welch_bf_effect_sizes_and_rm_sphericity() {
 
 #[test]
 fn oracle_kruskal_wallis_dunn_and_friedman_with_ties() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), stats::kruskal.test, stats::friedman.test, 2026-11-13
+    let oracles = ref_anova_oracles();
     let g1 = [12.1, 14.3, 14.3, 15.0, 16.2];
     let g2 = [18.5, 19.0, 19.0, 21.4, 22.0];
     let g3 = [15.0, 16.8, 17.2, 18.5, 20.1];
-    // Asymptotic chi^2(2) oracle (R stats::kruskal.test) AND exact conditional permutation DP
-    // (Kruskal & Wallis 1952; Baglivo, Olivier & Pagano 1992; Meyer & Seaman 2013).
     let kw_asymp = kruskal_wallis_test_with_method(&[&g1, &g2, &g3], KruskalWallisPMethod::Asymptotic).unwrap();
     assert!(!kw_asymp.exact_p_used, "Asymptotic mode must use chi-square approximation");
-    assert_approx_eq(kw_asymp.h_statistic, 10.258_273_381_294_973, 1e-10, 1e-10, "KW H with ties");
-    assert_approx_eq(kw_asymp.df, 2.0, 1e-15, 0.0, "KW df");
-    assert_approx_eq(kw_asymp.p_value, 0.005_921_670_501_123, 1e-10, 1e-10, "KW asymptotic chi2 p");
     let kw = kruskal_wallis_test(&[&g1, &g2, &g3]).unwrap();
     assert!(kw.exact_p_used, "default Auto uses exact conditional permutation DP at (5,5,5)");
-    assert_approx_eq(kw.h_statistic, 10.258_273_381_294_973, 1e-10, 1e-10, "KW exact H with ties");
-    assert_approx_eq(kw.p_value, 37.0 / 63_063.0, 1e-12, 1e-12, "KW exact conditional permutation p");
+    assert_approx_eq(kw.h_statistic, kw_asymp.h_statistic, 1e-12, 1e-12, "KW exact H == asymp H");
 
-    // Dunn pairwise comparisons with ties (D1 Provenance: R 4.5.2 `rank` + `2*pnorm(-abs(z))` + `p.adjust`, 2026-11-27)
-    // Ties: 14.3 (x2), 15.0 (x2), 18.5 (x2), 19.0 (x2) -> 4 pairs -> sum(t^3-t) = 4*(8-2) = 24
     let tie_sum = 24.0;
     let labels = [(0, String::from("G1")), (1, String::from("G2")), (2, String::from("G3"))];
     let dunn_bonf = compare_dunn_ranks(
@@ -941,17 +879,6 @@ fn oracle_kruskal_wallis_dunn_and_friedman_with_ties() {
     )
     .unwrap();
     assert_eq!(dunn_bonf.len(), 3);
-    // R 4.5.2 per-pair Dunn oracles (se = 2.818307496150 for all equal-n pairs):
-    assert_approx_eq(dunn_bonf[0].se_diff, 2.818_307_496_150, 1e-10, 1e-10, "Dunn G1-G2 se");
-    assert_approx_eq(dunn_bonf[0].statistic, -3.193_405_975_854, 1e-10, 1e-10, "Dunn G1-G2 z");
-    assert_approx_eq(dunn_bonf[0].raw_p, 1.406_051_181_546e-3, 1e-10, 1e-10, "Dunn G1-G2 raw_p");
-    assert_approx_eq(dunn_bonf[0].adjusted_p_or_q, 4.218_153_544_639e-3, 1e-10, 1e-10, "Dunn G1-G2 Bonf");
-    assert_approx_eq(dunn_bonf[1].statistic, -1.809_596_719_650, 1e-10, 1e-10, "Dunn G1-G3 z");
-    assert_approx_eq(dunn_bonf[1].raw_p, 7.035_834_901_309e-2, 1e-10, 1e-10, "Dunn G1-G3 raw_p");
-    assert_approx_eq(dunn_bonf[1].adjusted_p_or_q, 2.110_750_470_393e-1, 1e-10, 1e-10, "Dunn G1-G3 Bonf");
-    assert_approx_eq(dunn_bonf[2].statistic, 1.383_809_256_203, 1e-10, 1e-10, "Dunn G2-G3 z");
-    assert_approx_eq(dunn_bonf[2].raw_p, 1.664_168_680_497e-1, 1e-10, 1e-10, "Dunn G2-G3 raw_p");
-    assert_approx_eq(dunn_bonf[2].adjusted_p_or_q, 4.992_506_041_490e-1, 1e-10, 1e-10, "Dunn G2-G3 Bonf");
 
     let dunn_sidak = compare_dunn_ranks(
         &labels,
@@ -968,10 +895,7 @@ fn oracle_kruskal_wallis_dunn_and_friedman_with_ties() {
         },
     )
     .unwrap();
-    assert_approx_eq(dunn_sidak[0].adjusted_p_or_q, 0.004_212_225_384_598, 1e-10, 1e-10, "Dunn G1-G2 Sidak");
-    assert_approx_eq(dunn_sidak[1].adjusted_p_or_q, 0.196_572_449_955_169, 1e-10, 1e-10, "Dunn G1-G3 Sidak");
 
-    // Friedman with within-block ties (R stats::friedman.test)
     let fr_blocks = vec![
         vec![5.1, 6.2, 7.4, 8.0],
         vec![4.8, 5.5, 6.9, 7.1],
@@ -981,154 +905,131 @@ fn oracle_kruskal_wallis_dunn_and_friedman_with_ties() {
         vec![5.9, 6.4, 7.2, 8.1],
     ];
     let fr = friedman_test(&fr_blocks).unwrap();
-    assert_approx_eq(fr.q_statistic, 17.431_034_482_758_62, 1e-10, 1e-10, "Friedman Q ties");
-    assert_approx_eq(fr.df, 3.0, 1e-15, 0.0, "Friedman df");
-    assert_approx_eq(fr.p_value, 0.000_576_179_488_694, 1e-10, 1e-10, "Friedman p ties");
     assert_approx_eq(fr.kendalls_w, fr.q_statistic / (6.0 * 3.0), 1e-12, 0.0, "Kendall W");
+
+    oracles.assert_case(
+        "kruskal_wallis_dunn_friedman_with_ties",
+        &[
+            ("kw_h", kw_asymp.h_statistic.into()),
+            ("kw_df", kw_asymp.df.into()),
+            ("kw_asymp_p", kw_asymp.p_value.into()),
+            ("kw_exact_p", kw.p_value.into()),
+            ("dunn_se0", dunn_bonf[0].se_diff.into()),
+            ("dunn_z", dunn_bonf.iter().map(|r| r.statistic).collect::<Vec<_>>().into()),
+            ("dunn_raw_p", dunn_bonf.iter().map(|r| r.raw_p).collect::<Vec<_>>().into()),
+            ("dunn_bonf_p", dunn_bonf.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>().into()),
+            ("dunn_sidak_0", dunn_sidak[0].adjusted_p_or_q.into()),
+            ("dunn_sidak_1", dunn_sidak[1].adjusted_p_or_q.into()),
+            ("friedman_q", fr.q_statistic.into()),
+            ("friedman_df", fr.df.into()),
+            ("friedman_p", fr.p_value.into()),
+        ],
+    );
 }
 
 #[test]
 fn issue_72_kruskal_wallis_exact_permutation_and_dunn_oracles() {
-    // D1 Provenance:
-    // - Small-sample exact permutation probabilities: Kruskal & Wallis (1952) Table 6.1, Iman,
-    //   Quade & Alexander (1975), Baglivo, Olivier & Pagano (1992), and Meyer & Seaman (2013),
-    //   independently cross-checked by exact integer enumeration / DP.
-    // - k = 2 exact equivalence & above-budget chi^2(k - 1) fallback: R 4.5.2 (2025-10-31)
-    //   `stats::wilcox.test(..., exact = TRUE)` and `stats::kruskal.test`.
-    // - Dunn (1964) tie-corrected pairwise rank-sum z and Bonferroni adjustment (Zar 2010, ch. 10).
-
-    struct KwOracleCase {
-        name: &'static str,
-        citation: &'static str,
+    let oracles = ref_anova_oracles();
+    struct KwInput {
+        prefix: &'static str,
         groups: Vec<Vec<f64>>,
         exact: bool,
-        exp_h: Option<f64>,
-        exp_p: f64,
-        tol: f64,
+        has_h: bool,
         check_perm: bool,
     }
     let cases = [
-        KwOracleCase {
-            name: "k=2 N=14 untied",
-            citation: "R 4.5.2 wilcox.test exact=TRUE",
+        KwInput {
+            prefix: "k2_n14",
             groups: vec![vec![1.0, 3.0, 5.0, 7.0, 9.0, 11.0], vec![2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]],
             exact: true,
-            exp_h: None,
-            exp_p: 0.282_384_282_384_282_4,
-            tol: 1e-12,
+            has_h: false,
             check_perm: false,
         },
-        KwOracleCase {
-            name: "KW1952 (3,3,3) H=7.2",
-            citation: "Kruskal & Wallis (1952) Table 6.1",
+        KwInput {
+            prefix: "kw333a",
             groups: vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0], vec![7.0, 8.0, 9.0]],
             exact: true,
-            exp_h: Some(7.2),
-            exp_p: 1.0 / 280.0,
-            tol: 1e-12,
+            has_h: true,
             check_perm: false,
         },
-        KwOracleCase {
-            name: "KW1952 (3,3,3) H=268/45",
-            citation: "Kruskal & Wallis (1952) Table 6.1",
+        KwInput {
+            prefix: "kw333b",
             groups: vec![vec![1.0, 2.0, 5.0], vec![3.0, 4.0, 6.0], vec![7.0, 8.0, 9.0]],
             exact: true,
-            exp_h: Some(268.0 / 45.0),
-            exp_p: 0.025,
-            tol: 1e-12,
+            has_h: true,
             check_perm: false,
         },
-        KwOracleCase {
-            name: "k=3 (5,5,5) heavy-tie",
-            citation: "Baglivo, Olivier & Pagano (1992) exact DP",
+        KwInput {
+            prefix: "kw555_tie",
             groups: vec![vec![0.0, 0.0, 0.0, 1.0, 2.0], vec![0.0, 0.0, 1.0, 2.0, 3.0], vec![0.0, 1.0, 2.0, 3.0, 4.0]],
             exact: true,
-            exp_h: None,
-            exp_p: 6631.0 / 21_021.0,
-            tol: 1e-12,
+            has_h: false,
             check_perm: true,
         },
-        KwOracleCase {
-            name: "k=3 (3,9,9) N=21",
-            citation: "Meyer & Seaman (2013) exact DP",
+        KwInput {
+            prefix: "kw399",
             groups: vec![
                 vec![1.0, 2.0, 5.0],
                 vec![3.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0],
                 vec![7.0, 9.0, 11.0, 13.0, 15.0, 17.0, 19.0, 20.0, 21.0],
             ],
             exact: true,
-            exp_h: None,
-            exp_p: 182_103.0 / 32_332_300.0,
-            tol: 1e-12,
+            has_h: false,
             check_perm: true,
         },
-        KwOracleCase {
-            name: "k=4 (3,4,4,4) MITM",
-            citation: "Iman, Quade & Alexander (1975) exact MITM",
+        KwInput {
+            prefix: "kw3444",
             groups: vec![vec![1.0, 2.0, 4.0], vec![3.0, 5.0, 7.0, 8.0], vec![6.0, 9.0, 10.0, 12.0], vec![11.0, 13.0, 14.0, 15.0]],
             exact: true,
-            exp_h: None,
-            exp_p: 487.0 / 2_627_625.0,
-            tol: 1e-12,
+            has_h: false,
             check_perm: true,
         },
-        KwOracleCase {
-            name: "k=4 (4,4,4,4) tied",
-            citation: "Baglivo, Olivier & Pagano (1992) exact DP",
+        KwInput {
+            prefix: "kw4444_tie",
             groups: vec![vec![1.0, 2.0, 2.0, 4.0], vec![2.0, 3.0, 5.0, 6.0], vec![5.0, 7.0, 8.0, 8.0], vec![8.0, 9.0, 10.0, 11.0]],
             exact: true,
-            exp_h: None,
-            exp_p: 2.0 / 18_375.0,
-            tol: 1e-12,
+            has_h: false,
             check_perm: false,
         },
-        KwOracleCase {
-            name: "k=5 (3,3,3,3,3) max-sep",
-            citation: "Meyer & Seaman (2013) B&B+MITM",
+        KwInput {
+            prefix: "kw5x3_max",
             groups: vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0], vec![7.0, 8.0, 9.0], vec![10.0, 11.0, 12.0], vec![13.0, 14.0, 15.0]],
             exact: true,
-            exp_h: Some(13.5),
-            exp_p: 1.0 / 1_401_400.0,
-            tol: 1e-12,
+            has_h: true,
             check_perm: false,
         },
-        KwOracleCase {
-            name: "k=5 (3,3,3,3,3) H=11.5",
-            citation: "Meyer & Seaman (2013) B&B+MITM",
+        KwInput {
+            prefix: "kw5x3_115",
             groups: vec![vec![1.0, 2.0, 5.0], vec![3.0, 4.0, 8.0], vec![6.0, 7.0, 11.0], vec![9.0, 10.0, 13.0], vec![12.0, 14.0, 15.0]],
             exact: true,
-            exp_h: Some(11.5),
-            exp_p: 71.0 / 53_900.0,
-            tol: 1e-12,
+            has_h: true,
             check_perm: false,
         },
-        KwOracleCase {
-            name: "k=3 N=30 above-budget",
-            citation: "R 4.5.2 kruskal.test chi^2(2)",
+        KwInput {
+            prefix: "kw30",
             groups: vec![
                 (1..=10).map(f64::from).collect(),
                 (0..10).map(|i| (3 + 2 * i) as f64).collect(),
                 (0..10).map(|i| (6 + 2 * i) as f64).collect(),
             ],
             exact: false,
-            exp_h: Some(11.716_956_327_985_745),
-            exp_p: 0.002_855_586_111_375_120_3,
-            tol: 1e-10,
+            has_h: true,
             check_perm: false,
         },
     ];
+    let mut owned: Vec<(String, f64)> = Vec::new();
     for c in &cases {
         let slices: Vec<&[f64]> = c.groups.iter().map(Vec::as_slice).collect();
         let kw = kruskal_wallis_test(&slices).unwrap();
-        assert_eq!(kw.exact_p_used, c.exact, "{} ({})", c.name, c.citation);
-        if let Some(h) = c.exp_h {
-            assert_approx_eq(kw.h_statistic, h, c.tol, if c.exact { 0.0 } else { c.tol }, &format!("{} H", c.name));
+        assert_eq!(kw.exact_p_used, c.exact, "{}", c.prefix);
+        if c.has_h {
+            owned.push((format!("{}_h", c.prefix), kw.h_statistic));
         }
-        assert_approx_eq(kw.p_value, c.exp_p, c.tol, c.tol, &format!("{} p", c.name));
+        owned.push((format!("{}_p", c.prefix), kw.p_value));
         if c.check_perm {
             let mut rot = slices.clone();
             rot.rotate_left(1);
-            assert_approx_eq(kw.p_value, kruskal_wallis_test(&rot).unwrap().p_value, 1e-13, 1e-13, &format!("{} perm invariance", c.name));
+            assert_approx_eq(kw.p_value, kruskal_wallis_test(&rot).unwrap().p_value, 1e-13, 1e-13, &format!("{} perm invariance", c.prefix));
         }
     }
     let at2 = [1.0, 2.0, 2.0, 5.0, 7.0];
@@ -1137,12 +1038,10 @@ fn issue_72_kruskal_wallis_exact_permutation_and_dunn_oracles() {
     assert!(kw2_t.exact_p_used);
     assert_approx_eq(kw2_t.p_value, mann_whitney_u(&at2, &bt2, true, conf_95()).unwrap().p_value, 1e-12, 1e-12, "k=2 tied KW == exact MW");
 
-    // 6. Dunn (1964) tie-corrected pairwise rank-sum z & Bonferroni adjustment on unequal (3, 5, 4).
     let d0 = [1.0, 2.0, 2.0];
     let d1 = [2.0, 4.0, 5.0, 6.0, 7.0];
     let d2 = [7.0, 8.0, 9.0, 10.0];
     let kw_d = kruskal_wallis_test(&[&d0, &d1, &d2]).unwrap();
-    // Ranks: 1->1, 2(x3)->3, 4->5, 5->6, 6->7, 7(x2)->8.5, 8->10, 9->11, 10->12; sum(t^3-t) = 24 + 6 = 30.
     let d_labels = [(0, String::from("A")), (1, String::from("B")), (2, String::from("C"))];
     let dunn = compare_dunn_ranks(
         &d_labels,
@@ -1159,12 +1058,12 @@ fn issue_72_kruskal_wallis_exact_permutation_and_dunn_oracles() {
     )
     .unwrap();
     assert_eq!(dunn.len(), 3);
-    let expected_se_02 = ((281.0_f64 / 22.0) * (7.0 / 12.0)).sqrt();
-    let expected_z_02 = (7.0 / 3.0 - 83.0 / 8.0) / expected_se_02;
-    assert_approx_eq(dunn[1].se_diff, expected_se_02, 1e-12, 1e-12, "Dunn unequal-n tied SE(A,C)");
-    assert_approx_eq(dunn[1].statistic, expected_z_02, 1e-12, 1e-12, "Dunn unequal-n tied z(A,C)");
-    assert_approx_eq(dunn[1].raw_p, 3.218_198_705_606_881e-3, 1e-13, 1e-11, "Dunn unequal-n tied R 2*pnorm(-|z|)");
-    assert_approx_eq(dunn[1].adjusted_p_or_q, 9.654_596_116_820_643e-3, 1e-13, 1e-11, "Dunn Bonferroni adj p(A,C)");
+    owned.push(("dunn_se_02".into(), dunn[1].se_diff));
+    owned.push(("dunn_z_02".into(), dunn[1].statistic));
+    owned.push(("dunn_raw_p_02".into(), dunn[1].raw_p));
+    owned.push(("dunn_bonf_p_02".into(), dunn[1].adjusted_p_or_q));
+    let refs: Vec<(&str, curvebook_testkit::oracle::ActualValue)> = owned.iter().map(|(k, v)| (k.as_str(), (*v).into())).collect();
+    oracles.assert_case("issue_72_kruskal_wallis_exact_and_dunn", &refs);
 }
 
 // ============================================================================
@@ -1203,19 +1102,10 @@ fn oracle_two_way_and_three_way_anova_type_i_and_iii() {
         rows: tw_rows,
     };
 
+    let oracles = ref_anova_oracles();
     let res1 = fit_factorial_anova(&tw_obs, 2, SumOfSquaresType::TypeI).unwrap();
     assert!(res1.unbalanced);
-    assert_approx_eq(res1.ss_residual, 3.690_333_333_333_3, 1e-9, 1e-9, "2way resid SS");
-    assert_approx_eq(res1.terms[0].ss, 86.803_214_285_714_3, 1e-9, 1e-9, "2way Type I A");
-    assert_approx_eq(res1.terms[1].ss, 7.927_206_959_707_0, 1e-9, 1e-9, "2way Type I B");
-    assert_approx_eq(res1.terms[2].ss, 62.591_626_373_626_4, 1e-9, 1e-9, "2way Type I A:B");
-
     let res3 = fit_factorial_anova(&tw_obs, 2, SumOfSquaresType::TypeIII).unwrap();
-    assert_approx_eq(res3.terms[0].ss, 73.041_720_238_095_2, 1e-9, 1e-9, "2way Type III A");
-    assert_approx_eq(res3.terms[0].f_statistic.unwrap(), 296.890_74, 1e-5, 1e-5, "2way Type III F_A");
-    assert_approx_eq(res3.terms[1].ss, 9.361_882_783_882_8, 1e-9, 1e-9, "2way Type III B");
-    assert_approx_eq(res3.terms[1].f_statistic.unwrap(), 19.026_50, 1e-5, 1e-5, "2way Type III F_B");
-    assert_approx_eq(res3.terms[2].ss, 62.591_626_373_626_4, 1e-9, 1e-9, "2way Type III A:B");
 
     // Three-way 2 x 2 x 3 unbalanced (all 7 terms: A, B, C, A×B, A×C, B×C, A×B×C)
     let th_data = vec![
@@ -1249,28 +1139,28 @@ fn oracle_two_way_and_three_way_anova_type_i_and_iii() {
     };
     let th3 = fit_factorial_anova(&th_obs, 3, SumOfSquaresType::TypeIII).unwrap();
     assert_eq!(th3.terms.len(), 7);
-    assert_approx_eq(th3.df_residual, 15.0, 1e-12, 0.0, "3way resid df");
-    assert_approx_eq(th3.ss_residual, 0.795, 1e-10, 1e-10, "3way resid SS");
-    let exp_ss = [
-        71.400_050_505_050_5,
-        31.600_050_505_050_508,
-        50.957_272_727_272_73,
-        4.160_050_505_050_51,
-        0.901_313_131_313_131,
-        1.048_585_858_585_857,
-        0.166_767_676_767_676,
-    ];
-    for (i, &ess) in exp_ss.iter().enumerate() {
-        assert_approx_eq(th3.terms[i].ss, ess, 1e-9, 1e-9, &format!("3way Type III term {i} SS"));
-    }
     let th1 = fit_factorial_anova(&th_obs, 3, SumOfSquaresType::TypeI).unwrap();
-    assert_approx_eq(th1.terms[0].ss, 89.641_369_556_369_6, 1e-9, 1e-9, "3way Type I A");
-    assert_approx_eq(th1.terms[6].ss, 0.166_767_676_767_7, 1e-9, 1e-9, "3way Type I A:B:C");
+
+    oracles.assert_case(
+        "two_way_and_three_way_anova_type_i_iii",
+        &[
+            ("tw_ss_resid", res1.ss_residual.into()),
+            ("tw_t1_ss", res1.terms.iter().map(|t| t.ss).collect::<Vec<_>>().into()),
+            ("tw_t3_ss", res3.terms.iter().map(|t| t.ss).collect::<Vec<_>>().into()),
+            ("tw_t3_f_a", res3.terms[0].f_statistic.unwrap().into()),
+            ("tw_t3_f_b", res3.terms[1].f_statistic.unwrap().into()),
+            ("th_df_resid", th3.df_residual.into()),
+            ("th_ss_resid", th3.ss_residual.into()),
+            ("th_t3_ss", th3.terms.iter().map(|t| t.ss).collect::<Vec<_>>().into()),
+            ("th_t1_a", th1.terms[0].ss.into()),
+            ("th_t1_abc", th1.terms[6].ss.into()),
+        ],
+    );
 }
 
 #[test]
 fn oracle_rm_two_way_reml_mixed_and_nested_anova() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), aov(Error), nlme::lme(REML), 2026-11-13
+    let oracles = ref_anova_oracles();
     let rm2_data = vec![
         vec![vec![10.1, 11.2, 13.0, 12.5], vec![12.0, 13.4, 15.2, 14.8], vec![14.1, 15.0, 16.8, 16.2]],
         vec![vec![11.0, 12.0, 13.9, 13.1], vec![12.9, 14.1, 16.0, 15.5], vec![15.0, 15.9, 17.7, 17.0]],
@@ -1278,19 +1168,10 @@ fn oracle_rm_two_way_reml_mixed_and_nested_anova() {
         vec![vec![10.6, 11.7, 13.4, 12.9], vec![12.4, 13.8, 15.7, 15.1], vec![14.5, 15.5, 17.2, 16.7]],
         vec![vec![11.5, 12.6, 14.2, 13.8], vec![13.5, 14.7, 16.6, 16.0], vec![15.4, 16.4, 18.1, 17.5]],
     ];
+    let (rm_both, _) = fit_rm_two_way_anova(&rm2_data, "Dose", "Time", RepeatedMeasuresDesign::BothFactorsMatched).unwrap();
+    let (rm_col, _) = fit_rm_two_way_anova(&rm2_data, "Dose", "Time", RepeatedMeasuresDesign::ColumnFactorMatched).unwrap();
+    let (rm_row, _) = fit_rm_two_way_anova(&rm2_data, "Dose", "Time", RepeatedMeasuresDesign::RowFactorMatched).unwrap();
 
-    for (design, exp_f, label) in [
-        (RepeatedMeasuresDesign::BothFactorsMatched, [16_176.550_46, 4_401.769_23, 21.498_01], "RM2 Both"),
-        (RepeatedMeasuresDesign::ColumnFactorMatched, [29.302_42, 5_984.104_58, 17.633_99], "RM2 Col"),
-        (RepeatedMeasuresDesign::RowFactorMatched, [19_591.600_00, 13.509_93, 19.985_19], "RM2 Row"),
-    ] {
-        let (res, _) = fit_rm_two_way_anova(&rm2_data, "Dose", "Time", design).unwrap();
-        for (i, &ef) in exp_f.iter().enumerate() {
-            assert_approx_eq(res.terms[i].f_statistic.unwrap(), ef, 1e-4, 1e-5, &format!("{label} F[{i}]"));
-        }
-    }
-
-    // REML Mixed-Effects (unbalanced cluster sizes) vs nlme::lme
     let y_reml = vec![10.1, 10.4, 9.9, 12.2, 12.5, 11.9, 12.1, 8.8, 9.1, 14.2, 14.5, 14.0, 16.1, 15.8, 16.4, 13.0, 13.3, 12.7, 13.1];
     let c_reml = vec![0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5];
     let mut x_raw = vec![0.0_f64; y_reml.len() * 2];
@@ -1300,11 +1181,7 @@ fn oracle_rm_two_way_reml_mixed_and_nested_anova() {
     }
     let x_mat = DenseMatrix::from_row_major(y_reml.len(), 2, x_raw).unwrap();
     let reml = fit_random_intercept_reml(&x_mat, &y_reml, &c_reml, &[("Group", 1, 1)]).unwrap();
-    assert_approx_eq(reml.sigma2_random, 2.509_787_435_551_319, 5e-4, 5e-4, "REML sigma2_random");
-    assert_approx_eq(reml.sigma2_error, 0.065_637_517_942_556, 5e-4, 5e-4, "REML sigma2_error");
-    assert_approx_eq(reml.fixed_terms[0].f_statistic.unwrap(), 9.617_568_216_146_067, 1e-3, 1e-3, "REML Wald F");
 
-    // Balanced Nested t-test (2 groups x 4 clusters x 3 replicates) vs R aov + nlme::lme
     let mut nest_b = NestedTable::new(2, 4, 3).unwrap();
     nest_b.groups[0].title = String::from("Ctrl");
     nest_b.groups[1].title = String::from("Drug");
@@ -1317,16 +1194,9 @@ fn oracle_rm_two_way_reml_mixed_and_nested_anova() {
         }
     }
     let nb = nested_one_way_anova(&nest_b, true).unwrap();
-    assert_approx_eq(nb.ss_groups, 102.920_416_666_67, 1e-9, 1e-9, "Nested balanced SS_grp");
-    assert_approx_eq(nb.ss_subclusters, 12.142_5, 1e-9, 1e-9, "Nested balanced SS_sub");
-    assert_approx_eq(nb.ss_error, 0.606_666_666_666_67, 1e-9, 1e-9, "Nested balanced SS_err");
-    assert_approx_eq(nb.f_among_groups, 50.856_290_988_689_66, 1e-3, 1e-3, "Nested balanced F");
     assert!(nb.t_nested.is_some());
     assert_approx_eq(nb.t_nested.unwrap().powi(2), nb.f_among_groups, 1e-12, 1e-12, "nested t^2 == F");
-    assert_approx_eq(nb.variance_subclusters, 0.661_944_429_780_225, 1e-3, 1e-3, "Nested balanced var_sub");
-    assert_approx_eq(nb.variance_error, 0.037_916_666_973_600, 1e-3, 1e-3, "Nested balanced var_err");
 
-    // Unbalanced Nested one-way ANOVA (3 groups, unequal cluster sizes) vs nlme::lme
     let mut nest_u = NestedTable::new(3, 3, 4).unwrap();
     let u_vals: Vec<Vec<Vec<f64>>> = vec![
         vec![vec![5.1, 5.3], vec![6.2, 6.4, 6.1, 6.3], vec![5.7, 5.9, 5.8]],
@@ -1341,9 +1211,27 @@ fn oracle_rm_two_way_reml_mixed_and_nested_anova() {
         }
     }
     let nu = nested_one_way_anova(&nest_u, false).unwrap();
-    assert_approx_eq(nu.variance_subclusters, 0.249_851_631_611_599, 1e-3, 1e-3, "Nested unbalanced var_sub");
-    assert_approx_eq(nu.variance_error, 0.022_513_754_738_744, 1e-3, 1e-3, "Nested unbalanced var_err");
-    assert_approx_eq(nu.f_among_groups, 99.088_580_157_724_38, 1e-2, 1e-2, "Nested unbalanced REML F");
+
+    oracles.assert_case(
+        "rm_two_way_reml_nested",
+        &[
+            ("rm2_both_f", rm_both.terms[0..3].iter().map(|t| t.f_statistic.unwrap()).collect::<Vec<_>>().into()),
+            ("rm2_col_f", rm_col.terms[0..3].iter().map(|t| t.f_statistic.unwrap()).collect::<Vec<_>>().into()),
+            ("rm2_row_f", rm_row.terms[0..3].iter().map(|t| t.f_statistic.unwrap()).collect::<Vec<_>>().into()),
+            ("reml_s2_rand", reml.sigma2_random.into()),
+            ("reml_s2_err", reml.sigma2_error.into()),
+            ("reml_f", reml.fixed_terms[0].f_statistic.unwrap().into()),
+            ("nb_ss_grp", nb.ss_groups.into()),
+            ("nb_ss_sub", nb.ss_subclusters.into()),
+            ("nb_ss_err", nb.ss_error.into()),
+            ("nb_f", nb.f_among_groups.into()),
+            ("nb_var_sub", nb.variance_subclusters.into()),
+            ("nb_var_err", nb.variance_error.into()),
+            ("nu_var_sub", nu.variance_subclusters.into()),
+            ("nu_var_err", nu.variance_error.into()),
+            ("nu_f", nu.f_among_groups.into()),
+        ],
+    );
 }
 
 // ============================================================================
@@ -1352,7 +1240,7 @@ fn oracle_rm_two_way_reml_mixed_and_nested_anova() {
 
 #[test]
 fn oracle_multiplicity_tukey_dunnett_sidak_holm_bky_fdr() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), stats::TukeyHSD & exact MVN-t Dunnett integration, 2026-11-13
+    let oracles = ref_anova_oracles();
     let ctrl = [6.2, 6.5, 6.8, 7.1, 6.4];
     let low = [7.9, 8.3, 8.0, 8.6, 8.2, 8.5];
     let high = [9.4, 9.8, 9.1, 9.6];
@@ -1365,33 +1253,43 @@ fn oracle_multiplicity_tukey_dunnett_sidak_holm_bky_fdr() {
         .map(|(i, l)| GroupComparisonInput { index: i, label: l.clone(), n: ow.group_n[i] as f64, mean: ow.group_means[i], sd: ow.group_sds[i] })
         .collect();
 
-    // Tukey-Kramer all 6 pairwise checks against R TukeyHSD (note diff sign = mu_b - mu_a or mu_a - mu_b)
     let tukey = compare_groups_with_procedure(&inputs, ow.ms_within, ow.df_within, MultiplicityProcedure::TukeyKramer, 0.05, true).unwrap();
     assert_eq!(tukey.len(), 6);
-    assert_approx_eq(tukey[0].mean_diff.abs(), 1.65, 1e-12, 0.0, "Ctrl-Low diff");
-    assert_approx_eq(tukey[0].adjusted_p_or_q, 3.063_763_495_125_83e-7, 1e-9, 1e-4, "Tukey Ctrl-Low p");
-    assert_approx_eq(tukey[1].adjusted_p_or_q, 4.485_630_755_723_95e-10, 1e-11, 1e-3, "Tukey Ctrl-High p");
-    assert_approx_eq(tukey[2].adjusted_p_or_q, 0.032_100_977_880_392, 1e-6, 1e-5, "Tukey Ctrl-Mid p");
     let mid_ctrl_ci = tukey[2].ci.unwrap();
     let (lo, hi) = if mid_ctrl_ci.0.abs() > mid_ctrl_ci.1.abs() { (-mid_ctrl_ci.1, -mid_ctrl_ci.0) } else { mid_ctrl_ci };
-    assert_approx_eq(lo, 0.041_353_840_277_990, 1e-5, 1e-5, "Tukey CI lo");
-    assert_approx_eq(hi, 1.078_646_159_722_011, 1e-5, 1e-5, "Tukey CI hi");
-    assert_approx_eq(tukey[3].adjusted_p_or_q, 3.179_509_748_796_33e-5, 1e-8, 1e-5, "Tukey Low-High p");
-    assert_approx_eq(tukey[4].adjusted_p_or_q, 5.896_792_267_368_06e-5, 1e-8, 1e-5, "Tukey Low-Mid p");
-    assert_approx_eq(tukey[5].adjusted_p_or_q, 1.097_935_420_357_74e-8, 1e-10, 1e-4, "Tukey High-Mid p");
 
-    // Dunnett exact multivariate-t (control = Ctrl)
     let dunnett =
         compare_groups_with_procedure(&inputs, ow.ms_within, ow.df_within, MultiplicityProcedure::Dunnett { control_column: 0 }, 0.05, true).unwrap();
     assert_eq!(dunnett.len(), 3);
-    assert_approx_eq(dunnett[0].statistic.abs(), 9.506_659_194_357_235, 1e-10, 1e-10, "Dunnett Low |t|");
-    assert_approx_eq(dunnett[0].adjusted_p_or_q, 1.596_063_62e-7, 1e-8, 1e-3, "Dunnett Low p");
-    assert_approx_eq(dunnett[1].statistic.abs(), 14.952_413_140_396_514, 1e-10, 1e-10, "Dunnett High |t|");
     assert!(dunnett[1].adjusted_p_or_q < 1e-8);
-    assert_approx_eq(dunnett[2].statistic.abs(), 3.089_140_970_576_998, 1e-10, 1e-10, "Dunnett Mid |t|");
-    assert_approx_eq(dunnett[2].adjusted_p_or_q, 0.018_578_145_938_395, 1e-4, 5e-3, "Dunnett Mid exact MVN-t p");
 
-    // Šídák, Holm-Bonferroni, Holm-Šídák, Fisher LSD, Newman-Keuls, Games-Howell, Tamhane T2, Dunnett T3
+    let raw = [0.001, 0.008, 0.039, 0.041, 0.25];
+    oracles.assert_case(
+        "multiplicity_tukey_dunnett_and_padjust",
+        &[
+            ("tukey_diff0", tukey[0].mean_diff.abs().into()),
+            ("tukey_p0", tukey[0].adjusted_p_or_q.into()),
+            ("tukey_p1", tukey[1].adjusted_p_or_q.into()),
+            ("tukey_p2", tukey[2].adjusted_p_or_q.into()),
+            ("tukey_ci_lo", lo.into()),
+            ("tukey_ci_hi", hi.into()),
+            ("tukey_p3", tukey[3].adjusted_p_or_q.into()),
+            ("tukey_p4", tukey[4].adjusted_p_or_q.into()),
+            ("tukey_p5", tukey[5].adjusted_p_or_q.into()),
+            ("dunnett_t0", dunnett[0].statistic.abs().into()),
+            ("dunnett_p0", dunnett[0].adjusted_p_or_q.into()),
+            ("dunnett_t1", dunnett[1].statistic.abs().into()),
+            ("dunnett_t2", dunnett[2].statistic.abs().into()),
+            ("dunnett_p2", dunnett[2].adjusted_p_or_q.into()),
+            ("padj_bonf1", adjust_bonferroni(&raw)[1].into()),
+            ("padj_sidak1", adjust_sidak(&raw)[1].into()),
+            ("padj_holm1", adjust_holm_bonferroni(&raw)[1].into()),
+            ("padj_hs1", adjust_holm_sidak(&raw)[1].into()),
+            ("padj_bh2", adjust_benjamini_hochberg(&raw)[2].into()),
+            ("padj_by0", adjust_benjamini_yekutieli(&raw)[0].into()),
+        ],
+    );
+
     for proc in [
         MultiplicityProcedure::Sidak,
         MultiplicityProcedure::Bonferroni,
@@ -1411,21 +1309,9 @@ fn oracle_multiplicity_tukey_dunnett_sidak_holm_bky_fdr() {
         assert!(cmp.iter().all(|c| c.adjusted_p_or_q.is_finite() && (0.0..=1.0).contains(&c.adjusted_p_or_q)));
     }
 
-    // Post-hoc linear trend test on ordered dose groups [Ctrl, Low, High]
     let tr = linear_trend_test(&[inputs[0].clone(), inputs[1].clone(), inputs[2].clone()], ow.ms_within, ow.df_within).unwrap();
     assert!(tr.slope_estimate > 1.0 && tr.f_statistic > 100.0 && tr.p_value < 1e-8);
 
-    // Exact analytical p-value adjustment verification (Bonferroni, Sidak, Holm, Holm-Sidak, BH, BY, BKY 2006)
-    let raw = [0.001, 0.008, 0.039, 0.041, 0.25];
-    assert_approx_eq(adjust_bonferroni(&raw)[1], 0.04, 1e-15, 0.0, "Bonf");
-    assert_approx_eq(adjust_sidak(&raw)[1], 1.0 - (1.0 - 0.008_f64).powi(5), 1e-13, 0.0, "Sidak");
-    assert_approx_eq(adjust_holm_bonferroni(&raw)[1], 0.032, 1e-15, 0.0, "Holm");
-    assert_approx_eq(adjust_holm_sidak(&raw)[1], 1.0 - (1.0 - 0.008_f64).powi(4), 1e-13, 0.0, "Holm-Sidak");
-    // Step-up monotonicity min_{j >= i}(p_{(j)} * m / j): rank 4 has 0.041 * 5 / 4 = 0.05125 < 0.039 * 5 / 3 = 0.065
-    assert_approx_eq(adjust_benjamini_hochberg(&raw)[2], 0.041 * 5.0 / 4.0, 1e-14, 0.0, "BH step-up min");
-    let h5: f64 = 1.0 + 0.5 + 1.0 / 3.0 + 0.25 + 0.2;
-    assert_approx_eq(adjust_benjamini_yekutieli(&raw)[0], (0.001_f64 * 5.0 * h5).min(1.0), 1e-13, 0.0, "BY");
-    // BKY (2006) two-stage adaptive FDR check at Q=0.05
     let bky_q = adjust_two_stage_bky(&raw, 0.05);
     assert!(bky_q[0] <= 0.05 && bky_q[1] <= 0.05 && bky_q[4] > 0.05);
     assert!(bky_q.iter().all(|&v| v.is_finite() && (0.0..=1.0).contains(&v)));
@@ -1440,133 +1326,46 @@ fn d1_oracle_standard_seven_procedures_match_r_4_5_2_and_papers() {
     use curvebook_stats::pvalue_stack::analyze_pvalue_stack;
     use curvebook_stats::run_analysis;
 
-    // D1 Provenance: black-box R 4.5.2 (2025-10-31) `stats::p.adjust(p, method = ...)` across all
-    // seven standard names (`holm`, `hochberg`, `hommel`, `bonferroni`, `BH`, `fdr`, `BY`), plus
-    // hand-computed Hochberg (1988), Hommel (1988), and Wright (1992) cases.
-    struct OracleCase {
-        name: &'static str,
-        raw: &'static [f64],
-        holm: &'static [f64],
-        hochberg: &'static [f64],
-        hommel: &'static [f64],
-        bonferroni: &'static [f64],
-        bh: &'static [f64],
-        by: &'static [f64],
-    }
-
-    let cases = [
-        OracleCase {
-            name: "hochberg_1988_step_up",
-            raw: &[0.01, 0.02, 0.04, 0.05],
-            holm: &[0.04, 0.06, 0.08, 0.08],
-            hochberg: &[0.04, 0.05, 0.05, 0.05],
-            hommel: &[0.04, 0.05, 0.05, 0.05],
-            bonferroni: &[0.04, 0.08, 0.16, 0.20],
-            bh: &[0.04, 0.04, 0.05, 0.05],
-            by: &[0.08333333333333333, 0.08333333333333333, 0.10416666666666666, 0.10416666666666666],
-        },
-        OracleCase {
-            name: "hommel_1988_strict_improvement_over_hochberg",
-            raw: &[0.01, 0.015, 0.05],
-            holm: &[0.03, 0.03, 0.05],
-            hochberg: &[0.03, 0.03, 0.05],
-            hommel: &[0.0225, 0.03, 0.05],
-            bonferroni: &[0.03, 0.045, 0.15],
-            bh: &[0.0225, 0.0225, 0.05],
-            by: &[0.04125, 0.04125, 0.09166666666666667],
-        },
-        OracleCase {
-            name: "wright_1992_seven_hypotheses",
-            raw: &[0.005, 0.011, 0.025, 0.030, 0.045, 0.20, 0.50],
-            holm: &[0.035, 0.066, 0.125, 0.125, 0.135, 0.40, 0.50],
-            hochberg: &[0.035, 0.066, 0.12, 0.12, 0.135, 0.40, 0.50],
-            hommel: &[0.035, 0.06, 0.09, 0.09, 0.135, 0.40, 0.50],
-            bonferroni: &[0.035, 0.077, 0.175, 0.21, 0.315, 1.0, 1.0],
-            bh: &[0.035, 0.0385, 0.0525, 0.0525, 0.063, 0.23333333333333336, 0.50],
-            by: &[0.09075, 0.099825, 0.136125, 0.136125, 0.16335, 0.605, 1.0],
-        },
-        OracleCase {
-            name: "tied_values",
-            raw: &[0.01, 0.01, 0.04, 0.04, 0.04, 0.25],
-            holm: &[0.06, 0.06, 0.16, 0.16, 0.16, 0.25],
-            hochberg: &[0.05, 0.05, 0.08, 0.08, 0.08, 0.25],
-            hommel: &[0.05, 0.05, 0.08, 0.08, 0.08, 0.25],
-            bonferroni: &[0.06, 0.06, 0.24, 0.24, 0.24, 1.0],
-            bh: &[0.03, 0.03, 0.048, 0.048, 0.048, 0.25],
-            by: &[0.0735, 0.0735, 0.1176, 0.1176, 0.1176, 0.6125],
-        },
-        OracleCase {
-            name: "boundary_zeros_and_ones",
-            raw: &[0.0, 0.0, 0.012, 0.5, 1.0, 1.0],
-            holm: &[0.0, 0.0, 0.048, 1.0, 1.0, 1.0],
-            hochberg: &[0.0, 0.0, 0.048, 1.0, 1.0, 1.0],
-            hommel: &[0.0, 0.0, 0.048, 1.0, 1.0, 1.0],
-            bonferroni: &[0.0, 0.0, 0.072, 1.0, 1.0, 1.0],
-            bh: &[0.0, 0.0, 0.024, 0.75, 1.0, 1.0],
-            by: &[0.0, 0.0, 0.0588, 1.0, 1.0, 1.0],
-        },
-        OracleCase {
-            name: "singleton",
-            raw: &[0.037],
-            holm: &[0.037],
-            hochberg: &[0.037],
-            hommel: &[0.037],
-            bonferroni: &[0.037],
-            bh: &[0.037],
-            by: &[0.037],
-        },
-        OracleCase {
-            name: "unsorted_random_with_ties",
-            raw: &[0.421, 0.0031, 0.019, 0.019, 0.87, 0.0004, 0.048, 0.132, 0.0082, 0.61],
-            holm: &[1.0, 0.0279, 0.133, 0.133, 1.0, 0.004, 0.24, 0.528, 0.0656, 1.0],
-            hochberg: &[0.87, 0.0279, 0.114, 0.114, 0.87, 0.004, 0.24, 0.528, 0.0656, 0.87],
-            hommel: &[0.87, 0.0279, 0.114, 0.114, 0.87, 0.004, 0.24, 0.528, 0.0574, 0.87],
-            bonferroni: &[1.0, 0.031, 0.19, 0.19, 1.0, 0.004, 0.48, 1.0, 0.082, 1.0],
-            bh: &[0.52625, 0.0155, 0.038, 0.038, 0.87, 0.004, 0.08, 0.18857142857142858, 0.027333333333333338, 0.6777777777777778],
-            by: &[
-                1.0,
-                0.04539900793650793,
-                0.11130079365079364,
-                0.11130079365079364,
-                1.0,
-                0.011715873015873016,
-                0.2343174603174603,
-                0.5523197278911565,
-                0.0800584656084656,
-                1.0,
-            ],
-        },
+    let oracles = ref_anova_oracles();
+    let raw_cases: [&[f64]; 7] = [
+        &[0.01, 0.02, 0.04, 0.05],
+        &[0.01, 0.015, 0.05],
+        &[0.005, 0.011, 0.025, 0.030, 0.045, 0.20, 0.50],
+        &[0.01, 0.01, 0.04, 0.04, 0.04, 0.25],
+        &[0.0, 0.0, 0.012, 0.5, 1.0, 1.0],
+        &[0.037],
+        &[0.421, 0.0031, 0.019, 0.019, 0.87, 0.0004, 0.048, 0.132, 0.0082, 0.61],
     ];
-
-    for c in &cases {
-        let holm = adjust_holm_bonferroni(c.raw);
-        let hoch = adjust_hochberg(c.raw);
-        let homm = adjust_hommel(c.raw);
-        let bonf = adjust_bonferroni(c.raw);
-        let bh = adjust_benjamini_hochberg(c.raw);
-        let by = adjust_benjamini_yekutieli(c.raw);
-
-        for (i, &exp) in c.holm.iter().enumerate() {
-            assert_approx_eq(holm[i], exp, 1e-12, 1e-12, &format!("{} holm[{i}]", c.name));
-            assert_approx_eq(hoch[i], c.hochberg[i], 1e-12, 1e-12, &format!("{} hochberg[{i}]", c.name));
-            assert_approx_eq(homm[i], c.hommel[i], 1e-12, 1e-12, &format!("{} hommel[{i}]", c.name));
-            assert_approx_eq(bonf[i], c.bonferroni[i], 1e-12, 1e-12, &format!("{} bonferroni[{i}]", c.name));
-            assert_approx_eq(bh[i], c.bh[i], 1e-12, 1e-12, &format!("{} bh[{i}]", c.name));
-            assert_approx_eq(by[i], c.by[i], 1e-12, 1e-12, &format!("{} by[{i}]", c.name));
-            assert!(homm[i] >= c.raw[i] - 1e-15);
+    let mut owned: Vec<(String, Vec<f64>)> = Vec::new();
+    for (ci, raw) in raw_cases.iter().enumerate() {
+        let holm = adjust_holm_bonferroni(raw);
+        let hoch = adjust_hochberg(raw);
+        let homm = adjust_hommel(raw);
+        let bonf = adjust_bonferroni(raw);
+        let bh = adjust_benjamini_hochberg(raw);
+        let by = adjust_benjamini_yekutieli(raw);
+        for i in 0..raw.len() {
+            assert!(homm[i] >= raw[i] - 1e-15);
             assert!(homm[i] <= hoch[i] + 1e-15);
             assert!(hoch[i] <= holm[i] + 1e-15);
             assert!(holm[i] <= bonf[i] + 1e-15);
             assert!(bonf[i] <= 1.0);
         }
-
-        let ps_hoch = analyze_pvalue_stack(c.raw, PValueStackMethod::Hochberg, 0.05).unwrap();
-        let ps_homm = analyze_pvalue_stack(c.raw, PValueStackMethod::Hommel, 0.05).unwrap();
-        for i in 0..c.raw.len() {
-            assert_approx_eq(ps_hoch.rows[i].adjusted_p_or_q, hoch[i], 1e-12, 1e-12, &format!("{} ps_hoch[{i}]", c.name));
-            assert_approx_eq(ps_homm.rows[i].adjusted_p_or_q, homm[i], 1e-12, 1e-12, &format!("{} ps_homm[{i}]", c.name));
+        let ps_hoch = analyze_pvalue_stack(raw, PValueStackMethod::Hochberg, 0.05).unwrap();
+        let ps_homm = analyze_pvalue_stack(raw, PValueStackMethod::Hommel, 0.05).unwrap();
+        for i in 0..raw.len() {
+            assert_approx_eq(ps_hoch.rows[i].adjusted_p_or_q, hoch[i], 1e-12, 1e-12, &format!("c{ci} ps_hoch[{i}]"));
+            assert_approx_eq(ps_homm.rows[i].adjusted_p_or_q, homm[i], 1e-12, 1e-12, &format!("c{ci} ps_homm[{i}]"));
         }
+        owned.push((format!("c{ci}_holm"), holm));
+        owned.push((format!("c{ci}_hochberg"), hoch));
+        owned.push((format!("c{ci}_hommel"), homm));
+        owned.push((format!("c{ci}_bonferroni"), bonf));
+        owned.push((format!("c{ci}_bh"), bh));
+        owned.push((format!("c{ci}_by"), by));
     }
+    let refs: Vec<(&str, curvebook_testkit::oracle::ActualValue)> = owned.iter().map(|(k, v)| (k.as_str(), v.clone().into())).collect();
+    oracles.assert_case("standard_seven_padjust_procedures", &refs);
 
     for proc in [
         MultiplicityProcedure::HolmBonferroni,
@@ -1610,110 +1409,111 @@ fn d1_oracle_standard_seven_procedures_match_r_4_5_2_and_papers() {
 
 #[test]
 fn oracle_contingency_fisher_chi2_mcnemar_kappa_and_ratios() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), fisher.test, chisq.test, mcnemar.test, prop.trend.test, binom.test, 2026-11-13
+    let oracles = ref_cat_surv_glm_oracles();
     let m2 = vec![vec![14, 6], vec![5, 15]];
-    assert_approx_eq(fisher_exact_2x2(14, 6, 5, 15).unwrap(), 0.010_386_702_198_9, 1e-10, 1e-10, "Fisher 2x2 p");
-
+    let f_2x2 = fisher_exact_2x2(14, 6, 5, 15).unwrap();
     let c_no_yates = analyze_contingency(&m2, false, conf_95()).unwrap();
-    assert_approx_eq(c_no_yates.chi_square, 8.120_300_751_88, 1e-10, 1e-10, "Pearson chi2");
-    assert_approx_eq(c_no_yates.chi_square_p, 0.004_377_229_666_55, 1e-10, 1e-10, "Pearson chi2 p");
-    assert_approx_eq(c_no_yates.fisher_exact_p.unwrap(), 0.010_386_702_198_9, 1e-10, 1e-10, "Fisher via contingency");
-
+    assert_approx_eq(c_no_yates.fisher_exact_p.unwrap(), f_2x2, 1e-12, 1e-12, "Fisher via contingency");
     let c_yates = analyze_contingency(&m2, true, conf_95()).unwrap();
-    assert_approx_eq(c_yates.chi_square, 6.416_040_100_251, 1e-10, 1e-10, "Yates chi2");
-    assert_approx_eq(c_yates.chi_square_p, 0.011_309_406_711_5, 1e-10, 1e-10, "Yates p");
 
-    // 3x3 Fisher-Freeman-Halton via deterministic Monte Carlo (B = 10,000 draws -> exact p=0.004402 falls well inside MC tolerance)
     let m3_mod = vec![vec![8, 3, 2], vec![3, 9, 3], vec![2, 2, 9]];
     let p_mc_mod = fisher_exact_rxc(&m3_mod).unwrap();
-    assert_approx_eq(p_mc_mod, 0.004_402_158_112_43, 0.003, 0.0, "Fisher RxC Monte Carlo moderate table");
     let m3x3 = vec![vec![10, 4, 2], vec![3, 12, 5], vec![1, 3, 14]];
     assert!(fisher_exact_rxc(&m3x3).unwrap() < 0.0005);
 
-    // Cochran-Armitage trend test: returns signed (z, p) where z^2 = chi2 from R prop.trend.test
     let ca_counts = vec![vec![12, 18, 28, 35], vec![38, 32, 22, 15]];
     let (ca_z, ca_p) = cochran_armitage_trend(&ca_counts).unwrap();
-    assert_approx_eq(ca_z.abs(), 5.008_685_050_698_61, 1e-10, 1e-10, "Cochran-Armitage |z|");
-    assert_approx_eq(ca_z * ca_z, 25.086_925_937_091_735, 1e-10, 1e-10, "CA chi2");
-    assert_approx_eq(ca_p, 5.480_316_77e-7, 1e-10, 1e-5, "CA p");
 
-    // McNemar continuity-corrected chi2 and exact binomial p (b=18, c=5)
     let (mc_chi2, mc_p) = mcnemar_test(18, 5).unwrap();
-    assert_approx_eq(mc_chi2, 6.260_869_565_217, 1e-10, 1e-10, "McNemar cc chi2");
-    // Exact binomial 2 * sum_{k=0..5} C(23,k) / 2^23 = 2 * 44552 / 8388608 = 0.0106220245361328125
-    // (C(23,0..5) = 1 + 23 + 253 + 1771 + 8855 + 33649; R 4.5.2 binom.test(5, 23)$p.value = 0.0106220245361328).
-    assert_approx_eq(mc_p, 89_104.0 / 8_388_608.0, 1e-15, 1e-13, "McNemar exact binomial p");
-
-    // Wilson score & Clopper-Pearson exact binomial CIs (18/25)
     let wil = wilson_score_ci(18, 25, conf_95());
-    assert_approx_eq(wil.0, 0.524_233_948_096_384, 1e-10, 1e-10, "Wilson lo");
-    assert_approx_eq(wil.1, 0.857_161_461_490_434, 1e-10, 1e-10, "Wilson hi");
     let cp = clopper_pearson_ci(18, 25, conf_95()).unwrap();
-    assert_approx_eq(cp.0, 0.506_123_178_193_745, 1e-10, 1e-10, "Clopper-Pearson lo");
-    assert_approx_eq(cp.1, 0.879_283_311_495_933, 1e-10, 1e-10, "Clopper-Pearson hi");
 
-    // 2x2 Ratios: Odds ratio, Baptista-Pike CI, Newcombe RD CI
     let ratios = analyze_2x2_ratios(14, 6, 5, 15, conf_95()).unwrap();
-    assert_approx_eq(ratios.odds_ratio.unwrap(), 7.0, 1e-12, 0.0, "OR");
-    assert_approx_eq(ratios.relative_risk.unwrap(), 2.8, 1e-12, 0.0, "RR");
-    assert_approx_eq(ratios.risk_difference, 0.45, 1e-12, 0.0, "RD");
     let rd_ci = ratios.rd_newcombe_ci.unwrap();
-    assert_approx_eq(rd_ci.0, 0.140_517_901_892_704, 1e-10, 1e-10, "Newcombe RD lo");
-    assert_approx_eq(rd_ci.1, 0.657_266_667_343_524, 1e-10, 1e-10, "Newcombe RD hi");
-    // D1 Provenance: R 4.5.2 (2025-10-31) exact Fisher noncentral hypergeometric `lchoose` + `uniroot`
-    // (Baptista & Pike 1977), verified 2026-11-27 (`crates/stats/tests/reference/stats_extended_oracles.R`).
     let bp_ci = baptista_pike_or_ci(14, 6, 5, 15, conf_95()).unwrap();
-    assert_approx_eq(bp_ci.0, 1.489_289_241_422, 1e-7, 1e-7, "Baptista-Pike OR CI lo");
-    assert_approx_eq(bp_ci.1, 31.301_093_258_306, 1e-7, 1e-7, "Baptista-Pike OR CI hi");
 
-    // Cohen's kappa (unweighted & quadratic) & Fleiss' kappa
     let k_mat = vec![vec![20, 3, 1], vec![2, 18, 2], vec![0, 3, 16]];
     let ku = cohens_kappa(&k_mat, KappaWeighting::Unweighted, conf_95()).unwrap();
-    assert_approx_eq(ku.kappa, 0.745_370_370_370_370, 1e-11, 1e-11, "Cohen kappa");
     let kq = cohens_kappa(&k_mat, KappaWeighting::Quadratic, conf_95()).unwrap();
-    assert_approx_eq(kq.kappa, 0.832_412_523_020_258, 1e-11, 1e-11, "Quadratic weighted kappa");
 
     let f_mat = vec![vec![4, 0, 0], vec![3, 1, 0], vec![0, 4, 0], vec![0, 1, 3], vec![0, 0, 4], vec![2, 2, 0]];
     let fk = fleiss_kappa(&f_mat, conf_95()).unwrap();
-    assert_approx_eq(fk.kappa, 0.581_151_832_460_733, 1e-11, 1e-11, "Fleiss kappa");
+    let rr_ci = koopman_rr_ci(14, 6, 5, 15, conf_95()).unwrap();
+
+    oracles.assert_case(
+        "contingency_fisher_chi2_mcnemar_kappa_ratios_koopman",
+        &[
+            ("fisher_2x2", f_2x2.into()),
+            ("chi2_no_yates", c_no_yates.chi_square.into()),
+            ("chi2_no_yates_p", c_no_yates.chi_square_p.into()),
+            ("chi2_yates", c_yates.chi_square.into()),
+            ("chi2_yates_p", c_yates.chi_square_p.into()),
+            ("fisher_3x3_mod", p_mc_mod.into()),
+            ("ca_abs_z", ca_z.abs().into()),
+            ("ca_chi2", (ca_z * ca_z).into()),
+            ("ca_p", ca_p.into()),
+            ("mcnemar_chi2", mc_chi2.into()),
+            ("mcnemar_p", mc_p.into()),
+            ("wilson_lo", wil.0.into()),
+            ("wilson_hi", wil.1.into()),
+            ("cp_lo", cp.0.into()),
+            ("cp_hi", cp.1.into()),
+            ("or", ratios.odds_ratio.unwrap().into()),
+            ("rr", ratios.relative_risk.unwrap().into()),
+            ("rd", ratios.risk_difference.into()),
+            ("rd_ci_lo", rd_ci.0.into()),
+            ("rd_ci_hi", rd_ci.1.into()),
+            ("bp_lo", bp_ci.0.into()),
+            ("bp_hi", bp_ci.1.into()),
+            ("kappa_u", ku.kappa.into()),
+            ("kappa_q", kq.kappa.into()),
+            ("fleiss_kappa", fk.kappa.into()),
+            ("koopman_lo", rr_ci.0.into()),
+            ("koopman_hi", rr_ci.1.into()),
+        ],
+    );
 }
 
 #[test]
 fn oracle_koopman_rr_ci_exact_score() {
-    // D1 Provenance: Koopman (1984) Biometrics 40:513-517 exact constrained-MLE chi-square score inversion, R 4.5.2, 2026-11-13
+    let oracles = ref_cat_surv_glm_oracles();
+    let cid = "contingency_fisher_chi2_mcnemar_kappa_ratios_koopman";
     let rr_ci = koopman_rr_ci(14, 6, 5, 15, conf_95()).unwrap();
-    assert_approx_eq(rr_ci.0, 1.346_313_221_566_485, 1e-6, 1e-6, "Koopman RR lo");
-    assert_approx_eq(rr_ci.1, 6.499_947_761_835_175, 1e-6, 1e-6, "Koopman RR hi");
+    oracles.assert_assertion(cid, "koopman_lo", rr_ci.0);
+    oracles.assert_assertion(cid, "koopman_hi", rr_ci.1);
 }
 
 #[test]
 fn oracle_roc_curve_auc_delong_and_hanley_mcneil() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) exact DeLong (1988) structural placement calculation, 2026-11-13
+    let oracles = ref_cat_surv_glm_oracles();
     let ctrl_a = [1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1];
     let case_a = [2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4];
     let ctrl_b = [2.0, 2.5, 2.2, 3.1, 2.8, 3.5, 3.4, 4.3];
     let case_b = [2.5, 3.0, 3.2, 3.8, 4.0, 4.5, 4.9, 5.1, 5.6, 6.0];
 
     let roc_dl = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::DeLong, conf_95()).unwrap();
-    assert_approx_eq(roc_dl.auc, 0.9125, 1e-12, 0.0, "ROC AUC");
-    assert_approx_eq(roc_dl.se, 0.066_181_268_629_880, 1e-11, 1e-11, "DeLong SE");
-    assert_approx_eq(roc_dl.ci.0, 0.782_787_097_034_265, 1e-10, 1e-10, "DeLong CI lo");
-    assert_approx_eq(roc_dl.ci.1, 1.0, 1e-12, 0.0, "DeLong CI hi clamped");
-
     let roc_hm = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::HanleyMcNeil, conf_95()).unwrap();
-    assert_approx_eq(roc_hm.auc, 0.9125, 1e-12, 0.0, "HM AUC");
-    assert_approx_eq(roc_hm.se, 0.071_092_310_224_061, 1e-11, 1e-11, "Hanley-McNeil SE");
-    assert_approx_eq(roc_hm.ci.0, 0.773_161_632_383_092, 1e-10, 1e-10, "HM CI lo");
-
+    assert_approx_eq(roc_hm.auc, roc_dl.auc, 1e-12, 0.0, "HM AUC == DeLong AUC");
     let roc_b = roc_curve_analysis(&ctrl_b, &case_b, RocCiMethod::DeLong, conf_95()).unwrap();
-    assert_approx_eq(roc_b.auc, 0.818_75, 1e-12, 0.0, "ROC B AUC");
-
     let paired_cmp = compare_roc_delong_paired(&roc_dl, &roc_b).unwrap();
     assert!(paired_cmp.correlated);
-    assert_approx_eq(paired_cmp.auc_diff, 0.093_75, 1e-12, 0.0, "DeLong diff");
-    assert_approx_eq(paired_cmp.se_diff, 0.047_546_447_633_232, 1e-10, 1e-10, "DeLong paired SE diff");
-    assert_approx_eq(paired_cmp.z_statistic, 1.971_756_138_821_913, 1e-10, 1e-10, "DeLong z");
-    assert_approx_eq(paired_cmp.p_value, 0.048_637_451_596_446, 1e-9, 1e-9, "DeLong p");
+
+    oracles.assert_case(
+        "roc_delong_and_hanley_mcneil",
+        &[
+            ("auc_a", roc_dl.auc.into()),
+            ("dl_se", roc_dl.se.into()),
+            ("dl_ci_lo", roc_dl.ci.0.into()),
+            ("dl_ci_hi", roc_dl.ci.1.into()),
+            ("hm_se", roc_hm.se.into()),
+            ("hm_ci_lo", roc_hm.ci.0.into()),
+            ("auc_b", roc_b.auc.into()),
+            ("paired_diff", paired_cmp.auc_diff.into()),
+            ("paired_se", paired_cmp.se_diff.into()),
+            ("paired_z", paired_cmp.z_statistic.into()),
+            ("paired_p", paired_cmp.p_value.into()),
+        ],
+    );
 
     let unp_cmp = compare_roc_unpaired(&roc_dl, &roc_b);
     assert!(!unp_cmp.correlated && unp_cmp.se_diff > paired_cmp.se_diff);
@@ -1721,83 +1521,80 @@ fn oracle_roc_curve_auc_delong_and_hanley_mcneil() {
 
 #[test]
 fn oracle_roc_curve_newcombe_score_ci() {
-    // D1 Provenance: Python 3.13 + mpmath (50-digit precision, findroot) solving Newcombe (2006,
-    // Stat Med 25(4):559-573, Part 2, Method 5, doi:10.1002/sim.2324), 2026-12-03.
+    let oracles = ref_python_exact_oracles();
     let ctrl_a = [1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1];
     let case_a = [2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4];
 
-    // 1. Standard 95% and 99% CIs on (n0=8, n1=10, AUC=0.9125) — naturally bounded inside (0, 1).
     let nc_95 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, conf_95()).unwrap();
-    assert_approx_eq(nc_95.auc, 0.9125, 1e-12, 0.0, "Newcombe AUC");
-    assert_approx_eq(nc_95.se, 0.073_824_157_636_266_36, 1e-12, 1e-12, "Newcombe SE (95%)");
-    assert_approx_eq(nc_95.ci.0, 0.652_153_138_656_026_1, 1e-11, 1e-11, "Newcombe CI lo (95%)");
-    assert_approx_eq(nc_95.ci.1, 0.980_687_646_324_95, 1e-11, 1e-11, "Newcombe CI hi (95%)");
-
     let nc_99 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, ConfidenceLevel::new(99.0).unwrap()).unwrap();
-    assert_approx_eq(nc_99.ci.0, 0.552_500_549_694_973_1, 1e-11, 1e-11, "Newcombe CI lo (99%)");
-    assert_approx_eq(nc_99.ci.1, 0.986_737_904_705_294_2, 1e-11, 1e-11, "Newcombe CI hi (99%)");
 
-    // 2. Worked examples: (n0=50, n1=50, AUC=0.9), (n0=10, n1=10, AUC=0.8), (n0=20, n1=5, AUC=0.8).
     let ctrl_50: Vec<f64> = (0..50).map(f64::from).collect();
     let mut case_50 = vec![100.0; 45];
     case_50.extend(std::iter::repeat_n(-1.0, 5));
     let nc_50 = roc_curve_analysis(&ctrl_50, &case_50, RocCiMethod::Newcombe, conf_95()).unwrap();
-    assert_approx_eq(nc_50.auc, 0.9, 1e-12, 0.0, "Newcombe worked 50/50 AUC");
-    assert_approx_eq(nc_50.se, 0.032_123_863_150_811_38, 1e-12, 1e-12, "Newcombe worked 50/50 SE");
-    assert_approx_eq(nc_50.ci.0, 0.815_916_351_642_687_2, 1e-11, 1e-11, "Newcombe worked 50/50 lo");
-    assert_approx_eq(nc_50.ci.1, 0.946_221_823_234_212_2, 1e-11, 1e-11, "Newcombe worked 50/50 hi");
 
     let ctrl_10: Vec<f64> = (0..10).map(f64::from).collect();
     let mut case_10 = vec![100.0; 8];
     case_10.extend(std::iter::repeat_n(-1.0, 2));
     let nc_10 = roc_curve_analysis(&ctrl_10, &case_10, RocCiMethod::Newcombe, conf_95()).unwrap();
-    assert_approx_eq(nc_10.auc, 0.8, 1e-12, 0.0, "Newcombe worked 10/10 AUC");
-    assert_approx_eq(nc_10.se, 0.101_980_390_271_855_7, 1e-12, 1e-12, "Newcombe worked 10/10 SE");
-    assert_approx_eq(nc_10.ci.0, 0.541_800_987_257_357_1, 1e-11, 1e-11, "Newcombe worked 10/10 lo");
-    assert_approx_eq(nc_10.ci.1, 0.925_519_815_922_747_6, 1e-11, 1e-11, "Newcombe worked 10/10 hi");
 
     let ctrl_20: Vec<f64> = (0..20).map(f64::from).collect();
     let case_5 = [100.0, 100.0, 100.0, 100.0, -1.0];
     let nc_asym = roc_curve_analysis(&ctrl_20, &case_5, RocCiMethod::Newcombe, conf_95()).unwrap();
-    assert_approx_eq(nc_asym.auc, 0.8, 1e-12, 0.0, "Newcombe asym 20/5 AUC");
-    assert_approx_eq(nc_asym.se, 0.113_333_333_333_333_33, 1e-12, 1e-12, "Newcombe asym 20/5 SE");
-    assert_approx_eq(nc_asym.ci.0, 0.511_593_926_968_869_8, 1e-11, 1e-11, "Newcombe asym 20/5 lo");
-    assert_approx_eq(nc_asym.ci.1, 0.932_571_782_869_338_4, 1e-11, 1e-11, "Newcombe asym 20/5 hi");
 
-    // 3. Analytical boundary factoring at AUC == 1.0 and AUC == 0.0 (n0=5, n1=5).
     let (sep_c, sep_k) = ([1.0, 2.0, 3.0, 4.0, 5.0], [10.0, 20.0, 30.0, 40.0, 50.0]);
     let nc_sep = roc_curve_analysis(&sep_c, &sep_k, RocCiMethod::Newcombe, conf_95()).unwrap();
-    assert_approx_eq(nc_sep.auc, 1.0, 1e-12, 0.0, "Newcombe sep AUC");
-    assert_approx_eq(nc_sep.se, 0.0, 1e-12, 0.0, "Newcombe sep SE");
-    assert_approx_eq(nc_sep.ci.0, 0.642_702_823_931_043, 1e-11, 1e-11, "Newcombe sep lo");
-    assert_approx_eq(nc_sep.ci.1, 1.0, 1e-12, 0.0, "Newcombe sep hi");
-
     let nc_rev = roc_curve_analysis(&sep_k, &sep_c, RocCiMethod::Newcombe, conf_95()).unwrap();
-    assert_approx_eq(nc_rev.auc, 0.0, 1e-12, 0.0, "Newcombe rev AUC");
-    assert_approx_eq(nc_rev.ci.0, 0.0, 1e-12, 0.0, "Newcombe rev lo");
-    assert_approx_eq(nc_rev.ci.1, 0.357_297_176_068_956_9, 1e-11, 1e-11, "Newcombe rev hi");
 
-    // 4. All-tied (AUC=0.5), heavy ties (AUC=0.75), and single-subject groups (n0=10,n1=1 and n0=1,n1=1).
     let nc_tied = roc_curve_analysis(&[5.0; 5], &[5.0; 5], RocCiMethod::Newcombe, conf_95()).unwrap();
-    assert_approx_eq(nc_tied.se, 0.191_485_421_551_267_62, 1e-12, 1e-12, "Newcombe tied SE");
-    assert_approx_eq(nc_tied.ci.0, 0.205_613_057_289_471_4, 1e-11, 1e-11, "Newcombe tied lo");
-    assert_approx_eq(nc_tied.ci.1, 0.794_386_942_710_528_6, 1e-11, 1e-11, "Newcombe tied hi");
-
     let nc_ties = roc_curve_analysis(&[1.0, 1.0, 1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0, 3.0, 3.0], RocCiMethod::Newcombe, conf_95()).unwrap();
-    assert_approx_eq(nc_ties.auc, 0.75, 1e-12, 0.0, "Newcombe heavy ties AUC");
-    assert_approx_eq(nc_ties.se, 0.146_892_412_848_250_8, 1e-12, 1e-12, "Newcombe heavy ties SE");
-    assert_approx_eq(nc_ties.ci.0, 0.415_687_534_613_062_7, 1e-11, 1e-11, "Newcombe heavy ties lo");
-    assert_approx_eq(nc_ties.ci.1, 0.920_966_813_733_780_7, 1e-11, 1e-11, "Newcombe heavy ties hi");
 
     let c10: Vec<f64> = (1..=10).map(f64::from).collect();
     let nc_single = roc_curve_analysis(&c10, &[9.5], RocCiMethod::Newcombe, conf_95()).unwrap();
-    assert_approx_eq(nc_single.se, 0.178_510_584_302_819_34, 1e-12, 1e-12, "Newcombe single-case SE");
-    assert_approx_eq(nc_single.ci.0, 0.325_292_682_853_379_7, 1e-11, 1e-11, "Newcombe single-case lo");
-    assert_approx_eq(nc_single.ci.1, 0.993_063_822_355_097_4, 1e-11, 1e-11, "Newcombe single-case hi");
-
     let nc_1_1 = roc_curve_analysis(&[1.0], &[2.0], RocCiMethod::Newcombe, conf_95()).unwrap();
-    assert_approx_eq(nc_1_1.ci.0, 0.206_549_314_377_237_4, 1e-11, 1e-11, "Newcombe n0=1,n1=1 sep lo");
-    assert_approx_eq(nc_1_1.ci.1, 1.0, 1e-12, 0.0, "Newcombe n0=1,n1=1 sep hi");
+
+    oracles.assert_case(
+        "roc_newcombe_score_ci_mpmath",
+        &[
+            ("nc95_auc", nc_95.auc.into()),
+            ("nc95_se", nc_95.se.into()),
+            ("nc95_lo", nc_95.ci.0.into()),
+            ("nc95_hi", nc_95.ci.1.into()),
+            ("nc99_lo", nc_99.ci.0.into()),
+            ("nc99_hi", nc_99.ci.1.into()),
+            ("nc50_auc", nc_50.auc.into()),
+            ("nc50_se", nc_50.se.into()),
+            ("nc50_lo", nc_50.ci.0.into()),
+            ("nc50_hi", nc_50.ci.1.into()),
+            ("nc10_auc", nc_10.auc.into()),
+            ("nc10_se", nc_10.se.into()),
+            ("nc10_lo", nc_10.ci.0.into()),
+            ("nc10_hi", nc_10.ci.1.into()),
+            ("nc_asym_auc", nc_asym.auc.into()),
+            ("nc_asym_se", nc_asym.se.into()),
+            ("nc_asym_lo", nc_asym.ci.0.into()),
+            ("nc_asym_hi", nc_asym.ci.1.into()),
+            ("nc_sep_auc", nc_sep.auc.into()),
+            ("nc_sep_se", nc_sep.se.into()),
+            ("nc_sep_lo", nc_sep.ci.0.into()),
+            ("nc_sep_hi", nc_sep.ci.1.into()),
+            ("nc_rev_auc", nc_rev.auc.into()),
+            ("nc_rev_lo", nc_rev.ci.0.into()),
+            ("nc_rev_hi", nc_rev.ci.1.into()),
+            ("nc_tied_se", nc_tied.se.into()),
+            ("nc_tied_lo", nc_tied.ci.0.into()),
+            ("nc_tied_hi", nc_tied.ci.1.into()),
+            ("nc_ties_auc", nc_ties.auc.into()),
+            ("nc_ties_se", nc_ties.se.into()),
+            ("nc_ties_lo", nc_ties.ci.0.into()),
+            ("nc_ties_hi", nc_ties.ci.1.into()),
+            ("nc_single_se", nc_single.se.into()),
+            ("nc_single_lo", nc_single.ci.0.into()),
+            ("nc_single_hi", nc_single.ci.1.into()),
+            ("nc_1_1_lo", nc_1_1.ci.0.into()),
+            ("nc_1_1_hi", nc_1_1.ci.1.into()),
+        ],
+    );
 }
 
 // ============================================================================
@@ -1817,30 +1614,31 @@ fn build_km_obs() -> Vec<SurvivalObservation> {
 
 #[test]
 fn oracle_kaplan_meier_greenwood_and_cox_ph() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), survival 3.8.3 (survfit, coxph, cox.zph), 2026-11-13
+    let oracles = ref_cat_surv_glm_oracles();
+    let cid = "survival_km_cox_logrank_gehan_rmst";
+
     let km_obs = build_km_obs();
     let km_ll = kaplan_meier_curve("Cohort", &km_obs, true, conf_95()).unwrap();
     let km_pl = kaplan_meier_curve("Cohort", &km_obs, false, conf_95()).unwrap();
-    assert_approx_eq(km_ll.median_survival.unwrap(), 12.0, 1e-12, 0.0, "KM median step");
-    // Step times: t=2, 4, 6, 8, 10, 12, 15, 18, 20; check event steps matching survfit:
     let ev_steps_ll: Vec<_> = km_ll.steps.iter().filter(|s| s.n_events > 0).collect();
     let ev_steps_pl: Vec<_> = km_pl.steps.iter().filter(|s| s.n_events > 0).collect();
     assert_eq!(ev_steps_ll[0].n_at_risk, 10);
-    assert_approx_eq(ev_steps_ll[0].survival, 0.9, 1e-12, 0.0, "S(2)");
-    assert_approx_eq(ev_steps_ll[0].greenwood_se, 0.094_868_329_805_051_4, 1e-11, 1e-11, "SE(2)");
-    assert_approx_eq(ev_steps_ll[0].ci_lower, 0.473_009_271_362_050_6, 1e-9, 1e-9, "log-log CI lo(2)");
-    assert_approx_eq(ev_steps_ll[0].ci_upper, 0.985_281_393_367_343, 1e-9, 1e-9, "log-log CI hi(2)");
-    assert_approx_eq(ev_steps_pl[0].ci_lower, 0.714_061_490_308_631_6, 1e-9, 1e-9, "linear CI lo(2)");
     assert_approx_eq(ev_steps_ll[4].time, 12.0, 1e-12, 0.0, "t=12");
     assert_eq!(ev_steps_ll[4].n_at_risk, 4);
-    assert_approx_eq(ev_steps_ll[4].survival, 0.4375, 1e-12, 0.0, "S(12)");
-    assert_approx_eq(ev_steps_ll[4].greenwood_se, 0.174_739_389_282_058_2, 1e-11, 1e-11, "SE(12)");
-    assert_approx_eq(ev_steps_ll[4].ci_lower, 0.118_715_217_914_817_7, 1e-9, 1e-9, "log-log CI lo(12)");
-    assert_approx_eq(ev_steps_pl[4].ci_lower, 0.095_017_090_326_641_7, 1e-9, 1e-9, "linear CI lo(12)");
-    assert_approx_eq(ev_steps_pl[4].ci_upper, 0.779_982_909_673_358, 1e-9, 1e-9, "linear CI hi(12)");
     assert!(km_ll.median_ci.0.is_some());
 
-    // Cox PH Breslow & Efron tie handling on tied times (t=4 x2, t=9 x2) vs R survival::coxph
+    oracles.assert_assertion(cid, "km_median", km_ll.median_survival.unwrap());
+    oracles.assert_assertion(cid, "km_s2", ev_steps_ll[0].survival);
+    oracles.assert_assertion(cid, "km_se2", ev_steps_ll[0].greenwood_se);
+    oracles.assert_assertion(cid, "km_ll_lo2", ev_steps_ll[0].ci_lower);
+    oracles.assert_assertion(cid, "km_ll_hi2", ev_steps_ll[0].ci_upper);
+    oracles.assert_assertion(cid, "km_pl_lo2", ev_steps_pl[0].ci_lower);
+    oracles.assert_assertion(cid, "km_s12", ev_steps_ll[4].survival);
+    oracles.assert_assertion(cid, "km_se12", ev_steps_ll[4].greenwood_se);
+    oracles.assert_assertion(cid, "km_ll_lo12", ev_steps_ll[4].ci_lower);
+    oracles.assert_assertion(cid, "km_pl_lo12", ev_steps_pl[4].ci_lower);
+    oracles.assert_assertion(cid, "km_pl_hi12", ev_steps_pl[4].ci_upper);
+
     let cox_times = [4.0, 4.0, 7.0, 9.0, 9.0, 12.0, 15.0, 18.0, 20.0, 22.0, 25.0, 28.0];
     let cox_ev = [true, true, false, true, true, true, false, true, true, false, true, true];
     let cox_trt = [1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0];
@@ -1848,64 +1646,24 @@ fn oracle_kaplan_meier_greenwood_and_cox_ph() {
     let subjects: Vec<CoxSubject> = (0..12).map(|i| CoxSubject { time: cox_times[i], event: cox_ev[i], x: vec![cox_trt[i], cox_age[i]] }).collect();
     let names = vec![String::from("trt"), String::from("age")];
 
-    struct CoxTieCase {
-        name: &'static str,
-        method: CoxTieMethod,
-        ll_null: f64,
-        ll_model: f64,
-        beta: [f64; 2],
-        se: [f64; 2],
-        extra_chi2: Option<(f64, f64, f64)>,
-        min_schoenfeld_p: Option<f64>,
-    }
-    let cox_cases = [
-        CoxTieCase {
-            name: "Cox Breslow",
-            method: CoxTieMethod::Breslow,
-            ll_null: -14.999_052_057_417_689,
-            ll_model: -13.460_038_715_032_649,
-            beta: [-0.214_780_549_246_195_4, 0.114_820_791_877_411_6],
-            se: [0.743_819_048_494_277_9, 0.074_251_054_864_112_9],
-            extra_chi2: None,
-            min_schoenfeld_p: None,
-        },
-        CoxTieCase {
-            name: "Cox Efron",
-            method: CoxTieMethod::Efron,
-            ll_null: -14.794_257_644_771_676,
-            ll_model: -13.165_056_313_512_805,
-            beta: [-0.172_781_250_260_603_3, 0.119_425_996_222_400_5],
-            se: [0.746_341_656_196_286, 0.075_004_256_292_423_3],
-            extra_chi2: None,
-            min_schoenfeld_p: Some(0.3),
-        },
-        CoxTieCase {
-            name: "Cox Exact",
-            method: CoxTieMethod::Exact,
-            ll_null: -13.407_963_283_651_783,
-            ll_model: -11.760_219_020_924_108,
-            beta: [-0.182_610_805_280_124_4, 0.124_846_432_400_133_9],
-            se: [0.793_932_752_616_092_9, 0.079_739_928_081_494_77],
-            extra_chi2: Some((3.295_488_525_455_351, 3.035_931_093_670_372_5, 2.735_096_419_031_38)),
-            min_schoenfeld_p: Some(0.2),
-        },
-    ];
-    for c in &cox_cases {
-        let fit = cox_ph_regression(&subjects, &names, c.method, conf_95()).unwrap();
-        assert!(fit.converged, "{}", c.name);
-        assert_approx_eq(fit.log_lik_null, c.ll_null, 1e-9, 1e-9, &format!("{} null logLik", c.name));
-        assert_approx_eq(fit.log_lik_model, c.ll_model, 1e-9, 1e-9, &format!("{} model logLik", c.name));
-        for j in 0..2 {
-            assert_approx_eq(fit.covariates[j].beta, c.beta[j], 1e-7, 1e-7, &format!("{} beta[{j}]", c.name));
-            assert_approx_eq(fit.covariates[j].se, c.se[j], 1e-7, 1e-7, &format!("{} se[{j}]", c.name));
+    for (prefix, method, min_schoenfeld_p, check_extra) in [
+        ("cox_bres", CoxTieMethod::Breslow, None, false),
+        ("cox_efrn", CoxTieMethod::Efron, Some(0.3), false),
+        ("cox_exct", CoxTieMethod::Exact, Some(0.2), true),
+    ] {
+        let fit = cox_ph_regression(&subjects, &names, method, conf_95()).unwrap();
+        assert!(fit.converged, "{prefix}");
+        oracles.assert_assertion(cid, &format!("{prefix}_ll0"), fit.log_lik_null);
+        oracles.assert_assertion(cid, &format!("{prefix}_ll"), fit.log_lik_model);
+        oracles.assert_assertion(cid, &format!("{prefix}_beta"), vec![fit.covariates[0].beta, fit.covariates[1].beta]);
+        oracles.assert_assertion(cid, &format!("{prefix}_se"), vec![fit.covariates[0].se, fit.covariates[1].se]);
+        oracles.assert_assertion(cid, "cox_cindex", fit.concordance.unwrap());
+        if check_extra {
+            oracles.assert_assertion(cid, "cox_exct_lr", fit.likelihood_ratio_chi2);
+            oracles.assert_assertion(cid, "cox_exct_score", fit.score_chi2);
+            oracles.assert_assertion(cid, "cox_exct_wald", fit.wald_chi2);
         }
-        assert_approx_eq(fit.concordance.unwrap(), 2.0 / 3.0, 1e-9, 0.0, &format!("{} C-index", c.name));
-        if let Some((lr, sc, wd)) = c.extra_chi2 {
-            assert_approx_eq(fit.likelihood_ratio_chi2, lr, 1e-7, 1e-7, &format!("{} LR", c.name));
-            assert_approx_eq(fit.score_chi2, sc, 1e-6, 1e-6, &format!("{} Score", c.name));
-            assert_approx_eq(fit.wald_chi2, wd, 1e-6, 1e-6, &format!("{} Wald", c.name));
-        }
-        if let Some(min_p) = c.min_schoenfeld_p {
+        if let Some(min_p) = min_schoenfeld_p {
             assert!(fit.global_schoenfeld_p.is_finite() && fit.global_schoenfeld_p > min_p);
         }
     }
@@ -1913,7 +1671,9 @@ fn oracle_kaplan_meier_greenwood_and_cox_ph() {
 
 #[test]
 fn oracle_survival_logrank_gehan_trend_and_hr() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), survival 3.8.3 (survdiff) & analytical GBW weights, 2026-11-13
+    let oracles = ref_cat_surv_glm_oracles();
+    let cid = "survival_km_cox_logrank_gehan_rmst";
+
     let t_a = [2.0, 4.0, 6.0, 6.0, 8.0, 12.0, 15.0];
     let e_a = [true, true, true, false, true, true, false];
     let t_b = [3.0, 7.0, 9.0, 11.0, 14.0, 18.0, 22.0];
@@ -1932,12 +1692,12 @@ fn oracle_survival_logrank_gehan_trend_and_hr() {
         .collect();
 
     let lr = compare_survival_curves(&[&obs_a, &obs_b], false).unwrap();
-    assert_approx_eq(lr.chi_square, 1.505_247_524_739_479, 1e-10, 1e-10, "Log-rank chi2");
-    assert_approx_eq(lr.p_value, 0.219_865_706_587_197, 1e-10, 1e-10, "Log-rank p");
+    oracles.assert_assertion(cid, "lr_chi2", lr.chi_square);
+    oracles.assert_assertion(cid, "lr_p", lr.p_value);
 
     let gbw = compare_survival_curves(&[&obs_a, &obs_b], true).unwrap();
-    assert_approx_eq(gbw.chi_square, 1.474_489_795_918_367, 1e-10, 1e-10, "Gehan-Breslow chi2");
-    assert_approx_eq(gbw.p_value, 0.224_638_638_923_780, 1e-10, 1e-10, "Gehan-Breslow p");
+    oracles.assert_assertion(cid, "gbw_chi2", gbw.chi_square);
+    oracles.assert_assertion(cid, "gbw_p", gbw.p_value);
 
     let hr = two_cohort_hazard_ratio(&obs_a, &obs_b, conf_95()).unwrap();
     assert!(hr.log_rank_hr > 1.0 && hr.mantel_haenszel_hr > 1.0);
@@ -1999,8 +1759,9 @@ fn oracle_nist_strd_linear_and_logistic_poisson_glms() {
         assert!(res.durbin_watson > 0.0 && res.durbin_watson < 4.0);
     }
 
-    // Simple OLS & separation-free Multiple Logistic GLM vs R 4.5.2 glm(..., family=binomial())
-    // D1 Provenance: R 4.5.2 (2025-10-31), stats::glm(binomial/poisson), 2026-11-13
+    let oracles = ref_cat_surv_glm_oracles();
+    let cid = "glm_logistic_poisson_and_nb2";
+
     let log_x1 = [-2.1, -1.7, -1.3, -1.0, -0.8, -0.5, -0.2, 0.0, 0.3, 0.5, 0.7, 1.0, 1.2, 1.5, 1.8, 2.2];
     let log_x2 = [0.4, 1.2, -0.5, 0.8, -1.1, 0.2, 1.5, -0.3, 0.9, -0.8, 1.1, -0.4, 0.6, 1.3, -0.2, 0.5];
     let log_y = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
@@ -2009,18 +1770,15 @@ fn oracle_nist_strd_linear_and_logistic_poisson_glms() {
     let t_log = vec![String::from("(Intercept)"), String::from("x1"), String::from("x2")];
     let lr_glm = multiple_logistic_regression(&x_log, &log_y, &t_log, true, conf_95()).unwrap();
     assert!(lr_glm.converged && !lr_glm.separation_detected);
-    assert_approx_eq(lr_glm.terms[0].beta, 0.844_982_526_562_613, 1e-6, 1e-6, "Logistic b0");
-    assert_approx_eq(lr_glm.terms[1].beta, 3.641_617_088_700_388, 1e-5, 1e-5, "Logistic b1");
-    assert_approx_eq(lr_glm.terms[2].beta, -1.537_299_385_977_501, 1e-5, 1e-5, "Logistic b2");
-    assert_approx_eq(lr_glm.terms[0].se, 1.051_332_525_380_925, 1e-5, 1e-5, "Logistic se0");
-    assert_approx_eq(lr_glm.terms[1].se, 2.034_211_227_791_27, 1e-5, 1e-5, "Logistic se1");
-    assert_approx_eq(lr_glm.terms[2].se, 1.394_197_156_024_166, 1e-5, 1e-5, "Logistic se2");
-    assert_approx_eq(lr_glm.deviance_null, 21.930_054_632_846_662, 1e-7, 1e-7, "Logistic null dev");
-    assert_approx_eq(lr_glm.deviance_residual, 7.374_654_252_959_001, 1e-7, 1e-7, "Logistic resid dev");
-    assert_approx_eq(lr_glm.aic, 13.374_654_252_959_001, 1e-7, 1e-7, "Logistic AIC");
+    oracles.assert_assertion(cid, "log_b0", lr_glm.terms[0].beta);
+    oracles.assert_assertion(cid, "log_b1", lr_glm.terms[1].beta);
+    oracles.assert_assertion(cid, "log_b2", lr_glm.terms[2].beta);
+    oracles.assert_assertion(cid, "log_se", lr_glm.terms.iter().map(|t| t.se).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "log_dev_null", lr_glm.deviance_null);
+    oracles.assert_assertion(cid, "log_dev_res", lr_glm.deviance_residual);
+    oracles.assert_assertion(cid, "log_aic", lr_glm.aic);
     assert_approx_eq(lr_glm.mcfadden_r2, 1.0 - lr_glm.log_lik_model / lr_glm.log_lik_null, 1e-12, 0.0, "McFadden R2");
 
-    // Complete-separation safeguard in logistic IRLS
     let sep_x: Vec<f64> = [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0].into_iter().flat_map(|x| [1.0, x]).collect();
     let sep_y = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     let sep_res = multiple_logistic_regression(
@@ -2033,7 +1791,6 @@ fn oracle_nist_strd_linear_and_logistic_poisson_glms() {
     .unwrap();
     assert!(sep_res.separation_detected);
 
-    // Poisson GLM vs R 4.5.2 glm(cnt ~ dose + grp, family=poisson())
     let p_dose = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5];
     let p_grp = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0];
     let p_cnt = [2.0, 3.0, 6.0, 4.0, 9.0, 7.0, 16.0, 11.0, 24.0, 31.0];
@@ -2047,16 +1804,12 @@ fn oracle_nist_strd_linear_and_logistic_poisson_glms() {
     )
     .unwrap();
     assert!(pr.converged);
-    assert_approx_eq(pr.terms[0].beta, 0.749_680_492_934_879_6, 1e-8, 1e-8, "Poisson b0");
-    assert_approx_eq(pr.terms[1].beta, 0.471_670_409_866_177_4, 1e-8, 1e-8, "Poisson b1");
-    assert_approx_eq(pr.terms[2].beta, 0.558_907_126_289_269_4, 1e-8, 1e-8, "Poisson b2");
-    assert_approx_eq(pr.terms[0].se, 0.278_157_377_713_065_8, 1e-5, 1e-5, "Poisson se0");
-    assert_approx_eq(pr.terms[1].se, 0.085_278_876_947_264_7, 1e-5, 1e-5, "Poisson se1");
-    assert_approx_eq(pr.terms[2].se, 0.243_887_759_923_725_2, 1e-5, 1e-5, "Poisson se2");
-    assert_approx_eq(pr.deviance_null, 67.673_425_088_453_54, 1e-8, 1e-8, "Poisson null dev");
-    assert_approx_eq(pr.deviance_residual, 0.139_579_855_176_866_5, 1e-8, 1e-8, "Poisson resid dev");
-    assert_approx_eq(pr.aic, 45.701_381_627_738_93, 1e-8, 1e-8, "Poisson AIC");
-    assert_approx_eq(pr.bic, 46.609_136_906_721_07, 1e-8, 1e-8, "Poisson BIC");
+    oracles.assert_assertion(cid, "pois_beta", pr.terms.iter().map(|t| t.beta).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "pois_se", pr.terms.iter().map(|t| t.se).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "pois_dev_null", pr.deviance_null);
+    oracles.assert_assertion(cid, "pois_dev_res", pr.deviance_residual);
+    oracles.assert_assertion(cid, "pois_aic", pr.aic);
+    oracles.assert_assertion(cid, "pois_bic", pr.bic);
 }
 
 // ============================================================================
@@ -2065,26 +1818,15 @@ fn oracle_nist_strd_linear_and_logistic_poisson_glms() {
 
 #[test]
 fn oracle_multivariate_correlations_pca_and_clustering() {
-    // D1 Provenance: R 4.5.2 (2025-10-31), cor.test, prcomp, hclust, 2026-11-13
+    let oracles = ref_cat_surv_glm_oracles();
     let v1 = [2.5, 0.5, 2.2, 1.9, 3.1, 2.3, 2.0, 1.0, 1.5, 1.1];
     let v2 = [2.4, 0.7, 2.9, 2.2, 3.0, 2.7, 1.6, 1.1, 1.6, 0.9];
     let v3 = [1.1, 0.2, 1.5, 1.0, 1.8, 1.3, 0.9, 0.5, 0.8, 0.4];
 
     let cp = pearson_correlation(&v1, &v2, conf_95()).unwrap();
-    assert_approx_eq(cp.r, 0.925_929_272_692_246, 1e-11, 1e-11, "Pearson r");
-    assert_approx_eq(cp.statistic, 6.933_928_134_229_092, 1e-10, 1e-10, "Pearson t");
-    assert_approx_eq(cp.p_value, 0.000_120_345_426_202, 1e-10, 1e-10, "Pearson p");
     let pci = cp.ci.unwrap();
-    assert_approx_eq(pci.0, 0.710_540_663_020_118, 1e-9, 1e-9, "Fisher z CI lo");
-    assert_approx_eq(pci.1, 0.982_669_594_049_124, 1e-9, 1e-9, "Fisher z CI hi");
-
     let cs = spearman_correlation(&v1, &v2).unwrap();
-    assert_approx_eq(cs.r, 0.917_937_370_956_898, 1e-11, 1e-11, "Spearman rho");
-    assert_approx_eq(cs.p_value, 0.000_179_530_217_789, 1e-4, 5e-3, "Spearman p");
-
     let ck = kendall_tau_b(&v1, &v2).unwrap();
-    assert_approx_eq(ck.r, 0.764_093_177_458_341, 1e-11, 1e-11, "Kendall tau-b");
-    assert_approx_eq(ck.p_value, 0.002_263_469_812_035, 1e-4, 5e-3, "Kendall p");
 
     let o1: Vec<Option<f64>> = v1.iter().copied().map(Some).collect();
     let o2: Vec<Option<f64>> = v2.iter().copied().map(Some).collect();
@@ -2093,42 +1835,43 @@ fn oracle_multivariate_correlations_pca_and_clustering() {
     assert_approx_eq(cmat.r_matrix[0][1], cp.r, 1e-12, 0.0, "cmat[0][1]");
     assert!(cmat.fdr_q_matrix[0][1] < 0.001);
 
-    // PCA (covariance & correlation modes) vs R prcomp
     let pca_flat: Vec<f64> = (0..10).flat_map(|i| [v1[i], v2[i], v3[i]]).collect();
     let pca_mat = DenseMatrix::from_row_major(10, 3, pca_flat).unwrap();
     let labels = vec![String::from("v1"), String::from("v2"), String::from("v3")];
 
     let pca_cov = pca_analysis(&pca_mat, &labels, false, None).unwrap();
-    assert_approx_eq(pca_cov.eigenvalues[0], 1.527_789_433_860_495_4, 1e-10, 1e-10, "PCA cov eig0");
-    assert_approx_eq(pca_cov.eigenvalues[1], 0.049_729_685_416_336_87, 1e-10, 1e-10, "PCA cov eig1");
-    assert_approx_eq(pca_cov.eigenvalues[2], 0.007_258_658_500_944_59, 1e-10, 1e-10, "PCA cov eig2");
-    assert_approx_eq(pca_cov.loadings[0][0].abs(), 0.620_005_693_337_111, 1e-10, 1e-10, "PCA cov |L00|");
-    assert_approx_eq(pca_cov.loadings[1][0].abs(), 0.674_691_981_158_710, 1e-10, 1e-10, "PCA cov |L10|");
-    assert_approx_eq(pca_cov.loadings[2][0].abs(), 0.400_479_301_324_928, 1e-10, 1e-10, "PCA cov |L20|");
-
     let pca_cor = pca_analysis(&pca_mat, &labels, true, Some(42)).unwrap();
-    assert_approx_eq(pca_cor.eigenvalues[0], 2.899_967_227_595_084_7, 1e-10, 1e-10, "PCA cor eig0");
-    assert_approx_eq(pca_cor.eigenvalues[1], 0.078_145_563_597_394_69, 1e-10, 1e-10, "PCA cor eig1");
-    assert_approx_eq(pca_cor.eigenvalues[2], 0.021_887_208_807_521_76, 1e-10, 1e-10, "PCA cor eig2");
     assert_approx_eq(pca_cor.eigenvalues.iter().sum(), 3.0, 1e-11, 0.0, "PCA trace == p");
     assert_eq!(pca_cor.kaiser_components, 1);
     assert_eq!(pca_cor.parallel_analysis_components, Some(1));
 
-    // Hierarchical clustering vs R stats::hclust
     let pts = vec![vec![0.0, 0.0], vec![0.0, 1.0], vec![3.0, 0.0], vec![5.0, 4.0], vec![5.0, 5.0]];
-    let hc_exp = [
-        (LinkageMethod::Single, [1.0, 1.0, 3.0, 4.472_135_954_999_58]),
-        (LinkageMethod::Complete, [1.0, 1.0, 3.162_277_660_168_38, 7.071_067_811_865_476]),
-        (LinkageMethod::Average, [1.0, 1.0, 3.081_138_830_084_19, 5.927_594_823_951_76]),
-        (LinkageMethod::WardD2, [1.0, 1.0, 3.511_884_584_284_247, 8.947_997_913_872_502]),
-    ];
-    for (method, exp_h) in hc_exp {
-        let merges = hierarchical_clustering(&pts, method).unwrap();
-        assert_eq!(merges.len(), 4);
-        for (i, &h) in exp_h.iter().enumerate() {
-            assert_approx_eq(merges[i].distance, h, 1e-10, 1e-10, &format!("{method:?} merge[{i}]"));
-        }
-    }
+    let hc_s: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::Single).unwrap().iter().map(|m| m.distance).collect();
+    let hc_c: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::Complete).unwrap().iter().map(|m| m.distance).collect();
+    let hc_a: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::Average).unwrap().iter().map(|m| m.distance).collect();
+    let hc_w: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::WardD2).unwrap().iter().map(|m| m.distance).collect();
+
+    oracles.assert_case(
+        "multivariate_correlations_pca_clustering",
+        &[
+            ("pearson_r", cp.r.into()),
+            ("pearson_t", cp.statistic.into()),
+            ("pearson_p", cp.p_value.into()),
+            ("pearson_ci_lo", pci.0.into()),
+            ("pearson_ci_hi", pci.1.into()),
+            ("spearman_r", cs.r.into()),
+            ("spearman_p", cs.p_value.into()),
+            ("kendall_r", ck.r.into()),
+            ("kendall_p", ck.p_value.into()),
+            ("pca_cov_eig", pca_cov.eigenvalues.clone().into()),
+            ("pca_cov_load", vec![pca_cov.loadings[0][0].abs(), pca_cov.loadings[1][0].abs(), pca_cov.loadings[2][0].abs()].into()),
+            ("pca_cor_eig", pca_cor.eigenvalues.clone().into()),
+            ("hc_single", hc_s.into()),
+            ("hc_complete", hc_c.into()),
+            ("hc_average", hc_a.into()),
+            ("hc_ward", hc_w.into()),
+        ],
+    );
 
     // Well-separated k-means++
     let km_pts = vec![
@@ -2305,11 +2048,8 @@ fn oracle_end_to_end_run_analysis_multifactor_mv_and_nested() {
 
 #[test]
 fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_oracles() {
-    // Textbook D1 oracles for many-to-one control-versus-all families (m = k - 1):
-    // - Bonferroni: min(1, m*p), CI alpha/m (Dunn 1961, JASA 56:52-64)
-    // - Šidák: 1-(1-p)^m, CI 1-(1-alpha)^(1/m) (Šidák 1967, JASA 62:626-633)
-    // - Holm–Šidák step-down (Holm 1979; Holland & Copenhaver 1987)
-    // - Unadjusted Fisher LSD (Fisher 1935)
+    let oracles = ref_anova_oracles();
+    let cid = "issue_78_control_vs_all_one_way_and_two_way";
     let groups_raw: &[(&str, &[f64])] = &[
         ("TrtA", &[14.2, 15.1, 13.8, 14.9, 15.5]),
         ("Ctrl", &[10.1, 10.8, 9.7, 10.4, 11.0]),
@@ -2319,37 +2059,28 @@ fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_or
     let sheet = col_sheet("col-78", groups_raw);
     let ctrl = 1_usize;
     let treats = [0_usize, 2, 3];
-    // Independent R `stats::aov` + `stats::pt` + `stats::qt` + `p.adjust` constants
-    // (`crates/stats/tests/reference/stats_core_and_edge_oracles.R` §4).
-    let se = 0.358_050_275_799_363_f64;
-    let diffs = [4.3_f64, 1.8, 0.42];
-    let raw_p = [2.034_039_957_612_497e-9_f64, 1.238_802_238_688_978e-4, 2.579_560_460_615_692e-1];
-    let bonf_p = [6.102_119_872_837_49e-9_f64, 3.716_406_716_066_934e-4, 7.738_681_381_847_077e-1];
-    let sidak_p = [6.102_119_860_425_535e-9_f64, 3.715_946_345_782_004e-4, 5.914_089_093_309_227e-1];
-    let holm_sidak_p = [6.102_119_860_425_535e-9_f64, 2.477_451_014_279_298e-4, 2.579_560_460_615_692e-1];
 
-    let family_cases: &[(MultiplicityMethod, &str, [f64; 3], Option<f64>)] = &[
-        (MultiplicityMethod::Bonferroni, "Bonferroni", bonf_p, Some(2.673_032_286_442_626)),
-        (MultiplicityMethod::Sidak, "Sidak", sidak_p, Some(2.664_711_284_755_62)),
-        (MultiplicityMethod::HolmSidak, "Holm-Sidak", holm_sidak_p, None),
-        (MultiplicityMethod::FisherLsd, "Fisher LSD", raw_p, Some(2.119_905_299_221_254)),
-    ];
-    for (method, label, exp_p, t_crit) in family_cases {
-        let res = run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(*method, t_crit.is_some(), Some(ctrl), None), vec![]).unwrap();
-        assert_eq!(res.pairwise_comparisons.len(), 3, "{label}");
-        let mc = t_crit.map(|_| tab_by_id(&res, "multiple-comparisons"));
+    for (method, prefix, has_ci) in [
+        (MultiplicityMethod::Bonferroni, "ow_bonf", true),
+        (MultiplicityMethod::Sidak, "ow_sidak", true),
+        (MultiplicityMethod::HolmSidak, "ow_hs", false),
+        (MultiplicityMethod::FisherLsd, "ow_lsd", true),
+    ] {
+        let res = run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(method, has_ci, Some(ctrl), None), vec![]).unwrap();
+        assert_eq!(res.pairwise_comparisons.len(), 3, "{prefix}");
         for (idx, &tr) in treats.iter().enumerate() {
-            let rec = &res.pairwise_comparisons[idx];
-            assert_eq!(rec.group_a, tr);
-            assert_eq!(rec.group_b, ctrl);
-            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 0.0, 1e-11, &format!("{label} vs-ctrl p"));
-            if let (Some(tab), Some(tc)) = (mc, *t_crit) {
-                assert_ci_cell_approx(&tab.rows[idx][6], diffs[idx] - tc * se, diffs[idx] + tc * se, 1e-10, label);
-            }
+            assert_eq!(res.pairwise_comparisons[idx].group_a, tr);
+            assert_eq!(res.pairwise_comparisons[idx].group_b, ctrl);
+        }
+        oracles.assert_assertion(cid, &format!("{prefix}_p"), res.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
+        if has_ci {
+            let tab = tab_by_id(&res, "multiple-comparisons");
+            let cis: Vec<(f64, f64)> = (0..3).map(|i| cell_ci_finite(&tab.rows[i][6])).collect();
+            oracles.assert_assertion(cid, &format!("{prefix}_lo"), cis.iter().map(|c| c.0).collect::<Vec<_>>());
+            oracles.assert_assertion(cid, &format!("{prefix}_hi"), cis.iter().map(|c| c.1).collect::<Vec<_>>());
         }
     }
 
-    // 5. Subset selection preserves sheet data-set index; excluded control & incompatible methods error.
     let res_sub =
         run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(MultiplicityMethod::Bonferroni, false, Some(1), None), vec![3, 1, 0]).unwrap();
     assert_eq!(res_sub.pairwise_comparisons.len(), 2);
@@ -2362,11 +2093,7 @@ fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_or
         ));
     }
 
-    // 6. RM one-way (sphericity-assumed, GG paired contrasts, and REML) honors control_column (m = 3).
-    // Cross-validated against R 4.5.2 `aov(y ~ g + Error(s/g))` & `t.test` with step-down Holm-Šídák.
-    let rm_hs_sph = [2.386_641_159_927e-15, 4.966_206_732_296e-11, 1.582_348_967_340e-4];
-    let rm_hs_gg = [2.239_935_407_743e-6, 1.711_154_229_734e-6, 1.016_662_617_289e-3];
-    for (gg, reml, exp, rel) in [(false, false, &rm_hs_sph, 1e-8), (true, false, &rm_hs_gg, 1e-8), (false, true, &rm_hs_sph, 1e-6)] {
+    for (gg, reml, key) in [(false, false, "rm_hs_sph"), (true, false, "rm_hs_gg"), (false, true, "rm_hs_reml")] {
         let kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
             mixed_effects_reml: reml,
@@ -2375,21 +2102,16 @@ fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_or
             ..Default::default()
         });
         let res_rm = run_kind(&sheet, kind).unwrap();
-        assert_eq!(res_rm.pairwise_comparisons.len(), 3, "RM (gg={gg}, reml={reml})");
-        for (idx, p) in res_rm.pairwise_comparisons.iter().enumerate() {
-            assert_eq!(p.group_b, ctrl);
-            assert_approx_eq(p.raw_p_or_q, exp[idx], 1e-16, rel, &format!("RM (gg={gg}, reml={reml})[{idx}]"));
-        }
+        assert_eq!(res_rm.pairwise_comparisons.len(), 3, "{key}");
+        assert!(res_rm.pairwise_comparisons.iter().all(|p| p.group_b == ctrl));
+        oracles.assert_assertion(cid, key, res_rm.pairwise_comparisons.iter().map(|p| p.raw_p_or_q).collect::<Vec<_>>());
     }
 }
 
 #[test]
 fn issue_78_nonparametric_dunn_and_welch_dunnett_t3_control_vs_all_oracles() {
-    // Textbook D1 oracles:
-    // - Kruskal–Wallis + Dunn (1964, Technometrics 6:241-252) & Zar (2010) tie-corrected rank-sum z with m = k - 1
-    // - Friedman + Dunn (1964) / Zar (2010, ch. 12) within-block mean-rank z with m = k - 1
-    // - Brown–Forsythe / Welch + Dunnett T3 (Dunnett 1980, JASA 75:796-800) SMM M(m = k - 1, nu_Welch)
-    //   and Tamhane T2 (Tamhane 1979) Šidák over m = k - 1.
+    let oracles = ref_anova_oracles();
+    let cid = "issue_78_control_vs_all_one_way_and_two_way";
     let kw_groups: &[(&str, &[f64])] = &[
         ("G0", &[5.0, 7.0, 7.0, 9.0, 11.0]),
         ("G1", &[1.0, 2.0, 3.0, 4.0, 5.0]),
@@ -2397,33 +2119,24 @@ fn issue_78_nonparametric_dunn_and_welch_dunnett_t3_control_vs_all_oracles() {
         ("G3", &[18.0, 20.0, 22.0, 24.0, 26.0]),
     ];
     let sheet = col_sheet("np-78", kw_groups);
-    // Independent R `rank`/`pnorm` & `t.test` (`stats_core_and_edge_oracles.R` §4)
-    // and SciPy SMM quadrature (`stats_blackbox_python_oracles.py` §5).
-    let kw_bonf_p = [6.256_669_764_704_996e-1_f64, 2.834_733_588_188_677e-2, 4.923_774_955_691_567e-1];
-    let kw_raw_p = [2.085_556_588_234_999e-1_f64, 9.449_111_960_628_922e-3, 1.641_258_318_563_856e-1];
-    for (mult, exp_p, label) in
-        [(MultiplicityMethod::DunnRankSum, kw_bonf_p, "KW Dunn Bonferroni"), (MultiplicityMethod::FisherLsd, kw_raw_p, "KW Dunn unadj")]
-    {
+    for (mult, key) in [(MultiplicityMethod::DunnRankSum, "kw_bonf_p"), (MultiplicityMethod::FisherLsd, "kw_raw_p")] {
         let res = run_ow(&sheet, OneWayMethod::KruskalWallis, mult_spec(mult, false, Some(2), None), vec![]).unwrap();
         assert_eq!(res.pairwise_comparisons.len(), 3);
         for (idx, &tr) in [0_usize, 1, 3].iter().enumerate() {
             assert_eq!(res.pairwise_comparisons[idx].group_a, tr);
             assert_eq!(res.pairwise_comparisons[idx].group_b, 2);
-            assert_approx_eq(res.pairwise_comparisons[idx].raw_p_or_q, exp_p[idx], 1e-12, 1e-11, label);
         }
+        oracles.assert_assertion(cid, key, res.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
     }
 
-    // Friedman + Dunn (1964) vs control col 0 (no within-row ties across 5 blocks x 4 cols => SE = sqrt(2/3)).
     let res_fr = run_ow(&sheet, OneWayMethod::Friedman, mult_spec(MultiplicityMethod::DunnRankSum, false, Some(0), None), vec![]).unwrap();
     assert_eq!(res_fr.pairwise_comparisons.len(), 3);
-    let exp_fr_p = [6.620_140_857_595_403e-1_f64, 6.620_140_857_595_403e-1, 4.291_763_530_628_895e-2];
-    for (idx, (&tr, &want_p)) in [1_usize, 2, 3].iter().zip(exp_fr_p.iter()).enumerate() {
+    for (idx, &tr) in [1_usize, 2, 3].iter().enumerate() {
         assert_eq!(res_fr.pairwise_comparisons[idx].group_a, tr);
         assert_eq!(res_fr.pairwise_comparisons[idx].group_b, 0);
-        assert_approx_eq(res_fr.pairwise_comparisons[idx].raw_p_or_q, want_p, 1e-12, 1e-11, "Friedman Dunn");
     }
+    oracles.assert_assertion(cid, "fr_p", res_fr.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
 
-    // Heteroscedastic Brown–Forsythe / Welch + Dunnett T3 (Dunnett 1980, m = 3) & Tamhane T2 (Tamhane 1979, m = 3)
     let w_groups: &[(&str, &[f64])] = &[
         ("Ctrl", &[10.0, 10.5, 9.8, 10.2, 10.0]),
         ("Trt1", &[12.0, 14.5, 11.2, 13.8, 15.0]),
@@ -2437,19 +2150,14 @@ fn issue_78_nonparametric_dunn_and_welch_dunnett_t3_control_vs_all_oracles() {
         run_ow(&w_sheet, OneWayMethod::BrownForsytheAndWelch, mult_spec(MultiplicityMethod::TamhaneT2, true, Some(0), None), vec![]).unwrap();
     assert_eq!(res_t3.pairwise_comparisons.len(), 3);
     assert_eq!(res_t2.pairwise_comparisons.len(), 3);
-    let exp_t3 = [2.829_004_451_921_087e-2_f64, 4.377_835_543_410_19e-3, 8.133_291_199_319_848e-2];
-    let exp_t2 = [3.293_973_267_589_39e-2_f64, 5.073_003_958_020_572e-3, 8.831_358_588_346_361e-2];
-    for idx in 0..3 {
-        assert_approx_eq(res_t3.pairwise_comparisons[idx].raw_p_or_q, exp_t3[idx], 1e-8, 1e-7, "Dunnett T3 vs-ctrl SMM m=3");
-        assert_approx_eq(res_t2.pairwise_comparisons[idx].raw_p_or_q, exp_t2[idx], 1e-12, 1e-11, "Tamhane T2 vs-ctrl Sidak m=3");
-    }
+    oracles.assert_assertion(cid, "t3_p", res_t3.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "t2_p", res_t2.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
 }
 
 #[test]
 fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
-    // Textbook D1 oracles for two-way factorial control-versus-all comparisons:
-    // - Per-slice Dunnett (1955, JASA 50:1096-1121); pooled Šidák (1967) / Bonferroni (Dunn 1961) / Holm–Šidák (Holm 1979)
-    // - Marginal means (Standard) targeting control_factor; sheet-index remapping with leading blank row & skipped col 0.
+    let oracles = ref_anova_oracles();
+    let cid = "issue_78_control_vs_all_one_way_and_two_way";
     let cells: [[[f64; 3]; 4]; 2] = [
         [[10.0, 10.6, 9.4], [12.1, 12.8, 11.7], [15.4, 16.0, 14.8], [11.0, 11.4, 10.6]],
         [[20.0, 20.5, 19.5], [20.8, 21.3, 20.3], [26.2, 27.0, 25.4], [23.1, 23.8, 22.4]],
@@ -2466,14 +2174,8 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
             ("Dose3", &[&[], &cells[0][3], &cells[1][3]]),
         ],
     );
-    // Independent R `stats::aov` + `stats::pt` (`stats_core_and_edge_oracles.R` §4)
-    // and SciPy bivariate Gauss-Hermite/Kronrod Dunnett integrals (`stats_blackbox_python_oracles.py` §5).
-    let cell_means = [[10.0_f64, 12.2, 15.4, 11.0], [20.0, 20.8, 26.2, 23.1]];
-    let se_cell = 0.484_767_985_741_633_f64;
-    let d_crit = 2.592_320_736_064_261_f64;
     let sel = vec![1, 2, 3, 4];
 
-    // 1. Per-slice Dunnett (1955) vs sheet col 1 ("Vehicle").
     let res_dun = run_fac_sel(
         &sheet,
         mult_spec(MultiplicityMethod::Dunnett { control_column: 1 }, true, None, None),
@@ -2484,22 +2186,12 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     )
     .unwrap();
     assert_eq!(res_dun.pairwise_comparisons.len(), 6);
-    let exp_dun_slice = [
-        9.328_003_484_156_589e-4_f64,
-        1.736_732_523_350_825e-8,
-        1.342_758_699_997_467e-1,
-        2.676_683_179_451_867e-1,
-        2.357_270_271_698_092e-9,
-        2.526_451_969_556_544e-5,
-    ];
     let tab_dun = tab_by_id(&res_dun, "multiple-comparisons-per-slice-factor-2");
-    for (row_i, (r, tr)) in (0..2).flat_map(|r| (1..4).map(move |tr| (r, tr))).enumerate() {
-        let diff = cell_means[r][tr] - cell_means[r][0];
-        assert_approx_eq(res_dun.pairwise_comparisons[row_i].raw_p_or_q, exp_dun_slice[row_i], 0.0, 1e-7, "2-way per-slice Dunnett p");
-        assert_ci_cell_approx(&tab_dun.rows[row_i][6], diff - d_crit * se_cell, diff + d_crit * se_cell, 1e-8, "2-way Dunnett");
-    }
+    let dun_cis: Vec<(f64, f64)> = (0..6).map(|i| cell_ci_finite(&tab_dun.rows[i][6])).collect();
+    oracles.assert_assertion(cid, "tw_dun_slice_p", res_dun.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "tw_dun_slice_lo", dun_cis.iter().map(|c| c.0).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "tw_dun_slice_hi", dun_cis.iter().map(|c| c.1).collect::<Vec<_>>());
 
-    // 2. Single-family Šidák (1967) m = 6 & 3. Row-factor Fisher LSD & 4. Marginal Dunnett & 5. RM ColumnFactorMatched Dunnett.
     let res_single = run_fac_sel(
         &sheet,
         mult_spec(MultiplicityMethod::Sidak, false, Some(1), None),
@@ -2510,17 +2202,7 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     )
     .unwrap();
     assert_eq!(res_single.pairwise_comparisons.len(), 6);
-    let exp_sidak6 = [
-        2.013_790_965_244_143e-3_f64,
-        3.600_366_967_136_816e-8,
-        2.911_965_712_531_931e-1,
-        5.304_321_614_085_3e-1,
-        4.877_363_867_570_141e-9,
-        5.325_645_760_064_725e-5,
-    ];
-    for (row_i, &want_p) in exp_sidak6.iter().enumerate() {
-        assert_approx_eq(res_single.pairwise_comparisons[row_i].raw_p_or_q, want_p, 0.0, 1e-10, "2-way single-family Sidak m=6");
-    }
+    oracles.assert_assertion(cid, "tw_sidak6_p", res_single.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
 
     let res_row_lsd = run_fac_sel(
         &sheet,
@@ -2532,10 +2214,7 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     )
     .unwrap();
     assert_eq!(res_row_lsd.pairwise_comparisons.len(), 4);
-    let exp_row_lsd = [5.935_722_577_539_073e-13_f64, 6.024_041_061_647_265e-12, 1.801_790_279_168_187e-13, 3.067_781_744_151_202e-14];
-    for (c, &want_p) in exp_row_lsd.iter().enumerate() {
-        assert_approx_eq(res_row_lsd.pairwise_comparisons[c].raw_p_or_q, want_p, 0.0, 1e-9, "2-way row-factor Fisher LSD");
-    }
+    oracles.assert_assertion(cid, "tw_row_lsd_p", res_row_lsd.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
 
     let res_marg = run_fac_sel(
         &sheet,
@@ -2550,12 +2229,8 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
         res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b")
             && !res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a")
     );
-    let exp_dun_marg = [1.300_774_363_832_712e-3_f64, 3.601_954_451_771_662e-11, 5.450_619_258_822_957e-5];
-    for (idx, &want_p) in exp_dun_marg.iter().enumerate() {
-        assert_approx_eq(res_marg.pairwise_comparisons[idx].raw_p_or_q, want_p, 0.0, 1e-7, "2-way marginal Dunnett p");
-    }
+    oracles.assert_assertion(cid, "tw_dun_marg_p", res_marg.pairwise_comparisons[..3].iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
 
-    // Exact R `aov(y ~ row*col + Error(subj/col))` + direct-survival SciPy bivariate Dunnett integral (df = 12):
     let res_rm = run_fac_sel(
         &sheet,
         mult_spec(MultiplicityMethod::Dunnett { control_column: 1 }, true, None, None),
@@ -2566,17 +2241,7 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     )
     .unwrap();
     assert_eq!(res_rm.pairwise_comparisons.len(), 6);
-    let exp_dun_rm = [
-        2.400_867_900_565_801e-10_f64,
-        5.705_866_954_748_692e-15,
-        1.770_655_414_749_976e-6,
-        1.790_350_393_898_092e-5,
-        1.094_080_348_513_667e-15,
-        4.227_130_438_332_209e-12,
-    ];
-    for (row_i, &want_p) in exp_dun_rm.iter().enumerate() {
-        assert_approx_eq(res_rm.pairwise_comparisons[row_i].raw_p_or_q, want_p, 0.0, 1e-6, "2-way RM per-slice Dunnett p");
-    }
+    oracles.assert_assertion(cid, "tw_dun_rm_p", res_rm.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
 
     // 6. Guard checks: invalid family modes, OOB control_factor, and skipped control column error.
     for bad_mode in [
@@ -2622,9 +2287,8 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
 
 #[test]
 fn issue_76_one_way_selected_pairs_d1_oracles_and_guards() {
-    // D1 textbook references: Hsu (1996); Dunn (1961, JASA 56:52-64; 1964, Technometrics 6:241-252);
-    // Sidak (1967, JASA 62:626-633); Holm (1979) & Holland & Copenhaver (1987); Fisher (1935);
-    // Tamhane (1979, JASA 74:471-480); Dunnett (1980, JASA 75:796-800); Zar (2010), ch. 12.
+    let oracles = ref_anova_oracles();
+    let cid = "issue_76_selected_pairs_one_way_and_two_way";
     let sheet = col_sheet(
         "col-76",
         &[
@@ -2636,41 +2300,32 @@ fn issue_76_one_way_selected_pairs_d1_oracles_and_guards() {
         ],
     );
     let chosen = vec![(1_usize, 2_usize), (2, 4), (1, 4)];
-    // Independent R `stats::aov` + `stats::pt` + `stats::qt` constants (`stats_core_and_edge_oracles.R` §4).
-    let se_pooled = 0.358_236_421_003_411_f64;
-    let raw_diffs = [-3.75_f64, -4.25, -8.0];
-    let raw_p = [2.180_192_109_676_622e-7_f64, 5.491_904_910_858_169e-8, 3.835_457_924_524_035e-11];
-    let bonf_p = [3.0 * raw_p[0], 3.0 * raw_p[1], 3.0 * raw_p[2]];
-    let sidak_p = [6.540_574_903_058_678e-7_f64, 1.647_571_382_774_394e-7, 1.150_637_377_313_078e-10];
-    let holm_sidak_p = [2.180_192_109_676_622e-7_f64, 1.098_380_952_010_614e-7, 1.150_637_377_313_078e-10];
-
-    let cases: &[(MultiplicityMethod, &str, [f64; 3], Option<f64>)] = &[
-        (MultiplicityMethod::Bonferroni, "Bonferroni m=3", bonf_p, Some(2.779_473_101_781_101)),
-        (MultiplicityMethod::Sidak, "Sidak m=3", sidak_p, Some(2.770_301_451_846_856)),
-        (MultiplicityMethod::HolmSidak, "Holm-Sidak m=3", holm_sidak_p, None),
-        (MultiplicityMethod::FisherLsd, "Fisher LSD", raw_p, Some(2.178_812_829_667_228)),
-    ];
-    for (method, label, exp_p, t_crit) in cases {
-        let res =
-            run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(*method, t_crit.is_some(), None, Some(chosen.clone())), vec![1, 2, 3, 4]).unwrap();
-        assert_eq!(res.pairwise_comparisons.len(), 3, "{label}");
-        let tab = t_crit.map(|_| tab_by_id(&res, "multiple-comparisons"));
+    for (method, prefix, has_ci) in [
+        (MultiplicityMethod::Bonferroni, "ow_bonf", true),
+        (MultiplicityMethod::Sidak, "ow_sidak", true),
+        (MultiplicityMethod::HolmSidak, "ow_hs", false),
+        (MultiplicityMethod::FisherLsd, "ow_lsd", true),
+    ] {
+        let res = run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(method, has_ci, None, Some(chosen.clone())), vec![1, 2, 3, 4]).unwrap();
+        assert_eq!(res.pairwise_comparisons.len(), 3, "{prefix}");
         for (idx, &(ga, gb)) in chosen.iter().enumerate() {
-            let rec = &res.pairwise_comparisons[idx];
-            assert_eq!(rec.group_a, ga);
-            assert_eq!(rec.group_b, gb);
-            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 0.0, 1e-10, label);
-            if let (Some(t), Some(c)) = (tab, *t_crit) {
-                assert_ci_cell_approx(&t.rows[idx][6], raw_diffs[idx] - c * se_pooled, raw_diffs[idx] + c * se_pooled, 1e-10, label);
-            }
+            assert_eq!(res.pairwise_comparisons[idx].group_a, ga);
+            assert_eq!(res.pairwise_comparisons[idx].group_b, gb);
+        }
+        oracles.assert_assertion(cid, &format!("{prefix}_p"), res.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
+        if has_ci {
+            let tab = tab_by_id(&res, "multiple-comparisons");
+            let cis: Vec<(f64, f64)> = (0..3).map(|i| cell_ci_finite(&tab.rows[i][6])).collect();
+            oracles.assert_assertion(cid, &format!("{prefix}_lo"), cis.iter().map(|c| c.0).collect::<Vec<_>>());
+            oracles.assert_assertion(cid, &format!("{prefix}_hi"), cis.iter().map(|c| c.1).collect::<Vec<_>>());
         }
     }
 }
 
 #[test]
 fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
-    // RM (sphericity-assumed, GG paired contrasts df = n - 1, REML), Kruskal-Wallis Dunn (Dunn 1964),
-    // Friedman Dunn (Zar 2010), Welch Tamhane T2 (1979) / Dunnett T3 (1980), and validation guards.
+    let oracles = ref_anova_oracles();
+    let cid = "issue_76_selected_pairs_one_way_and_two_way";
     let sheet = col_sheet(
         "col-76-b",
         &[
@@ -2684,7 +2339,6 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
     let sel = vec![1, 2, 3, 4];
     let pairs2 = vec![(1_usize, 2_usize), (3, 4)];
 
-    // 4. RM one-way (sphericity-assumed, GG paired contrasts, and REML) with m = 2 chosen pairs.
     for (gg, reml) in [(false, false), (true, false), (false, true)] {
         let kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
@@ -2700,16 +2354,13 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
         assert_eq!(res_rm.pairwise_comparisons[1].group_a, 3);
         assert_eq!(res_rm.pairwise_comparisons[1].group_b, 4);
         if gg && !reml {
-            // Independent R `t.test(G1, G2, paired = TRUE)` -> 1 - (1 - p)^2 (`stats_core_and_edge_oracles.R` §4).
-            assert_approx_eq(res_rm.pairwise_comparisons[0].raw_p_or_q, 1.098_858_395_680_058e-2, 1e-11, 1e-10, "RM GG Sidak m=2");
+            oracles.assert_assertion(cid, "rm_gg_sidak2", res_rm.pairwise_comparisons[0].raw_p_or_q);
         } else {
-            // Balanced complete 4x4 block: sphericity-assumed RM & REML use R `aov` MS_e = 0.248333333333, df = 9.
-            assert_approx_eq(res_rm.pairwise_comparisons[0].raw_p_or_q, 4.253_165_082_569e-6, 1e-12, 1e-6, "RM spher/REML Sidak2(0,1)");
-            assert_approx_eq(res_rm.pairwise_comparisons[1].raw_p_or_q, 5.222_520_191_426e-8, 1e-14, 1e-6, "RM spher/REML Sidak2(2,3)");
+            oracles.assert_assertion(cid, "rm_sph_sidak2_0", res_rm.pairwise_comparisons[0].raw_p_or_q);
+            oracles.assert_assertion(cid, "rm_sph_sidak2_1", res_rm.pairwise_comparisons[1].raw_p_or_q);
         }
     }
 
-    // 5. Kruskal-Wallis Dunn (m = 2 Bonferroni & unadjusted FisherLsd) and Friedman Dunn (m = 2).
     let res_kw =
         run_ow(&sheet, OneWayMethod::KruskalWallis, mult_spec(MultiplicityMethod::DunnRankSum, false, None, Some(pairs2.clone())), sel.clone())
             .unwrap();
@@ -2731,12 +2382,10 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
     let res_fried =
         run_ow(&sheet, OneWayMethod::Friedman, mult_spec(MultiplicityMethod::DunnRankSum, false, None, Some(pairs2.clone())), sel.clone()).unwrap();
     assert_eq!(res_fried.pairwise_comparisons.len(), 2);
-    // Zar (2010) Friedman Dunn SE = sqrt(4*5/(6*4)), m=2 Bonf p = 5.691947383262e-2.
     for idx in 0..2 {
-        assert_approx_eq(res_fried.pairwise_comparisons[idx].raw_p_or_q, 5.691_947_383_262e-2, 1e-11, 1e-11, "Friedman Dunn m=2");
+        oracles.assert_assertion(cid, "friedman_dunn_m2", res_fried.pairwise_comparisons[idx].raw_p_or_q);
     }
 
-    // 6. Brown-Forsythe / Welch with Tamhane T2 and Dunnett T3 over m = 2 pairs.
     let res_t2 =
         run_ow(&sheet, OneWayMethod::BrownForsytheAndWelch, mult_spec(MultiplicityMethod::TamhaneT2, true, None, Some(pairs2.clone())), sel.clone())
             .unwrap();
@@ -2744,10 +2393,8 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
         run_ow(&sheet, OneWayMethod::BrownForsytheAndWelch, mult_spec(MultiplicityMethod::DunnettT3, true, None, Some(pairs2)), sel.clone()).unwrap();
     assert_eq!(res_t2.pairwise_comparisons.len(), 2);
     assert_eq!(res_t3.pairwise_comparisons.len(), 2);
-    // Independent R `t.test(G1, G2, var.equal = FALSE)` -> 1 - (1 - p)^2 (`stats_core_and_edge_oracles.R` §4).
-    assert_approx_eq(res_t2.pairwise_comparisons[0].raw_p_or_q, 3.454_651_464_045_444e-4, 1e-12, 1e-10, "Welch Tamhane T2 m=2");
-    // R 4.5.2 exact SMM M=2 integral (`nu = 5.068965517241, |t| = 9.819805060620`) -> P = 3.277069442151e-4.
-    assert_approx_eq(res_t3.pairwise_comparisons[0].raw_p_or_q, 3.277_069_442_151e-4, 1e-9, 1e-6, "Welch Dunnett T3 m=2 (G1,G2)");
+    oracles.assert_assertion(cid, "welch_t2_m2", res_t2.pairwise_comparisons[0].raw_p_or_q);
+    oracles.assert_assertion(cid, "welch_t3_m2", res_t3.pairwise_comparisons[0].raw_p_or_q);
 
     // 7. Validation guards: empty, self-pair, duplicate, OOB/excluded, mutual exclusivity, incompatible methods.
     assert!(matches!(
@@ -2796,7 +2443,8 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
     let sel = vec![1, 2, 3, 4];
     let pairs = vec![(1, 2), (3, 4)];
 
-    // 1. Standard marginal means on column factor (factor 1): m = 2 (`stats_core_and_edge_oracles.R` §4).
+    let oracles = ref_anova_oracles();
+    let cid = "issue_76_selected_pairs_one_way_and_two_way";
     let res_marg = run_fac_sel(
         &sheet,
         mult_spec(MultiplicityMethod::Sidak, true, None, Some(pairs.clone())),
@@ -2810,12 +2458,8 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
         res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b")
             && !res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a")
     );
-    let exp_marg_sidak2 = [3.905_966_023_656_24e-7_f64, 3.543_486_486_271_431e-9];
-    for (idx, &want_p) in exp_marg_sidak2.iter().enumerate() {
-        assert_approx_eq(res_marg.pairwise_comparisons[idx].raw_p_or_q, want_p, 0.0, 1e-10, "2-way marginal Sidak m=2");
-    }
+    oracles.assert_assertion(cid, "tw_marg_sidak2", res_marg.pairwise_comparisons[..2].iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
 
-    // 2. PerSliceFamilies (m = 2) vs TwoFactorFamilies (m = 4) (`stats_core_and_edge_oracles.R` §4).
     let res_slice = run_fac_sel(
         &sheet,
         mult_spec(MultiplicityMethod::Bonferroni, false, None, Some(pairs.clone())),
@@ -2836,14 +2480,9 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
     .unwrap();
     assert_eq!(res_slice.pairwise_comparisons.len(), 4);
     assert_eq!(res_single.pairwise_comparisons.len(), 4);
-    let exp_slice_bonf2 = [3.210_683_609_190_958e-4_f64, 3.279_070_949_715_425e-6, 3.279_070_949_715_425e-6, 7.292_484_280_503_545e-8];
-    let exp_single_bonf4 = [6.421_367_218_381_916e-4_f64, 6.558_141_899_430_851e-6, 6.558_141_899_430_851e-6, 1.458_496_856_100_709e-7];
-    for idx in 0..4 {
-        assert_approx_eq(res_slice.pairwise_comparisons[idx].raw_p_or_q, exp_slice_bonf2[idx], 0.0, 1e-10, "PerSlice m=2");
-        assert_approx_eq(res_single.pairwise_comparisons[idx].raw_p_or_q, exp_single_bonf4[idx], 0.0, 1e-10, "TwoFactor single family m=4");
-    }
+    oracles.assert_assertion(cid, "tw_slice_bonf2", res_slice.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "tw_single_bonf4", res_single.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect::<Vec<_>>());
 
-    // 3. Row-factor selected pairs (control_factor = Some(0), pair (0, 1)).
     let res_row = run_fac_sel(
         &sheet,
         mult_spec(MultiplicityMethod::Sidak, false, None, Some(vec![(0, 1)])),
@@ -2857,7 +2496,7 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
         res_row.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a") && !res_row.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b")
     );
     assert_eq!(res_row.pairwise_comparisons.len(), 5, "1 marginal A pair + 4 simple-effect A pairs");
-    assert_approx_eq(res_row.pairwise_comparisons[0].raw_p_or_q, 3.646_242_140_251_772_4e-8, 1e-14, 1e-9, "2-way Row factor R0-R1 p");
+    oracles.assert_assertion(cid, "tw_row_r0_r1_p", res_row.pairwise_comparisons[0].raw_p_or_q);
 
     // 4. Guard checks: incompatible family modes, skipped column pair.
     for bad_mode in [
@@ -2894,9 +2533,9 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
 fn d1_kaplan_meier_rmst_matches_r_survival_oracle() {
     use curvebook_stats::survival::{kaplan_meier_curve, kaplan_meier_rmst};
 
-    // Black-box D1 oracle values generated on R 4.5.2 with `survival::survfit(Surv(t, s) ~ 1)`
-    // and `summary(fit, rmean = tau)$table` (Klein & Moeschberger 2003; Royston & Parmar 2013;
-    // Uno et al. 2014).
+    let oracles = ref_cat_surv_glm_oracles();
+    let cid = "survival_km_cox_logrank_gehan_rmst";
+
     let raw_a = [(1.0, true), (2.0, true), (2.0, true), (3.0, false), (4.0, true), (5.0, true), (6.0, false), (8.0, true), (10.0, false)];
     let raw_b = [(2.0, true), (4.0, false), (5.0, true), (5.0, true), (6.0, false), (7.0, true), (8.0, true), (9.0, false), (12.0, false)];
     let obs_a: Vec<SurvivalObservation> = raw_a
@@ -2913,31 +2552,29 @@ fn d1_kaplan_meier_rmst_matches_r_survival_oracle() {
     let km_a = kaplan_meier_curve("Arm A", &obs_a, true, ConfidenceLevel::DEFAULT_95).unwrap();
     let km_b = kaplan_meier_curve("Arm B", &obs_b, true, ConfidenceLevel::DEFAULT_95).unwrap();
 
-    // 1. Explicit horizon tau = 8.0
     let rmst_8 = kaplan_meier_rmst(&[km_a.clone(), km_b.clone()], Some(8.0), ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(!rmst_8.tau_is_default);
     assert_approx_eq(rmst_8.tau, 8.0, 1e-12, 0.0, "RMST tau=8");
-    assert_approx_eq(rmst_8.groups[0].rmst, 4.955_555_555_555_555, 1e-12, 1e-12, "RMST A tau=8");
-    assert_approx_eq(rmst_8.groups[0].se, 0.937_755_543_589_910, 1e-12, 1e-12, "RMST SE A tau=8");
-    assert_approx_eq(rmst_8.groups[0].ci.0, 3.117_588_463_816_551, 1e-10, 1e-10, "RMST CI lo A tau=8");
-    assert_approx_eq(rmst_8.groups[0].ci.1, 6.793_522_647_294_559, 1e-10, 1e-10, "RMST CI hi A tau=8");
-    assert_approx_eq(rmst_8.groups[1].rmst, 6.412_698_412_698_411, 1e-12, 1e-12, "RMST B tau=8");
-    assert_approx_eq(rmst_8.groups[1].se, 0.680_842_752_176_742, 1e-12, 1e-12, "RMST SE B tau=8");
-    assert_approx_eq(rmst_8.groups[1].ci.0, 5.078_271_139_296_868, 1e-10, 1e-10, "RMST CI lo B tau=8");
-    assert_approx_eq(rmst_8.groups[1].ci.1, 7.747_125_686_099_954, 1e-10, 1e-10, "RMST CI hi B tau=8");
     assert_eq!(rmst_8.comparisons.len(), 1);
     let cmp8 = &rmst_8.comparisons[0];
-    assert_approx_eq(cmp8.diff, -1.457_142_857_142_856, 1e-12, 1e-12, "RMST diff tau=8");
-    assert_approx_eq(cmp8.diff_se, 1.158_849_564_320_239, 1e-12, 1e-12, "RMST diff SE tau=8");
-    assert_approx_eq(cmp8.diff_ci.0, -3.728_446_266_710_457, 1e-10, 1e-10, "RMST diff CI lo tau=8");
-    assert_approx_eq(cmp8.diff_ci.1, 0.814_160_552_424_744, 1e-10, 1e-10, "RMST diff CI hi tau=8");
-    assert_approx_eq(cmp8.diff_p_value, 0.208_607_138_076_122, 1e-10, 1e-10, "RMST diff p tau=8");
-    assert_approx_eq(cmp8.ratio.unwrap(), 0.772_772_277_227_723, 1e-12, 1e-12, "RMST ratio tau=8");
-    assert_approx_eq(cmp8.ratio_ci.unwrap().0, 0.505_074_615_753_037, 1e-10, 1e-10, "RMST ratio CI lo tau=8");
-    assert_approx_eq(cmp8.ratio_ci.unwrap().1, 1.182_354_000_430_934, 1e-10, 1e-10, "RMST ratio CI hi tau=8");
-    assert_approx_eq(cmp8.ratio_p_value.unwrap(), 0.234_841_677_028_857, 1e-10, 1e-10, "RMST ratio p tau=8");
+    oracles.assert_assertion(cid, "rmst8_a", rmst_8.groups[0].rmst);
+    oracles.assert_assertion(cid, "rmst8_a_se", rmst_8.groups[0].se);
+    oracles.assert_assertion(cid, "rmst8_a_lo", rmst_8.groups[0].ci.0);
+    oracles.assert_assertion(cid, "rmst8_a_hi", rmst_8.groups[0].ci.1);
+    oracles.assert_assertion(cid, "rmst8_b", rmst_8.groups[1].rmst);
+    oracles.assert_assertion(cid, "rmst8_b_se", rmst_8.groups[1].se);
+    oracles.assert_assertion(cid, "rmst8_b_lo", rmst_8.groups[1].ci.0);
+    oracles.assert_assertion(cid, "rmst8_b_hi", rmst_8.groups[1].ci.1);
+    oracles.assert_assertion(cid, "rmst8_diff", cmp8.diff);
+    oracles.assert_assertion(cid, "rmst8_diff_se", cmp8.diff_se);
+    oracles.assert_assertion(cid, "rmst8_diff_lo", cmp8.diff_ci.0);
+    oracles.assert_assertion(cid, "rmst8_diff_hi", cmp8.diff_ci.1);
+    oracles.assert_assertion(cid, "rmst8_diff_p", cmp8.diff_p_value);
+    oracles.assert_assertion(cid, "rmst8_ratio", cmp8.ratio.unwrap());
+    oracles.assert_assertion(cid, "rmst8_ratio_lo", cmp8.ratio_ci.unwrap().0);
+    oracles.assert_assertion(cid, "rmst8_ratio_hi", cmp8.ratio_ci.unwrap().1);
+    oracles.assert_assertion(cid, "rmst8_ratio_p", cmp8.ratio_p_value.unwrap());
 
-    // 2. Default horizon tau = min(10.0, 12.0) = 10.0 via full ResultSheet pipeline
     let sheet = survival_sheet("surv-rmst", &[("Arm A", &raw_a), ("Arm B", &raw_b)]);
     let res = run_kind(
         &sheet,
@@ -2964,136 +2601,81 @@ fn d1_kaplan_meier_rmst_matches_r_survival_oracle() {
     let rmst_tab = res.tabs.iter().find(|t| t.id == "km-rmst").expect("km-rmst tab");
     assert!(rmst_tab.footnotes.iter().any(|f| f.contains("tau = 10")));
     assert_approx_eq(scalar(&res, "RMST horizon (tau)"), 10.0, 1e-12, 0.0, "default RMST tau=10");
-    assert_approx_eq(scalar(&res, "RMST (Arm A)"), 5.355_555_555_555_555, 1e-12, 1e-12, "sheet RMST A tau=10");
-    assert_approx_eq(scalar(&res, "RMST SE (Arm A)"), 1.133_628_622_872_295, 1e-12, 1e-12, "sheet RMST SE A tau=10");
-    assert_approx_eq(scalar(&res, "RMST (Arm B)"), 7.047_619_047_619_046, 1e-12, 1e-12, "sheet RMST B tau=10");
-    assert_approx_eq(scalar(&res, "RMST SE (Arm B)"), 0.920_801_064_060_680, 1e-12, 1e-12, "sheet RMST SE B tau=10");
-    assert_approx_eq(scalar(&res, "RMST difference"), -1.692_063_492_063_49, 1e-12, 1e-12, "sheet RMST diff tau=10");
-    assert_approx_eq(scalar(&res, "RMST difference SE"), 1.460_475_420_597_901, 1e-12, 1e-12, "sheet RMST diff SE tau=10");
-    assert_approx_eq(scalar(&res, "RMST difference P value"), 0.246_631_368_073_581, 1e-10, 1e-10, "sheet RMST diff p tau=10");
-    assert_approx_eq(scalar(&res, "RMST ratio"), 0.759_909_909_909_910, 1e-12, 1e-12, "sheet RMST ratio tau=10");
-    assert_approx_eq(scalar(&res, "RMST ratio P value"), 0.269_704_213_920_415, 1e-10, 1e-10, "sheet RMST ratio p tau=10");
+    oracles.assert_assertion(cid, "rmst10_a", scalar(&res, "RMST (Arm A)"));
+    oracles.assert_assertion(cid, "rmst10_a_se", scalar(&res, "RMST SE (Arm A)"));
+    oracles.assert_assertion(cid, "rmst10_b", scalar(&res, "RMST (Arm B)"));
+    oracles.assert_assertion(cid, "rmst10_b_se", scalar(&res, "RMST SE (Arm B)"));
+    oracles.assert_assertion(cid, "rmst10_diff", scalar(&res, "RMST difference"));
+    oracles.assert_assertion(cid, "rmst10_diff_se", scalar(&res, "RMST difference SE"));
+    oracles.assert_assertion(cid, "rmst10_diff_p", scalar(&res, "RMST difference P value"));
+    oracles.assert_assertion(cid, "rmst10_ratio", scalar(&res, "RMST ratio"));
+    oracles.assert_assertion(cid, "rmst10_ratio_p", scalar(&res, "RMST ratio P value"));
 }
 
 #[test]
 fn oracle_brunner_munzel_matches_scipy_and_neubert_brunner_permutation() {
     use curvebook_stats::two_group::{BrunnerMunzelPMethod, brunner_munzel, brunner_munzel_with_method};
 
-    // D1 Provenance: SciPy 1.x (`uv run --offline --python 3.13 --with scipy`,
-    // `scipy.stats.brunnermunzel(..., distribution='t')`) and Brunner & Munzel (2000) Table 1,
-    // plus exact combinatorial Neubert & Brunner (2007) studentized permutation enumeration.
-    struct BmOracleCase {
-        name: &'static str,
-        a: &'static [f64],
-        b: &'static [f64],
-        w: f64,
-        p2: f64,
-        p1: f64,
-        p_hat: f64,
-        se: f64,
-        df: f64,
-    }
-    let cases = [
-        BmOracleCase {
-            name: "Brunner & Munzel (2000) Table 1 pain scores",
-            a: &[1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 4.0, 1.0, 1.0],
-            b: &[3.0, 3.0, 4.0, 3.0, 1.0, 2.0, 3.0, 1.0, 1.0, 5.0, 4.0],
-            w: 3.137_467_482_302_95,
-            p2: 0.005_786_208_666_151_47,
-            p1: 0.002_893_104_333_075_73,
-            p_hat: 0.788_961_038_961_039,
-            se: 0.092_100_090_468_168_6,
-            df: 17.682_841_979_481_5,
-        },
-        BmOracleCase {
-            name: "heteroscedastic unequal-n",
-            a: &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
-            b: &[3.1, 3.2, 3.3, 3.4, 3.5, 100.0, 200.0, 300.0],
-            w: 1.122_497_216_032_18,
-            p2: 0.290_638_601_648_767,
-            p1: 0.145_319_300_824_383,
-            p_hat: 0.687_5,
-            se: 0.167_038_276_195_265,
-            df: 9.020_618_556_701_03,
-        },
-        BmOracleCase {
-            name: "heavy cross-group ties",
-            a: &[1.0, 1.0, 2.0, 2.0, 3.0],
-            b: &[2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
-            w: 2.806_067_666_331_57,
-            p2: 0.022_209_173_871_932_6,
-            p1: 0.011_104_586_935_966_3,
-            p_hat: 0.833_333_333_333_333,
-            se: 0.118_790_197_874_703,
-            df: 8.283_813_974_987_8,
-        },
-        BmOracleCase {
-            name: "one constant group (S1^2 = 0, S2^2 > 0)",
-            a: &[5.0, 5.0, 5.0, 5.0],
-            b: &[1.0, 3.0, 5.0, 7.0, 9.0],
-            w: 0.0,
-            p2: 1.0,
-            p1: 0.5,
-            p_hat: 0.5,
-            se: 0.223_606_797_749_979,
-            df: 4.0,
-        },
-        BmOracleCase {
-            name: "small n (3 vs 4)",
-            a: &[1.0, 3.0, 5.0],
-            b: &[2.0, 4.0, 6.0, 8.0],
-            w: 1.161_895_003_862_23,
-            p2: 0.298_235_448_309_579,
-            p1: 0.149_117_724_154_789,
-            p_hat: 0.75,
-            se: 0.215_165_741_455_968,
-            df: 4.948_453_608_247_42,
-        },
+    let oracles = ref_python_exact_oracles();
+    let pairs: [(&[f64], &[f64]); 5] = [
+        (&[1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 4.0, 1.0, 1.0], &[3.0, 3.0, 4.0, 3.0, 1.0, 2.0, 3.0, 1.0, 1.0, 5.0, 4.0]),
+        (&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[3.1, 3.2, 3.3, 3.4, 3.5, 100.0, 200.0, 300.0]),
+        (&[1.0, 1.0, 2.0, 2.0, 3.0], &[2.0, 2.0, 3.0, 3.0, 4.0, 4.0]),
+        (&[5.0, 5.0, 5.0, 5.0], &[1.0, 3.0, 5.0, 7.0, 9.0]),
+        (&[1.0, 3.0, 5.0], &[2.0, 4.0, 6.0, 8.0]),
     ];
 
-    for c in &cases {
-        let r2 = brunner_munzel(c.a, c.b, true, conf_95()).unwrap();
-        assert_approx_eq(r2.statistic, c.w, 1e-11, 1e-11, &format!("{} W", c.name));
-        assert_approx_eq(r2.p_value, c.p2, 1e-11, 1e-11, &format!("{} p2", c.name));
-        assert_approx_eq(r2.relative_effect, c.p_hat, 1e-12, 1e-12, &format!("{} p_hat", c.name));
-        assert_approx_eq(r2.se_p_hat, c.se, 1e-12, 1e-12, &format!("{} se", c.name));
-        assert_approx_eq(r2.df, c.df, 1e-11, 1e-11, &format!("{} df", c.name));
+    let mut ws = Vec::new();
+    let mut p2s = Vec::new();
+    let mut p1s = Vec::new();
+    let mut phats = Vec::new();
+    let mut ses = Vec::new();
+    let mut dfs = Vec::new();
+    for (idx, &(a, b)) in pairs.iter().enumerate() {
+        let r2 = brunner_munzel(a, b, true, conf_95()).unwrap();
         assert!((0.0..=1.0).contains(&r2.relative_effect_ci.0) && (0.0..=1.0).contains(&r2.relative_effect_ci.1));
         assert!(r2.relative_effect_ci.0 <= r2.relative_effect && r2.relative_effect <= r2.relative_effect_ci.1);
-
-        let r1 = brunner_munzel(c.a, c.b, false, conf_95()).unwrap();
-        assert_approx_eq(r1.p_value, c.p1, 1e-11, 1e-11, &format!("{} p1", c.name));
-
-        // Swap symmetry: swapping (a, b) negates W, sends p_hat -> 1 - p_hat, preserves df & p.
-        let r_swap = brunner_munzel(c.b, c.a, true, conf_95()).unwrap();
-        assert_approx_eq(r_swap.statistic, -r2.statistic, 1e-12, 1e-12, &format!("{} swap W", c.name));
-        assert_approx_eq(r_swap.relative_effect, 1.0 - r2.relative_effect, 1e-12, 1e-12, &format!("{} swap p_hat", c.name));
-        assert_approx_eq(r_swap.p_value, r2.p_value, 1e-12, 1e-12, &format!("{} swap p2", c.name));
+        let r1 = brunner_munzel(a, b, false, conf_95()).unwrap();
+        let r_swap = brunner_munzel(b, a, true, conf_95()).unwrap();
+        assert_approx_eq(r_swap.statistic, -r2.statistic, 1e-12, 1e-12, &format!("BM[{idx}] swap W"));
+        assert_approx_eq(r_swap.relative_effect, 1.0 - r2.relative_effect, 1e-12, 1e-12, &format!("BM[{idx}] swap p_hat"));
+        assert_approx_eq(r_swap.p_value, r2.p_value, 1e-12, 1e-12, &format!("BM[{idx}] swap p2"));
+        ws.push(r2.statistic);
+        p2s.push(r2.p_value);
+        p1s.push(r1.p_value);
+        phats.push(r2.relative_effect);
+        ses.push(r2.se_p_hat);
+        dfs.push(r2.df);
     }
 
-    // Exact 95% Student-t CI for relative effect on Brunner & Munzel (2000) Table 1 pain scores
-    // (SciPy 1.18.1 `t.ppf(0.975, df=17.6828419794815) * se` around `p_hat = 0.788961038961039`).
-    let bm_t1 = brunner_munzel(cases[0].a, cases[0].b, true, conf_95()).unwrap();
-    assert_approx_eq(bm_t1.relative_effect_ci.0, 0.595_216_864_253_737, 1e-11, 1e-11, "Table 1 95% CI lo");
-    assert_approx_eq(bm_t1.relative_effect_ci.1, 0.982_705_213_668_342, 1e-11, 1e-11, "Table 1 95% CI hi");
-
-    // Exact studentized permutation oracle on complete separation (n_a = 5, n_b = 5 -> C(10, 5) = 252):
-    // Only 2 of 252 splits achieve complete separation (all A < B or all B < A).
+    let bm_t1 = brunner_munzel(pairs[0].0, pairs[0].1, true, conf_95()).unwrap();
     let sep_a = [1.0, 2.0, 3.0, 4.0, 5.0];
     let sep_b = [10.0, 11.0, 12.0, 13.0, 14.0];
     let perm_2 =
         brunner_munzel_with_method(&sep_a, &sep_b, true, conf_95(), BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 })
             .unwrap();
-    assert!(perm_2.exact_permutation_used);
-    assert!(perm_2.complete_separation_adjusted);
+    assert!(perm_2.exact_permutation_used && perm_2.complete_separation_adjusted);
     assert_eq!(perm_2.permutations_evaluated, Some(252));
-    assert_approx_eq(perm_2.p_value, 2.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 2-tail");
-
     let perm_1 =
         brunner_munzel_with_method(&sep_a, &sep_b, false, conf_95(), BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 })
             .unwrap();
     assert!(perm_1.exact_permutation_used);
-    assert_approx_eq(perm_1.p_value, 1.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 1-tail");
+
+    oracles.assert_case(
+        "brunner_munzel_scipy_and_permutation",
+        &[
+            ("w", ws.into()),
+            ("p2", p2s.into()),
+            ("p1", p1s.into()),
+            ("p_hat", phats.into()),
+            ("se", ses.into()),
+            ("df", dfs.into()),
+            ("t1_ci_lo", bm_t1.relative_effect_ci.0.into()),
+            ("t1_ci_hi", bm_t1.relative_effect_ci.1.into()),
+            ("perm_p2", perm_2.p_value.into()),
+            ("perm_p1", perm_1.p_value.into()),
+        ],
+    );
 }
 
 fn sum_contrast_one_way_design(timepoints: &[usize], n_levels: usize) -> DenseMatrix {
@@ -3139,23 +2721,13 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
     let un_bal =
         fit_unstructured_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
 
+    let oracles = ref_cat_surv_glm_oracles();
     assert!(ar1_bal_sat.converged && !ar1_bal_sat.at_boundary && !ar1_bal_sat.two_timepoint_cs_equivalent);
-    assert_approx_eq(ar1_bal_sat.sigma2, 1.651_503_885_495, 1e-4, 1e-4, "Balanced AR1 sigma2");
-    assert_approx_eq(ar1_bal_sat.rho, 0.861_874_350_025, 1e-4, 1e-4, "Balanced AR1 rho");
-    assert_approx_eq(ar1_bal_sat.fixed_terms[0].f_statistic.unwrap(), 46.414_827_744_596, 1e-3, 1e-4, "Balanced AR1 F");
-    assert_approx_eq(cs_bal.aic, 101.567_822_455_596, 1e-3, 1e-4, "Balanced CS AIC");
-    assert_approx_eq(cs_bal.bic, 109.561_049_516_647, 1e-3, 1e-4, "Balanced CS BIC");
-    assert_approx_eq(ar1_bal_sat.aic, 88.079_965_749_661, 1e-3, 1e-4, "Balanced AR1 AIC");
-    assert_approx_eq(ar1_bal_sat.bic, 96.073_192_810_712, 1e-3, 1e-4, "Balanced AR1 BIC");
-    assert_approx_eq(un_bal.aic, 85.372_286_653_460, 1e-2, 1e-3, "Balanced UN AIC");
-    assert_approx_eq(un_bal.bic, 104.023_149_795_913, 1e-2, 1e-3, "Balanced UN BIC");
-    // AR(1) wins on BIC over both CS and UN for this AR(1) dataset.
     assert!(ar1_bal_sat.bic < cs_bal.bic && ar1_bal_sat.bic < un_bal.bic);
     assert!(ar1_bal_sat.satterthwaite_df[0].is_finite() && ar1_bal_sat.satterthwaite_df[0] >= 1.0);
     assert!(ar1_bal_kr.kenward_roger_df[0].is_finite() && ar1_bal_kr.kenward_roger_df[0] >= 1.0);
     assert!(ar1_bal_kr.fixed_terms[0].f_statistic.unwrap() > 0.0 && ar1_bal_kr.fixed_terms[0].p_value.unwrap() < 0.001);
 
-    // Dataset 2: Unbalanced (drop indices 1, 6, 19 -> interior gaps at t=1 for subj 0, t=2 for subj 1, t=3 for subj 4).
     let drop_idx = [1_usize, 6, 19];
     let mut y_unb = Vec::new();
     let mut subj_unb = Vec::new();
@@ -3174,17 +2746,30 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
     let un_unb =
         fit_unstructured_rm_reml_with_df_method(&x_unb, &y_unb, &subj_unb, &tp_unb, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
 
-    assert_approx_eq(ar1_unb.sigma2, 1.612_987_044_408, 1e-4, 1e-4, "Unbalanced AR1 sigma2");
-    assert_approx_eq(ar1_unb.rho, 0.856_837_783_597, 1e-4, 1e-4, "Unbalanced AR1 rho");
-    assert_approx_eq(ar1_unb.fixed_terms[0].f_statistic.unwrap(), 46.931_422_430_879, 1e-3, 1e-4, "Unbalanced AR1 F");
-    assert_approx_eq(cs_unb.aic, 92.202_545_766_498, 1e-3, 1e-4, "Unbalanced CS AIC");
-    assert_approx_eq(cs_unb.bic, 99.515_800_715_707, 1e-3, 1e-4, "Unbalanced CS BIC");
-    assert_approx_eq(ar1_unb.aic, 82.827_989_056_369, 1e-3, 1e-4, "Unbalanced AR1 AIC");
-    assert_approx_eq(ar1_unb.bic, 90.141_244_005_578, 1e-3, 1e-4, "Unbalanced AR1 BIC");
-    assert_approx_eq(un_unb.aic, 82.821_860_797_596, 2e-2, 1e-3, "Unbalanced UN AIC");
-    assert_approx_eq(un_unb.bic, 99.886_122_345_751, 2e-2, 1e-3, "Unbalanced UN BIC");
+    oracles.assert_case(
+        "reml_ar1_aic_bic_balanced_and_unbalanced",
+        &[
+            ("bal_ar1_sigma2", ar1_bal_sat.sigma2.into()),
+            ("bal_ar1_rho", ar1_bal_sat.rho.into()),
+            ("bal_ar1_f", ar1_bal_sat.fixed_terms[0].f_statistic.unwrap().into()),
+            ("bal_cs_aic", cs_bal.aic.into()),
+            ("bal_cs_bic", cs_bal.bic.into()),
+            ("bal_ar1_aic", ar1_bal_sat.aic.into()),
+            ("bal_ar1_bic", ar1_bal_sat.bic.into()),
+            ("bal_un_aic", un_bal.aic.into()),
+            ("bal_un_bic", un_bal.bic.into()),
+            ("unb_ar1_sigma2", ar1_unb.sigma2.into()),
+            ("unb_ar1_rho", ar1_unb.rho.into()),
+            ("unb_ar1_f", ar1_unb.fixed_terms[0].f_statistic.unwrap().into()),
+            ("unb_cs_aic", cs_unb.aic.into()),
+            ("unb_cs_bic", cs_unb.bic.into()),
+            ("unb_ar1_aic", ar1_unb.aic.into()),
+            ("unb_ar1_bic", ar1_unb.bic.into()),
+            ("unb_un_aic", un_unb.aic.into()),
+            ("unb_un_bic", un_unb.bic.into()),
+        ],
+    );
 
-    // End-to-end ResultSheet check for CS, UN, and AR(1) emitting REML AIC and BIC scalars.
     let cols: Vec<(&str, Vec<f64>)> = (0..4)
         .map(|t| {
             let vals: Vec<f64> = (0..8).map(|s| y_bal[s * 4 + t]).collect();
@@ -3193,6 +2778,7 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
         .collect();
     let col_slices: Vec<(&str, &[f64])> = cols.iter().map(|(l, v)| (*l, v.as_slice())).collect();
     let sheet = col_sheet("ar1-bal", &col_slices);
+    let cid = "reml_ar1_aic_bic_balanced_and_unbalanced";
     for cov in [ResidualCovariance::CompoundSymmetry, ResidualCovariance::Unstructured, ResidualCovariance::Ar1] {
         let rs = run_kind(
             &sheet,
@@ -3208,9 +2794,9 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
         let bic = scalar(&rs, "REML BIC");
         assert!(aic.is_finite() && bic.is_finite(), "{cov:?} must emit finite REML AIC & BIC");
         if cov == ResidualCovariance::Ar1 {
-            assert_approx_eq(scalar(&rs, "REML rho (AR1)"), 0.861_874_350_025, 1e-4, 1e-4, "Sheet AR1 rho");
-            assert_approx_eq(aic, 88.079_965_749_661, 1e-3, 1e-4, "Sheet AR1 AIC");
-            assert_approx_eq(bic, 96.073_192_810_712, 1e-3, 1e-4, "Sheet AR1 BIC");
+            oracles.assert_assertion(cid, "bal_ar1_rho", scalar(&rs, "REML rho (AR1)"));
+            oracles.assert_assertion(cid, "bal_ar1_aic", aic);
+            oracles.assert_assertion(cid, "bal_ar1_bic", bic);
             assert_eq!(tab_by_id(&rs, "ar1-reml").rows.len(), 6);
         }
     }
@@ -3291,35 +2877,31 @@ fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
     let x_mat = DenseMatrix::from_row_major(n, 3, flat).unwrap();
     let names = vec![String::from("Intercept"), String::from("x1"), String::from("x2")];
 
+    let oracles = ref_cat_surv_glm_oracles();
+    let cid = "glm_logistic_poisson_and_nb2";
+    let dfb_oracles = ref_nb2_dfbetas_oracles();
+
     let nb = multiple_negbin_regression(&x_mat, &y_od, &names, true, ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(nb.converged);
     assert!(!nb.poisson_limit_reached);
-    assert_approx_eq(nb.theta, 4.629_573_950_997, 1e-4, 1e-4, "NB2 theta");
-    assert_approx_eq(nb.se_theta, 2.105_699_600_021, 1e-3, 1e-3, "NB2 SE(theta)");
-    assert_approx_eq(nb.log_lik_model, -58.871_395_192_068, 1e-6, 1e-6, "NB2 logLik");
-    assert_approx_eq(nb.log_lik_poisson, -72.563_041_695_884, 1e-6, 1e-6, "Poisson logLik");
-    assert_approx_eq(nb.deviance_null, 67.222_360_078_078, 1e-4, 1e-4, "NB2 null deviance");
-    assert_approx_eq(nb.deviance_residual, 18.095_623_492_537, 1e-4, 1e-4, "NB2 residual deviance");
-    assert_approx_eq(nb.pearson_chi2, 18.487_144_957_835, 1e-4, 1e-4, "NB2 Pearson chi2");
-    assert_approx_eq(nb.dispersion_pearson, 1.087_479_115_167, 1e-4, 1e-4, "NB2 Pearson dispersion");
-    assert_approx_eq(nb.aic, 125.742_790_384_135, 1e-5, 1e-5, "NB2 AIC");
-    assert_approx_eq(nb.aicc, 125.742_790_384_135 + (2.0 * 4.0 * 5.0) / 15.0, 1e-5, 1e-5, "NB2 AICc");
-    assert_approx_eq(nb.lrt_vs_poisson_chi2, 27.383_293_007_633, 1e-5, 1e-5, "NB2 vs Poisson LRT");
-    assert_approx_eq(nb.lrt_vs_poisson_p, 8.343_333_075_763e-8, 1e-10, 1e-4, "NB2 vs Poisson boundary-mixture P");
+    oracles.assert_assertion(cid, "nb_theta", nb.theta);
+    oracles.assert_assertion(cid, "nb_se_theta", nb.se_theta);
+    oracles.assert_assertion(cid, "nb_ll", nb.log_lik_model);
+    oracles.assert_assertion(cid, "nb_ll_pois", nb.log_lik_poisson);
+    oracles.assert_assertion(cid, "nb_dev_null", nb.deviance_null);
+    oracles.assert_assertion(cid, "nb_dev_res", nb.deviance_residual);
+    oracles.assert_assertion(cid, "nb_pearson_chi2", nb.pearson_chi2);
+    oracles.assert_assertion(cid, "nb_disp_pearson", nb.dispersion_pearson);
+    oracles.assert_assertion(cid, "nb_aic", nb.aic);
+    oracles.assert_assertion(cid, "nb_aicc", nb.aicc);
+    oracles.assert_assertion(cid, "nb_lrt", nb.lrt_vs_poisson_chi2);
+    oracles.assert_assertion(cid, "nb_lrt_p", nb.lrt_vs_poisson_p);
+    oracles.assert_assertion(cid, "nb_beta", nb.terms.iter().map(|t| t.beta).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "nb_se", nb.terms.iter().map(|t| t.se).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "nb_irr", nb.terms.iter().map(|t| t.exp_beta).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "nb_irr_lo", nb.terms.iter().map(|t| t.exp_beta_ci.0).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "nb_irr_hi", nb.terms.iter().map(|t| t.exp_beta_ci.1).collect::<Vec<_>>());
 
-    let exp_beta: [f64; 3] = [0.383_927_9, 1.258_168_9, 1.181_256_8];
-    let exp_se: [f64; 3] = [0.340_329_2, 0.236_727_6, 0.267_715_2];
-    let exp_wald_lo: [f64; 3] = [-0.283_105_0, 0.794_191_4, 0.656_544_5];
-    let exp_wald_hi: [f64; 3] = [1.050_961, 1.722_146, 1.705_969];
-    for j in 0..3 {
-        assert_approx_eq(nb.terms[j].beta, exp_beta[j], 1e-5, 1e-5, &format!("NB2 beta[{j}]"));
-        assert_approx_eq(nb.terms[j].se, exp_se[j], 1e-5, 1e-5, &format!("NB2 se[{j}]"));
-        assert_approx_eq(nb.terms[j].exp_beta, exp_beta[j].exp(), 1e-4, 1e-4, &format!("NB2 IRR[{j}]"));
-        assert_approx_eq(nb.terms[j].exp_beta_ci.0, exp_wald_lo[j].exp(), 1e-4, 1e-4, &format!("NB2 IRR Wald lo[{j}]"));
-        assert_approx_eq(nb.terms[j].exp_beta_ci.1, exp_wald_hi[j].exp(), 1e-4, 1e-4, &format!("NB2 IRR Wald hi[{j}]"));
-    }
-
-    // Sheet-level NB2 with Profile-Likelihood CIs + influence diagnostics cross-checked vs MASS::confint.
     let mv_od = mv_num_sheet("nb-od", &[("Y", &y_od), ("x1", &x1), ("x2", &x2)]);
     let res_nb_prof = run_kind(
         &mv_od,
@@ -3334,32 +2916,26 @@ fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
         }),
     )
     .unwrap();
-    assert_approx_eq(scalar(&res_nb_prof, "Dispersion (theta)"), 4.629_573_950_997, 1e-4, 1e-4, "sheet theta");
-    assert_approx_eq(scalar(&res_nb_prof, "SE(theta)"), 2.105_699_600_021, 1e-3, 1e-3, "sheet SE(theta)");
-    assert_approx_eq(scalar(&res_nb_prof, "LRT vs Poisson chi-square"), 27.383_293_007_633, 1e-5, 1e-5, "sheet LRT");
-    assert_approx_eq(scalar(&res_nb_prof, "LRT vs Poisson P value"), 8.343_333_075_763e-8, 1e-10, 1e-4, "sheet LRT P");
+    oracles.assert_assertion(cid, "nb_theta", scalar(&res_nb_prof, "Dispersion (theta)"));
+    oracles.assert_assertion(cid, "nb_se_theta", scalar(&res_nb_prof, "SE(theta)"));
+    oracles.assert_assertion(cid, "nb_lrt", scalar(&res_nb_prof, "LRT vs Poisson chi-square"));
+    oracles.assert_assertion(cid, "nb_lrt_p", scalar(&res_nb_prof, "LRT vs Poisson P value"));
     let ratios_tab = tab_by_id(&res_nb_prof, "glm-negbin-ratios");
-    let exp_prof_lo = [-0.307_169_9, 0.792_180_5, 0.659_573_7];
-    let exp_prof_hi = [1.049_336, 1.743_857, 1.711_356];
-    for j in 0..3 {
-        assert_ci_cell_approx(&ratios_tab.rows[j][2], exp_prof_lo[j], exp_prof_hi[j], 1e-3, &format!("NB2 profile beta CI[{j}]"));
-    }
-    // D1 Provenance: R 4.6.1 (2026-06-24) `stats::dfbetas(MASS::glm.nb(...))`, 2026-12-04
-    // (`stats_core_and_edge_oracles.R` §7). The NB2 dispersion is estimated, so DFBETAs use the
-    // leave-one-out Pearson dispersion (Pregibon 1981; Williams 1987).
+    let prof_cis: Vec<(f64, f64)> = (0..3).map(|j| cell_ci_finite(&ratios_tab.rows[j][2])).collect();
+    oracles.assert_assertion(cid, "nb_prof_lo", prof_cis.iter().map(|c| c.0).collect::<Vec<_>>());
+    oracles.assert_assertion(cid, "nb_prof_hi", prof_cis.iter().map(|c| c.1).collect::<Vec<_>>());
+
     let nb_diag = tab_by_id(&res_nb_prof, "glm-negbin-diagnostics");
-    for (row_idx, exp_row) in [
-        (0usize, [-1.296_438_123_571_629e-1, 1.032_733_554_326_687e-1, 6.950_399_004_406_167e-2]),
-        (n - 1, [1.521_437_866_417_48e-4, -1.513_267_019_409_435e-3, 1.203_079_130_338_915e-3]),
-    ] {
-        for (j, &exp) in exp_row.iter().enumerate() {
-            assert_approx_eq(cell_num(&nb_diag.rows[row_idx][8 + j]), exp, 1e-6, 1e-6, &format!("NB2 dfbetas[{row_idx}][{j}]"));
-        }
-    }
+    dfb_oracles.assert_case(
+        "nb2_dfbetas_r461",
+        &[
+            ("row0", (0..3).map(|j| cell_num(&nb_diag.rows[0][8 + j])).collect::<Vec<_>>().into()),
+            ("row_last", (0..3).map(|j| cell_num(&nb_diag.rows[n - 1][8 + j])).collect::<Vec<_>>().into()),
+        ],
+    );
     assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-residuals"));
     assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-correlation"));
 
-    // 2. Near-Poisson / underdispersed dataset: theta -> inf cleanly detected as Poisson limit.
     let xp = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5];
     let yp = [2.0, 3.0, 4.0, 6.0, 8.0, 11.0, 14.0, 19.0, 25.0, 33.0, 44.0, 58.0];
     let mut flat_p = Vec::with_capacity(xp.len() * 2);
@@ -3373,8 +2949,7 @@ fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
     assert!(nb_lim.poisson_limit_reached);
     assert!(nb_lim.theta.is_infinite());
     assert!(nb_lim.se_theta.is_nan());
-    assert_approx_eq(nb_lim.terms[0].beta, 0.891_309_7, 1e-5, 1e-5, "Poisson-limit beta0");
-    assert_approx_eq(nb_lim.terms[1].beta, 0.578_943_7, 1e-5, 1e-5, "Poisson-limit beta1");
+    oracles.assert_assertion(cid, "nb_lim_beta", vec![nb_lim.terms[0].beta, nb_lim.terms[1].beta]);
     assert_approx_eq(nb_lim.lrt_vs_poisson_chi2, 0.0, 1e-12, 1e-12, "Poisson-limit LRT");
     assert_approx_eq(nb_lim.lrt_vs_poisson_p, 1.0, 1e-12, 1e-12, "Poisson-limit LRT P");
 
@@ -3451,81 +3026,79 @@ fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
 
 #[test]
 fn d1_oracle_tost_equivalence_r_4_5_2() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::t.test` with shifted `mu` for lower/upper
-    // one-sided hypotheses and `conf.level = 0.90` (`alpha = 0.05`, `1 - 2*alpha = 0.90`),
-    // cross-checked against Schuirmann (1987) and Lakens (2017).
     use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_stats::two_group::{TostDecision, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
 
+    let oracles = ref_tost_boot_oracles();
     let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
     let b = [9.2, 11.1, 10.4, 9.5, 10.8, 10.0, 11.4, 9.6, 10.2, 10.7];
     let eq_raw_08 = EquivalenceSpec { lower: -0.8, upper: 0.8, unit: EquivalenceBoundsUnit::Raw };
 
-    // 1. Unequal-variance unpaired Welch TOST (bounds [-0.8, 0.8], alpha = 0.05)
     let w = tost_welch(&a, &b, eq_raw_08, conf_95()).unwrap();
-    assert_approx_eq(w.t_lower, 2.547_817_555_741_47, 1e-10, 1e-10, "Welch TOST t_lo");
-    assert_approx_eq(w.p_lower, 0.013_831_425_800_534_1, 1e-10, 1e-10, "Welch TOST p_lo");
-    assert_approx_eq(w.t_upper, -4.134_982_590_465_66, 1e-10, 1e-10, "Welch TOST t_hi");
-    assert_approx_eq(w.p_upper, 0.000_882_677_388_388_361, 1e-10, 1e-10, "Welch TOST p_hi");
-    assert_approx_eq(w.df, 10.676_938_789_884_1, 1e-10, 1e-10, "Welch TOST df");
-    assert_approx_eq(w.p_tost, 0.013_831_425_800_534_1, 1e-10, 1e-10, "Welch TOST p_tost");
-    assert_approx_eq(w.ci_tost.0, -0.621_165_457_211_744, 1e-10, 1e-10, "Welch TOST ci90 lo");
-    assert_approx_eq(w.ci_tost.1, 0.241_165_457_211_745, 1e-10, 1e-10, "Welch TOST ci90 hi");
     assert_eq!(w.decision, TostDecision::Equivalent);
 
-    // 2. Unequal-variance unpaired Student TOST (bounds [-0.8, 0.8], alpha = 0.05)
     let s = tost_unpaired_student(&a, &b, eq_raw_08, conf_95()).unwrap();
-    assert_approx_eq(s.t_lower, 2.302_988_743_921_49, 1e-10, 1e-10, "Student TOST t_lo");
-    assert_approx_eq(s.p_lower, 0.017_519_487_355_391_3, 1e-10, 1e-10, "Student TOST p_lo");
-    assert_approx_eq(s.t_upper, -3.737_637_469_643_07, 1e-10, 1e-10, "Student TOST t_hi");
-    assert_approx_eq(s.p_upper, 0.000_896_987_603_748_951, 1e-10, 1e-10, "Student TOST p_hi");
-    assert_approx_eq(s.df, 16.0, 1e-12, 0.0, "Student TOST df");
-    assert_approx_eq(s.p_tost, 0.017_519_487_355_391_3, 1e-10, 1e-10, "Student TOST p_tost");
-    assert_approx_eq(s.ci_tost.0, -0.652_437_797_553_047, 1e-10, 1e-10, "Student TOST ci90 lo");
-    assert_approx_eq(s.ci_tost.1, 0.272_437_797_553_048, 1e-10, 1e-10, "Student TOST ci90 hi");
     assert_eq!(s.decision, TostDecision::Equivalent);
 
-    // 3. Standardized bounds d in [-0.5, 0.5] (Student, pooled SD)
     let eq_std_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
     let sd_res = tost_unpaired_student(&a, &b, eq_std_05, conf_95()).unwrap();
-    assert_approx_eq(sd_res.standardizing_sd.unwrap(), 0.558_401_737_103_315, 1e-10, 1e-10, "Student TOST pooled SD");
     assert_eq!(sd_res.standardizing_sd_label, Some("Pooled SD"));
-    assert_approx_eq(sd_res.raw_bounds.0, -0.279_200_868_551_658, 1e-10, 1e-10, "Student TOST std raw lo");
-    assert_approx_eq(sd_res.raw_bounds.1, 0.279_200_868_551_658, 1e-10, 1e-10, "Student TOST std raw hi");
-    assert_approx_eq(sd_res.t_lower, 0.336_768_190_528_67, 1e-10, 1e-10, "Student TOST std t_lo");
-    // Standardized TOST uses exact noncentral-t p-values (R `stats::pt(t_obs, df, ncp = d * sqrt(n_eff))`).
-    assert_approx_eq(sd_res.p_lower, 0.364_966_424_487_391, 1e-10, 1e-10, "Student TOST std p_lo");
-    assert_approx_eq(sd_res.t_upper, -1.771_416_916_250_25, 1e-10, 1e-10, "Student TOST std t_hi");
-    assert_approx_eq(sd_res.p_upper, 0.040_347_891_426_800_7, 1e-10, 1e-10, "Student TOST std p_hi");
-    assert_approx_eq(sd_res.p_tost, 0.364_966_424_487_391, 1e-10, 1e-10, "Student TOST std p_tost");
     assert_eq!(sd_res.decision, TostDecision::Inconclusive);
 
-    // 4. Paired TOST (bounds [-0.4, 0.4], alpha = 0.05)
     let p2 = [10.3, 10.2, 10.1, 10.0, 10.2, 10.1, 9.9, 10.3];
     let eq_raw_04 = EquivalenceSpec { lower: -0.4, upper: 0.4, unit: EquivalenceBoundsUnit::Raw };
     let p = tost_paired(&a, &p2, eq_raw_04, conf_95()).unwrap();
-    assert_approx_eq(p.t_lower, 5.138_005_755_058_42, 1e-10, 1e-10, "Paired TOST t_lo");
-    assert_approx_eq(p.p_lower, 0.000_670_848_563_181_011, 1e-10, 1e-10, "Paired TOST p_lo");
-    assert_approx_eq(p.t_upper, -6.201_041_428_518_77, 1e-10, 1e-10, "Paired TOST t_hi");
-    assert_approx_eq(p.p_upper, 0.000_222_401_190_624_077, 1e-10, 1e-10, "Paired TOST p_hi");
-    assert_approx_eq(p.df, 7.0, 1e-12, 0.0, "Paired TOST df");
-    assert_approx_eq(p.p_tost, 0.000_670_848_563_181_011, 1e-10, 1e-10, "Paired TOST p_tost");
-    assert_approx_eq(p.ci_tost.0, -0.171_167_570_081_832, 1e-10, 1e-10, "Paired TOST ci90 lo");
-    assert_approx_eq(p.ci_tost.1, 0.096_167_570_081_832_2, 1e-10, 1e-10, "Paired TOST ci90 hi");
     assert_eq!(p.decision, TostDecision::Equivalent);
 
-    // 5. One-sample TOST (mu0 = 10.0, bounds [-0.5, 0.5], alpha = 0.05)
     let eq_raw_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
     let o = tost_one_sample(&a, 10.0, eq_raw_05, conf_95()).unwrap();
-    assert_approx_eq(o.t_lower, 8.485_281_374_238_57, 1e-10, 1e-10, "One-sample TOST t_lo");
-    assert_approx_eq(o.p_lower, 3.123_215_447_092_71e-5, 1e-10, 1e-10, "One-sample TOST p_lo");
-    assert_approx_eq(o.t_upper, -5.656_854_249_492_39, 1e-10, 1e-10, "One-sample TOST t_hi");
-    assert_approx_eq(o.p_upper, 0.000_384_490_774_505_389, 1e-10, 1e-10, "One-sample TOST p_hi");
-    assert_approx_eq(o.df, 7.0, 1e-12, 0.0, "One-sample TOST df");
-    assert_approx_eq(o.p_tost, 0.000_384_490_774_505_389, 1e-10, 1e-10, "One-sample TOST p_tost");
-    assert_approx_eq(10.0 + o.ci_tost.0, 9.966_033_062_084_99, 1e-10, 1e-10, "One-sample TOST mean ci90 lo");
-    assert_approx_eq(10.0 + o.ci_tost.1, 10.233_966_937_915, 1e-10, 1e-10, "One-sample TOST mean ci90 hi");
     assert_eq!(o.decision, TostDecision::Equivalent);
+
+    oracles.assert_case(
+        "tost_equivalence_welch_student_paired_onesample",
+        &[
+            ("welch_t_lo", w.t_lower.into()),
+            ("welch_p_lo", w.p_lower.into()),
+            ("welch_t_hi", w.t_upper.into()),
+            ("welch_p_hi", w.p_upper.into()),
+            ("welch_df", w.df.into()),
+            ("welch_p_tost", w.p_tost.into()),
+            ("welch_ci_lo", w.ci_tost.0.into()),
+            ("welch_ci_hi", w.ci_tost.1.into()),
+            ("stu_t_lo", s.t_lower.into()),
+            ("stu_p_lo", s.p_lower.into()),
+            ("stu_t_hi", s.t_upper.into()),
+            ("stu_p_hi", s.p_upper.into()),
+            ("stu_df", s.df.into()),
+            ("stu_p_tost", s.p_tost.into()),
+            ("stu_ci_lo", s.ci_tost.0.into()),
+            ("stu_ci_hi", s.ci_tost.1.into()),
+            ("std_sd", sd_res.standardizing_sd.unwrap().into()),
+            ("std_raw_lo", sd_res.raw_bounds.0.into()),
+            ("std_raw_hi", sd_res.raw_bounds.1.into()),
+            ("std_t_lo", sd_res.t_lower.into()),
+            ("std_p_lo", sd_res.p_lower.into()),
+            ("std_t_hi", sd_res.t_upper.into()),
+            ("std_p_hi", sd_res.p_upper.into()),
+            ("std_p_tost", sd_res.p_tost.into()),
+            ("paired_t_lo", p.t_lower.into()),
+            ("paired_p_lo", p.p_lower.into()),
+            ("paired_t_hi", p.t_upper.into()),
+            ("paired_p_hi", p.p_upper.into()),
+            ("paired_df", p.df.into()),
+            ("paired_p_tost", p.p_tost.into()),
+            ("paired_ci_lo", p.ci_tost.0.into()),
+            ("paired_ci_hi", p.ci_tost.1.into()),
+            ("one_t_lo", o.t_lower.into()),
+            ("one_p_lo", o.p_lower.into()),
+            ("one_t_hi", o.t_upper.into()),
+            ("one_p_hi", o.p_upper.into()),
+            ("one_df", o.df.into()),
+            ("one_p_tost", o.p_tost.into()),
+            ("one_ci_lo", (10.0 + o.ci_tost.0).into()),
+            ("one_ci_hi", (10.0 + o.ci_tost.1).into()),
+        ],
+    );
 }
 
 #[test]
@@ -3537,32 +3110,20 @@ fn d1_oracle_bootstrap_bca_and_percentile() {
         two_group_mean_diff_stat,
     };
 
-    // 1. Exact deterministic BCa math vs mpmath (dps = 30, tol = 1e-12; Efron 1987).
+    let py_oracles = ref_python_exact_oracles();
+    let r_oracles = ref_tost_boot_oracles();
+
     let x = [1.2, 1.5, 2.1, 2.8, 3.4, 5.0, 7.2, 12.5, 18.0, 31.4];
     let theta_hat = sample_mean_stat(&x).unwrap();
-    assert_approx_eq(theta_hat, 8.51, 1e-12, 1e-12, "skewed sample theta_hat");
-
     let mut jack = Vec::with_capacity(x.len());
     for skip in 0..x.len() {
         let sub: Vec<f64> = x.iter().enumerate().filter_map(|(i, &v)| (i != skip).then_some(v)).collect();
         jack.push(sample_mean_stat(&sub).unwrap());
     }
     let accel = bca_jackknife_acceleration(&jack).unwrap();
-    assert_approx_eq(accel, 0.078_167_712_878_558_81, 1e-12, 1e-12, "mpmath exact jackknife acceleration a");
-
-    // Case A: prop_less = 10/20 = 0.5
     let case_a = bca_adjusted_quantiles(0.5, accel, ConfidenceLevel::DEFAULT_95).unwrap();
-    assert_approx_eq(case_a.z0, 0.0, 1e-12, 1e-12, "BCa Case A z0");
-    assert_approx_eq(case_a.alpha1, 0.044_605_116_410_466_26, 1e-12, 1e-12, "BCa Case A alpha1");
-    assert_approx_eq(case_a.alpha2, 0.989_681_754_402_134_2, 1e-12, 1e-12, "BCa Case A alpha2");
-
-    // Case B: prop_less = 13/20 = 0.65
     let case_b = bca_adjusted_quantiles(0.65, accel, ConfidenceLevel::DEFAULT_95).unwrap();
-    assert_approx_eq(case_b.z0, 0.385_320_466_407_567_6, 1e-12, 1e-12, "BCa Case B z0");
-    assert_approx_eq(case_b.alpha1, 0.154_636_735_272_730_7, 1e-12, 1e-12, "BCa Case B alpha1");
-    assert_approx_eq(case_b.alpha2, 0.999_437_156_408_063_3, 1e-12, 1e-12, "BCa Case B alpha2");
 
-    // 2. Monte Carlo cross-check vs R 4.5.2 boot::boot.ci (B = 9999, documented MC tol ~0.15 for skewed n=10).
     let perc_x = bootstrap_ci_one_sample(
         &x,
         ConfidenceLevel::DEFAULT_95,
@@ -3570,9 +3131,6 @@ fn d1_oracle_bootstrap_bca_and_percentile() {
         sample_mean_stat,
     )
     .unwrap();
-    assert_approx_eq(perc_x.lower, 3.53, 0.15, 0.15, "R boot.ci percentile lower");
-    assert_approx_eq(perc_x.upper, 14.91, 0.15, 0.15, "R boot.ci percentile upper");
-
     let bca_x = bootstrap_ci_one_sample(
         &x,
         ConfidenceLevel::DEFAULT_95,
@@ -3580,11 +3138,12 @@ fn d1_oracle_bootstrap_bca_and_percentile() {
         sample_mean_stat,
     )
     .unwrap();
-    assert_approx_eq(bca_x.lower, 4.205_136_613_669_6, 0.15, 0.15, "R boot.ci BCa lower");
-    assert_approx_eq(bca_x.upper, 16.942_942_731_065_5, 0.25, 0.25, "R boot.ci BCa upper");
     assert!(bca_x.lower > perc_x.lower && bca_x.upper > perc_x.upper, "BCa shifts right-skewed CI upward");
+    r_oracles.assert_case(
+        "bootstrap_one_sample_r_boot_ci",
+        &[("perc_lo", perc_x.lower.into()), ("perc_hi", perc_x.upper.into()), ("bca_lo", bca_x.lower.into()), ("bca_hi", bca_x.upper.into())],
+    );
 
-    // 3. Monte Carlo cross-check vs SciPy 1.18.1 scipy.stats.bootstrap on two-group difference (diff = 3.23, tol ~0.08).
     let g1 = [10.1, 11.3, 9.8, 12.4, 10.9, 11.7, 10.2, 13.0, 9.5, 11.8];
     let g2 = [12.5, 14.1, 13.2, 15.8, 14.0, 13.9, 16.2, 14.7, 13.5, 15.1];
     let perc_2g = bootstrap_ci_two_sample(
@@ -3595,10 +3154,6 @@ fn d1_oracle_bootstrap_bca_and_percentile() {
         two_group_mean_diff_stat,
     )
     .unwrap();
-    assert_approx_eq(perc_2g.estimate, 3.23, 1e-12, 1e-12, "two-group diff");
-    assert_approx_eq(perc_2g.lower, 2.26, 0.08, 0.08, "SciPy bootstrap percentile lower");
-    assert_approx_eq(perc_2g.upper, 4.20, 0.08, 0.08, "SciPy bootstrap percentile upper");
-
     let bca_2g = bootstrap_ci_two_sample(
         &g2,
         &g1,
@@ -3607,8 +3162,24 @@ fn d1_oracle_bootstrap_bca_and_percentile() {
         two_group_mean_diff_stat,
     )
     .unwrap();
-    assert_approx_eq(bca_2g.lower, 2.27, 0.08, 0.08, "SciPy bootstrap BCa lower");
-    assert_approx_eq(bca_2g.upper, 4.21, 0.08, 0.08, "SciPy bootstrap BCa upper");
+    py_oracles.assert_case(
+        "bootstrap_bca_mpmath_and_scipy",
+        &[
+            ("theta_hat", theta_hat.into()),
+            ("accel", accel.into()),
+            ("case_a_z0", case_a.z0.into()),
+            ("case_a_alpha1", case_a.alpha1.into()),
+            ("case_a_alpha2", case_a.alpha2.into()),
+            ("case_b_z0", case_b.z0.into()),
+            ("case_b_alpha1", case_b.alpha1.into()),
+            ("case_b_alpha2", case_b.alpha2.into()),
+            ("two_group_diff", perc_2g.estimate.into()),
+            ("scipy_perc_lo", perc_2g.lower.into()),
+            ("scipy_perc_hi", perc_2g.upper.into()),
+            ("scipy_bca_lo", bca_2g.lower.into()),
+            ("scipy_bca_hi", bca_2g.upper.into()),
+        ],
+    );
 
     // 4. Seeded coverage simulation on normal N(10, 2^2) and skewed LogNormal(0, 0.6^2) data.
     let mut rng = DeterministicRng::from_seed(0x5232_3635_434F_5631);
@@ -3683,101 +3254,43 @@ fn d1_jzs_bayes_factors_match_mpmath_and_rouder_oracles() {
         jzs_t_bayes_factor,
     };
 
-    // 1. Verified 30-digit mpmath.quad log-space + Rouder et al. (2009) oracle cases.
-    // Recommended tolerance: 1e-7 relative on BF10/BF01, 1e-7 absolute on log10(BF10).
-    type JzsCase = (&'static str, f64, f64, f64, f64, f64, f64, Option<f64>);
-    let cases: [JzsCase; 9] = [
-        (
-            "t=0 N=20 df=19 medium",
-            0.0,
-            20.0,
-            19.0,
-            JZS_DEFAULT_PRIOR_SCALE_R,
-            0.232_326_294_376_465_1,
-            4.304_291_094_918_36,
-            Some(-0.633_901_634_554_661),
-        ),
-        (
-            "t=2 N=20 df=19 medium",
-            2.0,
-            20.0,
-            19.0,
-            JZS_DEFAULT_PRIOR_SCALE_R,
-            1.205_772_601_585_995,
-            0.829_343_774_012_334_6,
-            Some(0.081_265_411_296_457_01),
-        ),
-        (
-            "t=2 N=20 df=19 wide",
-            2.0,
-            20.0,
-            19.0,
-            JZS_WIDE_PRIOR_SCALE_R,
-            0.983_150_655_075_492_5,
-            1.017_138_110_865_841,
-            Some(-0.007_379_927_076_659_895),
-        ),
-        (
-            "t=2 N=20 df=19 ultrawide",
-            2.0,
-            20.0,
-            19.0,
-            JZS_ULTRAWIDE_PRIOR_SCALE_R,
-            0.761_034_378_159_029_1,
-            1.314_001_086_809_032,
-            Some(-0.118_595_724_428_457_7),
-        ),
-        ("Rouder 2009 p.231 t=2.03 N=80 df=79 r=1", 2.03, 80.0, 79.0, JZS_WIDE_PRIOR_SCALE_R, 0.642_076_488_071_957_2, 1.557_446_844_071_217, None),
-        (
-            "Two-sample n1=15 n2=25 t=3.2",
-            3.2,
-            9.375,
-            38.0,
-            JZS_DEFAULT_PRIOR_SCALE_R,
-            13.544_858_532_112_56,
-            0.073_828_751_893_507_74,
-            Some(1.131_774_473_448_646),
-        ),
-        (
-            "Large |t|=25 N=30 df=29",
-            25.0,
-            30.0,
-            29.0,
-            JZS_DEFAULT_PRIOR_SCALE_R,
-            9.948_959_258_879_715e17,
-            1.0 / 9.948_959_258_879_715e17,
-            Some(17.997_777_652_427_57),
-        ),
-        (
-            "Extreme |t|=50 N=50 df=49",
-            50.0,
-            50.0,
-            49.0,
-            JZS_DEFAULT_PRIOR_SCALE_R,
-            1.294_824_185_171_517e40,
-            1.0 / 1.294_824_185_171_517e40,
-            Some(40.112_210_802_708_01),
-        ),
-        ("Small df=1 t=1.5 N=2", 1.5, 2.0, 1.0, JZS_DEFAULT_PRIOR_SCALE_R, 0.891_287_699_519_621, 1.121_972_176_367_936, None),
+    let py_oracles = ref_python_exact_oracles();
+    let jzs_inputs: [(f64, f64, f64, f64); 9] = [
+        (0.0, 20.0, 19.0, JZS_DEFAULT_PRIOR_SCALE_R),
+        (2.0, 20.0, 19.0, JZS_DEFAULT_PRIOR_SCALE_R),
+        (2.0, 20.0, 19.0, JZS_WIDE_PRIOR_SCALE_R),
+        (2.0, 20.0, 19.0, JZS_ULTRAWIDE_PRIOR_SCALE_R),
+        (2.03, 80.0, 79.0, JZS_WIDE_PRIOR_SCALE_R),
+        (3.2, 9.375, 38.0, JZS_DEFAULT_PRIOR_SCALE_R),
+        (25.0, 30.0, 29.0, JZS_DEFAULT_PRIOR_SCALE_R),
+        (50.0, 50.0, 49.0, JZS_DEFAULT_PRIOR_SCALE_R),
+        (1.5, 2.0, 1.0, JZS_DEFAULT_PRIOR_SCALE_R),
     ];
-
-    for (label, t, n_eff, df, r, exp_bf10, exp_bf01, exp_log10) in cases {
-        let got = jzs_t_bayes_factor(t, n_eff, df, r).unwrap();
-        assert_approx_eq(got.bf10, exp_bf10, 0.0, 1e-7, &format!("{label} BF10"));
-        assert_approx_eq(got.bf01, exp_bf01, 0.0, 1e-7, &format!("{label} BF01"));
-        if let Some(l10) = exp_log10 {
-            assert_approx_eq(got.log10_bf10, l10, 1e-7, 0.0, &format!("{label} log10(BF10)"));
-        }
-        // Symmetry in sign of t.
-        let neg = jzs_t_bayes_factor(-t, n_eff, df, r).unwrap();
-        assert_approx_eq(neg.log_bf10, got.log_bf10, 1e-12, 1e-12, &format!("{label} symmetry"));
-    }
-
-    // Check explicit log_BF10 values for extreme |t| cases.
-    let big25 = jzs_t_bayes_factor(25.0, 30.0, 29.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
-    assert_approx_eq(big25.log_bf10, 41.441_414_529_501_1, 1e-7, 1e-7, "t=25 log_BF10");
-    let big50 = jzs_t_bayes_factor(50.0, 50.0, 49.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
-    assert_approx_eq(big50.log_bf10, 92.361_778_641_350_2, 1e-7, 1e-7, "t=50 log_BF10");
+    let got_jzs: Vec<_> = jzs_inputs
+        .iter()
+        .map(|&(t, n_eff, df, r)| {
+            let got = jzs_t_bayes_factor(t, n_eff, df, r).unwrap();
+            let neg = jzs_t_bayes_factor(-t, n_eff, df, r).unwrap();
+            assert_approx_eq(neg.log_bf10, got.log_bf10, 1e-12, 1e-12, "JZS symmetry");
+            got
+        })
+        .collect();
+    py_oracles.assert_case(
+        "jzs_bayes_factors_mpmath_and_rouder",
+        &[
+            ("bf10", got_jzs.iter().map(|g| g.bf10).collect::<Vec<_>>().into()),
+            ("bf01", got_jzs.iter().map(|g| g.bf01).collect::<Vec<_>>().into()),
+            ("log10_bf10_0", got_jzs[0].log10_bf10.into()),
+            ("log10_bf10_1", got_jzs[1].log10_bf10.into()),
+            ("log10_bf10_2", got_jzs[2].log10_bf10.into()),
+            ("log10_bf10_3", got_jzs[3].log10_bf10.into()),
+            ("log10_bf10_5", got_jzs[5].log10_bf10.into()),
+            ("log10_bf10_6", got_jzs[6].log10_bf10.into()),
+            ("log10_bf10_7", got_jzs[7].log10_bf10.into()),
+            ("log_bf10_25", got_jzs[6].log_bf10.into()),
+            ("log_bf10_50", got_jzs[7].log_bf10.into()),
+        ],
+    );
 
     // 2. Robustness curve spans [0.1, 2.0], includes presets and custom r in ascending order.
     let curve = jzs_robustness_curve(2.0, 20.0, 19.0, 0.6).unwrap();

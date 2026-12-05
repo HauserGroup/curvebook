@@ -3066,9 +3066,14 @@ mod tests {
             n_slices: 1,
             pairs,
         })?;
-        // oracle: R 4.6.1 1 - ptukey(t * sqrt(2), nmeans = span, df = 12)^(1 / (span - 1)) (Duncan 1955)
-        assert!((fam_dunc[0].adjusted_p_or_q - 0.016_051).abs() < 1e-4, "span 4 Duncan vs R 4.5.2: got {}", fam_dunc[0].adjusted_p_or_q);
-        assert!((fam_dunc[1].adjusted_p_or_q - 0.034_091).abs() < 1e-4, "span 3 Duncan vs R 4.5.2: got {}", fam_dunc[1].adjusted_p_or_q);
+        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "unit_oracles_legacy_r452.json",
+            include_str!("../../tests/oracles/unit_oracles_legacy_r452.json"),
+        )?;
+        oracles.assert_case(
+            "posthoc_duncan_4mean_df12",
+            &[("span4_adjusted_p", fam_dunc[0].adjusted_p_or_q.into()), ("span3_adjusted_p", fam_dunc[1].adjusted_p_or_q.into())],
+        );
 
         // 2. End-to-end non-sphericity RM one-way ANOVA (Geisser-Greenhouse) with Duncan vs Fisher LSD vs SNK.
         let mut tbl = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 4, 6)?;

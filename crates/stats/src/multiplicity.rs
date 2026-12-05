@@ -1799,6 +1799,10 @@ mod holm_duncan_tests {
     /// `1 - (1 - ptukey(q, span, df, lower.tail = FALSE))^(1 / (span - 1))` with step-down monotonicity).
     #[test]
     fn d1_oracle_holm_bonferroni_and_duncan_match_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
+        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "unit_oracles_legacy_r452.json",
+            include_str!("../tests/oracles/unit_oracles_legacy_r452.json"),
+        )?;
         let groups = vec![
             GroupComparisonInput { index: 0, label: String::from("A"), n: 5.0, mean: 10.4, sd: 0.45 },
             GroupComparisonInput { index: 1, label: String::from("B"), n: 5.0, mean: 12.2, sd: 0.32 },
@@ -1810,48 +1814,28 @@ mod holm_duncan_tests {
 
         let holm_spec = MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, threshold: 0.05, ..MultiplicitySpec::default() };
         let holm = compare_groups_pairwise(&groups, mse, df, &holm_spec)?;
-        let exp_holm = [
-            1.993_563_243_895_59e-6,
-            1.724_754_649_722_71e-10,
-            1.633_662_364_985_96e-14,
-            1.993_563_243_895_59e-6,
-            9.308_797_610_613_57e-13,
-            1.231_570_961_043_71e-10,
-        ];
-        for (idx, (det, &exp)) in holm.iter().zip(&exp_holm).enumerate() {
-            assert!(
-                (det.adjusted_p_or_q - exp).abs() <= exp.abs() * 1e-7 + 1e-15,
-                "Holm pair {idx}: expected {exp:.12e}, got {:.12e}",
-                det.adjusted_p_or_q
-            );
+        for det in &holm {
             assert!(det.ci.is_none());
         }
 
         let dunc_spec = MultiplicitySpec { method: MultiplicityMethod::Duncan, threshold: 0.05, ..MultiplicitySpec::default() };
         let dunc = compare_groups_pairwise(&groups, mse, df, &dunc_spec)?;
-        let exp_dunc = [
-            1.727_031_745_391e-6,  // A-B (span 2)
-            8.226_852_532_883e-11, // A-C (span 3)
-            1.032_507_412_901e-14, // A-D (span 4)
-            9.967_831_628_988e-7,  // B-C (span 2)
-            3.467_226_505_905e-13, // B-D (span 3)
-            2.989_153_369_271e-11, // C-D (span 2)
-        ];
         let snk_spec = MultiplicitySpec { method: MultiplicityMethod::NewmanKeuls, threshold: 0.05, ..MultiplicitySpec::default() };
         let snk = compare_groups_pairwise(&groups, mse, df, &snk_spec)?;
         let tuk_spec = MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, threshold: 0.05, ..MultiplicitySpec::default() };
         let tuk = compare_groups_pairwise(&groups, mse, df, &tuk_spec)?;
         for (idx, ((d, s), t)) in dunc.iter().zip(&snk).zip(&tuk).enumerate() {
-            let exp = exp_dunc[idx];
-            assert!(
-                (d.adjusted_p_or_q - exp).abs() <= exp.abs() * 1e-4 + 1e-11,
-                "Duncan pair {idx}: expected {exp:.12e}, got {:.12e}",
-                d.adjusted_p_or_q
-            );
             assert!(d.adjusted_p_or_q <= s.adjusted_p_or_q + 1e-15, "Duncan <= SNK violated at {idx}");
             assert!(s.adjusted_p_or_q <= t.adjusted_p_or_q + 1e-15, "SNK <= Tukey violated at {idx}");
             assert!(d.ci.is_none());
         }
+        oracles.assert_case(
+            "multiplicity_holm_duncan_wide_sep",
+            &[
+                ("holm_p", holm.iter().map(|d| d.adjusted_p_or_q).collect::<Vec<_>>().into()),
+                ("duncan_p", dunc.iter().map(|d| d.adjusted_p_or_q).collect::<Vec<_>>().into()),
+            ],
+        );
 
         // Moderate-separation unbalanced dataset (p in [1e-4, 0.2]): verifies exact Studentized-range
         // protection-level inversion against R 4.5.2 to 6+ significant digits.
@@ -1862,37 +1846,14 @@ mod holm_duncan_tests {
             GroupComparisonInput { index: 3, label: String::from("D"), n: 4.0, mean: 12.1, sd: 0.6 },
         ];
         let mod_holm = compare_groups_pairwise(&mod_groups, 0.36, 16.0, &holm_spec)?;
-        let exp_mod_holm = [
-            1.790_782_948_579_836e-1,
-            7.026_474_368_244_311e-3,
-            5.077_734_600_436_457e-4,
-            1.280_595_568_850_623e-1,
-            7.342_298_492_359e-3,
-            1.790_782_948_579_836e-1,
-        ];
-        for (idx, (det, &exp)) in mod_holm.iter().zip(&exp_mod_holm).enumerate() {
-            assert!(
-                (det.adjusted_p_or_q - exp).abs() <= exp.abs() * 1e-9 + 1e-15,
-                "Moderate Holm pair {idx}: expected {exp:.12e}, got {:.12e}",
-                det.adjusted_p_or_q
-            );
-        }
         let mod_dunc = compare_groups_pairwise(&mod_groups, 0.36, 16.0, &dunc_spec)?;
-        let exp_mod_dunc = [
-            1.334_103_457_552_309e-1,
-            1.898_139_963_199_097e-3,
-            1.480_130_456_178_452e-4,
-            4.268_651_896_189_612e-2,
-            2.467_285_078_554_426e-3,
-            8.953_914_742_914_382e-2,
-        ];
-        for (idx, (det, &exp)) in mod_dunc.iter().zip(&exp_mod_dunc).enumerate() {
-            assert!(
-                (det.adjusted_p_or_q - exp).abs() <= exp.abs() * 1e-6 + 1e-12,
-                "Moderate Duncan pair {idx}: expected {exp:.12e}, got {:.12e}",
-                det.adjusted_p_or_q
-            );
-        }
+        oracles.assert_case(
+            "multiplicity_holm_duncan_moderate_sep",
+            &[
+                ("holm_p", mod_holm.iter().map(|d| d.adjusted_p_or_q).collect::<Vec<_>>().into()),
+                ("duncan_p", mod_dunc.iter().map(|d| d.adjusted_p_or_q).collect::<Vec<_>>().into()),
+            ],
+        );
         Ok(())
     }
 }
