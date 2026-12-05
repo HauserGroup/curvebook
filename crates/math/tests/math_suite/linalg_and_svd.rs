@@ -42,6 +42,148 @@ fn assert_svd_invariants(a: &DenseMatrix, expected_rank: usize, label: &str) {
             );
         }
     }
+
+    // Moore-Penrose pseudoinverse axioms:
+    //   1) A A+ A = A
+    //   2) A+ A A+ = A+
+    //   3) (A A+)^T = A A+
+    //   4) (A+ A)^T = A+ A
+    let a_pinv = s.pseudoinverse(None).unwrap();
+    let a_apinv = a.matmul(&a_pinv).unwrap();
+    let apinv_a = a_pinv.matmul(a).unwrap();
+    let a_apinv_a = a_apinv.matmul(a).unwrap();
+    let apinv_a_apinv = apinv_a.matmul(&a_pinv).unwrap();
+    let pinv_scale = a_pinv.frobenius_norm().max(1.0);
+    let left_proj_scale = a_apinv.frobenius_norm().max(1.0);
+    let right_proj_scale = apinv_a.frobenius_norm().max(1.0);
+
+    for r in 0..a.nrows() {
+        for c in 0..a.ncols() {
+            assert!((a_apinv_a.get(r, c).unwrap() - a.get(r, c).unwrap()).abs() < 1e-10 * scale, "{label}: MP1 A A+ A [{r},{c}] mismatch");
+        }
+    }
+    for r in 0..a_pinv.nrows() {
+        for c in 0..a_pinv.ncols() {
+            assert!(
+                (apinv_a_apinv.get(r, c).unwrap() - a_pinv.get(r, c).unwrap()).abs() < 1e-10 * pinv_scale,
+                "{label}: MP2 A+ A A+ [{r},{c}] mismatch"
+            );
+        }
+    }
+    for r in 0..a_apinv.nrows() {
+        for c in 0..a_apinv.ncols() {
+            assert!(
+                (a_apinv.get(r, c).unwrap() - a_apinv.get(c, r).unwrap()).abs() < 1e-10 * left_proj_scale,
+                "{label}: MP3 (A A+)^T == A A+ [{r},{c}] mismatch"
+            );
+        }
+    }
+    for r in 0..apinv_a.nrows() {
+        for c in 0..apinv_a.ncols() {
+            assert!(
+                (apinv_a.get(r, c).unwrap() - apinv_a.get(c, r).unwrap()).abs() < 1e-10 * right_proj_scale,
+                "{label}: MP4 (A+ A)^T == A+ A [{r},{c}] mismatch"
+            );
+        }
+    }
+}
+
+fn assert_qr_invariants(a: &DenseMatrix, expected_rank: usize, label: &str) {
+    let qr = qr_col_pivoted(a).unwrap_or_else(|e| panic!("{label}: qr_col_pivoted failed: {e}"));
+    let r_mat = qr.r().unwrap();
+    let thin_q = qr.thin_q().unwrap();
+    let full_q = qr.full_q().unwrap();
+    let perm = qr.permutation();
+
+    // 1. Orthogonality: thin_Q^T thin_Q = I_k and full_Q^T full_Q = I_m.
+    for (tag, q) in [("thin_Q", &thin_q), ("full_Q", &full_q)] {
+        let qtq = q.transpose().matmul(q).unwrap();
+        for i in 0..qtq.nrows() {
+            for j in 0..qtq.ncols() {
+                let exp = if i == j { 1.0 } else { 0.0 };
+                assert!((qtq.get(i, j).unwrap() - exp).abs() < 1e-12, "{label}: {tag}^T {tag} [{i},{j}] = {}", qtq.get(i, j).unwrap());
+            }
+        }
+    }
+
+    // 2. Upper-triangularity of R and pivoted reconstruction Q R = A P.
+    for r in 0..r_mat.nrows() {
+        for c in 0..r.min(r_mat.ncols()) {
+            assert!(r_mat.get(r, c).unwrap().abs() < 1e-12, "{label}: R[{r},{c}] not zero below diagonal");
+        }
+    }
+    let recon = thin_q.matmul(&r_mat).unwrap();
+    let scale = a.frobenius_norm().max(1.0);
+    for r in 0..a.nrows() {
+        for (c, &orig_c) in perm.iter().enumerate() {
+            assert!(
+                (recon.get(r, c).unwrap() - a.get(r, orig_c).unwrap()).abs() < 1e-12 * scale,
+                "{label}: (Q R)[{r},{c}]={} vs (A P)[{r},{c}]={}",
+                recon.get(r, c).unwrap(),
+                a.get(r, orig_c).unwrap()
+            );
+        }
+    }
+
+    // 3. Expected rank and aliased-column count.
+    assert_eq!(qr.aliased_columns().len(), a.ncols().saturating_sub(expected_rank), "{label}: unexpected aliased column count");
+}
+
+#[test]
+fn qr_col_pivoted_orthogonality_reconstruction_and_rank_deficiency_invariance() {
+    // Full-rank tall (6x3), wide rank-3 (3x5), and rank-deficient 6x6 effect-coded [A, A].
+    let tall = DenseMatrix::from_row_major(
+        6,
+        3,
+        vec![
+            1.0, 2.0, -1.0, //
+            2.0, -1.0, 3.0, //
+            -1.5, 0.5, 2.0, //
+            3.0, 1.0, 0.5, //
+            0.5, -2.5, 1.5, //
+            -2.0, 3.0, -0.5,
+        ],
+    )
+    .unwrap();
+    let wide = DenseMatrix::from_row_major(
+        3,
+        5,
+        vec![
+            1.0, 0.0, 2.0, 1.0, -1.0, //
+            0.0, 1.0, 1.0, 2.0, 3.0, //
+            1.0, 1.0, 3.0, 0.0, 2.0,
+        ],
+    )
+    .unwrap();
+    let a_rows = [[1.0_f64, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, -1.0, -1.0], [1.0, -1.0, -1.0]];
+    let rank_def = DenseMatrix::from_row_major(6, 6, a_rows.iter().flat_map(|r| r.iter().chain(r.iter()).copied()).collect()).unwrap();
+
+    for (name, mat, rank) in [("tall_6x3", &tall, 3_usize), ("wide_3x5", &wide, 3_usize), ("rank_def_6x6", &rank_def, 3_usize)] {
+        assert_qr_invariants(mat, rank, name);
+
+        // Scaling invariance of orthogonality, reconstruction, and detected rank.
+        for scale in [1e-6_f64, -3.5, 1e6] {
+            let scaled = DenseMatrix::from_row_major(mat.nrows(), mat.ncols(), mat.as_slice().iter().map(|&v| v * scale).collect()).unwrap();
+            assert_qr_invariants(&scaled, rank, &format!("{name}_scale_{scale:e}"));
+        }
+
+        // Column-permutation invariance of detected rank.
+        let mut perm_cols: Vec<usize> = (0..mat.ncols()).rev().collect();
+        let mut permuted = DenseMatrix::zeros(mat.nrows(), mat.ncols()).unwrap();
+        for r in 0..mat.nrows() {
+            for (c_out, &c_in) in perm_cols.iter().enumerate() {
+                permuted.set(r, c_out, mat.get(r, c_in).unwrap()).unwrap();
+            }
+        }
+        assert_qr_invariants(&permuted, rank, &format!("{name}_col_reversed"));
+        perm_cols.rotate_left(1);
+        for r in 0..mat.nrows() {
+            for (c_out, &c_in) in perm_cols.iter().enumerate() {
+                permuted.set(r, c_out, mat.get(r, c_in).unwrap()).unwrap();
+            }
+        }
+        assert_qr_invariants(&permuted, rank, &format!("{name}_col_rotated"));
+    }
 }
 
 fn assert_aliased_zeroed(sol_coeffs: &[f64], cov: &DenseMatrix, aliased: &[usize], p: usize) {

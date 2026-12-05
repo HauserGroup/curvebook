@@ -480,4 +480,49 @@ mod tests {
         assert!((covariance(&x, &y).unwrap() - (10.0 / 3.0)).abs() < 1e-14);
         assert!((pearson_r(&x, &y).unwrap() - 1.0).abs() < 1e-15);
     }
+
+    #[test]
+    fn neumaier_scaling_cancellation_and_summary_moments_invariance() {
+        let xs = [1.25, -3.5, 0.0625, 12.75, -7.125, 4.5, -0.875, 2.0];
+        let base_sum = sum(&xs);
+
+        // Scaling homogeneity: sum(c * x) == c * sum(x) across wide positive/negative scales.
+        for &c in &[-1e6_f64, -3.5, -0.125, 0.25, 3.25, 1e6] {
+            let scaled: Vec<f64> = xs.iter().map(|&v| c * v).collect();
+            let lhs = sum(&scaled);
+            let rhs = c * base_sum;
+            let tol = 1e-13 * rhs.abs().max(1.0);
+            assert!((lhs - rhs).abs() <= tol, "scale={c}: sum(c*x)={lhs:.17e} vs c*sum(x)={rhs:.17e}");
+        }
+
+        // Catastrophic cancellation stability: bracketing small terms with +-big preserves exact sum.
+        for &big in &[1e16_f64, 1e100] {
+            let mut bracketed = Vec::with_capacity(xs.len() + 2);
+            bracketed.push(big);
+            bracketed.extend_from_slice(&xs);
+            bracketed.push(-big);
+            assert!((sum(&bracketed) - base_sum).abs() <= 1e-14, "big={big:e}: sum={:.17e} vs {base_sum:.17e}", sum(&bracketed));
+        }
+
+        // SummaryMoments::sem and SummaryMoments::population_sd scaling equivariance & shift invariance.
+        let m0 = SummaryMoments::from_slice(&xs).unwrap();
+        let base_sem = m0.sem().unwrap();
+        let base_pop_sd = m0.population_sd();
+
+        for &shift in &[-1e6_f64, -12.5, 42.0, 1e6] {
+            let shifted: Vec<f64> = xs.iter().map(|&v| v + shift).collect();
+            let ms = SummaryMoments::from_slice(&shifted).unwrap();
+            assert!((ms.sem().unwrap() - base_sem).abs() <= 1e-11 * base_sem, "shift={shift}: sem mismatch");
+            assert!((ms.population_sd() - base_pop_sd).abs() <= 1e-11 * base_pop_sd, "shift={shift}: population_sd mismatch");
+        }
+
+        for &c in &[-1e6_f64, -2.5, 1e-160, 0.5, 7.5, 1e160] {
+            let scaled: Vec<f64> = xs.iter().map(|&v| c * v).collect();
+            let mc = SummaryMoments::from_slice(&scaled).unwrap();
+            let exp_sem = c.abs() * base_sem;
+            let exp_pop_sd = c.abs() * base_pop_sd;
+            assert!((mc.sem().unwrap() - exp_sem).abs() <= 1e-12 * exp_sem, "scale={c:e}: sem mismatch");
+            assert!((mc.population_sd() - exp_pop_sd).abs() <= 1e-12 * exp_pop_sd, "scale={c:e}: population_sd mismatch");
+        }
+    }
 }

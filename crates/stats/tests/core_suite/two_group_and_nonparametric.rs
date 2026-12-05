@@ -1632,58 +1632,11 @@ fn brunner_munzel_exact_permutation_null_fpr_bounded_by_alpha() {
 #[test]
 fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
     use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
-    use curvebook_math::dist::nct_cdf;
-    use curvebook_math::roots::{RootOptions, brent_root};
     use curvebook_stats::two_group::{
         PairedTResult, TostDecision, one_sample_t_test_from_summary, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result,
         unpaired_t_test_from_summary,
     };
-
-    // Under the normal model, the standardized TOST pivot T = estimate / se follows the exact
-    // noncentral-t distribution t(df, ncp = delta * ncp_scale). At the null equivalence boundaries
-    // delta = delta_L and delta = delta_U, the exact Type I error rate is
-    //   P_{delta}(t_crit_L < T < t_crit_U) = F_{t(df, delta * ncp_scale)}(t_crit_U) - F_{t(df, delta * ncp_scale)}(t_crit_L)
-    // whenever t_crit_L < t_crit_U (and 0 otherwise). Verify this stays <= alpha exactly (no Monte Carlo).
-    let check_boundary_fpr = |label: &str,
-                              df: f64,
-                              ncp_scale: f64,
-                              eq: EquivalenceSpec,
-                              alpha: f64,
-                              expect_nonempty: bool,
-                              eval: &dyn Fn(f64) -> curvebook_stats::two_group::TostResult| {
-        let opts = RootOptions::default();
-        let lo_bound = (eq.lower * ncp_scale).min(eq.upper * ncp_scale) - 40.0;
-        let hi_bound = (eq.lower * ncp_scale).max(eq.upper * ncp_scale) + 40.0;
-        let t_crit_l = brent_root(|t| eval(t).p_lower - alpha, lo_bound, hi_bound, opts).unwrap();
-        let t_crit_u = brent_root(|t| eval(t).p_upper - alpha, lo_bound, hi_bound, opts).unwrap();
-
-        let (fpr_at_lower, fpr_at_upper) = if t_crit_l < t_crit_u {
-            // Confirm the actual TOST decision boundary matches (t_crit_l, t_crit_u).
-            let eps = 1e-4_f64.min(0.25 * (t_crit_u - t_crit_l));
-            assert_eq!(eval(t_crit_l + eps).decision, TostDecision::Equivalent, "{label}: inside lower edge must declare Equivalent");
-            assert_ne!(eval(t_crit_l - eps).decision, TostDecision::Equivalent, "{label}: outside lower edge must not declare Equivalent");
-            assert_eq!(eval(t_crit_u - eps).decision, TostDecision::Equivalent, "{label}: inside upper edge must declare Equivalent");
-            assert_ne!(eval(t_crit_u + eps).decision, TostDecision::Equivalent, "{label}: outside upper edge must not declare Equivalent");
-
-            let ncp_l = eq.lower * ncp_scale;
-            let ncp_u = eq.upper * ncp_scale;
-            let fpr_l = nct_cdf(t_crit_u, df, ncp_l).unwrap() - nct_cdf(t_crit_l, df, ncp_l).unwrap();
-            let fpr_u = nct_cdf(t_crit_u, df, ncp_u).unwrap() - nct_cdf(t_crit_l, df, ncp_u).unwrap();
-            (fpr_l, fpr_u)
-        } else {
-            // Empty rejection region: verify midpoint is not Equivalent.
-            let mid = 0.5 * (t_crit_l + t_crit_u);
-            assert_ne!(eval(mid).decision, TostDecision::Equivalent, "{label}: empty rejection region must not declare Equivalent");
-            (0.0, 0.0)
-        };
-
-        assert!(fpr_at_lower >= 0.0 && fpr_at_lower <= alpha + 1e-12, "{label}: exact FPR at delta_L = {fpr_at_lower} > alpha={alpha}");
-        assert!(fpr_at_upper >= 0.0 && fpr_at_upper <= alpha + 1e-12, "{label}: exact FPR at delta_U = {fpr_at_upper} > alpha={alpha}");
-        if expect_nonempty {
-            assert!(fpr_at_lower > 0.0 && fpr_at_lower < alpha, "{label}: expected 0 < FPR(delta_L) < alpha, got {fpr_at_lower}");
-            assert!(fpr_at_upper > 0.0 && fpr_at_upper < alpha, "{label}: expected 0 < FPR(delta_U) < alpha, got {fpr_at_upper}");
-        }
-    };
+    use curvebook_testkit::assert_noncentral_t_equivalence_boundary_fpr;
 
     let configs: &[(&str, f64, f64, f64)] = &[
         ("sym_0.5_a0.05", -0.5, 0.5, 95.0),
@@ -1703,10 +1656,20 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
             let df = (na + nb - 2) as f64;
             let ncp_scale = ((na * nb) as f64 / (na + nb) as f64).sqrt();
             let se = 1.0 / ncp_scale;
-            check_boundary_fpr(&format!("student_{na}_{nb}_{tag}"), df, ncp_scale, eq, alpha, expect_nonempty, &|t| {
-                let summary = unpaired_t_test_from_summary((t * se, 1.0, na as f64), (0.0, 1.0, nb as f64), true, c).unwrap();
-                tost_from_unpaired_result(&summary, false, eq, c).unwrap()
-            });
+            assert_noncentral_t_equivalence_boundary_fpr(
+                df,
+                ncp_scale,
+                eq.lower,
+                eq.upper,
+                alpha,
+                expect_nonempty,
+                |t| {
+                    let summary = unpaired_t_test_from_summary((t * se, 1.0, na as f64), (0.0, 1.0, nb as f64), true, c).unwrap();
+                    let res = tost_from_unpaired_result(&summary, false, eq, c).unwrap();
+                    (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
+                },
+                &format!("student_{na}_{nb}_{tag}"),
+            );
         }
 
         // 2. Paired TOST (n = 40 -> non-empty rejection region across all tested alphas).
@@ -1715,29 +1678,39 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
             let df = (n - 1) as f64;
             let ncp_scale = (n as f64).sqrt();
             let se = 1.0 / ncp_scale;
-            check_boundary_fpr(&format!("paired_{n}_{tag}"), df, ncp_scale, eq, alpha, true, &|t| {
-                let dummy = PairedTResult {
-                    method_label: "Paired t test",
-                    n_pairs: n,
-                    mean_of_differences: t * se,
-                    sd_of_differences: 1.0,
-                    sem_of_differences: se,
-                    ci: (0.0, 0.0),
-                    t_statistic: t,
-                    df,
-                    p_value: 0.5,
-                    two_tailed: true,
-                    alternative: curvebook_doc::analysis::AlternativeHypothesis::TwoSided,
-                    pairing_r: None,
-                    pairing_p: None,
-                    cohens_dz: t * se,
-                    hedges_gz: None,
-                    hedges_gz_ci: None,
-                    geometric_mean_ratio: None,
-                    geometric_mean_ratio_ci: None,
-                };
-                tost_from_paired_result(&dummy, eq, c).unwrap()
-            });
+            assert_noncentral_t_equivalence_boundary_fpr(
+                df,
+                ncp_scale,
+                eq.lower,
+                eq.upper,
+                alpha,
+                true,
+                |t| {
+                    let dummy = PairedTResult {
+                        method_label: "Paired t test",
+                        n_pairs: n,
+                        mean_of_differences: t * se,
+                        sd_of_differences: 1.0,
+                        sem_of_differences: se,
+                        ci: (0.0, 0.0),
+                        t_statistic: t,
+                        df,
+                        p_value: 0.5,
+                        two_tailed: true,
+                        alternative: curvebook_doc::analysis::AlternativeHypothesis::TwoSided,
+                        pairing_r: None,
+                        pairing_p: None,
+                        cohens_dz: t * se,
+                        hedges_gz: None,
+                        hedges_gz_ci: None,
+                        geometric_mean_ratio: None,
+                        geometric_mean_ratio_ci: None,
+                    };
+                    let res = tost_from_paired_result(&dummy, eq, c).unwrap();
+                    (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
+                },
+                &format!("paired_{n}_{tag}"),
+            );
         }
 
         // 3. One-sample TOST (n = 40 -> non-empty rejection region across all tested alphas).
@@ -1746,10 +1719,20 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
             let df = (n - 1) as f64;
             let ncp_scale = (n as f64).sqrt();
             let se = 1.0 / ncp_scale;
-            check_boundary_fpr(&format!("one_sample_{n}_{tag}"), df, ncp_scale, eq, alpha, true, &|t| {
-                let summary = one_sample_t_test_from_summary(t * se, 1.0, n as f64, 0.0, true, c).unwrap();
-                tost_from_one_sample_result(&summary, eq, c).unwrap()
-            });
+            assert_noncentral_t_equivalence_boundary_fpr(
+                df,
+                ncp_scale,
+                eq.lower,
+                eq.upper,
+                alpha,
+                true,
+                |t| {
+                    let summary = one_sample_t_test_from_summary(t * se, 1.0, n as f64, 0.0, true, c).unwrap();
+                    let res = tost_from_one_sample_result(&summary, eq, c).unwrap();
+                    (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
+                },
+                &format!("one_sample_{n}_{tag}"),
+            );
         }
     }
 }
@@ -1761,16 +1744,9 @@ fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
     use curvebook_stats::two_group::{
         TostDecision, paired_t_test, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch, unpaired_t_test, welch_t_test,
     };
+    use curvebook_testkit::{assert_ci_pvalue_duality, assert_equivalence_ci_pvalue_duality};
 
     let conf_levels = [conf(90.0), conf(95.0), conf(99.0)];
-
-    // Helper: assert exact two-sided p < alpha <=> 0 outside (ci.0, ci.1) away from exact floating boundary.
-    let assert_t_duality = |label: &str, p: f64, ci: (f64, f64), alpha: f64| {
-        assert!((p - alpha).abs() > 1e-10, "{label}: test case sits on exact boundary p={p} == alpha={alpha}");
-        let excludes_zero = ci.0 > 0.0 || ci.1 < 0.0;
-        let rejects = p < alpha;
-        assert_eq!(rejects, excludes_zero, "{label}: p={p:.12} vs alpha={alpha} disagreed with CI {ci:?}");
-    };
 
     // 1. Unpaired Student t and Welch t across shifts spanning non-significant and significant regimes (both signs).
     let base_a = [10.0, 11.2, 9.8, 10.5, 11.0, 9.5, 10.3, 10.7];
@@ -1780,10 +1756,10 @@ fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
         for &c in &conf_levels {
             let alpha = c.alpha();
             let st = unpaired_t_test(&shifted_a, &base_b, true, c).unwrap();
-            assert_t_duality(&format!("student shift={shift} conf={}", c.percent()), st.p_value, st.ci, alpha);
+            assert_ci_pvalue_duality(st.p_value, st.ci, 0.0, alpha, &format!("student shift={shift} conf={}", c.percent()));
 
             let wt = welch_t_test(&shifted_a, &base_b, true, c).unwrap();
-            assert_t_duality(&format!("welch shift={shift} conf={}", c.percent()), wt.p_value, wt.ci, alpha);
+            assert_ci_pvalue_duality(wt.p_value, wt.ci, 0.0, alpha, &format!("welch shift={shift} conf={}", c.percent()));
         }
     }
 
@@ -1796,25 +1772,17 @@ fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
         for &c in &conf_levels {
             let alpha = c.alpha();
             let pt = paired_t_test(&paired_base, &b, true, c).unwrap();
-            assert_t_duality(&format!("paired shift={shift} conf={}", c.percent()), pt.p_value, pt.ci, alpha);
+            assert_ci_pvalue_duality(pt.p_value, pt.ci, 0.0, alpha, &format!("paired shift={shift} conf={}", c.percent()));
 
             let os = one_sample_t_test(&diffs, 0.0, true, c).unwrap();
-            assert_t_duality(&format!("one_sample shift={shift} conf={}", c.percent()), os.p_value, os.ci, alpha);
+            assert_ci_pvalue_duality(os.p_value, os.ci, 0.0, alpha, &format!("one_sample shift={shift} conf={}", c.percent()));
         }
     }
 
     // 3. TOST with its (1 - 2*alpha) interval: p_tost < alpha <=> ci_tost strictly inside raw_bounds.
     //    Holds for both Raw and Standardized bounds across Student, Welch, Paired, and One-sample TOST.
-    let assert_tost_duality = |label: &str, res: &curvebook_stats::two_group::TostResult| {
-        assert!((res.p_tost - res.alpha).abs() > 1e-10, "{label}: sits on exact boundary p_tost={} == alpha={}", res.p_tost, res.alpha);
-        let ci_inside = res.ci_tost.0 > res.raw_bounds.0 && res.ci_tost.1 < res.raw_bounds.1;
-        let equivalent = res.p_tost < res.alpha;
-        assert_eq!(equivalent, res.decision == TostDecision::Equivalent, "{label}: decision disagrees with p_tost < alpha");
-        assert_eq!(
-            equivalent, ci_inside,
-            "{label}: p_tost={:.12} vs alpha={} disagreed with (1-2a) CI {:?} inside bounds {:?}",
-            res.p_tost, res.alpha, res.ci_tost, res.raw_bounds
-        );
+    let check_tost = |label: &str, res: &curvebook_stats::two_group::TostResult| {
+        assert_equivalence_ci_pvalue_duality(res.p_tost, res.ci_tost, res.raw_bounds, res.alpha, res.decision == TostDecision::Equivalent, label);
     };
 
     for &unit in &[EquivalenceBoundsUnit::Raw, EquivalenceBoundsUnit::Standardized] {
@@ -1824,22 +1792,16 @@ fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
             let paired_b: Vec<f64> = paired_base.iter().zip(paired_noise.iter()).map(|(&x, &e)| x + shift + e).collect();
             let diffs: Vec<f64> = paired_base.iter().zip(paired_b.iter()).map(|(&x, &y)| x - y).collect();
             for &c in &conf_levels {
-                assert_tost_duality(
+                check_tost(
                     &format!("tost_student {unit:?} shift={shift} conf={}", c.percent()),
                     &tost_unpaired_student(&shifted_a, &base_b, eq, c).unwrap(),
                 );
-                assert_tost_duality(
-                    &format!("tost_welch {unit:?} shift={shift} conf={}", c.percent()),
-                    &tost_welch(&shifted_a, &base_b, eq, c).unwrap(),
-                );
-                assert_tost_duality(
+                check_tost(&format!("tost_welch {unit:?} shift={shift} conf={}", c.percent()), &tost_welch(&shifted_a, &base_b, eq, c).unwrap());
+                check_tost(
                     &format!("tost_paired {unit:?} shift={shift} conf={}", c.percent()),
                     &tost_paired(&paired_base, &paired_b, eq, c).unwrap(),
                 );
-                assert_tost_duality(
-                    &format!("tost_one_sample {unit:?} shift={shift} conf={}", c.percent()),
-                    &tost_one_sample(&diffs, 0.0, eq, c).unwrap(),
-                );
+                check_tost(&format!("tost_one_sample {unit:?} shift={shift} conf={}", c.percent()), &tost_one_sample(&diffs, 0.0, eq, c).unwrap());
             }
         }
     }
