@@ -1,6 +1,6 @@
 # Development
 
-> **Last updated:** 2026-12-04 · **Change:** pinned R 4.6.1 via rig (`rproj.toml`), aligned R oracle scripts to R 4.6.1, switched GLM DFBETAs to the Pearson one-step form, and required committed scripts for outside-software oracle values (Python via uv).
+> **Last updated:** 2026-12-05 · **Change:** added `scripts/setup-dev.sh`, `cargo xtask-full`, optional `.githooks/pre-push.sample`, and local fast-build / worktree hygiene guidance.
 
 ## Prerequisites
 
@@ -52,7 +52,7 @@ cache behavior, per-test timeouts, and scoped `cargo xtask ci <stage>` commands.
 | Verify numerical `D1` literature citations | `cargo xtask citations` |
 | Verify tool cursor catalog sync (`cursors.toml`) | `cargo test -p curvebook-tools` |
 | Enforce OKLab/OKLCH design-token literal ratchet | `cargo xtask design-tokens` |
-| Build or verify the offline reference manual (`--check`, `--build-manual`) | `cargo run -p xtask --features docs-site -- docs-site [--check]` |
+| Build or verify the offline reference manual (`--check`, `--build-manual`) | `cargo xtask-full docs-site [--check]` |
 | Check translation coverage | `cargo xtask i18n-report` |
 | Sync desktop UI commands to MCP catalog | `cargo xtask ui-commands` |
 | Verify offline corpus & NIST StRD suites (`--fetch` to download) | `cargo xtask corpus` |
@@ -60,6 +60,15 @@ cache behavior, per-test timeouts, and scoped `cargo xtask ci <stage>` commands.
 | Write a local source-coverage report (lcov + HTML) | `cargo xtask coverage [-p <crate>]` |
 | Build macOS `dist/CurveBook.app` bundle | `cargo xtask bundle` |
 | List every `xtask` subcommand (secrets, licences, telemetry, generated docs, …) | `cargo xtask --help` (see also [AGENTS.md](../AGENTS.md) §3) |
+
+## Fast local builds, tooling & worktree hygiene
+
+- **One-command tool bootstrap:** Run `scripts/setup-dev.sh` on Linux `x86_64` to install the exact CI-pinned prebuilt `cargo-nextest`, `actionlint`, `cargo-deny`, and `cargo-about` binaries (SHA-256 verified into `${CARGO_HOME:-$HOME/.cargo}/bin`) and configure `git config core.hooksPath .githooks`. Pass `--check` to audit without modifying anything.
+- **Fast Linux linker (`lld` / `mold`):** Set `RUSTFLAGS="-C linker=clang -C link-arg=-fuse-ld=lld"` (or `mold`) in your shell profile or `~/.cargo/config.toml` to cut link times across the 20-crate workspace and integration test binaries.
+- **Shared compilation cache (`sccache`):** Install `sccache` and set `RUSTC_WRAPPER=sccache` in your shell profile so multiple git worktrees share compiled dependency crates instead of rebuilding from scratch.
+- **Worktree target hygiene:** For one-shot verification runs in temporary worktrees (`.cb-worktrees/<task>`), set `CARGO_INCREMENTAL=0` to keep `target/` smaller and delete `target/` before removing the worktree.
+- **Full `xtask` alias:** Use `cargo xtask-full <subcommand>` (defined in [`.cargo/config.toml`](../.cargo/config.toml)) instead of typing `cargo run -p xtask --features docs-site --`.
+- **Optional pre-push hook:** Copy [`.githooks/pre-push.sample`](../.githooks/pre-push.sample) to `.githooks/pre-push` (`chmod +x`) to run `cargo fmt --all -- --check` and `cargo xtask ci quick --direct` before every push (bypass once with `CURVEBOOK_SKIP_PRE_PUSH=1 git push`).
 
 ## Subsystem implementation guides
 
