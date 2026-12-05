@@ -388,7 +388,10 @@ pub(super) fn render_middle_open_example(ui: &mut egui::Ui, cx: &mut WelcomeMidd
         let wid = format!("welcome.example.{}", ex.slug);
         if render_pill_button(ui, content_w, tokens, cx.meta, LabelSpec::radio(&wid, ex.title, idx == sel_idx, enabled, z_layer)) && enabled {
             cx.state.schema.selected_example_index = idx;
-            cx.state.schema.archetype = WelcomeArchetypeChoice::Xy;
+            cx.state.schema.archetype = match ex.id {
+                curvebook_engine::ExampleProjectId::DoseResponse4pl => WelcomeArchetypeChoice::Xy,
+                curvebook_engine::ExampleProjectId::KaplanMeierSurvival => WelcomeArchetypeChoice::Survival,
+            };
         }
         ui.add_space(tokens.metrics.space_xxs);
     }
@@ -1047,7 +1050,13 @@ pub(super) fn render_right_pane(
                     "Data only"
                 }
             }
-            WelcomeLeftMode::OpenExample => "Data -> 4PL Fit -> Styled Graph",
+            WelcomeLeftMode::OpenExample => {
+                let idx = state.schema.selected_example_index.min(curvebook_engine::EXAMPLE_PROJECTS.len().saturating_sub(1));
+                match curvebook_engine::EXAMPLE_PROJECTS.get(idx).map(|ex| ex.id) {
+                    Some(curvebook_engine::ExampleProjectId::KaplanMeierSurvival) => "Data -> Kaplan-Meier -> Styled Graph",
+                    _ => "Data -> 4PL Fit -> Styled Graph",
+                }
+            }
             WelcomeLeftMode::StarterTemplates => "Data -> Info -> Linked Graph",
             WelcomeLeftMode::NewTableArchetype(_) | WelcomeLeftMode::SampleData => match (state.schema.auto_info, state.schema.auto_graph) {
                 (true, true) => "Data + Info + Graph",
@@ -1103,7 +1112,13 @@ pub(super) fn render_right_pane(
 fn active_preview_archetype(app: &UiApp, state: &WelcomeHubEguiState) -> WelcomeArchetypeChoice {
     match state.left_mode {
         WelcomeLeftMode::NewTableArchetype(a) => a,
-        WelcomeLeftMode::OpenExample => WelcomeArchetypeChoice::Xy,
+        WelcomeLeftMode::OpenExample => {
+            let idx = state.schema.selected_example_index.min(curvebook_engine::EXAMPLE_PROJECTS.len().saturating_sub(1));
+            match curvebook_engine::EXAMPLE_PROJECTS.get(idx).map(|ex| ex.id) {
+                Some(curvebook_engine::ExampleProjectId::KaplanMeierSurvival) => WelcomeArchetypeChoice::Survival,
+                _ => WelcomeArchetypeChoice::Xy,
+            }
+        }
         WelcomeLeftMode::SampleData => {
             let idx = state.schema.selected_sample_index.min(SAMPLE_FIXTURES.len().saturating_sub(1));
             SAMPLE_FIXTURES.get(idx).map_or(state.schema.archetype, |fx| WelcomeArchetypeChoice::from_table_kind(fx.kind))

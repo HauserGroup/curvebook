@@ -1335,3 +1335,51 @@ fn open_example_4pl_from_welcome_and_file_menu_live_refits() -> TestRes {
     );
     Ok(())
 }
+
+#[test]
+fn open_example_kaplan_meier_from_welcome_shows_number_at_risk_and_live_recomputes() -> TestRes {
+    let mut driver = make_doc_driver(ProjectDocument::new("Empty").map_err(|e| e.to_string())?, 1280.0, 800.0);
+    driver.state_mut().app.egui_views.launcher_open = true;
+    driver.state_mut().views.launcher_open = true;
+    driver.run_settled();
+
+    // 1. Select Kaplan-Meier Survival in the Welcome Hub and open it.
+    driver.click_widget_id("welcome.mode.sample_data")?;
+    driver.click_widget_id("welcome.mode.open_example")?;
+    driver.click_widget_id("welcome.example.kaplan-meier-survival")?;
+    driver.click_widget_id("welcome.btn.open_example")?;
+    assert!(driver.state().last_intent_error.is_none(), "unexpected error: {:?}", driver.state().last_intent_error);
+    assert!(!driver.state().app.egui_views.launcher_open, "Welcome Hub must close after opening KM example");
+    assert!(!driver.state().app.session().is_dirty(), "freshly opened KM example must start clean");
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("graph-1"));
+    let graph = driver.state().app.document().graph_sheet(&SheetId::new("graph-1")).ok_or("missing KM graph-1")?;
+    assert!(graph.spec.survival_number_at_risk, "KM example graph must have number-at-risk enabled");
+    assert!(driver.frame_meta().find_by_widget_id("canvas.km_number_at_risk").is_some(), "KM example should render the number-at-risk strip");
+
+    let find_log_rank_p = |doc: &ProjectDocument| -> Result<f64, String> {
+        let rs = doc.result_sheets.first().ok_or("missing KM result sheet")?;
+        if !matches!(rs.status, curvebook_doc::ResultStatus::UpToDate) {
+            return Err(format!("expected UpToDate KM result, got {:?}", rs.status));
+        }
+        rs.scalars.iter().find(|s| s.key == "Log-rank P value").map(|s| s.value).ok_or_else(|| String::from("missing Log-rank P value scalar"))
+    };
+    let p_initial = find_log_rank_p(driver.state().app.document())?;
+
+    // 2. Navigate to data-1 and censor an early Control event -> verify live recomputation.
+    driver.click_widget_id("nav.sheet.data-1")?;
+    driver.state_mut().intents.push_engine(
+        "table.setCell",
+        serde_json::json!({
+            "sheet_id": "data-1",
+            "row": 0,
+            "col": 0,
+            "subcol": 0,
+            "value": 0,
+        }),
+    );
+    commit_shell_intents(&mut driver)?;
+    assert!(driver.state().app.session().is_dirty());
+    let p_edited = find_log_rank_p(driver.state().app.document())?;
+    assert!((p_edited - p_initial).abs() > 1e-4, "live edit should update log-rank P (initial={p_initial}, edited={p_edited})");
+    Ok(())
+}

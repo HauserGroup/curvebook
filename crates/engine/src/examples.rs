@@ -5,7 +5,7 @@
 //! as the active sheet on open so users can inspect the finished figure and edit source cells to
 //! watch the analysis and plot recalculate live.
 
-use curvebook_doc::{AnalysisKind, NonlinearFitSpec, SubcolumnMode, TableKind, XColumnMode};
+use curvebook_doc::{AnalysisKind, MultiplicitySpec, NonlinearFitSpec, SubcolumnMode, SurvivalAnalysisSpec, TableKind, XColumnMode};
 use serde_json::{Value, json};
 
 use crate::{EngineError, Session};
@@ -15,6 +15,8 @@ use crate::{EngineError, Session};
 pub enum ExampleProjectId {
     /// Two-compound 4PL dose-response inhibition assay with live curve fits and styled XY plot.
     DoseResponse4pl,
+    /// Two-cohort Kaplan-Meier survival study with log-rank comparison and number-at-risk table.
+    KaplanMeierSurvival,
 }
 
 impl ExampleProjectId {
@@ -23,6 +25,7 @@ impl ExampleProjectId {
     pub const fn slug(self) -> &'static str {
         match self {
             Self::DoseResponse4pl => "dose-response-4pl",
+            Self::KaplanMeierSurvival => "kaplan-meier-survival",
         }
     }
 
@@ -31,6 +34,7 @@ impl ExampleProjectId {
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug.trim() {
             "dose-response-4pl" => Some(Self::DoseResponse4pl),
+            "kaplan-meier-survival" => Some(Self::KaplanMeierSurvival),
             _ => None,
         }
     }
@@ -46,12 +50,20 @@ pub struct ExampleProjectSpec {
 }
 
 /// Ordered catalog of built-in complete example projects.
-pub const EXAMPLE_PROJECTS: &[ExampleProjectSpec] = &[ExampleProjectSpec {
-    id: ExampleProjectId::DoseResponse4pl,
-    slug: "dose-response-4pl",
-    title: "Dose-Response 4PL Inhibition",
-    summary: "Two-compound inhibition assay in triplicate with live 4PL nonlinear regression and styled curve plot.",
-}];
+pub const EXAMPLE_PROJECTS: &[ExampleProjectSpec] = &[
+    ExampleProjectSpec {
+        id: ExampleProjectId::DoseResponse4pl,
+        slug: "dose-response-4pl",
+        title: "Dose-Response 4PL Inhibition",
+        summary: "Two-compound inhibition assay in triplicate with live 4PL nonlinear regression and styled curve plot.",
+    },
+    ExampleProjectSpec {
+        id: ExampleProjectId::KaplanMeierSurvival,
+        slug: "kaplan-meier-survival",
+        title: "Kaplan-Meier Survival",
+        summary: "Two-cohort time-to-event study with Mantel-Cox log-rank test, Greenwood CI, and number-at-risk table.",
+    },
+];
 
 /// Build a fresh, untitled, clean [`Session`] for the requested built-in example project.
 ///
@@ -64,6 +76,7 @@ pub const EXAMPLE_PROJECTS: &[ExampleProjectSpec] = &[ExampleProjectSpec {
 pub fn build_example_session(id: ExampleProjectId) -> Result<Session, EngineError> {
     match id {
         ExampleProjectId::DoseResponse4pl => build_dose_response_4pl_example(),
+        ExampleProjectId::KaplanMeierSurvival => build_kaplan_meier_survival_example(),
     }
 }
 
@@ -197,6 +210,140 @@ fn build_dose_response_4pl_example() -> Result<Session, EngineError> {
     Ok(Session::from_document(doc))
 }
 
+fn build_kaplan_meier_survival_example() -> Result<Session, EngineError> {
+    let mut session = Session::new();
+
+    // 1. Create the Survival data table (2 cohorts, 24 subjects total; 1 = event, 0 = censored).
+    // (time_days, cohort_index, status_code)
+    let observations: [(f64, usize, i64); 24] = [
+        (6.0, 0, 1),
+        (9.0, 0, 1),
+        (12.0, 0, 1),
+        (15.0, 0, 0),
+        (17.0, 0, 1),
+        (18.0, 1, 1),
+        (20.0, 0, 1),
+        (22.0, 0, 1),
+        (24.0, 1, 0),
+        (26.0, 0, 1),
+        (28.0, 1, 1),
+        (30.0, 0, 0),
+        (33.0, 1, 0),
+        (34.0, 0, 1),
+        (38.0, 1, 1),
+        (39.0, 0, 1),
+        (42.0, 1, 0),
+        (45.0, 0, 1),
+        (48.0, 1, 1),
+        (52.0, 1, 0),
+        (56.0, 1, 0),
+        (60.0, 1, 1),
+        (65.0, 1, 0),
+        (70.0, 1, 0),
+    ];
+
+    session.execute(
+        "sheet.createData",
+        json!({
+            "sheet_id": "data-1",
+            "title": "Cohort Survival Follow-Up",
+            "kind": TableKind::Survival,
+            "cols": 2,
+            "rows": observations.len(),
+            "time_title": "Time (Days)",
+            "event_code": 1,
+            "censored_code": 0,
+            "auto_graph": false,
+            "auto_info": true,
+        }),
+    )?;
+
+    // 2. Populate follow-up times, cohort headers, and event/censoring indicators.
+    let times: Vec<f64> = observations.iter().map(|(t, _, _)| *t).collect();
+    session.execute("table.setXCells", json!({ "sheet_id": "data-1", "values": times }))?;
+    session.execute("table.setTitles", json!({ "sheet_id": "data-1", "titles": ["Control", "Treatment"] }))?;
+
+    let edits: Vec<Value> =
+        observations.iter().enumerate().map(|(row, (_, col, status))| json!({ "row": row, "col": col, "subcol": 0, "value": status })).collect();
+    session.execute("table.setCells", json!({ "sheet_id": "data-1", "edits": edits }))?;
+
+    // 3. Add an Info note pointing users to live survival recomputation.
+    session.execute(
+        "info.setNote",
+        json!({
+            "sheet_id": "data-1",
+            "text": "Synthetic two-cohort time-to-event study (1 = event, 0 = right-censored).\n\nTry editing an event code or follow-up time in the Cohort Survival Follow-Up table to watch the Kaplan-Meier step curves, log-rank P value, and number-at-risk table update live.",
+        }),
+    )?;
+
+    // 4. Run Kaplan-Meier survival analysis with Mantel-Cox log-rank test and Greenwood CI.
+    let survival_kind = AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: true,
+        gehan_breslow_wilcoxon: false,
+        trend_test: false,
+        multiplicity: MultiplicitySpec::default(),
+        asymmetrical_greenwood_ci: true,
+        mv_time_column: None,
+        mv_status_column: None,
+        mv_group_column: None,
+        event_code: None,
+        censored_code: None,
+        treat_other_as: Default::default(),
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
+    });
+    session.execute(
+        "analysis.run",
+        json!({
+            "source_sheet_id": "data-1",
+            "title": "Kaplan-Meier Survival Analysis",
+            "kind": survival_kind,
+        }),
+    )?;
+
+    // 5. Create and style the linked Survival graph with the number-at-risk table enabled.
+    session.execute(
+        "graph.create",
+        json!({
+            "sheet_id": "graph-1",
+            "data_sheet_id": "data-1",
+            "title": "Kaplan-Meier Survival",
+            "kind": "survival",
+            "initialized": true,
+        }),
+    )?;
+    session.execute(
+        "graph.setSpec",
+        json!({
+            "sheet_id": "graph-1",
+            "survival_number_at_risk": true,
+        }),
+    )?;
+    session.execute(
+        "graph.setAxes",
+        json!({
+            "sheet_id": "graph-1",
+            "frame_preset": "open_l",
+            "x_axis": {
+                "title": "Time (Days)",
+            },
+            "y_axis": {
+                "title": "Survival Probability",
+            },
+        }),
+    )?;
+
+    // 6. Focus the finished graph on open and wrap in a clean, untitled Session.
+    session.execute("sheet.select", json!({ "sheet_id": "graph-1" }))?;
+
+    let mut doc = session.document().clone();
+    doc.title = String::from("Kaplan-Meier Survival (Example)");
+    Ok(Session::from_document(doc))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +429,72 @@ mod tests {
             .expect("svg string")
             .to_owned();
         assert_ne!(svg_before, svg_after, "rendered plot SVG must update after editing a source value");
+    }
+
+    #[test]
+    fn kaplan_meier_survival_example_builds_clean_and_recomputes_on_edit() {
+        let mut session = build_example_session(ExampleProjectId::KaplanMeierSurvival).expect("KM example recipe should succeed");
+        assert!(!session.is_dirty(), "newly opened KM example should start clean");
+        assert!(session.file_path().is_none(), "KM example should have no backing file path");
+        assert_eq!(session.undo_depth(), 0, "KM example should start with an empty undo stack");
+
+        let doc = session.document();
+        assert_eq!(doc.active_sheet_id.as_ref().map(SheetId::as_str), Some("graph-1"));
+        let graph = doc.graph_sheet(&SheetId::from("graph-1")).expect("graph-1 must exist");
+        assert!(graph.initialized, "KM example graph must be initialized");
+        assert!(graph.spec.survival_number_at_risk, "KM example graph must enable number-at-risk table");
+
+        let res = doc.result_sheets.first().expect("KM result sheet must exist");
+        let res_id = res.id.clone();
+        assert!(matches!(res.status, ResultStatus::UpToDate), "KM analysis must be UpToDate");
+        assert_eq!(res.fitted_curves.len(), 2, "KM analysis must produce survival curves for both cohorts");
+
+        let find_log_rank_p = |session: &Session| -> f64 {
+            let rs = session.document().result_sheet(&res_id).expect("KM result sheet must exist");
+            rs.scalars.iter().find(|s| s.key == "Log-rank P value").map(|s| s.value).expect("Log-rank P value scalar must be present")
+        };
+
+        let p_before = find_log_rank_p(&session);
+        assert!(p_before.is_finite() && p_before > 0.0 && p_before < 0.05, "expected significant log-rank P < 0.05, got {p_before}");
+
+        let svg_before = session
+            .execute("graph.exportSvg", json!({ "sheet_id": "graph-1" }))
+            .expect("graph.exportSvg before edit")
+            .payload
+            .get("svg")
+            .and_then(Value::as_str)
+            .expect("svg string")
+            .to_owned();
+        assert!(svg_before.contains("<svg"), "KM example graph must export valid SVG");
+
+        // Live-edit an early Control event (row 0, day 6: 1 -> 0 censored) and verify recomputation.
+        session
+            .execute(
+                "table.setCell",
+                json!({
+                    "sheet_id": "data-1",
+                    "row": 0,
+                    "col": 0,
+                    "subcol": 0,
+                    "value": 0,
+                }),
+            )
+            .expect("live cell edit on survival table must succeed");
+        assert!(session.is_dirty(), "editing the KM example should mark the session dirty");
+
+        let res_after = session.document().result_sheet(&res_id).expect("KM result sheet after edit");
+        assert!(matches!(res_after.status, ResultStatus::UpToDate), "KM analysis must stay UpToDate after edit");
+        let p_after = find_log_rank_p(&session);
+        assert!((p_after - p_before).abs() > 1e-4, "censoring an early Control event should change log-rank P (before={p_before}, after={p_after})");
+
+        let svg_after = session
+            .execute("graph.exportSvg", json!({ "sheet_id": "graph-1" }))
+            .expect("graph.exportSvg after edit")
+            .payload
+            .get("svg")
+            .and_then(Value::as_str)
+            .expect("svg string")
+            .to_owned();
+        assert_ne!(svg_before, svg_after, "rendered KM SVG must update after editing a source value");
     }
 }
