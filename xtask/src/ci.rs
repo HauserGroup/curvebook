@@ -277,8 +277,14 @@ mod tests {
     fn workflow_runs_every_hosted_stage() {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let setup = include_str!("../../.github/actions/ci-setup/action.yml");
-        let expected = format!("stage: [{}]", HOSTED_STAGES.join(", "));
-        assert!(workflow.contains(&expected), "hosted CI must include every hosted quality stage");
+        assert!(workflow.contains("stage: [lint, doctests, features]"), "hosted CI must run independent quality stages in parallel with build");
+        assert!(workflow.contains("stage: [policy, tests, performance]"), "hosted CI must run build-dependent quality stages");
+        for stage in HOSTED_STAGES {
+            assert!(
+                workflow.contains(&format!("[{stage},")) || workflow.contains(&format!(", {stage},")) || workflow.contains(&format!(", {stage}]")),
+                "hosted CI missing stage `{stage}`"
+            );
+        }
         assert!(!HOSTED_STAGES.contains(&"wasm"));
         assert!(!workflow.contains("./packaging/web/package.sh"));
         assert!(!setup.contains("wasm32-unknown-unknown"));
@@ -379,6 +385,24 @@ mod tests {
         );
 
         assert!(setup_yml.contains("shared-key:"), "ci-setup must set shared-key on Swatinem/rust-cache");
+        assert!(
+            setup_yml.contains("9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"),
+            "ci-setup must pin cargo-deny 0.20.2 SHA-256"
+        );
+        assert!(
+            setup_yml.contains("3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4"),
+            "ci-setup must pin cargo-about 0.9.3 SHA-256"
+        );
         assert!(ci_yml.contains("release-performance:") && ci_yml.contains("RELEASE_PERF_RESULT"), "ci.yml must wire release-performance into gate");
+        assert!(
+            ci_yml.contains("checks-independent:") && ci_yml.contains("CHECKS_INDEPENDENT_RESULT"),
+            "ci.yml must wire checks-independent into gate"
+        );
+        assert!(ci_yml.contains("GITHUB_STEP_SUMMARY"), "ci.yml must emit GitHub step summaries");
+
+        let renders_yml = include_str!("../../.github/workflows/renders.yml");
+        let pages_yml = include_str!("../../.github/workflows/pages.yml");
+        assert!(renders_yml.contains("shared-key:"), "renders.yml must set shared-key on Swatinem/rust-cache");
+        assert!(pages_yml.contains("pages-release-manual-"), "pages.yml must cache immutable release manual snapshots");
     }
 }
