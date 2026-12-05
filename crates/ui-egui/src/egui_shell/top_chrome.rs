@@ -2600,6 +2600,7 @@ fn render_split_band_button(
         let palette = IconPalette::toolbar_duotone(tokens, act.ink, left_fg, act.enabled, role == ButtonRole::Primary);
         paint_icon_with_palette_at(ui.painter(), icon_rect.center(), icon_rect.width(), act.icon, IconWeight::Duotone, palette);
     }
+    #[cfg(any(test, feature = "test-support"))]
     let chev_icon_rect = Rect::from_center_size(right_rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
     paint_chevron_down(ui.painter(), Pos2::new(right_rect.center().x - 2.0, right_rect.center().y), right_fg, 5.5);
 
@@ -4790,7 +4791,7 @@ fn paint_grid_utility_icon(
     selected: bool,
     enabled: bool,
     color: Color32,
-    in_grid: bool,
+    _in_grid: bool,
     icon_size_pt: f32,
 ) {
     let icon = Rect::from_center_size(rect.center(), Vec2::splat(icon_size_pt));
@@ -4801,7 +4802,7 @@ fn paint_grid_utility_icon(
         paint_icon_with_palette_at(ui.painter(), icon.center(), icon.width(), icon_id, IconWeight::Duotone, palette);
     }
     #[cfg(any(test, feature = "test-support"))]
-    if in_grid {
+    if _in_grid {
         _meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Cell { widget_id: _widget_id.to_owned(), rect, icon });
     }
 }
