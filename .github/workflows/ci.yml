@@ -29,21 +29,33 @@ jobs:
       needs_windows_arm64: ${{ steps.diff.outputs.needs_windows_arm64 }}
       needs_search: ${{ steps.diff.outputs.needs_search }}
     steps:
-      - name: Checkout PR commits
-        if: github.event_name == 'pull_request'
+      - name: Checkout commits for diff classification
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Classify changed PR paths
+      - name: Classify changed paths
         id: diff
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="$PR_BASE_SHA"
+            HEAD_SHA="$PR_HEAD_SHA"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            BASE_SHA="$PUSH_BEFORE_SHA"
+            HEAD_SHA="$PUSH_HEAD_SHA"
+          else
+            BASE_SHA=""
+            HEAD_SHA=""
+          fi
+          if [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             {
               echo "docs_only=false"
               echo "needs_freebsd=false"
@@ -53,7 +65,7 @@ jobs:
             exit 0
           fi
           git -c core.quotepath=false diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
-          CHANGED_FILE_LIST="$RUNNER_TEMP/changed-files.txt" python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          EVENT_NAME="$EVENT_NAME" CHANGED_FILE_LIST="$RUNNER_TEMP/changed-files.txt" python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import os
           from pathlib import Path
 
@@ -81,9 +93,10 @@ jobs:
 
           raw = Path(os.environ["CHANGED_FILE_LIST"]).read_text(encoding="utf-8")
           files = [line.strip() for line in raw.splitlines() if line.strip()]
+          is_pr = os.environ["EVENT_NAME"] == "pull_request"
           docs_only = bool(files) and all(is_docs_only_path(p) for p in files)
-          needs_freebsd = any(p in FREEBSD_EXACT or p.startswith("packaging/freebsd/") for p in files)
-          needs_win_arm64 = any(p in WIN_ARM64_EXACT or p.startswith("packaging/windows/") for p in files)
+          needs_freebsd = is_pr and any(p in FREEBSD_EXACT or p.startswith("packaging/freebsd/") for p in files)
+          needs_win_arm64 = is_pr and any(p in WIN_ARM64_EXACT or p.startswith("packaging/windows/") for p in files)
           # Search tests (search.yml): search code, site templates/publishing, brand list, landing pages, and manual guides.
           SEARCH_PREFIXES = ("site/search-worker/", "xtask/src/docs_site/", ".github/workflows/search", "docs/reference/")
           SEARCH_EXACT = {"xtask/src/pages_site.rs", "xtask/src/brands.rs", "docs/mcp-for-beginners.md"}
@@ -110,8 +123,6 @@ jobs:
       - uses: ./.github/actions/ci-setup
         with:
           save-cache: 'true'
-          install-deny: 'true'
-          install-about: 'true'
           reclaim-disk: 'true'
           install-gui-libs: 'true'
           install-linters: 'true'
@@ -156,6 +167,32 @@ jobs:
       - name: Clean staged archives before saving build cache
         run: rm -rf target/ci-tests.tar.zst target/ci-xtask-docs-site-tests.tar.zst target/ci-tools
 
+  checks-independent:
+    name: CI / ${{ matrix.stage }}
+    needs: [classify]
+    if: needs.classify.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [lint, doctests, features]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        with:
+          install-gui-libs: 'true'
+          reclaim-disk: ${{ matrix.stage == 'features' && 'true' || 'false' }}
+      - name: Run quality stage
+        env:
+          CI_STAGE: ${{ matrix.stage }}
+        run: |
+          cargo build --locked -p xtask
+          cp target/debug/xtask "$RUNNER_TEMP/curvebook-ci"
+          "$RUNNER_TEMP/curvebook-ci" ci "$CI_STAGE"
+
   checks:
     name: CI / ${{ matrix.stage }}
     needs: build
@@ -164,7 +201,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [policy, lint, tests, doctests, features, performance]
+        stage: [policy, tests, performance]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -179,7 +216,7 @@ jobs:
           install-pdf-qa: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
           install-deny: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
           install-about: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
-          reclaim-disk: ${{ (matrix.stage == 'tests' || matrix.stage == 'performance' || matrix.stage == 'features') && 'true' || 'false' }}
+          reclaim-disk: ${{ (matrix.stage == 'tests' || matrix.stage == 'performance') && 'true' || 'false' }}
       - name: Restore the test binaries built for this revision
         if: matrix.stage == 'tests' || matrix.stage == 'performance'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -262,12 +299,37 @@ jobs:
           install-nextest: 'true'
       - name: Enforce release performance budget gates
         run: |
+          set -o pipefail
+          set +e
           cargo nextest run --release --locked --profile ci --no-fail-fast --test-threads 1 \
             -p curvebook-fit --test perf_96_and_fit_parity \
             -p curvebook-tools --test spike_s1_grid_perf \
             -p curvebook-cli --test pdf17_and_perf_gate \
             -p curvebook-ui-egui --lib --test r10_perf_suite \
-            -E '(package(=curvebook-fit) & binary(=perf_96_and_fit_parity)) | (package(=curvebook-tools) & binary(=spike_s1_grid_perf)) | (package(=curvebook-cli) & binary(=pdf17_and_perf_gate) & test(=perf_gate_passes_100k_mv_and_96_curve_budgets)) | (package(=curvebook-ui-egui) & kind(=lib) & test(/one_million_row_/)) | (package(=curvebook-ui-egui) & binary(=r10_perf_suite) & (test(/^grid_perf_s1::spike_s1/) | test(=perf_gates::r10_22_b1_cold_startup_under_3s_budget)))'
+            -E '(package(=curvebook-fit) & binary(=perf_96_and_fit_parity)) | (package(=curvebook-tools) & binary(=spike_s1_grid_perf)) | (package(=curvebook-cli) & binary(=pdf17_and_perf_gate) & test(=perf_gate_passes_100k_mv_and_96_curve_budgets)) | (package(=curvebook-ui-egui) & kind(=lib) & test(/one_million_row_/)) | (package(=curvebook-ui-egui) & binary(=r10_perf_suite) & (test(/^grid_perf_s1::spike_s1/) | test(=perf_gates::r10_22_b1_cold_startup_under_3s_budget)))' \
+            2>&1 | tee "$RUNNER_TEMP/release-perf.log"
+          status=$?
+          set -e
+          LOG_FILE="$RUNNER_TEMP/release-perf.log" python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import os, re
+          from pathlib import Path
+
+          ansi = re.compile(r"\x1b\[[0-9;]*m")
+          lines = [ansi.sub("", l) for l in Path(os.environ["LOG_FILE"]).read_text(encoding="utf-8", errors="replace").splitlines()]
+          rows = []
+          for l in lines:
+              m = re.search(r"\b(PASS|FAIL|TIMEOUT|SIGKILL|SIGTERM)\s+\[\s*([\d.]+s)\]\s+(?:\([^)]+\)\s+)?(.+)$", l)
+              if m:
+                  rows.append(m.groups())
+          print("### Release performance budget gates\n")
+          print("| Result | Duration | Test |")
+          print("|---|---:|---|")
+          for res, dur, name in rows:
+              print(f"| {res} | {dur} | `{name.strip()}` |")
+          if not rows:
+              print("| (no test rows parsed) | - | see job log |")
+          PY
+          exit "$status"
 
   docs-policy:
     name: CI / docs-only policy
@@ -354,7 +416,7 @@ jobs:
   gate:
     # Keep the existing required-check name while requiring every stage to succeed.
     name: Workspace CI gate
-    needs: [classify, build, checks, release-performance, freebsd, windows-arm64, docs-policy, search]
+    needs: [classify, build, checks-independent, checks, release-performance, freebsd, windows-arm64, docs-policy, search]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -366,6 +428,7 @@ jobs:
           NEEDS_FREEBSD: ${{ needs.classify.outputs.needs_freebsd }}
           NEEDS_WINDOWS_ARM64: ${{ needs.classify.outputs.needs_windows_arm64 }}
           BUILD_RESULT: ${{ needs.build.result }}
+          CHECKS_INDEPENDENT_RESULT: ${{ needs.checks-independent.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
           RELEASE_PERF_RESULT: ${{ needs.release-performance.result }}
           FREEBSD_RESULT: ${{ needs.freebsd.result }}
@@ -375,6 +438,21 @@ jobs:
           SEARCH_RESULT: ${{ needs.search.result }}
         run: |
           set -euo pipefail
+          {
+            echo "### Workspace CI gate summary"
+            echo ""
+            echo "| Stage | Result |"
+            echo "|---|---|"
+            echo "| classify | ${CLASSIFY_RESULT} (docs_only=${DOCS_ONLY}, search=${NEEDS_SEARCH}) |"
+            echo "| build | ${BUILD_RESULT} |"
+            echo "| checks-independent (lint, doctests, features) | ${CHECKS_INDEPENDENT_RESULT} |"
+            echo "| checks (policy, tests, performance) | ${CHECKS_RESULT} |"
+            echo "| release-performance | ${RELEASE_PERF_RESULT} |"
+            echo "| docs-policy | ${DOCS_POLICY_RESULT} |"
+            echo "| search | ${SEARCH_RESULT} |"
+            echo "| freebsd | ${FREEBSD_RESULT} |"
+            echo "| windows-arm64 | ${WINDOWS_ARM64_RESULT} |"
+          } >> "$GITHUB_STEP_SUMMARY"
           test "$CLASSIFY_RESULT" = success
           if [ "$NEEDS_SEARCH" = true ]; then
             test "$SEARCH_RESULT" = success
@@ -383,6 +461,7 @@ jobs:
             test "$DOCS_POLICY_RESULT" = success
           else
             test "$BUILD_RESULT" = success
+            test "$CHECKS_INDEPENDENT_RESULT" = success
             test "$CHECKS_RESULT" = success
             test "$RELEASE_PERF_RESULT" = success
             if [ "$NEEDS_FREEBSD" = true ]; then
@@ -395,8 +474,8 @@ jobs:
 
   prune-caches:
     name: Prune superseded CI caches
-    needs: [build, release-performance]
-    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [classify, build, release-performance]
+    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.classify.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -409,7 +488,7 @@ jobs:
           RUN_SUFFIX: -${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          for prefix in "v0-rust-ci-build-" "v0-rust-ci-release-" "v0-rust-msix-x64-" "v0-rust-msix-licenses-" "v0-rust-ci-linux-v2-"; do
+          for prefix in "v0-rust-ci-build-" "v0-rust-ci-release-" "v0-rust-renders-" "v0-rust-msix-x64-" "v0-rust-msix-licenses-" "v0-rust-ci-linux-v2-"; do
             json="$(gh cache list --repo "$REPO" --key "$prefix" --sort created_at --order desc --limit 100 --json id,key,ref,createdAt)"
             ids="$(
               JSON_DATA="$json" PREFIX="$prefix" RUN_SUFFIX="$RUN_SUFFIX" python3 - <<'PY'
@@ -437,6 +516,19 @@ jobs:
               for e in entries:
                   if e["id"] != keep_id:
                       print(e["id"])
+          elif prefix == "v0-rust-renders-":
+              # Keep the single newest renders cache per OS/arch slot globally across refs.
+              slots = {}
+              for e in entries:
+                  parts = e.get("key", "").split("-")
+                  slot = "-".join(parts[:-1]) if len(parts) >= 2 else e.get("key", "")
+                  slots.setdefault(slot, []).append(e)
+              for group in slots.values():
+                  group.sort(key=lambda e: e.get("createdAt", ""), reverse=True)
+                  keep_id = group[0]["id"] if group else None
+                  for e in group:
+                      if e["id"] != keep_id:
+                          print(e["id"])
           else:
               main_entries = [e for e in entries if e.get("ref") == "refs/heads/main"]
               main_entries.sort(key=lambda e: e.get("createdAt", ""), reverse=True)
