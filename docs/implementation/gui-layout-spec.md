@@ -17,8 +17,8 @@ CurveBook is an integrated scientific workbench for structured tabular data entr
    All chrome regions, scrollable viewports, hit boxes, clip rectangles, focus rings, and accessibility roles derive from a single settled stock `egui 0.37` layout pass (`!ctx.will_discard()`) paired with `egui` AccessKit output and a thin `FrameInspectMeta` side-table, plus a pure-Rust CPU `egui` tessellation rasterizer for GPU-less CI screenshots, so rendered pixels, pointer hit-testing, and desktop accessibility nodes never diverge (`verify_pixel_to_hit_box_parity`). Legacy `LayoutTree` was deleted on desktop cutover (`R15.5`).
 3. **Modeless Inspection First, Deep Modals on Escalation:**
    Everyday exploration—changing symbol encodings, rescaling axes, editing column formulas, inspecting assumption checklists, or drilling from an outlier point back to its source row—happens live inside the **Trailing Inspector & Studio Dock** with immediate undoable canvas/grid feedback. Multi-tab modal dialogs (`Edit Analysis Parameters`, `Format Graph`, `Format Axes`, `Import & Paste Special`) handle multi-property batch configuration with explicit `Apply` (non-closing preview), `Cancel`, and primary commit actions.
-4. **Surface-First Single Theme, Single-Owner Navigation & Attributed Reuse:**
-   CurveBook uses an original two-tier scientific header (`Application Bar` + single-row `Contextual Action Strip`), single-owner `Project Navigator` sheet browsing, a native split-comparison center stage with an explicit three-way targeting contract (§2.4), and a unified context-sensitive right-hand studio rail—built from one canonical theme and widget module ([`../design-language.md`](../design-language.md)) using three opaque neutral surface tiers rather than repeated widget outlines. Permissively licensed pure-`egui` widget helpers and AccessKit/top-bar utilities adapted under [`../../AGENTS.md`](../../AGENTS.md) follow the attribution requirements in [`../../ATTRIBUTION.md`](../../ATTRIBUTION.md) and [`../../NOTICE`](../../NOTICE) while retaining CurveBook's own terminology, layout proportions, original vector iconography ([`../../ASSETS.md`](../../ASSETS.md)), and color tokens.
+4. **Surface-First Single Theme, Primary Sheet Browser & Attributed Reuse:**
+   CurveBook uses an original two-tier scientific header (10-menu `Application Bar` + captioned-group `Toolbar Band`), `Project Navigator` as the primary sheet browser paired with a compact fast-switch navigation cluster in the bottom status footer (`interface-design.md` I4.4), a native split-comparison center stage with an explicit three-way targeting contract (§2.4), and a unified context-sensitive right-hand studio rail—built from one canonical theme and widget module ([`../design-language.md`](../design-language.md)) using opaque neutral surface tiers rather than repeated widget outlines. Permissively licensed pure-`egui` widget helpers and AccessKit/top-bar utilities adapted under [`../../AGENTS.md`](../../AGENTS.md) follow the attribution requirements in [`../../ATTRIBUTION.md`](../../ATTRIBUTION.md) and [`../../NOTICE`](../../NOTICE) while retaining CurveBook's own terminology, layout proportions, original vector iconography ([`../../ASSETS.md`](../../ASSETS.md)), and color tokens.
 5. **Zero-Crash, Zero-Telemetry, Multilingual & HiDPI-Exact Geometry:**
    Every layout calculation uses saturating/checked arithmetic down to degenerate `0×0` and `64×64` viewports without panicking; scales cleanly across `1.0x`–`4.0x` HiDPI factors; enforces text fitting across all `14` active LTR/CJK locales (with the `4` RTL locales `ar`, `fa`, `he`, `ur` and horizontal desktop GUI RTL mirroring currently unscheduled / unlikely per [`R8.12`](../ROADMAP.md#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) — hidden behind `"en"` fallback on saved `preferences.json` files — while keeping mathematical coordinate axes and formulas left-to-right); and never initiates network egress.
 
@@ -30,12 +30,12 @@ CurveBook is an integrated scientific workbench for structured tabular data entr
 
 ```text
 +-----------------------------------------------------------------------------------------------------------------+
-| (o o o) [Logo] [New] [Undo] [Redo]            Project Title •                              [Search ⌘K] [Split] |  38 pt  macOS merged title strip (V3.7)
-| [File Edit View Insert Data Analyze Graph Help]       (Windows/Linux: below the native title bar)              |  28 pt  in-window menu bar (not on macOS)
+| (o o o) [Logo]                              Project Title •                                   [Search ⌘K][Split]|  38 pt  macOS merged title strip (V3.7)
+| [File Edit View Insert Analyze Change Arrange Family Window Help] (Win/Linux: below native title bar)          |  28 pt  in-window menu bar (not on macOS)
 +-----------------------------------------------------------------------------------------------------------------+
-|  .-----------------------------------------------------------------------------------------------------------.  |  60 pt  action card, 4 pt backdrop margin above and below (GraphSheet example)
-|  | [icon]       [icon]   [icon]  |  [▦] [▦] [▦] [▦] [More…]  |  [icon]   [icon]  |  [icon]                   |  |         fixed frame for every sheet kind (V4.8)
-|  | Analyze/Fit  Format   Axes    |  graph-type gallery         |  Palette  Text    |  Export Figure…         |  |
+|  .-----------------------------------------------------------------------------------------------------------.  |  76 pt* captioned-group toolbar band
+|  | File   | Sheet  | Undo | Clipboard | Analysis   | Change               | Arrange | Draw | ... | Help   |  |  (36 pt compact one-row when H < 560 pt)
+|  | New Op | New Dl | U  R | Cut Cp Ps | Anz Pm Cln | Type Graph Axes Pt   | Aln Ord | P  S | ... | Help v |  |  + trailing [Search ⌘K][Split] on Win/Linux
 |  '-----------------------------------------------------------------------------------------------------------'  |
 +-----------------------+-----------------------------------------------+-----------------------------------------+
 | Project Navigator [<<]| [Dose-Response v]      | [4PL Curve Fit v] [x]| Graph Inspector · 4PL Fit     [Pin][>>] |  32 pt* Shared Panel Header Baseline
@@ -53,24 +53,26 @@ CurveBook is an integrated scientific workbench for structured tabular data entr
 |   Dose-Response       |                        |                      |  [Apply Style From]                     |
 |     4PL Curve Fit     |                        |                      |                                         |
 +-----------------------+------------------------+----------------------+-----------------------------------------+
-| [< >] [Sheet v*] [Link OK]           | Quick-Stats / Canvas Size               | [CVD] [- Fit v +]              |  26 pt  Tier 3: Status Footer
+| [<<][< >][Gal][D|I|R|G|L][Sheet v][Link OK] | Quick-Stats / Pointer Coords      | [CVD][Rul][- Fit v +][>>]      |  26 pt  Tier 3: 11-Slot Status Footer
 +-----------------------------------------------------------------------------------------------------------------+
    240 pt (180-380 pt)                Protected Flexible Center Stage                  280 pt (220-420 pt)
-   * `60 pt` action card on a `4 pt` margin (`68 pt` Tier 2 strip; `design-language.md` V4.8): on macOS (`design-language.md` V3.7), `38 + 4 + 60 + 4 = 106 pt` merged title strip plus action card; on Windows/Linux, `28 + 4 + 60 + 4 = 96 pt` in-window menu bar plus action card (where the leading and trailing anchors sit on the action card).
+   * Standard two-row captioned-group toolbar band: ~76 pt card on a 4 pt margin (84 pt Tier 2 total; V4.8).
+     Compact one-row mode (window height < 560 pt or user setting): ~36 pt card on a 4 pt margin (44 pt Tier 2 total).
+     Combined top chrome: 122 pt standard / 82 pt compact on macOS (38 pt merged strip, V3.7);
+     112 pt standard / 72 pt compact on Windows/Linux (28 pt in-window menu bar).
      Default dock state: Navigator open, Inspector collapsed to its 36 pt rail (interface-design I4.6).
-     (Sheet v shown in Footer only when Navigator is collapsed)
 ```
 
 ```mermaid
 flowchart TB
-    subgraph TopChrome["Top Window Chrome (106 pt macOS / 96 pt Windows & Linux)"]
-        AppBar["Top Strip / Menu Strip (38 pt macOS merged title strip when host_draws_menu_bar == true; 28 pt in-window menu bar when false)"]
-        ActionStrip["Fixed Action Card (60 pt on 4 pt margin) — Contextual Icon+Label Actions, Overflow (plus Anchors on Windows/Linux)"]
+    subgraph TopChrome["Top Window Chrome (122 pt macOS / 112 pt Win & Linux standard; 82 / 72 pt compact)"]
+        AppBar["Top Strip / Menu Strip (38 pt macOS merged title strip when host_draws_menu_bar == true; 28 pt 10-menu bar when false)"]
+        ToolbarBand["Captioned-Group Toolbar Band (~76 pt two-row / ~36 pt compact on 4 pt margin) — Deterministic Group Collapse + More ▾"]
     end
 
     subgraph Body["Three-Column Workspace Body (Shared 32 pt panel header baseline; RTL unscheduled / unlikely per R8.12)"]
         subgraph LeadingDock["Leading Dock (240 pt default, 180-380 pt, 36 pt rail)"]
-            NavTree["Project Navigator (~65%) — Sole Primary Sheet Browser, Search + Inline Kind Filter, 5 Folders or Nested Data+Results"]
+            NavTree["Project Navigator (~65%) — Primary Sheet Browser, Search + Inline Kind Filter, 5 Folders or Nested Data & Results"]
             FamilyDAG["Scoped Lineage ('Family') (~35%) — Upstream/Downstream DAG & Multi-Source Highlighting"]
         end
 
@@ -85,9 +87,9 @@ flowchart TB
         end
     end
 
-    Footer["Tier 3: Status & Viewport Footer (26 pt) — History, Collapsed-Nav Sheet Switcher, Link Status, Readout, CVD & Fit Zoom"]
+    Footer["Tier 3: 11-Slot Status & Viewport Footer (26 pt) — Toggles, History, Gallery, 5 Kind MRU, Sheet Selector, Link, Readout, CVD, Rulers, Fit Zoom"]
 
-    AppBar --> ActionStrip --> Body --> Footer
+    AppBar --> ToolbarBand --> Body --> Footer
     NavTree --- FamilyDAG
     PrimaryPane --- SplitPane
 ```
@@ -115,7 +117,7 @@ Minimum supported desktop window size is **`640 × 420 pt`** (default **`1280 ×
 | Breakpoint | Logical Width (`pt`) | Layout Behavior & Deterministic Auto-Collapse Order |
 |---|---|---|
 | **Wide Desktop** | `>= 1440 pt` | Both `Navigator` (`240 pt` default) and `TrailingDock` (`280–310 pt`) open comfortably alongside a wide `CenterStage` (`>= 900 pt`), giving horizontal Split Comparison full breathing room. `AppBar` shows the inline search/find capsule and `Cmd/Ctrl+K` button. |
-| **Standard Laptop** | `960 – 1439 pt` | In single-sheet mode, `Navigator` (`180–240 pt`), `CenterStage` (`>= 480 pt`), and `TrailingDock` (`220–280 pt`) stay visible simultaneously; `ActionStrip` sheds `Overflow` then `Secondary` actions into `⋯` via `fit_ranked_toolbar`. In Split Comparison, the usable-width cascade below governs dock narrowing and collapse. |
+| **Standard Laptop** | `960 – 1439 pt` | In single-sheet mode, `Navigator` (`180–240 pt`), `CenterStage` (`>= 480 pt`), and `TrailingDock` (`220–280 pt`) stay visible simultaneously; the toolbar band drops eligible action labels to icon-only with tooltips and collapses groups in deterministic order before merging into **More ▾** (§3.2). In Split Comparison, the usable-width cascade below governs dock narrowing and collapse. |
 | **Compact / Tablet** | `640 – 959 pt` | Auto-collapses in strict priority order to preserve `>= 360 pt` for `CenterStage`: (1) `AppBar` search/find condenses to icons; (2) `TrailingDock` collapses into a `36 pt` vertical rail (opening as an overlay flyout when explicitly expanded); (3) if `< 760 pt`, `Navigator` collapses into a `36 pt` leading rail (overlay flyout when expanded); (4) Split Comparison follows the narrow-viewport cascade below. |
 
 #### Split-Comparison Usable-Width & Narrow-Viewport Degradation Cascade
@@ -129,7 +131,7 @@ Deterministic degradation order whenever Split Comparison is active:
 
 1. **Narrow docks first:** if settled logical center width would fall below `760 pt`, narrow Leading Navigator (`240 -> 180 pt`) and Trailing Studio (`280 -> 220 pt`) proportionally before collapsing either dock.
 2. **Collapse Trailing Studio (unless user-expanded):** if settled logical center width still falls below `760 pt`, collapse Trailing Studio to its `36 pt` rail—unless the user explicitly expanded it during the current split session, in which case it stays open (rendering as an overlay flyout in Compact `< 960 pt` windows) and the remaining center width recalculates.
-3. **Collapse Leading Navigator (unless user-expanded):** if settled logical center width still falls below `760 pt`, collapse Leading Navigator to its `36 pt` rail (with the same overlay-flyout rule if user-expanded in Compact `< 960 pt` windows; the Bottom Footer exposes a compact Active Sheet Switcher whenever Navigator is collapsed).
+3. **Collapse Leading Navigator (unless user-expanded):** if settled logical center width still falls below `760 pt`, collapse Leading Navigator to its `36 pt` rail (with the same overlay-flyout rule if user-expanded in Compact `< 960 pt` windows; the Bottom Footer's permanent sheet selector remains directly accessible).
 4. **Vertical split (`< 720 pt` width, `>= 520 pt` height):** whenever settled logical center width drops below the **`720 pt` hard floor**—whether from a narrow window, user-expanded docks, or `ui_scale > 1.0`—and settled logical center height is `>= 520 pt`, switch Split Comparison automatically from Horizontal (`Left || Right`) to Vertical (`Top / Bottom`).
 5. **Single-pane compact flip fallback (`< 720 pt` width AND `< 520 pt` height, e.g., `640 × 420 pt` or high `ui_scale`):** when neither horizontal nor vertical split can give both panes usable room, temporarily show one split pane at a time with a compact segmented pane-flip control in the shared `32 pt` pane header (`[Dose-Response Assay | 4PL Curve Fit]`), keeping both materialized split IDs intact until usable space returns. **Invariant:** in this mode the visible pane always holds `doc.active_sheet_id`. Any action that makes the hidden split sheet the command target (a `Project Navigator` or footer sheet-switcher selection) also flips to that pane, so the visible sheet and the Tier 2 toolbar target never differ.
 
@@ -176,33 +178,80 @@ To prevent split-pane focus, Navigator selection, and Inspector controls from fi
 
 ---
 
-## 3. Top Chrome: Menu Strip & Unified Toolbar
+## 3. Top Chrome: 10-Menu Bar & Captioned-Group Toolbar Band
 
-### 3.1 Menu Placement, Merged macOS Top Strip & Height (`38 pt` macOS / `28 pt` In-Window)
+### 3.1 10-Menu Hierarchy, OS-Adaptive Placement & Merged macOS Top Strip (`38 pt` macOS / `28 pt` In-Window)
 
-> **Top Chrome heights (`R29.9` + `R29.12`).** On every platform, the toolbar is a fixed `60 pt` action card on a `4 pt` backdrop margin above and below (`68 pt` Tier 2 total, §3.2; [`design-language.md` V4.8](../design-language.md#4-spacing-metrics-and-target-sizes)). On Windows and Linux (`host_draws_menu_bar == false`), the `28 pt` in-window menu bar sits above it (`96 pt` combined inside the window, under the native title bar). On macOS (`host_draws_menu_bar == true`), menus live in the native macOS `NSMenu` bar (`muda`) and the window title bar merges into a `38 pt` top strip (`106 pt` combined top chrome, [`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)).
+> **Top Chrome heights.** On every platform, the captioned-group toolbar band sits on a `4 pt` (`space_xs`) backdrop margin above and below (`~76 pt` card = `84 pt` Tier 2 total in standard two-row mode; `~36 pt` card = `44 pt` Tier 2 total in compact one-row mode below `560 pt` window height or when selected in Settings; [`design-language.md` V4.8](../design-language.md#4-spacing-metrics-and-target-sizes)). On Windows and Linux (`host_draws_menu_bar == false`), the `28 pt` in-window 10-menu bar sits above it (`112 pt` standard / `72 pt` compact combined top chrome under the native title bar). On macOS (`host_draws_menu_bar == true`), menus live in the native macOS `NSMenu` bar (`muda`) and the window title bar merges into a `38 pt` top strip (`122 pt` standard / `82 pt` compact combined top chrome; [`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)).
 
-- **OS-Native vs. In-Window Menu Bar (`R20.9`, `R29.12`):** Routed to the native macOS menu bar via macOS-only `muda` (`cfg(target_os = "macos")`, `default-features = false`) when `host_draws_menu_bar == true` (`tier1_app_bar_h_pt = 38 pt` merged top strip + `68 pt` Tier 2 action card = **`106 pt`** combined top chrome). The macOS viewport uses `with_fullsize_content_view(true)`, `with_titlebar_shown(false)`, and `with_title_shown(false)`, reserves leading space for the traffic lights (dropped in fullscreen mode), places `[Logo/Home]`, `New…`, `Undo`, and `Redo` on the leading side, centres the document title with a reserved `•` dirty slot (`V4.12`) and AccessKit `Role::TitleBar` (while `ViewportCommand::Title` stays in sync for the Window menu, Mission Control, and VoiceOver), and places `Search` and `Split` on the trailing side; empty strip space initiates `ViewportCommand::StartDrag` on drag and toggles `ViewportCommand::Maximized` on double-click (honouring macOS `defaults read -g AppleActionOnDoubleClick` `Minimize` via `curvebook-platform`). When `host_draws_menu_bar == false` (Windows, Linux, FreeBSD, `--in-window-menus`, and headless/test in-window mode), a **`28 pt`** in-window menu bar sits above the **`68 pt`** Tier 2 action strip (**`96 pt`** combined top chrome) with an automated `command_id`/enablement parity test:
-  `File` · `Edit` · `View` · `Insert` · `Data` · `Analyze` · `Graph` · `Help`.
-- **Menu-Row & Merged-Strip Project Title:** On Windows/Linux (`host_draws_menu_bar == false`), renders the active project header and unsaved dirty-state indicator (`•`) in a fixed-width slot on the right of the in-window menu bar; on macOS (`host_draws_menu_bar == true`), centres the title + reserved `•` slot in the `38 pt` merged top strip while `apps/curvebook/src/gui_window.rs::sync_window_title` keeps `ViewportCommand::Title` synced.
-- **Workspace Presets under `View`:** Workspace layout presets (`Default`, `Data Prep`, `Modeling`, `Publication`, `Compact`) live in the `View` menu rather than competing for horizontal space in the toolbar.
+- **10-Menu Hierarchy (`R20.9`, `R29.12`, `R31.2`):** Shared across native macOS `NSMenu` (`host_draws_menu_bar == true`) and the `28 pt` in-window `egui::MenuBar` (`host_draws_menu_bar == false`, Windows, Linux, FreeBSD, `--in-window-menus`, and headless/test mode) with automated `command_id`/enablement parity:
+  `File` · `Edit` · `View` · `Insert` · `Analyze` · `Change` · `Arrange` · `Family` · `Window` · `Help`
+- **OS-Adaptive `Quit`, `Settings`, `About`, and Single Merged macOS `Window` Menu (`R20.22`):**
+  - On **macOS** (`host_draws_menu_bar == true`), the **CurveBook** application menu owns **About CurveBook**, **Settings…**, **Hide CurveBook**, and **Quit CurveBook**—those items are omitted from **Help**, **Edit**, and **File**. CurveBook's **Window** menu (`Split Comparison ▸`, `Workspace Presets ▸`, `Cycle Pane`) merges cleanly into the single macOS system **Window** menu (holding the OS window list without creating a duplicate `Window` menu). System-only text-input services (`Start Dictation…`, `Emoji & Symbols`) are not emitted on Windows or Linux.
+  - On **Windows and Linux** (`host_draws_menu_bar == false`), those application items appear as **File › Quit**, **Edit › Settings…**, and **Help › About CurveBook**.
+- **Curated 10-Menu Structure (backed-only entries):**
+  - **File:** `New Project`, `Open`, `Open Unpacked Folder`, `Open Example`, `Merge Project` · `Save`, `Save As` · `Import ▸` (`Import Data…`, `.pzfx`, `.prism`, `Plate / Tidy Reshape`, `Import Warnings`), `Export ▸` (`Export Figure…`, `Data Table (CSV)`, `All Data Tables (CSV)`, `Results (CSV)`, `Results (JSON)`, `.pzfx`, `.prism`, `Methods Report`, `Check Before Export` via `ui.canvas.preflight`), `Checkpoints ▸` · `Save Template`, `New from Template` · `Print` · `Close Window`, `Quit` *(Windows/Linux)*.
+  - **Edit:** `Undo`, `Redo` · `Cut`, `Copy`, `Paste`, `Paste Special ▸` (`Paste Special…`, `Paste Transpose`, `Paste Link`, `Paste Result Table`, `Paste Image`) · `Find in Sheet` · `Sort Rows ▸` (`Sort Rows Ascending`, `Sort Rows Descending`, `Sort by Row Titles`) · `Exclusions ▸` (`Exclude Cells`, `Exclude with Reason`, `Exclusion Audit Report`), `Clear` *(backed in `R31.5`)* · `Delete Sheet`, `Reorder Sheets` *(backed in `R31.5`)*, `Freeze Sheet` / `Unfreeze Sheet`, `Rename Sheet` *(backed in `R31.5`)* · `Linked Data ▸` (`Go to Source`, `Re-import`, `Unlink`) · `Settings…` *(Windows/Linux)*.
+  - **View:** `Command Palette` · `Project Navigator`, `Inspector` *(relabelled from `Format Inspector` to distinguish from `Change › Format Graph`)* · `Gallery` · `Canvas Rulers`, `Canvas Grid`, `Row Titles` · `Zoom ▸` (`Zoom In`, `Zoom Out`, `Zoom to Fit`) · `Theme`, `Preview Filter`, `Language`.
+  - **Insert:** `New Data Table…`, `New Analysis…` (`ui.analyze.open`), `New Graph…` (`ui.graph.create.open`), `Bubble Plot Channels…` (`ui.graph.bubblePlot.open`), `New Page Layout` · `Duplicate Sheet`, `Duplicate Family`, `Clone Analysis Pipeline…`, `Extract Result Tab` · `Calculated Variable` (`ui.table.openFormulaBar`), `Simulate Distributions` · `Insert Object ▸` (`Add Graph Annotation`, `Insert Fitted Model Equation`, `Insert Image on Graph`, `Insert Image on Layout`, `Floating Note`), `Pairwise Comparisons`, `Compact Letter Display` *(backed in `R31.5`)*.
+  - **Analyze:** `Analyze…`, `Change Analysis Parameters…`, `Change Data Analyzed…`, `Recalculate All` · `Power and Sample Size…` · `Inspect Diagnostics`, `Copy Methods Report`, `Append Cluster Column`.
+  - **Change:** *Data:* `Convert Table Format…`, `Decimal Format` *(backed in `R31.5`)*, `Format Selected Points…`, `Randomize Groups…`, `Sample Rows…` *(bulk variable management stays in the Multiple Variables column-header menu and Trailing Studio)* · *Graph:* `Change Graph Type…`, `Format Graph` (`ui.inspector.open`), `Format Axes` *(backed in `R31.5`)*, `Apply Style From…`, `Canvas Preset` · *Layout:* `Format Embedded Table…`, `Format Image…`.
+  - **Arrange:** `Page Layout Composer`, `Equalize Scaling…`, `Align Plot Origins` · `Order ▸` *(backed in `R31.5`)*.
+  - **Family:** `Show Family Pane` (`ui.family.toggle`) · `Select Family in Navigator` *(backed in `R31.5`)* · `Go to Source Data` *(backed in `R31.5`)* · `Go to Downstream ▸` *(backed in `R31.5`)*.
+  - **Window:** `Split Comparison ▸` (`ui.split.toggle` plus presets `Data + Graph`, `Data + Results`, `2-Up`) · `Workspace Presets ▸` (`Default`, `Data Prep`, `Modeling`, `Publication`, `Compact`, `ui.workspace.reset`, moved from `View`) · `Cycle Pane` (`ui.pane.cycle`).
+  - **Help:** `Cite CurveBook`, `Send Feedback`, manual entry *(backed in `R31.5`)* · `About CurveBook` *(Windows/Linux)*.
+- **Merged macOS Top Strip (`V3.7`, `38 pt`):** When `host_draws_menu_bar == true`, the macOS viewport uses `with_fullsize_content_view(true)`, `with_titlebar_shown(false)`, and `with_title_shown(false)`, reserves leading space for traffic lights (dropped in fullscreen), places `[Logo/Home]`, centres the document title with a reserved `•` dirty slot (`V4.12`) and AccessKit `Role::TitleBar` (keeping `ViewportCommand::Title` synced), and places trailing `Search` (`Cmd+K`) and `Split` (`Cmd+\`). Duplicated `New`, `Undo`, and `Redo` controls are omitted from the title strip (owned by the toolbar's `File`, `Sheet`, and `Undo` groups). Empty strip space triggers `ViewportCommand::StartDrag` on drag and `ViewportCommand::Maximized` / `Minimize` on double-click per macOS user preference. On Windows/Linux, the active project title + `•` indicator sits on the trailing side of the `28 pt` in-window menu bar, while `Search` and `Split` sit at the trailing end of the toolbar band.
 
-### 3.2 Fixed Action Strip (`60 pt` Card on `4 pt` Margin)
+### 3.2 Captioned-Group Toolbar Band (`~76 pt` Two-Row / `~36 pt` Compact on `4 pt` Margin)
 
-Contextual actions sit on one Tier-1 card (`action_strip_h` `60 pt`, raised to `elevation_strip`) on a `4 pt` (`card_margin`) backdrop margin above and below (`68 pt` Tier 2 strip) that never changes size or position between sheet kinds ([`design-language.md` V4.8](../design-language.md#4-spacing-metrics-and-target-sizes)). Each action renders a `20 pt` SVG icon above a **Small** label (`11.5 pt`, `16 pt` line height) wrapping to at most two lines without truncation (`V5.7`). Semantic groups (`Leading`, `Contextual`, `Output`) are separated by `space_lg` and a `1 pt` `divider` hairline. Leading anchors (`Logo/Home`, `New…`, `Undo`, `Redo`) and trailing anchors (`Search`, `Split`) sit on the card on Windows and Linux (and in the `38 pt` merged title strip on macOS, `V3.7`). When the card runs out of room, the `Search` capsule collapses to an icon, then action labels drop to icon-only with tooltips before `fit_ranked_toolbar` moves lower-ranked actions into `⋯`. Within one sheet type, the action set stays fixed as selection changes; unavailable actions are disabled with a reason tooltip (`I4.7`, `V4.12`). On `GraphSheet` and `LayoutSheet`, **Export Figure…** is the primary action (`I4.1`); **Graph Type** renders as an inline gallery (`R29.13`, alongside the **Palette** popover gallery, [`R29.13`](../history/roadmap/r29.md#r2913-galleries-for-graph-type-and-colour-scheme)).
+Contextual and core workbench controls sit in a **captioned-group toolbar band** on one Tier-1 card (`elevation_strip`) with a `4 pt` (`space_xs`) backdrop margin above and below. Within the active display mode, the band keeps an identical height and position across every sheet kind (`V4.8`).
 
-- **Single-Owner Navigation:** The toolbar never renders duplicate open-sheet tabs (`Project Navigator` is the sole primary sheet browser). Secondary actions render as borderless **Ghost Actions** at rest on `surface_card` (highlighting with `hover_bg` on hover), keeping at most one accent **Primary** CTA per context and dropping labels before spilling lower-priority controls into `⋯`.
-- **Preserved Leading & Trailing Anchors:** `[Logo/Home]`, `New…`, `Undo` (icon-only), `Redo` (icon-only) stay in fixed leading positions and `Search` (`Cmd/Ctrl+K`) + `Split` (`Cmd/Ctrl+\`, icon-only with active fill weight) stay anchored trailing across sheet switches:
+- **Two Fixed Height Modes (`V4.8`):**
+  1. **Standard Two-Row Band (`~76 pt` card, `84 pt` Tier 2 total):** Groups display a **Small** (`11.5 pt`) caption above up to two rows of ghost controls (`>= 28 pt` target size, `V4.6`, separated across groups by `space_lg` and a `1 pt` `divider` hairline).
+  2. **Compact One-Row Band (`~36 pt` card, `44 pt` Tier 2 total):** Activated automatically when window height is below **`560 pt`** (`compact_toolbar_max_h_pt`), or explicitly via Settings. Group captions hide and each group renders as a compact single-row dropdown button so `CenterStage` remains usable down to the `640 × 420 pt` minimum window size.
+- **OS Placement of `Search` and `Split`:** On **Windows and Linux**, `Search` (`Cmd/Ctrl+K`) and `Split` (`Cmd/Ctrl+\`) sit as permanent trailing anchors at the end of the toolbar band across every context (`Split` disabled when `total_sheet_count() == 0`). On **macOS**, both live in the `38 pt` merged top strip (`V3.7`) so they are never duplicated in the band.
+- **Backed-Only Group Presence (`R31.5` gating):** Every visible toolbar control MUST be backed by a CurveBook command; unbacked entries are omitted rather than shown permanently disabled (context-dependent disabling with a reason tooltip per `I4.7` is valid). Any group whose controls are all unbacked (`Arrange` on `GraphSheet`, `Draw` on `LayoutSheet`, `Text` on `GraphSheet`/`LayoutSheet`) is omitted until its first control lands.
+- **Zero Internal Duplicates (`U10`):** No command may appear in two groups within the same toolbar band (for example, on `MultipleVariables`, `fx` and `Sort` live solely in `Data`, never repeated in `Change`).
+- **Per-Sheet Group Sequences & Primary CTA (`I4.1` / `V2.3`):**
 
-| Active Context | Fixed Leading Anchors | Primary Contextual CTA Group | Secondary Contextual Tools | Trailing Output & View Group |
-|---|---|---|---|---|
-| **`EmptyWorkspace` / Launcher** | `Home`, `New…` (primary CTA here), `Undo`, `Redo` | `Open`, `Import Data…` | `Analyze…` (disabled) | `Search`, `Split` |
-| **`DataSheet` (Structured)** | `Home`, `New…`, `Undo`, `Redo` | **`Analyze…`** (accent button) | `Convert Table Format…`, `Parameters…` (when split Result active) | `New Graph…` (when Navigator collapsed), `+ Note`, `Search`, `Split` |
-| **`DataSheet` (`MultipleVariables`)** | `Home`, `New…`, `Undo`, `Redo` | **`Analyze…`** (accent button) | `Open Formula Bar` | `New Graph…` (when Navigator collapsed), `+ Note`, `Search`, `Split` |
-| **`InfoSheet`** | `Home`, `New…`, `Undo`, `Redo` | **`+ Constant`** (accent button) | — (inline note formatting `H`, `B`, `I`, `Code`, lists are icon-only ghost buttons in the Notes pane) | `New Graph…` (when Navigator collapsed), `Analyze…` (disabled), `+ Note`, `Search`, `Split` |
-| **`ResultSheet`** | `Home`, `New…`, `Undo`, `Redo` | **`Parameters…`** (accent button) | `Data Analyzed`, `Append Cluster Column` (disabled when non-clustering) | `New Graph…` (when Navigator collapsed), `Analyze…`, `+ Note`, `Search`, `Split` |
-| **`GraphSheet`** | `Home`, `New…`, `Undo`, `Redo` | **`Export Figure…`** (accent button) | `Graph Type` gallery, `Palette`, `Format` (when Inspector collapsed) | `New Graph…` (when Navigator collapsed), `Analyze…` (disabled), `+ Note`, `Search`, `Split` |
-| **`LayoutSheet`** | `Home`, `New…`, `Undo`, `Redo` | **`Export Figure…`** (accent button) | `Page Layout Composer` | `New Graph…` (when Navigator collapsed), `Analyze…` (disabled), `+ Note`, `Search`, `Split` |
+| Sheet context | Groups (left to right) | Primary CTA (`I4.1` / `V2.3`) |
+|---|---|---|
+| **`EmptyWorkspace` / Launcher** | `File` · `Undo` · `Help` | **`New`** (`File`) |
+| **`DataStructured`** (XY, Column, Grouped, Contingency, Survival, Parts of Whole, Nested) | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Change` · `Import` · `Export` · `Help` | **`Analyze`** (`Analysis`) |
+| **`DataMultipleVariables`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Change` · `Data` · `Import` · `Export` · `Help` | **`Analyze`** (`Analysis`) |
+| **`InfoSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Change` · `Help` | **`Add Constant`** (`Change`) |
+| **`ResultSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Interpret` · `Change` · `Export` · `Help` | **`Parameters`** (`Analysis`) |
+| **`GraphSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Change` · `Arrange` · `Draw` · `Write` · `Text` · `Export` · `Print` · `Help` | **`Export`** (`Export`) |
+| **`LayoutSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Change` · `Arrange` · `Draw` · `Write` · `Text` · `Export` · `Print` · `Help` | **`Export`** (`Export`) |
+
+- **Group Membership (CurveBook Backed Mapping):**
+  - **`File` (all):** `New ▾` (`project.new`, `ui.project.openExample`, `project.instantiateTemplate`), `Open` (`project.open`), `Save` (`project.save`), `Save As` (`file.save_as`).
+  - **`Sheet` (non-empty):** `New Sheet ▾` (`sheet.createData`, `ui.graph.create.open`, `layout.create`), `Delete` (`sheet.delete`), `Freeze` (`sheet.freeze` / `sheet.unfreeze`), `Note` (`sheet.addFloatingNote`).
+  - **`Undo` (all):** `Undo` (`edit.undo`), `Redo` (`edit.redo`).
+  - **`Clipboard` (non-empty):** `Cut` (`edit.cut`), `Copy` (`edit.copy`), `Paste` (`edit.paste`), `Paste Special ▾` (`table.paste`, `table.pasteTranspose`, `table.pasteLink`, `edit.pasteResultTable`, `edit.pasteImage`).
+  - **`Analysis` (`DataStructured`, `DataMultipleVariables`, `ResultSheet`, `GraphSheet`):** `Analyze` (`ui.analyze.open`), `Parameters` (`ui.editParams.open`), `Clone Pipeline` (`ui.clonePipeline.open`), plus per-archetype quick-analysis shortcuts *(backed in `R31.5`: e.g., `Descriptive Stats` / `One-Way ANOVA` on Column/Grouped, `Nonlinear Fit` / `Linear Regression` on XY, `Chi-Square` on Contingency, `Kaplan–Meier` on Survival, `PCA / Summary` on Multiple Variables; `Power & Sample Size` stays in `Analyze` and the Command Palette)*.
+  - **`Change` (`DataStructured`):** `Convert Table` (`ui.table.convertArchetype.open`), `Insert Column/Rows` *(backed in `R31.5`)*, `Sort ▾` (`ui.table.sortRowsAsc`, `ui.table.sortRowsDesc`, `ui.table.sortByRowTitles`), `Decimal Format` *(backed in `R31.5`)*, `Exclude ▾` (`table.excludeCells`, `ui.grid.excludeWithReason`), `Format Points` (`ui.formatPoints.open`).
+  - **`Change` (`DataMultipleVariables`):** `Insert Variable/Rows` *(backed in `R31.5`)*, `Decimal Format` *(backed in `R31.5`)*, `Format Points` (`ui.formatPoints.open`).
+  - **`Data` (`DataMultipleVariables`):** `fx` (`ui.table.openFormulaBar`), `Sort ▾` (`ui.table.sortRowsAsc`, `ui.table.sortRowsDesc`, `ui.table.sortByRowTitles`), `Sample ▾` (`ui.table.randomizeGroups`, `ui.table.randomSampleRows`), `Recode Levels` *(backed in `R31.5`)*.
+  - **`Change` (`InfoSheet`):** `Add Constant` (`info.setConstant`), `Remove Constant` *(backed in `R31.5`)*.
+  - **`Import` (`DataStructured`, `DataMultipleVariables`):** `Import ▾` (`ui.import.data.open`, `table.importPzfx`, `table.importPrism`, `ui.import.reshape.open`).
+  - **`Interpret` (`ResultSheet`):** `Interpret` (`ui.result.inspectDiagnostics`, opening Trailing Studio's `Interpret & Diagnostics` tab as the single route into that surface).
+  - **`Change` (`ResultSheet`):** `Decimal Format` *(backed in `R31.5`)*, `Table from Tab` (`sheet.extractResultTab`), `Append Cluster Column` (`ui.result.appendClusterColumn`).
+  - **`Change` (`GraphSheet`):** **`Graph Type`** (`ui.changeGraphType.open`, opening a **popover thumbnail gallery** matching the `Palette` popover so the 13-group Graph band stays `~1,300 pt`), `Format Graph` (`ui.inspector.open`), `Format Axes` *(backed in `R31.5`)*, `Format Points` (`ui.formatPoints.open`), `Apply Style From` (`ui.applyStyleFrom.open`), `Size ▾` (`ui.canvas.applyPreset`), `Palette ▾` (popover gallery), `Source Data` *(backed in `R31.5`)*.
+  - **`Change` (`LayoutSheet`):** `Composer` (`ui.layout.composer.open`), `Size ▾` (`ui.canvas.applyPreset`), `Equalize Scaling` (`ui.layout.equalizeScaling.open`).
+  - **`Arrange` (`LayoutSheet`, `GraphSheet`):** `Align` (`layout.alignOrigins`), `Order ▾` *(backed in `R31.5`; Graph `Arrange` omitted until annotation alignment/order commands land)*.
+  - **`Draw` (`GraphSheet`, `LayoutSheet`):** `Pairwise Comparisons` (`ui.graph.pairwise.open`), `Compact Letter Display` *(backed in `R31.5`)*, `Shape ▾` (line/arrow and shape kinds of `graph.addAnnotation` only—no freehand, polygon, or general-purpose drawing; `LayoutSheet` `Draw` omitted until layout annotation commands land).
+  - **`Write` (`GraphSheet`, `LayoutSheet`):** `Text Box` (`graph.addAnnotation` text kind; Layout text box backed in `R31.5`), `Equation` (`ui.graph.insertModelEquation`), `Image` (`graph.insertImage` / `layout.insertImage`), `Link Constant` *(backed in `R31.5`)*.
+  - **`Text` (`GraphSheet`, `LayoutSheet`):** `Font`, `Size`, `Larger`, `Smaller`, `Bold`, `Italic`, `Underline`, `Superscript`, `Subscript`, `Colour`, `Align` *(contextual, enabled only with a text selection; omitted until backed in `R31.5`)*.
+  - **`Export` (all non-Info sheets):** `Export ▾` (`ui.export.tableCsv.open` on data, `ui.export.resultsCsv.open` and `analysis.exportJson` on results, `ui.export.figure.open` and `ui.canvas.preflight` on graph/layout).
+  - **`Print` (`GraphSheet`, `LayoutSheet`):** `Print` (`ui.print.open`; expands to data/results when table printing lands).
+  - **`Help` (all):** `Help ▾` (`app.cite`, `app.feedback`, and manual entry once backed in `R31.5`).
+- **Deterministic Width Fallbacks (`V4.7`, `V8.6`):** At `28 pt` minimum targets (`V4.6`) and using popover galleries for both `Graph Type` and `Palette`, the full 13-group `GraphSheet` band measures `~1,300 pt`. When available width shrinks below the band's full-label width:
+  1. **Drop labels to icon-only with tooltips (`V8.6`):** Non-primary controls shed their text labels to icon-only (`V8.4`) while group captions and the **Analyze** primary label remain visible in standard two-row mode; targets never shrink below `28 pt` (`V4.7`).
+  2. **Collapse groups in fixed order:** Whole groups collapse into one captioned dropdown button each in deterministic order:
+     `Help` → `Print` → `Text` → `Write` → `Arrange` → `Draw` → `Import` → `Sheet` → `File` → `Export` → `Data` / `Interpret` → `Clipboard`.
+     **`Undo`**, **`Analysis`**, **`Change`**, **`Search`**, and **`Split`** never collapse.
+  3. **Narrowest `More ▾` overflow:** Below the narrowest group-collapse breakpoint (approaching the `640 pt` floor), collapsed groups merge into one trailing **More ▾** (`⋯`) overflow button.
 
 ---
 
@@ -257,8 +306,8 @@ The Center Stage is a protected dock target (cannot be closed or floated away) t
    - **Unified Native Renderers (Zero Preview-Grid Fallback):** Both panes instantiate the real sheet renderer parameterized by explicit `sheet_id`—including the virtualized contiguous `DataGrid` (§8.2) with independent per-pane scroll and selection state—**retiring `render_split_non_column_preview` and `render_split_column_sheet_preview`**.
    - **Live Two-Way Point Brushing:** Selecting or hovering rows in a Data/Residual Grid highlights the corresponding plotted marks/bars on an adjacent `GraphSheet`, and box-selecting or clicking plotted marks on a `GraphSheet` scrolls to and highlights the originating cells in the adjacent `DataSheet`.
 3. **Multi-Sheet Gallery Mode (`Sheet Gallery`):**
-   - Activated solely via **View › Gallery** (`ui.gallery.toggle`); footer and Navigator folder Gallery launch controls are removed (`R10.37`).
-   - Renders a responsive grid of live-rendered sheet preview cards with folder filter chips (`All`, `Graphs`, `Layouts`, `Data`, `Results`), thumbnail zoom slider, `F6` pane cycling, click-to-open directly to the selected sheet (dismissing Gallery without reopening Welcome), multi-card selection (`Shift+Click` range, `Cmd/Ctrl+Click` multi-select), and batch `Apply Style From` (`R13.3`/`R13.8`, `R10.37`).
+   - Activated via **View › Gallery** or the status footer **Gallery** button (`ui.gallery.toggle`); Navigator section headers carry no per-folder Gallery launch controls (`I4.4`).
+   - Renders a responsive grid of live-rendered sheet preview cards with folder filter chips (`All`, `Graphs`, `Layouts`, `Data`, `Results`), thumbnail zoom slider, `F6` pane cycling, click-to-open directly to the selected sheet (dismissing Gallery without reopening Welcome), multi-card selection (`Shift+Click` range, `Cmd/Ctrl+Click` multi-select), and batch `Apply Style From` (`Change › Apply Style From`).
 4. **Project Launcher Mode:** Shown automatically when `total_sheet_count() == 0` or when `Home` / `File › New Data Table` is invoked in full-stage mode (see §8.1).
 5. **Prospective Power & Sample Size Studio Mode:** Full-stage or large-modal interactive study-planning workflow (see §8.13).
 
@@ -299,23 +348,34 @@ Every section header inside the `Graph Inspector` includes a compact **`Format`*
 
 ---
 
-## 7. Bottom Status, Quick-Stats & Viewport Footer (`26 pt`)
+## 7. Bottom Status, 11-Slot Navigation & Viewport Footer (`26 pt`)
 
-All footer controls render as quiet, borderless **Ghost Actions** on the backdrop (`surface_backdrop`), keeping the status bar visually lighter than the workspace above it. In Split Comparison, every footer readout (sheet switcher, summary, cursor, zoom) describes the sheet in the focused pane, which is always the command target ([`interface-design.md` I3.6](../interface-design.md#3-focus-selection-and-targeting)), and the zoom readout shows the real scale (I8.4):
+All footer controls render as quiet, borderless **Ghost Actions** on the backdrop (`surface_backdrop`), keeping the status bar visually lighter than the workspace above it. In Split Comparison, every footer readout (sheet selector, summary, cursor, zoom) describes the sheet in the focused pane, which is always the command target ([`interface-design.md` I3.6](../interface-design.md#3-focus-selection-and-targeting)), and the zoom readout shows the real scale (`I8.4`). While `Project Navigator` remains the primary sheet browser (`I4.4`), the footer provides an 11-slot fast-switch navigation, provenance, and viewport cluster from left to right:
 
-1. **Leading Navigation & Link Cluster:**
-   - `Back (<)` / `Forward (>)` sheet-visit history steppers.
-   - **No duplicate 5-category jump pills or footer Gallery button:** Duplicate `Data`, `Info`, `Results`, `Graphs`, and `Layouts` category jump pills and the footer `Gallery` chip are retired (`R10.37`) so sheet navigation lives in `Project Navigator` and the Gallery opens solely via **View › Gallery** (`ui.gallery.toggle`).
-   - **Collapsed-Navigator Active Sheet Switcher:** Renders a compact active-sheet dropdown **when Leading Navigator is collapsed** so researchers working in narrow or focused split views still have one-click sheet switching without reopening the dock.
-   - `Upstream Link Status` icon (green/blue when all live links and formulas are up to date; amber with warning glyph if an external file link is stale).
-2. **Center Contextual Readout (`status.summary`):**
-   - **When a `DataSheet` or `ResultSheet` is targeted:** Live **Selection Quick-Stats** formatted in aligned numerals:
-     `n = 24 (2 excl) · Mean = 48.32 · SD = 6.14 · SEM = 1.25 · Median = 47.90 · Sum = 1,159.7` (capped at `50,000` cells per frame to stay under `0.5 ms`).
-   - **When a `GraphSheet` or `LayoutSheet` is targeted:** Live physical pointer coordinates (`X: 42.5 mm, Y: 18.0 mm` or data-space `(x, y)` readout) while hovering inside the plot frame, and concise passive canvas dimensions or fit/link status at rest (omitting filler text such as `"Graph ready"`).
-3. **Trailing Viewport Cluster:**
-   - **Accessibility & Print Preview Filter:** `Normal` · `Deuteranopia` · `Protanopia` · `Tritanopia` · `Grayscale Print`.
-   - **Rulers & Snap Toggle** (enabled on `GraphSheet` / `LayoutSheet`, alongside the non-exported `View › Canvas Grid` overlay landed in `R13.7`–`R13.8`).
-   - **Canvas Zoom Controls (`-`, `Fit` / percentage menu `100% v`, `+`):** Strictly scoped to `GraphSheet`, `LayoutSheet`, and `PortfolioGallery`—never zooms `DataSheet` or `ResultSheet` text/rows on trackpad or mouse-wheel scroll.
+| Slot | Control | Command & behaviour |
+|---|---|---|
+| `1` | **Navigator toggle** (`status.nav_toggle`) | `ui.navigator.toggle` — collapses or expands the Leading Navigator dock. |
+| `2` | **Back, Forward** | Existing sheet-visit history steppers. |
+| `3` | **Gallery** (`status.gallery`) | `ui.gallery.toggle` — opens or closes the multi-sheet Sheet Gallery (superseding `R10.37` footer retirement). |
+| `4` | **Five sheet-kind buttons** (`Data`, `Info`, `Results`, `Graphs`, `Layouts` — `status.kind.*`) | Tracks per-kind MRU visited `SheetId`s as `doc.active_sheet_id` changes. Clicking selects the MRU sheet of that kind in the focused pane (honouring the §2.4 Split Comparison non-duplication rule: if that sheet is already open in the sibling pane, focus/activate that sibling pane without duplicating it into both panes). Falls back to the first sheet of that kind in Navigator order when no visit history exists; disabled when `0` sheets of that kind exist; active sheet's kind displays selected state (`V2.3`, `V8.7`). |
+| `5` | **Permanent Sheet Selector** (`status.sheet_picker`) | Always shown (whether Navigator is open or collapsed), listing every sheet grouped by kind in Navigator order and targeting the focused pane (honouring §2.4 in Split Comparison). |
+| `6` | **Link status** | Existing upstream provenance indicator (`link_green` / `link_red` when live-linked data or formulas are up to date or stale). |
+| `7` | **Context Readout** (`status.summary`) | Selection Quick-Stats (`N`, `Excl`, `Mean`, `SD`, `SEM`, `Median`, `Range`/`Sum` in aligned numerals, `V5.5`, capped at `50,000` cells) on `DataSheet` / `ResultSheet`; live physical or data coordinates on `GraphSheet` / `LayoutSheet`; selection count (`X of Y sheets selected`) in Gallery. |
+| `8` | **Preview filter** | `ui.previewFilter.set` (`Normal`, `Deuteranopia`, `Protanopia`, `Tritanopia`, `Grayscale Print`). |
+| `9` | **Rulers** | `ui.rulers.toggle` (`GraphSheet` and `LayoutSheet` only). |
+| `10` | **Zoom** | CurveBook's `−`, `Fit` / percentage menu, `+` (`I8.4`; **no slider**). Scoped strictly to `GraphSheet`, `LayoutSheet`, and Gallery—never zooms `DataSheet` or `ResultSheet` text. |
+| `11` | **Inspector toggle** (`status.inspector_toggle`) | `ui.inspector.toggle` — collapses or expands the Trailing Studio dock. |
+
+**Deterministic Width Collapse Cascade (`1280 pt` → `960 pt` → `640 × 420 pt` floor):** As window width narrows, footer controls degrade in fixed order (first to drop first):
+1. **Rulers** hides (still reachable in `View › Canvas Rulers`).
+2. **Preview filter** drops to icon-only, then hides (still reachable in `View › Preview Filter`).
+3. **Quick-Stats** shortens to `n · Mean · SD`, then `n`.
+4. **Five kind buttons** merge into one compact kind dropdown.
+5. **Gallery** hides (still reachable in `View › Gallery`).
+6. **Zoom** shrinks to the `Fit` / percentage menu only.
+7. **Sheet selector** truncates to its minimum width (full title in tooltip and accessible name).
+
+Panel toggles (`status.nav_toggle`, `status.inspector_toggle`), **Back**/**Forward**, **Sheet selector**, **Link status**, and the **Zoom** percentage/`Fit` readout on graphs and layouts are never hidden.
 
 ---
 
@@ -655,10 +715,11 @@ Includes cross-jump buttons (`Change Graph Type`, `Format Axes`) plus `Cancel`, 
 
 | Token | Logical Value | Scaling & Ergonomic Rule |
 |---|---|---|
-| `chrome.app_bar_h` | `28 pt` (`0 pt` when `host_draws_menu_bar == true`) | In-window menu strip on Windows/Linux (`96 pt` combined top chrome); `0 pt` on macOS native `NSMenu` (`R20.9`) |
-| `chrome.top_strip_h` | `38 pt` (`host_draws_menu_bar == true`, macOS) | Merged title strip (`106 pt` combined top chrome): traffic lights (dropped in fullscreen), leading anchors, centred document title with reserved `•` slot, Search, Split ([`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)) |
-| `chrome.card_margin` | `4 pt` (`space_xs`) | Backdrop margin above and below the `60 pt` action card (`68 pt` Tier 2 total) |
-| `chrome.action_strip_h` | `60 pt` action card (`3 + 20 + 2 + 2 × 16 + 3`, V4.8) | Fixed action card height across all contexts; drops labels before spilling into `⋯` via `fit_ranked_toolbar` |
+| `chrome.app_bar_h` | `28 pt` (`0 pt` when `host_draws_menu_bar == true`) | In-window 10-menu bar on Windows/Linux (`112 pt` standard / `72 pt` compact combined top chrome); `0 pt` on macOS native `NSMenu` (`R20.9`, `R31.2`) |
+| `chrome.top_strip_h` | `38 pt` (`host_draws_menu_bar == true`, macOS) | Merged title strip (`122 pt` standard / `82 pt` compact combined top chrome): traffic lights (dropped in fullscreen), logo, centred document title with reserved `•` slot, `Search`, `Split` ([`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)) |
+| `chrome.card_margin` | `4 pt` (`space_xs`) | Backdrop margin above and below the captioned-group toolbar card |
+| `chrome.action_strip_h` | `~76 pt` standard / `~36 pt` compact | Captioned-group toolbar band (`84 pt` Tier 2 total in standard two-row mode; `44 pt` in compact one-row mode when window height `< 560 pt` or set in Settings; identical across contexts per `V4.8`) |
+| `chrome.compact_toolbar_max_h` | `560 pt` | Window height breakpoint switching the toolbar band automatically from two-row to compact one-row mode (`V4.8`) |
 | `chrome.panel_header_h` | `32 pt` | Shared top header baseline across Navigator, Center Split panes, and Trailing Studio with `1 pt` bottom `divider`; validated at default and `ui_scale > 1.0` |
 | `chrome.status_bar_h` | `26 pt` | Fixed single-line footer with borderless ghost controls and aligned numerals for quick-stats & zoom |
 | `dock.navigator_w` | `240 pt` (`180–380 pt`) | Narrows to `180 pt` before collapsing to `36 pt` rail (§2.3) |
@@ -710,6 +771,11 @@ Every desktop layout change in `crates/ui-egui` and `apps/curvebook` must pass t
    - `split_targeting_parity`: asserts every row of the §2.4 targeting table (cell click -> `doc.active_sheet_id` via non-mutating `sheet.select { mode: "family" }` preserving Family anchor + pinned Graph Inspector; `F6` focus-only; `Swap` preserving both command target and Inspector pin; compact `< 720 × 520 pt` flip activating the visible sheet while preserving the pin; Navigator or footer selection of the hidden split sheet revealing its pane; `F6` visiting only visible panes; auto-unpin on leaving split / `sheet.delete` / split close; explicit `sheet_id` on all Inspector and split-grid UI commands).
    - `split_unified_datagrid_parity`: asserts split `DataSheet` panes mount the real virtualized `DataGrid` with zero fallback preview buttons.
    - **Five-Stage `WorkflowRun` Dose-Response Split Acceptance Proof (`R20.4`, [`../pitfalls.md`](../pitfalls.md) #7):** starts from an empty `UiApp`, constructs an XY dose-response table, fits a 4PL curve, opens the default `Data + Graph` split view (verifying the auto-pinned Graph Inspector with zero manual pinning), edits a cell live inside the split `DataGrid` to verify curve refit and `D1` oracle parity, and adjusts a Graph Inspector control with clear target identity at every step. Screenshot refresh (`cargo xtask screenshots`) is a separate `R20.4` step, not part of the test.
+7. **Region Control Budgets & Workspace Uniqueness (`F5.3` `RegionBudgets` & `U10`):**
+   - `RegionBudgets` (`check_region_control_budgets` in `driver.rs`) distinguishes **catalogue controls**—the 10-menu bar, the captioned-group toolbar band, and the 11-slot status footer navigation cluster—from **workspace clutter** (`Navigator`, `CenterStage`, `Inspector`, `DropdownMenu`, `ModalDialog`, banners, and floating notes).
+   - `RegionBudgets::top_chrome` budgets the in-window 10-menu bar plus the full captioned-group toolbar band (up to the 13-group `GraphSheet` layout) without artificially hiding backed groups, while `check_duplicate_workspace_controls` (`U10`) verifies zero internal duplicates across groups within the toolbar band itself.
+   - `RegionBudgets::status_footer` budgets the 11-slot navigation, provenance, readout, and viewport cluster (`18`+ clickable slots across panel toggles, Back/Forward, Gallery, 5 kind buttons, permanent sheet selector, link status, preview filter, rulers, and zoom), while `U10` exempts the footer navigation cluster as a declared fast-switch route (`interface-design.md` I4.4).
+   - `Navigator`, `CenterStage`, `Inspector`, `DropdownMenu`, and `ModalDialog` retain tight workspace clutter ceilings and strict `U10` one-home-per-action enforcement.
 
 ---
 
