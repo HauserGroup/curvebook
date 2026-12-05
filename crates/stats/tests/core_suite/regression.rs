@@ -14,10 +14,22 @@ use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
 use curvebook_stats::StatsError;
+use curvebook_stats::glm_ext::{compute_negbin_diagnostics, profile_ci_negbin};
 use curvebook_stats::regression::{
     multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression, passing_bablok_regression,
 };
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::CaseFile;
+
+fn load_glm_nb_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb_oracles.json", include_str!("../oracles/glm_and_nb_oracles.json"))
+        .expect("valid R 4.6.1 GLM/NB oracle case file")
+}
+
+fn load_glm_nb_legacy_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb_legacy_r452.json", include_str!("../oracles/glm_and_nb_legacy_r452.json"))
+        .expect("valid legacy R 4.5.2 GLM/NB oracle case file")
+}
 
 fn glm_kind(family: GlmFamily, resp: usize, preds: Vec<usize>, refs: Vec<(usize, String)>, vif: bool) -> AnalysisKind {
     AnalysisKind::GeneralizedLinearModel(GlmSpec {
@@ -219,10 +231,11 @@ fn audit_64_86_96_glm_aliased_exact_fit_reference_levels_and_wampler() {
     .unwrap();
     assert!(mlr_ni.terms[0].vif.unwrap() > 1e5 && (mlr_ni.terms[0].vif.unwrap() - vif_i).abs() / vif_i < 1e-6);
 
-    let y14: Vec<Cell> = [12.1, 13.4, 11.8, 15.2, 16.0, 14.5, 22.3, 24.1, 21.8, 20.5, 23.0, 25.4, 26.2, 27.1].into_iter().map(Cell::number).collect();
-    let d14: Vec<Cell> =
-        ["Low", "Low", "Low", "Low", "Med", "Med", "Med", "Med", "Med", "High", "High", "High", "High", "High"].into_iter().map(Cell::text).collect();
-    let a14: Vec<Cell> = [20.0, 25.0, 22.0, 30.0, 28.0, 32.0, 40.0, 45.0, 38.0, 35.0, 42.0, 48.0, 50.0, 52.0].into_iter().map(Cell::number).collect();
+    let glm_oracles = load_glm_nb_oracles();
+    let t3_case = glm_oracles.case("glm_linear_type_iii_dose_age").unwrap();
+    let y14: Vec<Cell> = t3_case.input_f64_vec(&glm_oracles.file, "y").unwrap().into_iter().map(Cell::number).collect();
+    let d14: Vec<Cell> = t3_case.input_str_vec(&glm_oracles.file, "dose").unwrap().into_iter().map(Cell::text).collect();
+    let a14: Vec<Cell> = t3_case.input_f64_vec(&glm_oracles.file, "age").unwrap().into_iter().map(Cell::number).collect();
     let r_t3 = run_kind(
         &mv_cells_sheet("t3", &[("Y", None, &y14), ("Dose", Some(VariableRole::Categorical), &d14), ("Age", None, &a14)]),
         glm_kind(GlmFamily::Linear, 0, vec![1, 2], vec![(1, "Low".into())], true),
@@ -230,18 +243,20 @@ fn audit_64_86_96_glm_aliased_exact_fit_reference_levels_and_wampler() {
     .unwrap();
     let t3 = tab_by_id(&r_t3, "glm-linear-type-iii");
     assert_eq!(t3.row_labels, vec!["Dose", "Age"]);
-    // oracle: R 4.6.1 drop1(lm(y14 ~ d14 + a14), test = "F") Dose Type III SS and MS
-    assert_close(cell_num(&t3.rows[0][0]), 1.529_160_527_705_57, 1e-10, "Dose Type III SS");
-    assert_close(cell_num(&t3.rows[0][1]), 2.0, 1e-12, "Dose Type III df");
-    assert_close(cell_num(&t3.rows[0][2]), 1.529_160_527_705_57 / 2.0, 1e-10, "Dose Type III MS");
-    // oracle: R 4.6.1 drop1(lm(y14 ~ d14 + a14), test = "F") Dose Type III F and P
-    assert_close(cell_num(&t3.rows[0][3]), 0.497_311_575_846_308, 1e-10, "Dose Type III F");
-    assert_close(cell_p(&t3.rows[0][4]), 0.622_441_096_295_923, 1e-10, "Dose Type III P");
-    // oracle: R 4.6.1 drop1(lm(y14 ~ d14 + a14), test = "F") Age Type III SS, F, and P
-    assert_close(cell_num(&t3.rows[1][0]), 91.757_229_603_183_9, 1e-10, "Age Type III SS");
-    assert_close(cell_num(&t3.rows[1][1]), 1.0, 1e-12, "Age Type III df");
-    assert_close(cell_num(&t3.rows[1][3]), 59.682_331_086_219_3, 1e-10, "Age Type III F");
-    assert_close(cell_p(&t3.rows[1][4]), 1.596_720_368_339_24e-5, 1e-12, "Age Type III P");
+    glm_oracles.assert_case(
+        "glm_linear_type_iii_dose_age",
+        &[
+            ("dose_ss", cell_num(&t3.rows[0][0]).into()),
+            ("dose_df", cell_num(&t3.rows[0][1]).into()),
+            ("dose_ms", cell_num(&t3.rows[0][2]).into()),
+            ("dose_f", cell_num(&t3.rows[0][3]).into()),
+            ("dose_p", cell_p(&t3.rows[0][4]).into()),
+            ("age_ss", cell_num(&t3.rows[1][0]).into()),
+            ("age_df", cell_num(&t3.rows[1][1]).into()),
+            ("age_f", cell_num(&t3.rows[1][3]).into()),
+            ("age_p", cell_p(&t3.rows[1][4]).into()),
+        ],
+    );
 
     let w_names: Vec<String> = (0..6).map(|j| format!("B{j}")).collect();
     for scale in [1.0_f64, 1.0 + f64::EPSILON, 3.0, 1.0e-12] {
@@ -782,25 +797,22 @@ fn wf43_xy_trapezoidal_auc_raw_and_presummarized() {
 fn cb012_negbin_omnibus_lrt_fits_null_dispersion_freely() {
     use curvebook_doc::{GlmFamily, GlmSpec, ModelFormulaSpec};
 
-    // D1 oracle: R 4.5.2 `MASS::glm.nb`:
-    // g0 = c(6,2,2,0,2,1,3,7,13,0,0,10); g1 = c(19,3,10,7,6,5,5,3,21,8,6,2)
-    // m_full <- MASS::glm.nb(y ~ g); m_null <- MASS::glm.nb(y ~ 1); anova(m_null, m_full)
-    let g0 = [6.0, 2.0, 2.0, 0.0, 2.0, 1.0, 3.0, 7.0, 13.0, 0.0, 0.0, 10.0];
-    let g1 = [19.0, 3.0, 10.0, 7.0, 6.0, 5.0, 5.0, 3.0, 21.0, 8.0, 6.0, 2.0];
-    let mut y = Vec::with_capacity(24);
-    let mut x1 = Vec::with_capacity(24);
+    let oracles = load_glm_nb_legacy_oracles();
+    let case_id = "negbin_omnibus_lrt_two_group";
+    let case = oracles.case(case_id).unwrap();
+    let g0 = case.input_f64_vec(&oracles.file, "g0").unwrap();
+    let g1 = case.input_f64_vec(&oracles.file, "g1").unwrap();
+    let mut y = Vec::with_capacity(g0.len() + g1.len());
+    let mut x1 = Vec::with_capacity(g0.len() + g1.len());
     y.extend_from_slice(&g0);
-    x1.extend(std::iter::repeat_n(0.0, 12));
+    x1.extend(std::iter::repeat_n(0.0, g0.len()));
     y.extend_from_slice(&g1);
-    x1.extend(std::iter::repeat_n(1.0, 12));
+    x1.extend(std::iter::repeat_n(1.0, g1.len()));
 
     let x_mat = design_matrix(&[&x1]);
     let names = vec![String::from("Intercept"), String::from("Group")];
     let nb = multiple_negbin_regression(&x_mat, &y, &names, false, ConfidenceLevel::DEFAULT_95).unwrap();
-    // oracle: R 4.5.2 MASS::glm.nb(y ~ g) vs MASS::glm.nb(y ~ 1) anova(m_null, m_full)
-    assert_approx(nb.theta_null, 1.377_715_805_706, 1e-6, "CB-012 NB2 null theta");
-    assert_approx(nb.lr_chi2, 3.707_041_764_670, 1e-6, "CB-012 NB2 omnibus LR chi2");
-    assert_approx(nb.lr_p, 0.054_183_341_541, 1e-6, "CB-012 NB2 omnibus LR P");
+    oracles.assert_case(case_id, &[("theta_null", nb.theta_null.into()), ("lr_chi2", nb.lr_chi2.into()), ("lr_p", nb.lr_p.into())]);
 
     // Sheet entry point matches and agrees with intercept-only nested LRT.
     let sheet = mv_num_sheet("cb012-nb", &[("Y", &y), ("Group", &x1)]);
@@ -815,10 +827,14 @@ fn cb012_negbin_omnibus_lrt_fits_null_dispersion_freely() {
         }),
     )
     .unwrap();
-    // oracle: R 4.5.2 MASS::glm.nb(y ~ g) vs MASS::glm.nb(y ~ 1) anova(m_null, m_full)
-    assert_approx(scalar_value(&rs, "Null dispersion (theta_0)", None), 1.377_715_805_706, 1e-6, "sheet NB2 theta_null");
-    assert_approx(scalar_value(&rs, "LR chi-square", None), 3.707_041_764_670, 1e-6, "sheet NB2 LR chi2");
-    assert_approx(scalar_value(&rs, "LR P value", None), 0.054_183_341_541, 1e-6, "sheet NB2 LR P");
+    oracles.assert_case(
+        case_id,
+        &[
+            ("theta_null", scalar_value(&rs, "Null dispersion (theta_0)", None).into()),
+            ("lr_chi2", scalar_value(&rs, "LR chi-square", None).into()),
+            ("lr_p", scalar_value(&rs, "LR P value", None).into()),
+        ],
+    );
     assert_approx(
         scalar_value(&rs, "Nested LRT chi2", None),
         scalar_value(&rs, "LR chi-square", None),
@@ -826,4 +842,63 @@ fn cb012_negbin_omnibus_lrt_fits_null_dispersion_freely() {
         "NB2 omnibus == intercept-only nested LRT",
     );
     assert!(rs.scalars.iter().any(|s| s.key == "Conditional null deviance (at full theta)"));
+}
+
+#[test]
+fn d1_oracle_negbin_diagnostics_and_profile_ci_match_r_4_6_1() {
+    let oracles = load_glm_nb_oracles();
+    let case_id = "negbin_diagnostics_and_profile_ci_two_group";
+    let case = oracles.case(case_id).unwrap();
+    let y = case.input_f64_vec(&oracles.file, "y").unwrap();
+    let group = case.input_f64_vec(&oracles.file, "group").unwrap();
+
+    let x_mat = design_matrix(&[&group]);
+    let names = vec![String::from("Intercept"), String::from("Group")];
+    let nb = multiple_negbin_regression(&x_mat, &y, &names, false, ConfidenceLevel::DEFAULT_95).unwrap();
+    let beta: Vec<f64> = nb.terms.iter().map(|t| t.beta).collect();
+    let se: Vec<f64> = nb.terms.iter().map(|t| t.se).collect();
+
+    let profile_cis = profile_ci_negbin(&x_mat, &y, &beta, &se, nb.theta, nb.log_lik_model, ConfidenceLevel::DEFAULT_95).unwrap();
+    let profile_ci_lo: Vec<f64> = profile_cis.iter().map(|&(lo, _)| lo).collect();
+    let profile_ci_hi: Vec<f64> = profile_cis.iter().map(|&(_, hi)| hi).collect();
+
+    // Canonical Fisher information inverse (X^T W X)^{-1} with NB2 weights w_i = theta * mu_i / (theta + mu_i).
+    let p = x_mat.ncols();
+    let mut xtwx = vec![0.0_f64; p * p];
+    for (r, &mu) in nb.predicted_means.iter().enumerate() {
+        let w = (nb.theta * mu) / (nb.theta + mu);
+        for j in 0..p {
+            let xrj = x_mat.get(r, j).unwrap();
+            for k in 0..p {
+                xtwx[j * p + k] += w * xrj * x_mat.get(r, k).unwrap();
+            }
+        }
+    }
+    let chol = curvebook_math::linalg::cholesky(&DenseMatrix::from_row_major(p, p, xtwx).unwrap()).unwrap();
+    let mut cov_raw = vec![0.0_f64; p * p];
+    for j in 0..p {
+        let mut ej = vec![0.0_f64; p];
+        ej[j] = 1.0;
+        let col = chol.solve(&ej).unwrap();
+        for i in 0..p {
+            cov_raw[i * p + j] = col[i];
+        }
+    }
+    let cov_canonical = DenseMatrix::from_row_major(p, p, cov_raw).unwrap();
+    let diag = compute_negbin_diagnostics(&x_mat, &y, &nb.predicted_means, &cov_canonical, nb.theta).unwrap();
+
+    oracles.assert_case(
+        case_id,
+        &[
+            ("beta", beta.into()),
+            ("theta", nb.theta.into()),
+            ("profile_ci_lo", profile_ci_lo.into()),
+            ("profile_ci_hi", profile_ci_hi.into()),
+            ("leverage", diag.leverage.into()),
+            ("pearson_residuals", diag.pearson_residuals.into()),
+            ("deviance_residuals", diag.deviance_residuals.into()),
+            ("cooks_distance", diag.cooks_distance.into()),
+            ("dfbetas", diag.dfbetas.into()),
+        ],
+    );
 }

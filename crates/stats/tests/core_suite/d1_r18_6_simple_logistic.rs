@@ -17,15 +17,25 @@ use curvebook_doc::{
 use curvebook_math::ConfidenceLevel;
 use curvebook_stats::simple_logistic::{SimpleLogisticSeparation, run_simple_logistic_analysis, simple_logistic_regression};
 use curvebook_stats::{StatsError, run_analysis};
+use curvebook_testkit::oracle::CaseFile;
 use curvebook_testkit::{assert_close, assert_rel_close};
 
 use crate::common::{run_kind, xy_multi_sheet};
 
+fn load_legacy_glm_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb_legacy_r452.json", include_str!("../oracles/glm_and_nb_legacy_r452.json"))
+        .expect("valid legacy R 4.5.2 GLM oracle case file")
+}
+
 #[test]
 fn d1_oracle_dose_response_positive_slope_matches_r_4_5_2() {
-    let x = [0.5, 0.8, 1.0, 1.2, 1.5, 1.8, 2.0, 2.2, 2.5, 2.8, 3.0, 3.2, 3.5, 3.8, 4.0, 4.2, 4.5, 4.8, 5.0, 5.2, 5.5, 5.8, 6.0, 6.5];
-    let y = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
-    let unknowns = [(24, 1.0), (25, 3.0), (26, 5.0)];
+    let oracles = load_legacy_glm_oracles();
+    let case_id = "simple_logistic_dose_response_pos";
+    let case = oracles.case(case_id).expect("case");
+    let x = case.input_f64_vec(&oracles.file, "x").expect("x");
+    let y = case.input_f64_vec(&oracles.file, "y").expect("y");
+    let x_new = case.input_f64_vec(&oracles.file, "x_new").expect("x_new");
+    let unknowns: Vec<(usize, f64)> = x_new.iter().enumerate().map(|(i, &xv)| (x.len() + i, xv)).collect();
 
     let res = simple_logistic_regression(&x, &y, &unknowns, 0.5, ConfidenceLevel::DEFAULT_95).expect("dose_response_pos should converge");
 
@@ -35,110 +45,116 @@ fn d1_oracle_dose_response_positive_slope_matches_r_4_5_2() {
     assert_eq!(res.n_events, 13);
     assert_eq!(res.n_non_events, 11);
 
-    // Exact MLE, SE, Wald Z, Wald P against R 4.5.2 stats::glm (epsilon = 1e-14)
-    assert_close(res.beta0, -3.447980073807965, 1e-10, "beta0");
-    assert_close(res.se_beta0, 1.453431290872538, 1e-10, "se_beta0");
-    assert_close(res.wald_z_beta0, -2.372303455595786, 1e-10, "z0");
-    assert_close(res.wald_p_beta0, 1.767756541336416e-02, 1e-10, "p0");
-
-    assert_close(res.beta1, 1.109138526061426, 1e-10, "beta1");
-    assert_close(res.se_beta1, 0.425163358030098, 1e-10, "se_beta1");
-    assert_close(res.wald_z_beta1, 2.608734984125583, 1e-10, "z1");
-    assert_close(res.wald_p_beta1, 9.087_759_276_781_47e-3, 1e-10, "p1");
-
-    // Asymmetrical profile-likelihood CIs against R 4.5.2 MASS::confint.glm
-    // (MASS::confint.glm interpolates a coarse profile spline; tolerance 1e-3 covers spline approx vs exact root)
-    assert_close(res.profile_ci_beta0.lower.expect("ci_b0 lo"), -6.994990996045427, 1e-3, "ci_beta0.lower");
-    assert_close(res.profile_ci_beta0.upper.expect("ci_b0 hi"), -1.041053056993924, 1e-3, "ci_beta0.upper");
-    assert_close(res.profile_ci_beta1.lower.expect("ci_b1 lo"), 0.418665768698604, 1e-3, "ci_beta1.lower");
-    assert_close(res.profile_ci_beta1.upper.expect("ci_b1 hi"), 2.161544449532241, 1e-3, "ci_beta1.upper");
-
-    // Propagated Odds Ratios & Profile CIs
-    assert_close(res.odds_ratio_beta0, 0.031809825026813, 1e-10, "or0");
-    assert_close(res.odds_ratio_beta1, 3.031745499390664, 1e-10, "or1");
-    assert_close(res.odds_ratio_ci_beta0.lower.expect("or0 lo"), 0.000916461044665, 5e-5, "ci_or0.lower");
-    assert_close(res.odds_ratio_ci_beta0.upper.expect("or0 hi"), 0.353082669943214, 5e-4, "ci_or0.upper");
-    assert_close(res.odds_ratio_ci_beta1.lower.expect("or1 lo"), 1.519932260946883, 1e-3, "ci_or1.lower");
-    assert_close(res.odds_ratio_ci_beta1.upper.expect("or1 hi"), 8.684540140028151, 5e-3, "ci_or1.upper");
-
-    // X at 50% and exact profile-likelihood CI against R uniroot
-    assert_close(res.x50.expect("x50"), 3.108701025877997, 1e-10, "x50");
-    assert_close(res.x50_profile_ci.lower.expect("x50 lo"), 1.934827225267252, 1e-8, "ci_x50.lower");
-    assert_close(res.x50_profile_ci.upper.expect("x50 hi"), 4.182750886114867, 1e-8, "ci_x50.upper");
-
-    // Deviance, LR test, AIC, AICc, Tjur R^2, Cox-Snell R^2, ROC AUC
-    assert_close(res.deviance_null, 33.104_204_561_137_28, 1e-10, "d0");
-    assert_close(res.deviance_model, 20.894633181271125, 1e-10, "d1");
-    assert_close(res.lr_chi2, 12.209571379866155, 1e-10, "g2");
-    assert_close(res.lr_p, 4.754495638303053e-04, 1e-10, "lr_p");
-    assert_close(res.aic, 24.894633181271125, 1e-10, "aic");
-    assert_close(res.aicc, 25.466061752699698, 1e-10, "aicc");
-    assert_close(res.tjur_r2, 0.430698511591905, 1e-10, "tjur_r2");
-    assert_close(res.cox_snell_r2, 0.398742594517831, 1e-10, "cox_snell_r2");
     let roc = res.roc.as_ref().expect("ROC result present");
-    assert_close(roc.auc, 0.881118881118881, 1e-10, "auc");
     assert!(roc.se.is_finite() && roc.se > 0.0);
 
-    // Out-of-sample predictions for (X_new, blank Y) rows
     let unk_rows: Vec<_> = res.row_predictions.iter().filter(|r| r.is_unknown_row).collect();
     assert_eq!(unk_rows.len(), 3);
-    assert_close(unk_rows[0].predicted_prob, 0.087956801987462, 1e-10, "pred[1.0]");
-    assert_close(unk_rows[0].prob_ci.0, 0.011669270373778, 1e-10, "pred[1.0].lo");
-    assert_close(unk_rows[0].prob_ci.1, 0.440625316835918, 1e-10, "pred[1.0].hi");
-    assert_close(unk_rows[1].predicted_prob, 0.469895333540912, 1e-10, "pred[3.0]");
-    assert_close(unk_rows[1].prob_ci.0, 0.231141225245603, 1e-10, "pred[3.0].lo");
-    assert_close(unk_rows[1].prob_ci.1, 0.723271827415206, 1e-10, "pred[3.0].hi");
-    assert_close(unk_rows[2].predicted_prob, 0.890680652529522, 1e-10, "pred[5.0]");
-    assert_close(unk_rows[2].prob_ci.0, 0.557618222435619, 1e-10, "pred[5.0].lo");
-    assert_close(unk_rows[2].prob_ci.1, 0.981365382330917, 1e-10, "pred[5.0].hi");
+    let pred_prob: Vec<f64> = unk_rows.iter().map(|r| r.predicted_prob).collect();
+    let pred_ci_lower: Vec<f64> = unk_rows.iter().map(|r| r.prob_ci.0).collect();
+    let pred_ci_upper: Vec<f64> = unk_rows.iter().map(|r| r.prob_ci.1).collect();
+
+    oracles.assert_case(
+        case_id,
+        &[
+            ("beta0", res.beta0.into()),
+            ("se_beta0", res.se_beta0.into()),
+            ("wald_z_beta0", res.wald_z_beta0.into()),
+            ("wald_p_beta0", res.wald_p_beta0.into()),
+            ("beta1", res.beta1.into()),
+            ("se_beta1", res.se_beta1.into()),
+            ("wald_z_beta1", res.wald_z_beta1.into()),
+            ("wald_p_beta1", res.wald_p_beta1.into()),
+            ("ci_beta0_lower", res.profile_ci_beta0.lower.expect("ci_b0 lo").into()),
+            ("ci_beta0_upper", res.profile_ci_beta0.upper.expect("ci_b0 hi").into()),
+            ("ci_beta1_lower", res.profile_ci_beta1.lower.expect("ci_b1 lo").into()),
+            ("ci_beta1_upper", res.profile_ci_beta1.upper.expect("ci_b1 hi").into()),
+            ("or_beta0", res.odds_ratio_beta0.into()),
+            ("or_beta1", res.odds_ratio_beta1.into()),
+            ("ci_or_beta0_lower", res.odds_ratio_ci_beta0.lower.expect("or0 lo").into()),
+            ("ci_or_beta0_upper", res.odds_ratio_ci_beta0.upper.expect("or0 hi").into()),
+            ("ci_or_beta1_lower", res.odds_ratio_ci_beta1.lower.expect("or1 lo").into()),
+            ("ci_or_beta1_upper", res.odds_ratio_ci_beta1.upper.expect("or1 hi").into()),
+            ("x50", res.x50.expect("x50").into()),
+            ("ci_x50_lower", res.x50_profile_ci.lower.expect("x50 lo").into()),
+            ("ci_x50_upper", res.x50_profile_ci.upper.expect("x50 hi").into()),
+            ("deviance_null", res.deviance_null.into()),
+            ("deviance_model", res.deviance_model.into()),
+            ("lr_chi2", res.lr_chi2.into()),
+            ("lr_p", res.lr_p.into()),
+            ("aic", res.aic.into()),
+            ("aicc", res.aicc.into()),
+            ("tjur_r2", res.tjur_r2.into()),
+            ("cox_snell_r2", res.cox_snell_r2.into()),
+            ("auc", roc.auc.into()),
+            ("pred_prob", pred_prob.into()),
+            ("pred_ci_lower", pred_ci_lower.into()),
+            ("pred_ci_upper", pred_ci_upper.into()),
+        ],
+    );
 }
 
 #[test]
 fn d1_oracle_negative_slope_biomarker_matches_r_4_5_2() {
-    let x = [10.0, 12.0, 14.0, 15.0, 17.0, 19.0, 21.0, 22.0, 24.0, 26.0, 28.0, 30.0, 32.0, 35.0, 37.0, 40.0, 42.0, 45.0];
-    let y = [1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
-    let res = simple_logistic_regression(&x, &y, &[(18, 25.0)], 0.5, ConfidenceLevel::DEFAULT_95).expect("biomarker_neg should converge");
-
-    assert_close(res.beta0, 3.794019767207117, 1e-9, "beta0");
-    assert_close(res.se_beta0, 1.848958387507453, 1e-9, "se_beta0");
-    assert_close(res.beta1, -0.147449874060621, 1e-9, "beta1");
-    assert_close(res.se_beta1, 0.069461441137133, 1e-9, "se_beta1");
-    assert_close(res.x50.expect("x50"), 25.730912226125632, 1e-10, "x50");
-    assert_close(res.x50_profile_ci.lower.expect("x50 lo"), 14.976427317255457, 1e-7, "ci_x50.lower");
-    assert_close(res.x50_profile_ci.upper.expect("x50 hi"), 37.005_024_311_015_49, 1e-7, "ci_x50.upper");
-    assert_close(res.deviance_null, 24.953_298_500_158_03, 1e-10, "d0");
-    assert_close(res.deviance_model, 18.056008785946325, 1e-10, "d1");
-    assert_close(res.lr_chi2, 6.897289714211706, 1e-10, "g2");
-    assert_close(res.lr_p, 8.632652366618714e-03, 1e-10, "lr_p");
-    assert_close(res.aicc, 22.856008785946326, 1e-10, "aicc");
-    assert_close(res.tjur_r2, 0.335577764146870, 1e-10, "tjur_r2");
-    assert_close(res.cox_snell_r2, 0.318311698749137, 1e-10, "cox_snell_r2");
-    assert_close(res.roc.as_ref().expect("roc").auc, 0.839506172839506, 1e-10, "auc");
+    let oracles = load_legacy_glm_oracles();
+    let case_id = "simple_logistic_biomarker_neg";
+    let case = oracles.case(case_id).expect("case");
+    let x = case.input_f64_vec(&oracles.file, "x").expect("x");
+    let y = case.input_f64_vec(&oracles.file, "y").expect("y");
+    let x_new = case.input_f64_vec(&oracles.file, "x_new").expect("x_new");
+    let unknowns: Vec<(usize, f64)> = x_new.iter().enumerate().map(|(i, &xv)| (x.len() + i, xv)).collect();
+    let res = simple_logistic_regression(&x, &y, &unknowns, 0.5, ConfidenceLevel::DEFAULT_95).expect("biomarker_neg should converge");
 
     let pred = res.row_predictions.iter().find(|r| r.is_unknown_row).expect("unknown row");
-    assert_close(pred.predicted_prob, 0.526917180374498, 1e-10, "pred[25]");
-    assert_close(pred.prob_ci.0, 0.262877912413833, 1e-10, "pred[25].lo");
-    assert_close(pred.prob_ci.1, 0.776712423925928, 1e-10, "pred[25].hi");
+    oracles.assert_case(
+        case_id,
+        &[
+            ("beta0", res.beta0.into()),
+            ("se_beta0", res.se_beta0.into()),
+            ("beta1", res.beta1.into()),
+            ("se_beta1", res.se_beta1.into()),
+            ("x50", res.x50.expect("x50").into()),
+            ("ci_x50_lower", res.x50_profile_ci.lower.expect("x50 lo").into()),
+            ("ci_x50_upper", res.x50_profile_ci.upper.expect("x50 hi").into()),
+            ("deviance_null", res.deviance_null.into()),
+            ("deviance_model", res.deviance_model.into()),
+            ("lr_chi2", res.lr_chi2.into()),
+            ("lr_p", res.lr_p.into()),
+            ("aicc", res.aicc.into()),
+            ("tjur_r2", res.tjur_r2.into()),
+            ("cox_snell_r2", res.cox_snell_r2.into()),
+            ("auc", res.roc.as_ref().expect("roc").auc.into()),
+            ("pred_prob", vec![pred.predicted_prob].into()),
+            ("pred_ci_lower", vec![pred.prob_ci.0].into()),
+            ("pred_ci_upper", vec![pred.prob_ci.1].into()),
+        ],
+    );
 }
 
 #[test]
 fn d1_oracle_weak_nonsignificant_has_open_x50_profile_ci() {
-    let x = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0];
-    let y = [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+    let oracles = load_legacy_glm_oracles();
+    let case_id = "simple_logistic_weak_nonsig";
+    let case = oracles.case(case_id).expect("case");
+    let x = case.input_f64_vec(&oracles.file, "x").expect("x");
+    let y = case.input_f64_vec(&oracles.file, "y").expect("y");
     let res = simple_logistic_regression(&x, &y, &[], 0.5, ConfidenceLevel::DEFAULT_95).expect("weak_nonsig should converge");
 
-    assert_close(res.beta0, -0.715584998781728, 1e-10, "beta0");
-    assert_close(res.beta1, 0.084186470444909, 1e-10, "beta1");
-    assert_close(res.lr_chi2, 0.582813498823686, 1e-10, "g2");
-    assert_close(res.x50.expect("x50"), 8.5, 1e-10, "x50");
-    // Because G^2 = 0.583 < chi^2_{1,0.95} = 3.841, X50 profile CI must be unbounded (open).
-    assert!(res.x50_profile_ci.lower.is_none());
-    assert!(res.x50_profile_ci.upper.is_none());
-    // beta0 and beta1 profile CIs are still finite and match R confint(fit).
-    assert_close(res.profile_ci_beta0.lower.expect("b0 lo"), -3.045949310327833, 5e-4, "ci_beta0.lower");
-    assert_close(res.profile_ci_beta0.upper.expect("b0 hi"), 1.373626044567996, 5e-4, "ci_beta0.upper");
-    assert_close(res.profile_ci_beta1.lower.expect("b1 lo"), -0.131122335889005, 5e-4, "ci_beta1.lower");
-    assert_close(res.profile_ci_beta1.upper.expect("b1 hi"), 0.324609582887144, 5e-4, "ci_beta1.upper");
+    oracles.assert_case(
+        case_id,
+        &[
+            ("beta0", res.beta0.into()),
+            ("beta1", res.beta1.into()),
+            ("lr_chi2", res.lr_chi2.into()),
+            ("x50", res.x50.expect("x50").into()),
+            ("ci_x50_lower", res.x50_profile_ci.lower.into()),
+            ("ci_x50_upper", res.x50_profile_ci.upper.into()),
+            ("ci_beta0_lower", res.profile_ci_beta0.lower.expect("b0 lo").into()),
+            ("ci_beta0_upper", res.profile_ci_beta0.upper.expect("b0 hi").into()),
+            ("ci_beta1_lower", res.profile_ci_beta1.lower.expect("b1 lo").into()),
+            ("ci_beta1_upper", res.profile_ci_beta1.upper.expect("b1 hi").into()),
+        ],
+    );
 }
 
 #[test]
@@ -269,22 +285,28 @@ fn simple_logistic_aud05_profile_ci_scales_replicates_guards_and_roc_overlays() 
     let x_steep: Vec<f64> = (0..=10).map(|i| (i as f64) * 1e-3).collect();
 
     // AUD-05-01 (Venzon & Moolgavkar 1988): Shift/scale invariance of profile-likelihood CIs & X50.
+    let oracles = load_legacy_glm_oracles();
     let (rb, ra, ry, rs) = (
         simple_logistic_regression(&x_base, &y11, &[(11, 5.0)], 0.5, conf).unwrap(),
         simple_logistic_regression(&x_age, &y11, &[], 0.5, conf).unwrap(),
         simple_logistic_regression(&x_year, &y11, &[], 0.5, conf).unwrap(),
         simple_logistic_regression(&x_steep, &y11, &[], 0.5, conf).unwrap(),
     );
-    assert_close(rb.profile_ci_beta1.lower.unwrap(), 0.126_317_167_5, 1e-6, "base ci_b1.lo");
-    assert_close(rb.profile_ci_beta1.upper.unwrap(), 1.816_098_763_8, 1e-6, "base ci_b1.hi");
+    oracles.assert_case(
+        "simple_logistic_shift_scale_profile_ci",
+        &[
+            ("base_ci_beta1_lower", rb.profile_ci_beta1.lower.unwrap().into()),
+            ("base_ci_beta1_upper", rb.profile_ci_beta1.upper.unwrap().into()),
+            ("year_ci_beta0_lower", ry.profile_ci_beta0.lower.unwrap().into()),
+            ("year_ci_beta0_upper", ry.profile_ci_beta0.upper.unwrap().into()),
+        ],
+    );
     for (r, lbl) in [(&ra, "age"), (&ry, "year")] {
         assert_close(r.profile_ci_beta1.lower.unwrap(), rb.profile_ci_beta1.lower.unwrap(), 1e-8, lbl);
         assert_close(r.profile_ci_beta1.upper.unwrap(), rb.profile_ci_beta1.upper.unwrap(), 1e-8, lbl);
     }
     assert_close(ry.odds_ratio_ci_beta1.lower.unwrap(), rb.odds_ratio_ci_beta1.lower.unwrap(), 1e-7, "year or1.lo");
     assert_close(ry.odds_ratio_ci_beta1.upper.unwrap(), rb.odds_ratio_ci_beta1.upper.unwrap(), 1e-7, "year or1.hi");
-    assert_close(ry.profile_ci_beta0.lower.unwrap(), -3_660.348_752, 1e-3, "year ci_b0.lo");
-    assert_close(ry.profile_ci_beta0.upper.unwrap(), -254.717_654, 1e-3, "year ci_b0.hi");
     assert_close(ry.x50.unwrap(), rb.x50.unwrap() + 2010.0, 1e-8, "year x50");
     assert_close(ry.x50_profile_ci.lower.unwrap(), rb.x50_profile_ci.lower.unwrap() + 2010.0, 1e-6, "year x50.lo");
     assert_close(ry.x50_profile_ci.upper.unwrap(), rb.x50_profile_ci.upper.unwrap() + 2010.0, 1e-6, "year x50.hi");

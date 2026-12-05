@@ -26,19 +26,39 @@ use curvebook_stats::pvalue_stack::{analyze_pvalue_stack, validate_pvalue_thresh
 use curvebook_stats::two_group::multiple_row_t_tests;
 use curvebook_stats::{StatsError, run_analysis};
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::CaseFile;
 use std::collections::BTreeSet;
+
+fn load_published_posthoc_oracles() -> CaseFile {
+    CaseFile::from_json_str(
+        "crates/stats/tests/oracles/posthoc_multiplicity_published.json",
+        include_str!("../oracles/posthoc_multiplicity_published.json"),
+    )
+    .expect("valid published post-hoc/multiplicity oracle case file")
+}
+
+fn load_ancova_posthoc_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/stats/tests/oracles/ancova_posthoc_oracles.json", include_str!("../oracles/ancova_posthoc_oracles.json"))
+        .expect("valid R 4.6.1 ANCOVA/post-hoc oracle case file")
+}
 
 #[test]
 fn audit_40_81_multiplicity_bky_anova_rejection_domains_and_nan_guards() {
     // 1. BKY (2006) Def. 6 10 discoveries = 0.021 (#40).
-    let raw_bky = [0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008, 0.009, 0.2];
+    let pub_oracles = load_published_posthoc_oracles();
+    let bky_case = pub_oracles.case("bky_2006_def6_ten_discoveries").unwrap();
+    let raw_bky = bky_case.input_f64_vec(&pub_oracles.file, "raw_p").unwrap();
     let bky = adjust_two_stage_bky(&raw_bky, 0.05);
-    assert_eq!(bky.iter().filter(|&&q| q <= 0.05).count(), 10);
-    assert_close(bky[9], 0.021, 1e-12, "BKY Def.6");
+    pub_oracles.assert_case(
+        "bky_2006_def6_ten_discoveries",
+        &[("discovery_count", bky.iter().filter(|&&q| q <= 0.05).count().into()), ("last_q", bky[9].into())],
+    );
     assert_eq!(try_adjust_p_values(&raw_bky, MultiplicityProcedure::TwoStageBkyFdr, 0.05).unwrap(), (bky, true));
     let ps = analyze_pvalue_stack(&raw_bky, PValueStackMethod::TwoStageBky, 0.05).unwrap();
-    assert_eq!(ps.discovery_count, 10);
-    assert_close(ps.rows[9].adjusted_p_or_q, 0.021, 1e-12, "pvalue_stack BKY");
+    pub_oracles.assert_case(
+        "bky_2006_def6_ten_discoveries",
+        &[("discovery_count", ps.discovery_count.into()), ("last_q", ps.rows[9].adjusted_p_or_q.into())],
+    );
 
     // 2. ANOVA-only procedure rejection in try_adjust_p_values & MultipleRowTTests (#81), legacy adjust_p_values fallback, Dunn FWER (R1-S02-04).
     let raw3 = [0.01, 0.02, 0.04];
@@ -451,32 +471,14 @@ fn col_sheet_with_values(cells: Vec<Cell>) -> DataSheet {
     DataSheet::new("ds-pvals", "P-Value Stack", TableArchetype::Column(table)).expect("data sheet")
 }
 /// Independent textbook reference implementations (no calls into `curvebook_stats::multiplicity`)
-/// derived directly from the 7 primary papers for differential oracle checking.
+/// for Sidak, Holm-Sidak, and BKY (2006) stage-2 scaling (Bonferroni/Holm/BH/BY are verified
+/// against R 4.6.1 `stats::p.adjust` in `ancova_posthoc_oracles.json`).
 mod independent_oracle {
     use curvebook_math::SafeClamp;
-
-    pub fn bonferroni(raw: &[f64]) -> Vec<f64> {
-        let m = raw.len() as f64;
-        raw.iter().map(|&p| (p * m).min(1.0)).collect()
-    }
 
     pub fn sidak(raw: &[f64]) -> Vec<f64> {
         let m = raw.len() as f64;
         raw.iter().map(|&p| (1.0 - (1.0 - p).powf(m)).clamp_or_lo(0.0, 1.0)).collect()
-    }
-
-    pub fn holm(raw: &[f64]) -> Vec<f64> {
-        let m = raw.len();
-        let mut idx: Vec<usize> = (0..m).collect();
-        idx.sort_by(|&a, &b| raw[a].total_cmp(&raw[b]));
-        let mut out = vec![1.0; m];
-        let mut run_max = 0.0_f64;
-        for (pos, &orig) in idx.iter().enumerate() {
-            let mult = (m - pos) as f64;
-            run_max = run_max.max((raw[orig] * mult).min(1.0));
-            out[orig] = run_max;
-        }
-        out
     }
 
     pub fn holm_sidak(raw: &[f64]) -> Vec<f64> {
@@ -508,65 +510,64 @@ mod independent_oracle {
         }
         out
     }
-
-    pub fn benjamini_hochberg(raw: &[f64]) -> Vec<f64> {
-        bh_scaled(raw, 1.0)
-    }
-
-    pub fn benjamini_yekutieli(raw: &[f64]) -> Vec<f64> {
-        let hm: f64 = (1..=raw.len()).map(|i| 1.0 / (i as f64)).sum();
-        bh_scaled(raw, hm)
-    }
 }
 #[test]
 fn hand_calculated_oracle_unsorted_with_ties_all_seven_methods() {
     // Unsorted vector with exact ties at 0.04: sorted values = [0.002, 0.015, 0.04, 0.04, 0.80].
-    // Citations: Bonferroni; Holm (1979); Sidak (1967); Holm-Sidak (1967/1979/1987);
-    // Benjamini-Hochberg (1995); Benjamini-Yekutieli (2001, H_5 = 137/60);
-    // Benjamini-Krieger-Yekutieli two-stage adaptive (2006, q'=0.05/1.05=0.047619..., r1=2, m0_hat=3, scale=0.63).
-    let raw = [0.04, 0.002, 0.04, 0.80, 0.015];
+    // R 4.6.1 `stats::p.adjust` (`bonferroni`, `holm`, `BH`, `BY`) via `ancova_posthoc_oracles.json`,
+    // plus analytical closed-form for Sidak, Holm-Sidak, and BKY (2006).
+    let tool_oracles = load_ancova_posthoc_oracles();
+    let case_id = "p_adjust_unsorted_with_ties";
+    let raw = tool_oracles.case(case_id).unwrap().input_f64_vec(&tool_oracles.file, "raw").unwrap();
     let threshold = 0.05;
     let hs_04 = 1.0 - 0.96_f64.powi(3);
-    let h5 = 137.0_f64 / 60.0_f64;
     let scale = (1.0 + threshold) * (3.0 / 5.0);
-    // Notice rank 4 (p=0.04) = 0.0315 < 0.04 and rank 3 (p=0.04) = 0.042 clamped by running_min to 0.0315.
-    type PvalCase = (PValueStackMethod, &'static str, [f64; 5], usize, Option<[bool; 5]>);
-    let cases: &[PvalCase] = &[
-        (PValueStackMethod::Bonferroni, "bonferroni", [0.20, 0.01, 0.20, 1.0, 0.075], 1, Some([false, true, false, false, false])),
-        (PValueStackMethod::HolmBonferroni, "holm", [0.12, 0.01, 0.12, 0.80, 0.06], 1, None),
+
+    // Verify R 4.6.1 `stats::p.adjust` methods via CaseFile.
+    let bonf_res = analyze_pvalue_stack(&raw, PValueStackMethod::Bonferroni, threshold).unwrap();
+    let holm_res = analyze_pvalue_stack(&raw, PValueStackMethod::HolmBonferroni, threshold).unwrap();
+    let bh_res = analyze_pvalue_stack(&raw, PValueStackMethod::BenjaminiHochberg, threshold).unwrap();
+    let by_res = analyze_pvalue_stack(&raw, PValueStackMethod::BenjaminiYekutieli, threshold).unwrap();
+    tool_oracles.assert_case(
+        case_id,
+        &[
+            ("bonferroni", bonf_res.rows.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>().into()),
+            ("holm", holm_res.rows.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>().into()),
+            ("bh", bh_res.rows.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>().into()),
+            ("by", by_res.rows.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>().into()),
+        ],
+    );
+    assert_eq!(bonf_res.discovery_count, 1);
+    assert_eq!(bonf_res.rows.iter().map(|r| r.discovery).collect::<Vec<_>>(), vec![false, true, false, false, false]);
+    assert_eq!(holm_res.discovery_count, 1);
+    assert_eq!(bh_res.discovery_count, 4);
+    assert_eq!(bh_res.rows.iter().map(|r| r.discovery).collect::<Vec<_>>(), vec![true, true, true, false, true]);
+    assert_eq!(by_res.discovery_count, 1);
+
+    let extra_cases: &[(PValueStackMethod, &str, [f64; 5], usize)] = &[
         (
             PValueStackMethod::Sidak,
             "sidak",
             [1.0 - 0.96_f64.powi(5), 1.0 - 0.998_f64.powi(5), 1.0 - 0.96_f64.powi(5), 1.0 - 0.20_f64.powi(5), 1.0 - 0.985_f64.powi(5)],
             1,
-            None,
         ),
-        (PValueStackMethod::HolmSidak, "holm_sidak", [hs_04, 1.0 - 0.998_f64.powi(5), hs_04, 0.80, 1.0 - 0.985_f64.powi(4)], 1, None),
-        (PValueStackMethod::BenjaminiHochberg, "bh", [0.05, 0.01, 0.05, 0.80, 0.0375], 4, Some([true, true, true, false, true])),
-        (
-            PValueStackMethod::BenjaminiYekutieli,
-            "by",
-            [5.0 * h5 * 0.04 / 4.0, 5.0 * h5 * 0.002, 5.0 * h5 * 0.04 / 4.0, 1.0, 5.0 * h5 * 0.015 / 2.0],
-            1,
-            None,
-        ),
+        (PValueStackMethod::HolmSidak, "holm_sidak", [hs_04, 1.0 - 0.998_f64.powi(5), hs_04, 0.80, 1.0 - 0.985_f64.powi(4)], 1),
         (
             PValueStackMethod::TwoStageBky,
             "bky",
             [5.0 * scale * 0.04 / 4.0, 5.0 * scale * 0.002, 5.0 * scale * 0.04 / 4.0, 5.0 * scale * 0.80 / 5.0, 5.0 * scale * 0.015 / 2.0],
             4,
-            None,
         ),
     ];
-    for &(method, lbl, exp, exp_disc, exp_flags) in cases {
+    for &(method, lbl, exp, exp_disc) in extra_cases {
         let res = analyze_pvalue_stack(&raw, method, threshold).unwrap();
         for (r, &e) in res.rows.iter().zip(&exp) {
             assert_pval_close(r.adjusted_p_or_q, e, lbl);
         }
         assert_eq!(res.discovery_count, exp_disc, "{lbl}");
-        if let Some(flags) = exp_flags {
-            assert_eq!(res.rows.iter().map(|r| r.discovery).collect::<Vec<_>>(), flags);
-        }
+    }
+    for method in PValueStackMethod::ALL {
+        let res = analyze_pvalue_stack(&raw, method, threshold).unwrap();
         // Verify input-row order, competition rank mapping on ties, and tied rows 0 and 2 equality.
         assert_eq!(res.rows.iter().map(|r| r.input_index).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
         assert_eq!(res.rows.iter().map(|r| r.table_row_index).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
@@ -580,36 +581,56 @@ fn hand_calculated_oracle_unsorted_with_ties_all_seven_methods() {
 fn neuhaus_1992_from_bh_1995_differential_oracle_matrix() {
     // Benjamini & Hochberg (1995), JRSS-B 57(1) p. 296 (Neuhaus et al., 1992, m = 15),
     // placed in deterministic scrambled input order to assert order invariance.
-    let sorted = [0.0001, 0.0004, 0.0019, 0.0095, 0.0201, 0.0278, 0.0298, 0.0344, 0.0459, 0.3240, 0.4262, 0.5719, 0.6528, 0.7590, 1.0000];
-    let perm = [7, 0, 12, 3, 14, 5, 1, 9, 4, 11, 2, 13, 6, 8, 10];
+    let pub_oracles = load_published_posthoc_oracles();
+    let tool_oracles = load_ancova_posthoc_oracles();
+    let pub_case = pub_oracles.case("bh_1995_neuhaus_1992_discoveries").unwrap();
+    let sorted = pub_case.input_f64_vec(&pub_oracles.file, "sorted_p").unwrap();
+    let perm = pub_case.input_usize_vec(&pub_oracles.file, "perm").unwrap();
     let raw: Vec<f64> = perm.iter().map(|&i| sorted[i]).collect();
 
-    let checks: [(PValueStackMethod, Vec<f64>, usize); 6] = [
-        (PValueStackMethod::Bonferroni, independent_oracle::bonferroni(&raw), 3),
-        (PValueStackMethod::HolmBonferroni, independent_oracle::holm(&raw), 3),
-        (PValueStackMethod::Sidak, independent_oracle::sidak(&raw), 3),
-        (PValueStackMethod::HolmSidak, independent_oracle::holm_sidak(&raw), 3),
-        (PValueStackMethod::BenjaminiHochberg, independent_oracle::benjamini_hochberg(&raw), 4),
-        (PValueStackMethod::BenjaminiYekutieli, independent_oracle::benjamini_yekutieli(&raw), 3),
-    ];
+    let bonf = analyze_pvalue_stack(&raw, PValueStackMethod::Bonferroni, 0.05).unwrap();
+    let holm = analyze_pvalue_stack(&raw, PValueStackMethod::HolmBonferroni, 0.05).unwrap();
+    let sidak = analyze_pvalue_stack(&raw, PValueStackMethod::Sidak, 0.05).unwrap();
+    let holm_sidak = analyze_pvalue_stack(&raw, PValueStackMethod::HolmSidak, 0.05).unwrap();
+    let bh = analyze_pvalue_stack(&raw, PValueStackMethod::BenjaminiHochberg, 0.05).unwrap();
+    let by = analyze_pvalue_stack(&raw, PValueStackMethod::BenjaminiYekutieli, 0.05).unwrap();
+    let bky = analyze_pvalue_stack(&raw, PValueStackMethod::TwoStageBky, 0.05).unwrap();
 
-    for (method, expected_vec, expected_disc) in checks {
+    // Published discovery counts (BH 1995 p. 296 & BKY 2006 stage-2)
+    pub_oracles.assert_case(
+        "bh_1995_neuhaus_1992_discoveries",
+        &[
+            ("bonferroni_disc", bonf.discovery_count.into()),
+            ("holm_disc", holm.discovery_count.into()),
+            ("sidak_disc", sidak.discovery_count.into()),
+            ("holm_sidak_disc", holm_sidak.discovery_count.into()),
+            ("bh_disc", bh.discovery_count.into()),
+            ("by_disc", by.discovery_count.into()),
+            ("bky_disc", bky.discovery_count.into()),
+        ],
+    );
+
+    // R 4.6.1 `stats::p.adjust` exact vectors (`bonferroni`, `holm`, `BH`, `BY`)
+    tool_oracles.assert_case(
+        "p_adjust_neuhaus_1992_scrambled",
+        &[
+            ("bonferroni", bonf.rows.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>().into()),
+            ("holm", holm.rows.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>().into()),
+            ("bh", bh.rows.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>().into()),
+            ("by", by.rows.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>().into()),
+        ],
+    );
+
+    for (method, expected_vec) in [
+        (PValueStackMethod::Sidak, independent_oracle::sidak(&raw)),
+        (PValueStackMethod::HolmSidak, independent_oracle::holm_sidak(&raw)),
+        (PValueStackMethod::TwoStageBky, independent_oracle::bh_scaled(&raw, (11.0 * 1.05) / 15.0)),
+    ] {
         let res = analyze_pvalue_stack(&raw, method, 0.05).unwrap();
-        assert_eq!(res.discovery_count, expected_disc, "method {:?}", method);
         for (idx, (row, &exp)) in res.rows.iter().zip(&expected_vec).enumerate() {
             assert_pval_close(row.adjusted_p_or_q, exp, &format!("{method:?} row {idx}"));
             assert_pval_close(row.raw_p, raw[idx], &format!("{method:?} raw {idx}"));
         }
-    }
-
-    // BKY (2006) at q = 0.05: stage-1 finds 4 rejections (0.035625 <= 0.05/1.05 = 0.047619),
-    // giving m0_hat = 11, stage-2 factor (11 * 1.05 / 15) = 0.77, rejecting up to rank 8
-    // (0.0344 * 15 * 0.77 / 8 = 0.049665 <= 0.05), yielding 8 discoveries!
-    let bky = analyze_pvalue_stack(&raw, PValueStackMethod::TwoStageBky, 0.05).unwrap();
-    assert_eq!(bky.discovery_count, 8);
-    let expected_bky = independent_oracle::bh_scaled(&raw, (11.0 * 1.05) / 15.0);
-    for (idx, (row, &exp)) in bky.rows.iter().zip(&expected_bky).enumerate() {
-        assert_pval_close(row.adjusted_p_or_q, exp, &format!("BKY row {idx}"));
     }
 }
 #[test]
@@ -919,7 +940,19 @@ pub(crate) fn assert_cld_invariants(res: &CldResult, groups: &[CldGroupInput], i
         }
     }
 }
-fn run_piepho_ns_case(groups: &[CldGroupInput], ns_pairs: &[(usize, usize)], exp_letters: &[&str], exp_count: Option<usize>, label: &str) {
+fn run_piepho_ns_case_from_oracle(oracles: &CaseFile, case_id: &str, groups: &[CldGroupInput], assert_count: bool) {
+    let case = oracles.case(case_id).unwrap();
+    let ns_pairs: Vec<(usize, usize)> = case
+        .input_value(&oracles.file, "ns_pairs")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let arr = p.as_array().unwrap();
+            (arr[0].as_u64().unwrap() as usize, arr[1].as_u64().unwrap() as usize)
+        })
+        .collect();
     let n = groups.len();
     let mut sig = vec![vec![false; n]; n];
     for i in 0..n {
@@ -929,24 +962,27 @@ fn run_piepho_ns_case(groups: &[CldGroupInput], ns_pairs: &[(usize, usize)], exp
             sig[j][i] = is_sig;
         }
     }
-    let res = compute_cld_from_matrix(groups, &sig, CldOptions::default()).expect(label);
+    let res = compute_cld_from_matrix(groups, &sig, CldOptions::default()).expect(case_id);
     assert_cld_invariants(&res, groups, |a, b| sig[a][b], CldOrdering::DescendingMean);
-    if let Some(c) = exp_count {
-        assert_eq!(res.letter_count, c, "{label}");
+    let letters: Vec<String> = res.sorted_assignments.iter().map(|a| a.letters.clone()).collect();
+    if assert_count {
+        oracles.assert_case(case_id, &[("letter_count", res.letter_count.into()), ("letters", letters.into())]);
+    } else {
+        oracles.assert_case(case_id, &[("letters", letters.into())]);
     }
-    let letters: Vec<&str> = res.sorted_assignments.iter().map(|a| a.letters.as_str()).collect();
-    assert_eq!(letters, exp_letters, "{label}");
 }
 #[test]
 fn piepho_2004_standard_overlapping_monotonic_groups() {
-    // 5 means ranked descending: G0=50, G1=45, G2=40, G3=33, G4=20; NS subsets {0,1}, {1,2,3}, {3,4}.
+    let oracles = load_published_posthoc_oracles();
+    let case_id = "piepho_2004_overlapping_monotonic_5group";
+    let means = oracles.case(case_id).unwrap().input_f64_vec(&oracles.file, "means").unwrap();
     let groups: Vec<CldGroupInput> =
-        [50.0, 45.0, 40.0, 33.0, 20.0].iter().enumerate().map(|(i, &mean)| CldGroupInput { index: i, label: format!("T{}", i + 1), mean }).collect();
-    run_piepho_ns_case(&groups, &[(0, 1), (1, 2), (1, 3), (2, 3), (3, 4)], &["a", "ab", "b", "bc", "c"], None, "piepho monotonic");
+        means.iter().enumerate().map(|(i, &mean)| CldGroupInput { index: i, label: format!("T{}", i + 1), mean }).collect();
+    run_piepho_ns_case_from_oracle(&oracles, case_id, &groups, false);
 }
 #[test]
 fn piepho_2004_non_monotonic_unbalanced_ties_oracle() {
-    // Motivating unbalanced / non-monotonic example (Piepho 2004, Section 1-2): T1>T2>T3, only (T1,T2) sig -> T1=a, T2=b, T3=ab.
+    let oracles = load_published_posthoc_oracles();
     let groups = vec![
         CldGroupInput { index: 2, label: "T3_uncertain".into(), mean: 10.0 },
         CldGroupInput { index: 0, label: "T1_high".into(), mean: 25.0 },
@@ -957,72 +993,49 @@ fn piepho_2004_non_monotonic_unbalanced_ties_oracle() {
     sig[2][1] = true;
     let res = compute_cld_from_matrix(&groups, &sig, CldOptions::default()).expect("non-monotonic 3-group");
     assert_cld_invariants(&res, &groups, |a, b| (a == 0 && b == 1) || (a == 1 && b == 0), CldOrdering::DescendingMean);
-    assert_eq!(res.letters_for_group(0), Some("a"));
-    assert_eq!(res.letters_for_group(1), Some("b"));
-    assert_eq!(res.letters_for_group(2), Some("ab"));
+    let letters_by_group: Vec<String> = (0..3).map(|i| res.letters_for_group(i).unwrap().to_owned()).collect();
+    oracles.assert_case("piepho_2004_non_monotonic_3group", &[("letters_by_group", letters_by_group.into())]);
 }
 #[test]
 fn piepho_2004_four_group_non_monotonic_diamond_oracle() {
-    // Piepho (2004) 4-group non-transitive / non-monotonic 4-cycle -> T1=ab, T2=ac, T3=bd, T4=cd.
+    let oracles = load_published_posthoc_oracles();
     let groups: Vec<CldGroupInput> = (0..4).map(|i| CldGroupInput { index: i, label: format!("G{i}"), mean: (40 - 10 * i) as f64 }).collect();
-    run_piepho_ns_case(&groups, &[(0, 1), (0, 2), (1, 3), (2, 3)], &["ab", "ac", "bd", "cd"], None, "4-cycle");
+    run_piepho_ns_case_from_oracle(&oracles, "piepho_2004_four_group_diamond", &groups, false);
 }
 #[test]
 fn piepho_2004_sweeping_eliminates_redundant_maximal_clique() {
-    // Classic Piepho (2004) Section 3 sweeping case (6 treatments): sweeping removes {1,2,3} down to 3 letters.
+    let oracles = load_published_posthoc_oracles();
     let groups: Vec<CldGroupInput> = (0..6).map(|i| CldGroupInput { index: i, label: format!("T{}", i + 1), mean: (100 - 10 * i) as f64 }).collect();
-    run_piepho_ns_case(
-        &groups,
-        &[(0, 1), (0, 2), (1, 2), (2, 3), (2, 4), (3, 4), (1, 3), (1, 5), (3, 5)],
-        &["a", "ab", "ac", "bc", "c", "b"],
-        Some(3),
-        "piepho sweeping",
-    );
+    run_piepho_ns_case_from_oracle(&oracles, "piepho_2004_sweeping_6group", &groups, true);
 }
 #[test]
 fn piepho_2004_unequal_sample_sizes_multi_gap_oracle() {
-    // 6 treatments with extreme-variance middle group: cliques {0,1,2}->a, {1,2,3}->b, {2,4}->c, {4,5}->d.
+    let oracles = load_published_posthoc_oracles();
     let groups: Vec<CldGroupInput> = (0..6).map(|i| CldGroupInput { index: i, label: format!("Trt{i}"), mean: (60 - 8 * i) as f64 }).collect();
-    run_piepho_ns_case(&groups, &[(0, 1), (0, 2), (1, 2), (1, 3), (2, 3), (2, 4), (4, 5)], &["a", "ab", "abc", "b", "cd", "d"], Some(4), "multi-gap");
+    run_piepho_ns_case_from_oracle(&oracles, "piepho_2004_unequal_n_multi_gap_6group", &groups, true);
 }
 #[test]
 fn piepho_2004_twenty_variety_structural_benchmark_56_maximal_assignments() {
-    // Structural invariant benchmark matching the published Piepho (2004, JCGS 13(2):456-466) /
-    // Ennis, Fayle & Ennis (2012, ACM JEA Table 7) 20-variety wheat CLD profile:
-    //   - 20 varieties ordered by descending mean (`190` unordered pairs)
-    //   - 172 non-significant pairs, 18 significant pairs
-    //   - 4 irredundant maximal cliques (`a`, `b`, `c`, `d`) totaling exactly 56 maximal letter assignments
-    //   - Genuinely non-monotonic overlaps (varieties `V4` and `V14` bridge across otherwise separated groups)
-    //
-    // Provenance note: this is a clean-room structural invariant benchmark certified by independent
-    // Bron-Kerbosch clique enumeration in R 4.5.2 (`crates/stats/tests/reference/stats_extended_oracles.R` §22,
-    // not a verbatim transcription of the paywalled Piepho 2004 Table 4 pairwise matrix).
-    let groups: Vec<CldGroupInput> =
-        (0..20).map(|i| CldGroupInput { index: i, label: format!("V{}", i + 1), mean: 6.50 - 0.12 * (i as f64) }).collect();
-    let sig_pairs: &[(usize, usize)] = &[
-        (0, 10),
-        (0, 11),
-        (0, 12),
-        (0, 14),
-        (0, 15),
-        (0, 16),
-        (0, 17),
-        (0, 18),
-        (0, 19),
-        (1, 15),
-        (1, 16),
-        (1, 17),
-        (1, 18),
-        (1, 19),
-        (2, 19),
-        (4, 19),
-        (5, 19),
-        (6, 19),
-    ];
+    let oracles = load_published_posthoc_oracles();
+    let case_id = "piepho_2004_twenty_variety_structural_56";
+    let case = oracles.case(case_id).unwrap();
+    let sig_pairs: Vec<(usize, usize)> = case
+        .input_value(&oracles.file, "sig_pairs")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let arr = p.as_array().unwrap();
+            (arr[0].as_u64().unwrap() as usize, arr[1].as_u64().unwrap() as usize)
+        })
+        .collect();
     assert_eq!(sig_pairs.len(), 18, "benchmark must have exactly 18 significant pairs out of 190");
 
+    let groups: Vec<CldGroupInput> =
+        (0..20).map(|i| CldGroupInput { index: i, label: format!("V{}", i + 1), mean: 6.50 - 0.12 * (i as f64) }).collect();
     let mut sig = vec![vec![false; 20]; 20];
-    for &(a, b) in sig_pairs {
+    for &(a, b) in &sig_pairs {
         sig[a][b] = true;
         sig[b][a] = true;
     }
@@ -1030,14 +1043,12 @@ fn piepho_2004_twenty_variety_structural_benchmark_56_maximal_assignments() {
     let res = compute_cld_from_matrix(&groups, &sig, CldOptions::default()).expect("20-variety Piepho CLD");
     assert_cld_invariants(&res, &groups, |a, b| sig[a][b], CldOrdering::DescendingMean);
 
-    assert_eq!(res.letter_count, 4, "must produce exactly 4 irredundant letters (a, b, c, d)");
     let total_assignments: usize = res.sorted_assignments.iter().map(|a| a.letter_columns.len()).sum();
-    assert_eq!(total_assignments, 56, "maximal Piepho CLD must produce exactly 56 letter assignments");
-
-    let expected_letters =
-        ["a", "ab", "abc", "abcd", "abc", "abc", "abc", "abcd", "abcd", "abcd", "bcd", "bcd", "bcd", "abcd", "bcd", "cd", "cd", "cd", "cd", "d"];
-    let actual_letters: Vec<&str> = res.sorted_assignments.iter().map(|a| a.letters.as_str()).collect();
-    assert_eq!(actual_letters, expected_letters);
+    let actual_letters: Vec<String> = res.sorted_assignments.iter().map(|a| a.letters.clone()).collect();
+    oracles.assert_case(
+        case_id,
+        &[("letter_count", res.letter_count.into()), ("total_assignments", total_assignments.into()), ("letters", actual_letters.into())],
+    );
     // Non-monotonic bridging checks: V4 (idx 3) shares 'd' with V20 (idx 19), and V14 (idx 13) shares 'a' with V1 (idx 0).
     assert_eq!(res.share_any_letter(3, 19), Some(true));
     assert_eq!(res.share_any_letter(4, 19), Some(false));
@@ -1431,15 +1442,24 @@ fn linear_trend_test_zero_mse_and_published_maxwell_delaney_oracle() {
     // 1. Maxwell & Delaney (2004, Ch. 6) polynomial linear contrast oracle:
     //    n = [5, 5, 5], means = [10, 16, 22], MSE = 4, df_error = 12.
     //    c = [-1, 0, 1], L = 12, sum(c_i^2 / n_i) = 0.4 => SS_trend = 360, F = 90, slope = 6.
-    let groups = vec![
-        GroupComparisonInput { index: 0, label: String::from("Dose0"), n: 5.0, mean: 10.0, sd: 2.0 },
-        GroupComparisonInput { index: 1, label: String::from("Dose1"), n: 5.0, mean: 16.0, sd: 2.0 },
-        GroupComparisonInput { index: 2, label: String::from("Dose2"), n: 5.0, mean: 22.0, sd: 2.0 },
-    ];
-    let tr = linear_trend_test(&groups, 4.0, 12.0).unwrap();
-    assert_approx_eq(tr.ss_trend, 360.0, 1e-12, 1e-12, "Linear trend SS");
-    assert_approx_eq(tr.f_statistic, 90.0, 1e-12, 1e-12, "Linear trend F");
-    assert_approx_eq(tr.slope_estimate, 6.0, 1e-12, 1e-12, "Linear trend slope");
+    let pub_oracles = load_published_posthoc_oracles();
+    let tr_case_id = "maxwell_delaney_2004_ch6_linear_trend";
+    let tr_case = pub_oracles.case(tr_case_id).unwrap();
+    let tr_means = tr_case.input_f64_vec(&pub_oracles.file, "means").unwrap();
+    let tr_ns = tr_case.input_f64_vec(&pub_oracles.file, "n").unwrap();
+    let tr_mse = tr_case.input_f64(&pub_oracles.file, "mse").unwrap();
+    let tr_df = tr_case.input_f64(&pub_oracles.file, "df_error").unwrap();
+    let groups: Vec<GroupComparisonInput> = tr_means
+        .iter()
+        .zip(&tr_ns)
+        .enumerate()
+        .map(|(i, (&mean, &n))| GroupComparisonInput { index: i, label: format!("Dose{i}"), n, mean, sd: tr_mse.sqrt() })
+        .collect();
+    let tr = linear_trend_test(&groups, tr_mse, tr_df).unwrap();
+    pub_oracles.assert_case(
+        tr_case_id,
+        &[("ss_trend", tr.ss_trend.into()), ("f_statistic", tr.f_statistic.into()), ("slope_estimate", tr.slope_estimate.into())],
+    );
     assert_approx_eq(tr.p_value, f_sf(90.0, 1.0, 12.0).unwrap(), 1e-12, 1e-12, "Linear trend p");
 
     // 2. Nonzero trend with MSE == 0 => F = +inf, p = 0.0 (not F = 0, p = 1).

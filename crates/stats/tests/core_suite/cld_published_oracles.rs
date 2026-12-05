@@ -5,9 +5,21 @@
 //!   All-Pairwise Comparisons." *Journal of Computational and Graphical Statistics*,
 //!   13(2), 456–466. <https://doi.org/10.1198/1061860043515>
 
-use curvebook_stats::cld::{CldGroupInput, CldOptions, CldOrdering, compute_cld_from_matrix};
+use curvebook_stats::cld::{
+    CldGroupInput, CldOptions, CldOrdering, CldPairwiseInput, column_letter_token, compute_cld, compute_cld_from_details, compute_cld_from_matrix,
+};
+use curvebook_stats::multiplicity::{GroupComparisonInput, PairwiseComparisonDetail};
+use curvebook_testkit::oracle::CaseFile;
 
 use crate::multiplicity::assert_cld_invariants;
+
+fn load_published_posthoc_oracles() -> CaseFile {
+    CaseFile::from_json_str(
+        "crates/stats/tests/oracles/posthoc_multiplicity_published.json",
+        include_str!("../oracles/posthoc_multiplicity_published.json"),
+    )
+    .expect("valid published post-hoc/multiplicity oracle case file")
+}
 
 #[test]
 fn piepho_2004_table1_verbatim_twenty_variety_wheat_cld() {
@@ -15,36 +27,25 @@ fn piepho_2004_table1_verbatim_twenty_variety_wheat_cld() {
     // 20 CIMMYT wheat varieties evaluated across 34 locations (Edwards-Berry alpha = 0.05).
     // 18 significant pairs out of 190 unordered pairs; insert-and-absorb produces 4 maximal
     // letter columns totaling 56 assignments (sizes 17, 17, 14, 8).
-    let adjusted_means: [f64; 20] =
-        [3.85, 4.11, 3.88, 4.04, 4.15, 4.01, 4.18, 3.99, 4.06, 4.20, 4.02, 3.70, 4.03, 4.03, 4.01, 4.03, 3.89, 4.18, 4.02, 3.42];
+    let oracles = load_published_posthoc_oracles();
+    let case_id = "piepho_2004_table1_wheat_20_varieties";
+    let case = oracles.case(case_id).expect("case");
+    let adjusted_means = case.input_f64_vec(&oracles.file, "adjusted_means").expect("adjusted_means");
+    let sig_pairs_raw = case.input_value(&oracles.file, "sig_pairs_1based").expect("sig_pairs_1based").as_array().expect("pair array");
+    let sig_pairs_1based: Vec<(usize, usize)> = sig_pairs_raw
+        .iter()
+        .map(|pair| {
+            let arr = pair.as_array().expect("pair");
+            (arr[0].as_u64().expect("a1") as usize, arr[1].as_u64().expect("b1") as usize)
+        })
+        .collect();
+    assert_eq!(sig_pairs_1based.len(), 18, "Piepho (2004) Table 1 has exactly 18 significant pairs");
+
     let groups: Vec<CldGroupInput> =
         adjusted_means.iter().enumerate().map(|(i, &mean)| CldGroupInput { index: i, label: format!("V{}", i + 1), mean }).collect();
 
-    // 1-based significant pairs from Piepho (2004) Table 1, converted to 0-based indices.
-    let sig_pairs_1based: &[(usize, usize)] = &[
-        (2, 20),
-        (3, 18),
-        (3, 20),
-        (4, 20),
-        (5, 12),
-        (5, 20),
-        (6, 20),
-        (7, 12),
-        (7, 20),
-        (9, 20),
-        (10, 12),
-        (10, 20),
-        (11, 20),
-        (12, 16),
-        (12, 18),
-        (13, 20),
-        (16, 20),
-        (18, 20),
-    ];
-    assert_eq!(sig_pairs_1based.len(), 18, "Piepho (2004) Table 1 has exactly 18 significant pairs");
-
     let mut sig = vec![vec![false; 20]; 20];
-    for &(a1, b1) in sig_pairs_1based {
+    for &(a1, b1) in &sig_pairs_1based {
         sig[a1 - 1][b1 - 1] = true;
         sig[b1 - 1][a1 - 1] = true;
     }
@@ -52,32 +53,76 @@ fn piepho_2004_table1_verbatim_twenty_variety_wheat_cld() {
     let res = compute_cld_from_matrix(&groups, &sig, CldOptions::default()).expect("verbatim Piepho 2004 Table 1 CLD");
     assert_cld_invariants(&res, &groups, |a, b| sig[a][b], CldOrdering::DescendingMean);
 
-    assert_eq!(res.letter_count, 4, "Piepho (2004) Table 2 IA has exactly 4 letter columns");
-    let total_assignments: usize = res.sorted_assignments.iter().map(|a| a.letter_columns.len()).sum();
-    assert_eq!(total_assignments, 56, "Piepho (2004) Table 2 IA has exactly 56 letter assignments");
-
-    // Verify exact letter counts per variety match Table 2 IA column:
-    // 4 letters: V1, V8, V14, V15, V17, V19 (6 varieties)
-    // 3 letters: V2, V4, V6, V9, V11, V13 (6 varieties)
-    // 2 letters: V3, V5, V7, V10, V12, V16 (6 varieties)
-    // 1 letter:  V18, V20 (2 varieties)
-    let expected_counts_by_idx: [usize; 20] = [4, 3, 2, 3, 2, 3, 2, 4, 3, 2, 3, 2, 3, 4, 4, 2, 4, 1, 4, 1];
-    for a in &res.sorted_assignments {
-        assert_eq!(
-            a.letter_columns.len(),
-            expected_counts_by_idx[a.group_index],
-            "variety V{} letter count mismatch vs Piepho (2004) Table 2 IA",
-            a.group_index + 1
+    let assert_piepho_result = |cld: &curvebook_stats::cld::CldResult| {
+        let total_assignments: usize = cld.sorted_assignments.iter().map(|a| a.letter_columns.len()).sum();
+        let mut counts_by_idx = vec![0_i64; 20];
+        let mut col_sizes = vec![0_i64; cld.letter_count];
+        for a in &cld.sorted_assignments {
+            counts_by_idx[a.group_index] = a.letter_columns.len() as i64;
+            for &c in &a.letter_columns {
+                col_sizes[c] += 1;
+            }
+        }
+        col_sizes.sort_unstable_by(|a, b| b.cmp(a));
+        oracles.assert_case(
+            case_id,
+            &[
+                ("letter_count", cld.letter_count.into()),
+                ("total_assignments", total_assignments.into()),
+                ("letter_counts_by_idx", counts_by_idx.into()),
+                ("sorted_clique_sizes", col_sizes.into()),
+            ],
         );
-    }
+    };
 
-    // Verify the exact 4 maximal clique sizes (17, 17, 14, 8) match Table 2 IA columns a, b, c, d.
-    let mut col_sizes = vec![0usize; res.letter_count];
-    for a in &res.sorted_assignments {
-        for &c in &a.letter_columns {
-            col_sizes[c] += 1;
+    assert_piepho_result(&res);
+
+    // Wire `compute_cld` and `compute_cld_from_details` directly on the published Piepho (2004)
+    // Table 1 dataset alongside `CldResult::assignment_for_group`, `letters_for_label`, and
+    // `column_letter_token` to verify full API parity.
+    let mut pairwise_inputs = Vec::with_capacity(190);
+    let mut pairwise_details = Vec::with_capacity(190);
+    for i in 0..20 {
+        for j in (i + 1)..20 {
+            let is_sig = sig[i][j];
+            let p_val = if is_sig { 0.01 } else { 0.50 };
+            pairwise_inputs.push(CldPairwiseInput { group_a: i, group_b: j, p_value: Some(p_val), significant: is_sig });
+            pairwise_details.push(PairwiseComparisonDetail {
+                group_a: i,
+                group_b: j,
+                label_a: format!("V{}", i + 1),
+                label_b: format!("V{}", j + 1),
+                mean_diff: adjusted_means[i] - adjusted_means[j],
+                se_diff: 0.1,
+                statistic: if is_sig { 3.5 } else { 0.5 },
+                df: 33.0,
+                raw_p: p_val,
+                adjusted_p_or_q: p_val,
+                is_fdr_q: false,
+                significant: is_sig,
+                significance_alpha: Some(0.05),
+                ci: None,
+            });
         }
     }
-    col_sizes.sort_unstable_by(|a, b| b.cmp(a));
-    assert_eq!(col_sizes, vec![17, 17, 14, 8]);
+    let res_direct = compute_cld(&groups, &pairwise_inputs, CldOptions::default()).expect("compute_cld Piepho 2004");
+    assert_eq!(res_direct, res);
+    assert_piepho_result(&res_direct);
+
+    let comp_groups: Vec<GroupComparisonInput> = adjusted_means
+        .iter()
+        .enumerate()
+        .map(|(i, &mean)| GroupComparisonInput { index: i, label: format!("V{}", i + 1), n: 34.0, mean, sd: 0.5 })
+        .collect();
+    let res_details = compute_cld_from_details(&comp_groups, &pairwise_details, CldOptions::default()).expect("compute_cld_from_details Piepho 2004");
+    assert_eq!(res_details, res);
+    assert_piepho_result(&res_details);
+
+    for i in 0..20 {
+        let lbl = format!("V{}", i + 1);
+        let asg = res_direct.assignment_for_group(i).expect("assignment_for_group");
+        assert_eq!(res_direct.letters_for_label(&lbl), Some(asg.letters.as_str()));
+        let expected_token: String = asg.letter_columns.iter().map(|&c| column_letter_token(c, false)).collect();
+        assert_eq!(asg.letters, expected_token);
+    }
 }
