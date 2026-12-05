@@ -23,8 +23,18 @@ use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::nist_strd::{
     LinearRegressionDataset, NonlinearDataset, load_corpus_linear, load_corpus_nonlinear, require_or_resolve_nist_strd_dir, wampler1, wampler2,
 };
+use curvebook_testkit::oracle::CaseFile;
 
 use common::{cfg_fast, find_derived, find_param, fit_with, rule_const, rule_local_init, series_from_pts};
+
+fn load_reparam_se_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/nist_reparam_builtins.json", include_str!("../oracles/nist_reparam_builtins.json"))
+        .expect("valid nist_reparam_builtins.json")
+}
+
+fn oracle_se(oracles: &CaseFile, case_id: &str) -> f64 {
+    oracles.case(case_id).unwrap().single_assertion().unwrap().expected.as_finite_f64().unwrap()
+}
 
 fn resolve_corpus_dir() -> Option<PathBuf> {
     require_or_resolve_nist_strd_dir("curvebook-fit::d1_nist_reparam_builtins")
@@ -153,6 +163,7 @@ fn nist_reparam_enzyme_binding_kinetics_and_power() {
 #[test]
 fn nist_reparam_gaussian_sigmoids_and_three_phase_decay() {
     let Some(dir) = resolve_corpus_dir() else { return };
+    let se_oracles = load_reparam_se_oracles();
 
     // 4. Eckerle4 -> gaussian
     let eckerle4 = load_corpus_nonlinear(&dir, "Eckerle4").unwrap();
@@ -162,7 +173,11 @@ fn nist_reparam_gaussian_sigmoids_and_three_phase_decay() {
         &series_from_nls(&eckerle4, false),
         vec![rule_local_init("Amplitude", 0.3), rule_local_init("Mean", 451.0), rule_local_init("SD", 5.0)],
         (eckerle4.certified_rss, 1e-12, 1e-9),
-        &[("Amplitude", b[0] / b[1], 3.768_303_420_630_896e-3, 1e-7, 1e-5), ("Mean", b[2], s[2], 1e-7, 1e-6), ("SD", b[1], s[1], 1e-7, 1e-6)],
+        &[
+            ("Amplitude", b[0] / b[1], oracle_se(&se_oracles, "eckerle4_gaussian_amplitude_se"), 1e-7, 1e-5),
+            ("Mean", b[2], s[2], 1e-7, 1e-6),
+            ("SD", b[1], s[1], 1e-7, 1e-6),
+        ],
         "Eckerle4>gaussian",
     );
 
@@ -172,12 +187,17 @@ fn nist_reparam_gaussian_sigmoids_and_three_phase_decay() {
     let (y0_cert, log_ec50_cert, hill_cert, se_hill) =
         (b[0] / (1.0 + b[1].exp()), b[1] / b[2], b[2] / std::f64::consts::LN_10, s[2] / std::f64::consts::LN_10);
     let ser_r42 = series_from_nls(&rat42, false);
+    let rat42_4pl_se = oracle_se(&se_oracles, "rat42_4pl_log_ec50_se");
     verify_fit(
         "logistic_growth",
         &ser_r42,
         vec![rule_local_init("YM", b[0] * 1.05), rule_local_init("Y0", y0_cert * 1.05), rule_local_init("k", b[2] * 1.05)],
         (rat42.certified_rss, 1e-12, 1e-9),
-        &[("YM", b[0], s[0], 1e-6, 1e-5), ("Y0", y0_cert, 4.709_402_845_203_958e-1, 1e-6, 1e-5), ("k", b[2], s[2], 1e-6, 1e-5)],
+        &[
+            ("YM", b[0], s[0], 1e-6, 1e-5),
+            ("Y0", y0_cert, oracle_se(&se_oracles, "rat42_logistic_growth_y0_se"), 1e-6, 1e-5),
+            ("k", b[2], s[2], 1e-6, 1e-5),
+        ],
         "Rat42>logistic_growth",
     );
     verify_fit(
@@ -190,11 +210,7 @@ fn nist_reparam_gaussian_sigmoids_and_three_phase_decay() {
             rule_local_init("HillSlope", hill_cert * 1.05),
         ],
         (rat42.certified_rss, 1e-12, 1e-9),
-        &[
-            ("Top", b[0], s[0], 1e-6, 1e-5),
-            ("LogEC50", log_ec50_cert, 1.179_440_611_437_669, 1e-6, 1e-5),
-            ("HillSlope", hill_cert, se_hill, 1e-6, 1e-5),
-        ],
+        &[("Top", b[0], s[0], 1e-6, 1e-5), ("LogEC50", log_ec50_cert, rat42_4pl_se, 1e-6, 1e-5), ("HillSlope", hill_cert, se_hill, 1e-6, 1e-5)],
         "Rat42>4pl_agonist",
     );
     verify_fit(
@@ -207,11 +223,7 @@ fn nist_reparam_gaussian_sigmoids_and_three_phase_decay() {
             rule_local_init("HillSlope", hill_cert * 1.05),
         ],
         (rat42.certified_rss, 1e-12, 1e-9),
-        &[
-            ("Top", b[0], s[0], 1e-6, 1e-5),
-            ("LogIC50", -log_ec50_cert, 1.179_440_611_437_669, 1e-6, 1e-5),
-            ("HillSlope", hill_cert, se_hill, 1e-6, 1e-5),
-        ],
+        &[("Top", b[0], s[0], 1e-6, 1e-5), ("LogIC50", -log_ec50_cert, rat42_4pl_se, 1e-6, 1e-5), ("HillSlope", hill_cert, se_hill, 1e-6, 1e-5)],
         "Rat42>4pl_inhibitor",
     );
 
@@ -240,15 +252,18 @@ fn nist_reparam_gaussian_sigmoids_and_three_phase_decay() {
     );
     let p_logec50 = find_param(&res_5pl, "LogEC50");
     assert_approx_eq(p_logec50.estimate, log_ec50_5pl, 1e-6, 1e-5, "Rat43>5pl LogEC50");
-    assert_approx_eq(p_logec50.se, 1.529_962_566_141_853e-1, 1e-6, 1e-5, "Rat43>5pl LogEC50 SE");
+    se_oracles.assert_single("rat43_5pl_log_ec50_se", p_logec50.se);
     assert_approx_eq(find_derived(&res_5pl, 0, "LogXb"), log_xb, 1e-6, 1e-5, "Rat43>5pl LogXb");
 
     // 7. Lanczos3 -> three_phase_decay (Plateau = 0)
-    // Exact analytic-Jacobian delta-method SEs for (Y0, PercentFast, PercentSlow) verified in `nist_reparam_oracles.R`.
     let lanczos3 = load_corpus_nonlinear(&dir, "Lanczos3").unwrap();
     let (b, s) = (&lanczos3.certified_betas, &lanczos3.certified_se_betas);
     let y0 = b[0] + b[2] + b[4];
     let (pf, ps) = (100.0 * b[4] / y0, 100.0 * b[2] / y0);
+    let lanc_case = se_oracles.case("lanczos3_three_phase_decay_ses").unwrap();
+    let se_y0 = lanc_case.assertion(&se_oracles.file, "Y0.se").unwrap().expected.as_finite_f64().unwrap();
+    let se_pf = lanc_case.assertion(&se_oracles.file, "PercentFast.se").unwrap().expected.as_finite_f64().unwrap();
+    let se_ps = lanc_case.assertion(&se_oracles.file, "PercentSlow.se").unwrap().expected.as_finite_f64().unwrap();
     verify_fit(
         "three_phase_decay",
         &series_from_nls(&lanczos3, false),
@@ -263,9 +278,9 @@ fn nist_reparam_gaussian_sigmoids_and_three_phase_decay() {
         ],
         (lanczos3.certified_rss, 1e-16, 1e-8),
         &[
-            ("Y0", y0, 2.879_563_721_223_41e-5, 1e-6, 1e-5),
-            ("PercentFast", pf, 2.322_625_458_055_71, 1e-5, 1e-5),
-            ("PercentSlow", ps, 1.650_587_670_612_712, 1e-5, 1e-5),
+            ("Y0", y0, se_y0, 1e-6, 1e-5),
+            ("PercentFast", pf, se_pf, 1e-5, 1e-5),
+            ("PercentSlow", ps, se_ps, 1e-5, 1e-5),
             ("KFast", b[5], s[5], 1e-5, 1e-5),
             ("KSlow", b[3], s[3], 1e-5, 1e-5),
             ("KVerySlow", b[1], s[1], 1e-5, 1e-5),
@@ -326,6 +341,7 @@ fn nist_reparam_r18_3_extended_builtins() {
     assert_approx_eq(find_derived(&ga, 0, "Amplitude"), b[0] / b[1], 1e-12, 1e-7, "Eckerle4>gaussian_area derived Amplitude");
 
     // 10. Rat42 -> boltzmann_sigmoid
+    let se_oracles = load_reparam_se_oracles();
     let rat42 = load_corpus_nonlinear(&dir, "Rat42").unwrap();
     let (b, s) = (&rat42.certified_betas, &rat42.certified_se_betas);
     let (v50_cert, slope_cert, se_slope) = (b[1] / b[2], 1.0 / b[2], s[2] / (b[2] * b[2]));
@@ -339,7 +355,11 @@ fn nist_reparam_r18_3_extended_builtins() {
             rule_local_init("Slope", slope_cert * 1.05),
         ],
         (rat42.certified_rss, 1e-12, 1e-9),
-        &[("Top", b[0], s[0], 1e-6, 1e-5), ("V50", v50_cert, 1.179_440_601_976_244, 1e-6, 1e-5), ("Slope", slope_cert, se_slope, 1e-6, 1e-5)],
+        &[
+            ("Top", b[0], s[0], 1e-6, 1e-5),
+            ("V50", v50_cert, oracle_se(&se_oracles, "rat42_boltzmann_v50_se"), 1e-6, 1e-5),
+            ("Slope", slope_cert, se_slope, 1e-6, 1e-5),
+        ],
         "Rat42>boltzmann_sigmoid",
     );
 

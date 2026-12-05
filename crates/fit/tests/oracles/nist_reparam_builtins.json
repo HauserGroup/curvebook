@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy R 4.5.2 covariance-coupled SE oracles for NIST StRD reparameterized built-ins migrated bit-for-bit from crates/fit/tests/core_suite/d1_nist_reparam_builtins.rs (Rule 6; produced via crates/fit/tests/reference/nist_reparam_oracles.R under R 4.5.2, pending R28.8 reconciliation).",
+  "cases": [
+    {
+      "id": "eckerle4_gaussian_amplitude_se",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/nist_reparam_oracles.R §Eckerle4 (R 4.5.2 stats::nls)",
+      "inputs": { "dataset": "Eckerle4" },
+      "settings": { "model": "gaussian" },
+      "expected": 0.003768303420630896,
+      "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-05 }
+    },
+    {
+      "id": "rat42_logistic_growth_y0_se",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/nist_reparam_oracles.R §Rat42 (R 4.5.2 stats::nls)",
+      "inputs": { "dataset": "Rat42" },
+      "settings": { "model": "logistic_growth" },
+      "expected": 0.4709402845203958,
+      "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-05 }
+    },
+    {
+      "id": "rat42_4pl_log_ec50_se",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/nist_reparam_oracles.R §Rat42 (R 4.5.2 stats::nls)",
+      "inputs": { "dataset": "Rat42" },
+      "settings": { "model": "log_agonist_vs_response_4pl" },
+      "expected": 1.179440611437669,
+      "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-05 }
+    },
+    {
+      "id": "rat43_5pl_log_ec50_se",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/nist_reparam_oracles.R §Rat43 (R 4.5.2 stats::nls)",
+      "inputs": { "dataset": "Rat43" },
+      "settings": { "model": "log_agonist_vs_response_5pl" },
+      "expected": 0.1529962566141853,
+      "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 1e-05 }
+    },
+    {
+      "id": "lanczos3_three_phase_decay_ses",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/nist_reparam_oracles.R §Lanczos3 (R 4.5.2 stats::nls)",
+      "inputs": { "dataset": "Lanczos3" },
+      "settings": { "model": "three_phase_decay" },
+      "assertions": [
+        { "name": "Y0.se", "expected": 2.87956372122341e-05, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-05 } },
+        { "name": "PercentFast.se", "expected": 2.32262545805571, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-05 } },
+        { "name": "PercentSlow.se", "expected": 1.650587670612712, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-05 } }
+      ]
+    },
+    {
+      "id": "rat42_boltzmann_v50_se",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/nist_reparam_oracles.R §Rat42_boltzmann (R 4.5.2 stats::nls)",
+      "inputs": { "dataset": "Rat42" },
+      "settings": { "model": "boltzmann_sigmoid" },
+      "expected": 1.179440601976244,
+      "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-05 }
+    }
+  ]
+}

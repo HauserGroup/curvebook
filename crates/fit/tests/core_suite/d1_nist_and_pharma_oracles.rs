@@ -15,7 +15,21 @@ use curvebook_fit::{
     execute_nonlinear_analysis, fit_nonlinear, get_builtin_model, rout_detect_outliers, simple_linear_regression,
 };
 use curvebook_testkit::nist_strd::{NistDifficulty, load_corpus_nonlinear_all, require_or_resolve_nist_strd_dir};
+use curvebook_testkit::oracle::{ActualValue, CaseFile};
 use curvebook_testkit::{assert_approx_eq, assert_lre_at_least, log_relative_error};
+
+fn load_deming_odr() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/deming_scipy_odr.json", include_str!("../oracles/deming_scipy_odr.json"))
+        .expect("valid deming_scipy_odr.json")
+}
+
+fn load_pharma_r452() -> CaseFile {
+    CaseFile::from_json_str(
+        "crates/fit/tests/oracles/pharma_model_comparison_r452.json",
+        include_str!("../oracles/pharma_model_comparison_r452.json"),
+    )
+    .expect("valid pharma_model_comparison_r452.json")
+}
 
 use crate::common::{
     assert_converged, assert_params_approx, cfg_rules, dataset_param_val, dsl_compile, find_derived, find_param_ds, fit_default, fit_with, nl_fast,
@@ -863,12 +877,16 @@ fn deming_model_ii_and_weighting_and_poisson_and_robust_oracles() {
         let yk = 1.0 + 2.0 * xk;
         dem_pts.extend([DataPoint::xy(xk + 1.5, yk), DataPoint::xy(xk - 1.5, yk), DataPoint::xy(xk, yk + 1.5), DataPoint::xy(xk, yk - 1.5)]);
     }
-    // Independent `scipy.odr.ODR` + LAPACK SVD orthogonal-distance reference (`crates/fit/tests/reference/r18_5_deming_scipy_odr.py` §2).
     let dem = deming_regression(&dem_pts, &DemingOptions { variance_ratio_lambda: 1.0, ..Default::default() }).unwrap();
-    assert_approx_eq(dem.slope, 2.0, 1e-12, 1e-12, "Deming slope");
-    assert_approx_eq(dem.intercept, 1.0, 1e-12, 1e-12, "Deming intercept");
-    assert_approx_eq(dem.se_slope, 0.318_893_009_188_171, 0.0, 1e-11, "Deming SE slope");
-    assert_approx_eq(dem.se_intercept, 0.665_808_002_806_935, 0.0, 1e-11, "Deming SE intercept");
+    load_deming_odr().assert_case(
+        "deming_equal_error_y_1_plus_2x",
+        &[
+            ("slope", ActualValue::from(dem.slope)),
+            ("intercept", ActualValue::from(dem.intercept)),
+            ("se_slope", ActualValue::from(dem.se_slope)),
+            ("se_intercept", ActualValue::from(dem.se_intercept)),
+        ],
+    );
     let ols = simple_linear_regression(&dem_pts, &Default::default()).unwrap();
     assert!(ols.slope < 1.95 && (dem.slope - 2.0).abs() < (ols.slope - 2.0).abs());
     assert!(dem.ci_slope.0 < dem.slope && dem.slope < dem.ci_slope.1);
@@ -1084,15 +1102,14 @@ fn issue_74_linear_dose_response_derived_transforms_and_relative_square_irls_sco
 
 #[test]
 fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and_schild() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::nls(..., algorithm="port")` + `stats::anova`
-    // (`crates/fit/tests/reference/d1_extended_fit_oracles.R`, 2026-11-27), plus public-domain
-    // NIST StRD `Rat43` benchmark (certified 4-parameter Richards RSS = 8786.4049080).
+    let oracles = load_pharma_r452();
 
     // 1. Noisy competition_ki: 1-site (`one_site_fit_ki`) vs 2-site (`two_sites_fit_ki`) extra-SS F
+    let c_ki = oracles.case("competition_ki_1site_vs_2site").unwrap();
     let (hot_c, hot_kd) = (2.4_f64, 0.8_f64);
     let shift = (1.0 + hot_c / hot_kd).log10();
     let log_comp: Vec<f64> = (-24..=-6).map(|i| i as f64 * 0.5).collect();
-    let err_ki = [11.0, -14.0, 9.0, -8.0, 12.0, -10.0, 7.0, -13.0, 10.0, -9.0, 11.0, -12.0, 8.0, -7.0, 13.0, -11.0, 9.0, -10.0, 6.0];
+    let err_ki = c_ki.input_f64_vec(&oracles.file, "err_ki").unwrap();
     let y_ki2: Vec<f64> = log_comp
         .iter()
         .zip(err_ki)
@@ -1120,13 +1137,6 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
     let fit_ki1 = fit_nonlinear(m_ki1.as_ref(), &ds_ki, &hooks, &cfg_ki1).unwrap();
     assert_converged(&fit_ki1, "noisy one_site_fit_ki");
     assert_eq!(fit_ki1.df, 16);
-    assert_approx_eq(fit_ki1.rss, 183_251.254_502_846, 1e-2, 1e-6, "ki 1-site RSS");
-    assert_params_approx(
-        &fit_ki1,
-        0,
-        &[("Bottom", 204.582_944_222, 1e-3, 1e-5), ("Top", 1_110.753_613_781, 1e-3, 1e-5), ("LogKi", -7.559_837_051, 1e-4, 1e-5)],
-        "noisy ki1",
-    );
 
     let m_ki2 = get_builtin_model("two_sites_fit_ki").unwrap();
     let cfg_ki2 = cfg_max_iters(
@@ -1153,29 +1163,30 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
     .unwrap();
     assert_converged(&fit_ki2, "noisy two_sites_fit_ki");
     assert_eq!(fit_ki2.df, 14);
-    assert_approx_eq(fit_ki2.rss, 1_969.190_602_302, 1e-3, 1e-6, "ki 2-site RSS");
-    assert_params_approx(
-        &fit_ki2,
-        0,
-        &[
-            ("Bottom", 150.738_485_393, 1e-3, 1e-5),
-            ("Top", 1_201.229_445_293, 1e-3, 1e-5),
-            ("FractionHi", 0.419_486_178, 1e-4, 1e-5),
-            ("LogKiHi", -9.317_129_206, 1e-4, 1e-5),
-            ("LogKiLo", -6.703_582_882, 1e-4, 1e-5),
-        ],
-        "noisy ki2",
-    );
     let ModelComparisonOutcome::ExtraSumOfSquaresF(f_ki) = cmp_ki else { panic!("expected ExtraSumOfSquaresF") };
-    assert_eq!(f_ki.df_num, 2);
-    assert_eq!(f_ki.df_den, 14);
-    assert!(f_ki.preferred_complex_model);
-    assert_approx_eq(f_ki.f_stat, 644.414_230_812, 1e-3, 1e-6, "competition_ki F");
-    assert_approx_eq(f_ki.p_value, 1.654_571_679_759e-14, 1e-16, 1e-4, "competition_ki p");
+    assert_eq!((f_ki.df_num, f_ki.df_den, f_ki.preferred_complex_model), (2, 14, true));
+    oracles.assert_case(
+        "competition_ki_1site_vs_2site",
+        &[
+            ("ki1.rss", ActualValue::from(fit_ki1.rss)),
+            ("ki1.Bottom", ActualValue::from(param_ds_val(&fit_ki1, 0, "Bottom"))),
+            ("ki1.Top", ActualValue::from(param_ds_val(&fit_ki1, 0, "Top"))),
+            ("ki1.LogKi", ActualValue::from(param_ds_val(&fit_ki1, 0, "LogKi"))),
+            ("ki2.rss", ActualValue::from(fit_ki2.rss)),
+            ("ki2.Bottom", ActualValue::from(param_ds_val(&fit_ki2, 0, "Bottom"))),
+            ("ki2.Top", ActualValue::from(param_ds_val(&fit_ki2, 0, "Top"))),
+            ("ki2.FractionHi", ActualValue::from(param_ds_val(&fit_ki2, 0, "FractionHi"))),
+            ("ki2.LogKiHi", ActualValue::from(param_ds_val(&fit_ki2, 0, "LogKiHi"))),
+            ("ki2.LogKiLo", ActualValue::from(param_ds_val(&fit_ki2, 0, "LogKiLo"))),
+            ("f_stat", ActualValue::from(f_ki.f_stat)),
+            ("p_value", ActualValue::from(f_ki.p_value)),
+        ],
+    );
 
     // 2. extra_ss_f & AICc on published NIST StRD `Rat43` (4PL `Bottom=0` vs 5PL `Bottom=0`)
+    let c_rat = oracles.case("rat43_4pl_vs_5pl_compare").unwrap();
     let rat_x: Vec<f64> = (1..=15).map(|i| i as f64).collect();
-    let rat_y = [16.08, 33.83, 65.80, 97.20, 191.55, 326.20, 386.87, 520.53, 590.03, 651.92, 724.93, 699.56, 689.96, 637.56, 717.41];
+    let rat_y = c_rat.input_f64_vec(&oracles.file, "y").unwrap();
     let ds_rat = [series_xy(0, "NIST_Rat43", &rat_x, &rat_y)];
     let m4pl = get_builtin_model("log_agonist_vs_response_4pl").unwrap();
     let m5pl = get_builtin_model("log_agonist_vs_response_5pl").unwrap();
@@ -1198,7 +1209,6 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
     let fit_r4 = fit_with(m4pl.as_ref(), &ds_rat, &cfg_r4);
     assert_converged(&fit_r4, "Rat43 4PL");
     assert_eq!(fit_r4.df, 12);
-    assert_approx_eq(fit_r4.rss, 8_929.882_972_483, 1e-3, 1e-6, "Rat43 4PL RSS");
     let (fit_r5, cmp_rat_f) = compare_models(
         &fit_r4,
         m5pl.as_ref(),
@@ -1210,25 +1220,8 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
     .unwrap();
     assert_converged(&fit_r5, "Rat43 5PL");
     assert_eq!(fit_r5.df, 11);
-    assert_approx_eq(fit_r5.rss, 8_786.404_907_967, 1e-3, 1e-6, "Rat43 5PL certified NIST RSS");
-    assert_params_approx(
-        &fit_r5,
-        0,
-        &[
-            ("Top", 699.641_490_690, 1e-2, 1e-5),
-            ("LogEC50", 6.478_769_090, 1e-4, 1e-5),
-            ("HillSlope", 0.329_902_985, 1e-4, 1e-4),
-            ("S", 0.781_708_516, 1e-3, 1e-4),
-        ],
-        "Rat43 5PL",
-    );
     let ModelComparisonOutcome::ExtraSumOfSquaresF(f_rat) = cmp_rat_f else { panic!("expected ExtraSumOfSquaresF") };
-    assert_eq!(f_rat.df_num, 1);
-    assert_eq!(f_rat.df_den, 11);
-    assert!(!f_rat.preferred_complex_model);
-    assert_approx_eq(f_rat.f_stat, 0.179_625_082_865, 1e-5, 1e-5, "Rat43 4PL vs 5PL F");
-    assert_approx_eq(f_rat.p_value, 6.798_646_991_547e-1, 1e-5, 1e-5, "Rat43 4PL vs 5PL p");
-
+    assert_eq!((f_rat.df_num, f_rat.df_den, f_rat.preferred_complex_model), (1, 11, false));
     let (_, cmp_rat_aicc) = compare_models(
         &fit_r4,
         m5pl.as_ref(),
@@ -1239,19 +1232,33 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
     )
     .unwrap();
     let ModelComparisonOutcome::Aicc(aicc_rat) = cmp_rat_aicc else { panic!("expected Aicc") };
-    assert_approx_eq(aicc_rat.aicc_a, 107.836_625_515, 1e-4, 1e-5, "Rat43 4PL AICc");
-    assert_approx_eq(aicc_rat.aicc_b, 112.260_327_286, 1e-4, 1e-5, "Rat43 5PL AICc");
     assert_eq!(aicc_rat.preferred_index, 0);
+    oracles.assert_case(
+        "rat43_4pl_vs_5pl_compare",
+        &[
+            ("r4.rss", ActualValue::from(fit_r4.rss)),
+            ("r5.rss", ActualValue::from(fit_r5.rss)),
+            ("r5.Top", ActualValue::from(param_ds_val(&fit_r5, 0, "Top"))),
+            ("r5.LogEC50", ActualValue::from(param_ds_val(&fit_r5, 0, "LogEC50"))),
+            ("r5.HillSlope", ActualValue::from(param_ds_val(&fit_r5, 0, "HillSlope"))),
+            ("r5.S", ActualValue::from(param_ds_val(&fit_r5, 0, "S"))),
+            ("f_stat", ActualValue::from(f_rat.f_stat)),
+            ("p_value", ActualValue::from(f_rat.p_value)),
+            ("aicc_a", ActualValue::from(aicc_rat.aicc_a)),
+            ("aicc_b", ActualValue::from(aicc_rat.aicc_b)),
+        ],
+    );
 
     // 3. Noisy global_shared 3-curve one_phase_decay vs independent fit (extra-SS F)
+    let c_gs = oracles.case("global_shared_3curve_decay").unwrap();
     let t_gs: Vec<f64> = (0..=10).map(|i| i as f64 * 1.5).collect();
-    let n_gs = [0.4, -0.5, 0.3, -0.2, 0.4, -0.3, 0.2, -0.4, 0.3, -0.2, 0.0];
+    let n_gs = c_gs.input_f64_vec(&oracles.file, "noise").unwrap();
     let curves_gs: Vec<DatasetSeries> = [130.0_f64, 85.0, 48.0]
         .iter()
         .enumerate()
         .map(|(ds_i, &y0)| {
             let y: Vec<f64> =
-                t_gs.iter().zip(n_gs).map(|(&ti, e)| 7.5 + (y0 - 7.5) * (-0.32 * ti).exp() + if ds_i % 2 == 0 { e } else { -e }).collect();
+                t_gs.iter().zip(&n_gs).map(|(&ti, &e)| 7.5 + (y0 - 7.5) * (-0.32 * ti).exp() + if ds_i % 2 == 0 { e } else { -e }).collect();
             series_xy(ds_i, &format!("Curve{ds_i}"), &t_gs, &y)
         })
         .collect();
@@ -1267,29 +1274,33 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
         &cfg_rules(vec![rule_local("Y0"), rule_local("Plateau"), rule_local_bounds("K", None, Some(1e-5), None)]),
     );
     assert_eq!((fit_gs_sh.df, fit_gs_in.df), (28, 24));
-    assert_approx_eq(fit_gs_sh.rss, 3.280_715_191_234, 1e-5, 1e-5, "global_shared RSS");
-    assert_approx_eq(fit_gs_in.rss, 3.178_629_705_770, 1e-5, 1e-5, "independent 3-curve RSS");
-    assert_approx_eq(find_param_ds(&fit_gs_sh, 0, "Plateau").estimate, 7.502_877_898_205, 1e-5, 1e-5, "shared Plateau est");
-    assert_approx_eq(find_param_ds(&fit_gs_sh, 0, "Plateau").se, 0.104_097_539_444, 1e-4, 1e-4, "shared Plateau SE");
-    assert_approx_eq(find_param_ds(&fit_gs_sh, 0, "K").estimate, 0.320_410_639_003, 1e-6, 1e-5, "shared K est");
-    assert_approx_eq(find_param_ds(&fit_gs_sh, 0, "K").se, 0.001_635_913_587, 1e-5, 1e-4, "shared K SE");
     let f_gs = compare_models_f_test(fit_gs_sh.rss, fit_gs_sh.df, fit_gs_in.rss, fit_gs_in.df, 0.05).unwrap();
-    assert_eq!(f_gs.df_num, 4);
-    assert_eq!(f_gs.df_den, 24);
-    assert!(!f_gs.preferred_complex_model);
-    assert_approx_eq(f_gs.f_stat, 0.192_697_158_676, 1e-5, 1e-5, "global_shared vs indep F");
-    assert_approx_eq(f_gs.p_value, 9.398_414_473_949e-1, 1e-5, 1e-5, "global_shared vs indep p");
+    assert_eq!((f_gs.df_num, f_gs.df_den, f_gs.preferred_complex_model), (4, 24, false));
+    oracles.assert_case(
+        "global_shared_3curve_decay",
+        &[
+            ("shared.rss", ActualValue::from(fit_gs_sh.rss)),
+            ("indep.rss", ActualValue::from(fit_gs_in.rss)),
+            ("Plateau.est", ActualValue::from(find_param_ds(&fit_gs_sh, 0, "Plateau").estimate)),
+            ("Plateau.se", ActualValue::from(find_param_ds(&fit_gs_sh, 0, "Plateau").se)),
+            ("K.est", ActualValue::from(find_param_ds(&fit_gs_sh, 0, "K").estimate)),
+            ("K.se", ActualValue::from(find_param_ds(&fit_gs_sh, 0, "K").se)),
+            ("f_stat", ActualValue::from(f_gs.f_stat)),
+            ("p_value", ActualValue::from(f_gs.p_value)),
+        ],
+    );
 
     // 4. Noisy 4-curve Gaddum/Schild (`SchildSlope = 1` vs `SchildSlope` free) extra-SS F
+    let c_sh = oracles.case("gaddum_schild_unity_vs_free").unwrap();
     let log_ag: Vec<f64> = (-20..=-7).map(|i| i as f64 * 0.5).collect();
-    let base_sh_e = [0.7, -0.6, 0.5, -0.8, 0.6, -0.5, 0.8, -0.7, 0.4, -0.6, 0.5, -0.4, 0.6, -0.5];
+    let base_sh_e = c_sh.input_f64_vec(&oracles.file, "base_err").unwrap();
     let ds_sh: Vec<DatasetSeries> = [(0.0_f64, 1.0, "0.0 M"), (1e-8, -1.0, "1e-8 M"), (1e-7, 0.9, "1e-7 M"), (1e-6, -0.8, "1e-6 M")]
         .into_iter()
         .enumerate()
         .map(|(i, (b, sc, lbl))| {
             let log_dr = if b > 0.0 { (1.0 + (b * 10_f64.powf(8.2)).powf(1.35)).log10() } else { 0.0 };
             let ys: Vec<f64> =
-                log_ag.iter().zip(base_sh_e).map(|(&x, e)| 8.0 + 94.0 / (1.0 + 10_f64.powf((-7.8 + log_dr - x) * 1.15)) + e * sc).collect();
+                log_ag.iter().zip(&base_sh_e).map(|(&x, &e)| 8.0 + 94.0 / (1.0 + 10_f64.powf((-7.8 + log_dr - x) * 1.15)) + e * sc).collect();
             series_xy(i, lbl, &log_ag, &ys)
         })
         .collect();
@@ -1311,84 +1322,69 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
     let fit_sh_u = fit_with(m_sh.as_ref(), &ds_sh, &common_sh_rules(rule_const("SchildSlope", 1.0)));
     let fit_sh_f = fit_with(m_sh.as_ref(), &ds_sh, &common_sh_rules(rule_shared_bounds("SchildSlope", Some(1.3), Some(0.1), Some(5.0))));
     assert_eq!((fit_sh_u.df, fit_sh_f.df), (51, 50));
-    assert_approx_eq(fit_sh_u.rss, 1_366.052_589_841, 1e-3, 1e-6, "Schild unity RSS");
-    assert_approx_eq(fit_sh_f.rss, 17.285_707_497, 1e-4, 1e-6, "Schild free RSS");
-    assert_params_approx(
-        &fit_sh_f,
-        0,
-        &[
-            ("Bottom", 8.011_371_571, 1e-4, 1e-5),
-            ("Top", 102.012_617_038, 1e-4, 1e-5),
-            ("LogEC50", -7.800_110_032, 1e-4, 1e-5),
-            ("HillSlope", 1.149_334_757, 1e-4, 1e-5),
-            ("pA2", 8.202_020_076, 1e-4, 1e-5),
-            ("SchildSlope", 1.349_104_812, 1e-4, 1e-5),
-        ],
-        "noisy Schild free",
-    );
     let f_sh = compare_models_f_test(fit_sh_u.rss, fit_sh_u.df, fit_sh_f.rss, fit_sh_f.df, 0.05).unwrap();
-    assert_eq!(f_sh.df_num, 1);
-    assert_eq!(f_sh.df_den, 50);
-    assert!(f_sh.preferred_complex_model);
-    assert_approx_eq(f_sh.f_stat, 3_901.393_340_638, 1e-2, 1e-5, "Schild unity vs free F");
-    assert_approx_eq(f_sh.p_value, 4.059_154_105_024e-49, 1e-51, 1e-4, "Schild unity vs free p");
+    assert_eq!((f_sh.df_num, f_sh.df_den, f_sh.preferred_complex_model), (1, 50, true));
+    oracles.assert_case(
+        "gaddum_schild_unity_vs_free",
+        &[
+            ("unity.rss", ActualValue::from(fit_sh_u.rss)),
+            ("free.rss", ActualValue::from(fit_sh_f.rss)),
+            ("free.Bottom", ActualValue::from(param_ds_val(&fit_sh_f, 0, "Bottom"))),
+            ("free.Top", ActualValue::from(param_ds_val(&fit_sh_f, 0, "Top"))),
+            ("free.LogEC50", ActualValue::from(param_ds_val(&fit_sh_f, 0, "LogEC50"))),
+            ("free.HillSlope", ActualValue::from(param_ds_val(&fit_sh_f, 0, "HillSlope"))),
+            ("free.pA2", ActualValue::from(param_ds_val(&fit_sh_f, 0, "pA2"))),
+            ("free.SchildSlope", ActualValue::from(param_ds_val(&fit_sh_f, 0, "SchildSlope"))),
+            ("f_stat", ActualValue::from(f_sh.f_stat)),
+            ("p_value", ActualValue::from(f_sh.p_value)),
+        ],
+    );
 }
 
 #[test]
 fn noisy_pharma_kinetics_nls_oracles_verify_nonzero_rss_se_and_df() {
-    // Independent R `stats::nls` references with non-zero residual variance
-    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §4), exercising
-    // covariance, SE, df, and RSS on 4PL, Michaelis-Menten, and 1-phase decay.
+    let oracles = load_pharma_r452();
     let cfg = SolverConfig { compute_profile_ci: false, ..SolverConfig::default() };
 
-    // 1. Noisy 4PL (df = 7, RSS = 4.016628052461)
-    let x4 = [-9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.5, -4.0];
-    let e4 = [0.6, -0.8, 0.5, -0.4, 0.9, -0.7, 0.4, -0.6, 0.8, -0.5, 0.3];
+    let c4 = oracles.case("noisy_4pl_nls").unwrap();
+    let x4 = c4.input_f64_vec(&oracles.file, "x").unwrap();
+    let e4 = c4.input_f64_vec(&oracles.file, "eps").unwrap();
     let y4: Vec<f64> = x4.iter().zip(e4).map(|(&x, e)| 12.0 + 88.0 / (1.0 + 10.0_f64.powf((-6.5 - x) * 1.4)) + e).collect();
     let f4 = fit_with(get_builtin_model("log_agonist_vs_response_4pl").unwrap().as_ref(), &[series_xy(0, "Noisy4PL", &x4, &y4)], &cfg);
     assert_converged(&f4, "Noisy4PL");
     assert_eq!(f4.df, 7);
-    assert_approx_eq(f4.rss, 4.016_628_052_461, 1e-5, 1e-5, "Noisy4PL RSS");
-    for (name, est, se) in [
-        ("Bottom", 12.024_889_825_989, 0.427_131_071_621),
-        ("Top", 100.148_801_371_107, 0.427_858_799_655),
-        ("LogEC50", -6.497_416_474_438, 0.010_274_552_805),
-        ("HillSlope", 1.380_992_851_700, 0.040_230_914_054),
-    ] {
+    oracles.assert_assertion("noisy_4pl_nls", "rss", f4.rss);
+    for name in ["Bottom", "Top", "LogEC50", "HillSlope"] {
         let p = find_param_ds(&f4, 0, name);
-        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("Noisy4PL {name} est"));
-        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("Noisy4PL {name} SE"));
+        oracles.assert_assertion("noisy_4pl_nls", &format!("{name}.est"), p.estimate);
+        oracles.assert_assertion("noisy_4pl_nls", &format!("{name}.se"), p.se);
     }
 
-    // 2. Noisy Michaelis-Menten (df = 7, RSS = 17.643017020162)
-    let xmm = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
-    let emm = [-0.9, 1.2, -1.5, 1.8, -1.1, 1.6, -2.0, 1.3, -0.8];
+    let cmm = oracles.case("noisy_michaelis_menten_nls").unwrap();
+    let xmm = cmm.input_f64_vec(&oracles.file, "x").unwrap();
+    let emm = cmm.input_f64_vec(&oracles.file, "eps").unwrap();
     let ymm: Vec<f64> = xmm.iter().zip(emm).map(|(&x, e)| 120.0 * x / (6.5 + x) + e).collect();
     let fmm = fit_with(get_builtin_model("michaelis_menten").unwrap().as_ref(), &[series_xy(0, "NoisyMM", &xmm, &ymm)], &cfg);
     assert_converged(&fmm, "NoisyMM");
     assert_eq!(fmm.df, 7);
-    assert_approx_eq(fmm.rss, 17.643_017_020_162, 0.0, 1e-5, "NoisyMM RSS");
-    for (name, est, se) in [("Vmax", 119.671_917_974_476, 1.266_279_845_808), ("Km", 6.431_553_892_641, 0.259_840_660_691)] {
+    oracles.assert_assertion("noisy_michaelis_menten_nls", "rss", fmm.rss);
+    for name in ["Vmax", "Km"] {
         let p = find_param_ds(&fmm, 0, name);
-        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("NoisyMM {name} est"));
-        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("NoisyMM {name} SE"));
+        oracles.assert_assertion("noisy_michaelis_menten_nls", &format!("{name}.est"), p.estimate);
+        oracles.assert_assertion("noisy_michaelis_menten_nls", &format!("{name}.se"), p.se);
     }
 
-    // 3. Noisy 1-phase decay (df = 7, RSS = 6.776861437551)
-    let xd = [0.0, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 16.0, 20.0];
-    let ed = [0.8, -1.1, 0.7, -0.9, 1.2, -0.6, 0.9, -0.8, 0.5, -0.4];
+    let cd = oracles.case("noisy_one_phase_decay_nls").unwrap();
+    let xd = cd.input_f64_vec(&oracles.file, "x").unwrap();
+    let ed = cd.input_f64_vec(&oracles.file, "eps").unwrap();
     let yd: Vec<f64> = xd.iter().zip(ed).map(|(&x, e)| 15.0 + 85.0 * (-0.35_f64 * x).exp() + e).collect();
     let fd = fit_with(get_builtin_model("one_phase_decay").unwrap().as_ref(), &[series_xy(0, "Noisy1P", &xd, &yd)], &cfg);
     assert_converged(&fd, "Noisy1P");
     assert_eq!(fd.df, 7);
-    assert_approx_eq(fd.rss, 6.776_861_437_551, 0.0, 1e-5, "Noisy1P RSS");
-    for (name, est, se) in [
-        ("Y0", 100.105_696_310_797, 0.776_102_874_584),
-        ("Plateau", 14.972_015_557_419, 0.566_588_606_768),
-        ("K", 0.349_772_555_552, 0.009_474_694_528),
-    ] {
+    oracles.assert_assertion("noisy_one_phase_decay_nls", "rss", fd.rss);
+    for name in ["Y0", "Plateau", "K"] {
         let p = find_param_ds(&fd, 0, name);
-        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("Noisy1P {name} est"));
-        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("Noisy1P {name} SE"));
+        oracles.assert_assertion("noisy_one_phase_decay_nls", &format!("{name}.est"), p.estimate);
+        oracles.assert_assertion("noisy_one_phase_decay_nls", &format!("{name}.se"), p.se);
     }
 }

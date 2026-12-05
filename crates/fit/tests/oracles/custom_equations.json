@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/custom_equations.py",
+  "versions": {
+    "mpmath": "1.3.0"
+  },
+  "notes": "80/120-digit mpmath custom implicit and ODE oracles migrated bit-for-bit from crates/fit/tests/core_suite/d1_custom_equations.rs (Rule 6).",
+  "cases": [
+    {
+      "id": "implicit_monotone_cubic",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/custom_equations.py §implicit_monotone_cubic (mpmath 1.3.0)",
+      "inputs": {
+        "a": 2.5,
+        "predictors": [-3.0, -0.4, -1e-09, 0.0, 1e-09, 0.4, 3.0]
+      },
+      "settings": { "equation": "Y + Y^3 = A * X" },
+      "assertions": [
+        {
+          "name": "roots",
+          "expected": [-1.787609408374904, -0.6823278038280194, -2.5e-09, 0.0, 2.5e-09, 0.6823278038280194, 1.787609408374904],
+          "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "forced_ode_nonzero_t0",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/custom_equations.py §forced_ode (mpmath 1.3.0 integrating factor)",
+      "inputs": {
+        "times": [-0.5, 0.25, 1.0, 1.5, 2.25, 3.5, 5.0],
+        "param_sets": [
+          [0.6, 2.5, 1.8, 1.1, 3.0],
+          [1.25, -1.5, 2.5, 0.4, -2.0],
+          [0.35, 1.2, 0.9, 0.85, 4.5]
+        ]
+      },
+      "settings": { "t0": 1.5 },
+      "assertions": [
+        {
+          "name": "p0_ds0",
+          "expected": [8.717184492821877, 6.936406218042491, 4.959577695638048, 3.0, 0.570532529790912, 1.2937612172035193, 0.4835894507227616],
+          "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 5e-07 }
+        },
+        {
+          "name": "p0_ds1",
+          "expected": [-18.564132115278227, -2.8393834817014887, 2.1326053712710484, 3.0, 2.9098502506494404, 1.8555379034859474, 0.8732527438319694],
+          "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 5e-07 }
+        },
+        {
+          "name": "p1_ds0",
+          "expected": [-29.726563241336383, -12.26531288799757, -4.711957903946162, -2.0, -0.8640259654454472, -0.3153198511067317, -0.23874594674389202],
+          "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 5e-07 }
+        },
+        {
+          "name": "p1_ds1",
+          "expected": [-6.79389433515223, -4.032033579345544, -2.595003916149058, -2.0, -1.3994687721858077, -0.8122475834124848, -0.43813302865987824],
+          "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 5e-07 }
+        },
+        {
+          "name": "p2_ds0",
+          "expected": [6.489382710137542, 5.764132422704625, 5.0841277358377965, 4.5, 3.359179679641423, 1.1643555130409073, -0.2661265639688806],
+          "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 5e-07 }
+        },
+        {
+          "name": "p2_ds1",
+          "expected": [0.7574199414010089, 3.742298794563292, 4.548581887433162, 4.5, 4.038302383904743, 2.9879981384341625, 1.904414290622406],
+          "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 5e-07 }
+        }
+      ]
+    },
+    {
+      "id": "shared_rate_ode_fit",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/custom_equations.py §shared_rate_ode_fit (mpmath 1.3.0)",
+      "inputs": {
+        "x": [0.0, 0.5, 1.0, 2.0, 3.5, 5.0, 7.5, 10.0],
+        "y_ds1": [79.1, 68.4, 55.6, 40.7, 22.9, 14.6, 5.4, 2.8],
+        "y_ds2": [35.8, 28.2, 25.3, 16.9, 10.8, 5.7, 2.8, 0.9]
+      },
+      "settings": { "equation": "Y0 = A\ndY/dX = -k * Y" },
+      "assertions": [
+        { "name": "param.k.est", "expected": 0.34716814307149274, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 0.0 } },
+        { "name": "param.k.se", "expected": 0.0056235890384297655, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 0.0 } },
+        { "name": "param.A1.est", "expected": 79.84103907808156, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 0.0 } },
+        { "name": "param.A1.se", "expected": 0.5881607126371332, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 0.0 } },
+        { "name": "param.A2.est", "expected": 34.974218331249666, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 0.0 } },
+        { "name": "param.A2.se", "expected": 0.5106971111333336, "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 0.0 } },
+        {
+          "name": "fitted_ds1",
+          "expected": [
+            79.84103907808156,
+            67.11808796159512,
+            56.42258396981603,
+            39.87307803844573,
+            23.68753938833449,
+            14.072139646025926,
+            5.907818087907918,
+            2.4802421975444675
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 0.0 }
+        },
+        {
+          "name": "fitted_ds2",
+          "expected": [
+            34.974218331249666,
+            29.400953312358265,
+            24.7158077269481,
+            17.46632750472798,
+            10.376282471568166,
+            6.164274539145576,
+            2.58790870025789,
+            1.0864654710526218
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-05, "rel_tol": 0.0 }
+        },
+        { "name": "rss_total", "expected": 8.072911971797648, "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 0.0 } },
+        { "name": "rss_ds1", "expected": 4.811860811463919, "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 0.0 } },
+        { "name": "rss_ds2", "expected": 3.2610511603337295, "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 0.0 } }
+      ]
+    },
+    {
+      "id": "implicit_cubic_transforms_exact",
+      "kind": "exact",
+      "source": "Exact algebraic root of y + 0.1*y^3 = 1.1*x: at x=1.0 -> y=1.0; at y=1.1 -> x=(1.1 + 0.1*1.1^3)/1.1 = 1.121",
+      "inputs": { "a": 1.1 },
+      "settings": { "equation": "Y + 0.1 * Y^3 - A * X = 0" },
+      "assertions": [
+        { "name": "YAt1", "expected": 1.0, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "XAtY1_1", "expected": 1.121, "comparator": { "kind": "abs", "tol": 1e-09 } }
+      ]
+    }
+  ]
+}

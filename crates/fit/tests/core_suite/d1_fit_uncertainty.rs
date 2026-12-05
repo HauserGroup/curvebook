@@ -9,120 +9,34 @@
 //! corroborated with R 4.5.2). References: Bates & Watts (1988); Green (1984); McCullagh & Nelder (1989);
 //! Motulsky & Christopoulos (2004); Seber & Wild (1989); Venzon & Moolgavkar (1988).
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, FitMethod, FittedCurveOverlay, NonlinearFitSpec, ResultStatus, WeightingScheme};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, CiBound, FitMethod, FittedCurveOverlay, NonlinearFitSpec, ResultCell, ResultStatus, WeightingScheme,
+};
 use curvebook_fit::{CompiledDslModel, DatasetSeries, FitStatus, HookContext, ParameterNote, SolverConfig, execute_analysis, get_builtin_model};
 use curvebook_math::ConfidenceLevel;
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::{ActualValue, CaseFile};
 
 use crate::common::{
-    assert_ci_cell, assert_gof_num, assert_num_cell, find_param_exact_ds, find_tab, fit_with, rule_const, rule_shared, series_xy, tab_row,
-    unwrap_finite_ci, xy_sheet_single, xy_sheet_staggered,
+    assert_gof_num, cell_num, find_param_exact_ds, find_tab, fit_with, rule_const, rule_shared, series_xy, tab_row, unwrap_finite_ci,
+    xy_sheet_single, xy_sheet_staggered,
 };
 
-const POISSON_EST_ABS_TOL: f64 = 2e-6;
-const POISSON_DEV_ABS_TOL: f64 = 1e-10;
-const POISSON_IC_ABS_TOL: f64 = 1e-7;
-const POISSON_COV_ABS_TOL: f64 = 5e-7;
-const POISSON_PROFILE_ABS_TOL: f64 = 2e-7;
-const POISSON_CUTOFF_ABS_TOL: f64 = 5e-6;
 const GAUSS_EXACT_ABS_TOL: f64 = 1e-12;
 const GAUSS_EXACT_REL_TOL: f64 = 1e-12;
-
 const POISSON_DSL: &str = "Y = exp(Intercept + Slope * X)";
-const POISSON_XS: [f64; 10] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
-const POISSON_YS: [f64; 10] = [0.0, 1.0, 0.0, 2.0, 1.0, 4.0, 3.0, 7.0, 9.0, 14.0];
 
-const POISSON_INTERCEPT_HAT: f64 = -1.091_463_174_178_690_2;
-const POISSON_SLOPE_HAT: f64 = 0.415_847_109_407_824_4;
-const POISSON_SE_INTERCEPT: f64 = 0.579_175_044_552_987_7;
-const POISSON_SE_SLOPE: f64 = 0.077_251_991_444_878_46;
-const POISSON_MU_HAT: [f64; 10] = [
-    0.335_724_910_138_585_4,
-    0.508_842_843_875_659_2,
-    0.771_229_753_718_862_6,
-    1.168_917_555_155_008_8,
-    1.771_674_710_630_585,
-    2.685_246_077_831_152_4,
-    4.069_904_286_177_437,
-    6.168_567_207_078_522,
-    9.349_414_313_618_478,
-    14.170_478_341_775_71,
-];
-const POISSON_DEV_MIN: f64 = 4.459_498_564_481_714;
-const POISSON_RSS: f64 = 5.950_628_563_637_789;
-const POISSON_AICC: f64 = 35.395_118_235_549_31;
-const POISSON_BIC: f64 = 34.286_002_707_251_69;
-const POISSON_COV: [[f64; 2]; 2] = [[0.335_443_732_232_955_37, -0.043_085_111_559_294_495], [-0.043_085_111_559_294_495, 0.005_967_870_182_199_575]];
-
-const CHI2_1_95: f64 = 3.841_458_820_694_126;
-const POISSON_95_SLOPE_CI: (f64, f64) = (0.273_909_200_668_559_06, 0.578_637_798_303_727_1);
-const POISSON_95_INTERCEPT_CI: (f64, f64) = (-2.348_530_252_640_104, -0.063_216_622_655_341_16);
-const CHI2_1_99: f64 = 6.634_896_601_021_215;
-const POISSON_99_SLOPE_CI: (f64, f64) = (0.232_700_000_407_190_74, 0.634_982_880_941_070_1);
-const POISSON_99_INTERCEPT_CI: (f64, f64) = (-2.797_796_879_709_108, 0.219_759_554_947_764_1);
-
-const GAUSS_XS_A: [f64; 8] = [1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 13.0, 16.0];
-const GAUSS_YS_A: [f64; 8] = [5.4, 7.1, 11.5, 14.2, 19.1, 21.8, 28.9, 34.2];
-const GAUSS_XS_B: [f64; 6] = [-11.0, -8.0, -6.0, -4.0, -2.0, -1.0];
-const GAUSS_YS_B: [f64; 6] = [-25.4, -18.1, -15.2, -11.0, -6.3, -4.9];
-
-const GAUSS_THETA_HAT: [f64; 3] = [1.947_237_506_072_206, 3.306_245_868_826_435, -2.917_363_748_457_594_5];
-const GAUSS_SE: [f64; 3] = [0.034_585_842_240_002_676, 0.198_473_297_192_530_87, 0.189_384_059_962_053_76];
-const GAUSS_CI_LO: [f64; 3] = [1.871_114_580_552_689_4, 2.869_409_087_031_217, -3.334_195_253_991_98];
-const GAUSS_CI_HI: [f64; 3] = [2.023_360_431_591_722_6, 3.743_082_650_621_653_2, -2.500_532_242_923_209];
-const GAUSS_Y_HAT_DS0: [f64; 8] = [
-    5.253_483_374_898_641,
-    7.200_720_880_970_847,
-    11.095_195_893_115_259,
-    14.989_670_905_259_672,
-    18.884_145_917_404_084,
-    22.778_620_929_548_495,
-    28.620_333_447_765_113,
-    34.462_045_965_981_73,
-];
-const GAUSS_Y_HAT_DS1: [f64; 6] =
-    [-24.336_976_315_251_86, -18.495_263_797_035_243, -14.600_788_784_890_831, -10.706_313_772_746_418, -6.811_838_760_602_006, -4.864_601_254_529_8];
-const GAUSS_DF: usize = 11;
-const GAUSS_WEIGHTED_SS: f64 = 0.619_244_260_812_100_9;
-const GAUSS_RSS: f64 = 3.965_022_190_317_690_8;
-const GAUSS_SIGMA2: f64 = 0.056_294_932_801_100_09;
-const GAUSS_T_CRIT_95: f64 = 2.200_985_160_091_639_7;
-const GAUSS_COV: [[f64; 3]; 3] = [
-    [0.001_196_180_483_450_353_6, -0.004_195_119_413_646_315, 0.003_365_452_727_860_319_4],
-    [-0.004_195_119_413_646_315, 0.039_391_649_698_474_675, -0.011_802_964_744_610_591],
-    [0.003_365_452_727_860_319_4, -0.011_802_964_744_610_591, 0.035_866_322_167_710_78],
-];
-const OVERLAY_INDICES: [usize; 6] = [0, 51, 102, 153, 204, 255];
-
-struct BandPointOracle {
-    grid_index: usize,
-    x: f64,
-    y_hat: f64,
-    ci: (f64, f64),
-    pred: (f64, f64),
+fn load_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/fit_uncertainty.json", include_str!("../oracles/fit_uncertainty.json"))
+        .expect("valid fit_uncertainty.json")
 }
 
-const fn band(grid_index: usize, x: f64, y_hat: f64, ci: (f64, f64), pred: (f64, f64)) -> BandPointOracle {
-    BandPointOracle { grid_index, x, y_hat, ci, pred }
+fn ci_cell_pair(cell: &ResultCell, label: &str) -> Vec<f64> {
+    let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = *cell else {
+        panic!("{label}: expected finite ConfidenceInterval cell, got {cell:?}");
+    };
+    vec![lo, hi]
 }
-
-const DS0_BAND_ORACLES: [BandPointOracle; 6] = [
-    band(0, 1.0, 5.253_483_374_898_641, (4.858_545_480_481_681, 5.648_421_269_315_602), (4.598_741_065_487_202, 5.908_225_684_310_08)),
-    band(51, 4.0, 11.095_195_893_115_259, (10.747_401_359_699_051, 11.442_990_426_531_466), (9.994_374_725_703_453, 12.196_017_060_527_064)),
-    band(102, 7.0, 16.936_908_411_331_878, (16.500_731_003_944_022, 17.373_085_818_719_73), (15.488_035_887_703_917, 18.385_780_934_959_836)),
-    band(153, 10.0, 22.778_620_929_548_495, (22.175_425_256_345_612, 23.381_816_602_751_38), (21.020_508_153_575_374, 24.536_733_705_521_616)),
-    band(204, 13.0, 28.620_333_447_765_113, (27.819_244_248_087_905, 29.421_422_647_442_32), (26.574_118_876_277_2, 30.666_548_019_253_028)),
-    band(255, 16.0, 34.462_045_965_981_73, (33.450_143_111_097_944, 35.473_948_820_865_516), (32.140_983_233_457_526, 36.783_108_698_505_934)),
-];
-
-const DS1_BAND_ORACLES: [BandPointOracle; 6] = [
-    band(0, -11.0, -24.336_976_315_251_86, (-25.055_469_710_414_037, -23.618_482_920_089_683), (-26.212_092_264_479_487, -22.461_860_366_024_233)),
-    band(51, -9.0, -20.442_501_303_107_45, (-21.033_820_420_127_455, -19.851_182_186_087_442), (-22.117_034_748_499_22, -18.767_967_857_715_68)),
-    band(102, -7.0, -16.548_026_290_963_037, (-17.027_026_745_798_064, -16.069_025_836_128_01), (-18.010_360_826_813_375, -15.085_691_755_112_698)),
-    band(153, -5.0, -12.653_551_278_818_625, (-13.047_990_338_279_282, -12.259_112_219_357_966), (-13.886_085_224_826_937, -11.421_017_332_810_312)),
-    band(204, -3.0, -8.759_076_266_674_212, (-9.116_959_635_722_637, -8.401_192_897_625_789), (-9.731_812_181_351_069, -7.786_340_351_997_357)),
-    band(255, -1.0, -4.864_601_254_529_8, (-5.247_924_145_017_562, -4.481_278_364_042_039), (-5.512_403_685_567_857, -4.216_798_823_491_745)),
-];
 
 fn independent_poisson_deviance_at_fixed_slope(xs: &[f64], ys: &[f64], slope: f64) -> f64 {
     let intercept = (ys.iter().sum::<f64>() / xs.iter().map(|&x| (slope * x).exp()).sum::<f64>()).ln();
@@ -135,30 +49,32 @@ fn independent_poisson_deviance_at_fixed_slope(xs: &[f64], ys: &[f64], slope: f6
         .sum()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_poisson_profile_level(
+    oracles: &CaseFile,
+    case_id: &str,
     model: &CompiledDslModel,
     series: &[DatasetSeries],
+    xs: &[f64],
+    ys: &[f64],
     confidence: ConfidenceLevel,
-    expected_chi2_cut: f64,
-    expected_slope_ci: (f64, f64),
-    expected_intercept_ci: (f64, f64),
+    chi2_key: &str,
+    level_prefix: &str,
     min_deviance: f64,
 ) {
     let cfg = SolverConfig { method: FitMethod::PoissonDeviance, confidence, compute_profile_ci: true, ..SolverConfig::default() };
     let fit = fit_with(model, series, &cfg);
     assert_eq!(fit.status, FitStatus::Converged);
 
-    let tag = format!("{}%", confidence.percent());
-    for (pname, exp_ci) in [("Slope", expected_slope_ci), ("Intercept", expected_intercept_ci)] {
+    for pname in ["Slope", "Intercept"] {
         let p = find_param_exact_ds(&fit, Some(0), pname);
         assert!(!p.notes.contains(&ParameterNote::UnboundedCi) && !p.notes.contains(&ParameterNote::Ambiguous));
         let (lo, hi) = unwrap_finite_ci((p.ci_lower, p.ci_upper), &format!("Poisson {pname} profile CI"));
-        assert_approx_eq(lo, exp_ci.0, POISSON_PROFILE_ABS_TOL, 0.0, &format!("{tag} {pname} lo"));
-        assert_approx_eq(hi, exp_ci.1, POISSON_PROFILE_ABS_TOL, 0.0, &format!("{tag} {pname} hi"));
-        for (side, val) in [("lo", lo), ("hi", hi)] {
+        oracles.assert_assertion(case_id, &format!("{level_prefix}.{pname}"), vec![lo, hi]);
+        for val in [lo, hi] {
             if pname == "Slope" {
-                let dev_indep = independent_poisson_deviance_at_fixed_slope(&POISSON_XS, &POISSON_YS, val);
-                assert_approx_eq(dev_indep - min_deviance, expected_chi2_cut, POISSON_CUTOFF_ABS_TOL, 0.0, &format!("{tag} Slope {side} indep dev"));
+                let dev_indep = independent_poisson_deviance_at_fixed_slope(xs, ys, val);
+                oracles.assert_assertion(case_id, chi2_key, dev_indep - min_deviance);
             }
             let fixed_cfg = SolverConfig {
                 method: FitMethod::PoissonDeviance,
@@ -168,67 +84,45 @@ fn verify_poisson_profile_level(
                 ..SolverConfig::default()
             };
             let refit = fit_with(model, series, &fixed_cfg);
-            assert_approx_eq(
-                refit.weighted_ss - fit.weighted_ss,
-                expected_chi2_cut,
-                POISSON_CUTOFF_ABS_TOL,
-                0.0,
-                &format!("{tag} {pname} {side} refit dev"),
-            );
+            oracles.assert_assertion(case_id, chi2_key, refit.weighted_ss - fit.weighted_ss);
         }
     }
 }
 
 #[test]
 fn poisson_log_linear_profile_deviance_intervals_match_independent_oracle() {
-    assert_eq!(POISSON_YS.iter().filter(|&&y| y == 0.0).count(), 2);
+    let oracles = load_oracles();
+    let case_id = "poisson_log_linear_profile_ci";
+    let case = oracles.case(case_id).unwrap();
+    let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+    let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
+    assert_eq!(ys.iter().filter(|&&y| y == 0.0).count(), 2);
+
     let model = CompiledDslModel::compile("poisson_log_linear", POISSON_DSL).unwrap();
-    let series = [series_xy(0, "Counts", &POISSON_XS, &POISSON_YS)];
+    let series = [series_xy(0, "Counts", &xs, &ys)];
     let cfg95 =
         SolverConfig { method: FitMethod::PoissonDeviance, confidence: ConfidenceLevel::DEFAULT_95, compute_profile_ci: true, ..Default::default() };
     let fit = fit_with(&model, &series, &cfg95);
     assert_eq!((fit.status, fit.n_obs, fit.k_free, fit.df), (FitStatus::Converged, 10, 2, 8));
 
     let (p_int, p_slp) = (find_param_exact_ds(&fit, Some(0), "Intercept"), find_param_exact_ds(&fit, Some(0), "Slope"));
-    assert_approx_eq(p_int.estimate, POISSON_INTERCEPT_HAT, POISSON_EST_ABS_TOL, 0.0, "Intercept MLE");
-    assert_approx_eq(p_slp.estimate, POISSON_SLOPE_HAT, POISSON_EST_ABS_TOL, 0.0, "Slope MLE");
-    assert_approx_eq(p_int.se, POISSON_SE_INTERCEPT, POISSON_COV_ABS_TOL, 0.0, "Intercept SE");
-    assert_approx_eq(p_slp.se, POISSON_SE_SLOPE, POISSON_COV_ABS_TOL, 0.0, "Slope SE");
+    assert!(fit.datasets[0].y_hat.iter().all(|&g| g > 0.0));
+    oracles.assert_assertion(case_id, "param.Intercept.est", p_int.estimate);
+    oracles.assert_assertion(case_id, "param.Slope.est", p_slp.estimate);
+    oracles.assert_assertion(case_id, "param.Intercept.se", p_int.se);
+    oracles.assert_assertion(case_id, "param.Slope.se", p_slp.se);
+    oracles.assert_assertion(case_id, "mu_hat", ActualValue::from(fit.datasets[0].y_hat.clone()));
+    oracles.assert_assertion(case_id, "deviance", fit.weighted_ss);
+    oracles.assert_assertion(case_id, "rss", fit.rss);
+    oracles.assert_assertion(case_id, "aicc", fit.aic_c.unwrap());
+    oracles.assert_assertion(case_id, "bic", fit.bic.unwrap());
+    oracles.assert_assertion(case_id, "cov", ActualValue::from(fit.covariance.covariance_matrix.clone()));
 
-    for (i, (&got, &exp)) in fit.datasets[0].y_hat.iter().zip(&POISSON_MU_HAT).enumerate() {
-        assert!(got > 0.0);
-        assert_approx_eq(got, exp, POISSON_EST_ABS_TOL, 1e-8, &format!("mu[{i}]"));
-    }
-    assert_approx_eq(fit.weighted_ss, POISSON_DEV_MIN, POISSON_DEV_ABS_TOL, 0.0, "deviance");
-    assert_approx_eq(fit.rss, POISSON_RSS, POISSON_EST_ABS_TOL, 0.0, "RSS");
-    assert_approx_eq(fit.aic_c.unwrap(), POISSON_AICC, POISSON_IC_ABS_TOL, 0.0, "AICc");
-    assert_approx_eq(fit.bic.unwrap(), POISSON_BIC, POISSON_IC_ABS_TOL, 0.0, "BIC");
-    for (r, row) in POISSON_COV.iter().enumerate() {
-        for (c, &exp) in row.iter().enumerate() {
-            assert_approx_eq(fit.covariance.covariance_matrix[r][c], exp, POISSON_COV_ABS_TOL, 0.0, &format!("cov[{r}][{c}]"));
-        }
-    }
+    let min_dev = case.assertion(&oracles.file, "deviance").unwrap().expected.as_finite_f64().unwrap();
+    verify_poisson_profile_level(&oracles, case_id, &model, &series, &xs, &ys, ConfidenceLevel::DEFAULT_95, "chi2_1_95", "ci95", min_dev);
+    verify_poisson_profile_level(&oracles, case_id, &model, &series, &xs, &ys, ConfidenceLevel::PERCENT_99, "chi2_1_99", "ci99", min_dev);
 
-    verify_poisson_profile_level(
-        &model,
-        &series,
-        ConfidenceLevel::DEFAULT_95,
-        CHI2_1_95,
-        POISSON_95_SLOPE_CI,
-        POISSON_95_INTERCEPT_CI,
-        POISSON_DEV_MIN,
-    );
-    verify_poisson_profile_level(
-        &model,
-        &series,
-        ConfidenceLevel::PERCENT_99,
-        CHI2_1_99,
-        POISSON_99_SLOPE_CI,
-        POISSON_99_INTERCEPT_CI,
-        POISSON_DEV_MIN,
-    );
-
-    let sheet = xy_sheet_single("pois-sheet", "Poisson Counts", "Counts", &POISSON_XS, &POISSON_YS);
+    let sheet = xy_sheet_single("pois-sheet", "Poisson Counts", "Counts", &xs, &ys);
     let nl = NonlinearFitSpec {
         custom_dsl: Some(POISSON_DSL.to_owned()),
         method: FitMethod::PoissonDeviance,
@@ -243,52 +137,57 @@ fn poisson_log_linear_profile_deviance_intervals_match_independent_oracle() {
     let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
     assert_eq!(res.status, ResultStatus::UpToDate);
 
-    for (name, est, se, ci) in [
-        ("Intercept", POISSON_INTERCEPT_HAT, POISSON_SE_INTERCEPT, POISSON_95_INTERCEPT_CI),
-        ("Slope", POISSON_SLOPE_HAT, POISSON_SE_SLOPE, POISSON_95_SLOPE_CI),
-    ] {
+    for name in ["Intercept", "Slope"] {
         let row = tab_row(&res, "nonlinear_parameters", name);
-        assert_num_cell(&row[0], est, POISSON_EST_ABS_TOL, 0.0, &format!("RS {name}"));
-        assert_num_cell(&row[1], se, POISSON_COV_ABS_TOL, 0.0, &format!("RS {name} SE"));
-        assert_ci_cell(&row[2], ci, POISSON_PROFILE_ABS_TOL, 0.0, &format!("RS {name} CI"));
+        oracles.assert_assertion(case_id, &format!("param.{name}.est"), cell_num(&row[0]));
+        oracles.assert_assertion(case_id, &format!("param.{name}.se"), cell_num(&row[1]));
+        oracles.assert_assertion(case_id, &format!("ci95.{name}"), ci_cell_pair(&row[2], &format!("{name} CI")));
     }
     assert_gof_num(&res, "Degrees of Freedom", 8.0, 0.0, 0.0);
-    assert_gof_num(&res, "Poisson Deviance", POISSON_DEV_MIN, POISSON_DEV_ABS_TOL, 0.0);
-    assert_gof_num(&res, "Sum of Squares (RSS)", POISSON_RSS, POISSON_EST_ABS_TOL, 0.0);
-    assert_gof_num(&res, "AICc", POISSON_AICC, POISSON_IC_ABS_TOL, 0.0);
-    assert_gof_num(&res, "BIC", POISSON_BIC, POISSON_IC_ABS_TOL, 0.0);
-    assert_approx_eq(res.lookup_scalar("Weighted SS", None).unwrap(), POISSON_DEV_MIN, POISSON_DEV_ABS_TOL, 0.0, "Weighted SS scalar");
+    oracles.assert_assertion(case_id, "deviance", cell_num(&tab_row(&res, "nonlinear_gof", "Poisson Deviance")[0]));
+    oracles.assert_assertion(case_id, "rss", cell_num(&tab_row(&res, "nonlinear_gof", "Sum of Squares (RSS)")[0]));
+    oracles.assert_assertion(case_id, "aicc", cell_num(&tab_row(&res, "nonlinear_gof", "AICc")[0]));
+    oracles.assert_assertion(case_id, "bic", cell_num(&tab_row(&res, "nonlinear_gof", "BIC")[0]));
+    oracles.assert_assertion(case_id, "deviance", res.lookup_scalar("Weighted SS", None).unwrap());
 
     let cov_tab = find_tab(&res, "nonlinear_covariance");
     assert_eq!(cov_tab.row_labels, vec!["Intercept", "Slope"]);
-    for (r, row) in POISSON_COV.iter().enumerate() {
-        for (c, &exp) in row.iter().enumerate() {
-            assert_num_cell(&cov_tab.rows[r][c], exp, POISSON_COV_ABS_TOL, 0.0, &format!("RS cov[{r}][{c}]"));
-        }
-    }
-    for (i, (row, &exp_mu)) in find_tab(&res, "nonlinear_residuals").rows.iter().zip(&POISSON_MU_HAT).enumerate() {
-        assert_num_cell(&row[0], exp_mu, POISSON_EST_ABS_TOL, 1e-8, &format!("RS pred row {}", i + 1));
-    }
+    let rs_cov: Vec<Vec<f64>> = cov_tab.rows.iter().map(|row| row.iter().map(cell_num).collect()).collect();
+    oracles.assert_assertion(case_id, "cov", ActualValue::from(rs_cov));
+    let rs_mu: Vec<f64> = find_tab(&res, "nonlinear_residuals").rows.iter().map(|row| cell_num(&row[0])).collect();
+    oracles.assert_assertion(case_id, "mu_hat", ActualValue::from(rs_mu));
 }
 
-fn check_overlay_bands(overlay: &FittedCurveOverlay, oracles: &[BandPointOracle; 6], ds_label: &str) {
+fn check_overlay_bands(overlay: &FittedCurveOverlay, oracles: &CaseFile, case_id: &str, prefix: &str, indices: &[usize]) {
     assert_eq!(overlay.points.len(), 256);
     assert!(overlay.converged && !overlay.ambiguous);
-    for o in oracles {
-        let pt = overlay.points[o.grid_index];
-        assert_approx_eq(pt.x, o.x, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("{ds_label} x[{}]", o.grid_index));
-        assert_approx_eq(pt.y, o.y_hat, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("{ds_label} y_hat"));
-        let (ci_lo, ci_hi, pi_lo, pi_hi) = (pt.ci_lower.unwrap(), pt.ci_upper.unwrap(), pt.pred_lower.unwrap(), pt.pred_upper.unwrap());
-        assert_approx_eq(ci_lo, o.ci.0, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("{ds_label} ci_lo"));
-        assert_approx_eq(ci_hi, o.ci.1, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("{ds_label} ci_hi"));
-        assert_approx_eq(pi_lo, o.pred.0, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("{ds_label} pi_lo"));
-        assert_approx_eq(pi_hi, o.pred.1, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("{ds_label} pi_hi"));
-        assert!(pi_lo < ci_lo && ci_lo < pt.y && pt.y < ci_hi && ci_hi < pi_hi);
+    let mut xs = Vec::with_capacity(indices.len());
+    let mut ys = Vec::with_capacity(indices.len());
+    let mut ci_lo = Vec::with_capacity(indices.len());
+    let mut ci_hi = Vec::with_capacity(indices.len());
+    let mut pi_lo = Vec::with_capacity(indices.len());
+    let mut pi_hi = Vec::with_capacity(indices.len());
+    for &idx in indices {
+        let pt = overlay.points[idx];
+        let (cl, ch, pl, ph) = (pt.ci_lower.unwrap(), pt.ci_upper.unwrap(), pt.pred_lower.unwrap(), pt.pred_upper.unwrap());
+        assert!(pl < cl && cl < pt.y && pt.y < ch && ch < ph);
+        xs.push(pt.x);
+        ys.push(pt.y);
+        ci_lo.push(cl);
+        ci_hi.push(ch);
+        pi_lo.push(pl);
+        pi_hi.push(ph);
     }
+    oracles.assert_assertion(case_id, &format!("{prefix}_band_x"), ActualValue::from(xs));
+    oracles.assert_assertion(case_id, &format!("{prefix}_band_y"), ActualValue::from(ys));
+    oracles.assert_assertion(case_id, &format!("{prefix}_band_ci_lo"), ActualValue::from(ci_lo));
+    oracles.assert_assertion(case_id, &format!("{prefix}_band_ci_hi"), ActualValue::from(ci_hi));
+    oracles.assert_assertion(case_id, &format!("{prefix}_band_pi_lo"), ActualValue::from(pi_lo));
+    oracles.assert_assertion(case_id, &format!("{prefix}_band_pi_hi"), ActualValue::from(pi_hi));
 }
 
-fn verify_band_variance_identity(cov: &[[f64; 3]; 3], sigma2: f64, t_crit: f64, ds_idx: usize, overlay: &FittedCurveOverlay) {
-    for &idx in &OVERLAY_INDICES {
+fn verify_band_variance_identity(cov: &[Vec<f64>], sigma2: f64, t_crit: f64, ds_idx: usize, overlay: &FittedCurveOverlay, indices: &[usize]) {
+    for &idx in indices {
         let pt = overlay.points[idx];
         let g = if ds_idx == 0 { [pt.x, 1.0, 0.0] } else { [pt.x, 0.0, 1.0] };
         let mut mean_var = 0.0;
@@ -308,8 +207,17 @@ fn verify_band_variance_identity(cov: &[[f64; 3]; 3], sigma2: f64, t_crit: f64, 
 
 #[test]
 fn shared_weighted_gaussian_covariance_and_pointwise_bands_match_independent_oracle() {
+    let oracles = load_oracles();
+    let case_id = "shared_weighted_gaussian_bands";
+    let case = oracles.case(case_id).unwrap();
+    let xs_a = case.input_f64_vec(&oracles.file, "x_a").unwrap();
+    let ys_a = case.input_f64_vec(&oracles.file, "y_a").unwrap();
+    let xs_b = case.input_f64_vec(&oracles.file, "x_b").unwrap();
+    let ys_b = case.input_f64_vec(&oracles.file, "y_b").unwrap();
+    let overlay_indices = case.input_usize_vec(&oracles.file, "overlay_indices").unwrap();
+
     let model = get_builtin_model("straight_line").unwrap();
-    let (ds0, ds1) = (series_xy(0, "Series A", &GAUSS_XS_A, &GAUSS_YS_A), series_xy(1, "Series B", &GAUSS_XS_B, &GAUSS_YS_B));
+    let (ds0, ds1) = (series_xy(0, "Series A", &xs_a, &ys_a), series_xy(1, "Series B", &xs_b, &ys_b));
     let shared_rule = rule_shared("Slope");
     let cfg = SolverConfig {
         method: FitMethod::LeastSquares,
@@ -324,11 +232,12 @@ fn shared_weighted_gaussian_covariance_and_pointwise_bands_match_independent_ora
     };
 
     let fit = fit_with(model.as_ref(), &[ds0.clone(), ds1.clone()], &cfg);
-    assert_eq!((fit.status, fit.n_obs, fit.k_free, fit.df), (FitStatus::Converged, 14, 3, GAUSS_DF));
+    assert_eq!((fit.status, fit.n_obs, fit.k_free), (FitStatus::Converged, 14, 3));
+    oracles.assert_assertion(case_id, "df", fit.df);
     assert_eq!((fit.datasets[0].y_hat.len(), fit.datasets[1].y_hat.len()), (8, 6));
     assert!(fit.datasets.iter().all(|ds| ds.residuals.iter().all(|&r| r.abs() > 1e-2)) && fit.weighted_ss > 0.0 && fit.rss > 0.0);
-    assert_approx_eq(fit.weighted_ss, GAUSS_WEIGHTED_SS, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, "weighted SS");
-    assert_approx_eq(fit.rss, GAUSS_RSS, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, "RSS");
+    oracles.assert_assertion(case_id, "weighted_ss", fit.weighted_ss);
+    oracles.assert_assertion(case_id, "rss", fit.rss);
 
     let (p_slope, p_a, p_b) = (
         find_param_exact_ds(&fit, None, "Slope"),
@@ -340,43 +249,32 @@ fn shared_weighted_gaussian_covariance_and_pointwise_bands_match_independent_ora
             && !p_a.notes.contains(&ParameterNote::SharedGlobal)
             && !p_b.notes.contains(&ParameterNote::SharedGlobal)
     );
-    for (i, (p, lbl)) in [p_slope, p_a, p_b].into_iter().zip(["Slope", "YIntercept_A", "YIntercept_B"]).enumerate() {
-        assert_approx_eq(p.estimate, GAUSS_THETA_HAT[i], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("{lbl} est"));
-        assert_approx_eq(p.se, GAUSS_SE[i], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("{lbl} SE"));
-        assert_approx_eq(p.symmetric_ci_lower, GAUSS_CI_LO[i], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("{lbl} CI lo"));
-        assert_approx_eq(p.symmetric_ci_upper, GAUSS_CI_HI[i], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("{lbl} CI hi"));
-    }
-    assert_approx_eq(fit.datasets[0].params[0], GAUSS_THETA_HAT[0], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, "DS0 Slope");
-    assert_approx_eq(fit.datasets[0].params[1], GAUSS_THETA_HAT[1], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, "DS0 Int");
-    assert_approx_eq(fit.datasets[1].params[0], GAUSS_THETA_HAT[0], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, "DS1 Slope");
-    assert_approx_eq(fit.datasets[1].params[1], GAUSS_THETA_HAT[2], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, "DS1 Int");
-    for (ds_i, exp_yhat) in [GAUSS_Y_HAT_DS0.as_slice(), GAUSS_Y_HAT_DS1.as_slice()].into_iter().enumerate() {
-        for (i, (&got, &exp)) in fit.datasets[ds_i].y_hat.iter().zip(exp_yhat).enumerate() {
-            assert_approx_eq(got, exp, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("DS{ds_i} y_hat[{i}]"));
-        }
-    }
+    let params = [p_slope, p_a, p_b];
+    oracles.assert_assertion(case_id, "theta_hat", params.iter().map(|p| p.estimate).collect::<Vec<_>>());
+    oracles.assert_assertion(case_id, "se", params.iter().map(|p| p.se).collect::<Vec<_>>());
+    oracles.assert_assertion(case_id, "ci_lo", params.iter().map(|p| p.symmetric_ci_lower).collect::<Vec<_>>());
+    oracles.assert_assertion(case_id, "ci_hi", params.iter().map(|p| p.symmetric_ci_upper).collect::<Vec<_>>());
+    oracles.assert_assertion(case_id, "theta_hat", vec![fit.datasets[0].params[0], fit.datasets[0].params[1], fit.datasets[1].params[1]]);
+    assert_approx_eq(fit.datasets[1].params[0], fit.datasets[0].params[0], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, "DS1 Slope == DS0 Slope");
+    oracles.assert_assertion(case_id, "y_hat_ds0", ActualValue::from(fit.datasets[0].y_hat.clone()));
+    oracles.assert_assertion(case_id, "y_hat_ds1", ActualValue::from(fit.datasets[1].y_hat.clone()));
 
     let fit_prof = fit_with(model.as_ref(), &[ds0, ds1], &SolverConfig { compute_profile_ci: true, ..cfg });
-    for (i, p) in fit_prof.parameters.iter().enumerate() {
-        let (p_lo, p_hi) = unwrap_finite_ci((p.ci_lower, p.ci_upper), &p.name);
-        assert_approx_eq(p_lo, GAUSS_CI_LO[i], 1e-6, 1e-6, &format!("prof lo {}", p.name));
-        assert_approx_eq(p_hi, GAUSS_CI_HI[i], 1e-6, 1e-6, &format!("prof hi {}", p.name));
-    }
+    let (prof_lo, prof_hi): (Vec<f64>, Vec<f64>) = fit_prof.parameters.iter().map(|p| unwrap_finite_ci((p.ci_lower, p.ci_upper), &p.name)).unzip();
+    oracles.assert_assertion(case_id, "profile_ci_lo", ActualValue::from(prof_lo));
+    oracles.assert_assertion(case_id, "profile_ci_hi", ActualValue::from(prof_hi));
 
     assert_eq!((fit.covariance.numerical_rank, fit.covariance.ambiguous), (3, false));
-    for (r, row) in GAUSS_COV.iter().enumerate() {
-        for (c, &exp) in row.iter().enumerate() {
-            assert_approx_eq(fit.covariance.covariance_matrix[r][c], exp, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("cov[{r}][{c}]"));
-        }
-    }
+    oracles.assert_assertion(case_id, "cov", ActualValue::from(fit.covariance.covariance_matrix.clone()));
     let (ov0, ov1) = (fit.datasets[0].curve_overlay.as_ref().unwrap(), fit.datasets[1].curve_overlay.as_ref().unwrap());
-    check_overlay_bands(ov0, &DS0_BAND_ORACLES, "fit DS0");
-    check_overlay_bands(ov1, &DS1_BAND_ORACLES, "fit DS1");
-    verify_band_variance_identity(&GAUSS_COV, GAUSS_SIGMA2, GAUSS_T_CRIT_95, 0, ov0);
-    verify_band_variance_identity(&GAUSS_COV, GAUSS_SIGMA2, GAUSS_T_CRIT_95, 1, ov1);
+    check_overlay_bands(ov0, &oracles, case_id, "ds0", &overlay_indices);
+    check_overlay_bands(ov1, &oracles, case_id, "ds1", &overlay_indices);
+    let sigma2 = case.assertion(&oracles.file, "sigma2").unwrap().expected.as_finite_f64().unwrap();
+    let t_crit = case.assertion(&oracles.file, "t_crit_95").unwrap().expected.as_finite_f64().unwrap();
+    verify_band_variance_identity(&fit.covariance.covariance_matrix, sigma2, t_crit, 0, ov0, &overlay_indices);
+    verify_band_variance_identity(&fit.covariance.covariance_matrix, sigma2, t_crit, 1, ov1, &overlay_indices);
 
-    let sheet =
-        xy_sheet_staggered("shared-wls-sheet", "Shared WLS", &[("Series A", &GAUSS_XS_A, &GAUSS_YS_A), ("Series B", &GAUSS_XS_B, &GAUSS_YS_B)]);
+    let sheet = xy_sheet_staggered("shared-wls-sheet", "Shared WLS", &[("Series A", &xs_a, &ys_a), ("Series B", &xs_b, &ys_b)]);
     let nl = NonlinearFitSpec {
         method: FitMethod::LeastSquares,
         weighting: WeightingScheme::InverseX,
@@ -394,33 +292,38 @@ fn shared_weighted_gaussian_covariance_and_pointwise_bands_match_independent_ora
     assert_eq!(res.status, ResultStatus::UpToDate);
     assert_eq!(res.fitted_curves.len(), 2);
 
-    for (i, label) in ["Slope", "YIntercept [Series A]", "YIntercept [Series B]"].into_iter().enumerate() {
+    let (mut rs_est, mut rs_se, mut rs_lo, mut rs_hi) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for label in ["Slope", "YIntercept [Series A]", "YIntercept [Series B]"] {
         let row = tab_row(&res, "nonlinear_parameters", label);
-        assert_num_cell(&row[0], GAUSS_THETA_HAT[i], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("RS {label} est"));
-        assert_num_cell(&row[1], GAUSS_SE[i], GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("RS {label} SE"));
-        assert_ci_cell(&row[2], (GAUSS_CI_LO[i], GAUSS_CI_HI[i]), GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("RS {label} CI"));
+        rs_est.push(cell_num(&row[0]));
+        rs_se.push(cell_num(&row[1]));
+        let ci = ci_cell_pair(&row[2], &format!("RS {label} CI"));
+        rs_lo.push(ci[0]);
+        rs_hi.push(ci[1]);
     }
-    assert_gof_num(&res, "Degrees of Freedom", GAUSS_DF as f64, 0.0, 0.0);
-    assert_gof_num(&res, "Weighted Sum of Squares", GAUSS_WEIGHTED_SS, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL);
-    assert_gof_num(&res, "Sum of Squares (RSS)", GAUSS_RSS, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL);
-    assert_approx_eq(res.lookup_scalar("Weighted SS", None).unwrap(), GAUSS_WEIGHTED_SS, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, "Weighted SS");
+    oracles.assert_assertion(case_id, "theta_hat", ActualValue::from(rs_est));
+    oracles.assert_assertion(case_id, "se", ActualValue::from(rs_se));
+    oracles.assert_assertion(case_id, "ci_lo", ActualValue::from(rs_lo));
+    oracles.assert_assertion(case_id, "ci_hi", ActualValue::from(rs_hi));
+    assert_gof_num(&res, "Degrees of Freedom", 11.0, 0.0, 0.0);
+    oracles.assert_assertion(case_id, "weighted_ss", cell_num(&tab_row(&res, "nonlinear_gof", "Weighted Sum of Squares")[0]));
+    oracles.assert_assertion(case_id, "rss", cell_num(&tab_row(&res, "nonlinear_gof", "Sum of Squares (RSS)")[0]));
+    oracles.assert_assertion(case_id, "weighted_ss", res.lookup_scalar("Weighted SS", None).unwrap());
 
     let cov_tab = find_tab(&res, "nonlinear_covariance");
     assert_eq!(cov_tab.row_labels, vec!["Slope", "YIntercept [Series A]", "YIntercept [Series B]"]);
-    for (r, row) in GAUSS_COV.iter().enumerate() {
-        for (c, &exp) in row.iter().enumerate() {
-            assert_num_cell(&cov_tab.rows[r][c], exp, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("RS cov[{r}][{c}]"));
-        }
-    }
+    let rs_cov: Vec<Vec<f64>> = cov_tab.rows.iter().map(|row| row.iter().map(cell_num).collect()).collect();
+    oracles.assert_assertion(case_id, "cov", ActualValue::from(rs_cov));
     let res_tab = find_tab(&res, "nonlinear_residuals");
-    assert_eq!(res_tab.rows.len(), GAUSS_XS_A.len() + GAUSS_XS_B.len());
-    for (i, &exp_y) in GAUSS_Y_HAT_DS0.iter().chain(&GAUSS_Y_HAT_DS1).enumerate() {
-        assert_num_cell(&res_tab.rows[i][0], exp_y, GAUSS_EXACT_ABS_TOL, GAUSS_EXACT_REL_TOL, &format!("RS pred[{i}]"));
-    }
-    check_overlay_bands(&res.fitted_curves[0], &DS0_BAND_ORACLES, "RS DS0");
-    check_overlay_bands(&res.fitted_curves[1], &DS1_BAND_ORACLES, "RS DS1");
-    verify_band_variance_identity(&GAUSS_COV, GAUSS_SIGMA2, GAUSS_T_CRIT_95, 0, &res.fitted_curves[0]);
-    verify_band_variance_identity(&GAUSS_COV, GAUSS_SIGMA2, GAUSS_T_CRIT_95, 1, &res.fitted_curves[1]);
+    assert_eq!(res_tab.rows.len(), xs_a.len() + xs_b.len());
+    let rs_ds0: Vec<f64> = res_tab.rows[..xs_a.len()].iter().map(|r| cell_num(&r[0])).collect();
+    let rs_ds1: Vec<f64> = res_tab.rows[xs_a.len()..].iter().map(|r| cell_num(&r[0])).collect();
+    oracles.assert_assertion(case_id, "y_hat_ds0", ActualValue::from(rs_ds0));
+    oracles.assert_assertion(case_id, "y_hat_ds1", ActualValue::from(rs_ds1));
+    check_overlay_bands(&res.fitted_curves[0], &oracles, case_id, "ds0", &overlay_indices);
+    check_overlay_bands(&res.fitted_curves[1], &oracles, case_id, "ds1", &overlay_indices);
+    verify_band_variance_identity(&fit.covariance.covariance_matrix, sigma2, t_crit, 0, &res.fitted_curves[0], &overlay_indices);
+    verify_band_variance_identity(&fit.covariance.covariance_matrix, sigma2, t_crit, 1, &res.fitted_curves[1], &overlay_indices);
 }
 
 mod hougaard_skewness_uncertainty {

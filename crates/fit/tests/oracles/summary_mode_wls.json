@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/fit_edge_and_core_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "ObservedSd (1/SD^2) weighted least squares straight-line oracle from R 4.6.1 stats::lm and stats::confint.",
+  "cases": [
+    {
+      "id": "observed_sd_wls_straight_line",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R §7",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        { "name": "slope", "expected": 1.862996748993, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "intercept", "expected": 1.273715367073, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "weighted_r2", "expected": 0.995488270835, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "df", "expected": 3.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "weighted_ss", "expected": 1.551106798001, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "se_slope", "expected": 0.072411060279, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "se_intercept", "expected": 0.189342400145, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "ci_slope_lo", "expected": 1.6325524377464204, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "ci_slope_hi", "expected": 2.0934410602395794, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "ci_intercept_lo", "expected": 0.67114334529799524, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "ci_intercept_hi", "expected": 1.8762873888480045, "comparator": { "kind": "abs", "tol": 1e-8 } }
+      ]
+    }
+  ]
+}

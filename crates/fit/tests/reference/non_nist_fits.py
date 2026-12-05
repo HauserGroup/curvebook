@@ -1,6 +1,17 @@
-"""Generate the two numerical fitting references with mpmath 1.3.0.
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "mpmath==1.4.1",
+# ]
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
+"""Generate the two numerical fitting references with mpmath.
 
-Run in an isolated Python environment. The Rust tests use stored values offline.
+Run with:
+    uv run --script crates/fit/tests/reference/non_nist_fits.py
+
+The Rust tests load stored values offline from `crates/fit/tests/oracles/non_nist_fitting.json`.
 An optional argument selects at least 80 decimal digits for a reproducibility check.
 """
 

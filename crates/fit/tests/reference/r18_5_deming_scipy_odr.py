@@ -1,4 +1,17 @@
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "numpy==2.5.5",
+#   "scipy==1.18.1",
+# ]
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
 """Independent black-box SciPy ODR (Boggs & Rogers 1990) Deming regression reference.
+
+Note: `scipy.odr` is deprecated in SciPy 1.18+ (emitting a `DeprecationWarning` and
+slated for removal in a future SciPy release; see `odrpack` upstream). Each fit here
+is also cross-checked against exact centered weighted LAPACK SVD (`fit_deming_svd`).
 
 Verifies:
 1. `crates/fit/tests/core_suite/d1_r18_5_linear_deming.rs` (lambda in {1.0, 4.0, 0.25},
@@ -7,7 +20,7 @@ Verifies:
    fixture around Y = 1 + 2*X).
 
 Run with:
-    uv run --with scipy --with numpy python3 crates/fit/tests/reference/r18_5_deming_scipy_odr.py
+    uv run --script crates/fit/tests/reference/r18_5_deming_scipy_odr.py
 """
 
 import numpy as np

@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/fit_uncertainty.py",
+  "versions": {
+    "mpmath": "1.3.0"
+  },
+  "notes": "80/120-digit mpmath Poisson profile-deviance CI and shared weighted Gaussian covariance/bands oracles migrated bit-for-bit from crates/fit/tests/core_suite/d1_fit_uncertainty.rs (Rule 6).",
+  "cases": [
+    {
+      "id": "poisson_log_linear_profile_ci",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/fit_uncertainty.py §poisson_log_linear_fixture (mpmath 1.3.0)",
+      "inputs": {
+        "x": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+        "y": [0.0, 1.0, 0.0, 2.0, 1.0, 4.0, 3.0, 7.0, 9.0, 14.0]
+      },
+      "settings": {
+        "equation": "Y = exp(Intercept + Slope * X)",
+        "method": "PoissonDeviance"
+      },
+      "assertions": [
+        { "name": "param.Intercept.est", "expected": -1.0914631741786902, "comparator": { "kind": "approx", "abs_tol": 2e-06, "rel_tol": 0.0 } },
+        { "name": "param.Slope.est", "expected": 0.4158471094078244, "comparator": { "kind": "approx", "abs_tol": 2e-06, "rel_tol": 0.0 } },
+        { "name": "param.Intercept.se", "expected": 0.5791750445529877, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        { "name": "param.Slope.se", "expected": 0.07725199144487846, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        {
+          "name": "mu_hat",
+          "expected": [
+            0.3357249101385854,
+            0.5088428438756592,
+            0.7712297537188626,
+            1.1689175551550088,
+            1.771674710630585,
+            2.6852460778311524,
+            4.069904286177437,
+            6.168567207078522,
+            9.349414313618478,
+            14.17047834177571
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 2e-06, "rel_tol": 1e-08 }
+        },
+        { "name": "deviance", "expected": 4.459498564481714, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 0.0 } },
+        { "name": "rss", "expected": 5.950628563637789, "comparator": { "kind": "approx", "abs_tol": 2e-06, "rel_tol": 0.0 } },
+        { "name": "aicc", "expected": 35.39511823554931, "comparator": { "kind": "approx", "abs_tol": 1e-07, "rel_tol": 0.0 } },
+        { "name": "bic", "expected": 34.28600270725169, "comparator": { "kind": "approx", "abs_tol": 1e-07, "rel_tol": 0.0 } },
+        {
+          "name": "cov",
+          "expected": [
+            [0.33544373223295537, -0.043085111559294495],
+            [-0.043085111559294495, 0.005967870182199575]
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 }
+        },
+        { "name": "chi2_1_95", "expected": 3.841458820694126, "comparator": { "kind": "approx", "abs_tol": 5e-06, "rel_tol": 0.0 } },
+        { "name": "ci95.Slope", "expected": [0.27390920066855906, 0.5786377983037271], "comparator": { "kind": "approx", "abs_tol": 2e-07, "rel_tol": 0.0 } },
+        { "name": "ci95.Intercept", "expected": [-2.348530252640104, -0.06321662265534116], "comparator": { "kind": "approx", "abs_tol": 2e-07, "rel_tol": 0.0 } },
+        { "name": "chi2_1_99", "expected": 6.634896601021215, "comparator": { "kind": "approx", "abs_tol": 5e-06, "rel_tol": 0.0 } },
+        { "name": "ci99.Slope", "expected": [0.23270000040719074, 0.6349828809410701], "comparator": { "kind": "approx", "abs_tol": 2e-07, "rel_tol": 0.0 } },
+        { "name": "ci99.Intercept", "expected": [-2.797796879709108, 0.2197595549477641], "comparator": { "kind": "approx", "abs_tol": 2e-07, "rel_tol": 0.0 } }
+      ]
+    },
+    {
+      "id": "shared_weighted_gaussian_bands",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/fit_uncertainty.py §shared_weighted_gaussian_fixture (mpmath 1.3.0)",
+      "inputs": {
+        "x_a": [1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 13.0, 16.0],
+        "y_a": [5.4, 7.1, 11.5, 14.2, 19.1, 21.8, 28.9, 34.2],
+        "x_b": [-11.0, -8.0, -6.0, -4.0, -2.0, -1.0],
+        "y_b": [-25.4, -18.1, -15.2, -11.0, -6.3, -4.9],
+        "overlay_indices": [0, 51, 102, 153, 204, 255]
+      },
+      "settings": {
+        "model": "straight_line",
+        "weighting": "InverseX",
+        "shared": "Slope"
+      },
+      "assertions": [
+        { "name": "df", "expected": 11, "comparator": { "kind": "exact" } },
+        { "name": "weighted_ss", "expected": 0.6192442608121009, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "rss", "expected": 3.9650221903176908, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "sigma2", "expected": 0.05629493280110009, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "t_crit_95", "expected": 2.2009851600916397, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "theta_hat", "expected": [1.947237506072206, 3.306245868826435, -2.9173637484575945], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "se", "expected": [0.034585842240002676, 0.19847329719253087, 0.18938405996205376], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ci_lo", "expected": [1.8711145805526894, 2.869409087031217, -3.33419525399198], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ci_hi", "expected": [2.0233604315917226, 3.7430826506216532, -2.500532242923209], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "profile_ci_lo", "expected": [1.8711145805526894, 2.869409087031217, -3.33419525399198], "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 1e-06 } },
+        { "name": "profile_ci_hi", "expected": [2.0233604315917226, 3.7430826506216532, -2.500532242923209], "comparator": { "kind": "approx", "abs_tol": 1e-06, "rel_tol": 1e-06 } },
+        {
+          "name": "y_hat_ds0",
+          "expected": [
+            5.253483374898641,
+            7.200720880970847,
+            11.095195893115259,
+            14.989670905259672,
+            18.884145917404084,
+            22.778620929548495,
+            28.620333447765113,
+            34.46204596598173
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "y_hat_ds1",
+          "expected": [
+            -24.33697631525186,
+            -18.495263797035243,
+            -14.600788784890831,
+            -10.706313772746418,
+            -6.811838760602006,
+            -4.8646012545298
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        {
+          "name": "cov",
+          "expected": [
+            [0.0011961804834503536, -0.004195119413646315, 0.0033654527278603194],
+            [-0.004195119413646315, 0.039391649698474675, -0.011802964744610591],
+            [0.0033654527278603194, -0.011802964744610591, 0.03586632216771078]
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 }
+        },
+        { "name": "ds0_band_x", "expected": [1.0, 4.0, 7.0, 10.0, 13.0, 16.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds0_band_y", "expected": [5.253483374898641, 11.095195893115259, 16.936908411331878, 22.778620929548495, 28.620333447765113, 34.46204596598173], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds0_band_ci_lo", "expected": [4.858545480481681, 10.747401359699051, 16.500731003944022, 22.175425256345612, 27.819244248087905, 33.450143111097944], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds0_band_ci_hi", "expected": [5.648421269315602, 11.442990426531466, 17.37308581871973, 23.38181660275138, 29.42142264744232, 35.473948820865516], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds0_band_pi_lo", "expected": [4.598741065487202, 9.994374725703453, 15.488035887703917, 21.020508153575374, 26.5741188762772, 32.140983233457526], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds0_band_pi_hi", "expected": [5.90822568431008, 12.196017060527064, 18.385780934959836, 24.536733705521616, 30.666548019253028, 36.783108698505934], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds1_band_x", "expected": [-11.0, -9.0, -7.0, -5.0, -3.0, -1.0], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds1_band_y", "expected": [-24.33697631525186, -20.44250130310745, -16.548026290963037, -12.653551278818625, -8.759076266674212, -4.8646012545298], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds1_band_ci_lo", "expected": [-25.055469710414037, -21.033820420127455, -17.027026745798064, -13.047990338279282, -9.116959635722637, -5.247924145017562], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds1_band_ci_hi", "expected": [-23.618482920089683, -19.851182186087442, -16.06902583612801, -12.259112219357966, -8.401192897625789, -4.481278364042039], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds1_band_pi_lo", "expected": [-26.212092264479487, -22.11703474849922, -18.010360826813375, -13.886085224826937, -9.731812181351069, -5.512403685567857], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ds1_band_pi_hi", "expected": [-22.461860366024233, -18.76796785771568, -15.085691755112698, -11.421017332810312, -7.786340351997357, -4.216798823491745], "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } }
+      ]
+    }
+  ]
+}

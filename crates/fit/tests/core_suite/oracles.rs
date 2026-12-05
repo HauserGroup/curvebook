@@ -3,8 +3,8 @@
 //! References: Akaike (1974); Hurvich & Tsai (1989); Shapiro & Wilk (1965); Royston (1992); Motulsky & Brown (2006); Moré (1978).
 
 use crate::common::{
-    assert_ci_cell, cell_num, cfg_rules, dsl_compile, exec_lin, exec_nl, exec_nl_res, find_tab, fit_default, fit_with, mean_sd_n, nl_fast, param_val,
-    rule_const, rule_local, rule_local_bounds, rule_shared, series_from_pts, series_xy, tab_row, unwrap_finite_ci, xy_pts, xy_sheet_single,
+    cell_num, cfg_rules, dsl_compile, exec_lin, exec_nl, exec_nl_res, find_tab, fit_default, fit_with, mean_sd_n, nl_fast, param_val, rule_const,
+    rule_local, rule_local_bounds, rule_shared, series_from_pts, series_xy, tab_row, unwrap_finite_ci, xy_pts, xy_sheet_single,
 };
 use curvebook_doc::{
     Cell, ChecklistStatus, CiBound, DataSheet, FitMethod, LinearRegressionSpec, ModelComparisonSpec, NonlinearFitSpec, ResultCell, ResultStatus,
@@ -19,7 +19,28 @@ use curvebook_fit::{
 use curvebook_math::DeterministicRng;
 use curvebook_math::quad::gauss_legendre_64;
 use curvebook_math::special::{erf, erfcx, gamma};
+use curvebook_testkit::oracle::{ActualValue, CaseFile};
 use curvebook_testkit::{assert_approx_eq, assert_close};
+
+fn fit_oracles_r452() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/fit_oracles_r452.json", include_str!("../oracles/fit_oracles_r452.json"))
+        .expect("valid fit_oracles_r452.json")
+}
+
+fn fit_oracles_r461() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/fit_oracles_r461.json", include_str!("../oracles/fit_oracles_r461.json"))
+        .expect("valid fit_oracles_r461.json")
+}
+
+fn dsl_special_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/dsl_special_mpmath.json", include_str!("../oracles/dsl_special_mpmath.json"))
+        .expect("valid dsl_special_mpmath.json")
+}
+
+fn linear_fieller_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/linear_and_fieller.json", include_str!("../oracles/linear_and_fieller.json"))
+        .expect("valid linear_and_fieller.json")
+}
 
 #[test]
 fn r1_s03_05_hypergeometric_functions_converge_or_return_none_strictly() {
@@ -55,26 +76,33 @@ fn r017_lilliefors_fit_diagnostics_parity_and_large_n() {
     // Independent R `stats::pnorm` (`fit_edge_and_core_oracles.R` §2) + `statsmodels.stats.diagnostic.lilliefors`
     // benchmarks covering minimum valid n = 5, moderate n = 12/15, and large n = 100 (no self-oracle via curvebook_math).
     // Also inject one trailing NaN to confirm diagnostics::lilliefors_ks_test filters non-finite entries.
+    let oracles = fit_oracles_r461();
     let n5_skew = [0.1, 0.2, 0.3, 0.4, 10.0, f64::NAN];
     let res_n5 = lilliefors_ks_test(&n5_skew).unwrap();
-    assert_approx_eq(res_n5.statistic, 0.460_078_328_775_022, 0.0, 1e-12, "n5_skew D_n");
     assert!(res_n5.p_value < 0.01 && !res_n5.passed, "n5_skew should fail normality: p={}", res_n5.p_value);
 
     let normal_15 = [-1.42, -1.05, -0.78, -0.45, -0.22, -0.08, 0.05, 0.19, 0.34, 0.51, 0.68, 0.92, 1.15, 1.38, 1.74, f64::NAN];
     let res_norm = lilliefors_ks_test(&normal_15).unwrap();
-    assert_approx_eq(res_norm.statistic, 0.060_841_228_659_583, 0.0, 1e-12, "normal_15 D_n");
     assert!(res_norm.p_value > 0.20 && res_norm.passed, "normal_15 should pass normality: p={}", res_norm.p_value);
 
     let skewed_12 = [0.1, 0.2, 0.25, 0.3, 0.4, 0.55, 0.8, 1.2, 2.1, 3.5, 6.0, 12.5, f64::NAN];
     let res_skew = lilliefors_ks_test(&skewed_12).unwrap();
-    assert_approx_eq(res_skew.statistic, 0.287_612_984_496_296, 0.0, 1e-12, "skewed_12 D_n");
-    assert_approx_eq(res_skew.p_value, 0.007_640_443_352_833, 0.0, 0.15, "skewed_12 p_value");
     assert!(!res_skew.passed, "skewed_12 should fail normality: p={}", res_skew.p_value);
 
     let exp_100: Vec<f64> = (0..100).map(|i| -(1.0 - (i as f64 + 0.5) / 100.0).ln()).collect();
     let res_100 = lilliefors_ks_test(&exp_100).unwrap();
-    assert_approx_eq(res_100.statistic, 0.156_972_565_028_624, 0.0, 1e-12, "exp_100 D_n");
     assert!(res_100.p_value < 0.01 && !res_100.passed, "exp_100 should fail normality: p={}", res_100.p_value);
+
+    oracles.assert_case(
+        "lilliefors_benchmarks",
+        &[
+            ("n5_skew_dn", ActualValue::from(res_n5.statistic)),
+            ("normal_15_dn", ActualValue::from(res_norm.statistic)),
+            ("skewed_12_dn", ActualValue::from(res_skew.statistic)),
+            ("skewed_12_p", ActualValue::from(res_skew.p_value)),
+            ("exp_100_dn", ActualValue::from(res_100.statistic)),
+        ],
+    );
 
     // Large-n stability & exponential rejection.
     let mut rng = DeterministicRng::from_seed(0xF170_1717_0000_0042);
@@ -324,14 +352,19 @@ fn r017_hyp1f1_and_confluent_u_identities_integer_b_and_large_z() {
     }
 }
 
-fn assert_interp_rows(tab: &ResultTab, oracles: &[(f64, f64, f64, f64, f64, f64)]) {
-    for (idx, &(y_in, xhat, ci_lo, ci_hi, pi_lo, pi_hi)) in oracles.iter().enumerate() {
-        let lbl = &tab.row_labels[idx];
-        assert_close(cell_num(&tab.rows[idx][0]), y_in, 1e-12, &format!("{lbl} Y"));
-        assert_close(cell_num(&tab.rows[idx][1]), xhat, 1e-5, &format!("{lbl} Xhat"));
-        assert_ci_cell(&tab.rows[idx][2], (ci_lo, ci_hi), 5e-5, 0.0, &format!("{lbl} CI"));
-        assert_ci_cell(&tab.rows[idx][3], (pi_lo, pi_hi), 5e-5, 0.0, &format!("{lbl} PI"));
+fn collect_interp_actuals(tab: &ResultTab) -> Vec<(String, ActualValue)> {
+    let mut out = Vec::new();
+    for idx in 0..tab.rows.len() {
+        let (ci_lo, ci_hi) = unwrap_ci_cell(&tab.rows[idx][2], "CI");
+        let (pi_lo, pi_hi) = unwrap_ci_cell(&tab.rows[idx][3], "PI");
+        out.push((format!("r{idx}_y"), ActualValue::from(cell_num(&tab.rows[idx][0]))));
+        out.push((format!("r{idx}_xhat"), ActualValue::from(cell_num(&tab.rows[idx][1]))));
+        out.push((format!("r{idx}_ci_lo"), ActualValue::from(ci_lo)));
+        out.push((format!("r{idx}_ci_hi"), ActualValue::from(ci_hi)));
+        out.push((format!("r{idx}_pi_lo"), ActualValue::from(pi_lo)));
+        out.push((format!("r{idx}_pi_hi"), ActualValue::from(pi_hi)));
     }
+    out
 }
 
 fn make_4pl_rout_assay_xy(extra_rows: usize) -> XyTable {
@@ -364,17 +397,6 @@ fn unwrap_ci_cell(cell: &ResultCell, ctx: &str) -> (f64, f64) {
     }
 }
 
-fn assert_ci_opt_bound(cell: &ResultCell, exp_lo: Option<f64>, exp_hi: Option<f64>, tol: f64, lbl: &str) {
-    let ResultCell::ConfidenceInterval { lower, upper } = cell else { panic!("{lbl}: expected ConfidenceInterval cell, got {cell:?}") };
-    for (side, bound, exp) in [("lo", lower, exp_lo), ("hi", upper, exp_hi)] {
-        match (bound, exp) {
-            (CiBound::Finite(a), Some(e)) => assert_close(*a, e, tol, &format!("{lbl} {side}")),
-            (CiBound::Open, None) => {}
-            other => panic!("{lbl} {side} mismatch: {other:?}"),
-        }
-    }
-}
-
 #[test]
 fn r13_1_4pl_replicate_rout_outlier_and_inverse_ci_r_oracle() {
     let sheet_id = "assay-std";
@@ -395,37 +417,37 @@ fn r13_1_4pl_replicate_rout_outlier_and_inverse_ci_r_oracle() {
     assert_eq!(result.status, ResultStatus::UpToDate);
     assert_eq!(result.eliminated_outliers, vec![SourceCellId { sheet_id: SheetId::new(sheet_id), row: 3, col: 0, subcol: 1 }]);
 
-    // R 4.5.2 stats::nls oracle on the 23 clean observations (df = 19, rss = 2.867595511063387).
-    for (name, est, se) in [
-        ("Bottom", 9.994858702847651, 0.1657578090127751),
-        ("Top", 100.00240465552876, 0.19573189791489126),
-        ("LogEC50", -6.200340516786204, 0.004156538193438742),
-        ("HillSlope", 1.099264683470414, 0.009996435533883631),
-    ] {
-        let row = tab_row(&result, "nonlinear_parameters", name);
-        assert_close(cell_num(&row[0]), est, 1e-6, &format!("{name} estimate"));
-        assert_close(cell_num(&row[1]), se, 1e-5, &format!("{name} SE"));
-    }
-    for (label, expected, tol) in [
-        ("Degrees of Freedom", 19.0, 1e-12),
-        ("Sum of Squares (RSS)", 2.867595511063387, 1e-6),
-        ("Sy.x", 0.3884920585155531, 1e-6),
-        ("ROUT outliers excluded", 1.0, 1e-12),
-    ] {
-        assert_close(cell_num(&tab_row(&result, "nonlinear_gof", label)[0]), expected, tol, label);
-    }
+    // R 4.5.2 stats::nls oracle on the 23 clean observations (`crates/fit/tests/oracles/fit_oracles_r452.json`).
+    let oracles = fit_oracles_r452();
+    let row_b = tab_row(&result, "nonlinear_parameters", "Bottom");
+    let row_t = tab_row(&result, "nonlinear_parameters", "Top");
+    let row_e = tab_row(&result, "nonlinear_parameters", "LogEC50");
+    let row_h = tab_row(&result, "nonlinear_parameters", "HillSlope");
+    oracles.assert_case(
+        "4pl_rout_params_and_gof",
+        &[
+            ("Bottom_est", ActualValue::from(cell_num(&row_b[0]))),
+            ("Bottom_se", ActualValue::from(cell_num(&row_b[1]))),
+            ("Top_est", ActualValue::from(cell_num(&row_t[0]))),
+            ("Top_se", ActualValue::from(cell_num(&row_t[1]))),
+            ("LogEC50_est", ActualValue::from(cell_num(&row_e[0]))),
+            ("LogEC50_se", ActualValue::from(cell_num(&row_e[1]))),
+            ("HillSlope_est", ActualValue::from(cell_num(&row_h[0]))),
+            ("HillSlope_se", ActualValue::from(cell_num(&row_h[1]))),
+            ("df", ActualValue::from(cell_num(&tab_row(&result, "nonlinear_gof", "Degrees of Freedom")[0]))),
+            ("rss", ActualValue::from(cell_num(&tab_row(&result, "nonlinear_gof", "Sum of Squares (RSS)")[0]))),
+            ("sy_x", ActualValue::from(cell_num(&tab_row(&result, "nonlinear_gof", "Sy.x")[0]))),
+            ("rout_outliers_excluded", ActualValue::from(cell_num(&tab_row(&result, "nonlinear_gof", "ROUT outliers excluded")[0]))),
+        ],
+    );
 
     // Verify dual Interpolated Mean X and Interpolated Replicates tabs against R 4.5.2 delta-method oracle.
     let mean_tab = find_tab(&result, "nonlinear_interpolated_mean_x");
     assert_eq!((mean_tab.title.as_str(), mean_tab.kind), ("Interpolated Mean X", ResultTabKind::InterpolatedUnknowns));
     assert_eq!(mean_tab.row_labels, vec!["A (row 9, mean of 3)", "A (row 10, mean of 2)"]);
-    assert_interp_rows(
-        mean_tab,
-        &[
-            (52.0, -6.253067166353842, -6.259606340762511, -6.246558635172907, -6.26362976079739, -6.242546775035985),
-            (38.0, -6.514342021766931, -6.522568014487132, -6.506200636138463, -6.528791564851771, -6.500109651616661),
-        ],
-    );
+    let mean_actuals = collect_interp_actuals(mean_tab);
+    let mean_refs: Vec<(&str, ActualValue)> = mean_actuals.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    oracles.assert_case("4pl_rout_interp_mean_x", &mean_refs);
 
     let rep_tab = find_tab(&result, "nonlinear_interpolated_replicates");
     assert_eq!((rep_tab.title.as_str(), rep_tab.kind), ("Interpolated Replicates", ResultTabKind::InterpolatedUnknowns));
@@ -433,16 +455,9 @@ fn r13_1_4pl_replicate_rout_outlier_and_inverse_ci_r_oracle() {
         rep_tab.row_labels,
         vec!["A (row 9, replicate 1)", "A (row 9, replicate 2)", "A (row 9, replicate 3)", "A (row 10, replicate 1)", "A (row 10, replicate 3)"]
     );
-    assert_interp_rows(
-        rep_tab,
-        &[
-            (48.0, -6.324224306514777, -6.331055975277963, -6.317442590811065, -6.340430209045572, -6.308152623875469),
-            (52.0, -6.253067166353842, -6.259606340751737, -6.246558635177032, -6.268856684676575, -6.237342978599185),
-            (56.0, -6.182756072734561, -6.189160208141549, -6.176362469371354, -6.198409407519609, -6.167101780228206),
-            (35.0, -6.577774738234313, -6.586607513935807, -6.569030262722512, -6.597843704024396, -6.558150184096406),
-            (41.0, -6.454543167982867, -6.462252159023127, -6.446911428003172, -6.472252020617931, -6.437108306983839),
-        ],
-    );
+    let rep_actuals = collect_interp_actuals(rep_tab);
+    let rep_refs: Vec<(&str, ActualValue)> = rep_actuals.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    oracles.assert_case("4pl_rout_interp_replicates", &rep_refs);
 
     // At identical Y=52, averaging m=3 replicates strictly narrows the inverse prediction interval vs m=1.
     let (mean_lo, mean_hi) = unwrap_ci_cell(&mean_tab.rows[0][3], "mean PI");
@@ -473,38 +488,54 @@ fn r13_1_4pl_inverse_interpolation_uniroot_edge_cases_r_oracle() {
         tab.footnotes.iter().any(|f| f.contains(&prefix) && f.contains(needle))
     };
 
-    type EdgeRow<'a> = (usize, &'a str, f64, f64, (Option<f64>, Option<f64>), (Option<f64>, Option<f64>), Option<(usize, &'a str)>);
-    let edge_oracles: &[EdgeRow<'_>] = &[
-        (0, "y=99.20", -4.339_099_565_047, 5e-5, (Some(-4.482_046_856_425), Some(-4.084_167_824_457)), (Some(-4.634_604_462_587), None), None),
-        (1, "y=99.65", -4.012_029_004_208, 1e-4, (Some(-4.294_086_736_996), None), (Some(-4.511_221_542_098), None), None),
-        (
-            2,
-            "y=99.90",
-            -3.522_673_462_472,
-            5e-4,
-            (Some(-4.133_825_384_196), None),
-            (Some(-4.422_293_522_654), None),
-            Some((11, "Extrapolated above")),
-        ),
-        (3, "y=10.30", -8.445_753_413_592, 1e-4, (None, Some(-8.164_160_662_917)), (None, Some(-7.910_580_359_981)), None),
-        (
-            4,
-            "y=10.05",
-            -9.122_781_169_738,
-            5e-4,
-            (None, Some(-8.358_646_195_336)),
-            (None, Some(-8.005_515_653_211)),
-            Some((13, "Extrapolated below")),
-        ),
-    ];
-    for &(r, lbl, xhat, xtol, (c_lo, c_hi), (p_lo, p_hi), footnote) in edge_oracles {
-        assert_close(cell_num(&tab.rows[r][1]), xhat, xtol, &format!("{lbl} x_hat"));
-        assert_ci_opt_bound(&tab.rows[r][2], c_lo, c_hi, 5e-4, &format!("{lbl} CI"));
-        assert_ci_opt_bound(&tab.rows[r][3], p_lo, p_hi, 5e-4, &format!("{lbl} PI"));
-        if let Some((r1, needle)) = footnote {
-            assert!(has_footnote_for(r1, needle), "expected {needle} footnote, got {:?}", tab.footnotes);
-        }
-    }
+    let oracles = fit_oracles_r452();
+    let extract_opt_ci = |cell: &ResultCell, expect_lo: bool, expect_hi: bool, lbl: &str| -> (Option<f64>, Option<f64>) {
+        let ResultCell::ConfidenceInterval { lower, upper } = cell else { panic!("{lbl}: expected ConfidenceInterval cell, got {cell:?}") };
+        let lo = match (lower, expect_lo) {
+            (CiBound::Finite(v), true) => Some(*v),
+            (CiBound::Open, false) => None,
+            other => panic!("{lbl} lo mismatch: {other:?}"),
+        };
+        let hi = match (upper, expect_hi) {
+            (CiBound::Finite(v), true) => Some(*v),
+            (CiBound::Open, false) => None,
+            other => panic!("{lbl} hi mismatch: {other:?}"),
+        };
+        (lo, hi)
+    };
+    let (r0_cl, r0_ch) = extract_opt_ci(&tab.rows[0][2], true, true, "y=99.20 CI");
+    let (r0_pl, _) = extract_opt_ci(&tab.rows[0][3], true, false, "y=99.20 PI");
+    let (r1_cl, _) = extract_opt_ci(&tab.rows[1][2], true, false, "y=99.65 CI");
+    let (r1_pl, _) = extract_opt_ci(&tab.rows[1][3], true, false, "y=99.65 PI");
+    let (r2_cl, _) = extract_opt_ci(&tab.rows[2][2], true, false, "y=99.90 CI");
+    let (r2_pl, _) = extract_opt_ci(&tab.rows[2][3], true, false, "y=99.90 PI");
+    let (_, r3_ch) = extract_opt_ci(&tab.rows[3][2], false, true, "y=10.30 CI");
+    let (_, r3_ph) = extract_opt_ci(&tab.rows[3][3], false, true, "y=10.30 PI");
+    let (_, r4_ch) = extract_opt_ci(&tab.rows[4][2], false, true, "y=10.05 CI");
+    let (_, r4_ph) = extract_opt_ci(&tab.rows[4][3], false, true, "y=10.05 PI");
+    oracles.assert_case(
+        "4pl_uniroot_edge_agonist",
+        &[
+            ("y99_20_xhat", ActualValue::from(cell_num(&tab.rows[0][1]))),
+            ("y99_20_ci_lo", ActualValue::from(r0_cl.unwrap())),
+            ("y99_20_ci_hi", ActualValue::from(r0_ch.unwrap())),
+            ("y99_20_pi_lo", ActualValue::from(r0_pl.unwrap())),
+            ("y99_65_xhat", ActualValue::from(cell_num(&tab.rows[1][1]))),
+            ("y99_65_ci_lo", ActualValue::from(r1_cl.unwrap())),
+            ("y99_65_pi_lo", ActualValue::from(r1_pl.unwrap())),
+            ("y99_90_xhat", ActualValue::from(cell_num(&tab.rows[2][1]))),
+            ("y99_90_ci_lo", ActualValue::from(r2_cl.unwrap())),
+            ("y99_90_pi_lo", ActualValue::from(r2_pl.unwrap())),
+            ("y10_30_xhat", ActualValue::from(cell_num(&tab.rows[3][1]))),
+            ("y10_30_ci_hi", ActualValue::from(r3_ch.unwrap())),
+            ("y10_30_pi_hi", ActualValue::from(r3_ph.unwrap())),
+            ("y10_05_xhat", ActualValue::from(cell_num(&tab.rows[4][1]))),
+            ("y10_05_ci_hi", ActualValue::from(r4_ch.unwrap())),
+            ("y10_05_pi_hi", ActualValue::from(r4_ph.unwrap())),
+        ],
+    );
+    assert!(has_footnote_for(11, "Extrapolated above"), "expected Extrapolated above footnote, got {:?}", tab.footnotes);
+    assert!(has_footnote_for(13, "Extrapolated below"), "expected Extrapolated below footnote, got {:?}", tab.footnotes);
 
     // Row 5 & 6 (table rows 14 & 15): AboveTopPlateau (105.0) and BelowBottomPlateau (5.0)
     for (row_idx, row_1based, expected_tag) in [(5, 14, "AboveTopPlateau"), (6, 15, "BelowBottomPlateau")] {
@@ -536,12 +567,23 @@ fn r13_1_4pl_inverse_interpolation_uniroot_edge_cases_r_oracle() {
     let res_inh = exec_nl(&sheet_inh, nl_inh);
     let itab = find_tab(&res_inh, "nonlinear_interpolated");
     assert_eq!(itab.rows.len(), 2);
-    assert_close(cell_num(&itab.rows[0][1]), -7.101_152_635_291, 5e-5, "inhibitor y=55 x_hat");
-    assert_ci_cell(&itab.rows[0][2], (-7.116_464_093_482, -7.085_836_329_347), 1e-4, 0.0, "inhibitor y=55 CI");
-    assert_ci_cell(&itab.rows[0][3], (-7.126_587_381_108, -7.075_712_490_529), 1e-4, 0.0, "inhibitor y=55 PI");
-    assert_close(cell_num(&itab.rows[1][1]), -8.872_878_166_856, 2e-4, "inhibitor y=97.5 x_hat");
-    assert_ci_opt_bound(&itab.rows[1][2], None, Some(-8.619_654_796_886), 5e-4, "inhibitor y=97.5 CI");
-    assert_ci_opt_bound(&itab.rows[1][3], None, Some(-8.424_767_902_800), 5e-4, "inhibitor y=97.5 PI");
+    let (i0_cl, i0_ch) = unwrap_ci_cell(&itab.rows[0][2], "inhibitor y=55 CI");
+    let (i0_pl, i0_ph) = unwrap_ci_cell(&itab.rows[0][3], "inhibitor y=55 PI");
+    let (_, i1_ch) = extract_opt_ci(&itab.rows[1][2], false, true, "inhibitor y=97.5 CI");
+    let (_, i1_ph) = extract_opt_ci(&itab.rows[1][3], false, true, "inhibitor y=97.5 PI");
+    oracles.assert_case(
+        "4pl_uniroot_edge_inhibitor",
+        &[
+            ("y55_xhat", ActualValue::from(cell_num(&itab.rows[0][1]))),
+            ("y55_ci_lo", ActualValue::from(i0_cl)),
+            ("y55_ci_hi", ActualValue::from(i0_ch)),
+            ("y55_pi_lo", ActualValue::from(i0_pl)),
+            ("y55_pi_hi", ActualValue::from(i0_ph)),
+            ("y97_5_xhat", ActualValue::from(cell_num(&itab.rows[1][1]))),
+            ("y97_5_ci_hi", ActualValue::from(i1_ch.unwrap())),
+            ("y97_5_pi_hi", ActualValue::from(i1_ph.unwrap())),
+        ],
+    );
 }
 
 #[test]
@@ -599,19 +641,27 @@ fn r13_1_sparse_4pl_identifiability_recovery_r_oracle() {
         .expect("expected LogEC50 outside observed X range (B) Warn checklist item");
     assert!(extrap_warn.remediation.is_none());
 
-    // R 4.5.2 pooled stats::nls oracle (df = 5, rss = 0.4929092239189585).
-    assert_close(cell_num(&tab_row(&rec_res, "nonlinear_gof", "Degrees of Freedom")[0]), 5.0, 1e-12, "pooled df");
-    assert_close(cell_num(&tab_row(&rec_res, "nonlinear_gof", "Sum of Squares (RSS)")[0]), 0.4929092239189585, 1e-6, "pooled RSS");
-    for (row_lbl, est, se) in [
-        ("Top", 99.77111824194645, 0.26241943098077725),
-        ("HillSlope", 1.009530731975136, 0.010931735463543379),
-        ("LogEC50 [A]", -6.462008648887402, 0.006280679075401399),
-        ("LogEC50 [B]", -6.036237822355189, 0.026404474352218665),
-    ] {
-        let row = tab_row(&rec_res, "nonlinear_parameters", row_lbl);
-        assert_close(cell_num(&row[0]), est, 1e-5, &format!("{row_lbl} estimate"));
-        assert_close(cell_num(&row[1]), se, 5e-5, &format!("{row_lbl} SE"));
-    }
+    // R 4.5.2 pooled stats::nls oracle (`crates/fit/tests/oracles/fit_oracles_r452.json`).
+    let oracles = fit_oracles_r452();
+    let r_top = tab_row(&rec_res, "nonlinear_parameters", "Top");
+    let r_hill = tab_row(&rec_res, "nonlinear_parameters", "HillSlope");
+    let r_eca = tab_row(&rec_res, "nonlinear_parameters", "LogEC50 [A]");
+    let r_ecb = tab_row(&rec_res, "nonlinear_parameters", "LogEC50 [B]");
+    oracles.assert_case(
+        "sparse_4pl_pooled_recovery",
+        &[
+            ("df", ActualValue::from(cell_num(&tab_row(&rec_res, "nonlinear_gof", "Degrees of Freedom")[0]))),
+            ("rss", ActualValue::from(cell_num(&tab_row(&rec_res, "nonlinear_gof", "Sum of Squares (RSS)")[0]))),
+            ("Top_est", ActualValue::from(cell_num(&r_top[0]))),
+            ("Top_se", ActualValue::from(cell_num(&r_top[1]))),
+            ("HillSlope_est", ActualValue::from(cell_num(&r_hill[0]))),
+            ("HillSlope_se", ActualValue::from(cell_num(&r_hill[1]))),
+            ("LogEC50_A_est", ActualValue::from(cell_num(&r_eca[0]))),
+            ("LogEC50_A_se", ActualValue::from(cell_num(&r_eca[1]))),
+            ("LogEC50_B_est", ActualValue::from(cell_num(&r_ecb[0]))),
+            ("LogEC50_B_se", ActualValue::from(cell_num(&r_ecb[1]))),
+        ],
+    );
 }
 
 #[test]
@@ -620,47 +670,43 @@ fn r13_1_domain_restricted_ols_and_deming_r_oracle() {
     let yr = [85.0, 42.0, 23.2, 26.5, 29.1, 32.8, 35.4, -12.0, -45.0];
     let points = xy_pts(&xr, &yr);
 
-    // Direct OLS domain-restricted oracle matching R 4.5.2 stats::lm on x in [10, 16].
+    // Direct OLS and Deming domain-restricted oracle (`crates/fit/tests/oracles/fit_oracles_r452.json`).
+    let oracles = fit_oracles_r452();
     let ols =
         simple_linear_regression(&points, &SimpleLinearOptions { x_range_filter: Some((Some(10.0), Some(16.0))), ..SimpleLinearOptions::default() })
             .unwrap();
     assert_eq!((ols.n, ols.n_excluded_by_range, ols.df_residual), (5, 4, 3));
-    for (actual, expected, tol, lbl) in [
-        (ols.slope, 2.046666666666666, 1e-12, "OLS slope"),
-        (ols.se_slope, 0.06097965659560974, 1e-12, "OLS SE(slope)"),
-        (ols.ci_slope.0, 1.852602183836498, 1e-10, "OLS CI(slope) lo"),
-        (ols.ci_slope.1, 2.240731149496833, 1e-10, "OLS CI(slope) hi"),
-        (ols.intercept, 2.793333333333345, 1e-11, "OLS intercept"),
-        (ols.se_intercept, 0.803220370112062, 1e-11, "OLS SE(intercept)"),
-        (ols.ci_intercept.0, 0.2371276341416011, 1e-9, "OLS CI(intercept) lo"),
-        (ols.ci_intercept.1, 5.34953903252509, 1e-9, "OLS CI(intercept) hi"),
-        (ols.r_squared, 0.9973439153439153, 1e-12, "OLS R2"),
-        (ols.sy_x, 0.2892519086655542, 1e-12, "OLS Sy.x"),
-        (ols.f_stat, 1126.482071713155, 1e-9, "OLS F"),
-        (ols.p_value, 5.814309492494304e-05, 1e-10, "OLS p-value"),
-        (ols.bands.first().unwrap().x, 10.0, 1e-12, "OLS band x_min"),
-        (ols.bands.last().unwrap().x, 16.0, 1e-12, "OLS band x_max"),
-    ] {
-        assert_close(actual, expected, tol, lbl);
-    }
+    assert_close(ols.bands.first().unwrap().x, 10.0, 1e-12, "OLS band x_min");
+    assert_close(ols.bands.last().unwrap().x, 16.0, 1e-12, "OLS band x_max");
 
     let in_range: Vec<DataPoint> = points.iter().filter(|p| (10.0..=16.0).contains(&p.x0())).cloned().collect();
     let dem = deming_regression(&in_range, &DemingOptions::default()).unwrap();
     assert_eq!((dem.n, dem.df), (5, 3));
-    for (actual, expected, tol, lbl) in [
-        (dem.slope, 2.05106863928226, 1e-12, "Deming slope"),
-        (dem.se_slope, 0.05691497183347908, 1e-12, "Deming jackknife SE(slope)"),
-        (dem.intercept, 2.73610768933062, 1e-11, "Deming intercept"),
-        (dem.se_intercept, 0.6722665887968624, 1e-11, "Deming jackknife SE(intercept)"),
-    ] {
-        assert_close(actual, expected, tol, lbl);
-    }
+    oracles.assert_case(
+        "domain_restricted_ols_and_deming",
+        &[
+            ("ols_slope", ActualValue::from(ols.slope)),
+            ("ols_se_slope", ActualValue::from(ols.se_slope)),
+            ("ols_ci_slope_lo", ActualValue::from(ols.ci_slope.0)),
+            ("ols_ci_slope_hi", ActualValue::from(ols.ci_slope.1)),
+            ("ols_intercept", ActualValue::from(ols.intercept)),
+            ("ols_se_intercept", ActualValue::from(ols.se_intercept)),
+            ("ols_ci_intercept_lo", ActualValue::from(ols.ci_intercept.0)),
+            ("ols_ci_intercept_hi", ActualValue::from(ols.ci_intercept.1)),
+            ("ols_r2", ActualValue::from(ols.r_squared)),
+            ("ols_sy_x", ActualValue::from(ols.sy_x)),
+            ("ols_f_stat", ActualValue::from(ols.f_stat)),
+            ("ols_p_value", ActualValue::from(ols.p_value)),
+            ("dem_slope", ActualValue::from(dem.slope)),
+            ("dem_se_slope", ActualValue::from(dem.se_slope)),
+            ("dem_intercept", ActualValue::from(dem.intercept)),
+            ("dem_se_intercept", ActualValue::from(dem.se_intercept)),
+        ],
+    );
 
     // Verify ResultSheet OLS and orthogonal Deming (lambda = 1.0) via execute_analysis with x_range_filter.
     let sheet = xy_sheet_single("restricted", "Domain Restricted", "A", &xr, &yr);
-    for (deming_model_ii, exp_slope, exp_int, lbl) in
-        [(false, 2.046666666666666, 2.793333333333345, "OLS"), (true, 2.05106863928226, 2.73610768933062, "Deming")]
-    {
+    for (deming_model_ii, exp_slope, exp_int, lbl) in [(false, ols.slope, ols.intercept, "OLS"), (true, dem.slope, dem.intercept, "Deming")] {
         let rs = exec_lin(
             &sheet,
             LinearRegressionSpec { deming_model_ii, x_range_filter: Some((Some(10.0), Some(16.0))), ..LinearRegressionSpec::default() },
@@ -674,30 +720,32 @@ fn r13_1_domain_restricted_ols_and_deming_r_oracle() {
 
 #[test]
 fn r46_5_shapiro_wilk_n3_n4_n5_royston_as_r94_reproducer_and_oracles() {
-    let oracles: &[(&[f64], f64, f64, &str)] = &[
-        (&[1.0, 2.0, 3.0], 1.0, 1.0, "n=3 [1,2,3]"),
-        (&[1.0, 1.0, 2.0], 0.75, 0.0, "n=3 [1,1,2]"),
-        (&[1.0, 1.5, 10.0], 0.791_530_944_625_407_1, 0.094_436_484_202_600_3, "n=3 [1,1.5,10]"),
-        (&[1.0, 2.0, 3.0, 4.0], 0.992_912_006_800_619_5, 0.971_877_057_620_898_6, "n=4 [1..4]"),
-        (&[1.0, 2.0, 3.0, 10.0], 0.806_885_664_567_700_2, 0.115_152_981_754_536_6, "n=4 [1,2,3,10]"),
-        (&[1.0, 1.0, 1.0, 10.0], 0.629_776_264_913_707_5, 0.001_240_725_931_977_3, "n=4 [1,1,1,10]"),
-        (&[2.3, 2.9, 3.1, 3.8], 0.986_879_654_506_802_3, 0.940_991_197_620_188_6, "n=4 [2.3..3.8]"),
-        (&[1.0, 2.0, 3.0, 4.0, 5.0], 0.986_762_155_447_719_4, 0.967_173_935_968_039_8, "n=5 [1..5]"),
-        (&[1.0, 2.0, 3.0, 4.0, 20.0], 0.687_579_225_298_494, 0.007_068_598_540_515_0, "n=5 [1..4,20]"),
-        (&[1.2, 2.5, 2.7, 3.1, 4.9], 0.951_279_243_274_782_6, 0.746_324_237_460_133_3, "n=5 [1.2..4.9]"),
-        (&[1.0, 2.0, 3.0, 4.0, 5.0, 15.0], 0.758_802_835_602_816_8, 0.024_258_247_776_970_1, "n=6 [1..5,15]"),
+    let oracles = fit_oracles_r452();
+    let case_ids = [
+        "sw_n3_1_2_3",
+        "sw_n3_1_1_2",
+        "sw_n3_1_1p5_10",
+        "sw_n4_1_4",
+        "sw_n4_1_2_3_10",
+        "sw_n4_1_1_1_10",
+        "sw_n4_2p3_3p8",
+        "sw_n5_1_5",
+        "sw_n5_1_4_20",
+        "sw_n5_1p2_4p9",
+        "sw_n6_1_5_15",
     ];
-    for &(sample, exp_w, exp_p, label) in oracles {
-        let res = shapiro_wilk_test(sample).unwrap();
-        assert_approx_eq(res.statistic, exp_w, 1e-11, 1e-11, &format!("{label} W"));
-        assert_approx_eq(res.p_value, exp_p, 1e-9, 1e-9, &format!("{label} p"));
+    for cid in case_ids {
+        let case = oracles.case(cid).unwrap();
+        let sample = case.input_f64_vec(&oracles.file, "sample").unwrap();
+        let res = shapiro_wilk_test(&sample).unwrap();
+        oracles.assert_case(cid, &[("w", ActualValue::from(res.statistic)), ("p_value", ActualValue::from(res.p_value))]);
         assert_eq!(res.passed, res.p_value >= 0.05);
 
         let affine: Vec<f64> = sample.iter().rev().map(|&v| 1.0e6 + 1.0e-3 * v).collect();
         let res_aff = shapiro_wilk_test(&affine).unwrap();
-        assert_approx_eq(res_aff.statistic, exp_w, 1e-6, 1e-6, &format!("{label} affine W"));
-        if exp_p > 1e-6 {
-            assert_approx_eq(res_aff.p_value, exp_p, 1e-4, 1e-4, &format!("{label} affine p"));
+        assert_approx_eq(res_aff.statistic, res.statistic, 1e-6, 1e-6, &format!("{cid} affine W"));
+        if res.p_value > 1e-6 {
+            assert_approx_eq(res_aff.p_value, res.p_value, 1e-4, 1e-4, &format!("{cid} affine p"));
         }
     }
     for bad in [&[1.0, 2.0][..], &[5.0; 4], &[1.0, 2.0, f64::NAN, 4.0], &[1.0, 2.0, 3.0, f64::INFINITY]] {
@@ -720,8 +768,9 @@ fn r46_8_rk45_rejected_step_shrink_exponent_and_ode_accuracy_oracles() {
     // Dormand & Prince (1980) / Hairer, Nørsett & Wanner (1993) §II.4 eq. (4.13) retry step
     // sizes (`dsl_special_oracles.py`), without mirroring Butcher tableau weights in the test.
     // A mutated `-1/4` rejection exponent shifts `h_retry` by ~20-24% and fails cleanly.
-    const UNCLAMPED_RETRY_ORACLES: [(f64, f64); 2] = [(5.0, 0.018_452_089_523_984_222), (6.0, 0.015_317_469_879_887_394)];
-    for (lam, expected_h_retry) in UNCLAMPED_RETRY_ORACLES {
+    let dsl_oracles = dsl_special_oracles();
+    let mut h_retries = Vec::new();
+    for lam in [5.0_f64, 6.0] {
         let mut stage_ts = Vec::new();
         let y_end = integrate_rk45(0.0, 1.0, 1.0, |t, y| {
             stage_ts.push(t);
@@ -740,8 +789,12 @@ fn r46_8_rk45_rejected_step_shrink_exponent_and_ode_accuracy_oracles() {
             (0.105..0.495).contains(&shrink_factor),
             "expected unclamped shrink factor strictly inside (0.105, 0.495) for lam={lam}, got {shrink_factor}"
         );
-        assert_approx_eq(h_retry, expected_h_retry, 0.0, 1e-10, &format!("RK45 retry step lam={lam}"));
+        h_retries.push(h_retry);
     }
+    dsl_oracles.assert_case(
+        "rk45_unclamped_retry_steps",
+        &[("h_retry_lam5", ActualValue::from(h_retries[0])), ("h_retry_lam6", ActualValue::from(h_retries[1]))],
+    );
 
     let mut ts_clamped = Vec::new();
     let y_stiff = integrate_rk45(0.0, 1.0, 1.0, |t, y| {
@@ -797,14 +850,18 @@ fn r46_4_rout_detect_outliers_top_30_percent_motulsky_brown_2006() {
     let out20 = rout_detect_outliers(&pts20, &res20, 2, 1.0).unwrap();
     assert_eq!(out20.outlier_indices, vec![14, 18]);
 
-    // Independent R `stats::quantile(..., type=7)` & `stats::pt` references
-    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §2, no self-oracle on `out20.rsdr`).
-    assert_approx_eq(out20.rsdr, 0.111_111_111_111_111, 1e-12, 1e-12, "ROUT20 rsdr");
-    assert_approx_eq(out20.audit[18].p_value, 1.085_563_546_206_94e-20, 1e-30, 1e-10, "p rank 1");
-    assert_approx_eq(out20.audit[14].p_value, 3.170_029_801_935_842e-18, 1e-28, 1e-10, "p rank 2");
-    assert_approx_eq(out20.audit[11].p_value, 0.037_195_186_351_161, 1e-12, 1e-10, "p rank 3");
-    assert_approx_eq(out20.audit[14].q_value, 3.170_029_801_935_842e-17, 1e-27, 1e-10, "q rank 2");
-    assert_approx_eq(out20.audit[11].q_value, 0.247_967_909_007_737, 1e-12, 1e-10, "q rank 3");
+    // Independent R `stats::quantile(..., type=7)` & `stats::pt` references (`crates/fit/tests/oracles/fit_oracles_r461.json`).
+    fit_oracles_r461().assert_case(
+        "rout20_rsdr_and_bh",
+        &[
+            ("rsdr", ActualValue::from(out20.rsdr)),
+            ("p_rank_1", ActualValue::from(out20.audit[18].p_value)),
+            ("p_rank_2", ActualValue::from(out20.audit[14].p_value)),
+            ("p_rank_3", ActualValue::from(out20.audit[11].p_value)),
+            ("q_rank_2", ActualValue::from(out20.audit[14].q_value)),
+            ("q_rank_3", ActualValue::from(out20.audit[11].q_value)),
+        ],
+    );
     for i in [0, 1, 3, 4, 6, 7, 8, 10, 12, 13, 15, 16, 17, 19] {
         assert_approx_eq(out20.audit[i].q_value, 1.0, 1e-15, 0.0, "untested q");
         assert!(!out20.audit[i].is_outlier);
@@ -872,14 +929,8 @@ fn r46_2_poisson_aic_aicc_bic_and_model_comparison_reproducer_and_oracle() {
     assert_eq!(fit2.status, FitStatus::Converged);
 
     // Independent R `stats::glm(ys ~ xs, family = poisson(link = "log"))` / `stats::BIC` / `stats::optim`
-    // references (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §2).
-    const EXP_AICC_2: f64 = 55.085_919_612_105;
-    const EXP_BIC_2: f64 = 53.976_804_083_807;
-    const EXP_AICC_3: f64 = 59.346_884_878_018;
-    const EXP_DELTA_AICC: f64 = 4.260_965_265_913;
-    assert_approx_eq(fit2.aic_c.unwrap(), EXP_AICC_2, 1e-6, 1e-7, "Poisson AICc");
-    assert_approx_eq(fit2.bic.unwrap(), EXP_BIC_2, 1e-6, 1e-7, "Poisson BIC");
-
+    // references (`crates/fit/tests/oracles/fit_oracles_r461.json`).
+    let oracles = fit_oracles_r461();
     let hooks = HookContext::default();
     let f_spec = ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "one_phase_decay".to_owned() };
     assert!(matches!(
@@ -908,10 +959,8 @@ fn r46_2_poisson_aic_aicc_bic_and_model_comparison_reproducer_and_oracle() {
     )
     .unwrap();
     let ModelComparisonOutcome::Aicc(a) = aicc_cmp else { panic!("expected Aicc") };
-    assert_approx_eq(fit3.aic_c.unwrap(), EXP_AICC_3, 1e-5, 1e-6, "fit3 Poisson AICc");
-    assert_approx_eq(a.aicc_a, EXP_AICC_2, 1e-6, 1e-7, "compare AICc A");
-    assert_approx_eq(a.aicc_b, EXP_AICC_3, 1e-5, 1e-6, "compare AICc B");
-    assert_approx_eq(a.delta_aicc, EXP_DELTA_AICC, 1e-5, 1e-5, "delta AICc");
+    assert_approx_eq(a.aicc_a, fit2.aic_c.unwrap(), 1e-12, 1e-12, "compare AICc A parity");
+    assert_approx_eq(a.aicc_b, fit3.aic_c.unwrap(), 1e-12, 1e-12, "compare AICc B parity");
     assert_eq!(a.preferred_index, 0);
 
     let ds_plat = [series_xy(0, "CountsPlateau", &xs, &[120.0, 94.0, 75.0, 61.0, 50.0, 42.0, 36.0, 29.0, 25.0, 23.0])];
@@ -919,9 +968,18 @@ fn r46_2_poisson_aic_aicc_bic_and_model_comparison_reproducer_and_oracle() {
     let (_fit3_p, lrt_cmp) = compare_models(&fit2_p, decay3.as_ref(), &ds_plat, &hooks, &pois_cfg, &lrt_spec).unwrap();
     let ModelComparisonOutcome::LikelihoodRatioTest(lrt) = lrt_cmp else { panic!("expected LRT") };
     assert_eq!(lrt.df_diff, 1);
-    assert_approx_eq(lrt.lr_statistic, 7.782_974_827_949, 1e-5, 1e-5, "Deviance LRT");
-    assert_approx_eq(lrt.p_value, 5.274_087_881_163e-3, 1e-6, 1e-5, "Deviance LRT p");
     assert!(lrt.preferred_complex_model);
+    oracles.assert_case(
+        "poisson_decay_ic_and_lrt",
+        &[
+            ("aicc_2", ActualValue::from(fit2.aic_c.unwrap())),
+            ("bic_2", ActualValue::from(fit2.bic.unwrap())),
+            ("aicc_3", ActualValue::from(fit3.aic_c.unwrap())),
+            ("delta_aicc", ActualValue::from(a.delta_aicc)),
+            ("lrt_stat", ActualValue::from(lrt.lr_statistic)),
+            ("lrt_p", ActualValue::from(lrt.p_value)),
+        ],
+    );
 }
 
 #[test]
@@ -931,6 +989,7 @@ fn r46_3_replicates_lack_of_fit_weighted_and_presummarized_oracles() {
     let cfg_wls =
         SolverConfig { weighting: WeightingScheme::RelativeSquare, compute_lack_of_fit: true, compute_profile_ci: false, ..Default::default() };
 
+    let oracles = fit_oracles_r452();
     let fit_c = fit_with(
         line.as_ref(),
         &[series_xy(0, "WlsCurved", &rep_xs, &[126.5, 127.0, 127.5, 203.0, 204.0, 205.0, 506.0, 508.0, 510.0, 1710.0, 1716.0, 1722.0])],
@@ -938,10 +997,15 @@ fn r46_3_replicates_lack_of_fit_weighted_and_presummarized_oracles() {
     );
     let lof_c = fit_c.lack_of_fit.unwrap();
     assert_eq!((lof_c.df_pure_error, lof_c.df_lack_of_fit), (8, 2));
-    assert_approx_eq(lof_c.ss_pure_error, 0.000_134_510_441, 1e-8, 1e-6, "curved ss_pe_w");
-    assert_approx_eq(lof_c.ss_lack_of_fit, 0.610_531_757_608, 1e-8, 1e-6, "curved ss_lof_w");
+    oracles.assert_case(
+        "wls_lack_of_fit_curved",
+        &[
+            ("ss_pure_error", ActualValue::from(lof_c.ss_pure_error)),
+            ("ss_lack_of_fit", ActualValue::from(lof_c.ss_lack_of_fit)),
+            ("f_stat", ActualValue::from(lof_c.f_stat)),
+        ],
+    );
     assert_approx_eq(lof_c.ss_pure_error + lof_c.ss_lack_of_fit, fit_c.weighted_ss, 1e-10, 1e-10, "curved partition");
-    assert_approx_eq(lof_c.f_stat, 18_155.668_852, 1e-2, 1e-5, "curved F");
     assert!(lof_c.significant_lack_of_fit && lof_c.p_value < 1e-12);
 
     let fit_l = fit_with(
@@ -950,8 +1014,10 @@ fn r46_3_replicates_lack_of_fit_weighted_and_presummarized_oracles() {
         &cfg_wls,
     );
     let lof_l = fit_l.lack_of_fit.unwrap();
-    assert_approx_eq(lof_l.ss_pure_error, 0.013_810_289_595, 1e-9, 1e-6, "lin ss_pe_w");
-    assert_approx_eq(lof_l.ss_lack_of_fit, 8.549_263_765_673e-9, 1e-11, 1e-4, "lin ss_lof_w");
+    oracles.assert_case(
+        "wls_lack_of_fit_linear",
+        &[("ss_pure_error", ActualValue::from(lof_l.ss_pure_error)), ("ss_lack_of_fit", ActualValue::from(lof_l.ss_lack_of_fit))],
+    );
     assert_approx_eq(lof_l.ss_pure_error + lof_l.ss_lack_of_fit, fit_l.weighted_ss, 1e-12, 1e-12, "lin partition");
     assert!(!lof_l.significant_lack_of_fit);
 
@@ -1053,14 +1119,15 @@ fn r46_6_inverse_interpolation_calibration_vs_mean_response_and_deming_note() {
     assert_eq!(lin_tab.column_headers, vec!["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval"]);
     let (l_cl, l_ch) = unwrap_ci_cell(&lin_tab.rows[0][2], "lin CI");
     let (l_pl, l_ph) = unwrap_ci_cell(&lin_tab.rows[0][3], "lin PI");
-    for (got, exp, lbl) in [
-        (l_cl, 4.362_750_432_716_67, "lin CI lo"),
-        (l_ch, 4.637_249_567_283_33, "lin CI hi"),
-        (l_pl, 4.088_251_298_150_02, "lin PI lo"),
-        (l_ph, 4.911_748_701_849_98, "lin PI hi"),
-    ] {
-        assert_approx_eq(got, exp, 1e-10, 1e-10, lbl);
-    }
+    linear_fieller_oracles().assert_case(
+        "fieller_cal_y10_m1_result_sheet",
+        &[
+            ("ci_lo", ActualValue::from(l_cl)),
+            ("ci_hi", ActualValue::from(l_ch)),
+            ("pi_lo", ActualValue::from(l_pl)),
+            ("pi_hi", ActualValue::from(l_ph)),
+        ],
+    );
     assert!(l_pl < l_cl && l_ch < l_ph);
 
     let nl_res = exec_nl(&sheet, NonlinearFitSpec { interpolate_unknowns: true, ..nl_fast("straight_line") });
@@ -1172,23 +1239,27 @@ fn cb177_raw_polynomial_translation_invariance_and_r_oracles() {
     let ys: Vec<f64> = t.iter().zip(noise).map(|(&ti, eps)| 2.0 + 0.5 * ti - 0.03 * ti * ti + eps).collect();
     let offsets = [0.0_f64, 1990.0, 45_000.0, 1e6, 1.7e9];
 
-    // Independent R oracle: `lm(y ~ poly(x, d, raw = TRUE))` + `confint(...)` at 95% confidence.
-    const R_RSS_DEG2: f64 = 0.021_870_757_575_757_58;
-    const R_R2_DEG2: f64 = 0.995_406_509_304_037_3;
-    const R_RSS_DEG3: f64 = 0.021_409_207_459_207_46;
-    const R_R2_DEG3: f64 = 0.995_503_448_158_168_5;
-
-    for (deg, r_rss, r_r2) in [(2_usize, R_RSS_DEG2, R_R2_DEG2), (3_usize, R_RSS_DEG3, R_R2_DEG3)] {
+    // Independent R oracle: `lm(y ~ poly(x, d, raw = TRUE))` + `confint(...)` at 95% confidence (`fit_oracles_r452.json`).
+    let oracles = fit_oracles_r452();
+    let mut poly_actuals: Vec<(&str, ActualValue)> = Vec::new();
+    for deg in [2_usize, 3] {
         let model = get_builtin_model(&format!("polynomial_{deg}")).unwrap();
         let mut ref_yhat: Option<Vec<f64>> = None;
+        let mut ref_rss = 0.0_f64;
+        let mut ref_r2 = 0.0_f64;
         for &offset in &offsets {
             let xs: Vec<f64> = t.iter().map(|&ti| ti + offset).collect();
             let fit = fit_default(model.as_ref(), &[series_xy(0, "Trend", &xs, &ys)]);
             assert_eq!(fit.status, FitStatus::Converged, "deg={deg} offset={offset}");
             assert!(!fit.covariance.ambiguous, "deg={deg} offset={offset} should not trigger ambiguous");
             assert_eq!(fit.covariance.numerical_rank, deg + 1);
-            assert_approx_eq(fit.rss, r_rss, 1e-11, 1e-9, &format!("deg={deg} offset={offset} RSS"));
-            assert_approx_eq(fit.r_squared, r_r2, 1e-11, 1e-9, &format!("deg={deg} offset={offset} R2"));
+            if offset == 0.0 {
+                ref_rss = fit.rss;
+                ref_r2 = fit.r_squared;
+            } else {
+                assert_approx_eq(fit.rss, ref_rss, 1e-11, 1e-9, &format!("deg={deg} offset={offset} RSS"));
+                assert_approx_eq(fit.r_squared, ref_r2, 1e-11, 1e-9, &format!("deg={deg} offset={offset} R2"));
+            }
             for p in &fit.parameters {
                 assert!(p.se.is_finite() && p.se > 0.0, "deg={deg} offset={offset} {} SE", p.name);
                 assert!(
@@ -1208,29 +1279,35 @@ fn cb177_raw_polynomial_translation_invariance_and_r_oracles() {
             }
 
             if (offset - 1990.0).abs() < 1e-12 && deg == 2 {
-                // R `confint(lm(y ~ poly(1990 + t, 2, raw = TRUE)))`
-                let r_exp = [
-                    ("B0", -118_133.908_052_435_3, -141_016.008_719_659_5, -95_251.807_385_211_1),
-                    ("B1", 118.235_610_821_138_2, 95.290_404_806_207_3, 141.180_816_836_069),
-                    ("B2", -0.029_583_333_333_333_3, -0.035_335_459_720_234_6, -0.023_831_206_946_432_1),
-                ];
-                for (name, est, lo, hi) in r_exp {
+                for (name, ek, lk, hk) in [
+                    ("B0", "deg2_1990_B0_est", "deg2_1990_B0_lo", "deg2_1990_B0_hi"),
+                    ("B1", "deg2_1990_B1_est", "deg2_1990_B1_lo", "deg2_1990_B1_hi"),
+                    ("B2", "deg2_1990_B2_est", "deg2_1990_B2_lo", "deg2_1990_B2_hi"),
+                ] {
                     let p = fit.parameters.iter().find(|p| p.name == name).unwrap();
                     let (g_lo, g_hi) = unwrap_finite_ci((p.ci_lower, p.ci_upper), name);
-                    assert_approx_eq(p.estimate, est, 1e-4, 1e-6, &format!("1990 deg2 {name} est"));
-                    assert_approx_eq(g_lo, lo, 1e-4, 1e-6, &format!("1990 deg2 {name} lo"));
-                    assert_approx_eq(g_hi, hi, 1e-4, 1e-6, &format!("1990 deg2 {name} hi"));
+                    poly_actuals.push((ek, ActualValue::from(p.estimate)));
+                    poly_actuals.push((lk, ActualValue::from(g_lo)));
+                    poly_actuals.push((hk, ActualValue::from(g_hi)));
                 }
             }
             if offset == 0.0 && deg == 3 {
                 let b3 = fit.parameters.iter().find(|p| p.name == "B3").unwrap();
                 let (lo, hi) = unwrap_finite_ci((b3.ci_lower, b3.ci_upper), "B3");
-                assert_approx_eq(b3.estimate, -0.000_386_557_886_557_887, 1e-9, 1e-8, "deg3 B3 est");
-                assert_approx_eq(lo, -0.003_016_512_069_949, 1e-9, 1e-8, "deg3 B3 lo");
-                assert_approx_eq(hi, 0.002_243_396_296_833, 1e-9, 1e-8, "deg3 B3 hi");
+                poly_actuals.push(("deg3_0_B3_est", ActualValue::from(b3.estimate)));
+                poly_actuals.push(("deg3_0_B3_lo", ActualValue::from(lo)));
+                poly_actuals.push(("deg3_0_B3_hi", ActualValue::from(hi)));
             }
         }
+        if deg == 2 {
+            poly_actuals.push(("deg2_rss", ActualValue::from(ref_rss)));
+            poly_actuals.push(("deg2_r2", ActualValue::from(ref_r2)));
+        } else {
+            poly_actuals.push(("deg3_rss", ActualValue::from(ref_rss)));
+            poly_actuals.push(("deg3_r2", ActualValue::from(ref_r2)));
+        }
     }
+    oracles.assert_case("raw_poly_translation_oracles", &poly_actuals);
 
     // Higher-order polynomial_4..6 also stay invariant on large offsets.
     for deg in 4..=6 {

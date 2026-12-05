@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/non_nist_fits.py",
+  "versions": {
+    "mpmath": "1.3.0"
+  },
+  "notes": "80/120-digit mpmath stationarity-solve oracles migrated bit-for-bit from crates/fit/tests/core_suite/d1_non_nist_fitting.rs (Rule 6).",
+  "cases": [
+    {
+      "id": "weighted_gaussian_inverse_x2",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/non_nist_fits.py §weighted_gaussian (mpmath 1.3.0)",
+      "inputs": {
+        "x": [1.0, 1.6, 2.3, 3.0, 3.7, 4.4, 5.2, 6.1, 7.0, 8.0, 9.0, 10.25],
+        "y": [2.3, 2.1, 3.4, 4.9, 7.9, 10.2, 9.8, 7.7, 4.1, 2.7, 2.6, 2.2]
+      },
+      "settings": {
+        "model": "gaussian_baseline",
+        "weighting": "InverseX2"
+      },
+      "assertions": [
+        { "name": "param.Baseline.est", "expected": 2.134563135061916, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        { "name": "param.Baseline.se", "expected": 0.10619472348618, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        { "name": "param.Amplitude.est", "expected": 8.476063151547963, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        { "name": "param.Amplitude.se", "expected": 0.326852644588011, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        { "name": "param.Mean.est", "expected": 4.84535983829889, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        { "name": "param.Mean.se", "expected": 0.064877959281731, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        { "name": "param.SD.est", "expected": 1.255423550948961, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        { "name": "param.SD.se", "expected": 0.063387242848533, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        {
+          "name": "fitted",
+          "expected": [
+            2.212353918959983,
+            2.434539484308818,
+            3.219895638747871,
+            5.012081215998543,
+            7.725090407868262,
+            10.093717675000555,
+            10.279095196589164,
+            7.278763309115857,
+            4.078008602971892,
+            2.495208715968952,
+            2.170047476020027,
+            2.135364327285133
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 }
+        },
+        { "name": "df", "expected": 8.0, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0 } },
+        { "name": "rss", "expected": 0.844920171796231, "comparator": { "kind": "approx", "abs_tol": 5e-07, "rel_tol": 0.0 } },
+        { "name": "weighted_ss", "expected": 0.077989530082215, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } }
+      ]
+    },
+    {
+      "id": "fixed_knot_segmental_linear",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/non_nist_fits.py §fixed_knot_segmental (mpmath 1.3.0)",
+      "inputs": {
+        "x": [-1.0, 0.0, 0.75, 1.75, 2.5, 3.25, 4.0, 5.5, 7.0],
+        "y": [0.4, 1.6, 2.0, 3.4, 4.1, 3.7, 3.5, 2.6, 2.0]
+      },
+      "settings": {
+        "model": "segmental_linear",
+        "x0": 2.5
+      },
+      "assertions": [
+        { "name": "param.Intercept1.est", "expected": 1.455887194903729, "comparator": { "kind": "approx", "abs_tol": 2e-08, "rel_tol": 0.0 } },
+        { "name": "param.Intercept1.se", "expected": 0.072988112392408, "comparator": { "kind": "approx", "abs_tol": 2e-08, "rel_tol": 0.0 } },
+        { "name": "param.Slope1.est", "expected": 1.057189893350512, "comparator": { "kind": "approx", "abs_tol": 2e-08, "rel_tol": 0.0 } },
+        { "name": "param.Slope1.se", "expected": 0.043054203492754, "comparator": { "kind": "approx", "abs_tol": 2e-08, "rel_tol": 0.0 } },
+        { "name": "param.Slope2.est", "expected": -0.472168539593921, "comparator": { "kind": "approx", "abs_tol": 2e-08, "rel_tol": 0.0 } },
+        { "name": "param.Slope2.se", "expected": 0.034862867240883, "comparator": { "kind": "approx", "abs_tol": 2e-08, "rel_tol": 0.0 } },
+        {
+          "name": "fitted",
+          "expected": [
+            0.398697301553217,
+            1.455887194903729,
+            2.248779614916613,
+            3.305969508267125,
+            4.098861928280009,
+            3.744735523584568,
+            3.390609118889127,
+            2.682356309498247,
+            1.974103500107365
+          ],
+          "comparator": { "kind": "approx", "abs_tol": 2e-08, "rel_tol": 0.0 }
+        },
+        { "name": "x0", "expected": 2.5, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0 } },
+        { "name": "df", "expected": 6.0, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 0.0 } },
+        { "name": "rss", "expected": 0.112925345358242, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 0.0 } }
+      ]
+    }
+  ]
+}

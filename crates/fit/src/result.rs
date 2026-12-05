@@ -4336,11 +4336,22 @@ mod tests {
             assert_eq!(tab.column_headers.len(), expected_cols);
             let hc = tab.column_headers.iter().position(|h| h == "Hougaard |g1|").unwrap();
 
-            // oracle: analytical (direct fixture pass-through: |hougaard_g1| = |-13.0577| = 13.0577 and |-4.25| = 4.25)
-            assert_num_cell_approx(&tab.rows[0][hc], 13.0577, 1e-12, "normal negative g1 rendered as |g1|");
+            let res_oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+                "crates/fit/tests/oracles/result_synthetic_regression.json",
+                include_str!("../tests/oracles/result_synthetic_regression.json"),
+            )
+            .expect("valid result_synthetic_regression.json");
+            let ResultCell::Number { value: g1_norm, .. } = tab.rows[0][hc] else { panic!("expected numeric g1") };
             assert_eq!(tab.rows[1][hc], ResultCell::Empty, "normal NaN g1 rendered as Empty");
-            assert_num_cell_approx(&tab.rows[2][hc], 4.25, 1e-12, "unstable negative g1 rendered as |g1|");
+            let ResultCell::Number { value: g1_unst, .. } = tab.rows[2][hc] else { panic!("expected numeric unstable g1") };
             assert_eq!(tab.rows[3][hc], ResultCell::Empty, "unstable NaN g1 rendered as Empty");
+            res_oracles.assert_case(
+                "hougaard_abs_g1_passthrough",
+                &[
+                    ("normal_abs_g1", curvebook_testkit::oracle::ActualValue::from(g1_norm)),
+                    ("unstable_abs_g1", curvebook_testkit::oracle::ActualValue::from(g1_unst)),
+                ],
+            );
         }
     }
 
@@ -4388,10 +4399,11 @@ mod tests {
         assert!(!res.fitted_curves[1].converged && res.fitted_curves[1].points.is_empty());
         assert!(res.fitted_curves[2].converged && res.fitted_curves[3].converged);
 
-        // oracle: analytical (noiseless synthetic one_phase_decay parameter recovery: K = 0.35, 0.25, 0.45)
-        assert!((res.lookup_scalar("K", Some(0)).unwrap() - 0.35).abs() < 1e-4);
-        assert!((res.lookup_scalar("K", Some(2)).unwrap() - 0.25).abs() < 1e-4);
-        assert!((res.lookup_scalar("K", Some(3)).unwrap() - 0.45).abs() < 1e-4);
+        let res_oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/fit/tests/oracles/result_synthetic_regression.json",
+            include_str!("../tests/oracles/result_synthetic_regression.json"),
+        )
+        .expect("valid result_synthetic_regression.json");
         assert!(res.lookup_scalar("K", Some(1)).is_none());
         assert!(res.lookup_scalar("HalfLife", Some(0)).is_some() && res.lookup_scalar("HalfLife", Some(1)).is_none());
         assert!(res.lookup_scalar("AUC (fitted curve)", Some(0)).is_some() && res.lookup_scalar("AUC (fitted curve)", Some(1)).is_none());
@@ -4399,8 +4411,16 @@ mod tests {
 
         let param_tab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
         let clean_k_row = param_tab.row_labels.iter().position(|l| l == "K [CleanA]").unwrap();
-        // oracle: analytical (noiseless synthetic one_phase_decay parameter recovery: CleanA K = 0.35)
-        assert!(matches!(param_tab.rows[clean_k_row][0], ResultCell::Number { value, .. } if (value - 0.35).abs() < 1e-4));
+        let ResultCell::Number { value: clean_k_val, .. } = param_tab.rows[clean_k_row][0] else { panic!("expected numeric CleanA K") };
+        res_oracles.assert_case(
+            "partial_decay_synthetic_k_recovery",
+            &[
+                ("clean_a_k", curvebook_testkit::oracle::ActualValue::from(res.lookup_scalar("K", Some(0)).unwrap())),
+                ("clean_b_k", curvebook_testkit::oracle::ActualValue::from(res.lookup_scalar("K", Some(2)).unwrap())),
+                ("clean_c_k", curvebook_testkit::oracle::ActualValue::from(res.lookup_scalar("K", Some(3)).unwrap())),
+                ("clean_a_tab_k", curvebook_testkit::oracle::ActualValue::from(clean_k_val)),
+            ],
+        );
         assert!(matches!(param_tab.rows[clean_k_row][2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
         let bad_k_row = param_tab.row_labels.iter().position(|l| l == "K [TooFew]").unwrap();
         assert_eq!(param_tab.rows[bad_k_row][0], ResultCell::Text("Failed (insufficient data)".to_owned()));

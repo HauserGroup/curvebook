@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy R 4.5.2 fixed-point linear, Fieller standard addition, ANCOVA compare-lines, and Dahlberg repeatability SD oracles migrated bit-for-bit from crates/fit/tests/core_suite/d1_r18_5_linear_deming.rs (Rule 6; pending R28.8 reconciliation).",
+  "cases": [
+    {
+      "id": "fixed_point_linear_2_5",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_5_linear_deming.R §1 (R 4.5.2 lm(I(y - 5) ~ 0 + I(x - 2)))",
+      "inputs": {
+        "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        "y": [2.4, 4.9, 6.8, 9.3, 11.2, 13.7]
+      },
+      "settings": { "fixed_point": [2.0, 5.0] },
+      "assertions": [
+        { "name": "slope", "expected": 2.141935483870968, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "intercept", "expected": 0.716129032258064, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "se_slope", "expected": 0.051147091549622, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "se_intercept", "expected": 0.102294183099244, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "ci_slope_lo", "expected": 2.010457699387882, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "ci_slope_hi", "expected": 2.273413268354054, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "ci_intercept_lo", "expected": 0.453173463291891, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "ci_intercept_hi", "expected": 0.979084601224237, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "rss", "expected": 0.405483870967742, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "sy_x", "expected": 0.284774953592391, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "r_squared", "expected": 0.997157092680588, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "f_stat", "expected": 1753.7629276054072, "comparator": { "kind": "approx", "abs_tol": 1e-09, "rel_tol": 1e-09 } },
+        { "name": "p_value", "expected": 1.464627090721154e-07, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-08 } },
+        { "name": "x_intercept", "expected": -0.33433734939759, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "x_int_ci_lo", "expected": -0.486995872393801, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "x_int_ci_hi", "expected": -0.199336156606488, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "band45_x", "expected": 4.5, "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-14 } },
+        { "name": "band45_y", "expected": 10.35483870967742, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "band45_ci_lo", "expected": 10.026144248469704, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "band45_ci_hi", "expected": 10.683533170885136, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "band45_pi_lo", "expected": 9.552393265414299, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "band45_pi_hi", "expected": 11.157284153940541, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+      ]
+    },
+    {
+      "id": "standard_addition_fieller",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_5_linear_deming.R §2 (R 4.5.2 lm + Fieller 1940)",
+      "inputs": {
+        "x": [0.0, 5.0, 10.0, 15.0, 20.0, 25.0],
+        "y": [0.182, 0.348, 0.505, 0.678, 0.835, 1.008]
+      },
+      "settings": { "standard_addition": true, "extend_line_to_x_intercept": true },
+      "assertions": [
+        { "name": "slope", "expected": 0.032937142857143, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "intercept", "expected": 0.180952380952381, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "sy_x", "expected": 0.004447042891202, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
+        { "name": "x_intercept", "expected": -5.493869997686791, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "x_int_ci_lo", "expected": -5.856711322459036, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "x_int_ci_hi", "expected": -5.142591525927385, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "unknown_conc", "expected": 5.493869997686791, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "conc_ci_lo", "expected": 5.142591525927385, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "conc_ci_hi", "expected": 5.856711322459036, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+      ]
+    },
+    {
+      "id": "dahlberg_duplicate_pair_repeatability_sd",
+      "kind": "regression",
+      "source": "Derivation note (Dahlberg 1940; Bland & Altman 1996 BMJ 313:744): sqrt(sum((x_i - y_i)^2) / (2 * n)) = sqrt(1.24 / 12) (Rule 1 mirror tagged regression)",
+      "inputs": {
+        "x": [10.1, 20.3, 30.0, 40.2, 50.8, 60.4],
+        "y": [10.4, 19.9, 30.5, 40.2, 50.1, 60.9]
+      },
+      "settings": {},
+      "expected": 0.321455025366431,
+      "comparator": { "kind": "approx", "abs_tol": 1e-14, "rel_tol": 1e-14 }
+    },
+    {
+      "id": "ancova_compare_lines_diff_slopes",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/d1_extended_fit_oracles.R §ancova_diff_slopes (R 4.5.2 anova(lm(y ~ x + g), lm(y ~ x * g)))",
+      "inputs": {
+        "x1": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        "y1": [3.1, 4.9, 7.2, 9.0, 11.3, 12.9],
+        "x2": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+        "y2": [5.2, 8.1, 10.8, 14.1, 17.0, 19.8, 23.2],
+        "x3": [2.0, 3.0, 4.0, 5.0, 6.0],
+        "y3": [4.5, 5.9, 7.4, 8.8, 10.4]
+      },
+      "settings": { "force_through_origin": false },
+      "assertions": [
+        { "name": "f_slopes", "expected": 403.724135945412, "comparator": { "kind": "approx", "abs_tol": 1e-09, "rel_tol": 1e-10 } },
+        { "name": "p_slopes", "expected": 9.861845946873e-12, "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-08 } }
+      ]
+    },
+    {
+      "id": "ancova_compare_lines_parallel",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/d1_extended_fit_oracles.R §ancova_parallel (R 4.5.2 anova(lm(y ~ x), lm(y ~ x + g)))",
+      "inputs": {
+        "x1": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        "y1": [2.2, 4.0, 6.1, 7.9, 10.2, 11.9],
+        "x2": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+        "y2": [5.1, 7.2, 9.0, 11.3, 13.0, 15.1, 17.2],
+        "x3": [2.0, 3.0, 4.0, 5.0, 6.0],
+        "y3": [8.8, 10.9, 12.7, 14.9, 16.8]
+      },
+      "settings": { "force_through_origin": false },
+      "assertions": [
+        { "name": "f_slopes", "expected": 0.467400999409, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "p_slopes", "expected": 0.6375713095968, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "f_intercepts", "expected": 2339.131065396016, "comparator": { "kind": "approx", "abs_tol": 1e-08, "rel_tol": 1e-10 } },
+        { "name": "p_intercepts", "expected": 2.104846305576e-18, "comparator": { "kind": "approx", "abs_tol": 1e-22, "rel_tol": 1e-07 } },
+        { "name": "pooled_slope", "expected": 1.991891891892, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } }
+      ]
+    },
+    {
+      "id": "ancova_compare_lines_origin",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/d1_extended_fit_oracles.R §ancova_origin (R 4.5.2 anova(lm(y ~ 0 + x), lm(y ~ 0 + x:g)))",
+      "inputs": {
+        "x1": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        "y1": [2.1, 3.9, 6.2, 8.0, 10.1, 11.8],
+        "x2": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+        "y2": [2.8, 5.7, 8.4, 11.3, 14.1, 16.8, 19.7],
+        "x3": [2.0, 3.0, 4.0, 5.0, 6.0],
+        "y3": [3.0, 4.6, 6.1, 7.4, 9.1]
+      },
+      "settings": { "force_through_origin": true },
+      "assertions": [
+        { "name": "f_slopes", "expected": 4670.54740251494, "comparator": { "kind": "approx", "abs_tol": 1e-08, "rel_tol": 1e-10 } },
+        { "name": "p_slopes", "expected": 1.090121334062e-21, "comparator": { "kind": "approx", "abs_tol": 1e-25, "rel_tol": 1e-07 } },
+        { "name": "pooled_slope", "expected": 2.216199376947, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } }
+      ]
+    }
+  ]
+}

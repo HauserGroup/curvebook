@@ -13,24 +13,29 @@ use super::common;
 
 use curvebook_fit::{DataPoint, FitStatus, ParametricModel, SolverConfig};
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::{ActualValue, CaseFile};
 
 use common::{assert_dsl_compile_err, cfg_fast, dsl_compile, fit_default, fit_with, series_from_pts, series_xy};
+
+fn load_dsl_r452() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/dsl_builtins_r452.json", include_str!("../oracles/dsl_builtins_r452.json"))
+        .expect("valid dsl_builtins_r452.json")
+}
+
+fn load_dsl_mpmath() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/dsl_special_mpmath.json", include_str!("../oracles/dsl_special_mpmath.json"))
+        .expect("valid dsl_special_mpmath.json")
+}
 
 fn eval_dsl(expr: &str, x: &[f64]) -> Option<f64> {
     dsl_compile(expr).eval(x, &[], 0)
 }
 
-fn assert_eval_oracles(cases: &[(&str, f64, f64)]) {
-    for &(expr, expected, tol) in cases {
-        let actual = eval_dsl(expr, &[0.0]).unwrap_or_else(|| panic!("expected Some for `{expr}`"));
-        assert_approx_eq(actual, expected, tol, tol, expr);
-    }
-}
-
-fn assert_rel_oracles(cases: &[(&str, f64, f64)]) {
-    for &(expr, expected, rel_tol) in cases {
-        let actual = eval_dsl(expr, &[0.0]).unwrap_or_else(|| panic!("expected Some for `{expr}`"));
-        assert_approx_eq(actual, expected, 0.0, rel_tol, expr);
+fn assert_case_exprs(oracles: &CaseFile, case_id: &str) {
+    let case = oracles.case(case_id).unwrap();
+    for assertion in &case.assertions {
+        let actual = eval_dsl(&assertion.name, &[0.0]).unwrap_or_else(|| panic!("expected Some for `{}`", assertion.name));
+        oracles.assert_assertion(case_id, &assertion.name, actual);
     }
 }
 
@@ -42,50 +47,13 @@ fn assert_eval_none(exprs: &[&str]) {
 
 #[test]
 fn d1_r18_4_incomplete_beta_and_gamma_oracles() {
-    assert_eval_oracles(&[
-        ("Y = ibeta(2.5, 3.5, 0.4)", 4.869_041_915_261_175_8e-1, 1e-13),
-        ("Y = ibeta(0.5, 0.5, 0.25)", 3.333_333_333_333_332_6e-1, 1e-13),
-        ("Y = ibeta(12.0, 8.0, 0.72)", 8.662_193_673_584_953_6e-1, 1e-13),
-        ("Y = igamma(2.5, 1.8)", 3.916_867_079_185_313_9e-1, 1e-13),
-        ("Y = igammac(2.5, 1.8)", 6.083_132_920_814_685_6e-1, 1e-13),
-        ("Y = igamma(10.0, 15.0)", 9.301_463_393_005_902_1e-1, 1e-13),
-        ("Y = igammac(10.0, 15.0)", 6.985_366_069_940_977_8e-2, 1e-13),
-    ]);
+    assert_case_exprs(&load_dsl_r452(), "incomplete_beta_and_gamma");
     assert_eval_none(&["Y = ibeta(0, 1, 0.5)", "Y = ibeta(1, 1, -0.1)", "Y = igamma(0, 1)", "Y = igammac(2, -1)"]);
 }
 
 #[test]
 fn d1_r18_4_normal_student_t_f_chi2_binomial_oracles() {
-    assert_eval_oracles(&[
-        ("Y = zdist(-1.96)", 2.499_789_514_822_042_8e-2, 1e-13),
-        ("Y = zdist(2.5)", 9.937_903_346_742_238_4e-1, 1e-13),
-        ("Y = normcdf(2.5)", 9.937_903_346_742_238_4e-1, 1e-13),
-        ("Y = zinv(0.975)", 1.959_963_984_540_053_4, 1e-12),
-        ("Y = norminv(0.975)", 1.959_963_984_540_053_4, 1e-12),
-        ("Y = zinv(1e-6)", -4.753_424_308_822_898_7, 1e-11),
-        ("Y = zpdf(1.5)", 1.295_175_956_658_917_4e-1, 1e-14),
-        ("Y = normdist(115, 100, 15)", 8.413_447_460_685_429_3e-1, 1e-13),
-        ("Y = norminv(0.9, 100, 15)", 1.192_232_734_831_690_1e2, 1e-11),
-        ("Y = normpdf(115, 100, 15)", 1.613_138_163_460_955_6e-2, 1e-14),
-        ("Y = tdist(2.22813885, 10)", 2.500_000_008_418_819_3e-2, 1e-12),
-        ("Y = tdist(-1.5, 7.5)", 9.127_597_147_067_679_8e-1, 1e-12),
-        ("Y = tinv(0.05, 10)", 2.228_138_851_986_273_5, 1e-10),
-        ("Y = tinv(0.01, 25)", 2.787_435_813_676_970_6, 1e-10),
-        ("Y = tpdf(1.25, 8)", 1.732_632_662_836_461_9e-1, 1e-13),
-        ("Y = fdist(3.5, 4, 20)", 2.538_523_086_644_129_5e-2, 1e-12),
-        ("Y = finv(0.05, 4, 20)", 2.866_081_402_015_658_9, 1e-10),
-        ("Y = finv(0.01, 2, 15)", 6.358_873_480_667_181_6, 1e-10),
-        ("Y = fpdf(2.4, 5, 12)", 1.012_535_888_625_717_4e-1, 1e-13),
-        ("Y = chidist(9.487729, 4)", 5.000_000_075_944_004_8e-2, 1e-12),
-        ("Y = chisqc(9.487729, 4)", 9.499_999_992_405_600_0e-1, 1e-12),
-        ("Y = chiinv(0.05, 4)", 9.487_729_036_781_154, 1e-10),
-        ("Y = chiinv(0.01, 12)", 2.621_696_730_553_585_7e1, 1e-10),
-        ("Y = binomial(3, 10, 0.25)", 4.744_071_960_449_222_1e-1, 1e-13),
-        ("Y = binomial(2.3, 10, 0.25)", 4.744_071_960_449_222_1e-1, 1e-13),
-        ("Y = binomial(15, 25, 0.4)", 3.439_151_809_067_862_0e-2, 1e-13),
-        ("Y = binomial(0, 10, 0.3)", 1.0, 1e-15),
-        ("Y = binomial(11, 10, 0.3)", 0.0, 1e-15),
-    ]);
+    assert_case_exprs(&load_dsl_r452(), "normal_t_f_chi2_binomial");
     assert_eval_none(&[
         "Y = normdist(115, 100, 0)",
         "Y = norminv(0.5, 100, -1)",
@@ -104,40 +72,7 @@ fn d1_r18_4_normal_student_t_f_chi2_binomial_oracles() {
 
 #[test]
 fn d1_r18_4_helpers_bessel_and_aliases_oracles() {
-    assert_eval_oracles(&[
-        ("Y = fact(0)", 1.0, 1e-15),
-        ("Y = fact(12)", 4.790_016_000_000_000e8, 1e-12),
-        ("Y = fact(100)", 9.332_621_544_394_224_9e157, 1e-12),
-        ("Y = logit(0.2)", -1.386_294_361_119_890_6, 1e-14),
-        ("Y = logit(0.999)", 6.906_754_778_648_553, 1e-12),
-        ("Y = probit(0.5)", 5.0, 1e-14),
-        ("Y = probit(0.975)", 6.959_963_984_540_053, 1e-12),
-        ("Y = probit(0.1)", 3.718_448_434_455_399_2, 1e-12),
-        ("Y = perc(37.5)", 0.375, 1e-15),
-        ("Y = deg(PI / 2)", 90.0, 1e-13),
-        ("Y = rad(180)", std::f64::consts::PI, 1e-14),
-        ("Y = sqr(-3.5)", 12.25, 1e-15),
-        ("Y = int(-3.9)", -3.0, 1e-15),
-        ("Y = int(3.9)", 3.0, 1e-15),
-        ("Y = sgn(-4.2)", -1.0, 1e-15),
-        ("Y = mod(17.5, 5)", 2.5, 1e-15),
-        ("Y = besseli(0, 2.5)", 3.289_839_144_050_122_7, 1e-12),
-        ("Y = besseli(1, 2.5)", 2.516_716_245_288_698_4, 1e-12),
-        ("Y = besseli(3, 2.5)", 4.743_704_087_780_355_5e-1, 1e-12),
-        ("Y = besseli(-3, 2.5)", 4.743_704_087_780_355_5e-1, 1e-12),
-        ("Y = besseli(3, -2.5)", -4.743_704_087_780_355_5e-1, 1e-12),
-        ("Y = besseli(4, -2.5)", 1.379_771_667_518_788_5e-1, 1e-12),
-        ("Y = besseli(5, 30.0)", 5.121_514_654_769_350e11, 1e-11),
-        ("Y = besseli(10, 40.0)", 4.228_469_210_516_758_5e15, 1e-11),
-        ("Y = besseli(0, 0)", 1.0, 1e-15),
-        ("Y = besseli(3, 0)", 0.0, 1e-15),
-        // K_0/K_1 use A&S 9.8.5–9.8.8 (~1e-7 accuracy), inherited by upward recurrence for K_n.
-        ("Y = besselk(0, 1.5)", 2.138_055_626_475_257_3e-1, 1e-6),
-        ("Y = besselk(1, 1.5)", 2.773_878_004_568_438_0e-1, 1e-6),
-        ("Y = besselk(3, 1.5)", 1.833_803_702_474_579_2, 1e-6),
-        ("Y = besselk(-3, 1.5)", 1.833_803_702_474_579_2, 1e-6),
-        ("Y = besselk(5, 4.0)", 1.543_425_487_259_971_2e-1, 1e-6),
-    ]);
+    assert_case_exprs(&load_dsl_r452(), "helpers_bessel_and_aliases");
     assert_approx_eq(eval_dsl("Y = X mod 5", &[17.5]).unwrap(), 2.5, 1e-15, 1e-15, "infix mod");
     assert_eval_none(&[
         "Y = fact(-1)",
@@ -303,47 +238,10 @@ fn d1_r18_4_initial_values_empirical_slopes_oracles() {
 
 #[test]
 fn aud_03_17_18_19_44_45_47_special_fn_oracles_is_defined_and_variadics() {
-    // Independent 120-dps mpmath references (`crates/fit/tests/reference/dsl_special_oracles.py`;
-    // DLMF §§5.5.3, 10.25.2, 10.32.9, 13.2.2, 13.2.42, 15.2.1; A&S §§6.1.17, 9.8.5-8):
-    assert_rel_oracles(&[
-        // AUD-03-17: hyp1f1 / hyp2f1 growth peak before decay
-        ("Y = hyp1f1(1e-16, 600, 1000)", 1.042_822_244_121_725_4e24, 1e-11),
-        ("Y = hyp1f1(1e-15, 200, 350)", 1.536_490_432_597_118_0e1, 1e-11),
-        ("Y = hyp2f1(1e-16, 500, 180, 0.6)", 9.132_113_406_555_672_4e8, 1e-11),
-        ("Y = hyp2f1(1e-15, 300, 120, 0.7)", 4.362_635_361_613_934_7e9, 1e-11),
-        ("Y = hyp1f1(0.5, 1e8, 8.5e7)", 2.581_988_586_557_395_1, 1e-12),
-        ("Y = hyp2f1(1, 1, 10, 0.5)", 1.055_220_678_650_444_1, 1e-12),
-        // AUD-03-18: bessel_kn exponential scaling & large x
-        ("Y = besselk(1000, 750)", 6.349_801_573_783_100e-68, 1e-6),
-        ("Y = besselk(1150, 750)", 1.375_317_858_038_887e8, 1e-6),
-        ("Y = besselk(1500, 800)", 1.871_598_682_931_527e163, 1e-6),
-        ("Y = besselk(100, 730)", 3.974_942_982_630_591e-316, 1e-5),
-        // AUD-03-19: confluent_u Laplace left & right tail expansion
-        ("Y = confluent_u(50, 1.02, 0.01)", 8.686_752_514_972_594e-64, 1e-10),
-        ("Y = confluent_u(50, 1.02, 0.001)", 3.748_827_276_028_872e-63, 1e-10),
-        ("Y = confluent_u(50, 1.02, 0.0001)", 7.847_919_236_215_557e-63, 1e-10),
-        ("Y = confluent_u(100, 1.02, 0.0001)", 4.320_475_514_115_335e-156, 1e-10),
-        ("Y = confluent_u(50, 0.98, 0.0001)", 6.037_002_932_619_734e-63, 1e-10),
-        ("Y = confluent_u(0.5, 0.99, 1e-30)", 2.875_476_324_695_537_6e1, 1e-10),
-        ("Y = confluent_u(2.0, 0.99, 1e-40)", 5.896_541_621_458_294_1e1, 1e-10),
-        ("Y = confluent_u(1.0, 0.99, 1e-60)", 7.473_363_822_496_281_4e1, 1e-10),
-        // AUD-03-45(c): besseli0 / besseli1 at x = 705
-        ("Y = besseli0(705)", 2.262_050_552_655_472_5e304, 1e-11),
-        ("Y = besseli1(705)", 2.260_445_691_777_057_0e304, 1e-11),
-    ]);
+    let mpmath = load_dsl_mpmath();
+    assert_case_exprs(&mpmath, "special_fn_rel_oracles");
     assert_eq!(eval_dsl("Y = besseli0(705)", &[0.0]).unwrap().to_bits(), eval_dsl("Y = besseli(0, 705)", &[0.0]).unwrap().to_bits());
-
-    // AUD-03-17 underflow/roots, AUD-03-45(d) lngamma reflection, AUD-03-47 variadic min/max:
-    assert_eval_oracles(&[
-        ("Y = hyp1f1(1e-322, 10, 1)", 1.0, 1e-15),
-        ("Y = hyp2f1(1e-322, 1, 10, 0.5)", 1.0, 1e-15),
-        ("Y = lngamma(-0.5)", 1.265_512_123_484_645_4, 1e-12),
-        ("Y = lngamma(-3.5)", -1.309_006_684_993_042_0, 1e-12),
-        ("Y = min(3, 1, 2)", 1.0, 1e-15),
-        ("Y = max(3, 1, 5, 2)", 5.0, 1e-15),
-        ("Y = min(-2, -10, 4, -5)", -10.0, 1e-15),
-    ]);
-    assert_approx_eq(eval_dsl("Y = lngamma(-100.25)", &[0.0]).unwrap(), -3.634_009_232_278_215_4e2, 1e-12, 1e-11, "lngamma(-100.25)");
+    assert_case_exprs(&mpmath, "special_fn_eval_oracles");
     assert_eq!(eval_dsl("Y = hyp1f1(-1, 2, 2)", &[0.0]), Some(0.0));
     assert_eq!(eval_dsl("Y = hyp2f1(-1, 2, 1, 0.5)", &[0.0]), Some(0.0));
     assert_eval_none(&[
@@ -400,8 +298,7 @@ fn d1_r18_4_end_to_end_custom_fit_with_new_builtins_and_init_rules() {
         assert_approx_eq(val, truth, 1e-6, 1e-6, name);
     }
 
-    // Noisy-residual custom-equation oracle verified against R `stats::nls`
-    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §5; non-zero RSS, SE, and df = 21).
+    let r452 = load_dsl_r452();
     let noisy_pts: Vec<DataPoint> = (0..25)
         .map(|i| {
             let x = 0.5 * f64::from(i);
@@ -412,21 +309,20 @@ fn d1_r18_4_end_to_end_custom_fit_with_new_builtins_and_init_rules() {
     let res_n = fit_default(&model, &[series_from_pts(0, "NoisyCumNormal", noisy_pts)]);
     assert_eq!(res_n.status, FitStatus::Converged);
     assert_eq!(res_n.df, 21);
-    assert_approx_eq(res_n.rss, 6.322_671_090_271, 0.0, 1e-5, "NoisyCumNormal RSS");
-    for (name, est, se) in [
-        ("Bottom", 10.076_583_961_789, 0.260_764_361_255),
-        ("Top", 89.949_166_405_169, 0.189_796_655_332),
-        ("Mu", 5.000_851_639_715, 0.015_060_431_103),
-        ("Sigma", 1.495_254_278_017, 0.020_287_946_662),
-    ] {
+    let mut actuals: Vec<(String, ActualValue)> = vec![("rss".to_owned(), ActualValue::from(res_n.rss))];
+    for name in ["Bottom", "Top", "Mu", "Sigma"] {
         let p = res_n.parameters.iter().find(|p| p.name == name).unwrap();
-        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("NoisyCumNormal {name} est"));
-        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("NoisyCumNormal {name} SE"));
+        actuals.push((format!("param.{name}.est"), ActualValue::from(p.estimate)));
+        actuals.push((format!("param.{name}.se"), ActualValue::from(p.se)));
     }
+    let refs: Vec<(&str, ActualValue)> = actuals.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    r452.assert_case("noisy_cumulative_normal_fit", &refs);
 }
 
 #[test]
 fn t2a2_special_fn_precision_cancellation_and_domain_oracles() {
+    let mpmath = load_dsl_mpmath();
+    let r452 = load_dsl_r452();
     // T2A2-1: hyp1f1/hyp2f1 series must reject >1e4 cancellation noise (e.g. 7.3e-5 error cases),
     // instead of admitting 4-6 digit corrupted outputs under the old 1e12 limit.
     assert_eval_none(&[
@@ -436,35 +332,12 @@ fn t2a2_special_fn_precision_cancellation_and_domain_oracles() {
         "Y = hyp2f1(-20.5, 20, 3, 0.5)",
         "Y = hyp2f1(-20.5, 10, 3, 0.5)",
     ]);
-    // Well-conditioned negative-a inputs stay accurate (<= 1e-12 relative) within the 1e4 bound.
-    assert_rel_oracles(&[
-        // oracle: 80-digit Python Decimal series (DLMF §13.2.2 / §15.2.1)
-        ("Y = hyp1f1(-3.5, 3, 5)", 0.239_231_747_541_547_25, 1e-12),
-        ("Y = hyp1f1(-8.5, 3, 25)", 181.091_908_879_493_73, 1e-12),
-        ("Y = hyp2f1(-3.5, 4, 3, 0.5)", -0.014_731_391_274_719_74, 1e-12),
-        ("Y = hyp2f1(-5.5, 4, 3, 0.5)", -0.018_414_239_093_399_676, 1e-12),
-    ]);
+    assert_case_exprs(&mpmath, "hyp_negative_a_oracles");
 
     // T2A2-2: 2F1(a, b; c; z) covers full documented z < 1 via 1/z (DLMF §15.8.2), Pfaff, and 1 - z (DLMF §15.8.4/§15.8.10).
-    assert_rel_oracles(&[
-        // oracle: 100-digit Python AGM/series & analytical DLMF §15.4.17/15.4.6 identities
-        ("Y = hyp2f1(1, 1, 2, -2000)", 3.800_701_167_291_866_6e-3, 1e-12),
-        ("Y = hyp2f1(1, 1, 2, -10000)", 9.210_440_366_976_516_3e-4, 1e-12),
-        ("Y = hyp2f1(1, 1, 2, -1e6)", 1.381_551_155_796_377_4e-5, 1e-12),
-        ("Y = hyp2f1(0.5, 1, 1.5, -100000)", 4.957_294_166_231_184_3e-3, 1e-12),
-        ("Y = hyp2f1(0.5, 1, 1.5, -1e8)", 1.570_696_326_795_230_0e-4, 1e-12),
-        ("Y = hyp2f1(0.5, 0.5, 1, -2000)", 7.382_717_676_607_522_5e-2, 1e-12),
-        ("Y = hyp2f1(0.5, 0.5, 1, -10000)", 3.814_205_358_821_811_5e-2, 1e-12),
-        ("Y = hyp2f1(1, 1, 2, 0.9999)", 9.211_261_498_125_995_9, 1e-12),
-        // Condition number of -ln(1-z) at z=0.999999 is ~7.2e4 -> f64 rounding of 1-0.999999 shifts value by ~2.1e-12;
-        // binary dyadic 1 - 2^-20 isolates algorithmic accuracy with 0 input rounding error.
-        ("Y = hyp2f1(1, 1, 2, 0.999999)", 1.381_552_437_348_864_8e1, 1e-11),
-        ("Y = hyp2f1(0.5, 0.5, 1, 0.9999)", 3.814_364_242_073_590_8, 1e-12),
-        ("Y = hyp2f1(0.5, 1, 1.5, 0.9999)", 5.298_557_300_099_017_4, 1e-12),
-    ]);
+    assert_case_exprs(&mpmath, "hyp2f1_full_domain_oracles");
     // Exact binary dyadic z = 1 - 2^-20 avoids decimal input conditioning loss in (1 - z).
     let z_dyadic = 1.0 - 1.0 / 1_048_576.0_f64;
-    // oracle: analytical 2F1(1, 1; 2; z) = -ln(1 - z) / z
     let exp_dyadic = -(1.0 - z_dyadic).ln() / z_dyadic;
     let got_dyadic = eval_dsl("Y = hyp2f1(1, 1, 2, X)", &[z_dyadic]).unwrap();
     assert_approx_eq(got_dyadic, exp_dyadic, 0.0, 1e-13, "hyp2f1(1,1,2,1-2^-20)");
@@ -472,18 +345,7 @@ fn t2a2_special_fn_precision_cancellation_and_domain_oracles() {
     assert_eval_none(&["Y = hyp2f1(1, 1, 2, 1.0)", "Y = hyp2f1(0.5, 0.5, 1, 1.0001)"]);
 
     // T2A2-3: besselk at n > 20 and x >= 700 matches full IEEE precision (no 2e-8 A&S 9.8.5 cliff).
-    assert_rel_oracles(&[
-        // oracle: R besselK(x, nu)
-        ("Y = besselk(21, 1.5)", 4.972_818_165_746_491_7e20, 1e-13),
-        ("Y = besselk(21, 30)", 2.313_367_100_441_277_1e-11, 1e-13),
-        ("Y = besselk(60, 30)", 4.671_309_623_599_468_2e7, 1e-13),
-        ("Y = besselk(25, 10)", 3.755_663_662_546_820_7e5, 1e-13),
-        ("Y = besselk(50, 700)", 2.779_335_877_012_058_7e-305, 1e-12),
-        ("Y = besselk0(700)", 4.669_776_431_685_376_5e-306, 1e-13),
-        ("Y = besselk1(700)", 4.673_110_796_707_965_8e-306, 1e-13),
-        ("Y = besselk(0, 705)", 3.135_297_023_712_879_0e-308, 1e-11),
-        ("Y = besselk(1, 705)", 3.137_519_851_223_378_6e-308, 1e-11),
-    ]);
+    assert_case_exprs(&r452, "besselk_high_order_and_large_x");
 
     // T2A2-4 [HIGH]: confluent_u at integer b with a >= 20 must reject cancelled integer-b series
     // (dropping 1e-15 floor & including ln z terms) and fall through to Laplace quadrature.
@@ -491,19 +353,5 @@ fn t2a2_special_fn_precision_cancellation_and_domain_oracles() {
     assert!(u_40_2_3 > 0.0, "U(40,2,3) previously flipped sign to -1.70e-52, got {u_40_2_3:e}");
     let u_40_0_3 = eval_dsl("Y = confluent_u(40, 0, 3)", &[0.0]).expect("U(40,0,3)");
     assert!(u_40_0_3 > 0.0, "U(40,0,3) previously flipped sign to -5.41e-54, got {u_40_0_3:e}");
-    assert_rel_oracles(&[
-        // oracle: R integrate() of DLMF §13.4.4 Laplace integral
-        ("Y = confluent_u(40, 1, 3)", 3.822_125_271_487_690_4e-56, 1e-11),
-        ("Y = confluent_u(40, 2, 3)", 1.623_214_417_316_205_3e-55, 1e-11),
-        ("Y = confluent_u(40, 0, 3)", 9.307_514_176_255_678_9e-57, 1e-11),
-        ("Y = confluent_u(30, 1, 4)", 1.438_970_828_395_679_0e-40, 1e-11),
-        ("Y = confluent_u(30, 1, 3)", 1.800_218_636_808_555_2e-39, 1e-11),
-        ("Y = confluent_u(50, 5, 2)", 6.999_563_576_097_654_9e-69, 1e-11),
-        ("Y = confluent_u(25, 1, 3)", 1.411_644_259_339_507_4e-31, 1e-11),
-        ("Y = confluent_u(30, 2, 2)", 1.781_144_254_449_316_6e-37, 1e-11),
-        ("Y = confluent_u(40, 1, 1)", 1.937_858_896_037_129_6e-52, 1e-11),
-        ("Y = confluent_u(20, 1, 2)", 5.563_688_729_557_624_7e-23, 1e-11),
-        ("Y = confluent_u(20, 3, 1.5)", 5.018_262_224_662_499_9e-21, 1e-11),
-        ("Y = confluent_u(25, -1, 2)", 1.541_982_651_941_563_3e-31, 1e-11),
-    ]);
+    assert_case_exprs(&r452, "confluent_u_laplace_quadrature");
 }

@@ -1,0 +1,2526 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy R 4.5.2 stats::nls / stats::lm verification oracles for all 34 extended built-in equations migrated bit-for-bit from crates/fit/tests/core_suite/d1_r18_3_extended_equations.rs (Rule 6; produced via crates/fit/tests/reference/r18_3_extended_equations.R under R 4.5.2, pending R28.8 reconciliation).",
+  "cases": [
+    {
+      "id": "agonist_vs_response_normalized",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7agonist_vs_response_normalized (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "agonist_vs_response_normalized"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 2.687733043062753,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.EC50.est",
+          "expected": 2.499406558767244,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.EC50.se",
+          "expected": 0.02664777923259584,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "agonist_vs_response_normalized_var",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7agonist_vs_response_normalized_var (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "agonist_vs_response_normalized_var"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 2.656913224363825,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.EC50.est",
+          "expected": 2.49629900876788,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.EC50.se",
+          "expected": 0.0217267209489199,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.HillSlope.est",
+          "expected": 1.59317558036139,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.HillSlope.se",
+          "expected": 0.01959452357085131,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "inhibitor_vs_response_normalized",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7inhibitor_vs_response_normalized (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "inhibitor_vs_response_normalized"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 2.687821480217989,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.IC50.est",
+          "expected": 3.200201430578598,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.IC50.se",
+          "expected": 0.03412008372703434,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "inhibitor_vs_response_normalized_var",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7inhibitor_vs_response_normalized_var (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "inhibitor_vs_response_normalized_var"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 2.66403488221467,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.IC50.est",
+          "expected": 3.200990891751175,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.IC50.se",
+          "expected": 0.0297362582329611,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.HillSlope.est",
+          "expected": -1.405506013960904,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.HillSlope.se",
+          "expected": 0.01617448382318552,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "agonist_vs_response_5pl",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7agonist_vs_response_5pl (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "agonist_vs_response_5pl"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.5760455706317876,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Bottom.est",
+          "expected": 4.988530687510472,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Bottom.se",
+          "expected": 0.08050035619633227,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Top.est",
+          "expected": 94.98440678821918,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Top.se",
+          "expected": 0.0940870695807739,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.EC50.est",
+          "expected": 1.501069798007869,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.EC50.se",
+          "expected": 0.007344100651080574,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.HillSlope.est",
+          "expected": 1.307030982965748,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.HillSlope.se",
+          "expected": 0.01841954018801089,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.S.est",
+          "expected": 1.760033200788555,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.S.se",
+          "expected": 0.1057744945156111,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "biphasic_dose_response_conc",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7biphasic_dose_response_conc (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "biphasic_dose_response_conc"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 1.119341645690582,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Bottom.est",
+          "expected": 9.987709379427113,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Bottom.se",
+          "expected": 0.1191275733717345,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Top.est",
+          "expected": 100.0512060111853,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Top.se",
+          "expected": 0.1471734501536028,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Frac.est",
+          "expected": 0.3997641283003502,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Frac.se",
+          "expected": 0.003086644019243629,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EC50_1.est",
+          "expected": 0.04993229168927931,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.EC50_1.se",
+          "expected": 0.001025315155300658,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EC50_2.est",
+          "expected": 50.11125924990964,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.EC50_2.se",
+          "expected": 0.7418082744639449,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "bell_shaped_dose_response_conc",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7bell_shaped_dose_response_conc (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "bell_shaped_dose_response_conc"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 1.12193050526548,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Plateau1.est",
+          "expected": 9.994866331562198,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Plateau1.se",
+          "expected": 0.1066649391729973,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Plateau2.est",
+          "expected": 15.03865682999982,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Plateau2.se",
+          "expected": 0.1274194508365115,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Dip.est",
+          "expected": 89.97374070937168,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Dip.se",
+          "expected": 0.4066229552803637,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EC50_1.est",
+          "expected": 0.09995311337529553,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.EC50_1.se",
+          "expected": 0.001124332210329994,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EC50_2.est",
+          "expected": 19.99128649100951,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.EC50_2.se",
+          "expected": 0.2822559739650533,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "ec50_shift_gaddum_schild_conc",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7ec50_shift_gaddum_schild_conc (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "ec50_shift_gaddum_schild_conc"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 2.050378685049887,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.EC50.est",
+          "expected": 9.995193242356752e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EC50.se",
+          "expected": 6.968528657848965e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.pA2.est",
+          "expected": 7.499837941579449,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.pA2.se",
+          "expected": 0.005721919206944623,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.SchildSlope.est",
+          "expected": 1.150167152156678,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.SchildSlope.se",
+          "expected": 0.004493679352400328,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "allosteric_ec50_shift_conc",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7allosteric_ec50_shift_conc (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "allosteric_ec50_shift_conc"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 2.05017326121273,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.EC50.est",
+          "expected": 9.998569874422053e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EC50.se",
+          "expected": 7.626438361113712e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Kb.est",
+          "expected": 1.994097903837269e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Kb.se",
+          "expected": 8.354668897651919e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.alpha.est",
+          "expected": 0.1003079874636961,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.alpha.se",
+          "expected": 0.005814833128540418,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "agonist_vs_response_ecf",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7agonist_vs_response_ecf (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "agonist_vs_response_ecf"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.9089563850842785,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.ECF.est",
+          "expected": 3.988876092453611,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.ECF.se",
+          "expected": 0.04676302238424108,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.HillSlope.est",
+          "expected": 1.401773407489595,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.HillSlope.se",
+          "expected": 0.01264599667081122,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "absolute_ic50_4pl_conc",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7absolute_ic50_4pl_conc (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "absolute_ic50_4pl_conc"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.9082744230454814,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.IC50.est",
+          "expected": 4.99634179870113,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.IC50.se",
+          "expected": 0.04049792661980433,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.HillSlope.est",
+          "expected": 1.303665520752858,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.HillSlope.se",
+          "expected": 0.01391285778600612,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "operational_model_depletion_log",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7operational_model_depletion_log (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "operational_model_depletion_log"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 1.267339719477657,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Basal.est",
+          "expected": 2.992150091571427,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Basal.se",
+          "expected": 0.09326783428658374,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.EffectMax.est",
+          "expected": 105.1626723034167,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EffectMax.se",
+          "expected": 0.4694773917306487,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.LogKA.est",
+          "expected": -5.000635301018728,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.LogKA.se",
+          "expected": 0.01055785069101162,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.LogTau.ds0.est",
+          "expected": 0.697039734981723,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.LogTau.ds0.se",
+          "expected": 0.01025101645174665,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.LogTau.ds1.est",
+          "expected": -0.09865462419477283,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.LogTau.ds1.se",
+          "expected": 0.004436835396729064,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.n.est",
+          "expected": 1.147947381588692,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.n.se",
+          "expected": 0.01213801703548078,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "operational_model_depletion_conc",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7operational_model_depletion_conc (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "operational_model_depletion_conc"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 1.267339719477645,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.KA.est",
+          "expected": 9.98538238085928e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.KA.se",
+          "expected": 2.427481574406685e-07,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Tau.ds0.est",
+          "expected": 4.977826294098003,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Tau.ds0.se",
+          "expected": 0.1174958051352043,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Tau.ds1.est",
+          "expected": 0.7967927562386462,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Tau.ds1.se",
+          "expected": 0.008140187085372374,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "ec50_shift_gaddum_schild_unity_log",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7ec50_shift_gaddum_schild_unity_log (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "ec50_shift_gaddum_schild_unity_log"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 2.05061617800657,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.LogEC50.est",
+          "expected": -7.000188832014302,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.LogEC50.se",
+          "expected": 0.002977259252250148,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.pKB.est",
+          "expected": 7.800042360182306,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.pKB.se",
+          "expected": 0.003544037920283844,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "ec50_shift_gaddum_schild_unity_conc",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7ec50_shift_gaddum_schild_unity_conc (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "ec50_shift_gaddum_schild_unity_conc"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 2.05061617821811,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.EC50.est",
+          "expected": 9.995652922435616e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EC50.se",
+          "expected": 6.85241264160603e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.pKB.est",
+          "expected": 7.800042476587072,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.pKB.se",
+          "expected": 0.003544037846160965,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "ec50_shift_ratio_log",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7ec50_shift_ratio_log (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "ec50_shift_ratio_log"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 1.362751006946411,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.LogEC50Control.est",
+          "expected": -7.000314708472887,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.LogEC50Control.se",
+          "expected": 0.003171331364884057,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.EC50Ratio.est",
+          "expected": 6.497343711255527,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.EC50Ratio.se",
+          "expected": 0.0586526467602996,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "ec50_shift_ratio_conc",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7ec50_shift_ratio_conc (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "ec50_shift_ratio_conc"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 1.36275100694684,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.EC50Control.est",
+          "expected": 9.99275620005256e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EC50Control.se",
+          "expected": 7.296970732635028e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.EC50Ratio.est",
+          "expected": 6.497343810119635,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EC50Ratio.se",
+          "expected": 0.05865265318704808,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_site_total_ligand_depletion",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7one_site_total_ligand_depletion (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "one_site_total_ligand_depletion"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 476.3056576451885,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Bmax.est",
+          "expected": 3211.291175153305,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Bmax.se",
+          "expected": 44.93607500533236,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Kd.est",
+          "expected": 0.002512683670459944,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Kd.se",
+          "expected": 5.657682415236535e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.NS.est",
+          "expected": 0.03929236029160844,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.NS.se",
+          "expected": 0.002528227310564613,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "two_sites_fit_logic50",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7two_sites_fit_logic50 (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "two_sites_fit_logic50"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.9288730790959201,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.FractionHi.est",
+          "expected": 0.3498610233057352,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.FractionHi.se",
+          "expected": 0.00178359951858473,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.LogIC50_Hi.est",
+          "expected": -8.4994760295239,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.LogIC50_Hi.se",
+          "expected": 0.01119829399682676,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.LogIC50_Lo.est",
+          "expected": -5.498993823825103,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.LogIC50_Lo.se",
+          "expected": 0.006026882910725775,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "allosteric_modulator_competition",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7allosteric_modulator_competition (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "allosteric_modulator_competition"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.9158952160303985,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Y0.est",
+          "expected": 99.9861357271995,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Y0.se",
+          "expected": 0.117568745144132,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.LogKB.est",
+          "expected": -6.199358924456318,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.LogKB.se",
+          "expected": 0.004448824299209523,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.LogAlpha.est",
+          "expected": -0.8004216653193957,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.LogAlpha.se",
+          "expected": 0.002444538825229352,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "two_phase_association",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7two_phase_association (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "two_phase_association"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.7614920004915199,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Y0.est",
+          "expected": 10.02287877784621,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Y0.se",
+          "expected": 0.1948263571215341,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Plateau.est",
+          "expected": 100.0572456710839,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Plateau.se",
+          "expected": 0.117416374221694,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.PercentFast.est",
+          "expected": 40.37330919477147,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.PercentFast.se",
+          "expected": 0.6932055804437267,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.KFast.est",
+          "expected": 2.44943715594272,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.KFast.se",
+          "expected": 0.07057712934262081,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.KSlow.est",
+          "expected": 0.3472303854807484,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.KSlow.se",
+          "expected": 0.005131917619622419,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "two_lines_intersection",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7two_lines_intersection (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "two_lines_intersection"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.4433462517654105,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.XCross.est",
+          "expected": 4.201132859030777,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.XCross.se",
+          "expected": 0.02549080138026538,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.YCross.est",
+          "expected": 11.5005097865284,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.YCross.se",
+          "expected": 0.03636744459505849,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Slope.ds0.est",
+          "expected": 1.803861651773806,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Slope.ds0.se",
+          "expected": 0.01496369785440708,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Slope.ds1.est",
+          "expected": -0.903861652007828,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Slope.ds1.se",
+          "expected": 0.01496369767179871,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "gaussian_area",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7gaussian_area (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "gaussian_area"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.09360374786982736,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.Area.est",
+          "expected": 24.99981112881258,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Area.se",
+          "expected": 0.1312583196158744,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Mean.est",
+          "expected": 3.19999640805626,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Mean.se",
+          "expected": 0.01091252576248866,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.SD.est",
+          "expected": 1.799974400344441,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.SD.se",
+          "expected": 0.01091256588710575,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "lognormal_area",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7lognormal_area (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "lognormal_area"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.1151714046806732,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.A.est",
+          "expected": 40.01337925799165,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.A.se",
+          "expected": 0.1451978561659727,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.GeoMean.est",
+          "expected": 4.498089687421308,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.GeoMean.se",
+          "expected": 0.01365921724955707,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.GeoSD.est",
+          "expected": 1.849050901275846,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.GeoSD.se",
+          "expected": 0.004788872904460787,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "standard_sine_wave",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7standard_sine_wave (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "standard_sine_wave"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.1792758602761775,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.Amplitude.est",
+          "expected": 4.499399406868956,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Amplitude.se",
+          "expected": 0.02517865157990953,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Wavelength.est",
+          "expected": 5.202063112354752,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Wavelength.se",
+          "expected": 0.007187584208528123,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.PhaseShift.est",
+          "expected": 0.6013964098791527,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.PhaseShift.se",
+          "expected": 0.01156175063488139,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "log_exponential_growth",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7log_exponential_growth (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "log_exponential_growth"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.0477521810656566,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.LnY0.est",
+          "expected": 1.398569480328489,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.LnY0.se",
+          "expected": 0.029794308212502,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.k.est",
+          "expected": 0.3199966017334808,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.k.se",
+          "expected": 0.005070770442596213,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "boltzmann_sigmoid",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7boltzmann_sigmoid (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "boltzmann_sigmoid"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.7804109135751978,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.Bottom.est",
+          "expected": 1.990204764220386,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Bottom.se",
+          "expected": 0.08054063323569023,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Top.est",
+          "expected": 48.02010993847506,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Top.se",
+          "expected": 0.0746217757852097,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.V50.est",
+          "expected": -22.49432066860993,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.V50.se",
+          "expected": 0.08619693768392962,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Slope.est",
+          "expected": 8.412280357822368,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Slope.se",
+          "expected": 0.07698389384453332,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "power_series_two_term",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7power_series_two_term (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "power_series_two_term"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.05987795085953559,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.A.est",
+          "expected": 2.417389906999267,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.A.se",
+          "expected": 0.06060556214041116,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.B.est",
+          "expected": 0.7146916314630117,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.B.se",
+          "expected": 0.04994507426237418,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.C.est",
+          "expected": 0.330057175892596,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.C.se",
+          "expected": 0.06093004348269092,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.D.est",
+          "expected": 2.224440087679484,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.D.se",
+          "expected": 0.07414762724647737,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "operational_model_agonist_conc",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7operational_model_agonist_conc (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "operational_model_agonist_conc"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.4672766868464475,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Basal.ds0.est",
+          "expected": 4.995393298331234,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Basal.ds0.se",
+          "expected": 0.04343702806849033,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.EC50.ds0.est",
+          "expected": 0.1999758056310245,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.EC50.ds0.se",
+          "expected": 0.0005884938633503321,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.KA.ds1.est",
+          "expected": 1.997017913101838,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.KA.ds1.se",
+          "expected": 0.01743934422531783,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Tau.ds1.est",
+          "expected": 1.49892336904922,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.Tau.ds1.se",
+          "expected": 0.004726113319508132,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "param.n.ds1.est",
+          "expected": 1.199914262488136,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "param.n.ds1.se",
+          "expected": 0.003672266017206406,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "linear_quadratic_percent_surviving",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7linear_quadratic_percent_surviving (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "linear_quadratic_percent_surviving"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 1.318694239299135,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.Alpha.est",
+          "expected": 0.250273797480111,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Alpha.se",
+          "expected": 0.002573528469035298,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Beta.est",
+          "expected": 0.03990196152215829,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Beta.se",
+          "expected": 0.0008204432584106746,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "linear_quadratic_number_surviving",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7linear_quadratic_number_surviving (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "linear_quadratic_number_surviving"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 11.86047520569029,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.Y0.est",
+          "expected": 249.9239396562824,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Y0.se",
+          "expected": 0.7940674310019946,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Alpha.est",
+          "expected": 0.2500235703254511,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Alpha.se",
+          "expected": 0.004510060700761018,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Beta.est",
+          "expected": 0.03993933352590014,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Beta.se",
+          "expected": 0.001179420777133129,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "linear_quadratic_fraction_dead",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7linear_quadratic_fraction_dead (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "linear_quadratic_fraction_dead"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 0.0001318699372390538,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.Alpha.est",
+          "expected": 0.2497271295931443,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Alpha.se",
+          "expected": 0.002575208078293857,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Beta.est",
+          "expected": 0.04009771866598412,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Beta.se",
+          "expected": 0.0008217898708169711,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "linear_quadratic_percent_dead",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7linear_quadratic_percent_dead (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "linear_quadratic_percent_dead"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 1.318699372390552,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.Alpha.est",
+          "expected": 0.2497271296116387,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Alpha.se",
+          "expected": 0.002575208001757539,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Beta.est",
+          "expected": 0.04009771866567887,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Beta.se",
+          "expected": 0.0008217898550183944,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "linear_quadratic_number_dead",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/r18_3_extended_equations.R \u00a7linear_quadratic_number_dead (R 4.5.2 stats::nls)",
+      "inputs": {},
+      "settings": {
+        "model": "linear_quadratic_number_dead"
+      },
+      "assertions": [
+        {
+          "name": "rss",
+          "expected": 11.74977965431122,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "param.Y0.est",
+          "expected": 250.2619880141772,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Y0.se",
+          "expected": 0.6989268480314191,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Alpha.est",
+          "expected": 0.2502105307724532,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Alpha.se",
+          "expected": 0.003474698195216891,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "param.Beta.est",
+          "expected": 0.03962427541535845,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "param.Beta.se",
+          "expected": 0.001652151768431412,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    }
+  ]
+}

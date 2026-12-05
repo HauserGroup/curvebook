@@ -24,18 +24,28 @@ use curvebook_fit::{
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::{ActualValue, CaseFile};
 
 use common::{assert_ci_cell, tab_row, xy_pts, xy_sheet_single};
 
-fn assert_oracles(items: &[(f64, f64, f64, f64, &str)]) {
-    for &(actual, expected, abs_tol, rel_tol, lbl) in items {
-        assert_approx_eq(actual, expected, abs_tol, rel_tol, lbl);
-    }
+fn load_linear_r452() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/linear_and_deming_r452.json", include_str!("../oracles/linear_and_deming_r452.json"))
+        .expect("valid linear_and_deming_r452.json")
+}
+
+fn load_deming_odr() -> CaseFile {
+    CaseFile::from_json_str("crates/fit/tests/oracles/deming_scipy_odr.json", include_str!("../oracles/deming_scipy_odr.json"))
+        .expect("valid deming_scipy_odr.json")
 }
 
 #[test]
 fn d1_r18_5_fixed_point_linear_regression_matches_r_4_5_2() {
-    let pts = xy_pts(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2.4, 4.9, 6.8, 9.3, 11.2, 13.7]);
+    let oracles = load_linear_r452();
+    let case_id = "fixed_point_linear_2_5";
+    let case = oracles.case(case_id).unwrap();
+    let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+    let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
+    let pts = xy_pts(&xs, &ys);
     let opts = SimpleLinearOptions {
         fixed_point: Some((2.0, 5.0)),
         confidence_level: ConfidenceLevel::DEFAULT_95,
@@ -49,32 +59,34 @@ fn d1_r18_5_fixed_point_linear_regression_matches_r_4_5_2() {
 
     let (x_lo, x_hi) = res.x_intercept_ci.finite_bounds().expect("bounded Fieller CI");
     let pt45 = &res.bands[7];
-    // Reference: R 4.5.2 `lm(I(y - 5) ~ 0 + I(x - 2))`
-    assert_oracles(&[
-        (res.slope, 2.141_935_483_870_968, 1e-12, 1e-12, "fp slope"),
-        (res.intercept, 0.716_129_032_258_064, 1e-12, 1e-12, "fp intercept"),
-        (res.se_slope, 0.051_147_091_549_622, 1e-12, 1e-12, "fp se_slope"),
-        (res.se_intercept, 0.102_294_183_099_244, 1e-12, 1e-12, "fp se_intercept"),
-        (res.ci_slope.0, 2.010_457_699_387_882, 1e-10, 1e-10, "fp ci_slope.0"),
-        (res.ci_slope.1, 2.273_413_268_354_054, 1e-10, 1e-10, "fp ci_slope.1"),
-        (res.ci_intercept.0, 0.453_173_463_291_891, 1e-10, 1e-10, "fp ci_intercept.0"),
-        (res.ci_intercept.1, 0.979_084_601_224_237, 1e-10, 1e-10, "fp ci_intercept.1"),
-        (res.rss, 0.405_483_870_967_742, 1e-12, 1e-12, "fp rss"),
-        (res.sy_x, 0.284_774_953_592_391, 1e-12, 1e-12, "fp sy_x"),
-        (res.r_squared, 0.997_157_092_680_588, 1e-12, 1e-12, "fp r_squared"),
-        (res.f_stat, 1_753.762_927_605_407_2, 1e-9, 1e-9, "fp f_stat"),
-        (res.p_value, 1.464_627_090_721_154e-7, 1e-11, 1e-8, "fp p_value"),
-        (res.intercept + res.slope * 2.0, 5.0, 1e-14, 1e-14, "passes through fixed point"),
-        (res.x_intercept.expect("x_intercept"), -0.334_337_349_397_590, 1e-12, 1e-12, "fp x_intercept"),
-        (x_lo, -0.486_995_872_393_801, 1e-10, 1e-10, "fp x_int_ci lo"),
-        (x_hi, -0.199_336_156_606_488, 1e-10, 1e-10, "fp x_int_ci hi"),
-        (pt45.x, 4.5, 1e-14, 1e-14, "band x=4.5"),
-        (pt45.y, 10.354_838_709_677_42, 1e-12, 1e-12, "band y(4.5)"),
-        (pt45.ci_lower.unwrap(), 10.026_144_248_469_704, 1e-10, 1e-10, "band ci_lo(4.5)"),
-        (pt45.ci_upper.unwrap(), 10.683_533_170_885_136, 1e-10, 1e-10, "band ci_hi(4.5)"),
-        (pt45.pred_lower.unwrap(), 9.552_393_265_414_299, 1e-10, 1e-10, "band pi_lo(4.5)"),
-        (pt45.pred_upper.unwrap(), 11.157_284_153_940_541, 1e-10, 1e-10, "band pi_hi(4.5)"),
-    ]);
+    assert_approx_eq(res.intercept + res.slope * 2.0, 5.0, 1e-14, 1e-14, "passes through fixed point");
+    oracles.assert_case(
+        case_id,
+        &[
+            ("slope", ActualValue::from(res.slope)),
+            ("intercept", ActualValue::from(res.intercept)),
+            ("se_slope", ActualValue::from(res.se_slope)),
+            ("se_intercept", ActualValue::from(res.se_intercept)),
+            ("ci_slope_lo", ActualValue::from(res.ci_slope.0)),
+            ("ci_slope_hi", ActualValue::from(res.ci_slope.1)),
+            ("ci_intercept_lo", ActualValue::from(res.ci_intercept.0)),
+            ("ci_intercept_hi", ActualValue::from(res.ci_intercept.1)),
+            ("rss", ActualValue::from(res.rss)),
+            ("sy_x", ActualValue::from(res.sy_x)),
+            ("r_squared", ActualValue::from(res.r_squared)),
+            ("f_stat", ActualValue::from(res.f_stat)),
+            ("p_value", ActualValue::from(res.p_value)),
+            ("x_intercept", ActualValue::from(res.x_intercept.expect("x_intercept"))),
+            ("x_int_ci_lo", ActualValue::from(x_lo)),
+            ("x_int_ci_hi", ActualValue::from(x_hi)),
+            ("band45_x", ActualValue::from(pt45.x)),
+            ("band45_y", ActualValue::from(pt45.y)),
+            ("band45_ci_lo", ActualValue::from(pt45.ci_lower.unwrap())),
+            ("band45_ci_hi", ActualValue::from(pt45.ci_upper.unwrap())),
+            ("band45_pi_lo", ActualValue::from(pt45.pred_lower.unwrap())),
+            ("band45_pi_hi", ActualValue::from(pt45.pred_upper.unwrap())),
+        ],
+    );
 
     let bad = simple_linear_regression(&pts, &SimpleLinearOptions { fixed_point: Some((f64::NAN, 1.0)), ..SimpleLinearOptions::default() });
     assert!(matches!(bad, Err(FitError::InvalidParameter { name: "fixed_point", .. })));
@@ -82,7 +94,11 @@ fn d1_r18_5_fixed_point_linear_regression_matches_r_4_5_2() {
 
 #[test]
 fn d1_r18_5_standard_addition_fieller_ci_and_line_extension_matches_r_4_5_2() {
-    let (xs, ys) = ([0.0, 5.0, 10.0, 15.0, 20.0, 25.0], [0.182, 0.348, 0.505, 0.678, 0.835, 1.008]);
+    let oracles = load_linear_r452();
+    let case_id = "standard_addition_fieller";
+    let case = oracles.case(case_id).unwrap();
+    let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+    let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
     let res = simple_linear_regression(
         &xy_pts(&xs, &ys),
         &SimpleLinearOptions {
@@ -102,22 +118,25 @@ fn d1_r18_5_standard_addition_fieller_ci_and_line_extension_matches_r_4_5_2() {
     let (c_lo, c_hi) = res.standard_addition_ci.expect("std add ci").finite_bounds().expect("bounded conc CI");
     let (first, last) = (res.bands.first().unwrap(), res.bands.last().unwrap());
 
-    assert_oracles(&[
-        (res.slope, 0.032_937_142_857_143, 1e-12, 1e-12, "sa slope"),
-        (res.intercept, 0.180_952_380_952_381, 1e-12, 1e-12, "sa intercept"),
-        (res.sy_x, 0.004_447_042_891_202, 1e-12, 1e-12, "sa sy_x"),
-        (x_int, -5.493_869_997_686_791, 1e-11, 1e-11, "sa x_intercept"),
-        (xi_lo, -5.856_711_322_459_036, 1e-10, 1e-10, "sa x_int_ci lo"),
-        (xi_hi, -5.142_591_525_927_385, 1e-10, 1e-10, "sa x_int_ci hi"),
-        (conc, 5.493_869_997_686_791, 1e-11, 1e-11, "sa unknown_conc"),
-        (c_lo, 5.142_591_525_927_385, 1e-10, 1e-10, "sa conc_ci lo"),
-        (c_hi, 5.856_711_322_459_036, 1e-10, 1e-10, "sa conc_ci hi"),
-        (c_lo, -xi_hi, 1e-14, 1e-14, "negated order-swapped lower"),
-        (c_hi, -xi_lo, 1e-14, 1e-14, "negated order-swapped upper"),
-        (first.x, x_int, 1e-12, 1e-12, "extended line starts at x_intercept"),
-        (first.y, 0.0, 1e-12, 1e-12, "extended line y=0 at x_intercept"),
-        (last.x, 25.0, 1e-12, 1e-12, "extended line ends at data max"),
-    ]);
+    oracles.assert_case(
+        case_id,
+        &[
+            ("slope", ActualValue::from(res.slope)),
+            ("intercept", ActualValue::from(res.intercept)),
+            ("sy_x", ActualValue::from(res.sy_x)),
+            ("x_intercept", ActualValue::from(x_int)),
+            ("x_int_ci_lo", ActualValue::from(xi_lo)),
+            ("x_int_ci_hi", ActualValue::from(xi_hi)),
+            ("unknown_conc", ActualValue::from(conc)),
+            ("conc_ci_lo", ActualValue::from(c_lo)),
+            ("conc_ci_hi", ActualValue::from(c_hi)),
+        ],
+    );
+    assert_approx_eq(c_lo, -xi_hi, 1e-14, 1e-14, "negated order-swapped lower");
+    assert_approx_eq(c_hi, -xi_lo, 1e-14, 1e-14, "negated order-swapped upper");
+    assert_approx_eq(first.x, x_int, 1e-12, 1e-12, "extended line starts at x_intercept");
+    assert_approx_eq(first.y, 0.0, 1e-12, 1e-12, "extended line y=0 at x_intercept");
+    assert_approx_eq(last.x, 25.0, 1e-12, 1e-12, "extended line ends at data max");
 
     // End-to-end `execute_linear_analysis` emits summary rows, scalars, and extended overlay
     let sheet = xy_sheet_single("xy-sa", "Data", "Sample", &xs, &ys);
@@ -140,71 +159,43 @@ fn d1_r18_5_standard_addition_fieller_ci_and_line_extension_matches_r_4_5_2() {
 
 #[test]
 fn d1_r18_5_deming_unequal_error_specs_match_r_4_5_2() {
-    let (xs, ys) = ([10.2, 19.8, 30.5, 39.7, 51.0, 59.4, 70.6, 80.1], [11.5, 22.1, 31.8, 43.2, 54.0, 62.7, 74.9, 85.2]);
+    let oracles = load_deming_odr();
+    let c0 = oracles.case("deming_lambda_1").unwrap();
+    let xs = c0.input_f64_vec(&oracles.file, "x").unwrap();
+    let ys = c0.input_f64_vec(&oracles.file, "y").unwrap();
     let (pts, sheet) = (xy_pts(&xs, &ys), xy_sheet_single("xy-dem", "Data", "Sample", &xs, &ys));
 
-    let cases = [
-        (
-            DemingErrorSpec::EqualError,
-            1.0,
-            1.050_110_069_271_148,
-            0.749_403_996_541_766,
-            0.007_654_453_376_893,
-            0.473_828_542_388_169,
-            (1.031_380_296_589_193, 1.068_839_841_953_104),
-            (-0.410_012_679_238_591, 1.908_820_672_322_122),
-            0.421_073_013_842_648,
-            -0.713_643_282_234_124,
-        ),
-        (
-            DemingErrorSpec::StandardDeviations { sd_x: 1.5, sd_y: 0.75 },
-            4.0,
-            1.050_257_056_719_994,
-            0.742_765_675_883_248,
-            0.007_656_657_129_841,
-            0.475_357_109_059_475,
-            (1.031_521_891_648_832, 1.068_992_221_791_157),
-            (-0.420_391_267_800_392, 1.905_922_619_566_889),
-            0.262_485_129_636_526,
-            -0.707_222_742_404_553,
-        ),
-        (
-            DemingErrorSpec::VarianceRatio { lambda: 0.25 },
-            0.25,
-            1.049_954_226_275_462,
-            0.756_442_255_834_422,
-            0.007_652_798_671_149,
-            0.472_225_566_933_626,
-            (1.031_228_502_512_601, 1.068_679_950_038_324),
-            (-0.399_052_080_309_118, 1.911_936_591_977_962),
-            0.540_589_989_228_589,
-            -0.720_452_603_460_414,
-        ),
+    let specs = [
+        ("deming_lambda_1", DemingErrorSpec::EqualError),
+        ("deming_lambda_4", DemingErrorSpec::StandardDeviations { sd_x: 1.5, sd_y: 0.75 }),
+        ("deming_lambda_0_25", DemingErrorSpec::VarianceRatio { lambda: 0.25 }),
     ];
 
-    for (err_spec, lambda, slope, intercept, se_slope, se_int, ci_slope, ci_int, sy_x, x_int) in cases {
+    for (case_id, err_spec) in specs {
         let lam = err_spec.resolved_lambda().expect("valid lambda");
         let dem = deming_regression(&pts, &DemingOptions { variance_ratio_lambda: lam, confidence_level: ConfidenceLevel::DEFAULT_95 }).unwrap();
         let lin_spec = LinearRegressionSpec { deming_model_ii: true, deming_error: err_spec, ..LinearRegressionSpec::default() };
         let spec = AnalysisSpec::new("res-dem", "xy-dem", AnalysisKind::LinearRegression(lin_spec)).unwrap();
         let rs = execute_linear_analysis(&spec, &lin_spec, &sheet).unwrap();
-        // AUD-13-17: default Deming emits FittedCurveOverlay for every DemingErrorSpec variant.
         assert!(rs.fitted_curves.len() == 1 && rs.fitted_curves[0].points.len() >= 2, "default Deming must emit FittedCurveOverlay");
 
-        assert_oracles(&[
-            (lam, lambda, 1e-14, 1e-14, "resolved lambda"),
-            (dem.slope, slope, 1e-12, 1e-12, "deming slope"),
-            (dem.intercept, intercept, 1e-11, 1e-11, "deming intercept"),
-            (dem.se_slope, se_slope, 1e-11, 1e-11, "deming se_slope"),
-            (dem.se_intercept, se_int, 1e-10, 1e-10, "deming se_intercept"),
-            (dem.ci_slope.0, ci_slope.0, 1e-10, 1e-10, "deming ci_slope.0"),
-            (dem.ci_slope.1, ci_slope.1, 1e-10, 1e-10, "deming ci_slope.1"),
-            (dem.ci_intercept.0, ci_int.0, 1e-10, 1e-10, "deming ci_intercept.0"),
-            (dem.ci_intercept.1, ci_int.1, 1e-10, 1e-10, "deming ci_intercept.1"),
-            (dem.sy_x, sy_x, 1e-12, 1e-12, "deming sy_x"),
-            (dem.x_intercept.unwrap(), x_int, 1e-11, 1e-11, "deming x_intercept"),
-            (rs.scalars.iter().find(|s| s.key == "Slope").unwrap().value, slope, 1e-12, 1e-12, "result sheet deming slope"),
-        ]);
+        oracles.assert_case(
+            case_id,
+            &[
+                ("lambda", ActualValue::from(lam)),
+                ("slope", ActualValue::from(dem.slope)),
+                ("intercept", ActualValue::from(dem.intercept)),
+                ("se_slope", ActualValue::from(dem.se_slope)),
+                ("se_intercept", ActualValue::from(dem.se_intercept)),
+                ("ci_slope_lo", ActualValue::from(dem.ci_slope.0)),
+                ("ci_slope_hi", ActualValue::from(dem.ci_slope.1)),
+                ("ci_intercept_lo", ActualValue::from(dem.ci_intercept.0)),
+                ("ci_intercept_hi", ActualValue::from(dem.ci_intercept.1)),
+                ("sy_x", ActualValue::from(dem.sy_x)),
+                ("x_intercept", ActualValue::from(dem.x_intercept.unwrap())),
+            ],
+        );
+        oracles.assert_assertion(case_id, "slope", rs.scalars.iter().find(|s| s.key == "Slope").unwrap().value);
     }
 
     // AUD-03-20: unsupported Deming option combinations fail cleanly with InvalidParameter.
@@ -284,8 +275,12 @@ fn aud_03_22_and_38_linear_parallel_overflow_and_large_n_deming() {
 
 #[test]
 fn d1_r18_5_duplicate_pair_repeatability_sd_matches_r_4_5_2() {
-    let pairs = [(10.1, 10.4), (20.3, 19.9), (30.0, 30.5), (40.2, 40.2), (50.8, 50.1), (60.4, 60.9)];
-    assert_approx_eq(duplicate_pair_repeatability_sd(&pairs).unwrap(), 0.321_455_025_366_431, 1e-14, 1e-14, "duplicate pair repeatability sd");
+    let oracles = load_linear_r452();
+    let case = oracles.case("dahlberg_duplicate_pair_repeatability_sd").unwrap();
+    let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+    let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
+    let pairs: Vec<(f64, f64)> = xs.into_iter().zip(ys).collect();
+    oracles.assert_single("dahlberg_duplicate_pair_repeatability_sd", duplicate_pair_repeatability_sd(&pairs).unwrap());
     assert_eq!(duplicate_pair_repeatability_sd(&[(5.0, 5.0), (10.0, 10.0)]).unwrap(), 0.0);
     assert!(matches!(duplicate_pair_repeatability_sd(&[]), Err(FitError::EmptyInput)));
     assert!(matches!(duplicate_pair_repeatability_sd(&[(1.0, f64::NAN)]), Err(FitError::InvalidParameter { name: "pairs", .. })));
@@ -296,48 +291,58 @@ fn d1_r18_5_duplicate_pair_repeatability_sd_matches_r_4_5_2() {
 
 #[test]
 fn d1_compare_linear_lines_ancova_matches_r_4_5_2_lm_anova() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) `anova(lm(y ~ x + g), lm(y ~ x * g))`,
-    // `anova(lm(y ~ x), lm(y ~ x + g))`, and `anova(lm(y ~ 0 + x), lm(y ~ 0 + x:g))`
-    // (`crates/fit/tests/reference/d1_extended_fit_oracles.R`, 2026-11-27).
-    let x1 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-    let x2 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
-    let x3 = [2.0, 3.0, 4.0, 5.0, 6.0];
+    let oracles = load_linear_r452();
 
     // 1. 3 groups with significantly different slopes -> elevations test omitted (None).
-    let g1 = xy_pts(&x1, &[3.1, 4.9, 7.2, 9.0, 11.3, 12.9]);
-    let g2 = xy_pts(&x2, &[5.2, 8.1, 10.8, 14.1, 17.0, 19.8, 23.2]);
-    let g3 = xy_pts(&x3, &[4.5, 5.9, 7.4, 8.8, 10.4]);
+    let c1 = oracles.case("ancova_compare_lines_diff_slopes").unwrap();
+    let g1 = xy_pts(&c1.input_f64_vec(&oracles.file, "x1").unwrap(), &c1.input_f64_vec(&oracles.file, "y1").unwrap());
+    let g2 = xy_pts(&c1.input_f64_vec(&oracles.file, "x2").unwrap(), &c1.input_f64_vec(&oracles.file, "y2").unwrap());
+    let g3 = xy_pts(&c1.input_f64_vec(&oracles.file, "x3").unwrap(), &c1.input_f64_vec(&oracles.file, "y3").unwrap());
     let cmp_diff = compare_linear_lines(&[&g1, &g2, &g3], false).unwrap();
     assert!(cmp_diff.slopes_significantly_different);
     assert_eq!(cmp_diff.df_slopes, (2, 12));
-    assert_approx_eq(cmp_diff.f_slopes, 403.724_135_945_412, 1e-9, 1e-10, "ANCOVA diff slopes F");
-    assert_approx_eq(cmp_diff.p_slopes, 9.861_845_946_873e-12, 1e-15, 1e-8, "ANCOVA diff slopes p");
+    oracles.assert_case(
+        "ancova_compare_lines_diff_slopes",
+        &[("f_slopes", ActualValue::from(cmp_diff.f_slopes)), ("p_slopes", ActualValue::from(cmp_diff.p_slopes))],
+    );
     assert!(cmp_diff.f_intercepts.is_none() && cmp_diff.p_intercepts.is_none());
 
     // 2. 3 parallel groups with different elevations -> slopes NS, elevations highly significant.
-    let p1 = xy_pts(&x1, &[2.2, 4.0, 6.1, 7.9, 10.2, 11.9]);
-    let p2 = xy_pts(&x2, &[5.1, 7.2, 9.0, 11.3, 13.0, 15.1, 17.2]);
-    let p3 = xy_pts(&x3, &[8.8, 10.9, 12.7, 14.9, 16.8]);
+    let c2 = oracles.case("ancova_compare_lines_parallel").unwrap();
+    let p1 = xy_pts(&c2.input_f64_vec(&oracles.file, "x1").unwrap(), &c2.input_f64_vec(&oracles.file, "y1").unwrap());
+    let p2 = xy_pts(&c2.input_f64_vec(&oracles.file, "x2").unwrap(), &c2.input_f64_vec(&oracles.file, "y2").unwrap());
+    let p3 = xy_pts(&c2.input_f64_vec(&oracles.file, "x3").unwrap(), &c2.input_f64_vec(&oracles.file, "y3").unwrap());
     let cmp_par = compare_linear_lines(&[&p1, &p2, &p3], false).unwrap();
     assert!(!cmp_par.slopes_significantly_different);
     assert_eq!(cmp_par.df_slopes, (2, 12));
-    assert_approx_eq(cmp_par.f_slopes, 0.467_400_999_409, 1e-10, 1e-10, "ANCOVA parallel slopes F");
-    assert_approx_eq(cmp_par.p_slopes, 6.375_713_095_968e-1, 1e-10, 1e-10, "ANCOVA parallel slopes p");
     assert_eq!(cmp_par.df_intercepts, Some((2, 14)));
-    assert_approx_eq(cmp_par.f_intercepts.unwrap(), 2_339.131_065_396_016, 1e-8, 1e-10, "ANCOVA parallel elev F");
-    assert_approx_eq(cmp_par.p_intercepts.unwrap(), 2.104_846_305_576e-18, 1e-22, 1e-7, "ANCOVA parallel elev p");
     assert_eq!(cmp_par.intercepts_significantly_different, Some(true));
-    assert_approx_eq(cmp_par.pooled_slope, 1.991_891_891_892, 1e-11, 1e-11, "ANCOVA pooled slope");
+    oracles.assert_case(
+        "ancova_compare_lines_parallel",
+        &[
+            ("f_slopes", ActualValue::from(cmp_par.f_slopes)),
+            ("p_slopes", ActualValue::from(cmp_par.p_slopes)),
+            ("f_intercepts", ActualValue::from(cmp_par.f_intercepts.unwrap())),
+            ("p_intercepts", ActualValue::from(cmp_par.p_intercepts.unwrap())),
+            ("pooled_slope", ActualValue::from(cmp_par.pooled_slope)),
+        ],
+    );
 
     // 3. Forced through origin (3 groups): `anova(lm(y ~ 0 + x), lm(y ~ 0 + x:g))`
-    let o1 = xy_pts(&x1, &[2.1, 3.9, 6.2, 8.0, 10.1, 11.8]);
-    let o2 = xy_pts(&x2, &[2.8, 5.7, 8.4, 11.3, 14.1, 16.8, 19.7]);
-    let o3 = xy_pts(&x3, &[3.0, 4.6, 6.1, 7.4, 9.1]);
+    let c3 = oracles.case("ancova_compare_lines_origin").unwrap();
+    let o1 = xy_pts(&c3.input_f64_vec(&oracles.file, "x1").unwrap(), &c3.input_f64_vec(&oracles.file, "y1").unwrap());
+    let o2 = xy_pts(&c3.input_f64_vec(&oracles.file, "x2").unwrap(), &c3.input_f64_vec(&oracles.file, "y2").unwrap());
+    let o3 = xy_pts(&c3.input_f64_vec(&oracles.file, "x3").unwrap(), &c3.input_f64_vec(&oracles.file, "y3").unwrap());
     let cmp_orig = compare_linear_lines(&[&o1, &o2, &o3], true).unwrap();
     assert!(cmp_orig.slopes_significantly_different);
     assert_eq!(cmp_orig.df_slopes, (2, 15));
-    assert_approx_eq(cmp_orig.f_slopes, 4_670.547_402_514_94, 1e-8, 1e-10, "ANCOVA origin slopes F");
-    assert_approx_eq(cmp_orig.p_slopes, 1.090_121_334_062e-21, 1e-25, 1e-7, "ANCOVA origin slopes p");
-    assert_approx_eq(cmp_orig.pooled_slope, 2.216_199_376_947, 1e-11, 1e-11, "ANCOVA origin pooled slope");
+    oracles.assert_case(
+        "ancova_compare_lines_origin",
+        &[
+            ("f_slopes", ActualValue::from(cmp_orig.f_slopes)),
+            ("p_slopes", ActualValue::from(cmp_orig.p_slopes)),
+            ("pooled_slope", ActualValue::from(cmp_orig.pooled_slope)),
+        ],
+    );
     assert!(cmp_orig.f_intercepts.is_none());
 }

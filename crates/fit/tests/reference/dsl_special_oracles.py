@@ -1,3 +1,11 @@
+# /// script
+# requires-python = "==3.13.*"
+# dependencies = [
+#   "mpmath==1.4.1",
+# ]
+# [tool.uv]
+# exclude-newer = "2026-12-04"
+# ///
 """Independent 120-dps mpmath reference generator for DSL special-function and RK45 oracles in `crates/fit`.
 
 Covers:
@@ -6,7 +14,7 @@ Covers:
 - `crates/fit/tests/core_suite/oracles.rs` (Dormand-Prince RK45 rejected-step retry sizes)
 
 Run with:
-    uv run --with mpmath python3 crates/fit/tests/reference/dsl_special_oracles.py
+    uv run --script crates/fit/tests/reference/dsl_special_oracles.py
 """
 
 from fractions import Fraction

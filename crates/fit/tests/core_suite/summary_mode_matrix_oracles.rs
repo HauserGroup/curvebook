@@ -21,6 +21,7 @@ use curvebook_doc::{
 use curvebook_fit::{FitError, HookContext, execute_analysis};
 use curvebook_math::sum::SummaryMoments;
 use curvebook_testkit::assert_close;
+use curvebook_testkit::oracle::{ActualValue, CaseFile};
 
 fn summary_cells_for_mode(mode: SubcolumnMode, mean: f64, sd: f64, n: f64) -> Vec<Cell> {
     match mode {
@@ -302,19 +303,13 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
     }
 
     // 2. Independent R `stats::lm(wys ~ wxs, weights = 1 / wsds^2)` & `stats::confint` WLS oracle
-    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §7; no self-oracle calls to curvebook_math).
+    // (`crates/fit/tests/oracles/summary_mode_wls.json`, generated via `fit_edge_and_core_oracles.R` §7).
+    let wls_oracles = CaseFile::from_json_str("crates/fit/tests/oracles/summary_mode_wls.json", include_str!("../oracles/summary_mode_wls.json"))
+        .expect("valid summary_mode_wls.json");
     let wxs = [1.0, 2.0, 3.0, 4.0, 5.0];
     let wys = [3.1, 5.4, 6.8, 9.6, 10.5];
     let wsds = [0.2, 0.5, 0.25, 1.0, 0.4];
     let wns = [4.0, 6.0, 5.0, 3.0, 8.0];
-    let expected_intercept = 1.273_715_367_073;
-    let expected_slope = 1.862_996_748_993;
-    let df_wls = 3.0;
-    let wrss_exp = 1.551_106_798_001;
-    let wr2_exp = 0.995_488_270_835;
-    let se_int_exp = 0.189_342_400_145;
-    let se_slope_exp = 0.072_411_060_279;
-    let t_wls = 3.182_446_305_283_708;
 
     for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
         let sheet = make_fit_sheet(TableKind::Xy, mode, &wxs, &wys, &wsds, &wns);
@@ -330,22 +325,15 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
             &HookContext::default(),
         )
         .unwrap();
-        assert_close(res.lookup_scalar("Slope", Some(0)).unwrap(), expected_slope, 1e-9, &format!("ObservedSd WLS {mode:?} Slope"));
-        assert_close(res.lookup_scalar("YIntercept", Some(0)).unwrap(), expected_intercept, 1e-9, &format!("ObservedSd WLS {mode:?} YIntercept"));
-        assert_close(res.lookup_scalar("WeightedR2", None).unwrap(), wr2_exp, 1e-9, &format!("ObservedSd WLS {mode:?} WeightedR2"));
         let gof = res.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
         let gof_val = |lbl: &str| -> f64 {
             let idx = gof.row_labels.iter().position(|r| r == lbl).unwrap();
             gof.rows[idx][0].as_f64().unwrap_or_else(|| panic!("expected numeric cell in {lbl}, got {:?}", gof.rows[idx][0]))
         };
-        assert_close(gof_val("Degrees of Freedom"), df_wls, 1e-12, &format!("WLS DF {mode:?}"));
-        assert_close(gof_val("Weighted Sum of Squares"), wrss_exp, 1e-9, &format!("WLS WSS {mode:?}"));
-        assert_close(gof_val("Weighted R squared"), wr2_exp, 1e-9, &format!("WLS WR2 {mode:?}"));
         let ptab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
-        for (pname, est, se) in [("Slope", expected_slope, se_slope_exp), ("YIntercept", expected_intercept, se_int_exp)] {
+        let extract_se_ci = |pname: &str| -> (f64, f64, f64) {
             let idx = ptab.row_labels.iter().position(|r| r == pname).unwrap();
             let curvebook_doc::ResultCell::Number { value: got_se, .. } = ptab.rows[idx][1] else { panic!("missing SE") };
-            assert_close(got_se, se, 1e-8, &format!("WLS SE {pname} {mode:?}"));
             let curvebook_doc::ResultCell::ConfidenceInterval {
                 lower: curvebook_doc::CiBound::Finite(lo),
                 upper: curvebook_doc::CiBound::Finite(hi),
@@ -353,9 +341,27 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
             else {
                 panic!("missing CI");
             };
-            assert_close(lo, est - t_wls * se, 1e-8, &format!("WLS CI lo {pname} {mode:?}"));
-            assert_close(hi, est + t_wls * se, 1e-8, &format!("WLS CI hi {pname} {mode:?}"));
-        }
+            (got_se, lo, hi)
+        };
+        let (se_slope, ci_slope_lo, ci_slope_hi) = extract_se_ci("Slope");
+        let (se_intercept, ci_intercept_lo, ci_intercept_hi) = extract_se_ci("YIntercept");
+        assert_close(res.lookup_scalar("WeightedR2", None).unwrap(), gof_val("Weighted R squared"), 1e-12, &format!("WLS WR2 parity {mode:?}"));
+        wls_oracles.assert_case(
+            "observed_sd_wls_straight_line",
+            &[
+                ("slope", ActualValue::from(res.lookup_scalar("Slope", Some(0)).unwrap())),
+                ("intercept", ActualValue::from(res.lookup_scalar("YIntercept", Some(0)).unwrap())),
+                ("weighted_r2", ActualValue::from(res.lookup_scalar("WeightedR2", None).unwrap())),
+                ("df", ActualValue::from(gof_val("Degrees of Freedom"))),
+                ("weighted_ss", ActualValue::from(gof_val("Weighted Sum of Squares"))),
+                ("se_slope", ActualValue::from(se_slope)),
+                ("se_intercept", ActualValue::from(se_intercept)),
+                ("ci_slope_lo", ActualValue::from(ci_slope_lo)),
+                ("ci_slope_hi", ActualValue::from(ci_slope_hi)),
+                ("ci_intercept_lo", ActualValue::from(ci_intercept_lo)),
+                ("ci_intercept_hi", ActualValue::from(ci_intercept_hi)),
+            ],
+        );
     }
 
     // 3. MeanLowHigh, UpperLowerLimits, MedianIqr explicitly fit central location values (subcolumn 0 only).

@@ -287,8 +287,12 @@ fn audit_121_issue_11_nearly_flat_3pl_open_upper_logec50_and_top() {
 
     let fit_a = fit_with(model.as_ref(), std::slice::from_ref(&ds_a), &cfg);
     assert_eq!(fit_a.df, 33);
-    // oracle: R 4.6.1 stats::nlminb / stats::optim BFGS least-squares RSS for 3PL log-agonist model on DataSetA (0.0047845434)
-    assert_approx_eq(fit_a.rss, 0.004_784_543, 1e-6, 1e-6, "Data set A RSS");
+    let cmp_oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "crates/fit/tests/oracles/comparison_and_ci.json",
+        include_str!("../oracles/comparison_and_ci.json"),
+    )
+    .expect("valid comparison_and_ci.json");
+    cmp_oracles.assert_case("nearly_flat_3pl_dataset_a_rss", &[("rss", curvebook_testkit::oracle::ActualValue::from(fit_a.rss))]);
     assert_eq!((find_param(&fit_a, "LogEC50").ci_upper, find_param(&fit_a, "Top").ci_upper), (CiBound::Open, CiBound::Open));
     assert!(matches!(fit_a.identifiability, FitIdentifiability::Ambiguous { .. }));
 
