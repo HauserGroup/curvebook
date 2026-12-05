@@ -308,6 +308,110 @@ pub(super) fn render_middle_import_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddl
     }
 }
 
+fn render_sample_example_mode_switcher(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
+    let locale = cx.app.locale.as_str();
+    let tokens = cx.tokens;
+    let enabled = cx.enabled;
+    let z_layer = cx.z_layer;
+    let content_w = cx.content_w;
+    let row_h = tokens.metrics.min_hit_target_pt;
+    let seg_w = ((content_w - 6.0) * 0.5).max(52.0);
+    let example_sel = matches!(cx.state.left_mode, WelcomeLeftMode::OpenExample);
+    let sample_sel = matches!(cx.state.left_mode, WelcomeLeftMode::SampleData);
+    if rect_visible_in_clip(ui, Vec2::new(content_w, row_h)) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if render_pill_button(
+                ui,
+                seg_w,
+                tokens,
+                cx.meta,
+                LabelSpec::tab("welcome.mode.open_example", tr(locale, "welcome.mode.open_example"), example_sel, enabled, z_layer)
+                    .command("ui.project.openExample"),
+            ) && enabled
+            {
+                clear_pending_open(cx.state);
+                cx.state.left_mode = WelcomeLeftMode::OpenExample;
+                cx.state.sample_error = None;
+            }
+            if render_pill_button(
+                ui,
+                seg_w,
+                tokens,
+                cx.meta,
+                LabelSpec::tab("welcome.sample.tab_datasets", tr(locale, "welcome.mode.sample_data"), sample_sel, enabled, z_layer),
+            ) && enabled
+            {
+                clear_pending_open(cx.state);
+                cx.state.left_mode = WelcomeLeftMode::SampleData;
+                cx.state.sample_error = None;
+            }
+        });
+    } else {
+        ui.allocate_space(Vec2::new(content_w, row_h));
+    }
+}
+
+pub(super) fn render_middle_open_example(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
+    let locale = cx.app.locale.as_str();
+    let tokens = cx.tokens;
+    let enabled = cx.enabled;
+    let z_layer = cx.z_layer;
+    let content_w = cx.content_w;
+
+    render_clipped_text_label(
+        ui,
+        "welcome.example.heading",
+        tr(locale, "welcome.mode.open_example"),
+        FontId::proportional(tokens.metrics.font_ui_body_pt),
+        tokens.text_strong,
+        z_layer,
+        cx.meta,
+    );
+    ui.add_space(tokens.metrics.space_xs);
+    render_sample_example_mode_switcher(ui, cx);
+    ui.add_space(tokens.metrics.space_xs);
+    render_clipped_text_label(
+        ui,
+        "welcome.example.subtitle",
+        tr(locale, "welcome.example.subtitle"),
+        FontId::proportional(tokens.metrics.font_ui_small_pt),
+        tokens.text_muted,
+        z_layer,
+        cx.meta,
+    );
+    ui.add_space(tokens.metrics.space_xs);
+
+    let examples = curvebook_engine::EXAMPLE_PROJECTS;
+    let sel_idx = cx.state.schema.selected_example_index.min(examples.len().saturating_sub(1));
+    for (idx, ex) in examples.iter().enumerate() {
+        let wid = format!("welcome.example.{}", ex.slug);
+        if render_pill_button(ui, content_w, tokens, cx.meta, LabelSpec::radio(&wid, ex.title, idx == sel_idx, enabled, z_layer)) && enabled {
+            cx.state.schema.selected_example_index = idx;
+            cx.state.schema.archetype = match ex.id {
+                curvebook_engine::ExampleProjectId::DoseResponse4pl => WelcomeArchetypeChoice::Xy,
+                curvebook_engine::ExampleProjectId::KaplanMeierSurvival => WelcomeArchetypeChoice::Survival,
+            };
+        }
+        ui.add_space(tokens.metrics.space_xxs);
+    }
+
+    if let Some(chosen) = examples.get(sel_idx) {
+        ui.add_space(tokens.metrics.space_xs);
+        render_wrapped_status_text(ui, "welcome.example.summary", chosen.summary, tokens.text_muted, false, z_layer, cx.meta);
+        ui.add_space(tokens.metrics.space_xs);
+        render_wrapped_status_text(
+            ui,
+            "welcome.example.hint",
+            tr(locale, "welcome.example.live_edit_hint"),
+            tokens.text_primary,
+            false,
+            z_layer,
+            cx.meta,
+        );
+    }
+}
+
 pub(super) fn render_middle_sample_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
     let locale = cx.app.locale.as_str();
     let tokens = cx.tokens;
@@ -324,6 +428,8 @@ pub(super) fn render_middle_sample_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddl
         z_layer,
         cx.meta,
     );
+    ui.add_space(tokens.metrics.space_xs);
+    render_sample_example_mode_switcher(ui, cx);
     ui.add_space(tokens.metrics.space_xs);
     render_clipped_text_label(
         ui,
@@ -944,6 +1050,13 @@ pub(super) fn render_right_pane(
                     "Data only"
                 }
             }
+            WelcomeLeftMode::OpenExample => {
+                let idx = state.schema.selected_example_index.min(curvebook_engine::EXAMPLE_PROJECTS.len().saturating_sub(1));
+                match curvebook_engine::EXAMPLE_PROJECTS.get(idx).map(|ex| ex.id) {
+                    Some(curvebook_engine::ExampleProjectId::KaplanMeierSurvival) => "Data -> Kaplan-Meier -> Styled Graph",
+                    _ => "Data -> 4PL Fit -> Styled Graph",
+                }
+            }
             WelcomeLeftMode::StarterTemplates => "Data -> Info -> Linked Graph",
             WelcomeLeftMode::NewTableArchetype(_) | WelcomeLeftMode::SampleData => match (state.schema.auto_info, state.schema.auto_graph) {
                 (true, true) => "Data + Info + Graph",
@@ -999,6 +1112,13 @@ pub(super) fn render_right_pane(
 fn active_preview_archetype(app: &UiApp, state: &WelcomeHubEguiState) -> WelcomeArchetypeChoice {
     match state.left_mode {
         WelcomeLeftMode::NewTableArchetype(a) => a,
+        WelcomeLeftMode::OpenExample => {
+            let idx = state.schema.selected_example_index.min(curvebook_engine::EXAMPLE_PROJECTS.len().saturating_sub(1));
+            match curvebook_engine::EXAMPLE_PROJECTS.get(idx).map(|ex| ex.id) {
+                Some(curvebook_engine::ExampleProjectId::KaplanMeierSurvival) => WelcomeArchetypeChoice::Survival,
+                _ => WelcomeArchetypeChoice::Xy,
+            }
+        }
         WelcomeLeftMode::SampleData => {
             let idx = state.schema.selected_sample_index.min(SAMPLE_FIXTURES.len().saturating_sub(1));
             SAMPLE_FIXTURES.get(idx).map_or(state.schema.archetype, |fx| WelcomeArchetypeChoice::from_table_kind(fx.kind))

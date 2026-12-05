@@ -6,7 +6,7 @@ mod export_clipboard;
 pub mod host_routing;
 mod params;
 mod transport;
-mod ui_commands;
+pub(crate) mod ui_commands;
 
 #[cfg(test)]
 mod tests;

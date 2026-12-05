@@ -194,7 +194,7 @@ pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> 
             beginner: spec.beginner,
             menu_path,
             enabled: ui_command_enabled(app, spec.id),
-            read_only: !matches!(spec.id, "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles"),
+            read_only: !matches!(spec.id, "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" | "ui.project.openExample"),
             destructive: false,
             needs_consent: false,
         }
@@ -244,6 +244,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.canvas.applyPreset" => ("menu.graph", "Graph/Canvas Preset"),
         "ui.canvas.preflight" => ("menu.graph", "Graph/Publication Preflight"),
         "ui.brush.point" => ("menu.graph", "Graph/Brush Point"),
+        "ui.project.openExample" => ("menu.file", "File/Open Example"),
         "ui.print.open" => ("menu.file", "File/Print"),
         "ui.export.figure.open" => ("menu.file", "File/Export/Figure"),
         "ui.export.tableCsv.open" => ("menu.file", "File/Export/Data Table (CSV)"),

@@ -793,7 +793,14 @@ impl CurveBookNativeApp {
         prompt_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
     ) {
         use curvebook_ui_egui::egui_shell::app_modals::{UnsavedChangesPromptContext, UnsavedCloseAction};
-        if matches!(prompt_context, Some(UnsavedChangesPromptContext::ImportDataOpenAsNewProject | UnsavedChangesPromptContext::NewProject)) {
+        if matches!(
+            prompt_context,
+            Some(
+                UnsavedChangesPromptContext::ImportDataOpenAsNewProject
+                    | UnsavedChangesPromptContext::NewProject
+                    | UnsavedChangesPromptContext::OpenExample(_)
+            )
+        ) {
             if action == UnsavedCloseAction::Save {
                 match self.handle_native_save(window_id, false) {
                     Ok(()) => {
@@ -801,10 +808,19 @@ impl CurveBookNativeApp {
                         if !still_dirty && let Ok(win) = self.runtime.window_mut(window_id) {
                             let locale = win.app().locale.clone();
                             let mut commit = PendingUiIntents::default();
-                            if prompt_context == Some(UnsavedChangesPromptContext::NewProject) {
-                                commit.push_engine("project.new", serde_json::json!({}));
-                            } else {
-                                commit.push(UiIntent::CommitImportDataPreview);
+                            match prompt_context {
+                                Some(UnsavedChangesPromptContext::NewProject) => {
+                                    commit.push_engine("project.new", serde_json::json!({}));
+                                }
+                                Some(UnsavedChangesPromptContext::OpenExample(example_id)) => {
+                                    commit.push(UiIntent::UiCommand {
+                                        command_id: String::from("ui.project.openExample"),
+                                        params: serde_json::json!({ "example_id": example_id.slug(), "force": true }),
+                                    });
+                                }
+                                _ => {
+                                    commit.push(UiIntent::CommitImportDataPreview);
+                                }
                             }
                             match win.commit_ui_intent_batch(&mut commit) {
                                 Ok(batch) => {

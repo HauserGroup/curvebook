@@ -1439,6 +1439,32 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                         }
                     }
                 }
+            } else if let crate::egui_shell::app_modals::UnsavedChangesPromptContext::OpenExample(example_id) = prompt_ctx {
+                match action {
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Cancel => {}
+                    crate::egui_shell::app_modals::UnsavedCloseAction::DontSave => {
+                        let result = crate::control_io::ui_commands::open_example_project_in_app(app, example_id, true)?;
+                        return Ok(UiIntentOutcome::Ui { command_id: String::from("ui.project.openExample"), result: Some(result) });
+                    }
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
+                        if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
+                            let is_unpacked = app.session.file_path().is_some_and(curvebook_format::is_unpacked_project_dir);
+                            let _ =
+                                app.execute_typed(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
+                                    path: Some(save_path),
+                                    return_bytes: None,
+                                    unpacked: Some(is_unpacked),
+                                }))?;
+                            if !app.session.is_dirty() {
+                                let result = crate::control_io::ui_commands::open_example_project_in_app(app, example_id, true)?;
+                                return Ok(UiIntentOutcome::Ui { command_id: String::from("ui.project.openExample"), result: Some(result) });
+                            }
+                        } else {
+                            app.egui_views.app_modals.pending_unsaved_action = Some(action);
+                            app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
+                        }
+                    }
+                }
             } else {
                 app.egui_views.app_modals.pending_unsaved_action = Some(action);
                 app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);

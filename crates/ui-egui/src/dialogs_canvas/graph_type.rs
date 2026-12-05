@@ -19,8 +19,8 @@ use super::edit_params::default_true_flag;
 // Change Graph Type Gallery Metadata & Dialog State
 // ============================================================================
 
-/// Thumbnail glyph kind rendered in the first-visit `Change Graph Type` chooser.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Thumbnail glyph kind rendered in the first-visit `Change Graph Type` chooser and inline gallery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ThumbnailGlyphKind {
     Scatter,
     ScatterLine,
@@ -28,9 +28,11 @@ pub enum ThumbnailGlyphKind {
     BeforeAfter,
     BoxWhisker,
     Violin,
+    Raincloud,
     AlignedDot,
     GroupedInterleaved,
     StackedBar,
+    GroupedSuperimposed,
     KaplanMeier,
     Donut,
     BubbleScatter,
@@ -43,6 +45,7 @@ pub enum ThumbnailGlyphKind {
     NormalQqPlot,
     LognormalQqPlot,
     Histogram,
+    CumulativeFrequency,
     Dendrogram,
     PcaBiplot,
     EstimationPlot,
@@ -100,7 +103,7 @@ pub const GRAPH_TYPE_OPTIONS: &[GraphTypeOption] = &[
         &engine_presets::COL_RAINCLOUD,
         "Raincloud Plot (Half-Violin + Points)",
         "Half-violin kernel density with aligned individual replicate points",
-        ThumbnailGlyphKind::Violin,
+        ThumbnailGlyphKind::Raincloud,
     ),
     ui_option(
         &engine_presets::COL_ALIGNED_DOT,
@@ -118,7 +121,7 @@ pub const GRAPH_TYPE_OPTIONS: &[GraphTypeOption] = &[
         &engine_presets::HIST_CUMULATIVE,
         "Cumulative Frequency Curve",
         "Empirical cumulative distribution curve across uniform bins",
-        ThumbnailGlyphKind::ScatterLine,
+        ThumbnailGlyphKind::CumulativeFrequency,
     ),
     ui_option(
         &engine_presets::GROUPED_INTERLEAVED,
@@ -136,7 +139,7 @@ pub const GRAPH_TYPE_OPTIONS: &[GraphTypeOption] = &[
         &engine_presets::GROUPED_SUPERIMPOSED,
         "Grouped Superimposed",
         "Overlaid series across Row Factor levels for direct comparison",
-        ThumbnailGlyphKind::GroupedInterleaved,
+        ThumbnailGlyphKind::GroupedSuperimposed,
     ),
     ui_option(
         &engine_presets::SURVIVAL_KM,

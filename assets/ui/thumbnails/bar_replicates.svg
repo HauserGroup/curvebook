@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" fill="none"/>
+  <polyline points="32,32 32,220 224,220" fill="none" stroke="var(--cb-muted, #8C96A5)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="56" y="132" width="42" height="82" rx="6" fill="var(--cb-primary, #0072B2)" fill-opacity="0.28" stroke="var(--cb-primary, #0072B2)" stroke-width="10"/>
+  <rect x="114" y="76" width="42" height="138" rx="6" fill="var(--cb-primary, #0072B2)" fill-opacity="0.28" stroke="var(--cb-primary, #0072B2)" stroke-width="10"/>
+  <rect x="172" y="106" width="42" height="108" rx="6" fill="var(--cb-primary, #0072B2)" fill-opacity="0.28" stroke="var(--cb-primary, #0072B2)" stroke-width="10"/>
+  <line x1="77" y1="112" x2="77" y2="132" stroke="var(--cb-primary, #0072B2)" stroke-width="10" stroke-linecap="round"/>
+  <line x1="135" y1="54" x2="135" y2="76" stroke="var(--cb-primary, #0072B2)" stroke-width="10" stroke-linecap="round"/>
+  <line x1="193" y1="86" x2="193" y2="106" stroke="var(--cb-primary, #0072B2)" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="69" cy="148" r="11" fill="var(--cb-secondary, #D55E00)"/>
+  <circle cx="85" cy="126" r="11" fill="var(--cb-secondary, #D55E00)"/>
+  <circle cx="127" cy="92" r="11" fill="var(--cb-secondary, #D55E00)"/>
+  <circle cx="143" cy="70" r="11" fill="var(--cb-secondary, #D55E00)"/>
+  <circle cx="185" cy="122" r="11" fill="var(--cb-secondary, #D55E00)"/>
+  <circle cx="201" cy="100" r="11" fill="var(--cb-secondary, #D55E00)"/>
+</svg>

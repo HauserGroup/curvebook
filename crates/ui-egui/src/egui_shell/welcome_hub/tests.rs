@@ -199,6 +199,7 @@ fn welcome_r10_37_left_rail_order_reuse_group_additional_tables_and_frame_parity
         WelcomeLeftMode::OpenFile,
         WelcomeLeftMode::ImportData,
         WelcomeLeftMode::NewTableArchetype(WelcomeArchetypeChoice::Column),
+        WelcomeLeftMode::OpenExample,
         WelcomeLeftMode::SampleData,
         WelcomeLeftMode::StarterTemplates,
         WelcomeLeftMode::ClonePipeline,
