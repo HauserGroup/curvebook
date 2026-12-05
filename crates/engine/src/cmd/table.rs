@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
     AnalysisKind, BaselineOperation, Cell, CellCoord, CellExclusionNote, CellValue, ColumnEqualsFilter, DataSetColumn, DataSheet, DocError,
-    ExtractColumnRef, GraphKind, GraphSpec, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LevelOrderKind, LevelOrderSpec, LinkSource,
-    MAX_PROJECT_CELLS, MAX_SHEET_CELLS, MultipleVariablesTable, NestedGroupColumn, NestedTable, PlacementMode, ProjectDocument, ResultSheet,
-    SheetCellRange, SheetId, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
-    VariableSource, XColumnMode, default_column_label, validate_project_cells, validate_rows, validate_title,
+    ExtractColumnRef, GraphKind, GraphSpec, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InternalLinkKind, LevelOrderKind, LevelOrderSpec,
+    LinkSource, MAX_PROJECT_CELLS, MAX_SHEET_CELLS, MultipleVariablesTable, NestedGroupColumn, NestedTable, PlacementMode, ProjectDocument,
+    ResultSheet, SheetCellRange, SheetId, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn,
+    VariableRole, VariableSource, XColumnMode, default_column_label, validate_project_cells, validate_rows, validate_title,
 };
 use curvebook_format::{CsvOptions, export_datasheet_to_csv_with_neutralization, try_export_result_sheet_tidy_csv_with_warnings_and_neutralization};
 use curvebook_transform::formula::{DependencyTarget, extract_dependencies, parse_formula};
@@ -2506,6 +2506,46 @@ fn per_row_slot_stride(arch: &TableArchetype) -> usize {
     }
 }
 
+fn validate_outbound_live_links_on_insert_rows(
+    doc: &ProjectDocument,
+    source_sheet_id: &SheetId,
+    start_row: usize,
+) -> Result<(), EngineError> {
+    for other in &doc.data_sheets {
+        for region in &other.linked_regions {
+            if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &region.spec.source
+                && *sheet_id == *source_sheet_id
+            {
+                if range.start.row < start_row && start_row <= range.end.row {
+                    return Err(bad_input(format!(
+                        "cannot insert rows inside the middle of live linked source range `{}` on sheet `{}`",
+                        region.id, other.id
+                    ))
+                    .with_remediation("Insert rows before or after the linked source range, or unlink the dependent range first."));
+                }
+                if other.frozen && range.start.row >= start_row {
+                    return Err(EngineError::from(DocError::SheetFrozen { sheet_id: other.id.clone() }));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn shift_outbound_live_links_on_insert_rows(doc: &mut ProjectDocument, source_sheet_id: &SheetId, start_row: usize, count: usize) {
+    for other in &mut doc.data_sheets {
+        for region in &mut other.linked_regions {
+            if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &mut region.spec.source
+                && *sheet_id == *source_sheet_id
+                && range.start.row >= start_row
+            {
+                range.start.row = range.start.row.saturating_add(count);
+                range.end.row = range.end.row.saturating_add(count);
+            }
+        }
+    }
+}
+
 pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result<CommandOutcome, EngineError> {
     let count = p.count.unwrap_or(1);
     if count == 0 {
@@ -2517,29 +2557,37 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
         let info_snapshot = doc.info_sheets.first().cloned();
         let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
         let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
-        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
-        let existing_rows = ds.archetype.row_count();
-        let start_row = at_row_opt.unwrap_or(existing_rows);
-        if start_row > existing_rows {
-            return Err(bad_input(format!("`at_row` ({start_row}) exceeds table row count ({existing_rows})"))
-                .with_remediation("Supply `at_row <= row_count` or omit `at_row` to append rows at the end.")
-                .with_details(json!({ "pointer": "/at_row" })));
+        let (existing_rows, start_row, new_rows) = {
+            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            let existing_rows = ds.archetype.row_count();
+            let start_row = at_row_opt.unwrap_or(existing_rows);
+            if start_row > existing_rows {
+                return Err(bad_input(format!("`at_row` ({start_row}) exceeds table row count ({existing_rows})"))
+                    .with_remediation("Supply `at_row <= row_count` or omit `at_row` to append rows at the end.")
+                    .with_details(json!({ "pointer": "/at_row" })));
+            }
+            if start_row < existing_rows
+                && ds.linked_regions.iter().any(|r| r.target_range.start.row < start_row && start_row <= r.target_range.end.row)
+            {
+                return Err(bad_input("cannot insert rows inside the middle of a live linked range")
+                    .with_remediation("Insert rows before or after the linked range, or unlink the range first."));
+            }
+            let new_rows =
+                existing_rows.checked_add(count).ok_or_else(|| bad_input("row count overflow").with_details(json!({ "pointer": "/count" })))?;
+            validate_rows(new_rows)?;
+            let added_slots = count.checked_mul(per_row_slot_stride(&ds.archetype)).unwrap_or(MAX_PROJECT_CELLS + 1);
+            let next_sheet_slots = cur_slots.saturating_add(added_slots);
+            if next_sheet_slots > MAX_SHEET_CELLS {
+                return Err(DocError::TooManyCells { count: next_sheet_slots, max: MAX_SHEET_CELLS }.into());
+            }
+            validate_project_cells(other_cells, next_sheet_slots)?;
+            (existing_rows, start_row, new_rows)
+        };
+        if start_row < existing_rows {
+            validate_outbound_live_links_on_insert_rows(doc, id, start_row)?;
         }
-        if start_row < existing_rows && ds.linked_regions.iter().any(|r| r.target_range.start.row < start_row && start_row <= r.target_range.end.row)
-        {
-            return Err(bad_input("cannot insert rows inside the middle of a live linked range")
-                .with_remediation("Insert rows before or after the linked range, or unlink the range first."));
-        }
-        let new_rows =
-            existing_rows.checked_add(count).ok_or_else(|| bad_input("row count overflow").with_details(json!({ "pointer": "/count" })))?;
-        validate_rows(new_rows)?;
-        let added_slots = count.checked_mul(per_row_slot_stride(&ds.archetype)).unwrap_or(MAX_PROJECT_CELLS + 1);
-        let next_sheet_slots = cur_slots.saturating_add(added_slots);
-        if next_sheet_slots > MAX_SHEET_CELLS {
-            return Err(DocError::TooManyCells { count: next_sheet_slots, max: MAX_SHEET_CELLS }.into());
-        }
-        validate_project_cells(other_cells, next_sheet_slots)?;
 
+        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
         grow_archetype_rows(ds, new_rows)?;
         if start_row < existing_rows {
             ds.shift_rows_down(start_row, count, existing_rows);
@@ -2548,6 +2596,7 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
             evaluate_data_sheet_calculated_variables(ds, info_snapshot.as_ref())?;
         }
         if start_row < existing_rows {
+            shift_outbound_live_links_on_insert_rows(doc, id, start_row, count);
             shift_point_overrides_on_insert_rows(doc, id, start_row, count);
         }
         Ok((start_row, new_rows))
@@ -2588,6 +2637,7 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
         let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
         let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
         let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+        let table_kind = ds.kind();
         let existing_cols = ds.archetype.column_count();
         let insert_idx = at_col_opt.unwrap_or(existing_cols);
         if insert_idx > existing_cols {
@@ -2710,6 +2760,7 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
                     }
                 }
             }
+            convert::remap_analyses_on_insert_column(doc, id, table_kind, insert_idx, existing_cols);
         } else {
             let updated_ds = ds.clone();
             let default_spec = GraphSpec::default_for_data_sheet(&updated_ds);

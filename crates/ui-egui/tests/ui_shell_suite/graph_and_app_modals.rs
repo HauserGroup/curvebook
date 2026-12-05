@@ -4820,3 +4820,81 @@ fn backed_shell_commands_and_text_formatting_round_trip() -> TestRes {
     assert_eq!(app.document().result_sheets.len(), before_res + 2);
     Ok(())
 }
+
+#[test]
+fn ui_table_clear_respects_sheet_ownership_and_clears_dragged_range() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = UiApp::new();
+    for (id, title, base) in [("ds-a", "Sheet A", 10.0), ("ds-b", "Sheet B", 100.0)] {
+        app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": id, "title": title, "kind": "column", "cols": 2, "rows": 3, "auto_graph": false, "auto_info": false }),
+        )
+        .map_err(|e| e.to_string())?;
+        app.execute_command(
+            "table.setCells",
+            json!({ "sheet_id": id, "edits": [
+                { "row": 0, "col": 0, "value": base + 1.0 }, { "row": 0, "col": 1, "value": base + 2.0 },
+                { "row": 1, "col": 0, "value": base + 3.0 }, { "row": 1, "col": 1, "value": base + 4.0 },
+                { "row": 2, "col": 0, "value": base + 5.0 }, { "row": 2, "col": 1, "value": base + 6.0 }
+            ] }),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    // Select a 2x2 dragged range (0,0)..=(1,1) on Sheet A.
+    let sheet_a = SheetId::new("ds-a");
+    let sheet_b = SheetId::new("ds-b");
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-a" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    app.grid.select_single_for_sheet(&sheet_a, GridCellCoord::new(0, 0, 0));
+    app.grid.tool.extend_selection(GridCellCoord::new(1, 1, 0));
+
+    // Switch active sheet to Sheet B without changing grid selection: Clear must be a safe no-op.
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-b" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    let cross = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.clear", &json!({}))?.ok_or("cross-sheet payload")?;
+    assert_eq!(cross.get("applied"), Some(&json!(false)), "cross-sheet clear must be a no-op");
+    let ds_b = app.document().data_sheet(&sheet_b).ok_or("missing ds-b")?;
+    for row in 0..3 {
+        for col in 0..2 {
+            assert!(
+                !ds_b.cell(CellCoord::new(row, col, 0)).is_none_or(Cell::is_empty),
+                "Sheet B cell ({row},{col}) must not be erased by Sheet A selection"
+            );
+        }
+    }
+
+    // Switch back to Sheet A: Clear must erase the entire 2x2 dragged range atomically.
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-a" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    let same = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.clear", &json!({}))?.ok_or("same-sheet payload")?;
+    assert_ne!(same.get("applied"), Some(&json!(false)));
+    let ds_a = app.document().data_sheet(&sheet_a).ok_or("missing ds-a")?;
+    for row in 0..2 {
+        for col in 0..2 {
+            assert!(
+                ds_a.cell(CellCoord::new(row, col, 0)).is_some_and(Cell::is_empty),
+                "Sheet A dragged cell ({row},{col}) must be cleared"
+            );
+        }
+    }
+    for col in 0..2 {
+        assert!(
+            !ds_a.cell(CellCoord::new(2, col, 0)).is_none_or(Cell::is_empty),
+            "Sheet A unselected cell (2,{col}) must remain intact"
+        );
+    }
+
+    // Single Undo restores the whole cleared range.
+    app.execute_command("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    let ds_a_restored = app.document().data_sheet(&sheet_a).ok_or("missing ds-a after undo")?;
+    for row in 0..2 {
+        for col in 0..2 {
+            assert!(
+                !ds_a_restored.cell(CellCoord::new(row, col, 0)).is_none_or(Cell::is_empty),
+                "Sheet A cell ({row},{col}) must be restored by single undo"
+            );
+        }
+    }
+    Ok(())
+}

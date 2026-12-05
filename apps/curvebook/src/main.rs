@@ -756,7 +756,7 @@ fn write_control_token_file(path: &Path, auth: &ControlAuth) -> Result<(), Strin
     Ok(())
 }
 
-use curvebook_ui_egui::control_io::host_routing::{HostPrefFingerprint, capture_pref_fingerprint};
+use curvebook::desktop_host::{DesktopPrefFingerprint, capture_desktop_pref_fingerprint};
 
 fn theme_mode_pref_str(mode: UiThemeMode) -> &'static str {
     match mode {
@@ -769,16 +769,16 @@ fn theme_mode_pref_str(mode: UiThemeMode) -> &'static str {
 fn maybe_persist_changed_control_prefs(
     app: &UiApp,
     ctx: &ControlPostRequestContext<'_>,
-    prev_prefs: &mut Option<HostPrefFingerprint>,
+    prev_prefs: &mut Option<DesktopPrefFingerprint>,
     app_paths: &AppPaths,
     no_prefs: bool,
 ) {
     if no_prefs {
         return;
     }
-    let baseline = prev_prefs.get_or_insert_with(|| capture_pref_fingerprint(app));
+    let baseline = prev_prefs.get_or_insert_with(|| capture_desktop_pref_fingerprint(app));
     if ctx.request_ok && !ctx.rolled_back {
-        let current = capture_pref_fingerprint(app);
+        let current = capture_desktop_pref_fingerprint(app);
         if *baseline != current {
             *baseline = current;
             persist_window_preferences_best_effort(app, app_paths, false);
@@ -803,10 +803,10 @@ fn serve_control_with_pref_persistence<F>(win: &mut DesktopWindowSession, app_pa
 where
     F: FnMut(&mut UiApp, &mut dyn FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>) -> std::io::Result<()>,
 {
-    let mut prev_prefs: Option<HostPrefFingerprint> = None;
+    let mut prev_prefs: Option<DesktopPrefFingerprint> = None;
     win.with_control_journal_hook(|app, on_post_request| {
         if !no_prefs && prev_prefs.is_none() {
-            prev_prefs = Some(capture_pref_fingerprint(app));
+            prev_prefs = Some(capture_desktop_pref_fingerprint(app));
         }
         let mut persist_after_control = |app: &UiApp, ctx: &ControlPostRequestContext<'_>| -> Result<(), String> {
             on_post_request(app, ctx)?;
@@ -941,6 +941,7 @@ fn should_persist_preferences(app: &UiApp, paths: &AppPaths) -> Result<bool, Str
         || app.saved_export_figure_default().is_some()
         || app.workspace_layout_preferences() != WorkspaceLayoutPreferences::default()
         || !app.recent_items().is_empty()
+        || app.compact_toolbar
     {
         return Ok(true);
     }

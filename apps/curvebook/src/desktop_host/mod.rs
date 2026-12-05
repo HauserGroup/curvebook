@@ -16,7 +16,20 @@ use curvebook_engine::{CommandOutcome, Session};
 use curvebook_format::{
     CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend, JournalRecoveryWarning, RecoveryReport, is_unpacked_project_dir,
 };
-use curvebook_ui_egui::control_io::host_routing::{capture_pref_fingerprint, is_read_only_control_method, resolve_renderable_sheet_id};
+use curvebook_ui_egui::control_io::host_routing::{HostPrefFingerprint, capture_pref_fingerprint, is_read_only_control_method, resolve_renderable_sheet_id};
+
+/// Snapshot of user-persisted desktop preferences used to detect mutations across UI and control commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopPrefFingerprint {
+    pub host: HostPrefFingerprint,
+    pub compact_toolbar: bool,
+}
+
+/// Capture the current desktop preference fingerprint for `app`.
+#[must_use]
+pub fn capture_desktop_pref_fingerprint(app: &UiApp) -> DesktopPrefFingerprint {
+    DesktopPrefFingerprint { host: capture_pref_fingerprint(app), compact_toolbar: app.compact_toolbar }
+}
 use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent, UiIntentBatchResult};
 use curvebook_ui_egui::interaction::{InlineEditorTarget, ViewportMetrics};
 use curvebook_ui_egui::menus::{CuratedMenuNode, curated_menu_bar};
@@ -1961,17 +1974,20 @@ impl DesktopHostRuntime {
     }
 
     fn sync_preferences_from_window(&mut self, source_id: DesktopWindowId) {
-        let Some((locale, theme_mode, ui_scale, shortcuts, desc_default, workspace_layout, recent_items)) = self.windows.get(&source_id).map(|w| {
-            (
-                w.app.locale.clone(),
-                w.app.theme.mode,
-                w.app.ui_scale(),
-                w.app.shortcuts.clone(),
-                w.app.saved_descriptive_default().cloned(),
-                w.app.workspace_layout_preferences(),
-                w.app.recent_items().clone(),
-            )
-        }) else {
+        let Some((locale, theme_mode, ui_scale, shortcuts, desc_default, workspace_layout, recent_items, compact_toolbar)) =
+            self.windows.get(&source_id).map(|w| {
+                (
+                    w.app.locale.clone(),
+                    w.app.theme.mode,
+                    w.app.ui_scale(),
+                    w.app.shortcuts.clone(),
+                    w.app.saved_descriptive_default().cloned(),
+                    w.app.workspace_layout_preferences(),
+                    w.app.recent_items().clone(),
+                    w.app.compact_toolbar,
+                )
+            })
+        else {
             return;
         };
         for (&win_id, win) in &mut self.windows {
@@ -1998,6 +2014,9 @@ impl DesktopHostRuntime {
             }
             if win.app.recent_items() != &recent_items {
                 win.app.set_recent_items(recent_items.clone());
+            }
+            if win.app.compact_toolbar != compact_toolbar {
+                win.app.compact_toolbar = compact_toolbar;
             }
             win.app.sync_views();
         }
@@ -2345,6 +2364,7 @@ impl DesktopHostRuntime {
             app.set_saved_descriptive_default(donor.app.saved_descriptive_default().cloned());
             app.apply_workspace_layout_preferences(donor.app.workspace_layout_preferences());
             app.set_recent_items(donor.app.recent_items().clone());
+            app.compact_toolbar = donor.app.compact_toolbar;
         }
         if let Err(err) = configure_app_overrides(&mut app, &self.config) {
             if let Some((_, journal, _)) = recovery {
@@ -2827,7 +2847,7 @@ impl DesktopHostRuntime {
             },
             DesktopCommandRoute::UiCommand { ui_command_id, params } => {
                 let win = self.window_mut(window_id)?;
-                let prev_prefs = capture_pref_fingerprint(&win.app);
+                let prev_prefs = capture_desktop_pref_fingerprint(&win.app);
                 let prev_undo = win.app.session().undo_depth();
                 let prev_redo = win.app.session().redo_depth();
                 let prev_dirty = win.app.session().is_dirty();
@@ -2836,7 +2856,7 @@ impl DesktopHostRuntime {
                     .ok_or_else(|| format!("UI command `{ui_command_id}` is not registered in dispatcher"))?;
                 win.app.sync_views();
                 win.record_ui_mutation_checkpoint(Some(trimmed), prev_undo, prev_redo, prev_dirty, prev_mutation_seq)?;
-                if prev_prefs != capture_pref_fingerprint(&win.app) {
+                if prev_prefs != capture_desktop_pref_fingerprint(&win.app) {
                     self.notify_preferences_changed(window_id);
                 }
                 Ok(DesktopEventOutcome::command(window_id, "menu.ui_command", trimmed, Some(ui_res)))
@@ -2854,9 +2874,9 @@ impl DesktopHostRuntime {
             }
             DesktopCommandRoute::EngineCommand { engine_command_id, params } => {
                 let win = self.window_mut(window_id)?;
-                let prev_prefs = capture_pref_fingerprint(&win.app);
+                let prev_prefs = capture_desktop_pref_fingerprint(&win.app);
                 let outcome = win.execute_and_journal(&engine_command_id, params)?;
-                if prev_prefs != capture_pref_fingerprint(&win.app) {
+                if prev_prefs != capture_desktop_pref_fingerprint(&win.app) {
                     self.notify_preferences_changed(window_id);
                 }
                 Ok(DesktopEventOutcome::command(window_id, "menu.engine_command", trimmed, Some(outcome.payload)))

@@ -2893,11 +2893,18 @@ fn render_captioned_toolbar(
     let band_h = if compact_mode { cell } else { m.toolbar_caption_pt() + (cell + gap) * 2.0 };
     let utilities_title = tr(&app.locale, "menu.help");
     let search_shortcut = format_shortcut_for_platform(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
+    let search_icon_sz = 14.0_f32;
+    let search_inner_gap = 4.0_f32;
+    let search_pill_pad_x = 12.0_f32;
+    let search_shortcut_w =
+        ui.painter().layout_no_wrap(search_shortcut.clone(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x;
+    let search_pill_min_w = search_icon_sz + search_inner_gap + search_shortcut_w + search_pill_pad_x;
     let utilities_width = if compact_mode {
         cell
     } else {
         (cell * 2.0 + gap)
             .max(ui.painter().layout_no_wrap(utilities_title.to_owned(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x + gap * 2.0)
+            .max(search_pill_min_w)
     };
 
     let groups: Vec<CaptionedGroupDef> = collect_captioned_groups(app, enabled, ctx_in.has_pending_edit, ctx_in.host_draws_menu_bar, ctx_in.layout_dpi)
@@ -3024,6 +3031,10 @@ fn render_captioned_toolbar(
                 if compact_mode {
                     ui.allocate_ui_with_layout(Vec2::new(utilities_width, cell), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = gap;
+                        let row2_pad = ((utilities_width - (cell * 2.0 + gap)) * 0.5).max(0.0);
+                        if row2_pad > 0.0 {
+                            ui.add_space(row2_pad);
+                        }
                         render_unified_right_group(
                             ui,
                             UnifiedRightGroupSpec { input, search_vis: fit.search, split_toggle: false },
@@ -3068,10 +3079,10 @@ fn render_captioned_toolbar(
                     } else {
                         tokens.text_muted
                     };
-                    let icon_sz = 14.0_f32;
-                    let shortcut_font_pt = if search_shortcut.len() > 3 { (m.font_ui_small_pt - 0.5).max(10.0) } else { m.font_ui_small_pt };
+                    let icon_sz = search_icon_sz;
+                    let shortcut_font_pt = m.font_ui_small_pt;
                     let text_galley = ui.painter().layout_no_wrap(search_shortcut.clone(), FontId::proportional(shortcut_font_pt), text_fg);
-                    let inner_gap = 4.0_f32;
+                    let inner_gap = search_inner_gap;
                     let content_w = icon_sz + inner_gap + text_galley.size().x;
                     let start_x = pill_rect.center().x - content_w * 0.5;
                     let clip = ui.painter().with_clip_rect(pill_rect.shrink2(Vec2::new(3.0, 1.0)));
@@ -3164,6 +3175,10 @@ fn render_captioned_toolbar(
                     };
                     ui.allocate_ui_with_layout(Vec2::new(utilities_width, cell), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = gap;
+                        let row2_pad = ((utilities_width - (cell * 2.0 + gap)) * 0.5).max(0.0);
+                        if row2_pad > 0.0 {
+                            ui.add_space(row2_pad);
+                        }
                         let (_, cite_clicked) = render_band_item_button(ui, tokens, meta, &cite_act, false, false);
                         if cite_clicked && enabled {
                             state.close_all_popups();
@@ -3655,16 +3670,36 @@ fn collect_captioned_groups(
                 .ui_act("toolbar.power_wizard", IconId::Sigma, tr(locale, "cmd.ui.powerWizard.open"), "ui.powerWizard.open", true, false)
                 .with_ink(ToolbarIconInk::Analysis);
             let _ = params_btn;
+            let include_transform = primary_analyze && !matches!(context, Tier2SheetContext::DataMultipleVariables);
             let (top, bottom) = if primary_analyze && quick_btns.len() >= 2 {
                 let mut top = vec![analyze_btn];
                 top.extend(quick_btns.drain(..2));
-                (top, vec![transform_btn, clone_btn, power_btn])
+                let mut bottom = Vec::new();
+                if include_transform {
+                    bottom.push(transform_btn);
+                }
+                bottom.push(clone_btn);
+                bottom.push(power_btn);
+                (top, bottom)
             } else if primary_analyze && quick_btns.len() == 1 {
                 let mut top = vec![analyze_btn];
                 top.append(&mut quick_btns);
-                (top, vec![transform_btn, clone_btn])
+                let mut bottom = Vec::new();
+                if include_transform {
+                    bottom.push(transform_btn);
+                }
+                bottom.push(clone_btn);
+                if !include_transform {
+                    bottom.push(power_btn);
+                }
+                (top, bottom)
             } else if primary_analyze {
-                (vec![analyze_btn, power_btn], vec![transform_btn, clone_btn])
+                let mut bottom = Vec::new();
+                if include_transform {
+                    bottom.push(transform_btn);
+                }
+                bottom.push(clone_btn);
+                (vec![analyze_btn, power_btn], bottom)
             } else {
                 (vec![analyze_btn], vec![clone_btn])
             };
@@ -4395,24 +4430,13 @@ fn collect_captioned_groups(
             let link_const_btn = b
                 .ui_act("toolbar.link_constant", IconId::Link, "Link Const", "ui.graph.linkConstant.open", true, false)
                 .with_ink(ToolbarIconInk::Data);
-            let note_btn = b
-                .eng_act(
-                    "toolbar.layout_add_note",
-                    IconId::Sticker,
-                    "Note",
-                    "sheet.addFloatingNote",
-                    !active_id_str.is_empty(),
-                    json!({ "sheet_id": active_id_str }),
-                    false,
-                )
-                .with_ink(ToolbarIconInk::Create);
             let write_group = CaptionedGroupDef {
                 id: CaptionedGroupId::Write,
                 widget_id: "toolbar.group.write",
                 caption: tr(locale, "toolbar.group.write").to_owned(),
                 icon: IconId::Textbox,
                 ink: ToolbarIconInk::Create,
-                rows: [vec![text_box_btn, image_btn], vec![link_const_btn, note_btn]],
+                rows: [vec![text_box_btn, image_btn], vec![link_const_btn]],
             };
 
             // `Draw` on LayoutSheet remains omitted until layout shape/annotation commands exist.

@@ -2030,16 +2030,16 @@ struct BannerBtnSpec<'a> {
     rank: Option<crate::menus::ActionRank>,
 }
 
-fn render_banner_action_btn(btns: &mut egui::Ui, meta: &mut FrameInspectMeta, spec: BannerBtnSpec<'_>, enabled: bool) -> bool {
+fn render_banner_action_btn(btns: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: BannerBtnSpec<'_>, enabled: bool) -> bool {
+    let m = tokens.metrics;
+    let stroke_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.button_border } else { tokens.divider };
     let resp = btns.add_enabled(
         enabled,
-        crate::egui_shell::ui_kit::egui_button(
-            btns,
-            RichText::new(spec.label).size(super::LayoutMetrics::CANONICAL.font_ui_body_pt),
-            crate::egui_shell::ui_kit::ButtonRole::Ghost,
-            false,
-        )
-        .min_size(vec2(spec.min_w, 22.0)),
+        egui::Button::new(RichText::new(spec.label).size(m.font_ui_small_pt).color(if enabled { tokens.text_primary } else { tokens.text_disabled }))
+            .fill(if enabled { tokens.surface_card } else { tokens.panel_bg })
+            .stroke(Stroke::new(m.stroke_thin_pt, stroke_col))
+            .corner_radius(CornerRadius::same(m.radius_md))
+            .min_size(vec2(spec.min_w, 22.0)),
     );
     let entry = inspect_input(spec.widget_id, "button", spec.label, spec.command_id, None, enabled, ZLayer::FloatingOverlay);
     if let Some(rank) = spec.rank {
@@ -2047,6 +2047,22 @@ fn render_banner_action_btn(btns: &mut egui::Ui, meta: &mut FrameInspectMeta, sp
     } else {
         meta.record_response(btns, &resp, entry);
     }
+    resp.clicked() && enabled
+}
+
+fn render_banner_icon_btn(
+    btns: &mut egui::Ui,
+    _tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    icon: super::icons::IconId,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+) -> bool {
+    let (_, alloc) = btns.allocate_exact_size(vec2(24.0, 24.0), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = super::ui_kit::paint_icon_button_state(btns, alloc, icon, label, label, selected, enabled);
+    meta.record_response(btns, &resp, inspect_input(widget_id, "button", label, None, None, enabled, ZLayer::FloatingOverlay));
     resp.clicked() && enabled
 }
 
@@ -2068,13 +2084,17 @@ fn render_bottom_banner(
     let BottomBannerSpec { kind, rect, tokens, enabled } = spec;
     let locale = app.locale.as_str();
     let warn_bg = tokens.warning_bg;
-    let (bg, border, text_color) = match kind {
+    let (bg, border, text_color, is_warning_tone) = match kind {
         BottomBannerKind::ResultDiagnostic { banner, .. } => {
             let warn = matches!(banner.severity, curvebook_doc::ChecklistStatus::Violated | curvebook_doc::ChecklistStatus::Warn);
-            if warn { (warn_bg, tokens.warning, tokens.text_primary) } else { (tokens.active_bg, tokens.accent, tokens.text_primary) }
+            if warn {
+                (warn_bg, tokens.warning, tokens.text_primary, true)
+            } else {
+                (tokens.active_bg, tokens.accent, tokens.text_primary, false)
+            }
         }
-        BottomBannerKind::GraphClipping { .. } => (warn_bg, tokens.warning, tokens.text_primary),
-        BottomBannerKind::DataLinkedRegion { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary),
+        BottomBannerKind::GraphClipping { .. } => (warn_bg, tokens.warning, tokens.text_primary, true),
+        BottomBannerKind::DataLinkedRegion { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary, false),
     };
 
     let stroke_color = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { border } else { tokens.divider };
@@ -2086,6 +2106,9 @@ fn render_bottom_banner(
         Stroke::new(tokens.metrics.stroke_thin_pt, stroke_color),
         StrokeKind::Inside,
     );
+    // Leading 3 pt semantic accent stripe for instant warning vs. info recognition.
+    let stripe = Rect::from_min_max(rect.min, pos2((rect.left() + 3.0).min(rect.right()), rect.bottom()));
+    ui.painter().rect_filled(stripe, CornerRadius::ZERO, border);
 
     let (sheet_id, wid_prefix, summary, why_text): (&SheetId, &str, String, Option<String>) = match kind {
         BottomBannerKind::ResultDiagnostic { sheet_id, banner } => {
@@ -2115,9 +2138,14 @@ fn render_bottom_banner(
         ),
     };
 
-    let inner = rect.shrink2(vec2(8.0, 4.0));
+    let inner = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 3.0), pos2(rect.right() - 8.0, rect.bottom() - 3.0));
     let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
     bar_ui.set_clip_rect(rect);
+    bar_ui.spacing_mut().item_spacing.x = 6.0;
+
+    let (lead_icon_rect, _) = bar_ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+    let lead_icon = if is_warning_tone { super::icons::IconId::WarningTriangle } else { super::icons::IconId::InfoCircle };
+    super::icons::paint_icon_at(bar_ui.painter(), lead_icon_rect.center(), 15.0, lead_icon, super::icons::IconWeight::Regular, border);
 
     let is_nl_result = match kind {
         BottomBannerKind::ResultDiagnostic { sheet_id, .. } => {
@@ -2132,8 +2160,8 @@ fn render_bottom_banner(
         _ => false,
     };
 
-    let text_reserve = if is_nl_result { 455.0 } else { 250.0 };
-    let text_budget = (inner.width() - text_reserve).max(90.0);
+    let text_reserve = if is_nl_result { 345.0 } else { 195.0 };
+    let text_budget = (inner.width() - 22.0 - text_reserve).max(90.0);
     let lbl_resp = bar_ui
         .add_sized(
             [text_budget, inner.height()],
@@ -2144,18 +2172,14 @@ fn render_bottom_banner(
     meta.record_response(&bar_ui, &lbl_resp, inspect_input(wid_prefix, "status", &summary, banner_cmd, None, enabled, ZLayer::FloatingOverlay));
 
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
+        btns.spacing_mut().item_spacing.x = 6.0;
         let dismiss_lbl = if is_nl_result {
             tr_or_fallback(locale, "results.banner.dismiss", "Dismiss")
         } else {
             tr_or_fallback(locale, "w5.banner.dismiss", "Dismiss")
         };
         let dismiss_wid = format!("{wid_prefix}.dismiss");
-        if render_banner_action_btn(
-            btns,
-            meta,
-            BannerBtnSpec { widget_id: &dismiss_wid, label: dismiss_lbl, command_id: None, min_w: 54.0, rank: None },
-            enabled,
-        ) {
+        if render_banner_icon_btn(btns, tokens, meta, &dismiss_wid, super::icons::IconId::X, dismiss_lbl, false, enabled) {
             if views.center_stage.banner_details_open.as_ref() == Some(sheet_id) {
                 views.center_stage.banner_details_open = None;
             }
@@ -2172,12 +2196,7 @@ fn render_bottom_banner(
             let why_open = views.center_stage.banner_details_open.as_ref() == Some(sheet_id);
             let why_lbl = tr_or_fallback(locale, "results.banner.why", "Why?");
             let why_wid = format!("{wid_prefix}.why");
-            if render_banner_action_btn(
-                btns,
-                meta,
-                BannerBtnSpec { widget_id: &why_wid, label: why_lbl, command_id: None, min_w: 42.0, rank: None },
-                enabled,
-            ) {
+            if render_banner_icon_btn(btns, tokens, meta, &why_wid, super::icons::IconId::Question, why_lbl, why_open, enabled) {
                 if views.results_view.compare_horizontal_open_sheet.as_ref() == Some(sheet_id) {
                     views.results_view.compare_horizontal_open_sheet = None;
                 }
@@ -2191,12 +2210,13 @@ fn render_bottom_banner(
                     let cmp_lbl = tr_or_fallback(locale, "results.banner.compare_horizontal", "Compare vs. Horizontal Line");
                     if render_banner_action_btn(
                         btns,
+                        tokens,
                         meta,
                         BannerBtnSpec {
                             widget_id: "result.diagnostic_banner.compare_horizontal",
                             label: cmp_lbl,
                             command_id: None,
-                            min_w: 148.0,
+                            min_w: 136.0,
                             rank: None,
                         },
                         enabled,
@@ -2210,12 +2230,13 @@ fn render_bottom_banner(
                     let constraints_lbl = tr_or_fallback(locale, "results.banner.constraints", "Constraints");
                     if render_banner_action_btn(
                         btns,
+                        tokens,
                         meta,
                         BannerBtnSpec {
                             widget_id: "result.diagnostic_banner.constraints",
                             label: constraints_lbl,
                             command_id: Some("ui.editParams.open"),
-                            min_w: 74.0,
+                            min_w: 68.0,
                             rank: Some(crate::menus::ActionRank::Secondary),
                         },
                         enabled,
@@ -2226,12 +2247,13 @@ fn render_bottom_banner(
                     let insp_lbl = tr_or_fallback(locale, "w5.banner.inspect", "Inspect Details");
                     if render_banner_action_btn(
                         btns,
+                        tokens,
                         meta,
                         BannerBtnSpec {
                             widget_id: "result.diagnostic_banner.inspect",
                             label: insp_lbl,
                             command_id: Some("ui.result.inspectDiagnostics"),
-                            min_w: 86.0,
+                            min_w: 80.0,
                             rank: None,
                         },
                         enabled,
@@ -2260,12 +2282,13 @@ fn render_bottom_banner(
                 let fit_lbl = tr(locale, "banner.fit_range");
                 if render_banner_action_btn(
                     btns,
+                    tokens,
                     meta,
                     BannerBtnSpec {
                         widget_id: "canvas.clipping_banner.fit_range",
                         label: fit_lbl,
                         command_id: Some("graph.setAxes"),
-                        min_w: 66.0,
+                        min_w: 62.0,
                         rank: None,
                     },
                     enabled,
@@ -2280,12 +2303,13 @@ fn render_bottom_banner(
                 let unlink_lbl = tr(locale, "banner.unlink_to_edit");
                 if render_banner_action_btn(
                     btns,
+                    tokens,
                     meta,
                     BannerBtnSpec {
                         widget_id: "canvas.linked_banner.unlink",
                         label: unlink_lbl,
                         command_id: Some("table.clearCells"),
-                        min_w: 86.0,
+                        min_w: 80.0,
                         rank: None,
                     },
                     enabled,
@@ -2297,12 +2321,13 @@ fn render_bottom_banner(
                     let goto_lbl = tr(locale, "banner.go_to_source");
                     if render_banner_action_btn(
                         btns,
+                        tokens,
                         meta,
                         BannerBtnSpec {
                             widget_id: "canvas.linked_banner.goto_source",
                             label: goto_lbl,
                             command_id: Some("sheet.select"),
-                            min_w: 82.0,
+                            min_w: 76.0,
                             rank: None,
                         },
                         enabled,

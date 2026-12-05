@@ -1538,6 +1538,46 @@ pub(crate) fn remap_pivot_dataset_order(doc: &mut ProjectDocument, id: &SheetId,
     }
 }
 
+/// Remap analysis specifications (explicit `selected_data_sets`, analysis-specific column
+/// references, column-title hooks, and eliminated-outlier column coordinates) when a column is
+/// inserted at `insert_idx < existing_cols` on `target_sheet_id`.
+pub(crate) fn remap_analyses_on_insert_column(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    table_kind: TableKind,
+    insert_idx: usize,
+    existing_cols: usize,
+) {
+    if insert_idx >= existing_cols {
+        return;
+    }
+    let cols = (0..existing_cols)
+        .map(|c| ColMapTarget::Exact(if c >= insert_idx { c.saturating_add(1) } else { c }))
+        .collect();
+    let plan = ConversionColPlan {
+        cols,
+        x_injected_at_col0: false,
+        preserves_cell_shape: true,
+        transposes_row_subcol: false,
+        target_table_kind: table_kind,
+        converted_col_count: existing_cols.saturating_add(1),
+    };
+    let mut warnings = Vec::new();
+    for rs in &mut doc.result_sheets {
+        if rs.is_imported() {
+            continue;
+        }
+        let _ = remap_analysis_spec_for_conversion(&mut rs.analysis, target_sheet_id, &plan, &mut warnings);
+        for outlier in &mut rs.eliminated_outliers {
+            if outlier.sheet_id == *target_sheet_id
+                && let Ok(new_c) = plan.map_one(outlier.col, "outlier reference")
+            {
+                outlier.col = new_c;
+            }
+        }
+    }
+}
+
 fn apply_conversion_dependents(doc: &mut ProjectDocument, target_sheet_id: &SheetId, impact: &ConversionImpact) {
     let mut scratch_warnings = Vec::new();
     for rs in &mut doc.result_sheets {

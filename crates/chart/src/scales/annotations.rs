@@ -5,7 +5,7 @@ use std::fmt::Write as FmtWrite;
 
 use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
-use curvebook_text::{TextBoxAlign, measure_text_pt, parse_markup, parse_text_box_directives};
+use curvebook_text::{RichText, TextBoxAlign, measure_text_pt, metrics::split_rich_text_lines, parse_markup, parse_text_box_directives};
 
 use super::ticks::{resolve_paired_info_id, resolve_template_hooks_with_info};
 use crate::markers::ellipse_path;
@@ -709,6 +709,18 @@ pub(crate) fn render_annotations_with_budget(
     Ok(())
 }
 
+/// Parse a multi-line markup block once and split the styled spans into per-line [`RichText`] values.
+///
+/// Preserves inline styles (`<u>`, `<b>`, `<i>`, colors, scripts) across line breaks and matches
+/// `str::lines()` trailing-newline handling.
+pub(crate) fn parse_multiline_markup(body: &str) -> Vec<RichText> {
+    let mut lines = split_rich_text_lines(&parse_markup(body));
+    if lines.len() > 1 && lines.last().is_some_and(RichText::is_empty) && (body.ends_with('\n') || body.ends_with('\r')) {
+        lines.pop();
+    }
+    lines
+}
+
 fn render_textbox_annotation(rect: RectPt, markdown: &str, bordered: bool, doc: &ProjectDocument, info_id: Option<&SheetId>, scene: &mut ChartScene) {
     if !rect_is_finite_nonneg(rect) {
         scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped TextBox annotation with non-finite bounds"));
@@ -735,13 +747,13 @@ fn render_textbox_annotation(rect: RectPt, markdown: &str, bordered: bool, doc: 
     if has_box {
         scene.primitives.push(ScenePrimitive::PushClip { rect });
     }
-    for (idx, line) in body.lines().enumerate() {
+    for (idx, rich) in parse_multiline_markup(body).into_iter().enumerate() {
         let y_pt = rect.y + 4.0 + font_size + (idx as f64) * line_h;
         if has_box && y_pt > rect.bottom() + line_h {
             break;
         }
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: parse_markup(line),
+            rich,
             anchor_pt: PointPt::new(anchor_x, y_pt),
             anchor,
             font_size_pt: font_size,

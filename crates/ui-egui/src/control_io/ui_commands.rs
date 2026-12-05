@@ -2089,30 +2089,51 @@ fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result<Value, Str
             None => return Ok(json!({ "applied": false, "reason": "select a data table first" })),
         },
     };
-    let mut payload = match params.as_object() {
-        Some(obj) if obj.contains_key("cells") || obj.contains_key("all") || obj.contains_key("row_start") || obj.contains_key("range") => {
-            let mut m = obj.clone();
-            m.entry("sheet_id").or_insert_with(|| json!(ds_id.as_str()));
-            Value::Object(m)
-        }
-        _ => {
-            let coords: Vec<Value> = app.grid.selected_coords.iter().map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol })).collect();
-            if !coords.is_empty() {
-                json!({ "sheet_id": ds_id.as_str(), "cells": coords })
-            } else if let Some(c) = app.grid.tool.active {
-                json!({ "sheet_id": ds_id.as_str(), "cells": [{ "row": c.row, "col": c.col, "subcol": c.subcol }] })
-            } else {
-                return Ok(json!({ "applied": false, "reason": "no grid cells selected to clear" }));
-            }
-        }
-    };
-    if payload.get("sheet_id").is_none()
-        && let Some(obj) = payload.as_object_mut()
+    if let Some(obj) = params.as_object()
+        && (obj.contains_key("cells") || obj.contains_key("all") || obj.contains_key("row_start") || obj.contains_key("range"))
     {
-        obj.insert(String::from("sheet_id"), json!(ds_id.as_str()));
+        let mut m = obj.clone();
+        m.entry("sheet_id").or_insert_with(|| json!(ds_id.as_str()));
+        let out = app.execute_command("table.clearCells", Value::Object(m)).map_err(|e| e.message().to_owned())?;
+        return Ok(out.payload);
     }
-    let out = app.execute_command("table.clearCells", payload).map_err(|e| e.message().to_owned())?;
-    Ok(out.payload)
+    let Some(ds) = doc.data_sheet(&ds_id) else {
+        return Err(format!("data sheet `{}` not found", ds_id.as_str()));
+    };
+    let Some(selection) = crate::egui_shell::data_grid::resolve_grid_selection(app, ds) else {
+        return Ok(json!({ "applied": false, "reason": "no grid cells selected to clear" }));
+    };
+    match selection {
+        crate::egui_shell::data_grid::ResolvedGridSelection::Discontiguous(coords) => {
+            let cells: Vec<Value> = coords.iter().map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol })).collect();
+            let out = app
+                .execute_command("table.clearCells", json!({ "sheet_id": ds.id.as_str(), "cells": cells }))
+                .map_err(|e| e.message().to_owned())?;
+            Ok(out.payload)
+        }
+        crate::egui_shell::data_grid::ResolvedGridSelection::Ranges(ranges) => match ranges.as_slice() {
+            [] => Ok(json!({ "applied": false, "reason": "no grid cells selected to clear" })),
+            [single] => {
+                let out = app
+                    .execute_command("table.clearCells", json!({ "sheet_id": ds.id.as_str(), "range": single }))
+                    .map_err(|e| e.message().to_owned())?;
+                Ok(out.payload)
+            }
+            many => {
+                let last = app
+                    .execute_atomic_group(|app| {
+                        let mut last: Option<curvebook_engine::CommandOutcome> = None;
+                        for range in many {
+                            let out = app.execute_command("table.clearCells", json!({ "sheet_id": ds.id.as_str(), "range": range }))?;
+                            last = Some(out);
+                        }
+                        Ok::<_, curvebook_engine::EngineError>(last)
+                    })
+                    .map_err(|e| e.message().to_owned())?;
+                Ok(last.map(|o| o.payload).unwrap_or_else(|| json!({ "applied": false, "reason": "no grid cells selected to clear" })))
+            }
+        },
+    }
 }
 
 fn dispatch_ui_info_remove_constant(app: &mut UiApp, params: &Value) -> Result<Value, String> {

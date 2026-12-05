@@ -287,7 +287,7 @@ pub(super) fn render_table_selection_studio(
             meta,
             half_w,
             &StudioButtonSpec {
-                label: tr_or_fallback(locale, "inspector.table.exclude_short", "Exclude"),
+                label: tr(locale, "inspector.table.exclude_short"),
                 tooltip: tr(locale, "studio.tip.exclude_selected"),
                 selected: false,
                 pick_one: false,
@@ -308,7 +308,7 @@ pub(super) fn render_table_selection_studio(
             meta,
             half_w,
             &StudioButtonSpec {
-                label: tr_or_fallback(locale, "inspector.table.include_short", "Include"),
+                label: tr(locale, "inspector.table.include_short"),
                 tooltip: tr(locale, "studio.tip.restore_excluded"),
                 selected: false,
                 pick_one: false,
