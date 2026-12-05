@@ -790,6 +790,7 @@ mod export_bounds_and_policy {
                 dpi,
                 sizing: RasterSizingPolicy::CapToLimits { default_dpi },
                 transparent_bg: false,
+                grayscale: false,
             },
         };
         for (w, h) in [(Some(10_000), Some(10_000)), (Some(20_000), Some(1_000)), (Some(12_000), None), (None, Some(12_000))] {

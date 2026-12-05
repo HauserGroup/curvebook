@@ -1578,6 +1578,7 @@ pub(crate) fn clear_failed_result_sheet(target: &mut ResultSheet, code: ErrorCod
     target.checklist.clear();
     target.cell_details.clear();
     target.observation_accounting = None;
+    target.p_value_method = None;
     // Preserve user-authored annotations (`floating_notes`, `color_tag`) across transient recomputation failures.
     target.status = ResultStatus::Failed { code, message };
 }
@@ -1885,6 +1886,7 @@ fn recompute_result_sheet(
                 computed.analyzable_data = None;
                 computed.eliminated_outliers.clear();
                 computed.observation_accounting = None;
+                computed.p_value_method = None;
                 let message = augment_xy_non_numeric_x_error(&source_ds, code, message);
                 computed.status = ResultStatus::Failed { code, message: message.clone() };
                 if validate_result_sheet_finite(&computed, &existing.id).is_ok() {

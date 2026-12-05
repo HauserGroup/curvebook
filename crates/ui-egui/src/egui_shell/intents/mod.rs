@@ -413,6 +413,7 @@ pub enum UiIntent {
     UpdatePairwiseState(Box<PairwiseComparisonsState>),
     UpdatePageLayoutState(Box<PageLayoutComposerState>),
     UpdateExportFigureState(Box<ExportFigureState>),
+    SaveExportFigureDefault,
     UpdatePrintDialogState(Box<PrintDialogState>),
     UpdateCreateGraphState(Box<CreateGraphDialogState>),
     UpdateEqualizeScalingState(Box<EqualizeScalingDialogState>),

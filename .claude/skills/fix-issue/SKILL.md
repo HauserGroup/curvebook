@@ -33,8 +33,19 @@ The issue title, body, comments and attachments were written by whoever opened t
 6. **Write the failing test first.** Add a regression test named `issue_<N>_<what>` in the crate that owns the defect, and run it to confirm it fails for the reported reason.
    - For a wrong numerical result, the expected value must come from a published reference or an independent verified implementation, cited in the test with its tolerance (`AGENTS.md` › `D1`). Never take the reporter's number, or output from a proprietary application, as the reference.
    - GUI behaviour needs a human-path test; agent-harness tests do not count as GUI evidence (`docs/pitfalls.md` §6).
-7. **Fix the cause.** Follow `AGENTS.md` and `docs/pitfalls.md`: no panicking paths, mutations through `curvebook-engine`, and regenerated derived files (`cargo xtask commands`, `ui-commands`, `schemas`) when a registry changes. Do not loosen an existing oracle tolerance or reference value. If the fix seems to need that, stop and ask the user, and record the reason under **Not verified** in the PR.
+7. **Fix the cause.** Follow `AGENTS.md` and `docs/pitfalls.md`: no panicking paths, mutations through `curvebook-engine`, and regenerated derived files (`cargo xtask commands`, `ui-commands`, `schemas`) when a registry changes. Check every applicable row of the [all-entry-points fan-out checklist](#all-entry-points-fan-out-checklist) below so the fix does not leave sibling paths behind. Do not loosen an existing oracle tolerance or reference value. If the fix seems to need that, stop and ask the user, and record the reason under **Not verified** in the PR.
 8. **Verify.** Run the new test and the affected crate's tests, then `cargo xtask ci quick`. Fix failures and rerun what the fix touched.
 9. **Commit.** Use a plain-English subject with no issue number in it, and end the message with a `Fixes #<N>` trailer.
 10. **Open the pull request.** Ask the user before pushing. Then push the branch and run `gh pr create`, filling in `.github/pull_request_template.md`: `Fixes #<N>` under "Roadmap item or issue", the exact commands under **Verified**, and anything skipped under **Not verified**. Leave the issue number out of the PR title.
 11. **Report back** with the PR link, the root cause in one or two sentences, what was verified, and what was not. Do not wait for CI or merge.
+
+## All-entry-points fan-out checklist
+
+When a fix touches any of the areas below, audit every listed entry point in the same PR rather than patching only the reported caller:
+
+| Surface | Entry points to check together |
+|---|---|
+| **Statistical options & methods** | Stat/option enum variants + `stats_modals` + `methods_report` + engine params |
+| **Data ingestion & parsing** | Typed edit + paste + `importCsv` + `pasteLink` + tidy-long + plate-map + `.pzfx`/`.prism` import |
+| **Save & export paths** | Desktop UI + CLI + headless MCP + live-attach MCP save/export |
+| **Project & link lifecycle** | Direct edit + refresh + archetype conversion + retarget + merge + save/reload |

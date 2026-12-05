@@ -80,6 +80,12 @@ Schema v12 (`CURRENT_SCHEMA_VERSION = 12`, `migrate_v11_to_v12`, additive with `
 
 Projects saved under `v0` through `v11` migrate forward cleanly (`v11 -> v12`), while older `v11` binaries refuse `v12` archives cleanly with `FormatError::UnsupportedSchemaVersion`.
 
+Schema v13 (`CURRENT_SCHEMA_VERSION = 13`, `migrate_v12_to_v13`, additive with `serde(default)`) adds:
+- `ImportFilterSpec::missing_sentinels` (`Vec<String>`) and `ImportFilterSpec::filter_pattern` (`Option<String>`), and
+- `ImportPlacementSpec::reshape` (`ImportReshapeMode::{None, ByRows { values_per_row, wrap_after_rows }, ByColumns { values_per_col }}`) so live-linked imports persist custom missing-value sentinels, pattern exclusions, and block/plate reshapes (`R10.33`).
+
+Projects saved under `v0` through `v12` migrate forward cleanly (`v12 -> v13`), while older `v12` binaries refuse `v13` archives cleanly with `FormatError::UnsupportedSchemaVersion`.
+
 `ops.journal` `v2` (paired with `curvebook.batch.v1` normalization via `normalize_batch_manifest_v1`) upgrades retired command parameter spellings from `v1` records after validating CRC32 over the raw `v1` `(seq, command_json)` payload and recomputing the in-memory CRC32 for the canonicalized `v2` `command_json`. New `ops.journal` appends write `format_version = 2` with canonical `snake_case` parameters.
 
 ## 2. Forward & Backward Compatibility Policy

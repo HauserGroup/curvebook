@@ -332,6 +332,7 @@ fn sweep_valid_export_and_project_commands(s: &mut Session, covered: &mut BTreeS
             ("export.pdf", json!({ "sheet_id": "gr-1", "path": dir.child("g.pdf") })),
             ("export.png", json!({ "sheet_id": "gr-1", "path": dir.child("g.png"), "width_px": 64, "height_px": 48, "dpi": 72 })),
             ("export.tiff", json!({ "sheet_id": "gr-1", "path": dir.child("g.tiff"), "width_px": 64, "height_px": 48, "dpi": 72 })),
+            ("export.jpg", json!({ "sheet_id": "gr-1", "path": dir.child("g.jpg"), "width_px": 64, "height_px": 48, "dpi": 72 })),
             ("graph.exportSvg", json!({ "sheet_id": "gr-col", "path": dir.child("g2.svg") })),
             ("graph.exportPdf", json!({ "sheet_id": "gr-col", "path": dir.child("g2.pdf") })),
             ("graph.exportPng", json!({ "sheet_id": "gr-col", "path": dir.child("g2.png"), "width_px": 64, "height_px": 48, "dpi": 72 })),
@@ -556,7 +557,7 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
             json!({ "sheet_id": "lay-seed", "item_index": 999, "width_pt": -10.0 }),
             json!({ "sheet_id": "lay-seed", "panel_id": "missing", "crop": { "left_pt": 10000.0 } }),
         ],
-        "export.png" | "export.tiff" | "graph.exportPng" => vec![
+        "export.png" | "export.tiff" | "export.jpg" | "graph.exportPng" => vec![
             json!({ "sheet_id": "gr-seed", "width_px": u32::MAX, "height_px": u32::MAX }),
             json!({ "sheet_id": "gr-seed", "width_px": 16_384, "height_px": 16_384 }),
             json!({ "sheet_id": "gr-seed", "dpi": 0 }),

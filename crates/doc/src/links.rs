@@ -151,6 +151,12 @@ pub struct ImportFilterSpec {
     /// Optional exact trimmed text-equality filter keeping only rows matching one value in a discriminator column (`R17.7`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_match: Option<ColumnEqualsFilter>,
+    /// Optional custom missing-value sentinel tokens (e.g. `["ND", "BLQ"]`); empty falls back to [`crate::default_missing_sentinels`] (`R10.33`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_sentinels: Vec<String>,
+    /// Optional case-insensitive substring pattern marking matching cells `excluded = true` (`R10.33`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_pattern: Option<String>,
 }
 
 impl Default for ImportFilterSpec {
@@ -164,7 +170,41 @@ impl Default for ImportFilterSpec {
             baseline: None,
             exclude_row_predicate: None,
             row_match: None,
+            missing_sentinels: Vec::new(),
+            filter_pattern: None,
         }
+    }
+}
+
+/// Block/plate reshaping mode applied during Stage 3 of [`ImportLinkSpec`] (`R10.33`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ImportReshapeMode {
+    /// Keep the filtered grid dimensions unchanged.
+    #[default]
+    None,
+    /// Reflow flattened cells row-major into `values_per_row` columns, optionally wrapping into
+    /// side-by-side column blocks after `wrap_after_rows` rows (for example 96- or 384-well plates).
+    ByRows {
+        /// Number of values per row (`>= 1`, e.g. `12` for 96-well or `24` for 384-well).
+        values_per_row: usize,
+        /// Optional number of rows per block before wrapping into the next side-by-side column block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wrap_after_rows: Option<usize>,
+    },
+    /// Stack columns vertically into a single column, or into columns of `values_per_col` rows.
+    ByColumns {
+        /// Optional number of values per column before starting the next column; `None` stacks all columns into one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        values_per_col: Option<usize>,
+    },
+}
+
+impl ImportReshapeMode {
+    /// Return `true` when no block/plate reshaping is configured.
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        matches!(self, Self::None)
     }
 }
 
@@ -196,6 +236,9 @@ pub struct ImportPlacementSpec {
     pub skip_contiguous_blanks: bool,
     /// When `true`, transposes rows and columns via [`transpose_cell_grid`] prior to placement.
     pub transpose: bool,
+    /// Optional block/plate reshaping applied after blank-skipping and transposition (`R10.33`).
+    #[serde(default, skip_serializing_if = "ImportReshapeMode::is_none")]
+    pub reshape: ImportReshapeMode,
 }
 
 /// Complete four-stage `Import & Paste Special` / `Paste Link` specification.

@@ -1768,6 +1768,18 @@ define_engine_commands!(
             effects: EXPORT_EFFECTS,
             enabled: helpers::has_exportable_sheet,
         },
+        ExportJpg => {
+            id: "export.jpg",
+            params: export::ExportJpgParams,
+            exec: export::exec_export_jpg,
+            path_access: opt(path),
+            label: "Export JPG",
+            menu_path: "File/Export/JPG",
+            summary: "Rasterize a graph or layout sheet to a JPEG image at the requested pixel dimensions, DPI, quality, and color space.",
+            beginner: "Renders a graph or layout to a JPEG image, returning base64 bytes and optionally saving to disk.",
+            effects: EXPORT_EFFECTS,
+            enabled: helpers::has_exportable_sheet,
+        },
         GraphExportSvg => {
             id: "graph.exportSvg",
             params: export::ExportSvgParams,

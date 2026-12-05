@@ -642,6 +642,7 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
         | UiIntent::UpdatePairwiseState(_)
         | UiIntent::UpdatePageLayoutState(_)
         | UiIntent::UpdateExportFigureState(_)
+        | UiIntent::SaveExportFigureDefault
         | UiIntent::UpdatePrintDialogState(_)
         | UiIntent::UpdateCreateGraphState(_)
         | UiIntent::UpdateEqualizeScalingState(_)
@@ -1158,6 +1159,10 @@ fn apply_wave4_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
         UiIntent::UpdatePairwiseState(state) => app.canvas_dialogs.pairwise = *state,
         UiIntent::UpdatePageLayoutState(state) => app.canvas_dialogs.page_layout = *state,
         UiIntent::UpdateExportFigureState(state) => app.canvas_dialogs.export_figure = *state,
+        UiIntent::SaveExportFigureDefault => {
+            let current = app.canvas_dialogs.export_figure.clone();
+            app.set_saved_export_figure_default(Some(current));
+        }
         UiIntent::UpdatePrintDialogState(state) => app.canvas_dialogs.print = *state,
         UiIntent::UpdateCreateGraphState(state) => app.canvas_dialogs.create_graph = *state,
         UiIntent::UpdateEqualizeScalingState(state) => app.canvas_dialogs.equalize_scaling = *state,

@@ -215,6 +215,7 @@ pub enum ExportFigureFormat {
     Pdf,
     Png,
     Tiff(TiffCompression),
+    Jpg,
 }
 
 fn default_export_color_space() -> String {
@@ -244,6 +245,8 @@ pub struct ExportFigureState {
     pub unit: String,
     #[serde(default = "default_export_true")]
     pub lock_aspect_ratio: bool,
+    #[serde(default)]
+    pub open_folder_after_export: bool,
 }
 
 impl Default for ExportFigureState {
@@ -257,6 +260,7 @@ impl Default for ExportFigureState {
             color_space: default_export_color_space(),
             unit: default_export_unit(),
             lock_aspect_ratio: true,
+            open_folder_after_export: false,
         }
     }
 }
@@ -309,14 +313,27 @@ impl ExportFigureState {
         }
     }
 
-    /// Emit engine export intent (`graph.exportSvg`, `graph.exportPdf`, `graph.exportPng`, or `export.tiff`).
+    /// Emit engine export intent (`graph.exportSvg`, `graph.exportPdf`, `graph.exportPng`, `export.tiff`, or `export.jpg`).
     #[must_use]
     pub fn commit_intent(&self, sheet_id: &SheetId) -> ToolCommandIntent {
         let mut params = json!({ "sheet_id": sheet_id.as_str() });
+        let is_grayscale = self.color_space.eq_ignore_ascii_case("grayscale");
         let (cmd, supports_transparency) = match self.format {
             ExportFigureFormat::Svg => ("graph.exportSvg", true),
-            ExportFigureFormat::Pdf => ("graph.exportPdf", false),
-            ExportFigureFormat::Png | ExportFigureFormat::Tiff(_) => {
+            ExportFigureFormat::Pdf => {
+                if let Some(obj) = params.as_object_mut() {
+                    let cs = if self.color_space == "CMYK-Proof" {
+                        "cmyk"
+                    } else if is_grayscale {
+                        "grayscale"
+                    } else {
+                        "srgb"
+                    };
+                    obj.insert(String::from("color_space"), json!(cs));
+                }
+                ("graph.exportPdf", false)
+            }
+            ExportFigureFormat::Png | ExportFigureFormat::Tiff(_) | ExportFigureFormat::Jpg => {
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert(String::from("width_px"), json!(self.width_px.max(16)));
                     obj.insert(String::from("height_px"), json!(self.height_px.max(16)));
@@ -324,8 +341,15 @@ impl ExportFigureState {
                     if let ExportFigureFormat::Tiff(compression) = self.format {
                         obj.insert(String::from("compression"), json!(format!("{compression:?}")));
                     }
+                    if is_grayscale {
+                        obj.insert(String::from("grayscale"), json!(true));
+                    }
                 }
-                (if matches!(self.format, ExportFigureFormat::Tiff(_)) { "export.tiff" } else { "graph.exportPng" }, true)
+                match self.format {
+                    ExportFigureFormat::Tiff(_) => ("export.tiff", true),
+                    ExportFigureFormat::Jpg => ("export.jpg", false),
+                    _ => ("graph.exportPng", true),
+                }
             }
         };
         if supports_transparency

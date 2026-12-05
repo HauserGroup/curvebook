@@ -54,6 +54,7 @@ fn internal_link(sheet_id: &str, kind: InternalLinkKind, end_row: usize, end_col
             propagate_title_header: false,
             skip_contiguous_blanks: false,
             transpose,
+            ..ImportPlacementSpec::default()
         },
     }
 }

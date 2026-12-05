@@ -14,8 +14,8 @@ use curvebook_pdf::{
     MAX_PDF_PAGES, MAX_PDF_TOTAL_PRIMITIVES, PdfColorSpace, PdfExportOptions, PdfVersion, render_pdf, render_pdf_page_refs, render_pdf_pages,
 };
 use curvebook_render::{
-    MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderOptions, RenderTargetSpec, TiffCompression, encode_emf, encode_png, encode_tiff,
-    render_scene_with_options,
+    DEFAULT_JPEG_QUALITY, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderOptions, RenderTargetSpec, TiffCompression, convert_raster_to_grayscale,
+    encode_emf, encode_jpeg, encode_png, encode_tiff, render_scene_with_options,
 };
 use curvebook_svg::{SvgExportOptions, render_svg};
 use curvebook_text::{TrueTypeFontInfo, parse_truetype_font_info};
@@ -118,6 +118,8 @@ pub enum DocumentExportFormat {
     Png,
     /// Tagged Image File Format (TIFF).
     Tiff,
+    /// Joint Photographic Experts Group (JPEG).
+    Jpg,
     /// Comma-separated values (CSV).
     Csv,
     /// Tab-separated values (TSV).
@@ -138,6 +140,7 @@ impl DocumentExportFormat {
             "emf" => Ok(Self::Emf),
             "png" => Ok(Self::Png),
             "tiff" => Ok(Self::Tiff),
+            "jpg" | "jpeg" => Ok(Self::Jpg),
             "csv" => Ok(Self::Csv),
             "tsv" => Ok(Self::Tsv),
             "json" => Ok(Self::Json),
@@ -155,6 +158,7 @@ impl DocumentExportFormat {
             Self::Emf => "emf",
             Self::Png => "png",
             Self::Tiff => "tiff",
+            Self::Jpg => "jpg",
             Self::Csv => "csv",
             Self::Tsv => "tsv",
             Self::Json => "json",
@@ -209,6 +213,10 @@ pub struct ExportOptionsSpec {
     pub sizing: RasterSizingPolicy,
     /// Use a transparent (`alpha = 0`) sheet canvas background for SVG, PNG, and TIFF exports.
     pub transparent_bg: bool,
+    /// Convert raster output (PNG/TIFF/JPG) to grayscale when `true`.
+    pub grayscale: bool,
+    /// Optional JPEG quality (`1..=100`, default `92`).
+    pub jpeg_quality: Option<u8>,
     /// Optional EMF sheet-kind restriction.
     pub emf_require_kind: Option<EmfSheetKind>,
 }
@@ -240,6 +248,8 @@ impl ExportOptionsSpec {
             tiff_compression: TiffCompression::Lzw,
             sizing: RasterSizingPolicy::CapToLimits { default_dpi: DEFAULT_PREVIEW_DPI },
             transparent_bg: false,
+            grayscale: false,
+            jpeg_quality: None,
             emf_require_kind: None,
         }
     }
@@ -298,6 +308,7 @@ impl ExportOptionsSpec {
                     dpi: self.dpi,
                     sizing: self.sizing,
                     transparent_bg: self.transparent_bg,
+                    grayscale: self.grayscale,
                 },
             ),
             DocumentExportFormat::Tiff => (
@@ -309,6 +320,18 @@ impl ExportOptionsSpec {
                     compression: self.tiff_compression,
                     sizing: self.sizing,
                     transparent_bg: self.transparent_bg,
+                    grayscale: self.grayscale,
+                },
+            ),
+            DocumentExportFormat::Jpg => (
+                default_target,
+                ExportArtifactFormat::Jpg {
+                    width_px: self.width_px,
+                    height_px: self.height_px,
+                    dpi: self.dpi,
+                    quality: self.jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY),
+                    sizing: self.sizing,
+                    grayscale: self.grayscale,
                 },
             ),
             DocumentExportFormat::Csv => (
@@ -378,6 +401,8 @@ pub enum ExportArtifactFormat {
         sizing: RasterSizingPolicy,
         /// Use a transparent (`alpha = 0`) sheet canvas background when `true`.
         transparent_bg: bool,
+        /// Convert raster output to grayscale when `true`.
+        grayscale: bool,
     },
     /// Raster TIFF export of a graph or layout sheet.
     Tiff {
@@ -393,6 +418,23 @@ pub enum ExportArtifactFormat {
         sizing: RasterSizingPolicy,
         /// Use a transparent (`alpha = 0`) sheet canvas background when `true`.
         transparent_bg: bool,
+        /// Convert raster output to grayscale when `true`.
+        grayscale: bool,
+    },
+    /// Raster JPEG export of a graph or layout sheet.
+    Jpg {
+        /// Optional explicit width in pixels.
+        width_px: Option<u32>,
+        /// Optional explicit height in pixels.
+        height_px: Option<u32>,
+        /// Optional target resolution in DPI.
+        dpi: Option<u16>,
+        /// JPEG quality (`1..=100`).
+        quality: u8,
+        /// Dimension/pixel-budget handling policy.
+        sizing: RasterSizingPolicy,
+        /// Convert raster output to grayscale when `true`.
+        grayscale: bool,
     },
     /// Windows Enhanced Metafile (EMF) export of a graph or layout sheet.
     Emf {
@@ -1301,13 +1343,20 @@ fn export_json_artifact(doc: &ProjectDocument, target: &ExportTarget, pretty: bo
     Ok(ExportedArtifact { target_id, bytes, page_count: 1, width_pt: None, height_pt: None, warnings: Vec::new(), raster: None })
 }
 
+enum RasterCodec {
+    Png,
+    Tiff(TiffCompression),
+    Jpg { quality: u8 },
+}
+
 struct RasterExportParams {
     width_px: Option<u32>,
     height_px: Option<u32>,
     dpi: Option<u16>,
     sizing: RasterSizingPolicy,
-    tiff_compression: Option<TiffCompression>,
+    codec: RasterCodec,
     transparent_bg: bool,
+    grayscale: bool,
 }
 
 fn export_raster_artifact(
@@ -1333,10 +1382,14 @@ fn export_raster_artifact(
             RenderTargetSpec::from_scene_capped(&scene, params.width_px, params.height_px, eff_dpi)
         }
     };
-    let raster = render_scene_with_options(&scene, spec, RenderOptions { transparent_bg: params.transparent_bg })?;
-    let bytes = match params.tiff_compression {
-        Some(compression) => encode_tiff(&raster, compression)?,
-        None => encode_png(&raster)?,
+    let mut raster = render_scene_with_options(&scene, spec, RenderOptions { transparent_bg: params.transparent_bg })?;
+    if params.grayscale && !matches!(params.codec, RasterCodec::Jpg { .. }) {
+        convert_raster_to_grayscale(&mut raster);
+    }
+    let bytes = match params.codec {
+        RasterCodec::Tiff(compression) => encode_tiff(&raster, compression)?,
+        RasterCodec::Png => encode_png(&raster)?,
+        RasterCodec::Jpg { quality } => encode_jpeg(&raster, quality, params.grayscale)?,
     };
     Ok(ExportedArtifact {
         target_id: id.as_str().to_owned(),
@@ -1436,7 +1489,7 @@ pub fn export_document_artifact(
         ExportArtifactFormat::Pdf { options, all_graphs, sheet_ids } => {
             export_pdf_artifact(doc, &request.target, options, *all_graphs, sheet_ids.as_deref(), cancelled, context)
         }
-        ExportArtifactFormat::Png { width_px, height_px, dpi, sizing, transparent_bg } => export_raster_artifact(
+        ExportArtifactFormat::Png { width_px, height_px, dpi, sizing, transparent_bg, grayscale } => export_raster_artifact(
             doc,
             &request.target,
             RasterExportParams {
@@ -1444,13 +1497,14 @@ pub fn export_document_artifact(
                 height_px: *height_px,
                 dpi: *dpi,
                 sizing: *sizing,
-                tiff_compression: None,
+                codec: RasterCodec::Png,
                 transparent_bg: *transparent_bg,
+                grayscale: *grayscale,
             },
             cancelled,
             context,
         ),
-        ExportArtifactFormat::Tiff { width_px, height_px, dpi, compression, sizing, transparent_bg } => export_raster_artifact(
+        ExportArtifactFormat::Tiff { width_px, height_px, dpi, compression, sizing, transparent_bg, grayscale } => export_raster_artifact(
             doc,
             &request.target,
             RasterExportParams {
@@ -1458,8 +1512,24 @@ pub fn export_document_artifact(
                 height_px: *height_px,
                 dpi: *dpi,
                 sizing: *sizing,
-                tiff_compression: Some(*compression),
+                codec: RasterCodec::Tiff(*compression),
                 transparent_bg: *transparent_bg,
+                grayscale: *grayscale,
+            },
+            cancelled,
+            context,
+        ),
+        ExportArtifactFormat::Jpg { width_px, height_px, dpi, quality, sizing, grayscale } => export_raster_artifact(
+            doc,
+            &request.target,
+            RasterExportParams {
+                width_px: *width_px,
+                height_px: *height_px,
+                dpi: *dpi,
+                sizing: *sizing,
+                codec: RasterCodec::Jpg { quality: *quality },
+                transparent_bg: false,
+                grayscale: *grayscale,
             },
             cancelled,
             context,

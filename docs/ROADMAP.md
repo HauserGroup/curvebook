@@ -197,24 +197,24 @@ Guards data-to-visual correctness on pre-raster `ChartScene` primitives and meta
 - [ ] Add semantic `ChartScene` assertions verifying: bracket endpoints align with named `PairwiseComparison` bar centers and stars reflect effective `alpha`; linked vs unlinked estimation plots agree on contrast sign/magnitude and survive horizontal ↔ vertical rotation; hiding an observation removes its marker, error bar, and line vertex; non-default aspect ratios and layout orientations propagate into rendered bounds; and off-scale XY line segments clip analytically at `plot_rect` without slope distortion.
 
 ### R28.20 Narrow runtime P-value method metadata
-Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-004`, `CB-005` follow-up; `CB-171` Spearman exact permutation *P* landed in `1130e972`) · Depends on: none · Gate: none · Est. note: 4–6 h
+Owner: open · Status: done · Was: code audit 2026-12-03 (`CB-004`, `CB-005` follow-up; `CB-171` Spearman exact permutation *P* landed in `1130e972`) · Depends on: none · Gate: none · Est. note: 4–6 h
 
 Replaces fragile `"Exact P used"` cell scraping in `methods_report` with structured runtime P-value method metadata where methods can fall back or vary.
 
 **Files:** `crates/stats/src/{multivariate/correlation.rs,two_group/nonparametric.rs,anova/nonparametric.rs,column.rs,roc.rs}`, `crates/engine/src/methods_report/`.
 
-- [ ] Add structured P-value method metadata only on tests whose method varies at runtime (Mann–Whitney, Wilcoxon, KS, Kruskal–Wallis, Brunner–Munzel, ROC, Contingency, Spearman) so `describe_groups.rs` reads typed metadata instead of scraping display cells, keeping fixed-method tests unchanged to avoid unnecessary golden-file churn.
+- [x] Add structured P-value method metadata only on tests whose method varies at runtime (Mann–Whitney, Wilcoxon, KS, Kruskal–Wallis, Brunner–Munzel, ROC, Contingency, Spearman) so `describe_groups.rs` reads typed metadata instead of scraping display cells, keeping fixed-method tests unchanged to avoid unnecessary golden-file churn.
 - [x] Implement exact/permutation Spearman *P* values for small `n` (including `|rho| = 1`, never returning `P = 0` on finite samples; `CB-171`, landed in `1130e972`) and validate against R `cor.test(method = "spearman")`.
 
 ### R28.21 All-entry-points fix checklist and desktop OS smoke-QA rows
-Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 · Depends on: none · Gate: none · Est. note: 2–4 h
+Owner: open · Status: done · Was: code audit preventive review 2026-12-04 · Depends on: none · Gate: none · Est. note: 2–4 h
 
 Process and manual-QA guardrails preventing partial fixes (`CB-038`, `CB-039`, `CB-048`, `CB-057` → `CB-064`, `CB-089` → `CB-180`) and covering OS behaviors automated unit tests cannot observe.
 
 **Files:** `.claude/skills/fix-issue/SKILL.md`, `.claude/skills/land-roadmap-item/SKILL.md`, `docs/release/desktop-smoke-qa.md`.
 
-- [ ] Add a 4-row entry-point fan-out checklist to `.claude/skills/fix-issue/SKILL.md` and `.claude/skills/land-roadmap-item/SKILL.md`: (1) stat/option enum variants + `stats_modals` + `methods_report` + engine params, (2) typed edit + paste + `importCsv` + `pasteLink` + tidy-long + plate-map + `.pzfx`/`.prism` import, (3) desktop UI + CLI + headless MCP + live-attach MCP save/export, and (4) direct edit + refresh + archetype conversion + retarget + merge + save/reload.
-- [ ] Add OS/windowing rows to `docs/release/desktop-smoke-qa.md` for Finder double-click (app closed, open clean, open dirty), two windows on one project, and opening/saving a read-only project or folder.
+- [x] Add a 4-row entry-point fan-out checklist to `.claude/skills/fix-issue/SKILL.md` and `.claude/skills/land-roadmap-item/SKILL.md`: (1) stat/option enum variants + `stats_modals` + `methods_report` + engine params, (2) typed edit + paste + `importCsv` + `pasteLink` + tidy-long + plate-map + `.pzfx`/`.prism` import, (3) desktop UI + CLI + headless MCP + live-attach MCP save/export, and (4) direct edit + refresh + archetype conversion + retarget + merge + save/reload.
+- [x] Add OS/windowing rows to `docs/release/desktop-smoke-qa.md` for Finder double-click (app closed, open clean, open dirty), two windows on one project, and opening/saving a read-only project or folder.
 
 ---
 
@@ -244,10 +244,10 @@ Scientists move figures and results into manuscripts and slide decks. Today that
 - [ ] **Verify.** Test that every required part, content type, and relationship is present and well-formed, that output is byte-identical across runs, and that the existing ZIP reader opens it. Smoke-test locally in LibreOffice, Word, and PowerPoint (combining with the interactive clipboard paste check from archived [`R17.2`](history/roadmap/r17.md#r172-downstream-vector-and-document-export-interoperability)) and record results under `docs/evidence/`.
 
 ### R10.33 Live-link import reshape persistence & Export Figure polish
-Owner: open · Status: todo · Was: import/export spec audit 2026-11-24 (trimmed 2026-12-04; legacy text-import flags, OS file-watcher, and 1-bit/BMP export moved to [Parked](#parked)) · Depends on: [`R10.29`](history/roadmap/r10.md#r1029-desktop-import-and-export-gaps-beta-gate) (done) · Gate: post-Beta · Est. note: 7–11 h
+Owner: open · Status: done · Was: import/export spec audit 2026-11-24 (trimmed 2026-12-04; legacy text-import flags, OS file-watcher, and 1-bit/BMP export moved to [Parked](#parked)) · Depends on: [`R10.29`](history/roadmap/r10.md#r1029-desktop-import-and-export-gaps-beta-gate) (done) · Gate: post-Beta · Est. note: 7–11 h
 
-- [ ] Persist `missing_sentinels`, `filter_pattern`, `ByRows` (`values_per_row` + `wrap_after_rows` for 96/384-well plate reshapes), and `ByColumns` stacking in `ImportFilterSpec` / `ImportPlacementSpec` (`crates/doc/src/links.rs`, `crates/transform/src/import.rs`) with a forward migration and regenerated schemas so block/plate reshapes work on live-linked imports as well as static pastes.
-- [ ] Complete practical `Export Figure` options (`crates/ui-egui/src/egui_shell/app_modals/export_figure.rs`, `crates/render/`, `crates/platform/`): `Grayscale` color space, `JPG` raster output, `Save as default`, and `Open folder after export` *(alpha-channel `transparent_bg` export for SVG/PNG/TIFF already landed)*.
+- [x] Persist `missing_sentinels`, `filter_pattern`, `ByRows` (`values_per_row` + `wrap_after_rows` for 96/384-well plate reshapes), and `ByColumns` stacking in `ImportFilterSpec` / `ImportPlacementSpec` (`crates/doc/src/links.rs`, `crates/transform/src/import.rs`) with a forward migration and regenerated schemas so block/plate reshapes work on live-linked imports as well as static pastes.
+- [x] Complete practical `Export Figure` options (`crates/ui-egui/src/egui_shell/app_modals/export_figure.rs`, `crates/render/`, `crates/platform/`): `Grayscale` color space, `JPG` raster output, `Save as default`, and `Open folder after export` *(alpha-channel `transparent_bg` export for SVG/PNG/TIFF already landed)*.
 
 ---
 

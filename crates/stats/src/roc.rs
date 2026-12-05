@@ -600,6 +600,13 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
     );
     summary_tab.footnotes.push(format!("CI estimator: {ci_method_label}; P value (vs. 0.5): {}.", res.p_value_method.label()));
     out.tabs.push(summary_tab);
+    out.p_value_method = Some(match res.p_value_method {
+        RocPValueMethod::DeLongZTest => curvebook_doc::RuntimePValueMethod::DeLongZ,
+        RocPValueMethod::HanleyMcNeilZTest => curvebook_doc::RuntimePValueMethod::HanleyMcNeilZ,
+        RocPValueMethod::NewcombeScoreTest => curvebook_doc::RuntimePValueMethod::NewcombeScore,
+        RocPValueMethod::ExactMannWhitneyRankTest => curvebook_doc::RuntimePValueMethod::ExactMannWhitneyRank,
+        RocPValueMethod::AsymptoticMannWhitneyRankTest => curvebook_doc::RuntimePValueMethod::AsymptoticMannWhitneyRank,
+    });
 
     let coord_headers = vec![
         String::from("Cutoff"),

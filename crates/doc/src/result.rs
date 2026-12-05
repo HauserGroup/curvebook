@@ -604,6 +604,59 @@ pub struct ResultBootstrapDistribution {
     pub support_max: f64,
 }
 
+/// Structured runtime *P*-value calculation method recorded on [`ResultSheet`] for tests
+/// whose *P*-value algorithm can vary or fall back at runtime (`R28.20`).
+///
+/// Fixed-method tests leave `ResultSheet::p_value_method` as `None` (omitted from serialization)
+/// to avoid unnecessary schema/golden churn.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RuntimePValueMethod {
+    /// Exact conditional permutation / rank-sum / Spearman / Kruskal–Wallis distribution.
+    ExactConditionalPermutation,
+    /// Exact Wilcoxon signed-rank distribution.
+    ExactSignedRank,
+    /// Exact two-sample Smirnov distribution (Kolmogorov–Smirnov).
+    ExactSmirnov,
+    /// Exact 2x2 Fisher hypergeometric distribution.
+    ExactHypergeometric,
+    /// Exact complete permutation enumeration with recorded split count (e.g., Brunner–Munzel).
+    ExactPermutation {
+        /// Total exact splits evaluated.
+        evaluations: u64,
+    },
+    /// Seeded Monte Carlo permutation approximation (e.g., Brunner–Munzel, R×C Freeman–Halton Fisher).
+    MonteCarloPermutation {
+        /// Number of Monte Carlo draws evaluated.
+        evaluations: u64,
+        /// Optional explicit RNG seed when user-specified or recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+    },
+    /// Tie-corrected asymptotic normal (*z*) approximation.
+    AsymptoticNormal,
+    /// Asymptotic chi-square approximation (e.g., Kruskal–Wallis `chi-square(k - 1)`).
+    AsymptoticChiSquare,
+    /// Asymptotic Kolmogorov distribution (two-sample KS).
+    AsymptoticKolmogorov,
+    /// Asymptotic Student-*t* approximation (e.g., Spearman `n - 2` df).
+    AsymptoticStudentT,
+    /// Satterthwaite Student-*t* approximation (Brunner–Munzel).
+    SatterthwaiteT,
+    /// DeLong (1988) *z*-test against AUC = 0.5 (ROC).
+    DeLongZ,
+    /// Hanley–McNeil (1982) *z*-test against AUC = 0.5 (ROC).
+    HanleyMcNeilZ,
+    /// Newcombe (2006) score test at AUC = 0.5 (ROC).
+    NewcombeScore,
+    /// Exact Mann–Whitney rank test fallback for ROC AUC = 0.5.
+    ExactMannWhitneyRank,
+    /// Asymptotic Mann–Whitney rank test fallback for ROC AUC = 0.5.
+    AsymptoticMannWhitneyRank,
+    /// Matrix analysis where some pairs used exact permutation and others used asymptotic approximation.
+    MixedExactAndAsymptotic,
+}
+
 /// Complete output node produced by running an [`AnalysisSpec`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ResultSheet {
@@ -639,6 +692,10 @@ pub struct ResultSheet {
     /// by reason, ignored non-numeric cells, and excluded cells in scope); `None` when not recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_accounting: Option<ObservationAccounting>,
+    /// Structured runtime *P*-value calculation method for analyses whose *P*-value algorithm
+    /// can vary or fall back at runtime; `None` for fixed-method analyses or when not computed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_value_method: Option<RuntimePValueMethod>,
     /// Pre-evaluated bootstrap sampling distributions cached for instant estimation-plot rendering (`R26.7`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bootstrap_distributions: Vec<ResultBootstrapDistribution>,
@@ -673,6 +730,7 @@ impl ResultSheet {
             checklist: Vec::new(),
             cell_details: Vec::new(),
             observation_accounting: None,
+            p_value_method: None,
             bootstrap_distributions: Vec::new(),
             floating_notes: Vec::new(),
             color_tag: None,
@@ -711,6 +769,7 @@ impl ResultSheet {
             checklist: Vec::new(),
             cell_details: Vec::new(),
             observation_accounting: None,
+            p_value_method: None,
             bootstrap_distributions: Vec::new(),
             floating_notes: Vec::new(),
             color_tag: None,
@@ -960,6 +1019,13 @@ impl ResultSheet {
     #[must_use]
     pub fn observation_accounting(&self) -> Option<&ObservationAccounting> {
         self.observation_accounting.as_ref().filter(|_| self.is_computed_up_to_date())
+    }
+
+    /// Structured runtime *P*-value calculation method recorded by this analysis, or `None` when
+    /// this result is not computed and up to date or uses a fixed method (see [`RuntimePValueMethod`]).
+    #[must_use]
+    pub fn runtime_p_value_method(&self) -> Option<&RuntimePValueMethod> {
+        self.p_value_method.as_ref().filter(|_| self.is_computed_up_to_date())
     }
 }
 
@@ -1303,6 +1369,8 @@ pub(crate) struct RawResultSheet {
     #[serde(default)]
     observation_accounting: Option<ObservationAccounting>,
     #[serde(default)]
+    p_value_method: Option<RuntimePValueMethod>,
+    #[serde(default)]
     bootstrap_distributions: Vec<ResultBootstrapDistribution>,
     floating_notes: Vec<FloatingNote>,
     color_tag: Option<Rgba8>,
@@ -1326,6 +1394,7 @@ impl ResultSheet {
             checklist: raw.checklist,
             cell_details: raw.cell_details,
             observation_accounting: raw.observation_accounting,
+            p_value_method: raw.p_value_method,
             bootstrap_distributions: raw.bootstrap_distributions,
             floating_notes: raw.floating_notes,
             color_tag: raw.color_tag,
@@ -1419,5 +1488,31 @@ mod tests {
         assert_eq!(decoded.observation_accounting(), None);
         decoded.status = ResultStatus::Imported;
         assert_eq!(decoded.observation_accounting(), None);
+    }
+
+    #[test]
+    fn runtime_p_value_method_serde_roundtrip_and_backward_compatibility() {
+        let spec = AnalysisSpec::new("res-p-method", "ds-1", AnalysisKind::DescriptiveStats(crate::DescriptiveSpec::default())).unwrap();
+        let mut sheet = ResultSheet::new(spec).unwrap();
+        sheet.status = ResultStatus::UpToDate;
+
+        // Omitted when None (backward-compatible and zero churn for fixed-method tests).
+        let legacy_json = serde_json::to_string(&sheet).unwrap();
+        assert!(!legacy_json.contains("p_value_method"), "None p_value_method must be skipped on serialization: {legacy_json}");
+        let decoded_legacy: ResultSheet = serde_json::from_str(&legacy_json).unwrap();
+        assert_eq!(decoded_legacy.runtime_p_value_method(), None);
+
+        // Populated method round-trips losslessly and is gated on UpToDate.
+        let method = RuntimePValueMethod::MonteCarloPermutation { evaluations: 10_000, seed: Some(42) };
+        sheet.p_value_method = Some(method.clone());
+
+        let encoded = serde_json::to_string(&sheet).unwrap();
+        let mut decoded: ResultSheet = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.runtime_p_value_method(), Some(&method));
+
+        decoded.status = ResultStatus::Dirty;
+        assert_eq!(decoded.runtime_p_value_method(), None);
+        decoded.status = ResultStatus::Imported;
+        assert_eq!(decoded.runtime_p_value_method(), None);
     }
 }

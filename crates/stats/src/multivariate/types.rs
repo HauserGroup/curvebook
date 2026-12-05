@@ -43,6 +43,10 @@ pub struct CorrelationPairResult {
     pub p_value: f64,
     /// Number of complete finite `(x, y)` pairs included in this pairwise estimate.
     pub n: usize,
+    /// For Spearman correlation, `Some(true)` when exact permutation *P* was evaluated and
+    /// `Some(false)` when the Student-*t* approximation was used; `None` for fixed-method correlations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact_p_used: Option<bool>,
 }
 
 /// Correlation matrix output across `p` variables with BH-FDR *q*-values.
@@ -63,6 +67,9 @@ pub struct CorrelationMatrixResult {
     /// Correlation coefficient method computed across all pairs (`Pearson`, `Spearman`, or `KendallTauB`).
     #[serde(default)]
     pub method: CorrelationMethod,
+    /// Structured runtime *P*-value method across defined pairs for Spearman (`None` for fixed-method Pearson/Kendall or when no pair was defined).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_value_method: Option<curvebook_doc::RuntimePValueMethod>,
 }
 
 /// Complete Principal Component Analysis result (Hotelling 1933; Horn 1965 parallel analysis).

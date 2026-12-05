@@ -6,6 +6,7 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod emf;
+pub mod jpg;
 pub mod png;
 pub mod rasterizer;
 pub mod tiff;
@@ -13,6 +14,7 @@ pub mod tiff;
 use serde::{Deserialize, Serialize};
 
 pub use emf::{MAX_EMF_OUTPUT_BYTES, MAX_EMF_PRIMITIVES, encode_emf, encode_emf_with_raster, encode_raster_emf};
+pub use jpg::{DEFAULT_JPEG_QUALITY, convert_raster_to_grayscale, encode_jpeg, srgb_to_luma_u8};
 pub use png::encode_png;
 pub use rasterizer::{
     DEFAULT_CAPPED_RASTER_HEIGHT_PX, DEFAULT_CAPPED_RASTER_WIDTH_PX, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS,
@@ -57,6 +59,18 @@ mod tests {
 
         let tiff = encode_tiff(&img, TiffCompression::Deflate).expect("tiff");
         assert!(tiff.starts_with(b"II*\0"));
+
+        let jpg = crate::encode_jpeg(&img, crate::DEFAULT_JPEG_QUALITY, false).expect("jpg");
+        assert!(jpg.starts_with(&[0xFF, 0xD8, 0xFF]));
+        let jpg_gray = crate::encode_jpeg(&img, crate::DEFAULT_JPEG_QUALITY, true).expect("jpg gray");
+        assert!(jpg_gray.starts_with(&[0xFF, 0xD8, 0xFF]));
+
+        let mut gray_img = img;
+        crate::convert_raster_to_grayscale(&mut gray_img);
+        for &[r, g, b, _] in gray_img.rgba.as_chunks::<4>().0 {
+            assert_eq!(r, g);
+            assert_eq!(g, b);
+        }
     }
 
     #[test]

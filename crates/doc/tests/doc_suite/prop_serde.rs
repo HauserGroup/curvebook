@@ -185,6 +185,7 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
                     baseline: None,
                     exclude_row_predicate: None,
                     row_match: None,
+                    ..ImportFilterSpec::default()
                 },
                 placement: ImportPlacementSpec {
                     mode: PlacementMode::Overwrite,
@@ -192,6 +193,7 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
                     propagate_title_header: true,
                     skip_contiguous_blanks: false,
                     transpose: false,
+                    ..ImportPlacementSpec::default()
                 },
             },
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 2)),

@@ -1120,6 +1120,38 @@ fn observation_accounting_schema() -> SchemaNode {
     .with_title("ObservationAccounting")
 }
 
+fn runtime_p_value_method_schema() -> SchemaNode {
+    let unit = |kind: &str| object_schema(vec![("kind", const_string_schema(kind))], &["kind"], false);
+    let non_neg = || integer_schema().with_minimum_i64(0);
+    SchemaNode {
+        title: Some("RuntimePValueMethod".into()),
+        one_of: vec![
+            unit("exact_conditional_permutation"),
+            unit("exact_signed_rank"),
+            unit("exact_smirnov"),
+            unit("exact_hypergeometric"),
+            object_schema(vec![("kind", const_string_schema("exact_permutation")), ("evaluations", non_neg())], &["kind", "evaluations"], false),
+            object_schema(
+                vec![("kind", const_string_schema("monte_carlo_permutation")), ("evaluations", non_neg()), ("seed", nullable_schema(non_neg()))],
+                &["kind", "evaluations"],
+                false,
+            ),
+            unit("asymptotic_normal"),
+            unit("asymptotic_chi_square"),
+            unit("asymptotic_kolmogorov"),
+            unit("asymptotic_student_t"),
+            unit("satterthwaite_t"),
+            unit("de_long_z"),
+            unit("hanley_mc_neil_z"),
+            unit("newcombe_score"),
+            unit("exact_mann_whitney_rank"),
+            unit("asymptotic_mann_whitney_rank"),
+            unit("mixed_exact_and_asymptotic"),
+        ],
+        ..SchemaNode::default()
+    }
+}
+
 fn result_sheet_schema() -> SchemaNode {
     object_schema(
         vec![
@@ -1136,6 +1168,7 @@ fn result_sheet_schema() -> SchemaNode {
             ("checklist", array_schema(ref_schema(ChecklistItem::schema_name()))),
             ("cell_details", array_schema(ref_schema("ResultCellDetail"))),
             ("observation_accounting", nullable_schema(ref_schema("ObservationAccounting"))),
+            ("p_value_method", nullable_schema(ref_schema("RuntimePValueMethod"))),
             (
                 "bootstrap_distributions",
                 array_schema(SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
@@ -1299,6 +1332,7 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("ResultCellDetail", result_cell_detail_schema())
     .with_def("ObservationAccountingKind", observation_accounting_kind_schema())
     .with_def("ObservationAccounting", observation_accounting_schema())
+    .with_def("RuntimePValueMethod", runtime_p_value_method_schema())
     .with_def("ResultSheet", result_sheet_schema())
     .with_def("GraphSheet", graph_sheet_schema())
     .with_def("LayoutSheet", layout_sheet_schema())

@@ -136,6 +136,11 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                             transpose: st.reshape.kind == SpreadsheetReshapeKind::Transpose,
                             propagate_title_header: st.header_rows > 0,
                             skip_contiguous_blanks: st.reshape.skip_blank_rows,
+                            reshape: if st.reshape.kind == SpreadsheetReshapeKind::RowWrapBlock {
+                                curvebook_doc::ImportReshapeMode::ByRows { values_per_row: st.reshape.values_per_row.max(1), wrap_after_rows: None }
+                            } else {
+                                curvebook_doc::ImportReshapeMode::None
+                            },
                             ..ImportPlacementSpec::default()
                         },
                     };

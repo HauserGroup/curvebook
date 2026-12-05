@@ -142,6 +142,11 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             }
             let slice_refs: Vec<&[f64]> = raw_slices_owned.iter().map(Vec::as_slice).collect();
             let kw = kruskal_wallis_test(&slice_refs)?;
+            out.p_value_method = Some(if kw.exact_p_used {
+                curvebook_doc::RuntimePValueMethod::ExactConditionalPermutation
+            } else {
+                curvebook_doc::RuntimePValueMethod::AsymptoticChiSquare
+            });
             push_scalar(&mut out, "Kruskal-Wallis H", None, kw.h_statistic);
             push_scalar(&mut out, "P value", None, kw.p_value);
             push_scalar(&mut out, "Epsilon squared", None, kw.epsilon_squared);

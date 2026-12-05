@@ -405,7 +405,14 @@ pub fn make_import_link_spec(mode: PlacementMode, anchor: CellCoord, propagate_t
     ImportLinkSpec {
         source: LinkSource::ExternalDelimitedFile { path: String::from("test.csv"), delimiter: ',', decimal_separator: '.' },
         filter: ImportFilterSpec::default(),
-        placement: ImportPlacementSpec { mode, anchor, propagate_title_header, skip_contiguous_blanks: false, transpose: false },
+        placement: ImportPlacementSpec {
+            mode,
+            anchor,
+            propagate_title_header,
+            skip_contiguous_blanks: false,
+            transpose: false,
+            ..ImportPlacementSpec::default()
+        },
     }
 }
 

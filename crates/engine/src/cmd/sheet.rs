@@ -1641,6 +1641,7 @@ fn remap_result_sheet(
         res.checklist.clear();
         res.cell_details.clear();
         res.observation_accounting = None;
+        res.p_value_method = None;
     } else if let Some(analyzable) = &mut res.analyzable_data {
         analyzable.id = res.id.clone();
     }
@@ -2156,6 +2157,7 @@ pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractRe
             propagate_title_header: false,
             skip_contiguous_blanks: false,
             transpose: false,
+            ..ImportPlacementSpec::default()
         },
     };
     let opts = ImportPipelineOptions {

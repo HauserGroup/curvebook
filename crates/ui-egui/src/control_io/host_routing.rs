@@ -370,6 +370,7 @@ fn is_command_read_only_depth(command_id: &str, params: Option<&Value>, depth: u
             | "export.png"
             | "graph.exportPng"
             | "export.tiff"
+            | "export.jpg"
             | "project.exportPzfx"
             | "project.exportPrism"
             | "doc.export"
@@ -404,6 +405,7 @@ fn is_command_read_only_depth(command_id: &str, params: Option<&Value>, depth: u
             | "export.png"
             | "graph.exportPng"
             | "export.tiff"
+            | "export.jpg"
     ) {
         return !has_path;
     }
@@ -728,7 +730,7 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
             build_sort_rows_params(app, command_id, None)
         }
         "table.exclusionAuditReport" | "table.exportCsv" => json!({ "sheet_id": data_str }),
-        "export.svg" | "graph.exportSvg" | "export.pdf" | "graph.exportPdf" | "export.png" | "graph.exportPng" | "export.tiff"
+        "export.svg" | "graph.exportSvg" | "export.pdf" | "graph.exportPdf" | "export.png" | "graph.exportPng" | "export.tiff" | "export.jpg"
         | "graph.exportEmf" | "layout.exportEmf" | "ui.print.open" | "file.print" => json!({ "sheet_id": render_str }),
         "analysis.run" | "stats.run" | "fit.run" | "transform.run" | "analysis.add" => {
             json!({ "source_sheet_id": data_str, "kind": "descriptive_stats" })
@@ -1659,7 +1661,7 @@ fn resolve_analysis_export_graph_layout_info_route(
             let id = resolve_result_sheet_id(doc).ok_or_else(|| String::from("no result sheet available for `result.generateReport`"))?;
             HostCommandRoute::engine("result.generateReport", json!({ "result_sheet_id": id.as_str() }))
         }
-        "export.svg" | "file.export_svg" | "export.pdf" | "file.export_pdf" | "export.png" | "file.export_png" | "export.tiff" => {
+        "export.svg" | "file.export_svg" | "export.pdf" | "file.export_pdf" | "export.png" | "file.export_png" | "export.tiff" | "export.jpg" => {
             let engine_id = match base_cmd {
                 "file.export_svg" => "export.svg",
                 "file.export_pdf" => "export.pdf",

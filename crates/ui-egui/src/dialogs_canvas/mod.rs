@@ -289,6 +289,7 @@ pub struct CanvasDialogState {
     pub csv_export: CsvExportOptionsState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_descriptive_default: Option<curvebook_doc::DescriptiveSpec>,
+    pub saved_export_figure_default: Option<ExportFigureState>,
     #[serde(skip)]
     pub(crate) suppress_auto_open_fit_params: bool,
     /// Sheet IDs explicitly zoomed by the user during the current session (`R29.1`).
@@ -343,6 +344,7 @@ impl Default for CanvasDialogState {
             checkpoints: CheckpointsDialogState::default(),
             csv_export: CsvExportOptionsState::default(),
             saved_descriptive_default: None,
+            saved_export_figure_default: None,
             suppress_auto_open_fit_params: false,
             user_zoomed_sheets: std::collections::BTreeSet::new(),
         }

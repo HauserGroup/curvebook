@@ -119,6 +119,7 @@ fn resolve_contingency_primary(
         ContingencyMethod::FisherExact => {
             if n_rows == 2 && n_cols == 2 {
                 let fp = res.fisher_exact_p.ok_or(StatsError::InvalidParameter { name: "fisher_exact_max_total", value: res.total_count as f64 })?;
+                out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::ExactHypergeometric);
                 Ok(ContingencyPrimaryOutcome::plain("Fisher's exact test", None, None, fp))
             } else {
                 let mc_p = match res.fisher_exact_p {
@@ -129,6 +130,7 @@ fn resolve_contingency_primary(
                         p
                     }
                 };
+                out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::MonteCarloPermutation { evaluations: 10_000, seed: None });
                 push_scalar(out, "Fisher's exact Monte Carlo draws", None, 10_000.0);
                 let note = "R x C Fisher's exact test uses a deterministic Monte Carlo permutation test (10,000 draws; max N = 50,000).";
                 Ok(ContingencyPrimaryOutcome { name: "Fisher's exact test (Monte Carlo)", stat: None, df: None, p_value: mc_p, footnote: Some(note) })

@@ -214,6 +214,9 @@ pub struct ExportPngParams {
     /// Use transparent alpha=0 sheet canvas background.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transparent_bg: Option<bool>,
+    /// Convert raster output to grayscale (`sRGB` when `false` or omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grayscale: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -244,6 +247,40 @@ pub struct ExportTiffParams {
     /// Use transparent alpha=0 sheet canvas background.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transparent_bg: Option<bool>,
+    /// Convert raster output to grayscale (`sRGB` when `false` or omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grayscale: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportJpgParams {
+    /// Graph or layout sheet ID to rasterize.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Optional output JPEG file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub path: Option<String>,
+    /// Explicit raster width in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32")]
+    #[schemars(range(min = 1))]
+    pub width_px: Option<u32>,
+    /// Explicit raster height in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32")]
+    #[schemars(range(min = 1))]
+    pub height_px: Option<u32>,
+    /// Target resolution in dots per inch (default 300).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u16")]
+    #[schemars(range(min = 1))]
+    pub dpi: Option<u16>,
+    /// JPEG quality (`1..=100`, default 92).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100))]
+    pub quality: Option<u8>,
+    /// Convert raster output to grayscale (`sRGB` when `false` or omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grayscale: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -408,6 +445,7 @@ fn exec_png_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPngParams
             dpi: params.dpi,
             sizing: RasterSizingPolicy::StrictLimits,
             transparent_bg: params.transparent_bg.unwrap_or(false),
+            grayscale: params.grayscale.unwrap_or(false),
         },
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
@@ -453,6 +491,7 @@ pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> R
             compression,
             sizing: RasterSizingPolicy::StrictLimits,
             transparent_bg: params.transparent_bg.unwrap_or(false),
+            grayscale: params.grayscale.unwrap_or(false),
         },
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.tiff")?;
@@ -469,6 +508,45 @@ pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> R
             "height_px": raster.height_px,
             "dpi": raster.dpi,
             "compression": compression_label,
+            "path": params.path,
+            "base64": encode_base64(&artifact.bytes),
+        }),
+        &artifact.warnings,
+    ))
+}
+
+pub(crate) fn exec_export_jpg(ctx: &mut Ctx<'_>, params: ExportJpgParams) -> Result<CommandOutcome, EngineError> {
+    let id = parse_sheet_id(&params.sheet_id)?;
+    let quality = params.quality.unwrap_or(curvebook_render::DEFAULT_JPEG_QUALITY);
+    if !(1..=100).contains(&quality) {
+        return Err(bad_input(format!("invalid JPEG quality `{quality}` (expected 1..=100)"))
+            .with_details(json!({ "pointer": "/quality", "quality": quality })));
+    }
+    let req = ExportArtifactRequest {
+        target: ExportTarget::Explicit(id.clone()),
+        format: ExportArtifactFormat::Jpg {
+            width_px: params.width_px,
+            height_px: params.height_px,
+            dpi: params.dpi,
+            quality,
+            sizing: RasterSizingPolicy::StrictLimits,
+            grayscale: params.grayscale.unwrap_or(false),
+        },
+    };
+    let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.jpg")?;
+    artifact.write_if_requested(&ctx.session.path_policy, params.path.as_deref())?;
+    let raster = artifact.raster.ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "JPEG export missing raster metadata"))?;
+
+    Ok(figure_export_outcome(
+        "export.jpg",
+        "exported JPEG figure",
+        json!({
+            "sheet_id": id.as_str(),
+            "byte_len": artifact.bytes.len(),
+            "width_px": raster.width_px,
+            "height_px": raster.height_px,
+            "dpi": raster.dpi,
+            "quality": quality,
             "path": params.path,
             "base64": encode_base64(&artifact.bytes),
         }),
@@ -547,8 +625,8 @@ mod tests {
     }
 
     #[test]
-    fn registry_contains_all_nine_export_commands_with_effects() {
-        assert_eq!(specs().len(), 9);
+    fn registry_contains_all_ten_export_commands_with_effects() {
+        assert_eq!(specs().len(), 10);
         for spec in specs() {
             assert_eq!(spec.group, CommandGroup::Export);
             assert!(spec.effects.contains(Effects::WRITES_FILESYSTEM));
@@ -584,6 +662,35 @@ mod tests {
         assert_eq!(limit.code, ErrorCode::ResourceLimit);
         let emf_wrong = session.execute("layout.exportEmf", json!({ "sheet_id": "g1" })).expect_err("wrong sheet kind");
         assert_eq!(emf_wrong.code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn export_jpg_and_grayscale_raster_flags_produce_valid_outputs() {
+        let mut session = Session::from_document(doc_with_graph_and_layout());
+        let jpg_res = session
+            .execute("export.jpg", json!({ "sheet_id": "g1", "width_px": 64, "height_px": 48, "dpi": 150, "quality": 85 }))
+            .expect("export.jpg must succeed");
+        assert_eq!(jpg_res.command_id, "export.jpg");
+        assert_eq!(jpg_res.payload["quality"], json!(85));
+        assert!(jpg_res.payload["byte_len"].as_u64().unwrap_or(0) > 0);
+
+        let jpg_gray = session
+            .execute("export.jpg", json!({ "sheet_id": "g1", "width_px": 64, "height_px": 48, "dpi": 150, "grayscale": true }))
+            .expect("grayscale export.jpg must succeed");
+        assert!(jpg_gray.payload["byte_len"].as_u64().unwrap_or(0) > 0);
+
+        let png_gray = session
+            .execute("export.png", json!({ "sheet_id": "g1", "width_px": 64, "height_px": 48, "dpi": 150, "grayscale": true }))
+            .expect("grayscale export.png must succeed");
+        assert!(png_gray.payload["byte_len"].as_u64().unwrap_or(0) > 0);
+
+        let tiff_gray = session
+            .execute("export.tiff", json!({ "sheet_id": "g1", "width_px": 64, "height_px": 48, "dpi": 150, "grayscale": true }))
+            .expect("grayscale export.tiff must succeed");
+        assert!(tiff_gray.payload["byte_len"].as_u64().unwrap_or(0) > 0);
+
+        let bad_q = session.execute("export.jpg", json!({ "sheet_id": "g1", "quality": 0 }));
+        assert!(bad_q.is_err(), "quality=0 must be rejected");
     }
 
     #[test]
