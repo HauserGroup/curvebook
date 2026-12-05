@@ -1011,7 +1011,7 @@ impl RegionBudgets {
     /// Canonical per-region control-count ceilings anchored to measured workspace and dialog views
     /// (`R15.10` F5 non-overlap gate).
     pub const CANONICAL: Self =
-        Self { top_chrome: 24, navigator: 38, center_stage: 24, inspector: 38, status_footer: 14, dropdown_menu: 16, modal_dialog: 44 };
+        Self { top_chrome: 24, navigator: 38, center_stage: 24, inspector: 38, status_footer: 18, dropdown_menu: 16, modal_dialog: 44 };
 
     /// Ceiling configured for `region`.
     #[must_use]
@@ -1357,6 +1357,12 @@ const DUPLICATE_CONTROL_EXEMPTIONS: &[(&str, &str, bool, &str)] = &[
         false,
         "Data Inspector Table Format button alongside toolbar Format Table (not consolidated in R27.2-R27.4)",
     ),
+    ("status.nav_toggle", "ui.navigator.toggle", false, "footer navigation cluster Navigator toggle alongside Navigator rail/header (R31.4, I4.4, U10)"),
+    ("status.gallery", "ui.gallery.toggle", false, "footer navigation cluster Gallery toggle alongside View menu and Gallery header (R31.4, I4.4, U10)"),
+    ("status.kind.", "sheet.select", true, "footer navigation cluster per-kind MRU buttons alongside Navigator (R31.4, I4.4, U10)"),
+    ("status.sheet_switcher", "sheet.select", false, "footer navigation cluster permanent sheet selector alongside Navigator (R31.4, I4.4, U10)"),
+    ("status.sheet_picker", "sheet.select", false, "footer navigation cluster permanent sheet selector alias alongside Navigator (R31.4, I4.4, U10)"),
+    ("status.inspector_toggle", "ui.inspector.toggle", false, "footer navigation cluster Inspector toggle alongside Inspector rail/header (R31.4, I4.4, U10)"),
 ];
 
 /// Workspace commands governed by the U10 one-home-per-action duplicate-control gate (`R27.1` 1b).

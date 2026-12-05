@@ -119,6 +119,8 @@ pub struct EguiShellViewState {
     pub trailing_flyout_open: bool,
     pub active_sheet_history: Vec<SheetId>,
     pub history_cursor: usize,
+    /// Most-recently-visited [`SheetId`] per [`SheetSection`](curvebook_doc::SheetSection) (`Data`, `Info`, `Analyses`, `Graphs`, `Layouts`).
+    pub kind_mru_sheets: [Option<SheetId>; 5],
     pub quick_stats_cache: status_footer::QuickStatsCache,
     pub excluded_cell_counts: ExcludedCellCountCache,
     pub progress_modal: Option<center_stage::ProgressModalState>,
@@ -160,6 +162,7 @@ impl Default for EguiShellViewState {
             trailing_flyout_open: false,
             active_sheet_history: Vec::new(),
             history_cursor: 0,
+            kind_mru_sheets: Default::default(),
             quick_stats_cache: Default::default(),
             excluded_cell_counts: Default::default(),
             progress_modal: None,
@@ -235,6 +238,54 @@ impl EguiShellViewState {
         if let Some(active) = doc.active_sheet_id.as_ref() {
             self.record_active_sheet_visit(active);
         }
+        self.sync_kind_mru_with_document(doc);
+    }
+
+    /// Map [`SheetSection`](curvebook_doc::SheetSection) to its `[0..5)` index in [`Self::kind_mru_sheets`].
+    #[must_use]
+    pub const fn sheet_kind_index(section: curvebook_doc::SheetSection) -> usize {
+        match section {
+            curvebook_doc::SheetSection::Data => 0,
+            curvebook_doc::SheetSection::Info => 1,
+            curvebook_doc::SheetSection::Analyses => 2,
+            curvebook_doc::SheetSection::Graphs => 3,
+            curvebook_doc::SheetSection::Layouts => 4,
+        }
+    }
+
+    /// Record `sheet_id` as the most-recently-visited sheet for its [`SheetSection`](curvebook_doc::SheetSection).
+    pub fn record_kind_mru(&mut self, doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) {
+        if let Some(section) = doc.sheet_section(sheet_id) {
+            self.kind_mru_sheets[Self::sheet_kind_index(section)] = Some(sheet_id.clone());
+        }
+    }
+
+    /// Prune deleted/moved MRU entries against `doc` and record `doc.active_sheet_id` when present.
+    pub fn sync_kind_mru_with_document(&mut self, doc: &curvebook_doc::ProjectDocument) {
+        const SECTIONS: [curvebook_doc::SheetSection; 5] = [
+            curvebook_doc::SheetSection::Data,
+            curvebook_doc::SheetSection::Info,
+            curvebook_doc::SheetSection::Analyses,
+            curvebook_doc::SheetSection::Graphs,
+            curvebook_doc::SheetSection::Layouts,
+        ];
+        for (idx, section) in SECTIONS.into_iter().enumerate() {
+            if let Some(ref sid) = self.kind_mru_sheets[idx]
+                && doc.sheet_section(sid) != Some(section)
+            {
+                self.kind_mru_sheets[idx] = None;
+            }
+        }
+        if let Some(active) = doc.active_sheet_id.as_ref() {
+            self.record_kind_mru(doc, active);
+        }
+    }
+
+    /// Return the valid MRU [`SheetId`] for `section` if still present in `doc`.
+    #[must_use]
+    pub fn mru_sheet_for_kind(&self, doc: &curvebook_doc::ProjectDocument, section: curvebook_doc::SheetSection) -> Option<&SheetId> {
+        let sid = self.kind_mru_sheets[Self::sheet_kind_index(section)].as_ref()?;
+        (doc.sheet_section(sid) == Some(section)).then_some(sid)
     }
 
     /// Return `true` when stepping Back (`<`) moves to an earlier visited sheet.

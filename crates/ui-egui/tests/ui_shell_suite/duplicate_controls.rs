@@ -102,7 +102,15 @@ fn duplicate_control_gate_rejects_same_target_and_accepts_distinct_targets_optio
     exemptions.record(make_button("result.failed.edit_params", "Parameters…", Some("ui.editParams.open"), None, 380.0));
     exemptions.record(make_button("toolbar.analyze", "Analyze…", Some("ui.analyze.open"), None, 500.0));
     exemptions.record(make_button("result.imported.rerun_analysis", "Re-run as a CurveBook analysis", Some("ui.analyze.open"), None, 620.0));
-    assert!(check_duplicate_workspace_controls(&exemptions).is_empty(), "documented contextual remediation exceptions must be accepted");
+    exemptions.record(make_button("nav.collapse_rail", "Project Navigator", Some("ui.navigator.toggle"), None, 740.0));
+    exemptions.record(make_button("status.nav_toggle", "Project Navigator", Some("ui.navigator.toggle"), None, 780.0));
+    exemptions.record(make_button("inspector.collapse_rail", "Format Inspector", Some("ui.inspector.toggle"), None, 820.0));
+    exemptions.record(make_button("status.inspector_toggle", "Format Inspector", Some("ui.inspector.toggle"), None, 860.0));
+    exemptions.record(make_button("gallery.close", "Close Gallery", Some("ui.gallery.toggle"), None, 900.0));
+    exemptions.record(make_button("status.gallery", "Gallery", Some("ui.gallery.toggle"), None, 940.0));
+    exemptions.record(make_button("status.kind.data", "Data", Some("sheet.select"), None, 980.0));
+    exemptions.record(make_button("status.sheet_switcher", "Sheet 1", Some("sheet.select"), None, 1020.0));
+    assert!(check_duplicate_workspace_controls(&exemptions).is_empty(), "documented contextual remediation and footer cluster exceptions must be accepted");
 
     // 7. Reject unexempted duplicates across toolbar/inspector/navigator/footer.
     for (a_id, b_id, cmd) in [

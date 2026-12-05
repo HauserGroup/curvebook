@@ -2387,6 +2387,7 @@ impl UiApp {
         self.grid.import.path_policy = self.session.path_policy().clone();
         self.nav.sync_from_document(self.session.document());
         self.grid.refresh_selection_stats(self.session.document());
+        self.egui_views.sync_kind_mru_with_document(self.session.document());
     }
 
     /// Visible row/column slice when the active sheet is a data table.
