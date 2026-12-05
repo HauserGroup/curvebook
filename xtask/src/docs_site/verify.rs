@@ -9,7 +9,7 @@ use curvebook_platform::read_regular_file_bytes;
 
 use super::markdown::parse_fence_open;
 use super::sitemap::GeneratedSite;
-use super::template::{SEARCH_ACTION, STRICT_CSP};
+use super::template::{SEARCH_ACTION, STRICT_CSP, STRICT_CSP_NO_FORMS};
 use crate::scan_util::{
     collect_files_no_symlinks, extract_html_tag_name, find_html_comment_end, find_html_tag_close, has_ext_ci, is_html_tag_start, is_real_dir,
     is_regular_file, parse_html_tag_attributes, read_dir_paths_sorted, rel_slash_lossy, skip_html_raw_or_rcdata_element, walk_file_paths,
@@ -28,6 +28,7 @@ struct PageFacts {
     meta_descriptions: Vec<String>,
     titles: Vec<String>,
     has_strict_csp: bool,
+    has_no_forms_csp: bool,
     has_no_referrer: bool,
     has_skip_link: bool,
     has_main_landmark: bool,
@@ -206,6 +207,9 @@ fn audit_single_html(rel_path: &str, html: &str) -> Result<PageFacts, String> {
             return Err(format!("{rel_path}: {msg}"));
         }
     }
+    if facts.has_no_forms_csp && facts.has_search_form {
+        return Err(format!("{rel_path}: `form-action 'none'` CSP conflicts with search `<form>`"));
+    }
     Ok(facts)
 }
 
@@ -282,10 +286,15 @@ fn check_search_form(rel_path: &str, attrs: &[(String, String)], facts: &mut Pag
 fn check_meta_tag_attrs(rel_path: &str, equiv: Option<&str>, name: Option<&str>, content: Option<&str>, facts: &mut PageFacts) -> Result<(), String> {
     if let Some(eq) = equiv {
         if eq.eq_ignore_ascii_case("content-security-policy") {
-            if content.unwrap_or("").trim() != STRICT_CSP {
+            let val = content.unwrap_or("").trim();
+            if val == STRICT_CSP {
+                facts.has_strict_csp = true;
+            } else if val == STRICT_CSP_NO_FORMS {
+                facts.has_strict_csp = true;
+                facts.has_no_forms_csp = true;
+            } else {
                 return Err(format!("{rel_path}: non-strict Content-Security-Policy meta tag"));
             }
-            facts.has_strict_csp = true;
         } else if eq.eq_ignore_ascii_case("refresh") {
             return Err(format!("{rel_path}: forbidden `<meta http-equiv=\"refresh\">` redirect"));
         }
@@ -1420,6 +1429,13 @@ mod tests {
         let good = render_test_page("index.html", "Test", "<p>Clean body.</p>");
         let with = |html: &str| good.replace("<p>Clean body.</p>", html);
         assert!(audit_single_html("ok.html", &with(form)).is_ok());
+        // Historical release snapshots without a search form may carry the stricter `form-action 'none'` CSP,
+        // but a page that renders a search `<form>` must use `STRICT_CSP`.
+        let legacy_no_forms = good.replace(STRICT_CSP, STRICT_CSP_NO_FORMS);
+        assert!(audit_single_html("v0.1/index.html", &legacy_no_forms).is_ok());
+        assert!(
+            audit_single_html("v0.1/bad.html", &legacy_no_forms.replace("<p>Clean body.</p>", form)).unwrap_err().contains("conflicts with search")
+        );
         let published = super::super::template::render_manual_versions_index("latest", "v0.1.0", &[]);
         assert_eq!(published.matches("<form ").count(), 1);
         assert!(audit_single_html("manual/index.html", &published).is_ok());
@@ -1454,9 +1470,9 @@ mod tests {
         let rel_manifest = "{\"version\":\"0.1.0\",\"source\":\"release\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\"}\n";
         let ws_manifest = "{\"version\":\"0.1.0\",\"source\":\"workspace\",\"commit\":\"fedcba9876543210fedcba9876543210fedcba98\"}\n";
         let minimal_snap = format!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"description\" content=\"Snap desc\"><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"Content-Security-Policy\" content=\"{STRICT_CSP}\"><title>Snap</title><link rel=\"stylesheet\" href=\"../../site.css\"></head><body><a class=\"skip-link\" href=\"#main\">Skip</a><main id=\"main\"><h1>Snap</h1><a href=\"#\">Top</a></main></body></html>"
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"description\" content=\"Snap desc\"><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"Content-Security-Policy\" content=\"{STRICT_CSP_NO_FORMS}\"><title>Snap</title><link rel=\"stylesheet\" href=\"../../site.css\"></head><body><a class=\"skip-link\" href=\"#main\">Skip</a><main id=\"main\"><h1>Snap</h1><a href=\"#\">Top</a></main></body></html>"
         );
-        let dev_latest = minimal_snap.replace("<h1>Snap</h1>", "<h1>Development build</h1>");
+        let dev_latest = minimal_snap.replace(STRICT_CSP_NO_FORMS, STRICT_CSP).replace("<h1>Snap</h1>", "<h1>Development build</h1>");
         let index_ok = super::super::template::render_manual_versions_index(
             "latest",
             "main — development build",
