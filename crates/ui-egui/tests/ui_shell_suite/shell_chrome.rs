@@ -319,7 +319,7 @@ fn top_chrome_all_beta_locales_zero_bleed_640x420_and_1440x600() -> TestRes {
             driver.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.5));
             assert_clean_parity(&driver, &format!("{locale} host={host_menu} 640x420@1.5x"))?;
             assert_tier_heights(&driver, host_menu, &format!("{locale} host={host_menu} compact"))?;
-            assert_present(&driver, &["toolbar.home", "toolbar.group.analysis", "toolbar.command_palette", "toolbar.split"], locale);
+            assert_present(&driver, &["toolbar.home", "toolbar.group.analysis", "toolbar.command_palette", "toolbar.group.pane"], locale);
             for e in &driver.frame_meta().entries {
                 if e.widget_id.starts_with("toolbar.") || e.widget_id.starts_with("menu.") {
                     assert!(e.clipped_rect.right() <= 640.5, "{locale} `{}` overflowed: {:?}", e.widget_id, e.clipped_rect);
@@ -1121,10 +1121,7 @@ fn r20_14_clickable_links_use_link_button_and_open_destinations() -> TestRes {
     let mut app = seed_xy_design_app()?;
     app.host_draws_menu_bar = true;
     let mut driver = make_merge_driver(app, 1280.0, 800.0);
-    driver.click_widget_id("toolbar.search_input")?;
-    let open_pal = settled_widget(&driver, "toolbar.search_open_palette")?;
-    assert!(open_pal.role == "link" && open_pal.unclipped_rect.height() >= 24.0);
-    driver.click_widget_id("toolbar.search_open_palette")?;
+    driver.click_widget_id("toolbar.command_palette")?;
     assert!(has_widget(&driver, "palette.dialog"));
     let mut doc = seed_xy_design_app()?.document().clone();
     let mut info = err_s(InfoSheet::new_preseeded("info-1", "Assay Metadata"))?;
@@ -3492,14 +3489,14 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
             let t1 = rep.tier1_rect_pt.ok_or("missing tier1_rect_pt")?;
             recorded_t2_heights.push((label.to_owned(), t2.height()));
             if host_menu {
-                for wid in ["toolbar.home", "toolbar.command_palette", "toolbar.split"] {
+                for wid in ["toolbar.home"] {
                     let r = settled_widget(drv, wid)?.clipped_rect;
                     assert!(
                         r.top() >= t1.top() - 0.5 && r.bottom() <= t1.bottom() + 0.5,
                         "{label}: macOS top-strip anchor `{wid}` {r:?} outside tier1 {t1:?}"
                     );
                 }
-                for wid in ["toolbar.new", "toolbar.undo", "toolbar.redo"] {
+                for wid in ["toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.pane_navigator", "toolbar.pane_inspector", "toolbar.split", "toolbar.pane_family", "toolbar.command_palette"] {
                     let r = settled_widget(drv, wid)?.clipped_rect;
                     assert!(
                         r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5,
@@ -3507,7 +3504,7 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
                     );
                 }
             } else {
-                for wid in ["toolbar.home", "toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.command_palette", "toolbar.split"] {
+                for wid in ["toolbar.home", "toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.command_palette", "toolbar.pane_navigator", "toolbar.pane_inspector", "toolbar.split", "toolbar.pane_family"] {
                     let r = settled_widget(drv, wid)?.clipped_rect;
                     assert!(r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5, "{label}: anchor `{wid}` {r:?} outside tier2 {t2:?}");
                 }
@@ -3657,20 +3654,18 @@ fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_
     assert!((t1.height() - 38.0).abs() <= 0.1 && (t2.height() - 106.0).abs() <= 0.1);
     assert!(!driver.frame_meta().entries.iter().any(|e| e.widget_id.starts_with("menu.")));
 
-    // Leading logo clears the 78 pt traffic-light inset; New/Undo/Redo live in the Tier-2 captioned band (`V3.7`).
+    // Leading logo clears the 78 pt traffic-light inset; New/Undo/Redo/Pane/Search live in the Tier-2 captioned band (`V3.7`).
     let home = settled_widget(&driver, "toolbar.home")?.clipped_rect;
     let new_btn = settled_widget(&driver, "toolbar.new")?.clipped_rect;
     let undo_btn = settled_widget(&driver, "toolbar.undo")?.clipped_rect;
     let redo_btn = settled_widget(&driver, "toolbar.redo")?.clipped_rect;
-    let search_btn = settled_widget(&driver, "toolbar.search_input")?.clipped_rect;
+    let search_btn = settled_widget(&driver, "toolbar.command_palette")?.clipped_rect;
     let split_btn = settled_widget(&driver, "toolbar.split")?.clipped_rect;
     assert!(home.left() >= LayoutMetrics::CANONICAL.macos_traffic_lights_inset_w - 0.5, "home={home:?} must clear traffic lights");
-    assert!(search_btn.left() > home.right() && split_btn.left() > search_btn.right());
-    for r in [home, search_btn, split_btn] {
-        assert!(r.top() >= t1.top() - 0.5 && r.bottom() <= t1.bottom() + 0.5, "strip anchor {r:?} outside 38pt strip {t1:?}");
-    }
-    for r in [new_btn, undo_btn, redo_btn] {
-        assert!(r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5, "band action {r:?} outside 84pt band {t2:?}");
+    assert!(home.top() >= t1.top() - 0.5 && home.bottom() <= t1.bottom() + 0.5, "strip anchor {home:?} outside 38pt strip {t1:?}");
+    assert!(!has_widget(&driver, "toolbar.search_input"), "inline search bar must be removed from macOS top strip");
+    for r in [new_btn, undo_btn, redo_btn, split_btn, search_btn] {
+        assert!(r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5, "band action {r:?} outside band {t2:?}");
     }
 
     // Centered document title exposes AccessKit Role::TitleBar and reserved `•` dirty slot (V4.12).
@@ -3682,7 +3677,7 @@ fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_
     let ak_title_node = ak_tree.nodes.iter().find(|(id, _)| *id == title_clean.accesskit_id).map(|(_, n)| n).ok_or("missing title AccessKit node")?;
     assert_eq!(ak_title_node.role(), egui::accesskit::Role::TitleBar);
 
-    let clean_anchors: Vec<egui::Rect> = ["toolbar.home", "toolbar.search_input", "toolbar.split"]
+    let clean_anchors: Vec<egui::Rect> = ["toolbar.home", "toolbar.command_palette"]
         .iter()
         .map(|id| settled_widget(&driver, id).map(|e| e.clipped_rect))
         .collect::<Result<_, _>>()?;
@@ -3699,7 +3694,7 @@ fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_
         title_clean.clipped_rect,
         title_dirty.clipped_rect
     );
-    for (idx, wid) in ["toolbar.home", "toolbar.search_input", "toolbar.split"].iter().enumerate() {
+    for (idx, wid) in ["toolbar.home", "toolbar.command_palette"].iter().enumerate() {
         let r = settled_widget(&driver, wid)?.clipped_rect;
         assert!((r.min.x - clean_anchors[idx].min.x).abs() <= 0.1, "V4.12 neighbor `{wid}` shifted: {:?} vs {:?}", clean_anchors[idx], r);
     }
@@ -3710,7 +3705,8 @@ fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_
         driver.run_settled();
         assert_clean_parity(&driver, &format!("macos_top_strip {vw}x{vh}@{scale}"))?;
         assert_tier_heights(&driver, true, &format!("macos_top_strip {vw}x{vh}@{scale}"))?;
-        assert_present(&driver, &["toolbar.home", "toolbar.command_palette", "toolbar.split"], "macos");
+        let expected_pane = if vh < 560.0 { "toolbar.group.pane" } else { "toolbar.split" };
+        assert_present(&driver, &["toolbar.home", "toolbar.command_palette", expected_pane], "macos");
     }
 
     // 2. Fullscreen drops the traffic-light inset; empty strip area drags & double-clicks cleanly.
@@ -3992,19 +3988,25 @@ fn r31_3_compact_toolbar_auto_and_preferences_rollback_and_platform_delta() -> T
         assert!(driver.state().app.compact_toolbar, "Cancel must roll back compact_toolbar changes");
     }
 
-    // 3. macOS vs Windows/Linux placement of Search/Split delta across identical document.
+    // 3. macOS vs Windows/Linux placement of Search and Pane/Split (both in Tier-2 band; Home in 38 pt strip on macOS).
     {
         let mut mac_app = app.clone();
         mac_app.host_draws_menu_bar = true;
         let mac_drv = make_shell_driver(mac_app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        let mac_home = settled_widget(&mac_drv, "toolbar.home")?.clipped_rect;
+        let mac_search = settled_widget(&mac_drv, "toolbar.command_palette")?.clipped_rect;
         let mac_split = settled_widget(&mac_drv, "toolbar.split")?.clipped_rect;
-        assert!(mac_split.bottom() <= 38.5, "macOS Split must stay in 38 pt top strip: {mac_split:?}");
+        assert!(mac_home.bottom() <= 38.5, "macOS Home must stay in 38 pt top strip: {mac_home:?}");
+        assert!(mac_search.top() >= 38.0, "macOS Search icon must sit inside Tier-2 toolbar band: {mac_search:?}");
+        assert!(mac_split.top() >= 38.0, "macOS Split must sit inside Tier-2 Pane group: {mac_split:?}");
 
         let mut win_app = app;
         win_app.host_draws_menu_bar = false;
         let win_drv = make_shell_driver(win_app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        let win_search = settled_widget(&win_drv, "toolbar.command_palette")?.clipped_rect;
         let win_split = settled_widget(&win_drv, "toolbar.split")?.clipped_rect;
-        assert!(win_split.top() >= 28.0, "Windows/Linux Split must sit inside Tier-2 toolbar band: {win_split:?}");
+        assert!(win_search.top() >= 28.0, "Windows/Linux Search must sit inside Tier-2 toolbar band: {win_search:?}");
+        assert!(win_split.top() >= 28.0, "Windows/Linux Split must sit inside Tier-2 Pane group: {win_split:?}");
     }
     Ok(())
 }
@@ -4019,10 +4021,10 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
     exec(&mut app, "layout.create", json!({ "sheet_id": "grid-layout", "title": "Figure 1" }))?;
     app.host_draws_menu_bar = false;
     let views: [(&str, &[&str]); 4] = [
-        ("ds-col13", &["analysis", "change", "import", "export"]),
+        ("ds-col13", &["analysis", "change", "export"]),
         (result_id, &["analysis", "interpret", "change", "export"]),
-        ("gs-col13", &["analysis", "change", "draw", "write", "text", "export", "print"]),
-        ("grid-layout", &["change", "arrange", "write", "text", "export", "print"]),
+        ("gs-col13", &["analysis", "change", "draw", "write", "text", "export"]),
+        ("grid-layout", &["change", "arrange", "write", "text", "export"]),
     ];
     let near = |a: f32, b: f32| (a - b).abs() <= 0.6;
     for (locale, scale, width) in [("en", 1.0, 1440.0), ("de", 1.5, 1440.0), ("en", 1.0, 1024.0)] {
@@ -4043,7 +4045,7 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
             let names: Vec<_> = captions.iter().map(|(id, _)| id.trim_start_matches("toolbar.group.")).collect();
             assert_eq!(
                 names,
-                ["file", "sheet", "undo", "clipboard"].into_iter().chain(contextual.iter().copied()).chain(["workspace", "help"]).collect::<Vec<_>>(),
+                ["home", "file", "sheet", "undo", "clipboard"].into_iter().chain(contextual.iter().copied()).chain(["pane", "workspace"]).collect::<Vec<_>>(),
                 "{sheet_id} {locale} {width}"
             );
             let (_, caption) = captions.first().ok_or("missing toolbar caption")?;
@@ -4057,8 +4059,16 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
                     _ => None,
                 })
                 .collect();
+            let is_split_trigger = |id: &str| matches!(id, "toolbar.new.options" | "toolbar.save.options" | "toolbar.paste_special");
             for (id, rect, icon) in &cells {
-                assert!(near(rect.width(), 32.0) && near(rect.height(), 32.0), "{id} has a non-square grid cell: {rect:?}");
+                let expected_w = if is_split_trigger(id) {
+                    24.0
+                } else if *id == "toolbar.paste" {
+                    44.0
+                } else {
+                    32.0
+                };
+                assert!(near(rect.width(), expected_w) && near(rect.height(), 32.0), "{id} has an unexpected grid cell size: {rect:?}");
                 assert!(near(rect.top(), upper) || near(rect.top(), lower), "{id} falls between rows: {rect:?}");
                 assert!(
                     near(icon.width(), 20.0) && near(icon.height(), 20.0) && icon.center().distance(rect.center()) <= 0.6,
@@ -4070,6 +4080,9 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
                 let left = group_cells.iter().map(|(_, rect, _)| rect.left()).fold(f32::INFINITY, f32::min);
                 assert!(left.is_finite(), "{group_id} has no controls");
                 for (id, rect, _) in group_cells {
+                    if *group_id == "toolbar.group.file" || *group_id == "toolbar.group.clipboard" {
+                        continue;
+                    }
                     let col = ((rect.left() - left) / 36.0).round();
                     assert!(near(rect.left(), left + col * 36.0), "{id} falls between columns: {rect:?}");
                 }
@@ -4082,14 +4095,16 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
                 })
                 .collect();
             assert_eq!(split_cells.len(), 3);
-            for (main, options) in
-                [("toolbar.new", "toolbar.new.options"), ("toolbar.save", "toolbar.save.options"), ("toolbar.paste", "toolbar.paste_special")]
-            {
+            for (main, options, expected_total) in [
+                ("toolbar.new", "toolbar.new.options", 56.0),
+                ("toolbar.save", "toolbar.save.options", 56.0),
+                ("toolbar.paste", "toolbar.paste_special", 68.0),
+            ] {
                 let locate = |id| cells.iter().find(|(widget, ..)| *widget == id).map(|(_, rect, _)| *rect);
                 let left = locate(main).ok_or(main)?;
                 let right = locate(options).ok_or(options)?;
-                assert!(near(left.top(), right.top()) && near(right.left() - left.right(), 4.0));
-                assert!(split_cells.iter().any(|rect| *rect == left.union(right) && near(rect.width(), 68.0)));
+                assert!(near(left.top(), right.top()) && near(right.left() - left.right(), 0.0));
+                assert!(split_cells.iter().any(|rect| *rect == left.union(right) && near(rect.width(), expected_total)));
             }
             let dividers: Vec<_> = marks
                 .iter()

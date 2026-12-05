@@ -17,7 +17,7 @@ CurveBook is a workstation for scientific data, statistics, and figures. The int
 
 ## 1. Principles
 
-- **V1.1 Colour belongs to the data.** Chrome is neutral. Saturated colour is reserved for plotted data, the single accent, and status. *Check: review.*
+- **V1.1 Colour belongs to data and meaning.** Chrome surfaces stay neutral. Saturated colour is reserved for plotted data, the single primary accent, status/provenance, and semantic toolbar icon inks (one Flexoki ink per functional role, never on chrome surfaces, V2.2). *Check: review.*
 - **V1.2 Surfaces before boxes.** Hierarchy comes from opaque surface tiers and spacing (Gestalt *common region* and *proximity*; Palmer, 1992; Wertheimer, 1923), not from outlining every group. *Check: review (§12).*
 - **V1.3 One cue, one meaning.** Each visual cue (a colour, a stroke, a glyph, a weight) has exactly one job across the app. Two meanings never share an identical cue. *Check: review.*
 - **V1.4 The work is the focus.** The active sheet (data grid, result table, or figure paper) MUST take most of the window at the default size. Chrome recedes: neutral, unfilled at rest (V3.6), and collapsible. When space runs out, chrome gives way before content. *Check: review (§12); `RegionBudgets`.*
@@ -38,13 +38,11 @@ When laying out a new dialog, inspector section, card, or empty state that no nu
 
 ## 2. Colour
 
-> **Adopted direction (2026-12-05): Flexoki is CurveBook's interface palette of choice.** [Flexoki](https://stephango.com/flexoki) (Steph Ango, MIT licence) is an ink-on-paper palette with matching light and dark versions. It will replace the slate-and-blue seeds below, and it gives toolbar icons one semantic ink each: Data = blue, Create = cyan, Analysis = purple, Graph = orange, Destructive = red (not Flexoki's olive green). Shape stays the primary cue (V2.5). Missing hover and tint shades may come from the closest [Radix Colors](https://www.radix-ui.com/colors) scale. This is a decision, not shipped behaviour yet: `ThemeSeeds`, V2.2, V8.2 (single-tone action icons), and the licence entry in [`ATTRIBUTION.md`](../ATTRIBUTION.md) change when the palette is implemented. Figure palettes (§10) are unaffected.
-
-All interface colours are derived from perceptual seeds in `ThemeSeeds`: a near-neutral cool slate, one clear mid-blue accent, and status seeds for error, warning, stale, and live-link provenance. Ramps step evenly in OKLab lightness; hue steps use OKLCH with chroma-reduction gamut mapping so no colour clips in sRGB (Ottosson, 2020).
+Chrome surfaces and status tokens are derived from perceptual seeds in `ThemeSeeds` (cool-slate neutral, one clear mid-blue accent, and status/provenance seeds stepped in OKLab/OKLCH with chroma-reduction gamut mapping so no colour clips in sRGB; Ottosson, 2020; migrating chrome surface seeds to [Flexoki](https://stephango.com/flexoki) is tracked as `D15` in §13). Toolbar action icons use **Flexoki** (Steph Ango, MIT licence, credited in [`ATTRIBUTION.md`](../ATTRIBUTION.md)) for their six semantic duotone inks (`icon_ink_*` in `Tokens`, matching light, dark, and high-contrast stops): **Neutral** (file, edit, text, print, pane, help), **Data = blue**, **Create = cyan**, **Analysis = purple**, **Graph = orange**, and **Destructive = red** (never Flexoki's olive green). Figure palettes (§10) are unaffected.
 
 - **V2.1 Derive, don't pick.** UI code MUST take colours from `Tokens`. New raw colour literals in `crates/ui-egui/src` are allowed only for plotted data, palette swatches, and canvas geometry, each marked `// design-token-exempt: <reason>`. *Check: gate `cargo xtask design-tokens` (raw-colour ceiling).*
-- **V2.2 Neutral chrome.** Toolbars, docks, inspectors, and dialogs MUST stay neutral. Chrome MUST NOT use the categorical data palettes. *Check: review.*
-- **V2.3 Accent budget.** The accent colour MUST be used only for:
+- **V2.2 Neutral surfaces, semantic icon inks.** Toolbars, docks, inspectors, and dialogs MUST keep neutral surfaces; semantic Flexoki inks (`icon_ink_*`) appear ONLY on the duotone accent layer of toolbar icons (one ink per functional role, never as panel, card, or button fills). Chrome MUST NOT use the categorical data palettes. *Check: review.*
+- **V2.3 Accent budget.** Outside semantic toolbar icon inks (V2.2), the single UI accent colour MUST be used only for:
   1. the fill of the single primary button on a surface (`accent_strong`, with `on_accent` text);
   2. the active-selection cue: the leading bar on the selected list row, the `1 pt` outline on a selected swatch, card picker, or toolbar/footer toggle button, the active tab underline, a checked checkbox, switch, or segment, and the `2 pt` bar on the focused split-pane header;
   3. the `2 pt` keyboard focus ring (`focus_ring`);
@@ -85,7 +83,7 @@ Recessed wells (`surface_recessed`) are not a tier. They are an inset inside a c
 - **V3.4 Figure paper stays white.** `paper_white` is white in every theme, so a figure on screen looks like the exported file. *Check: test `all_theme_presets_meet_wcag_aa_and_keep_paper_white`.*
 - **V3.5 Light-mode surface separation.** In `Light`, the backdrop sits at OKLab `L ≈ 0.965` and cards at `L = 1.0`. A card is set apart from the backdrop by its hairline and elevation together, so this lightness step MAY be below `0.045`. Hover tint, recessed wells, and dividers MUST stay distinguishable on both backdrop and card (`ΔL >= 0.03` against the surface they sit on). Neutral chroma MUST stay `<= 0.004`, so the chrome reads as neutral grey rather than tinted slate. *Check: test `derived_palette_keeps_chrome_neutral_and_accent_distinct_from_okabe_ito_series` (`theme.rs`), updated with the new ordering.*
 - **V3.6 No resting fills on actions.** In `Light` and `Dark`, buttons, toolbar actions, list rows, chips, tabs, and inline formatting buttons MUST have no fill and no border at rest; hover adds `hover_bg`, and selection follows V2.3. egui's default widget visuals MUST match (inactive `bg_fill` and `weak_bg_fill` transparent, inactive `bg_stroke` none), so a plain `egui` widget cannot bring grey boxes back. Exceptions: the single primary button (accent fill) and dialog-footer secondary buttons (`button_bg`). `HighContrast` keeps every boundary (V2.10). *Check: unit test on `Tokens::to_visuals`; review.*
-- **V3.7 One top bar on macOS.** On macOS, the window title bar and CurveBook's top strip MUST be one bar: traffic lights, the leading logo, the centred document title with the reserved dirty marker (`•`), and trailing **Search** (`Cmd+K`) and **Split** (`Cmd+\`). Duplicated **New**, **Undo**, and **Redo** controls are removed from the title strip (owned by the toolbar's **File**, **Sheet**, and **Undo** groups). Windows and Linux keep the native title bar and the in-window menu bar, with **Search** and **Split** anchored at the trailing end of the toolbar band. *Check: test `top_chrome_height_for_host`; review.*
+- **V3.7 One top bar on macOS.** On macOS, the window title bar and CurveBook's top strip MUST be one bar: traffic lights, the leading logo, and the centred document title with the reserved dirty marker (`•`). **New**, **Undo**, **Redo**, **Pane** (Navigator, Inspector, Split, Family), and the single **Search** (`Cmd+K`) icon button live in the Tier-2 captioned toolbar band. Windows and Linux keep the native title bar and the in-window menu bar, with the same Tier-2 toolbar band (plus the leading logo). *Check: test `top_chrome_height_for_host`; review.*
 
 ---
 
@@ -187,7 +185,7 @@ Each interactive role has one recognisable look (Gestalt *similarity*) and one `
 | **List row** | No fill at rest; `hover_bg` on hover; selected: `active_bg` plus a leading accent bar | Navigator, Family pane, menus, and pickers (`widgets::paint_hover_row`). |
 | **Swatch or card picker** | No fill at rest, because the thumbnail is the content; `hover_bg` on hover; selected: `active_bg` plus a `1 pt` accent outline (`ui_kit::control_stroke`) | Pick one visual item (palette, grid layout, graph type) (V7.4). |
 | **Toggle button** | Ghost at rest; selected: `active_bg` plus a `1 pt` accent outline (`ui_kit::control_stroke`), and the fill-weight icon (V8.7) | On/off in toolbar or footer (V7.4). |
-| **Toolbar action** | Ghost (V3.6). An `18 pt` caption lane sits above two rows of `32 × 32 pt` cells. A `4 pt` gap separates rows and cells. Icons use a shared `20 pt` viewport. A split button occupies two adjacent cells with separate hit targets for its default action and options. | Compact mode shows one row of icon-only group pickers with tooltips. Narrow standard layouts collapse whole groups and then move them to **More**. |
+| **Toolbar action** | Ghost (V3.6). Groups sit under a small section caption; at most one large two-row anchor button (`32 pt` icon + short label, V7.7, `D17`) alongside two rows of `20 pt` secondary actions. Split buttons join a default body and chevron segment; menu buttons open a menu on click anywhere (V7.6, `D16`). | Never wraps onto an extra band (V7.7, `D18`). Compact mode shows one row of group pickers with tooltips; narrow layouts collapse whole groups and then spill into **More** (`⋯`). Measurements and collapse order live in [GUI layout spec §3.2](implementation/gui-layout-spec.md#32-captioned-group-toolbar-band-98-pt-two-row--40-pt-compact-on-4-pt-margin). |
 | **Gallery** | Popover thumbnail gallery anchored to its toolbar control inside a `surface_recessed` well with `radius_md` thumbnail cards rendering the live choice and an optional trailing **More…** link; selection as for card pickers. | Pick a visual preset without opening a modal dialog, with live preview before commit. **Graph Type** and **Palette** both open as popover thumbnail galleries from their **Change** group buttons on graph sheets so the 13-group Graph band stays compact (`~1,300 pt`). |
 | **Tooltip** | Tier 2 floating card, at most `280 pt` wide: the label and shortcut on one line; at most one muted description line, only for icon-only controls or shortened labels ([`interface-design.md` I6.1](interface-design.md#6-micro-copy-and-labels)); a disabled reason replaces the description | Every icon-only control and every disabled control. Placed below the control; MUST NOT cover the control's own pane header. |
 | **Switch** | Pill track (V6.1) on the trailing edge of its row; accent track and thumb at the trailing end when on; neutral track with a visible boundary and thumb at the leading end when off | On/off in live-apply panel bodies (Inspector) where changes take effect immediately with no Cancel/OK rollback (V7.4). Never in top toolbars. Replaces toggle buttons such as "Show X: On". |
@@ -223,36 +221,34 @@ Each interactive role has one recognisable look (Gestalt *similarity*) and one `
 
   *Check: review.*
 
-### Toolbar band & overflow tokens
-
-| Token / rule | Value | Behaviour |
-|---|---|---|
-| `toolbar_band_two_row_h` | `98 pt` card (`106 pt` Tier 2 with `4 pt` top/bottom margin) | Standard two-row band with **Small** (`11.5 pt`) group captions above two control rows (`V4.8`). |
-| `toolbar_band_compact_h` | `40 pt` card (`48 pt` Tier 2 with `4 pt` top/bottom margin) | Compact one-row band with group captions hidden and groups rendered as dropdown buttons (`V4.8`). |
-| `compact_toolbar_max_h_pt` | `560 pt` | Window height breakpoint below which the toolbar switches automatically from two-row to compact one-row mode (also selectable explicitly in Settings). |
-| `min_toolbar_target_pt` | `28 pt` | Minimum width and height for toolbar targets (`V4.6`, `V4.7`). |
-| **Group collapse order** | `Help` → `Print` → `Text` → `Write` → `Arrange` → `Draw` → `Import` → `Sheet` → `File` → `Export` → `Data` / `Interpret` → `Clipboard` | Each collapsed group becomes one captioned dropdown button. |
-| **Never-collapse set** | **Undo**, **Analysis**, **Change**, **Search**, **Split** | Always remain directly accessible; **Search** (`Cmd/Ctrl+K`) and **Split** (`Cmd/Ctrl+\`) sit in the macOS merged top strip (`V3.7`) or at the trailing end of the band on Windows/Linux. |
-| **Narrowest overflow** | Trailing **More ▾** (`⋯`) | Below the narrowest group-collapse breakpoint, collapsed groups merge into one trailing **More ▾** overflow menu. |
 - **V7.5 Settings rows.** Preferences and dialog option sections SHOULD lay out options as settings rows: meaning on the leading side, state on the trailing edge, grouped under a short section heading on a `radius_lg` (`8 pt`) card. A description line explains what the option does in plain words, which replaces tooltip-only explanations there. The Inspector uses the compact row (no description; the explanation goes in the tooltip) so its height stays close to today's. Buttons keep `radius_md` (`6 pt`); pill-shaped buttons are not used. *Check: review.*
+- **V7.6 Split buttons vs. menu buttons.** Always draw a dropdown control as **one bounded control**, never an icon plus a detached arrow cell (`D16`):
+  - **Choose the kind:** Use a **split button** only when one clear default covers most clicks (e.g. **New**, **New Sheet**, **Save**, **Paste**); otherwise use a **menu button** (e.g. **Export** on data sheets, **Import**, **Sort**, **Help**) where clicking anywhere opens the list.
+  - **Unified chrome:** One outer outline and hover highlight covers icon, label, and chevron together. On a split button, the hairline divider between halves appears **only on hover**, so each half lights up independently while reading as one unit at rest.
+  - **Geometry & targets:** On a **large two-row split button**, the icon half runs the default and the `Label ▾` half below opens the list. On a **small single-row button**, an `8–10 pt` chevron tucks directly against the right edge with no gap; both halves of a split button MUST still meet the `V4.6` minimum click-target size (`>= 24 × 24 pt`).
+  - **Defaults:** Action split buttons (**New**, **Save**, **Paste**) MUST always run the same fixed default for muscle memory. Value-picker split buttons (colour, line style, marker) remember and display the **last value used**.
+  - **Menu contents:** Put the default first so the list explains the button; show keyboard shortcuts; end dialog-opening items with `…` (V8.5); keep lists to roughly `<= 10` items grouped with separators; use visual galleries for visual choices (**Graph Type**, **Palette**); remove dropdowns that hold only 1–2 items (show them as direct buttons) or only rare actions (leave those to the menu bar).
+  - **Keyboard & accessibility:** `Alt+Down` (`Option+Down` on macOS) opens the menu when focused. A split button MUST expose two accessible names (e.g. `"New"` and `"More New options"`).
+  *Check: `wcag_258_target_size` gate; review.*
+- **V7.7 Toolbar hierarchy, labels, and no wrapping.**
+  - **One large button per group:** Each major toolbar group MAY elevate at most one anchor action as a large two-row button (`32 pt` icon with a short label below it, `D17`); secondary actions sit beside it in the two-row grid (`20 pt` icons).
+  - **Labels:** Main/anchor actions and anything not universally understood carry a short visible label; icon-only secondary buttons carry a tooltip and accessible name (V8.4, V8.6, `D17`).
+  - **Never wrap:** The toolbar band MUST NEVER wrap onto a second band or extra row at any viewport width (`D18`). When horizontal space runs out, groups collapse in priority order and then spill into the trailing overflow menu (`⋯`).
+  *Check: rendered toolbar grid test (`captioned_toolbar_all_four_views_share_one_rendered_grid`); review.*
 
 ---
 
 ## 8. Iconography and glyphs
 
-> **Adopted direction (2026-12-05): Phosphor duotone with Flexoki inks.** Toolbar action icons will move to Phosphor's duotone style: a neutral outline plus a low-opacity fill on the one part that carries the meaning, tinted with that role's Flexoki ink (§2 note). CurveBook's own scientific icons follow Phosphor's grid, stroke, and round caps so they match. This is a decision, not shipped behaviour yet: V8.2 forbids two-tone action icons until it is implemented. Rules taken from established guidance:
->
-> 1. One grid, one stroke weight, round caps; check every icon at its smallest size (`16`–`20 pt`).
-> 2. Squint test: blur the toolbar and every icon still has a different outline. No symbol is reused for a different action.
-> 3. Concrete pictures over abstract symbols: a curve through dots for "fit", not a generic gear.
-> 4. One accent part per icon (the "+", the curve, the bin).
-> 5. Filled means active: selected or toggled-on states switch to the filled version.
-> 6. Label anything that isn't universally understood: a caption on main buttons, a tooltip on the rest (V8.4).
->
-> Sources (guidance only, never their icons): Apple Human Interface Guidelines, SF Symbols rendering modes (hierarchical and palette); Google Material Symbols grid and keylines; Microsoft Fluent 2 iconography; IBM Carbon iconography; Jon Hicks, *The Icon Handbook* (2011); Nielsen Norman Group on icon usability; McDougall, Curry & de Bruijn (1999) on icon concreteness, complexity, familiarity, and semantic distance.
+Toolbar action icons use **Solar Icons Line Duotone** (`IconWeight::Duotone`, CC-BY-4.0, `@iconify-json/solar`, credited in [`ATTRIBUTION.md`](../ATTRIBUTION.md)) tinted with **Flexoki** semantic inks (§2): a sculpted two-tone silhouette combining a translucent base layer (`opacity=".4"`–`".7"`) and full-opacity focal elements in the action's Flexoki ink (`600` Light / `400` Dark / `300` High Contrast). CurveBook's own scientific icons follow the same bold-duotone visual weight so they match seamlessly. Concrete pictures beat abstract symbols (a curve through dots for "fit", never a generic gear), and no symbol is reused for a different action across the toolbar (Hicks, 2011; McDougall, Curry & de Bruijn, 1999).
 
-- **V8.1 Sizes.** Icons are `20 pt` in the toolbar grid, `16 pt` on other icon-only buttons and dock rails, `14 pt` beside text, and `12 pt` in badges. A `12 pt` icon is informational only, never a click target on its own. Strokes come from the icon set and scale with the icon (the regular weight is about `1.5 pt` at `24 pt`, `1.25 pt` at `20 pt`, and `1 pt` at `16 pt`). *Check: review.*
-- **V8.2 One icon set, drawn from SVG.** Icons MUST come from CurveBook's icon set in `assets/ui/icons/` (and schematic graph-type thumbnails in `assets/ui/thumbnails/`), tracked in [`ASSETS.md`](../ASSETS.md). The set combines a curated subset of the Phosphor icons (MIT licence, credited in [`ATTRIBUTION.md`](../ATTRIBUTION.md)) for general actions with CurveBook's own icons for scientific concepts, drawn to the same grid, stroke, and round caps. Icons are rasterised by the shared `vello_cpu` icon renderer at device pixels. General UI action icons are tinted with a single token (`icon`, `on_accent`, or a status token) and MUST NOT use two tones or data colours (V1.1). Scientific/graph icons and graph-type thumbnails (data previews in the inline gallery and Change Graph Type dialog) MAY use CurveBook's derived semantic paint slots (`var(--cb-primary)`, `var(--cb-secondary)`, `var(--cb-muted)`) mapped to theme tokens (`graph_thumb_primary`, `graph_thumb_secondary`, `graph_thumb_muted`, or muted structural axes + primary ink on 14–20 pt Navigator/toolbar graph icons) so multi-series and diagnostic plot types read unmistakably while remaining colour-vision safe and theme-coherent. Icons MUST NOT be hand-drawn with `Painter` line segments (disclosure triangles, V8.3, and grid glyphs excepted). Sheet-kind icons are frameless (never a checkmark or slash inside a box). Icon IDs name what the icon shows (`funnel`, `bar_chart`), not what it means. *Check: gate `cargo xtask assets`; test that every `IconId` and `ThumbnailGlyphKind` resolves to a tracked SVG; review.*
+- **V8.1 Sizes.** Icons are `32 pt` on large anchor toolbar buttons (V7.7, `D17`), `20 pt` in the standard toolbar grid, `16 pt` on other icon-only buttons and dock rails, `14 pt` beside text, and `12 pt` in badges. A `12 pt` icon is informational only, never a click target on its own. Strokes come from the icon set and scale with the icon (the regular weight is about `1.5 pt` at `24 pt`, `1.25 pt` at `20 pt`, and `1 pt` at `16 pt`). *Check: review.*
+- **V8.2 One icon set, drawn from SVG.** Icons MUST come from CurveBook's icon set in `assets/ui/icons/` (and schematic graph-type thumbnails in `assets/ui/thumbnails/`), tracked in [`ASSETS.md`](../ASSETS.md). The set combines **Solar Icons Line Duotone** (`assets/ui/icons/solar/`, `@iconify-json/solar`, CC-BY-4.0, credited in [`ATTRIBUTION.md`](../ATTRIBUTION.md)) for toolbar action icons, a curated subset of **Phosphor Icons** (`assets/ui/icons/base/`, `@phosphor-icons/core`, MIT licence, credited in [`ATTRIBUTION.md`](../ATTRIBUTION.md)) for regular/fill non-toolbar chrome, and CurveBook's own icons for scientific concepts. Icons are rasterised by the shared `vello_cpu` icon renderer at device pixels.
+  - **Toolbar action icons** use `IconWeight::Duotone` at rest: Solar Line Duotone tinted with that action's single Flexoki role ink (`icon_ink_*`, V2.2). Primary accent-filled buttons collapse to `on_accent` monochrome, and disabled buttons collapse to `text_disabled`.
+  - **Non-toolbar action and badge icons** (menus, dock rails, inline controls, status badges) stay single-token (`icon`, `on_accent`, or a status token).
+  - **Scientific/graph icons and graph-type thumbnails** MAY use CurveBook's derived semantic paint slots (`var(--cb-primary)`, `var(--cb-secondary)`, `var(--cb-muted)`) mapped to theme tokens (`graph_thumb_primary`, `graph_thumb_secondary`, `graph_thumb_muted`, or Flexoki role inks on the toolbar) so multi-series and diagnostic plot types read unmistakably while remaining colour-vision safe and theme-coherent.
+  - Icons MUST NOT be hand-drawn with `Painter` line segments (disclosure triangles, V8.3, and grid glyphs excepted). Sheet-kind icons are frameless (never a checkmark or slash inside a box). Icon IDs name what the icon shows (`funnel`, `bar_chart`), not what it means.
+  *Check: gate `cargo xtask assets`; test that every `IconId` and `ThumbnailGlyphKind` resolves to a tracked SVG; review.*
 - **V8.3 Disclosure triangles** point in the reading direction when collapsed (→ in left-to-right layouts, ← in right-to-left) and down when expanded. They are vector glyphs, never Unicode bullets. *Check: review.*
 - **V8.4 Icon-only buttons** MUST have a tooltip and an accessible name ([`interface-design.md` I9.2](interface-design.md#9-non-visual-accessibility)). *Check: review.*
 - **V8.5 Reserved glyphs.** Each glyph has one meaning (V1.3):
@@ -261,8 +257,8 @@ Each interactive role has one recognisable look (Gestalt *similarity*) and one `
   - `…` ends truncated text, progress text, or the label of a command that needs more input ([`interface-design.md` I6.3](interface-design.md#6-micro-copy-and-labels)).
 
   *Check: gate `check_button_no_trailing_ellipsis` in `verify_egui_frame_parity`; review.*
-- **V8.6 Name toolbar actions through tooltips.** The standard toolbar keeps visible section captions and gives each action a tooltip and accessible name. The menu bar keeps its text labels. Navigator rows show their sheet-kind icon. Status badges pair an icon with text (V2.5). *Check: rendered toolbar grid test and review.*
-- **V8.7 Outline at rest, filled when selected.** Rail, tab, and toggle icons use the regular (outline) weight at rest and the fill weight when selected or open, together with `active_bg` (V2.3). The fill weight MUST NOT be used for anything else. *Check: review.*
+- **V8.6 Label main actions; tooltip icon-only actions.** The standard toolbar keeps visible section captions, shows short labels on main/anchor actions (V7.7, `D17`), and gives every icon-only secondary action a tooltip and accessible name (V8.4). The menu bar keeps its text labels. Navigator rows show their sheet-kind icon. Status badges pair an icon with text (V2.5). *Check: rendered toolbar grid test and review.*
+- **V8.7 Regular or duotone at rest, filled when selected.** Rail and tab icons use the regular (outline) weight at rest, and toolbar toggles use the duotone weight (`IconWeight::Duotone`) at rest; both switch to the fill weight (`IconWeight::Fill`) when selected or open, together with `active_bg` (V2.3). The fill weight MUST NOT be used for anything else. *Check: review.*
 
 ---
 
@@ -314,8 +310,9 @@ Before a GUI change counts as done, look at the specimen, the three-platform ren
 - [ ] Truncated text ends in "…" and shows the full text in a tooltip and its accessible name; labels on actions, tabs, and buttons wrap instead (V5.7).
 - [ ] No action, chip, or row has a fill or border at rest; splitters are gutters; edge bars are square (V3.6, V4.5, V6.5).
 - [ ] The active sheet dominates the window, and graphs open fitted to their pane (V1.4).
-- [ ] The captioned-group toolbar band keeps its frame height and position across sheet kinds within each mode (V4.8).
-- [ ] Every icon comes from the SVG set and is single-colour; selected rail and tab icons use the fill weight (V8.2, V8.7).
+- [ ] The captioned-group toolbar band keeps its frame height and position across sheet kinds within each mode, never wraps onto a second band, and elevates at most one large (`32 pt`) anchor button per group (V4.8, V7.7).
+- [ ] Every toolbar icon comes from the SVG set in Phosphor duotone (neutral outline + one Flexoki role ink on the meaning-bearing fill); selected toggles, rails, and tabs switch to the fill weight (V8.2, V8.7).
+- [ ] **Icon squint test.** Blur the toolbar and every icon still has a distinct outline — no symbol is reused for a different action (§8).
 - [ ] No label clips at `ui_scale 2.0`.
 - [ ] The change looks right in the macOS, Windows, and Linux renders, not only on the author's machine (V1.5).
 - [ ] **Squint test.** Blur or squint at the screenshot: at most three visual weights show — (1) the data, figure, or single primary action; (2) labels and section headings; (3) muted metadata, units, and dividers. If a fourth competes, demote something rather than making the main thing louder.
@@ -335,14 +332,20 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 
 | ID | Rule(s) | Gap | Closed by |
 |---|---|---|---|
-*(None — all R29 visual deviations closed.)*
+| `D15` | §2 | Chrome surface, neutral, and accent seeds in `ThemeSeeds` still use the cool-slate OKLab/OKLCH seeds rather than Flexoki paper/base tones (toolbar `icon_ink_*` tokens already use Flexoki). | `R31` Flexoki surface migration |
+| `D16` | V7.6 | Split buttons (`New`, `Save`, `Paste`) currently render as two separate adjacent `32 × 32 pt` cells with a hairline divider instead of one joined button with an attached chevron segment. | `R31` toolbar polish |
+| `D17` | V7.7, V8.1, V8.6 | Captioned toolbar groups currently render all buttons as uniform `32 × 32 pt` icon-only `20 pt` cells: no `32 pt` large anchor button per group and no visible labels on main actions. | `R31` toolbar polish |
+| `D18` | V7.7 | Toolbar band overflow/sizing needs a hard non-wrapping guarantee verified visually across narrow and wide viewports so the band never wraps onto an extra row. | `R31` toolbar polish |
 
 ---
 
 ## References
 
+- **Ango, S. (2023).** *Flexoki: An inky color scheme for prose and code.* MIT Licence. <https://stephango.com/flexoki>
 - **Cleveland, W. S. & McGill, R. (1984).** Graphical perception: Theory, experimentation, and application to the development of graphical methods. *Journal of the American Statistical Association* **79**(387), 531–554. <https://doi.org/10.1080/01621459.1984.10478080>
 - **Crameri, F., Shephard, G. E. & Heron, P. J. (2020).** The misuse of colour in science communication. *Nature Communications* **11**, 5444. <https://doi.org/10.1038/s41467-020-19160-7>
+- **Hicks, J. (2011).** *The Icon Handbook.* Five Simple Steps.
+- **McDougall, S. J. P., Curry, M. B. & de Bruijn, O. (1999).** Measuring symbol and icon characteristics: Norms for concreteness, complexity, meaningfulness, familiarity, and semantic distance for 239 symbols. *Behavior Research Methods, Instruments, & Computers* **31**(3), 487–519. <https://doi.org/10.3758/BF03200730>
 - **Nuñez, J. R., Anderton, C. R. & Renslow, R. S. (2018).** Optimizing colormaps with consideration for color vision deficiency to enable accurate interpretation of scientific data. *PLOS ONE* **13**(7), e0199239. <https://doi.org/10.1371/journal.pone.0199239>
 - **Okabe, M. & Ito, K. (2008).** *Color Universal Design (CUD): How to make figures and presentations that are friendly to colorblind people.* Jikei Medical School.
 - **Ottosson, B. (2020).** *A perceptual color space for image processing* (OKLab and OKLCH). <https://bottosson.github.io/posts/oklab/>

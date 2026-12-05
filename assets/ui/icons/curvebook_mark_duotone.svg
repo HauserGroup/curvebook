@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" fill="none"/>
+  <path d="M128 128C106 168 74 182 31 180L20 220C82 224 124 202 128 128Z" fill="var(--cb-brand-1)"/>
+  <path d="M128 128C104 128 76 132 42 140L31 180C74 182 106 168 128 128Z" fill="var(--cb-brand-2)"/>
+  <path d="M128 128C132 54 174 32 236 36L225 76C182 74 150 88 128 128Z" fill="var(--cb-brand-3)"/>
+  <path d="M128 128C150 88 182 74 225 76L214 116C180 124 152 128 128 128Z" fill="var(--cb-brand-5)"/>
+  <path d="M128 128C104 128 76 132 42 140L20 220C82 224 124 202 128 128Z" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M128 128C106 168 74 182 31 180" fill="none" stroke="currentColor" stroke-width="10" stroke-linecap="round"/>
+  <path d="M128 128C132 54 174 32 236 36L214 116C180 124 152 128 128 128Z" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M128 128C150 88 182 74 225 76" fill="none" stroke="currentColor" stroke-width="10" stroke-linecap="round"/>
+</svg>

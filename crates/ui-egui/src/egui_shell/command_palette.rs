@@ -1375,19 +1375,11 @@ mod unified_search_integration_tests {
         assert!(in_window.find_widget("toolbar.command_palette").is_some());
         assert!(in_window.find_widget("toolbar.search_input").is_none());
 
-        // The native title strip retains the inline search field and palette shortcut.
+        // Both native-menu and in-window-menu hosts show the single toolbar Search icon (no inline search field).
         app.host_draws_menu_bar = true;
         let snap = inspect_live_egui_snapshot(&app, metrics, None, true);
-        assert!(snap.find_widget("toolbar.search_input").is_some(), "expected toolbar.search_input in Field mode");
-        assert!(snap.find_widget("toolbar.command_palette").is_some(), "expected toolbar.command_palette in Field mode for E2E compatibility");
-
-        // Opening the inline dropdown surfaces non-blocking auto-suggest items + footer.
-        app.egui_views.top_chrome.search_query = String::from("DrugA");
-        app.egui_views.top_chrome.search_dropdown_open = true;
-        let snap_open = inspect_live_egui_snapshot(&app, metrics, None, true);
-        assert!(snap_open.find_widget("toolbar.search_dropdown").is_some());
-        assert!(snap_open.find_widget("toolbar.search_item.0").is_some());
-        assert!(snap_open.find_widget("toolbar.search_open_palette").is_some());
+        assert!(snap.find_widget("toolbar.search_input").is_none());
+        assert!(snap.find_widget("toolbar.command_palette").is_some(), "expected toolbar.command_palette icon button");
 
         // Opening full palette renders CommandPalette dialog and palette.query.
         let mut intents = PendingUiIntents::default();

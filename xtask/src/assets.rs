@@ -20,7 +20,7 @@ const EXTRA_ZIP_ARCHIVE_EXT: &str = "docx odt jar whl";
 const VISUAL_ASSET_EXT: &str = "png jpg jpeg gif webp bmp tif tiff ico icns svg svgz avif pdf eps cur ani";
 const ORIGINAL_PROVENANCE_PREFIXES: &str =
     "assets/app-icon/ assets/ui/ assets/icons/ assets/diagrams/ assets/schematics/ assets/thumbnails/ assets/screenshots/ docs/images/";
-const THIRD_PARTY_BASE_ICON_PREFIX: &str = "assets/ui/icons/base/";
+const THIRD_PARTY_BASE_ICON_PREFIXES: &[&str] = &["assets/ui/icons/base/", "assets/ui/icons/solar/"];
 const THIRD_PARTY_BASE_ICON_LICENCES: &str = "MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC Zlib CC0-1.0 CC-BY-4.0";
 const ORIGINAL_PROVENANCE_KEYWORDS: &str = "icon logo schematic diagram thumb screenshot archetype baseline cursor toolbar badge splash";
 const FORBIDDEN_PROVENANCE_PHRASES: &str = "reference frame|reference video|video frame|reference screenshot|reference app|reference application|copied from|scraped from|extracted from|traced from|captured from|derived from vendor|derived from reference|stock icon|proprietary software|competitor screenshot|vendor screenshot|vendor sample|vendor guide|plan/prism";
@@ -72,7 +72,8 @@ pub fn is_asset(path: &str) -> bool {
     ["assets/", "docs/images/", "examples/"].iter().any(|d| lower.starts_with(d)) || words_has(ASSET_EXT, &lower_ext(path))
 }
 fn is_third_party_base_icon(path: &str) -> bool {
-    path.to_ascii_lowercase().starts_with(THIRD_PARTY_BASE_ICON_PREFIX)
+    let lower = path.to_ascii_lowercase();
+    THIRD_PARTY_BASE_ICON_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
 }
 
 #[must_use]
@@ -94,7 +95,9 @@ fn verify_third_party_base_icon(row: &AssetRow, attr_rows: &BTreeMap<String, Ass
     check_row_safety(row)?;
     let lower = row.path.to_ascii_lowercase();
     let is_svg = lower_ext(&row.path) == "svg";
-    let is_license_doc = lower == "assets/ui/icons/base/license.txt" || lower == "assets/ui/icons/base/license";
+    let is_license_doc = THIRD_PARTY_BASE_ICON_PREFIXES
+        .iter()
+        .any(|prefix| lower == format!("{prefix}license.txt") || lower == format!("{prefix}license"));
     if !is_svg && !is_license_doc {
         return Err(format!("{}: third-party base icon folder allows only .svg icons and LICENSE.txt", row.path));
     }

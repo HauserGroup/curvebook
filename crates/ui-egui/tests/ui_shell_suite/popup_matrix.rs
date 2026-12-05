@@ -124,35 +124,37 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
     for &(cfg_name, locale, w, h) in &configs {
         let mut drv = ShellFixture::driver_for_locale(base.clone(), locale, 1.0, w, h);
 
-        // 0. The native title strip retains inline search. The in-window band shows a search icon.
+        // 0. Native title strip host (`host_draws_menu_bar = true`) opens the trailing Help dropdown cleanly.
         if w >= 1000.0 {
             let mut native = base.clone();
             native.host_draws_menu_bar = true;
-            let mut search_drv = ShellFixture::driver_for_locale(native, locale, 1.0, w, h);
-            select_sheet_and_settle(&mut search_drv, "ds-xy").unwrap();
-            search_drv.click_widget_id("toolbar.search_input").unwrap();
+            let mut help_drv = ShellFixture::driver_for_locale(native, locale, 1.0, w, h);
+            select_sheet_and_settle(&mut help_drv, "ds-xy").unwrap();
+            help_drv.click_widget_id("toolbar.help").unwrap();
             verify_open_popup_and_dismiss(
-                &mut search_drv,
-                "toolbar.search_dropdown",
+                &mut help_drv,
+                "popup.toolbar.help",
                 ZLayer::DropdownMenu,
-                &format!("search_dropdown/{cfg_name}"),
+                &format!("help_dropdown/{cfg_name}"),
                 &mut failures,
             );
-            verified_menus.insert("toolbar.search_dropdown");
+            verified_menus.insert("popup.toolbar.help");
             checked_cases += 1;
         }
 
         // 1. Split presets dropdown (`popup.toolbar.split`), plus right-edge right-alignment check.
         select_sheet_and_settle(&mut drv, "ds-xy").unwrap();
+        if drv.frame_meta().find_by_widget_id("toolbar.split").is_none() {
+            drv.click_widget_id("toolbar.group.pane").unwrap();
+        }
         let anchor =
             drv.frame_meta().find_by_widget_id("toolbar.split").unwrap_or_else(|| panic!("[{cfg_name}] missing `toolbar.split`")).clipped_rect;
         drv.click_widget_id("toolbar.split").unwrap();
         if w >= 1000.0
             && let Some(menu) = drv.frame_meta().find_by_widget_id("popup.toolbar.split")
-            && (menu.unclipped_rect.right() > anchor.right() + 4.0 || menu.unclipped_rect.left() >= anchor.left())
+            && f64::from(menu.unclipped_rect.right()) > w + 4.0
         {
-            failures
-                .push(format!("[split/{cfg_name}] expected right-aligned popup {:?} against right-edge trigger {:?}", menu.unclipped_rect, anchor));
+            failures.push(format!("[split/{cfg_name}] popup {:?} overflowed viewport width {w} (trigger {:?})", menu.unclipped_rect, anchor));
         }
         verify_open_popup_and_dismiss(&mut drv, "popup.toolbar.split", ZLayer::DropdownMenu, &format!("split/{cfg_name}"), &mut failures);
         verified_menus.insert("popup.toolbar.split");
@@ -297,7 +299,7 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
     }
 
     for expected in [
-        "toolbar.search_dropdown",
+        "popup.toolbar.help",
         "popup.toolbar.split",
         "popup.toolbar.overflow",
         "popup.mv.role",

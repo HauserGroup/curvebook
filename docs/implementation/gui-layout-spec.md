@@ -209,20 +209,20 @@ Contextual and core workbench controls sit in a **captioned-group toolbar band**
 - **Two Fixed Height Modes (`V4.8`):**
   1. **Standard Two-Row Band (`98 pt` card, `106 pt` Tier 2 total):** Groups share an `18 pt` caption lane and two rows of `32 × 32 pt` cells on a `4 pt` gap. Every cell centers a `20 pt` glyph. Only split buttons span two cells, with separate targets for the default action and its options. Dividers sit in the `12 pt` inter-group gutters.
   2. **Compact One-Row Band (`40 pt` card, `48 pt` Tier 2 total):** Activated automatically when window height is below **`560 pt`** (`compact_toolbar_max_h_pt`), or explicitly via Settings. Group captions become accessible names and tooltips on one-cell group pickers.
-- **OS Placement of `Search` and `Split`:** On **Windows and Linux**, `Search` (`Cmd/Ctrl+K`) and `Split` (`Cmd/Ctrl+\`) sit as permanent trailing anchors at the end of the toolbar band across every context (`Split` disabled when `total_sheet_count() == 0`). On **macOS**, both live in the `38 pt` merged top strip (`V3.7`) so they are never duplicated in the band.
+- **OS Placement of `Home`, `Pane`, and `Search`:** On **all platforms**, the 2×2 **`Pane`** group (`Navigator`, `Inspector`, `Split`, `Family`) and the trailing single-icon **`Search`** (`Cmd/Ctrl+K`) button sit in the Tier-2 captioned toolbar band. On **macOS**, the `38 pt` merged top strip (`V3.7`) carries only traffic lights, the leading **Home** logo, and the centered document title + `•` dirty dot; on **Windows and Linux**, **Home** sits at the leading edge of the Tier-2 band.
 - **Backed-Only Group Presence (`R31.5` gating):** Every visible toolbar control MUST be backed by a CurveBook command; unbacked entries are omitted rather than shown permanently disabled (context-dependent disabling with a reason tooltip per `I4.7` is valid). Any group whose controls are all unbacked (`Arrange` on `GraphSheet`, `Draw` on `LayoutSheet`, `Text` on `GraphSheet`/`LayoutSheet`) is omitted until its first control lands.
 - **Zero Internal Duplicates (`U10`):** No command may appear in two groups within the same toolbar band (for example, on `MultipleVariables`, `fx` and `Sort` live solely in `Data`, never repeated in `Change`).
 - **Per-Sheet Group Sequences & Primary CTA (`I4.1` / `V2.3`):**
 
 | Sheet context | Groups (left to right) | Primary CTA (`I4.1` / `V2.3`) |
 |---|---|---|
-| **`EmptyWorkspace` / Launcher** | `File` · `Undo` · `Help` | **`New`** (`File`) |
-| **`DataStructured`** (XY, Column, Grouped, Contingency, Survival, Parts of Whole, Nested) | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Change` · `Import` · `Export` · `Help` | **`Analyze`** (`Analysis`) |
-| **`DataMultipleVariables`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Change` · `Data` · `Import` · `Export` · `Help` | **`Analyze`** (`Analysis`) |
-| **`InfoSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Change` · `Help` | **`Add Constant`** (`Change`) |
-| **`ResultSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Interpret` · `Change` · `Export` · `Help` | **`Parameters`** (`Analysis`) |
-| **`GraphSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Change` · `Arrange` · `Draw` · `Write` · `Text` · `Export` · `Print` · `Help` | **`Export`** (`Export`) |
-| **`LayoutSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Change` · `Arrange` · `Draw` · `Write` · `Text` · `Export` · `Print` · `Help` | **`Export`** (`Export`) |
+| **`EmptyWorkspace` / Launcher** | `File` · `Undo` · `Pane` · `Help` | **`New`** (`File`) |
+| **`DataStructured`** (XY, Column, Grouped, Contingency, Survival, Parts of Whole, Nested) | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Change` · `Import` · `Export` · `Pane` · `Help` | **`Analyze`** (`Analysis`) |
+| **`DataMultipleVariables`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Change` · `Data` · `Import` · `Export` · `Pane` · `Help` | **`Analyze`** (`Analysis`) |
+| **`InfoSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Change` · `Pane` · `Help` | **`Add Constant`** (`Change`) |
+| **`ResultSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Interpret` · `Change` · `Export` · `Pane` · `Help` | **`Parameters`** (`Analysis`) |
+| **`GraphSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Analysis` · `Change` · `Arrange` · `Draw` · `Write` · `Text` · `Export` · `Print` · `Pane` · `Help` | **`Export`** (`Export`) |
+| **`LayoutSheet`** | `File` · `Sheet` · `Undo` · `Clipboard` · `Change` · `Arrange` · `Draw` · `Write` · `Text` · `Export` · `Print` · `Pane` · `Help` | **`Export`** (`Export`) |
 
 - **Group Membership (CurveBook Backed Mapping):**
   - **`File` (all):** New and Save are split buttons. New options include project templates and examples. Save options include Save As and Save Template. Open and Open Example use single cells.
@@ -245,11 +245,12 @@ Contextual and core workbench controls sit in a **captioned-group toolbar band**
   - **`Text` (`GraphSheet`, `LayoutSheet`):** `Font`, `Size`, `Larger`, `Smaller`, `Bold`, `Italic`, `Underline`, `Superscript`, `Subscript`, `Colour`, `Align` *(contextual, enabled only with a text selection; omitted until backed in `R31.5`)*.
   - **`Export` (all non-Info sheets):** `Export ▾` (`ui.export.tableCsv.open` on data, `ui.export.resultsCsv.open` and `analysis.exportJson` on results, `ui.export.figure.open` and `ui.canvas.preflight` on graph/layout).
   - **`Print` (`GraphSheet`, `LayoutSheet`):** `Print` (`ui.print.open`; expands to data/results when table printing lands).
+  - **`Pane` (all):** 2×2 workspace layout toggles — Row 1: `Navigator` (`ui.navigator.toggle`), `Inspector` (`ui.inspector.toggle`); Row 2: `Split ▾` (`ui.split.toggle` presets), `Family` (`ui.family.toggle`).
   - **`Help` (all):** `Help ▾` (`app.cite`, `app.feedback`, and manual entry once backed in `R31.5`).
-- **Deterministic Width Fallbacks (`V4.7`, `V8.6`):** When the grid exceeds the available width, collapse whole groups while preserving the cell size and the remaining section headings.
+- **Deterministic Width Fallbacks (`V4.7`, `V7.7`, `V8.6`):** The band never wraps; when the grid exceeds the available width, collapse whole groups while preserving the cell size and the remaining section headings:
   1. **Collapse groups in fixed order:** Whole groups collapse into one captioned dropdown button each in deterministic order:
-     `Help` → `Print` → `Text` → `Write` → `Arrange` → `Draw` → `Import` → `Sheet` → `File` → `Export` → `Data` / `Interpret` → `Clipboard`.
-     **`Undo`**, **`Analysis`**, **`Change`**, **`Search`**, and **`Split`** never collapse.
+     `Help` → `Pane` → `Print` → `Text` → `Write` → `Arrange` → `Draw` → `Import` → `Sheet` → `File` → `Export` → `Data` / `Interpret` → `Clipboard`.
+     **`Undo`**, **`Analysis`**, **`Change`**, and **`Search`** never collapse.
   2. **Narrowest `More ▾` overflow:** Below the narrowest group-collapse breakpoint (approaching the `640 pt` floor), collapsed groups merge into one trailing **More ▾** (`⋯`) overflow button.
 
 ---

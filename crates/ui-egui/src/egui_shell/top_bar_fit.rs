@@ -501,11 +501,12 @@ pub enum CaptionedGroupId {
     Import,
     Export,
     Print,
+    Pane,
     Help,
 }
 
 impl CaptionedGroupId {
-    /// Whole-group collapse priority (`Help -> Print -> Text -> Write -> Arrange -> Draw ->
+    /// Whole-group collapse priority (`Help -> Pane -> Print -> Text -> Write -> Arrange -> Draw ->
     /// Import -> Sheet -> File -> Export -> Data / Interpret -> Clipboard`).
     ///
     /// Returns `None` for groups that NEVER collapse (`Undo`, `Analysis`, `Change`).
@@ -513,17 +514,18 @@ impl CaptionedGroupId {
     pub const fn collapse_priority(self) -> Option<u8> {
         match self {
             Self::Help => Some(0),
-            Self::Print => Some(1),
-            Self::Text => Some(2),
-            Self::Write => Some(3),
-            Self::Arrange => Some(4),
-            Self::Draw => Some(5),
-            Self::Import => Some(6),
-            Self::Sheet => Some(7),
-            Self::File => Some(8),
-            Self::Export => Some(9),
-            Self::Data | Self::Interpret => Some(10),
-            Self::Clipboard => Some(11),
+            Self::Pane => Some(1),
+            Self::Print => Some(2),
+            Self::Text => Some(3),
+            Self::Write => Some(4),
+            Self::Arrange => Some(5),
+            Self::Draw => Some(6),
+            Self::Import => Some(7),
+            Self::Sheet => Some(8),
+            Self::File => Some(9),
+            Self::Export => Some(10),
+            Self::Data | Self::Interpret => Some(11),
+            Self::Clipboard => Some(12),
             Self::Undo | Self::Analysis | Self::Change => None,
         }
     }
@@ -629,8 +631,13 @@ fn measure_captioned_band(input: &CaptionedToolbarFitInput<'_>, modes: &[GroupDi
             SearchVisibility::Hidden => 0.0,
         };
         let split_w = input.split_w_pt.max(0.0);
-        let right_w = if search_w > 0.0 { search_w + gap + split_w } else { split_w };
-        sep + right_w
+        let right_w = match (search_w > 0.0, split_w > 0.0) {
+            (true, true) => search_w + gap + split_w,
+            (true, false) => search_w,
+            (false, true) => split_w,
+            (false, false) => 0.0,
+        };
+        if right_w > 0.0 { sep + right_w } else { 0.0 }
     } else {
         0.0
     };
