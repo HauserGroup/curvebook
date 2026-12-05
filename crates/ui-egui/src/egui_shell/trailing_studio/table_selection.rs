@@ -11,9 +11,12 @@ use crate::egui_shell::data_grid::ResolvedGridSelection;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::ui_kit::{TooltipSpec, show_tooltip};
 use crate::egui_shell::{ExcludedCellCountCache, FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
-use crate::i18n::{table_kind_label, tr};
+use crate::i18n::{table_kind_label, tr, tr_or_fallback};
 
-use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
+use super::helpers::{
+    StudioButtonSpec, StudioChipSpec, StudioSegmentItem, StudioStepperSpec, studio_chip, studio_full_button, studio_section_header,
+    studio_segmented_bar, studio_sized_button, studio_stepper, studio_two_col_row,
+};
 use super::{TrailingStudioContext, TrailingStudioEguiState};
 
 fn localized_selection_summary(locale: &str, selection: &ResolvedGridSelection) -> String {
@@ -139,13 +142,20 @@ pub(super) fn render_table_selection_studio(
     };
 
     let arch_label = table_kind_label(locale, ds.kind());
-    ui.label(
-        egui::RichText::new(format!("{}  •  {}×{}", arch_label, ds.archetype.row_count(), ds.archetype.column_count()))
-            .size(tokens.metrics.font_ui_small_pt)
-            .strong()
-            .color(tokens.text_strong),
-    );
+    let meta_text = format!("{}  ·  {} × {}", arch_label, ds.archetype.row_count(), ds.archetype.column_count());
+    egui::Frame::NONE
+        .fill(tokens.surface_recessed)
+        .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |pill_ui| {
+            pill_ui.label(
+                egui::RichText::new(meta_text)
+                    .size(tokens.metrics.font_ui_small_pt)
+                    .color(tokens.text_muted),
+            );
+        });
     if ds.frozen {
+        ui.add_space(4.0);
         ui.label(egui::RichText::new(tr(locale, "convert.subcolumns.frozen_note")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
     }
 
@@ -191,51 +201,53 @@ pub(super) fn render_table_selection_studio(
         );
     }
 
-    ui.add_space(4.0);
-    widgets::subheader_name(ui, tr(locale, "inspector.table.display_decimals"));
+    studio_section_header(ui, tokens, tr(locale, "inspector.table.display_decimals"), None, true);
     let shown_decimals = active_sheet_display_decimals(app, ds, state.table_decimals);
     let decimals_cmd_id = curvebook_engine::cmd::registry().get("table.setDisplayDecimals").map(|spec| spec.id);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        for (opt, lbl) in [(None, tr(locale, "axes.auto")), (Some(0), "0"), (Some(1), "1"), (Some(2), "2"), (Some(3), "3"), (Some(4), "4")] {
-            let wid = match opt {
-                None => String::from("inspector.table.decimals.auto"),
-                Some(d) => format!("inspector.table.decimals.{d}"),
-            };
-            let tip = match opt {
-                None => String::from("Show automatic decimal precision based on cell magnitude"),
-                Some(0) => String::from("Round displayed table values to whole numbers"),
-                Some(d) => tr(locale, "studio.tip.table_decimals_n").replace("{n}", &d.to_string()),
-            };
-            let chip_spec = StudioChipSpec {
-                label: lbl,
-                tooltip: &tip,
-                max_w: if opt.is_none() { 96.0 } else { 46.0 },
-                selected: shown_decimals == opt,
-                pick_one: true,
-                enabled: ctx_in.enabled && (!ds.frozen || decimals_cmd_id.is_none()),
-                border_override: None,
-                widget_id: &wid,
-                role: "button",
-                command_id: decimals_cmd_id,
-                disabled_reason: (ds.frozen && decimals_cmd_id.is_some()).then_some(tr(locale, "convert.subcolumns.frozen_note")),
-            };
-            let clicked = if opt.is_none() {
-                super::helpers::studio_chip_with_tooltip_title(ui, tokens, meta, &chip_spec, "Automatic decimals")
-            } else {
-                studio_chip(ui, tokens, meta, &chip_spec)
-            };
-            if clicked {
-                state.table_decimals = opt;
-                super::set_studio_table_decimals(ui.ctx(), opt);
-                if let Some(cmd_id) = decimals_cmd_id {
-                    for payload in build_set_display_decimals_payloads(app, ds, opt) {
-                        intents.push_engine(cmd_id, payload);
-                    }
-                }
+    let dec_opts: [(Option<u8>, &str); 6] =
+        [(None, tr(locale, "axes.auto")), (Some(0), "0"), (Some(1), "1"), (Some(2), "2"), (Some(3), "3"), (Some(4), "4")];
+    let dec_wids: Vec<String> = dec_opts
+        .iter()
+        .map(|(opt, _)| match opt {
+            None => String::from("inspector.table.decimals.auto"),
+            Some(d) => format!("inspector.table.decimals.{d}"),
+        })
+        .collect();
+    let dec_tips: Vec<String> = dec_opts
+        .iter()
+        .map(|(opt, _)| match opt {
+            None => String::from("Show automatic decimal precision based on cell magnitude"),
+            Some(0) => String::from("Round displayed table values to whole numbers"),
+            Some(d) => tr(locale, "studio.tip.table_decimals_n").replace("{n}", &d.to_string()),
+        })
+        .collect();
+    let dec_enabled = ctx_in.enabled && (!ds.frozen || decimals_cmd_id.is_none());
+    let dec_disabled_reason = (ds.frozen && decimals_cmd_id.is_some()).then_some(tr(locale, "convert.subcolumns.frozen_note"));
+    let dec_items: Vec<StudioSegmentItem<'_>> = dec_opts
+        .iter()
+        .enumerate()
+        .map(|(i, &(opt, lbl))| StudioSegmentItem {
+            widget_id: &dec_wids[i],
+            label: lbl,
+            tooltip: &dec_tips[i],
+            tooltip_title: opt.is_none().then_some("Automatic decimals"),
+            selected: shown_decimals == opt,
+            enabled: dec_enabled,
+            role: "button",
+            command_id: decimals_cmd_id,
+            disabled_reason: dec_disabled_reason,
+        })
+        .collect();
+    if let Some(hit_idx) = studio_segmented_bar(ui, tokens, meta, &dec_items) {
+        let opt = dec_opts[hit_idx].0;
+        state.table_decimals = opt;
+        super::set_studio_table_decimals(ui.ctx(), opt);
+        if let Some(cmd_id) = decimals_cmd_id {
+            for payload in build_set_display_decimals_payloads(app, ds, opt) {
+                intents.push_engine(cmd_id, payload);
             }
         }
-    });
+    }
 
     if let Some(current_mode) = sheet_subcolumn_mode(ds) {
         render_subcolumn_mode_section(ui, ds, current_mode, app.mutation_seq(), state, ctx_in, meta, intents);
@@ -243,8 +255,7 @@ pub(super) fn render_table_selection_studio(
         state.pending_subcolumn_confirm = None;
     }
 
-    ui.add_space(6.0);
-    widgets::subheader_name(ui, tr(locale, "inspector.table.selection_subset"));
+    studio_section_header(ui, tokens, tr(locale, "inspector.table.selection_subset"), None, true);
     let resolved_sel = crate::egui_shell::data_grid::resolve_grid_selection(app, ds);
     let selection_in_other_sheet = app.grid.selection_sheet_id.as_ref().is_some_and(|sid| sid != &ds.id);
     let sel_text = resolved_sel.as_ref().map_or_else(
@@ -259,53 +270,60 @@ pub(super) fn render_table_selection_studio(
     );
     state.selected_subset_rows_summary = sel_text.clone();
     widgets::dim_name(ui, &sel_text);
+    ui.add_space(4.0);
 
     let has_selection = resolved_sel.is_some() && !ds.frozen;
-    if studio_full_button(
-        ui,
-        tokens,
-        meta,
-        &StudioButtonSpec {
-            label: tr(locale, "inspector.table.exclude_subset"),
-            tooltip: tr(locale, "studio.tip.exclude_selected"),
-            selected: false,
-            pick_one: false,
-            enabled: ctx_in.enabled && has_selection,
-            primary: false,
-            widget_id: "inspector.table.exclude_subset",
-            command_id: Some("table.excludeCells"),
-            disabled_reason: ds
-                .frozen
-                .then_some(tr(locale, "studio.disabled.sheet_frozen"))
-                .or_else(|| (!has_selection).then_some(tr(locale, "studio.disabled.select_cells_first"))),
-        },
-    ) && let Some(sel) = resolved_sel.as_ref()
-    {
-        crate::egui_shell::data_grid::push_exclude_selection_intent(ds, sel, true, intents);
-    }
+    let gap = tokens.metrics.space_xs;
+    let half_w = ((ui.available_width() - gap) * 0.5).max(64.0);
+    let sel_disabled_reason = ds
+        .frozen
+        .then_some(tr(locale, "studio.disabled.sheet_frozen"))
+        .or_else(|| (!has_selection).then_some(tr(locale, "studio.disabled.select_cells_first")));
+    ui.horizontal(|row| {
+        row.spacing_mut().item_spacing.x = gap;
+        if studio_sized_button(
+            row,
+            tokens,
+            meta,
+            half_w,
+            &StudioButtonSpec {
+                label: tr_or_fallback(locale, "inspector.table.exclude_short", "Exclude"),
+                tooltip: tr(locale, "studio.tip.exclude_selected"),
+                selected: false,
+                pick_one: false,
+                enabled: ctx_in.enabled && has_selection,
+                primary: false,
+                widget_id: "inspector.table.exclude_subset",
+                command_id: Some("table.excludeCells"),
+                disabled_reason: sel_disabled_reason,
+            },
+        ) && let Some(sel) = resolved_sel.as_ref()
+        {
+            crate::egui_shell::data_grid::push_exclude_selection_intent(ds, sel, true, intents);
+        }
 
-    if studio_full_button(
-        ui,
-        tokens,
-        meta,
-        &StudioButtonSpec {
-            label: tr(locale, "inspector.table.include_subset"),
-            tooltip: tr(locale, "studio.tip.restore_excluded"),
-            selected: false,
-            pick_one: false,
-            enabled: ctx_in.enabled && has_selection,
-            primary: false,
-            widget_id: "inspector.table.include_subset",
-            command_id: Some("table.excludeCells"),
-            disabled_reason: ds
-                .frozen
-                .then_some(tr(locale, "studio.disabled.sheet_frozen"))
-                .or_else(|| (!has_selection).then_some(tr(locale, "studio.disabled.select_cells_first"))),
-        },
-    ) && let Some(sel) = resolved_sel.as_ref()
-    {
-        crate::egui_shell::data_grid::push_exclude_selection_intent(ds, sel, false, intents);
-    }
+        if studio_sized_button(
+            row,
+            tokens,
+            meta,
+            half_w,
+            &StudioButtonSpec {
+                label: tr_or_fallback(locale, "inspector.table.include_short", "Include"),
+                tooltip: tr(locale, "studio.tip.restore_excluded"),
+                selected: false,
+                pick_one: false,
+                enabled: ctx_in.enabled && has_selection,
+                primary: false,
+                widget_id: "inspector.table.include_subset",
+                command_id: Some("table.excludeCells"),
+                disabled_reason: sel_disabled_reason,
+            },
+        ) && let Some(sel) = resolved_sel.as_ref()
+        {
+            crate::egui_shell::data_grid::push_exclude_selection_intent(ds, sel, false, intents);
+        }
+    });
+    ui.add_space(gap);
 
     let downstream_graph = find_downstream_graph_for_data(doc, &ds.id);
     if studio_full_button(
@@ -371,9 +389,7 @@ pub(super) fn render_table_selection_studio(
         }
     }
 
-    ui.add_space(6.0);
-    widgets::divider(ui);
-    ui.add_space(4.0);
+    studio_section_header(ui, tokens, tr_or_fallback(locale, "inspector.table.format_section", "Table Format"), None, true);
     if studio_full_button(
         ui,
         tokens,
@@ -415,8 +431,7 @@ fn render_subcolumn_mode_section(
         state.pending_subcolumn_confirm = None;
     }
 
-    ui.add_space(6.0);
-    widgets::subheader_name(ui, tr(tokens.locale, "convert.subcolumns.section"));
+    studio_section_header(ui, tokens, tr(tokens.locale, "convert.subcolumns.section"), None, true);
     let enabled = ctx_in.enabled && !ds.frozen;
     let disabled_reason = ds.frozen.then_some(tr(tokens.locale, "studio.disabled.sheet_frozen"));
 
@@ -443,116 +458,94 @@ fn render_subcolumn_mode_section(
             );
             widgets::dim_name(ui, tr(tokens.locale, "convert.subcolumns.column_single_only"));
         } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                if kind.allows_subcolumn_mode(SubcolumnMode::Single) {
-                    let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
-                    if studio_chip(
-                        ui,
-                        tokens,
-                        meta,
-                        &StudioChipSpec {
-                            label: lbl,
-                            tooltip: lbl,
-                            max_w: 124.0,
-                            selected: matches!(current_mode, SubcolumnMode::Single),
-                            pick_one: true,
-                            enabled,
-                            border_override: None,
-                            widget_id: "inspector.table.subcol.single",
-                            role: "radio",
-                            command_id: Some("table.setSubcolumnMode"),
-                            disabled_reason,
-                        },
-                    ) && !matches!(current_mode, SubcolumnMode::Single)
-                    {
-                        intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: SubcolumnMode::Single });
-                    }
-                }
-                if kind.allows_subcolumn_mode(SubcolumnMode::RawReplicates(2)) {
-                    let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::RawReplicates(2));
-                    if studio_chip(
-                        ui,
-                        tokens,
-                        meta,
-                        &StudioChipSpec {
-                            label: lbl,
-                            tooltip: lbl,
-                            max_w: 124.0,
-                            selected: matches!(current_mode, SubcolumnMode::RawReplicates(_)),
-                            pick_one: true,
-                            enabled,
-                            border_override: None,
-                            widget_id: "inspector.table.subcol.raw_replicates",
-                            role: "radio",
-                            command_id: Some("table.setSubcolumnMode"),
-                            disabled_reason,
-                        },
-                    ) && !matches!(current_mode, SubcolumnMode::RawReplicates(_))
-                    {
-                        intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: SubcolumnMode::RawReplicates(2) });
-                    }
-                }
-            });
+            let single_lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
+            let reps_lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::RawReplicates(2));
+            let mut seg_modes: Vec<(SubcolumnMode, StudioSegmentItem<'_>)> = Vec::with_capacity(2);
+            if kind.allows_subcolumn_mode(SubcolumnMode::Single) {
+                seg_modes.push((
+                    SubcolumnMode::Single,
+                    StudioSegmentItem {
+                        widget_id: "inspector.table.subcol.single",
+                        label: single_lbl,
+                        tooltip: single_lbl,
+                        tooltip_title: None,
+                        selected: matches!(current_mode, SubcolumnMode::Single),
+                        enabled,
+                        role: "radio",
+                        command_id: Some("table.setSubcolumnMode"),
+                        disabled_reason,
+                    },
+                ));
+            }
+            if kind.allows_subcolumn_mode(SubcolumnMode::RawReplicates(2)) {
+                seg_modes.push((
+                    SubcolumnMode::RawReplicates(2),
+                    StudioSegmentItem {
+                        widget_id: "inspector.table.subcol.raw_replicates",
+                        label: reps_lbl,
+                        tooltip: reps_lbl,
+                        tooltip_title: None,
+                        selected: matches!(current_mode, SubcolumnMode::RawReplicates(_)),
+                        enabled,
+                        role: "radio",
+                        command_id: Some("table.setSubcolumnMode"),
+                        disabled_reason,
+                    },
+                ));
+            }
+            let seg_items: Vec<StudioSegmentItem<'_>> = seg_modes.iter().map(|(_, item)| StudioSegmentItem {
+                widget_id: item.widget_id,
+                label: item.label,
+                tooltip: item.tooltip,
+                tooltip_title: item.tooltip_title,
+                selected: item.selected,
+                enabled: item.enabled,
+                role: item.role,
+                command_id: item.command_id,
+                disabled_reason: item.disabled_reason,
+            }).collect();
+            if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &seg_items) {
+                let target_mode = seg_modes[hit].0;
+                intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode });
+            }
 
             if let SubcolumnMode::RawReplicates(reps) = current_mode {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                    ui.label(
-                        egui::RichText::new(tr(tokens.locale, "convert.subcolumns.replicates_label"))
-                            .size(tokens.metrics.font_ui_body_pt)
-                            .color(tokens.text_muted),
+                ui.add_space(6.0);
+                let can_dec = enabled && reps > 1;
+                let can_inc = enabled && reps < MAX_SUBCOLUMNS;
+                let dec_reason = disabled_reason.or_else(|| (reps <= 1).then_some(tr(tokens.locale, "studio.disabled.min_one_replicate")));
+                let reps_text = reps.to_string();
+                let mut dec_clicked = false;
+                let mut inc_clicked = false;
+                studio_two_col_row(ui, tokens, tr(tokens.locale, "convert.subcolumns.replicates_label"), enabled, |right_ui, _| {
+                    let (d, i) = studio_stepper(
+                        right_ui,
+                        tokens,
+                        meta,
+                        &StudioStepperSpec {
+                            value_text: &reps_text,
+                            tooltip: tr(tokens.locale, "convert.subcolumns.replicates_label"),
+                            dec_widget_id: "inspector.table.subcol.replicates_dec",
+                            inc_widget_id: "inspector.table.subcol.replicates_inc",
+                            can_dec,
+                            can_inc,
+                            dec_disabled_reason: dec_reason,
+                            inc_disabled_reason: disabled_reason,
+                            command_id: Some("table.setSubcolumnMode"),
+                        },
                     );
-                    let can_dec = enabled && reps > 1;
-                    let dec_reason = disabled_reason.or_else(|| (reps <= 1).then_some(tr(tokens.locale, "studio.disabled.min_one_replicate")));
-                    if studio_chip(
-                        ui,
-                        tokens,
-                        meta,
-                        &StudioChipSpec {
-                            label: "-",
-                            tooltip: tr(tokens.locale, "convert.subcolumns.replicates_label"),
-                            max_w: 28.0,
-                            selected: false,
-                            pick_one: false,
-                            enabled: can_dec,
-                            border_override: None,
-                            widget_id: "inspector.table.subcol.replicates_dec",
-                            role: "button",
-                            command_id: Some("table.setSubcolumnMode"),
-                            disabled_reason: dec_reason,
-                        },
-                    ) {
-                        let next = reps.saturating_sub(1).max(1);
-                        let next_mode = if next == 1 && kind == TableKind::Xy { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(next) };
-                        intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: next_mode });
-                    }
-                    ui.label(egui::RichText::new(reps.to_string()).strong().color(tokens.text_strong));
-                    let can_inc = enabled && reps < MAX_SUBCOLUMNS;
-                    if studio_chip(
-                        ui,
-                        tokens,
-                        meta,
-                        &StudioChipSpec {
-                            label: "+",
-                            tooltip: tr(tokens.locale, "convert.subcolumns.replicates_label"),
-                            max_w: 28.0,
-                            selected: false,
-                            pick_one: false,
-                            enabled: can_inc,
-                            border_override: None,
-                            widget_id: "inspector.table.subcol.replicates_inc",
-                            role: "button",
-                            command_id: Some("table.setSubcolumnMode"),
-                            disabled_reason,
-                        },
-                    ) {
-                        let next = reps.saturating_add(1).min(MAX_SUBCOLUMNS);
-                        intents
-                            .push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: SubcolumnMode::RawReplicates(next) });
-                    }
+                    dec_clicked = d;
+                    inc_clicked = i;
                 });
+                if dec_clicked {
+                    let next = reps.saturating_sub(1).max(1);
+                    let next_mode = if next == 1 && kind == TableKind::Xy { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(next) };
+                    intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: next_mode });
+                }
+                if inc_clicked {
+                    let next = reps.saturating_add(1).min(MAX_SUBCOLUMNS);
+                    intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: SubcolumnMode::RawReplicates(next) });
+                }
             }
         }
     } else {

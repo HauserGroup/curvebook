@@ -669,7 +669,7 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
         driver.click_widget_id(wid)?;
         assert_eq!(ts(&driver).graph_tab, expected);
     }
-    click_seq(&mut driver, &["inspector.graph.tab.data", "inspector.graph.palette.PaulTolBright"])?;
+    click_seq(&mut driver, &["inspector.graph.tab.data", "inspector.graph.palette", "inspector.graph.palette.PaulTolBright"])?;
     assert_eq!(gs(&driver, "graph-1")?.spec.palette, PaletteId::PaulTolBright);
     click_seq(&mut driver, &["inspector.graph.tab.axes", "inspector.graph.scale.Log10"])?;
     assert!(gs(&driver, "graph-1")?.spec.y_axis.segments[0].scale == AxisScale::Log10 && !has_widget(&driver, "inspector.graph.more_axes"));
@@ -775,9 +775,10 @@ fn status_footer_history_sections_switcher_links_cursor_cvd_rulers_and_zoom_gate
         driver.click_widget_id(sheet)?;
         assert_eq!((has_widget(&driver, "status.rulers"), has_widget(&driver, "status.zoom.in")), (has_rulers, has_zoom), "{sheet}");
     }
+    // Raw cursor coordinates stay hidden until Rulers are toggled on; hover readout always shows.
     driver.dispatch_events(vec![Event::PointerMoved(pos2(520.0, 260.0))]);
-    let ptr_lbl = widget_label(&driver, "status.summary")?;
-    assert!(ptr_lbl.contains("X:") && ptr_lbl.contains("Y:"));
+    let idle_lbl = widget_label(&driver, "status.summary")?;
+    assert!(!idle_lbl.contains(" pt"), "raw paper cursor coords must stay hidden while Rulers are off, got `{idle_lbl}`");
     driver.state_mut().hover_readout_override = Some(CanvasHoverReadout {
         source_sheet_id: Some(SheetId::new("col-1")),
         point_index: Some(0),
@@ -791,6 +792,9 @@ fn status_footer_history_sections_switcher_links_cursor_cvd_rulers_and_zoom_gate
     driver.state_mut().hover_readout_override = None;
     driver.click_widget_id("status.rulers")?;
     assert!(driver.state().app.canvas_dialogs.rulers_visible);
+    driver.dispatch_events(vec![Event::PointerMoved(pos2(520.0, 260.0))]);
+    let ptr_lbl = widget_label(&driver, "status.summary")?;
+    assert!(ptr_lbl.contains("X:") && ptr_lbl.contains("Y:"));
     driver.click_widget_id("status.zoom.in")?;
     assert!(driver.state().app.canvas_dialogs.canvas.zoom > 1.0);
     click_seq(&mut driver, &["status.zoom.reset", "status.zoom.menu.100"])?;
@@ -3207,7 +3211,7 @@ fn r27_8_pick_one_reclick_noop_and_no_undo_step() -> TestRes {
     assert_eq!(drv.state().app.mutation_seq(), seq_before, "re-clicking selected Scatter / Line must be a no-op");
     assert_eq!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, gdo_before);
 
-    click_studio_inspector(&mut drv, "inspector.graph.palette.OkabeIto")?;
+    click_all_inspector(&mut drv, &["inspector.graph.palette", "inspector.graph.palette.OkabeIto"])?;
     assert_eq!(drv.state().app.mutation_seq(), seq_before, "re-clicking active palette card must not overwrite custom series colors");
     assert_eq!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, gdo_before);
 
@@ -3542,8 +3546,14 @@ fn r29_3_footer_fixed_slots_no_layout_jumps_and_mcp_sheet_select_assigns_focused
 
     let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or_else(|| String::from("missing graph paper rect"))?;
     driver.dispatch_events(vec![Event::PointerMoved(pos2(paper.left() + 40.0, paper.center().y))]);
+    ensure(
+        widget_label(&driver, "status.summary")?.is_empty(),
+        "cursor coordinates must stay hidden while Rulers are off",
+    )?;
+    driver.click_widget_id("status.rulers")?;
+    driver.dispatch_events(vec![Event::PointerMoved(pos2(paper.left() + 40.0, paper.center().y))]);
     let summary_pos1 = widget_label(&driver, "status.summary")?;
-    ensure(summary_pos1.contains("X:") && summary_pos1.contains("Y:"), format!("expected cursor readout, got `{summary_pos1}`"))?;
+    ensure(summary_pos1.contains("X:") && summary_pos1.contains("Y:"), format!("expected cursor readout with Rulers on, got `{summary_pos1}`"))?;
 
     let footer_wids = [
         "status.history.back",

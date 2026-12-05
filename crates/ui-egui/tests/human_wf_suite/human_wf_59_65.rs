@@ -1047,6 +1047,7 @@ fn wf65_human_spaghetti_plot_replicate_trajectories_vs_subject_traces() -> TestR
     }
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.show_symbols")?;
+    run.inspector_click("inspector.graph.palette")?;
     run.inspector_click("inspector.graph.palette.PaulTolBright")?;
     let _subj_svg = graph_svg(run.document(), g_subj_id.as_str())?;
 

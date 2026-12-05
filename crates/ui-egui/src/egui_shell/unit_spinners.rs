@@ -320,9 +320,11 @@ fn render_scrub_value_chip(
     } else if state.dragging || state.stepping || val_btn.has_focus() {
         tokens.focus_ring
     } else if val_btn.hovered() {
-        tokens.text_muted
-    } else {
+        tokens.border
+    } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) || cfg.z_layer != ZLayer::Workspace {
         tokens.input_border
+    } else {
+        tokens.divider
     };
     let stroke_w = if cfg.enabled && (state.dragging || state.stepping || val_btn.has_focus()) { m.stroke_focus_pt } else { m.stroke_thin_pt };
     let r_md = CornerRadius::same(m.radius_md);
