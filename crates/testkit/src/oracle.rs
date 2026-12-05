@@ -1712,4 +1712,33 @@ mod tests {
         assert_exact_i64(&cf.file, "k4", cf.case("k4").unwrap().single_assertion().unwrap(), -42);
         assert_exact_str(&cf.file, "k5", cf.case("k5").unwrap().single_assertion().unwrap(), "converged");
     }
+
+    #[test]
+    fn all_committed_oracle_case_files_parse_cleanly() {
+        let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("crates/testkit must reside two levels below workspace root");
+        let mut parsed = 0usize;
+        for crate_dir in ["crates/math", "crates/stats", "crates/fit", "crates/transform", "crates/chart", "crates/engine"] {
+            let oracles_dir = workspace_root.join(crate_dir).join("tests/oracles");
+            if !oracles_dir.is_dir() {
+                continue;
+            }
+            let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&oracles_dir)
+                .expect("read_dir tests/oracles")
+                .map(|e| e.expect("dir entry").path())
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))
+                .collect();
+            paths.sort();
+            for path in paths {
+                let rel = path.strip_prefix(workspace_root).expect("strip workspace root").to_string_lossy().replace('\\', "/");
+                let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
+                let cf = CaseFile::from_json_str(&rel, &raw).unwrap_or_else(|e| panic!("invalid oracle case file {rel}: {e}"));
+                assert!(!cf.cases.is_empty(), "{rel}: expected at least one case");
+                parsed += 1;
+            }
+        }
+        assert!(parsed > 0, "expected at least one committed oracle case file in workspace");
+    }
 }

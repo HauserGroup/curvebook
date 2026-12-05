@@ -5,12 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::rust_lex::{
-    CfgTestSubmoduleCache, blank_comments_and_literals, count_newlines, find_char_literal_span, find_matching_delim, find_raw_string_span,
-    is_cfg_test_only, is_ident_byte, skip_block_comment_end, skip_line_comment_end, skip_quoted_string_end,
+    CfgTestSubmoduleCache, blank_comments_and_literals, blank_comments_and_literals_both, count_newlines, find_char_literal_span,
+    find_matching_delim, find_raw_string_span, is_cfg_test_only, is_ident_byte, skip_block_comment_end, skip_line_comment_end,
+    skip_quoted_string_end,
 };
 use crate::scan_util::{format_error_list, is_real_dir, is_regular_file, read_dir_paths_sorted, rel_slash};
 
 pub const NUMERICAL_SRC_DIRS: &[&str] = &["crates/math/src", "crates/stats/src", "crates/fit/src", "crates/transform/src"];
+const ORACLE_CRATE_DIRS: &[&str] = &["crates/math", "crates/stats", "crates/fit", "crates/transform", "crates/chart", "crates/engine"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowlistedModule {
@@ -154,6 +156,7 @@ pub fn check_workspace_with_allowlist(
         }
     }
     check_d1_test_oracles(root, src_dirs, &mut violations)?;
+    check_oracle_case_files(root, &mut violations)?;
     violations.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.line.cmp(&b.line)).then_with(|| a.detail.cmp(&b.detail)));
     Ok((stats, violations))
 }
@@ -538,13 +541,7 @@ fn lex_attribute(source: &str, start: usize, line: &mut usize, tokens: &mut Vec<
         }
     }
     let inside = source.get(open + 1..i.saturating_sub(1)).unwrap_or_default().trim();
-    if let Some(doc_val) = inside.strip_prefix("doc").and_then(|r| r.trim_start().strip_prefix('=')).and_then(|rhs| {
-        let rhs = rhs.trim();
-        rhs.strip_prefix('"').and_then(|s| s.strip_suffix('"')).map(str::to_owned).or_else(|| {
-            let (cs, end_idx, h) = find_raw_string_span(rhs.as_bytes(), 0)?;
-            (end_idx == rhs.len()).then(|| rhs.get(cs..end_idx.saturating_sub(1 + h)).map(str::to_owned)).flatten()
-        })
-    }) {
+    if let Some(doc_val) = inside.strip_prefix("doc").and_then(|r| r.trim_start().strip_prefix('=')).and_then(parse_rust_string_lit) {
         tokens.push(if is_inner { Token::InnerDoc(doc_val) } else { Token::OuterDoc(doc_val) });
     } else if !is_inner {
         let compact: String = inside.chars().filter(|c| !c.is_whitespace()).collect();
@@ -940,6 +937,184 @@ fn is_trivial_expected_float(raw: &str) -> bool {
     clean.strip_prefix("0.").is_some_and(|rest| rest.strip_suffix('1').is_some_and(|zeros| zeros.bytes().all(|b| b == b'0')))
 }
 
+fn parse_rust_string_lit(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.starts_with('"') && skip_quoted_string_end(s.as_bytes(), 0) == s.len() {
+        return s.strip_prefix('"').and_then(|t| t.strip_suffix('"')).map(str::to_owned);
+    }
+    let (cs, end_idx, h) = find_raw_string_span(s.as_bytes(), 0)?;
+    (end_idx == s.len()).then(|| s.get(cs..end_idx.saturating_sub(1 + h)).map(str::to_owned)).flatten()
+}
+
+fn check_oracle_case_files(root: &Path, violations: &mut Vec<CitationViolation>) -> Result<(), String> {
+    for &crate_rel in ORACLE_CRATE_DIRS {
+        let oracles_dir = root.join(crate_rel).join("tests/oracles");
+        if !is_real_dir(&oracles_dir) {
+            continue;
+        }
+        let json_paths: Vec<std::path::PathBuf> =
+            read_dir_paths_sorted(&oracles_dir)?.into_iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))).collect();
+        if json_paths.is_empty() {
+            continue;
+        }
+        let included = collect_crate_included_paths(root, crate_rel, violations)?;
+        for path in json_paths {
+            let rel = rel_slash(root, &path)?;
+            if !is_regular_file(&path) {
+                push_cit(violations, &rel, 1, "oracle case file must be a regular file (symlinks are forbidden)");
+                continue;
+            }
+            if !included.contains(&rel) {
+                push_cit(violations, &rel, 1, format!("orphan oracle case file: no `include_str!` in `{crate_rel}` resolves to `{rel}`"));
+            }
+            check_oracle_case_file_tools(root, &path, &rel, violations)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_crate_included_paths(root: &Path, crate_rel: &str, violations: &mut Vec<CitationViolation>) -> Result<BTreeSet<String>, String> {
+    let mut rs_files = Vec::new();
+    for sub in ["src", "tests"] {
+        let dir = root.join(crate_rel).join(sub);
+        if is_real_dir(&dir) {
+            collect_rs_files_fail_closed(root, &dir, violations, &mut rs_files)?;
+        }
+    }
+    let mut out = BTreeSet::new();
+    for rs_rel in rs_files {
+        let raw = std::fs::read_to_string(root.join(&rs_rel)).map_err(|e| format!("{rs_rel}: {e}"))?;
+        for inc in extract_include_str_paths(&raw) {
+            if let Some(resolved) = resolve_repo_rel_path(&rs_rel, &inc) {
+                out.insert(resolved);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn extract_include_str_paths(raw: &str) -> Vec<String> {
+    let (blanked, no_comments) = blank_comments_and_literals_both(raw, true);
+    let (bytes, mut out, mut i) = (blanked.as_bytes(), Vec::new(), 0usize);
+    while let Some(rel) = blanked.get(i..).and_then(|s| s.find("include_str")) {
+        let pos = i + rel;
+        let after = pos + "include_str".len();
+        i = after;
+        if (pos > 0 && is_ident_byte(bytes[pos - 1])) || bytes.get(after).is_some_and(|&b| is_ident_byte(b)) {
+            continue;
+        }
+        let mut p = after;
+        while bytes.get(p).is_some_and(u8::is_ascii_whitespace) {
+            p += 1;
+        }
+        if bytes.get(p) != Some(&b'!') {
+            continue;
+        }
+        p += 1;
+        while bytes.get(p).is_some_and(u8::is_ascii_whitespace) {
+            p += 1;
+        }
+        let Some((open_b, close_b)) = bytes.get(p).and_then(|&c| match c {
+            b'(' => Some((b'(', b')')),
+            b'[' => Some((b'[', b']')),
+            b'{' => Some((b'{', b'}')),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let Some(close_pos) = find_matching_delim(bytes, p, open_b, close_b) else {
+            continue;
+        };
+        let inner = no_comments.get(p + 1..close_pos).unwrap_or("").trim().trim_end_matches(',').trim();
+        if let Some(path) = parse_rust_string_lit(inner) {
+            out.push(path);
+        }
+        i = close_pos + 1;
+    }
+    out
+}
+
+fn resolve_repo_rel_path(rs_rel: &str, inc_path: &str) -> Option<String> {
+    let norm = inc_path.replace('\\', "/");
+    if norm.is_empty() || norm.starts_with('/') || norm.as_bytes().get(1) == Some(&b':') {
+        return None;
+    }
+    let mut parts: Vec<&str> = rs_rel.rsplit_once('/').map_or("", |(dir, _)| dir).split('/').filter(|s| !s.is_empty()).collect();
+    for seg in norm.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn is_repo_regular_file(root: &Path, rel_path: &str) -> bool {
+    let p = Path::new(rel_path);
+    !rel_path.is_empty()
+        && p.is_relative()
+        && !p.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
+        && is_regular_file(&root.join(p))
+}
+
+fn source_script_path(source: &str) -> Option<&str> {
+    let head = source.split('§').next()?.trim();
+    (!head.is_empty() && !head.contains(char::is_whitespace) && (head.starts_with("crates/") || head.starts_with("scripts/"))).then_some(head)
+}
+
+fn check_oracle_case_file_tools(root: &Path, path: &Path, rel: &str, violations: &mut Vec<CitationViolation>) -> Result<(), String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("{rel}: {e}"))?;
+    let val: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            push_cit(violations, rel, 1, format!("invalid oracle case-file JSON: {e}"));
+            return Ok(());
+        }
+    };
+    let Some(cases) = val.get("cases").and_then(serde_json::Value::as_array) else {
+        return Ok(());
+    };
+    let tool_cases: Vec<&serde_json::Value> = cases.iter().filter(|c| c.get("kind").and_then(serde_json::Value::as_str) == Some("tool")).collect();
+    if tool_cases.is_empty() {
+        return Ok(());
+    }
+    match val.get("generator") {
+        None | Some(serde_json::Value::Null) => {
+            // Temporary Stage 1 exemption (removed in Stage 2 after R28.8): allow legacy unscripted R 4.5.2 provenance in `notes`.
+            let legacy_r452 = val.get("notes").and_then(serde_json::Value::as_str).is_some_and(|n| !n.trim().is_empty() && n.contains("R 4.5.2"));
+            if !legacy_r452 {
+                push_cit(
+                    violations,
+                    rel,
+                    1,
+                    "oracle case file with `kind: \"tool\"` cases must declare a `generator` script path (or temporary legacy `R 4.5.2` `notes` pending R28.8)",
+                );
+            }
+        }
+        Some(serde_json::Value::String(gen_s)) => {
+            let gp = gen_s.trim();
+            if gp.is_empty() || !is_repo_regular_file(root, gp) {
+                push_cit(violations, rel, 1, format!("oracle case-file `generator` script `{gp}` does not exist as a regular file"));
+            }
+        }
+        Some(_) => push_cit(violations, rel, 1, "oracle case-file `generator` must be a string path or null"),
+    }
+    let mut checked = BTreeSet::new();
+    for case in tool_cases {
+        if let Some(src) = case.get("source").and_then(serde_json::Value::as_str)
+            && let Some(script) = source_script_path(src)
+            && checked.insert(script)
+            && !is_repo_regular_file(root, script)
+        {
+            push_cit(violations, rel, 1, format!("`tool` case `source` script `{script}` does not exist as a regular file"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ALLOWLIST, AllowlistedModule, NUMERICAL_SRC_DIRS, check_workspace_with_allowlist, cites_published_reference, scan_module_source};
@@ -1079,5 +1254,69 @@ mod tests {
         assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/lib.rs" && h.detail.contains("3.876_776_7")), "{bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/roots.rs" && h.detail.contains("0.739_085")), "{bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/roots.rs" && h.detail.contains("1.234_567")), "{bad_hits:?}");
+    }
+
+    #[test]
+    fn oracle_case_file_guard_checks_orphans_cross_crate_collisions_generators_and_legacy_notes() {
+        let ws = TestDir::new("citations-oracle-casefiles");
+        for d in NUMERICAL_SRC_DIRS {
+            std::fs::create_dir_all(ws.join(d)).unwrap();
+        }
+        ws.write("crates/math/src/lib.rs", "//! Abramowitz & Stegun\npub fn f() {}\n");
+        ws.write("crates/stats/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n");
+        ws.write("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n");
+        ws.write("crates/transform/src/lib.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n");
+
+        // Valid tool file with existing generator + source script, valid legacy R 4.5.2 tool file, and valid non-tool file (with comparator.kind).
+        ws.write("crates/stats/tests/reference/gen.R", "# R script\n");
+        ws.write("crates/stats/tests/reference/aux.py", "# py script\n");
+        ws.write(
+            "crates/stats/tests/oracles/ok.json",
+            r#"{"generator":"crates/stats/tests/reference/gen.R","cases":[{"id":"c1","kind":"tool","source":"crates/stats/tests/reference/aux.py §1","expected":1.0,"comparator":{"kind":"abs","tol":1e-6}}]}"#,
+        );
+        ws.write(
+            "crates/stats/tests/oracles/legacy.json",
+            r#"{"generator":null,"notes":"Legacy unscripted R 4.5.2 provenance pending R28.8","cases":[{"id":"c1","kind":"tool","source":"R 4.5.2 stats::qt","expected":2.0,"comparator":{"kind":"rel","tol":1e-6}}]}"#,
+        );
+        ws.write(
+            "crates/stats/tests/oracles/exact.json",
+            r#"{"cases":[{"id":"c1","kind":"exact","source":"closed form","expected":1.0,"comparator":{"kind":"abs","tol":1e-12}}]}"#,
+        );
+        ws.write(
+            "crates/stats/tests/core_suite/loader.rs",
+            concat!(
+                "const A: &str = include_str!(\"../oracles/ok.json\");\n",
+                "const B: &str = include_str!(\"../oracles/legacy.json\");\n",
+                "const C: &str = include_str!(\"../oracles/exact.json\");\n",
+            ),
+        );
+        let ok = check_workspace_with_allowlist(ws.path(), NUMERICAL_SRC_DIRS, &[]).unwrap().1;
+        assert!(ok.is_empty(), "expected valid oracle case files to pass, got: {ok:?}");
+
+        // 1. Cross-crate same-name collision: crates/math/tests/oracles/ok.json is NOT referenced in crates/math even though stats references ok.json.
+        ws.write(
+            "crates/math/tests/oracles/ok.json",
+            r#"{"cases":[{"id":"c1","kind":"exact","source":"closed form","expected":1.0,"comparator":{"kind":"exact"}}]}"#,
+        );
+        // 2. Missing generator without legacy R 4.5.2 notes.
+        ws.write(
+            "crates/fit/tests/oracles/no_gen.json",
+            r#"{"notes":"Migrated without version note","cases":[{"id":"c1","kind":"tool","source":"R script","expected":1.0,"comparator":{"kind":"exact"}}]}"#,
+        );
+        // 3. Nonexistent generator script and nonexistent tool source script.
+        ws.write(
+            "crates/fit/tests/oracles/bad_scripts.json",
+            r#"{"generator":"crates/fit/tests/reference/missing_gen.R","cases":[{"id":"c1","kind":"tool","source":"crates/fit/tests/reference/missing_src.py §2","expected":1.0,"comparator":{"kind":"exact"}}]}"#,
+        );
+        ws.write(
+            "crates/fit/tests/core_suite/loader.rs",
+            "const A: &str = include_str!(\"../oracles/no_gen.json\");\nconst B: &str = include_str!(\"../oracles/bad_scripts.json\");\n",
+        );
+
+        let hits = check_workspace_with_allowlist(ws.path(), NUMERICAL_SRC_DIRS, &[]).unwrap().1;
+        assert!(hits.iter().any(|h| h.path == "crates/math/tests/oracles/ok.json" && h.detail.contains("orphan")), "{hits:?}");
+        assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/no_gen.json" && h.detail.contains("generator")), "{hits:?}");
+        assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_gen.R")), "{hits:?}");
+        assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_src.py")), "{hits:?}");
     }
 }
