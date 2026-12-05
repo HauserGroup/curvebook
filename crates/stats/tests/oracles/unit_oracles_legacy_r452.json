@@ -1,0 +1,171 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy unscripted R 4.5.2 values from crates/stats/src/ unit tests preserved bit-for-bit under Rule 6; pending R28.8 regeneration under R 4.6.1.",
+  "cases": [
+    {
+      "id": "ancova_single_covariate_unbalanced",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::lm(y ~ g + x), drop1(..., test='F'), anova(lm(y ~ x + g)), anova(m_add, m_int), predict(..., se.fit=TRUE), vcov, p.adjust(..., 'holm')",
+      "inputs": {
+        "group_levels": ["Ctrl", "Low", "High"],
+        "group_indices": [0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2],
+        "x": [1.0, 2.5, 4.0, 5.5, 7.0, 1.5, 3.0, 5.0, 6.5, 2.0, 3.5, 4.5, 6.0, 8.0],
+        "y": [10.2, 13.1, 16.5, 19.0, 22.4, 14.8, 17.5, 22.1, 24.9, 19.2, 22.8, 24.6, 28.0, 31.9]
+      },
+      "assertions": [
+        { "name": "r_squared", "expected": 0.998822236376964, "comparator": { "kind": "abs", "tol": 1e-11 } },
+        { "name": "adjusted_r_squared", "expected": 0.998468907290053, "comparator": { "kind": "abs", "tol": 1e-11 } },
+        { "name": "ss_error", "expected": 0.53720154373928, "comparator": { "kind": "abs", "tol": 1e-11 } },
+        { "name": "df_error", "expected": 10.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "ms_error", "expected": 0.053720154373928, "comparator": { "kind": "abs", "tol": 1e-11 } },
+        { "name": "group_type3_ss", "expected": 133.6265381012, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "group_type3_f", "expected": 1243.72817, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "group_type3_p", "expected": 1.0292e-12, "comparator": { "kind": "abs", "tol": 1e-15 } },
+        { "name": "x_type3_ss", "expected": 247.8222984563, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "x_type3_f", "expected": 4613.20898, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "x_type3_p", "expected": 1.1662e-14, "comparator": { "kind": "abs", "tol": 1e-16 } },
+        { "name": "x_slope", "expected": 2.06174957118353, "comparator": { "kind": "abs", "tol": 1e-11 } },
+        { "name": "x_se", "expected": 0.0303552873689397, "comparator": { "kind": "abs", "tol": 1e-11 } },
+        { "name": "homogeneity_ss", "expected": 0.08488593745791, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "homogeneity_df1", "expected": 2.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "homogeneity_df2", "expected": 8.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "homogeneity_f", "expected": 0.75068, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "homogeneity_p", "expected": 0.50259, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "emm_ctrl", "expected": 16.8290713060524, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "emm_ctrl_se", "expected": 0.104015627431602, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "emm_ctrl_ci_lo", "expected": 16.5973100453584, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "emm_ctrl_ci_hi", "expected": 17.0608325667465, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "emm_low", "expected": 20.4140713060524, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "emm_low_se", "expected": 0.116212127029352, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "emm_high", "expected": 24.2396716491056, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "emm_high_se", "expected": 0.104822436865621, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "pair_01_diff", "expected": -3.585, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "pair_01_se", "expected": 0.155480125638, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "pair_01_holm_p", "expected": 6.32146859422084e-10, "comparator": { "kind": "abs", "tol": 1e-13 } },
+        { "name": "pair_02_diff", "expected": -7.410600343053, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "pair_02_holm_p", "expected": 7.6116538460041e-13, "comparator": { "kind": "abs", "tol": 1e-15 } },
+        { "name": "x_type1_ss", "expected": 321.956260355, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "group_type1_ss", "expected": 133.6265381012, "comparator": { "kind": "abs", "tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "ancova_two_covariates_unbalanced",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::lm(y2 ~ g + x + x2), drop1(..., test='F'), anova(m2_add, m2_int), predict(...)",
+      "inputs": {
+        "group_levels": ["Ctrl", "Low", "High"],
+        "group_indices": [0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2],
+        "x1": [1.0, 2.5, 4.0, 5.5, 7.0, 1.5, 3.0, 5.0, 6.5, 2.0, 3.5, 4.5, 6.0, 8.0],
+        "x2": [5.0, 3.0, 6.0, 2.0, 8.0, 4.0, 7.0, 2.0, 5.0, 6.0, 3.0, 7.0, 4.0, 9.0],
+        "y_base": [10.2, 13.1, 16.5, 19.0, 22.4, 14.8, 17.5, 22.1, 24.9, 19.2, 22.8, 24.6, 28.0, 31.9],
+        "eps": [0.1, -0.2, 0.3, -0.1, 0.2, -0.3, 0.4, -0.2, 0.1, 0.2, -0.1, 0.3, -0.4, 0.1]
+      },
+      "assertions": [
+        { "name": "ss_error", "expected": 0.50471680656, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "group_ss", "expected": 126.66103788306, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "group_f", "expected": 1129.296, "comparator": { "kind": "abs", "tol": 1e-3 } },
+        { "name": "x1_ss", "expected": 225.98885657228, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "x2_ss", "expected": 32.43041784181, "comparator": { "kind": "abs", "tol": 1e-8 } },
+        { "name": "emm_ctrl", "expected": 20.454005719266, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "emm_low", "expected": 24.0008122142735, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "emm_high", "expected": 27.7653445093151, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "homogeneity_ss", "expected": 0.2411767969462, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "homogeneity_f", "expected": 1.14393, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "homogeneity_p", "expected": 0.43237, "comparator": { "kind": "abs", "tol": 1e-4 } }
+      ]
+    },
+    {
+      "id": "posthoc_duncan_4mean_df12",
+      "kind": "tool",
+      "source": "R 4.5.2 1 - ptukey(t * sqrt(2), nmeans = span, df = 12)^(1 / (span - 1)) (Duncan 1955)",
+      "inputs": {
+        "df": 12.0,
+        "level_means": [0.0, 1.0, 2.5, 3.0]
+      },
+      "assertions": [
+        { "name": "span4_adjusted_p", "expected": 0.016051, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "span3_adjusted_p", "expected": 0.034091, "comparator": { "kind": "abs", "tol": 1e-4 } }
+      ]
+    },
+    {
+      "id": "multiplicity_holm_duncan_wide_sep",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::p.adjust(..., 'holm') and exact Duncan Studentized range protection-level inversion",
+      "inputs": {
+        "n": [5.0, 5.0, 6.0, 4.0],
+        "mean": [10.4, 12.2, 14.0, 18.0],
+        "sd": [0.45, 0.32, 0.37, 0.39],
+        "mse": 0.15125,
+        "df": 16.0
+      },
+      "assertions": [
+        {
+          "name": "holm_p",
+          "expected": [1.99356324389559e-6, 1.72475464972271e-10, 1.63366236498596e-14, 1.99356324389559e-6, 9.30879761061357e-13, 1.23157096104371e-10],
+          "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-7 }
+        },
+        {
+          "name": "duncan_p",
+          "expected": [1.727031745391e-6, 8.226852532883e-11, 1.032507412901e-14, 9.967831628988e-7, 3.467226505905e-13, 2.989153369271e-11],
+          "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-4 }
+        }
+      ]
+    },
+    {
+      "id": "multiplicity_holm_duncan_moderate_sep",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::p.adjust(..., 'holm') and exact Duncan Studentized range protection-level inversion (moderate separation)",
+      "inputs": {
+        "n": [5.0, 5.0, 6.0, 4.0],
+        "mean": [10.0, 10.6, 11.4, 12.1],
+        "sd": [0.6, 0.6, 0.6, 0.6],
+        "mse": 0.36,
+        "df": 16.0
+      },
+      "assertions": [
+        {
+          "name": "holm_p",
+          "expected": [0.1790782948579836, 0.007026474368244311, 0.0005077734600436457, 0.1280595568850623, 0.007342298492359, 0.1790782948579836],
+          "comparator": { "kind": "approx", "abs_tol": 1e-15, "rel_tol": 1e-9 }
+        },
+        {
+          "name": "duncan_p",
+          "expected": [0.1334103457552309, 0.001898139963199097, 0.0001480130456178452, 0.04268651896189612, 0.002467285078554426, 0.08953914742914382],
+          "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-6 }
+        }
+      ]
+    },
+    {
+      "id": "kendall_tau_b_tied",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::cor.test(kx, ky, method = 'kendall', exact = FALSE)",
+      "inputs": {
+        "x": [1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 8.0],
+        "y": [1.5, 2.0, 3.0, 2.0, 5.0, 4.5, 6.0, 6.0, 8.0, 7.5]
+      },
+      "assertions": [
+        { "name": "tau_b", "expected": 0.813953488372093, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "z", "expected": 3.18065011343014, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "p_value", "expected": 0.00146944986481837, "comparator": { "kind": "abs", "tol": 1e-10 } }
+      ]
+    },
+    {
+      "id": "kendall_tau_b_untied",
+      "kind": "tool",
+      "source": "R 4.5.2 stats::cor.test(kx2, ky2, method = 'kendall', exact = FALSE)",
+      "inputs": {
+        "x": [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0],
+        "y": [12.0, 18.0, 35.0, 33.0, 55.0, 52.0, 71.0, 88.0]
+      },
+      "assertions": [
+        { "name": "tau_b", "expected": 0.857142857142857, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "z", "expected": 2.96922995583236, "comparator": { "kind": "abs", "tol": 1e-10 } },
+        { "name": "p_value", "expected": 0.00298547089126882, "comparator": { "kind": "abs", "tol": 1e-10 } }
+      ]
+    }
+  ]
+}

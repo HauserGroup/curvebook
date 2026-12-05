@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.5.2"
+  },
+  "notes": "Legacy R 4.5.2 / R 4.6.1 two-group, Welch noncentral-t CI, Pratt Wilcoxon, Hodges-Lehmann, pairing correlation, and TOST nct probe values migrated bit-for-bit under Rule 6 from crates/stats/tests/core_suite/two_group_and_nonparametric.rs.",
+  "cases": [
+    {
+      "id": "welch_noncentral_t_ci_pooled_df",
+      "kind": "tool",
+      "source": "R 4.5.2 / 4.6.1 stats::t.test(a, b, var.equal = FALSE) and uniroot on stats::pt(..., df = 9, ncp)",
+      "inputs": {
+        "a": [10.0, 12.0, 14.0, 16.0, 18.0],
+        "b": [25.0, 35.0, 45.0, 55.0, 65.0, 75.0]
+      },
+      "assertions": [
+        { "name": "df", "expected": 5.340886860124, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
+        { "name": "cohens_d", "expected": -2.552685079934, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "hedges_g", "expected": -2.332834801205, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "d_ci_lo", "expected": -4.17785383857, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "d_ci_hi", "expected": -0.857701561587, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "g_ci_lo", "expected": -3.818035724648, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "g_ci_hi", "expected": -0.783831921786, "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 } },
+        { "name": "r_squared", "expected": 0.800873294374, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+      ]
+    },
+    {
+      "id": "pratt_wilcoxon_no_zero_double_counting",
+      "kind": "exact",
+      "source": "Pratt (1959) continuity-corrected normal p (E = 57, V = 305.5; verified in R 4.5.2 / 4.6.1)",
+      "inputs": {
+        "a": [10.0, 20.0, 30.0, 11.0, 21.0, 12.0, 22.0, 32.0, 9.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0],
+        "b": [10.0, 20.0, 30.0, 10.0, 20.0, 10.0, 20.0, 30.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]
+      },
+      "assertions": [
+        { "name": "w_plus", "expected": 109.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "w_minus", "expected": 5.0, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "p_two_sided", "expected": 0.00321426429846438, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
+        { "name": "p_one_sided", "expected": 0.00160713214923219, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } }
+      ]
+    },
+    {
+      "id": "hodges_lehmann_large_n_210x210",
+      "kind": "tool",
+      "source": "Exact median & Moses CI order statistics of 44,100 pairwise diffs + R 4.5.2 / 4.6.1 stats::wilcox.test(la, lb, conf.int = TRUE)",
+      "inputs": {},
+      "assertions": [
+        { "name": "hl_exact", "expected": 4.038, "comparator": { "kind": "abs", "tol": 1e-11 } },
+        { "name": "hl_r_wilcox", "expected": 4.03802026581186, "comparator": { "kind": "abs", "tol": 1e-4 } },
+        { "name": "moses_ci_lo", "expected": 3.302, "comparator": { "kind": "abs", "tol": 1e-11 } },
+        { "name": "moses_ci_hi", "expected": 4.774, "comparator": { "kind": "abs", "tol": 1e-11 } }
+      ]
+    },
+    {
+      "id": "pairing_correlation_two_sided",
+      "kind": "tool",
+      "source": "R 4.5.2 / 4.6.1 stats::cor.test(x, y, alternative = 'two.sided')",
+      "inputs": {
+        "x": [1.0, 2.0, 4.0, 7.0, 11.0],
+        "y_neg": [10.0, 8.0, 5.0, 3.0, 1.0],
+        "y_pos": [0.0, 2.0, 5.0, 7.0, 9.0]
+      },
+      "assertions": [
+        { "name": "neg_r", "expected": -0.961937978939, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "neg_p", "expected": 0.008862912526, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "pos_r", "expected": 0.961937978939, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } },
+        { "name": "pos_p", "expected": 0.008862912526, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+      ]
+    },
+    {
+      "id": "tost_standardized_nct_probe",
+      "kind": "tool",
+      "source": "R 4.5.2 / 4.6.1 stats::pt(5.3, df = 49, ncp = sqrt(50))",
+      "inputs": { "t": 5.3, "df": 49.0, "n": 50.0 },
+      "expected": 0.0566678319658756,
+      "comparator": { "kind": "abs", "tol": 1e-11 }
+    }
+  ]
+}

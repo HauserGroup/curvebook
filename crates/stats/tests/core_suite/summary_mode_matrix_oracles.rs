@@ -31,6 +31,11 @@ use curvebook_doc::{
 use curvebook_math::sum::SummaryMoments;
 use curvebook_stats::{StatsError, run_analysis};
 use curvebook_testkit::assert_close;
+use curvebook_testkit::oracle::CaseFile;
+
+fn load_summary_oracles() -> CaseFile {
+    CaseFile::from_json_str("summary_mode_matrix_legacy_r452.json", include_str!("../oracles/summary_mode_matrix_legacy_r452.json")).unwrap()
+}
 
 fn summary_cells_for_mode(mode: SubcolumnMode, mean: f64, sd: f64, n: f64) -> Vec<Cell> {
     match mode {
@@ -276,9 +281,10 @@ fn tab_num(res: &curvebook_doc::ResultSheet, key: &str) -> f64 {
 
 #[test]
 fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
+    let oracles = load_summary_oracles();
     // Oracle 1: Zar (2010), 5th ed., Example 8.1 (blood clotting times, two-sample Student t-test).
-    let raw_a = [8.8, 8.4, 7.9, 8.7, 9.1, 9.6];
-    let raw_b = [9.9, 9.0, 11.1, 9.6, 8.7, 10.4, 9.5];
+    let raw_a = oracles.case("zar_ex8_1_student_t").unwrap().input_f64_vec(&oracles.file, "raw_a").unwrap();
+    let raw_b = oracles.case("zar_ex8_1_student_t").unwrap().input_f64_vec(&oracles.file, "raw_b").unwrap();
     let ma = SummaryMoments::from_slice(&raw_a).unwrap();
     let mb = SummaryMoments::from_slice(&raw_b).unwrap();
     let (mean_a, sd_a, n_a) = (ma.mean, ma.sample_sd().unwrap(), raw_a.len() as f64);
@@ -345,14 +351,16 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
         for row_key in ["df", "Difference between means (A - B)", "SE of difference", "R squared"] {
             assert_close(tab_num(&sum_student, row_key), tab_num(&raw_student, row_key), 1e-12, &format!("Student t {mode:?} {row_key}"));
         }
-        // Pin directly against R 4.5.2 `stats::t.test(raw_a, raw_b, var.equal = TRUE)` (Zar Ex 8.1)
-        assert_close(tab_num(&sum_student, "df"), 11.0, 1e-12, "Zar Ex 8.1 Student df");
-        // oracle: R 4.6.1 stats::t.test(raw_a, raw_b, var.equal = TRUE) (Zar 2010 Ex 8.1)
-        assert_close(sum_student.lookup_scalar("t", None).unwrap(), -2.476_489_813_981, 1e-9, "Zar Ex 8.1 R Student t");
-        assert_close(sum_student.lookup_scalar("PValue", None).unwrap(), 3.076_489_886_602e-2, 1e-10, "Zar Ex 8.1 R Student P");
-        assert_close(tab_num(&sum_student, "Difference between means (A - B)"), -0.992_857_142_857, 1e-10, "Zar Ex 8.1 R diff");
-        // oracle: R 4.6.1 stats::t.test(raw_a, raw_b, var.equal = TRUE)$stderr (Zar 2010 Ex 8.1)
-        assert_close(tab_num(&sum_student, "SE of difference"), 0.400_913_073_517, 1e-10, "Zar Ex 8.1 R Student SE");
+        oracles.assert_case(
+            "zar_ex8_1_student_t",
+            &[
+                ("df", tab_num(&sum_student, "df").into()),
+                ("t", sum_student.lookup_scalar("t", None).unwrap().into()),
+                ("p_value", sum_student.lookup_scalar("PValue", None).unwrap().into()),
+                ("diff", tab_num(&sum_student, "Difference between means (A - B)").into()),
+                ("se_diff", tab_num(&sum_student, "SE of difference").into()),
+            ],
+        );
 
         let sum_welch = run_analysis(
             &sheet,
@@ -392,14 +400,6 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
             .unwrap(),
         )
         .unwrap();
-        // Independent R `stats::pt` references (`crates/stats/tests/reference/stats_core_and_edge_oracles.R` §1).
-        let expected_t = -2.390_457_218_668_787;
-        let expected_df = 18.266_272_189_349_11;
-        let expected_p = 2.779_496_686_715_778e-2;
-        assert_close(wres.lookup_scalar("t", None).unwrap(), expected_t, 1e-12, &format!("Welch CF {mode:?} t"));
-        assert_close(tab_num(&wres, "df"), expected_df, 1e-12, &format!("Welch CF {mode:?} df"));
-        assert_close(wres.lookup_scalar("PValue", None).unwrap(), expected_p, 1e-11, &format!("Welch CF {mode:?} P"));
-
         // Closed-form Student (1908) one-sample t-test oracle: (mean=12, sd=2.5, n=16, mu0=10) => t=3.2, df=15.
         let mut ocol = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 1, 1).unwrap();
         ocol.data_sets[0].cells = vec![summary_cells_for_mode(mode, 12.0, 2.5, 16.0)];
@@ -417,20 +417,23 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
             .unwrap(),
         )
         .unwrap();
-        assert_close(ores.lookup_scalar("t", None).unwrap(), 3.2, 1e-12, &format!("OneSampleT {mode:?} t"));
-        assert_close(tab_num(&ores, "df"), 15.0, 1e-12, &format!("OneSampleT {mode:?} df"));
-        assert_close(ores.lookup_scalar("PValue", None).unwrap(), 5.963_848_485_531_982e-3, 1e-12, &format!("OneSampleT {mode:?} P"));
+        oracles.assert_case(
+            "welch_and_one_sample_t_closed_form",
+            &[
+                ("welch_t", wres.lookup_scalar("t", None).unwrap().into()),
+                ("welch_df", tab_num(&wres, "df").into()),
+                ("welch_p", wres.lookup_scalar("PValue", None).unwrap().into()),
+                ("one_sample_t", ores.lookup_scalar("t", None).unwrap().into()),
+                ("one_sample_df", tab_num(&ores, "df").into()),
+                ("one_sample_p", ores.lookup_scalar("PValue", None).unwrap().into()),
+            ],
+        );
     }
 }
 
 #[test]
 fn d1_oracle_one_way_anova_ordinary_and_welch_bf_from_parametric_summaries() {
-    // Closed-form Zar (2010) Ch. 10 ANOVA oracle + R `stats::pf(31.25, 2, 12, lower.tail=FALSE)`:
-    // 3 groups: (10, 2, 5), (15, 2, 5), (20, 2, 5) -> grand mean = 15, SS_b = 250, SS_w = 48, df=(2, 12), F=31.25.
-    let expected_f = 31.25_f64;
-    let expected_p = 1.746_424_598_446_974e-5;
-    let expected_eta2 = 250.0 / 298.0;
-    let expected_omega2 = (250.0 - 2.0 * 4.0) / (298.0 + 4.0);
+    let oracles = load_summary_oracles();
 
     // Raw-vs-summary equivalence for heteroscedastic 3-group Welch (1951) & Brown-Forsythe (1974b) ANOVA.
     let g0 = [10.0, 12.0, 11.0, 9.0, 13.0];
@@ -481,10 +484,15 @@ fn d1_oracle_one_way_anova_ordinary_and_welch_bf_from_parametric_summaries() {
         let cf_sheet = DataSheet::new("cf-an", "CF ANOVA", TableArchetype::Column(cf_col)).unwrap();
         let cf_res =
             run_analysis(&cf_sheet, &AnalysisSpec::new("cf-r", "cf-an", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap()).unwrap();
-        assert_close(cf_res.lookup_scalar("F", None).unwrap(), expected_f, 1e-12, &format!("ANOVA CF {mode:?} F"));
-        assert_close(cf_res.lookup_scalar("P value", None).unwrap(), expected_p, 1e-12, &format!("ANOVA CF {mode:?} P"));
-        assert_close(cf_res.lookup_scalar("Eta squared", None).unwrap(), expected_eta2, 1e-12, &format!("ANOVA CF {mode:?} eta2"));
-        assert_close(cf_res.lookup_scalar("Omega squared", None).unwrap(), expected_omega2, 1e-12, &format!("ANOVA CF {mode:?} omega2"));
+        oracles.assert_case(
+            "one_way_anova_balanced_closed_form",
+            &[
+                ("f", cf_res.lookup_scalar("F", None).unwrap().into()),
+                ("p_value", cf_res.lookup_scalar("P value", None).unwrap().into()),
+                ("eta2", cf_res.lookup_scalar("Eta squared", None).unwrap().into()),
+                ("omega2", cf_res.lookup_scalar("Omega squared", None).unwrap().into()),
+            ],
+        );
 
         // 2. Exact raw-vs-summary equivalence for heteroscedastic ordinary + Welch/Brown-Forsythe + post-hoc.
         let mut eq_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 3, 1).unwrap();

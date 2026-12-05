@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Exact bivariate-normal Hotelling (1953) / Fisher (1928) correlation power and continuous_n references migrated bit-for-bit under Rule 6 from crates/stats/tests/core_suite/multivariate.rs.",
+  "cases": [
+    {
+      "id": "hotelling_exact_r_power_and_sample_size",
+      "kind": "exact",
+      "source": "R 4.6.1 uniroot & chi^2_{n-1} mixture of nct(df=n-2) / Hotelling (1953) hypergeometric PDF quadrature",
+      "inputs": {},
+      "assertions": [
+        { "name": "n84_r03_a05_two", "expected": 0.8003389534082, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
+        { "name": "n84_r03_a05_gt", "expected": 0.8770141322215, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
+        { "name": "n84_rm03_a05_gt", "expected": 0.000006054127, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
+        { "name": "n20_r05_a05_two", "expected": 0.6416563172419, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
+        { "name": "n50_r04_a01_two", "expected": 0.6342784488875, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
+        { "name": "n10_r06_a05_two", "expected": 0.4858345019594, "comparator": { "kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9 } },
+        { "name": "continuous_n_r03_a05_p80", "expected": 83.9292074693, "comparator": { "kind": "approx", "abs_tol": 1e-7, "rel_tol": 1e-7 } }
+      ]
+    }
+  ]
+}

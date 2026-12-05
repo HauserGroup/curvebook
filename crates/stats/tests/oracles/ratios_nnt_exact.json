@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {},
+  "notes": "Published Koopman (1984) score CI benchmarks and exact Python Decimal(prec=60) noncentral hypergeometric tail probabilities migrated bit-for-bit under Rule 6 from crates/stats/src/categorical/ratios_nnt.rs.",
+  "cases": [
+    {
+      "id": "koopman_1984_p516_95",
+      "kind": "published",
+      "source": "Koopman (1984) Biometrics 40:513-517 p. 516 example (36, 4, 16, 64) at 95% (high-precision root verified in R 4.6.1 uniroot)",
+      "inputs": { "a": 36, "b": 4, "c": 16, "d": 64, "confidence": 95.0 },
+      "assertions": [
+        { "name": "lo", "expected": 2.939569192214994, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "hi", "expected": 7.15222343486603, "comparator": { "kind": "abs", "tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "koopman_1984_p516_99",
+      "kind": "published",
+      "source": "Koopman (1984) score CI for (36, 4, 16, 64) at 99% (verified in R 4.6.1 uniroot)",
+      "inputs": { "a": 36, "b": 4, "c": 16, "d": 64, "confidence": 99.0 },
+      "assertions": [
+        { "name": "lo", "expected": 2.598049751056122, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "hi", "expected": 8.2842213572702, "comparator": { "kind": "abs", "tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "koopman_16_4_2_18_95",
+      "kind": "exact",
+      "source": "Koopman (1984) score CI for (16, 4, 2, 18) at 95% (verified in R 4.6.1 uniroot)",
+      "inputs": { "a": 16, "b": 4, "c": 2, "d": 18, "confidence": 95.0 },
+      "assertions": [
+        { "name": "lo", "expected": 2.56577868339819, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "hi", "expected": 29.093901260350407, "comparator": { "kind": "abs", "tol": 1e-8 } }
+      ]
+    },
+    {
+      "id": "koopman_zero_cell_a0_cases_95",
+      "kind": "exact",
+      "source": "Koopman (1984) score CI zero-cell upper bounds at 95% (verified in R 4.6.1 uniroot)",
+      "inputs": {
+        "tables": [[0, 10, 5, 5], [0, 15, 4, 11], [0, 10, 10, 0]],
+        "confidence": 95.0
+      },
+      "assertions": [
+        { "name": "hi_0_10_5_5", "expected": 0.612860577425767, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "hi_0_15_4_11", "expected": 0.84187725824493, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "hi_0_10_10_0", "expected": 0.277532799862889, "comparator": { "kind": "abs", "tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "koopman_0_10_10_0_9999",
+      "kind": "exact",
+      "source": "Koopman (1984) score CI for (0, 10, 10, 0) at 99.99% (verified in R 4.6.1 uniroot)",
+      "inputs": { "a": 0, "b": 10, "c": 10, "d": 0, "confidence": 99.99 },
+      "expected": 0.75683526133117,
+      "comparator": { "kind": "abs", "tol": 1e-9 }
+    },
+    {
+      "id": "koopman_c0_cases_95",
+      "kind": "exact",
+      "source": "Koopman (1984) score CI for c=0 tables (5,5,0,10) and (9,1,0,10) at 95% (verified in R 4.6.1 uniroot)",
+      "inputs": { "confidence": 95.0 },
+      "assertions": [
+        { "name": "lo_5_5_0_10", "expected": 1.631692487384906, "comparator": { "kind": "abs", "tol": 1e-9 } },
+        { "name": "lo_9_1_0_10", "expected": 3.186579700647302, "comparator": { "kind": "abs", "tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "noncentral_hypergeom_extreme_tails",
+      "kind": "exact",
+      "source": "Python exact rational / Decimal(prec=60) Fisher noncentral hypergeometric two-sided tail P",
+      "inputs": {
+        "windowed_cases": [[40, 40, 40, 40, 1.0], [35, 35, 35, 35, 0.5], [30, 30, 30, 30, 2.0]],
+        "deep_case": [40, 40, 40, 40, 0.5]
+      },
+      "assertions": [
+        { "name": "p_40_or1_pub", "expected": 1.8603403656036264e-23, "comparator": { "kind": "rel", "tol": 1e-11 } },
+        { "name": "p_40_or1_win", "expected": 1.8603403656036264e-23, "comparator": { "kind": "rel", "tol": 1e-10 } },
+        { "name": "p_35_or05_pub", "expected": 1.664478752108721e-26, "comparator": { "kind": "rel", "tol": 1e-11 } },
+        { "name": "p_35_or05_win", "expected": 1.664478752108721e-26, "comparator": { "kind": "rel", "tol": 1e-10 } },
+        { "name": "p_30_or2_pub", "expected": 1.2510776526992096e-13, "comparator": { "kind": "rel", "tol": 1e-11 } },
+        { "name": "p_30_or2_win", "expected": 1.2510776526992096e-13, "comparator": { "kind": "rel", "tol": 1e-10 } },
+        { "name": "p_40_or05_unwindowed", "expected": 2.644451551880381e-30, "comparator": { "kind": "rel", "tol": 1e-11 } }
+      ]
+    }
+  ]
+}

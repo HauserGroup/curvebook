@@ -1,0 +1,370 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats/tests/reference/stats_scipy_posthoc_and_gaps.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1",
+    "statsmodels": "0.15.0"
+  },
+  "notes": "Independent D1 oracles for Tamhane T2, Dunn rank-sum, and core stats gaps (bootstrap, JZS robustness, KS normal, Levene, common helpers) using only numpy/scipy/statsmodels/mpmath.",
+  "cases": [
+    {
+      "id": "tamhane_t2_scipy",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.ttest_ind(..., equal_var=False) + Sidak adjustment (Tamhane 1979)",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "t_stats",
+          "expected": [
+            -3.7936109880692186,
+            -45.571428571428541,
+            -12.992544683491721,
+            -5.9004737323572831,
+            -7.3143619163510802,
+            -4.4512073611914822
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_adj_sidak",
+          "expected": [
+            0.10165744498788554,
+            6.0212015373650729e-09,
+            0.00022759359333479612,
+            0.021217451291603129,
+            0.00027012623116584589,
+            0.036352240843202543
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "dunn_ranksum_scipy",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.rankdata + scipy.stats.norm.sf + statsmodels.stats.multitest.multipletests (Dunn 1964)",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "z_stats",
+          "expected": [
+            -1.1985212563698833,
+            -2.1443344661231838,
+            -3.6251568865508812,
+            -1.1416865926610811,
+            -2.5738357643548122,
+            -1.0873205644391248
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_raw",
+          "expected": [
+            0.23071415286704267,
+            0.032006097079020607,
+            0.00028878608316727653,
+            0.2535843157540727,
+            0.010057800366599968,
+            0.27689516337746167
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_bonferroni",
+          "expected": [
+            1,
+            0.19203658247412364,
+            0.0017327164990036592,
+            1,
+            0.060346802199599807,
+            1
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_sidak",
+          "expected": [
+            0.79273476855091152,
+            0.17731092320928379,
+            0.0017314660195520582,
+            0.82706434651928962,
+            0.058849607905275818,
+            0.85704228482780076
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "bootstrap_two_sample_jackknife_exact",
+      "kind": "exact",
+      "source": "mpmath 50-digit exact Efron & Tibshirani (1993) / DiCiccio & Efron (1996) two-sample jackknife acceleration",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "acceleration",
+          "expected": -0.05676693884678894,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "bootstrap_one_sample_mean_scipy",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.bootstrap(..., method='BCa', n_resamples=20000)",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "ci_lower",
+          "expected": 4.9799999999999995,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.35,
+            "rel_tol": 0.05
+          }
+        },
+        {
+          "name": "ci_upper",
+          "expected": 13.24630388509464,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.35,
+            "rel_tol": 0.05
+          }
+        }
+      ]
+    },
+    {
+      "id": "jzs_robustness_curve_partial_mpmath",
+      "kind": "exact",
+      "source": "mpmath 40-digit quadrature of Rouder et al. (2009) Eq. 1 across JZS_ROBUSTNESS_GRID_R (t=2.0, n_eff=20, df=19)",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "bf10_grid",
+          "expected": [
+            1.3954670154838689,
+            1.5277446327971935,
+            1.5061713033600845,
+            1.389937467546156,
+            1.2057726015859949,
+            1.0897746478622652,
+            0.98315065507549249,
+            0.8640613991006999,
+            0.76103437815902908,
+            0.687900915139252,
+            0.62229867727982613,
+            0.56740087279822071
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        },
+        {
+          "name": "log10_bf10_grid",
+          "expected": [
+            0.14471957557015905,
+            0.1840507666509664,
+            0.17787436885881247,
+            0.14299526204507707,
+            0.081265411296457007,
+            0.037336700410087201,
+            -0.0073799270766598951,
+            -0.063455396012768062,
+            -0.11859572442845773,
+            -0.16247411279249357,
+            -0.20600112212445304,
+            -0.24611000049088994
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-08
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_sample_ks_normal_scipy",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.kstest(x, 'norm', args=(10.0, 2.0), method='asymp')",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "statistic",
+          "expected": 0.21017216272297118,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.8715365713299621,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "levene_test_groups_scipy",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.levene(g0, g1, g2, center='median'|'mean')",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "bf_f",
+          "expected": 6.4922940130408993,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "bf_p",
+          "expected": 0.01109120820904921,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "levene_f",
+          "expected": 7.556061609804571,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "levene_p",
+          "expected": 0.0066500219642961359,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "common_helpers_scipy",
+      "kind": "tool",
+      "source": "NumPy 2.5.5 np.quantile(..., method='linear') + SciPy 1.18.1 scipy.stats.rankdata & scipy.stats.t.ppf",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "quantiles",
+          "expected": [
+            1.5,
+            2.75,
+            5,
+            10.5,
+            16.200000000000003,
+            21
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ranks",
+          "expected": [
+            5.5,
+            1,
+            3,
+            3,
+            7,
+            3,
+            5.5
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "t_crit_95",
+          "expected": [
+            12.706204736174694,
+            2.5705818356363146,
+            2.1691859427125406,
+            2.0422724563012378,
+            1.9799304050824402
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "common_select_kth_pairwise_sum_exact",
+      "kind": "exact",
+      "source": "Exact sorted Cartesian pairwise sums x_i + y_j for k in [0, 5, 9, 10, 19]",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "kth_sums",
+          "expected": [
+            -5.5,
+            -0.5,
+            0.75,
+            1.75,
+            8.25
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-15,
+            "rel_tol": 1e-15
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -384,21 +384,21 @@ mod tests {
     /// Cross-validated against R 4.5.2 `cor.test(x, y, method = "kendall", exact = FALSE)`.
     #[test]
     fn d1_oracle_kendall_tau_b_and_matrix_match_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
-        let kx = [1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 8.0];
-        let ky = [1.5, 2.0, 3.0, 2.0, 5.0, 4.5, 6.0, 6.0, 8.0, 7.5];
+        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "unit_oracles_legacy_r452.json",
+            include_str!("../../tests/oracles/unit_oracles_legacy_r452.json"),
+        )?;
+        let c1_case = oracles.case("kendall_tau_b_tied")?;
+        let kx = c1_case.input_f64_vec(&oracles.file, "x")?;
+        let ky = c1_case.input_f64_vec(&oracles.file, "y")?;
         let res = kendall_tau_b(&kx, &ky)?;
-        // oracle: R 4.6.1 cor.test(kx, ky, method = "kendall", exact = FALSE)
-        assert!((res.r - 0.813_953_488_372_093).abs() < 1e-12, "tau_b mismatch: {}", res.r);
-        assert!((res.statistic - 3.180_650_113_430_14).abs() < 1e-10, "z mismatch: {}", res.statistic);
-        assert!((res.p_value - 0.001_469_449_864_818_37).abs() < 1e-10, "p mismatch: {}", res.p_value);
+        oracles.assert_case("kendall_tau_b_tied", &[("tau_b", res.r.into()), ("z", res.statistic.into()), ("p_value", res.p_value.into())]);
 
-        let kx2 = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0];
-        let ky2 = [12.0, 18.0, 35.0, 33.0, 55.0, 52.0, 71.0, 88.0];
+        let c2_case = oracles.case("kendall_tau_b_untied")?;
+        let kx2 = c2_case.input_f64_vec(&oracles.file, "x")?;
+        let ky2 = c2_case.input_f64_vec(&oracles.file, "y")?;
         let res2 = kendall_tau_b(&kx2, &ky2)?;
-        // oracle: R 4.6.1 cor.test(kx2, ky2, method = "kendall", exact = FALSE)
-        assert!((res2.r - 0.857_142_857_142_857).abs() < 1e-12);
-        assert!((res2.statistic - 2.969_229_955_832_36).abs() < 1e-10);
-        assert!((res2.p_value - 0.002_985_470_891_268_82).abs() < 1e-10);
+        oracles.assert_case("kendall_tau_b_untied", &[("tau_b", res2.r.into()), ("z", res2.statistic.into()), ("p_value", res2.p_value.into())]);
 
         // Constant vector -> ZeroVariance error (and NaN excluded from BH FDR in matrix).
         assert!(matches!(kendall_tau_b(&[3.0, 3.0, 3.0, 3.0], &[1.0, 2.0, 3.0, 4.0]), Err(StatsError::ZeroVariance { .. })));

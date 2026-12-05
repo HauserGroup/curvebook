@@ -543,86 +543,101 @@ fn summary_mean_sd_n_sheet(cols: &[(&str, (f64, f64, f64))]) -> curvebook_doc::D
 }
 #[test]
 fn r35_tg_welch_noncentral_t_ci_pooled_df_oracle() {
-    // D1 Provenance: R 4.5.2 uniroot on stats::pt(..., df = n_a + n_b - 2, ncp = delta), 2026-11-16.
-    let a = [10.0, 12.0, 14.0, 16.0, 18.0];
-    let b = [25.0, 35.0, 45.0, 55.0, 65.0, 75.0];
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("two_group_legacy_r452.json", include_str!("../oracles/two_group_legacy_r452.json"))
+            .unwrap();
+    let c = oracles.case("welch_noncentral_t_ci_pooled_df").unwrap();
+    let a = c.input_f64_vec(&oracles.file, "a").unwrap();
+    let b = c.input_f64_vec(&oracles.file, "b").unwrap();
 
     let w_raw = welch_t_test(&a, &b, true, conf(95.0)).unwrap();
-    // oracle: R 4.6.1 t.test(a, b, var.equal = FALSE)$parameter, pooled Cohen's d, and exact Gamma Hedges' g
-    assert_approx_eq(w_raw.df, 5.340_886_860_124, 1e-9, 1e-9, "Welch df");
-    assert_approx_eq(w_raw.effect_sizes.cohens_d, -2.552_685_079_934, 1e-10, 1e-10, "Welch Cohen d");
-    assert_approx_eq(w_raw.effect_sizes.hedges_g, -2.332_834_801_205, 1e-10, 1e-10, "Welch Hedges g");
     let d_ci = w_raw.effect_sizes.cohens_d_ci.unwrap();
     let g_ci = w_raw.effect_sizes.hedges_g_ci.unwrap();
-    // oracle: R 4.6.1 uniroot on stats::pt(..., df = 9, ncp) for pooled-df noncentral-t Cohen's d and Hedges' g CIs
-    assert_approx_eq(d_ci.0, -4.177_853_838_570, 1e-6, 1e-6, "Welch d CI lo (df_pool=9)");
-    assert_approx_eq(d_ci.1, -0.857_701_561_587, 1e-6, 1e-6, "Welch d CI hi (df_pool=9)");
-    assert_approx_eq(g_ci.0, -3.818_035_724_648, 1e-6, 1e-6, "Welch g CI lo (df_pool=9)");
-    // oracle: R 4.6.1 uniroot noncentral-t Hedges' g CI upper and Welch R^2 = t^2 / (t^2 + df)
-    assert_approx_eq(g_ci.1, -0.783_831_921_786, 1e-6, 1e-6, "Welch g CI hi (df_pool=9)");
-    assert_approx_eq(w_raw.effect_sizes.r_squared, 0.800_873_294_374, 1e-10, 1e-10, "Welch R^2 (t_w^2/(t_w^2+df_w))");
+    oracles.assert_case(
+        "welch_noncentral_t_ci_pooled_df",
+        &[
+            ("df", w_raw.df.into()),
+            ("cohens_d", w_raw.effect_sizes.cohens_d.into()),
+            ("hedges_g", w_raw.effect_sizes.hedges_g.into()),
+            ("d_ci_lo", d_ci.0.into()),
+            ("d_ci_hi", d_ci.1.into()),
+            ("g_ci_lo", g_ci.0.into()),
+            ("g_ci_hi", g_ci.1.into()),
+            ("r_squared", w_raw.effect_sizes.r_squared.into()),
+        ],
+    );
 
     // Pre-summarized Welch must produce the exact same pooled-df CIs:
     let sdb = (1750.0_f64 / 5.0).sqrt();
     let sda = 10.0_f64.sqrt();
     let w_sum = welch_t_test_from_summary((14.0, sda, 5.0), (50.0, sdb, 6.0), true, conf(95.0)).unwrap();
     let d_ci_sum = w_sum.effect_sizes.cohens_d_ci.unwrap();
-    // oracle: R 4.6.1 uniroot on stats::pt(..., df = 9, ncp) for pre-summarized Welch Cohen's d CI
-    assert_approx_eq(d_ci_sum.0, -4.177_853_838_570, 1e-6, 1e-6, "Summary Welch d CI lo");
-    assert_approx_eq(d_ci_sum.1, -0.857_701_561_587, 1e-6, 1e-6, "Summary Welch d CI hi");
+    oracles.assert_assertion("welch_noncentral_t_ci_pooled_df", "d_ci_lo", d_ci_sum.0);
+    oracles.assert_assertion("welch_noncentral_t_ci_pooled_df", "d_ci_hi", d_ci_sum.1);
 }
 #[test]
 fn r35_tg_pratt_wilcoxon_oracle_no_zero_double_counting() {
-    // D1 Provenance: R 4.5.2 exact Pratt (1959) variance without zero-group tie double-counting.
-    // d = [0, 0, 0, 1, 1, 2, 2, 2, -1, 3, 4, 5, 6, 7, 8]
-    let a = [10.0, 20.0, 30.0, 11.0, 21.0, 12.0, 22.0, 32.0, 9.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0];
-    let b = [10.0, 20.0, 30.0, 10.0, 20.0, 10.0, 20.0, 30.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0];
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("two_group_legacy_r452.json", include_str!("../oracles/two_group_legacy_r452.json"))
+            .unwrap();
+    let c = oracles.case("pratt_wilcoxon_no_zero_double_counting").unwrap();
+    let a = c.input_f64_vec(&oracles.file, "a").unwrap();
+    let b = c.input_f64_vec(&oracles.file, "b").unwrap();
 
     let w_two = wilcoxon_matched_pairs(&a, &b, true, conf(95.0), true).unwrap();
-    assert_approx_eq(w_two.w_plus, 109.0, 1e-12, 0.0, "Pratt W+");
-    assert_approx_eq(w_two.w_minus, 5.0, 1e-12, 0.0, "Pratt W-");
-    // oracle: Pratt (1959) continuity-corrected normal two-sided p (E = 57, V = 305.5; verified in R 4.6.1)
-    assert_approx_eq(w_two.p_value, 0.003_214_264_298_464_38, 1e-11, 1e-11, "Pratt two-sided p");
-
     let w_one = wilcoxon_matched_pairs(&a, &b, false, conf(95.0), true).unwrap();
-    // oracle: Pratt (1959) continuity-corrected normal one-sided p (E = 57, V = 305.5; verified in R 4.6.1)
-    assert_approx_eq(w_one.p_value, 0.001_607_132_149_232_19, 1e-11, 1e-11, "Pratt one-sided p");
+    oracles.assert_case(
+        "pratt_wilcoxon_no_zero_double_counting",
+        &[
+            ("w_plus", w_two.w_plus.into()),
+            ("w_minus", w_two.w_minus.into()),
+            ("p_two_sided", w_two.p_value.into()),
+            ("p_one_sided", w_one.p_value.into()),
+        ],
+    );
 }
 #[test]
 fn r35_tg_hodges_lehmann_large_n_oracle() {
-    // D1 Provenance: Exact O(mn) sorted pairwise difference distribution + R 4.5.2 stats::wilcox.test
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("two_group_legacy_r452.json", include_str!("../oracles/two_group_legacy_r452.json"))
+            .unwrap();
+    // Exact O(mn) sorted pairwise difference distribution + R 4.5.2 stats::wilcox.test
     // on m = 210, n = 210 (m * n = 44_100 > 40_000 cutoff).
     let la: Vec<f64> = (0..210).map(|i| 10.0 + ((i * 37) % 101) as f64 * 0.13 + (i as f64) * 0.01).collect();
     let lb: Vec<f64> = (0..210).map(|j| 7.0 + ((j * 53) % 97) as f64 * 0.11 + (j as f64) * 0.012).collect();
 
     let mw = mann_whitney_u(&la, &lb, true, conf(95.0)).unwrap();
-    // Exact median of 44_100 pairwise diffs is 4.038 (naive median(la)-median(lb) is 4.042);
-    // R wilcox.test(conf.int=TRUE) gives 4.03802026581186, CI = (3.30199503540664, 4.77395041182155).
-    // oracle: exact median of 44,100 pairwise diffs and R 4.6.1 stats::wilcox.test(la, lb, conf.int = TRUE)
-    assert_approx_eq(mw.hodges_lehmann_diff, 4.038, 1e-11, 0.0, "HL 210x210 exact pairwise median");
-    assert_approx_eq(mw.hodges_lehmann_diff, 4.038_020_265_811_86, 1e-4, 0.0, "HL 210x210 vs R wilcox.test");
     let (ci_lo, ci_hi) = mw.hodges_lehmann_ci.expect("large-sample HL CI must be Some");
-    // oracle: exact Moses CI order statistics of 44,100 pairwise diffs (verified in R 4.6.1)
-    assert_approx_eq(ci_lo, 3.302, 1e-11, 0.0, "HL 210x210 exact Moses CI lo");
-    assert_approx_eq(ci_hi, 4.774, 1e-11, 0.0, "HL 210x210 exact Moses CI hi");
+    oracles.assert_case(
+        "hodges_lehmann_large_n_210x210",
+        &[
+            ("hl_exact", mw.hodges_lehmann_diff.into()),
+            ("hl_r_wilcox", mw.hodges_lehmann_diff.into()),
+            ("moses_ci_lo", ci_lo.into()),
+            ("moses_ci_hi", ci_hi.into()),
+        ],
+    );
 }
 #[test]
 fn r35_tg_pairing_correlation_two_sided_and_boundaries() {
-    // D1 Provenance: R 4.5.2 stats::cor.test(x, y, alternative = "two.sided").
-    // Negative correlation: r = -0.961937978939, two-sided p = 0.008862912526 (n = 5, df = 3).
-    let x = [1.0, 2.0, 4.0, 7.0, 11.0];
-    let y = [10.0, 8.0, 5.0, 3.0, 1.0];
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("two_group_legacy_r452.json", include_str!("../oracles/two_group_legacy_r452.json"))
+            .unwrap();
+    let c = oracles.case("pairing_correlation_two_sided").unwrap();
+    let x = c.input_f64_vec(&oracles.file, "x").unwrap();
+    let y = c.input_f64_vec(&oracles.file, "y_neg").unwrap();
+    let y_pos = c.input_f64_vec(&oracles.file, "y_pos").unwrap();
     let res_neg = paired_t_test(&x, &y, true, conf(95.0)).unwrap();
-    // oracle: R 4.6.1 stats::cor.test(x, y, alternative = "two.sided")
-    assert_approx_eq(res_neg.pairing_r.unwrap(), -0.961_937_978_939, 1e-10, 1e-10, "neg pairing r");
-    assert_approx_eq(res_neg.pairing_p.unwrap(), 0.008_862_912_526, 1e-10, 1e-10, "neg pairing two-sided p");
-
-    // Positive correlation of identical magnitude yields the identical two-sided p:
-    let y_pos = [0.0, 2.0, 5.0, 7.0, 9.0];
     let res_pos = paired_t_test(&x, &y_pos, true, conf(95.0)).unwrap();
-    // oracle: R 4.6.1 stats::cor.test(x, y_pos, alternative = "two.sided")
-    assert_approx_eq(res_pos.pairing_r.unwrap(), 0.961_937_978_939, 1e-10, 1e-10, "pos pairing r");
-    assert_approx_eq(res_pos.pairing_p.unwrap(), 0.008_862_912_526, 1e-10, 1e-10, "pos pairing two-sided p");
+    oracles.assert_case(
+        "pairing_correlation_two_sided",
+        &[
+            ("neg_r", res_neg.pairing_r.unwrap().into()),
+            ("neg_p", res_neg.pairing_p.unwrap().into()),
+            ("pos_r", res_pos.pairing_r.unwrap().into()),
+            ("pos_p", res_pos.pairing_p.unwrap().into()),
+        ],
+    );
 
     // Degenerate boundaries r = -1.0, r = +1.0, r = 0.0 (with non-zero difference variance, n >= 3):
     let a = [1.0, 2.0, 3.0, 4.0, 5.0];
@@ -1371,9 +1386,11 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
     let one_res = one_sample_t_test_from_summary(mean, 1.0, n, 0.0, true, conf(95.0)).unwrap();
     let eq_std = EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Standardized };
     let tost = tost_from_one_sample_result(&one_res, eq_std, conf(95.0)).unwrap();
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("two_group_legacy_r452.json", include_str!("../oracles/two_group_legacy_r452.json"))
+            .unwrap();
     let expected_p_upper = nct_cdf(5.3, 49.0, n.sqrt()).unwrap();
-    // oracle: R stats::pt(5.3, df = 49, ncp = sqrt(50)) = 0.0566678319658756
-    assert_close(expected_p_upper, 0.056_667_831_965_875_6, 1e-11, "nct oracle at audit probe");
+    oracles.assert_single("tost_standardized_nct_probe", expected_p_upper);
     assert_close(tost.p_upper, expected_p_upper, 1e-12, "standardized TOST p_upper");
     assert_close(tost.p_tost, expected_p_upper, 1e-12, "standardized TOST p_tost");
     assert!(tost.p_tost > 0.05, "audit probe must NOT reject non-equivalence: {}", tost.p_tost);

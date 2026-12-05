@@ -4439,8 +4439,9 @@
     },
     {
       "id": "r23_4_anova_kmeans_power.kmeans_validity_and_hw",
-      "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "kind": "regression",
+      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power (white-box formula mirror for 2D CH/DB/Dunn/C-index/McClain-Rao; Hartigan-Wong WCSS from stats::kmeans)",
+      "notes": "Kept as regression under Rule 1/Rule 6. Independent D1 tool/exact oracles for Silhouette (cluster::silhouette), 1-D Calinski-Harabasz (stats::aov F-identity), and exact-symmetry Calinski-Harabasz & Davies-Bouldin live in crates/stats/tests/oracles/clustering_validity.json.",
       "inputs": {
         "points_30x2": [
           [

@@ -28,36 +28,40 @@ use curvebook_stats::categorical::{BarnardOrdering, barnard_exact_2x2, barnard_e
 use curvebook_stats::multivariate::{MultipleImputationConfig, mice_predictive_mean_matching, rubin_pool_estimates};
 use curvebook_stats::regression::{execute_passing_bablok, passing_bablok_regression};
 use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::oracle::CaseFile;
 
 use crate::common::{col_sheet_hint, contingency_sheet, mv_cells_sheet, run_kind, scalar as scalar_by_key, tab_by_kind, xy_multi_sheet};
 
+fn load_oracles() -> CaseFile {
+    CaseFile::from_json_str("barnard_pb_mi_legacy_r452.json", include_str!("../oracles/barnard_pb_mi_legacy_r452.json")).unwrap()
+}
+
 #[test]
 fn barnard_exact_score_matches_exact_combinatorics() {
-    let cases = [
-        (3, 1, 1, 3, 74.0 / 256.0, 1e-11, Some((0.5, 1e-3))),
-        (1, 7, 6, 2, 0.021270751953125, 1e-11, None),
-        (14, 6, 5, 15, 0.006439537086407654, 1e-9, None),
-    ];
-    for (a, b, c, d, exp_p, tol, exp_pi) in cases {
-        let r = barnard_exact_2x2(a, b, c, d).unwrap();
+    let oracles = load_oracles();
+    let r1 = barnard_exact_2x2(3, 1, 1, 3).unwrap();
+    let r2 = barnard_exact_2x2(1, 7, 6, 2).unwrap();
+    let r3 = barnard_exact_2x2(14, 6, 5, 15).unwrap();
+    for r in [&r1, &r2, &r3] {
         assert!(!r.used_asymptotic_fallback && r.ordering == BarnardOrdering::ScorePooled);
-        assert_approx_eq(r.p_value, exp_p, tol, tol, "Barnard exact P");
-        if let Some((pi, pi_tol)) = exp_pi {
-            assert_approx_eq(r.nuisance_pi, pi, pi_tol, pi_tol, "Barnard nuisance pi");
-        }
     }
+    oracles.assert_assertion("barnard_exact_score_tables", "p_3_1_1_3", r1.p_value);
+    oracles.assert_assertion("barnard_exact_score_tables", "pi_3_1_1_3", r1.nuisance_pi);
+    oracles.assert_assertion("barnard_exact_score_tables", "p_1_7_6_2", r2.p_value);
+    oracles.assert_assertion("barnard_exact_score_tables", "p_14_6_5_15", r3.p_value);
 }
 
 #[test]
 fn barnard_exact_maximizes_over_skewed_nuisance_parameter_pi() {
+    let oracles = load_oracles();
     let r1 = barnard_exact_2x2(1, 19, 6, 14).unwrap();
     assert!(!r1.used_asymptotic_fallback);
-    assert_approx_eq(r1.p_value, 0.04875822085272651, 1e-12, 1e-12, "Barnard 1/19/6/14 skewed pi maximization");
-    assert_approx_eq(r1.nuisance_pi, 0.159325643541092, 1e-5, 1e-5, "Barnard 1/19/6/14 skewed pi location");
+    oracles.assert_assertion("barnard_exact_score_tables", "p_1_19_6_14", r1.p_value);
+    oracles.assert_assertion("barnard_exact_score_tables", "pi_1_19_6_14", r1.nuisance_pi);
 
     let r2 = barnard_exact_2x2(3, 0, 0, 12).unwrap();
     assert!(!r2.used_asymptotic_fallback && r2.nuisance_pi < 0.35);
-    assert_approx_eq(r2.p_value, 0.0005497579110400005, 1e-8, 1e-8, "Barnard 3/0/0/12 exact P");
+    oracles.assert_assertion("barnard_exact_score_tables", "p_3_0_0_12", r2.p_value);
 }
 
 #[test]
@@ -95,7 +99,8 @@ fn barnard_exact_result_sheet_and_table_caps() {
         }),
     )
     .unwrap();
-    assert_approx_eq(scalar_by_key(&res, "Barnard's exact P"), 0.006439537086407654, 1e-9, 1e-9, "scalar Barnard P");
+    let oracles = load_oracles();
+    oracles.assert_assertion("barnard_exact_score_tables", "p_14_6_5_15", scalar_by_key(&res, "Barnard's exact P"));
     assert!((0.0..=1.0).contains(&scalar_by_key(&res, "Barnard nuisance pi")));
     assert!(scalar_by_key(&res, "Barnard Z-pooled").abs() > 2.5);
     assert_eq!(tab_by_kind(&res, ResultTabKind::MainSummary).row_labels[0], "Barnard's exact test");
@@ -116,19 +121,26 @@ fn barnard_exact_result_sheet_and_table_caps() {
 
 #[test]
 fn passing_bablok_oracle_benchmark_and_collinear_baseline() {
-    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0];
-    let ys = [3.4, 5.1, 6.8, 9.3, 10.6, 13.1, 14.9, 17.4, 18.8, 21.3, 24.7, 29.2, 32.8, 37.5, 41.0, 45.2];
+    let oracles = load_oracles();
+    let c = oracles.case("passing_bablok_16pt_benchmark").unwrap();
+    let xs = c.input_f64_vec(&oracles.file, "xs").unwrap();
+    let ys = c.input_f64_vec(&oracles.file, "ys").unwrap();
     let pb = passing_bablok_regression(&xs, &ys, ConfidenceLevel::DEFAULT_95).unwrap();
     assert_eq!((pb.n, pb.valid_slopes, pb.k_offset), (16, 120, 0));
-    assert_approx_eq(pb.slope, 2.0, 1e-12, 1e-12, "PB16 slope");
-    assert_approx_eq(pb.slope_ci.0, 1.966666666666667, 1e-12, 1e-12, "PB16 slope CI lower");
-    assert_approx_eq(pb.slope_ci.1, 2.025, 1e-12, 1e-12, "PB16 slope CI upper");
-    assert_approx_eq(pb.intercept, 1.1, 1e-12, 1e-12, "PB16 intercept");
-    assert_approx_eq(pb.intercept_ci.0, 0.787499999999997, 1e-11, 1e-11, "PB16 intercept CI lower");
-    assert_approx_eq(pb.intercept_ci.1, 1.383333333333331, 1e-11, 1e-11, "PB16 intercept CI upper");
-    assert_approx_eq(pb.cusum_h, 1.0, 1e-12, 1e-12, "PB16 CUSUM H");
+    oracles.assert_case(
+        "passing_bablok_16pt_benchmark",
+        &[
+            ("slope", pb.slope.into()),
+            ("slope_ci_lo", pb.slope_ci.0.into()),
+            ("slope_ci_hi", pb.slope_ci.1.into()),
+            ("intercept", pb.intercept.into()),
+            ("intercept_ci_lo", pb.intercept_ci.0.into()),
+            ("intercept_ci_hi", pb.intercept_ci.1.into()),
+            ("cusum_h", pb.cusum_h.into()),
+            ("cusum_p", pb.cusum_p_value.into()),
+        ],
+    );
     assert_approx_eq(pb.cusum_statistic, 1.0 / 14.0_f64.sqrt(), 1e-12, 1e-12, "PB16 CUSUM statistic H / sqrt(L + l)");
-    assert_approx_eq(pb.cusum_p_value, 0.999_999_704_128_472, 1e-9, 1e-9, "PB16 CUSUM P");
     assert!(pb.linearity_passed);
 
     let x_exact = [1.0, 2.0, 3.0, 5.0, 8.0, 11.0];
@@ -142,6 +154,7 @@ fn passing_bablok_oracle_benchmark_and_collinear_baseline() {
 
 #[test]
 fn passing_bablok_k_offset_symmetry_permutation_and_nonlinear_cusum() {
+    let oracles = load_oracles();
     let conf = ConfidenceLevel::DEFAULT_95;
     let pb = passing_bablok_regression(&[1.0, 2.0, 2.0, 4.0, 4.0, 5.0, 6.0, 8.0], &[14.0, 8.0, 8.0, 5.0, 11.0, 7.0, 1.0, 4.0], conf).unwrap();
     assert!(pb.k_offset > 0 && pb.valid_slopes < 28 && pb.slope.is_finite() && pb.intercept.is_finite());
@@ -162,28 +175,28 @@ fn passing_bablok_k_offset_symmetry_permutation_and_nonlinear_cusum() {
     let qx: Vec<f64> = (1..=36).map(f64::from).collect();
     let qy: Vec<f64> = qx.iter().map(|&x| 0.25 * x * x + 0.5 * x + 1.0).collect();
     let pb_quad = passing_bablok_regression(&qx, &qy, conf).unwrap();
-    assert_approx_eq(pb_quad.cusum_h, 9.0, 1e-9, 1e-9, "quadratic CUSUM H");
     assert_approx_eq(pb_quad.cusum_statistic, 9.0 / 36.0_f64.sqrt(), 1e-9, 1e-9, "quadratic CUSUM statistic H / sqrt(L + l)");
-    assert_approx_eq(pb_quad.cusum_p_value, 0.022_217_962_616_525_1, 1e-9, 1e-9, "quadratic CUSUM P");
     assert!(pb_quad.cusum_p_value < 0.05 && !pb_quad.linearity_passed);
 
-    // D1 Provenance: R 4.5.2 (2025-10-31) Passing & Bablok (1983) non-zero K = 1 offset oracle
-    // (`crates/stats/tests/reference/stats_extended_oracles.R`, 2026-11-27).
-    let pb_kpos = passing_bablok_regression(
-        &[1.0, 2.0, 3.0, 4.5, 5.0, 6.0, 7.5, 9.0, 11.0, 13.0],
-        &[2.1, 4.5, 5.8, 11.2, 9.0, 12.4, 15.1, 18.3, 22.5, 26.2],
-        conf,
-    )
-    .unwrap();
+    let kc = oracles.case("passing_bablok_kpos_and_quadratic_cusum").unwrap();
+    let pb_kpos =
+        passing_bablok_regression(&kc.input_f64_vec(&oracles.file, "xs").unwrap(), &kc.input_f64_vec(&oracles.file, "ys").unwrap(), conf).unwrap();
     assert_eq!((pb_kpos.n, pb_kpos.valid_slopes, pb_kpos.k_offset), (10, 45, 1));
-    assert_approx_eq(pb_kpos.slope, 2.018_181_818_182, 1e-11, 1e-11, "PB_Kpos slope");
-    assert_approx_eq(pb_kpos.slope_ci.0, 1.85, 1e-11, 1e-11, "PB_Kpos slope CI lo");
-    assert_approx_eq(pb_kpos.slope_ci.1, 2.133_333_333_333, 1e-11, 1e-11, "PB_Kpos slope CI hi");
-    assert_approx_eq(pb_kpos.intercept, 0.109_090_909_091, 1e-11, 1e-11, "PB_Kpos intercept");
-    assert_approx_eq(pb_kpos.intercept_ci.0, -0.75, 1e-10, 1e-10, "PB_Kpos intercept CI lo");
-    assert_approx_eq(pb_kpos.intercept_ci.1, 1.262_5, 1e-10, 1e-10, "PB_Kpos intercept CI hi");
-    assert_approx_eq(pb_kpos.cusum_h, 2.0, 1e-11, 1e-11, "PB_Kpos CUSUM H");
-    assert_approx_eq(pb_kpos.cusum_p_value, 0.818_621_174_471, 1e-9, 1e-9, "PB_Kpos CUSUM P");
+    oracles.assert_case(
+        "passing_bablok_kpos_and_quadratic_cusum",
+        &[
+            ("quad_cusum_h", pb_quad.cusum_h.into()),
+            ("quad_cusum_p", pb_quad.cusum_p_value.into()),
+            ("kpos_slope", pb_kpos.slope.into()),
+            ("kpos_slope_ci_lo", pb_kpos.slope_ci.0.into()),
+            ("kpos_slope_ci_hi", pb_kpos.slope_ci.1.into()),
+            ("kpos_intercept", pb_kpos.intercept.into()),
+            ("kpos_intercept_ci_lo", pb_kpos.intercept_ci.0.into()),
+            ("kpos_intercept_ci_hi", pb_kpos.intercept_ci.1.into()),
+            ("kpos_cusum_h", pb_kpos.cusum_h.into()),
+            ("kpos_cusum_p", pb_kpos.cusum_p_value.into()),
+        ],
+    );
 
     assert!(passing_bablok_regression(&[1.0, 2.0], &[3.0, 4.0], conf).is_err());
     assert!(passing_bablok_regression(&[1.0, 2.0, 3.0], &[1.0, f64::NAN, 3.0], conf).is_err());
@@ -220,23 +233,35 @@ fn passing_bablok_execute_and_run_analysis_across_all_archetypes() {
 
 #[test]
 fn rubin_pooling_oracle_with_barnard_rubin_df() {
-    let pooled =
-        rubin_pool_estimates("Slope", &[1.80, 2.05, 1.95, 2.20, 2.00], &[0.04, 0.05, 0.045, 0.06, 0.055], Some(30.0), ConfidenceLevel::DEFAULT_95)
-            .unwrap();
+    let oracles = load_oracles();
+    let c = oracles.case("rubin_pooling_barnard_rubin_df").unwrap();
+    let pooled = rubin_pool_estimates(
+        "Slope",
+        &c.input_f64_vec(&oracles.file, "q").unwrap(),
+        &c.input_f64_vec(&oracles.file, "u").unwrap(),
+        Some(c.input_f64(&oracles.file, "df_com").unwrap()),
+        ConfidenceLevel::DEFAULT_95,
+    )
+    .unwrap();
     assert_eq!(pooled.m, 5);
-    assert_approx_eq(pooled.estimate, 2.0, 1e-12, 1e-12, "Rubin pooled Q_bar");
-    assert_approx_eq(pooled.within_variance, 0.05, 1e-12, 1e-12, "Rubin within variance U");
-    assert_approx_eq(pooled.between_variance, 0.02125, 1e-12, 1e-12, "Rubin between variance B");
-    assert_approx_eq(pooled.total_variance, 0.0755, 1e-12, 1e-12, "Rubin total variance T");
-    assert_approx_eq(pooled.pooled_se, 0.274772633280682, 1e-12, 1e-12, "Rubin pooled SE");
-    assert_approx_eq(pooled.riv, 0.51, 1e-12, 1e-12, "Rubin RIV");
-    assert_approx_eq(pooled.lambda, 0.337748344370861, 1e-12, 1e-12, "Rubin lambda");
-    assert_approx_eq(pooled.df, 12.180_396_862_592_83, 1e-10, 1e-10, "Barnard-Rubin adjusted df");
-    assert_approx_eq(pooled.fmi, 0.424999245862250, 1e-11, 1e-11, "Barnard-Rubin FMI");
-    assert_approx_eq(pooled.t_statistic, 7.278745252468389, 1e-11, 1e-11, "Rubin t statistic");
-    assert_approx_eq(pooled.p_value, 8.968027011903839e-6, 1e-10, 1e-7, "R 4.5.2 pt P value");
-    assert_approx_eq(pooled.ci.0, 1.402303781090206, 1e-10, 1e-10, "R 4.5.2 qt CI lower");
-    assert_approx_eq(pooled.ci.1, 2.597696218909794, 1e-10, 1e-10, "R 4.5.2 qt CI upper");
+    oracles.assert_case(
+        "rubin_pooling_barnard_rubin_df",
+        &[
+            ("estimate", pooled.estimate.into()),
+            ("within_variance", pooled.within_variance.into()),
+            ("between_variance", pooled.between_variance.into()),
+            ("total_variance", pooled.total_variance.into()),
+            ("pooled_se", pooled.pooled_se.into()),
+            ("riv", pooled.riv.into()),
+            ("lambda", pooled.lambda.into()),
+            ("df", pooled.df.into()),
+            ("fmi", pooled.fmi.into()),
+            ("t_statistic", pooled.t_statistic.into()),
+            ("p_value", pooled.p_value.into()),
+            ("ci_lo", pooled.ci.0.into()),
+            ("ci_hi", pooled.ci.1.into()),
+        ],
+    );
 
     let zero_b = rubin_pool_estimates("ZeroMiss", &[3.0, 3.0, 3.0], &[0.25, 0.25, 0.25], Some(18.0), ConfidenceLevel::DEFAULT_95).unwrap();
     assert_approx_eq(zero_b.between_variance, 0.0, 1e-12, 1e-12, "zero B");

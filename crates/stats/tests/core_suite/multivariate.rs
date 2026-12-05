@@ -458,32 +458,34 @@ fn audit_aud05_multivariate_clustering_rubin_kendall_and_pca_scale() {
 }
 #[test]
 fn correlation_exact_hotelling_r_oracles_two_sided_and_one_sided() {
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("multivariate_hotelling_r.json", include_str!("../oracles/multivariate_hotelling_r.json"))
+            .unwrap();
     // Exact unconditional bivariate-normal distribution of sample correlation r
     // (Fisher 1915, Biometrika 10:507-521; Hotelling 1953, JRSS-B 15:193-232; Anderson 2003, Ch. 4).
     // Verified independently by both Hotelling hypergeometric PDF quadrature and chi^2_{n-1} mixture of nct(df=n-2).
     let cases = [
-        (84.0, 0.3, 0.05, TailMode::TwoSided, 0.800_338_953_408_2),
-        (84.0, 0.3, 0.05, TailMode::OneSided(OneSidedDirection::Greater), 0.877_014_132_221_5),
-        (84.0, -0.3, 0.05, TailMode::OneSided(OneSidedDirection::Greater), 0.000_006_054_127_0),
-        (20.0, 0.5, 0.05, TailMode::TwoSided, 0.641_656_317_241_9),
-        (50.0, 0.4, 0.01, TailMode::TwoSided, 0.634_278_448_887_5),
-        (10.0, 0.6, 0.05, TailMode::TwoSided, 0.485_834_501_959_4),
+        (84.0, 0.3, 0.05, TailMode::TwoSided, "n84_r03_a05_two"),
+        (84.0, 0.3, 0.05, TailMode::OneSided(OneSidedDirection::Greater), "n84_r03_a05_gt"),
+        (84.0, -0.3, 0.05, TailMode::OneSided(OneSidedDirection::Greater), "n84_rm03_a05_gt"),
+        (20.0, 0.5, 0.05, TailMode::TwoSided, "n20_r05_a05_two"),
+        (50.0, 0.4, 0.01, TailMode::TwoSided, "n50_r04_a01_two"),
+        (10.0, 0.6, 0.05, TailMode::TwoSided, "n10_r06_a05_two"),
     ];
-    for (n, r, alpha, tail_mode, expected) in cases {
+    for (n, r, alpha, tail_mode, name) in cases {
         let mut req = PowerAnalysisRequest::correlation(r, alpha, 0.80).with_correlation_method(CorrelationPowerMethod::ExactTTransform);
         req.solve_target = PowerSolveTarget::Power;
         req.tail_mode = tail_mode;
         req.sample_size = Some(n);
         let res = solve_power(&req).unwrap();
-        assert_approx_eq(res.achieved_power, expected, 1e-9, 1e-9, &format!("Exact r power at n={n}, r={r}, alpha={alpha}"));
+        oracles.assert_assertion("hotelling_exact_r_power_and_sample_size", name, res.achieved_power);
     }
 
     // Solve sample size at rho=0.3, alpha=0.05, target power=0.80: continuous_n = 83.9292074693, n = 84.
     let n_res =
         solve_power(&PowerAnalysisRequest::correlation(0.3, 0.05, 0.80).with_correlation_method(CorrelationPowerMethod::ExactTTransform)).unwrap();
     assert_eq!(n_res.n_per_group, 84);
-    // oracle: R 4.6.1 uniroot on Fisher (1928) / Hotelling (1953) exact bivariate-normal r power mixture
-    assert_approx_eq(n_res.continuous_n, 83.929_207_469_3, 1e-7, 1e-7, "Exact r continuous_n at rho=0.3, power=0.80");
+    oracles.assert_assertion("hotelling_exact_r_power_and_sample_size", "continuous_n_r03_a05_p80", n_res.continuous_n);
 
     // Independent cross-check against Fisher (1928) / Anderson Ch. 4 representation:
     // T = r * sqrt(n - 2) / sqrt(1 - r^2) | U ~ t_{n-2}(delta = rho / sqrt(1 - rho^2) * sqrt(U)), U ~ chi^2_{n-1}.
