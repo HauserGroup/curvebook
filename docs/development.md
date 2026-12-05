@@ -80,6 +80,7 @@ Before adding or modifying behaviour in any domain crate, read its governing spe
 - [`curve-fitting-implementation.md`](implementation/curve-fitting-implementation.md) — Moré Levenberg–Marquardt, weighting, Cauchy robust & ROUT fitting, shared global parameters, Venzon–Moolgavkar profile-likelihood CIs, AICc/*F*-tests, built-in equations & custom equation VM (`crates/fit`)
 - [`graphing-and-layouts.md`](implementation/graphing-and-layouts.md) — `GraphSpec -> ChartScene` compiler, nonlinear/discontinuous axes, live pairwise *p*-value brackets, style cloning, Page Layouts & SVG/PDF/PNG/TIFF export (`crates/chart`, `crates/text`, `crates/palette`, `crates/render`, `crates/svg`, `crates/pdf`)
 - [`scripting-and-automation.md`](implementation/scripting-and-automation.md), [`control-protocol.md`](control-protocol.md), [`mcp.md`](mcp.md) — `.cbtemplate` batch workflows, `curvebook-cli`, `--control` TCP JSONL, and `curvebook-cli mcp`
+- [`gui-polish-loop.md`](gui-polish-loop.md) — screenshot-driven loop for iterating on the desktop GUI (`scripts/gui-loop/gui_loop.py`, `.mcp.json`)
 
 ## Fonts
 
