@@ -2,7 +2,7 @@
 
 Claimable engineering roadmap for **CurveBook**, organized by current horizon rather than historical milestone number. Verified capabilities, live counts, and known limits live in [`STATUS.md`](STATUS.md); completed items live in the [archive index](#completed-roadmap-items) and [Roadmap History](history/roadmap.md).
 
-**Baseline (`2026-12-04`):** `v0.1.0-alpha.1` (2026-11-17) and `v0.1.0-beta.1` (2026-11-30, `9b69691`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), Homebrew tap [`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta)) are shipped; all **Beta** gates are complete. The `egui 0.37` desktop GUI (`65 / 65` five-stage workflows, `17` locales with native-reviewed `es` and `da`), `.pzfx`/`.prism` interop (`15` live-recompute designs, `R25.5` Probe Set E, schema `v11` project merging), `R23` analytical breadth, `R26.1`–`R26.11` modern statistical methods & graphics (`ec77630`, `6f4f857`), `R28.1` methods-report fallback & null-boundary checks (`e900a9f`), `R10.43`–`R10.55` usability & Studio i18n fixes (`3999652`), `R10.59`–`R10.62` design specs, modern chrome, typography & controls (`28fcab7`, `4cf1a741`), `R27.1`–`R27.8` desktop interface declutter & screenshots (`4cf1a741`), `R29.1`–`R29.15` calm, tidy desktop overhaul ([`r29.md`](history/roadmap/r29.md#r29-a-calm-tidy-desktop)), `R12.15` tutorial, `R17.10`–`R17.11` undo grouping & recovery-journal rollback (`b8e9df1`), the complete `R16.1`–`R16.40` streamlining & test-compaction track (`924` Rust files, `661,885` SLOC = `430,727` prod / `230,353` test, `4,025` tests + `18` proptests via `cargo xtask stats --exact`, `77` files ≥ 2,000 lines after `R16.37` splits and [`R16.38`](history/roadmap/r16.md#r1638-measure-then-decide-on-splitting-ui-egui) timings closeout), WASM retirement (`bceb57b`), the 2026-12-02 PR/hotspot audit (`b4ec4f4`) and 2026-12-03 oracle/Wave 2 audit remediation (`a96e7a9`, `2ef7666`), `R14.5` `.mcpb` packaging, and the live Pages site (`curvebook.org`) are on `main`.
+**Baseline (`2026-12-05`):** `v0.1.0-alpha.1` (2026-11-17) and `v0.1.0-beta.1` (2026-11-30, `9b69691`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), Homebrew tap [`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta)) are shipped; all **Beta** gates are complete. The `egui 0.37` desktop GUI (`65 / 65` five-stage workflows, `17` locales with native-reviewed `es` and `da`), `.pzfx`/`.prism` interop (`15` live-recompute designs, `R25.5` Probe Set E, schema `v11` project merging), `R23` analytical breadth, `R26.1`–`R26.11` modern statistical methods & graphics (`ec77630`, `6f4f857`), `R28.1`–`R28.4` & `R28.16` verification/oracle foundations (`e900a9f`, `3307aa9`, `7864d7f3`, `aab2f2ac`, `1130e972`), `R10.43`–`R10.55` usability & Studio i18n fixes (`3999652`), `R10.59`–`R10.62` design specs, modern chrome, typography & controls (`28fcab7`, `4cf1a741`), `R27.1`–`R27.8` desktop interface declutter & screenshots (`4cf1a741`), `R29.1`–`R29.15` calm, tidy desktop overhaul (`17a8b266`, [`r29.md`](history/roadmap/r29.md#r29-a-calm-tidy-desktop)), `R12.15`–`R12.19` tutorial & live website search (`bc4065aa`), `R17.10`–`R17.12` undo grouping, recovery-journal rollback & explicit-role long-format extraction (`b8e9df1`, `0e076204`), the complete `R16.1`–`R16.40` streamlining & test-compaction track, WASM retirement (`bceb57b`), the 2026-12-02 PR/hotspot audit (`b4ec4f4`), 2026-12-03/04 Wave 1–3 audit remediation (`249ec13`, `2ef7666`, `1130e972`, closing `CB-001`–`CB-178` and `DOC-001`–`DOC-020`), `R14.5` `.mcpb` packaging, and the live Pages site (`curvebook.org`) are on `main`.
 
 ---
 
@@ -22,8 +22,8 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
 | **Desktop usability & docs finish** | [`R10.56`](#r1056-keyboard-navigation-and-accessible-cells-in-results-tables)–[`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers) | [`R10.44`](history/roadmap/r10.md#r1044-settings-first-analyze-flow-usability-u3)–[`R10.55`](history/roadmap/r10.md#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks), [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs), [`R27.1`](history/roadmap/r27.md#r271-one-home-per-action-inventory-and-duplicate-control-guard)–[`R27.8`](history/roadmap/r27.md#r278-highlighted-buttons-keep-settings-turn-off-what-is-on-and-restore-styles-when-switching-back), [`R29.1`](history/roadmap/r29.md#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.15`](history/roadmap/r29.md#r2915-three-platform-renders-for-every-visual-change), [`R12.15`](history/roadmap/r12.md#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step)–[`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) (done) | Current focus |
-| **Audit P1 & correctness fixes (`R30`)** | [`R30.1`](#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) (write guard & fingerprints), [`R30.2`](#r302-analytic-off-scale-line-clipping-and-hidden-point-warnings-in-xy-charts) (off-scale XY clipping), [`R30.3`](#r303-typed-comparison-bracket-target-identity-source-fingerprinting-and-effective-alpha-stars) (bracket identity, fingerprints & stars), [`R30.4`](#r304-macos-open-with-and-finder-double-click-handling) (macOS Open With; GUI), [`R30.5`](#r305-design-faithful-monte-carlo-bootstrap-resampling) (bootstrap unit), [`R30.6`](#r306-preserve-subject-identity-and-prevent-slot-shift-collisions-in-tidy-long-import) (tidy-long identity), [`R30.7`](#r307-second-launch-isolated-recovery-journal-fallback) (second launch; desktop) | Independent except `R30.7` after `R30.1`; pairs with `R28` guards (`R30.3` ∥ `R28.19`, `R30.5` → `R28.15`, `R30.6` → `R28.18`) | Current focus |
-| **Verification guards (`R28`)** | [`R28.3`](#r283-oracle-rules-in-developmentmd-and-cimd) (pilot & rules) → [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) (testkit loader) → [`R28.6`](#r286-move-stats-oracles-to-case-files) ∥ [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (migrate & close `D1` gaps; both also after [`R28.5`](#r285-inventory-and-classify-every-oracle-value) inventory) → [`R28.8`](#r288-regenerate-under-pinned-versions-and-reconcile) (regenerate) → [`R28.11`](#r2811-weekly-oracle-regeneration-workflow) (weekly workflow); [`R28.9`](#r289-generated-case-sets-for-high-risk-routines) after `R28.4`; [`R28.10`](#r2810-relation-tests-that-need-no-oracle) after `R28.4` and `R28.5`; [`R28.12`](#r2812-oracle-source-guard-in-cargo-xtask-citations) case-file check after `R28.4`, full comment & gap guard after `R28.6` and `R28.7`; plus audit preventive guards [`R28.13`](#r2813-stateful-sessionexecute-project-invariant-fuzzer)–[`R28.21`](#r2821-all-entry-points-fix-checklist-and-desktop-os-smoke-qa-rows) (`R28.16` after `R28.15`) | Builds on [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.2`](history/roadmap/r28.md#r282-r-461-oracles-and-glm-dfbetas-with-pearson-residuals) (done) | Current focus |
+| **Audit P1 & correctness fixes (`R30`)** | [`R30.1`](#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) (write guard & fingerprints), [`R30.2`](#r302-analytic-off-scale-line-clipping-and-hidden-point-warnings-in-xy-charts) (off-scale XY clipping), [`R30.4`](#r304-macos-open-with-and-finder-double-click-handling) (macOS Open With; GUI), [`R30.7`](#r307-second-launch-isolated-recovery-journal-fallback) (second launch; desktop) | Independent except `R30.7` after `R30.1`; [`R30.3`](history/roadmap/r30.md#r303-typed-comparison-bracket-target-identity-source-fingerprinting-and-effective-alpha-stars), [`R30.5`](history/roadmap/r30.md#r305-design-faithful-monte-carlo-bootstrap-resampling), [`R30.6`](history/roadmap/r30.md#r306-preserve-subject-identity-and-prevent-slot-shift-collisions-in-tidy-long-import) done (`1130e972`) | Current focus |
+| **Verification guards (`R28`)** | [`R28.5`](#r285-inventory-and-classify-every-oracle-value) (inventory) → [`R28.6`](#r286-move-stats-oracles-to-case-files) ∥ [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (migrate & close `D1` gaps) → [`R28.8`](#r288-regenerate-under-pinned-versions-and-reconcile) (regenerate) → [`R28.11`](#r2811-weekly-oracle-regeneration-workflow) (weekly workflow); [`R28.9`](#r289-generated-case-sets-for-high-risk-routines) (unblocked); [`R28.10`](#r2810-relation-tests-that-need-no-oracle) after `R28.5`; [`R28.12`](#r2812-oracle-source-guard-in-cargo-xtask-citations) case-file check unblocked, full comment & gap guard after `R28.6` and `R28.7`; plus audit preventive guards [`R28.13`](#r2813-stateful-sessionexecute-project-invariant-fuzzer)–[`R28.15`](#r2815-statistical-null-calibration-symmetry-tost-and-bootstrap-unit-oracle), [`R28.17`](#r2817-sub-method-metamorphic-and-internal-coherence-harness)–[`R28.21`](#r2821-all-entry-points-fix-checklist-and-desktop-os-smoke-qa-rows) | Builds on [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) and [`R28.16`](history/roadmap/r28.md#r2816-pre-specified-alternativehypothesis-for-rank-tests-and-lognormal-kernels) (done) | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-live-link-import-reshape-persistence--export-figure-polish) | Independent; [`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) done | Current focus |
 | **1.0 signing, QA & MCP publish** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | Next public release for `R14.5`; Windows/Linux desktops for `R10.24` | **1.0 gate** |
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R10.13`, `R10.24` | Separate channel |
@@ -80,17 +80,17 @@ A save failure, analysis failure, or export warning should stay with the project
 
 ## Current focus — Audit P1 & high-impact correctness fixes (R30)
 
-High-ROI correctness fixes prioritized from the 2026-12-03/04 code audit (`docs/audit/2026-12-03-ledger.md`) to stop silent data loss, corrupted saves, and wrong published figures. Findings `CB-179`–`CB-188` referenced below should be appended to `docs/audit/2026-12-03-ledger.md` when claimed. Broad structural rewrites (full typed-status migration and full link-ownership refactoring) remain deferred until these targeted slices land. Items `R30.4` and `R30.7` are strictly desktop-GUI/OS-shell work; `R30.1`–`R30.3`, `R30.5`, and `R30.6` are headless core (`platform`, `doc`, `stats`, `transform`, `engine`, `chart`) with thin UI wiring where noted.
+High-ROI correctness fixes prioritized from Pass 5 of the 2026-12-03/04 code audit (`docs/audit/2026-12-03-ledger.md`, `CB-179`–`CB-197`) to stop silent data loss, corrupted saves, and wrong published figures. Wave 3 items [`R30.3`](history/roadmap/r30.md#r303-typed-comparison-bracket-target-identity-source-fingerprinting-and-effective-alpha-stars), [`R30.5`](history/roadmap/r30.md#r305-design-faithful-monte-carlo-bootstrap-resampling), and [`R30.6`](history/roadmap/r30.md#r306-preserve-subject-identity-and-prevent-slot-shift-collisions-in-tidy-long-import) landed in `1130e972`. Broad structural rewrites remain deferred until these targeted slices land. Items `R30.4` and `R30.7` are strictly desktop-GUI/OS-shell work; `R30.1` and `R30.2` are headless core (`platform`, `engine`, `chart`) with thin UI wiring where noted.
 
 ### R30.1 Typed write guard and file fingerprints across all save and export entry points
-Owner: open · Status: todo · Was: code audit 2026-12-03/04 (`CB-089`, `CB-179`, `CB-180`, `CB-181`) · Depends on: none · Gate: none · Est. note: 12–20 h
+Owner: open · Status: todo · Was: code audit 2026-12-04 (`CB-179`, `CB-180`, `CB-181`; `CB-089` MCP fix landed in `1130e972`) · Depends on: none · Gate: none · Est. note: 10–16 h
 
-Save and export paths can overwrite an open project with another format, clear the unsaved flag on non-native exports, or silently clobber external file changes because overwrite checks are not enforced at one shared write boundary.
+Save and export paths outside MCP (`CB-179`–`CB-181`) can still overwrite an open project with another format (e.g. template/export to the open project's own path) or silently clobber external file changes across windows/processes because overwrite checks are not enforced at one shared write boundary.
 
 **Files:** `crates/platform/src/`, `crates/engine/src/{cmd/project.rs,services/formats.rs}`, `crates/mcp/src/`, `apps/curvebook/src/gui_window.rs`, `crates/ui-egui/src/`.
 
 - [ ] Add a typed write guard with file-identity/mtime/content fingerprints at the single `curvebook-platform` / `curvebook-engine` write choke point so desktop save, CLI, headless MCP, and live-attach MCP all enforce identical overwrite and external-modification checks.
-- [ ] Refuse overwriting the open project with another format and ensure export or Save As to another format never clears the open project's dirty state (`CB-089`, `CB-179`–`CB-181`).
+- [ ] Refuse overwriting the open project with another format (templates, `.pzfx`/`.prism` exports) and ensure export or Save As to another format never clears the open project's dirty state (`CB-179`–`CB-181`).
 - [ ] Surface typed write-conflict errors cleanly in `ui-egui` / `apps/curvebook` with explicit overwrite confirmation only when intentional.
 - [ ] Add regression tests covering external modification detection, cross-format overwrite refusal, dirty-flag preservation, and all four save/export entry points.
 
@@ -105,18 +105,6 @@ When a user sets a manual axis range on an XY graph, off-scale points can drop c
 - [ ] Suppress off-scale point markers while keeping clipped connecting line segments, and emit a structured hidden-point `ChartWarning`.
 - [ ] Add automated headless tests across SVG, PDF, EMF, and PNG exports covering manual axis ranges, broken axes, and log-axis clipping.
 
-### R30.3 Typed comparison-bracket target identity, source fingerprinting, and effective-alpha stars
-Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-107`, `CB-158`, `CB-160`, `CB-061`, `CB-062`) · Depends on: none · Gate: none · Est. note: 12–18 h
-
-`find_matched_index` in `brackets_cld.rs` falls back to matching a flat synthetic comparison index against grouped bar keys, drawing two-way ANOVA brackets between the wrong bars (`CB-107`). Live brackets, CLD overlays, opt-in fit summary cards (`CB-061`), and live figure tables (`CB-062`) also look up results by ID without verifying source identity (`CB-158`), and summary stars hardcode a 5% threshold instead of the comparison's effective alpha (`CB-160`).
-
-**Files:** `crates/doc/src/{graph.rs,result.rs}`, `crates/stats/src/anova/`, `crates/engine/src/cmd/analysis/`, `crates/chart/src/column_grouped/brackets_cld.rs`, `crates/chart/tests/`.
-
-- [ ] Give `PairwiseComparisonRecord` / `PairwiseBracketSpec` typed target identity (column index vs `(row, col)` cell vs unplottable marginal main effect) and remove the raw synthetic-index fallback in `find_matched_index`.
-- [ ] Bind live brackets, CLD overlays, fit summary cards, and live figure tables to `(source_sheet_id, analysis_fingerprint)` so retargeting or removing a selected tab invalidates or warns instead of drawing another study's marks or silently substituting a different tab (`CB-158`, `CB-061`, `CB-062`).
-- [ ] Compute bracket significance stars from the comparison record's effective rejection threshold rather than hardcoded 5% (`CB-160`).
-- [ ] Verify with `ChartScene` assertions on two-way Grouped ANOVA (Interleaved and Separated arrangements), `analysis.retargetData`, and 95% → 99% confidence changes.
-
 ### R30.4 macOS Open With and Finder double-click handling
 Owner: open · Status: todo · Was: code audit 2026-12-04 (`CB-183`) · Depends on: none · Gate: none · Est. note: 4–8 h
 
@@ -127,27 +115,6 @@ Strictly desktop-GUI / macOS OS-shell work: double-clicking a project file in Fi
 - [ ] Wire the macOS `application:openFile:` / `openURLs:` delegate hook with a startup queue for cold launches before session/window initialization completes.
 - [ ] Handle warm-launch open requests cleanly: open in a new window or trigger the unsaved-changes prompt (`CB-018`) rather than silently discarding dirty edits.
 - [ ] Verify manually on macOS (cold launch, warm launch clean, warm launch dirty) and record in `docs/release/desktop-smoke-qa.md`.
-
-### R30.5 Design-faithful Monte Carlo bootstrap resampling
-Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-078`) · Depends on: none · Gate: none · Est. note: 8–14 h
-
-The Monte Carlo bootstrap resamples each column independently on paired tables, resamples whole rows (dropping or duplicating factor levels) on Grouped tables, and resamples replicates jointly without resampling units on Nested tables (`CB-078`).
-
-**Files:** `crates/stats/src/` (Monte Carlo / bootstrap), `crates/engine/src/`, `crates/stats/tests/core_suite/`.
-
-- [ ] Resample the experimental unit each design implies: whole subjects (rows) for paired Column and Multiple Variables tables; replicates within each row × column cell (or subjects for repeated measures) for Grouped tables; and units followed by replicates within units for Nested tables.
-- [ ] Verify with `D1` oracle tests that the bootstrap mean of paired *t* and Grouped row-factor *F* stays near the observed statistics, and register the design checks in `R28.15`.
-
-### R30.6 Preserve subject identity and prevent slot-shift collisions in tidy-long import
-Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-115`) · Depends on: none · Gate: none · Est. note: 8–12 h
-
-Tidy-long import has two misaligned-subject bugs: `pivot_tidy_to_column` ignores `rec.replicate` and appends values in file order, scrambling paired observations; and Grouped imports shift duplicate subject readings into adjacent subcolumns belonging to other subjects (`CB-115`).
-
-**Files:** `crates/transform/src/`, `crates/engine/src/cmd/`, `crates/engine/tests/core_suite/`.
-
-- [ ] Align rows by `rec.replicate` subject identity in `pivot_tidy_to_column` for Column targets, reporting duplicate subject × group entries clearly.
-- [ ] On Grouped targets, stop shifting duplicate subject readings into another subject's subcolumn slot; preserve subject-to-subcolumn mapping or emit a typed error/warning when collisions occur.
-- [ ] Add regression tests confirming paired *t* and repeated-measures ANOVA recover exact subject differences after scrambled and duplicate tidy-long imports.
 
 ### R30.7 Second-launch isolated recovery journal fallback
 Owner: open · Status: todo · Was: code audit 2026-12-04 (`CB-182`) · Depends on: [`R30.1`](#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) · Gate: none · Est. note: 4–8 h
@@ -163,7 +130,7 @@ Strictly desktop-app work: launching a second desktop instance fails when the pr
 
 ## Current focus — Verification guards (R28)
 
-[`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran) and [`R28.2`](history/roadmap/r28.md#r282-r-461-oracles-and-glm-dfbetas-with-pearson-residuals) are done. `R28.3`–`R28.12` replace hand-copied oracle literals with checked, regenerable oracle data.
+[`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) and [`R28.16`](history/roadmap/r28.md#r2816-pre-specified-alternativehypothesis-for-rank-tests-and-lognormal-kernels) are done. `R28.5`–`R28.12` replace hand-copied oracle literals with checked, regenerable oracle data.
 
 **Background (oracle review, 2026-12-04).** Many `D1` expected values were copied by hand from one-off R or Python runs into Rust literals. The inputs live twice (in the script, if there is one, and in the test), package versions are rarely recorded, and a provenance comment is the only link back to the source. Several hundred R- and Python-derived values have no committed script, and they mix R 4.5.2 and R 4.6.1. The three existing JSON oracle files are read by three different hand-written parsers. Some "oracles" are base-arithmetic transcriptions of the formula under test, so they share its mistakes. Some Python checks use packages outside a small, well-established set. Nothing reruns the oracles, so drift goes unnoticed until someone rebuilds a call by hand.
 
@@ -187,33 +154,8 @@ Strictly desktop-app work: launching a second desktop instance fails when the pr
 
 Out of scope for `R28`: running R or Python in the required pull-request gate, any R or Python dependency of the shipped app, and the `palette` colormap data (provenance recorded in `ASSETS.md` instead).
 
-### R28.3 Oracle rules in development.md and ci.md
-Owner: jsture · Status: in progress — claimed: jsture, branch chore/R28.3-oracle-rules-and-pilot · Was: oracle review 2026-12-04 · Depends on: none · Gate: none · Est. note: 4–6 h
-
-Clean-environment tooling pilot plus docs. Settles the locked generator dependencies and turns the R28 rules into the contributor rule that every later item follows.
-
-**Files:** `rproj.toml`, `rproj.lock`, `docs/development.md`, `docs/ci.md`.
-
-- [x] **Clean-environment pilot first.** Run the existing R-to-Python generator pipeline (`crates/{fit,stats,transform}/tests/reference/*.R` and `*.py`, including `r23_transform_oracles.py`) in a clean environment (`rig` + `uv run --script`) before settling rule 2. Populate the required CRAN packages in `rproj.toml`/`rproj.lock` (currently empty `packages = []`), and decide for every non-default Python dependency (`pandas` in `r23_transform_oracles.py`, `scikit-learn` clustering metrics in `stats_blackbox_python_oracles.py`) whether it is locked under PEP 723 or scheduled for an independent replacement.
-- [x] Replace the "Oracle provenance scripts" and "R oracle version" bullets in [`development.md` § Tests & numerical verification](development.md#tests--numerical-verification) with rules 1–6: the evidence kinds and the white-box mirror rule, the pilot-verified allowed tools and narrow-exception policy, case files as the single source of truth, per-assertion comparators and tolerances, disagreements, and value-preserving migration.
-- [x] Document the case-file schema (fields, `kind` values, named per-assertion expectations, comparators `abs`/`rel`/`approx`/`lre`/`ulp`/`exact`/non-finite, and tolerances) and how to rerun generators: `rig run --rscript -f …` for R and `uv run --script …` for Python, then review the `git diff` of the case files.
-- [x] Add a Python upgrade procedure that mirrors the R one: bump `exclude-newer` and the `==` pins deliberately, rerun every generator, compare, and update pins and case files in one change.
-- [x] State that published values, NIST StRD values and derivation notes (including `exact` and hand-derived cases) are valid sources without a script, and that a test whose outside-software values have no case file gets one when it is next touched.
-- [x] Add an "Oracle regeneration" section to [`ci.md`](ci.md) describing the weekly workflow from `R28.11`, its drift-comparison mode, and that it is not a required check.
-
-### R28.4 Case-file loader and generator helpers in testkit
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.3`](#r283-oracle-rules-in-developmentmd-and-cimd) · Gate: none · Est. note: 8–12 h
-
-**Files:** `crates/testkit/src/oracle.rs` (new), `crates/testkit/src/lib.rs`, `crates/testkit/Cargo.toml`, `crates/testkit/reference/oracle_io.{R,py}` (new), the three tests that parse JSON today, `crates/{fit,stats,transform}/tests/reference/r23_*_oracles.json`.
-
-- [ ] Add `curvebook_testkit::oracle`: typed `CaseFile`, `Case`, `Assertion`, `Kind`, `ExpectedValue` (scalars, vectors, matrices, booleans/integers/enums, and explicit non-finite `NaN`/`+Inf`/`-Inf`), and `Comparator` (`abs`, expected-relative `rel`, combined `approx`, `lre`, `ulp`, `exact`, non-finite) read with `serde_json` from `include_str!` text, rejecting unknown fields, unknown kinds, missing sources and duplicate case or assertion ids with typed errors. Support sharing one case's `inputs` and `settings` across named assertions with distinct comparators (for example Barnard exact checking `p_value` with `rel`, `nuisance_pi` with `abs`, and `used_asymptotic_fallback` with `exact`).
-- [ ] Add `assert_case` / `assert_assertion` (and helpers for scalars, vectors, matrices, exact flags/integers, and non-finite outcomes) built on the existing `metrics::{assert_close, assert_rel_close, assert_approx_eq, assert_lre_at_least, assert_ulp_le}`, preserving each comparator's exact semantics with failure messages that name the file, case id, and assertion name.
-- [ ] Add shared generator I/O for R and Python (`oracle_io.R`, `oracle_io.py`): read a case file's inputs, write outputs with full precision (`%.17g`, encoding non-finite values explicitly), write interpreter and package versions, and leave every other field untouched so diffs stay small.
-- [ ] Replace the three hand-written JSON readers (`JsonParser` in `lognormal_anova_kmeans_oracles.rs`, `MiniJson` in `d1_r23_6_fit_oracles.rs`, `serde_json` in `d1_formula_and_reduction.rs`) with the loader, and move the `r23_*_oracles.json` files to the case-file schema under `tests/oracles/` with a migration ledger verifying decoded value bits, comparator, and tolerance for every assertion (rule 6).
-- [ ] Verify: loader unit tests for malformed, hostile, non-finite, exact, multi-comparator, and duplicate input; the three migrated suites pass unchanged.
-
 ### R28.5 Inventory and classify every oracle value
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.3`](#r283-oracle-rules-in-developmentmd-and-cimd) · Gate: none · Est. note: 4–6 h
+Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.3`](history/roadmap/r28.md#r283-oracle-rules-in-developmentmd-and-cimd) (done) · Gate: none · Est. note: 4–6 h
 
 Produces the worklist for `R28.6`–`R28.10`. The inventory lives in the PR description, not in the repository (rule 8).
 
@@ -226,7 +168,7 @@ Produces the worklist for `R28.6`–`R28.10`. The inventory lives in the PR desc
 - [ ] List every public `D1` routine in `crates/{math,stats,fit,transform}` that has **zero evidence** or **only `regression` evidence**, as input to `R28.6`, `R28.7`, `R28.10`, and the closeout check in `R28.12`.
 
 ### R28.6 Move stats oracles to case files
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 12–18 h, one PR per group of test modules
+Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 12–18 h, one PR per group of test modules
 
 **Files:** `crates/stats/tests/core_suite/*`, `crates/stats/src/**` unit tests with inline oracles, `crates/stats/tests/reference/*`, `crates/stats/tests/oracles/*` (new).
 
@@ -243,7 +185,7 @@ Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R2
 - [ ] Apply rule 6 throughout. Each PR's migration ledger verifies old assertion → case/assertion id, decoded value bits, comparator, and tolerance.
 
 ### R28.7 Move math, fit, transform, chart and engine oracles to case files
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 10–15 h, one PR per crate
+Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 10–15 h, one PR per crate
 
 **Files:** `crates/{math,fit,transform}/tests/**`, `crates/{math,fit,transform}/src/**` unit tests with inline oracles, `crates/chart/tests/chart_suite/*`, `crates/chart/src/**` unit tests, `crates/engine/tests/core_suite/*`, `crates/chart/Cargo.toml`.
 
@@ -261,7 +203,7 @@ Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R2
 - [ ] For every value that moves beyond its tolerance, record the cause in the PR: a version change, wrong inputs, or a CurveBook defect. Defects get their own `issue_<N>_*` fix; tolerances are not loosened to absorb differences.
 
 ### R28.9 Generated case sets for high-risk routines
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) · Gate: none · Est. note: 8–12 h
+Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done) · Gate: none · Est. note: 8–12 h
 
 Hand-picked cases miss the inputs that break routines. Seeded generators cover many inputs per routine in one oracle run.
 
@@ -270,7 +212,7 @@ Hand-picked cases miss the inputs that break routines. Seeded generators cover m
 - [ ] Keep committed case files small and diffable. Run larger sets in the slower suites alongside the NIST StRD tests rather than in the quick test path.
 
 ### R28.10 Relation tests that need no oracle
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 8–12 h
+Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 8–12 h
 
 Relations cannot go stale and cannot mirror the implementation. They back up the point values.
 
@@ -295,7 +237,7 @@ Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R2
 - [ ] Add the workflow to the action-pinning test allowlist and describe its drift-check mode in `ci.md`.
 
 ### R28.12 Oracle source guard in cargo xtask citations
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) (stage 1: case-file validation); [`R28.6`](#r286-move-stats-oracles-to-case-files), [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (stage 2: suite-wide source-comment & gap guard) · Gate: none · Est. note: 4–6 h
+Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit) (done; stage 1 unblocked); [`R28.6`](#r286-move-stats-oracles-to-case-files), [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (stage 2: suite-wide source-comment & gap guard) · Gate: none · Est. note: 4–6 h
 
 Maintainer-approved on 2026-12-04 under [`AGENTS.md`](../AGENTS.md) §3 architecture rule 8: extend the existing scan, add no subcommand. Because `cargo xtask citations` runs in the required `policy` CI stage (including on docs-only PRs), enforcement rolls out in two stages so legacy comments cannot break CI mid-migration.
 
@@ -324,33 +266,20 @@ Guards wire drift, silent unknown keys, live-vs-headless divergence, and dead di
 
 **Files:** `crates/engine/tests/core_suite/`, `crates/mcp/tests/`, `crates/ui-egui/tests/`.
 
-- [ ] Add an unknown-key and invalid-enum rejection sweep over all `122` registered engine commands and all MCP tools (`#[serde(deny_unknown_fields)]` at wire boundaries).
+- [ ] Add an unknown-key and invalid-enum rejection sweep over all `123` registered engine commands and all MCP tools (`#[serde(deny_unknown_fields)]` at wire boundaries).
 - [ ] Add a headless vs live-attach MCP response-schema parity test running a canonical script across both transports (`CB-091`).
 - [ ] Add an option-effectivity sweep toggling every exposed boolean/enum knob on `AnalysisSpec` and every control in `stats_modals` on matching fixtures and asserting the resulting `AnalysisSpec` and/or `ResultSheet` changes (with a minimal explicit allowlist only for true display-only flags).
 
 ### R28.15 Statistical null-calibration, symmetry, TOST, and bootstrap-unit oracle
 Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 (`CB-006`, `CB-010`, `CB-057`, `CB-064`, `CB-078`) · Depends on: [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran) (done) · Gate: none · Est. note: 10–14 h
 
-Test-only statistical calibration oracle in `curvebook-testkit` covering directional tests, TOST boundary rates, and bootstrap resampling units before enabling rank tests in `R28.16`.
+Test-only statistical calibration oracle in `curvebook-testkit` covering directional tests (including rank tests fixed in [`R28.16`](history/roadmap/r28.md#r2816-pre-specified-alternativehypothesis-for-rank-tests-and-lognormal-kernels)), TOST boundary rates, and design-faithful bootstrap resampling units (fixed in [`R30.5`](history/roadmap/r30.md#r305-design-faithful-monte-carlo-bootstrap-resampling)).
 
 **Files:** `crates/testkit/src/`, `crates/stats/tests/core_suite/`, `crates/engine/tests/core_suite/`.
 
 - [ ] Add a `curvebook-testkit` oracle helper that enumerates all group/sign assignments (small `n`, both untied and tied) or runs seeded Monte Carlo (larger `n`) under exchangeable or symmetric nulls.
 - [ ] Assert exact null rejection rates `<= alpha` on exact permutation/sign-flip paths (and documented Monte Carlo bounds separating asymptotic approximations), exact `Greater` ↔ `Less` group-swap symmetry (respecting `BrunnerMunzel` `p = P(A < B) + 0.5*P(A = B)` polarity), and one-sample reflection symmetry (`2*mu0 - x` additive; `mu0^2 / x` multiplicative).
-- [ ] Include TOST null-boundary rejection checks (`CB-010`), bootstrap experimental-unit checks (`CB-078`, gated/activated alongside `R30.5`), and a `Session::execute` smoke pass covering `effective_alternative()`, `LognormalWelchT`, and `OneSampleRatioT`.
-- [ ] Land green on parametric *t*, Welch, lognormal, Brunner–Munzel, and TOST first; verify locally that adding rank tests fails today (`CB-064`), then enable them in `R28.16`.
-
-### R28.16 Pre-specified AlternativeHypothesis for rank tests and lognormal kernels
-Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-064`, `CB-066`) · Depends on: [`R28.15`](#r2815-statistical-null-calibration-symmetry-tost-and-bootstrap-unit-oracle) · Gate: none · Est. note: 10–16 h
-
-Closes `CB-064`: rank tests still accept `two_tailed: bool` and choose the smaller tail from observed data, inflating null false positives (~9% at nominal 5%).
-
-**Files:** `crates/stats/src/{two_group/nonparametric.rs,two_group/sheet.rs,column.rs,common.rs,lognormal.rs}`, `crates/doc/src/analysis.rs`, `crates/engine/src/{cmd/analysis/compare_groups.rs,methods_report/describe_groups.rs}`, `crates/ui-egui/src/egui_shell/stats_modals/{two_group.rs,stat_params.rs}`, `docs/commands.md`, `docs/schemas/`, `docs/reference/`.
-
-- [ ] Replace `two_tailed: bool` with `AlternativeHypothesis` (banning bool tail arguments on internal rank kernels) in `mann_whitney_u`, `mann_whitney_u_with_method`, `wilcoxon_matched_pairs`, `paired_sign_test`, `one_sample_wilcoxon`, `wilcoxon_exact_p`, and `exact_two_group_rank_sum_p`, and add `_with_alternative` variants for `one_sample_ratio_t_test` and `lognormal_welch_t_test`.
-- [ ] Delete every observed-direction tail branch; preserve `Greater` ↔ `Less` symmetry across `na > nb` swaps and exact DP cell budgets via complementary `1 - P(stat < obs)` evaluation; and use signed continuity correction matching R's `wilcox.test` in asymptotic branches.
-- [ ] Route `effective_alternative()` to all rank tests (keeping `TwoGroupSpec` schema unchanged), emit a checklist note when legacy `alternative: None, two_tailed: false` (including `.prism` imports) maps to `Greater`, and label two-sided CIs explicitly on one-sided result sheets (`CB-066`).
-- [ ] Replace the "Two-tailed P value" checkbox with the 3-way `AlternativeHypothesis` selector for rank methods in `two_group.rs` (while hiding/disabling tail selection for strictly two-sided `KolmogorovSmirnov`), update `stat_params.rs`, `describe_groups.rs`, and `docs/reference`, regenerate schemas/commands (`cargo xtask commands`, `schemas`), and enable rank tests in `R28.15`.
+- [ ] Include TOST null-boundary rejection checks (`CB-010`), bootstrap experimental-unit checks (`CB-078`), rank-test directional checks (`CB-064`), and a `Session::execute` smoke pass covering `effective_alternative()`, `LognormalWelchT`, and `OneSampleRatioT`.
 
 ### R28.17 Sub-method metamorphic and internal-coherence harness
 Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 (`CB-002`, `CB-003`, `CB-016`, `CB-020`, `CB-066`, `CB-070`, `CB-071`, `CB-084`, `CB-104`, `CB-112`, `CB-113`, `CB-134`, `CB-135`, `CB-145`, `CB-151`, `CB-171`, `CB-172`, `CB-177`, `CB-178`) · Depends on: [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran) (done) · Gate: none · Est. note: 24–36 h
@@ -391,7 +320,7 @@ Replaces fragile `"Exact P used"` cell scraping in `methods_report` with structu
 **Files:** `crates/stats/src/{multivariate/correlation.rs,two_group/nonparametric.rs,anova/nonparametric.rs,column.rs,roc.rs}`, `crates/engine/src/methods_report/`.
 
 - [ ] Add structured P-value method metadata only on tests whose method varies at runtime (Mann–Whitney, Wilcoxon, KS, Kruskal–Wallis, Brunner–Munzel, ROC, Contingency, Spearman) so `describe_groups.rs` reads typed metadata instead of scraping display cells, keeping fixed-method tests unchanged to avoid unnecessary golden-file churn.
-- [ ] Implement exact/permutation Spearman *P* values for small `n` (including `|rho| = 1`, never returning `P = 0` on finite samples; `CB-171`) and validate against R `cor.test(method = "spearman")`.
+- [x] Implement exact/permutation Spearman *P* values for small `n` (including `|rho| = 1`, never returning `P = 0` on finite samples; `CB-171`, landed in `1130e972`) and validate against R `cor.test(method = "spearman")`.
 
 ### R28.21 All-entry-points fix checklist and desktop OS smoke-QA rows
 Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 · Depends on: none · Gate: none · Est. note: 2–4 h
@@ -612,5 +541,6 @@ Each milestone links to its archive file and verification records.
 | [R25 Imported analysis live recompute & interop accuracy](history/roadmap/r25.md#r25-imported-analysis-live-recompute--interop-accuracy) | [`R25.1`](history/roadmap/r25.md#r251-promote-corpus-verified-imported-analyses-to-live-recompute-beta-gate)–[`R25.6`](history/roadmap/r25.md#r256-re-verify-the-fixed-imported-analysis-designs-against-the-corpus-post-beta) |
 | [R26 Modern statistical methods](history/roadmap/r26.md#r26-modern-statistical-methods) | [`R26.1`](history/roadmap/r26.md#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.11`](history/roadmap/r26.md#r2611-publication-grade-volcano-plots-at-omics-scale-optional) |
 | [R27 Interface declutter](history/roadmap/r27.md#r27-interface-declutter) | [`R27.1`](history/roadmap/r27.md#r271-one-home-per-action-inventory-and-duplicate-control-guard)–[`R27.8`](history/roadmap/r27.md#r278-highlighted-buttons-keep-settings-turn-off-what-is-on-and-restore-styles-when-switching-back) |
-| [R28 Verification guards](history/roadmap/r28.md#r28-verification-guards) | [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.2`](history/roadmap/r28.md#r282-r-461-oracles-and-glm-dfbetas-with-pearson-residuals) |
+| [R28 Verification guards](history/roadmap/r28.md#r28-verification-guards) | [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.4`](history/roadmap/r28.md#r284-case-file-loader-and-generator-helpers-in-testkit), [`R28.16`](history/roadmap/r28.md#r2816-pre-specified-alternativehypothesis-for-rank-tests-and-lognormal-kernels) |
 | [R29 A calm, tidy desktop](history/roadmap/r29.md#r29-a-calm-tidy-desktop) | [`R29.1`](history/roadmap/r29.md#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.15`](history/roadmap/r29.md#r2915-three-platform-renders-for-every-visual-change) |
+| [R30 Audit P1 & high-impact correctness fixes](history/roadmap/r30.md#r30-audit-p1--high-impact-correctness-fixes) | [`R30.3`](history/roadmap/r30.md#r303-typed-comparison-bracket-target-identity-source-fingerprinting-and-effective-alpha-stars), [`R30.5`](history/roadmap/r30.md#r305-design-faithful-monte-carlo-bootstrap-resampling), [`R30.6`](history/roadmap/r30.md#r306-preserve-subject-identity-and-prevent-slot-shift-collisions-in-tidy-long-import) |
