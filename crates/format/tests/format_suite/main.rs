@@ -8,6 +8,7 @@ mod archive_and_csv;
 mod codec_xml_zip;
 mod corrupt_archive_fuzz;
 mod external_archive_interop;
+mod ingestion_locale_matrix;
 mod interop_and_export;
 mod issue_59_pzfx_decimal_comma;
 mod prop_format;
