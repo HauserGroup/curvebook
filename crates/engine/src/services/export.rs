@@ -511,8 +511,9 @@ impl ExportedArtifact {
     /// Atomically write `self.bytes` to `path` under `policy` when `path` is `Some`.
     ///
     /// # Errors
-    /// Returns [`EngineError`] with [`ErrorCode::BadInput`] for blank paths, [`ErrorCode::PathEscape`]
-    /// on policy violations, or [`ErrorCode::IoError`] on write failure.
+    /// Returns [`EngineError`] with [`ErrorCode::BadInput`] for blank paths or protected native
+    /// archive targets, [`ErrorCode::PathEscape`] on policy violations, [`ErrorCode::Conflict`] on
+    /// read-only targets, or [`ErrorCode::IoError`] on write failure.
     pub fn write_if_requested(&self, policy: &ExternalPathPolicy, path: Option<&str>) -> Result<(), EngineError> {
         let Some(dest) = path else {
             return Ok(());
@@ -523,6 +524,25 @@ impl ExportedArtifact {
                 .with_details(json!({ "pointer": "/path" })));
         }
         policy.write_atomic_bytes(dest, &self.bytes)
+    }
+
+    /// Atomically write `self.bytes` to `path` through `session`'s shared write guard when `path`
+    /// is `Some`, refusing to overwrite the open project, native archives, or read-only files.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] on blank paths, path-policy violations, cross-format overwrite
+    /// refusal, read-only target refusal, or I/O failure.
+    pub fn write_if_requested_for_session(&self, session: &crate::Session, path: Option<&str>, format_id: &'static str) -> Result<(), EngineError> {
+        let Some(dest) = path else {
+            return Ok(());
+        };
+        if dest.trim().is_empty() {
+            return Err(EngineError::with_code(ErrorCode::BadInput, "`path` must not be empty")
+                .with_remediation("Provide a non-empty destination file path or omit `path` to return exported bytes inline.")
+                .with_details(json!({ "pointer": "/path" })));
+        }
+        let _ = session.write_guarded_export(dest, &self.bytes, format_id)?;
+        Ok(())
     }
 }
 

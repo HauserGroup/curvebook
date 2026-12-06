@@ -14,6 +14,7 @@ mod estimation_plot;
 mod histogram_chart;
 mod point_brushing_preflight;
 mod scales_axes;
+mod scene_fidelity;
 mod survival_diagnostics_and_multivariate;
 mod ticks_and_diag_parity;
 mod volcano_plot;

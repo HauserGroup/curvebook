@@ -342,11 +342,13 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             }
         }
         UiIntent::ToggleNavigatorSection { section } => {
-            if let Some(pos) = app.nav.collapsed_sections.iter().position(|s| *s == section) {
-                app.nav.collapsed_sections.remove(pos);
-            } else {
-                app.nav.collapsed_sections.push(section);
-            }
+            app.nav.toggle_section(section);
+        }
+        UiIntent::SetNavigatorSectionCollapsed { section, collapsed } => {
+            app.nav.set_section_collapsed(section, collapsed);
+        }
+        UiIntent::SetNavigatorNestedParentCollapsed { sheet_id, collapsed } => {
+            app.nav.set_nested_parent_collapsed(sheet_id, collapsed);
         }
         UiIntent::SetNavigatorSearch { query } => {
             app.nav.search_query = query;
@@ -448,10 +450,10 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         }
         UiIntent::DismissFigureExportWarning => {
             app.canvas_dialogs.figure_export_warning = None;
+            app.canvas_dialogs.clear_notice_if_key(&crate::dialogs_canvas::NoticeKey::FigureExport);
         }
         UiIntent::DismissStatusBanner => {
-            app.canvas_dialogs.status_banner = None;
-            app.canvas_dialogs.status_banner_remediation = None;
+            app.canvas_dialogs.clear_notice();
         }
         UiIntent::OpenCitationUrl => {
             app.open_citation_url().map_err(EngineError::new)?;
@@ -683,6 +685,7 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
         | UiIntent::ResetShortcutBinding { .. }
         | UiIntent::UpdatePreferencesDraft(_)
         | UiIntent::ResolveUnsavedChanges { .. }
+        | UiIntent::ResolveWriteConflict { .. }
         | UiIntent::OpenFindReplace { .. }
         | UiIntent::CloseFindReplace
         | UiIntent::CloseShellActionModal
@@ -1310,8 +1313,12 @@ fn apply_place_selected_onto_new_layout(app: &mut UiApp, graph_ids: &[SheetId]) 
     if skipped > 0 {
         let placed_lbl = crate::i18n::tr(&app.locale, "gallery.layout_limit_placed");
         let skipped_lbl = crate::i18n::tr(&app.locale, "gallery.layout_limit_skipped");
-        app.canvas_dialogs.status_banner = Some(format!("{placed_lbl} {placed}/{} — {skipped} {skipped_lbl}", valid.len()));
-        app.canvas_dialogs.status_banner_remediation = None;
+        app.canvas_dialogs.publish_notice(
+            crate::dialogs_canvas::NoticeSeverity::Warning,
+            format!("{placed_lbl} {placed}/{} — {skipped} {skipped_lbl}", valid.len()),
+            None,
+            Some(crate::dialogs_canvas::NoticeKey::Operation(String::from("ui.gallery.placeOnNewLayout"))),
+        );
     }
     Ok(UiIntentOutcome::Ui {
         command_id: String::from("ui.gallery.placeOnNewLayout"),
@@ -1423,6 +1430,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                                     path: Some(save_path),
                                     return_bytes: None,
                                     unpacked: Some(is_unpacked),
+                                    overwrite: None,
                                 }))?;
                             if !app.session.is_dirty() {
                                 return crate::import_preview_state::commit_spreadsheet_import_preview(app);
@@ -1449,6 +1457,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                                     path: Some(save_path),
                                     return_bytes: None,
                                     unpacked: Some(is_unpacked),
+                                    overwrite: None,
                                 }))?;
                             if !app.session.is_dirty() {
                                 let outcome = app.execute_session_ui_cmd("project.new", serde_json::json!({}))?;
@@ -1475,6 +1484,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                                     path: Some(save_path),
                                     return_bytes: None,
                                     unpacked: Some(is_unpacked),
+                                    overwrite: None,
                                 }))?;
                             if !app.session.is_dirty() {
                                 let result = crate::control_io::ui_commands::open_example_project_in_app(app, example_id, true)?;
@@ -1489,6 +1499,11 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             } else {
                 app.egui_views.app_modals.pending_unsaved_action = Some(action);
                 app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
+            }
+        }
+        UiIntent::ResolveWriteConflict { action } => {
+            if let Some(prompt) = app.egui_views.app_modals.write_conflict_prompt.take() {
+                app.egui_views.app_modals.pending_write_conflict_action = Some((action, prompt));
             }
         }
         UiIntent::OpenFindReplace { initial_query } => {
@@ -1510,8 +1525,12 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         }
         UiIntent::CopyImportWarnings => {
             if let Err(err) = app.copy_import_warnings_to_clipboard() {
-                app.canvas_dialogs.status_banner = Some(format!("Could not copy import warnings: {err}"));
-                app.canvas_dialogs.status_banner_remediation = None;
+                app.canvas_dialogs.publish_notice(
+                    crate::dialogs_canvas::NoticeSeverity::Error,
+                    format!("Could not copy import warnings: {err}"),
+                    None,
+                    Some(crate::dialogs_canvas::NoticeKey::Operation(String::from("import_warnings.copy"))),
+                );
             }
         }
         UiIntent::UpdateCsvExportOptions(opts) => {

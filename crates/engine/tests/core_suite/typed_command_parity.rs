@@ -163,6 +163,7 @@ fn typed_path_policy_enforces_reject_external_and_workdir_on_file_commands() {
             path: Some(String::from("/tmp/escape.curvebook")),
             return_bytes: None,
             unpacked: None,
+            overwrite: None,
         }))
         .expect_err("typed project.save must be blocked by RejectExternal");
     assert_eq!(save_err.code, ErrorCode::PathEscape);

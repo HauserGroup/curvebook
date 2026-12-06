@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::Ctx;
 use super::super::export::de_opt_usize;
-use super::super::helpers::{bad_input, parse_serde_enum, parse_sheet_id, require_result_sheet, write_output_file};
+use super::super::helpers::{bad_input, parse_serde_enum, parse_sheet_id, require_result_sheet};
 use super::super::params::deserialize_strict;
 use super::regression_fit::AnalysisFitExtrasSchema;
 use super::{
@@ -23,7 +23,7 @@ use super::{
     exec_analysis_with_domain, opt_bool_checked, opt_f64_checked, set_payload_str,
 };
 use crate::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
-use crate::{CommandOutcome, EngineError, ExternalPathPolicy};
+use crate::{CommandOutcome, EngineError};
 
 #[allow(dead_code)]
 #[derive(JsonSchema)]
@@ -360,15 +360,16 @@ fn sync_histogram_graphs_for_result(
 }
 
 fn write_export_outcome(
-    policy: &ExternalPathPolicy,
+    session: &crate::Session,
     command_id: &str,
+    format_id: &'static str,
     message: String,
     path: Option<&str>,
     text: &str,
     payload: Value,
 ) -> Result<CommandOutcome, EngineError> {
     if let Some(p) = path {
-        write_output_file(policy, p, text.as_bytes())?;
+        let _ = session.write_guarded_export(p, text.as_bytes(), format_id)?;
     }
     Ok(CommandOutcome::read_only(command_id, message, payload))
 }
@@ -380,8 +381,9 @@ pub(crate) fn exec_analysis_export_json(ctx: &mut Ctx<'_>, params: ExportResultJ
     let json_text = export_result_sheet_json(res, pretty)?;
     let payload = json!({ "sheet_id": id.as_str(), "byte_len": json_text.len(), "path": params.path, "json": json_text });
     write_export_outcome(
-        &ctx.session.path_policy,
+        ctx.session,
         "analysis.exportJson",
+        "json",
         format!("exported analysis `{id}` to JSON"),
         params.path.as_deref(),
         &json_text,
@@ -420,14 +422,7 @@ pub(crate) fn exec_analysis_export_csv(ctx: &mut Ctx<'_>, params: ExportResultCs
     };
 
     let payload = json!({ "sheet_id": id.as_str(), "byte_len": csv.len(), "path": params.path, "csv": csv });
-    write_export_outcome(
-        &ctx.session.path_policy,
-        "analysis.exportCsv",
-        format!("exported analysis `{id}` to CSV"),
-        params.path.as_deref(),
-        &csv,
-        payload,
-    )
+    write_export_outcome(ctx.session, "analysis.exportCsv", "csv", format!("exported analysis `{id}` to CSV"), params.path.as_deref(), &csv, payload)
 }
 
 pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateReportParams) -> Result<CommandOutcome, EngineError> {
@@ -457,8 +452,9 @@ pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateRep
         "report": report,
     });
     write_export_outcome(
-        &ctx.session.path_policy,
+        ctx.session,
         "result.generateReport",
+        "report",
         format!("generated {} methods report for `{id}`", format.as_str()),
         params.path.as_deref(),
         &report,

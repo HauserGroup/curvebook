@@ -2751,7 +2751,8 @@ pub fn render_status_footer(
                     }
                 }
 
-                if let Some(warning) = app.canvas_dialogs.figure_export_warning.as_deref()
+                if !app.host_draws_status_toast
+                    && let Some(warning) = app.canvas_dialogs.figure_export_warning.as_deref()
                     && ui.available_width() > right_budget + 80.0 * s
                 {
                     // Figure-export warnings (`GAP-06-02`): the web build has no host toast, so the
@@ -2793,7 +2794,8 @@ pub fn render_status_footer(
                     });
                 }
 
-                if !views.launcher_open
+                if !app.host_draws_status_toast
+                    && !views.launcher_open
                     && app.document().total_sheet_count() > 0
                     && let Some(banner) = app.canvas_dialogs.status_banner.as_deref()
                     && ui.available_width() > right_budget + 80.0 * s

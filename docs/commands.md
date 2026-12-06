@@ -117,7 +117,7 @@ Registered commands: 126
 - **Shortcut:** `Cmd+S`
 - **Summary:** Save the active project atomically to `.curvebook`, unpacked directory, or bytes.
 - **Beginner note:** Serializes the project document using atomic filesystem writes when a path is provided, or returns base64 bytes.
-- **Parameters:** `path` (string|null), `return_bytes` (boolean|null), `unpacked` (boolean|null)
+- **Parameters:** `overwrite` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `unpacked` (boolean|null)
 
 ### `project.saveTemplate` — Save Template
 

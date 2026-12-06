@@ -145,7 +145,8 @@ fn cli_flags_env_backend_double_dash_and_new_instance() -> Result<(), Box<dyn st
     );
     assert!(matches!(super::parse_args_with_env(&sv(&["--"]), None, None)?, CliAction::Launch(c) if c.files.is_empty()));
 
-    // `--new-instance` opens an isolated recovery dir without colliding on an active primary lock.
+    // Both default second launch (`R30.7`) and `--new-instance` open an isolated recovery dir
+    // without colliding on or evicting an active primary lock.
     let dir = TestDir::new("new-inst")?;
     let paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&paths.recovery_dir)?;
@@ -154,7 +155,11 @@ fn cli_flags_env_backend_double_dash_and_new_instance() -> Result<(), Box<dyn st
 
     let single_cfg =
         LaunchConfig { headless_once: true, portable_dir: Some(dir.path().to_path_buf()), new_instance: false, ..LaunchConfig::default() };
-    assert!(super::launch_application_with_env(&single_cfg, |_| None).is_err());
+    super::launch_application_with_env(&single_cfg, |_| None)?;
+    assert_eq!(
+        curvebook_format::JournalBackend::read_lease(&curvebook_format::DirectoryJournalBackend::open_dir(&paths.recovery_dir)?)?.map(|l| l.owner_id),
+        Some(String::from("active-primary"))
+    );
 
     let dash_csv = dir.join("-data.csv");
     std::fs::write(&dash_csv, "X,Y\n1,2\n3,4\n")?;
@@ -834,16 +839,29 @@ fn aud_06_12_and_aud_13_01_startup_with_files_checks_lease_without_replaying_wal
     std::fs::write(&startup_csv, "X,Y\n1,10\n2,20\n")?;
     let evil_out = dir.join("evil_wal_write.curvebook");
 
-    // 1. Active non-reclaimable lease rejects cleanly without clobbering or replaying WAL.
+    // 1. Active non-reclaimable lease falls back to an isolated per-instance journal without
+    //    clobbering the primary lease or replaying the primary WAL (`R30.7`, `AUD-06-12`, `AUD-13-01`).
     let backend = DirectoryJournalBackend::open_dir(&paths.recovery_dir)?;
     let (mut active_journal, _) = CrashRecoveryJournal::open_or_recover(backend, "other-live-pid", 300_000, 100_000)?;
     let _ = active_journal.record_command(json!({
         "command_id": "project.save",
         "params": { "path": evil_out.display().to_string() }
     }))?;
-    let active_err = super::open_startup_session_with_recovery(std::slice::from_ref(&startup_csv), &paths, true, 100_500);
-    assert!(active_err.is_err(), "active lease must block startup with explicit files");
-    assert!(!evil_out.exists(), "startup active-lease check must never replay WAL");
+    let mut fallback = super::open_startup_session_with_recovery(std::slice::from_ref(&startup_csv), &paths, true, 100_500)?;
+    assert_ne!(
+        fallback.recovery_dir.as_deref(),
+        Some(paths.recovery_dir.as_path()),
+        "active primary lease must fall back to an isolated per-instance journal"
+    );
+    assert!(!evil_out.exists(), "startup fallback must never replay primary WAL");
+    assert_eq!(
+        curvebook_format::JournalBackend::read_lease(&DirectoryJournalBackend::open_dir(&paths.recovery_dir)?)?.map(|l| l.owner_id),
+        Some(String::from("other-live-pid")),
+        "primary active lease must remain untouched"
+    );
+    if let Some(j) = fallback.journal {
+        let _ = fallback.session.close_journal_cleanly(j)?;
+    }
     let _ = active_journal.abandon();
 
     // 2. Once lease is stale (now_ms = 500_000), startup with files isolates cleanly without replaying WAL!
@@ -1012,6 +1030,29 @@ fn recent_items_preferences_persist_sync_and_clear() -> Result<(), Box<dyn std::
     let saved_json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&app_paths.preferences_file)?)?;
     assert!(saved_json.get("recent_items").is_none(), "empty recent_items should be omitted");
     Ok(())
+}
+
+#[test]
+fn cold_launch_merge_startup_files_handles_single_and_multi_project_queues() {
+    let p1 = PathBuf::from("/lab/first.curvebook");
+    let p2 = PathBuf::from("/lab/second.curvebook");
+    let csv = PathBuf::from("/lab/extra.csv");
+
+    // Cold launch with a single OS-queued project opens it directly in the initial window.
+    let (initial, deferred) = super::merge_startup_files(&[], vec![p1.clone()]);
+    assert_eq!(initial, vec![p1.clone()]);
+    assert!(deferred.is_empty());
+
+    // Cold launch with multiple OS-queued projects opens the first (+ CSV) in the initial window
+    // and defers extra project files to open in additional windows once the host starts.
+    let (initial, deferred) = super::merge_startup_files(&[], vec![p1.clone(), csv.clone(), p2.clone()]);
+    assert_eq!(initial, vec![p1.clone(), csv.clone()]);
+    assert_eq!(deferred, vec![p2.clone()]);
+
+    // When CLI already passed a project file, OS-queued project files are deferred to new windows.
+    let (initial, deferred) = super::merge_startup_files(std::slice::from_ref(&p1), vec![p2.clone(), csv.clone()]);
+    assert_eq!(initial, vec![p1, csv]);
+    assert_eq!(deferred, vec![p2]);
 }
 
 #[test]

@@ -36,6 +36,7 @@ mod sheet_delete_confirm;
 mod shell_chrome;
 mod stage_and_split;
 mod stats_and_fit_modals;
+mod stats_modals_option_effectivity;
 mod studio_and_footer;
 mod ui_parity_ux;
 mod welcome_and_nav;

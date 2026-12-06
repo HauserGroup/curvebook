@@ -92,6 +92,9 @@ fn read_image_file_bytes(raw_path: &str) -> Result<Vec<u8>, EngineError> {
         let code = match err {
             curvebook_platform::PlatformError::FileTooLarge { .. } => ErrorCode::ResourceLimit,
             curvebook_platform::PlatformError::PathEscape { .. } | curvebook_platform::PlatformError::InvalidPath { .. } => ErrorCode::BadInput,
+            curvebook_platform::PlatformError::ReadOnlyTarget { .. } | curvebook_platform::PlatformError::ModifiedExternally { .. } => {
+                ErrorCode::Conflict
+            }
             curvebook_platform::PlatformError::ProgramNotFound { .. }
             | curvebook_platform::PlatformError::TimedOut { .. }
             | curvebook_platform::PlatformError::OutputLimitExceeded { .. }

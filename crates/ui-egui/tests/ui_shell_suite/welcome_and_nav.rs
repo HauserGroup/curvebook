@@ -21,7 +21,7 @@ use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::app_modals::PreferencesCategory;
 use curvebook_ui_egui::egui_shell::canvas_view::{CanvasViewContext, CanvasViewEguiState, render_canvas_view};
 use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, accesskit_accessible_name};
-use curvebook_ui_egui::egui_shell::leading_dock::{LeadingDockEguiState, NavigatorKindChip, collect_visible_sheet_ids};
+use curvebook_ui_egui::egui_shell::leading_dock::{LeadingDockEguiState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids};
 use curvebook_ui_egui::egui_shell::welcome_hub::{
     WelcomeArchetypeChoice, WelcomeHubEguiState, WelcomeLeftMode, build_sample_creation_intent, render_welcome_hub,
 };
@@ -573,9 +573,9 @@ fn aud_08_13_and_09_01_07_27_45_welcome_policy_samples_clone_and_nested_nav() ->
         .into_app();
     nav_app.nav.nesting_mode = NavigatorNestingMode::NestedResultsUnderData;
     nav_app.sync_views();
-    let mut ns = LeadingDockEguiState::default();
+    let ns = LeadingDockEguiState::default();
     assert_eq!(collect_visible_sheet_ids(&nav_app, &ns), vec![SheetId::new("d1"), SheetId::new("r1"), SheetId::new("d2")]);
-    ns.nested_collapsed_parents.insert(SheetId::new("d1"));
+    nav_app.nav.set_nested_parent_collapsed(SheetId::new("d1"), true);
     assert_eq!(collect_visible_sheet_ids(&nav_app, &ns), vec![SheetId::new("d1"), SheetId::new("d2")]);
     Ok(())
 }
@@ -1384,6 +1384,117 @@ fn open_example_kaplan_meier_from_welcome_shows_number_at_risk_and_live_recomput
     Ok(())
 }
 
+fn nav_accesskit_node<S>(d: &EguiHumanPathDriver<S>, wid: &str) -> Result<egui::accesskit::Node, String> {
+    let entry = d.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}`"))?;
+    let ak = d.accesskit_tree().ok_or("missing AccessKit tree")?;
+    ak.nodes
+        .iter()
+        .find(|(id, _)| *id == entry.accesskit_id)
+        .map(|(_, node)| node.clone())
+        .ok_or_else(|| format!("missing AccessKit node for `{wid}`"))
+}
+
+fn verify_folder_nav_tree_keyboard(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, first_info_id: &SheetId) -> BoxRes {
+    use curvebook_doc::SheetSection;
+
+    let no_mod = KeyModifiers::default();
+
+    // 1. Section headers report expansion via AccessKit `expanded`, not `selected`.
+    let data_hdr = nav_accesskit_node(driver, "nav.section.data")?;
+    assert_eq!(data_hdr.role(), egui::accesskit::Role::TreeItem);
+    assert_eq!(data_hdr.is_expanded(), Some(true), "open section header must report AccessKit expanded=true");
+    assert_eq!(data_hdr.is_selected(), None, "section header must not report expansion as AccessKit selected");
+
+    // 2. Focus Navigator on `data-1`, walk Up onto `Data Tables` header: active sheet must stay `data-1`.
+    driver.click_widget_id("nav.sheet.data-1")?;
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("data-1"));
+    assert_eq!(driver.state().views.leading_dock.focus_cursor, Some(NavigatorTreeNode::Sheet(SheetId::new("data-1"))));
+
+    driver.press_key("ArrowUp", no_mod)?;
+    assert_eq!(driver.state().views.leading_dock.focus_cursor, Some(NavigatorTreeNode::Section(SheetSection::Data)));
+    assert_eq!(
+        driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str),
+        Some("data-1"),
+        "moving cursor onto section header must not change active sheet"
+    );
+
+    // 3. Left collapses expanded section; AccessKit reflects expanded=false and hides child sheet.
+    driver.press_key("ArrowLeft", no_mod)?;
+    assert!(driver.state().app.nav.is_section_collapsed(SheetSection::Data));
+    assert!(driver.frame_meta().find_by_widget_id("nav.sheet.data-1").is_none(), "collapsed section must hide child sheets");
+    let data_hdr_collapsed = nav_accesskit_node(driver, "nav.section.data")?;
+    assert_eq!(data_hdr_collapsed.is_expanded(), Some(false), "collapsed section header must report AccessKit expanded=false");
+    assert_eq!(data_hdr_collapsed.is_selected(), None);
+    assert_eq!(driver.state().views.leading_dock.focus_cursor, Some(NavigatorTreeNode::Section(SheetSection::Data)));
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("data-1"));
+
+    // 4. Right expands collapsed section; second Right enters its first child sheet.
+    driver.press_key("ArrowRight", no_mod)?;
+    assert!(!driver.state().app.nav.is_section_collapsed(SheetSection::Data));
+    assert!(driver.frame_meta().find_by_widget_id("nav.sheet.data-1").is_some(), "expanded section must show child sheets");
+    let data_hdr_reopened = nav_accesskit_node(driver, "nav.section.data")?;
+    assert_eq!(data_hdr_reopened.is_expanded(), Some(true));
+    assert_eq!(data_hdr_reopened.is_selected(), None);
+
+    driver.press_key("ArrowRight", no_mod)?;
+    assert_eq!(driver.state().views.leading_dock.focus_cursor, Some(NavigatorTreeNode::Sheet(SheetId::new("data-1"))));
+
+    // 5. Walk Down onto data-2 (sheet changes), then Down onto Info header (no sheet change),
+    //    then Down onto first info sheet (sheet changes), then Left back to Info header.
+    driver.press_key("ArrowDown", no_mod)?;
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("data-2"));
+
+    driver.press_key("ArrowDown", no_mod)?;
+    assert_eq!(driver.state().views.leading_dock.focus_cursor, Some(NavigatorTreeNode::Section(SheetSection::Info)));
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("data-2"));
+
+    driver.press_key("ArrowDown", no_mod)?;
+    assert_eq!(driver.state().views.leading_dock.focus_cursor, Some(NavigatorTreeNode::Sheet(first_info_id.clone())));
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref(), Some(first_info_id));
+
+    driver.press_key("ArrowLeft", no_mod)?;
+    assert_eq!(driver.state().views.leading_dock.focus_cursor, Some(NavigatorTreeNode::Section(SheetSection::Info)));
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref(), Some(first_info_id));
+    Ok(())
+}
+
+fn verify_nested_nav_tree_keyboard(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, first_info_id: &SheetId) -> BoxRes {
+    let no_mod = KeyModifiers::default();
+
+    driver.click_widget_id("nav.view_mode.toggle")?;
+    driver.click_widget_id("nav.sheet.data-1")?;
+    assert_eq!(nav_accesskit_node(driver, "nav.sheet.data-1")?.is_expanded(), Some(true));
+
+    driver.press_key("ArrowLeft", no_mod)?;
+    assert!(driver.state().app.nav.is_nested_parent_collapsed(&SheetId::new("data-1")));
+    assert!(driver.frame_meta().find_by_widget_id("nav.sheet.res-1").is_none(), "collapsed nested parent must hide derived results");
+    assert_eq!(nav_accesskit_node(driver, "nav.sheet.data-1")?.is_expanded(), Some(false));
+
+    driver.press_key("ArrowRight", no_mod)?;
+    assert!(!driver.state().app.nav.is_nested_parent_collapsed(&SheetId::new("data-1")));
+    assert!(driver.frame_meta().find_by_widget_id("nav.sheet.res-1").is_some());
+    assert_eq!(nav_accesskit_node(driver, "nav.sheet.data-1")?.is_expanded(), Some(true));
+
+    driver.press_key("ArrowRight", no_mod)?;
+    assert_eq!(driver.state().views.leading_dock.focus_cursor, Some(NavigatorTreeNode::Sheet(first_info_id.clone())));
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref(), Some(first_info_id));
+
+    driver.press_key("ArrowLeft", no_mod)?;
+    assert_eq!(driver.state().views.leading_dock.focus_cursor, Some(NavigatorTreeNode::Sheet(SheetId::new("data-1"))));
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("data-1"));
+    Ok(())
+}
+
+#[test]
+fn navigator_tree_keyboard_left_right_focus_cursor_and_accesskit_expanded() -> BoxRes {
+    let app = create_pipeline_fixture_app()?;
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+    let first_info_id = driver.state().app.document().info_sheets.first().map(|s| s.id.clone()).ok_or("fixture must contain an info sheet")?;
+    verify_folder_nav_tree_keyboard(&mut driver, &first_info_id)?;
+    verify_nested_nav_tree_keyboard(&mut driver, &first_info_id)?;
+    Ok(())
+}
+
 #[test]
 fn n1_navigator_reveals_and_scrolls_to_externally_activated_and_nested_sheets() -> TestRes {
     let mut app = UiApp::new();
@@ -1412,7 +1523,7 @@ fn n1_navigator_reveals_and_scrolls_to_externally_activated_and_nested_sheets() 
     app.execute_command("sheet.select", json!({ "sheet_id": "ds-00" })).map_err(|e| e.to_string())?;
     app.nav.welcome.open = false;
     app.nav.nesting_mode = NavigatorNestingMode::NestedResultsUnderData;
-    app.egui_views.leading_dock.nested_collapsed_parents.insert(SheetId::new("ds-25"));
+    app.nav.set_nested_parent_collapsed(SheetId::new("ds-25"), true);
     app.sync_views();
 
     let mut driver = ShellFixture::driver_at(app, 1280.0, 420.0);
@@ -1425,7 +1536,7 @@ fn n1_navigator_reveals_and_scrolls_to_externally_activated_and_nested_sheets() 
     driver.run_settled();
 
     assert!(
-        !driver.state().views.leading_dock.nested_collapsed_parents.contains(&SheetId::new("ds-25")),
+        !driver.state().app.nav.is_nested_parent_collapsed(&SheetId::new("ds-25")),
         "activating nested child sheet must auto-expand its collapsed parent"
     );
     assert!(

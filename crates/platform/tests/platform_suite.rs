@@ -160,3 +160,65 @@ fn fa_sec01_23_write_atomic_rejects_directories_and_special_files() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn write_atomic_refuses_readonly_target_without_temp_leak() {
+    let dir = fresh_test_dir("atomic-readonly").expect("create temp test dir");
+    let target = dir.join("locked.curvebook");
+    write_atomic(&target, b"original-archive-bytes").expect("initial write");
+
+    let mut perms = fs::metadata(&target).expect("metadata").permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&target, perms).expect("set readonly");
+
+    let err = write_atomic(&target, b"clobbered-bytes").expect_err("read-only target must be refused");
+    assert!(matches!(err, PlatformError::ReadOnlyTarget { .. }), "expected ReadOnlyTarget, got {err:?}");
+    assert_eq!(fs::read(&target).expect("read original"), b"original-archive-bytes");
+
+    let entries: Vec<String> = fs::read_dir(&dir).expect("read dir").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(entries, vec![String::from("locked.curvebook")], "no .tmp. siblings may leak on readonly refusal");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o644));
+    }
+    #[cfg(not(unix))]
+    {
+        let mut rw = fs::metadata(&target).expect("metadata").permissions();
+        rw.set_readonly(false);
+        let _ = fs::set_permissions(&target, rw);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn write_atomic_guarded_detects_external_modification_and_updates_fingerprint() {
+    use curvebook_platform::{AtomicWriteGuard, FileFingerprint, write_atomic_guarded};
+
+    let dir = fresh_test_dir("atomic-fingerprint").expect("create temp test dir");
+    let target = dir.join("shared.curvebook");
+    let fp1 = write_atomic_guarded(&target, b"version-1", &AtomicWriteGuard::default()).expect("write v1");
+    let captured = FileFingerprint::capture(&target).expect("capture").expect("present");
+    assert!(fp1.matches_on_disk(&captured));
+
+    // Another writer replaces the file with different content.
+    let fp2 = write_atomic_guarded(&target, b"version-2-from-peer", &AtomicWriteGuard::default()).expect("write v2");
+    assert!(!fp1.matches_on_disk(&fp2));
+
+    // Stale writer presenting fp1 must be refused before replacing v2 and without leaking temps.
+    let stale_guard = AtomicWriteGuard::default().with_expected_fingerprint(Some(fp1));
+    let err = write_atomic_guarded(&target, b"stale-overwrite", &stale_guard).expect_err("stale fingerprint must conflict");
+    assert!(matches!(err, PlatformError::ModifiedExternally { .. }), "expected ModifiedExternally, got {err:?}");
+    assert_eq!(fs::read(&target).expect("read v2"), b"version-2-from-peer");
+    let entries: Vec<String> = fs::read_dir(&dir).expect("read dir").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(entries, vec![String::from("shared.curvebook")], "no .tmp. siblings may leak on conflict");
+
+    // Explicit overwrite (no expected fingerprint) succeeds and returns a fresh matching fingerprint.
+    let fp3 = write_atomic_guarded(&target, b"version-3-confirmed", &AtomicWriteGuard::default()).expect("write v3");
+    assert_eq!(fs::read(&target).expect("read v3"), b"version-3-confirmed");
+    let post = FileFingerprint::capture(&target).expect("capture v3").expect("present");
+    assert!(fp3.matches_on_disk(&post));
+
+    let _ = fs::remove_dir_all(&dir);
+}

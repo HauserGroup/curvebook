@@ -15,7 +15,7 @@ use curvebook_ui_egui::egui_shell::rasterizer::EguiScreenshotRegions;
 use curvebook_ui_egui::egui_shell::{FrameInspectMeta, GeometryStamp, PendingUiIntents, Tokens, UiIntent, UiIntentOutcome, inspect_bridge};
 use curvebook_ui_egui::i18n;
 use curvebook_ui_egui::interaction::KeyModifiers;
-use curvebook_ui_egui::is_desktop_host_routed_command;
+use curvebook_ui_egui::{NoticeKey, NoticeSeverity, StatusNotice, is_desktop_host_routed_command, notice_key_for_command};
 use eframe::egui;
 
 use crate::desktop_host::{
@@ -151,9 +151,9 @@ pub struct CurveBookNativeApp {
     pub(crate) quit_in_progress: bool,
     window_switcher_rects: std::collections::BTreeMap<DesktopWindowId, (egui::Rect, egui::Rect)>,
     pub(crate) close_confirmed: bool,
-    status_banner: Option<String>,
-    status_banner_remediation: Option<String>,
-    status_banner_copied_text: Option<String>,
+    graphics_device_notice: Option<StatusNotice>,
+    mounted_live_notice_event_id: Option<u64>,
+    last_non_toast_focus_id: Option<egui::Id>,
     on_exit_cleanup: Option<CleanupHook>,
     pub(crate) live_control: Option<LiveControlChannel>,
     pub(crate) frame_seq: u64,
@@ -174,6 +174,7 @@ pub struct CurveBookNativeApp {
     logic_ran_for_pass: bool,
     pending_device_lost: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
     interactive_graphics_dialogs: bool,
+    pending_os_open_files: crate::mac_menu::OsOpenFileQueue,
     #[cfg(target_os = "macos")]
     mac_menu_host: crate::mac_menu::MacNativeMenuHost,
     #[cfg(target_os = "macos")]
@@ -215,11 +216,24 @@ fn mac_menu_fingerprint(win: &crate::desktop_host::DesktopWindowSession) -> MacM
     )
 }
 
+struct RemainingUiIntentOutcome {
+    committed: bool,
+    unsaved_action: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedCloseAction>,
+    unsaved_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
+    write_conflict_action:
+        Option<(curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction, curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt)>,
+}
+
 impl CurveBookNativeApp {
     /// Construct a native app host wrapping an already-initialized [`DesktopHostRuntime`].
     pub fn new(mut runtime: DesktopHostRuntime, primary_window_id: DesktopWindowId, on_exit_cleanup: Option<CleanupHook>) -> Self {
         if !runtime.has_file_dialog_adapter() {
             runtime.set_file_dialog_adapter(Arc::new(RfdNativeFileDialogAdapter));
+        }
+        for win_id in runtime.window_ids() {
+            if let Ok(win) = runtime.window_mut(win_id) {
+                win.app_mut().host_draws_status_toast = true;
+            }
         }
         Self {
             runtime,
@@ -233,9 +247,9 @@ impl CurveBookNativeApp {
             quit_in_progress: false,
             window_switcher_rects: std::collections::BTreeMap::new(),
             close_confirmed: false,
-            status_banner: None,
-            status_banner_remediation: None,
-            status_banner_copied_text: None,
+            graphics_device_notice: None,
+            mounted_live_notice_event_id: None,
+            last_non_toast_focus_id: None,
             on_exit_cleanup,
             live_control: None,
             frame_seq: 0,
@@ -256,6 +270,7 @@ impl CurveBookNativeApp {
             logic_ran_for_pass: false,
             pending_device_lost: None,
             interactive_graphics_dialogs: false,
+            pending_os_open_files: crate::mac_menu::OsOpenFileQueue::new(),
             #[cfg(target_os = "macos")]
             mac_menu_host: crate::mac_menu::MacNativeMenuHost::new(),
             #[cfg(target_os = "macos")]
@@ -276,7 +291,7 @@ impl CurveBookNativeApp {
         if let Ok(win) = self.runtime.window(window_id) {
             let chrome = win.chrome_state();
             if let Err(err) = self.mac_menu_host.sync_from_chrome(&chrome) {
-                self.set_status_banner(err);
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("macos.menu_sync"))));
             }
         }
     }
@@ -289,7 +304,7 @@ impl CurveBookNativeApp {
             if !chrome.menu_bar_visible
                 && let Err(err) = self.mac_menu_host.attach_to_nsapp_for_windowed_host(&chrome)
             {
-                self.set_status_banner(err);
+                self.set_window_notice(win_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("macos.menu_attach"))));
             }
         }
     }
@@ -310,11 +325,73 @@ impl CurveBookNativeApp {
     fn poll_pending_device_lost(&mut self) {
         let diagnostic = self.pending_device_lost.as_ref().and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()));
         if let Some(msg) = diagnostic {
-            self.set_status_banner(msg.clone());
+            self.graphics_device_notice =
+                Some(StatusNotice::new(NoticeSeverity::Error, msg.clone(), None, Some(NoticeKey::Operation(String::from("graphics.device_lost")))));
             if self.interactive_graphics_dialogs {
                 show_native_graphics_error_dialog("CurveBook Graphics Device Lost", &msg);
             }
         }
+    }
+
+    /// Queue a filesystem path on this host instance for OS open-file routing on the next
+    /// [`Self::step_logic`] pass (`R30.4`).
+    pub fn enqueue_os_open_file(&mut self, path: PathBuf) -> bool {
+        self.pending_os_open_files.enqueue_path(path)
+    }
+
+    /// Parse and queue `file://` URLs or filesystem paths on this host instance (`R30.4`).
+    pub fn enqueue_os_open_file_urls<'a, I: IntoIterator<Item = &'a str>>(&mut self, urls: I) -> usize {
+        self.pending_os_open_files.enqueue_file_urls(urls)
+    }
+
+    /// Drain any queued cold-launch or warm-launch OS open-file paths and route them against the
+    /// active desktop window without silently discarding unsaved edits (`R30.4` / `CB-183`).
+    pub fn drain_os_open_files(&mut self, ctx: Option<&egui::Context>) -> bool {
+        let global_paths = crate::mac_menu::drain_pending_os_open_files();
+        if !global_paths.is_empty() {
+            self.pending_os_open_files.enqueue_paths(global_paths);
+        }
+        let paths = self.pending_os_open_files.drain_all();
+        if paths.is_empty() {
+            return false;
+        }
+        let mut target_window_id = self.active_window_id();
+        let mut opened_project_in_batch = false;
+        let mut open_errors: Vec<String> = Vec::new();
+        for path in paths {
+            if let Err(err) = self.flush_pending_studio_edit(target_window_id) {
+                open_errors.push(err);
+                break;
+            }
+            let force_new_window = self.close_dialog_open || opened_project_in_batch;
+            match self.runtime.handle_os_open_file(target_window_id, path, force_new_window) {
+                Ok(outcome) => {
+                    if let Some(opened_id) = outcome.opened_window_id {
+                        target_window_id = opened_id;
+                        self.on_active_window_switched();
+                        opened_project_in_batch = true;
+                    } else if outcome.action == "os_open_file.focused_existing"
+                        && let Some(existing_id) = outcome.window_id
+                        && existing_id != target_window_id
+                    {
+                        target_window_id = existing_id;
+                        self.on_active_window_switched();
+                    } else if outcome.action == "file.dropped_loaded_in_window" {
+                        opened_project_in_batch = true;
+                    }
+                }
+                Err(err) => {
+                    open_errors.push(err);
+                }
+            }
+        }
+        if !open_errors.is_empty() {
+            self.set_window_status_banner(target_window_id, open_errors.join("; "));
+        }
+        if let Some(ctx_ref) = ctx {
+            ctx_ref.request_repaint();
+        }
+        true
     }
 
     /// Borrow the underlying [`DesktopHostRuntime`].
@@ -346,16 +423,36 @@ impl CurveBookNativeApp {
         self.hovered_paths_active
     }
 
-    /// Current top-bar error or warning banner text, if any.
+    /// Currently visible structured notice (host graphics-device notice if active, else active window's notice; `R10.58`).
+    #[must_use]
+    pub fn active_notice(&self) -> Option<&StatusNotice> {
+        self.graphics_device_notice
+            .as_ref()
+            .or_else(|| self.runtime.window(self.active_window_id()).ok().and_then(|w| w.app().canvas_dialogs.active_notice()))
+    }
+
+    /// Structured notice currently owned by `window_id`, if any (`R10.58`).
+    #[must_use]
+    pub fn window_notice(&self, window_id: DesktopWindowId) -> Option<&StatusNotice> {
+        self.runtime.window(window_id).ok().and_then(|w| w.app().canvas_dialogs.active_notice())
+    }
+
+    /// Host-owned graphics-device notice, if any (`R10.58`).
+    #[must_use]
+    pub const fn graphics_device_notice(&self) -> Option<&StatusNotice> {
+        self.graphics_device_notice.as_ref()
+    }
+
+    /// Current top-bar error or warning banner text for the active window (or host graphics error), if any.
     #[must_use]
     pub fn status_banner(&self) -> Option<&str> {
-        self.status_banner.as_deref()
+        self.active_notice().map(|n| n.message.as_str())
     }
 
     /// Optional actionable remediation paired with [`Self::status_banner`], if any (`R10.48`).
     #[must_use]
     pub fn status_banner_remediation(&self) -> Option<&str> {
-        self.status_banner_remediation.as_deref()
+        self.active_notice().and_then(|n| n.remediation.as_deref())
     }
 
     /// Most recent frame geometry synchronization stamp (`GeometryStamp`).
@@ -370,50 +467,33 @@ impl CurveBookNativeApp {
         &self.inspect_meta
     }
 
-    fn set_status_banner(&mut self, message: String) {
-        self.set_status_banner_with_remediation(message, None);
-    }
-
-    fn set_status_banner_with_remediation(&mut self, message: String, remediation: Option<String>) {
-        let remediation = remediation.and_then(|s| {
-            let trimmed = s.trim();
-            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
-        });
-        self.status_banner = Some(message);
-        self.status_banner_remediation = remediation;
-        self.status_banner_copied_text = None;
-    }
-
-    fn clear_status_banner(&mut self) {
-        self.status_banner = None;
-        self.status_banner_remediation = None;
-        self.status_banner_copied_text = None;
-    }
-
     fn clear_window_status_banner(&mut self, window_id: DesktopWindowId) {
-        self.clear_status_banner();
         if let Ok(win) = self.runtime.window_mut(window_id) {
-            win.app_mut().canvas_dialogs.status_banner = None;
-            win.app_mut().canvas_dialogs.status_banner_remediation = None;
+            win.app_mut().canvas_dialogs.clear_notice();
+        }
+    }
+
+    fn clear_window_notice_if_key(&mut self, window_id: DesktopWindowId, key: &NoticeKey) {
+        if let Ok(win) = self.runtime.window_mut(window_id) {
+            win.app_mut().canvas_dialogs.clear_notice_if_key(key);
+        }
+    }
+
+    pub(crate) fn set_window_notice(
+        &mut self,
+        window_id: DesktopWindowId,
+        severity: NoticeSeverity,
+        message: String,
+        remediation: Option<String>,
+        key: Option<NoticeKey>,
+    ) {
+        if let Ok(win) = self.runtime.window_mut(window_id) {
+            win.app_mut().canvas_dialogs.publish_notice(severity, message, remediation, key);
         }
     }
 
     pub(crate) fn set_window_status_banner(&mut self, window_id: DesktopWindowId, message: String) {
-        self.set_window_status_banner_with_remediation(window_id, message, None);
-    }
-
-    fn set_window_status_banner_with_remediation(&mut self, window_id: DesktopWindowId, message: String, remediation: Option<String>) {
-        let remediation = remediation.and_then(|s| {
-            let trimmed = s.trim();
-            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
-        });
-        if let Ok(win) = self.runtime.window_mut(window_id)
-            && (win.app().egui_views.launcher_open || win.app().document().total_sheet_count() == 0)
-        {
-            win.app_mut().canvas_dialogs.status_banner = Some(message.clone());
-            win.app_mut().canvas_dialogs.status_banner_remediation = remediation.clone();
-        }
-        self.set_status_banner_with_remediation(message, remediation);
+        self.set_window_notice(window_id, NoticeSeverity::Error, message, None, None);
     }
 
     fn dispatch_spreadsheet_import_requests(&mut self, window_id: DesktopWindowId, requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>) {
@@ -438,8 +518,13 @@ impl CurveBookNativeApp {
         if host_cut {
             self.dispatch_clipboard_cut(ctx, window_id);
         }
-        if host_paste && let Err(err) = self.runtime.dispatch(DesktopHostEvent::ClipboardPaste { window_id, text_override: None }) {
-            self.set_window_status_banner(window_id, err);
+        if host_paste {
+            match self.runtime.dispatch(DesktopHostEvent::ClipboardPaste { window_id, text_override: None }) {
+                Ok(_) => self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("clipboard"))),
+                Err(err) => {
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("clipboard"))))
+                }
+            }
         }
     }
 
@@ -448,6 +533,7 @@ impl CurveBookNativeApp {
     }
 
     fn flush_studio_edits_at(&mut self, window_id: DesktopWindowId, now_secs: Option<f64>, queued_only: bool) -> Result<(), String> {
+        let mut flushed_any = false;
         let flush_res: Result<(), String> = {
             let Ok(win) = self.runtime.window_mut(window_id) else {
                 return Ok(());
@@ -475,6 +561,7 @@ impl CurveBookNativeApp {
                 };
                 match win.execute_and_journal(cmd_id, params) {
                     Ok(_) => {
+                        flushed_any = true;
                         win.app_mut().egui_views.trailing_studio.acknowledge_flushed_edits();
                     }
                     Err(err) => {
@@ -487,8 +574,17 @@ impl CurveBookNativeApp {
             result
         };
         if let Err(message) = flush_res {
-            self.set_window_status_banner(window_id, message.clone());
+            let key = if message.contains("recovery journal") || message.contains("recovery lease") {
+                NoticeKey::RecoveryJournal
+            } else {
+                NoticeKey::Operation(String::from("studio.flush"))
+            };
+            self.set_window_notice(window_id, NoticeSeverity::Error, message.clone(), None, Some(key));
             return Err(message);
+        }
+        if flushed_any {
+            self.clear_window_notice_if_key(window_id, &NoticeKey::RecoveryJournal);
+            self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("studio.flush")));
         }
         Ok(())
     }
@@ -498,16 +594,12 @@ impl CurveBookNativeApp {
         window_id: DesktopWindowId,
         mut remaining_intents: PendingUiIntents,
         now_secs: f64,
-    ) -> (
-        bool,
-        Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedCloseAction>,
-        Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
-    ) {
+    ) -> RemainingUiIntentOutcome {
         if remaining_intents.is_empty() {
-            return (false, None, None);
+            return RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None };
         }
         let Ok(win) = self.runtime.window_mut(window_id) else {
-            return (false, None, None);
+            return RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None };
         };
         match win.commit_ui_intent_batch(&mut remaining_intents) {
             Ok(batch) => {
@@ -520,31 +612,26 @@ impl CurveBookNativeApp {
                         self.pending_live_error = Some(err.clone());
                     }
                 }
-                let locale = win.app().locale.clone();
-                let batch_err = batch.first_error_summary(&locale);
+                let batch_had_error = batch.first_error().is_some();
                 let unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
                 let unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
-                if let Some(err) = batch_err {
-                    self.set_window_status_banner_with_remediation(window_id, err.message, err.remediation);
-                } else {
-                    if self.status_banner.as_deref().is_some_and(|b| b.contains("recovery journal") || b.contains("recovery lease")) {
-                        self.clear_window_status_banner(window_id);
-                    }
-                    Self::update_status_banner_from_batch(&mut self.status_banner, &mut self.status_banner_remediation, batch.outcomes());
-                    if let Some(msg) = self.status_banner.clone() {
-                        let rem = self.status_banner_remediation.clone();
-                        self.set_window_status_banner_with_remediation(window_id, msg, rem);
-                    }
+                let write_conflict_action = win.app_mut().egui_views.app_modals.pending_write_conflict_action.take();
+                if !batch_had_error {
+                    // `commit_ui_intent_batch` already published any new notice (errors, export summaries,
+                    // warnings, analysis failures) directly onto this window's `UiApp`. Only clear a prior
+                    // recovery-journal failure once a journaled commit succeeds; never re-publish unchanged
+                    // notices so Copied state and AccessKit event IDs remain stable (`R10.58`).
+                    self.clear_window_notice_if_key(window_id, &NoticeKey::RecoveryJournal);
                 }
-                (true, unsaved_action, unsaved_context)
+                RemainingUiIntentOutcome { committed: true, unsaved_action, unsaved_context, write_conflict_action }
             }
             Err(journal_err) => {
                 win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
                 if self.pending_live_action.is_some() && self.pending_live_error.is_none() {
                     self.pending_live_error = Some(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, journal_err.clone()));
                 }
-                self.set_window_status_banner(window_id, journal_err);
-                (false, None, None)
+                self.set_window_notice(window_id, NoticeSeverity::Error, journal_err, None, Some(NoticeKey::RecoveryJournal));
+                RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None }
             }
         }
     }
@@ -653,10 +740,14 @@ impl CurveBookNativeApp {
                 w.app().saved_export_figure_default().cloned(),
             )
         });
-        let (intent_committed, unsaved_action, unsaved_context) = self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs);
+        let RemainingUiIntentOutcome { committed: intent_committed, unsaved_action, unsaved_context, write_conflict_action } =
+            self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs);
         self.flush_changed_window_preferences(ctx, window_id, prev_prefs, intent_committed);
         if let Some(action) = unsaved_action {
             self.apply_egui_unsaved_close_action(ctx, window_id, action, unsaved_context);
+        }
+        if let Some((action, prompt)) = write_conflict_action {
+            self.apply_egui_write_conflict_action(window_id, action, prompt);
         }
         self.dispatch_spreadsheet_import_requests(window_id, spreadsheet_import_requests);
         self.dispatch_host_clipboard_intents(ctx, window_id, host_copy, host_cut, host_paste);
@@ -681,71 +772,6 @@ impl CurveBookNativeApp {
             let _ = close_intents.commit_all_if_settled(win.app_mut(), false);
         }
         true
-    }
-
-    fn update_status_banner_from_batch(
-        status_banner: &mut Option<String>,
-        status_banner_remediation: &mut Option<String>,
-        outcomes: Vec<UiIntentOutcome>,
-    ) {
-        let mut export_warnings: Vec<String> = Vec::new();
-        let mut pzfx_summary: Option<String> = None;
-        let mut analysis_failure_notice: Option<String> = None;
-        let mut succeeded_analysis_sheets: Vec<String> = Vec::new();
-        for out in outcomes {
-            match out {
-                UiIntentOutcome::Engine { command_id, outcome } => {
-                    if matches!(command_id.as_str(), "project.exportPzfx" | "project.exportPrism") {
-                        let path_opt = outcome.payload.get("path").and_then(serde_json::Value::as_str).map(std::path::Path::new);
-                        pzfx_summary = Some(curvebook_ui_egui::format_pzfx_export_status_summary(path_opt, &outcome.payload, &outcome.warnings));
-                    } else if curvebook_ui_egui::is_figure_export_command(&command_id) && !outcome.warnings.is_empty() {
-                        export_warnings.extend(outcome.warnings);
-                    } else if outcome.payload.get("analysis_failed").and_then(serde_json::Value::as_bool) == Some(true)
-                        && let Some(notice) = outcome.payload.get("failure_notice").and_then(serde_json::Value::as_str)
-                    {
-                        analysis_failure_notice = Some(notice.to_owned());
-                    } else if matches!(
-                        command_id.as_str(),
-                        "analysis.run"
-                            | "analysis.add"
-                            | "fit.run"
-                            | "stats.run"
-                            | "transform.run"
-                            | "analysis.updateParams"
-                            | "analysis.retargetData"
-                    ) && let Some(sid) = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str)
-                    {
-                        succeeded_analysis_sheets.push(sid.to_owned());
-                    }
-                }
-                UiIntentOutcome::Ui { result: Some(payload), .. } => {
-                    let nested = payload.get("payload").unwrap_or(&payload);
-                    if nested.get("analysis_failed").and_then(serde_json::Value::as_bool) == Some(true)
-                        && let Some(notice) = nested.get("failure_notice").and_then(serde_json::Value::as_str)
-                    {
-                        analysis_failure_notice = Some(notice.to_owned());
-                    } else if let Some(sid) = nested.get("sheet_id").and_then(serde_json::Value::as_str) {
-                        succeeded_analysis_sheets.push(sid.to_owned());
-                    }
-                }
-                UiIntentOutcome::Ui { result: None, .. } | UiIntentOutcome::ShellUpdated => {}
-            }
-        }
-        if let Some(summary) = pzfx_summary {
-            *status_banner = Some(summary);
-            *status_banner_remediation = None;
-        } else if let Some(warn_banner) = curvebook_ui_egui::format_figure_export_warnings_banner(&export_warnings) {
-            *status_banner = Some(warn_banner);
-            *status_banner_remediation = None;
-        } else if let Some(notice) = analysis_failure_notice {
-            *status_banner = Some(notice);
-            *status_banner_remediation = None;
-        } else if let Some(current) = status_banner.as_deref()
-            && succeeded_analysis_sheets.iter().any(|sid| current.starts_with(&format!("analysis `{sid}` failed ")))
-        {
-            *status_banner = None;
-            *status_banner_remediation = None;
-        }
     }
 
     fn flush_changed_window_preferences(
@@ -807,9 +833,9 @@ impl CurveBookNativeApp {
             if action == UnsavedCloseAction::Save {
                 match self.handle_native_save(window_id, false) {
                     Ok(()) => {
+                        self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("project.save")));
                         let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(false);
                         if !still_dirty && let Ok(win) = self.runtime.window_mut(window_id) {
-                            let locale = win.app().locale.clone();
                             let mut commit = PendingUiIntents::default();
                             match prompt_context {
                                 Some(UnsavedChangesPromptContext::NewProject) => {
@@ -825,20 +851,13 @@ impl CurveBookNativeApp {
                                     commit.push(UiIntent::CommitImportDataPreview);
                                 }
                             }
-                            match win.commit_ui_intent_batch(&mut commit) {
-                                Ok(batch) => {
-                                    if let Some(summary) = batch.first_error_summary(&locale) {
-                                        self.set_status_banner_with_remediation(summary.message, summary.remediation);
-                                    }
-                                }
-                                Err(err) => {
-                                    self.set_status_banner(err);
-                                }
+                            if let Err(err) = win.commit_ui_intent_batch(&mut commit) {
+                                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::RecoveryJournal));
                             }
                         }
                     }
                     Err(err) => {
-                        self.set_status_banner(err);
+                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("project.save"))));
                     }
                 }
             }
@@ -847,6 +866,7 @@ impl CurveBookNativeApp {
         match action {
             UnsavedCloseAction::Save => match self.handle_native_save(window_id, false) {
                 Ok(()) => {
+                    self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("project.save")));
                     let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(false);
                     if still_dirty {
                         self.quit_in_progress = false;
@@ -855,21 +875,27 @@ impl CurveBookNativeApp {
                             Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
                             Err(err) => {
                                 self.quit_in_progress = false;
-                                self.set_status_banner(err);
+                                self.set_window_notice(
+                                    window_id,
+                                    NoticeSeverity::Error,
+                                    err,
+                                    None,
+                                    Some(NoticeKey::Operation(String::from("window.close"))),
+                                );
                             }
                         }
                     }
                 }
                 Err(err) => {
                     self.quit_in_progress = false;
-                    self.set_status_banner(err);
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("project.save"))));
                 }
             },
             UnsavedCloseAction::DontSave => match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: true }) {
                 Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
                 Err(err) => {
                     self.quit_in_progress = false;
-                    self.set_status_banner(err);
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
                 }
             },
             UnsavedCloseAction::Cancel => {
@@ -901,8 +927,8 @@ impl CurveBookNativeApp {
                 self.execute_menu_command(Some(ctx), bar_window_id, &cmd_id);
             }
         }
+        let _ = self.drain_os_open_files(Some(ctx));
         let active_window_id = self.active_window_id();
-        self.adopt_figure_export_warning(active_window_id);
         if self.pending_workspace_layout_persist && !ctx.input(|i| i.pointer.any_down()) {
             self.pending_workspace_layout_persist = false;
             self.runtime.notify_preferences_changed(active_window_id);
@@ -937,6 +963,7 @@ impl CurveBookNativeApp {
         if let Ok(win) = self.runtime.window_mut(bar_window_id) {
             let in_window_menus = win.in_window_menus();
             win.app_mut().host_draws_menu_bar = !in_window_menus;
+            win.app_mut().host_draws_status_toast = true;
         }
         self.render_window_switcher_strip(ui);
         if !self.close_dialog_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
@@ -1042,6 +1069,7 @@ impl CurveBookNativeApp {
 
     /// Run shutdown cleanup, signal any attached live-control server to stop, and close all windows.
     pub fn finish_exit(&mut self) {
+        crate::mac_menu::clear_os_open_file_repaint_ctx();
         self.drain_pending_control_on_exit();
         if let Some(cleanup) = self.on_exit_cleanup.take()
             && let Err(err) = cleanup(&mut self.runtime)
@@ -1072,7 +1100,6 @@ impl CurveBookNativeApp {
         self.last_title.clear();
         self.hovered_paths_active = false;
         self.close_dialog_open = false;
-        self.clear_status_banner();
         self.pending_workspace_layout_persist = false;
         self.pending_intents = PendingUiIntents::default();
         self.discarded_carry_passes = 0;
@@ -1133,7 +1160,9 @@ impl CurveBookNativeApp {
             }
             match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: target_id, force: false }) {
                 Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
-                Err(err) => self.set_status_banner(err),
+                Err(err) => {
+                    self.set_window_notice(target_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))))
+                }
             }
             ctx.request_repaint();
         }
@@ -1205,7 +1234,8 @@ impl CurveBookNativeApp {
                 }
                 Err(err) => {
                     self.quit_in_progress = false;
-                    self.set_status_banner(err);
+                    let active_id = self.active_window_id();
+                    self.set_window_notice(active_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("app.quit"))));
                 }
             }
         }
@@ -1239,7 +1269,7 @@ impl CurveBookNativeApp {
             }
             Err(err) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.set_status_banner(err);
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
                 self.close_dialog_open = true;
             }
         }
@@ -1270,7 +1300,6 @@ impl CurveBookNativeApp {
             ctx_ref.request_repaint();
             return true;
         }
-        self.clear_window_status_banner(window_id);
         if self.flush_pending_studio_edit(window_id).is_err() {
             return false;
         }
@@ -1287,7 +1316,7 @@ impl CurveBookNativeApp {
                     return completed;
                 }
                 Err(err) => {
-                    self.set_window_status_banner(window_id, err);
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(notice_key_for_command(command_id)));
                     return false;
                 }
             }
@@ -1311,16 +1340,18 @@ impl CurveBookNativeApp {
                     self.on_active_window_switched();
                 }
                 if outcome.command_id.as_deref().is_some_and(|c| matches!(c, "edit.copy" | "edit.cut")) {
-                    self.apply_clipboard_outcome_status(&outcome);
+                    self.apply_clipboard_outcome_status(window_id, &outcome);
                     if let Some(ctx_ref) = ctx {
                         self.maybe_sync_plain_text_fallback(ctx_ref, &outcome);
                     }
+                } else if outcome.handled {
+                    self.clear_window_notice_if_key(window_id, &notice_key_for_command(command_id));
                 }
                 true
             }
             Err(err) => {
                 self.quit_in_progress = false;
-                self.set_window_status_banner(window_id, err);
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(notice_key_for_command(command_id)));
                 false
             }
         }
@@ -1343,16 +1374,70 @@ impl CurveBookNativeApp {
         if outcome.opened_window_id.is_some() || self.active_window_id() != window_id {
             self.on_active_window_switched();
         }
-        if let Some(summary) = outcome.command_result.as_ref().and_then(|res| res.get("status_summary")).and_then(serde_json::Value::as_str) {
-            self.set_status_banner(summary.to_owned());
-        } else if let Some(warnings) = outcome.command_result.as_ref().and_then(|res| res.get("warnings")).and_then(serde_json::Value::as_array) {
-            let warning_lines: Vec<String> = warnings.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-            if let Some(warn_banner) = curvebook_ui_egui::format_figure_export_warnings_banner(&warning_lines) {
-                self.set_status_banner(warn_banner);
+        let completed = !outcome.action.starts_with("native_file_dialog.cancelled:");
+        let target_window = outcome.opened_window_id.or(outcome.window_id).unwrap_or(window_id);
+        if completed {
+            let cmd_key = notice_key_for_command(command_id);
+            if let Some(summary) = outcome.command_result.as_ref().and_then(|res| res.get("status_summary")).and_then(serde_json::Value::as_str) {
+                let has_warnings = outcome
+                    .command_result
+                    .as_ref()
+                    .and_then(|res| res.get("warnings_count"))
+                    .and_then(serde_json::Value::as_u64)
+                    .is_some_and(|n| n > 0)
+                    || outcome
+                        .command_result
+                        .as_ref()
+                        .and_then(|res| res.get("warnings"))
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|w| !w.is_empty());
+                let severity = if has_warnings { NoticeSeverity::Warning } else { NoticeSeverity::Info };
+                let already_published = self
+                    .window_notice(target_window)
+                    .is_some_and(|n| n.severity == severity && n.message == summary && n.key.as_ref() == Some(&cmd_key));
+                if !already_published {
+                    self.set_window_notice(target_window, severity, summary.to_owned(), None, Some(cmd_key));
+                }
+            } else if let Some(warnings) = outcome.command_result.as_ref().and_then(|res| res.get("warnings")).and_then(serde_json::Value::as_array) {
+                let warning_lines: Vec<String> = warnings.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+                if let Some(warn_banner) = curvebook_ui_egui::format_figure_export_warnings_banner(&warning_lines) {
+                    let already_published = self
+                        .window_notice(target_window)
+                        .is_some_and(|n| n.severity == NoticeSeverity::Warning && n.message == warn_banner && n.key == Some(NoticeKey::FigureExport));
+                    if !already_published {
+                        self.set_window_notice(target_window, NoticeSeverity::Warning, warn_banner, None, Some(NoticeKey::FigureExport));
+                    }
+                } else {
+                    self.clear_window_notice_if_key(target_window, &cmd_key);
+                }
+            } else {
+                self.clear_window_notice_if_key(target_window, &cmd_key);
             }
         }
-        let completed = !outcome.action.starts_with("native_file_dialog.cancelled:");
         Some(Ok(completed))
+    }
+
+    fn apply_egui_write_conflict_action(
+        &mut self,
+        window_id: DesktopWindowId,
+        action: curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction,
+        prompt: curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt,
+    ) {
+        use curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction;
+
+        match action {
+            WriteConflictAction::Cancel => {}
+            WriteConflictAction::SaveAs => {
+                if let Err(err) = self.handle_native_save(window_id, true) {
+                    self.set_window_status_banner(window_id, err);
+                }
+            }
+            WriteConflictAction::Overwrite => {
+                if let Err(err) = self.runtime.dispatch_native_save_overwrite(window_id, PathBuf::from(&prompt.path)) {
+                    self.set_window_status_banner(window_id, err);
+                }
+            }
+        }
     }
 
     fn handle_native_save(&mut self, window_id: DesktopWindowId, force_dialog: bool) -> Result<(), String> {
@@ -1413,11 +1498,16 @@ impl CurveBookNativeApp {
         self.hovered_paths_active = false;
         let _ = self.runtime.dispatch(DesktopHostEvent::FileHoverCancelled { window_id });
         if modal_open_before {
-            self.set_status_banner(String::from("Cannot drop files while a dialog is open. Close or finish the current dialog first."));
+            self.set_window_notice(
+                window_id,
+                NoticeSeverity::Error,
+                String::from("Cannot drop files while a dialog is open. Close or finish the current dialog first."),
+                None,
+                Some(NoticeKey::Operation(String::from("file.drop"))),
+            );
             return true;
         }
 
-        self.clear_window_status_banner(window_id);
         acted = true;
         // Track the active drop target across a multi-file batch so dropping a project + CSV
         // routes follow-up files into the newly opened project window, join all errors rather than
@@ -1458,7 +1548,15 @@ impl CurveBookNativeApp {
             }
         }
         if !drop_errors.is_empty() {
-            self.set_status_banner(drop_errors.join("; "));
+            self.set_window_notice(
+                target_window_id,
+                NoticeSeverity::Error,
+                drop_errors.join("; "),
+                None,
+                Some(NoticeKey::Operation(String::from("file.drop"))),
+            );
+        } else {
+            self.clear_window_notice_if_key(target_window_id, &NoticeKey::Operation(String::from("file.drop")));
         }
         acted
     }
@@ -1499,73 +1597,55 @@ impl CurveBookNativeApp {
         );
     }
 
-    /// Move pending figure-export warnings and non-Welcome-hub shell status notices from the
-    /// window's shared shell state into the desktop toast before the shell draws, so each notice
-    /// is shown once rather than duplicated across both the toast and the status footer (`R0.36`).
-    fn adopt_figure_export_warning(&mut self, window_id: DesktopWindowId) {
-        let (warning, shell_banner) = if let Ok(win) = self.runtime.window_mut(window_id) {
-            let warning = win.app_mut().canvas_dialogs.figure_export_warning.take();
-            let shell_banner = if !win.app().egui_views.launcher_open && win.app().document().total_sheet_count() > 0 {
-                win.app_mut().canvas_dialogs.status_banner.take().map(|banner| {
-                    let rem = win.app_mut().canvas_dialogs.status_banner_remediation.take();
-                    (banner, rem)
-                })
-            } else {
-                None
-            };
-            (warning, shell_banner)
-        } else {
-            (None, None)
-        };
-        if let Some(warning) = warning {
-            self.set_status_banner(warning);
-        }
-        if let Some((banner, rem)) = shell_banner {
-            self.set_status_banner_with_remediation(banner, rem);
-        }
-    }
-
     fn render_status_banner_toast(&mut self, ctx: &egui::Context, window_id: DesktopWindowId) {
-        let Some(msg) = self.status_banner.clone() else {
-            self.status_banner_remediation = None;
-            self.status_banner_copied_text = None;
+        let is_host_graphics_notice = self.graphics_device_notice.is_some();
+        let notice = if is_host_graphics_notice {
+            self.graphics_device_notice.clone()
+        } else {
+            self.runtime.window(window_id).ok().and_then(|w| w.app().canvas_dialogs.active_notice().cloned())
+        };
+        let Some(notice) = notice else {
+            if let Some(focused) = ctx.memory(|m| m.focused()) {
+                self.last_non_toast_focus_id = Some(focused);
+            }
+            self.mounted_live_notice_event_id = None;
             return;
         };
-        let remediation = self.status_banner_remediation.clone().and_then(|s| {
-            let trimmed = s.trim();
-            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
-        });
-        let copy_payload = match remediation.as_deref() {
-            Some(rem) => format!("{msg}\n{rem}"),
-            None => msg.clone(),
-        };
-        if self.status_banner_copied_text.as_deref() != Some(copy_payload.as_str()) {
-            self.status_banner_copied_text = None;
-        }
-        let locale = self.runtime.window(window_id).ok().map(|w| w.app().locale.clone()).unwrap_or_else(|| String::from("en"));
+
+        let copy_payload = notice.copy_text();
+        let (locale, tokens) = self.runtime.window(window_id).ok().map_or_else(
+            || (String::from("en"), Tokens::default()),
+            |w| (w.app().locale.clone(), Tokens::from_theme_spec(&w.app().theme, &w.app().locale)),
+        );
         let rect = ctx.content_rect();
         let mut dismiss = false;
         let mut copy_clicked = false;
-        let copied_now = self.status_banner_copied_text.as_deref() == Some(copy_payload.as_str());
-        let is_warning = msg.starts_with(curvebook_ui_egui::FIGURE_EXPORT_WARNING_PREFIX);
-        let (fill_color, stroke_color, remediation_color) = if is_warning {
-            (egui::Color32::from_rgb(146, 64, 14), egui::Color32::from_rgb(251, 191, 36), egui::Color32::from_rgb(254, 243, 199))
-        } else {
-            (egui::Color32::from_rgb(127, 29, 29), egui::Color32::from_rgb(248, 113, 113), egui::Color32::from_rgb(254, 226, 226))
+        let mut copy_btn_id = None;
+        let mut dismiss_btn_id = None;
+        let mut toast_visible = false;
+
+        let (fill_color, stroke_color, message_color, remediation_color) = match notice.severity {
+            NoticeSeverity::Error => (tokens.error_bg, tokens.error, tokens.text_primary, tokens.error),
+            NoticeSeverity::Warning => (tokens.warning_bg, tokens.warning, tokens.text_primary, tokens.warning),
+            NoticeSeverity::Info => (tokens.surface_card, tokens.accent, tokens.text_primary, tokens.text_muted),
         };
-        let copy_lbl = if copied_now { i18n::tr(&locale, "status.toast.copied") } else { i18n::tr(&locale, "status.toast.copy") };
+        let copy_lbl = if notice.copied { i18n::tr(&locale, "status.toast.copied") } else { i18n::tr(&locale, "status.toast.copy") };
         let copy_tip = i18n::tr(&locale, "status.toast.copy_tooltip");
-        let dismiss_tip = i18n::tr(&locale, "status.toast.dismiss");
+        let dismiss_lbl = i18n::tr(&locale, "status.toast.dismiss");
+        let should_announce_live = !notice.announced || self.mounted_live_notice_event_id == Some(notice.event_id);
+
         // Render above `Order::Foreground` (where `egui::Modal` and its scrim live) so notices are
-        // never shadowed behind open dialogs and remain selectable, copyable, and dismissible.
+        // never shadowed behind open dialogs and remain selectable, copyable, keyboard-reachable,
+        // and dismissible (`R10.58`).
         egui::Area::new(egui::Id::unique("desktop.status_banner"))
             .order(egui::Order::Tooltip)
             .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -14.0))
             .show(ctx, |ui| {
+                toast_visible = ui.is_visible();
                 ui.style_mut().interaction.selectable_labels = true;
-                ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(37, 99, 235);
-                ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
-                egui::Frame::window(ui.style())
+                ui.visuals_mut().selection.bg_fill = tokens.accent;
+                ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, tokens.on_accent);
+                let frame_resp = egui::Frame::window(ui.style())
                     .fill(fill_color)
                     .stroke(egui::Stroke::new(1.0, stroke_color))
                     .inner_margin(egui::Margin::symmetric(12, 8))
@@ -1578,35 +1658,113 @@ impl CurveBookNativeApp {
                                 text_ui.set_max_width(text_max_w);
                                 text_ui.vertical(|col| {
                                     col.spacing_mut().item_spacing.y = 2.0;
-                                    col.add(egui::Label::new(egui::RichText::new(&msg).color(egui::Color32::WHITE).small()).wrap().selectable(true));
-                                    if let Some(rem) = remediation.as_deref() {
+                                    col.add(
+                                        egui::Label::new(egui::RichText::new(&notice.message).color(message_color).small()).wrap().selectable(true),
+                                    );
+                                    if let Some(rem) = notice.remediation.as_deref() {
                                         col.add(egui::Label::new(egui::RichText::new(rem).color(remediation_color).small()).wrap().selectable(true));
                                     }
                                 });
                             });
-                            if h.small_button(copy_lbl).on_hover_text(copy_tip).clicked() {
+                            let copy_resp = h.small_button(copy_lbl).on_hover_text(copy_tip);
+                            copy_btn_id = Some(copy_resp.id);
+                            ctx.accesskit_node_builder(copy_resp.id, |node| {
+                                node.set_label(copy_lbl);
+                            });
+                            if copy_resp.clicked() {
                                 copy_clicked = true;
                             }
-                            if h.small_button("×").on_hover_text(dismiss_tip).clicked() {
+                            let dismiss_resp = h.small_button("×").on_hover_text(dismiss_lbl);
+                            dismiss_btn_id = Some(dismiss_resp.id);
+                            ctx.accesskit_node_builder(dismiss_resp.id, |node| {
+                                node.set_label(dismiss_lbl);
+                            });
+                            if dismiss_resp.clicked() {
                                 dismiss = true;
                             }
                         });
                     });
+                let live_id = egui::Id::unique(("desktop.status_banner.live", notice.event_id));
+                let live_resp =
+                    ui.interact(egui::Rect::from_min_size(frame_resp.response.rect.min, egui::Vec2::splat(1.0)), live_id, egui::Sense::hover());
+                live_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, copy_payload.clone()));
+                ctx.accesskit_node_builder(live_resp.id, |node| {
+                    let (role, live) = match notice.severity {
+                        NoticeSeverity::Error => (egui::accesskit::Role::Alert, egui::accesskit::Live::Assertive),
+                        NoticeSeverity::Warning | NoticeSeverity::Info => (egui::accesskit::Role::Status, egui::accesskit::Live::Polite),
+                    };
+                    node.set_role(role);
+                    node.set_label(copy_payload.clone());
+                    if should_announce_live {
+                        node.set_live(live);
+                    } else {
+                        node.set_live(egui::accesskit::Live::Off);
+                    }
+                });
             });
+
+        if let Some(focused) = ctx.memory(|m| m.focused())
+            && Some(focused) != copy_btn_id
+            && Some(focused) != dismiss_btn_id
+        {
+            self.last_non_toast_focus_id = Some(focused);
+        }
+
+        if toast_visible && !ctx.will_discard() {
+            self.mounted_live_notice_event_id = should_announce_live.then_some(notice.event_id);
+            if is_host_graphics_notice {
+                if let Some(n) = self.graphics_device_notice.as_mut()
+                    && n.event_id == notice.event_id
+                {
+                    n.announced = true;
+                }
+            } else if let Ok(win) = self.runtime.window_mut(window_id)
+                && let Some(n) = win.app_mut().canvas_dialogs.active_notice_mut()
+                && n.event_id == notice.event_id
+            {
+                n.announced = true;
+            }
+        }
+
         if copy_clicked {
             match self.runtime.copy_plain_text(window_id, &copy_payload) {
                 Ok(outcome) => {
                     self.maybe_sync_plain_text_fallback(ctx, &outcome);
-                    self.status_banner_copied_text = Some(copy_payload);
                 }
                 Err(_) => {
                     ctx.copy_text(copy_payload.clone());
-                    self.status_banner_copied_text = Some(copy_payload);
                 }
+            }
+            if is_host_graphics_notice {
+                if let Some(n) = self.graphics_device_notice.as_mut()
+                    && n.event_id == notice.event_id
+                {
+                    n.copied = true;
+                }
+            } else if let Ok(win) = self.runtime.window_mut(window_id)
+                && let Some(n) = win.app_mut().canvas_dialogs.active_notice_mut()
+                && n.event_id == notice.event_id
+            {
+                n.copied = true;
             }
         }
         if dismiss {
-            self.clear_window_status_banner(window_id);
+            if is_host_graphics_notice {
+                self.graphics_device_notice = None;
+            } else {
+                self.clear_window_status_banner(window_id);
+            }
+            self.mounted_live_notice_event_id = None;
+            if let Some(prev_id) = self.last_non_toast_focus_id
+                && ctx.read_response(prev_id).is_some()
+            {
+                ctx.memory_mut(|m| m.request_focus(prev_id));
+            } else {
+                if let Some(id) = dismiss_btn_id {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                }
+                self.last_non_toast_focus_id = None;
+            }
         }
     }
 
@@ -1636,14 +1794,17 @@ impl CurveBookNativeApp {
         acted
     }
 
-    fn apply_clipboard_outcome_status(&mut self, outcome: &DesktopEventOutcome) {
+    fn apply_clipboard_outcome_status(&mut self, window_id: DesktopWindowId, outcome: &DesktopEventOutcome) {
         let os_status = outcome.command_result.as_ref().and_then(|v| v.get("os_clipboard"));
+        let key = NoticeKey::Operation(String::from("clipboard"));
         if let Some(err) = os_status.and_then(|s| s.get("error")).and_then(serde_json::Value::as_str) {
-            self.set_status_banner(format!("OS clipboard error: {err}"));
+            self.set_window_notice(window_id, NoticeSeverity::Error, format!("OS clipboard error: {err}"), None, Some(key));
         } else if os_status.and_then(|s| s.get("available")).and_then(serde_json::Value::as_bool) == Some(false)
             && let Some(detail) = os_status.and_then(|s| s.get("detail")).and_then(serde_json::Value::as_str)
         {
-            self.set_status_banner(format!("OS clipboard unavailable: {detail}"));
+            self.set_window_notice(window_id, NoticeSeverity::Warning, format!("OS clipboard unavailable: {detail}"), None, Some(key));
+        } else {
+            self.clear_window_notice_if_key(window_id, &key);
         }
     }
 
@@ -1668,11 +1829,11 @@ impl CurveBookNativeApp {
     fn dispatch_clipboard_copy(&mut self, ctx: &egui::Context, window_id: DesktopWindowId) {
         match self.runtime.dispatch(DesktopHostEvent::ClipboardCopy { window_id }) {
             Ok(outcome) => {
-                self.apply_clipboard_outcome_status(&outcome);
+                self.apply_clipboard_outcome_status(window_id, &outcome);
                 self.maybe_sync_plain_text_fallback(ctx, &outcome);
             }
             Err(err) => {
-                self.set_window_status_banner(window_id, err);
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("clipboard"))));
             }
         }
     }
@@ -1680,11 +1841,11 @@ impl CurveBookNativeApp {
     fn dispatch_clipboard_cut(&mut self, ctx: &egui::Context, window_id: DesktopWindowId) {
         match self.runtime.cut_selection(window_id) {
             Ok(outcome) => {
-                self.apply_clipboard_outcome_status(&outcome);
+                self.apply_clipboard_outcome_status(window_id, &outcome);
                 self.maybe_sync_plain_text_fallback(ctx, &outcome);
             }
             Err(err) => {
-                self.set_window_status_banner(window_id, err);
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("clipboard"))));
             }
         }
     }
@@ -2192,6 +2353,7 @@ pub fn run_native_desktop_with_control(
             install_desktop_font_definitions(&cc.egui_ctx, font_bytes.as_deref());
             let mut app = CurveBookNativeApp::new(runtime, primary_window_id, Some(on_exit_cleanup))
                 .with_device_lost_slot(pending_device_lost, interactive_dialogs);
+            crate::mac_menu::install_os_open_file_repaint_ctx(cc.egui_ctx.clone());
             #[cfg(target_os = "macos")]
             {
                 app.attach_macos_menus_on_windowed_startup();

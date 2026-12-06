@@ -41,7 +41,7 @@ use import_dialogs::{render_import_project_mode_modal, render_import_warnings_mo
 use preferences::render_preferences_modal;
 use print::render_print_modal;
 use shell_actions::render_shell_action_modal;
-use unsaved_find::{render_find_replace_modal, render_unsaved_modal};
+use unsaved_find::{render_find_replace_modal, render_unsaved_modal, render_write_conflict_modal};
 
 /// Four active categories in the `Preferences` sidebar (`gui-layout-spec.md` §8.14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -94,6 +94,34 @@ pub enum UnsavedChangesPromptContext {
     ImportDataOpenAsNewProject,
     NewProject,
     OpenExample(curvebook_engine::ExampleProjectId),
+}
+
+/// Typed write-conflict category surfaced when saving a project file (`R30.1`, `CB-179`, `CB-181`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WriteConflictKind {
+    /// Target file on disk changed externally since it was opened or last saved; offers Save As or Overwrite.
+    ExternalModification,
+    /// Target file is marked read-only; offers Save As only (never silent overwrite).
+    ReadOnlyTarget,
+}
+
+/// Resolution action chosen in the `Write Conflict` modal (`R30.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WriteConflictAction {
+    /// Dismiss the conflict prompt without saving.
+    Cancel,
+    /// Save to a different path via the Save As dialog.
+    SaveAs,
+    /// Explicitly confirm overwriting an externally modified file on disk.
+    Overwrite,
+}
+
+/// Active `Write Conflict` modal state surfaced by the desktop host (`R30.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteConflictPrompt {
+    pub kind: WriteConflictKind,
+    pub path: String,
+    pub message: String,
 }
 
 /// Snapshot of live preferences captured on modal open so `Cancel` / `Escape` reverts live previews.
@@ -206,6 +234,8 @@ pub struct AppModalsEguiState {
     pub unsaved_changes_context: UnsavedChangesPromptContext,
     pub pending_unsaved_action: Option<UnsavedCloseAction>,
     pub pending_unsaved_context: Option<UnsavedChangesPromptContext>,
+    pub write_conflict_prompt: Option<WriteConflictPrompt>,
+    pub pending_write_conflict_action: Option<(WriteConflictAction, WriteConflictPrompt)>,
     pub find_replace_open: bool,
     pub find_replace: FindReplaceModalState,
     pub export_width_spinner: ScrubUnitFieldState,
@@ -229,6 +259,8 @@ impl Default for AppModalsEguiState {
             unsaved_changes_context: UnsavedChangesPromptContext::WindowClose,
             pending_unsaved_action: None,
             pending_unsaved_context: None,
+            write_conflict_prompt: None,
+            pending_write_conflict_action: None,
             find_replace_open: false,
             find_replace: FindReplaceModalState::default(),
             export_width_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
@@ -255,10 +287,19 @@ impl AppModalsEguiState {
         self.preferences_open = true;
     }
 
-    /// Return `true` when any shell-managed app modal flag (`Preferences`, `Unsaved`, `Find`, or shell action) is active.
+    /// Open the `Write Conflict` modal with a typed conflict description (`R30.1`).
+    pub fn open_write_conflict(&mut self, prompt: WriteConflictPrompt) {
+        self.write_conflict_prompt = Some(prompt);
+    }
+
+    /// Return `true` when any shell-managed app modal flag (`Preferences`, `Unsaved`, `WriteConflict`, `Find`, or shell action) is active.
     #[must_use]
     pub const fn any_open(&self) -> bool {
-        self.preferences_open || self.unsaved_changes_open || self.find_replace_open || self.shell_action.is_some()
+        self.preferences_open
+            || self.unsaved_changes_open
+            || self.write_conflict_prompt.is_some()
+            || self.find_replace_open
+            || self.shell_action.is_some()
     }
 
     /// Dismiss all shell-managed app modal flags cleanly and discard any staged preference drafts.
@@ -269,6 +310,8 @@ impl AppModalsEguiState {
         self.preferences_open = false;
         self.unsaved_changes_open = false;
         self.unsaved_changes_context = UnsavedChangesPromptContext::WindowClose;
+        self.write_conflict_prompt = None;
+        self.pending_write_conflict_action = None;
         self.find_replace_open = false;
         self.find_replace.match_count = 0;
         self.find_replace.status_message = None;
@@ -299,6 +342,9 @@ pub fn render_app_modal(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> AppModalFrameReport {
+    if let Some(prompt) = state.write_conflict_prompt.as_ref() {
+        return render_write_conflict_modal(ctx, app, prompt, tokens, meta, intents);
+    }
     if host_unsaved_close || state.unsaved_changes_open {
         return render_unsaved_modal(ctx, app, state, tokens, meta, intents);
     }

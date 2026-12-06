@@ -8,10 +8,59 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use curvebook_doc::{ErrorCode, LinkSource};
-use curvebook_platform::{PlatformError, WorkdirGuard, ensure_regular_file};
+use curvebook_format::{
+    ArchiveKind, ArchiveManifest, FormatError, MAX_ARCHIVE_FILE_BYTES, ZipArchive, ensure_existing_archive_not_newer,
+    ensure_existing_unpacked_dir_not_newer, is_unpacked_project_dir, native_archive_zip_limits,
+};
+use curvebook_platform::{AtomicWriteGuard, FileFingerprint, PlatformError, WorkdirGuard, ensure_regular_file, paths_refer_to_same_file};
 use serde_json::{Value, json};
 
 use crate::EngineError;
+
+/// Semantic category of an output file written through the shared engine write guard (`R30.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteTargetKind {
+    /// Native CurveBook project archive (`.curvebook`).
+    ProjectArchive,
+    /// Native CurveBook unpacked project directory (`.curvebook.d`).
+    ProjectUnpacked,
+    /// Native CurveBook template archive (`.cbtemplate`).
+    TemplateArchive,
+    /// Non-project export (`.pzfx`, `.prism`, `.csv`, `.svg`, `.pdf`, `.png`, `.emf`, report, etc.).
+    Export(&'static str),
+}
+
+impl WriteTargetKind {
+    /// Canonical short label used in structured conflict details and diagnostics.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ProjectArchive => "curvebook",
+            Self::ProjectUnpacked => "curvebook.d",
+            Self::TemplateArchive => "cbtemplate",
+            Self::Export(fmt) => fmt,
+        }
+    }
+}
+
+/// Guard inputs passed to the shared engine write choke point (`R30.1`, `CB-179`..`CB-181`).
+#[derive(Debug, Clone, Default)]
+pub struct WriteGuardContext<'a> {
+    /// Open project's active path on disk, if any.
+    pub active_project_path: Option<&'a Path>,
+    /// Fingerprint recorded when `active_project_path` was opened or last saved.
+    pub expected_fingerprint: Option<&'a FileFingerprint>,
+    /// Whether the caller explicitly confirmed overwriting an externally modified file.
+    pub allow_overwrite_conflict: bool,
+}
+
+/// Capture the on-disk [`FileFingerprint`] for a project archive or unpacked `.curvebook.d`
+/// directory (tracking `manifest.json` for unpacked projects).
+#[must_use]
+pub fn capture_project_fingerprint(path: &Path, is_unpacked: bool) -> Option<FileFingerprint> {
+    let target = if is_unpacked { path.join("manifest.json") } else { path.to_path_buf() };
+    FileFingerprint::capture(&target).ok().flatten()
+}
 
 /// Canonical JSON parameter keys interpreted as host filesystem paths across engine commands (`AUD-13-23`).
 pub const PATH_PARAM_KEYS: &[&str] = &[
@@ -222,25 +271,80 @@ impl ExternalPathPolicy {
     }
 
     /// Atomically write `bytes` to `raw_path`, creating parent directories when needed and enforcing
-    /// this policy before touching the filesystem.
+    /// this policy and non-project overwrite guards before touching the filesystem.
     ///
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation,
-    /// [`ErrorCode::BadInput`] if `raw_path` is empty or invalid, or [`ErrorCode::IoError`] on
+    /// [`ErrorCode::BadInput`] if `raw_path` is empty, invalid, or targets a native archive,
+    /// [`ErrorCode::Conflict`] if the target is read-only, or [`ErrorCode::IoError`] on
     /// filesystem write failure.
     pub(crate) fn write_atomic_bytes(&self, raw_path: &str, bytes: &[u8]) -> Result<(), EngineError> {
-        validate_raw_path(raw_path, "output path")?;
-        let resolved = self.resolve_target_path(raw_path, "output path")?;
-        write_resolved_atomic(&resolved, raw_path, bytes)
+        let _ = self.write_guarded_bytes(raw_path, bytes, WriteTargetKind::Export("file"), &WriteGuardContext::default())?;
+        Ok(())
     }
 
-    /// Atomically write archive bytes to `raw_path` after verifying any pre-existing target file does
-    /// not carry a `schema_version` newer than [`curvebook_doc::CURRENT_SCHEMA_VERSION`].
-    pub(crate) fn write_atomic_archive_bytes(&self, raw_path: &str, bytes: &[u8]) -> Result<(), EngineError> {
+    /// Single shared write choke point enforcing path confinement, cross-format overwrite refusal
+    /// (`CB-180`), newer-schema refusal, read-only target refusal (`CB-181`), and external-modification
+    /// fingerprint verification (`CB-179`).
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`], [`ErrorCode::BadInput`],
+    /// [`ErrorCode::UnsupportedVersion`], [`ErrorCode::Conflict`], or [`ErrorCode::IoError`].
+    pub fn write_guarded_bytes(
+        &self,
+        raw_path: &str,
+        bytes: &[u8],
+        kind: WriteTargetKind,
+        guard: &WriteGuardContext<'_>,
+    ) -> Result<FileFingerprint, EngineError> {
         validate_raw_path(raw_path, "output path")?;
         let resolved = self.resolve_target_path(raw_path, "output path")?;
-        curvebook_format::ensure_existing_archive_not_newer(&resolved)?;
-        write_resolved_atomic(&resolved, raw_path, bytes)
+        if matches!(kind, WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
+            guard_non_project_write_target(&resolved, raw_path, kind, guard.active_project_path)?;
+        }
+        if matches!(kind, WriteTargetKind::ProjectArchive | WriteTargetKind::TemplateArchive) {
+            ensure_existing_archive_not_newer(&resolved)?;
+        }
+        let expected_fingerprint = if kind == WriteTargetKind::ProjectArchive
+            && !guard.allow_overwrite_conflict
+            && guard.active_project_path.is_some_and(|active| paths_refer_to_same_file(&resolved, active))
+        {
+            guard.expected_fingerprint.cloned()
+        } else {
+            None
+        };
+        let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint);
+        write_resolved_atomic_guarded(&resolved, raw_path, bytes, &atomic_guard)
+    }
+
+    /// Pre-flight write guard for unpacked `.curvebook.d` project directories enforcing newer-schema,
+    /// read-only target (`CB-181`), and external-modification fingerprint (`CB-179`) checks.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::UnsupportedVersion`], [`ErrorCode::Conflict`], or
+    /// [`ErrorCode::IoError`].
+    pub fn guard_unpacked_project_write(&self, resolved: &Path, display_path: &str, guard: &WriteGuardContext<'_>) -> Result<(), EngineError> {
+        ensure_existing_unpacked_dir_not_newer(resolved)?;
+        for name in ["manifest.json", "document.json"] {
+            let entry = resolved.join(name);
+            if let Ok(meta) = fs::metadata(&entry)
+                && meta.permissions().readonly()
+            {
+                return Err(read_only_target_err(display_path));
+            }
+        }
+        if !guard.allow_overwrite_conflict
+            && guard.active_project_path.is_some_and(|active| paths_refer_to_same_file(resolved, active))
+            && let Some(expected) = guard.expected_fingerprint
+        {
+            let manifest_path = resolved.join("manifest.json");
+            if let Some(actual) = FileFingerprint::capture(&manifest_path).map_err(|err| map_write_platform_err(err, display_path))?
+                && !expected.matches_on_disk(&actual)
+            {
+                return Err(external_modification_err(display_path));
+            }
+        }
+        Ok(())
     }
 
     /// Resolve a `project.open` target path and determine whether it targets an unpacked directory.
@@ -350,7 +454,12 @@ fn map_read_platform_err(err: PlatformError, raw_path: &str, label: &str) -> Eng
     }
 }
 
-fn write_resolved_atomic(resolved: &Path, display_path: &str, bytes: &[u8]) -> Result<(), EngineError> {
+fn write_resolved_atomic_guarded(
+    resolved: &Path,
+    display_path: &str,
+    bytes: &[u8],
+    guard: &AtomicWriteGuard,
+) -> Result<FileFingerprint, EngineError> {
     if let Some(parent) = resolved.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|err| {
             EngineError::with_code(ErrorCode::IoError, format!("failed to create output directory `{}`: {err}", parent.display()))
@@ -359,12 +468,129 @@ fn write_resolved_atomic(resolved: &Path, display_path: &str, bytes: &[u8]) -> R
                 .with_details(json!({ "path": display_path }))
         })?;
     }
-    curvebook_platform::fs::write_atomic(resolved, bytes).map_err(|err| {
-        EngineError::with_code(ErrorCode::IoError, format!("failed writing file `{display_path}`: {err}"))
+    curvebook_platform::fs::write_atomic_guarded(resolved, bytes, guard).map_err(|err| map_write_platform_err(err, display_path))
+}
+
+fn map_write_platform_err(err: PlatformError, display_path: &str) -> EngineError {
+    match err {
+        PlatformError::ReadOnlyTarget { .. } => read_only_target_err(display_path),
+        PlatformError::ModifiedExternally { .. } => external_modification_err(display_path),
+        PlatformError::InvalidPath { reason } => {
+            EngineError::with_code(ErrorCode::BadInput, format!("invalid output path `{display_path}`: {reason}"))
+                .with_details(json!({ "path": display_path }))
+        }
+        other => EngineError::with_code(ErrorCode::IoError, format!("failed writing file `{display_path}`: {other}"))
             .with_remediation("Ensure the target directory is writable and has sufficient disk space.")
             .with_retryable(true)
-            .with_details(json!({ "path": display_path }))
-    })
+            .with_details(json!({ "path": display_path })),
+    }
+}
+
+fn read_only_target_err(display_path: &str) -> EngineError {
+    EngineError::with_code(ErrorCode::Conflict, format!("target file `{display_path}` is read-only and cannot be overwritten"))
+        .with_remediation("Use Save As to write to a new file, or clear the read-only attribute on the target file.")
+        .with_details(json!({
+            "conflict_kind": "read_only_target",
+            "path": display_path,
+        }))
+}
+
+fn external_modification_err(display_path: &str) -> EngineError {
+    EngineError::with_code(ErrorCode::Conflict, format!("file `{display_path}` was modified externally since it was last opened or saved"))
+        .with_remediation("Use Save As to save a separate copy, or retry with overwrite confirmation to replace the external changes.")
+        .with_details(json!({
+            "conflict_kind": "external_modification",
+            "path": display_path,
+        }))
+}
+
+fn cross_format_overwrite_err(display_path: &str, message: String, kind: WriteTargetKind, active: Option<&Path>) -> EngineError {
+    let mut details = json!({
+        "conflict_kind": "cross_format_overwrite",
+        "path": display_path,
+        "target_kind": kind.label(),
+    });
+    if let (Some(active_path), Some(obj)) = (active, details.as_object_mut()) {
+        obj.insert(String::from("active_project_path"), json!(active_path.display().to_string()));
+    }
+    EngineError::with_code(ErrorCode::BadInput, message)
+        .with_remediation("Choose a separate destination path with the matching format extension.")
+        .with_details(details)
+}
+
+fn guard_non_project_write_target(
+    resolved: &Path,
+    display_path: &str,
+    kind: WriteTargetKind,
+    active_project_path: Option<&Path>,
+) -> Result<(), EngineError> {
+    let label = kind.label();
+    if let Some(active) = active_project_path
+        && paths_refer_to_same_file(resolved, active)
+    {
+        return Err(cross_format_overwrite_err(
+            display_path,
+            format!("cannot overwrite active project file '{}' with '{label}' output", active.display()),
+            kind,
+            Some(active),
+        ));
+    }
+    if has_unpacked_dir_suffix(resolved) || is_unpacked_project_dir(resolved) {
+        return Err(cross_format_overwrite_err(
+            display_path,
+            format!("cannot overwrite native project directory '{}' with '{label}' output", resolved.display()),
+            kind,
+            active_project_path,
+        ));
+    }
+    let ext = resolved.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let protected_ext = match kind {
+        WriteTargetKind::TemplateArchive => ext.as_deref() == Some("curvebook"),
+        WriteTargetKind::Export(_) => matches!(ext.as_deref(), Some("curvebook" | "cbtemplate")),
+        WriteTargetKind::ProjectArchive | WriteTargetKind::ProjectUnpacked => false,
+    };
+    if protected_ext {
+        return Err(cross_format_overwrite_err(
+            display_path,
+            format!("cannot overwrite native archive path '{}' with '{label}' output", resolved.display()),
+            kind,
+            active_project_path,
+        ));
+    }
+    if let Some(existing_kind) = inspect_existing_native_archive_kind(resolved)? {
+        let forbidden = match kind {
+            WriteTargetKind::TemplateArchive => existing_kind == ArchiveKind::Project,
+            WriteTargetKind::Export(_) => true,
+            WriteTargetKind::ProjectArchive | WriteTargetKind::ProjectUnpacked => false,
+        };
+        if forbidden {
+            return Err(cross_format_overwrite_err(
+                display_path,
+                format!("refused to overwrite existing CurveBook archive '{}' with '{label}' output", resolved.display()),
+                kind,
+                active_project_path,
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn inspect_existing_native_archive_kind(path: &Path) -> Result<Option<ArchiveKind>, EngineError> {
+    match ensure_existing_archive_not_newer(path) {
+        Ok(()) => {}
+        Err(err @ FormatError::UnsupportedSchemaVersion { .. }) => return Err(EngineError::from(err)),
+        Err(_) => return Ok(None),
+    }
+    let Ok(Some(bytes)) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES) else {
+        return Ok(None);
+    };
+    let Ok(archive) = ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits()) else {
+        return Ok(None);
+    };
+    let Some(manifest_bytes) = archive.get("manifest.json") else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_slice::<ArchiveManifest>(manifest_bytes).ok().map(|manifest| manifest.kind))
 }
 
 fn has_unpacked_dir_suffix(path: &Path) -> bool {

@@ -9,7 +9,10 @@ use super::super::form_ctx::FormCtx;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
-use super::{AppModalFrameReport, AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction};
+use super::{
+    AppModalFrameReport, AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction, WriteConflictAction, WriteConflictKind,
+    WriteConflictPrompt,
+};
 
 // ============================================================================
 // 1. Unsaved Changes Modal
@@ -143,6 +146,149 @@ pub(super) fn render_unsaved_modal(
 
     if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
         intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Save });
+    }
+
+    report_from_capture(capture)
+}
+
+// ============================================================================
+// 2. Write Conflict Modal (R30.1 / CB-179 / CB-181)
+// ============================================================================
+
+pub(super) fn render_write_conflict_modal(
+    ctx: &Context,
+    app: &UiApp,
+    prompt: &WriteConflictPrompt,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> AppModalFrameReport {
+    let locale = normalize_locale(&app.locale);
+    let title = match prompt.kind {
+        WriteConflictKind::ExternalModification => {
+            crate::i18n::tr_or_fallback(locale, "dialog.write_conflict.external_title", "File Modified Externally")
+        }
+        WriteConflictKind::ReadOnlyTarget => crate::i18n::tr_or_fallback(locale, "dialog.write_conflict.readonly_title", "File Is Read-Only"),
+    };
+    let (inner_w, max_h, body_w) = modal_bounds(ctx, 500.0);
+
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::Cancel });
+    }
+
+    let allow_overwrite = prompt.kind == WriteConflictKind::ExternalModification;
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let capture = show_scrolled_modal(
+        ctx,
+        meta,
+        ScrolledModalCfg {
+            tokens,
+            modal_id: egui::Id::unique("egui_shell_write_conflict_modal"),
+            scroll_id: "app_modal.write_conflict.scroll",
+            widget_id: "dialog.write_conflict",
+            title,
+            inner_w,
+            max_h,
+            body_w,
+            body_max_h: (max_h - 104.0).max(80.0),
+            footer_separator: true,
+        },
+        intents,
+        |_, _, _| {},
+        |ui, _, _| {
+            let summary = match prompt.kind {
+                WriteConflictKind::ExternalModification => crate::i18n::tr_or_fallback(
+                    locale,
+                    "dialog.write_conflict.external_prompt",
+                    "This project file changed on disk since you opened or last saved it. Choose Save As to keep both versions, or Overwrite to replace the file on disk.",
+                ),
+                WriteConflictKind::ReadOnlyTarget => crate::i18n::tr_or_fallback(
+                    locale,
+                    "dialog.write_conflict.readonly_prompt",
+                    "This target file is marked read-only and cannot be overwritten directly. Choose Save As to save a new copy.",
+                ),
+            };
+            ui.add(egui::Label::new(summary).wrap());
+            if !prompt.path.trim().is_empty() {
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(egui::RichText::new(&prompt.path).monospace().small()).wrap());
+            }
+        },
+        |ui, meta, intents| {
+            let overwrite_lbl = crate::i18n::tr_or_fallback(locale, "dialog.write_conflict.overwrite", "Overwrite");
+            let cancel_lbl = tr(locale, "btn.cancel");
+            let save_as_lbl = tr(locale, "menu.file.save_as");
+            let leading: &[&str] = if allow_overwrite { &[overwrite_lbl] } else { &[] };
+            render_trailing_modal_footer(
+                ui,
+                meta,
+                body_w,
+                leading,
+                &[cancel_lbl, save_as_lbl],
+                tokens,
+                intents,
+                |ui, meta, intents| {
+                    if allow_overwrite
+                        && app_button(
+                            ui,
+                            meta,
+                            AppBtn {
+                                widget_id: "dialog.button.overwrite",
+                                label: overwrite_lbl,
+                                command_id: None,
+                                selected: false,
+                                enabled: true,
+                                disabled_reason: None,
+                            },
+                            tokens,
+                        )
+                        .clicked()
+                    {
+                        intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::Overwrite });
+                    }
+                },
+                |ui, meta, intents| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "dialog.button.cancel",
+                            label: cancel_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::Cancel });
+                    }
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "dialog.button.save_as",
+                            label: save_as_lbl,
+                            command_id: Some("file.save_as"),
+                            selected: true,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::SaveAs });
+                    }
+                },
+            );
+        },
+    );
+
+    if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+        intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::SaveAs });
     }
 
     report_from_capture(capture)
