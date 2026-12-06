@@ -2919,3 +2919,290 @@ fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -
     );
     Ok(())
 }
+
+#[test]
+fn cb_188_analytic_off_scale_xy_clipping_preserves_slopes_and_warns() -> TestResult {
+    use curvebook_chart::preflight_check_scene;
+
+    let line_color = Rgba8::rgb(18, 92, 168);
+    let marker_color = Rgba8::rgb(204, 68, 34);
+
+    let build_scene = |ys: [f64; 4], kind: LineConnectionKind| -> Result<ChartScene, Box<dyn std::error::Error>> {
+        let mut doc = ProjectDocument::new("CB-188 Clip").unwrap();
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+        xy.data_sets[0].title = String::from("Signal");
+        for (r, (xv, yv)) in [(1.0, ys[0]), (2.0, ys[1]), (3.0, ys[2]), (4.0, ys[3])].into_iter().enumerate() {
+            xy.x_cells[r][0] = Cell::number(xv);
+            xy.data_sets[0].cells[r][0] = Cell::number(yv);
+        }
+        let ds = DataSheet::new("d-clip", "Clip Data", TableArchetype::Xy(xy)).unwrap();
+        let mut gs = GraphSheet::new_uninitialized_for_data("g-clip", &ds).unwrap();
+        gs.spec.x_axis.segments[0].min = Some(0.0);
+        gs.spec.x_axis.segments[0].max = Some(5.0);
+        gs.spec.y_axis.segments[0].min = Some(0.0);
+        gs.spec.y_axis.segments[0].max = Some(10.0);
+        gs.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+            marker: Some(MarkerStyle { fill_color: marker_color, stroke_color: marker_color, ..MarkerStyle::default() }),
+            line: Some(ConnectingLineStyle { kind, dash_style: LineDashStyle::Solid, stroke_width_pt: 1.8, color: line_color }),
+            area_fill: None,
+            replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+        };
+        doc.add_data_sheet(ds).unwrap();
+        doc.add_graph_sheet(gs.clone()).unwrap();
+        Ok(compile_graph(&gs, &doc)?)
+    };
+
+    // 1. Canonical CB-188 case: Y = [1, 15, 5, 8] on manual Y=[0, 10], X=[0, 5].
+    let scene = build_scene([1.0, 15.0, 5.0, 8.0], LineConnectionKind::PointToPoint)?;
+    assert!(all_points_finite(&scene));
+    assert_eq!(scene.plotted_points.len(), 3, "off-scale point Y=15 must be suppressed from plotted_points");
+    assert!(!scene.plotted_points.iter().any(|p| p.source_cell.row == 1), "row 1 marker must be suppressed");
+
+    assert!(
+        scene.warnings.iter().any(|w| w.code == "axis_segment_out_of_range" && w.message.contains("1 off-scale point")),
+        "expected structured hidden-point warning with count=1: {:?}",
+        scene.warnings
+    );
+    let preflight = preflight_check_scene(&scene);
+    assert!(
+        preflight.iter().any(|i| i.code == "axis_segment_out_of_range" && i.message.contains("1 off-scale point")),
+        "expected preflight issue reporting 1 hidden point: {preflight:?}"
+    );
+
+    // Collect every line segment of our series stroke.
+    let segs: Vec<(PointPt, PointPt)> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) } if st.color == line_color => Some(path),
+            _ => None,
+        })
+        .flat_map(|path| {
+            let mut out = Vec::new();
+            let mut cur: Option<PointPt> = None;
+            for cmd in &path.commands {
+                match *cmd {
+                    PathCmd::MoveTo(pt) => cur = Some(pt),
+                    PathCmd::LineTo(pt) => {
+                        if let Some(prev) = cur {
+                            out.push((prev, pt));
+                        }
+                        cur = Some(pt);
+                    }
+                    _ => {}
+                }
+            }
+            out
+        })
+        .collect();
+    assert_eq!(segs.len(), 3, "expected 3 analytic clipped segments (1->top, top->3, 3->4), got: {segs:?}");
+
+    let r = scene.plot_rect_pt;
+    let map_x = |x: f64| r.x + (x / 5.0) * r.width;
+    let map_y = |y: f64| r.bottom() - (y / 10.0) * r.height;
+
+    // Exact analytic intersections at y = 10:
+    // Segment 1->2: (1, 1) -> (2, 15) hits y=10 at x = 1 + 9/14 = 1.642857...
+    // Segment 2->3: (2, 15) -> (3, 5) hits y=10 at x = 2.5
+    let expected_exit_x = map_x(1.0 + 9.0 / 14.0);
+    let expected_reentry_x = map_x(2.5);
+    assert!((segs[0].0.x - map_x(1.0)).abs() < 1e-3 && (segs[0].0.y - map_y(1.0)).abs() < 1e-3, "seg0 start: {:?}", segs[0]);
+    assert!(
+        (segs[0].1.x - expected_exit_x).abs() < 1e-3 && (segs[0].1.y - r.y).abs() < 1e-3,
+        "seg0 must hit top border analytically (not clamped x=2): {:?}",
+        segs[0]
+    );
+    assert!((segs[1].0.x - expected_reentry_x).abs() < 1e-3 && (segs[1].0.y - r.y).abs() < 1e-3, "seg1 must re-enter at x=2.5: {:?}", segs[1]);
+    assert!((segs[1].1.x - map_x(3.0)).abs() < 1e-3 && (segs[1].1.y - map_y(5.0)).abs() < 1e-3, "seg1 end: {:?}", segs[1]);
+    assert!((segs[2].0.x - map_x(3.0)).abs() < 1e-3 && (segs[2].1.x - map_x(4.0)).abs() < 1e-3, "seg2: {:?}", segs[2]);
+
+    // Every clipped coordinate must lie strictly within plot_rect_pt.
+    for &(a, b) in &segs {
+        for p in [a, b] {
+            assert!(
+                p.x >= r.x - 1e-4 && p.x <= r.right() + 1e-4 && p.y >= r.y - 1e-4 && p.y <= r.bottom() + 1e-4,
+                "clipped point {p:?} escaped plot_rect {r:?}"
+            );
+        }
+    }
+
+    // 2. Staircase and MonotonicCubicSpline also clip cleanly within plot_rect_pt.
+    for kind in [LineConnectionKind::Staircase, LineConnectionKind::MonotonicCubicSpline] {
+        let sc_kind = build_scene([1.0, 15.0, 5.0, 8.0], kind)?;
+        assert!(all_points_finite(&sc_kind));
+        let has_top_border_hit = sc_kind.primitives.iter().any(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) } if st.color == line_color => {
+                path.commands.iter().any(|c| match *c {
+                    PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => (pt.y - sc_kind.plot_rect_pt.y).abs() < 0.5,
+                    _ => false,
+                })
+            }
+            _ => false,
+        });
+        assert!(has_top_border_hit, "{kind:?} should clip cleanly to the top plot border");
+    }
+
+    // 3. Extreme outliers (1e30, 1e300, and opposing -1e308/+1e308) produce strictly bounded finite coordinates
+    //    and preserve both entry and exit segments without catastrophic cancellation.
+    for ys in [[1.0, 1e30, 5.0, 8.0], [1.0, 1e300, 5.0, 8.0], [1.0, -1e308, 1e308, 8.0]] {
+        let sc_ext = build_scene(ys, LineConnectionKind::PointToPoint)?;
+        assert!(all_points_finite(&sc_ext));
+        let ext_r = sc_ext.plot_rect_pt;
+        let mut seg_count = 0usize;
+        for prim in &sc_ext.primitives {
+            if let ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) } = prim
+                && st.color == line_color
+            {
+                for cmd in &path.commands {
+                    if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) = *cmd {
+                        assert!(
+                            pt.x.is_finite()
+                                && pt.y.is_finite()
+                                && pt.x >= ext_r.x - 1e-4
+                                && pt.x <= ext_r.right() + 1e-4
+                                && pt.y >= ext_r.y - 1e-4
+                                && pt.y <= ext_r.bottom() + 1e-4,
+                            "extreme outlier {ys:?} produced out-of-bounds coord {pt:?} vs {ext_r:?}"
+                        );
+                    }
+                    if matches!(cmd, PathCmd::LineTo(_)) {
+                        seg_count += 1;
+                    }
+                }
+            }
+        }
+        assert!(seg_count >= 3, "extreme outlier {ys:?} must preserve clipped connecting segments, got {seg_count}");
+        assert!(sc_ext.warnings.iter().any(|w| w.code == "axis_segment_out_of_range"), "expected hidden-point warning for {ys:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn cb_188_broken_axis_and_log_axis_analytic_clipping_and_warnings() -> TestResult {
+    use curvebook_chart::{Path2D, preflight_check_scene};
+
+    let line_color = Rgba8::rgb(24, 110, 80);
+
+    // 1. Broken Y axis [0, 12] + [990, 1110] with Y=500 in the break gap:
+    //    marker suppressed, axis_break_gap_skipped warning + preflight, clipped lines in both segments, zero ink in gap.
+    let mut xy_brk = XyTable::new(SubcolumnMode::Single, 1, 5)?;
+    for (r, (xv, yv)) in [(1.0, 2.0), (2.0, 5.0), (3.0, 500.0), (4.0, 8.0), (5.0, 1050.0)].into_iter().enumerate() {
+        xy_brk.x_cells[r][0] = Cell::number(xv);
+        xy_brk.data_sets[0].cells[r][0] = Cell::number(yv);
+    }
+    let ds_brk = DataSheet::new("d-cb188-brk", "Broken Clip", TableArchetype::Xy(xy_brk))?;
+    let mut gs_brk = GraphSheet::new_uninitialized_for_data("g-cb188-brk", &ds_brk)?;
+    gs_brk.spec.y_axis.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(12.0), ..AxisSegment::default() },
+        AxisSegment { min: Some(990.0), max: Some(1110.0), ..AxisSegment::default() },
+    ];
+    gs_brk.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+        marker: Some(MarkerStyle::default()),
+        line: Some(ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            dash_style: LineDashStyle::Solid,
+            stroke_width_pt: 1.6,
+            color: line_color,
+        }),
+        area_fill: None,
+        replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+    };
+    let mut doc_brk = ProjectDocument::default();
+    doc_brk.add_data_sheet(ds_brk)?;
+    doc_brk.add_graph_sheet(gs_brk.clone())?;
+    let sc_brk = compile_graph(&gs_brk, &doc_brk)?;
+    assert!(all_points_finite(&sc_brk));
+    assert_eq!(sc_brk.plotted_points.len(), 4, "gap point Y=500 marker must be suppressed");
+    assert!(sc_brk.warnings.iter().any(|w| w.code == "axis_break_gap_skipped" && w.message.contains("1 point")));
+    assert!(preflight_check_scene(&sc_brk).iter().any(|i| i.code == "axis_break_gap_skipped"));
+
+    let brk_paths: Vec<&Path2D> = sc_brk
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) } if st.color == line_color => Some(path),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(brk_paths.len(), 2, "expected clipped line paths in both Y segments (none bridging the break gap): {brk_paths:?}");
+    let gap_mid_y = sc_brk.plot_rect_pt.y + 0.5 * sc_brk.plot_rect_pt.height;
+    for path in &brk_paths {
+        let ys: Vec<f64> = path
+            .commands
+            .iter()
+            .filter_map(|c| match *c {
+                PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt.y),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !(ys.iter().any(|&y| y < gap_mid_y - 2.0) && ys.iter().any(|&y| y > gap_mid_y + 2.0)),
+            "single broken-axis line path must never cross the Y break gap: {ys:?}"
+        );
+    }
+
+    // 2. Log10 Y axis [1, 100] with off-scale positive Y=1000 (clipped analytically in log10 space)
+    //    and non-positive Y=-5 (breaks line, emits non_positive_on_log_axis, zero NaN/Inf).
+    let mut xy_log = XyTable::new(SubcolumnMode::Single, 1, 5)?;
+    for (r, (xv, yv)) in [(1.0, 10.0), (2.0, 1000.0), (3.0, 10.0), (4.0, -5.0), (5.0, 10.0)].into_iter().enumerate() {
+        xy_log.x_cells[r][0] = Cell::number(xv);
+        xy_log.data_sets[0].cells[r][0] = Cell::number(yv);
+    }
+    let ds_log = DataSheet::new("d-cb188-log", "Log Clip", TableArchetype::Xy(xy_log))?;
+    let mut gs_log = GraphSheet::new_uninitialized_for_data("g-cb188-log", &ds_log)?;
+    gs_log.spec.x_axis.segments[0].min = Some(0.0);
+    gs_log.spec.x_axis.segments[0].max = Some(6.0);
+    gs_log.spec.y_axis.segments = vec![AxisSegment { min: Some(1.0), max: Some(100.0), scale: AxisScale::Log10, ..AxisSegment::default() }];
+    gs_log.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+        marker: Some(MarkerStyle::default()),
+        line: Some(ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            dash_style: LineDashStyle::Solid,
+            stroke_width_pt: 1.6,
+            color: line_color,
+        }),
+        area_fill: None,
+        replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+    };
+    let mut doc_log = ProjectDocument::default();
+    doc_log.add_data_sheet(ds_log)?;
+    doc_log.add_graph_sheet(gs_log.clone())?;
+    let sc_log = compile_graph(&gs_log, &doc_log)?;
+    assert!(all_points_finite(&sc_log));
+    assert_eq!(sc_log.plotted_points.len(), 3, "Y=1000 and Y=-5 markers must both be suppressed");
+    assert!(sc_log.warnings.iter().any(|w| w.code == "axis_segment_out_of_range"), "expected off-scale warning for Y=1000: {:?}", sc_log.warnings);
+    assert!(sc_log.warnings.iter().any(|w| w.code == "non_positive_on_log_axis"), "expected log domain warning for Y=-5: {:?}", sc_log.warnings);
+
+    let log_segs: Vec<(PointPt, PointPt)> = sc_log
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) } if st.color == line_color => Some(path),
+            _ => None,
+        })
+        .flat_map(|path| {
+            let mut out = Vec::new();
+            let mut cur: Option<PointPt> = None;
+            for cmd in &path.commands {
+                match *cmd {
+                    PathCmd::MoveTo(pt) => cur = Some(pt),
+                    PathCmd::LineTo(pt) => {
+                        if let Some(prev) = cur {
+                            out.push((prev, pt));
+                        }
+                        cur = Some(pt);
+                    }
+                    _ => {}
+                }
+            }
+            out
+        })
+        .collect();
+    assert_eq!(log_segs.len(), 2, "expected exactly 2 clipped segments (1->1.5 top, 2.5 top->3) and none touching x=4: {log_segs:?}");
+    let lr = sc_log.plot_rect_pt;
+    let map_lx = |x: f64| lr.x + (x / 6.0) * lr.width;
+    // In log10 space: log10(10)=1, log10(100)=2, log10(1000)=3 => hits y=100 at x=1.5 and x=2.5!
+    assert!((log_segs[0].1.x - map_lx(1.5)).abs() < 1e-3 && (log_segs[0].1.y - lr.y).abs() < 1e-3, "log10 clip exit: {:?}", log_segs[0]);
+    assert!((log_segs[1].0.x - map_lx(2.5)).abs() < 1e-3 && (log_segs[1].0.y - lr.y).abs() < 1e-3, "log10 clip entry: {:?}", log_segs[1]);
+    Ok(())
+}

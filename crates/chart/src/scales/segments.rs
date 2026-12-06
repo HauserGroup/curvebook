@@ -478,7 +478,28 @@ fn validate_pair_domains(x0: f64, y0: f64, x1: f64, y1: f64, x_axis: &ResolvedAx
     ok
 }
 
-fn clip_edge_to_segment_cell(p0: (f64, f64), p1: (f64, f64), x_seg: &ResolvedSegment, y_seg: &ResolvedSegment) -> Option<(PointPt, PointPt)> {
+pub(crate) fn clip_edge_to_segment_cell(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    x_seg: &ResolvedSegment,
+    y_seg: &ResolvedSegment,
+) -> Option<(PointPt, PointPt)> {
+    if !p0.0.is_finite() || !p0.1.is_finite() || !p1.0.is_finite() || !p1.1.is_finite() {
+        return None;
+    }
+    if x_seg.scale == AxisScale::Reciprocal {
+        let anchor = if x_seg.domain_min != 0.0 { x_seg.domain_min } else { x_seg.domain_max };
+        if p0.0 == 0.0 || p1.0 == 0.0 || (anchor != 0.0 && (p0.0.signum() != anchor.signum() || p1.0.signum() != anchor.signum())) {
+            return None;
+        }
+    }
+    if y_seg.scale == AxisScale::Reciprocal {
+        let anchor = if y_seg.domain_min != 0.0 { y_seg.domain_min } else { y_seg.domain_max };
+        if p0.1 == 0.0 || p1.1 == 0.0 || (anchor != 0.0 && (p0.1.signum() != anchor.signum() || p1.1.signum() != anchor.signum())) {
+            return None;
+        }
+    }
+
     let gx0 = scale_transform(x_seg.scale, p0.0)?;
     let gy0 = scale_transform(y_seg.scale, p0.1)?;
     let gx1 = scale_transform(x_seg.scale, p1.0)?;
@@ -489,48 +510,127 @@ fn clip_edge_to_segment_cell(p0: (f64, f64), p1: (f64, f64), x_seg: &ResolvedSeg
     let gy_min = scale_transform(y_seg.scale, y_seg.domain_min)?;
     let gy_max = scale_transform(y_seg.scale, y_seg.domain_max)?;
 
-    let (t0, t1) = liang_barsky_clip((gx0, gy0), (gx1, gy1), (gx_min.min(gx_max), gy_min.min(gy_max)), (gx_min.max(gx_max), gy_min.max(gy_max)))?;
+    let ((tx0, ty0), (tx1, ty1)) =
+        clip_segment_to_box((gx0, gy0), (gx1, gy1), (gx_min.min(gx_max), gy_min.min(gy_max)), (gx_min.max(gx_max), gy_min.max(gy_max)))?;
 
-    let dx = gx1 - gx0;
-    let dy = gy1 - gy0;
-    let cx0 = map_transformed_to_span(gx0 + t0 * dx, gx_min, gx_max, x_seg.span_start_pt, x_seg.span_end_pt)?;
-    let cy0 = map_transformed_to_span(gy0 + t0 * dy, gy_min, gy_max, y_seg.span_start_pt, y_seg.span_end_pt)?;
-    let cx1 = map_transformed_to_span(gx0 + t1 * dx, gx_min, gx_max, x_seg.span_start_pt, x_seg.span_end_pt)?;
-    let cy1 = map_transformed_to_span(gy0 + t1 * dy, gy_min, gy_max, y_seg.span_start_pt, y_seg.span_end_pt)?;
+    let cx0 = map_transformed_to_span(tx0, gx_min, gx_max, x_seg.span_start_pt, x_seg.span_end_pt)?;
+    let cy0 = map_transformed_to_span(ty0, gy_min, gy_max, y_seg.span_start_pt, y_seg.span_end_pt)?;
+    let cx1 = map_transformed_to_span(tx1, gx_min, gx_max, x_seg.span_start_pt, x_seg.span_end_pt)?;
+    let cy1 = map_transformed_to_span(ty1, gy_min, gy_max, y_seg.span_start_pt, y_seg.span_end_pt)?;
     Some((PointPt::new(cx0, cy0), PointPt::new(cx1, cy1)))
 }
 
-fn liang_barsky_clip(p0: (f64, f64), p1: (f64, f64), b_min: (f64, f64), b_max: (f64, f64)) -> Option<(f64, f64)> {
-    let dx = p1.0 - p0.0;
-    let dy = p1.1 - p0.1;
-    let mut t_enter = 0.0_f64;
-    let mut t_leave = 1.0_f64;
-    let edges = [(-dx, p0.0 - b_min.0), (dx, b_max.0 - p0.0), (-dy, p0.1 - b_min.1), (dy, b_max.1 - p0.1)];
-    for (p, q) in edges {
-        if p.abs() <= 1e-15 {
-            if q < -1e-12 {
-                return None;
-            }
+/// Analytically clip a scene-space segment `(p0, p1)` against `rect`.
+pub(crate) fn clip_point_segment_to_rect(p0: PointPt, p1: PointPt, rect: RectPt) -> Option<(PointPt, PointPt)> {
+    if !p0.x.is_finite() || !p0.y.is_finite() || !p1.x.is_finite() || !p1.y.is_finite() {
+        return None;
+    }
+    let ((x0, y0), (x1, y1)) = clip_segment_to_box((p0.x, p0.y), (p1.x, p1.y), (rect.x, rect.y), (rect.right(), rect.bottom()))?;
+    Some((PointPt::new(x0, y0), PointPt::new(x1, y1)))
+}
+
+/// Overflow-safe, cancellation-free analytic line clipping against `[b_min, b_max]` (Cohen–Sutherland
+/// with endpoint-relative interpolation so extreme outliers like `±1e300`/`±1e308` retain exact slopes).
+fn clip_segment_to_box(p0: (f64, f64), p1: (f64, f64), b_min: (f64, f64), b_max: (f64, f64)) -> Option<((f64, f64), (f64, f64))> {
+    const LEFT: u8 = 1;
+    const RIGHT: u8 = 2;
+    const BOTTOM: u8 = 4;
+    const TOP: u8 = 8;
+
+    let outcode = |x: f64, y: f64| -> u8 {
+        let mut c = 0_u8;
+        if x < b_min.0 {
+            c |= LEFT;
+        } else if x > b_max.0 {
+            c |= RIGHT;
+        }
+        if y < b_min.1 {
+            c |= BOTTOM;
+        } else if y > b_max.1 {
+            c |= TOP;
+        }
+        c
+    };
+
+    let (mut x0, mut y0) = p0;
+    let (mut x1, mut y1) = p1;
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+        return None;
+    }
+    let mut c0 = outcode(x0, y0);
+    let mut c1 = outcode(x1, y1);
+
+    for _ in 0..8 {
+        if (c0 | c1) == 0 {
+            return Some(((x0, y0), (x1, y1)));
+        }
+        if (c0 & c1) != 0 {
+            return None;
+        }
+        let out = if c0 != 0 { c0 } else { c1 };
+        let (nx, ny) = if (out & TOP) != 0 {
+            (interp_coord_safe(y0, y1, b_max.1, x0, x1)?, b_max.1)
+        } else if (out & BOTTOM) != 0 {
+            (interp_coord_safe(y0, y1, b_min.1, x0, x1)?, b_min.1)
+        } else if (out & RIGHT) != 0 {
+            (b_max.0, interp_coord_safe(x0, x1, b_max.0, y0, y1)?)
         } else {
-            let r = q / p;
-            if p < 0.0 {
-                if r > t_leave {
-                    return None;
-                }
-                t_enter = t_enter.max(r);
-            } else {
-                if r < t_enter {
-                    return None;
-                }
-                t_leave = t_leave.min(r);
-            }
+            (b_min.0, interp_coord_safe(x0, x1, b_min.0, y0, y1)?)
+        };
+        if !nx.is_finite() || !ny.is_finite() {
+            return None;
+        }
+        if out == c0 {
+            x0 = nx;
+            y0 = ny;
+            c0 = outcode(x0, y0);
+        } else {
+            x1 = nx;
+            y1 = ny;
+            c1 = outcode(x1, y1);
         }
     }
-    if t_enter <= t_leave { Some((t_enter, t_leave)) } else { None }
+
+    if (c0 | c1) == 0 { Some(((x0, y0), (x1, y1))) } else { None }
+}
+
+fn interp_coord_safe(a0: f64, a1: f64, a_edge: f64, b0: f64, b1: f64) -> Option<f64> {
+    let da = a1 - a0;
+    let db = b1 - b0;
+    if da.is_finite() && db.is_finite() {
+        if da.abs() <= 1e-300 {
+            return None;
+        }
+        let d0 = (a_edge - a0).abs();
+        let d1 = (a1 - a_edge).abs();
+        let res = if d0 <= d1 {
+            let t = (a_edge - a0) / da;
+            b0 + t * db
+        } else {
+            let s = (a1 - a_edge) / da;
+            b1 - s * db
+        };
+        return res.is_finite().then_some(res);
+    }
+    let half_da = 0.5 * a1 - 0.5 * a0;
+    if !half_da.is_finite() || half_da.abs() <= 1e-300 {
+        return None;
+    }
+    let d0 = (0.5 * a_edge - 0.5 * a0).abs();
+    let d1 = (0.5 * a1 - 0.5 * a_edge).abs();
+    let half_db = 0.5 * b1 - 0.5 * b0;
+    let res = if d0 <= d1 {
+        let t = (0.5 * a_edge - 0.5 * a0) / half_da;
+        if db.is_finite() { b0 + t * db } else { 2.0 * (0.5 * b0 + t * half_db) }
+    } else {
+        let s = (0.5 * a1 - 0.5 * a_edge) / half_da;
+        if db.is_finite() { b1 - s * db } else { 2.0 * (0.5 * b1 - s * half_db) }
+    };
+    res.is_finite().then_some(res)
 }
 
 fn map_transformed_to_span(t_val: f64, t_min: f64, t_max: f64, span_start: f64, span_end: f64) -> Option<f64> {
-    let u = transformed_fraction(t_val, t_min, t_max)?;
+    let u = transformed_fraction(t_val, t_min, t_max)?.clamp_or_lo(0.0, 1.0);
     let out = span_start + u * (span_end - span_start);
     out.is_finite().then_some(out)
 }
