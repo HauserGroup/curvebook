@@ -973,6 +973,12 @@ fn headless_and_live_attach_share_result_sheet_and_overview_schema() -> TestResu
                                 .map(|sr| json!({ "legend_label": sr.legend_label, "source_sheet_id": sr.source_sheet_id, "data_set_index": sr.data_set_index }))
                                 .collect();
                             obj.insert(String::from("series_summary"), Value::Array(series_brief));
+                        } else if let Some(ls) = doc.layout_sheet(s) {
+                            obj.insert(String::from("width"), json!(ls.spec.width));
+                            obj.insert(String::from("height"), json!(ls.spec.height));
+                            obj.insert(String::from("unit"), json!(ls.spec.unit));
+                            obj.insert(String::from("orientation"), json!(ls.spec.orientation));
+                            obj.insert(String::from("items_count"), json!(ls.spec.items.len()));
                         }
                     } else {
                         if let Some(Value::Array(data_arr)) = obj.get_mut("data_sheets") {
@@ -999,7 +1005,22 @@ fn headless_and_live_attach_share_result_sheet_and_overview_schema() -> TestResu
                                     m.insert(String::from("series_count"), json!(gs.spec.series.len()));
                                     m.insert(String::from("annotations_count"), json!(gs.spec.annotations.len()));
                                     m.insert(String::from("comparisons_count"), json!(gs.spec.comparisons.len()));
+                                    m.insert(String::from("canvas_size_pt"), json!(gs.spec.canvas_size_pt));
+                                    m.insert(String::from("frame_preset"), json!(gs.spec.frame_preset));
                                     m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&gs.id)));
+                                }
+                            }
+                        }
+                        if let Some(Value::Array(layout_arr)) = obj.get_mut("layout_sheets") {
+                            for (entry, ls) in layout_arr.iter_mut().zip(doc.layout_sheets.iter()) {
+                                if let Some(m) = entry.as_object_mut() {
+                                    m.insert(String::from("width"), json!(ls.spec.width));
+                                    m.insert(String::from("height"), json!(ls.spec.height));
+                                    m.insert(String::from("unit"), json!(ls.spec.unit));
+                                    m.insert(String::from("orientation"), json!(ls.spec.orientation));
+                                    m.insert(String::from("page_size_pt"), json!(ls.spec.page_size_pt()));
+                                    m.insert(String::from("items_count"), json!(ls.spec.items.len()));
+                                    m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&ls.id)));
                                 }
                             }
                         }
@@ -1046,5 +1067,310 @@ fn headless_and_live_attach_share_result_sheet_and_overview_schema() -> TestResu
         let l_val: Value = serde_json::from_str(l_resp["result"]["contents"][0]["text"].as_str().ok_or("live text")?).map_err(|e| e.to_string())?;
         assert_schema_parity(uri, &h_val, &l_val, &[])?;
     }
+    Ok(())
+}
+
+/// Runs one canonical end-to-end MCP workflow script (mutations via `command_run` and
+/// `command_batch`, inspection via `doc_inspect` and `resources/read`, inline exports,
+/// `save_file`/`open_file`, and error/rollback paths) across both the headless transport and a
+/// live-attach control transport backed by a real `Session`, asserting recursive response-schema
+/// parity at every step (`CB-091`).
+#[test]
+fn canonical_script_headless_vs_live_attach_schema_parity() -> TestResult {
+    use curvebook_engine::services::{
+        ExportArtifactFormat, ExportArtifactRequest, ExportTarget, export_document_artifact, inspect_document_control_json,
+    };
+
+    let tmp = TempDir::new("cb091-parity")?;
+    let headless_save = tmp.child("headless.curvebook");
+    let live_save = tmp.child("live.curvebook");
+
+    let mut headless = McpServerState::new();
+    let live_session = Arc::new(Mutex::named("test.cb091.live_session", Session::new()));
+    let live_cb = Arc::clone(&live_session);
+
+    let mut live = McpServerState::with_control_port(49401)?.with_control_handler(move |method, params| {
+        let mut guard = live_cb.lock_or_recover().map_err(|e| format!("lock: {e}"))?;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        match method {
+            "ping" => Ok(json!({ "pong": true })),
+            "state.snapshot" => Ok(json!({
+                "title": guard.document().title,
+                "active_sheet_id": guard.document().active_sheet_id.as_ref().map(SheetId::as_str),
+            })),
+            "engine.execute" => {
+                let cmd_id = params.get("command_id").and_then(Value::as_str).unwrap_or("");
+                let cmd_params = params.get("params").cloned().unwrap_or_else(|| json!({}));
+                let out = guard
+                    .execute_with_caller(cmd_id, cmd_params, Caller::Control, &cancel)
+                    .map_err(|e| e.to_string())?;
+                let mut val = serde_json::to_value(out).map_err(|e| e.to_string())?;
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(String::from("dirty"), json!(guard.is_dirty()));
+                }
+                Ok(val)
+            }
+            "command.batch" => {
+                let atomic = params.get("atomic").and_then(Value::as_bool).unwrap_or(false);
+                let commands = params.get("commands").and_then(Value::as_array).cloned().unwrap_or_default();
+                let baseline = atomic.then(|| guard.clone());
+                let mut results = Vec::new();
+                for (idx, step) in commands.iter().enumerate() {
+                    let cmd_id = step.get("command_id").and_then(Value::as_str).unwrap_or("");
+                    let step_params = step.get("params").cloned().unwrap_or_else(|| json!({}));
+                    match guard.execute_with_caller(cmd_id, step_params, Caller::Control, &cancel) {
+                        Ok(out) => {
+                            let mut val = serde_json::to_value(out).map_err(|e| e.to_string())?;
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert(String::from("dirty"), json!(guard.is_dirty()));
+                            }
+                            results.push(json!({ "index": idx, "command": cmd_id, "result": val }));
+                        }
+                        Err(err) => {
+                            if let Some(prev) = baseline {
+                                *guard = prev;
+                            }
+                            return Err(format!("batch step {idx} ({cmd_id}) failed (rolled_back={atomic}): {err}"));
+                        }
+                    }
+                }
+                Ok(json!({ "atomic": atomic, "count": results.len(), "results": results }))
+            }
+            "doc.inspect" => {
+                let doc = guard.document();
+                let include_cells = params.get("include_cells").and_then(Value::as_bool).unwrap_or(false);
+                let sid = params.get("sheet_id").and_then(Value::as_str).map(SheetId::new);
+                let mut val = inspect_document_control_json(doc, guard.is_dirty(), guard.file_path(), sid.as_ref(), include_cells)
+                    .map_err(|e| e.to_string())?;
+                if let Some(obj) = val.as_object_mut() {
+                    if let Some(ref s) = sid {
+                        if let Some(gs) = doc.graph_sheet(s) {
+                            obj.insert(String::from("spec_kind"), json!(gs.spec.kind));
+                            if !gs.spec.primary_source_sheet_id.as_str().is_empty() {
+                                obj.insert(String::from("primary_source_sheet_id"), json!(gs.spec.primary_source_sheet_id));
+                            }
+                            obj.insert(String::from("series_count"), json!(gs.spec.series.len()));
+                            obj.insert(String::from("annotations_count"), json!(gs.spec.annotations.len()));
+                            obj.insert(String::from("comparisons_count"), json!(gs.spec.comparisons.len()));
+                            let series_brief: Vec<Value> = gs
+                                .spec
+                                .series
+                                .iter()
+                                .map(|sr| json!({ "legend_label": sr.legend_label, "source_sheet_id": sr.source_sheet_id, "data_set_index": sr.data_set_index }))
+                                .collect();
+                            obj.insert(String::from("series_summary"), Value::Array(series_brief));
+                        } else if let Some(ls) = doc.layout_sheet(s) {
+                            obj.insert(String::from("width"), json!(ls.spec.width));
+                            obj.insert(String::from("height"), json!(ls.spec.height));
+                            obj.insert(String::from("unit"), json!(ls.spec.unit));
+                            obj.insert(String::from("orientation"), json!(ls.spec.orientation));
+                            obj.insert(String::from("items_count"), json!(ls.spec.items.len()));
+                        }
+                    } else {
+                        if let Some(Value::Array(data_arr)) = obj.get_mut("data_sheets") {
+                            for (entry, ds) in data_arr.iter_mut().zip(doc.data_sheets.iter()) {
+                                if let Some(m) = entry.as_object_mut() {
+                                    m.insert(String::from("info_sheet_id"), json!(ds.info_sheet_id));
+                                    m.insert(String::from("linked_regions_count"), json!(ds.linked_regions.len()));
+                                    m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&ds.id)));
+                                }
+                            }
+                        }
+                        if let Some(Value::Array(res_arr)) = obj.get_mut("result_sheets") {
+                            for (entry, rs) in res_arr.iter_mut().zip(doc.result_sheets.iter()) {
+                                if let Some(m) = entry.as_object_mut() {
+                                    m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&rs.id)));
+                                }
+                            }
+                        }
+                        if let Some(Value::Array(graph_arr)) = obj.get_mut("graph_sheets") {
+                            for (entry, gs) in graph_arr.iter_mut().zip(doc.graph_sheets.iter()) {
+                                if let Some(m) = entry.as_object_mut() {
+                                    m.insert(String::from("spec_kind"), json!(gs.spec.kind));
+                                    m.insert(String::from("primary_source_sheet_id"), json!(gs.spec.primary_source_sheet_id));
+                                    m.insert(String::from("series_count"), json!(gs.spec.series.len()));
+                                    m.insert(String::from("annotations_count"), json!(gs.spec.annotations.len()));
+                                    m.insert(String::from("comparisons_count"), json!(gs.spec.comparisons.len()));
+                                    m.insert(String::from("canvas_size_pt"), json!(gs.spec.canvas_size_pt));
+                                    m.insert(String::from("frame_preset"), json!(gs.spec.frame_preset));
+                                    m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&gs.id)));
+                                }
+                            }
+                        }
+                        if let Some(Value::Array(layout_arr)) = obj.get_mut("layout_sheets") {
+                            for (entry, ls) in layout_arr.iter_mut().zip(doc.layout_sheets.iter()) {
+                                if let Some(m) = entry.as_object_mut() {
+                                    m.insert(String::from("width"), json!(ls.spec.width));
+                                    m.insert(String::from("height"), json!(ls.spec.height));
+                                    m.insert(String::from("unit"), json!(ls.spec.unit));
+                                    m.insert(String::from("orientation"), json!(ls.spec.orientation));
+                                    m.insert(String::from("page_size_pt"), json!(ls.spec.page_size_pt()));
+                                    m.insert(String::from("items_count"), json!(ls.spec.items.len()));
+                                    m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&ls.id)));
+                                }
+                            }
+                        }
+                        obj.insert(String::from("hooks"), json!([]));
+                    }
+                }
+                Ok(val)
+            }
+            "doc.export" => {
+                let doc = guard.document();
+                let sid = params.get("sheet_id").and_then(Value::as_str).map(SheetId::new);
+                let fmt = params.get("format").and_then(Value::as_str).unwrap_or("json");
+                let format = match fmt {
+                    "csv" => ExportArtifactFormat::Csv { options: Default::default(), tab_id: None, tab_index: None, tidy: false },
+                    "tsv" => ExportArtifactFormat::Csv {
+                        options: curvebook_format::CsvOptions { delimiter: '\t', ..Default::default() },
+                        tab_id: None,
+                        tab_index: None,
+                        tidy: false,
+                    },
+                    "svg" => ExportArtifactFormat::Svg { options: Default::default() },
+                    _ => ExportArtifactFormat::Json { pretty: false },
+                };
+                let art = export_document_artifact(
+                    doc,
+                    &ExportArtifactRequest { target: ExportTarget::AutoOrExplicit(sid), format },
+                    None,
+                    "cb091",
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(json!({ "data_base64": encode_base64(&art.bytes) }))
+            }
+            other => Err(format!("unexpected method {other}")),
+        }
+    });
+
+    // 1. command_run parity (create data sheets)
+    for (label, args) in [
+        (
+            "create_col",
+            json!({ "command_id": "sheet.createData", "params": { "sheet_id": "ds-col", "title": "Groups", "kind": "column", "rows": 4, "cols": 2 } }),
+        ),
+        (
+            "create_xy",
+            json!({ "command_id": "sheet.createData", "params": { "sheet_id": "ds-xy", "title": "Dose", "kind": "xy", "rows": 4, "cols": 1 } }),
+        ),
+    ] {
+        let h = call_ok_json(&mut headless, "command_run", args.clone())?;
+        let l = call_ok_json(&mut live, "command_run", args)?;
+        assert_schema_parity(label, &h, &l, &["live_attach"])?;
+    }
+
+    // 2. command_batch parity (populate cells, run stats + fit, create graph + layout)
+    let batch_args = json!({
+        "atomic": true,
+        "commands": [
+            {
+                "command_id": "table.setCells",
+                "params": {
+                    "sheet_id": "ds-col",
+                    "edits": [
+                        { "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 12.0 }, { "row": 2, "col": 0, "value": 11.0 },
+                        { "row": 0, "col": 1, "value": 20.0 }, { "row": 1, "col": 1, "value": 22.0 }, { "row": 2, "col": 1, "value": 21.0 }
+                    ]
+                }
+            },
+            {
+                "command_id": "table.setXCells",
+                "params": {
+                    "sheet_id": "ds-xy",
+                    "edits": [{ "row": 0, "value": 1.0 }, { "row": 1, "value": 2.0 }, { "row": 2, "value": 3.0 }, { "row": 3, "value": 4.0 }]
+                }
+            },
+            {
+                "command_id": "table.setCells",
+                "params": {
+                    "sheet_id": "ds-xy",
+                    "edits": [{ "row": 0, "col": 0, "value": 2.1 }, { "row": 1, "col": 0, "value": 4.0 }, { "row": 2, "col": 0, "value": 6.2 }, { "row": 3, "col": 0, "value": 8.1 }]
+                }
+            },
+            { "command_id": "stats.run", "params": { "sheet_id": "res-t", "source_sheet_id": "ds-col", "kind": "unpaired_t_test" } },
+            { "command_id": "fit.run", "params": { "sheet_id": "res-fit", "source_sheet_id": "ds-xy", "kind": "linear_regression" } },
+            { "command_id": "graph.create", "params": { "sheet_id": "g-col", "data_sheet_id": "ds-col", "kind": "column" } },
+            { "command_id": "layout.create", "params": { "sheet_id": "lay-1", "title": "Figure 1" } }
+        ]
+    });
+    let h_batch = call_ok_json(&mut headless, "command_batch", batch_args.clone())?;
+    let l_batch = call_ok_json(&mut live, "command_batch", batch_args)?;
+    assert_schema_parity("canonical_batch", &h_batch, &l_batch, &[])?;
+    assert_eq!(h_batch["count"], l_batch["count"]);
+
+    // 3. doc_inspect parity across overview, detail levels, and every sheet kind
+    for (label, args) in [
+        ("inspect_overview_compact", json!({ "detail": "compact" })),
+        ("inspect_overview_standard", json!({ "detail": "standard" })),
+        ("inspect_overview_full", json!({ "detail": "full" })),
+        ("inspect_data", json!({ "sheet_id": "ds-col", "include_cells": true })),
+        ("inspect_result_stats", json!({ "sheet_id": "res-t", "include_cells": true })),
+        ("inspect_result_fit", json!({ "sheet_id": "res-fit", "include_cells": true })),
+        ("inspect_graph", json!({ "sheet_id": "g-col" })),
+        ("inspect_layout", json!({ "sheet_id": "lay-1" })),
+    ] {
+        let h = call_ok_json(&mut headless, "doc_inspect", args.clone())?;
+        let l = call_ok_json(&mut live, "doc_inspect", args)?;
+        assert_schema_parity(label, &h, &l, &["mode", "control_port", "snapshot"])?;
+    }
+
+    // 4. resources/read parity
+    for uri in ["sheet://ds-col", "sheet://res-t", "sheet://res-fit", "sheet://g-col"] {
+        let h_resp = rpc_roundtrip(&mut headless, 20, "resources/read", json!({ "uri": uri }))?;
+        let l_resp = rpc_roundtrip(&mut live, 21, "resources/read", json!({ "uri": uri }))?;
+        let h_val: Value =
+            serde_json::from_str(h_resp["result"]["contents"][0]["text"].as_str().ok_or("headless resource text")?).map_err(|e| e.to_string())?;
+        let l_val: Value =
+            serde_json::from_str(l_resp["result"]["contents"][0]["text"].as_str().ok_or("live resource text")?).map_err(|e| e.to_string())?;
+        assert_schema_parity(uri, &h_val, &l_val, &[])?;
+    }
+
+    // 5. inline export parity (CSV, TSV, SVG)
+    for (label, args) in [
+        ("export_csv", json!({ "format": "csv", "sheet_id": "ds-col" })),
+        ("export_tsv", json!({ "format": "tsv", "sheet_id": "ds-col" })),
+        ("export_svg", json!({ "format": "svg", "sheet_id": "g-col" })),
+    ] {
+        let h_res = call_tool(&mut headless, "export", args.clone()).map_err(|e| format!("headless {label}: {e:?}"))?;
+        let l_res = call_tool(&mut live, "export", args).map_err(|e| format!("live {label}: {e:?}"))?;
+        assert_eq!(h_res.is_error, l_res.is_error, "{label}: is_error mismatch");
+        assert!(!h_res.is_error, "{label}: expected success");
+        assert_eq!(h_res.content.len(), l_res.content.len(), "{label}: content block count mismatch");
+    }
+
+    // 6. save_file parity
+    let h_save = call_ok_json(&mut headless, "save_file", json!({ "path": headless_save.display().to_string() }))?;
+    let l_save = call_ok_json(&mut live, "save_file", json!({ "path": live_save.display().to_string() }))?;
+    assert_schema_parity("save_file", &h_save, &l_save, &["mode", "control_port"])?;
+    assert!(headless_save.is_file() && live_save.is_file());
+
+    // 7. Error-path and atomic-rollback parity
+    let h_err_batch = call_err_json(
+        &mut headless,
+        "command_batch",
+        json!({
+            "atomic": true,
+            "commands": [
+                { "command_id": "sheet.rename", "params": { "sheet_id": "ds-col", "title": "RenamedBeforeFail" } },
+                { "command_id": "nonexistent.command", "params": {} }
+            ]
+        }),
+    )?;
+    let l_err_batch = call_err_json(
+        &mut live,
+        "command_batch",
+        json!({
+            "atomic": true,
+            "commands": [
+                { "command_id": "sheet.rename", "params": { "sheet_id": "ds-col", "title": "RenamedBeforeFail" } },
+                { "command_id": "nonexistent.command", "params": {} }
+            ]
+        }),
+    )?;
+    assert_eq!(
+        (&h_err_batch["atomic"], &h_err_batch["failed_index"], &h_err_batch["failed_command_id"], &h_err_batch["rolled_back"]),
+        (&l_err_batch["atomic"], &l_err_batch["failed_index"], &l_err_batch["failed_command_id"], &l_err_batch["rolled_back"])
+    );
+
     Ok(())
 }

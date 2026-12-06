@@ -15,3 +15,4 @@ mod protocol_props;
 mod pzfx_and_archive_export;
 mod security_and_workdir;
 mod user_equations_and_monte_carlo_mcp;
+mod wire_contract_sweeps;

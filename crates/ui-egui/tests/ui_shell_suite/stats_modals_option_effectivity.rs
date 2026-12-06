@@ -1,0 +1,305 @@
+//! Option-effectivity sweep for `stats_modals`:
+//! Opens `EditAnalysisParameters` across every statistical, regression, survival, contingency,
+//! multivariate, and curve-ops `AnalysisKind` rendered in `stats_modals` on matching data-table
+//! fixtures, walks every modal tab, toggles every enabled interactive checkbox/radio/segmented
+//! control, and asserts that each control mutates the staged `AnalysisSpec` draft (with a minimal
+//! explicit allowlist only for UI-only / display-only controls).
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeSet;
+
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, BlandAltmanSpec, Cell, CmhSpec, ColumnDesignHint, CompetingRisksSpec, ContingencySpec,
+    CurveCalculusSpec, DataSheet, DescriptiveSpec, FactorialAnovaSpec, FractionOfTotalSpec, FrequencyDistributionSpec, GlmFamily, GlmSpec,
+    GroupedTable, LeveneTestSpec, LinearRegressionSpec, ManovaSpec, MultipleRowTestsSpec, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec,
+    PValueStackSpec, PassingBablokSpec, ProjectDocument, ResultSheet, RocSpec, RowStatisticsSpec, SheetId, SimpleLogisticSpec, SplineLowessSpec,
+    SubcolumnMode, TableArchetype, TwoGroupSpec, VariableRole, XyTable,
+};
+use curvebook_engine::Session;
+use curvebook_ui_egui::UiApp;
+use curvebook_ui_egui::dialogs_canvas::default_analysis_kind_for_id;
+use serde_json::json;
+
+use crate::common::{ShellFixture, TestRes, sync_app_to_driver};
+use crate::helpers::{make_sync_driver, open_edit_params_driver};
+
+/// Minimal explicit allowlist of controls in `stats_modals` that are intentionally no-ops when
+/// clicked in the default baseline state (e.g. `"edit.dataset.all"` when all datasets are already
+/// selected and deselecting all datasets is disallowed, plus UI-only default-save buttons).
+const UI_ONLY_CONTROL_ALLOWLIST: &[&str] = &[
+    "edit.dataset.all",
+    "edit.save_as_default",
+    "edit.save_defaults",
+    "edit.reset_defaults",
+    "edit.descriptive.save_as_default",
+    "edit.p_value_format.help",
+];
+
+fn seed_all_archetypes_doc() -> Result<ProjectDocument, String> {
+    let mut doc = ShellFixture::new("Stats Modals Option Effectivity")
+        .with_column(
+            "col-main",
+            "Column 3-Group",
+            ColumnDesignHint::UnpairedReplicates,
+            &[
+                ("Control", &[10.1, 10.4, 9.8, 10.2, 10.0, 10.5]),
+                ("Treated A", &[14.2, 14.8, 13.9, 14.5, 14.1, 14.6]),
+                ("Treated B", &[17.0, 17.5, 16.9, 17.3, 17.1, 17.6]),
+            ],
+        )
+        .with_column(
+            "col-2g",
+            "Column 2-Group",
+            ColumnDesignHint::UnpairedReplicates,
+            &[("Control", &[10.1, 11.4, 9.8, 12.2, 10.5, 11.0]), ("Treated", &[14.5, 16.2, 13.8, 17.9, 15.1, 16.8])],
+        )
+        .with_column("col-pval", "P Values", ColumnDesignHint::UnpairedReplicates, &[("P", &[0.002, 0.015, 0.04, 0.12, 0.35])])
+        .with_xy(
+            "xy-dose",
+            "XY Dose Response",
+            "Dose",
+            &[1.0, 2.0, 4.0, 8.0, 16.0, 32.0],
+            &[("Response A", &[10.0, 22.0, 48.0, 74.0, 89.0, 96.0]), ("Response B", &[12.0, 25.0, 52.0, 78.0, 91.0, 97.0])],
+        )
+        .with_contingency("cont-2x2", "Contingency 2x2", &[], &[("Yes", &[18.0, 6.0]), ("No", &[7.0, 17.0])])
+        .with_multiple_variables(
+            "mv-clinical",
+            "Clinical MV",
+            &[
+                ("Y", VariableRole::Continuous),
+                ("Group", VariableRole::Categorical),
+                ("Cov", VariableRole::Continuous),
+                ("Time", VariableRole::Continuous),
+                ("Event", VariableRole::Continuous),
+                ("Stratum", VariableRole::Categorical),
+                ("OutcomeBin", VariableRole::Categorical),
+                ("Y2", VariableRole::Continuous),
+            ],
+            8,
+            |mv| {
+                for r in 0..8 {
+                    mv.variables[0].cells[r] = Cell::number(10.0 + (r as f64) * 2.3);
+                    mv.variables[1].cells[r] = Cell::text(if r < 4 { "A" } else { "B" });
+                    mv.variables[2].cells[r] = Cell::number(1.0 + (r as f64) * 0.5);
+                    mv.variables[3].cells[r] = Cell::number(2.0 + (r as f64) * 1.5);
+                    mv.variables[4].cells[r] = Cell::number(if r % 3 == 0 { 0.0 } else { 1.0 });
+                    mv.variables[5].cells[r] = Cell::text(if r % 2 == 0 { "S1" } else { "S2" });
+                    mv.variables[6].cells[r] = Cell::text(if r >= 3 { "Yes" } else { "No" });
+                    mv.variables[7].cells[r] = Cell::number(5.0 + (r as f64) * 1.7);
+                }
+            },
+        )
+        .into_doc();
+
+    // Add XY binary table (2 datasets) for SimpleLogisticRegression
+    let mut xy_bin = XyTable::new(SubcolumnMode::Single, 2, 8).map_err(|e| e.to_string())?;
+    xy_bin.x_title = String::from("Conc");
+    xy_bin.data_sets[0].title = String::from("Outcome A");
+    xy_bin.data_sets[1].title = String::from("Outcome B");
+    for r in 0..8 {
+        xy_bin.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy_bin.data_sets[0].cells[r][0] = Cell::number(if r >= 4 { 1.0 } else { 0.0 });
+        xy_bin.data_sets[1].cells[r][0] = Cell::number(if r >= 3 { 1.0 } else { 0.0 });
+    }
+    doc.add_data_sheet(DataSheet::new("xy-bin", "XY Binary", TableArchetype::Xy(xy_bin)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+
+    // Add Grouped table (2 rows x 2 cols x 3 replicates)
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).map_err(|e| e.to_string())?;
+    grp.row_titles = vec![String::from("Low"), String::from("High")];
+    grp.data_sets[0].title = String::from("Vehicle");
+    grp.data_sets[1].title = String::from("Drug");
+    for r in 0..2 {
+        for c in 0..2 {
+            for rep in 0..3 {
+                grp.data_sets[c].cells[r][rep] = Cell::number(10.0 + (r * 6 + c * 4 + rep) as f64);
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("grp-1", "Grouped", TableArchetype::Grouped(grp)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+
+    // Add Nested table (2 groups x 3 subcolumns x 3 replicates)
+    let mut nested = NestedTable::new(2, 3, 3).map_err(|e| e.to_string())?;
+    nested.groups[0].title = String::from("Ctrl");
+    nested.groups[1].title = String::from("Drug");
+    for c in 0..2 {
+        for sub in 0..3 {
+            for r in 0..3 {
+                nested.groups[c].cells[r][sub] = Cell::number(10.0 + (c * 5 + sub * 2 + r) as f64);
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("nested-1", "Nested", TableArchetype::Nested(nested)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+
+    Ok(doc)
+}
+
+#[test]
+fn stats_modals_controls_mutate_analysis_spec_sweep() -> TestRes {
+    let base_doc = seed_all_archetypes_doc()?;
+    let cat = |id: &str| default_analysis_kind_for_id(id).ok_or_else(|| format!("missing catalog kind `{id}`"));
+
+    let modal_cases: Vec<(&'static str, &'static str, AnalysisKind)> = vec![
+        ("two_group", "col-2g", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())),
+        ("one_way_anova", "col-main", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())),
+        ("factorial_anova", "grp-1", AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())),
+        (
+            "ancova",
+            "mv-clinical",
+            AnalysisKind::Ancova(curvebook_doc::AncovaSpec { response_column: 0, group_column: 1, covariate_columns: vec![2], ..Default::default() }),
+        ),
+        ("nested", "nested-1", AnalysisKind::NestedComparison(NestedAnalysisSpec::default())),
+        ("multiple_row_t", "grp-1", AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())),
+        ("contingency", "cont-2x2", AnalysisKind::Contingency(ContingencySpec::default())),
+        ("survival_km", "mv-clinical", cat("stats.survival_km")?),
+        ("survival_cox", "mv-clinical", cat("stats.survival_cox")?),
+        ("roc", "col-2g", AnalysisKind::RocCurve(RocSpec::default())),
+        (
+            "glm",
+            "mv-clinical",
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Linear,
+                response_column: 0,
+                predictor_columns: vec![1, 2],
+                ..Default::default()
+            }),
+        ),
+        ("mv_pca", "mv-clinical", cat("stats.pca")?),
+        ("mv_corr", "mv-clinical", cat("stats.corr_matrix")?),
+        ("mv_cluster", "mv-clinical", cat("stats.clustering")?),
+        ("mv_imputation", "mv-clinical", cat("stats.multiple_imputation")?),
+        ("descriptive", "col-main", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())),
+        ("outlier", "col-main", cat("stats.outliers")?),
+        ("bland_altman", "col-2g", AnalysisKind::BlandAltman(BlandAltmanSpec::default())),
+        ("linear_reg", "xy-dose", AnalysisKind::LinearRegression(LinearRegressionSpec::default())),
+        ("passing_bablok", "xy-dose", AnalysisKind::PassingBablok(PassingBablokSpec::default())),
+        ("simple_logistic", "xy-bin", AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default())),
+        ("spline_lowess", "xy-dose", AnalysisKind::FitSplineLowess(SplineLowessSpec::default())),
+        ("auc", "xy-dose", AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec::default())),
+        ("levene", "col-main", AnalysisKind::LeveneTest(LeveneTestSpec::default())),
+        ("frequency", "col-main", AnalysisKind::FrequencyDistribution(FrequencyDistributionSpec::default())),
+        ("row_stats", "grp-1", AnalysisKind::RowStatistics(RowStatisticsSpec::default())),
+        ("fraction_of_total", "grp-1", AnalysisKind::FractionOfTotal(FractionOfTotalSpec::default())),
+        ("curve_calculus", "xy-dose", AnalysisKind::CurveCalculus(CurveCalculusSpec::default())),
+        ("pvalue_stack", "col-pval", AnalysisKind::PValueStack(PValueStackSpec::default())),
+        ("manova", "mv-clinical", AnalysisKind::Manova(ManovaSpec { response_columns: vec![0, 7], group_column: Some(1) })),
+        (
+            "competing_risks",
+            "mv-clinical",
+            AnalysisKind::CompetingRisks(CompetingRisksSpec {
+                time_column: Some(3),
+                status_column: Some(4),
+                group_column: Some(1),
+                ..Default::default()
+            }),
+        ),
+        (
+            "cmh",
+            "mv-clinical",
+            AnalysisKind::CochranMantelHaenszel(CmhSpec {
+                stratum_column: Some(5),
+                exposure_column: Some(1),
+                outcome_column: Some(6),
+                ..Default::default()
+            }),
+        ),
+    ];
+
+    let mut total_toggled = 0usize;
+    let mut families_with_toggles = BTreeSet::new();
+    let mut dead_controls: Vec<String> = Vec::new();
+
+    for (family_label, source_id, kind) in modal_cases {
+        let mut doc = base_doc.clone();
+        let res_id = SheetId::new(format!("res-{family_label}"));
+        let mut spec = AnalysisSpec::new(res_id.clone(), source_id, kind).map_err(|e| format!("{family_label}: {e}"))?;
+        spec.id = res_id.clone();
+        let rs = ResultSheet::new(spec).map_err(|e| format!("{family_label}: {e}"))?;
+        doc.result_sheets.push(rs);
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.sync_views();
+
+        let mut driver = make_sync_driver(app, 1280.0, 900.0);
+        open_edit_params_driver(&mut driver, &res_id)?;
+
+        // Collect all tab widget IDs visible on the modal.
+        let tab_ids: Vec<String> = driver
+            .frame_meta()
+            .entries
+            .iter()
+            .filter(|e| e.enabled && (e.role == "tab" || e.widget_id.starts_with("edit.tab.")))
+            .map(|e| e.widget_id.clone())
+            .collect();
+        let tabs_to_visit: Vec<Option<String>> = if tab_ids.is_empty() { vec![None] } else { tab_ids.into_iter().map(Some).collect() };
+
+        let mut visited_wids = BTreeSet::new();
+        for tab_opt in tabs_to_visit {
+            if let Some(ref tab_wid) = tab_opt
+                && driver.frame_meta().find_by_widget_id(tab_wid).is_some_and(|e| e.enabled && e.clipped_rect.is_positive())
+            {
+                let _ = driver.click_widget_id(tab_wid);
+            }
+
+            // Snapshot visible enabled toggleable controls (checkboxes + unselected radios) on this tab.
+            let candidate_wids: Vec<String> = driver
+                .frame_meta()
+                .entries
+                .iter()
+                .filter(|e| {
+                    if !e.enabled || !e.clipped_rect.is_positive() || e.clipped_rect.height() < 6.0 {
+                        return false;
+                    }
+                    if !e.widget_id.starts_with("edit.") || e.widget_id.starts_with("edit.tab.") {
+                        return false;
+                    }
+                    if UI_ONLY_CONTROL_ALLOWLIST.contains(&e.widget_id.as_str()) {
+                        return false;
+                    }
+                    match e.role.as_str() {
+                        "checkbox" => true,
+                        "radio" => e.value != Some(json!(true)),
+                        _ => false,
+                    }
+                })
+                .map(|e| e.widget_id.clone())
+                .collect();
+
+            for wid in candidate_wids {
+                if !visited_wids.insert(wid.clone()) {
+                    continue;
+                }
+                let before_ep = driver.state().app.canvas_dialogs.edit_params.clone();
+                if driver.frame_meta().find_by_widget_id(&wid).is_none_or(|e| !e.enabled || !e.clipped_rect.is_positive()) {
+                    continue;
+                }
+                if driver.click_widget_id(&wid).is_err() {
+                    continue;
+                }
+                let after_ep = driver.state().app.canvas_dialogs.edit_params.clone();
+                if after_ep == before_ep {
+                    dead_controls.push(format!("{family_label}:{wid}"));
+                } else {
+                    total_toggled += 1;
+                    families_with_toggles.insert(family_label);
+                }
+                // Restore baseline modal state so subsequent controls on the tab are tested independently.
+                driver.state_mut().app.canvas_dialogs.edit_params = before_ep;
+                sync_app_to_driver(&mut driver);
+            }
+        }
+    }
+
+    assert!(
+        dead_controls.is_empty(),
+        "found {} dead stats_modals controls that did not mutate AnalysisSpec draft: {dead_controls:?}",
+        dead_controls.len()
+    );
+    assert!(total_toggled >= 40, "expected >=40 effective stats_modals controls toggled, got {total_toggled}");
+    assert!(
+        families_with_toggles.len() >= 15,
+        "expected >=15 analysis families with effective controls in stats_modals, got {}",
+        families_with_toggles.len()
+    );
+    Ok(())
+}
