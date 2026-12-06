@@ -2100,6 +2100,44 @@ fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result<Value, Str
     let Some(ds) = doc.data_sheet(&ds_id) else {
         return Err(format!("data sheet `{}` not found", ds_id.as_str()));
     };
+    if let Some((xr, xs)) = app.grid.active_x_cell_for_sheet(&ds.id) {
+        if crate::egui_shell::data_grid::is_x_column_readonly(ds) {
+            return Ok(json!({ "applied": false, "reason": "X/Time column is read-only" }));
+        }
+        let mut rows: Vec<usize> = if app.grid.selected_rows.is_empty() { vec![xr] } else { app.grid.selected_rows.clone() };
+        if !rows.contains(&xr) {
+            rows.push(xr);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        let is_contiguous = rows.len() > 1 && rows.windows(2).all(|w| w[1] == w[0] + 1);
+        if rows.len() == 1 {
+            let out = app
+                .execute_command("table.setXCells", json!({ "sheet_id": ds.id.as_str(), "row": xr, "subcol": xs, "value": Value::Null }))
+                .map_err(|e| e.message().to_owned())?;
+            return Ok(out.payload);
+        }
+        if is_contiguous {
+            let r0 = rows[0];
+            let null_values = vec![Value::Null; rows.len()];
+            let out = app
+                .execute_command("table.setXCells", json!({ "sheet_id": ds.id.as_str(), "start_row": r0, "subcol": xs, "values": null_values }))
+                .map_err(|e| e.message().to_owned())?;
+            return Ok(out.payload);
+        }
+        let last = app
+            .execute_atomic_group(|app| {
+                let mut last: Option<curvebook_engine::CommandOutcome> = None;
+                for row in &rows {
+                    let out = app
+                        .execute_command("table.setXCells", json!({ "sheet_id": ds.id.as_str(), "row": row, "subcol": xs, "value": Value::Null }))?;
+                    last = Some(out);
+                }
+                Ok::<_, curvebook_engine::EngineError>(last)
+            })
+            .map_err(|e| e.message().to_owned())?;
+        return Ok(last.map(|o| o.payload).unwrap_or_else(|| json!({ "applied": false, "reason": "no grid cells selected to clear" })));
+    }
     let Some(selection) = crate::egui_shell::data_grid::resolve_grid_selection(app, ds) else {
         return Ok(json!({ "applied": false, "reason": "no grid cells selected to clear" }));
     };

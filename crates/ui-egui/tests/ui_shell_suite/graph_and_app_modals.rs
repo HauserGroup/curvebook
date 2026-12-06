@@ -5002,3 +5002,75 @@ fn rename_sheet_modal_confirms_on_return_key() -> TestRes {
     );
     Ok(())
 }
+
+#[test]
+fn ui_table_clear_clears_selected_xy_x_and_survival_time_and_guards_generated_x() -> TestRes {
+    let mut app = UiApp::new();
+    app.execute_command("project.new", json!({ "title": "Clear X and Time Test" })).map_err(|e| e.to_string())?;
+    // 1. XY sheet with explicit X values
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "xy-x", "title": "XY Explicit", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command("table.setXCells", json!({ "sheet_id": "xy-x", "values": [10.0, 20.0, 30.0] })).map_err(|e| e.to_string())?;
+
+    let xy_id = SheetId::new("xy-x");
+    app.execute_command("sheet.select", json!({ "sheet_id": "xy-x" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    app.grid.select_x_cell_for_sheet(&xy_id, 1, 0);
+    let res = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.clear", &json!({}))?.ok_or("missing clear response")?;
+    assert_ne!(res.get("applied"), Some(&json!(false)), "Edit > Clear must clear selected XY X cell");
+    let ds_xy = app.document().data_sheet(&xy_id).ok_or("missing xy-x")?;
+    assert!(ds_xy.archetype.x_or_time_cell(1, 0).is_some_and(Cell::is_empty), "XY X row 1 must be cleared");
+    assert!(
+        ds_xy.archetype.x_or_time_cell(0, 0).is_some_and(|c| matches!(c.value, curvebook_doc::CellValue::Number(v) if (v - 10.0).abs() < 1e-9)),
+        "other X rows must stay intact"
+    );
+
+    // 2. XY sheet with generated X sequence (read-only guard)
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "xy-gen", "title": "XY Generated", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )
+    .map_err(|e| e.to_string())?;
+    let gen_id = SheetId::new("xy-gen");
+    let mut doc = app.document().clone();
+    if let Some(ds) = doc.data_sheet_mut(&gen_id)
+        && let curvebook_doc::TableArchetype::Xy(xy) = &mut ds.archetype
+    {
+        xy.x_mode = curvebook_doc::XColumnMode::GeneratedSequence {
+            start: 0.0,
+            step: 5.0,
+            progression: curvebook_doc::SequenceProgression::Arithmetic,
+        };
+    }
+    app = UiApp::from_session(Session::from_document(doc));
+    app.execute_command("sheet.select", json!({ "sheet_id": "xy-gen" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    app.grid.select_x_cell_for_sheet(&gen_id, 1, 0);
+    let gen_res = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.clear", &json!({}))?.ok_or("missing gen clear response")?;
+    assert_eq!(gen_res.get("applied"), Some(&json!(false)), "generated X column must be read-only for Edit > Clear");
+
+    // 3. Survival sheet with populated Time cell selected
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "surv-t", "title": "Survival", "kind": "survival", "cols": 1, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command("table.setXCells", json!({ "sheet_id": "surv-t", "values": [1.0, 7.0, 14.0] })).map_err(|e| e.to_string())?;
+    let surv_id = SheetId::new("surv-t");
+    app.execute_command("sheet.select", json!({ "sheet_id": "surv-t" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    app.grid.select_x_cell_for_sheet(&surv_id, 1, 0);
+    let surv_res =
+        curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.clear", &json!({}))?.ok_or("missing surv clear response")?;
+    assert_ne!(surv_res.get("applied"), Some(&json!(false)), "Edit > Clear must clear selected Survival Time cell");
+    let ds_surv = app.document().data_sheet(&surv_id).ok_or("missing surv-t")?;
+    assert!(ds_surv.archetype.x_or_time_cell(1, 0).is_some_and(Cell::is_empty), "Survival Time row 1 must be cleared");
+    assert!(
+        ds_surv.archetype.x_or_time_cell(0, 0).is_some_and(|c| matches!(c.value, curvebook_doc::CellValue::Number(v) if (v - 1.0).abs() < 1e-9)),
+        "other Time rows must stay intact"
+    );
+    Ok(())
+}
