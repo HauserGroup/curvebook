@@ -469,6 +469,9 @@ pub enum UiIntent {
     ResolveUnsavedChanges {
         action: app_modals::UnsavedCloseAction,
     },
+    ResolveWriteConflict {
+        action: app_modals::WriteConflictAction,
+    },
     OpenFindReplace {
         initial_query: Option<String>,
     },

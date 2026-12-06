@@ -94,9 +94,10 @@ pub fn list_tools() -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Destination file path (atomically overwrites any existing target; defaults to current project path for native formats, required for .pzfx and .prism)." },
+                    "path": { "type": "string", "description": "Destination file path (atomically writes target; refuses read-only or externally modified files unless `overwrite` is true; defaults to current project path for native formats, required for .pzfx and .prism)." },
                     "format": { "type": "string", "enum": ["curvebook", "curvebook.d", "cbtemplate", "pzfx", "prism"] },
-                    "experimental": { "type": "boolean", "description": "Optional legacy flag retained for backwards compatibility (no longer required for .prism export)." }
+                    "experimental": { "type": "boolean", "description": "Optional legacy flag retained for backwards compatibility (no longer required for .prism export)." },
+                    "overwrite": { "type": "boolean", "description": "Explicitly overwrite the target project file even if it was modified externally since it was opened or last saved." }
                 },
                 "additionalProperties": false
             }),

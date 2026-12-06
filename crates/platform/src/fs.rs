@@ -3,12 +3,13 @@
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::PlatformError;
+use crate::sha256::{Sha256, sha256_bytes};
 
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -26,6 +27,153 @@ pub const DEFAULT_STALE_TEMP_MAX_AGE: Duration = Duration::from_secs(300);
 pub const STALE_TEMP_HARD_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 const MAX_AUTO_SWEEP_DIR_ENTRIES: usize = 1024;
+
+const FINGERPRINT_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Platform file identity (device + inode on Unix).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileIdentity {
+    /// Filesystem device identifier.
+    pub dev: u64,
+    /// Inode number within `dev`.
+    pub ino: u64,
+}
+
+/// Immutable snapshot of a regular file's identity, size, modification timestamp, and SHA-256
+/// content digest used to detect external modifications before atomic overwrite (`R30.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileFingerprint {
+    /// File length in bytes.
+    pub len: u64,
+    /// Last modification timestamp when reported by the filesystem.
+    pub modified: Option<SystemTime>,
+    /// OS file identity (device + inode on Unix; `None` on platforms without stable inode IDs).
+    pub identity: Option<FileIdentity>,
+    /// SHA-256 digest of the file's byte contents.
+    pub sha256: [u8; 32],
+}
+
+impl FileFingerprint {
+    /// Construct a [`FileFingerprint`] from already-known `meta` and in-memory `bytes`.
+    #[must_use]
+    pub fn from_metadata_and_bytes(meta: &Metadata, bytes: &[u8]) -> Self {
+        Self {
+            len: u64::try_from(bytes.len()).unwrap_or(meta.len()),
+            modified: meta.modified().ok(),
+            identity: file_identity_from_meta(meta),
+            sha256: sha256_bytes(bytes),
+        }
+    }
+
+    /// Capture a [`FileFingerprint`] for `path`, returning `Ok(None)` if `path` does not exist.
+    ///
+    /// Streams SHA-256 over a non-blocking regular-file descriptor so FIFOs/devices cannot hang
+    /// and large files do not require full in-memory buffering.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::InvalidPath`] when `path` is empty or non-regular, or
+    /// [`PlatformError::Io`] on non-`NotFound` OS failures.
+    pub fn capture(path: &Path) -> Result<Option<Self>, PlatformError> {
+        if path.as_os_str().is_empty() {
+            return Err(PlatformError::InvalidPath { reason: String::from("file path must not be empty") });
+        }
+        let pre_meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(io_err(&format!("inspect file `{}`", path.display()), &err)),
+        };
+        if !pre_meta.file_type().is_file() {
+            return Err(PlatformError::InvalidPath { reason: format!("path `{}` must be a regular file", path.display()) });
+        }
+        let Some((mut file, fd_meta)) = open_nonblocking_regular_file(path, usize::MAX, true)? else {
+            return Ok(None);
+        };
+        let mut hasher = Sha256::new();
+        let mut buf = [0_u8; FINGERPRINT_CHUNK_BYTES];
+        let mut total_len = 0_u64;
+        loop {
+            let n = file.read(&mut buf).map_err(|err| io_err(&format!("read file `{}` for fingerprint", path.display()), &err))?;
+            if n == 0 {
+                break;
+            }
+            if let Some(chunk) = buf.get(..n) {
+                hasher.update(chunk);
+                total_len = total_len.saturating_add(u64::try_from(chunk.len()).unwrap_or(0));
+            }
+        }
+        Ok(Some(Self { len: total_len, modified: fd_meta.modified().ok(), identity: file_identity_from_meta(&fd_meta), sha256: hasher.finalize() }))
+    }
+
+    /// Return `true` when `actual` on disk still matches this expected fingerprint without
+    /// external content modification.
+    #[must_use]
+    pub fn matches_on_disk(&self, actual: &Self) -> bool {
+        self.len == actual.len && self.sha256 == actual.sha256
+    }
+}
+
+/// Pre-write safety checks enforced by [`write_atomic_guarded`] before staging and renaming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomicWriteGuard {
+    /// When `Some`, verify that an existing regular file at the target still matches this
+    /// fingerprint before staging and again immediately before rename.
+    pub expected_fingerprint: Option<FileFingerprint>,
+    /// Refuse overwriting an existing target file whose OS permissions mark it read-only.
+    pub refuse_readonly: bool,
+}
+
+impl Default for AtomicWriteGuard {
+    fn default() -> Self {
+        Self { expected_fingerprint: None, refuse_readonly: true }
+    }
+}
+
+impl AtomicWriteGuard {
+    /// Require an existing target file to match `fingerprint` before overwriting.
+    #[must_use]
+    pub fn with_expected_fingerprint(mut self, fingerprint: Option<FileFingerprint>) -> Self {
+        self.expected_fingerprint = fingerprint;
+        self
+    }
+
+    /// Configure whether existing read-only target files are refused (defaults to `true`).
+    #[must_use]
+    pub const fn with_refuse_readonly(mut self, refuse_readonly: bool) -> Self {
+        self.refuse_readonly = refuse_readonly;
+        self
+    }
+}
+
+#[cfg(unix)]
+fn file_identity_from_meta(meta: &Metadata) -> Option<FileIdentity> {
+    Some(FileIdentity { dev: meta.dev(), ino: meta.ino() })
+}
+
+#[cfg(not(unix))]
+const fn file_identity_from_meta(_meta: &Metadata) -> Option<FileIdentity> {
+    None
+}
+
+/// Return `true` when two paths refer to the same filesystem entry (resolving symlinks, relative
+/// segments, and OS file identity where available).
+#[must_use]
+pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b))
+        && let (Some(ia), Some(ib)) = (file_identity_from_meta(&ma), file_identity_from_meta(&mb))
+        && ia == ib
+    {
+        return true;
+    }
+    let ca = std::fs::canonicalize(a).or_else(|_| std::path::absolute(a));
+    let cb = std::fs::canonicalize(b).or_else(|_| std::path::absolute(b));
+    match (ca, cb) {
+        (Ok(pa), Ok(pb)) => pa == pb,
+        _ => false,
+    }
+}
 
 /// Guard owning a freshly written, `sync_all`-ed sibling staging file.
 ///
@@ -113,11 +261,27 @@ pub fn write_staged_sibling(
 
 /// Atomically write `bytes` to `path` using a unique sibling temp file, `sync_all`, and `rename`.
 ///
+/// Refuses overwriting existing read-only files (`CB-181`).
+///
 /// # Errors
-/// Returns [`PlatformError::InvalidPath`] if `path` has no target file name, or
+/// Returns [`PlatformError::InvalidPath`] if `path` has no target file name or is non-regular,
+/// [`PlatformError::ReadOnlyTarget`] if an existing target file is read-only, or
 /// [`PlatformError::Io`] if creating, writing, syncing, or renaming the temp file fails.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
-    write_atomic_with_hook(path, bytes, |_| Ok(()))
+    let _ = write_atomic_guarded(path, bytes, &AtomicWriteGuard::default())?;
+    Ok(())
+}
+
+/// Atomically write `bytes` to `path` while enforcing `guard` (read-only target refusal and
+/// optional expected [`FileFingerprint`] check), returning the new post-write [`FileFingerprint`].
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] if `path` has no target file name or is non-regular,
+/// [`PlatformError::ReadOnlyTarget`] if `guard.refuse_readonly` is `true` and the existing target
+/// is read-only, [`PlatformError::ModifiedExternally`] if `guard.expected_fingerprint` does not
+/// match the existing file on disk, or [`PlatformError::Io`] on I/O failure.
+pub fn write_atomic_guarded(path: &Path, bytes: &[u8], guard: &AtomicWriteGuard) -> Result<FileFingerprint, PlatformError> {
+    write_atomic_guarded_with_hook(path, bytes, guard, |_| Ok(()))
 }
 
 /// Atomically write `bytes` to `path`, invoking `before_rename(&temp_path)` after `sync_all()`
@@ -127,17 +291,49 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
 /// zero partial or temporary files remain and any existing file at `path` is left untouched.
 ///
 /// # Errors
-/// Returns [`PlatformError::InvalidPath`] if `path` has no target file name, or
+/// Returns [`PlatformError::InvalidPath`] if `path` has no target file name,
+/// [`PlatformError::ReadOnlyTarget`] if an existing target file is read-only, or
 /// [`PlatformError::Io`] if any I/O operation or `before_rename` fails.
 pub fn write_atomic_with_hook<F>(path: &Path, bytes: &[u8], before_rename: F) -> Result<(), PlatformError>
 where
     F: FnOnce(&Path) -> Result<(), std::io::Error>,
 {
+    let _ = write_atomic_guarded_with_hook(path, bytes, &AtomicWriteGuard::default(), before_rename)?;
+    Ok(())
+}
+
+/// Atomically write `bytes` to `path` while enforcing `guard` and invoking `before_rename` after
+/// `sync_all()` and before `rename`, returning the post-write [`FileFingerprint`].
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`], [`PlatformError::ReadOnlyTarget`],
+/// [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+pub fn write_atomic_guarded_with_hook<F>(
+    path: &Path,
+    bytes: &[u8],
+    guard: &AtomicWriteGuard,
+    before_rename: F,
+) -> Result<FileFingerprint, PlatformError>
+where
+    F: FnOnce(&Path) -> Result<(), std::io::Error>,
+{
     let _ = validate_target_path(path)?;
-    let (resolved_target, existing_perms) = resolve_atomic_target(path)?;
+    let (resolved_target, existing_perms) = resolve_atomic_target(path, guard.refuse_readonly)?;
+    if let Some(expected) = guard.expected_fingerprint.as_ref()
+        && let Some(actual) = FileFingerprint::capture(&resolved_target)?
+        && !expected.matches_on_disk(&actual)
+    {
+        return Err(PlatformError::ModifiedExternally { path: resolved_target.display().to_string() });
+    }
     let parent = validate_target_path(&resolved_target)?;
     let staged = write_staged_sibling(parent, &resolved_target, "tmp", bytes, existing_perms)?;
 
+    if let Some(expected) = guard.expected_fingerprint.as_ref()
+        && let Some(actual) = FileFingerprint::capture(&resolved_target)?
+        && !expected.matches_on_disk(&actual)
+    {
+        return Err(PlatformError::ModifiedExternally { path: resolved_target.display().to_string() });
+    }
     before_rename(staged.path()).map_err(|err| io_err(&format!("pre-rename hook for `{}`", resolved_target.display()), &err))?;
     staged.persist_to(&resolved_target)?;
 
@@ -146,10 +342,12 @@ where
     // prior hard crashes (SIGKILL/power loss) for the same target stem.
     let stem = sanitize_sibling_stem(&resolved_target);
     let _ = sweep_stale_temp_files_inner(parent, Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
-    Ok(())
+    let post_meta =
+        std::fs::metadata(&resolved_target).map_err(|err| io_err(&format!("inspect saved file `{}`", resolved_target.display()), &err))?;
+    Ok(FileFingerprint::from_metadata_and_bytes(&post_meta, bytes))
 }
 
-fn resolve_atomic_target(path: &Path) -> Result<(PathBuf, Option<Permissions>), PlatformError> {
+fn resolve_atomic_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf, Option<Permissions>), PlatformError> {
     let lmeta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok((path.to_path_buf(), None)),
@@ -159,19 +357,27 @@ fn resolve_atomic_target(path: &Path) -> Result<(PathBuf, Option<Permissions>), 
         if !lmeta.file_type().is_file() {
             return Err(PlatformError::InvalidPath { reason: format!("target path `{}` exists and is not a regular file", path.display()) });
         }
-        return Ok((path.to_path_buf(), Some(lmeta.permissions())));
+        let perms = lmeta.permissions();
+        if refuse_readonly && perms.readonly() {
+            return Err(PlatformError::ReadOnlyTarget { path: path.display().to_string() });
+        }
+        return Ok((path.to_path_buf(), Some(perms)));
     }
-    resolve_symlink_target(path)
+    resolve_symlink_target(path, refuse_readonly)
 }
 
-fn resolve_symlink_target(path: &Path) -> Result<(PathBuf, Option<Permissions>), PlatformError> {
+fn resolve_symlink_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf, Option<Permissions>), PlatformError> {
     match std::fs::metadata(path) {
         Ok(meta) => {
             if !meta.file_type().is_file() {
                 return Err(PlatformError::InvalidPath { reason: format!("target path `{}` resolves to a non-regular file", path.display()) });
             }
+            let perms = meta.permissions();
+            if refuse_readonly && perms.readonly() {
+                return Err(PlatformError::ReadOnlyTarget { path: path.display().to_string() });
+            }
             let canonical = std::fs::canonicalize(path).map_err(|err| io_err(&format!("canonicalize symlink `{}`", path.display()), &err))?;
-            Ok((canonical, Some(meta.permissions())))
+            Ok((canonical, Some(perms)))
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
             let mut current = path.to_path_buf();
@@ -187,7 +393,13 @@ fn resolve_symlink_target(path: &Path) -> Result<(PathBuf, Option<Permissions>),
                             reason: format!("target path `{}` resolves to a non-regular file", current.display()),
                         });
                     }
-                    Ok(meta) => return Ok((current, Some(meta.permissions()))),
+                    Ok(meta) => {
+                        let perms = meta.permissions();
+                        if refuse_readonly && perms.readonly() {
+                            return Err(PlatformError::ReadOnlyTarget { path: current.display().to_string() });
+                        }
+                        return Ok((current, Some(perms)));
+                    }
                     Err(not_found) if not_found.kind() == ErrorKind::NotFound => return Ok((current, None)),
                     Err(other) => return Err(io_err(&format!("inspect symlink target `{}`", current.display()), &other)),
                 }

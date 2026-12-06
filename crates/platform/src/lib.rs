@@ -20,8 +20,9 @@ pub use a11y::{MacosTitlebarDoubleClickAction, REDUCED_MOTION_ENV, macos_titleba
 pub use base64::Base64Error;
 pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
 pub use fs::{
-    DEFAULT_STALE_TEMP_MAX_AGE, open_regular_file_readonly, read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8,
-    sweep_stale_temp_files, sync_dir, write_atomic, write_atomic_with_hook,
+    AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, open_regular_file_readonly, paths_refer_to_same_file,
+    read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8, sweep_stale_temp_files, sync_dir, write_atomic,
+    write_atomic_guarded, write_atomic_guarded_with_hook, write_atomic_with_hook,
 };
 pub use path_guard::PATH_PARAM_KEYS;
 pub use path_guard::{PathResolver, WorkdirGuard, ensure_regular_file};
@@ -62,6 +63,10 @@ pub enum PlatformError {
     InvalidPath { reason: String },
     /// Path escaped or attempted to traverse outside the confined `workdir`.
     PathEscape { path: String, workdir: String },
+    /// Target file already exists and is marked read-only.
+    ReadOnlyTarget { path: String },
+    /// Target file changed on disk since the caller's expected fingerprint was recorded.
+    ModifiedExternally { path: String },
     /// Underlying operating-system I/O failure with operation context.
     Io { context: String, message: String },
 }
@@ -83,6 +88,12 @@ impl fmt::Display for PlatformError {
             Self::InvalidPath { reason } => write!(f, "invalid path: {reason}"),
             Self::PathEscape { path, workdir } => {
                 write!(f, "path `{path}` escapes workdir `{workdir}`")
+            }
+            Self::ReadOnlyTarget { path } => {
+                write!(f, "target file `{path}` is read-only and cannot be overwritten")
+            }
+            Self::ModifiedExternally { path } => {
+                write!(f, "target file `{path}` was modified externally since it was last read or saved")
             }
             Self::Io { context, message } => write!(f, "{context}: {message}"),
         }
@@ -120,6 +131,12 @@ mod tests {
 
         let escape = PlatformError::PathEscape { path: String::from("../x"), workdir: String::from("/wd") };
         assert!(escape.to_string().contains("escapes workdir"));
+
+        let ro = PlatformError::ReadOnlyTarget { path: String::from("locked.curvebook") };
+        assert!(ro.to_string().contains("read-only"));
+
+        let ext = PlatformError::ModifiedExternally { path: String::from("shared.curvebook") };
+        assert!(ext.to_string().contains("modified externally"));
 
         let io = PlatformError::Io { context: String::from("write"), message: String::from("disk full") };
         assert!(io.to_string().contains("disk full"));

@@ -867,12 +867,21 @@ impl DesktopWindowSession {
     /// # Errors
     /// Returns an error if lease renewal, command serialization, execution, or WAL journaling fails.
     pub fn execute_typed_and_journal(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, String> {
+        self.execute_typed_and_journal_engine(cmd).map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn execute_typed_and_journal_engine(
+        &mut self,
+        cmd: curvebook_engine::EngineCommand,
+    ) -> Result<CommandOutcome, curvebook_engine::EngineError> {
         if let Some(journal) = &mut self.recovery_journal {
-            renew_journal_lease_on_command(journal)?;
+            renew_journal_lease_on_command(journal)
+                .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))?;
         }
         let command_id = cmd.command_id();
-        let outcome = self.app.execute_typed_with_journal(self.recovery_journal.as_mut(), cmd).map_err(|err| err.to_string())?;
+        let outcome = self.app.execute_typed_with_journal(self.recovery_journal.as_mut(), cmd)?;
         self.finish_desktop_command_bookkeeping(command_id, outcome)
+            .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))
     }
 
     fn finish_desktop_command_bookkeeping(&mut self, command_id: &str, outcome: CommandOutcome) -> Result<CommandOutcome, String> {
@@ -1700,6 +1709,15 @@ impl DesktopHostRuntime {
         Value::Object(map)
     }
 
+    /// Save the active window's project to `target_path` with explicit overwrite confirmation
+    /// after the user resolves an external-modification conflict prompt (`R30.1`, `CB-179`).
+    ///
+    /// # Errors
+    /// Returns an error if the window is unknown or saving/checkpointing fails.
+    pub fn dispatch_native_save_overwrite(&mut self, window_id: DesktopWindowId, target_path: PathBuf) -> Result<DesktopEventOutcome, String> {
+        self.execute_native_save_at_path(window_id, "project.save", target_path, true)
+    }
+
     fn execute_native_save_with_adapter(
         &mut self,
         window_id: DesktopWindowId,
@@ -1723,14 +1741,54 @@ impl DesktopHostRuntime {
                 None => return Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
             }
         };
+        self.execute_native_save_at_path(window_id, command_id, target_path, false)
+    }
+
+    fn execute_native_save_at_path(
+        &mut self,
+        window_id: DesktopWindowId,
+        command_id: &str,
+        target_path: PathBuf,
+        allow_overwrite: bool,
+    ) -> Result<DesktopEventOutcome, String> {
         let is_unpacked = is_unpacked_project_dir(&target_path) || has_unpacked_dir_suffix(&target_path);
         let path_str = target_path.to_string_lossy().into_owned();
         let win = self.window_mut(window_id)?;
-        win.execute_typed_and_journal(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
-            path: Some(path_str),
-            return_bytes: None,
-            unpacked: Some(is_unpacked),
-        }))?;
+        let save_res =
+            win.execute_typed_and_journal_engine(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
+                path: Some(path_str.clone()),
+                return_bytes: None,
+                unpacked: Some(is_unpacked),
+                overwrite: if allow_overwrite { Some(true) } else { None },
+            }));
+        if let Err(err) = save_res {
+            if err.code == curvebook_doc::ErrorCode::Conflict {
+                let conflict_kind = err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(Value::as_str);
+                let prompt_kind = match conflict_kind {
+                    Some("external_modification") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ExternalModification),
+                    Some("read_only_target") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ReadOnlyTarget),
+                    _ => None,
+                };
+                if let (Some(kind), Some(kind_slug)) = (prompt_kind, conflict_kind) {
+                    win.app_mut().egui_views.app_modals.open_write_conflict(curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt {
+                        kind,
+                        path: path_str.clone(),
+                        message: err.message().to_owned(),
+                    });
+                    return Ok(DesktopEventOutcome::command(
+                        window_id,
+                        format!("native_file_dialog.write_conflict:{kind_slug}"),
+                        command_id,
+                        Some(json!({
+                            "conflict_kind": kind_slug,
+                            "path": path_str,
+                            "message": err.message(),
+                        })),
+                    ));
+                }
+            }
+            return Err(err.to_string());
+        }
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
         let final_path_str = final_path.to_string_lossy().into_owned();
         win.app_mut().session_mut().set_file_path(Some(final_path), true);
@@ -2158,13 +2216,32 @@ impl DesktopHostRuntime {
         self.clipboard_bundle.as_ref()
     }
 
+    /// Return the ID of an already-open window whose active project path refers to the same file
+    /// as `path`, if any (`R30.1`, `CB-179`).
+    #[must_use]
+    pub fn find_open_window_for_path(&self, path: &Path) -> Option<DesktopWindowId> {
+        self.windows.iter().find_map(|(&id, win)| {
+            win.app().session().file_path().filter(|open_path| curvebook_platform::paths_refer_to_same_file(open_path, path)).map(|_| id)
+        })
+    }
+
     /// Open a new desktop window with an optional initial project/template/CSV file.
+    ///
+    /// If `initial_file` is already open in an existing window, focuses and returns that window
+    /// instead of opening a duplicate editor on the same file (`R30.1`, `CB-179`).
     ///
     /// # Errors
     /// Returns an error if loading `initial_file` or initializing crash recovery fails.
     pub fn open_window(&mut self, initial_file: Option<PathBuf>, viewport: ViewportMetrics) -> Result<DesktopWindowId, String> {
         let files: Vec<PathBuf> = match initial_file {
-            Some(path) => vec![validate_path_with_policy(&self.config.path_policy, &path)?],
+            Some(path) => {
+                let validated = validate_path_with_policy(&self.config.path_policy, &path)?;
+                if let Some(existing_id) = self.find_open_window_for_path(&validated) {
+                    self.focused_window = Some(existing_id);
+                    return Ok(existing_id);
+                }
+                vec![validated]
+            }
             None => Vec::new(),
         };
         let (session, startup_warnings) = open_document_from_files_with_warnings(&files)?;
@@ -2711,6 +2788,15 @@ impl DesktopHostRuntime {
         {
             let win = self.window_mut(window_id)?;
             win.hovered_files.clear();
+        }
+        if let Some(existing_id) = self.find_open_window_for_path(&path)
+            && existing_id != window_id
+        {
+            self.focused_window = Some(existing_id);
+            return Ok(DesktopEventOutcome {
+                opened_window_id: Some(existing_id),
+                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
+            });
         }
         match classify_and_load_path(&path)? {
             LoadedPathPayload::DelimitedTable { title, is_tsv, .. } => {

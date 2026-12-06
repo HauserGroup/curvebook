@@ -1455,6 +1455,7 @@ impl UiApp {
     #[must_use]
     pub fn has_open_modal(&self) -> bool {
         let shell_modal = self.egui_views.app_modals.unsaved_changes_open
+            || self.egui_views.app_modals.write_conflict_prompt.is_some()
             || self.egui_views.app_modals.preferences_open
             || self.egui_views.app_modals.find_replace_open
             || self.egui_views.transform_modals.open_kind.is_some()

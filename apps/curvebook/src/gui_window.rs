@@ -215,6 +215,14 @@ fn mac_menu_fingerprint(win: &crate::desktop_host::DesktopWindowSession) -> MacM
     )
 }
 
+struct RemainingUiIntentOutcome {
+    committed: bool,
+    unsaved_action: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedCloseAction>,
+    unsaved_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
+    write_conflict_action:
+        Option<(curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction, curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt)>,
+}
+
 impl CurveBookNativeApp {
     /// Construct a native app host wrapping an already-initialized [`DesktopHostRuntime`].
     pub fn new(mut runtime: DesktopHostRuntime, primary_window_id: DesktopWindowId, on_exit_cleanup: Option<CleanupHook>) -> Self {
@@ -498,16 +506,12 @@ impl CurveBookNativeApp {
         window_id: DesktopWindowId,
         mut remaining_intents: PendingUiIntents,
         now_secs: f64,
-    ) -> (
-        bool,
-        Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedCloseAction>,
-        Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
-    ) {
+    ) -> RemainingUiIntentOutcome {
         if remaining_intents.is_empty() {
-            return (false, None, None);
+            return RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None };
         }
         let Ok(win) = self.runtime.window_mut(window_id) else {
-            return (false, None, None);
+            return RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None };
         };
         match win.commit_ui_intent_batch(&mut remaining_intents) {
             Ok(batch) => {
@@ -524,6 +528,7 @@ impl CurveBookNativeApp {
                 let batch_err = batch.first_error_summary(&locale);
                 let unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
                 let unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
+                let write_conflict_action = win.app_mut().egui_views.app_modals.pending_write_conflict_action.take();
                 if let Some(err) = batch_err {
                     self.set_window_status_banner_with_remediation(window_id, err.message, err.remediation);
                 } else {
@@ -536,7 +541,7 @@ impl CurveBookNativeApp {
                         self.set_window_status_banner_with_remediation(window_id, msg, rem);
                     }
                 }
-                (true, unsaved_action, unsaved_context)
+                RemainingUiIntentOutcome { committed: true, unsaved_action, unsaved_context, write_conflict_action }
             }
             Err(journal_err) => {
                 win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
@@ -544,7 +549,7 @@ impl CurveBookNativeApp {
                     self.pending_live_error = Some(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, journal_err.clone()));
                 }
                 self.set_window_status_banner(window_id, journal_err);
-                (false, None, None)
+                RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None }
             }
         }
     }
@@ -653,10 +658,14 @@ impl CurveBookNativeApp {
                 w.app().saved_export_figure_default().cloned(),
             )
         });
-        let (intent_committed, unsaved_action, unsaved_context) = self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs);
+        let RemainingUiIntentOutcome { committed: intent_committed, unsaved_action, unsaved_context, write_conflict_action } =
+            self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs);
         self.flush_changed_window_preferences(ctx, window_id, prev_prefs, intent_committed);
         if let Some(action) = unsaved_action {
             self.apply_egui_unsaved_close_action(ctx, window_id, action, unsaved_context);
+        }
+        if let Some((action, prompt)) = write_conflict_action {
+            self.apply_egui_write_conflict_action(window_id, action, prompt);
         }
         self.dispatch_spreadsheet_import_requests(window_id, spreadsheet_import_requests);
         self.dispatch_host_clipboard_intents(ctx, window_id, host_copy, host_cut, host_paste);
@@ -1352,6 +1361,29 @@ impl CurveBookNativeApp {
         }
         let completed = !outcome.action.starts_with("native_file_dialog.cancelled:");
         Some(Ok(completed))
+    }
+
+    fn apply_egui_write_conflict_action(
+        &mut self,
+        window_id: DesktopWindowId,
+        action: curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction,
+        prompt: curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt,
+    ) {
+        use curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction;
+
+        match action {
+            WriteConflictAction::Cancel => {}
+            WriteConflictAction::SaveAs => {
+                if let Err(err) = self.handle_native_save(window_id, true) {
+                    self.set_window_status_banner(window_id, err);
+                }
+            }
+            WriteConflictAction::Overwrite => {
+                if let Err(err) = self.runtime.dispatch_native_save_overwrite(window_id, PathBuf::from(&prompt.path)) {
+                    self.set_window_status_banner(window_id, err);
+                }
+            }
+        }
     }
 
     fn handle_native_save(&mut self, window_id: DesktopWindowId, force_dialog: bool) -> Result<(), String> {

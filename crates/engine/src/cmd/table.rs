@@ -3209,7 +3209,7 @@ pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<C
     };
 
     if let Some(path) = p.path.as_deref() {
-        ctx.session.path_policy.write_atomic_bytes(path, csv_text.as_bytes())?;
+        let _ = ctx.session.write_guarded_export(path, csv_text.as_bytes(), "csv")?;
     }
     Ok(CommandOutcome::read_only("table.exportCsv", "exported CSV", json!({ "sheet_id": id.as_str(), "path": p.path, "csv": csv_text })))
 }

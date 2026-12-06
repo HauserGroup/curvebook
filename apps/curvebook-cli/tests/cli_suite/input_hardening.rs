@@ -688,3 +688,68 @@ fn fa_sec21_06_filesystem_write_commands_do_not_precreate_empty_dirs_on_failure(
     );
     assert!(wd.join("saved_ok/sub/out.curvebook").is_file(), "valid project.save must atomically write nested archive");
 }
+
+#[test]
+fn cli_write_guard_refuses_cross_format_overwrite_and_readonly_target() {
+    let base = TempDir::new("cli-write-guard").expect("temp dir");
+    let wd = base.child("workdir");
+    fs::create_dir_all(&wd).expect("create workdir");
+    let wd_str = wd.display().to_string();
+    let project_path = wd.join("study.curvebook");
+
+    // 1. Seed a valid saved project via CLI batch.
+    let seed_batch = json!({
+        "schema": "curvebook.batch.v1",
+        "commands": [
+            { "cmd": "sheet.createData", "params": { "sheet_id": "d1", "kind": "column", "rows": 2, "cols": 1 } },
+            { "cmd": "table.setCells", "params": { "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 10.0 }] } },
+            { "cmd": "project.save", "params": { "path": "study.curvebook" } }
+        ],
+        "exports": []
+    });
+    let seed_script = base.child("seed.json");
+    fs::write(&seed_script, serde_json::to_vec_pretty(&seed_batch).expect("json")).expect("write seed");
+    let seed_out = run_cli_output(&["batch", &seed_script.display().to_string(), "--workdir", &wd_str]);
+    assert!(seed_out.status.success(), "seed batch failed: {}", String::from_utf8_lossy(&seed_out.stderr));
+    let original_bytes = fs::read(&project_path).expect("read study.curvebook");
+
+    // 2. CLI `export` refuses overwriting a `.curvebook` archive with CSV.
+    let cross_out = run_cli_output(&[
+        "export",
+        &project_path.display().to_string(),
+        "--format",
+        "csv",
+        "--sheet",
+        "d1",
+        "--out",
+        &project_path.display().to_string(),
+    ]);
+    assert!(!cross_out.status.success(), "CLI export must refuse overwriting .curvebook archive");
+    assert_eq!(fs::read(&project_path).expect("read after refused export"), original_bytes);
+
+    // 3. CLI `batch` refuses overwriting a read-only project file (CB-181).
+    let mut perms = fs::metadata(&project_path).expect("metadata").permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&project_path, perms).expect("set readonly");
+
+    let ro_batch = json!({
+        "schema": "curvebook.batch.v1",
+        "commands": [
+            { "cmd": "project.open", "params": { "path": "study.curvebook" } },
+            { "cmd": "table.setCells", "params": { "sheet_id": "d1", "edits": [{ "row": 1, "col": 0, "value": 20.0 }] } },
+            { "cmd": "project.save", "params": { "path": "study.curvebook" } }
+        ],
+        "exports": []
+    });
+    let ro_script = base.child("ro.json");
+    fs::write(&ro_script, serde_json::to_vec_pretty(&ro_batch).expect("json")).expect("write ro");
+    let ro_out = run_cli_output(&["batch", &ro_script.display().to_string(), "--workdir", &wd_str]);
+    assert!(!ro_out.status.success(), "CLI batch must refuse saving over read-only target");
+    assert_eq!(fs::read(&project_path).expect("read after refused ro save"), original_bytes);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&project_path, fs::Permissions::from_mode(0o644));
+    }
+}

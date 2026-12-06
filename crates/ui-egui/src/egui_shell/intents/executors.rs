@@ -667,6 +667,7 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
         | UiIntent::ResetShortcutBinding { .. }
         | UiIntent::UpdatePreferencesDraft(_)
         | UiIntent::ResolveUnsavedChanges { .. }
+        | UiIntent::ResolveWriteConflict { .. }
         | UiIntent::OpenFindReplace { .. }
         | UiIntent::CloseFindReplace
         | UiIntent::ExecuteFindReplace { .. }
@@ -1404,6 +1405,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                                     path: Some(save_path),
                                     return_bytes: None,
                                     unpacked: Some(is_unpacked),
+                                    overwrite: None,
                                 }))?;
                             if !app.session.is_dirty() {
                                 return crate::import_preview_state::commit_spreadsheet_import_preview(app);
@@ -1430,6 +1432,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                                     path: Some(save_path),
                                     return_bytes: None,
                                     unpacked: Some(is_unpacked),
+                                    overwrite: None,
                                 }))?;
                             if !app.session.is_dirty() {
                                 let outcome = app.execute_session_ui_cmd("project.new", serde_json::json!({}))?;
@@ -1456,6 +1459,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                                     path: Some(save_path),
                                     return_bytes: None,
                                     unpacked: Some(is_unpacked),
+                                    overwrite: None,
                                 }))?;
                             if !app.session.is_dirty() {
                                 let result = crate::control_io::ui_commands::open_example_project_in_app(app, example_id, true)?;
@@ -1470,6 +1474,11 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             } else {
                 app.egui_views.app_modals.pending_unsaved_action = Some(action);
                 app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
+            }
+        }
+        UiIntent::ResolveWriteConflict { action } => {
+            if let Some(prompt) = app.egui_views.app_modals.write_conflict_prompt.take() {
+                app.egui_views.app_modals.pending_write_conflict_action = Some((action, prompt));
             }
         }
         UiIntent::OpenFindReplace { initial_query } => {

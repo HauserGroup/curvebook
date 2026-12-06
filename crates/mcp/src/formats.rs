@@ -41,9 +41,9 @@ use curvebook_format::list_xlsx_sheets;
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::zip::ZipArchive;
 use curvebook_format::{
-    ArchiveManifest, CsvOptions, ExportOptions, ExportSource, FormatError, FormatRegistry, ImportOptions, ImportPayload, MAX_ARCHIVE_FILE_BYTES,
-    XlsxImportOptions, decode_delimited_text_bytes, ensure_existing_archive_not_newer, ensure_existing_unpacked_dir_not_newer, export_prism_bytes,
-    export_pzfx_bytes, is_unpacked_project_dir, native_archive_zip_limits, strip_project_data_for_template,
+    ArchiveManifest, CsvOptions, FormatError, FormatRegistry, ImportOptions, ImportPayload, MAX_ARCHIVE_FILE_BYTES, XlsxImportOptions,
+    decode_delimited_text_bytes, ensure_existing_archive_not_newer, ensure_existing_unpacked_dir_not_newer, export_prism_bytes, export_pzfx_bytes,
+    is_unpacked_project_dir, native_archive_zip_limits, strip_project_data_for_template,
 };
 use curvebook_pdf::{PdfColorSpace, PdfVersion};
 use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, TiffCompression};
@@ -1202,18 +1202,10 @@ fn detect_foreign_export_format(explicit_format: Option<&str>, path: Option<&Pat
     }
 }
 
-fn write_atomic_foreign_bytes(dest: &Path, bytes: &[u8]) -> Result<(), ToolCallResult> {
-    if let Some(parent) = dest.parent()
-        && !parent.as_os_str().is_empty()
-        && let Err(err) = std::fs::create_dir_all(parent)
-    {
-        return Err(errors::result_from_payload(
-            &StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to prepare directory for '{}': {err}", dest.display()))
-                .with_retryable(true),
-        ));
-    }
-    if let Err(err) = curvebook_platform::fs::write_atomic(dest, bytes) {
-        return Err(errors::result_from_engine_error(&EngineError::from(err)));
+fn write_guarded_foreign_bytes(state: &McpServerState, dest: &Path, bytes: &[u8], format_id: &'static str) -> Result<(), ToolCallResult> {
+    let dest_str = dest.display().to_string();
+    if let Err(err) = state.session().write_guarded_export(&dest_str, bytes, format_id) {
+        return Err(errors::result_from_engine_error(&err));
     }
     Ok(())
 }
@@ -1327,7 +1319,7 @@ fn handle_foreign_project_export(
             Err(err) => return Ok(errors::result_from_engine_error(&EngineError::from(err))),
         };
         if let Some(dest) = resolved_path {
-            if let Err(err_res) = write_atomic_foreign_bytes(dest, &report.bytes) {
+            if let Err(err_res) = write_guarded_foreign_bytes(state, dest, &report.bytes, "pzfx") {
                 return Ok(err_res);
             }
             let status_key = if as_save_file { "saved" } else { "exported" };
@@ -1372,7 +1364,7 @@ fn handle_foreign_project_export(
         Err(err) => return Ok(errors::result_from_engine_error(&EngineError::from(err))),
     };
     if let Some(dest) = resolved_path {
-        if let Err(err_res) = write_atomic_foreign_bytes(dest, &report.bytes) {
+        if let Err(err_res) = write_guarded_foreign_bytes(state, dest, &report.bytes, DESC_PRISM.id) {
             return Ok(err_res);
         }
         let status_key = if as_save_file { "saved" } else { "exported" };
@@ -1416,9 +1408,10 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
     if let Some(cancelled) = check_not_cancelled(state, "save_file") {
         return Ok(cancelled);
     }
-    reject_unknown_args("save_file", args, &["path", "format", "experimental"])?;
+    reject_unknown_args("save_file", args, &["path", "format", "experimental", "overwrite"])?;
     let explicit_format = optional_non_empty_str(args, "format")?.map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase());
     let experimental = optional_bool(args, "experimental")?.unwrap_or(false);
+    let overwrite = optional_bool(args, "overwrite")?.unwrap_or(false);
     let explicit_path = optional_non_empty_str(args, "path")?;
 
     if let Some(foreign_fmt) = detect_foreign_export_format(explicit_format.as_deref(), explicit_path.as_deref().map(Path::new)) {
@@ -1496,6 +1489,12 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
         {
             obj.insert(String::from("unpacked"), json!(true));
         }
+        if cmd_id == "project.save"
+            && overwrite
+            && let Some(obj) = cmd_params.as_object_mut()
+        {
+            obj.insert(String::from("overwrite"), json!(true));
+        }
         if let Err(err) = state.send_live_control("engine.execute", json!({ "command_id": cmd_id, "params": cmd_params })) {
             return Ok(errors::result_from_payload(&err));
         }
@@ -1544,15 +1543,27 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
         return Ok(errors::result_from_engine_error(&err));
     }
 
-    let doc = state.session().document().clone();
-    if let Err(err) = exporter.export_path(ExportSource::Document(&doc), &resolved_path, &ExportOptions::default()) {
-        let engine_err = EngineError::from(err);
-        return Ok(errors::result_from_engine_error(&engine_err));
+    let cmd_id = if format_id == "cbtemplate" { "project.saveTemplate" } else { "project.save" };
+    let mut cmd_params = json!({
+        "path": resolved_path.display().to_string(),
+        "return_bytes": false,
+    });
+    if format_id == "curvebook.d"
+        && let Some(obj) = cmd_params.as_object_mut()
+    {
+        obj.insert(String::from("unpacked"), json!(true));
     }
-
-    if matches!(format_id, "curvebook" | "curvebook.d") {
-        state.mutate_active_session(|session| session.set_file_path(Some(resolved_path.clone()), true));
+    if cmd_id == "project.save"
+        && overwrite
+        && let Some(obj) = cmd_params.as_object_mut()
+    {
+        obj.insert(String::from("overwrite"), json!(true));
     }
+    let save_res = state.mutate_active_session(|session| session.execute(cmd_id, cmd_params));
+    if let Err(err) = save_res {
+        return Ok(errors::result_from_engine_error(&err));
+    }
+    let doc = state.session().document();
 
     ToolCallResult::ok_json(&json!({
         "saved": true,
@@ -1827,7 +1838,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
 
     let warnings = Value::Array(artifact.warnings.iter().map(|w| json!({ "code": w.code, "message": w.message })).collect());
     if let Some(dest) = resolved_path {
-        return attach_figure_warnings(write_atomic_export(&dest, format_str, &artifact.target_id, &artifact.bytes), Some(&warnings));
+        return attach_figure_warnings(write_guarded_export(state, &dest, format_str, &artifact.target_id, &artifact.bytes), Some(&warnings));
     }
 
     attach_figure_warnings(format_inline_export_result(format_str, &artifact.target_id, &artifact.bytes, artifact.raster), Some(&warnings))
@@ -1861,6 +1872,26 @@ fn attach_figure_warnings(result: Result<ToolCallResult, ToolCallError>, warning
         None => result.structured_content = Some(json!({ "warnings": items })),
     }
     Ok(result)
+}
+
+fn write_guarded_export(
+    state: &McpServerState,
+    dest: &Path,
+    format: &'static str,
+    target_id: &str,
+    bytes: &[u8],
+) -> Result<ToolCallResult, ToolCallError> {
+    let dest_str = dest.display().to_string();
+    if let Err(err) = state.session().write_guarded_export(&dest_str, bytes, format) {
+        return Ok(errors::result_from_engine_error(&err));
+    }
+    ToolCallResult::ok_json(&json!({
+        "exported": true,
+        "format": format,
+        "sheet_id": target_id,
+        "path": dest_str,
+        "bytes_written": bytes.len(),
+    }))
 }
 
 fn write_atomic_export(dest: &Path, format: &str, target_id: &str, bytes: &[u8]) -> Result<ToolCallResult, ToolCallError> {

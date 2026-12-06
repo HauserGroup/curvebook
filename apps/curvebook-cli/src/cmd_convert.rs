@@ -12,10 +12,10 @@ use curvebook_engine::services::{
 };
 pub use curvebook_engine::services::{LoadedProject, is_unpacked_project_path, pdf_version_str};
 pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
+use curvebook_engine::{ExternalPathPolicy, WriteGuardContext, WriteTargetKind};
 use curvebook_format::registry::{DESC_PRISM, ExportOptions, ExportSource, FormatRegistry};
 use curvebook_format::{XlsxImportOptions, export_prism_bytes, export_pzfx_bytes};
 use curvebook_pdf::PdfVersion;
-use curvebook_platform::fs::write_atomic;
 use curvebook_render::TiffCompression;
 use serde_json::json;
 
@@ -429,14 +429,13 @@ pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSumm
                 let warns: Vec<String> = report.warnings.iter().map(format_import_or_archive_warning).collect();
                 (report.bytes, warns)
             };
-            if let Some(parent) = req.out_path.parent()
-                && !parent.as_os_str().is_empty()
-                && !parent.exists()
-            {
-                fs::create_dir_all(parent)
-                    .map_err(|err| CliError::Runtime(format!("failed to create output directory `{}`: {err}", parent.display())))?;
-            }
-            write_atomic(req.out_path, &bytes)?;
+            let out_str = req.out_path.to_string_lossy();
+            let _ = ExternalPathPolicy::Unconstrained.write_guarded_bytes(
+                &out_str,
+                &bytes,
+                WriteTargetKind::Export(req.format.as_str()),
+                &WriteGuardContext::default(),
+            )?;
             return Ok(ExportOutcomeSummary {
                 out_path: req.out_path.to_string_lossy().into_owned(),
                 format: req.format.as_str(),
@@ -450,14 +449,13 @@ pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSumm
         let (artifact_req, sheet_id) = build_cli_export_request(req)?;
         let artifact = export_document_artifact(req.doc, &artifact_req, None, "cli.export_from_document")?;
 
-        if let Some(parent) = req.out_path.parent()
-            && !parent.as_os_str().is_empty()
-            && !parent.exists()
-        {
-            fs::create_dir_all(parent)
-                .map_err(|err| CliError::Runtime(format!("failed to create output directory `{}`: {err}", parent.display())))?;
-        }
-        write_atomic(req.out_path, &artifact.bytes)?;
+        let out_str = req.out_path.to_string_lossy();
+        let _ = ExternalPathPolicy::Unconstrained.write_guarded_bytes(
+            &out_str,
+            &artifact.bytes,
+            WriteTargetKind::Export(req.format.as_str()),
+            &WriteGuardContext::default(),
+        )?;
 
         let mut warnings: Vec<String> = artifact.warnings.iter().map(|w| format!("{}: {}", w.code, w.message)).collect();
         if matches!(req.format, ExportFormat::Csv | ExportFormat::Tsv | ExportFormat::Json) {
