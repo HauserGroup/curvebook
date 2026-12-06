@@ -13,15 +13,15 @@ use std::time::{Duration, Instant};
 
 use curvebook::desktop_host::{
     DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime, DesktopWindowId, DesktopWindowSession, LiveControlFrameOutput, StartupImportWarnings,
-    allocate_fresh_isolated_journal_dir, dir_has_unrecovered_crash, open_dir_with_policy_safe_recovery, open_document_from_files_with_warnings,
-    open_fresh_journal_for_seeded_session,
+    allocate_fresh_isolated_journal_dir, dir_has_active_lease, dir_has_unrecovered_crash, open_dir_with_policy_safe_recovery,
+    open_document_from_files_with_warnings, open_fresh_journal_for_seeded_session,
 };
 use curvebook::gui_window::{LiveControlChannel, LiveControlPostHook, run_native_desktop_with_control};
 use curvebook::live_control::{
     LiveControlBridge, LiveControlServerGuard, serve_live_control_io, spawn_live_control_accept_loop_with_reject, write_busy_control_error,
 };
 use curvebook_engine::{ExternalPathPolicy, Session};
-use curvebook_format::recovery::{CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend, RecoveryReport, is_lease_reclaimable};
+use curvebook_format::recovery::{CrashRecoveryJournal, DirectoryJournalBackend, RecoveryReport};
 use curvebook_format::versioned::{
     CURRENT_PREFERENCES_VERSION, MAX_PREFERENCES_FILE_BYTES, PreferencesFile, load_preferences_file, save_preferences_file,
 };
@@ -1023,36 +1023,48 @@ fn open_startup_session_with_recovery(
     }
 
     if files.is_empty() {
-        let (recovered_session, journal, report) = open_dir_with_policy_safe_recovery(
-            &app_paths.recovery_dir,
-            recovery_owner_id(),
-            RECOVERY_LOCK_TTL_MS,
-            now_ms,
-            &ExternalPathPolicy::default(),
-        )?;
-        log_recovery_warnings(&app_paths.recovery_dir, &report);
+        let primary_dir = app_paths.recovery_dir.clone();
+        let (target_dir, recovered_session, journal, report) = if dir_has_active_lease(&primary_dir, now_ms) {
+            let isolated_dir = allocate_fresh_isolated_journal_dir(&primary_dir, DesktopWindowId(1), now_ms)?;
+            let (fresh_session, fresh_journal, fresh_report) =
+                open_dir_with_policy_safe_recovery(&isolated_dir, recovery_owner_id(), RECOVERY_LOCK_TTL_MS, now_ms, &ExternalPathPolicy::default())?;
+            (isolated_dir, fresh_session, fresh_journal, fresh_report)
+        } else {
+            match open_dir_with_policy_safe_recovery(&primary_dir, recovery_owner_id(), RECOVERY_LOCK_TTL_MS, now_ms, &ExternalPathPolicy::default())
+            {
+                Ok((recovered_session, journal, report)) => (primary_dir, recovered_session, journal, report),
+                Err(err)
+                    if err.contains("is actively held by")
+                        || err.contains("claimed concurrently by another writer")
+                        || err.contains("concurrent journal lock contention") =>
+                {
+                    let isolated_dir = allocate_fresh_isolated_journal_dir(&primary_dir, DesktopWindowId(1), now_ms)?;
+                    let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
+                        &isolated_dir,
+                        recovery_owner_id(),
+                        RECOVERY_LOCK_TTL_MS,
+                        now_ms,
+                        &ExternalPathPolicy::default(),
+                    )?;
+                    (isolated_dir, fresh_session, fresh_journal, fresh_report)
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        log_recovery_warnings(&target_dir, &report);
         return Ok(StartupRecoveryState {
             session: recovered_session,
             journal: Some(journal),
             report: Some(report),
-            recovery_dir: Some(app_paths.recovery_dir.clone()),
+            recovery_dir: Some(target_dir),
             startup_warnings: None,
         });
     }
 
-    // Check active lease directly without acquiring/replaying any WAL (`AUD-06-12`, `AUD-13-01`).
-    if let Ok(backend) = DirectoryJournalBackend::open_dir(&app_paths.recovery_dir)
-        && let Ok(Some(lease)) = backend.read_lease()
-        && !is_lease_reclaimable(&lease, now_ms)
-    {
-        return Err(format!(
-            "failed to open recovery journal in `{}`: recovery directory is locked by active owner `{}`",
-            app_paths.recovery_dir.display(),
-            lease.owner_id
-        ));
-    }
-
-    let candidate_dir = if dir_has_unrecovered_crash(&app_paths.recovery_dir, now_ms) {
+    // When the primary lease is actively held by another running instance or holds an unrecovered
+    // crash journal, isolate this launch into a fresh per-instance directory without touching or
+    // replaying the primary WAL (`R30.7`, `AUD-06-12`, `AUD-13-01`).
+    let candidate_dir = if dir_has_active_lease(&app_paths.recovery_dir, now_ms) || dir_has_unrecovered_crash(&app_paths.recovery_dir, now_ms) {
         allocate_fresh_isolated_journal_dir(&app_paths.recovery_dir, DesktopWindowId(1), now_ms)?
     } else {
         app_paths.recovery_dir.clone()
