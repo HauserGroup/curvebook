@@ -598,8 +598,11 @@ pub(crate) fn data_column_title(sheet: &DataSheet, col_idx: usize) -> Option<&st
 
 /// Serialize a [`ResultSheet`] selection (or full active tab when `force_full` is true) into TSV
 /// and publish it to `app`'s internal and OS clipboard state.
+///
+/// Copies in visible-row terms (`R10.56`): rows hidden inside collapsed sections are omitted so
+/// the clipboard matches what is shown on screen.
 pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, force_full: bool) -> crate::interaction::UiEventOutcome {
-    let (source_sheet_id, tab_id, tsv, sel) = {
+    let (source_sheet_id, tab_id, tsv, sel, copied_rows) = {
         let Some(rs) = app.document().result_sheets.iter().find(|r| r.id.as_str() == sheet_id) else {
             return crate::interaction::UiEventOutcome::default();
         };
@@ -619,11 +622,17 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
         };
         let sel =
             if force_full || (bound_tab.is_some() && bound_tab != Some(resolved_idx)) { None } else { rv.selection_bounds(sheet_id, resolved_idx) };
+        let collapsed = if app.egui_views.center_stage.secondary_results_view.selected_cell.as_ref().is_some_and(|(sid, _, _, _)| sid == &rs.id) {
+            &app.egui_views.center_stage.secondary_results_view.collapsed_sections
+        } else {
+            &app.egui_views.results_view.collapsed_sections
+        };
+        let visible_rows = crate::egui_shell::results_view::ResultVisibleRows::build(&rs.id, tab, collapsed);
         let is_survival_summary =
             matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Survival(_)) && matches!(tab.kind, curvebook_doc::ResultTabKind::MainSummary);
         let sig_figs = rs.analysis.kind.output_significant_digits();
-        let tsv = format_tab_selection_tsv(tab, rs.analysis.p_value_format, is_survival_summary, sig_figs, sel);
-        (rs.id.clone(), tab.id.clone(), tsv, sel)
+        let (tsv, copied_rows) = format_tab_selection_tsv(tab, &visible_rows, rs.analysis.p_value_format, is_survival_summary, sig_figs, sel);
+        (rs.id.clone(), tab.id.clone(), tsv, sel, copied_rows)
     };
     app.canvas_dialogs.result_view.last_copied_tsv = Some(tsv.clone());
     app.interaction.last_clipboard_bundle = None;
@@ -632,7 +641,7 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
     app.interaction.last_copied_result_table = Some(crate::interaction::ResultTableClipboard {
         source_sheet_id,
         tab_id: Some(tab_id),
-        selected_rows: sel.map(|(r0, r1, _, _)| (r0..=r1).collect()),
+        selected_rows: sel.map(|_| copied_rows),
         selected_cols: sel.map(|(_, _, c0, c1)| (c0..=c1).collect()),
     });
     let _ = app.write_clipboard_text(&tsv);
@@ -645,27 +654,45 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
     }
 }
 
+/// Format a visible-row selection (or full visible tab when `sel` is `None`) as TSV (`R10.56`).
+///
+/// Hidden rows inside collapsed sections are excluded so copied cells match what is shown.
 fn format_tab_selection_tsv(
     tab: &ResultTab,
+    visible_rows: &crate::egui_shell::results_view::ResultVisibleRows,
     p_fmt: curvebook_doc::PValueFormat,
     is_survival_summary: bool,
     sig_figs: Option<u8>,
     sel: Option<(usize, usize, usize, usize)>,
-) -> String {
+) -> (String, Vec<usize>) {
     let num_cols = tab_column_count(tab);
-    if tab.rows.is_empty() || num_cols == 0 {
-        return String::new();
+    if tab.rows.is_empty() || num_cols == 0 || visible_rows.is_empty() {
+        return (String::new(), Vec::new());
     }
     let max_r = tab.rows.len().saturating_sub(1);
     let max_c = num_cols.saturating_sub(1);
     let (r0, r1, c0, c1) = sel.map_or((0, max_r, 0, max_c), |(a, b, c, d)| (a.min(max_r), b.min(max_r), c.min(max_c), d.min(max_c)));
 
-    if r0 == r1 && c0 == c1 {
-        let cell = tab.rows.get(r0).and_then(|row| row.get(c0)).unwrap_or(&ResultCell::Empty);
-        return ResultSheetViewState::format_result_cell_with_sig_figs(cell, p_fmt, is_survival_summary, sig_figs);
+    let copied_rows: Vec<usize> = visible_rows
+        .rows()
+        .iter()
+        .filter(|vr| vr.raw_row >= r0 && vr.raw_row <= r1 && (sel.is_none() || !vr.is_section))
+        .map(|vr| vr.raw_row)
+        .collect();
+    if copied_rows.is_empty() {
+        return (String::new(), Vec::new());
     }
 
-    let include_headers = r0 == 0 && r1 == max_r && c1 > c0;
+    if copied_rows.len() == 1 && c0 == c1 {
+        let r = copied_rows[0];
+        let cell = tab.rows.get(r).and_then(|row| row.get(c0)).unwrap_or(&ResultCell::Empty);
+        return (ResultSheetViewState::format_result_cell_with_sig_figs(cell, p_fmt, is_survival_summary, sig_figs), copied_rows);
+    }
+
+    let first_vis_data = visible_rows.first_data_row().map(|(_, r)| r);
+    let last_vis_data = visible_rows.last_data_row().map(|(_, r)| r);
+    let covers_all_visible = sel.is_none() || (copied_rows.first().copied() == first_vis_data && copied_rows.last().copied() == last_vis_data);
+    let include_headers = covers_all_visible && c1 > c0;
     let include_row_labels = c0 == 0 && c1 == max_c;
     let mut lines = Vec::new();
     if include_headers {
@@ -677,11 +704,11 @@ fn format_tab_selection_tsv(
             hdr_parts.push(tab_column_header(tab, c));
         }
         lines.push(hdr_parts.join("\t"));
-    } else if r1 > r0 && c0 == c1 {
+    } else if copied_rows.len() > 1 && c0 == c1 {
         lines.push(tab_column_header(tab, c0));
     }
 
-    for r in r0..=r1 {
+    for &r in &copied_rows {
         let mut parts = Vec::new();
         if include_row_labels {
             parts.push(tab.row_labels.get(r).cloned().unwrap_or_else(|| format!("Row {}", r + 1)));
@@ -692,7 +719,7 @@ fn format_tab_selection_tsv(
         }
         lines.push(parts.join("\t"));
     }
-    lines.join("\n")
+    (lines.join("\n"), copied_rows)
 }
 
 fn cell_to_result_cell(cell: Option<&curvebook_doc::Cell>, preset: &crate::i18n::LocalePreset) -> ResultCell {

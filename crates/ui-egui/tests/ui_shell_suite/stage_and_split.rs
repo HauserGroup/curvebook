@@ -30,14 +30,14 @@ use curvebook_ui_egui::egui_shell::center_stage::{
     CenterStageContext, CenterStageFrameReport, CenterStageMode, ProgressModalState, SplitPaneSlot, render_center_stage, resolve_center_stage_mode,
 };
 use curvebook_ui_egui::egui_shell::driver::{
-    BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions, extract_rendered_text_runs, panel_header_baseline_parity,
-    split_targeting_parity, split_unified_datagrid_parity,
+    BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, accesskit_accessible_name, build_driver_font_definitions, extract_rendered_text_runs,
+    panel_header_baseline_parity, split_targeting_parity, split_unified_datagrid_parity,
 };
 use curvebook_ui_egui::egui_shell::info_view::{InfoViewEguiState, render_info_view};
 use curvebook_ui_egui::egui_shell::inspect_bridge::HybridCoexistenceArbiter;
 use curvebook_ui_egui::egui_shell::results_view::{
-    ResultTabCategory, ResultsViewEguiState, format_result_cell_display_text, render_results_view, render_results_view_for_sheet,
-    resolve_linked_graphs, resolve_linked_source_sheets, visible_row_index_for_raw_row,
+    ResultTabCategory, ResultVisibleRows, ResultsViewEguiState, format_result_cell_display_text, render_results_view, render_results_view_for_sheet,
+    resolve_linked_graphs, resolve_linked_source_sheets,
 };
 use curvebook_ui_egui::egui_shell::sheet_find_bar::{
     DataSheetFindMatch, ResultFindMatchKind, ResultSheetFindMatch, SheetFindBarState, X_OR_TIME_COL_SENTINEL, find_matches_in_data_sheet_cached,
@@ -1511,7 +1511,7 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
         vec![vec![ResultCell::Empty], vec![num_cell(1.0)], vec![num_cell(2.0)], vec![ResultCell::Empty], vec![num_cell(3.0)]],
         &[],
     );
-    assert_eq!(visible_row_index_for_raw_row(&SheetId::new("rs-f"), &sec, 4, &BTreeSet::from(["rs-f:sec:0".into()])), 2);
+    assert_eq!(ResultVisibleRows::build(&SheetId::new("rs-f"), &sec, &BTreeSet::from(["rs-f:sec:0".into()])).visible_index_of_raw(4), Some(2));
 
     // Split ResultSheet scroll_to_match + live tab switch copy.
     let mut sw_app = ShellFixture::new("TabSw")
@@ -2775,5 +2775,236 @@ fn r29_8_unified_split_pane_headers_and_baseline_parity() -> BoxRes {
 
     driver.click_widget_id("split.header.close.primary")?;
     assert!(!driver.state().app.split.enabled);
+    Ok(())
+}
+
+#[test]
+fn results_table_keyboard_nav_scroll_range_copy_matches_headless() -> BoxRes {
+    // 1. Run a real headless DescriptiveStats analysis so we have a multi-row result table
+    //    whose rows exceed a compact viewport and an independent headless oracle.
+    let mut headless = Session::new();
+    let ds_val = headless.execute("sheet.createData", json!({ "kind": "column", "title": "Assay", "cols": 2, "rows": 8 }))?;
+    let ds_id = ds_val.payload["sheet_id"].as_str().ok_or("missing ds sheet_id")?.to_owned();
+    let ctrl_vals = [10.2, 11.4, 9.8, 10.9, 12.1, 10.5, 11.0, 9.9];
+    let trt_vals = [14.5, 15.8, 13.9, 16.2, 15.1, 14.8, 15.4, 16.0];
+    for (r, (&c, &t)) in ctrl_vals.iter().zip(trt_vals.iter()).enumerate() {
+        headless.execute("table.setCell", json!({ "sheet_id": ds_id, "row": r, "col": 0, "subcol": 0, "value": c }))?;
+        headless.execute("table.setCell", json!({ "sheet_id": ds_id, "row": r, "col": 1, "subcol": 0, "value": t }))?;
+    }
+    let res_val = headless.execute(
+        "analysis.add",
+        json!({
+            "source_sheet_id": ds_id,
+            "kind": AnalysisKind::DescriptiveStats(DescriptiveSpec::default()),
+            "title": "Descriptive Summary",
+        }),
+    )?;
+    let res_id = res_val.payload["sheet_id"].as_str().ok_or("missing result sheet_id")?.to_owned();
+    headless.execute("sheet.select", json!({ "sheet_id": res_id }))?;
+    let oracle_doc = headless.document().clone();
+    let oracle_rs = oracle_doc.result_sheet(&SheetId::new(res_id.as_str())).ok_or("missing oracle ResultSheet")?;
+    let oracle_tab = oracle_rs.tabs.first().ok_or("missing oracle ResultTab")?;
+    assert!(oracle_tab.rows.len() >= 12, "expected >= 12 descriptive rows, got {}", oracle_tab.rows.len());
+
+    let mut app = UiApp::from_session(Session::from_document(oracle_doc.clone()));
+    app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::new()));
+    app.sync_views();
+
+    // Compact height (340 pt) ensures lower rows are strictly below the initial scroll boundary.
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(960.0, 340.0, 1.0));
+    let last_data_row = oracle_tab.rows.len() - 1;
+    let last_wid = format!("result.cell.{last_data_row}.0");
+    assert!(
+        driver.frame_meta().find_by_widget_id(&last_wid).is_none(),
+        "last row {last_wid} should start below the compact viewport scroll boundary"
+    );
+
+    let initial_max_visible_row = driver
+        .frame_meta()
+        .entries
+        .iter()
+        .filter_map(|e| e.widget_id.strip_prefix("result.cell.")?.split_once('.')?.0.parse::<usize>().ok())
+        .max()
+        .ok_or("no visible result.cell.* entries")?;
+    assert!(initial_max_visible_row < last_data_row, "table must be scrollable in compact viewport");
+
+    // Focus cell (0, 0), extend selection across the scroll boundary with Shift+PageDown + Shift+ArrowRight.
+    driver.click_widget_id("result.cell.0.0")?;
+    driver.press_egui_key(Key::PageDown, Modifiers::SHIFT);
+    driver.press_egui_key(Key::PageDown, Modifiers::SHIFT);
+    driver.press_egui_key(Key::PageDown, Modifiers::SHIFT);
+    driver.press_egui_key(Key::ArrowRight, Modifiers::SHIFT);
+
+    let sel_range = driver.state().app.egui_views.results_view.selected_range(&SheetId::new(res_id.as_str()), 0).ok_or("missing selected_range")?;
+    assert_eq!(sel_range.0, 0, "anchor row must stay at 0");
+    assert!(
+        sel_range.1 > initial_max_visible_row,
+        "Shift+PageDown must extend selection past initial scroll boundary {initial_max_visible_row}, got row {}",
+        sel_range.1
+    );
+    assert_eq!((sel_range.2, sel_range.3), (0, 1), "Shift+ArrowRight must include both columns");
+    assert!(
+        driver.state().app.egui_views.results_view.scroll_offset_y > 0.0,
+        "keyboard navigation past viewport bottom must scroll table vertically"
+    );
+    let target_wid = format!("result.cell.{}.1", sel_range.1);
+    assert!(driver.frame_meta().find_by_widget_id(&target_wid).is_some(), "focused cell {target_wid} must be scrolled into view");
+
+    // Copy via the visible Copy button and verify against the headless ResultTab oracle.
+    driver.click_widget_id("result.copy_selection")?;
+    let copied = driver.state().app.canvas_dialogs.result_view.last_copied_tsv.clone().ok_or("missing copied TSV")?;
+    let expected_lines: Vec<String> = (sel_range.0..=sel_range.1)
+        .map(|r| {
+            let mut parts = vec![oracle_tab.row_labels.get(r).cloned().unwrap_or_else(|| format!("Row {}", r + 1))];
+            for c in sel_range.2..=sel_range.3 {
+                parts.push(format_result_cell_display_text(&oracle_tab.rows[r][c], oracle_rs, oracle_tab));
+            }
+            parts.join("\t")
+        })
+        .collect();
+    let expected_tsv = if sel_range.0 == 0 && sel_range.1 == last_data_row {
+        let hdr = format!("Row\t{}\t{}", oracle_tab.column_headers[0], oracle_tab.column_headers[1]);
+        format!("{hdr}\n{}", expected_lines.join("\n"))
+    } else {
+        expected_lines.join("\n")
+    };
+    assert_eq!(copied, expected_tsv, "copied keyboard range must match headless ResultTab values");
+
+    // Verify Home / End / PageUp movement.
+    driver.press_egui_key(Key::Home, Modifiers::NONE);
+    assert_eq!(driver.state().app.egui_views.results_view.selected_range(&SheetId::new(res_id.as_str()), 0), Some((sel_range.1, sel_range.1, 0, 0)));
+    driver.press_egui_key(Key::End, Modifiers::NONE);
+    assert_eq!(driver.state().app.egui_views.results_view.selected_range(&SheetId::new(res_id.as_str()), 0), Some((sel_range.1, sel_range.1, 1, 1)));
+    driver.press_egui_key(Key::PageUp, Modifiers::NONE);
+    let after_pgup = driver.state().app.egui_views.results_view.selected_range(&SheetId::new(res_id.as_str()), 0).ok_or("after pgup")?;
+    assert!(after_pgup.0 < sel_range.1, "PageUp must move selection upward");
+
+    // 2. Verify collapsed-section navigation skips hidden rows and range copy omits them.
+    let sec_app = ShellFixture::new("CollapsedCopy")
+        .with_column_grid("ds-c", "DS", 2, 2)
+        .with_result("res-c", "Sectioned", "ds-c", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()), |r| {
+            r.status = ResultStatus::UpToDate;
+            r.tabs = vec![make_tab(
+                "t0",
+                "Summary",
+                ResultTabKind::MainSummary,
+                &["Value"],
+                &["Sec A", "A1", "A2", "Sec B", "B1_HIDDEN", "B2_HIDDEN", "Sec C", "C1"],
+                vec![
+                    vec![ResultCell::Empty],
+                    vec![num_cell(10.0)],
+                    vec![num_cell(20.0)],
+                    vec![ResultCell::Empty],
+                    vec![num_cell(991.0)],
+                    vec![num_cell(992.0)],
+                    vec![ResultCell::Empty],
+                    vec![num_cell(30.0)],
+                ],
+                &[],
+            )];
+        })
+        .with_active_sheet("res-c")
+        .into_app();
+    let mut sec_app = sec_app;
+    sec_app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::new()));
+    let mut sec_drv = make_shell_driver(sec_app, ViewportMetrics::new(800.0, 500.0, 1.0));
+    sec_drv.click_widget_id("result.section.3")?;
+    sec_drv.click_widget_id("result.cell.1.0")?;
+    sec_drv.press_egui_key(Key::ArrowDown, Modifiers::SHIFT);
+    sec_drv.press_egui_key(Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(
+        sec_drv.state().app.egui_views.results_view.selected_range(&SheetId::new("res-c"), 0),
+        Some((1, 7, 0, 0)),
+        "Shift+Down across collapsed Sec B must land on visible row C1 (raw row 7)"
+    );
+    sec_drv.click_widget_id("result.copy_selection")?;
+    let sec_copied = sec_drv.state().app.canvas_dialogs.result_view.last_copied_tsv.clone().ok_or("missing sec copied TSV")?;
+    assert_eq!(sec_copied, "Value\nA1\t10\nA2\t20\nC1\t30", "hidden rows inside collapsed Sec B must not be copied");
+    Ok(())
+}
+
+#[test]
+fn results_table_accesskit_headers_cells_indices_and_selection() -> BoxRes {
+    let app = ShellFixture::new("AkResults")
+        .with_column_grid("ds-ak", "DS", 2, 2)
+        .with_result("res-ak", "Ak Summary", "ds-ak", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()), |r| {
+            r.status = ResultStatus::UpToDate;
+            r.tabs = vec![make_tab(
+                "summary",
+                "Summary",
+                ResultTabKind::MainSummary,
+                &["Mean", "SD"],
+                &["Group Stats", "Control", "Treated"],
+                vec![vec![ResultCell::Empty, ResultCell::Empty], vec![num_cell(12.5), num_cell(1.25)], vec![num_cell(18.0), ResultCell::Empty]],
+                &[],
+            )];
+        })
+        .with_active_sheet("res-ak")
+        .into_app();
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(900.0, 500.0, 1.0));
+    driver.click_widget_id("result.cell.1.0")?;
+
+    let ak = driver.accesskit_tree().ok_or("missing AccessKit tree")?;
+    let col_headers: Vec<_> = ak
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::accesskit::Role::ColumnHeader)
+        .map(|(_, n)| (accesskit_accessible_name(n).unwrap_or("").to_owned(), n.row_index(), n.column_index()))
+        .collect();
+    assert!(
+        col_headers.iter().any(|(name, r, c)| name == "Row / Metric" && *r == Some(0) && *c == Some(0)),
+        "missing corner ColumnHeader in {col_headers:?}"
+    );
+    assert!(col_headers.iter().any(|(name, r, c)| name == "Mean" && *r == Some(0) && *c == Some(1)), "missing Mean ColumnHeader in {col_headers:?}");
+    assert!(col_headers.iter().any(|(name, r, c)| name == "SD" && *r == Some(0) && *c == Some(2)), "missing SD ColumnHeader in {col_headers:?}");
+
+    let row_headers: Vec<_> = ak
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::accesskit::Role::RowHeader)
+        .map(|(_, n)| (accesskit_accessible_name(n).unwrap_or("").to_owned(), n.row_index(), n.column_index()))
+        .collect();
+    assert!(
+        row_headers.iter().any(|(name, r, c)| name == "Control" && *r == Some(2) && *c == Some(0)),
+        "missing Control RowHeader at row 2 col 0 in {row_headers:?}"
+    );
+    assert!(
+        row_headers.iter().any(|(name, r, c)| name == "Treated" && *r == Some(3) && *c == Some(0)),
+        "missing Treated RowHeader at row 3 col 0 in {row_headers:?}"
+    );
+
+    let find_cell_ak = |wid: &str| -> Result<&egui::accesskit::Node, String> {
+        let entry = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing frame_meta for {wid}"))?;
+        ak.nodes.iter().find(|(id, _)| *id == entry.accesskit_id).map(|(_, n)| n).ok_or_else(|| format!("missing AK node for {wid}"))
+    };
+
+    let c10 = find_cell_ak("result.cell.1.0")?;
+    assert_eq!(c10.role(), egui::accesskit::Role::Cell);
+    assert_eq!(accesskit_accessible_name(c10), Some("Mean, Control: 12.5"));
+    assert_eq!(c10.row_index(), Some(2));
+    assert_eq!(c10.column_index(), Some(1));
+    assert_eq!(c10.is_selected(), Some(true));
+
+    let c11 = find_cell_ak("result.cell.1.1")?;
+    assert_eq!(c11.role(), egui::accesskit::Role::Cell);
+    assert_eq!(accesskit_accessible_name(c11), Some("SD, Control: 1.25"));
+    assert_eq!(c11.row_index(), Some(2));
+    assert_eq!(c11.column_index(), Some(2));
+    assert_eq!(c11.is_selected(), Some(false));
+
+    let c21 = find_cell_ak("result.cell.2.1")?;
+    assert_eq!(c21.role(), egui::accesskit::Role::Cell);
+    assert_eq!(accesskit_accessible_name(c21), Some("SD, Treated"));
+    assert_eq!(c21.row_index(), Some(3));
+    assert_eq!(c21.column_index(), Some(2));
+    assert_eq!(c21.is_selected(), Some(false));
+
+    // Collapsing the section updates its AccessKit expanded state to false.
+    driver.click_widget_id("result.section.0")?;
+    let ak2 = driver.accesskit_tree().ok_or("missing AccessKit tree after collapse")?;
+    let sec_entry = driver.frame_meta().find_by_widget_id("result.section.0").ok_or("missing result.section.0")?;
+    let sec_node = ak2.nodes.iter().find(|(id, _)| *id == sec_entry.accesskit_id).map(|(_, n)| n).ok_or("missing section AK node")?;
+    assert_eq!(sec_node.is_expanded(), Some(false));
     Ok(())
 }
