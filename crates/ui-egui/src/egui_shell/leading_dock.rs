@@ -107,6 +107,13 @@ pub struct NavigatorDeleteConfirmState {
     pub mutation_seq: u64,
 }
 
+/// Focusable node in the Project Navigator tree (folder section header or sheet row).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NavigatorTreeNode {
+    Section(SheetSection),
+    Sheet(SheetId),
+}
+
 /// Persistent `egui_shell` UI state for the Leading Dock (`Navigator` + `Family`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LeadingDockEguiState {
@@ -117,6 +124,7 @@ pub struct LeadingDockEguiState {
     pub selected_sheet_ids: BTreeSet<SheetId>,
     pub selection_anchor_sheet_id: Option<SheetId>,
     pub last_synced_active_sheet_id: Option<SheetId>,
+    pub focus_cursor: Option<NavigatorTreeNode>,
     pub renaming_sheet_id: Option<SheetId>,
     pub rename_draft: String,
     pub rename_initial_title: String,
@@ -127,8 +135,8 @@ pub struct LeadingDockEguiState {
     pub hover_started_sec: Option<f64>,
     pub hover_preview_active: bool,
     pub nav_pointer_hovered: bool,
-    pub nested_collapsed_parents: BTreeSet<SheetId>,
     pub scroll_to_sheet: Option<SheetId>,
+    pub scroll_to_section: Option<SheetSection>,
     pub context_menu: Option<NavigatorContextMenuState>,
     pub delete_confirm: Option<NavigatorDeleteConfirmState>,
 }
@@ -143,6 +151,7 @@ impl Default for LeadingDockEguiState {
             selected_sheet_ids: BTreeSet::new(),
             selection_anchor_sheet_id: None,
             last_synced_active_sheet_id: None,
+            focus_cursor: None,
             renaming_sheet_id: None,
             rename_draft: String::new(),
             rename_initial_title: String::new(),
@@ -152,8 +161,8 @@ impl Default for LeadingDockEguiState {
             hover_started_sec: None,
             hover_preview_active: false,
             nav_pointer_hovered: false,
-            nested_collapsed_parents: BTreeSet::new(),
             scroll_to_sheet: None,
+            scroll_to_section: None,
             context_menu: None,
             delete_confirm: None,
         }
@@ -230,6 +239,7 @@ struct FolderHeaderSpec<'a> {
     section: SheetSection,
     count: usize,
     collapsed: bool,
+    focused: bool,
     row_w: f32,
     tokens: &'a Tokens,
     enabled: bool,
@@ -267,6 +277,11 @@ fn sync_navigator_selection(doc: &ProjectDocument, state: &mut LeadingDockEguiSt
     {
         state.selection_anchor_sheet_id = doc.active_sheet_id.clone();
     }
+    if let Some(NavigatorTreeNode::Sheet(focused_id)) = state.focus_cursor.as_ref()
+        && doc_sheet_title(doc, focused_id).is_none()
+    {
+        state.focus_cursor = doc.active_sheet_id.clone().map(NavigatorTreeNode::Sheet);
+    }
     if doc.active_sheet_id != state.last_synced_active_sheet_id {
         state.last_synced_active_sheet_id = doc.active_sheet_id.clone();
         state.selected_sheet_ids.clear();
@@ -274,6 +289,11 @@ fn sync_navigator_selection(doc: &ProjectDocument, state: &mut LeadingDockEguiSt
             state.selected_sheet_ids.insert(active.clone());
         }
         state.selection_anchor_sheet_id = doc.active_sheet_id.clone();
+        state.focus_cursor = doc.active_sheet_id.clone().map(NavigatorTreeNode::Sheet);
+    } else if state.focus_cursor.is_none()
+        && let Some(active) = &doc.active_sheet_id
+    {
+        state.focus_cursor = Some(NavigatorTreeNode::Sheet(active.clone()));
     }
 }
 
@@ -840,13 +860,20 @@ fn render_navigator_pane(
     );
     ui.add_space(tokens.metrics.space_xs);
 
-    let visible_ids = collect_visible_sheet_ids(app, state);
+    let visible_nodes = collect_visible_nav_nodes(app, state);
+    let visible_ids: Vec<SheetId> = visible_nodes
+        .iter()
+        .filter_map(|n| match &n.node {
+            NavigatorTreeNode::Sheet(id) => Some(id.clone()),
+            NavigatorTreeNode::Section(_) => None,
+        })
+        .collect();
     if let Some(renaming_id) = state.renaming_sheet_id.as_ref()
         && !visible_ids.iter().any(|id| id == renaming_id)
     {
         clear_inline_rename(state);
     }
-    handle_navigator_keyboard(ui, app, state, &ctx_in, &visible_ids, intents);
+    handle_navigator_keyboard(ui, app, state, &ctx_in, &visible_nodes, intents);
 
     egui::ScrollArea::vertical().id_salt("leading_nav_scroll").animated(false).auto_shrink([false, false]).show(ui, |ui| {
         let row_w = (ui.available_width() - tokens.metrics.space_lg).max(96.0);
@@ -1030,14 +1057,17 @@ fn render_folder_navigator_tree(
         let filtered: Vec<(usize, &NavigatorEntry)> = folder.entries.iter().enumerate().filter(|(_, e)| entry_matches_query(e, query)).collect();
 
         rendered_any = true;
+        let collapsed = app.nav.is_section_collapsed(folder.section);
+        let focused = ctx_in.focused && state.focus_cursor == Some(NavigatorTreeNode::Section(folder.section));
         render_folder_header(
             ui,
             app,
-            FolderHeaderSpec { section: folder.section, count: folder.entries.len(), collapsed: folder.collapsed, row_w, tokens, enabled },
+            FolderHeaderSpec { section: folder.section, count: folder.entries.len(), collapsed, focused, row_w, tokens, enabled },
+            state,
             meta,
             intents,
         );
-        if !folder.collapsed {
+        if !collapsed {
             for (section_idx, entry) in filtered {
                 render_navigator_row(
                     ui,
@@ -1106,7 +1136,7 @@ fn render_nested_navigator_tree(
             any = true;
             placed.insert(ds.id.clone());
             let has_children = !matching_children.is_empty();
-            let collapsed = state.nested_collapsed_parents.contains(&ds.id);
+            let collapsed = app.nav.is_nested_parent_collapsed(&ds.id);
             render_navigator_row(
                 ui,
                 NavigatorRowSpec {
@@ -1267,9 +1297,24 @@ fn draw_disclosure_triangle(painter: &egui::Painter, center: Pos2, collapsed: bo
     }
 }
 
-fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let FolderHeaderSpec { section, count, collapsed, row_w, tokens, enabled } = spec;
+fn render_folder_header(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    spec: FolderHeaderSpec<'_>,
+    state: &mut LeadingDockEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let FolderHeaderSpec { section, count, collapsed, focused, row_w, tokens, enabled } = spec;
     let folder_h = tokens.metrics.min_hit_target_pt;
+    if state.scroll_to_section == Some(section) {
+        let predicted = Rect::from_min_size(ui.cursor().min, Vec2::new(row_w, folder_h));
+        ui.scroll_to_rect(predicted, Some(egui::Align::Center));
+        if !ui.ctx().will_discard() {
+            state.scroll_to_section = None;
+            ui.ctx().request_repaint();
+        }
+    }
     let Some((rect, _)) = allocate_visible_slot(ui, Vec2::new(row_w, folder_h), Sense::hover()) else {
         return;
     };
@@ -1323,6 +1368,9 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
     let label = format!("{folder_name} ({count})");
     if enabled {
         super::widgets::paint_hover_row(ui, header_rect, CornerRadius::same(tokens.metrics.radius_md), resp.hovered(), false, tokens);
+        if focused {
+            super::ui_kit::paint_focus_ring_snapped(ui.painter(), header_rect, CornerRadius::same(tokens.metrics.radius_md), tokens);
+        }
     }
     let icon_fg = if enabled { tokens.icon } else { tokens.text_disabled };
     draw_disclosure_triangle(ui.painter(), Pos2::new(header_rect.left() + 9.0, header_rect.center().y), collapsed, icon_fg);
@@ -1343,11 +1391,14 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
         resp = show_tooltip(&resp, tokens, TooltipSpec::new(&label));
     }
     if resp.clicked() && enabled {
+        state.focus_cursor = Some(NavigatorTreeNode::Section(section));
         intents.push(UiIntent::ToggleNavigatorSection { section });
+        intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::Navigator });
     }
     let wid = section_header_widget_id(section);
     let a11y_lbl = label.clone();
-    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::TreeItem, enabled, !collapsed, a11y_lbl.clone()));
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TreeItem, enabled, a11y_lbl.clone()));
+    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(!collapsed));
     meta.record_response(
         ui,
         &resp,
@@ -1356,7 +1407,7 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
             role: "treeitem",
             label: &label,
             command_id: None,
-            value: Some(json!({ "collapsed": collapsed, "count": count })),
+            value: Some(json!({ "collapsed": collapsed, "expanded": !collapsed, "focused": focused, "count": count })),
             enabled,
             disabled_reason: None,
             z_layer: ZLayer::Workspace,
@@ -1571,6 +1622,7 @@ fn handle_navigator_row_interaction(
         state.selected_sheet_ids.insert(entry.sheet_id.clone());
         state.selection_anchor_sheet_id = Some(entry.sheet_id.clone());
         state.last_synced_active_sheet_id = Some(entry.sheet_id.clone());
+        state.focus_cursor = Some(NavigatorTreeNode::Sheet(entry.sheet_id.clone()));
         intents.push_engine("sheet.select", json!({ "sheet_id": entry.sheet_id.as_str(), "mode": "navigator" }));
         intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::Navigator });
     }
@@ -1670,6 +1722,7 @@ fn render_navigator_row(
     let line1_y = if show_two_line { rect.top() + 13.0 } else { rect.center().y };
     // Disclosure button if nested parent
     let mut x_cur = rect.left() + 5.0 + indent_px;
+    let mut tri_clicked = false;
     if is_nested_parent {
         let tri_sz = tokens.metrics.space_xl;
         let tri_rect = Rect::from_min_size(Pos2::new(x_cur, line1_y - tri_sz * 0.5), Vec2::splat(tri_sz));
@@ -1677,11 +1730,10 @@ fn render_navigator_row(
             ui.interact(tri_rect, ui.scope_id().with(("nested_tri", &entry.sheet_id)), if enabled { Sense::click() } else { Sense::hover() });
         draw_disclosure_triangle(ui.painter(), tri_rect.center(), nested_collapsed, tokens.text_muted);
         if tri_resp.clicked() && enabled {
-            if nested_collapsed {
-                state.nested_collapsed_parents.remove(&entry.sheet_id);
-            } else {
-                state.nested_collapsed_parents.insert(entry.sheet_id.clone());
-            }
+            tri_clicked = true;
+            state.focus_cursor = Some(NavigatorTreeNode::Sheet(entry.sheet_id.clone()));
+            intents.push(UiIntent::SetNavigatorNestedParentCollapsed { sheet_id: entry.sheet_id.clone(), collapsed: !nested_collapsed });
+            intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::Navigator });
         }
         x_cur += tri_sz;
     }
@@ -1749,12 +1801,17 @@ fn render_navigator_row(
         show_tooltip_for_control(&resp, tokens, title, ellipsized, row_spec)
     };
 
-    handle_navigator_row_interaction(ui, &resp, rect, NavRowInteractionCtx { app, entry, visible_ids, enabled }, state, intents);
+    if !tri_clicked {
+        handle_navigator_row_interaction(ui, &resp, rect, NavRowInteractionCtx { app, entry, visible_ids, enabled }, state, intents);
+    }
 
     let wid = format!("nav.sheet.{}", entry.sheet_id.as_str());
     let a11y_lbl = title.to_owned();
     let is_selected = entry.is_active || state.selected_sheet_ids.contains(&entry.sheet_id);
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::TreeItem, enabled, is_selected, a11y_lbl.clone()));
+    if is_nested_parent {
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(!nested_collapsed));
+    }
     let mut row_value = json!({
         "sheet_id": entry.sheet_id.as_str(),
         "selected": is_selected,
@@ -2395,12 +2452,18 @@ fn finalize_drag_state(ui: &egui::Ui, app: &UiApp, state: &mut LeadingDockEguiSt
     }
 }
 
-/// Collect sheet IDs in the exact visible top-to-bottom navigator order (respecting
-/// `SeparateFolders` vs `NestedResultsUnderData`, collapsed folders/parents, kind chip, and search).
-#[must_use]
-pub fn collect_visible_sheet_ids(app: &UiApp, state: &LeadingDockEguiState) -> Vec<SheetId> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VisibleNavNode {
+    node: NavigatorTreeNode,
+    parent: Option<NavigatorTreeNode>,
+    can_collapse: bool,
+    collapsed: bool,
+    first_child: Option<NavigatorTreeNode>,
+}
+
+fn collect_visible_nav_nodes(app: &UiApp, state: &LeadingDockEguiState) -> Vec<VisibleNavNode> {
     let q = state.search_draft.trim().to_lowercase();
-    let mut ids = Vec::new();
+    let mut nodes = Vec::new();
     if app.nav.nesting_mode == NavigatorNestingMode::NestedResultsUnderData {
         let doc = app.document();
         let entry_map: BTreeMap<SheetId, (usize, &NavigatorEntry)> =
@@ -2419,13 +2482,28 @@ pub fn collect_visible_sheet_ids(app: &UiApp, state: &LeadingDockEguiState) -> V
                     continue;
                 }
                 placed.insert(ds.id.clone());
-                ids.push(ds.id.clone());
+                let has_children = !matching_children.is_empty();
+                let collapsed = app.nav.is_nested_parent_collapsed(&ds.id);
+                let first_child = matching_children.first().map(|(c, _)| NavigatorTreeNode::Sheet(c.sheet_id.clone()));
+                nodes.push(VisibleNavNode {
+                    node: NavigatorTreeNode::Sheet(ds.id.clone()),
+                    parent: None,
+                    can_collapse: has_children,
+                    collapsed,
+                    first_child,
+                });
                 for (child, _) in &matching_children {
                     placed.insert(child.sheet_id.clone());
                 }
-                if !state.nested_collapsed_parents.contains(&ds.id) {
+                if !collapsed {
                     for (child, _) in matching_children {
-                        ids.push(child.sheet_id.clone());
+                        nodes.push(VisibleNavNode {
+                            node: NavigatorTreeNode::Sheet(child.sheet_id.clone()),
+                            parent: Some(NavigatorTreeNode::Sheet(ds.id.clone())),
+                            can_collapse: false,
+                            collapsed: false,
+                            first_child: None,
+                        });
                     }
                 }
             }
@@ -2436,56 +2514,145 @@ pub fn collect_visible_sheet_ids(app: &UiApp, state: &LeadingDockEguiState) -> V
             }
             for entry in &folder.entries {
                 if !placed.contains(&entry.sheet_id) && entry_matches_query(entry, &q) {
-                    ids.push(entry.sheet_id.clone());
+                    nodes.push(VisibleNavNode {
+                        node: NavigatorTreeNode::Sheet(entry.sheet_id.clone()),
+                        parent: None,
+                        can_collapse: false,
+                        collapsed: false,
+                        first_child: None,
+                    });
                 }
             }
         }
-        return ids;
+        return nodes;
     }
     for folder in &app.nav.folders {
-        if !state.kind_chip.matches_section(folder.section) || folder.collapsed {
+        if !state.kind_chip.matches_section(folder.section) {
             continue;
         }
-        for entry in &folder.entries {
-            if entry_matches_query(entry, &q) {
-                ids.push(entry.sheet_id.clone());
+        let filtered: Vec<&NavigatorEntry> = folder.entries.iter().filter(|e| entry_matches_query(e, &q)).collect();
+        let collapsed = app.nav.is_section_collapsed(folder.section);
+        let first_child = filtered.first().map(|e| NavigatorTreeNode::Sheet(e.sheet_id.clone()));
+        nodes.push(VisibleNavNode { node: NavigatorTreeNode::Section(folder.section), parent: None, can_collapse: true, collapsed, first_child });
+        if !collapsed {
+            for entry in filtered {
+                nodes.push(VisibleNavNode {
+                    node: NavigatorTreeNode::Sheet(entry.sheet_id.clone()),
+                    parent: Some(NavigatorTreeNode::Section(folder.section)),
+                    can_collapse: false,
+                    collapsed: false,
+                    first_child: None,
+                });
             }
         }
     }
-    ids
+    nodes
+}
+
+/// Collect sheet IDs in the exact visible top-to-bottom navigator order (respecting
+/// `SeparateFolders` vs `NestedResultsUnderData`, collapsed folders/parents, kind chip, and search).
+#[must_use]
+pub fn collect_visible_sheet_ids(app: &UiApp, state: &LeadingDockEguiState) -> Vec<SheetId> {
+    collect_visible_nav_nodes(app, state)
+        .into_iter()
+        .filter_map(|n| match n.node {
+            NavigatorTreeNode::Sheet(id) => Some(id),
+            NavigatorTreeNode::Section(_) => None,
+        })
+        .collect()
+}
+
+fn move_navigator_cursor(target: NavigatorTreeNode, state: &mut LeadingDockEguiState, intents: &mut PendingUiIntents) {
+    state.focus_cursor = Some(target.clone());
+    match target {
+        NavigatorTreeNode::Sheet(id) => {
+            state.scroll_to_sheet = Some(id.clone());
+            intents.push_engine("sheet.select", json!({ "sheet_id": id.as_str(), "mode": "navigator" }));
+        }
+        NavigatorTreeNode::Section(section) => {
+            state.scroll_to_section = Some(section);
+        }
+    }
 }
 
 fn handle_navigator_keyboard(
     ui: &egui::Ui,
     app: &UiApp,
-    state: &LeadingDockEguiState,
+    state: &mut LeadingDockEguiState,
     ctx_in: &LeadingDockContext<'_>,
-    visible_ids: &[SheetId],
+    visible_nodes: &[VisibleNavNode],
     intents: &mut PendingUiIntents,
 ) {
-    if !ctx_in.enabled || ui.ctx().egui_wants_keyboard_input() || !(ctx_in.focused || state.nav_pointer_hovered) || visible_ids.is_empty() {
+    if !ctx_in.enabled || ui.ctx().egui_wants_keyboard_input() || !(ctx_in.focused || state.nav_pointer_hovered) || visible_nodes.is_empty() {
         return;
     }
     let down = ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
     let up = ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
-    if !down && !up {
+    let right = ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight));
+    let left = ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft));
+    if !down && !up && !right && !left {
         return;
     }
-    let cur_idx = app.document().active_sheet_id.as_ref().and_then(|aid| visible_ids.iter().position(|id| id == aid));
-    let next_idx = match (cur_idx, down) {
-        (Some(i), true) => (i + 1) % visible_ids.len(),
-        (Some(i), false) => {
-            if i == 0 {
-                visible_ids.len() - 1
-            } else {
-                i - 1
+    let cur_idx = state.focus_cursor.as_ref().and_then(|cursor| visible_nodes.iter().position(|n| &n.node == cursor)).or_else(|| {
+        app.document()
+            .active_sheet_id
+            .as_ref()
+            .and_then(|aid| visible_nodes.iter().position(|n| matches!(&n.node, NavigatorTreeNode::Sheet(id) if id == aid)))
+    });
+
+    if down || up {
+        let next_idx = match (cur_idx, down) {
+            (Some(i), true) => (i + 1) % visible_nodes.len(),
+            (Some(i), false) => {
+                if i == 0 {
+                    visible_nodes.len() - 1
+                } else {
+                    i - 1
+                }
             }
+            (None, true) => 0,
+            (None, false) => visible_nodes.len() - 1,
+        };
+        if let Some(target) = visible_nodes.get(next_idx) {
+            move_navigator_cursor(target.node.clone(), state, intents);
         }
-        (None, true) => 0,
-        (None, false) => visible_ids.len() - 1,
+        return;
+    }
+
+    let Some(cur) = cur_idx.and_then(|i| visible_nodes.get(i)) else {
+        return;
     };
-    if let Some(target_id) = visible_ids.get(next_idx) {
-        intents.push_engine("sheet.select", json!({ "sheet_id": target_id.as_str(), "mode": "navigator" }));
+
+    if right {
+        if cur.can_collapse && cur.collapsed {
+            state.focus_cursor = Some(cur.node.clone());
+            match &cur.node {
+                NavigatorTreeNode::Section(section) => {
+                    intents.push(UiIntent::SetNavigatorSectionCollapsed { section: *section, collapsed: false });
+                }
+                NavigatorTreeNode::Sheet(id) => {
+                    intents.push(UiIntent::SetNavigatorNestedParentCollapsed { sheet_id: id.clone(), collapsed: false });
+                }
+            }
+        } else if cur.can_collapse
+            && let Some(child) = cur.first_child.clone()
+        {
+            move_navigator_cursor(child, state, intents);
+        }
+    } else if left {
+        if cur.can_collapse && !cur.collapsed {
+            state.focus_cursor = Some(cur.node.clone());
+            match &cur.node {
+                NavigatorTreeNode::Section(section) => {
+                    intents.push(UiIntent::SetNavigatorSectionCollapsed { section: *section, collapsed: true });
+                }
+                NavigatorTreeNode::Sheet(id) => {
+                    intents.push(UiIntent::SetNavigatorNestedParentCollapsed { sheet_id: id.clone(), collapsed: true });
+                }
+            }
+        } else if let Some(parent) = cur.parent.clone() {
+            move_navigator_cursor(parent, state, intents);
+        }
     }
 }
 

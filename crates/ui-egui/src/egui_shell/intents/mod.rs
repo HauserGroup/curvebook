@@ -184,6 +184,14 @@ pub enum UiIntent {
     ToggleNavigatorSection {
         section: SheetSection,
     },
+    SetNavigatorSectionCollapsed {
+        section: SheetSection,
+        collapsed: bool,
+    },
+    SetNavigatorNestedParentCollapsed {
+        sheet_id: SheetId,
+        collapsed: bool,
+    },
     SetNavigatorSearch {
         query: String,
     },

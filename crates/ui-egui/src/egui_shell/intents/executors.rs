@@ -342,11 +342,13 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             }
         }
         UiIntent::ToggleNavigatorSection { section } => {
-            if let Some(pos) = app.nav.collapsed_sections.iter().position(|s| *s == section) {
-                app.nav.collapsed_sections.remove(pos);
-            } else {
-                app.nav.collapsed_sections.push(section);
-            }
+            app.nav.toggle_section(section);
+        }
+        UiIntent::SetNavigatorSectionCollapsed { section, collapsed } => {
+            app.nav.set_section_collapsed(section, collapsed);
+        }
+        UiIntent::SetNavigatorNestedParentCollapsed { sheet_id, collapsed } => {
+            app.nav.set_nested_parent_collapsed(sheet_id, collapsed);
         }
         UiIntent::SetNavigatorSearch { query } => {
             app.nav.search_query = query;
