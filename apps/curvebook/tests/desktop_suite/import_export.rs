@@ -839,7 +839,12 @@ fn all_tables_export_handles_unicode_long_titles_reserved_names_and_dir_conflict
     h.settle(2);
     assert!(matches!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::ExportAllTablesExistingFiles { .. }));
     h.ui_app_mut(wid)?.canvas_dialogs.close_dialog();
-    h.ui_app_mut(wid)?.canvas_dialogs.status_banner = Some(replace_err);
+    h.ui_app_mut(wid)?.canvas_dialogs.publish_notice(
+        curvebook_ui_egui::NoticeSeverity::Error,
+        replace_err,
+        None,
+        Some(curvebook_ui_egui::NoticeKey::Operation(String::from("ui.export.allTablesCsv"))),
+    );
     h.settle(2);
     assert!(h.app.status_banner().is_some_and(|s| s.contains("directory")));
     Ok(())

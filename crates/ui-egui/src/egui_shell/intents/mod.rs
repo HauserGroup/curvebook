@@ -728,8 +728,7 @@ impl PendingUiIntents {
         }
         let batch = UiIntentBatchResult { results };
         if let Some(summary) = batch.first_error_summary(&app.locale) {
-            app.canvas_dialogs.status_banner = Some(summary.message);
-            app.canvas_dialogs.status_banner_remediation = summary.remediation;
+            app.canvas_dialogs.publish_notice(crate::dialogs_canvas::NoticeSeverity::Error, summary.message, summary.remediation, None);
         }
         app.sync_views();
         app.egui_views.sync_history_with_document(app.session.document());

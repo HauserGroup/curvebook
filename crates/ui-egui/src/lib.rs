@@ -47,7 +47,8 @@ pub use control_io::{
 };
 pub use dialogs_canvas::{
     ActiveDialog, AssumptionDiagnosticBanner, CanvasDialogState, ConvertArchetypeDialogState, CsvExportOptionsState, CsvExportTargetKind,
-    ExcludeWithReasonDialogState, PrintDialogState, RemediationKind, SplitWorkspaceState,
+    ExcludeWithReasonDialogState, NoticeKey, NoticeSeverity, PrintDialogState, RemediationKind, SplitWorkspaceState, StatusNotice,
+    notice_key_for_command,
 };
 pub use dialogs_r9::{InsertModelEquationDialogState, RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState};
 pub use grid_view::GridViewState;
@@ -756,6 +757,7 @@ pub(crate) struct UiShellSnapshot {
     pub power_wizards_by_sheet: std::collections::BTreeMap<SheetId, PowerWizardState>,
     pub human_path_only: bool,
     pub host_draws_menu_bar: bool,
+    pub host_draws_status_toast: bool,
     pub egui_views: egui_shell::EguiShellViewState,
     pub clipboard_adapter: ClipboardAdapterSlot,
     pub mutation_seq: MutationCounter,
@@ -897,6 +899,7 @@ pub struct UiApp {
     pub power_wizards_by_sheet: std::collections::BTreeMap<SheetId, PowerWizardState>,
     pub human_path_only: bool,
     pub host_draws_menu_bar: bool,
+    pub host_draws_status_toast: bool,
     pub egui_views: egui_shell::EguiShellViewState,
     pub(crate) clipboard_adapter: ClipboardAdapterSlot,
     pub(crate) url_opener: UrlOpenerSlot,
@@ -946,6 +949,7 @@ impl UiApp {
             power_wizards_by_sheet: std::collections::BTreeMap::new(),
             human_path_only: false,
             host_draws_menu_bar: false,
+            host_draws_status_toast: false,
             egui_views: egui_shell::EguiShellViewState::default(),
             clipboard_adapter: ClipboardAdapterSlot::default(),
             url_opener: UrlOpenerSlot::default(),
@@ -1036,6 +1040,7 @@ impl UiApp {
             power_wizards_by_sheet: self.power_wizards_by_sheet.clone(),
             human_path_only: self.human_path_only,
             host_draws_menu_bar: self.host_draws_menu_bar,
+            host_draws_status_toast: self.host_draws_status_toast,
             egui_views: self.egui_views.clone(),
             clipboard_adapter: self.clipboard_adapter.clone(),
             mutation_seq: self.mutation_seq,
@@ -1087,6 +1092,7 @@ impl UiApp {
         self.power_wizards_by_sheet = snap.power_wizards_by_sheet;
         self.human_path_only = snap.human_path_only;
         self.host_draws_menu_bar = snap.host_draws_menu_bar;
+        self.host_draws_status_toast = snap.host_draws_status_toast;
         {
             self.egui_views = snap.egui_views;
             if let Ok(mut guard) = self.headless_egui.inner.lock() {
@@ -1363,14 +1369,13 @@ impl UiApp {
             self.url_opener.opener.open_external_url(url)?
         };
         let fallback = format!("Could not open browser. Visit {url}");
+        let url_key = NoticeKey::ExternalUrl(url.to_owned());
         if status.available {
-            if self.canvas_dialogs.status_banner.as_deref() == Some(fallback.as_str()) {
-                self.canvas_dialogs.status_banner = None;
-                self.canvas_dialogs.status_banner_remediation = None;
+            if !self.canvas_dialogs.clear_notice_if_key(&url_key) && self.canvas_dialogs.status_banner.as_deref() == Some(fallback.as_str()) {
+                self.canvas_dialogs.clear_notice();
             }
         } else {
-            self.canvas_dialogs.status_banner = Some(fallback);
-            self.canvas_dialogs.status_banner_remediation = None;
+            self.canvas_dialogs.publish_notice(NoticeSeverity::Error, fallback, None, Some(url_key));
         }
         Ok(status)
     }
@@ -1507,12 +1512,12 @@ impl UiApp {
     pub fn copy_import_warnings_to_clipboard(&mut self) -> Result<(String, OsAdapterStatus), String> {
         let text = self.import_warnings.format_plain_text();
         let status = self.write_clipboard_text(&text)?;
-        self.canvas_dialogs.status_banner = Some(if status.available {
-            String::from("Copied import warnings to clipboard.")
+        let (severity, msg) = if status.available {
+            (NoticeSeverity::Info, String::from("Copied import warnings to clipboard."))
         } else {
-            String::from("Prepared import warnings text (host clipboard unavailable in this session).")
-        });
-        self.canvas_dialogs.status_banner_remediation = None;
+            (NoticeSeverity::Warning, String::from("Prepared import warnings text (host clipboard unavailable in this session)."))
+        };
+        self.canvas_dialogs.publish_notice(severity, msg, None, Some(NoticeKey::Operation(String::from("import_warnings.copy"))));
         Ok((text, status))
     }
 
@@ -1820,47 +1825,50 @@ impl UiApp {
         outcome
     }
 
-    /// Surface non-fatal warnings emitted by figure export commands in
-    /// `canvas_dialogs.figure_export_warning`, which the shell status footer renders (`GAP-06-02`).
+    /// Surface non-fatal warnings emitted by figure export commands into the per-window notice
+    /// (and `figure_export_warning` when no desktop host toast is active; `GAP-06-02`, `R10.58`).
     ///
-    /// A later figure export without warnings clears the notice. The desktop host moves the notice
-    /// into its own toast before the shell draws, so it is shown once (`R0.36`).
+    /// A later figure export without warnings clears only the prior figure-export notice.
     pub fn surface_figure_export_warnings(&mut self, command_id: &str, warnings: &[String]) {
         if !is_figure_export_command(command_id) {
             return;
         }
-        self.canvas_dialogs.figure_export_warning = format_figure_export_warnings_banner(warnings);
+        if let Some(banner) = format_figure_export_warnings_banner(warnings) {
+            self.canvas_dialogs.publish_figure_export_warning(banner, !self.host_draws_status_toast);
+        } else {
+            self.canvas_dialogs.figure_export_warning = None;
+            self.canvas_dialogs.clear_notice_if_key(&NoticeKey::FigureExport);
+        }
     }
 
-    /// Record post-export `.pzfx` / `.prism` counts and warnings in `status_banner` (§4.2, §6.3).
+    /// Record post-export `.pzfx` / `.prism` counts and warnings in the per-window notice (§4.2, §6.3, `R10.58`).
     pub fn surface_pzfx_export_status(&mut self, command_id: &str, outcome: &CommandOutcome) {
         if !matches!(command_id, "project.exportPzfx" | "project.exportPrism") {
             return;
         }
         let path_opt = outcome.payload.get("path").and_then(serde_json::Value::as_str).map(std::path::Path::new);
-        self.canvas_dialogs.status_banner = Some(format_pzfx_export_status_summary(path_opt, &outcome.payload, &outcome.warnings));
-        self.canvas_dialogs.status_banner_remediation = None;
+        let summary = format_pzfx_export_status_summary(path_opt, &outcome.payload, &outcome.warnings);
+        let severity = if outcome.warnings.is_empty() { NoticeSeverity::Info } else { NoticeSeverity::Warning };
+        self.canvas_dialogs.publish_notice(severity, summary, None, Some(NoticeKey::Operation(String::from("project.export_interchange"))));
     }
 
     /// Surface non-blocking analysis failure notices (e.g. non-converged nonlinear regressions
-    /// committed with `allow_failed: true`) into `status_banner`, and clear any stale failure
-    /// banner for the same result sheet once a later recalculation succeeds.
+    /// committed with `allow_failed: true`) into the per-window notice, and clear any stale failure
+    /// notice for the same result sheet once a later recalculation succeeds (`R10.58`).
     pub fn surface_analysis_failure_status(&mut self, command_id: &str, outcome: &CommandOutcome) {
         if outcome.payload.get("analysis_failed").and_then(serde_json::Value::as_bool) == Some(true)
             && let Some(notice) = outcome.payload.get("failure_notice").and_then(serde_json::Value::as_str)
         {
-            self.canvas_dialogs.status_banner = Some(notice.to_owned());
-            self.canvas_dialogs.status_banner_remediation = None;
+            let key = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str).map(|sid| NoticeKey::AnalysisSheet(sid.to_owned()));
+            self.canvas_dialogs.publish_notice(NoticeSeverity::Error, notice.to_owned(), None, key);
             return;
         }
         if matches!(
             command_id,
             "analysis.run" | "analysis.add" | "fit.run" | "stats.run" | "transform.run" | "analysis.updateParams" | "analysis.retargetData"
         ) && let Some(sheet_id) = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str)
-            && self.canvas_dialogs.status_banner.as_deref().is_some_and(|banner| banner.starts_with(&format!("analysis `{sheet_id}` failed ")))
         {
-            self.canvas_dialogs.status_banner = None;
-            self.canvas_dialogs.status_banner_remediation = None;
+            self.canvas_dialogs.clear_notice_if_key(&NoticeKey::AnalysisSheet(sheet_id.to_owned()));
         }
     }
 

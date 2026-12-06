@@ -447,10 +447,10 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         }
         UiIntent::DismissFigureExportWarning => {
             app.canvas_dialogs.figure_export_warning = None;
+            app.canvas_dialogs.clear_notice_if_key(&crate::dialogs_canvas::NoticeKey::FigureExport);
         }
         UiIntent::DismissStatusBanner => {
-            app.canvas_dialogs.status_banner = None;
-            app.canvas_dialogs.status_banner_remediation = None;
+            app.canvas_dialogs.clear_notice();
         }
         UiIntent::OpenCitationUrl => {
             app.open_citation_url().map_err(EngineError::new)?;
@@ -1294,8 +1294,12 @@ fn apply_place_selected_onto_new_layout(app: &mut UiApp, graph_ids: &[SheetId]) 
     if skipped > 0 {
         let placed_lbl = crate::i18n::tr(&app.locale, "gallery.layout_limit_placed");
         let skipped_lbl = crate::i18n::tr(&app.locale, "gallery.layout_limit_skipped");
-        app.canvas_dialogs.status_banner = Some(format!("{placed_lbl} {placed}/{} — {skipped} {skipped_lbl}", valid.len()));
-        app.canvas_dialogs.status_banner_remediation = None;
+        app.canvas_dialogs.publish_notice(
+            crate::dialogs_canvas::NoticeSeverity::Warning,
+            format!("{placed_lbl} {placed}/{} — {skipped} {skipped_lbl}", valid.len()),
+            None,
+            Some(crate::dialogs_canvas::NoticeKey::Operation(String::from("ui.gallery.placeOnNewLayout"))),
+        );
     }
     Ok(UiIntentOutcome::Ui {
         command_id: String::from("ui.gallery.placeOnNewLayout"),
@@ -1497,8 +1501,12 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         }
         UiIntent::CopyImportWarnings => {
             if let Err(err) = app.copy_import_warnings_to_clipboard() {
-                app.canvas_dialogs.status_banner = Some(format!("Could not copy import warnings: {err}"));
-                app.canvas_dialogs.status_banner_remediation = None;
+                app.canvas_dialogs.publish_notice(
+                    crate::dialogs_canvas::NoticeSeverity::Error,
+                    format!("Could not copy import warnings: {err}"),
+                    None,
+                    Some(crate::dialogs_canvas::NoticeKey::Operation(String::from("import_warnings.copy"))),
+                );
             }
         }
         UiIntent::UpdateCsvExportOptions(opts) => {

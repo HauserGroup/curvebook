@@ -887,7 +887,7 @@ fn build_ui_tree_snapshot_inner(
             }
         },
         brushed_points,
-        status_banner: app.canvas_dialogs.status_banner.clone(),
+        status_banner: app.canvas_dialogs.active_notice().map(|n| n.message.clone()).or_else(|| app.canvas_dialogs.status_banner.clone()),
         context_menu_target: app.interaction.context_menu_target.clone(),
         result_diagnostic_banner,
         import_warnings,

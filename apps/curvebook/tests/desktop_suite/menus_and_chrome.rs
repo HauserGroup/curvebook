@@ -554,6 +554,64 @@ fn failed_nonlinear_fit_unblocks_parameters_and_toast_stays_above_modal_and_copy
     let _ = h.click_pos(egui::pos2(toast_rect.right() - 18.0, toast_rect.center().y));
     assert_eq!(h.app.status_banner(), None);
 
+    // Re-trigger the failure while Parameters is open and verify Copy and Dismiss are reachable by
+    // keyboard (`Tab` + `Enter`) while the modal is open, and Dismiss returns focus to the modal (`R10.58`).
+    h.ctx.enable_accesskit();
+    let _ = h.click_widget("modal.apply")?;
+    assert!(matches!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
+    assert!(h.app.status_banner().is_some_and(|s| s.contains("analysis `res_1` failed (solver_failed):")));
+    let modal_apply_id = h.app.inspect_meta().find_by_widget_id("modal.apply").ok_or("missing modal.apply")?.egui_id;
+    h.ctx.memory_mut(|m| m.request_focus(modal_apply_id));
+    let _ = h.step_events(Vec::new());
+
+    let tab_ev = || {
+        vec![
+            egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+        ]
+    };
+    let enter_ev = || {
+        vec![
+            egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+        ]
+    };
+
+    let mut reached_copy = false;
+    let mut reached_dismiss = false;
+    for _ in 0..80 {
+        let out = h.step_events(tab_ev());
+        let focused_label = out.platform_output.accesskit_update.as_ref().and_then(|upd| {
+            let fid = upd.focus;
+            upd.nodes.iter().find(|(id, _)| *id == fid).and_then(|(_, n)| n.label().map(str::to_owned))
+        });
+        if focused_label.as_deref() == Some("Copy") {
+            reached_copy = true;
+            let _ = h.step_events(enter_ev());
+            let _ = h.step_events(Vec::new());
+            assert_eq!(h.app.active_notice().map(|n| n.copied), Some(true), "keyboard Enter on Copy must mark notice Copied");
+            assert_eq!(h.app.runtime().clipboard_text(), Some(banner_msg.as_str()));
+            // One more Tab moves from Copy to Dismiss.
+            let out_dismiss = h.step_events(tab_ev());
+            let dismiss_label = out_dismiss.platform_output.accesskit_update.as_ref().and_then(|upd| {
+                let fid = upd.focus;
+                upd.nodes.iter().find(|(id, _)| *id == fid).and_then(|(_, n)| n.label().map(str::to_owned))
+            });
+            if dismiss_label.as_deref() == Some("Dismiss") {
+                reached_dismiss = true;
+                let _ = h.step_events(enter_ev());
+                let _ = h.step_events(Vec::new());
+                break;
+            }
+        }
+    }
+    assert!(
+        reached_copy && reached_dismiss,
+        "Copy ({reached_copy}) and Dismiss ({reached_dismiss}) must be reachable by Tab while Parameters modal is open"
+    );
+    assert_eq!(h.app.status_banner(), None, "keyboard Enter on Dismiss must clear the notice");
+    assert!(matches!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
+
     let _ = h.click_widget("modal.ok")?;
     assert!(
         h.ui_app(wid)?.canvas_dialogs.active_dialog == ActiveDialog::None
