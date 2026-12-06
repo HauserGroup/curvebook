@@ -31,6 +31,7 @@ pub mod relations;
 pub mod sha256;
 pub mod wf_datasets;
 pub mod wf_extended_datasets;
+pub mod xfail;
 
 pub use dd::{DoubleDouble, oracle_univariate_f64};
 pub use harness::{
@@ -56,6 +57,7 @@ pub use relations::{
     assert_permutation_invariant, assert_scale_invariant, assert_shift_invariant,
 };
 pub use sha256::{CorpusError, CorpusManifestEntry, load_verified_corpus_file, sha256_bytes, sha256_hex, verify_blob};
+pub use xfail::{XfailEntry, assert_strict_xfail, evaluate_strict_xfail, is_valid_ledger_id};
 
 #[cfg(test)]
 mod tests {
