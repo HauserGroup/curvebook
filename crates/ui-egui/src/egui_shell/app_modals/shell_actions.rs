@@ -912,13 +912,7 @@ fn render_user_manual_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspect
     ui.label(egui::RichText::new(body).color(tokens.text_primary));
 }
 
-fn render_help_links_body(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    body_w: f32,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_help_links_body(ui: &mut egui::Ui, tokens: &Tokens, body_w: f32, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
     let entries = [
         (
             "dialog.help.website",
@@ -947,11 +941,7 @@ fn render_help_links_body(
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let hovered = resp.hovered();
         let bg = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
-        let stroke = if resp.has_focus() {
-            egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-        } else {
-            egui::Stroke::NONE
-        };
+        let stroke = if resp.has_focus() { egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring) } else { egui::Stroke::NONE };
         ui_kit::paint_rect_snapped(ui.painter(), rect, egui::CornerRadius::same(tokens.metrics.radius_lg), bg, stroke, egui::StrokeKind::Inside);
 
         let icon_center = egui::Pos2::new(rect.left() + 24.0, rect.center().y);
@@ -967,27 +957,14 @@ fn render_help_links_body(
                 pal,
             );
         } else {
-            crate::egui_shell::icons::paint_icon_at(
-                ui.painter(),
-                icon_center,
-                20.0,
-                icon_id,
-                crate::egui_shell::icons::IconWeight::Regular,
-                icon_fg,
-            );
+            crate::egui_shell::icons::paint_icon_at(ui.painter(), icon_center, 20.0, icon_id, crate::egui_shell::icons::IconWeight::Regular, icon_fg);
         }
 
         let text_left = rect.left() + 46.0;
         let text_max_w = (rect.right() - 12.0 - text_left).max(40.0);
         let title_col = tokens.text_strong;
-        let (title_galley, _) = ui_kit::elided_galley(
-            ui.painter(),
-            title,
-            egui::FontId::proportional(tokens.metrics.font_ui_body_pt),
-            title_col,
-            text_max_w,
-            false,
-        );
+        let (title_galley, _) =
+            ui_kit::elided_galley(ui.painter(), title, egui::FontId::proportional(tokens.metrics.font_ui_body_pt), title_col, text_max_w, false);
         let sub_text = format!("Opens in browser  ·  {url_short}");
         let (sub_galley, _) = ui_kit::elided_galley(
             ui.painter(),
@@ -1006,16 +983,8 @@ fn render_help_links_body(
         let a11y = format!("{title} (opens in browser)");
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Link, true, a11y.clone()));
         let summary_tip = format!("Opens {full_url} in your browser");
-        let resp = ui_kit::show_tooltip(
-            &resp,
-            tokens,
-            ui_kit::TooltipSpec {
-                title,
-                shortcut: None,
-                summary: Some(&summary_tip),
-                disabled_reason: None,
-            },
-        );
+        let resp =
+            ui_kit::show_tooltip(&resp, tokens, ui_kit::TooltipSpec { title, shortcut: None, summary: Some(&summary_tip), disabled_reason: None });
         meta.record_response(
             ui,
             &resp,

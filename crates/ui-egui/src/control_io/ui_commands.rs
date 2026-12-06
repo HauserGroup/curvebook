@@ -2144,9 +2144,8 @@ fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result<Value, Str
     match selection {
         crate::egui_shell::data_grid::ResolvedGridSelection::Discontiguous(coords) => {
             let cells: Vec<Value> = coords.iter().map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol })).collect();
-            let out = app
-                .execute_command("table.clearCells", json!({ "sheet_id": ds.id.as_str(), "cells": cells }))
-                .map_err(|e| e.message().to_owned())?;
+            let out =
+                app.execute_command("table.clearCells", json!({ "sheet_id": ds.id.as_str(), "cells": cells })).map_err(|e| e.message().to_owned())?;
             Ok(out.payload)
         }
         crate::egui_shell::data_grid::ResolvedGridSelection::Ranges(ranges) => match ranges.as_slice() {

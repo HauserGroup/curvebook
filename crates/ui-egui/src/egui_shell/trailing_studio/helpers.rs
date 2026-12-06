@@ -164,11 +164,7 @@ pub(super) fn studio_sized_button_with_shortcut(
     } else {
         crate::egui_shell::ui_kit::ButtonRole::Secondary
     };
-    let border_override = if !spec.primary && !spec.selected {
-        Some(tokens.divider)
-    } else {
-        None
-    };
+    let border_override = if !spec.primary && !spec.selected { Some(tokens.divider) } else { None };
     let (resp, clicked) = crate::egui_shell::ui_kit::button(
         ui,
         tokens,
@@ -357,9 +353,9 @@ pub(super) fn render_collapsed_rail(
                 StudioContextSurface::MultipleVariablesFormula | StudioContextSurface::TableSelection => ToolbarIconInk::Data,
                 StudioContextSurface::MetadataHooks => ToolbarIconInk::Create,
                 StudioContextSurface::ResultsInterpret => ToolbarIconInk::Analysis,
-                StudioContextSurface::GraphInspector
-                | StudioContextSurface::DataPointDrillBack
-                | StudioContextSurface::PageLayoutComposer => ToolbarIconInk::Graph,
+                StudioContextSurface::GraphInspector | StudioContextSurface::DataPointDrillBack | StudioContextSurface::PageLayoutComposer => {
+                    ToolbarIconInk::Graph
+                }
             };
             let palette = IconPalette::toolbar_duotone(tokens, ink, fg, enabled, false);
             paint_icon_with_palette_at(ui.painter(), rect.center(), ICON_INLINE_PT, icon_id, weight, palette);
@@ -774,11 +770,7 @@ pub(super) fn studio_palette_menu_trigger(
             label_w,
             false,
         );
-        ui.painter().with_clip_rect(lbl_rect).galley(
-            Pos2::new(lbl_rect.left(), lbl_rect.center().y - lbl_galley.size().y * 0.5),
-            lbl_galley,
-            lbl_fg,
-        );
+        ui.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_rect.center().y - lbl_galley.size().y * 0.5), lbl_galley, lbl_fg);
 
         let fill = if !spec.enabled {
             tokens.panel_bg
@@ -812,7 +804,12 @@ pub(super) fn studio_palette_menu_trigger(
             ui.painter().rect_filled(cell, egui::CornerRadius::ZERO, if spec.enabled { sw } else { tokens.text_disabled });
         }
         let strip_rect = egui::Rect::from_min_size(strip_min, Vec2::new(strip_w, strip_h));
-        ui.painter().rect_stroke(strip_rect, egui::CornerRadius::same(m.radius_sm), Stroke::new(m.stroke_thin_pt, tokens.divider), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            strip_rect,
+            egui::CornerRadius::same(m.radius_sm),
+            Stroke::new(m.stroke_thin_pt, tokens.divider),
+            StrokeKind::Inside,
+        );
 
         let chev_x = trigger_rect.right() - m.space_md;
         let chev_y = trigger_rect.center().y;
@@ -1195,13 +1192,7 @@ pub(super) fn studio_section_header(ui: &mut egui::Ui, tokens: &Tokens, title: &
 }
 
 /// Strict two-column property row: muted label on the left, aligned control region on the right.
-pub(super) fn studio_two_col_row(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    label: &str,
-    enabled: bool,
-    add_right: impl FnOnce(&mut egui::Ui, f32),
-) {
+pub(super) fn studio_two_col_row(ui: &mut egui::Ui, tokens: &Tokens, label: &str, enabled: bool, add_right: impl FnOnce(&mut egui::Ui, f32)) {
     let m = tokens.metrics;
     let avail_w = ui.available_width().max(96.0);
     let (label_w, right_w) = studio_two_col_widths(avail_w, tokens);
@@ -1220,11 +1211,7 @@ pub(super) fn studio_two_col_row(
                 label_w,
                 false,
             );
-            row.painter().with_clip_rect(lbl_rect).galley(
-                Pos2::new(lbl_rect.left(), lbl_rect.center().y - galley.size().y * 0.5),
-                galley,
-                fg,
-            );
+            row.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_rect.center().y - galley.size().y * 0.5), galley, fg);
         }
         row.add_space(m.space_sm);
         row.allocate_ui_with_layout(Vec2::new(right_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |right_ui| {
@@ -1264,11 +1251,8 @@ pub(super) fn studio_segmented_bar(
     let (track_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(track_rect) {
         let track_r = egui::CornerRadius::same(m.radius_md);
-        let stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-            Stroke::new(m.stroke_thin_pt, tokens.border)
-        } else {
-            Stroke::NONE
-        };
+        let stroke =
+            if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
         crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), track_rect, track_r, tokens.surface_recessed, stroke, StrokeKind::Inside);
     }
 
@@ -1289,11 +1273,7 @@ pub(super) fn studio_segmented_bar(
         );
         if ui.is_rect_visible(cell_rect) {
             let (bg, border) = if item.selected {
-                let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-                    tokens.accent
-                } else {
-                    tokens.divider
-                };
+                let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.accent } else { tokens.divider };
                 (tokens.input_bg, Stroke::new(m.stroke_thin_pt, border_col))
             } else if item.enabled && resp.hovered() {
                 (tokens.hover_bg, Stroke::NONE)
@@ -1369,12 +1349,7 @@ pub(super) struct StudioStepperSpec<'a> {
 }
 
 /// Unified bordered `[ − | value | + ]` stepper control. Returns `(dec_clicked, inc_clicked)`.
-pub(super) fn studio_stepper(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: &StudioStepperSpec<'_>,
-) -> (bool, bool) {
+pub(super) fn studio_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: &StudioStepperSpec<'_>) -> (bool, bool) {
     let m = tokens.metrics;
     let w = ui.available_width().max(84.0);
     let h = m.min_hit_target_pt;
@@ -1399,11 +1374,8 @@ pub(super) fn studio_stepper(
         let r = egui::CornerRadius::same(m.radius_md);
         let any_enabled = spec.can_dec || spec.can_inc;
         let outer_fill = if any_enabled { tokens.input_bg } else { tokens.panel_bg };
-        let outer_border = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) && any_enabled {
-            tokens.input_border
-        } else {
-            tokens.divider
-        };
+        let outer_border =
+            if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) && any_enabled { tokens.input_border } else { tokens.divider };
         crate::egui_shell::ui_kit::paint_rect_snapped(
             ui.painter(),
             rect,

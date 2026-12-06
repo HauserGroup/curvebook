@@ -4872,17 +4872,11 @@ fn ui_table_clear_respects_sheet_ownership_and_clears_dragged_range() -> Result<
     let ds_a = app.document().data_sheet(&sheet_a).ok_or("missing ds-a")?;
     for row in 0..2 {
         for col in 0..2 {
-            assert!(
-                ds_a.cell(CellCoord::new(row, col, 0)).is_some_and(Cell::is_empty),
-                "Sheet A dragged cell ({row},{col}) must be cleared"
-            );
+            assert!(ds_a.cell(CellCoord::new(row, col, 0)).is_some_and(Cell::is_empty), "Sheet A dragged cell ({row},{col}) must be cleared");
         }
     }
     for col in 0..2 {
-        assert!(
-            !ds_a.cell(CellCoord::new(2, col, 0)).is_none_or(Cell::is_empty),
-            "Sheet A unselected cell (2,{col}) must remain intact"
-        );
+        assert!(!ds_a.cell(CellCoord::new(2, col, 0)).is_none_or(Cell::is_empty), "Sheet A unselected cell (2,{col}) must remain intact");
     }
 
     // Single Undo restores the whole cleared range.
@@ -5039,11 +5033,8 @@ fn ui_table_clear_clears_selected_xy_x_and_survival_time_and_guards_generated_x(
     if let Some(ds) = doc.data_sheet_mut(&gen_id)
         && let curvebook_doc::TableArchetype::Xy(xy) = &mut ds.archetype
     {
-        xy.x_mode = curvebook_doc::XColumnMode::GeneratedSequence {
-            start: 0.0,
-            step: 5.0,
-            progression: curvebook_doc::SequenceProgression::Arithmetic,
-        };
+        xy.x_mode =
+            curvebook_doc::XColumnMode::GeneratedSequence { start: 0.0, step: 5.0, progression: curvebook_doc::SequenceProgression::Arithmetic };
     }
     app = UiApp::from_session(Session::from_document(doc));
     app.execute_command("sheet.select", json!({ "sheet_id": "xy-gen" })).map_err(|e| e.to_string())?;

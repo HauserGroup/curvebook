@@ -816,11 +816,7 @@ fn render_navigator_pane(
         let search_w = (inner_w - clear_w).max(60.0);
         let search_resp = ui
             .scope(|ui| {
-                let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-                    tokens.input_border
-                } else {
-                    tokens.divider
-                };
+                let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.input_border } else { tokens.divider };
                 let visuals = &mut ui.style_mut().visuals;
                 visuals.extreme_bg_color = tokens.input_bg;
                 visuals.widgets.inactive.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, border_col);
@@ -969,11 +965,7 @@ fn render_kind_filter_dropdown(
 
     let combo = ui
         .scope(|ui| {
-            let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-                tokens.input_border
-            } else {
-                tokens.divider
-            };
+            let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.input_border } else { tokens.divider };
             let visuals = &mut ui.style_mut().visuals;
             visuals.widgets.inactive.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, border_col);
             visuals.widgets.hovered.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border);
@@ -983,97 +975,99 @@ fn render_kind_filter_dropdown(
                 .enabled(enabled)
                 .accessible_name(active_label.clone())
                 .show_ui(ui, |popup_ui| {
-            let row_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
-            let icon_w = tokens.metrics.space_lg + tokens.metrics.space_xxs;
-            let gap = tokens.metrics.space_sm;
-            let pad_x = tokens.metrics.space_md;
-            let row_h = tokens.metrics.min_hit_target_pt;
-            let mut max_w = (avail_w - tokens.metrics.space_sm).max(80.0);
-            let mut rows = Vec::with_capacity(NavigatorKindChip::ALL.len());
-            for chip in NavigatorKindChip::ALL {
-                let lbl = chip.label(locale).to_owned();
-                let count_str = format!("({})", section_count_for_chip(app, chip));
-                let lbl_w = popup_ui.painter().layout_no_wrap(lbl.clone(), row_font.clone(), tokens.text_primary).size().x;
-                let cnt_w = popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), tokens.text_muted).size().x;
-                max_w = max_w.max(pad_x * 2.0 + icon_w + gap * 2.0 + lbl_w + cnt_w + tokens.metrics.space_md);
-                rows.push((chip, lbl, count_str));
-            }
-            let row_w = max_w.ceil().min(popup_ui.max_rect().width().max(avail_w));
-            for (chip, lbl, count_str) in rows {
-                let is_selected = state.kind_chip == chip;
-                let (row_rect, row_resp) =
-                    popup_ui.allocate_exact_size(Vec2::new(row_w, row_h), if enabled { Sense::click() } else { Sense::hover() });
-                super::widgets::paint_hover_row(
-                    popup_ui,
-                    row_rect,
-                    CornerRadius::same(tokens.metrics.radius_md),
-                    row_resp.hovered(),
-                    is_selected,
-                    tokens,
-                );
-                let fg = if !enabled {
-                    tokens.text_disabled
-                } else if is_selected {
-                    tokens.selected_accent_text()
-                } else {
-                    tokens.text_primary
-                };
-                let icon_fg = if !enabled {
-                    tokens.text_disabled
-                } else if is_selected {
-                    tokens.selected_accent_text()
-                } else if let Some(sec) = chip_section(chip) {
-                    section_flexoki_ink(sec, tokens)
-                } else {
-                    tokens.icon
-                };
-                let icon_id = chip_section(chip).map_or(IconId::SquaresFour, sheet_section_icon);
-                let icon_weight = if is_selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
-                let icon_ink = chip_section(chip).map_or(ToolbarIconInk::Neutral, section_toolbar_ink);
-                let icon_pal = IconPalette::toolbar_duotone(tokens, icon_ink, icon_fg, enabled, false);
-                let icon_rect =
-                    Rect::from_min_size(Pos2::new(row_rect.left() + pad_x, row_rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-                paint_icon_with_palette(popup_ui.painter(), icon_rect, icon_id, icon_weight, icon_pal);
-                let text_x = icon_rect.right() + gap;
-                let cnt_galley =
-                    popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), if is_selected { fg } else { tokens.text_muted });
-                let lbl_max_w = (row_rect.right() - pad_x - cnt_galley.size().x - gap - text_x).max(20.0);
-                let (lbl_galley, elided) = super::ui_kit::elided_galley(popup_ui.painter(), &lbl, row_font.clone(), fg, lbl_max_w, false);
-                popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
-                    Pos2::new(text_x, row_rect.center().y - lbl_galley.size().y * 0.5),
-                    lbl_galley,
-                    fg,
-                );
-                popup_ui.painter().galley(
-                    Pos2::new(row_rect.right() - pad_x - cnt_galley.size().x, row_rect.center().y - cnt_galley.size().y * 0.5),
-                    cnt_galley,
-                    if is_selected { fg } else { tokens.text_muted },
-                );
+                    let row_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
+                    let icon_w = tokens.metrics.space_lg + tokens.metrics.space_xxs;
+                    let gap = tokens.metrics.space_sm;
+                    let pad_x = tokens.metrics.space_md;
+                    let row_h = tokens.metrics.min_hit_target_pt;
+                    let mut max_w = (avail_w - tokens.metrics.space_sm).max(80.0);
+                    let mut rows = Vec::with_capacity(NavigatorKindChip::ALL.len());
+                    for chip in NavigatorKindChip::ALL {
+                        let lbl = chip.label(locale).to_owned();
+                        let count_str = format!("({})", section_count_for_chip(app, chip));
+                        let lbl_w = popup_ui.painter().layout_no_wrap(lbl.clone(), row_font.clone(), tokens.text_primary).size().x;
+                        let cnt_w = popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), tokens.text_muted).size().x;
+                        max_w = max_w.max(pad_x * 2.0 + icon_w + gap * 2.0 + lbl_w + cnt_w + tokens.metrics.space_md);
+                        rows.push((chip, lbl, count_str));
+                    }
+                    let row_w = max_w.ceil().min(popup_ui.max_rect().width().max(avail_w));
+                    for (chip, lbl, count_str) in rows {
+                        let is_selected = state.kind_chip == chip;
+                        let (row_rect, row_resp) =
+                            popup_ui.allocate_exact_size(Vec2::new(row_w, row_h), if enabled { Sense::click() } else { Sense::hover() });
+                        super::widgets::paint_hover_row(
+                            popup_ui,
+                            row_rect,
+                            CornerRadius::same(tokens.metrics.radius_md),
+                            row_resp.hovered(),
+                            is_selected,
+                            tokens,
+                        );
+                        let fg = if !enabled {
+                            tokens.text_disabled
+                        } else if is_selected {
+                            tokens.selected_accent_text()
+                        } else {
+                            tokens.text_primary
+                        };
+                        let icon_fg = if !enabled {
+                            tokens.text_disabled
+                        } else if is_selected {
+                            tokens.selected_accent_text()
+                        } else if let Some(sec) = chip_section(chip) {
+                            section_flexoki_ink(sec, tokens)
+                        } else {
+                            tokens.icon
+                        };
+                        let icon_id = chip_section(chip).map_or(IconId::SquaresFour, sheet_section_icon);
+                        let icon_weight = if is_selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+                        let icon_ink = chip_section(chip).map_or(ToolbarIconInk::Neutral, section_toolbar_ink);
+                        let icon_pal = IconPalette::toolbar_duotone(tokens, icon_ink, icon_fg, enabled, false);
+                        let icon_rect = Rect::from_min_size(
+                            Pos2::new(row_rect.left() + pad_x, row_rect.center().y - ICON_TEXT_PT * 0.5),
+                            Vec2::splat(ICON_TEXT_PT),
+                        );
+                        paint_icon_with_palette(popup_ui.painter(), icon_rect, icon_id, icon_weight, icon_pal);
+                        let text_x = icon_rect.right() + gap;
+                        let cnt_galley =
+                            popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), if is_selected { fg } else { tokens.text_muted });
+                        let lbl_max_w = (row_rect.right() - pad_x - cnt_galley.size().x - gap - text_x).max(20.0);
+                        let (lbl_galley, elided) = super::ui_kit::elided_galley(popup_ui.painter(), &lbl, row_font.clone(), fg, lbl_max_w, false);
+                        popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
+                            Pos2::new(text_x, row_rect.center().y - lbl_galley.size().y * 0.5),
+                            lbl_galley,
+                            fg,
+                        );
+                        popup_ui.painter().galley(
+                            Pos2::new(row_rect.right() - pad_x - cnt_galley.size().x, row_rect.center().y - cnt_galley.size().y * 0.5),
+                            cnt_galley,
+                            if is_selected { fg } else { tokens.text_muted },
+                        );
 
-                let full_item_lbl = format!("{lbl} {count_str}");
-                let a11y = full_item_lbl.clone();
-                row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, enabled, is_selected, a11y.clone()));
-                meta.record_response(
-                    popup_ui,
-                    &row_resp,
-                    FrameInspectEntryInput {
-                        widget_id: chip.widget_id(),
-                        role: "menuitem",
-                        label: &full_item_lbl,
-                        command_id: None,
-                        value: Some(json!({ "selected": is_selected, "kind": chip.widget_id() })),
-                        enabled,
-                        disabled_reason: (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog")),
-                        z_layer: ZLayer::DropdownMenu,
-                        ellipsized: elided,
-                        full_label: elided.then_some(full_item_lbl.as_str()),
-                    },
-                );
-                if row_resp.clicked() && enabled {
-                    chosen_chip = Some(chip);
-                }
-            }
-        })
+                        let full_item_lbl = format!("{lbl} {count_str}");
+                        let a11y = full_item_lbl.clone();
+                        row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, enabled, is_selected, a11y.clone()));
+                        meta.record_response(
+                            popup_ui,
+                            &row_resp,
+                            FrameInspectEntryInput {
+                                widget_id: chip.widget_id(),
+                                role: "menuitem",
+                                label: &full_item_lbl,
+                                command_id: None,
+                                value: Some(json!({ "selected": is_selected, "kind": chip.widget_id() })),
+                                enabled,
+                                disabled_reason: (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog")),
+                                z_layer: ZLayer::DropdownMenu,
+                                ellipsized: elided,
+                                full_label: elided.then_some(full_item_lbl.as_str()),
+                            },
+                        );
+                        if row_resp.clicked() && enabled {
+                            chosen_chip = Some(chip);
+                        }
+                    }
+                })
         })
         .inner;
 
@@ -1445,8 +1439,14 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
     let badge_right = rect.right() - action_slot_w - tokens.metrics.space_xs;
     let text_max_w = (badge_right - badge_w - text_x - tokens.metrics.space_sm).max(16.0);
     let header_fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
-    let (galley, elided) =
-        super::ui_kit::elided_galley(ui.painter(), folder_name, super::fonts::section_heading_font_id(ui.ctx(), tokens), header_fg, text_max_w, false);
+    let (galley, elided) = super::ui_kit::elided_galley(
+        ui.painter(),
+        folder_name,
+        super::fonts::section_heading_font_id(ui.ctx(), tokens),
+        header_fg,
+        text_max_w,
+        false,
+    );
     ui.painter().with_clip_rect(header_rect.shrink(tokens.metrics.space_xxs)).galley(
         Pos2::new(text_x, header_rect.center().y - galley.size().y * 0.5),
         galley,
@@ -3394,7 +3394,13 @@ mod tests {
                     single_ctx.set_pixels_per_point(ppp);
                     let mut out = single_ctx.run_ui(egui::RawInput::default(), |ui| {
                         let rect = Rect::from_min_size(Pos2::new(4.3, 4.3), Vec2::splat(ICON_INLINE_PT));
-                        crate::egui_shell::icons::paint_icon(ui.painter(), rect, icon, weight, Tokens::for_mode(UiThemeMode::Dark).selected_accent_text());
+                        crate::egui_shell::icons::paint_icon(
+                            ui.painter(),
+                            rect,
+                            icon,
+                            weight,
+                            Tokens::for_mode(UiThemeMode::Dark).selected_accent_text(),
+                        );
                     });
                     out.textures_delta.clear();
                     assert!(!out.shapes.is_empty(), "{icon:?} ({weight:?}) emitted no mesh at {ppp}x");

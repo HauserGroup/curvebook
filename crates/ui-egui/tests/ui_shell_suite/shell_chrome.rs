@@ -1384,7 +1384,9 @@ fn r15_gui_33_about_modal_closes_via_button_and_escape_without_internal_clutter(
     let joined: String = cap.text_runs.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" | ");
     assert!(!joined.contains("Active Beta locales") && !joined.contains("Registered keyboard shortcuts") && joined.contains("MIT OR Apache-2.0"));
     assert!(!has_widget(&driver, "dialog.button.ok"));
-    assert!(has_widget(&driver, "dialog.about.cite") && has_widget(&driver, "dialog.about.github_link") && has_widget(&driver, "dialog.about.help_email"));
+    assert!(
+        has_widget(&driver, "dialog.about.cite") && has_widget(&driver, "dialog.about.github_link") && has_widget(&driver, "dialog.about.help_email")
+    );
     driver.click_widget_id("dialog.about.close")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     click_seq(&mut driver, &["menu.help", "menu.app.about"])?;
@@ -3503,14 +3505,22 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
             let t1 = rep.tier1_rect_pt.ok_or("missing tier1_rect_pt")?;
             recorded_t2_heights.push((label.to_owned(), t2.height()));
             if host_menu {
-                for wid in ["toolbar.home"] {
-                    let r = settled_widget(drv, wid)?.clipped_rect;
-                    assert!(
-                        r.top() >= t1.top() - 0.5 && r.bottom() <= t1.bottom() + 0.5,
-                        "{label}: macOS top-strip anchor `{wid}` {r:?} outside tier1 {t1:?}"
-                    );
-                }
-                for wid in ["toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.pane_navigator", "toolbar.pane_inspector", "toolbar.split", "toolbar.pane_family", "toolbar.command_palette"] {
+                let wid = "toolbar.home";
+                let r = settled_widget(drv, wid)?.clipped_rect;
+                assert!(
+                    r.top() >= t1.top() - 0.5 && r.bottom() <= t1.bottom() + 0.5,
+                    "{label}: macOS top-strip anchor `{wid}` {r:?} outside tier1 {t1:?}"
+                );
+                for wid in [
+                    "toolbar.new",
+                    "toolbar.undo",
+                    "toolbar.redo",
+                    "toolbar.pane_navigator",
+                    "toolbar.pane_inspector",
+                    "toolbar.split",
+                    "toolbar.pane_family",
+                    "toolbar.command_palette",
+                ] {
                     let r = settled_widget(drv, wid)?.clipped_rect;
                     assert!(
                         r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5,
@@ -3518,7 +3528,17 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
                     );
                 }
             } else {
-                for wid in ["toolbar.home", "toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.command_palette", "toolbar.pane_navigator", "toolbar.pane_inspector", "toolbar.split", "toolbar.pane_family"] {
+                for wid in [
+                    "toolbar.home",
+                    "toolbar.new",
+                    "toolbar.undo",
+                    "toolbar.redo",
+                    "toolbar.command_palette",
+                    "toolbar.pane_navigator",
+                    "toolbar.pane_inspector",
+                    "toolbar.split",
+                    "toolbar.pane_family",
+                ] {
                     let r = settled_widget(drv, wid)?.clipped_rect;
                     assert!(r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5, "{label}: anchor `{wid}` {r:?} outside tier2 {t2:?}");
                 }
@@ -3691,10 +3711,8 @@ fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_
     let ak_title_node = ak_tree.nodes.iter().find(|(id, _)| *id == title_clean.accesskit_id).map(|(_, n)| n).ok_or("missing title AccessKit node")?;
     assert_eq!(ak_title_node.role(), egui::accesskit::Role::TitleBar);
 
-    let clean_anchors: Vec<egui::Rect> = ["toolbar.home", "toolbar.command_palette"]
-        .iter()
-        .map(|id| settled_widget(&driver, id).map(|e| e.clipped_rect))
-        .collect::<Result<_, _>>()?;
+    let clean_anchors: Vec<egui::Rect> =
+        ["toolbar.home", "toolbar.command_palette"].iter().map(|id| settled_widget(&driver, id).map(|e| e.clipped_rect)).collect::<Result<_, _>>()?;
 
     // Mark project dirty -> `•` appears in the reserved slot without shifting title rect or any neighbour (V4.12).
     seed_xy_graph(driver.state_mut(), "ds-mac", "gs-mac", 6)?;
@@ -4065,7 +4083,11 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
             let names: Vec<_> = captions.iter().map(|(id, _)| id.trim_start_matches("toolbar.group.")).collect();
             assert_eq!(
                 names,
-                ["home", "file", "sheet", "undo", "clipboard"].into_iter().chain(contextual.iter().copied()).chain(["pane", "workspace"]).collect::<Vec<_>>(),
+                ["home", "file", "sheet", "undo", "clipboard"]
+                    .into_iter()
+                    .chain(contextual.iter().copied())
+                    .chain(["pane", "workspace"])
+                    .collect::<Vec<_>>(),
                 "{sheet_id} {locale} {width}"
             );
             let (_, caption) = captions.first().ok_or("missing toolbar caption")?;
@@ -4268,18 +4290,10 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     driver.run_settled();
     assert!(wid_enabled(&driver, "toolbar.text_bold")?, "Text Bold must enable when TextBox is selected");
     driver.click_widget_id("toolbar.text_options")?;
-    assert_present(
-        &driver,
-        &["toolbar.text_font.sans", "toolbar.text_size.10", "toolbar.text_larger", "toolbar.text_smaller"],
-        "text options",
-    );
+    assert_present(&driver, &["toolbar.text_font.sans", "toolbar.text_size.10", "toolbar.text_larger", "toolbar.text_smaller"], "text options");
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("toolbar.text_color")?;
-    assert_present(
-        &driver,
-        &["toolbar.text_color.black", "toolbar.text_color.blue", "toolbar.text_color.vermilion"],
-        "text color",
-    );
+    assert_present(&driver, &["toolbar.text_color.black", "toolbar.text_color.blue", "toolbar.text_color.vermilion"], "text color");
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("toolbar.text_bold")?;
     let gs = driver.state().app.document().graph_sheet(&SheetId::from("gs-xy")).ok_or("missing gs-xy")?;
@@ -4328,14 +4342,7 @@ fn split_and_menu_buttons_open_on_alt_down_and_meet_wcag_target_size() -> TestRe
     driver.run_settled();
 
     // 1. Both halves of every split button meet WCAG 2.5.8 (>= 24x24 pt).
-    for id in [
-        "toolbar.new",
-        "toolbar.new.options",
-        "toolbar.save",
-        "toolbar.save.options",
-        "toolbar.paste",
-        "toolbar.paste_special",
-    ] {
+    for id in ["toolbar.new", "toolbar.new.options", "toolbar.save", "toolbar.save.options", "toolbar.paste", "toolbar.paste_special"] {
         let entry = driver.frame_meta().entries.iter().find(|e| e.widget_id == id).ok_or_else(|| format!("missing split half `{id}`"))?;
         assert!(
             entry.unclipped_rect.width() >= 24.0 && entry.unclipped_rect.height() >= 24.0,

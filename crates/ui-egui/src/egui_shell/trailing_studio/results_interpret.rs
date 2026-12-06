@@ -266,7 +266,8 @@ pub(super) fn render_results_interpret_studio(
                         let font = egui::FontId::proportional(small);
                         let galley = r.ctx().fonts_mut(|f| f.layout_no_wrap(link_text.clone(), font, tokens.text_primary));
                         let btn_size = egui::Vec2::new(galley.size().x + 4.0, tokens.metrics.min_hit_target_pt.min(22.0));
-                        let (btn_rect, mut resp) = r.allocate_exact_size(btn_size, if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() });
+                        let (btn_rect, mut resp) =
+                            r.allocate_exact_size(btn_size, if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() });
                         if r.is_rect_visible(btn_rect) {
                             let fg = if !ctx_in.enabled {
                                 tokens.text_disabled
@@ -275,13 +276,7 @@ pub(super) fn render_results_interpret_studio(
                             } else {
                                 tokens.text_primary
                             };
-                            r.painter().text(
-                                btn_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                &link_text,
-                                egui::FontId::proportional(small),
-                                fg,
-                            );
+                            r.painter().text(btn_rect.center(), egui::Align2::CENTER_CENTER, &link_text, egui::FontId::proportional(small), fg);
                         }
                         let acc_lbl = insp_lbl.to_owned();
                         let en = ctx_in.enabled;
@@ -289,8 +284,7 @@ pub(super) fn render_results_interpret_studio(
                         resp = crate::egui_shell::ui_kit::show_tooltip(
                             &resp,
                             tokens,
-                            crate::egui_shell::ui_kit::TooltipSpec::new(insp_lbl)
-                                .with_summary(tr(locale, "results.diagnostics_only")),
+                            crate::egui_shell::ui_kit::TooltipSpec::new(insp_lbl).with_summary(tr(locale, "results.diagnostics_only")),
                         );
                         FormCtx::workspace(r, tokens, meta).record_visible(
                             &resp,
@@ -338,8 +332,7 @@ pub(super) fn render_results_interpret_studio(
                         // Card header: status icon + title on left, quiet copy icon button on right
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |hdr| {
                             hdr.spacing_mut().item_spacing.x = 6.0;
-                            let (icon_rect, icon_resp) =
-                                hdr.allocate_exact_size(egui::Vec2::new(ICON_TEXT_PT, body_lh), egui::Sense::hover());
+                            let (icon_rect, icon_resp) = hdr.allocate_exact_size(egui::Vec2::new(ICON_TEXT_PT, body_lh), egui::Sense::hover());
                             paint_icon_at(hdr.painter(), icon_rect.center(), ICON_TEXT_PT, badge.icon, IconWeight::Regular, badge.color);
                             let acc_name = badge.name.to_owned();
                             icon_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, acc_name.clone()));
@@ -350,30 +343,23 @@ pub(super) fn render_results_interpret_studio(
                             );
                             let copy_reserve = if is_flagged { 24.0 } else { 0.0 };
                             let title_w = (card_inner_w - ICON_TEXT_PT - 6.0 - copy_reserve).max(40.0);
-                            hdr.allocate_ui_with_layout(
-                                egui::Vec2::new(title_w, 0.0),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |t_ui| {
-                                    t_ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&item.assumption)
-                                                .size(body)
-                                                .strong()
-                                                .line_height(Some(body_lh))
-                                                .color(tokens.text_strong),
-                                        )
-                                        .wrap()
-                                        .selectable(true),
-                                    );
-                                },
-                            );
+                            hdr.allocate_ui_with_layout(egui::Vec2::new(title_w, 0.0), egui::Layout::top_down(egui::Align::Min), |t_ui| {
+                                t_ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&item.assumption)
+                                            .size(body)
+                                            .strong()
+                                            .line_height(Some(body_lh))
+                                            .color(tokens.text_strong),
+                                    )
+                                    .wrap()
+                                    .selectable(true),
+                                );
+                            });
                             if is_flagged {
                                 hdr.with_layout(egui::Layout::right_to_left(egui::Align::Min), |r| {
-                                    let vis_clip = if meta.viewport_rect.is_positive() {
-                                        r.clip_rect().intersect(meta.viewport_rect)
-                                    } else {
-                                        r.clip_rect()
-                                    };
+                                    let vis_clip =
+                                        if meta.viewport_rect.is_positive() { r.clip_rect().intersect(meta.viewport_rect) } else { r.clip_rect() };
                                     let btn_top = r.cursor().top();
                                     let in_viewport = btn_top >= vis_clip.top() && btn_top + 20.0 <= vis_clip.bottom();
                                     if !in_viewport {
@@ -436,23 +422,16 @@ pub(super) fn render_results_interpret_studio(
                                 .inner_margin(egui::Margin::symmetric(6, 2))
                                 .show(ui, |m_ui| {
                                     m_ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(metric)
-                                                .font(egui::FontId::monospace(small))
-                                                .color(tokens.text_primary),
-                                        )
-                                        .wrap()
-                                        .selectable(true),
+                                        egui::Label::new(egui::RichText::new(metric).font(egui::FontId::monospace(small)).color(tokens.text_primary))
+                                            .wrap()
+                                            .selectable(true),
                                     );
                                 });
                         }
                         ui.add_space(4.0);
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(&safe_text)
-                                    .size(small)
-                                    .line_height(Some((body_lh - 1.5).max(14.5)))
-                                    .color(tokens.text_muted),
+                                egui::RichText::new(&safe_text).size(small).line_height(Some((body_lh - 1.5).max(14.5))).color(tokens.text_muted),
                             )
                             .wrap()
                             .selectable(true),

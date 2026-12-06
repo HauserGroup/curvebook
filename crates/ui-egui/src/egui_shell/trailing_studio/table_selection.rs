@@ -148,11 +148,7 @@ pub(super) fn render_table_selection_studio(
         .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
         .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |pill_ui| {
-            pill_ui.label(
-                egui::RichText::new(meta_text)
-                    .size(tokens.metrics.font_ui_small_pt)
-                    .color(tokens.text_muted),
-            );
+            pill_ui.label(egui::RichText::new(meta_text).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         });
     if ds.frozen {
         ui.add_space(4.0);
@@ -493,17 +489,20 @@ fn render_subcolumn_mode_section(
                     },
                 ));
             }
-            let seg_items: Vec<StudioSegmentItem<'_>> = seg_modes.iter().map(|(_, item)| StudioSegmentItem {
-                widget_id: item.widget_id,
-                label: item.label,
-                tooltip: item.tooltip,
-                tooltip_title: item.tooltip_title,
-                selected: item.selected,
-                enabled: item.enabled,
-                role: item.role,
-                command_id: item.command_id,
-                disabled_reason: item.disabled_reason,
-            }).collect();
+            let seg_items: Vec<StudioSegmentItem<'_>> = seg_modes
+                .iter()
+                .map(|(_, item)| StudioSegmentItem {
+                    widget_id: item.widget_id,
+                    label: item.label,
+                    tooltip: item.tooltip,
+                    tooltip_title: item.tooltip_title,
+                    selected: item.selected,
+                    enabled: item.enabled,
+                    role: item.role,
+                    command_id: item.command_id,
+                    disabled_reason: item.disabled_reason,
+                })
+                .collect();
             if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &seg_items) {
                 let target_mode = seg_modes[hit].0;
                 intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode });

@@ -2052,7 +2052,6 @@ fn render_banner_action_btn(btns: &mut egui::Ui, tokens: &Tokens, meta: &mut Fra
 
 fn render_banner_icon_btn(
     btns: &mut egui::Ui,
-    _tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     widget_id: &str,
     icon: super::icons::IconId,
@@ -2087,11 +2086,7 @@ fn render_bottom_banner(
     let (bg, border, text_color, is_warning_tone) = match kind {
         BottomBannerKind::ResultDiagnostic { banner, .. } => {
             let warn = matches!(banner.severity, curvebook_doc::ChecklistStatus::Violated | curvebook_doc::ChecklistStatus::Warn);
-            if warn {
-                (warn_bg, tokens.warning, tokens.text_primary, true)
-            } else {
-                (tokens.active_bg, tokens.accent, tokens.text_primary, false)
-            }
+            if warn { (warn_bg, tokens.warning, tokens.text_primary, true) } else { (tokens.active_bg, tokens.accent, tokens.text_primary, false) }
         }
         BottomBannerKind::GraphClipping { .. } => (warn_bg, tokens.warning, tokens.text_primary, true),
         BottomBannerKind::DataLinkedRegion { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary, false),
@@ -2179,7 +2174,7 @@ fn render_bottom_banner(
             tr_or_fallback(locale, "w5.banner.dismiss", "Dismiss")
         };
         let dismiss_wid = format!("{wid_prefix}.dismiss");
-        if render_banner_icon_btn(btns, tokens, meta, &dismiss_wid, super::icons::IconId::X, dismiss_lbl, false, enabled) {
+        if render_banner_icon_btn(btns, meta, &dismiss_wid, super::icons::IconId::X, dismiss_lbl, false, enabled) {
             if views.center_stage.banner_details_open.as_ref() == Some(sheet_id) {
                 views.center_stage.banner_details_open = None;
             }
@@ -2196,7 +2191,7 @@ fn render_bottom_banner(
             let why_open = views.center_stage.banner_details_open.as_ref() == Some(sheet_id);
             let why_lbl = tr_or_fallback(locale, "results.banner.why", "Why?");
             let why_wid = format!("{wid_prefix}.why");
-            if render_banner_icon_btn(btns, tokens, meta, &why_wid, super::icons::IconId::Question, why_lbl, why_open, enabled) {
+            if render_banner_icon_btn(btns, meta, &why_wid, super::icons::IconId::Question, why_lbl, why_open, enabled) {
                 if views.results_view.compare_horizontal_open_sheet.as_ref() == Some(sheet_id) {
                     views.results_view.compare_horizontal_open_sheet = None;
                 }

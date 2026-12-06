@@ -95,9 +95,8 @@ fn verify_third_party_base_icon(row: &AssetRow, attr_rows: &BTreeMap<String, Ass
     check_row_safety(row)?;
     let lower = row.path.to_ascii_lowercase();
     let is_svg = lower_ext(&row.path) == "svg";
-    let is_license_doc = THIRD_PARTY_BASE_ICON_PREFIXES
-        .iter()
-        .any(|prefix| lower == format!("{prefix}license.txt") || lower == format!("{prefix}license"));
+    let is_license_doc =
+        THIRD_PARTY_BASE_ICON_PREFIXES.iter().any(|prefix| lower == format!("{prefix}license.txt") || lower == format!("{prefix}license"));
     if !is_svg && !is_license_doc {
         return Err(format!("{}: third-party base icon folder allows only .svg icons and LICENSE.txt", row.path));
     }

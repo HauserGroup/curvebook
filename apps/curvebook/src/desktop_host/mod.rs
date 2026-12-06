@@ -16,7 +16,9 @@ use curvebook_engine::{CommandOutcome, Session};
 use curvebook_format::{
     CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend, JournalRecoveryWarning, RecoveryReport, is_unpacked_project_dir,
 };
-use curvebook_ui_egui::control_io::host_routing::{HostPrefFingerprint, capture_pref_fingerprint, is_read_only_control_method, resolve_renderable_sheet_id};
+use curvebook_ui_egui::control_io::host_routing::{
+    HostPrefFingerprint, capture_pref_fingerprint, is_read_only_control_method, resolve_renderable_sheet_id,
+};
 
 /// Snapshot of user-persisted desktop preferences used to detect mutations across UI and control commands.
 #[derive(Debug, Clone, PartialEq, Eq)]

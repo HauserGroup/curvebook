@@ -3546,10 +3546,7 @@ fn r29_3_footer_fixed_slots_no_layout_jumps_and_mcp_sheet_select_assigns_focused
 
     let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or_else(|| String::from("missing graph paper rect"))?;
     driver.dispatch_events(vec![Event::PointerMoved(pos2(paper.left() + 40.0, paper.center().y))]);
-    ensure(
-        widget_label(&driver, "status.summary")?.is_empty(),
-        "cursor coordinates must stay hidden while Rulers are off",
-    )?;
+    ensure(widget_label(&driver, "status.summary")?.is_empty(), "cursor coordinates must stay hidden while Rulers are off")?;
     driver.click_widget_id("status.rulers")?;
     driver.dispatch_events(vec![Event::PointerMoved(pos2(paper.left() + 40.0, paper.center().y))]);
     let summary_pos1 = widget_label(&driver, "status.summary")?;

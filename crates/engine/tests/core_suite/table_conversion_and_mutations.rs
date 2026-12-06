@@ -2538,10 +2538,7 @@ fn insert_column_before_populated_columns_preserves_saved_descriptive_mean() {
 fn insert_rows_shifts_outbound_live_link_source_and_rejects_mid_range_split() {
     let mut session = session_with(
         "Insert Rows Outbound Link",
-        vec![
-            col_sheet("src", "Source", &[("V", &[11.0, 22.0, 33.0])]),
-            col_sheet("dst", "Dest", &[("Out", &[0.0, 0.0])]),
-        ],
+        vec![col_sheet("src", "Source", &[("V", &[11.0, 22.0, 33.0])]), col_sheet("dst", "Dest", &[("Out", &[0.0, 0.0])])],
     );
     ok_cmd(
         &mut session,

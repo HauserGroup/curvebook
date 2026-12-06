@@ -522,13 +522,7 @@ impl IconPalette {
     /// Build an [`IconPalette`] from three `egui::Color32` theme tokens.
     #[must_use]
     pub const fn from_colors(primary: Color32, secondary: Color32, muted: Color32) -> Self {
-        Self {
-            primary: primary.to_array(),
-            secondary: secondary.to_array(),
-            muted: muted.to_array(),
-            brand: None,
-            duotone_boost_pct: 100,
-        }
+        Self { primary: primary.to_array(), secondary: secondary.to_array(), muted: muted.to_array(), brand: None, duotone_boost_pct: 100 }
     }
 
     /// Canonical two-colour data palette for schematic graph-type thumbnails (`V8.2`).

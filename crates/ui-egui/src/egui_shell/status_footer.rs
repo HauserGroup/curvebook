@@ -1108,14 +1108,7 @@ fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v:
     let mut text_x = start_x;
     if let Some(icon_id) = v.icon {
         let icon_weight = if is_toggle_chip && v.selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
-        paint_icon_with_palette_at(
-            &painter,
-            Pos2::new(start_x + v.icon_sz * 0.5, v.rect.center().y),
-            v.icon_sz,
-            icon_id,
-            icon_weight,
-            icon_palette,
-        );
+        paint_icon_with_palette_at(&painter, Pos2::new(start_x + v.icon_sz * 0.5, v.rect.center().y), v.icon_sz, icon_id, icon_weight, icon_palette);
         text_x += v.icon_sz + v.icon_gap;
     }
     let text_pos = Pos2::new(text_x, v.rect.center().y - v.galley.size().y * 0.5);
@@ -1586,16 +1579,22 @@ fn trailing_controls_budget_pt(tokens: &Tokens, flags: FooterTrailingFlags, prev
     w + 8.0 * s
 }
 
+#[derive(Clone, Copy)]
+struct FooterNavLayout {
+    collapse: FooterCollapseState,
+    extra_eff_w: f32,
+}
+
 fn render_footer_navigation_cluster(
     ui: &mut egui::Ui,
     app: &UiApp,
     views: &mut EguiShellViewState,
     ctx_in: StatusFooterContext<'_>,
-    collapse: FooterCollapseState,
-    extra_eff_w: f32,
+    nav_layout: FooterNavLayout,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> (Option<Rect>, Option<Rect>, Option<LinkHealthSummary>) {
+    let FooterNavLayout { collapse, extra_eff_w } = nav_layout;
     let doc = app.document();
     let locale = &ctx_in.tokens.locale;
     let is_rtl = is_rtl_locale(locale);
@@ -1836,11 +1835,8 @@ fn render_footer_center_readout(
     let is_graph_or_layout = !gallery_open && !is_welcome && matches!(active_section, Some(SheetSection::Graphs | SheetSection::Layouts));
 
     if is_graph_or_layout {
-        let cursor_pt = if app.canvas_dialogs.rulers_visible {
-            center_stage_cursor_coords(ui, app, views, ctx_in.layout, ctx_in.focused_sheet_id)
-        } else {
-            None
-        };
+        let cursor_pt =
+            if app.canvas_dialogs.rulers_visible { center_stage_cursor_coords(ui, app, views, ctx_in.layout, ctx_in.focused_sheet_id) } else { None };
         let mut readout_parts = Vec::with_capacity(2);
         if let Some(hr) = ctx_in.hover_readout {
             let base = if hr.value_summary.is_empty() { hr.label.clone() } else { format!("{}: {}", hr.label, hr.value_summary) };
@@ -2670,7 +2666,7 @@ pub fn render_status_footer(
                 let mut anchors = FooterAnchors::default();
 
                 let (kind_menu_anchor, sheet_anchor, link_summary) =
-                    render_footer_navigation_cluster(ui, app, views, ctx_in, collapse, extra_eff_w, meta, intents);
+                    render_footer_navigation_cluster(ui, app, views, ctx_in, FooterNavLayout { collapse, extra_eff_w }, meta, intents);
                 anchors.kind_menu = kind_menu_anchor;
                 anchors.sheet = sheet_anchor;
 

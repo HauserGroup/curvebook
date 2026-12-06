@@ -1551,9 +1551,7 @@ pub(crate) fn remap_analyses_on_insert_column(
     if insert_idx >= existing_cols {
         return;
     }
-    let cols = (0..existing_cols)
-        .map(|c| ColMapTarget::Exact(if c >= insert_idx { c.saturating_add(1) } else { c }))
-        .collect();
+    let cols = (0..existing_cols).map(|c| ColMapTarget::Exact(if c >= insert_idx { c.saturating_add(1) } else { c })).collect();
     let plan = ConversionColPlan {
         cols,
         x_injected_at_col0: false,

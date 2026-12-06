@@ -2506,11 +2506,7 @@ fn per_row_slot_stride(arch: &TableArchetype) -> usize {
     }
 }
 
-fn validate_outbound_live_links_on_insert_rows(
-    doc: &ProjectDocument,
-    source_sheet_id: &SheetId,
-    start_row: usize,
-) -> Result<(), EngineError> {
+fn validate_outbound_live_links_on_insert_rows(doc: &ProjectDocument, source_sheet_id: &SheetId, start_row: usize) -> Result<(), EngineError> {
     for other in &doc.data_sheets {
         for region in &other.linked_regions {
             if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &region.spec.source

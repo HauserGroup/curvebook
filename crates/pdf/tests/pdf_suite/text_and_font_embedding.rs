@@ -581,13 +581,14 @@ fn selectable_pdf_draws_underline_for_underlined_annotation_and_keeps_text_selec
 
     let (before_et, after_et) = underlined_stream.split_once("ET\nQ\n").unwrap_or_else(|| panic!("missing BT..ET block: {underlined_stream}"));
     assert!(!before_et.contains(" m\n"), "underline path must not be emitted inside BT..ET: {before_et}");
-    assert!(after_et.contains(" m\n") && after_et.contains("h\nf\nQ\n"), "underlined selectable PDF must emit filled underline quad after ET: {after_et}");
+    assert!(
+        after_et.contains(" m\n") && after_et.contains("h\nf\nQ\n"),
+        "underlined selectable PDF must emit filled underline quad after ET: {after_et}"
+    );
 
     // Baseline in PDF Y-up coordinates is 200 - 80 = 120 pt; underline sits just below (120 - 1.44 = 118.56 pt).
-    let move_y: f64 = after_et
-        .lines()
-        .find_map(|line| line.strip_suffix(" m")?.split_whitespace().nth(1)?.parse::<f64>().ok())
-        .expect("underline moveto y");
+    let move_y: f64 =
+        after_et.lines().find_map(|line| line.strip_suffix(" m")?.split_whitespace().nth(1)?.parse::<f64>().ok()).expect("underline moveto y");
     assert!((move_y - (200.0 - 80.0 - 12.0 * 0.12)).abs() < 0.05, "unexpected underline y={move_y} in:\n{after_et}");
 
     // Rotated underlined text also preserves selectable text and emits an angled underline.

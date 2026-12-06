@@ -1144,14 +1144,7 @@ fn render_unified_right_group(
                     ui,
                     tokens,
                     meta,
-                    CommandPaletteIconSpec {
-                        label: base_label,
-                        shortcut: &plat_shortcut,
-                        summary: tip_text,
-                        selected,
-                        enabled,
-                        in_grid: true,
-                    },
+                    CommandPaletteIconSpec { label: base_label, shortcut: &plat_shortcut, summary: tip_text, selected, enabled, in_grid: true },
                 );
                 if pal_resp.clicked() && enabled {
                     state.close_all_popups();
@@ -2505,11 +2498,8 @@ fn render_split_band_button(
     let left_rect = Rect::from_min_size(outer_rect.min, main_size);
     let right_rect = Rect::from_min_size(Pos2::new(left_rect.right(), outer_rect.top()), Vec2::new(SPLIT_CHEVRON_W_PT, main_size.y));
 
-    let mut left_resp = ui.interact(
-        left_rect,
-        ui.make_persistent_id(("split_main", &act.widget_id)),
-        if act.enabled { Sense::click() } else { Sense::hover() },
-    );
+    let mut left_resp =
+        ui.interact(left_rect, ui.make_persistent_id(("split_main", &act.widget_id)), if act.enabled { Sense::click() } else { Sense::hover() });
     let mut right_resp = ui.interact(
         right_rect,
         ui.make_persistent_id(("split_trig", &trigger.widget_id)),
@@ -2716,8 +2706,7 @@ fn render_band_slot(
 
     if let Some(trigger) = &item.split_trigger {
         let trig_open = state.open_dropdown_id.as_deref() == Some(trigger.widget_id.as_str());
-        let (clicked, outer_rect, opt_activated) =
-            render_split_band_button(ui, tokens, meta, act, trigger, selected, trig_open, size, icon_pt);
+        let (clicked, outer_rect, opt_activated) = render_split_band_button(ui, tokens, meta, act, trigger, selected, trig_open, size, icon_pt);
         if clicked {
             state.close_all_popups();
             emit_tier2_action_intent(act, intents);
@@ -2846,11 +2835,7 @@ fn render_captioned_group_box(
                         ui.spacing_mut().item_spacing.x = m.space_xs;
                         // If a single split button fills a 2-cell row (e.g. Clipboard Paste), widen its main cell to match the row width cleanly.
                         let row_w = band_row_width(row, cell, m.space_xs);
-                        let extra_main = if row.len() == 1 && row[0].split_trigger.is_some() && rows_w > row_w {
-                            rows_w - row_w
-                        } else {
-                            0.0
-                        };
+                        let extra_main = if row.len() == 1 && row[0].split_trigger.is_some() && rows_w > row_w { rows_w - row_w } else { 0.0 };
                         for item in row {
                             render_band_slot(
                                 ui,
@@ -2903,14 +2888,18 @@ fn render_captioned_toolbar(
         cell
     } else {
         (cell * 2.0 + gap)
-            .max(ui.painter().layout_no_wrap(utilities_title.to_owned(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x + gap * 2.0)
+            .max(
+                ui.painter().layout_no_wrap(utilities_title.to_owned(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x
+                    + gap * 2.0,
+            )
             .max(search_pill_min_w)
     };
 
-    let groups: Vec<CaptionedGroupDef> = collect_captioned_groups(app, enabled, ctx_in.has_pending_edit, ctx_in.host_draws_menu_bar, ctx_in.layout_dpi)
-        .into_iter()
-        .filter(|g| !(include_trailing_utility && !compact_mode && g.id == CaptionedGroupId::Help))
-        .collect();
+    let groups: Vec<CaptionedGroupDef> =
+        collect_captioned_groups(app, enabled, ctx_in.has_pending_edit, ctx_in.host_draws_menu_bar, ctx_in.layout_dpi)
+            .into_iter()
+            .filter(|g| !(include_trailing_utility && !compact_mode && g.id == CaptionedGroupId::Help))
+            .collect();
     let specs: Vec<CaptionedGroupSpec> = groups.iter().map(|g| measure_captioned_group(ui.painter(), tokens, g)).collect();
 
     let more_label = tr(&app.locale, "toolbar.overflow");
@@ -3095,10 +3084,7 @@ fn render_captioned_toolbar(
                         IconWeight::Duotone,
                         icon_pal,
                     );
-                    let text_pos = Pos2::new(
-                        start_x + icon_sz + inner_gap,
-                        super::ui_kit::centered_singleline_text_y(pill_rect, &text_galley),
-                    );
+                    let text_pos = Pos2::new(start_x + icon_sz + inner_gap, super::ui_kit::centered_singleline_text_y(pill_rect, &text_galley));
                     clip.galley(text_pos, text_galley, text_fg);
 
                     let search_title = tr(&app.locale, "toolbar.palette");
@@ -3834,16 +3820,7 @@ fn collect_captioned_groups(
         let split_enabled = doc.total_sheet_count() > 0;
         let split_reason = (!split_enabled).then_some("Open or create a sheet to split the workspace");
         let mut split_btn = b
-            .ui_act_params(
-                "toolbar.split",
-                IconId::SquareSplitHorizontal,
-                "Split",
-                "ui.split.toggle",
-                json!({}),
-                split_enabled,
-                false,
-                split_reason,
-            )
+            .ui_act_params("toolbar.split", IconId::SquareSplitHorizontal, "Split", "ui.split.toggle", json!({}), split_enabled, false, split_reason)
             .with_active_fill(app.split.enabled);
         split_btn.opens_split_menu = true;
         let family_btn = b

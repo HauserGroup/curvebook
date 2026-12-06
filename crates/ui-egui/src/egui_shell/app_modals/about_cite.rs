@@ -159,13 +159,8 @@ pub(crate) fn render_about_modal(
                 crate::egui_shell::icons::IconWeight::Regular,
                 gh_col,
             );
-            let arrow_galley =
-                ui.painter().layout_no_wrap(String::from("↗"), egui::FontId::proportional(tokens.metrics.font_ui_small_pt), gh_col);
-            ui.painter().galley(
-                egui::pos2(gh_rect.left() + 26.0, gh_rect.center().y - arrow_galley.size().y * 0.5),
-                arrow_galley,
-                gh_col,
-            );
+            let arrow_galley = ui.painter().layout_no_wrap(String::from("↗"), egui::FontId::proportional(tokens.metrics.font_ui_small_pt), gh_col);
+            ui.painter().galley(egui::pos2(gh_rect.left() + 26.0, gh_rect.center().y - arrow_galley.size().y * 0.5), arrow_galley, gh_col);
             gh_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "GitHub"));
             let gh_resp = ui_kit::show_tooltip(
                 &gh_resp,

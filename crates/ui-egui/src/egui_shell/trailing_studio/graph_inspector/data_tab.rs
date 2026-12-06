@@ -804,16 +804,14 @@ fn render_palette_dropdown(
         state.graph_inspector.active_popup = if is_open { None } else { Some(GraphInspectorPopup::Palette) };
     }
     if state.graph_inspector.active_popup == Some(GraphInspectorPopup::Palette) && ctx_in.enabled {
-        let choices: Vec<(String, &'static str, PaletteId)> = PaletteId::ALL
-            .iter()
-            .map(|&pal| (format!("inspector.graph.palette.{pal:?}"), advanced_palette_label(locale, pal), pal))
-            .collect();
+        let choices: Vec<(String, &'static str, PaletteId)> =
+            PaletteId::ALL.iter().map(|&pal| (format!("inspector.graph.palette.{pal:?}"), advanced_palette_label(locale, pal), pal)).collect();
         let entries: Vec<ActionMenuEntry<'_>> = choices
             .iter()
             .map(|(wid, lbl, pal)| {
                 let checked = *pal == cur;
                 ActionMenuEntry::Item(
-                    ActionMenuItem::menu_item(wid, *lbl)
+                    ActionMenuItem::menu_item(wid, lbl)
                         .command_id(Some("graph.setSpec"))
                         .selected(checked)
                         .icon(Some(ActionMenuIcon::Check(checked))),
