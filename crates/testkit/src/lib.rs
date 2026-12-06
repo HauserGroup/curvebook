@@ -25,6 +25,7 @@ pub mod dd;
 pub mod harness;
 pub mod metrics;
 pub mod nist_strd;
+pub mod null_oracle;
 pub mod oracle;
 pub mod relations;
 pub mod sha256;
@@ -39,6 +40,13 @@ pub use harness::{
 pub use metrics::{
     MAX_F64_LRE_DIGITS, approx_eq, assert_approx_eq, assert_close, assert_lre_at_least, assert_rel_close, assert_ulp_le, log_relative_error,
     ulp_distance,
+};
+pub use null_oracle::{
+    DirectionalPolarity, NullCalibrationSummary, assert_exact_paired_swap_null_calibrated, assert_exact_sign_flip_null_calibrated,
+    assert_exact_two_group_null_calibrated, assert_monte_carlo_null_calibrated_within, assert_monte_carlo_null_rate_le,
+    assert_one_sample_additive_reflection_symmetry, assert_one_sample_multiplicative_reflection_symmetry, assert_two_group_directional_polarity,
+    assert_two_group_directional_swap_symmetry, exact_paired_swap_null, exact_sign_flip_null, exact_two_group_permutation_null,
+    monte_carlo_null_calibration,
 };
 pub use oracle::{
     ActualValue, Assertion, Case, CaseFile, Comparator, ExpectedValue, FloatElement, Kind, NonFiniteKind, OracleError, assert_assertion, assert_case,

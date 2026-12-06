@@ -32,6 +32,7 @@ mod recovery_wal_regression;
 mod registry_and_errors;
 mod sci_qol_workflows;
 mod services_and_declarative_patches;
+mod stat_oracle_smoke;
 mod statistical_analyses_and_validation;
 mod table_conversion_and_mutations;
 mod typed_command_parity;
