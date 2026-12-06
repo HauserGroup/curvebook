@@ -23,6 +23,7 @@
 
 pub mod dd;
 pub mod harness;
+pub mod metamorphic;
 pub mod metrics;
 pub mod nist_strd;
 pub mod null_oracle;

@@ -22,6 +22,7 @@ mod figure_and_data_export;
 mod frequency_histogram_engine;
 mod graph_and_layout;
 mod import_xlsx_plate_and_warnings;
+mod metamorphic_coherence;
 mod methods_report;
 mod monte_carlo_user_equations_and_diagnostics;
 mod observation_accounting;
