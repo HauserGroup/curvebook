@@ -1093,3 +1093,195 @@ fn step_logic_runs_once_per_frame_and_independently_of_ui_pass() -> Result<(), S
     assert_eq!(app.frame_seq, 1, "step_ui must not re-run step_logic in the same frame");
     Ok(())
 }
+
+struct OsOpenTestDir {
+    path: PathBuf,
+}
+
+impl OsOpenTestDir {
+    fn new(prefix: &str) -> Result<Self, String> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&path).map_err(|err| err.to_string())?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for OsOpenTestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn write_test_curvebook_project(path: &std::path::Path, sheet_id: &str, title: &str) -> Result<(), String> {
+    let mut session = curvebook_engine::Session::new();
+    session.execute("sheet.createData", json!({ "sheet_id": sheet_id, "title": title, "kind": "xy" })).map_err(|err| err.to_string())?;
+    curvebook_format::save_project_file(path, session.document()).map_err(|err| err.to_string())
+}
+
+#[test]
+fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> Result<(), String> {
+    let temp = OsOpenTestDir::new("cb-os-open-cold")?;
+    let proj_a = temp.path().join("alpha assay.curvebook");
+    let proj_b = temp.path().join("beta assay.curvebook");
+    write_test_curvebook_project(&proj_a, "ds-alpha", "Alpha")?;
+    write_test_curvebook_project(&proj_b, "ds-beta", "Beta")?;
+
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: false,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
+    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let ctx = egui::Context::default();
+
+    // Cold launch: two `.curvebook` files queued (with percent-encoded space in `file://` URL).
+    let url_a = format!("file://{}", proj_a.to_string_lossy().replace(' ', "%20"));
+    let url_b = format!("file://localhost{}", proj_b.to_string_lossy().replace(' ', "%20"));
+    assert_eq!(app.enqueue_os_open_file_urls([url_a.as_str(), url_b.as_str()]), 2);
+
+    app.step_logic(&ctx);
+    assert_eq!(app.runtime().window_count(), 2, "first project replaces empty Welcome, second opens a new window");
+    let ids = app.runtime().window_ids();
+    assert!(app.runtime().window(win_id)?.app().document().data_sheet(&SheetId::new("ds-alpha")).is_some());
+    let second_id = ids.into_iter().find(|&id| id != win_id).ok_or_else(|| String::from("missing second window"))?;
+    assert!(app.runtime().window(second_id)?.app().document().data_sheet(&SheetId::new("ds-beta")).is_some());
+    assert_eq!(app.runtime().focused_window_id(), Some(second_id));
+    Ok(())
+}
+
+#[test]
+fn os_open_file_warm_launch_clean_replaces_and_focuses_already_open() -> Result<(), String> {
+    let temp = OsOpenTestDir::new("cb-os-open-warm-clean")?;
+    let proj_a = temp.path().join("clean_a.curvebook");
+    let proj_b = temp.path().join("clean_b.curvebook");
+    write_test_curvebook_project(&proj_a, "ds-clean-a", "Clean A")?;
+    write_test_curvebook_project(&proj_b, "ds-clean-b", "Clean B")?;
+
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: false,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: Some(proj_a.clone()), viewport: vp })?;
+    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let ctx = egui::Context::default();
+
+    assert!(!app.runtime().window(win_id)?.has_unsaved_changes());
+    assert!(app.enqueue_os_open_file(proj_b.clone()));
+    app.step_logic(&ctx);
+
+    assert_eq!(app.runtime().window_count(), 1, "clean window opens second project in place");
+    assert!(app.runtime().window(win_id)?.app().document().data_sheet(&SheetId::new("ds-clean-b")).is_some());
+    assert!(app.status_banner().is_none(), "unexpected banner: {:?}", app.status_banner());
+
+    // Re-opening the already-open project focuses it without duplicating the window.
+    assert!(app.enqueue_os_open_file(proj_b));
+    app.step_logic(&ctx);
+    assert_eq!(app.runtime().window_count(), 1);
+    assert_eq!(app.runtime().focused_window_id(), Some(win_id));
+    Ok(())
+}
+
+#[test]
+fn os_open_file_warm_launch_dirty_and_modal_preserve_unsaved_edits() -> Result<(), String> {
+    let temp = OsOpenTestDir::new("cb-os-open-warm-dirty")?;
+    let proj_a = temp.path().join("dirty_a.curvebook");
+    let proj_b = temp.path().join("dirty_b.curvebook");
+    let proj_c = temp.path().join("dirty_c.curvebook");
+    let csv_path = temp.path().join("extra.csv");
+    write_test_curvebook_project(&proj_a, "ds-dirty-a", "Dirty A")?;
+    write_test_curvebook_project(&proj_b, "ds-dirty-b", "Dirty B")?;
+    write_test_curvebook_project(&proj_c, "ds-dirty-c", "Dirty C")?;
+    std::fs::write(&csv_path, "X,Y\n1,2\n3,4\n").map_err(|err| err.to_string())?;
+
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: false,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: Some(proj_a), viewport: vp })?;
+    let win_a = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    rt.window_mut(win_a)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-unsaved", "title": "Unsaved", "kind": "column" }))?;
+    assert!(rt.window(win_a)?.has_unsaved_changes());
+
+    let mut app = CurveBookNativeApp::new(rt, win_a, None);
+    let ctx = egui::Context::default();
+
+    // 1. Warm launch `.curvebook` on a dirty window opens a new window and preserves dirty edits.
+    assert!(app.enqueue_os_open_file(proj_b));
+    app.step_logic(&ctx);
+    assert_eq!(app.runtime().window_count(), 2, "dirty window must not be overwritten");
+    assert!(app.runtime().window(win_a)?.has_unsaved_changes());
+    assert!(app.runtime().window(win_a)?.app().document().data_sheet(&SheetId::new("ds-unsaved")).is_some());
+    let win_b = app.runtime().focused_window_id().ok_or_else(|| String::from("missing focused window"))?;
+    assert_ne!(win_b, win_a);
+    assert!(app.runtime().window(win_b)?.app().document().data_sheet(&SheetId::new("ds-dirty-b")).is_some());
+
+    // 2. Warm launch `.curvebook` while `close_dialog_open` (unsaved-changes modal) is active opens
+    //    a new window rather than discarding edits or clobbering the modal window.
+    let _ = app.runtime_mut().focus_window(win_a)?;
+    app.close_dialog_open = true;
+    assert!(app.enqueue_os_open_file(proj_c));
+    app.step_logic(&ctx);
+    assert_eq!(app.runtime().window_count(), 3);
+    assert!(app.runtime().window(win_a)?.has_unsaved_changes());
+
+    // 3. Warm launch `.csv` on a dirty window opens the Import Data dialog (never silently
+    //    replacing the dirty project).
+    let _ = app.runtime_mut().focus_window(win_a)?;
+    app.close_dialog_open = false;
+    assert!(app.enqueue_os_open_file(csv_path));
+    app.step_logic(&ctx);
+    assert!(app.runtime().window(win_a)?.has_unsaved_changes());
+    assert!(app.runtime().window(win_a)?.app().has_open_modal(), "CSV warm open should present Import Data modal");
+    Ok(())
+}
+
+#[test]
+fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), String> {
+    let temp = OsOpenTestDir::new("cb-macos-delegate-seam")?;
+    let proj = temp.path().join("finder_clicked.curvebook");
+    write_test_curvebook_project(&proj, "ds-finder", "Finder Clicked")?;
+
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: false,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
+    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let ctx = egui::Context::default();
+
+    crate::mac_menu::install_os_open_file_repaint_ctx(ctx.clone());
+    let file_url = format!("file://{}", proj.to_string_lossy());
+    assert_eq!(crate::mac_menu::handle_macos_delegate_open_urls([file_url.as_str()]), 1);
+
+    app.step_logic(&ctx);
+    crate::mac_menu::clear_os_open_file_repaint_ctx();
+
+    assert!(app.runtime().window(win_id)?.app().document().data_sheet(&SheetId::new("ds-finder")).is_some());
+    assert_eq!(app.runtime().window_count(), 1);
+    Ok(())
+}

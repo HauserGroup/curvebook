@@ -174,6 +174,7 @@ pub struct CurveBookNativeApp {
     logic_ran_for_pass: bool,
     pending_device_lost: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
     interactive_graphics_dialogs: bool,
+    pending_os_open_files: crate::mac_menu::OsOpenFileQueue,
     #[cfg(target_os = "macos")]
     mac_menu_host: crate::mac_menu::MacNativeMenuHost,
     #[cfg(target_os = "macos")]
@@ -264,6 +265,7 @@ impl CurveBookNativeApp {
             logic_ran_for_pass: false,
             pending_device_lost: None,
             interactive_graphics_dialogs: false,
+            pending_os_open_files: crate::mac_menu::OsOpenFileQueue::new(),
             #[cfg(target_os = "macos")]
             mac_menu_host: crate::mac_menu::MacNativeMenuHost::new(),
             #[cfg(target_os = "macos")]
@@ -323,6 +325,67 @@ impl CurveBookNativeApp {
                 show_native_graphics_error_dialog("CurveBook Graphics Device Lost", &msg);
             }
         }
+    }
+
+    /// Queue a filesystem path on this host instance for OS open-file routing on the next
+    /// [`Self::step_logic`] pass (`R30.4`).
+    pub fn enqueue_os_open_file(&mut self, path: PathBuf) -> bool {
+        self.pending_os_open_files.enqueue_path(path)
+    }
+
+    /// Parse and queue `file://` URLs or filesystem paths on this host instance (`R30.4`).
+    pub fn enqueue_os_open_file_urls<'a, I: IntoIterator<Item = &'a str>>(&mut self, urls: I) -> usize {
+        self.pending_os_open_files.enqueue_file_urls(urls)
+    }
+
+    /// Drain any queued cold-launch or warm-launch OS open-file paths and route them against the
+    /// active desktop window without silently discarding unsaved edits (`R30.4` / `CB-183`).
+    pub fn drain_os_open_files(&mut self, ctx: Option<&egui::Context>) -> bool {
+        let global_paths = crate::mac_menu::drain_pending_os_open_files();
+        if !global_paths.is_empty() {
+            self.pending_os_open_files.enqueue_paths(global_paths);
+        }
+        let paths = self.pending_os_open_files.drain_all();
+        if paths.is_empty() {
+            return false;
+        }
+        let mut target_window_id = self.active_window_id();
+        let mut opened_project_in_batch = false;
+        let mut open_errors: Vec<String> = Vec::new();
+        for path in paths {
+            if let Err(err) = self.flush_pending_studio_edit(target_window_id) {
+                open_errors.push(err);
+                break;
+            }
+            let force_new_window = self.close_dialog_open || opened_project_in_batch;
+            match self.runtime.handle_os_open_file(target_window_id, path, force_new_window) {
+                Ok(outcome) => {
+                    if let Some(opened_id) = outcome.opened_window_id {
+                        target_window_id = opened_id;
+                        self.on_active_window_switched();
+                        opened_project_in_batch = true;
+                    } else if outcome.action == "os_open_file.focused_existing"
+                        && let Some(existing_id) = outcome.window_id
+                        && existing_id != target_window_id
+                    {
+                        target_window_id = existing_id;
+                        self.on_active_window_switched();
+                    } else if outcome.action == "file.dropped_loaded_in_window" {
+                        opened_project_in_batch = true;
+                    }
+                }
+                Err(err) => {
+                    open_errors.push(err);
+                }
+            }
+        }
+        if !open_errors.is_empty() {
+            self.set_window_status_banner(target_window_id, open_errors.join("; "));
+        }
+        if let Some(ctx_ref) = ctx {
+            ctx_ref.request_repaint();
+        }
+        true
     }
 
     /// Borrow the underlying [`DesktopHostRuntime`].
@@ -909,6 +972,7 @@ impl CurveBookNativeApp {
                 self.execute_menu_command(Some(ctx), bar_window_id, &cmd_id);
             }
         }
+        let _ = self.drain_os_open_files(Some(ctx));
         let active_window_id = self.active_window_id();
         self.adopt_figure_export_warning(active_window_id);
         if self.pending_workspace_layout_persist && !ctx.input(|i| i.pointer.any_down()) {
@@ -1050,6 +1114,7 @@ impl CurveBookNativeApp {
 
     /// Run shutdown cleanup, signal any attached live-control server to stop, and close all windows.
     pub fn finish_exit(&mut self) {
+        crate::mac_menu::clear_os_open_file_repaint_ctx();
         self.drain_pending_control_on_exit();
         if let Some(cleanup) = self.on_exit_cleanup.take()
             && let Err(err) = cleanup(&mut self.runtime)
@@ -2223,6 +2288,7 @@ pub fn run_native_desktop_with_control(
             install_desktop_font_definitions(&cc.egui_ctx, font_bytes.as_deref());
             let mut app = CurveBookNativeApp::new(runtime, primary_window_id, Some(on_exit_cleanup))
                 .with_device_lost_slot(pending_device_lost, interactive_dialogs);
+            crate::mac_menu::install_os_open_file_repaint_ctx(cc.egui_ctx.clone());
             #[cfg(target_os = "macos")]
             {
                 app.attach_macos_menus_on_windowed_startup();

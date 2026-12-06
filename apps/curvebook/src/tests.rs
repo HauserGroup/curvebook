@@ -1007,3 +1007,26 @@ fn recent_items_preferences_persist_sync_and_clear() -> Result<(), Box<dyn std::
     assert!(saved_json.get("recent_items").is_none(), "empty recent_items should be omitted");
     Ok(())
 }
+
+#[test]
+fn cold_launch_merge_startup_files_handles_single_and_multi_project_queues() {
+    let p1 = PathBuf::from("/lab/first.curvebook");
+    let p2 = PathBuf::from("/lab/second.curvebook");
+    let csv = PathBuf::from("/lab/extra.csv");
+
+    // Cold launch with a single OS-queued project opens it directly in the initial window.
+    let (initial, deferred) = super::merge_startup_files(&[], vec![p1.clone()]);
+    assert_eq!(initial, vec![p1.clone()]);
+    assert!(deferred.is_empty());
+
+    // Cold launch with multiple OS-queued projects opens the first (+ CSV) in the initial window
+    // and defers extra project files to open in additional windows once the host starts.
+    let (initial, deferred) = super::merge_startup_files(&[], vec![p1.clone(), csv.clone(), p2.clone()]);
+    assert_eq!(initial, vec![p1.clone(), csv.clone()]);
+    assert_eq!(deferred, vec![p2.clone()]);
+
+    // When CLI already passed a project file, OS-queued project files are deferred to new windows.
+    let (initial, deferred) = super::merge_startup_files(std::slice::from_ref(&p1), vec![p2.clone(), csv.clone()]);
+    assert_eq!(initial, vec![p1, csv]);
+    assert_eq!(deferred, vec![p2]);
+}

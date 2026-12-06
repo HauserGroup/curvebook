@@ -2783,7 +2783,68 @@ impl DesktopHostRuntime {
     /// table, and projects, templates, and interchange files load in place (or in a new window when
     /// the target has unsaved changes or `new_instance` is set). Used by File › Open (for non-interchange
     /// files or empty windows) and by drops that need no prompt.
+    fn find_window_by_file_path(&self, target: &Path) -> Option<DesktopWindowId> {
+        let canon_target = std::fs::canonicalize(target).ok();
+        self.windows.iter().find_map(|(&id, win)| {
+            let open_path = win.app().session().file_path()?;
+            if open_path == target || (canon_target.is_some() && std::fs::canonicalize(open_path).ok() == canon_target) { Some(id) } else { None }
+        })
+    }
+
+    /// Route an OS open-file request (macOS Finder double-click / Open With / Dock drop) for
+    /// `path` against `window_id` (`R30.4` / `CB-183`).
+    ///
+    /// - If another open window already has `path` open, focuses that window without duplicating it.
+    /// - If `window_id` is clean and has no blocking modal (and `!force_new_window`), routes through
+    ///   the canonical drop/open pipeline (loading `.curvebook`/`.cbtemplate` in place, or prompting
+    ///   on `.pzfx`/`.prism`/`.xlsx`/`.csv`/`.tsv` when sheets already exist).
+    /// - If `window_id` has unsaved changes, an open blocking modal, or `force_new_window` is set,
+    ///   opens project/interchange files in a new window without discarding dirty edits or
+    ///   disturbing the open modal, and prompts (`CB-018`) for tabular imports when applicable.
+    ///
+    /// # Errors
+    /// Returns an error if `path` fails policy validation, cannot be loaded, or is a tabular file
+    /// opened while a modal dialog is blocking `window_id`.
+    pub fn handle_os_open_file(&mut self, window_id: DesktopWindowId, path: PathBuf, force_new_window: bool) -> Result<DesktopEventOutcome, String> {
+        let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
+        if let Some(existing_id) = self.find_window_by_file_path(&resolved_path) {
+            let _ = self.focus_window(existing_id)?;
+            return Ok(DesktopEventOutcome::window_action(true, existing_id, "os_open_file.focused_existing"));
+        }
+        let is_native_project_or_template = is_unpacked_project_target(&resolved_path)
+            || resolved_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("curvebook") || ext.eq_ignore_ascii_case("cbtemplate"));
+        if is_native_project_or_template {
+            return self.open_path_in_window_with_policy(window_id, resolved_path, force_new_window);
+        }
+        let modal_open = self.window(window_id)?.app().has_open_modal();
+        if force_new_window || modal_open {
+            let is_delimited = matches!(
+                curvebook_ui_egui::SpreadsheetFileKind::from_path(&resolved_path),
+                Some(curvebook_ui_egui::SpreadsheetFileKind::Csv | curvebook_ui_egui::SpreadsheetFileKind::Tsv)
+            );
+            if is_delimited && modal_open {
+                return Err(String::from("cannot open tabular file while a dialog is open; close or finish the current dialog first"));
+            }
+            if !is_delimited {
+                return self.open_path_in_window_with_policy(window_id, resolved_path, true);
+            }
+        }
+        self.handle_file_dropped(window_id, resolved_path)
+    }
+
     fn open_path_in_window(&mut self, window_id: DesktopWindowId, path: PathBuf) -> Result<DesktopEventOutcome, String> {
+        self.open_path_in_window_with_policy(window_id, path, false)
+    }
+
+    fn open_path_in_window_with_policy(
+        &mut self,
+        window_id: DesktopWindowId,
+        path: PathBuf,
+        force_new_window: bool,
+    ) -> Result<DesktopEventOutcome, String> {
         let path = self.validate_host_path_for_window(Some(window_id), &path)?;
         {
             let win = self.window_mut(window_id)?;
@@ -2819,7 +2880,7 @@ impl DesktopHostRuntime {
             LoadedPathPayload::Project { doc, archive_path, clean_archive, import_warnings, import_command_id } => {
                 let (open_new, viewport) = {
                     let win = self.window(window_id)?;
-                    (self.config.new_instance || win.has_unsaved_changes(), win.viewport)
+                    (force_new_window || self.config.new_instance || win.has_unsaved_changes() || win.app().has_open_modal(), win.viewport)
                 };
                 let session = session_from_loaded_project(*doc, archive_path, clean_archive);
                 if open_new {

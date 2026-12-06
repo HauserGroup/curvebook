@@ -444,6 +444,31 @@ fn should_launch_window(cfg: &LaunchConfig) -> bool {
     !cfg.headless_once && (cfg.window || (cfg.event_script.is_none() && cfg.control_port.is_none()))
 }
 
+fn is_delimited_startup_file(path: &Path) -> bool {
+    path.extension().and_then(OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("csv") || ext.eq_ignore_ascii_case("tsv"))
+}
+
+/// Merge CLI file arguments with any cold-launch OS open-file paths queued before session
+/// initialization (`R30.4`). Keeps at most one project file plus any delimited tables in the
+/// initial window startup slice and returns extra project files to be opened in additional
+/// windows once the host event loop starts.
+fn merge_startup_files(cli_files: &[PathBuf], queued_os_files: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut initial = cli_files.to_vec();
+    let mut deferred = Vec::new();
+    let mut has_project = initial.iter().any(|p| !is_delimited_startup_file(p));
+    for path in queued_os_files {
+        if is_delimited_startup_file(&path) {
+            initial.push(path);
+        } else if !has_project {
+            has_project = true;
+            initial.push(path);
+        } else {
+            deferred.push(path);
+        }
+    }
+    (initial, deferred)
+}
+
 fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Option<OsString>) -> Result<(), String> {
     validate_launch_config(cfg)?;
     let _loaded_fonts = install_fonts();
@@ -489,13 +514,18 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
         });
     }
 
+    let (startup_files, deferred_os_files) = merge_startup_files(&cfg.files, curvebook::mac_menu::drain_pending_os_open_files());
+    if !deferred_os_files.is_empty() {
+        let _ = curvebook::mac_menu::enqueue_os_open_files(deferred_os_files);
+    }
+
     let (initial_win_id, startup_warnings) = if cfg.new_instance {
-        let (session, warnings) = open_document_from_files_with_warnings(&cfg.files)?;
+        let (session, warnings) = open_document_from_files_with_warnings(&startup_files)?;
         let attach_recovery = recovery_root.is_some();
         let win_id = runtime_guard.get_mut()?.open_window_with_session(session, initial_viewport, attach_recovery)?;
         (win_id, warnings)
     } else {
-        let startup = open_startup_session_with_recovery(&cfg.files, &app_paths, enable_recovery, now_epoch_ms())?;
+        let startup = open_startup_session_with_recovery(&startup_files, &app_paths, enable_recovery, now_epoch_ms())?;
         let recovery_dir = startup.recovery_dir.unwrap_or_else(|| app_paths.recovery_dir.clone());
         let win_id = if let Some(journal) = startup.journal {
             runtime_guard.get_mut()?.open_window_with_recovery(startup.session, initial_viewport, recovery_dir, journal, startup.report)?
@@ -509,7 +539,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     }
     if enable_recovery && !cfg.headless_once {
         let _ = runtime_guard.get_mut()?.recover_stale_journals(initial_viewport, now_epoch_ms())?;
-        if !cfg.files.is_empty() {
+        if !startup_files.is_empty() {
             let _ = runtime_guard.get_mut()?.focus_window(initial_win_id);
         }
     }

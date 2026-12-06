@@ -25,15 +25,15 @@ Automated interactive regression backing is tracked in [GUI Workflows](../gui-wo
 2. Open **View › Language** and scroll the Beta-active locales: confirm `"English (en)"` has **no** `[Draft]` suffix while translated non-English Beta locales display `[Draft]` (RTL locales `ar` and `he` stay hidden from the desktop picker behind `"en"` fallback, as desktop RTL GUI mirroring is unlikely and unscheduled under `R8.12`).
 3. *(LTR/CJK `1.0` translation check)* Verify `en` and the 13 active LTR/CJK locales render legible text with no clipped buttons or broken multi-script layout; switch back to `en`.
 
-### OS, Windowing & Read-Only File Checks (`R28.21`)
+### OS, Windowing & Read-Only File Checks (`R28.21` / `R30.4`)
 
-| Scenario | Steps & Expected Result |
-|---|---|
-| **Finder / OS double-click (app closed)** | Double-click a `.curvebook` file in Finder (macOS) or file manager when CurveBook is not running; confirm the app launches directly into that project (not an empty Welcome window) with all sheets intact. |
-| **Finder / OS double-click (app open, clean)** | With CurveBook already open on an unmodified project, double-click a second `.curvebook` file; confirm the file opens cleanly (in a new window or replacing the clean project) without error. |
-| **Finder / OS double-click (app open, dirty)** | With unsaved edits in the active window, double-click another `.curvebook` file; confirm CurveBook either opens it in a separate window or triggers the **Save / Don't Save / Cancel** prompt and never silently discards dirty edits. |
-| **Two windows on one project** | Open the same `.curvebook` file in two windows (or two instances), edit in one window and save, then attempt to save from the second window; confirm a clear concurrent-edit / external-modification notice or conflict prompt appears rather than silently clobbering the saved file. |
-| **Read-only project or folder** | Open a read-only `.curvebook` file (`chmod 444`) and attempt **File › Save**, and attempt **File › Save As…** into a read-only directory (`chmod 555`); confirm CurveBook opens the file cleanly, surfaces a clear typed error on save without crashing or clearing dirty state, and succeeds when saved to a writable location via **Save As…**. |
+| Scenario | Steps & Expected Result | Status |
+|---|---|---|
+| **Finder / OS double-click (app closed)** | Double-click a `.curvebook` file in Finder (macOS) or file manager when CurveBook is not running; confirm the app launches directly into that project (not an empty Welcome window) with all sheets intact, and opening two `.curvebook` files at once opens both in separate windows. | Pending manual macOS hardware verification (startup queue & routing verified in host tests; native macOS `NSApplicationDelegate` binding awaits upstream safe crate / `winit` hook or maintainer FFI exception under `#![forbid(unsafe_code)]`) |
+| **Finder / OS double-click (app open, clean)** | With CurveBook already open on an unmodified project, double-click a second `.curvebook` file (and double-click the already-open file again); confirm the new file opens cleanly without error and re-opening an already-open project focuses its existing window without duplicating it. | Pending manual macOS hardware verification (host tests pass) |
+| **Finder / OS double-click (app open, dirty)** | With unsaved edits in the active window (including while an unsaved-changes or import modal is open), double-click another `.curvebook` file or open a `.pzfx`/`.csv` via **Open With › CurveBook**; confirm CurveBook opens project files in a separate window or triggers the import / **Save / Don't Save / Cancel** prompt (`CB-018`) and never silently discards dirty edits. | Pending manual macOS hardware verification (host tests pass) |
+| **Two windows on one project** | Open the same `.curvebook` file in two windows (or two instances), edit in one window and save, then attempt to save from the second window; confirm a clear concurrent-edit / external-modification notice or conflict prompt appears rather than silently clobbering the saved file. | Pending manual desktop verification |
+| **Read-only project or folder** | Open a read-only `.curvebook` file (`chmod 444`) and attempt **File › Save**, and attempt **File › Save As…** into a read-only directory (`chmod 555`); confirm CurveBook opens the file cleanly, surfaces a clear typed error on save without crashing or clearing dirty state, and succeeds when saved to a writable location via **Save As…**. | Pending manual desktop verification |
 
 ---
 
