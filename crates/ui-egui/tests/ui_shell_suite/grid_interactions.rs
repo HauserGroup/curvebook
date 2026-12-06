@@ -1105,8 +1105,8 @@ fn assert_r10_32_xy_sort_and_guards(driver: &mut EguiHumanPathDriver<'_, ShellTe
             && !wid_enabled(driver, "grid.col_hdr.sort_desc")?
     );
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    driver.click_widget_id("menu.data")?;
-    driver.hover_widget_id("menu.data.sort_rows")?;
+    driver.click_widget_id("menu.edit")?;
+    driver.hover_widget_id("menu.edit.sort_rows")?;
     assert!(!wid_enabled(driver, "menu.ui.table.sortRowsAsc")?);
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     exec(&mut driver.state_mut().app, "sheet.unfreeze", json!({ "sheet_id": "ds-sort-xy" }))?;
@@ -1124,8 +1124,8 @@ fn assert_r10_32_xy_sort_and_guards(driver: &mut EguiHumanPathDriver<'_, ShellTe
     let asc_linked = driver.frame_meta().find_by_widget_id("grid.col_hdr.sort_asc").ok_or("missing linked sort_asc")?;
     assert!(!asc_linked.enabled && asc_linked.disabled_reason.as_deref().is_some_and(|r| r.to_lowercase().contains("linked")));
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    driver.click_widget_id("menu.data")?;
-    driver.hover_widget_id("menu.data.sort_rows")?;
+    driver.click_widget_id("menu.edit")?;
+    driver.hover_widget_id("menu.edit.sort_rows")?;
     assert!(!wid_enabled(driver, "menu.ui.table.sortRowsAsc")?);
     Ok(())
 }
@@ -1154,8 +1154,8 @@ fn r10_32_interactive_row_sorting_col_header_context_menu_and_data_menu() -> Tes
     right_click(&mut driver, "grid.row_titles.band")?;
     driver.click_widget_id("grid.col_hdr.sort_asc")?;
     assert_eq!(col_sort_snapshot(&driver)?, snap([None, s20, s10, s30], [s999, s200, s100, s300], ["Alpha", "Bravo", "Charlie", "Delta"], 2));
-    click_all(&mut driver, &["grid.cell.0.1.0", "menu.data"])?;
-    driver.hover_widget_id("menu.data.sort_rows")?;
+    click_all(&mut driver, &["grid.cell.0.1.0", "menu.edit"])?;
+    driver.hover_widget_id("menu.edit.sort_rows")?;
     for wid in ["menu.ui.table.sortRowsAsc", "menu.ui.table.sortRowsDesc", "menu.ui.table.sortByRowTitles"] {
         assert!(wid_enabled(&driver, wid)?);
     }
@@ -1163,8 +1163,8 @@ fn r10_32_interactive_row_sorting_col_header_context_menu_and_data_menu() -> Tes
     let (_, m_col1, m_titles, m_notes) = col_sort_snapshot(&driver)?;
     assert_eq!(m_col1, vec![Some(999.0), Some(300.0), Some(200.0), Some(100.0)]);
     assert_eq!((m_titles, m_notes), (vec!["Alpha".into(), "Delta".into(), "Bravo".into(), "Charlie".into()], vec![CellCoord::new(3, 0, 0)]));
-    driver.click_widget_id("menu.data")?;
-    driver.hover_widget_id("menu.data.sort_rows")?;
+    driver.click_widget_id("menu.edit")?;
+    driver.hover_widget_id("menu.edit.sort_rows")?;
     driver.click_widget_id("menu.ui.table.sortByRowTitles")?;
     let (_, _, m_rt_titles, m_rt_notes) = col_sort_snapshot(&driver)?;
     assert_eq!((m_rt_titles, m_rt_notes), (vec!["Alpha".into(), "Bravo".into(), "Charlie".into(), "Delta".into()], vec![CellCoord::new(2, 0, 0)]));

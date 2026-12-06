@@ -60,6 +60,7 @@ pub const fn accesskit_role_to_inspect_role(role: egui::accesskit::Role) -> &'st
     use egui::accesskit::Role;
     match role {
         Role::Button | Role::DefaultButton => "button",
+        Role::Link => "link",
         Role::Dialog | Role::AlertDialog => "dialog",
         Role::Menu | Role::MenuBar => "menu",
         Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio => "menuitem",

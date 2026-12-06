@@ -338,6 +338,7 @@ fn wf52_human_4pl_identifiability_recovery_extrapolation_and_qq_drillback() -> T
 
     run.select_sheet(&g_qq_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.card.diag.normal_qq")?;
     run.commit_modal_ok()?;
 
@@ -450,6 +451,7 @@ fn wf53_human_kaplan_meier_display_modes_and_column_exclude_hr() -> TestRes {
     // Switch Survival -> % Cumulative Event + PointToPoint + SEM error bars.
     run.select_sheet(&gs_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.survival.metric.pct_event")?;
     run.click("graph_type.survival.point_to_point")?;
     run.click("graph_type.survival.err.sem")?;
@@ -476,6 +478,7 @@ fn wf53_human_kaplan_meier_display_modes_and_column_exclude_hr() -> TestRes {
 
     // Switch back -> % Survival + Staircase + Greenwood 95% CI and confirm bidirectional toggle in GraphSpec & SVG.
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.survival.metric.pct_survival")?;
     run.click("graph_type.survival.staircase")?;
     run.click("graph_type.survival.err.ci95")?;
@@ -1032,6 +1035,7 @@ fn wf57_human_layout_embedded_image_crop_rotate_and_non_exported_grid() -> TestR
     run.open_menu_and_click("menu.insert", &[], "menu.layout.create")?;
     let lay_id = run.document().layout_sheets.last().ok_or("WF-57 missing created LayoutSheet")?.id.clone();
     run.select_sheet(&lay_id)?;
+    run.click("inspector.layout.section.page")?;
     run.click("studio.layout.add_panel.0")?;
 
     // Paste schematic EmbeddedImage from clipboard via Cmd+V.

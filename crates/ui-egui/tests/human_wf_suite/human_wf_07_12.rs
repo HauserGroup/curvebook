@@ -162,10 +162,10 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
     }
 
     run.select_sheet(&graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.col.bar_replicates")?;
     run.commit_modal_ok()?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.pairwise.open")?;
+    run.open_menu_and_click("menu.insert", &[], "menu.ui.graph.pairwise.open")?;
     run.click("pairwise.auto_add")?;
     run.commit_modal_ok()?;
 
@@ -409,7 +409,7 @@ fn wf08_human_paired_t_test_equal_n_and_before_after_graph() -> TestRes {
     run.commit_modal_ok()?;
     let ba_graph_id = diff_new_graph_for_source(run.document(), &graphs_before, &col_id)?;
     run.select_sheet(&ba_graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.col.before_after")?;
     run.commit_modal_ok()?;
 
@@ -812,7 +812,7 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
     verify_brackets_and_svg(run.document(), "WF-10 result.add_brackets_to_graph")?;
 
     // Change graph type and test one-click Auto-Add Brackets from Graph Inspector Annotations tab (`R10.51`).
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.col.bar_replicates")?;
     run.commit_modal_ok()?;
     run.click("inspector.graph.tab.annotations")?;
@@ -899,10 +899,10 @@ fn wf11_human_kruskal_wallis_and_dunns_multiple_comparisons() -> TestRes {
     }
 
     run.select_sheet(&graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.col.box_whisker")?;
     run.commit_modal_ok()?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.pairwise.open")?;
+    run.open_menu_and_click("menu.insert", &[], "menu.ui.graph.pairwise.open")?;
     run.click("pairwise.auto_add")?;
     run.commit_modal_ok()?;
 
@@ -994,7 +994,7 @@ fn wf12_human_two_way_anova_interaction_and_grouped_guard() -> TestRes {
     run.commit_modal_ok()?;
 
     run.select_sheet(&graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.grouped.stacked")?;
     run.commit_modal_ok()?;
     let gs_stacked = run.document().graph_sheet(&graph_id).ok_or_else(|| String::from("missing stacked grouped graph"))?;
@@ -1005,7 +1005,7 @@ fn wf12_human_two_way_anova_interaction_and_grouped_guard() -> TestRes {
         return Err(format!("R1: Grouped Stacked must clear y_error_bars, got {:?}", gs_stacked.spec));
     }
 
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
+    run.open_menu_and_click("menu.change", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.grouped.interleaved")?;
     run.commit_modal_ok()?;
 

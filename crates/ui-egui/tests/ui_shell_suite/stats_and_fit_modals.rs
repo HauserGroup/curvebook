@@ -4215,3 +4215,67 @@ fn cb100_cb103_cb064_posthoc_memory_rank_plot_and_rank_alternatives() -> TestRes
     }
     Ok(())
 }
+
+#[test]
+fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
+    let (mut doc, col_a) = seed_column_doc(
+        "Default Scope",
+        "col-a",
+        "Cohort A",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Ctrl", &[1.0, 2.0, 3.0]), ("DrugX", &[4.0, 5.0, 6.0]), ("DrugY", &[7.0, 8.0, 9.0])],
+    )?;
+    let (doc_b, col_b) = seed_column_doc(
+        "Default Scope B",
+        "col-b",
+        "Cohort B",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Vehicle", &[2.0, 3.0]), ("HighDose", &[9.0, 10.0]), ("Mid", &[5.0, 6.0]), ("Low", &[3.0, 4.0])],
+    )?;
+    doc.add_data_sheet(doc_b.data_sheet(&col_b).ok_or("missing col-b")?.clone()).map_err(|e| e.to_string())?;
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.execute_command("analysis.run", json!({ "source_sheet_id": "col-a", "sheet_id": "res-a", "kind": "unpaired_t" }))
+        .map_err(|e| e.to_string())?;
+    app.sync_views();
+
+    // 1. Open create TwoGroupComparison on col-a, choose WelchT + save default -> button relabels cleanly.
+    let mut tg_a = AnalysisSpec::new("Cohort A Stats", col_a.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    tg_a.id = SheetId::new("pending-tg-a");
+    tg_a.selected_data_sets = vec![0, 1];
+    tg_a.custom_title = Some(String::from("Title From A"));
+    let snap = app.document().clone();
+    app.canvas_dialogs.open_edit_parameters_for_create(&snap, tg_a, None);
+    let mut drv = make_sync_driver(app, 1120.0, 760.0);
+    drv.run_settled();
+    drv.click_widget_id("edit.tg.welch_t")?;
+    assert_eq!(
+        drv.frame_meta().find_by_widget_id("dialog.button.save_default").ok_or("missing save_default")?.label,
+        "Save as Default for Future Analyses"
+    );
+    drv.click_widget_id("dialog.button.save_default")?;
+    assert_eq!(drv.frame_meta().find_by_widget_id("dialog.button.save_default").ok_or("missing saved_default")?.label, "Saved for Future Analyses ✓");
+    assert!(drv.state().views.stats_modals.method_saved_as_default);
+    drv.click_widget_id("modal.cancel")?;
+
+    // 2. Open create on col-b with distinct selected_data_sets and custom_title -> only method defaults apply.
+    let mut tg_b = AnalysisSpec::new("Cohort B Stats", col_b.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    tg_b.id = SheetId::new("pending-tg-b");
+    tg_b.selected_data_sets = vec![1, 3];
+    tg_b.custom_title = Some(String::from("Cohort B Custom"));
+    let snap_b = drv.state().app.document().clone();
+    drv.state_mut().app.canvas_dialogs.open_edit_parameters_for_create(&snap_b, tg_b, None);
+    sync_app_to_driver(&mut drv);
+    let draft_b = drv.state().app.canvas_dialogs.edit_params.draft.as_ref().ok_or("missing draft_b")?;
+    assert_eq!(draft_b.source_sheet_id.as_ref(), Some(&col_b), "source_sheet_id must NOT leak from saved default");
+    assert_eq!(draft_b.selected_data_sets, vec![1, 3], "selected_data_sets must NOT leak from saved default");
+    assert_eq!(draft_b.custom_title.as_deref(), Some("Cohort B Custom"), "custom_title must NOT leak from saved default");
+    assert!(matches!(draft_b.kind, AnalysisKind::TwoGroupComparison(ref t) if t.method == TwoGroupMethod::WelchT));
+    drv.click_widget_id("modal.cancel")?;
+
+    // 3. Edit an existing ResultSheet (UnpairedT != saved WelchT) -> button is NOT marked saved until clicked in edit mode.
+    open_edit_params_driver(&mut drv, &SheetId::new("res-a"))?;
+    assert!(!drv.state().views.stats_modals.method_saved_as_default, "existing UnpairedT does not match saved WelchT default");
+    drv.click_widget_id("dialog.button.save_default")?;
+    assert!(drv.state().views.stats_modals.method_saved_as_default);
+    Ok(())
+}

@@ -30,6 +30,196 @@ pub enum SpanSlope {
     Italic,
 }
 
+const fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Alignment directive for multi-line graph/layout text annotations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextBoxAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// Patch describing a formatting update for a rich-text annotation box.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TextBoxStylePatch {
+    pub font_family: Option<String>,
+    pub font_size_pt: Option<f64>,
+    pub delta_size_pt: Option<f64>,
+    pub toggle_bold: bool,
+    pub toggle_italic: bool,
+    pub toggle_underline: bool,
+    pub color: Option<Rgba8>,
+    pub align: Option<TextBoxAlign>,
+}
+
+const fn clamp_finite(value: f64, lo: f64, hi: f64) -> f64 {
+    if !value.is_finite() || value < lo {
+        lo
+    } else if value > hi {
+        hi
+    } else {
+        value
+    }
+}
+
+/// Extracted block directives `(align, explicit_font_size_pt, inner_body)` from a text box string.
+#[must_use]
+pub fn parse_text_box_directives(input: &str) -> (TextBoxAlign, Option<f64>, &str) {
+    let mut rest = input;
+    let mut align = TextBoxAlign::Left;
+    let mut size_pt = None;
+    loop {
+        let trimmed = rest.trim_start();
+        if let Some(after_open) = trimmed.strip_prefix("<align=\"")
+            && let Some((val, tail)) = after_open.split_once("\">")
+            && let Some(stripped_tail) = tail.strip_suffix("</align>")
+        {
+            align = match val.to_ascii_lowercase().as_str() {
+                "center" => TextBoxAlign::Center,
+                "right" => TextBoxAlign::Right,
+                _ => TextBoxAlign::Left,
+            };
+            rest = stripped_tail;
+            continue;
+        }
+        if let Some(after_open) = trimmed.strip_prefix("<size=\"")
+            && let Some((val, tail)) = after_open.split_once("\">")
+            && let Some(stripped_tail) = tail.strip_suffix("</size>")
+        {
+            if let Ok(pt) = val.parse::<f64>()
+                && pt.is_finite()
+                && pt > 0.0
+            {
+                size_pt = Some(clamp_finite(pt, 4.0, 96.0));
+            }
+            rest = stripped_tail;
+            continue;
+        }
+        break;
+    }
+    (align, size_pt, rest)
+}
+
+fn unwrap_tag_pair<'a>(s: &'a str, open_prefix: &str, close_tag: &str) -> (Option<&'a str>, &'a str) {
+    if let Some(after) = s.strip_prefix(open_prefix)
+        && let Some((attr, body)) = after.split_once("\">")
+        && let Some(inner) = body.strip_suffix(close_tag)
+    {
+        return (Some(attr), inner);
+    }
+    (None, s)
+}
+
+fn strip_outer_style_tags(input: &str) -> (Option<String>, Option<Rgba8>, bool, bool, bool, &str) {
+    let mut rest = input;
+    let mut font: Option<String> = None;
+    let mut color: Option<Rgba8> = None;
+    let mut bold = false;
+    let mut italic = false;
+    let mut underline = false;
+    loop {
+        let (f, next) = unwrap_tag_pair(rest, "<font=\"", "</font>");
+        if let Some(val) = f {
+            font = Some(val.to_owned());
+            rest = next;
+            continue;
+        }
+        let (c, next) = unwrap_tag_pair(rest, "<color=\"", "</color>");
+        if let Some(val) = c
+            && let Some(rgba) = parse_hex_rgba8(val)
+        {
+            color = Some(rgba);
+            rest = next;
+            continue;
+        }
+        if let Some(inner) = rest.strip_prefix("<b>").and_then(|s| s.strip_suffix("</b>")) {
+            bold = true;
+            rest = inner;
+            continue;
+        }
+        if let Some(inner) = rest.strip_prefix("<i>").and_then(|s| s.strip_suffix("</i>")) {
+            italic = true;
+            rest = inner;
+            continue;
+        }
+        if let Some(inner) = rest.strip_prefix("<u>").and_then(|s| s.strip_suffix("</u>")) {
+            underline = true;
+            rest = inner;
+            continue;
+        }
+        break;
+    }
+    (font, color, bold, italic, underline, rest)
+}
+
+/// Apply [`TextBoxStylePatch`] to an annotation's markup string, returning `(updated_markdown, resolved_size_pt)`.
+#[must_use]
+pub fn apply_text_box_style_patch(input: &str, default_size_pt: f64, patch: &TextBoxStylePatch) -> (String, Option<f64>) {
+    let (mut align, mut size_pt, after_box) = parse_text_box_directives(input);
+    let (mut font, mut color, mut bold, mut italic, mut underline, body) = strip_outer_style_tags(after_box);
+    if let Some(next_align) = patch.align {
+        align = next_align;
+    }
+    if let Some(abs_pt) = patch.font_size_pt
+        && abs_pt.is_finite()
+    {
+        size_pt = Some(clamp_finite(abs_pt, 4.0, 96.0));
+    } else if let Some(delta) = patch.delta_size_pt
+        && delta.is_finite()
+    {
+        let base = clamp_finite(size_pt.unwrap_or(default_size_pt), 4.0, 96.0);
+        size_pt = Some(clamp_finite(base + delta, 4.0, 96.0));
+    }
+    if let Some(next_font) = &patch.font_family {
+        let trimmed = next_font.trim();
+        font = if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) };
+    }
+    if let Some(next_color) = patch.color {
+        color = Some(next_color);
+    }
+    if patch.toggle_bold {
+        bold = !bold;
+    }
+    if patch.toggle_italic {
+        italic = !italic;
+    }
+    if patch.toggle_underline {
+        underline = !underline;
+    }
+
+    let mut out = body.to_owned();
+    if underline {
+        out = format!("<u>{out}</u>");
+    }
+    if italic {
+        out = format!("<i>{out}</i>");
+    }
+    if bold {
+        out = format!("<b>{out}</b>");
+    }
+    if let Some(rgba) = color {
+        let hex = rgba.to_hex_rgb();
+        out = format!("<color=\"{hex}\">{out}</color>");
+    }
+    if let Some(fam) = font {
+        out = format!("<font=\"{fam}\">{out}</font>");
+    }
+    if let Some(pt) = size_pt {
+        let pt_clean = if (pt - pt.round()).abs() < 1e-4 { format!("{}", pt.round() as i64) } else { format!("{pt:.1}") };
+        out = format!("<size=\"{pt_clean}\">{out}</size>");
+    }
+    match align {
+        TextBoxAlign::Left => {}
+        TextBoxAlign::Center => out = format!("<align=\"center\">{out}</align>"),
+        TextBoxAlign::Right => out = format!("<align=\"right\">{out}</align>"),
+    }
+    (out, size_pt)
+}
+
 /// A styled segment inside a [`RichText`] paragraph or label.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RichSpan {
@@ -37,6 +227,8 @@ pub struct RichSpan {
     pub script: SpanScript,
     pub weight: SpanWeight,
     pub slope: SpanSlope,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub underline: bool,
     pub color: Option<Rgba8>,
     pub font_family: Option<String>,
     pub scale: f64,
@@ -51,6 +243,7 @@ impl RichSpan {
             script: SpanScript::Baseline,
             weight: SpanWeight::Regular,
             slope: SpanSlope::Upright,
+            underline: false,
             color: None,
             font_family: None,
             scale: 1.0,
@@ -105,14 +298,28 @@ impl RichText {
 struct StyleState {
     bold_depth: usize,
     italic_depth: usize,
+    underline_depth: usize,
     base_script: SpanScript,
     script_stack: Vec<SpanScript>,
+    color_stack: Vec<Rgba8>,
+    font_stack: Vec<String>,
+    scale_stack: Vec<f64>,
     in_math: bool,
 }
 
 impl StyleState {
     fn from_script(base_script: SpanScript) -> Self {
-        Self { bold_depth: 0, italic_depth: 0, base_script, script_stack: Vec::new(), in_math: false }
+        Self {
+            bold_depth: 0,
+            italic_depth: 0,
+            underline_depth: 0,
+            base_script,
+            script_stack: Vec::new(),
+            color_stack: Vec::new(),
+            font_stack: Vec::new(),
+            scale_stack: Vec::new(),
+            in_math: false,
+        }
     }
 
     fn current_weight(&self) -> SpanWeight {
@@ -123,12 +330,26 @@ impl StyleState {
         if self.italic_depth > 0 { SpanSlope::Italic } else { SpanSlope::Upright }
     }
 
+    fn current_underline(&self) -> bool {
+        self.underline_depth > 0
+    }
+
     fn current_script(&self) -> SpanScript {
         self.script_stack.last().copied().unwrap_or(self.base_script)
     }
 
     fn with_script(&self, script: SpanScript) -> Self {
-        Self { bold_depth: self.bold_depth, italic_depth: self.italic_depth, base_script: script, script_stack: Vec::new(), in_math: self.in_math }
+        Self {
+            bold_depth: self.bold_depth,
+            italic_depth: self.italic_depth,
+            underline_depth: self.underline_depth,
+            base_script: script,
+            script_stack: Vec::new(),
+            color_stack: self.color_stack.clone(),
+            font_stack: self.font_stack.clone(),
+            scale_stack: self.scale_stack.clone(),
+            in_math: self.in_math,
+        }
     }
 
     fn with_bold(&self) -> Self {
@@ -140,11 +361,11 @@ impl StyleState {
     }
 
     fn with_upright(&self) -> Self {
-        Self { bold_depth: 0, italic_depth: 0, base_script: self.current_script(), script_stack: Vec::new(), in_math: self.in_math }
+        Self { bold_depth: 0, italic_depth: 0, base_script: self.current_script(), script_stack: Vec::new(), ..self.clone() }
     }
 
     fn with_roman_operator(&self) -> Self {
-        Self { bold_depth: self.bold_depth, italic_depth: 0, base_script: self.current_script(), script_stack: Vec::new(), in_math: self.in_math }
+        Self { bold_depth: self.bold_depth, italic_depth: 0, base_script: self.current_script(), script_stack: Vec::new(), ..self.clone() }
     }
 
     fn with_math(&self) -> Self {
@@ -264,25 +485,61 @@ fn parse_segment(input: &str, state: &mut StyleState, spans: &mut Vec<RichSpan>,
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+fn parse_hex_rgba8(raw: &str) -> Option<Rgba8> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if !hex.is_ascii() {
+        return None;
+    }
+    match hex.len() {
+        6 => {
+            let r = u8::from_str_radix(hex.get(0..2)?, 16).ok()?;
+            let g = u8::from_str_radix(hex.get(2..4)?, 16).ok()?;
+            let b = u8::from_str_radix(hex.get(4..6)?, 16).ok()?;
+            Some(Rgba8::rgb(r, g, b))
+        }
+        8 => {
+            let r = u8::from_str_radix(hex.get(0..2)?, 16).ok()?;
+            let g = u8::from_str_radix(hex.get(2..4)?, 16).ok()?;
+            let b = u8::from_str_radix(hex.get(4..6)?, 16).ok()?;
+            let a = u8::from_str_radix(hex.get(6..8)?, 16).ok()?;
+            Some(Rgba8::rgba(r, g, b, a))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
 enum HtmlTag {
     BoldOpen,
     BoldClose,
     ItalicOpen,
     ItalicClose,
+    UnderlineOpen,
+    UnderlineClose,
     SupOpen,
     SupClose,
     SubOpen,
     SubClose,
+    ColorOpen(Rgba8),
+    ColorClose,
+    FontOpen(String),
+    FontClose,
+    ScaleOpen(f64),
+    ScaleClose,
+    NoOp,
+}
+
+fn strip_tag_quotes(s: &str) -> &str {
+    s.trim().strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or_else(|| s.trim())
 }
 
 fn parse_html_tag(rest: &str) -> Option<(HtmlTag, usize)> {
     let after = rest.strip_prefix('<')?;
-    let close_idx = after.as_bytes().iter().take(8).position(|&b| b == b'>')?;
-    if close_idx == 0 || close_idx > 7 {
+    let (inner, _) = after.split_once('>')?;
+    if inner.is_empty() || inner.len() > 64 {
         return None;
     }
-    let inner = after.get(..close_idx)?;
+    let consumed = 1 + inner.len() + 1;
     let tag = if inner.eq_ignore_ascii_case("b") {
         HtmlTag::BoldOpen
     } else if inner.eq_ignore_ascii_case("/b") {
@@ -291,6 +548,10 @@ fn parse_html_tag(rest: &str) -> Option<(HtmlTag, usize)> {
         HtmlTag::ItalicOpen
     } else if inner.eq_ignore_ascii_case("/i") {
         HtmlTag::ItalicClose
+    } else if inner.eq_ignore_ascii_case("u") {
+        HtmlTag::UnderlineOpen
+    } else if inner.eq_ignore_ascii_case("/u") {
+        HtmlTag::UnderlineClose
     } else if inner.eq_ignore_ascii_case("sup") {
         HtmlTag::SupOpen
     } else if inner.eq_ignore_ascii_case("/sup") {
@@ -299,10 +560,45 @@ fn parse_html_tag(rest: &str) -> Option<(HtmlTag, usize)> {
         HtmlTag::SubOpen
     } else if inner.eq_ignore_ascii_case("/sub") {
         HtmlTag::SubClose
+    } else if inner.eq_ignore_ascii_case("/color") {
+        HtmlTag::ColorClose
+    } else if inner.eq_ignore_ascii_case("/font") {
+        HtmlTag::FontClose
+    } else if inner.eq_ignore_ascii_case("/scale") {
+        HtmlTag::ScaleClose
+    } else if inner.eq_ignore_ascii_case("/align") || inner.eq_ignore_ascii_case("/size") {
+        HtmlTag::NoOp
+    } else if let Some(val) = inner.strip_prefix("color=").or_else(|| inner.strip_prefix("COLOR=")) {
+        HtmlTag::ColorOpen(parse_hex_rgba8(strip_tag_quotes(val))?)
+    } else if let Some(val) = inner.strip_prefix("font=").or_else(|| inner.strip_prefix("FONT=")) {
+        let clean = strip_tag_quotes(val);
+        if clean.is_empty() || clean.len() > 48 || !clean.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_')) {
+            return None;
+        }
+        HtmlTag::FontOpen(clean.to_owned())
+    } else if let Some(val) = inner.strip_prefix("scale=").or_else(|| inner.strip_prefix("SCALE=")) {
+        let scale = strip_tag_quotes(val).parse::<f64>().ok()?;
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        HtmlTag::ScaleOpen(clamp_finite(scale, 0.25, 4.0))
+    } else if let Some(val) = inner.strip_prefix("align=").or_else(|| inner.strip_prefix("ALIGN=")) {
+        let clean = strip_tag_quotes(val);
+        if matches!(clean.to_ascii_lowercase().as_str(), "left" | "center" | "right") {
+            HtmlTag::NoOp
+        } else {
+            return None;
+        }
     } else {
-        return None;
+        let val = inner.strip_prefix("size=").or_else(|| inner.strip_prefix("SIZE="))?;
+        let pt = strip_tag_quotes(val).parse::<f64>().ok()?;
+        if pt.is_finite() && pt > 0.0 {
+            HtmlTag::NoOp
+        } else {
+            return None;
+        }
     };
-    Some((tag, 1 + inner.len() + 1))
+    Some((tag, consumed))
 }
 
 fn apply_html_tag(tag: HtmlTag, state: &mut StyleState) {
@@ -311,6 +607,8 @@ fn apply_html_tag(tag: HtmlTag, state: &mut StyleState) {
         HtmlTag::BoldClose => state.bold_depth = state.bold_depth.saturating_sub(1),
         HtmlTag::ItalicOpen => state.italic_depth = state.italic_depth.saturating_add(1),
         HtmlTag::ItalicClose => state.italic_depth = state.italic_depth.saturating_sub(1),
+        HtmlTag::UnderlineOpen => state.underline_depth = state.underline_depth.saturating_add(1),
+        HtmlTag::UnderlineClose => state.underline_depth = state.underline_depth.saturating_sub(1),
         HtmlTag::SupOpen => {
             if state.script_stack.len() < MAX_MARKUP_DEPTH {
                 state.script_stack.push(SpanScript::Superscript);
@@ -323,6 +621,31 @@ fn apply_html_tag(tag: HtmlTag, state: &mut StyleState) {
         }
         HtmlTag::SupClose => pop_script_tag(state, SpanScript::Superscript),
         HtmlTag::SubClose => pop_script_tag(state, SpanScript::Subscript),
+        HtmlTag::ColorOpen(rgba) => {
+            if state.color_stack.len() < MAX_MARKUP_DEPTH {
+                state.color_stack.push(rgba);
+            }
+        }
+        HtmlTag::ColorClose => {
+            let _ = state.color_stack.pop();
+        }
+        HtmlTag::FontOpen(fam) => {
+            if state.font_stack.len() < MAX_MARKUP_DEPTH {
+                state.font_stack.push(fam);
+            }
+        }
+        HtmlTag::FontClose => {
+            let _ = state.font_stack.pop();
+        }
+        HtmlTag::ScaleOpen(sc) => {
+            if state.scale_stack.len() < MAX_MARKUP_DEPTH {
+                state.scale_stack.push(sc);
+            }
+        }
+        HtmlTag::ScaleClose => {
+            let _ = state.scale_stack.pop();
+        }
+        HtmlTag::NoOp => {}
     }
 }
 
@@ -972,6 +1295,7 @@ fn push_rich_span(spans: &mut Vec<RichSpan>, span: RichSpan) {
         && last.script == span.script
         && last.weight == span.weight
         && last.slope == span.slope
+        && last.underline == span.underline
         && last.color == span.color
         && last.font_family == span.font_family
         && (last.scale - span.scale).abs() <= 1e-9
@@ -989,11 +1313,15 @@ fn push_styled(spans: &mut Vec<RichSpan>, text: &str, state: &StyleState) {
     let script = state.current_script();
     let weight = state.current_weight();
     let slope = state.current_slope();
-    let scale = match script {
+    let underline = state.current_underline();
+    let color = state.color_stack.last().copied();
+    let font_family = state.font_stack.last().cloned();
+    let base_scale = state.scale_stack.last().copied().unwrap_or(1.0);
+    let script_scale = match script {
         SpanScript::Baseline => 1.0,
         SpanScript::Superscript | SpanScript::Subscript => 0.7,
     };
-    push_rich_span(spans, RichSpan { text: text.to_owned(), script, weight, slope, color: None, font_family: None, scale });
+    push_rich_span(spans, RichSpan { text: text.to_owned(), script, weight, slope, underline, color, font_family, scale: base_scale * script_scale });
 }
 
 /// Look up any supported LaTeX Greek or mathematical symbol escape name (e.g., `"alpha"`, `"pm"`).

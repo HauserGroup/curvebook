@@ -11,8 +11,8 @@ use curvebook_palette::Rgba8;
 
 pub use crate::markers::ellipse_path;
 pub(crate) use annotations::{
-    AnnotationBudget, AutoLegendReserve, LegendPlacement, auto_legend_box_width_pt, auto_legend_reserve, render_annotations_with_budget,
-    render_legend_with_placement,
+    AnnotationBudget, AutoLegendReserve, LegendPlacement, auto_legend_box_width_pt, auto_legend_reserve, parse_multiline_markup,
+    render_annotations_with_budget, render_legend_with_placement,
 };
 pub use annotations::{LegendEntry, legend_entries_from_graph_spec, render_annotations, render_legend, summarize_warnings};
 pub use mapping::{AxisMapping, ErrorBarMappedPt, ScaleDiagnostics, scale_inverse, scale_transform};

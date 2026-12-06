@@ -398,10 +398,16 @@ fn preferences_preserve_forward_fields_and_refuse_newer_version_overwrite() -> R
         ..curvebook_doc::DescriptiveSpec::default()
     };
     app.set_saved_descriptive_default(Some(desc_default.clone()));
+    app.compact_toolbar = true;
     super::save_shortcut_preferences(&app, &paths)?;
     let mut reloaded_desc = UiApp::new();
     super::load_shortcut_preferences(&mut reloaded_desc, &paths)?;
     assert_eq!(reloaded_desc.saved_descriptive_default(), Some(&desc_default));
+    assert!(reloaded_desc.compact_toolbar, "compact_toolbar must hydrate from preferences.json");
+    app.compact_toolbar = false;
+    super::save_shortcut_preferences(&app, &paths)?;
+    super::load_shortcut_preferences(&mut reloaded_desc, &paths)?;
+    assert!(!reloaded_desc.compact_toolbar, "clearing compact_toolbar must hydrate false on reload");
 
     std::fs::write(&paths.preferences_file, r#"{"locale":"ar","theme":"dark","scale":1.35}"#)?;
     let mut scale_app = UiApp::new();
@@ -1047,4 +1053,67 @@ fn cold_launch_merge_startup_files_handles_single_and_multi_project_queues() {
     let (initial, deferred) = super::merge_startup_files(std::slice::from_ref(&p1), vec![p2.clone(), csv.clone()]);
     assert_eq!(initial, vec![p1, csv]);
     assert_eq!(deferred, vec![p2]);
+}
+
+#[test]
+fn compact_toolbar_only_persists_on_fresh_install_and_syncs_siblings() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TestDir::new("compact-toolbar-fresh")?;
+    let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
+    std::fs::create_dir_all(&app_paths.config_dir)?;
+    assert!(!app_paths.preferences_file.exists(), "fresh install must start without preferences.json");
+
+    // 1. Fresh-install first-write eligibility and fingerprint delta when ONLY compact_toolbar changes.
+    let mut fresh = UiApp::new();
+    assert!(!super::should_persist_preferences(&fresh, &app_paths)?);
+    let fp_before = curvebook::desktop_host::capture_desktop_pref_fingerprint(&fresh);
+    fresh.compact_toolbar = true;
+    let fp_after = curvebook::desktop_host::capture_desktop_pref_fingerprint(&fresh);
+    assert_ne!(fp_before, fp_after, "desktop pref fingerprint must detect compact_toolbar toggle");
+    assert!(
+        super::should_persist_preferences(&fresh, &app_paths)?,
+        "toggling only compact_toolbar on a fresh install must trigger first preferences.json write"
+    );
+
+    // 2. Sibling-window synchronization & persistence across already-open and newly opened windows.
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let init_paths = app_paths.clone();
+    let init_cfg = LaunchConfig::default();
+    rt.set_preferences_init_hook(move |app| {
+        super::configure_window_preferences(app, &init_paths, &init_cfg, false);
+    });
+    let persist_paths = app_paths.clone();
+    rt.set_preferences_persist_hook(move |app| {
+        super::persist_window_preferences_best_effort(app, &persist_paths, false);
+    });
+
+    let win1_id = rt.open_window(None, ViewportMetrics::default())?;
+    let win2_id = rt.open_window(None, ViewportMetrics::default())?;
+    assert!(!rt.window(win1_id)?.app().compact_toolbar);
+    assert!(!rt.window(win2_id)?.app().compact_toolbar);
+
+    rt.window_mut(win1_id)?.app_mut().compact_toolbar = true;
+    rt.notify_preferences_changed(win1_id);
+
+    assert!(app_paths.preferences_file.is_file(), "preferences.json must be created when only compact_toolbar changes");
+    assert!(
+        rt.window(win2_id)?.app().compact_toolbar,
+        "existing sibling window must sync compact_toolbar so closing it cannot overwrite with stale false"
+    );
+
+    // A newly opened third window also inherits compact_toolbar = true.
+    let win3_id = rt.open_window(None, ViewportMetrics::default())?;
+    assert!(rt.window(win3_id)?.app().compact_toolbar);
+
+    // Closing sibling window and all windows preserves compact_toolbar = true on disk.
+    let _ = rt.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: win2_id, force: true })?;
+    rt.close_all_force()?;
+
+    let saved_json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&app_paths.preferences_file)?)?;
+    assert_eq!(saved_json["compact_toolbar"], json!(true));
+
+    // Relaunch hydrates compact_toolbar = true.
+    let mut relaunched = UiApp::new();
+    super::configure_window_preferences(&mut relaunched, &app_paths, &LaunchConfig::default(), false);
+    assert!(relaunched.compact_toolbar, "compact_toolbar must persist across restart");
+    Ok(())
 }

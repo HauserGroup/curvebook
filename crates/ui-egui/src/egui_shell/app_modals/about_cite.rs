@@ -12,8 +12,8 @@ use crate::inspect::ZLayer;
 use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
 use super::super::ui_kit;
-use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_modal_close_x_button, render_trailing_modal_footer, report_from_capture};
+use super::super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_modal_close_x_button, report_from_capture};
 use super::{AppModalFrameReport, AppModalsEguiState};
 
 fn format_about_version_line(version: &str, build_sha: Option<&str>) -> String {
@@ -22,18 +22,6 @@ fn format_about_version_line(version: &str, build_sha: Option<&str>) -> String {
         Some(sha) => format!("CurveBook {version} ({sha})"),
         None => format!("CurveBook {version}"),
     }
-}
-
-fn format_about_diagnostic_summary(app: &UiApp, build_sha: Option<&str>) -> String {
-    let version_line = format_about_version_line(env!("CARGO_PKG_VERSION"), build_sha);
-    format!(
-        "{version_line}\nTheme: {:?} ({:.0}%)\nLocale: {}\nOS: {} ({})",
-        app.theme.mode,
-        app.theme.ui_scale * 100.0,
-        normalize_locale(&app.locale),
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-    )
 }
 
 pub(crate) fn render_about_modal(
@@ -47,17 +35,13 @@ pub(crate) fn render_about_modal(
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "menu.help.about");
     let close_lbl = tr(locale, "btn.close");
-    let (inner_w, max_h, body_w) = modal_bounds(ctx, 460.0);
+    let (inner_w, max_h, _) = modal_bounds(ctx, 380.0);
     let build_sha = option_env!("CURVEBOOK_BUILD_SHA");
     let version_line = format_about_version_line(env!("CARGO_PKG_VERSION"), build_sha);
-    let copied_id = egui::Id::unique(("egui_shell_app_modal", "dialog.about.copied"));
-    let unavail_id = egui::Id::unique("about.copy_version.unavailable");
+    let version_short = version_line.trim_start_matches("CurveBook ").to_owned();
+    let cite_lbl = tr(locale, "menu.help.cite");
 
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-        ctx.data_mut(|d| {
-            d.insert_temp(copied_id, false);
-            d.insert_temp(unavail_id, false);
-        });
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -67,150 +51,145 @@ pub(crate) fn render_about_modal(
         ui.set_max_height(max_h);
         crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
 
+        // 1. Header: CurveBook mark next to Name & version, with close X top-right.
         ui.horizontal(|ui| {
             ui.set_width(inner_w);
-            ui.heading(title);
+            ui.spacing_mut().item_spacing.x = tokens.metrics.space_md;
+            let mark_sz = egui::Vec2::splat(40.0);
+            let (mark_rect, _) = ui.allocate_exact_size(mark_sz, egui::Sense::hover());
+            ui.painter().rect_filled(mark_rect, egui::CornerRadius::same(tokens.metrics.radius_lg), tokens.surface_recessed);
+            crate::egui_shell::brand::paint_mark(ui, mark_rect.shrink(6.0));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new("CurveBook").size(tokens.metrics.font_ui_title_pt).strong().color(tokens.text_strong));
+                ui.label(egui::RichText::new(&version_short).small().color(tokens.text_muted));
+            });
             if render_modal_close_x_button(ui, "dialog.about.close", close_lbl, tokens, meta) {
-                ctx.data_mut(|d| {
-                    d.insert_temp(copied_id, false);
-                    d.insert_temp(unavail_id, false);
-                });
                 intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
             }
         });
-        ui.add_space(4.0);
 
-        egui::ScrollArea::vertical()
-            .id_salt("app_modal.about.scroll")
-            .max_height((max_h - 108.0).max(80.0))
-            .auto_shrink([false, true])
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+        ui.add_space(14.0);
+
+        // 2. Personal message card.
+        egui::Frame::new()
+            .fill(tokens.surface_recessed)
+            .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_lg))
+            .inner_margin(egui::Margin::symmetric(14, 12))
             .show(ui, |ui| {
-                ui.set_width(body_w);
-                ui.set_max_width(body_w);
-                ui.horizontal(|ui| {
-                    let mark_size = crate::egui_shell::brand::ABOUT_MARK_SIZE;
-                    let (mark_rect, _) = ui.allocate_exact_size(mark_size, egui::Sense::hover());
-                    crate::egui_shell::brand::paint_mark(ui, mark_rect);
-                    let text_w = curvebook_math::SafeClamp::clamp_or_lo(
-                        body_w - mark_size.x - ui.spacing().item_spacing.x,
-                        80.0,
-                        crate::egui_shell::ui_kit::PROSE_MAX_WIDTH_PT,
-                    );
-                    ui.vertical(|ui| {
-                        ui.set_max_width(text_w);
-                        ui.label(egui::RichText::new(&version_line).strong());
-                        crate::egui_shell::ui_kit::wrapped_prose(
-                            ui,
-                            "Native scientific biostatistics, curve fitting, and publication graphing suite.",
-                        );
-                    });
-                });
-                ui.add_space(8.0);
-                crate::egui_shell::ui_kit::wrapped_prose(ui, "Copyright © 2026 CurveBook Contributors");
-                crate::egui_shell::ui_kit::wrapped_prose(ui, "Licensed under MIT OR Apache-2.0.");
-                crate::egui_shell::ui_kit::wrapped_prose(ui, "Developed by the Hauser Group · hausergroup.org");
+                let card_inner_w = (inner_w - 28.0).max(120.0);
+                ui.set_width(card_inner_w);
                 crate::egui_shell::ui_kit::wrapped_prose(
                     ui,
-                    egui::RichText::new("See NOTICE and ATTRIBUTION.md in the distribution for third-party licenses and clean-room notices.")
-                        .color(tokens.text_muted),
+                    egui::RichText::new("Personal message placeholder").size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary),
                 );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+                    ui.label(egui::RichText::new("— Jakob").small().color(tokens.text_muted));
+                    ui.label(egui::RichText::new("·").small().color(tokens.text_muted));
+                    let mut mail_spec = ui_kit::LinkButtonSpec::new("dialog.about.help_email", "jakob@curvebook.org", ZLayer::ModalDialog);
+                    mail_spec.font_size = tokens.metrics.font_ui_small_pt;
+                    mail_spec.tooltip = Some(ui_kit::TooltipSpec {
+                        title: "Email for help",
+                        shortcut: None,
+                        summary: Some(crate::os_integration::HELP_MAILTO_URL),
+                        disabled_reason: None,
+                    });
+                    mail_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
+                    if ui_kit::link_button(ui, tokens, meta, mail_spec).clicked() {
+                        intents.push(UiIntent::OpenHelpEmail);
+                    }
+                });
             });
 
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(4.0);
+        ui.add_space(10.0);
 
-        let copied = ctx.data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
-        let copy_lbl = if copied { "Copied" } else { "Copy version info" };
-        let cite_lbl = tr(locale, "menu.help.cite");
-        let feedback_lbl = tr(locale, "menu.help.feedback");
-        render_trailing_modal_footer(
-            ui,
-            meta,
-            body_w,
-            &[copy_lbl],
-            &[cite_lbl, feedback_lbl],
-            tokens,
-            intents,
-            |ui, meta, _intents| {
-                let copy_resp = app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: "dialog.about.copy_version",
-                        label: copy_lbl,
-                        command_id: None,
-                        selected: false,
-                        enabled: true,
+        // 3. Citation card with Cite CurveBook link directly inside.
+        egui::Frame::new()
+            .fill(tokens.surface_recessed)
+            .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_lg))
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                let card_inner_w = (inner_w - 28.0).max(120.0);
+                ui.set_width(card_inner_w);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let citation_ref = CURVEBOOK_CITATION.plain_text_reference(Some(env!("CARGO_PKG_VERSION")));
+                crate::egui_shell::ui_kit::wrapped_prose(ui, egui::RichText::new(&citation_ref).small().color(tokens.text_muted));
+                ui.add_space(8.0);
+                let cite_label_arrow = format!("{cite_lbl} →");
+                ui.horizontal(|ui| {
+                    let mut cite_spec = ui_kit::LinkButtonSpec::new("dialog.about.cite", &cite_label_arrow, ZLayer::ModalDialog);
+                    cite_spec.font_size = tokens.metrics.font_ui_small_pt;
+                    cite_spec.tooltip = Some(ui_kit::TooltipSpec {
+                        title: cite_lbl,
+                        shortcut: None,
+                        summary: Some("Copy BibTeX, RIS, CSL-JSON, or plain-text citation"),
                         disabled_reason: None,
-                    },
-                    tokens,
-                );
-                if copy_resp.clicked() && !ctx.will_discard() {
-                    let summary = format_about_diagnostic_summary(app, build_sha);
-                    let status = app
-                        .write_clipboard_text(&summary)
-                        .unwrap_or_else(|err| crate::os_integration::OsAdapterStatus::unavailable("os-pasteboard", err));
-                    ctx.data_mut(|d| {
-                        d.insert_temp(copied_id, status.available);
-                        d.insert_temp(unavail_id, !status.available);
                     });
-                }
-            },
-            |ui, meta, intents| {
-                let cite_resp = app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: "dialog.about.cite",
-                        label: cite_lbl,
-                        command_id: Some("app.cite"),
-                        selected: false,
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    tokens,
-                );
-                if cite_resp.clicked() {
-                    ctx.data_mut(|d| {
-                        d.insert_temp(copied_id, false);
-                        d.insert_temp(unavail_id, false);
-                    });
-                    intents.push_ui("app.cite", json!({}));
-                }
-                let feedback_resp = app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: "dialog.about.send_feedback",
-                        label: feedback_lbl,
-                        command_id: Some("app.feedback"),
-                        selected: false,
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    tokens,
-                );
-                if feedback_resp.clicked() {
-                    ctx.data_mut(|d| {
-                        d.insert_temp(copied_id, false);
-                        d.insert_temp(unavail_id, false);
-                    });
-                    intents.push_ui("app.feedback", json!({}));
-                }
-            },
-        );
-        if ctx.data(|d| d.get_temp::<bool>(unavail_id).unwrap_or(false)) {
-            ui.label(egui::RichText::new("Host clipboard unavailable in this session.").small().color(tokens.text_muted));
-        }
+                    cite_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
+                    if ui_kit::link_button(ui, tokens, meta, cite_spec).clicked() {
+                        intents.push_ui("app.cite", json!({}));
+                    }
+                });
+            });
+
+        ui.add_space(10.0);
+
+        // 4. Footer: License on the left, official GitHub Invertocat + ↗ offsite link on the right.
+        ui.horizontal(|ui| {
+            ui.set_width(inner_w);
+            ui.label(egui::RichText::new("© 2026 CurveBook Contributors · MIT OR Apache-2.0").small().color(tokens.text_muted));
+            let gh_btn_w = 40.0_f32;
+            let spacer = (ui.available_width() - gh_btn_w).max(4.0);
+            ui.add_space(spacer);
+
+            let (gh_rect, gh_resp) = ui.allocate_exact_size(egui::Vec2::new(gh_btn_w, 28.0), egui::Sense::click());
+            let gh_resp = gh_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if gh_resp.hovered() {
+                ui.painter().rect_filled(gh_rect, egui::CornerRadius::same(tokens.metrics.radius_md), tokens.hover_bg);
+            }
+            let gh_col = if gh_resp.hovered() { tokens.text_strong } else { tokens.icon };
+            crate::egui_shell::icons::paint_icon_at(
+                ui.painter(),
+                egui::pos2(gh_rect.left() + 13.0, gh_rect.center().y),
+                crate::egui_shell::icons::ICON_TOOLBAR_PT,
+                crate::egui_shell::icons::IconId::GithubLogo,
+                crate::egui_shell::icons::IconWeight::Regular,
+                gh_col,
+            );
+            let arrow_galley = ui.painter().layout_no_wrap(String::from("↗"), egui::FontId::proportional(tokens.metrics.font_ui_small_pt), gh_col);
+            ui.painter().galley(egui::pos2(gh_rect.left() + 26.0, gh_rect.center().y - arrow_galley.size().y * 0.5), arrow_galley, gh_col);
+            gh_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "GitHub"));
+            let gh_resp = ui_kit::show_tooltip(
+                &gh_resp,
+                tokens,
+                ui_kit::TooltipSpec { title: "GitHub", shortcut: None, summary: Some(CURVEBOOK_CITATION.repository_url), disabled_reason: None },
+            );
+            meta.record_response(
+                ui,
+                &gh_resp,
+                FrameInspectEntryInput {
+                    widget_id: "dialog.about.github_link",
+                    role: "link",
+                    label: "GitHub",
+                    command_id: None,
+                    value: None,
+                    enabled: true,
+                    disabled_reason: None,
+                    z_layer: ZLayer::ModalDialog,
+                    ellipsized: false,
+                    full_label: None,
+                },
+            );
+            if gh_resp.clicked() {
+                intents.push(UiIntent::OpenRepositoryUrl);
+            }
+        });
     });
 
     if modal_resp.backdrop_response.clicked() {
-        ctx.data_mut(|d| {
-            d.insert_temp(copied_id, false);
-            d.insert_temp(unavail_id, false);
-        });
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 

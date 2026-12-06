@@ -32,7 +32,12 @@ fn colormap_label(locale: &str, cmap: ColormapId) -> &'static str {
         ColormapId::Viridis => "Viridis",
         ColormapId::Cividis => tr(locale, "inspector.colormap.cividis_cvd"),
         ColormapId::Plasma => "Plasma",
+        ColormapId::Batlow => "Batlow",
+        ColormapId::Lipari => "Lipari",
         ColormapId::DivergingBlueRed => tr(locale, "inspector.colormap.diverging_blue_red"),
+        ColormapId::Bam => "Bam",
+        ColormapId::Berlin => "Berlin",
+        ColormapId::PuOr => "PuOr",
         ColormapId::Grayscale => tr(locale, "inspector.cvd.grayscale"),
     }
 }
@@ -130,32 +135,39 @@ pub(super) fn render_heatmap_advanced(
     }
 
     widgets::subheader_name(ui, tr(locale, "inspector.heatmap.color_mapping"));
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for &cmap in &ColormapId::ALL {
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: colormap_label(locale, cmap),
-                    tooltip: tr(locale, "studio.tip.heatmap_colormap"),
-                    max_w: 148.0,
-                    selected: cur_cmap == cmap,
-                    pick_one: true,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &format!("inspector.graph.heatmap.cmap.{cmap:?}"),
-                    role: "button",
-                    command_id: Some("graph.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                let enc = build_heatmap_encoding(gs, cmap, cur_rev, cur_clamp);
-                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
+    for (group_key, group_cmaps) in [
+        ("inspector.colormap.group_sequential", ColormapId::SEQUENTIAL.as_slice()),
+        ("inspector.colormap.group_diverging", ColormapId::DIVERGING.as_slice()),
+    ] {
+        ui.label(egui::RichText::new(tr(locale, group_key)).size(tokens.metrics.font_ui_section_pt).color(tokens.text_muted));
+        ui.horizontal_wrapped(|row| {
+            row.spacing_mut().item_spacing = Vec2::splat(gap);
+            for &cmap in group_cmaps {
+                if studio_chip(
+                    row,
+                    tokens,
+                    meta,
+                    &StudioChipSpec {
+                        label: colormap_label(locale, cmap),
+                        tooltip: tr(locale, "studio.tip.heatmap_colormap"),
+                        max_w: 148.0,
+                        selected: cur_cmap == cmap,
+                        pick_one: true,
+                        enabled: ctx_in.enabled,
+                        border_override: None,
+                        widget_id: &format!("inspector.graph.heatmap.cmap.{cmap:?}"),
+                        role: "button",
+                        command_id: Some("graph.setSpec"),
+                        disabled_reason: None,
+                    },
+                ) {
+                    let enc = build_heatmap_encoding(gs, cmap, cur_rev, cur_clamp);
+                    intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
+                }
             }
-        }
-    });
+        });
+        ui.add_space(gap);
+    }
 
     ui.add_space(gap);
     let ramp_w = ui.available_width().max(80.0);

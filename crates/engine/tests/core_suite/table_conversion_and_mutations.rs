@@ -2502,3 +2502,86 @@ fn extract_role_stays_on_derived_response_after_source_rename() {
     };
     assert_eq!(roles.response, Some(ExtractColumnRef::Name("Signal".into())));
 }
+
+#[test]
+fn insert_column_before_populated_columns_preserves_saved_descriptive_mean() {
+    let mut session = session_with(
+        "Insert Column Preserves Analysis",
+        vec![col_sheet("c1", "Data", &[("Low", &[1.0, 2.0, 3.0]), ("High", &[100.0, 200.0, 300.0])])],
+    );
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "desc",
+            "source_sheet_id": "c1",
+            "kind": "descriptive_stats",
+            "selected_data_sets": [1]
+        }),
+    );
+    assert_eq!(rs(&session, "desc").status, ResultStatus::UpToDate);
+    assert!((scalar(&session, "desc", "Mean") - 200.0).abs() < 1e-12);
+
+    ok_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "c1", "at_col": 0, "title": "Blank" }));
+    let after = rs(&session, "desc");
+    assert_eq!(after.status, ResultStatus::UpToDate);
+    assert_eq!(after.analysis.selected_data_sets, vec![2]);
+    assert!((scalar(&session, "desc", "Mean") - 200.0).abs() < 1e-12);
+
+    ok_typed(&mut session, undo_cmd());
+    assert_eq!(rs(&session, "desc").status, ResultStatus::UpToDate);
+    assert_eq!(rs(&session, "desc").analysis.selected_data_sets, vec![1]);
+    assert!((scalar(&session, "desc", "Mean") - 200.0).abs() < 1e-12);
+}
+
+#[test]
+fn insert_rows_shifts_outbound_live_link_source_and_rejects_mid_range_split() {
+    let mut session = session_with(
+        "Insert Rows Outbound Link",
+        vec![col_sheet("src", "Source", &[("V", &[11.0, 22.0, 33.0])]), col_sheet("dst", "Dest", &[("Out", &[0.0, 0.0])])],
+    );
+    ok_cmd(
+        &mut session,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": "src",
+            "target_sheet_id": "dst",
+            "source_range": {
+                "start": { "row": 1, "col": 0, "subcol": 0 },
+                "end": { "row": 2, "col": 0, "subcol": 0 }
+            },
+            "start_row": 0,
+            "start_col": 0,
+            "link_id": "lnk-out"
+        }),
+    );
+    let dst_vals = |s: &Session| -> Vec<Option<f64>> {
+        let d = ds(s, "dst");
+        (0..d.archetype.row_count()).map(|r| d.cell(CellCoord::new(r, 0, 0)).and_then(Cell::active_number)).collect()
+    };
+    assert_eq!(dst_vals(&session), vec![Some(22.0), Some(33.0)]);
+
+    // Inserting a blank row above the linked source range shifts the outbound source range down
+    // and preserves the linked destination values (22 stays 22).
+    ok_cmd(&mut session, "table.insertRows", json!({ "sheet_id": "src", "at_row": 0, "count": 1 }));
+    assert_eq!(dst_vals(&session), vec![Some(22.0), Some(33.0)]);
+    let LinkSource::InternalSheet { range, .. } = &ds(&session, "dst").linked_regions[0].spec.source else {
+        panic!("expected internal sheet link source");
+    };
+    assert_eq!(*range, SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(3, 0, 0)));
+
+    // Reactivity tracks the shifted source coordinates.
+    ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "src", "row": 2, "col": 0, "value": 220.0 }));
+    assert_eq!(dst_vals(&session), vec![Some(220.0), Some(33.0)]);
+
+    // Inserting a row that splits the outbound linked source range (2..=3 at row 3) is rejected explicitly.
+    let err = err_cmd(&mut session, "table.insertRows", json!({ "sheet_id": "src", "at_row": 3, "count": 1 }));
+    assert_eq!(err.code, ErrorCode::BadInput);
+    assert!(err.message().contains("lnk-out"), "expected error naming link ID, got {}", err.message());
+    assert_eq!(ds(&session, "src").archetype.row_count(), 4);
+    assert_eq!(dst_vals(&session), vec![Some(220.0), Some(33.0)]);
+    let LinkSource::InternalSheet { range, .. } = &ds(&session, "dst").linked_regions[0].spec.source else {
+        panic!("expected internal sheet link source");
+    };
+    assert_eq!(*range, SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(3, 0, 0)));
+}

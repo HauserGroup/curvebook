@@ -6,6 +6,7 @@ use curvebook_doc::{LayoutItem, LayoutSheet, MAX_IMAGE_PIXELS, ProjectDocument, 
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::parse_markup;
 
+use crate::scales::parse_multiline_markup;
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor,
 };
@@ -161,21 +162,28 @@ pub fn compile_layout_scene(layout: &LayoutSheet, doc: &ProjectDocument) -> Resu
             }
             LayoutPaintOrder::Other(LayoutItem::TextCallout { markdown, bounds_pt, font_size_pt, .. }) => {
                 let expanded = resolve_graph_text(markdown, doc, None);
+                let (align, explicit_size, body) = curvebook_text::parse_text_box_directives(&expanded);
                 let bounds = RectPt::from(*bounds_pt);
-                let fs = if font_size_pt.is_finite() && *font_size_pt > 0.0 { *font_size_pt } else { 10.0 };
+                let base_fs = if font_size_pt.is_finite() && *font_size_pt > 0.0 { *font_size_pt } else { 10.0 };
+                let fs = explicit_size.unwrap_or(base_fs);
                 let line_h = fs * 1.3;
-                let line_count = expanded.lines().count();
+                let rich_lines = parse_multiline_markup(body);
                 check_layout_primitive_budget(
                     scene.primitives.len().saturating_add(extra_table_work),
-                    line_count.saturating_add(2),
+                    rich_lines.len().saturating_add(2),
                     "layout text callout",
                 )?;
+                let (anchor_x, anchor) = match align {
+                    curvebook_text::TextBoxAlign::Left => (bounds.x, TextAnchor::Start),
+                    curvebook_text::TextBoxAlign::Center => (bounds.x + bounds.width * 0.5, TextAnchor::Middle),
+                    curvebook_text::TextBoxAlign::Right => (bounds.x + bounds.width, TextAnchor::End),
+                };
                 scene.primitives.push(ScenePrimitive::PushClip { rect: bounds });
-                for (line_idx, line) in expanded.lines().enumerate() {
+                for (line_idx, rich) in rich_lines.into_iter().enumerate() {
                     scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich: parse_markup(line),
-                        anchor_pt: PointPt::new(bounds.x, bounds.y + fs + (line_idx as f64) * line_h),
-                        anchor: TextAnchor::Start,
+                        rich,
+                        anchor_pt: PointPt::new(anchor_x, bounds.y + fs + (line_idx as f64) * line_h),
+                        anchor,
                         font_size_pt: fs,
                         rotation_deg: 0.0,
                         color: Rgba8::BLACK,

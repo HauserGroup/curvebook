@@ -163,6 +163,8 @@ fn sweep_valid_sheet_and_table_commands(s: &mut Session, covered: &mut BTreeSet<
             ),
             ("table.exclusionAuditReport", json!({ "sheet_id": "xy-extra" })),
             ("table.clearCells", json!({ "sheet_id": "xy-extra", "row_start": 0, "row_end": 0, "col_start": 0, "col_end": 0 })),
+            ("table.insertRows", json!({ "sheet_id": "xy-extra", "at_row": 1, "count": 2 })),
+            ("table.insertColumn", json!({ "sheet_id": "xy-extra", "title": "Inserted Y" })),
             ("table.paste", json!({ "sheet_id": "xy-dest", "start_row": 0, "start_col": 0, "rows": [[1.0, 2.0], [3.0, 4.0]] })),
             ("table.pasteTranspose", json!({ "sheet_id": "xy-dest", "start_row": 0, "start_col": 0, "rows": [[1.0, 2.0], [3.0, 4.0]] })),
             ("table.sortRows", json!({ "sheet_id": "col-1", "by": "column", "col": 0, "direction": "desc" })),
@@ -447,6 +449,17 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
         "table.excludeCells" | "table.clearCells" => vec![
             json!({ "sheet_id": "xy-1", "range": { "start": { "row": 0, "col": 0 }, "end": { "row": u64::MAX, "col": 0 } } }),
             json!({ "sheet_id": "xy-1", "row_start": 5, "row_end": 1, "col_start": 0, "col_end": 0 }),
+        ],
+        "table.insertRows" => vec![
+            json!({ "sheet_id": "xy-1", "count": 0 }),
+            json!({ "sheet_id": "xy-1", "at_row": 999, "count": 1 }),
+            json!({ "sheet_id": "xy-1", "count": u64::MAX }),
+            json!({ "sheet_id": "missing", "count": 1 }),
+        ],
+        "table.insertColumn" => vec![
+            json!({ "sheet_id": "xy-1", "at_col": 999 }),
+            json!({ "sheet_id": "xy-1", "role": "Categorical" }),
+            json!({ "sheet_id": "missing", "title": "Bad" }),
         ],
         "table.pasteLink" => vec![
             json!({ "target_sheet_id": "xy-1", "source_sheet_id": "xy-1" }),

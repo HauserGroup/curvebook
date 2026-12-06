@@ -10,7 +10,7 @@ CurveBook compiles every graph and multi-panel page layout into a single device-
 
 ## Graph families and accepted table types {#graph-families}
 
-CurveBook provides nine graph families. On any graph sheet, you can switch between compatible representations from the toolbar's graph-type gallery (or click **More…** / **Graph › Change Graph Type…** for the full catalog and error-bar options). Each family accepts specific kinds of data tables or results sheets:
+CurveBook provides nine graph families. On any graph sheet, you can switch between compatible representations from the toolbar's graph-type gallery (or click **More…** / **Change › Change Graph Type…** for the full catalog and error-bar options). Each family accepts specific kinds of data tables or results sheets:
 
 | Graph family | Accepted sources | Built-in representations |
 |---|---|---|

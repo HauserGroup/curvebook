@@ -24,12 +24,13 @@ pub mod space;
 pub mod style;
 
 pub use categorical::{
-    CategoricalPalette, MONOCHROME_PRINT, OKABE_ITO, OKABE_ITO_BLACK, OKABE_ITO_BLUE, OKABE_ITO_BLUISH_GREEN, OKABE_ITO_ORANGE,
-    OKABE_ITO_REDDISH_PURPLE, OKABE_ITO_SKY_BLUE, OKABE_ITO_VERMILION, OKABE_ITO_YELLOW, PAUL_TOL_BRIGHT, PAUL_TOL_HIGH_CONTRAST, PAUL_TOL_MUTED,
-    PAUL_TOL_VIBRANT, PaletteId,
+    COLORBREWER_DARK2, COLORBREWER_SET2, CategoricalPalette, MONOCHROME_PRINT, OKABE_ITO, OKABE_ITO_BLACK, OKABE_ITO_BLUE, OKABE_ITO_BLUISH_GREEN,
+    OKABE_ITO_ORANGE, OKABE_ITO_REDDISH_PURPLE, OKABE_ITO_SKY_BLUE, OKABE_ITO_VERMILION, OKABE_ITO_YELLOW, PAUL_TOL_BRIGHT, PAUL_TOL_HIGH_CONTRAST,
+    PAUL_TOL_MUTED, PAUL_TOL_VIBRANT, PaletteId,
 };
 pub use colormap::{
-    CIVIDIS_STOPS, ColorRamp, ColorStop, ColormapId, DIVERGING_BLUE_RED_STOPS, GRAYSCALE_STOPS, MAX_DISCRETE_SAMPLES, PLASMA_STOPS, VIRIDIS_STOPS,
+    BAM_STOPS, BATLOW_STOPS, BERLIN_STOPS, CIVIDIS_STOPS, ColorRamp, ColorStop, ColormapId, ColormapKind, DIVERGING_BLUE_RED_STOPS, GRAYSCALE_STOPS,
+    LIPARI_STOPS, MAX_DISCRETE_SAMPLES, PLASMA_STOPS, PUOR_STOPS, VIRIDIS_STOPS,
 };
 pub use cvd::{CanvasPreviewFilter, CvdKind, simulate_cvd, simulate_preview_filter};
 pub use space::{Cmyk, LinearRgba, Oklab, Oklch, Rgba8, lerp_oklab, linear_channel_to_srgb, oklab_even_steps, srgb_channel_to_linear};
@@ -101,6 +102,8 @@ mod tests {
         assert_eq!(PAUL_TOL_BRIGHT.len(), 7);
         assert_eq!(PAUL_TOL_MUTED.len(), 9);
         assert_eq!(PAUL_TOL_HIGH_CONTRAST.len(), 3);
+        assert_eq!(super::COLORBREWER_SET2.len(), 8);
+        assert_eq!(super::COLORBREWER_DARK2.len(), 8);
 
         for id in PaletteId::ALL {
             let desc = id.descriptor();
@@ -361,5 +364,33 @@ mod tests {
         }
         assert!(Rgba8::BLACK.meets_wcag_aaa(Rgba8::WHITE));
         assert!(!Rgba8::rgb(110, 110, 110).meets_wcag_aaa(Rgba8::WHITE));
+    }
+
+    #[test]
+    fn crameri_and_colorbrewer_colormaps_partition_cleanly_and_preserve_endpoints() {
+        use super::ColormapKind;
+
+        assert_eq!(ColormapId::SEQUENTIAL.len() + ColormapId::DIVERGING.len(), ColormapId::ALL.len());
+        for cmap in ColormapId::SEQUENTIAL {
+            assert_eq!(cmap.kind(), ColormapKind::Sequential);
+            // Sequential ramps increase in Oklab lightness from t = 0 to t = 1.
+            let l0 = cmap.sample(0.0).to_oklab().l;
+            let l1 = cmap.sample(1.0).to_oklab().l;
+            assert!(l1 > l0 + 0.5, "{cmap:?} should increase in lightness ({l0} -> {l1})");
+        }
+        for cmap in ColormapId::DIVERGING {
+            assert_eq!(cmap.kind(), ColormapKind::Diverging);
+        }
+
+        // Exact published endpoint checks.
+        assert_eq!(ColormapId::Batlow.sample(0.0), Rgba8::rgb(1, 25, 89));
+        assert_eq!(ColormapId::Batlow.sample(1.0), Rgba8::rgb(250, 204, 250));
+        assert_eq!(ColormapId::Lipari.sample(0.0), Rgba8::rgb(3, 19, 38));
+        assert_eq!(ColormapId::Lipari.sample(1.0), Rgba8::rgb(253, 245, 218));
+        assert_eq!(ColormapId::Bam.sample(0.5), Rgba8::rgb(252, 248, 247));
+        assert_eq!(ColormapId::Berlin.sample(0.5), Rgba8::rgb(9, 6, 6));
+        assert_eq!(ColormapId::PuOr.sample(0.0), Rgba8::rgb(0x2D, 0x00, 0x4B));
+        assert_eq!(ColormapId::PuOr.sample(0.5), Rgba8::rgb(0xF7, 0xF7, 0xF7));
+        assert_eq!(ColormapId::PuOr.sample(1.0), Rgba8::rgb(0x7F, 0x3B, 0x08));
     }
 }

@@ -803,8 +803,17 @@ pub(super) fn render_results_view_for_sheet_with_options(
             if !enabled {
                 state.tab_overflow_open = false;
             } else if state.tab_overflow_open
-                && let Some(picked_idx) =
-                    render_result_tabs_overflow_popup(ui.ctx(), rs.id.as_str(), tokens, state, &hidden_tabs, active_idx, anchor_rect, meta)
+                && let Some(picked_idx) = render_result_tabs_overflow_popup(
+                    ui.ctx(),
+                    ui.scope_id(),
+                    rs.id.as_str(),
+                    tokens,
+                    state,
+                    &hidden_tabs,
+                    active_idx,
+                    anchor_rect,
+                    meta,
+                )
             {
                 active_idx = picked_idx;
                 select_result_tab_for_sheet(state, &rs.id, picked_idx, is_primary_sheet, intents);
@@ -926,6 +935,14 @@ pub(super) fn render_results_view_for_sheet_with_options(
         if let Some(target_x) = scroll_to_x {
             scroll_area = scroll_area.horizontal_scroll_offset(target_x);
         }
+        let style = ui.style_mut();
+        style.spacing.scroll.bar_width = 6.0;
+        style.spacing.scroll.bar_inner_margin = 2.0;
+        style.spacing.scroll.bar_outer_margin = 2.0;
+        style.spacing.scroll.foreground_color = false;
+        style.visuals.widgets.inactive.bg_fill = tokens.border;
+        style.visuals.widgets.hovered.bg_fill = tokens.text_muted;
+        style.visuals.widgets.active.bg_fill = tokens.text_primary;
         let high_contrast = app.theme.mode == crate::UiThemeMode::HighContrast;
         let scroll_out = scroll_area.show_viewport(ui, |ui, viewport| {
             let natural_w = render_result_tab_table(
@@ -1533,6 +1550,57 @@ impl<'a> ExcludedSourcePillLayout<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_result_bar_right_action(
+    ui: &mut egui::Ui,
+    rs: &ResultSheet,
+    plot_ready_tab: Option<&ResultTab>,
+    can_chain_analyze: bool,
+    right_rect: Rect,
+    right_desired: f32,
+    min_elided_slot: f32,
+    new_graph_lbl: &str,
+    analyze_derived_lbl: &str,
+    tokens: &Tokens,
+    enabled: bool,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    if right_rect.width() + 0.5 < right_desired.min(min_elided_slot) {
+        return;
+    }
+    let right_action = if let Some(tab) = plot_ready_tab {
+        (
+            "result.new_graph_from_tab",
+            new_graph_lbl,
+            "sheet.extractResultTab",
+            "sheet.extractResultTab",
+            json!({ "result_sheet_id": rs.id.as_str(), "tab_id": tab.id, "auto_graph": true }),
+            true,
+        )
+    } else if can_chain_analyze {
+        ("result.analyze_derived", analyze_derived_lbl, "ui.analyze.open", "ui.analyze.open", json!({ "sheet_id": rs.id.as_str() }), false)
+    } else {
+        return;
+    };
+    let (widget_id, label, tip_cmd, cmd_id, payload, is_engine) = right_action;
+    let m = tokens.metrics;
+    let right_inner_w =
+        if right_desired > right_rect.width() { (right_rect.width() - m.space_lg).max(m.min_hit_target_pt) } else { right_rect.width() };
+    let right_inner_rect = Rect::from_min_max(pos2((right_rect.right() - right_inner_w).max(right_rect.left()), right_rect.top()), right_rect.max);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(right_inner_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+        ui.set_clip_rect(right_rect);
+        let (_, clicked) = ghost_action_button(ui, tokens, meta, widget_id, label, Some(tip_cmd), false, enabled, ZLayer::Workspace);
+        if clicked {
+            if is_engine {
+                intents.push_engine(cmd_id, payload);
+            } else {
+                intents.push_ui(cmd_id, payload);
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_result_links_and_tab_bar(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -1553,7 +1621,14 @@ fn render_result_links_and_tab_bar(
     let bracket_targets = if rs.pairwise_comparisons.is_empty() { Vec::new() } else { resolve_bracket_target_graphs(doc, rs) };
 
     clear_stale_result_link_popups(rs, enabled, &linked_sources, &linked_graphs, &bracket_targets, state);
-    if linked_sources.is_empty() && linked_graphs.is_empty() && bracket_targets.is_empty() && plot_ready_tab.is_none() && scoped_excluded == 0 {
+    let can_chain_analyze = rs.analyzable_data.is_some();
+    if linked_sources.is_empty()
+        && linked_graphs.is_empty()
+        && bracket_targets.is_empty()
+        && plot_ready_tab.is_none()
+        && !can_chain_analyze
+        && scoped_excluded == 0
+    {
         return;
     }
 
@@ -1580,11 +1655,18 @@ fn render_result_links_and_tab_bar(
     let brackets_lbl = tr(locale, "results.add_brackets_to_graph");
     let brackets_tip = tr(locale, "results.add_brackets_to_graph.tooltip");
     let new_graph_lbl = tr_or_fallback(locale, "results.new_graph_from_tab", "New Graph from Tab");
+    let analyze_derived_lbl = tr_or_fallback(locale, "menu.analyze.analyze", "Analyze\u{2026}");
 
     let has_left = !linked_sources.is_empty() || !linked_graphs.is_empty() || !bracket_targets.is_empty() || scoped_excluded > 0;
     let min_elided_slot = m.min_hit_target_pt + m.space_lg;
-    let right_desired = plot_ready_tab.map_or(0.0, |_| measure_ghost_w(ui.ctx(), new_graph_lbl));
-    let right_w = if plot_ready_tab.is_none() {
+    let right_desired = if plot_ready_tab.is_some() {
+        measure_ghost_w(ui.ctx(), new_graph_lbl)
+    } else if can_chain_analyze {
+        measure_ghost_w(ui.ctx(), analyze_derived_lbl)
+    } else {
+        0.0
+    };
+    let right_w = if plot_ready_tab.is_none() && !can_chain_analyze {
         0.0
     } else if has_left {
         right_desired.min((inner_rect.width() * 0.45).max(min_elided_slot).min(inner_rect.width()))
@@ -1729,31 +1811,21 @@ fn render_result_links_and_tab_bar(
         }
     }
 
-    if let Some(tab) = plot_ready_tab
-        && right_rect.width() + 0.5 >= right_desired.min(min_elided_slot)
-    {
-        let right_inner_w =
-            if right_desired > right_rect.width() { (right_rect.width() - m.space_lg).max(m.min_hit_target_pt) } else { right_rect.width() };
-        let right_inner_rect =
-            Rect::from_min_max(pos2((right_rect.right() - right_inner_w).max(right_rect.left()), right_rect.top()), right_rect.max);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(right_inner_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            ui.set_clip_rect(right_rect);
-            let (_, clicked) = ghost_action_button(
-                ui,
-                tokens,
-                meta,
-                "result.new_graph_from_tab",
-                new_graph_lbl,
-                Some("sheet.extractResultTab"),
-                false,
-                enabled,
-                ZLayer::Workspace,
-            );
-            if clicked {
-                intents.push_engine("sheet.extractResultTab", json!({ "result_sheet_id": rs.id.as_str(), "tab_id": tab.id, "auto_graph": true }));
-            }
-        });
-    }
+    render_result_bar_right_action(
+        ui,
+        rs,
+        plot_ready_tab,
+        can_chain_analyze,
+        right_rect,
+        right_desired,
+        min_elided_slot,
+        new_graph_lbl,
+        analyze_derived_lbl,
+        tokens,
+        enabled,
+        meta,
+        intents,
+    );
 
     if enabled
         && state.source_picker_open_sheet.as_ref() == Some(&rs.id)
@@ -1933,6 +2005,7 @@ fn render_result_brackets_no_sig_bar(
 #[allow(clippy::too_many_arguments)]
 fn render_result_tabs_overflow_popup(
     ctx: &egui::Context,
+    strip_id: Id,
     sheet_id: &str,
     tokens: &Tokens,
     state: &mut ResultsViewEguiState,
@@ -1960,7 +2033,7 @@ fn render_result_tabs_overflow_popup(
         tokens,
         Some(meta),
         ActionMenuSpec::dropdown(
-            Id::unique(("egui_shell.result_tabs.overflow", sheet_id)),
+            Id::unique(("egui_shell.result_tabs.overflow", strip_id, sheet_id)),
             "popup.result.tabs.overflow",
             "More Tabs",
             ActionMenuAnchor::Trigger(anchor),

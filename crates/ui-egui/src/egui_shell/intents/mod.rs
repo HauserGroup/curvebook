@@ -208,6 +208,9 @@ pub enum UiIntent {
     SetPreviewFilter {
         filter: CanvasPreviewFilter,
     },
+    SetCompactToolbar {
+        compact: bool,
+    },
     SetPaletteOpen {
         open: bool,
     },
@@ -240,6 +243,11 @@ pub enum UiIntent {
     },
     /// Open CurveBook's allowlisted citation URL (DOI or repository) in the OS browser (`R14.7`).
     OpenCitationUrl,
+    OpenRepositoryUrl,
+    OpenHelpEmail,
+    OpenManualWebsite,
+    OpenGitHubIssues,
+    OpenHelpLinksModal,
     OpenRetargetDialog {
         result_sheet_id: SheetId,
         target_data_sheet_id: Option<SheetId>,
@@ -476,6 +484,7 @@ pub enum UiIntent {
         initial_query: Option<String>,
     },
     CloseFindReplace,
+    CloseShellActionModal,
     ExecuteFindReplace {
         replace_all: bool,
         find_query: String,

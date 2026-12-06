@@ -864,6 +864,10 @@ fn resolve_palette_ui_route(app: &UiApp, command_id: &str) -> Option<PaletteComm
             command_id: String::from("ui.previewFilter.set"),
             params: json!({ "filter": next_preview_filter_slug(app.preview_filter) }),
         }),
+        "ui.workspace.preset" => Some(PaletteCommandRoute::UiCommand {
+            command_id: String::from("ui.workspace.preset"),
+            params: json!({ "preset": app.next_workspace_preset().as_str() }),
+        }),
         "ui.canvas.applyPreset" => {
             let mut params = sheet_id_param(resolve_renderable_sheet_id(doc));
             if let Some(obj) = params.as_object_mut() {
@@ -887,6 +891,7 @@ fn resolve_palette_ui_route(app: &UiApp, command_id: &str) -> Option<PaletteComm
             Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.brush.point"), params })
         }
         "ui.inspector.open"
+        | "ui.inspector.openAxes"
         | "ui.changeGraphType.open"
         | "ui.formatPoints.open"
         | "ui.applyStyleFrom.open"
@@ -1365,18 +1370,16 @@ mod unified_search_integration_tests {
         let (mut app, _) = app_with_populated_data_sheet()?;
         let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
 
-        // Both `toolbar.search_input` and `toolbar.command_palette` must be present in Field mode.
-        let snap = inspect_live_egui_snapshot(&app, metrics, None, true);
-        assert!(snap.find_widget("toolbar.search_input").is_some(), "expected toolbar.search_input in Field mode");
-        assert!(snap.find_widget("toolbar.command_palette").is_some(), "expected toolbar.command_palette in Field mode for E2E compatibility");
+        app.host_draws_menu_bar = false;
+        let in_window = inspect_live_egui_snapshot(&app, metrics, None, true);
+        assert!(in_window.find_widget("toolbar.command_palette").is_some());
+        assert!(in_window.find_widget("toolbar.search_input").is_none());
 
-        // Opening the inline dropdown surfaces non-blocking auto-suggest items + footer.
-        app.egui_views.top_chrome.search_query = String::from("DrugA");
-        app.egui_views.top_chrome.search_dropdown_open = true;
-        let snap_open = inspect_live_egui_snapshot(&app, metrics, None, true);
-        assert!(snap_open.find_widget("toolbar.search_dropdown").is_some());
-        assert!(snap_open.find_widget("toolbar.search_item.0").is_some());
-        assert!(snap_open.find_widget("toolbar.search_open_palette").is_some());
+        // Both native-menu and in-window-menu hosts show the single toolbar Search icon (no inline search field).
+        app.host_draws_menu_bar = true;
+        let snap = inspect_live_egui_snapshot(&app, metrics, None, true);
+        assert!(snap.find_widget("toolbar.search_input").is_none());
+        assert!(snap.find_widget("toolbar.command_palette").is_some(), "expected toolbar.command_palette icon button");
 
         // Opening full palette renders CommandPalette dialog and palette.query.
         let mut intents = PendingUiIntents::default();
@@ -1429,7 +1432,8 @@ mod unified_search_integration_tests {
 
     #[test]
     fn r20_13_shortcut_pills_render_at_least_11_5_pt_in_search_capsule_and_palette() -> Result<(), String> {
-        let (app, _) = app_with_populated_data_sheet()?;
+        let (mut app, _) = app_with_populated_data_sheet()?;
+        app.host_draws_menu_bar = true;
         let tokens = Tokens::default();
         let ctx = egui::Context::default();
         crate::egui_shell::fonts::install_egui_fonts(&ctx);

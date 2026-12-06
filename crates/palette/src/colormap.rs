@@ -1,17 +1,20 @@
-//! Continuous perceptual colormaps (Viridis, Cividis, Plasma, Diverging Blue–Red, Grayscale) and
-//! custom user colour ramps for heatmaps and multivariate bubble plots.
+//! Continuous perceptual colormaps (Sequential: Viridis, Cividis, Plasma, Batlow, Lipari,
+//! Grayscale; Diverging: Diverging Blue–Red, Bam, Berlin, PuOr) and custom user colour ramps for
+//! heatmaps and multivariate bubble plots.
 //!
-//! Control stops derive from public-domain colormaps:
+//! Control stops derive from permissively licensed / public-domain published colormaps:
 //! - Viridis & Plasma: van der Walt & Smith (CC0 1.0 Public Domain Dedication).
 //! - Cividis: Nuñez, Anderton & Renslow, *PLOS ONE* 13(7):e0199239 (2018, public domain).
+//! - Batlow, Lipari, Bam, Berlin: Fabio Crameri (2018), *Scientific colour maps* v8.0.1, Zenodo
+//!   (`doi:10.5281/zenodo.1243862`) / Crameri, Shephard & Heron (2020), *Nature Communications*
+//!   11:5444 (MIT Licence).
+//! - PuOr: Cynthia A. Brewer, Mark Harrower & The Pennsylvania State University, *ColorBrewer 2.0*
+//!   (Apache-2.0 Licence), 11-class diverging ramp ordered purple (`0.0`) to orange (`1.0`).
 //!
-//! The Viridis, Cividis, and Plasma 17-stop tables hold exact entries of the published 256-entry
-//! lookup tables: stop `i` (`t = i / 16`) is LUT entry `idx(i) = floor(i * 255 / 16 + 1/2)` (0,
-//! 16, 32, 48, 64, 80, 96, 112, 128, 143, 159, 175, 191, 207, 223, 239, 255), with each `[0, 1]`
-//! channel `c` quantised to `round(255 * c)`. Generated from `viridisLite` 0.4.2 `viridis.map`
-//! (option `"D"` = Viridis, `"E"` = Cividis, `"C"` = Plasma) with R 4.5.2:
-//! `d <- viridisLite::viridis.map; d <- d[d$opt == opt, ]; i <- floor((0:16) * 255 / 16 + 0.5) + 1;`
-//! `rgb(d$R[i], d$G[i], d$B[i])`.
+//! The 17-stop tables (Viridis, Cividis, Plasma, Batlow, Lipari, Bam, Berlin) hold exact entries
+//! of the published 256-entry lookup tables: stop `i` (`t = i / 16`) is LUT entry
+//! `idx(i) = floor(i * 255 / 16 + 1/2)` (0, 16, 32, 48, 64, 80, 96, 112, 128, 143, 159, 175, 191,
+//! 207, 223, 239, 255), with each `[0, 1]` channel `c` quantised to `round(255 * c)`.
 
 use crate::clamp::SafeClamp;
 use crate::space::{Rgba8, lerp_oklab};
@@ -82,6 +85,50 @@ pub const PLASMA_STOPS: [Rgba8; 17] = [
     Rgba8::rgb(240, 249, 33),
 ];
 
+/// 17 exact entries (`t = 0/16 .. 16/16`, module-doc index rule) of the published 256-entry MIT
+/// Crameri `batlow` sequential LUT (Crameri 2018 / Crameri, Shephard & Heron 2020, v8.0.1).
+pub const BATLOW_STOPS: [Rgba8; 17] = [
+    Rgba8::rgb(1, 25, 89),
+    Rgba8::rgb(13, 49, 93),
+    Rgba8::rgb(17, 67, 96),
+    Rgba8::rgb(23, 82, 98),
+    Rgba8::rgb(34, 96, 97),
+    Rgba8::rgb(53, 106, 89),
+    Rgba8::rgb(77, 115, 77),
+    Rgba8::rgb(103, 123, 62),
+    Rgba8::rgb(130, 130, 49),
+    Rgba8::rgb(159, 137, 43),
+    Rgba8::rgb(190, 144, 53),
+    Rgba8::rgb(219, 149, 75),
+    Rgba8::rgb(241, 157, 107),
+    Rgba8::rgb(252, 168, 144),
+    Rgba8::rgb(253, 180, 180),
+    Rgba8::rgb(252, 191, 214),
+    Rgba8::rgb(250, 204, 250),
+];
+
+/// 17 exact entries (`t = 0/16 .. 16/16`, module-doc index rule) of the published 256-entry MIT
+/// Crameri `lipari` sequential LUT (Crameri 2018 / Crameri, Shephard & Heron 2020, v8.0.1).
+pub const LIPARI_STOPS: [Rgba8; 17] = [
+    Rgba8::rgb(3, 19, 38),
+    Rgba8::rgb(9, 40, 68),
+    Rgba8::rgb(24, 62, 97),
+    Rgba8::rgb(54, 81, 118),
+    Rgba8::rgb(82, 91, 122),
+    Rgba8::rgb(101, 94, 119),
+    Rgba8::rgb(120, 95, 114),
+    Rgba8::rgb(141, 97, 109),
+    Rgba8::rgb(165, 98, 103),
+    Rgba8::rgb(190, 101, 97),
+    Rgba8::rgb(216, 110, 94),
+    Rgba8::rgb(232, 130, 101),
+    Rgba8::rgb(233, 153, 115),
+    Rgba8::rgb(229, 173, 130),
+    Rgba8::rgb(231, 195, 152),
+    Rgba8::rgb(240, 219, 183),
+    Rgba8::rgb(253, 245, 218),
+];
+
 /// Symmetric perceptual diverging stops (`-1 -> 0 -> +1`) for correlation matrices.
 pub const DIVERGING_BLUE_RED_STOPS: [Rgba8; 9] = [
     Rgba8::rgb(0x21, 0x66, 0xAC),
@@ -95,8 +142,77 @@ pub const DIVERGING_BLUE_RED_STOPS: [Rgba8; 9] = [
     Rgba8::rgb(0xB2, 0x18, 0x2B),
 ];
 
+/// 17 exact entries (`t = 0/16 .. 16/16`, module-doc index rule) of the published 256-entry MIT
+/// Crameri `bam` CVD-safe green–white–magenta diverging LUT (v8.0.1).
+pub const BAM_STOPS: [Rgba8; 17] = [
+    Rgba8::rgb(43, 66, 14),
+    Rgba8::rgb(75, 91, 31),
+    Rgba8::rgb(104, 113, 46),
+    Rgba8::rgb(132, 135, 61),
+    Rgba8::rgb(163, 159, 81),
+    Rgba8::rgb(189, 186, 127),
+    Rgba8::rgb(214, 212, 175),
+    Rgba8::rgb(237, 236, 220),
+    Rgba8::rgb(252, 248, 247),
+    Rgba8::rgb(242, 223, 224),
+    Rgba8::rgb(230, 191, 194),
+    Rgba8::rgb(217, 158, 163),
+    Rgba8::rgb(199, 127, 134),
+    Rgba8::rgb(171, 103, 116),
+    Rgba8::rgb(145, 81, 99),
+    Rgba8::rgb(116, 57, 80),
+    Rgba8::rgb(84, 30, 60),
+];
+
+/// 17 exact entries (`t = 0/16 .. 16/16`, module-doc index rule) of the published 256-entry MIT
+/// Crameri `berlin` CVD-safe dark-center blue–black–terracotta diverging LUT (v8.0.1).
+pub const BERLIN_STOPS: [Rgba8; 17] = [
+    Rgba8::rgb(213, 221, 250),
+    Rgba8::rgb(167, 189, 225),
+    Rgba8::rgb(124, 159, 201),
+    Rgba8::rgb(85, 132, 180),
+    Rgba8::rgb(56, 107, 155),
+    Rgba8::rgb(42, 80, 116),
+    Rgba8::rgb(27, 52, 75),
+    Rgba8::rgb(14, 25, 36),
+    Rgba8::rgb(9, 6, 6),
+    Rgba8::rgb(34, 18, 14),
+    Rgba8::rgb(67, 35, 27),
+    Rgba8::rgb(106, 57, 43),
+    Rgba8::rgb(135, 84, 72),
+    Rgba8::rgb(159, 110, 102),
+    Rgba8::rgb(183, 137, 133),
+    Rgba8::rgb(213, 170, 169),
+    Rgba8::rgb(247, 208, 213),
+];
+
+/// ColorBrewer 2.0 11-class CVD-safe `PuOr` diverging stops ordered purple (`0.0`) to orange
+/// (`1.0`) across a neutral light center (`#F7F7F7`, Apache-2.0).
+pub const PUOR_STOPS: [Rgba8; 11] = [
+    Rgba8::rgb(0x2D, 0x00, 0x4B),
+    Rgba8::rgb(0x54, 0x27, 0x88),
+    Rgba8::rgb(0x80, 0x73, 0xAC),
+    Rgba8::rgb(0xB2, 0xAB, 0xD2),
+    Rgba8::rgb(0xD8, 0xDA, 0xEB),
+    Rgba8::rgb(0xF7, 0xF7, 0xF7),
+    Rgba8::rgb(0xFE, 0xE0, 0xB6),
+    Rgba8::rgb(0xFD, 0xB8, 0x63),
+    Rgba8::rgb(0xE0, 0x82, 0x14),
+    Rgba8::rgb(0xB3, 0x58, 0x06),
+    Rgba8::rgb(0x7F, 0x3B, 0x08),
+];
+
 /// Monochrome continuous ramp from black (`0.0`) to white (`1.0`).
 pub const GRAYSCALE_STOPS: [Rgba8; 2] = [Rgba8::BLACK, Rgba8::WHITE];
+
+/// Scientific grouping of a continuous colormap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColormapKind {
+    /// Monotonic magnitude ramp from low to high.
+    Sequential,
+    /// Symmetric ramp diverging from a central neutral reference (e.g. zero or fold-change 1).
+    Diverging,
+}
 
 /// Hard ceiling on discrete colormap samples returned by [`ColormapId::sample_discrete`].
 pub const MAX_DISCRETE_SAMPLES: usize = 4_096;
@@ -108,12 +224,41 @@ pub enum ColormapId {
     Viridis,
     Cividis,
     Plasma,
+    Batlow,
+    Lipari,
     DivergingBlueRed,
+    Bam,
+    Berlin,
+    PuOr,
     Grayscale,
 }
 
 impl ColormapId {
-    pub const ALL: [Self; 5] = [Self::Viridis, Self::Cividis, Self::Plasma, Self::DivergingBlueRed, Self::Grayscale];
+    pub const SEQUENTIAL: [Self; 6] = [Self::Viridis, Self::Cividis, Self::Plasma, Self::Batlow, Self::Lipari, Self::Grayscale];
+
+    pub const DIVERGING: [Self; 4] = [Self::DivergingBlueRed, Self::Bam, Self::Berlin, Self::PuOr];
+
+    pub const ALL: [Self; 10] = [
+        Self::Viridis,
+        Self::Cividis,
+        Self::Plasma,
+        Self::Batlow,
+        Self::Lipari,
+        Self::Grayscale,
+        Self::DivergingBlueRed,
+        Self::Bam,
+        Self::Berlin,
+        Self::PuOr,
+    ];
+
+    /// Scientific grouping (sequential vs. diverging) for picker UIs and defaults.
+    #[must_use]
+    pub const fn kind(self) -> ColormapKind {
+        match self {
+            Self::Viridis | Self::Cividis | Self::Plasma | Self::Batlow | Self::Lipari | Self::Grayscale => ColormapKind::Sequential,
+            Self::DivergingBlueRed | Self::Bam | Self::Berlin | Self::PuOr => ColormapKind::Diverging,
+        }
+    }
 
     /// Display label for inspector dropdowns.
     #[must_use]
@@ -122,7 +267,12 @@ impl ColormapId {
             Self::Viridis => "Viridis",
             Self::Cividis => "Cividis (CVD-Optimized)",
             Self::Plasma => "Plasma",
+            Self::Batlow => "Batlow",
+            Self::Lipari => "Lipari",
             Self::DivergingBlueRed => "Diverging Blue-Red",
+            Self::Bam => "Bam (Green-Magenta)",
+            Self::Berlin => "Berlin (Dark Center)",
+            Self::PuOr => "PuOr (Purple-Orange)",
             Self::Grayscale => "Grayscale",
         }
     }
@@ -134,7 +284,12 @@ impl ColormapId {
             Self::Viridis => &VIRIDIS_STOPS,
             Self::Cividis => &CIVIDIS_STOPS,
             Self::Plasma => &PLASMA_STOPS,
+            Self::Batlow => &BATLOW_STOPS,
+            Self::Lipari => &LIPARI_STOPS,
             Self::DivergingBlueRed => &DIVERGING_BLUE_RED_STOPS,
+            Self::Bam => &BAM_STOPS,
+            Self::Berlin => &BERLIN_STOPS,
+            Self::PuOr => &PUOR_STOPS,
             Self::Grayscale => &GRAYSCALE_STOPS,
         }
     }

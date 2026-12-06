@@ -646,7 +646,7 @@ fn in_window_menus_and_intents_route_to_native_dialogs_respecting_inline_payload
     for (top, sub, item) in [
         ("menu.file", None, "menu.project.saveTemplate"),
         ("menu.file", Some("menu.file.import"), "menu.ui.import.data.open"),
-        ("menu.insert", None, "menu.graph.insertImage"),
+        ("menu.insert", Some("menu.insert.object"), "menu.graph.insertImage"),
     ] {
         h.open_menu_item(top, sub, item)?;
         if item == "menu.ui.import.data.open" {

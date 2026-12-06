@@ -21,6 +21,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
+| **Desktop shell placement & navigation (`R31`)** | [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment)–[`R31.5`](#r315-backed-new-commands-and-n1n13-behavioralround-trip-polish) | Sequential core (`R31.1` → `R31.2` → `R31.3` → `R31.5`; `R31.4` parallel after `R31.1`) | Current focus |
 | **Desktop usability & docs finish** | [`R10.56`](#r1056-keyboard-navigation-and-accessible-cells-in-results-tables)–[`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers) | [`R10.44`](history/roadmap/r10.md#r1044-settings-first-analyze-flow-usability-u3)–[`R10.55`](history/roadmap/r10.md#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks), [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs), [`R27.1`](history/roadmap/r27.md#r271-one-home-per-action-inventory-and-duplicate-control-guard)–[`R27.8`](history/roadmap/r27.md#r278-highlighted-buttons-keep-settings-turn-off-what-is-on-and-restore-styles-when-switching-back), [`R29.1`](history/roadmap/r29.md#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.15`](history/roadmap/r29.md#r2915-three-platform-renders-for-every-visual-change), [`R12.15`](history/roadmap/r12.md#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step)–[`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) (done) | Current focus |
 | **Audit P1 & correctness fixes (`R30`)** | [`R30.1`](#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) (write guard & fingerprints), [`R30.2`](#r302-analytic-off-scale-line-clipping-and-hidden-point-warnings-in-xy-charts) (off-scale XY clipping), [`R30.4`](#r304-macos-open-with-and-finder-double-click-handling) (macOS Open With; GUI), [`R30.7`](#r307-second-launch-isolated-recovery-journal-fallback) (second launch; desktop) | Independent except `R30.7` after `R30.1`; [`R30.3`](history/roadmap/r30.md#r303-typed-comparison-bracket-target-identity-source-fingerprinting-and-effective-alpha-stars), [`R30.5`](history/roadmap/r30.md#r305-design-faithful-monte-carlo-bootstrap-resampling), [`R30.6`](history/roadmap/r30.md#r306-preserve-subject-identity-and-prevent-slot-shift-collisions-in-tidy-long-import) done (`1130e972`) | Current focus |
 | **Verification guards (`R28`)** | Audit preventive guards [`R28.13`](#r2813-stateful-sessionexecute-project-invariant-fuzzer)–[`R28.15`](#r2815-statistical-null-calibration-symmetry-tost-and-bootstrap-unit-oracle), [`R28.17`](#r2817-sub-method-metamorphic-and-internal-coherence-harness)–[`R28.19`](#r2819-semantic-chartscene-fidelity-assertions) | Builds on [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.12`](history/roadmap/r28.md#r2812-oracle-source-guard-in-cargo-xtask-citations), [`R28.16`](history/roadmap/r28.md#r2816-pre-specified-alternativehypothesis-for-rank-tests-and-lognormal-kernels), [`R28.20`](history/roadmap/r28.md#r2820-narrow-runtime-p-value-method-metadata)–[`R28.21`](history/roadmap/r28.md#r2821-all-entry-points-fix-checklist-and-desktop-os-smoke-qa-rows) (done) | Current focus |
@@ -32,6 +33,64 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
 **Release gates:** **Alpha** (`v0.1.0-alpha.1`) and **Beta** (`v0.1.0-beta.1`) are complete. **1.0** requires Windows Authenticode signing ([`R8.11`](#r811-windows-authenticode-signing-after-beta)), cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), a representative macOS manual walkthrough & first-time README check ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)), and MCP Registry publication ([`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta)). Legacy `G1`–`G14`, `Slice 0`, `S1`–`S2`, `M0`–`M8+`, and `#known-defects` records live in [`history/legacy-ids-and-defects.md`](history/legacy-ids-and-defects.md).
+
+---
+
+## Current focus — Desktop shell placement & navigation (R31)
+
+Realigns CurveBook's top chrome, 10-menu bar, captioned-group toolbar band, and 11-slot status footer with familiar scientific-workbench placement while preserving CurveBook's neutral design language, clean-room visual identity, and native capabilities (Split Comparison, Command Palette, all-sheet Trailing Studio, Power & Sample Size Studio, and scientific footer tools).
+
+### R31.1 Docs-first shell placement & design-language amendment
+Owner: docs-spec · Status: done — branch feature/r31-1-docs-spec · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: none · Gate: none
+
+Amends the tracked design, interaction, and layout specs in CurveBook's own neutral terms before shell code lands. Supersedes the [`R10.37`](history/roadmap/r10.md#r1037-simplify-the-core-desktop-workflow) retirement of the footer sheet-kind buttons and footer Gallery trigger, and supersedes the partial [`R27.4`](history/roadmap/r27.md#r274-project-navigator-one-way-to-create-a-sheet-and-decide-the-family-panes-role) toolbar duplication rule by declaring the captioned-group toolbar band and footer navigation cluster as stable `U10` catalogues (requiring zero internal duplicates inside the toolbar band itself and strict one-home across workspace surfaces).
+
+**Files:** [`docs/ROADMAP.md`](ROADMAP.md), [`docs/design-language.md`](design-language.md), [`docs/interface-design.md`](interface-design.md), [`docs/implementation/gui-layout-spec.md`](implementation/gui-layout-spec.md).
+
+- [x] Amend `design-language.md` (`V3.7`, `V4.8`, `V8.6`, and §7 toolbar band and overflow tokens) for the macOS merged strip, two-row/compact captioned-group toolbar band, label-drop behaviour, group collapse order, `More ▾` fallback, and `560 pt` compact-mode height breakpoint.
+- [x] Amend `interface-design.md` (`I4.4` and `U10`) to keep Project Navigator as the primary sheet browser while declaring the footer navigation cluster as a fast-switch shortcut route and adding both the captioned-group toolbar band (with zero internal duplicates) and the footer navigation cluster to `U10` catalogue exemptions.
+- [x] Rewrite `implementation/gui-layout-spec.md` §3.1 (10-menu bar), §3.2 (per-sheet captioned-group toolbar band, primary CTAs, backed-only presence, popover Graph Type thumbnail gallery, width/height fallbacks, and OS Search/Split placement), §7 (11-slot footer with MRU kind buttons, Split Comparison non-duplication, and `640 × 420 pt` collapse cascade), and `F5.3` `RegionBudgets` catalogue-vs-clutter model.
+- [x] Verify `cargo xtask brands`, `cargo xtask cleanroom`, `cargo xtask status`, and `cargo xtask docs-site --check` pass with zero errors.
+
+### R31.2 10-menu bar, Workspace Presets, and menu-path migration
+Owner: menus · Status: done — claimed: menus · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment) · Gate: none
+
+Replace the 8-menu top bar with the 10-menu hierarchy (`File`, `Edit`, `View`, `Insert`, `Analyze`, `Change`, `Arrange`, `Family`, `Window`, `Help`), move Workspace Presets and Split Comparison into `Window`, keep OS-adaptive `Quit`/`Settings`/`About` and the single merged macOS `Window` menu, and migrate `menu_path` metadata and manual references.
+
+**Files:** `crates/engine/src/cmd/command.rs`, `docs/commands.md`, `crates/ui-egui/src/menus/{menu_bar,ui_commands,tooltips}.rs`, `crates/mcp/src/ui_catalog.rs`, `crates/ui-egui/tests/{ui_shell_suite/manual_menu_paths.rs,human_wf_suite/}`, affected manual pages under `docs/`.
+
+- [x] Implement the 10-menu tree in `menu_bar.rs` with OS-adaptive `Quit`/`Settings`/`About` and macOS merged `Window` menu (`Split Comparison ▸`, `Workspace Presets ▸`, `Cycle Pane`).
+- [x] Update `menu_path` entries in `crates/engine/src/cmd/command.rs` and `tooltips.rs`, regenerate `docs/commands.md` (`cargo xtask commands`) and `crates/mcp/src/ui_catalog.rs` (`cargo xtask ui-commands`), and update `manual_menu_paths.rs`, `human_wf_suite` menu paths, and affected manual docs.
+
+### R31.3 Captioned-group toolbar band, overflow, and U10/F5.3 budget updates
+Owner: toolbar · Status: done — Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment), [`R31.2`](#r312-10-menu-bar-workspace-presets-and-menu-path-migration) · Gate: none
+
+Replace the `60 pt` single-row action card with the captioned-group toolbar band (standard two-row `~76 pt` card on `4 pt` margin and compact one-row `~36 pt` card below `560 pt` window height or user setting) and update `U10` and `F5.3` `RegionBudgets` gates.
+
+**Files:** `crates/ui-egui/src/egui_shell/{layout,top_chrome,top_bar_fit,driver}.rs`, `crates/ui-egui/tests/ui_shell_suite/{top_bar_fit,duplicate_controls,zz_overlap_probe}.rs`.
+
+- [x] Implement per-sheet captioned groups with backed-only group presence, popover `Graph Type` thumbnail gallery, macOS vs Windows/Linux `Search`/`Split` placement (`V3.7`), label drop to icon-only before group collapse (`V8.6`), deterministic group collapse order + `More ▾` overflow, and compact one-row fallback (`< 560 pt` height or Settings toggle).
+- [x] Update `duplicate_controls.rs` and `driver.rs` (`U10` toolbar-band catalogue exemption + internal uniqueness check across toolbar groups) and `F5.3` `RegionBudgets::CANONICAL.top_chrome` budget.
+
+### R31.4 Status footer 11-slot navigation cluster and collapse cascade
+Owner: footer · Status: done — claimed: footer · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment) · Gate: none
+
+Restore the 11-slot status footer navigation cluster with per-kind MRU recall, Split Comparison §2.4 non-duplication, permanent sheet selector, and deterministic collapse cascade down to `640 × 420 pt`.
+
+**Files:** `crates/ui-egui/src/egui_shell/{status_footer,driver,mod}.rs`, `crates/ui-egui/tests/ui_shell_suite/{studio_and_footer,duplicate_controls}.rs`.
+
+- [x] Implement the 11-slot footer sequence (Navigator toggle, Back/Forward, Gallery toggle, 5 sheet-kind buttons with MRU recall and Split Comparison non-duplication, permanent sheet selector, Link status, Context Readout, Preview filter, Rulers, Zoom without slider, Inspector toggle) and deterministic collapse cascade (`1280` → `960` → `640 pt`).
+- [x] Exempt the footer navigation cluster in `duplicate_controls.rs` / `driver.rs` (`U10`) and update `RegionBudgets::CANONICAL.status_footer` (`F5.3`).
+
+### R31.5 Backed new commands and N1-N13 behavioral/round-trip polish
+Owner: integrator · Status: done — Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment), [`R31.2`](#r312-10-menu-bar-workspace-presets-and-menu-path-migration), [`R31.3`](#r313-captioned-group-toolbar-band-overflow-and-u10f53-budget-updates), [`R31.4`](#r314-status-footer-11-slot-navigation-cluster-and-collapse-cascade) · Gate: none
+
+Add the missing backed UI/engine commands required by the 10-menu bar and per-sheet captioned toolbar groups, and close the `N1`–`N13` behavioral, round-trip, and usability checks.
+
+**Files:** `crates/engine/src/cmd/`, `docs/commands.md`, `crates/ui-egui/src/{menus/,egui_shell/}`, `crates/mcp/src/ui_catalog.rs`, `crates/ui-egui/tests/`.
+
+- [x] Add backed commands and wire UI triggers for per-archetype quick-analysis shortcuts, table/MV editing (`Insert Column/Rows`, `Decimal Format`, `Clear Cells`, `Recode Levels`), Info/Sheet lifecycle (`Remove Constant`, `Reorder Sheets`, `Rename Sheet`), Graph/Layout actions (`Format Axes`, `Go to Source Table`, `Compact Letter Display`, `Link Constant`, `Arrange › Order ▸`, selection `Text` formatting), Family navigation (`Select Family in Navigator`, `Go to Source Data`, `Go to Downstream ▸`), and `Help` manual entry; regenerate `docs/commands.md` and `crates/mcp/src/ui_catalog.rs`.
+- [x] Complete `N1`–`N13` behavioral and round-trip polish: Navigator active-sheet reveal and Family usability, single results-page owner and tab-overflow polish, `Chain Analysis` flow from derived result tabs, same-property Inspector/toolbar/dialog round-trips, explicit `Save as Default` scope, diagnostic banner target accuracy and navigation, and end-to-end import/export and cross-platform footer checks.
 
 ---
 

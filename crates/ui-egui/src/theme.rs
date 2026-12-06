@@ -119,6 +119,18 @@ pub struct DerivedUiPalette {
     pub graph_thumb_secondary: Rgba8,
     /// Muted structural ink for axes, baselines, and reference guides inside graph icons and thumbnails.
     pub graph_thumb_muted: Rgba8,
+    /// Flexoki neutral duotone accent ink for utility, file, edit, text, print, and help toolbar icons (`docs/design-language.md` §2, §8).
+    pub icon_ink_neutral: Rgba8,
+    /// Flexoki blue duotone ink for Data toolbar icons (`blue-600` Light / `blue-400` Dark / `blue-300` HighContrast).
+    pub icon_ink_data: Rgba8,
+    /// Flexoki cyan duotone ink for Create toolbar icons (`cyan-600` Light / `cyan-400` Dark / `cyan-300` HighContrast).
+    pub icon_ink_create: Rgba8,
+    /// Flexoki purple duotone ink for Analysis toolbar icons (`purple-600` Light / `purple-400` Dark / `purple-300` HighContrast).
+    pub icon_ink_analysis: Rgba8,
+    /// Flexoki orange duotone ink for Graph & Layout toolbar icons (`orange-600` Light / `orange-400` Dark / `orange-300` HighContrast).
+    pub icon_ink_graph: Rgba8,
+    /// Flexoki red duotone ink for Destructive toolbar icons (`red-600` Light / `red-400` Dark / `red-300` HighContrast).
+    pub icon_ink_destructive: Rgba8,
 }
 
 impl DerivedUiPalette {
@@ -224,6 +236,12 @@ impl DerivedUiPalette {
                     graph_thumb_primary: Oklch::new(0.47, 0.125, 218.0).to_rgba8_gamut_mapped(),
                     graph_thumb_secondary: Oklch::new(0.52, 0.155, 42.0).to_rgba8_gamut_mapped(),
                     graph_thumb_muted: n[5],
+                    icon_ink_neutral: Rgba8::rgb(0x6F, 0x6E, 0x69),
+                    icon_ink_data: Rgba8::rgb(0x20, 0x5E, 0xA6),
+                    icon_ink_create: Rgba8::rgb(0x24, 0x83, 0x7B),
+                    icon_ink_analysis: Rgba8::rgb(0x5E, 0x40, 0x9D),
+                    icon_ink_graph: Rgba8::rgb(0xBC, 0x52, 0x15),
+                    icon_ink_destructive: Rgba8::rgb(0xAF, 0x30, 0x29),
                 }
             }
             UiThemeMode::Dark => {
@@ -311,6 +329,12 @@ impl DerivedUiPalette {
                     graph_thumb_primary: Oklch::new(0.76, 0.115, 215.0).to_rgba8_gamut_mapped(),
                     graph_thumb_secondary: Oklch::new(0.75, 0.145, 48.0).to_rgba8_gamut_mapped(),
                     graph_thumb_muted: n[10],
+                    icon_ink_neutral: Rgba8::rgb(0x9F, 0x9D, 0x96),
+                    icon_ink_data: Rgba8::rgb(0x43, 0x85, 0xBE),
+                    icon_ink_create: Rgba8::rgb(0x3A, 0xA9, 0x9F),
+                    icon_ink_analysis: Rgba8::rgb(0x8B, 0x7E, 0xC8),
+                    icon_ink_graph: Rgba8::rgb(0xDA, 0x70, 0x2C),
+                    icon_ink_destructive: Rgba8::rgb(0xD1, 0x4D, 0x41),
                 }
             }
             UiThemeMode::HighContrast => {
@@ -391,6 +415,12 @@ impl DerivedUiPalette {
                     graph_thumb_primary: Oklch::new(0.86, 0.115, 212.0).to_rgba8_gamut_mapped(),
                     graph_thumb_secondary: Oklch::new(0.84, 0.140, 52.0).to_rgba8_gamut_mapped(),
                     graph_thumb_muted: n[13],
+                    icon_ink_neutral: Rgba8::rgb(0xCE, 0xCD, 0xC3),
+                    icon_ink_data: Rgba8::rgb(0x66, 0xA0, 0xC8),
+                    icon_ink_create: Rgba8::rgb(0x5A, 0xBD, 0xAC),
+                    icon_ink_analysis: Rgba8::rgb(0xA6, 0x99, 0xD0),
+                    icon_ink_graph: Rgba8::rgb(0xEC, 0x8B, 0x49),
+                    icon_ink_destructive: Rgba8::rgb(0xE8, 0x70, 0x5F),
                 }
             }
         }

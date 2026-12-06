@@ -32,11 +32,11 @@ use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::theme::install_fonts;
 use curvebook_ui_egui::{
     ControlAuth, ControlPostRequestContext, DEFAULT_UI_SCALE, ScreenshotRegionTarget, UiApp, UiThemeMode, WorkspaceLayoutPreferences,
-    bind_control_tcp_listener, extract_descriptive_default_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
-    extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra,
-    normalize_beta_gui_locale, normalize_locale, parse_control_port, validate_loopback_addr, write_descriptive_default_to_preferences_extra,
-    write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra,
-    write_workspace_layout_to_preferences_extra,
+    bind_control_tcp_listener, extract_compact_toolbar_from_preferences_extra, extract_descriptive_default_from_preferences_extra,
+    extract_export_figure_default_from_preferences_extra, extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra,
+    extract_workspace_layout_from_preferences_extra, normalize_beta_gui_locale, normalize_locale, parse_control_port, validate_loopback_addr,
+    write_compact_toolbar_to_preferences_extra, write_descriptive_default_to_preferences_extra, write_export_figure_default_to_preferences_extra,
+    write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
 const RECOVERY_LOCK_TTL_MS: u64 = 300_000;
@@ -786,7 +786,7 @@ fn write_control_token_file(path: &Path, auth: &ControlAuth) -> Result<(), Strin
     Ok(())
 }
 
-use curvebook_ui_egui::control_io::host_routing::{HostPrefFingerprint, capture_pref_fingerprint};
+use curvebook::desktop_host::{DesktopPrefFingerprint, capture_desktop_pref_fingerprint};
 
 fn theme_mode_pref_str(mode: UiThemeMode) -> &'static str {
     match mode {
@@ -799,16 +799,16 @@ fn theme_mode_pref_str(mode: UiThemeMode) -> &'static str {
 fn maybe_persist_changed_control_prefs(
     app: &UiApp,
     ctx: &ControlPostRequestContext<'_>,
-    prev_prefs: &mut Option<HostPrefFingerprint>,
+    prev_prefs: &mut Option<DesktopPrefFingerprint>,
     app_paths: &AppPaths,
     no_prefs: bool,
 ) {
     if no_prefs {
         return;
     }
-    let baseline = prev_prefs.get_or_insert_with(|| capture_pref_fingerprint(app));
+    let baseline = prev_prefs.get_or_insert_with(|| capture_desktop_pref_fingerprint(app));
     if ctx.request_ok && !ctx.rolled_back {
-        let current = capture_pref_fingerprint(app);
+        let current = capture_desktop_pref_fingerprint(app);
         if *baseline != current {
             *baseline = current;
             persist_window_preferences_best_effort(app, app_paths, false);
@@ -833,10 +833,10 @@ fn serve_control_with_pref_persistence<F>(win: &mut DesktopWindowSession, app_pa
 where
     F: FnMut(&mut UiApp, &mut dyn FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>) -> std::io::Result<()>,
 {
-    let mut prev_prefs: Option<HostPrefFingerprint> = None;
+    let mut prev_prefs: Option<DesktopPrefFingerprint> = None;
     win.with_control_journal_hook(|app, on_post_request| {
         if !no_prefs && prev_prefs.is_none() {
-            prev_prefs = Some(capture_pref_fingerprint(app));
+            prev_prefs = Some(capture_desktop_pref_fingerprint(app));
         }
         let mut persist_after_control = |app: &UiApp, ctx: &ControlPostRequestContext<'_>| -> Result<(), String> {
             on_post_request(app, ctx)?;
@@ -971,6 +971,7 @@ fn should_persist_preferences(app: &UiApp, paths: &AppPaths) -> Result<bool, Str
         || app.saved_export_figure_default().is_some()
         || app.workspace_layout_preferences() != WorkspaceLayoutPreferences::default()
         || !app.recent_items().is_empty()
+        || app.compact_toolbar
     {
         return Ok(true);
     }
@@ -1362,6 +1363,12 @@ fn load_shortcut_preferences(app: &mut UiApp, paths: &AppPaths) -> Result<usize,
                 eprintln!("curvebook preferences warning: ignoring invalid recent_items in `{}`: {err}", paths.preferences_file.display());
             }
         }
+        match extract_compact_toolbar_from_preferences_extra(&prefs.extra) {
+            Ok(compact) => app.compact_toolbar = compact,
+            Err(err) => {
+                eprintln!("curvebook preferences warning: ignoring invalid compact_toolbar in `{}`: {err}", paths.preferences_file.display());
+            }
+        }
         if prefs.shortcuts.is_empty() {
             return Ok(0);
         }
@@ -1408,6 +1415,7 @@ fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result<(), String
     write_export_figure_default_to_preferences_extra(&mut prefs.extra, app.saved_export_figure_default());
     write_workspace_layout_to_preferences_extra(&mut prefs.extra, app.workspace_layout_preferences());
     write_recent_items_to_preferences_extra(&mut prefs.extra, app.recent_items());
+    write_compact_toolbar_to_preferences_extra(&mut prefs.extra, app.compact_toolbar);
     save_preferences_file(&paths.preferences_file, &prefs)
         .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))
 }

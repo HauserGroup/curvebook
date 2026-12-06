@@ -29,6 +29,7 @@ pub enum GraphInspectorPopup {
     SymbolFill,
     LineStyle,
     ErrorBarMetric,
+    Palette,
     EstimationEffectSize,
     EstimationComparisonMode,
 }

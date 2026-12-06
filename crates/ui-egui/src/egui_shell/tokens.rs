@@ -165,6 +165,12 @@ pub struct Tokens {
     pub graph_thumb_primary: Color32,
     pub graph_thumb_secondary: Color32,
     pub graph_thumb_muted: Color32,
+    pub icon_ink_neutral: Color32,
+    pub icon_ink_data: Color32,
+    pub icon_ink_create: Color32,
+    pub icon_ink_analysis: Color32,
+    pub icon_ink_graph: Color32,
+    pub icon_ink_destructive: Color32,
 }
 
 impl Default for Tokens {
@@ -271,6 +277,34 @@ impl Tokens {
             graph_thumb_primary: rgba8_to_color32(p.graph_thumb_primary),
             graph_thumb_secondary: rgba8_to_color32(p.graph_thumb_secondary),
             graph_thumb_muted: rgba8_to_color32(p.graph_thumb_muted),
+            icon_ink_neutral: rgba8_to_color32(p.icon_ink_neutral),
+            icon_ink_data: rgba8_to_color32(p.icon_ink_data),
+            icon_ink_create: rgba8_to_color32(p.icon_ink_create),
+            icon_ink_analysis: rgba8_to_color32(p.icon_ink_analysis),
+            icon_ink_graph: rgba8_to_color32(p.icon_ink_graph),
+            icon_ink_destructive: rgba8_to_color32(p.icon_ink_destructive),
+        }
+    }
+
+    /// Flexoki 600-series primary CTA fill for toolbar hero buttons (`Analyze`, `Parameters`, `Export Figure`),
+    /// harmonized with the Flexoki toolbar icon inks (`docs/design-language.md` §2, §8).
+    #[must_use]
+    pub fn toolbar_cta_fill(&self, ink: super::icons::ToolbarIconInk, hovered: bool, pressed: bool) -> Color32 {
+        let light = DerivedUiPalette::for_mode(UiThemeMode::Light);
+        let base = match ink {
+            super::icons::ToolbarIconInk::Analysis => light.icon_ink_analysis,
+            super::icons::ToolbarIconInk::Graph => light.icon_ink_graph,
+            super::icons::ToolbarIconInk::Create => light.icon_ink_create,
+            super::icons::ToolbarIconInk::Destructive => light.icon_ink_destructive,
+            super::icons::ToolbarIconInk::Data | super::icons::ToolbarIconInk::Neutral => light.icon_ink_data,
+        };
+        let col = rgba8_to_color32(base);
+        if pressed {
+            col.gamma_multiply(0.80)
+        } else if hovered {
+            col.gamma_multiply(0.90)
+        } else {
+            col
         }
     }
 
@@ -400,7 +434,7 @@ impl Tokens {
         style.spacing.scroll = self.platform_scroll_style();
         style.spacing.interact_size.y = self.metrics.min_hit_target_pt;
         style.spacing.tooltip_width = 280.0;
-        style.interaction.tooltip_delay = 0.45;
+        style.interaction.tooltip_delay = 0.28;
     }
 
     /// Synchronize the currently executing [`egui::Ui`] style immediately (including pass-0 frames).
@@ -588,9 +622,11 @@ mod tests {
             assert_eq!(visuals.widgets.active.weak_bg_fill, tokens.active_bg);
             assert_eq!(visuals.widgets.open.weak_bg_fill, tokens.hover_bg);
         }
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height(), 96.0);
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(true), 106.0);
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(false), 96.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height(), 134.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(true), 144.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(false), 134.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_mode(true, true), 86.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_mode(false, true), 76.0);
         assert_eq!(LayoutMetrics::CANONICAL.status_bar_height(), 26.0);
         assert_eq!(LayoutMetrics::CANONICAL.grid_header_total_height(), 48.0);
         assert_eq!(ScientificPaletteTokens::okabe_ito_series().len(), 8);
@@ -654,7 +690,7 @@ mod tests {
         let t = Tokens::for_mode(UiThemeMode::Light);
         let mut style = egui::Style::default();
         t.configure_style(&mut style);
-        assert!((style.interaction.tooltip_delay - 0.45).abs() <= f32::EPSILON);
+        assert!((style.interaction.tooltip_delay - 0.28).abs() <= f32::EPSILON);
         assert!((style.spacing.tooltip_width - 280.0).abs() <= f32::EPSILON);
         assert!(style.visuals.popup_shadow.color.a() > 0);
     }

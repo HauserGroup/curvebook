@@ -735,7 +735,7 @@ impl CurveBookNativeApp {
 
         let prev_prefs = self.runtime.window(window_id).ok().map(|w| {
             (
-                curvebook_ui_egui::control_io::host_routing::capture_pref_fingerprint(w.app()),
+                crate::desktop_host::capture_desktop_pref_fingerprint(w.app()),
                 w.app().saved_descriptive_default().cloned(),
                 w.app().saved_export_figure_default().cloned(),
             )
@@ -779,7 +779,7 @@ impl CurveBookNativeApp {
         ctx: &egui::Context,
         window_id: DesktopWindowId,
         prev_prefs: Option<(
-            curvebook_ui_egui::control_io::host_routing::HostPrefFingerprint,
+            crate::desktop_host::DesktopPrefFingerprint,
             Option<curvebook_doc::DescriptiveSpec>,
             Option<curvebook_ui_egui::dialogs_canvas::ExportFigureState>,
         )>,
@@ -788,15 +788,16 @@ impl CurveBookNativeApp {
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         let mut notify_now = false;
         if intent_committed && let (Some((prev_fp, prev_desc, prev_export)), Ok(win)) = (prev_prefs, self.runtime.window(window_id)) {
-            let cur_fp = curvebook_ui_egui::control_io::host_routing::capture_pref_fingerprint(win.app());
-            let other_changed = cur_fp.locale != prev_fp.locale
-                || cur_fp.theme_mode != prev_fp.theme_mode
-                || cur_fp.ui_scale_bits != prev_fp.ui_scale_bits
-                || cur_fp.shortcuts_json != prev_fp.shortcuts_json
-                || cur_fp.recent_items != prev_fp.recent_items
+            let cur_fp = crate::desktop_host::capture_desktop_pref_fingerprint(win.app());
+            let other_changed = cur_fp.host.locale != prev_fp.host.locale
+                || cur_fp.host.theme_mode != prev_fp.host.theme_mode
+                || cur_fp.host.ui_scale_bits != prev_fp.host.ui_scale_bits
+                || cur_fp.host.shortcuts_json != prev_fp.host.shortcuts_json
+                || cur_fp.host.recent_items != prev_fp.host.recent_items
+                || cur_fp.compact_toolbar != prev_fp.compact_toolbar
                 || win.app().saved_descriptive_default() != prev_desc.as_ref()
                 || win.app().saved_export_figure_default() != prev_export.as_ref();
-            let workspace_changed = cur_fp.workspace_layout != prev_fp.workspace_layout;
+            let workspace_changed = cur_fp.host.workspace_layout != prev_fp.host.workspace_layout;
             if workspace_changed && pointer_down && !other_changed {
                 self.pending_workspace_layout_persist = true;
             } else if other_changed || workspace_changed {

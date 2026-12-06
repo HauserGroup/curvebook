@@ -45,7 +45,7 @@ fn bounds_close(a: [f64; 4], b: [f64; 4], tol: f64) -> bool {
 
 #[test]
 fn muda_vs_egui_menubar_1_to_1_parity_across_locales_and_sheet_states() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(NATIVE_MENU_BAR_TITLES.len(), 8);
+    assert_eq!(NATIVE_MENU_BAR_TITLES.len(), 10);
     let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
 
     for &loc in BETA_ACTIVE_LOCALES {
@@ -93,7 +93,7 @@ fn muda_vs_egui_menubar_1_to_1_parity_across_locales_and_sheet_states() -> Resul
         }
     }
 
-    assert_eq!(collect_egui_menubar_parity(&UiApp::new()).len(), 8);
+    assert_eq!(collect_egui_menubar_parity(&UiApp::new()).len(), 10);
     let mut helper_rt = DesktopHostRuntime::new(DesktopHostConfig::default());
     let helper_win = helper_rt.open_window(None, ViewportMetrics::new(800.0, 600.0, 1.0))?;
     let _ = collect_menu_parity_entries(&helper_rt.window(helper_win)?.chrome_state());
@@ -141,9 +141,16 @@ fn muda_and_egui_menubar_enforce_single_gallery_data_moves_and_unified_export_fi
             assert!(file.items.iter().any(|i| i.command_id == req), "{tag}: missing `{req}`");
         }
         assert!(find_sec("menu.view")?.items.iter().any(|i| i.command_id == "ui.gallery.toggle" && i.label == "Gallery" && i.enabled));
-        let data = find_sec("menu.data")?;
-        assert!(data.items.iter().any(|i| i.command_id == "ui.table.randomizeGroups" && i.label == "Randomize Groups…" && i.enabled));
-        assert!(data.items.iter().any(|i| i.command_id == "ui.table.randomSampleRows" && i.label == "Sample Rows…" && i.enabled));
+        let change = find_sec("menu.change")?;
+        assert!(change.items.iter().any(|i| i.command_id == "ui.table.randomizeGroups" && i.label == "Randomize Groups…" && i.enabled));
+        assert!(change.items.iter().any(|i| i.command_id == "ui.table.randomSampleRows" && i.label == "Sample Rows…" && i.enabled));
+        assert!(change.items.iter().any(|i| i.command_id == "ui.graph.bubblePlot.open"));
+        assert!(find_sec("menu.family")?.items.iter().any(|i| i.command_id == "ui.family.toggle"));
+        let window = find_sec("menu.window")?;
+        assert!(window.items.iter().any(|i| i.command_id == "ui.split.toggle"));
+        assert!(window.items.iter().any(|i| i.command_id == "ui.workspace.preset"));
+        assert!(window.items.iter().any(|i| i.command_id == "ui.workspace.reset"));
+        assert!(window.items.iter().any(|i| i.command_id == "ui.pane.cycle"));
         Ok(())
     };
     check_sections(&egui_sections, "egui::MenuBar")?;

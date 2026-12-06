@@ -11,6 +11,7 @@ mod helpers;
 mod import_dialogs;
 mod preferences;
 mod print;
+mod shell_actions;
 mod unsaved_find;
 
 use curvebook_palette::CanvasPreviewFilter;
@@ -27,6 +28,10 @@ use super::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 pub(crate) use about_cite::render_about_modal;
 pub(crate) use export_figure::{export_figure_command_and_params, gallery_selected_renderable_ids};
+pub use shell_actions::{
+    DecimalFormatModalState, ShellActionModal, build_decimal_format_modal, build_insert_col_or_rows_modal, build_recode_levels_modal,
+    build_rename_sheet_modal, build_reorder_sheets_modal,
+};
 
 use about_cite::render_cite_modal;
 use checkpoints::render_checkpoints_modal;
@@ -35,6 +40,7 @@ use export_figure::render_export_modal;
 use import_dialogs::{render_import_project_mode_modal, render_import_warnings_modal};
 use preferences::render_preferences_modal;
 use print::render_print_modal;
+use shell_actions::render_shell_action_modal;
 use unsaved_find::{render_find_replace_modal, render_unsaved_modal, render_write_conflict_modal};
 
 /// Four active categories in the `Preferences` sidebar (`gui-layout-spec.md` §8.14).
@@ -126,6 +132,7 @@ pub struct PreferencesSnapshot {
     pub ui_scale: f32,
     pub nesting_mode: NavigatorNestingMode,
     pub preview_filter: CanvasPreviewFilter,
+    pub compact_toolbar: bool,
 }
 
 /// Editable draft settings inside the 4-category `Preferences` modal.
@@ -163,7 +170,7 @@ impl Default for PreferencesModalState {
 }
 
 impl PreferencesModalState {
-    /// Capture live `locale`, `theme_mode`, `ui_scale`, `nesting_mode`, and `preview_filter` when opening Preferences.
+    /// Capture live `locale`, `theme_mode`, `ui_scale`, `nesting_mode`, `preview_filter`, and `compact_toolbar` when opening Preferences.
     pub fn capture_live_snapshot(
         &mut self,
         locale: &str,
@@ -171,8 +178,10 @@ impl PreferencesModalState {
         ui_scale: f32,
         nesting_mode: NavigatorNestingMode,
         preview_filter: CanvasPreviewFilter,
+        compact_toolbar: bool,
     ) {
-        self.initial_snapshot = Some(PreferencesSnapshot { locale: locale.to_owned(), theme_mode, ui_scale, nesting_mode, preview_filter });
+        self.initial_snapshot =
+            Some(PreferencesSnapshot { locale: locale.to_owned(), theme_mode, ui_scale, nesting_mode, preview_filter, compact_toolbar });
     }
 
     /// Reset transient UI scale spinner state back to `ScrubUnitFieldState::new(Percent)`.
@@ -238,6 +247,7 @@ pub struct AppModalsEguiState {
     pub print_scale_spinner: ScrubUnitFieldState,
     pub print_bleed_spinner: ScrubUnitFieldState,
     pub checkpoint_pending_restore_id: Option<String>,
+    pub shell_action: Option<ShellActionModal>,
 }
 
 impl Default for AppModalsEguiState {
@@ -262,6 +272,7 @@ impl Default for AppModalsEguiState {
             print_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Percent),
             print_bleed_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             checkpoint_pending_restore_id: None,
+            shell_action: None,
         }
     }
 }
@@ -281,10 +292,14 @@ impl AppModalsEguiState {
         self.write_conflict_prompt = Some(prompt);
     }
 
-    /// Return `true` when any shell-managed app modal flag (`Preferences`, `Unsaved`, `WriteConflict`, `Find`) is active.
+    /// Return `true` when any shell-managed app modal flag (`Preferences`, `Unsaved`, `WriteConflict`, `Find`, or shell action) is active.
     #[must_use]
     pub const fn any_open(&self) -> bool {
-        self.preferences_open || self.unsaved_changes_open || self.write_conflict_prompt.is_some() || self.find_replace_open
+        self.preferences_open
+            || self.unsaved_changes_open
+            || self.write_conflict_prompt.is_some()
+            || self.find_replace_open
+            || self.shell_action.is_some()
     }
 
     /// Dismiss all shell-managed app modal flags cleanly and discard any staged preference drafts.
@@ -303,6 +318,7 @@ impl AppModalsEguiState {
         self.export_emf_selected = false;
         self.export_selected_gallery_scope = false;
         self.checkpoint_pending_restore_id = None;
+        self.shell_action = None;
     }
 }
 
@@ -337,6 +353,9 @@ pub fn render_app_modal(
     }
     if state.find_replace_open {
         return render_find_replace_modal(ctx, app, state, tokens, meta, intents);
+    }
+    if state.shell_action.is_some() {
+        return render_shell_action_modal(ctx, app, state, tokens, meta, intents);
     }
 
     if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::Checkpoints) {

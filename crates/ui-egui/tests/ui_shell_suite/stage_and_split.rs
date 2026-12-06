@@ -485,8 +485,9 @@ fn floating_note_human_path_create_edit_color_drag_collapse_undo_and_delete() ->
     let col_id = SheetId::new("col-1");
     assert!(driver.state().app.document().data_sheet(&col_id).ok_or("missing col-1")?.floating_notes.is_empty());
 
-    // 1. Create via Insert > Floating Note menu.
+    // 1. Create via Insert > Insert Object > Floating Note menu.
     driver.click_widget_id("menu.insert")?;
+    driver.hover_widget_id("menu.insert.object")?;
     driver.click_widget_id("menu.sheet.addFloatingNote")?;
     let nid = first_note(&driver, "col-1")?.id.as_str().to_owned();
     let wid = |s: &str| format!("floating_note.col-1.{nid}.{s}");
@@ -2924,6 +2925,57 @@ fn results_table_keyboard_nav_scroll_range_copy_matches_headless() -> BoxRes {
 }
 
 #[test]
+fn n6_split_pane_result_tab_overflow_and_ctrl_pagedown_switching() -> BoxRes {
+    let mut app = ShellFixture::default_project().with_xy("xy-s1", "XY 1", "X", &[1.0, 2.0, 3.0], &[("Y", &[2.0, 4.0, 6.0])]).into_app();
+    let mut doc = app.document().clone();
+    for rs_id in ["res-split-a", "res-split-b"] {
+        let mut rs = ResultSheet::new(
+            AnalysisSpec::new(rs_id, "xy-s1", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        rs.id = SheetId::new(rs_id);
+        rs.status = ResultStatus::UpToDate;
+        rs.tabs = (0..7)
+            .map(|i| {
+                make_tab(
+                    &format!("tab-{i}"),
+                    &format!("Very Long Summary Tab Header {i}"),
+                    if i == 0 { ResultTabKind::MainSummary } else { ResultTabKind::Diagnostics },
+                    &["Metric"],
+                    &["R2"],
+                    vec![vec![num_cell(0.9)]],
+                    &[],
+                )
+            })
+            .collect();
+        doc.result_sheets.push(rs);
+    }
+    app = UiApp::from_session(Session::from_document(doc));
+    app.execute_command("sheet.select", json!({ "sheet_id": "res-split-a" }))?;
+    configure_split(&mut app, "res-split-a", "res-split-b");
+    app.sync_views();
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
+    // Verify overflow chip opens & switches Result tabs cleanly without Area ID collision.
+    let secondary_before =
+        driver.state().views.center_stage.secondary_results_view.per_sheet_active_tab.get(&SheetId::new("res-split-b")).copied().unwrap_or(0);
+    assert!(driver.frame_meta().find_by_widget_id("result.tabs.overflow").is_some(), "expected overflowing result tabs in split view");
+    driver.click_widget_id("result.tabs.overflow")?;
+    assert!(driver.frame_meta().find_by_widget_id("popup.result.tabs.overflow").is_some(), "overflow popup must open cleanly");
+
+    // Close overflow popup, focus secondary Result pane, and advance its tab via Ctrl+PageDown without altering primary's tab index.
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    let sec_hdr = driver.frame_meta().find_by_widget_id("split.header.secondary").ok_or("missing split.header.secondary")?.clipped_rect;
+    driver.click_at(pos2(sec_hdr.center().x, sec_hdr.bottom() + 80.0))?;
+    assert_eq!(driver.state().views.center_stage.focused_split_pane, SplitPaneSlot::Secondary);
+    driver.press_egui_key(Key::PageDown, Modifiers::CTRL);
+    let secondary_after =
+        driver.state().views.center_stage.secondary_results_view.per_sheet_active_tab.get(&SheetId::new("res-split-b")).copied().unwrap_or(0);
+    assert_eq!(secondary_after, secondary_before + 1, "Ctrl+PageDown in focused secondary pane must advance its active tab");
+    Ok(())
+}
+
+#[test]
 fn results_table_accesskit_headers_cells_indices_and_selection() -> BoxRes {
     let app = ShellFixture::new("AkResults")
         .with_column_grid("ds-ak", "DS", 2, 2)
@@ -3006,5 +3058,115 @@ fn results_table_accesskit_headers_cells_indices_and_selection() -> BoxRes {
     let sec_entry = driver.frame_meta().find_by_widget_id("result.section.0").ok_or("missing result.section.0")?;
     let sec_node = ak2.nodes.iter().find(|(id, _)| *id == sec_entry.accesskit_id).map(|(_, n)| n).ok_or("missing section AK node")?;
     assert_eq!(sec_node.is_expanded(), Some(false));
+    Ok(())
+}
+
+#[test]
+fn n7_derived_result_extract_chain_updates_on_source_edit_and_rejects_terminal_report() -> BoxRes {
+    let mut app = ShellFixture::default_project()
+        .with_xy("xy-n7", "Dose XY", "X", &[1.0, 2.0, 3.0, 4.0], &[("Y", &[10.0, 20.0, 30.0, 40.0])])
+        .with_column("col-n7", "Column N7", ColumnDesignHint::UnpairedReplicates, &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0])])
+        .into_app();
+    app.execute_command("analysis.run", json!({ "source_sheet_id": "xy-n7", "sheet_id": "res-norm", "kind": "normalize" }))?;
+    app.execute_command("analysis.run", json!({ "source_sheet_id": "res-norm", "sheet_id": "res-fit-chain", "kind": "linear_regression" }))?;
+    app.execute_command("analysis.run", json!({ "source_sheet_id": "col-n7", "sheet_id": "res-terminal", "kind": "unpaired_t" }))?;
+
+    // Chaining a downstream analysis from a non-analyzable inferential report fails with a typed explanation.
+    let terminal_err = app.execute_command("analysis.run", json!({ "source_sheet_id": "res-terminal", "kind": "descriptive_stats" })).unwrap_err();
+    assert!(!terminal_err.message().is_empty());
+
+    // Render derived `res-norm` -> exposes right-aligned `result.analyze_derived` (`Analyze…`); terminal `res-terminal` does not.
+    app.execute_command("sheet.select", json!({ "sheet_id": "res-norm" }))?;
+    app.sync_views();
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 760.0, 1.0));
+    assert!(driver.frame_meta().find_by_widget_id("result.analyze_derived").is_some(), "derived result sheet must expose Analyze… button");
+    driver.click_widget_id("result.analyze_derived")?;
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::AnalyzeSheet { .. }));
+    driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::None;
+
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "res-terminal" }))?;
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("result.analyze_derived").is_none(), "terminal inferential report must not expose Analyze…");
+
+    // Edit upstream source cell on `xy-n7` -> both `res-norm` and downstream `res-fit-chain` recompute!
+    let slope_before = driver
+        .state()
+        .app
+        .document()
+        .result_sheet(&SheetId::new("res-fit-chain"))
+        .and_then(|rs| rs.scalars.iter().find(|s| s.key == "Slope").map(|s| s.value))
+        .ok_or("missing chained slope")?;
+    driver.state_mut().app.execute_command("table.setCell", json!({ "sheet_id": "xy-n7", "row": 3, "col": 0, "subcol": 0, "value": 100.0 }))?;
+    let slope_after = driver
+        .state()
+        .app
+        .document()
+        .result_sheet(&SheetId::new("res-fit-chain"))
+        .and_then(|rs| rs.scalars.iter().find(|s| s.key == "Slope").map(|s| s.value))
+        .ok_or("missing chained slope after edit")?;
+    assert!((slope_after - slope_before).abs() > 1e-6, "upstream edit must propagate through derived ResultSheet to downstream fit");
+    Ok(())
+}
+
+#[test]
+fn n11_diagnostic_banner_excludes_summary_headers_and_deleted_upstream_links() -> BoxRes {
+    use curvebook_ui_egui::dialogs_canvas::AssumptionDiagnosticBanner;
+
+    // 1. NL ResultSheet with non-dataset summary headers (`Term`, `Estimate`, `Summary`, `Group`) must NOT miscount dataset columns.
+    let mut rs = ResultSheet::new(
+        AnalysisSpec::new("res-nl-n11", "xy-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")))
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    rs.status = ResultStatus::UpToDate;
+    rs.tabs = vec![make_tab(
+        "nl-fit",
+        "Nonlinear fit",
+        ResultTabKind::MainSummary,
+        &["Term", "Estimate", "Summary", "Vehicle", "Drug A"],
+        &["Status"],
+        vec![vec![
+            ResultCell::Text(String::from("IC50")),
+            num_cell(1.0),
+            ResultCell::Text(String::from("OK")),
+            ResultCell::Text(String::from("Ambiguous")),
+            num_cell(4.2),
+        ]],
+        &[],
+    )];
+    let banner = AssumptionDiagnosticBanner::from_result_localized(&rs, "en").ok_or("expected ambiguity banner")?;
+    assert!(
+        banner.summary.contains("1 of 2 datasets") && banner.summary.contains("Vehicle"),
+        "banner must exclude Term/Estimate/Summary and report `1 of 2 datasets`, got: {}",
+        banner.summary
+    );
+
+    // 2. LinkedDataRegion pointing to a deleted upstream ResultSheet must NOT surface a stale linked banner.
+    let mut app = ShellFixture::default_project().with_xy("xy-d", "Linked XY", "X", &[1.0, 2.0], &[("Y", &[3.0, 4.0])]).into_app();
+    let mut doc = app.document().clone();
+    if let Some(ds) = doc.data_sheet_mut(&SheetId::new("xy-d")) {
+        ds.linked_regions.push(LinkedDataRegion {
+            id: String::from("lnk-deleted"),
+            spec: ImportLinkSpec {
+                source: LinkSource::InternalSheet {
+                    sheet_id: SheetId::new("deleted-res-999"),
+                    kind: InternalLinkKind::AnalyzableResultSheet,
+                    tab_id: None,
+                    range: SheetCellRange { start: CellCoord::new(0, 0, 0), end: CellCoord::new(1, 0, 0) },
+                },
+                placement: ImportPlacementSpec::default(),
+                filter: ImportFilterSpec::default(),
+            },
+            target_range: SheetCellRange { start: CellCoord::new(0, 0, 0), end: CellCoord::new(1, 0, 0) },
+            provenance_summary: String::from("Deleted Result"),
+            owned_cells: None,
+        });
+    }
+    app = UiApp::from_session(Session::from_document(doc));
+    app.execute_command("sheet.select", json!({ "sheet_id": "xy-d" }))?;
+    app.sync_views();
+    let driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 720.0, 1.0));
+    assert!(driver.frame_meta().find_by_widget_id("canvas.linked_banner").is_none(), "deleted upstream link must not render a stale banner");
     Ok(())
 }

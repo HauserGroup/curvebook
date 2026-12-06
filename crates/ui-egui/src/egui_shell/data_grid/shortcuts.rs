@@ -18,7 +18,7 @@ use super::shared::{
     pressed_key_event_modifiers, push_select_x_if_needed,
 };
 
-pub(super) fn is_x_column_readonly(ds: &DataSheet) -> bool {
+pub fn is_x_column_readonly(ds: &DataSheet) -> bool {
     ds.frozen || matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }))
 }
 

@@ -43,10 +43,10 @@ fn human_path_feedback_opens_github_chooser_directly_from_help_and_about() -> Te
     driver.click_widget_id("menu.help")?;
     driver.click_widget_id("menu.app.about")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About);
-    driver.click_widget_id("dialog.about.send_feedback")?;
+    driver.click_widget_id("dialog.about.github_link")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About, "About modal must stay open");
-    assert_eq!(url_stub.captured_urls(), vec![GITHUB_FEEDBACK_URL, GITHUB_FEEDBACK_URL]);
-    assert!(clip_stub.last_text().is_none(), "About Send Feedback must never write to clipboard");
+    assert_eq!(url_stub.captured_urls(), vec![GITHUB_FEEDBACK_URL, curvebook_doc::CURVEBOOK_CITATION.repository_url]);
+    assert!(clip_stub.last_text().is_none(), "About GitHub link must never write to clipboard");
     Ok(())
 }
 

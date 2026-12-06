@@ -852,7 +852,24 @@ fn is_generic_metric_col_header(hdr: &str) -> bool {
     if lower.is_empty() {
         return true;
     }
-    const EXACT_OR_PREFIX_METRICS: &[&str] = &["se", "df", "r2", "r²", "value", "values", "status", "note", "notes"];
+    const EXACT_OR_PREFIX_METRICS: &[&str] = &[
+        "se",
+        "df",
+        "r2",
+        "r²",
+        "value",
+        "values",
+        "status",
+        "note",
+        "notes",
+        "term",
+        "estimate",
+        "comparison",
+        "comparisons",
+        "metric",
+        "group",
+        "summary",
+    ];
     if EXACT_OR_PREFIX_METRICS.iter().any(|&exact| lower == exact) {
         return true;
     }
@@ -951,9 +968,7 @@ fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_
         }
         let non_metric_cols: Vec<(usize, &str)> =
             tab.column_headers.iter().enumerate().filter_map(|(c, hdr)| (!is_generic_metric_col_header(hdr)).then_some((c, hdr.trim()))).collect();
-        if !non_metric_cols.is_empty() && total_dataset_cols == 0 {
-            total_dataset_cols = non_metric_cols.len();
-        }
+        let tab_ds_count = non_metric_cols.len();
         for (c, hdr) in non_metric_cols {
             let col_has_ambig = tab.rows.iter().any(|row| row.get(c).is_some_and(is_ambiguous_nl_cell));
             if col_has_ambig && !failing_datasets.iter().any(|d| d == hdr) {
@@ -961,7 +976,11 @@ fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_
             }
         }
         if !failing_datasets.is_empty() {
+            total_dataset_cols = tab_ds_count;
             break;
+        }
+        if tab_ds_count > total_dataset_cols {
+            total_dataset_cols = tab_ds_count;
         }
     }
 

@@ -1218,6 +1218,7 @@ impl<'a> StreamCtx<'a, '_> {
             pen_u: 0.0,
             line_v: 0.0,
             in_text_block: false,
+            pending_underlines: Vec::new(),
         };
 
         for (line_idx, line) in lines.iter().enumerate() {
@@ -1229,12 +1230,14 @@ impl<'a> StreamCtx<'a, '_> {
             let line_width = measure_selectable_text_width_pt(&visual_line, text.font_size_pt, self.embedded_info, self.embedded_ttf);
             state.pen_u = anchor_offset_x(text.anchor, line_width);
             state.line_v = (line_idx as f64) * line_step;
+            state.pending_underlines.clear();
 
             for span in &visual_line.spans {
                 self.emit_selectable_span(span, &mut state)?;
             }
 
             self.close_selectable_block(&mut state);
+            self.emit_pending_underlines(&mut state)?;
         }
         Ok(())
     }
@@ -1317,10 +1320,16 @@ impl<'a> StreamCtx<'a, '_> {
                         bold_stroke: is_ttf && want_bold_stroke,
                         italic_slant: is_ttf && want_italic_slant,
                     };
+                    let seg_u_start = state.pen_u;
                     self.emit_pdf_text_segment(font, &bytes, style, state)?;
                     state.pen_u += width_pt;
                     if !state.pen_u.is_finite() {
                         return Err(PdfError::InvalidScene { message: String::from("non-finite PDF text pen position") });
+                    }
+                    if span.underline && width_pt > 0.0 {
+                        let v0 = state.line_v - span_rise + span_size * 0.12;
+                        let v1 = state.line_v - span_rise + span_size * 0.18;
+                        state.push_underline(seg_u_start, state.pen_u, v0, v1, span_color);
                     }
                     self.check_raw_stream_budget()?;
                 }
@@ -1550,6 +1559,52 @@ impl<'a> StreamCtx<'a, '_> {
         self.buf.push_str(if has_close { "f\nQ\n" } else { "S\nQ\n" });
         Ok(())
     }
+
+    fn emit_pending_underlines(&mut self, state: &mut SelectableTextState) -> Result<(), PdfError> {
+        if state.pending_underlines.is_empty() {
+            return Ok(());
+        }
+        let xform = TextOutlineTransform {
+            ax: state.anchor_pt.x,
+            ay: state.anchor_pt.y,
+            u_start: 0.0,
+            v_start: 0.0,
+            cos_a: state.cos_a,
+            sin_a: state.sin_a,
+            page_h: self.page_h,
+        };
+        for ul in state.pending_underlines.drain(..) {
+            if ul.color.a == 0 {
+                continue;
+            }
+            let p0 = xform.to_pdf(ul.u0, ul.v0)?;
+            let p1 = xform.to_pdf(ul.u1, ul.v0)?;
+            let p2 = xform.to_pdf(ul.u1, ul.v1)?;
+            let p3 = xform.to_pdf(ul.u0, ul.v1)?;
+            self.buf.push_str("q\n");
+            if ul.color.a < 255 {
+                self.used.gs_both.insert(ul.color.a);
+                let _ = writeln!(self.buf, "/GSa{:03} gs", ul.color.a);
+            }
+            let _ = writeln!(self.buf, "{}", format_fill_color(ul.color, self.color_space));
+            let _ = writeln!(self.buf, "{:.3} {:.3} m", p0.x, p0.y);
+            let _ = writeln!(self.buf, "{:.3} {:.3} l", p1.x, p1.y);
+            let _ = writeln!(self.buf, "{:.3} {:.3} l", p2.x, p2.y);
+            let _ = writeln!(self.buf, "{:.3} {:.3} l", p3.x, p3.y);
+            self.buf.push_str("h\nf\nQ\n");
+            self.check_raw_stream_budget()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PendingPdfUnderline {
+    u0: f64,
+    u1: f64,
+    v0: f64,
+    v1: f64,
+    color: Rgba8,
 }
 
 struct SelectableTextState {
@@ -1569,6 +1624,22 @@ struct SelectableTextState {
     pen_u: f64,
     line_v: f64,
     in_text_block: bool,
+    pending_underlines: Vec<PendingPdfUnderline>,
+}
+
+impl SelectableTextState {
+    fn push_underline(&mut self, u0: f64, u1: f64, v0: f64, v1: f64, color: Rgba8) {
+        if let Some(last) = self.pending_underlines.last_mut()
+            && (last.u1 - u0).abs() <= 1e-6
+            && (last.v0 - v0).abs() <= 1e-6
+            && (last.v1 - v1).abs() <= 1e-6
+            && last.color == color
+        {
+            last.u1 = u1;
+            return;
+        }
+        self.pending_underlines.push(PendingPdfUnderline { u0, u1, v0, v1, color });
+    }
 }
 
 #[derive(Clone, Copy)]

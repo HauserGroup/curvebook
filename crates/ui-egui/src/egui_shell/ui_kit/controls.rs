@@ -36,7 +36,7 @@ pub(in crate::egui_shell) struct SwitchRowSpec<'a> {
 /// pill track (`radius = height / 2`, `V6.1`) on the trailing edge (`V7.4`, `V2.9`, `V6.7`).
 pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: SwitchRowSpec<'_>) -> bool {
     let m = tokens.metrics;
-    let track_w = 34.0_f32;
+    let track_w = 32.0_f32;
     let track_h = 18.0_f32;
     let avail_w = ui.available_width().max(track_w + m.min_hit_target_pt * 2.0);
     let row_h = spec.row_height.max(m.min_hit_target_pt);
@@ -67,23 +67,29 @@ pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut
         let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
         let hovered = spec.enabled && resp.hovered();
         let pressed = spec.enabled && resp.is_pointer_button_down_on();
-        let (track_fill, track_stroke, thumb_fill) = if !spec.enabled {
-            (tokens.panel_bg, Stroke::new(m.stroke_thin_pt, tokens.divider), tokens.text_disabled)
+        let (track_fill, track_stroke, thumb_fill, thumb_stroke) = if !spec.enabled {
+            let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.divider) } else { Stroke::NONE };
+            (tokens.divider, stroke, tokens.surface_card, Stroke::NONE)
         } else if spec.checked {
             let fill = if hovered || pressed { tokens.accent_hover } else { tokens.accent_strong };
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.accent) } else { Stroke::NONE };
-            (fill, stroke, tokens.on_accent)
-        } else {
-            let border_col = if hovered || pressed { tokens.text_primary } else { tokens.input_border };
+            let rim = if high_contrast { Stroke::NONE } else { Stroke::new(0.5, Color32::from_black_alpha(32)) };
+            (fill, stroke, tokens.on_accent, rim)
+        } else if high_contrast {
+            let border_col = if hovered || pressed { tokens.text_primary } else { tokens.button_border };
             let fill = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
-            (fill, Stroke::new(m.stroke_thin_pt, border_col), if hovered { tokens.text_strong } else { tokens.icon })
+            (fill, Stroke::new(m.stroke_thin_pt, border_col), tokens.text_primary, Stroke::NONE)
+        } else {
+            let fill = if hovered || pressed { tokens.input_border } else { tokens.button_border };
+            (fill, Stroke::NONE, tokens.on_accent, Stroke::new(0.5, Color32::from_black_alpha(40)))
         };
         paint_rect_snapped(ui.painter(), track_rect, pill_r, track_fill, track_stroke, StrokeKind::Inside);
 
         let thumb_r = 7.0_f32;
         let thumb_inset = track_rect.height() * 0.5;
         let thumb_cx = if spec.checked { track_rect.right() - thumb_inset } else { track_rect.left() + thumb_inset };
-        ui.painter().circle_filled(Pos2::new(thumb_cx, track_rect.center().y), thumb_r, thumb_fill);
+        let thumb_center = Pos2::new(thumb_cx, track_rect.center().y);
+        ui.painter().circle(thumb_center, thumb_r, thumb_fill, thumb_stroke);
 
         if spec.enabled && resp.has_focus() {
             #[allow(clippy::cast_possible_truncation)]
@@ -777,6 +783,33 @@ pub fn paint_icon_button_state(ui: &mut Ui, resp: Response, icon: IconId, name: 
 pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, icon: IconId, name: &str, tip: &str, selected: bool) -> Response {
     let enabled = ui.is_enabled();
     paint_icon_button_state(ui, resp, icon, name, tip, selected, enabled)
+}
+
+/// Draw a high-visibility sidebar rail collapse/expand toggle button (`<<` / `>>`) with a tactile
+/// resting card border and primary-ink glyph so pane collapse/expand controls stay unmistakably legible.
+pub fn paint_rail_toggle_button(ui: &mut Ui, resp: Response, icon: IconId, name: &str, tip: &str, enabled: bool) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let rect = resp.rect;
+    super::paint_interactive_chrome(
+        ui,
+        rect,
+        &t,
+        super::InteractiveChromeSpec {
+            radius: CornerRadius::same(t.metrics.radius_md),
+            base_bg: t.surface_card,
+            base_border: Some(t.button_border),
+            hovered: enabled && resp.hovered(),
+            selected: false,
+            pressed: enabled && resp.is_pointer_button_down_on(),
+            enabled,
+        },
+    );
+    let icon_side = ICON_INLINE_PT.min((rect.width() - t.metrics.space_xs).max(ICON_BADGE_PT));
+    let fg = if enabled { t.text_primary } else { t.text_disabled };
+    paint_icon_at(ui.painter(), rect.center(), icon_side, icon, IconWeight::Regular, fg);
+    let accessible_name = name.to_owned();
+    resp.widget_info(move || icon_button_info(enabled, false, &accessible_name));
+    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
 }
 
 /// Vector page-orientation picker button (`portrait` / `landscape`, §7 swatch/card picker); returns `true` when clicked.

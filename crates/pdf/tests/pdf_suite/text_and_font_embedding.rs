@@ -538,3 +538,71 @@ fn r1_s09_08_pdf_outlined_and_selectable_bidi_avoid_double_reversal() {
     let (_, after_space) = after_2026.split_once("( ) Tj").unwrap_or_else(|| panic!("RTL space after digits missing: {sel_bidi}"));
     assert!(after_space.contains(" m\n"), "Hebrew outlines must follow '2026 ': {sel_bidi}");
 }
+
+#[test]
+fn selectable_pdf_draws_underline_for_underlined_annotation_and_keeps_text_selectable() {
+    let mut plain_scene = ChartScene::new("g-plain", "Plain", 300.0, 200.0, None);
+    plain_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: curvebook_text::parse_markup("Dose response"),
+        anchor_pt: PointPt::new(40.0, 80.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let mut underlined_scene = ChartScene::new("g-underline", "Underlined", 300.0, 200.0, None);
+    underlined_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: curvebook_text::parse_markup("<u>Dose response</u>"),
+        anchor_pt: PointPt::new(40.0, 80.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    // Default selectable-text options (compressed streams) must produce distinct PDFs.
+    let default_opts = PdfExportOptions::default();
+    let plain_default = render_pdf(&plain_scene, &default_opts).expect("render plain default pdf");
+    let underlined_default = render_pdf(&underlined_scene, &default_opts).expect("render underlined default pdf");
+    assert_ne!(plain_default, underlined_default, "plain and underlined selectable PDFs must differ under default options");
+
+    // Uncompressed selectable-text stream inspection.
+    let opts = pdf_opts(false);
+    let plain_pdf = render_pdf(&plain_scene, &opts).expect("render plain selectable pdf");
+    let underlined_pdf = render_pdf(&underlined_scene, &opts).expect("render underlined selectable pdf");
+    assert_ne!(plain_pdf, underlined_pdf, "plain and underlined selectable PDFs must differ");
+
+    let plain_stream = inflate_stream(&plain_pdf);
+    let underlined_stream = inflate_stream(&underlined_pdf);
+    assert!(plain_stream.contains("(Dose response) Tj"), "plain text must remain selectable: {plain_stream}");
+    assert!(underlined_stream.contains("(Dose response) Tj"), "underlined text must remain selectable: {underlined_stream}");
+    assert!(!plain_stream.contains(" m\n"), "plain text must not emit underline path: {plain_stream}");
+
+    let (before_et, after_et) = underlined_stream.split_once("ET\nQ\n").unwrap_or_else(|| panic!("missing BT..ET block: {underlined_stream}"));
+    assert!(!before_et.contains(" m\n"), "underline path must not be emitted inside BT..ET: {before_et}");
+    assert!(
+        after_et.contains(" m\n") && after_et.contains("h\nf\nQ\n"),
+        "underlined selectable PDF must emit filled underline quad after ET: {after_et}"
+    );
+
+    // Baseline in PDF Y-up coordinates is 200 - 80 = 120 pt; underline sits just below (120 - 1.44 = 118.56 pt).
+    let move_y: f64 =
+        after_et.lines().find_map(|line| line.strip_suffix(" m")?.split_whitespace().nth(1)?.parse::<f64>().ok()).expect("underline moveto y");
+    assert!((move_y - (200.0 - 80.0 - 12.0 * 0.12)).abs() < 0.05, "unexpected underline y={move_y} in:\n{after_et}");
+
+    // Rotated underlined text also preserves selectable text and emits an angled underline.
+    let mut rotated_scene = ChartScene::new("g-rot-ul", "Rotated", 300.0, 200.0, None);
+    rotated_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: curvebook_text::parse_markup("<u>Tilted</u>"),
+        anchor_pt: PointPt::new(100.0, 100.0),
+        font_size_pt: 10.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: -30.0,
+        color: Rgba8::BLACK,
+    }));
+    let rot_stream = inflate_stream(&render_pdf(&rotated_scene, &opts).expect("render rotated underlined pdf"));
+    assert!(rot_stream.contains("(Tilted) Tj"), "rotated underlined text must remain selectable: {rot_stream}");
+    let (_, rot_after_et) = rot_stream.split_once("ET\nQ\n").unwrap_or_else(|| panic!("missing rotated ET: {rot_stream}"));
+    assert!(rot_after_et.contains("h\nf\nQ\n"), "rotated underlined text must emit underline quad: {rot_after_et}");
+}

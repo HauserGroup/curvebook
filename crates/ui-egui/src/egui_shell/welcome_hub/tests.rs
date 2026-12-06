@@ -145,7 +145,7 @@ fn welcome_r10_37_left_rail_order_reuse_group_additional_tables_and_frame_parity
             if let Some(mut prev) = last_out.take() {
                 prev.textures_delta.clear();
             }
-            meta = FrameInspectMeta { pass_nr: 0, scale_factor: 1.0, viewport_rect: viewport, entries: Vec::new() };
+            meta = FrameInspectMeta { viewport_rect: viewport, ..Default::default() };
             let mut intents = PendingUiIntents::new();
             let raw = egui::RawInput { screen_rect: Some(viewport), ..Default::default() };
             let out = ctx.run_ui(raw, |ui| {
