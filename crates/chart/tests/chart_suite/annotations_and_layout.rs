@@ -996,6 +996,7 @@ fn r2_s08_06_preflight_checks_clipped_text_and_sub_5pt_scripts() {
                 script: SpanScript::Superscript,
                 weight: SpanWeight::Regular,
                 slope: SpanSlope::Upright,
+                underline: false,
                 color: None,
                 font_family: None,
                 scale: 0.7,
@@ -1047,6 +1048,7 @@ fn r2_s08_06_preflight_checks_clipped_text_and_sub_5pt_scripts() {
                 script: SpanScript::Subscript,
                 weight: SpanWeight::Regular,
                 slope: SpanSlope::Upright,
+                underline: false,
                 color: None,
                 font_family: None,
                 scale: 1.0, // effective 0.7 * 6.0 = 4.2 pt
@@ -1341,4 +1343,72 @@ fn cb_122_layout_out_of_bounds_emits_warning_and_preflight_issue() {
     assert!(sc.warnings.iter().any(|w| w.code == "layout_item_out_of_bounds"), "expected layout_item_out_of_bounds: {:?}", sc.warnings);
     let issues = preflight_check_scene(&sc);
     assert!(issues.iter().any(|i| i.code == "layout_item_out_of_bounds"), "expected preflight issue: {issues:?}");
+}
+
+#[test]
+fn multiline_textbox_annotation_and_layout_callout_preserve_inline_formatting_across_lines() -> Result<(), Box<dyn std::error::Error>> {
+    let (doc, mut graph) = build_sparse_dose_response_4pl()?;
+    graph.spec.annotations.push(GraphAnnotation::TextBox {
+        bounds_pt: DocRectPt::new(60.0, 40.0, 200.0, 80.0),
+        markdown: String::from("<u><b>First line\nSecond line</b></u>"),
+        bordered: true,
+    });
+    graph.spec.annotations.push(GraphAnnotation::TextBox {
+        bounds_pt: DocRectPt::new(60.0, 130.0, 200.0, 80.0),
+        markdown: String::from("<i>Italic line 1\nItalic line 2</i>"),
+        bordered: false,
+    });
+
+    let graph_scene = compile_graph(&graph, &doc)?;
+    fn find_text<'a>(scene: &'a ChartScene, needle: &str) -> Option<&'a PositionedText> {
+        scene.primitives.iter().find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text() == needle => Some(t),
+            _ => None,
+        })
+    }
+
+    let line1 = find_text(&graph_scene, "First line").ok_or("missing First line in TextBox annotation")?;
+    let line2 = find_text(&graph_scene, "Second line").ok_or("missing Second line in TextBox annotation")?;
+    assert!(line2.anchor_pt.y > line1.anchor_pt.y, "Second line must render below First line");
+    assert!(
+        line1.rich.spans.iter().all(|s| s.underline && s.weight == SpanWeight::Bold),
+        "First line spans must be underlined and bold: {:?}",
+        line1.rich.spans
+    );
+    assert!(
+        line2.rich.spans.iter().all(|s| s.underline && s.weight == SpanWeight::Bold),
+        "Second line spans must preserve underline and bold across newline: {:?}",
+        line2.rich.spans
+    );
+
+    let ital1 = find_text(&graph_scene, "Italic line 1").ok_or("missing Italic line 1")?;
+    let ital2 = find_text(&graph_scene, "Italic line 2").ok_or("missing Italic line 2")?;
+    assert!(ital1.rich.spans.iter().all(|s| s.slope == SpanSlope::Italic));
+    assert!(ital2.rich.spans.iter().all(|s| s.slope == SpanSlope::Italic), "Second line must preserve italic: {:?}", ital2.rich.spans);
+
+    // Same multiline styled path for LayoutItem::TextCallout.
+    let mut lspec = LayoutSpec::default();
+    lspec.add_item(LayoutItem::TextCallout {
+        id: String::from("multiline-callout"),
+        markdown: String::from("<u><i>Callout top\nCallout bottom</i></u>"),
+        bounds_pt: DocRectPt::new(24.0, 24.0, 180.0, 80.0),
+        font_size_pt: 10.0,
+    })?;
+    let layout = LayoutSheet::new(SheetId::new("lay-multiline"), "Multiline Callout Layout", lspec)?;
+    let layout_scene = compile_layout(&layout, &doc)?;
+
+    let c1 = find_text(&layout_scene, "Callout top").ok_or("missing Callout top in layout")?;
+    let c2 = find_text(&layout_scene, "Callout bottom").ok_or("missing Callout bottom in layout")?;
+    assert!(c2.anchor_pt.y > c1.anchor_pt.y, "Callout bottom must render below Callout top");
+    assert!(
+        c1.rich.spans.iter().all(|s| s.underline && s.slope == SpanSlope::Italic),
+        "Callout top must be underlined and italic: {:?}",
+        c1.rich.spans
+    );
+    assert!(
+        c2.rich.spans.iter().all(|s| s.underline && s.slope == SpanSlope::Italic),
+        "Callout bottom must preserve underline and italic across newline: {:?}",
+        c2.rich.spans
+    );
+    Ok(())
 }

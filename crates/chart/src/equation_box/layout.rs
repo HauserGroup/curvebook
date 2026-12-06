@@ -272,7 +272,8 @@ fn layout_text_leaf(text: &str, weight: SpanWeight, slope: SpanSlope, is_single_
         return LayoutBox::empty();
     }
     let d = ctx.dimens();
-    let span = RichSpan { text: text.to_owned(), script: SpanScript::Baseline, weight, slope, color: None, font_family: None, scale: 1.0 };
+    let span =
+        RichSpan { text: text.to_owned(), script: SpanScript::Baseline, weight, slope, underline: false, color: None, font_family: None, scale: 1.0 };
     let rich = RichText { spans: vec![span.clone()] };
     let m = measure_text_pt(&rich, d.em);
     let width = if m.width_pt.is_finite() { m.width_pt.max(0.0) } else { 0.0 };
@@ -301,6 +302,7 @@ fn layout_space_node(width_em: f64, ctx: LayoutCtx) -> LayoutBox {
         script: SpanScript::Baseline,
         weight: SpanWeight::Regular,
         slope: SpanSlope::Upright,
+        underline: false,
         color: None,
         font_family: None,
         scale: 1.0,

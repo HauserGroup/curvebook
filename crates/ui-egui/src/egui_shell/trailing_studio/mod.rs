@@ -1359,7 +1359,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                     egui::Vec2::splat(ctx_in.tokens.metrics.min_hit_target_pt),
                     if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() },
                 );
-                let col_resp = crate::egui_shell::ui_kit::paint_icon_button_named(ui, col_alloc, collapse_icon, collapse_title, "", false);
+                let col_resp = crate::egui_shell::ui_kit::paint_rail_toggle_button(ui, col_alloc, collapse_icon, collapse_title, "", ctx_in.enabled);
                 let mut collapse_tip = crate::egui_shell::ui_kit::TooltipSpec::new(collapse_title);
                 if let Some(sc) = collapse_sc.as_deref() {
                     collapse_tip = collapse_tip.with_shortcut(sc);
@@ -1463,13 +1463,24 @@ pub(crate) fn render_trailing_studio_with_cache(
             // Reserve dedicated right gutter inside ScrollArea so `Role::ScrollBar` NEVER overlaps any widget
             // and toggling collapsible sections (`Advanced`) never shifts Inspector or content width horizontally (`V4.12`).
             crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, ctx_in.tokens);
+            {
+                let style = ui.style_mut();
+                style.spacing.scroll.bar_width = 5.0;
+                style.spacing.scroll.bar_inner_margin = 2.0;
+                style.spacing.scroll.bar_outer_margin = 2.0;
+                style.spacing.scroll.foreground_color = false;
+                style.visuals.widgets.inactive.bg_fill = ctx_in.tokens.border;
+                style.visuals.widgets.hovered.bg_fill = ctx_in.tokens.text_muted;
+                style.visuals.widgets.active.bg_fill = ctx_in.tokens.text_primary;
+            }
             let body_margin = egui::Margin::symmetric(ctx_in.tokens.metrics.space_md as i8, ctx_in.tokens.metrics.space_xs as i8);
             egui::Frame::NONE.inner_margin(body_margin).show(ui, |ui| {
-                let content_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
+                let scroll_reserve = SCROLL_BAR_RESERVE_PT.max(ui.spacing().scroll.allocated_width() + STUDIO_INNER_PAD);
+                let content_max_w = (ui.available_width() - scroll_reserve).max(120.0);
                 egui::ScrollArea::vertical()
                     .id_salt("egui_shell.trailing_studio.scroll")
                     .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     .show(ui, |ui| {
                         egui::Frame::NONE.inner_margin(egui::Margin { right: STUDIO_INNER_PAD as i8, ..Default::default() }).show(ui, |ui| {
                             let capped_w = ui.available_width().min(content_max_w).max(120.0);

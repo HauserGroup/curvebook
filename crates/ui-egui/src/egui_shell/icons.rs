@@ -45,13 +45,27 @@ pub const ICON_INLINE_PT: f32 = 16.0;
 pub const ICON_TEXT_PT: f32 = 14.0;
 pub const ICON_BADGE_PT: f32 = 12.0;
 
-/// Icon weight (`docs/design-language.md` V8.7).
+/// Icon weight (`docs/design-language.md` §8, V8.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum IconWeight {
     /// Outline weight used at rest on actions, badges, rails, and tabs.
     Regular,
     /// Filled weight used strictly for selected/open rails, tabs, and toggles (V8.7).
     Fill,
+    /// Phosphor duotone weight (neutral outline + low-opacity semantic Flexoki fill) for toolbar actions (§8).
+    Duotone,
+}
+
+/// Semantic Flexoki ink role for Phosphor duotone toolbar action icons (`docs/design-language.md` §2, §8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ToolbarIconInk {
+    #[default]
+    Neutral,
+    Data,
+    Create,
+    Analysis,
+    Graph,
+    Destructive,
 }
 
 /// Declarative descriptor linking an [`IconId`] to its tracked SVG asset(s) (`V8.2`, `V8.7`).
@@ -68,12 +82,16 @@ pub struct IconSpec {
     pub fill_asset_path: Option<&'static str>,
     /// Optional embedded fill-weight SVG source (V8.7).
     pub fill_svg: Option<&'static str>,
+    /// Optional repository-relative path to the duotone-weight SVG source (§8).
+    pub duotone_asset_path: Option<&'static str>,
+    /// Optional embedded duotone-weight SVG source (§8).
+    pub duotone_svg: Option<&'static str>,
 }
 
 macro_rules! define_icon_registry {
     (
         $(
-            $variant:ident => ($name:literal, $reg_path:literal, $($fill_path:tt)+)
+            $variant:ident => ($name:literal, $reg_path:literal, $fill_path:tt, $duo_path:tt)
         ),* $(,)?
     ) => {
         /// Canonical registry IDs for CurveBook's vector UI icon set (`docs/design-language.md` V8.2).
@@ -92,8 +110,10 @@ macro_rules! define_icon_registry {
                     name: $name,
                     regular_asset_path: concat!("assets/ui/icons/", $reg_path),
                     regular_svg: include_str!(concat!("../../../../assets/ui/icons/", $reg_path)),
-                    fill_asset_path: define_icon_registry!(@fill_path $($fill_path)+),
-                    fill_svg: define_icon_registry!(@fill_svg $($fill_path)+),
+                    fill_asset_path: define_icon_registry!(@opt_path $fill_path),
+                    fill_svg: define_icon_registry!(@opt_svg $fill_path),
+                    duotone_asset_path: define_icon_registry!(@opt_path $duo_path),
+                    duotone_svg: define_icon_registry!(@opt_svg $duo_path),
                 },
             )*
         ];
@@ -116,10 +136,10 @@ macro_rules! define_icon_registry {
             }
         }
     };
-    (@fill_path None) => { None };
-    (@fill_path Some($p:literal)) => { Some(concat!("assets/ui/icons/", $p)) };
-    (@fill_svg None) => { None };
-    (@fill_svg Some($p:literal)) => { Some(include_str!(concat!("../../../../assets/ui/icons/", $p))) };
+    (@opt_path None) => { None };
+    (@opt_path ($p:literal)) => { Some(concat!("assets/ui/icons/", $p)) };
+    (@opt_svg None) => { None };
+    (@opt_svg ($p:literal)) => { Some(include_str!(concat!("../../../../assets/ui/icons/", $p))) };
 }
 
 const fn matches_icon_id(a: IconId, b: IconId) -> bool {
@@ -127,75 +147,121 @@ const fn matches_icon_id(a: IconId, b: IconId) -> bool {
 }
 
 define_icon_registry! {
-    ArrowUUpLeft => ("arrow_u_up_left", "base/arrow-u-up-left.svg", None),
-    ArrowUUpRight => ("arrow_u_up_right", "base/arrow-u-up-right.svg", None),
-    Axes => ("axes", "axes.svg", None),
-    BarChart => ("bar_chart", "bar_chart.svg", Some("bar_chart_fill.svg")),
-    BoxWhisker => ("box_whisker", "box_whisker.svg", None),
-    CaretDoubleLeft => ("caret_double_left", "base/caret-double-left.svg", None),
-    CaretDoubleRight => ("caret_double_right", "base/caret-double-right.svg", None),
-    CaretLeft => ("caret_left", "base/caret-left.svg", None),
-    CaretRight => ("caret_right", "base/caret-right.svg", None),
-    ChartDonut => ("chart_donut", "base/chart-donut.svg", None),
-    Check => ("check", "base/check.svg", None),
-    CheckCircle => ("check_circle", "base/check-circle.svg", Some("base/check-circle-fill.svg")),
-    ClipboardText => ("clipboard_text", "base/clipboard-text.svg", None),
-    Code => ("code", "base/code.svg", None),
-    Copy => ("copy", "base/copy.svg", None),
-    CopySimple => ("copy_simple", "base/copy-simple.svg", None),
-    Crosshair => ("crosshair", "base/crosshair.svg", Some("base/crosshair-fill.svg")),
-    CurveFit => ("curve_fit", "curve_fit.svg", None),
-    CurvePlus => ("curve_plus", "analyze.svg", None),
-    DiagnosticPlot => ("diagnostic_plot", "diagnostic_plot.svg", None),
-    DotsThree => ("dots_three", "base/dots-three.svg", None),
-    DownloadSimple => ("download_simple", "base/download-simple.svg", None),
-    Export => ("export", "base/export.svg", None),
-    FloppyDisk => ("floppy_disk", "base/floppy-disk.svg", None),
-    Folder => ("folder", "base/folder.svg", Some("base/folder-fill.svg")),
-    Function => ("function", "base/function.svg", Some("base/function-fill.svg")),
-    Funnel => ("funnel", "base/funnel.svg", Some("base/funnel-fill.svg")),
-    Gear => ("gear", "base/gear.svg", None),
-    GitFork => ("git_fork", "base/git-fork.svg", Some("base/git-fork-fill.svg")),
-    HeatmapGrid => ("heatmap_grid", "heatmap_grid.svg", None),
-    Histogram => ("histogram", "histogram.svg", None),
-    InfoCircle => ("info_circle", "base/info.svg", Some("base/info-fill.svg")),
-    InfoCircleDoc => ("info_circle_doc", "info_sheet.svg", Some("info_sheet_fill.svg")),
-    LayoutMosaic => ("layout_mosaic", "layout_mosaic.svg", Some("layout_mosaic_fill.svg")),
-    Link => ("link", "base/link.svg", None),
-    LinkBreak => ("link_break", "base/link-break.svg", None),
-    ListBullets => ("list_bullets", "base/list-bullets.svg", None),
-    ListChecks => ("list_checks", "interpret.svg", None),
-    ListNumbers => ("list_numbers", "base/list-numbers.svg", None),
-    MagnifyingGlass => ("magnifying_glass", "base/magnifying-glass.svg", Some("base/magnifying-glass-fill.svg")),
-    Minus => ("minus", "base/minus.svg", None),
-    Note => ("note", "base/note.svg", None),
-    PairwiseBrackets => ("pairwise_brackets", "pairwise_brackets.svg", None),
-    Palette => ("palette", "base/palette.svg", None),
-    PencilSimple => ("pencil_simple", "base/pencil-simple.svg", None),
-    PlateMap => ("plate_map", "plate_map.svg", Some("plate_map_fill.svg")),
-    Plus => ("plus", "base/plus.svg", None),
-    Printer => ("printer", "base/printer.svg", None),
-    PushPin => ("push_pin", "base/push-pin.svg", Some("base/push-pin-fill.svg")),
-    Question => ("question", "base/question.svg", None),
-    Ruler => ("ruler", "base/ruler.svg", Some("base/ruler-fill.svg")),
-    ScatterCurve => ("scatter_curve", "scatter_curve.svg", Some("scatter_curve_fill.svg")),
-    ScatterDots => ("scatter_dots", "scatter_dots.svg", None),
-    Sigma => ("sigma", "sigma.svg", Some("sigma_fill.svg")),
-    Sliders => ("sliders", "parameters.svg", None),
-    SlidersHorizontal => ("sliders_horizontal", "base/sliders-horizontal.svg", None),
-    Snowflake => ("snowflake", "base/snowflake.svg", None),
-    SquareSplitHorizontal => ("square_split_horizontal", "base/square-split-horizontal.svg", Some("base/square-split-horizontal-fill.svg")),
-    SquaresFour => ("squares_four", "base/squares-four.svg", Some("base/squares-four-fill.svg")),
-    SurvivalSteps => ("survival_steps", "survival_steps.svg", None),
-    Table => ("table", "table.svg", Some("table_fill.svg")),
-    TextB => ("text_b", "base/text-b.svg", None),
-    TextH => ("text_h", "base/text-h.svg", None),
-    TextItalic => ("text_italic", "base/text-italic.svg", None),
-    Trash => ("trash", "base/trash.svg", None),
-    ViolinPlot => ("violin_plot", "violin_plot.svg", None),
-    WarningTriangle => ("warning_triangle", "base/warning.svg", Some("base/warning-fill.svg")),
-    X => ("x", "base/x.svg", None),
-    XCircle => ("x_circle", "base/x-circle.svg", Some("base/x-circle-fill.svg")),
+    AlignLeft => ("align_left", "base/align-left.svg", None, ("solar/align-left-line-duotone.svg")),
+    ArrowUUpLeft => ("arrow_u_up_left", "base/arrow-u-up-left.svg", None, ("solar/undo-left-round-line-duotone.svg")),
+    ArrowUUpRight => ("arrow_u_up_right", "base/arrow-u-up-right.svg", None, ("solar/undo-right-round-line-duotone.svg")),
+    ArrowsClockwise => ("arrows_clockwise", "base/arrows-clockwise.svg", None, ("solar/restart-line-duotone.svg")),
+    Axes => ("axes", "axes.svg", None, ("axes_duotone.svg")),
+    BarChart => ("bar_chart", "bar_chart.svg", ("bar_chart_fill.svg"), None),
+    BookOpen => ("book_open", "base/book-open.svg", None, ("solar/book-bookmark-line-duotone.svg")),
+    BoxWhisker => ("box_whisker", "box_whisker.svg", None, None),
+    CaretDoubleLeft => ("caret_double_left", "base/caret-double-left.svg", None, None),
+    CaretDoubleRight => ("caret_double_right", "base/caret-double-right.svg", None, None),
+    CaretLeft => ("caret_left", "base/caret-left.svg", None, None),
+    CaretRight => ("caret_right", "base/caret-right.svg", None, None),
+    ChartDonut => ("chart_donut", "base/chart-donut.svg", None, None),
+    ChartLineUp => ("chart_line_up", "base/chart-line-up.svg", None, ("solar/chart-2-line-duotone.svg")),
+    Check => ("check", "base/check.svg", None, None),
+    CheckCircle => ("check_circle", "base/check-circle.svg", ("base/check-circle-fill.svg"), ("solar/verified-check-line-duotone.svg")),
+    CirclesThreePlus => ("circles_three_plus", "base/circles-three-plus.svg", None, ("solar/structure-line-duotone.svg")),
+    ClipboardText => ("clipboard_text", "base/clipboard-text.svg", None, ("solar/clipboard-text-line-duotone.svg")),
+    Code => ("code", "base/code.svg", None, None),
+    ColumnsPlusRight => ("columns_plus_right", "base/columns-plus-right.svg", None, ("base/columns-plus-right-duotone.svg")),
+    ContingencyGrid => ("contingency_grid", "contingency_grid.svg", None, ("contingency_grid_duotone.svg")),
+    Copy => ("copy", "base/copy.svg", None, ("solar/copy-line-duotone.svg")),
+    CopySimple => ("copy_simple", "base/copy-simple.svg", None, None),
+    Crop => ("crop", "base/crop.svg", None, ("solar/crop-line-duotone.svg")),
+    Crosshair => ("crosshair", "base/crosshair.svg", ("base/crosshair-fill.svg"), None),
+    CurveBookMark => ("curvebook_mark", "curvebook_mark.svg", None, ("curvebook_mark_duotone.svg")),
+    CurveFit => ("curve_fit", "curve_fit.svg", None, ("curve_fit_duotone.svg")),
+    CurvePlus => ("curve_plus", "analyze.svg", None, ("analyze_duotone.svg")),
+    DecimalZero => ("decimal_zero", "decimal_zero.svg", None, ("decimal_zero_duotone.svg")),
+    DiagnosticPlot => ("diagnostic_plot", "diagnostic_plot.svg", None, None),
+    DotsThree => ("dots_three", "base/dots-three.svg", None, ("solar/menu-dots-line-duotone.svg")),
+    DotsThreeCircle => ("dots_three_circle", "base/dots-three-circle.svg", None, ("solar/menu-dots-circle-line-duotone.svg")),
+    DownloadSimple => ("download_simple", "base/download-simple.svg", None, ("solar/import-line-duotone.svg")),
+    ExcludeCell => ("exclude_cell", "exclude_cell.svg", None, ("exclude_cell_duotone.svg")),
+    Export => ("export", "base/export.svg", None, ("solar/export-line-duotone.svg")),
+    ExportTable => ("export_table", "export_table.svg", None, ("export_table_duotone.svg")),
+    FilePlus => ("file_plus", "base/file-plus.svg", None, ("solar/document-add-line-duotone.svg")),
+    FileText => ("file_text", "base/file-text.svg", None, ("solar/document-text-line-duotone.svg")),
+    FloppyDisk => ("floppy_disk", "base/floppy-disk.svg", None, ("solar/diskette-line-duotone.svg")),
+    FlowArrow => ("flow_arrow", "base/flow-arrow.svg", None, ("solar/routing-2-line-duotone.svg")),
+    Folder => ("folder", "base/folder.svg", ("base/folder-fill.svg"), ("solar/folder-open-line-duotone.svg")),
+    FolderOpen => ("folder_open", "base/folder-open.svg", None, ("solar/folder-open-line-duotone.svg")),
+    Function => ("function", "base/function.svg", ("base/function-fill.svg"), ("solar/calculator-minimalistic-line-duotone.svg")),
+    Funnel => ("funnel", "base/funnel.svg", ("base/funnel-fill.svg"), ("solar/filter-line-duotone.svg")),
+    Gear => ("gear", "base/gear.svg", None, None),
+    GitFork => ("git_fork", "base/git-fork.svg", ("base/git-fork-fill.svg"), ("solar/branching-paths-up-line-duotone.svg")),
+    GithubLogo => ("github_logo", "base/github-logo.svg", None, None),
+    Globe => ("globe", "globe.svg", None, ("globe_duotone.svg")),
+    HeatmapGrid => ("heatmap_grid", "heatmap_grid.svg", None, None),
+    Histogram => ("histogram", "histogram.svg", None, None),
+    House => ("house", "base/house.svg", ("base/house-fill.svg"), ("solar/home-2-line-duotone.svg")),
+    Image => ("image", "base/image.svg", None, ("solar/gallery-line-duotone.svg")),
+    ImportTable => ("import_table", "import_table.svg", None, ("import_table_duotone.svg")),
+    InfoCircle => ("info_circle", "base/info.svg", ("base/info-fill.svg"), None),
+    InfoCircleDoc => ("info_circle_doc", "info_sheet.svg", ("info_sheet_fill.svg"), None),
+    LayoutMosaic => ("layout_mosaic", "layout_mosaic.svg", ("layout_mosaic_fill.svg"), ("layout_mosaic_duotone.svg")),
+    Link => ("link", "base/link.svg", None, ("solar/link-round-line-duotone.svg")),
+    LinkBreak => ("link_break", "base/link-break.svg", None, None),
+    ListBullets => ("list_bullets", "base/list-bullets.svg", None, ("solar/checklist-minimalistic-line-duotone.svg")),
+    ListChecks => ("list_checks", "interpret.svg", None, ("solar/checklist-minimalistic-line-duotone.svg")),
+    ListNumbers => ("list_numbers", "base/list-numbers.svg", None, ("solar/sort-by-alphabet-line-duotone.svg")),
+    MagnifyingGlass => ("magnifying_glass", "base/magnifying-glass.svg", ("base/magnifying-glass-fill.svg"), ("solar/magnifer-line-duotone.svg")),
+    Minus => ("minus", "base/minus.svg", None, ("solar/minus-circle-line-duotone.svg")),
+    MinusCircle => ("minus_circle", "base/minus-circle.svg", None, ("solar/eraser-line-duotone.svg")),
+    Note => ("note", "base/note.svg", None, ("solar/sticker-square-line-duotone.svg")),
+    PairwiseBrackets => ("pairwise_brackets", "pairwise_brackets.svg", None, ("pairwise_brackets_duotone.svg")),
+    Palette => ("palette", "base/palette.svg", None, ("palette_multi_duotone.svg")),
+    PcaBiplot => ("pca_biplot", "pca_biplot.svg", None, ("pca_biplot_duotone.svg")),
+    PencilSimple => ("pencil_simple", "base/pencil-simple.svg", None, ("solar/pen-new-square-line-duotone.svg")),
+    PlateMap => ("plate_map", "plate_map.svg", ("plate_map_fill.svg"), None),
+    Plus => ("plus", "base/plus.svg", None, ("solar/add-circle-line-duotone.svg")),
+    PlusCircle => ("plus_circle", "base/plus-circle.svg", None, ("solar/add-circle-line-duotone.svg")),
+    Printer => ("printer", "base/printer.svg", None, ("solar/printer-line-duotone.svg")),
+    Prohibit => ("prohibit", "base/prohibit.svg", None, ("solar/close-square-line-duotone.svg")),
+    PushPin => ("push_pin", "base/push-pin.svg", ("base/push-pin-fill.svg"), None),
+    Question => ("question", "base/question.svg", None, ("solar/question-circle-line-duotone.svg")),
+    Quotes => ("quotes", "quotes.svg", None, ("quotes_duotone.svg")),
+    Ruler => ("ruler", "base/ruler.svg", ("base/ruler-fill.svg"), ("solar/ruler-line-duotone.svg")),
+    Scales => ("scales", "base/scales.svg", None, ("solar/scale-line-duotone.svg")),
+    ScatterCurve => ("scatter_curve", "scatter_curve.svg", ("scatter_curve_fill.svg"), None),
+    ScatterDots => ("scatter_dots", "scatter_dots.svg", None, None),
+    Scissors => ("scissors", "base/scissors.svg", None, ("solar/scissors-line-duotone.svg")),
+    SealCheck => ("seal_check", "base/seal-check.svg", None, ("solar/verified-check-line-duotone.svg")),
+    Shapes => ("shapes", "base/shapes.svg", None, ("solar/pen-new-square-line-duotone.svg")),
+    Shuffle => ("shuffle", "base/shuffle.svg", None, ("solar/shuffle-line-duotone.svg")),
+    SidebarRight => ("sidebar_right", "sidebar_right.svg", ("sidebar_right_fill.svg"), ("sidebar_right_duotone.svg")),
+    SidebarSimple => ("sidebar_simple", "base/sidebar-simple.svg", ("base/sidebar-simple-fill.svg"), ("solar/sidebar-minimalistic-line-duotone.svg")),
+    Sigma => ("sigma", "sigma.svg", ("sigma_fill.svg"), ("sigma_duotone.svg")),
+    Sliders => ("sliders", "parameters.svg", None, ("solar/tuning-2-line-duotone.svg")),
+    SlidersHorizontal => ("sliders_horizontal", "base/sliders-horizontal.svg", None, ("solar/paint-roller-line-duotone.svg")),
+    Snowflake => ("snowflake", "base/snowflake.svg", ("base/snowflake-fill.svg"), ("solar/snowflake-line-duotone.svg")),
+    SortAscending => ("sort_ascending", "base/sort-ascending.svg", None, ("solar/sort-by-alphabet-line-duotone.svg")),
+    SortAz => ("sort_az", "sort_az.svg", None, ("solar/sort-by-alphabet-line-duotone.svg")),
+    SquareSplitHorizontal => ("square_split_horizontal", "base/square-split-horizontal.svg", ("base/square-split-horizontal-fill.svg"), ("base/square-split-horizontal-duotone.svg")),
+    SquaresFour => ("squares_four", "base/squares-four.svg", ("base/squares-four-fill.svg"), ("solar/layers-line-duotone.svg")),
+    Stack => ("stack", "base/stack.svg", None, ("solar/layers-line-duotone.svg")),
+    StackPlus => ("stack_plus", "base/stack-plus.svg", None, ("solar/widget-add-line-duotone.svg")),
+    Sticker => ("sticker", "base/sticker.svg", None, ("solar/sticker-square-line-duotone.svg")),
+    SurvivalSteps => ("survival_steps", "survival_steps.svg", None, None),
+    Swap => ("swap", "base/swap.svg", None, ("solar/square-transfer-horizontal-line-duotone.svg")),
+    Table => ("table", "table.svg", ("table_fill.svg"), ("table_duotone.svg")),
+    Tag => ("tag", "base/tag.svg", None, ("solar/tag-line-duotone.svg")),
+    TextAa => ("text_aa", "base/text-aa.svg", None, ("solar/text-line-duotone.svg")),
+    TextAlignLeft => ("text_align_left", "base/text-align-left.svg", None, ("solar/align-left-line-duotone.svg")),
+    TextB => ("text_b", "base/text-b.svg", None, ("solar/text-bold-line-duotone.svg")),
+    TextH => ("text_h", "base/text-h.svg", None, None),
+    TextItalic => ("text_italic", "base/text-italic.svg", None, ("solar/text-italic-line-duotone.svg")),
+    TextUnderline => ("text_underline", "base/text-underline.svg", None, ("solar/text-underline-line-duotone.svg")),
+    Textbox => ("textbox", "base/textbox.svg", None, ("solar/text-field-line-duotone.svg")),
+    Trash => ("trash", "base/trash.svg", None, ("solar/trash-bin-trash-line-duotone.svg")),
+    TreeStructure => ("tree_structure", "base/tree-structure.svg", ("base/tree-structure-fill.svg"), ("solar/structure-line-duotone.svg")),
+    ViolinPlot => ("violin_plot", "violin_plot.svg", None, None),
+    WarningTriangle => ("warning_triangle", "base/warning.svg", ("base/warning-fill.svg"), None),
+    X => ("x", "base/x.svg", None, None),
+    XCircle => ("x_circle", "base/x-circle.svg", ("base/x-circle-fill.svg"), ("base/x-circle-duotone.svg")),
 }
 
 /// Canonical sheet-section icon (`docs/design-language.md` V8.2).
@@ -338,22 +404,33 @@ impl IconId {
         self.spec().fill_svg.is_some()
     }
 
-    /// Effective cached weight for `requested` (`Regular` fallback when no fill asset exists).
+    /// Whether this icon provides a distinct duotone weight asset (`§8`).
+    #[must_use]
+    pub const fn has_duotone(self) -> bool {
+        self.spec().duotone_svg.is_some()
+    }
+
+    /// Effective cached weight for `requested` (`Regular` fallback when no fill/duotone asset exists).
     #[must_use]
     pub const fn effective_weight(self, requested: IconWeight) -> IconWeight {
         match requested {
             IconWeight::Regular => IconWeight::Regular,
             IconWeight::Fill if self.has_fill() => IconWeight::Fill,
-            IconWeight::Fill => IconWeight::Regular,
+            IconWeight::Duotone if self.has_duotone() => IconWeight::Duotone,
+            IconWeight::Fill | IconWeight::Duotone => IconWeight::Regular,
         }
     }
 
-    /// Embedded SVG source for `requested` weight (falling back to regular if fill is absent).
+    /// Embedded SVG source for `requested` weight (falling back to regular if absent).
     #[must_use]
     pub const fn svg_source(self, requested: IconWeight) -> &'static str {
         let spec = self.spec();
         match requested {
             IconWeight::Fill => match spec.fill_svg {
+                Some(svg) => svg,
+                None => spec.regular_svg,
+            },
+            IconWeight::Duotone => match spec.duotone_svg {
                 Some(svg) => svg,
                 None => spec.regular_svg,
             },
@@ -426,27 +503,98 @@ pub enum PaintSlot {
     Secondary,
     /// Muted structural scaffolding such as axes and reference guides (`var(--cb-muted, ...)`).
     Muted,
+    /// Multi-pane Flexoki brand mark slots (`var(--cb-brand-1)` .. `var(--cb-brand-5)`).
+    Brand(u8),
 }
 
-/// Three-slot theme palette used to rasterize two-tone scientific icons and graph thumbnails (`V8.2`).
+/// Multi-slot theme palette used to rasterize duotone toolbar icons, brand mark, and graph thumbnails (`V8.2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IconPalette {
     pub primary: [u8; 4],
     pub secondary: [u8; 4],
     pub muted: [u8; 4],
+    pub brand: Option<[[u8; 4]; 5]>,
+    /// Percentage multiplier applied to translucent duotone fill layers (`100` = `1.0×`).
+    pub duotone_boost_pct: u16,
 }
 
 impl IconPalette {
     /// Build an [`IconPalette`] from three `egui::Color32` theme tokens.
     #[must_use]
     pub const fn from_colors(primary: Color32, secondary: Color32, muted: Color32) -> Self {
-        Self { primary: primary.to_array(), secondary: secondary.to_array(), muted: muted.to_array() }
+        Self { primary: primary.to_array(), secondary: secondary.to_array(), muted: muted.to_array(), brand: None, duotone_boost_pct: 100 }
     }
 
     /// Canonical two-colour data palette for schematic graph-type thumbnails (`V8.2`).
     #[must_use]
     pub const fn graph_thumbnail(tokens: &super::Tokens) -> Self {
         Self::from_colors(tokens.graph_thumb_primary, tokens.graph_thumb_secondary, tokens.graph_thumb_muted)
+    }
+
+    /// Canonical Solar Line Duotone + Flexoki palette for toolbar action icons (`docs/design-language.md` §2, §8).
+    ///
+    /// Renders semantic icons in their Flexoki ink (`600` Light / `400` Dark / `300` HighContrast)
+    /// so Solar's `1.5 px` rounded strokes and `0.5`-opacity secondary accents match CurveBook's
+    /// scientific icons seamlessly; Neutral chrome icons use calm charcoal (`tokens.icon`) so they
+    /// stay quieter than semantic verbs, and disabled / primary-CTA states collapse to `text_disabled` / `on_accent`.
+    #[must_use]
+    pub fn toolbar_duotone(tokens: &super::Tokens, ink: ToolbarIconInk, outline: Color32, enabled: bool, primary_cta: bool) -> Self {
+        let semantic = if !enabled {
+            tokens.text_disabled
+        } else if primary_cta {
+            tokens.on_accent
+        } else {
+            match ink {
+                ToolbarIconInk::Neutral => tokens.icon,
+                ToolbarIconInk::Data => tokens.icon_ink_data,
+                ToolbarIconInk::Create => tokens.icon_ink_create,
+                ToolbarIconInk::Analysis => tokens.icon_ink_analysis,
+                ToolbarIconInk::Graph => tokens.icon_ink_graph,
+                ToolbarIconInk::Destructive => tokens.icon_ink_destructive,
+            }
+        };
+        let mut pal = Self::from_colors(semantic, semantic, outline.gamma_multiply(0.65));
+        pal.brand = Self::brand_duotone(tokens, outline, enabled && !primary_cta).brand;
+        pal.duotone_boost_pct = 100;
+        pal
+    }
+
+    /// Canonical 5-pane Flexoki duotone palette for CurveBook's Phosphor-style toolbar Home mark.
+    ///
+    /// Pairs a neutral Phosphor outline (`outline`) with Flexoki Blue, Cyan, Yellow, Orange, and
+    /// Red across the five panes (`--cb-brand-1` .. `--cb-brand-5`), echoing the cool-to-warm
+    /// seven-pane emblem in the toolbar's Flexoki palette.
+    #[must_use]
+    pub const fn brand_duotone(tokens: &super::Tokens, outline: Color32, enabled: bool) -> Self {
+        if !enabled {
+            let d = tokens.text_disabled.to_array();
+            Self { primary: d, secondary: d, muted: d, brand: Some([d, d, d, d, d]), duotone_boost_pct: 100 }
+        } else {
+            // Flexoki 400 luminous fills keep all four panes crisp and distinct inside the neutral outline in both Light and Dark.
+            let brand_colors = match tokens.mode {
+                crate::theme::UiThemeMode::HighContrast => [
+                    [0x66, 0xA0, 0xC8, 0xFF], // Flexoki blue-300
+                    [0x5A, 0xBD, 0xAC, 0xFF], // Flexoki cyan-300
+                    [0xEC, 0xCB, 0x60, 0xFF], // Flexoki yellow-300
+                    [0xEC, 0x8B, 0x49, 0xFF], // Flexoki orange-300
+                    [0xE8, 0x70, 0x5F, 0xFF], // Flexoki red-300
+                ],
+                crate::theme::UiThemeMode::Light | crate::theme::UiThemeMode::Dark => [
+                    [0x43, 0x85, 0xBE, 0xFF], // Flexoki blue-400
+                    [0x3A, 0xA9, 0x9F, 0xFF], // Flexoki cyan-400
+                    [0xD0, 0xA2, 0x15, 0xFF], // Flexoki yellow-400
+                    [0xDA, 0x70, 0x2C, 0xFF], // Flexoki orange-400
+                    [0xD1, 0x4D, 0x41, 0xFF], // Flexoki red-400
+                ],
+            };
+            Self {
+                primary: outline.to_array(),
+                secondary: tokens.icon_ink_data.to_array(),
+                muted: tokens.icon_ink_graph.to_array(),
+                brand: Some(brand_colors),
+                duotone_boost_pct: 100,
+            }
+        }
     }
 
     /// Canonical palette for 14–20 pt Navigator and Family-tree graph icons (`V8.2`).
@@ -473,6 +621,7 @@ impl IconPalette {
             PaintSlot::Primary => self.primary,
             PaintSlot::Secondary => self.secondary,
             PaintSlot::Muted => self.muted,
+            PaintSlot::Brand(idx) => self.brand.and_then(|arr| arr.get(usize::from(idx)).copied()).unwrap_or(self.secondary),
         };
         let eff_a = (f32::from(a) / 255.0 * alpha_scale).clamp_or_lo(0.0, 1.0);
         AlphaColor::<Srgb>::new([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, eff_a])
@@ -624,6 +773,11 @@ fn parse_paint(attr: &str, raw: &str) -> Result<PaintKind, SvgIconError> {
             "--cb-primary" => Ok(PaintKind::Slot(PaintSlot::Primary)),
             "--cb-secondary" => Ok(PaintKind::Slot(PaintSlot::Secondary)),
             "--cb-muted" => Ok(PaintKind::Slot(PaintSlot::Muted)),
+            "--cb-brand-1" => Ok(PaintKind::Slot(PaintSlot::Brand(0))),
+            "--cb-brand-2" => Ok(PaintKind::Slot(PaintSlot::Brand(1))),
+            "--cb-brand-3" => Ok(PaintKind::Slot(PaintSlot::Brand(2))),
+            "--cb-brand-4" => Ok(PaintKind::Slot(PaintSlot::Brand(3))),
+            "--cb-brand-5" => Ok(PaintKind::Slot(PaintSlot::Brand(4))),
             _ => Err(SvgIconError::InvalidPaint { attr: attr.to_owned(), value: raw.to_owned() }),
         };
     }
@@ -1134,7 +1288,7 @@ pub fn parse_svg_icon(svg: &str) -> Result<ParsedSvgIcon, SvgIconError> {
 /// Returns [`SvgIconError`] when pixel dimensions are zero/oversized or stroke geometry exceeds
 /// safe bounds.
 pub fn rasterize_svg_icon(parsed: &ParsedSvgIcon, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
-    rasterize_svg_icon_inner(parsed, None, phys_w, phys_h)
+    rasterize_svg_icon_inner(parsed, None, false, phys_w, phys_h)
 }
 
 /// Rasterize a [`ParsedSvgIcon`] into a premultiplied RGBA [`ColorImage`] resolving semantic
@@ -1144,10 +1298,16 @@ pub fn rasterize_svg_icon(parsed: &ParsedSvgIcon, phys_w: u16, phys_h: u16) -> R
 /// Returns [`SvgIconError`] when pixel dimensions are zero/oversized or stroke geometry exceeds
 /// safe bounds.
 pub fn rasterize_svg_icon_colored(parsed: &ParsedSvgIcon, palette: IconPalette, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
-    rasterize_svg_icon_inner(parsed, Some(palette), phys_w, phys_h)
+    rasterize_svg_icon_inner(parsed, Some(palette), false, phys_w, phys_h)
 }
 
-fn rasterize_svg_icon_inner(parsed: &ParsedSvgIcon, palette: Option<IconPalette>, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
+fn rasterize_svg_icon_inner(
+    parsed: &ParsedSvgIcon,
+    palette: Option<IconPalette>,
+    duotone_split: bool,
+    phys_w: u16,
+    phys_h: u16,
+) -> Result<ColorImage, SvgIconError> {
     if phys_w == 0 || phys_h == 0 || phys_w > MAX_ICON_PX || phys_h > MAX_ICON_PX {
         return Err(SvgIconError::InvalidPixelSize { width: phys_w, height: phys_h });
     }
@@ -1180,7 +1340,12 @@ fn rasterize_svg_icon_inner(parsed: &ParsedSvgIcon, palette: Option<IconPalette>
 
     let resolve_paint = |slot: PaintSlot, alpha: f32| -> AlphaColor<Srgb> {
         if let Some(pal) = palette {
-            pal.color_for(slot, alpha)
+            if duotone_split && alpha < 0.99 && matches!(slot, PaintSlot::Primary | PaintSlot::Secondary) {
+                let boosted = (alpha * (f32::from(pal.duotone_boost_pct) / 100.0)).clamp_or_lo(0.0, 0.90);
+                pal.color_for(PaintSlot::Secondary, boosted)
+            } else {
+                pal.color_for(slot, alpha)
+            }
         } else {
             let eff_a = if slot == PaintSlot::Muted { alpha * 0.50 } else { alpha };
             AlphaColor::<Srgb>::new([1.0, 1.0, 1.0, eff_a.clamp_or_lo(0.0, 1.0)])
@@ -1230,7 +1395,7 @@ pub fn rasterize_icon(id: IconId, weight: IconWeight, phys_w: u16, phys_h: u16) 
 /// Returns [`SvgIconError`] if parsing or rasterization fails.
 pub fn rasterize_icon_colored(id: IconId, weight: IconWeight, palette: IconPalette, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
     let parsed = parse_svg_icon(id.svg_source(weight))?;
-    rasterize_svg_icon_colored(&parsed, palette, phys_w, phys_h)
+    rasterize_svg_icon_inner(&parsed, Some(palette), weight == IconWeight::Duotone, phys_w, phys_h)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1300,6 +1465,7 @@ pub fn icon_texture(ctx: &Context, id: IconId, weight: IconWeight, phys_w: u16, 
     let weight_tag = match eff_weight {
         IconWeight::Regular => "regular",
         IconWeight::Fill => "fill",
+        IconWeight::Duotone => "duotone",
     };
     let tex = ctx.load_texture(format!("curvebook-icon-{}-{weight_tag}-{phys_w}x{phys_h}", id.name()), img, options);
     ctx.data_mut(|d| {
@@ -1338,6 +1504,7 @@ pub fn icon_texture_colored(
     let weight_tag = match eff_weight {
         IconWeight::Regular => "regular",
         IconWeight::Fill => "fill",
+        IconWeight::Duotone => "duotone",
     };
     let tex = ctx.load_texture(format!("curvebook-icon-pal-{}-{weight_tag}-{phys_w}x{phys_h}", id.name()), img, options);
     ctx.data_mut(|d| {
@@ -1416,6 +1583,11 @@ pub fn try_paint_icon_with_palette(painter: &Painter, rect: Rect, id: IconId, we
 /// Paint `id` at `weight` inside `rect` with multi-slot `palette`, failing silently on invalid rect.
 pub fn paint_icon_with_palette(painter: &Painter, rect: Rect, id: IconId, weight: IconWeight, palette: IconPalette) {
     let _ = try_paint_icon_with_palette(painter, rect, id, weight, palette);
+}
+
+/// Paint `id` at `weight` centered on `center` with square logical extent `size_pt` and multi-slot `palette`.
+pub fn paint_icon_with_palette_at(painter: &Painter, center: egui::Pos2, size_pt: f32, id: IconId, weight: IconWeight, palette: IconPalette) {
+    paint_icon_with_palette(painter, Rect::from_center_size(center, Vec2::splat(size_pt)), id, weight, palette);
 }
 
 /// Parse and rasterize one schematic graph-type thumbnail SVG with `palette` at exact physical pixels.
@@ -1530,6 +1702,13 @@ mod tests {
                 assert!(assets_md.contains(&format!("`{fill_path}`")), "{fill_path} missing from ASSETS.md");
                 assert!(spec.fill_svg.is_some(), "{} has fill_asset_path without fill_svg", spec.name);
                 weights.push(IconWeight::Fill);
+            }
+            if let Some(duo_path) = spec.duotone_asset_path {
+                assert!(duo_path.starts_with("assets/ui/icons/"));
+                assert!(repo_root.join(duo_path).is_file(), "missing duotone asset {duo_path}");
+                assert!(assets_md.contains(&format!("`{duo_path}`")), "{duo_path} missing from ASSETS.md");
+                assert!(spec.duotone_svg.is_some(), "{} has duotone_asset_path without duotone_svg", spec.name);
+                weights.push(IconWeight::Duotone);
             }
 
             for weight in weights {
@@ -1755,6 +1934,24 @@ mod tests {
         assert_eq!(graph_sheet_icon(&make_gs(GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve))), IconId::DiagnosticPlot);
         assert_eq!(graph_sheet_icon(&make_gs(GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot))), IconId::BoxWhisker);
         assert_eq!(graph_sheet_icon(&make_gs(GraphKind::Diagnostic(DiagnosticPlotKind::Volcano))), IconId::ScatterDots);
+    }
+
+    #[test]
+    fn phosphor_duotone_splits_neutral_outline_and_flexoki_accent_fill() {
+        use crate::theme::UiThemeMode;
+
+        for mode in UiThemeMode::ALL {
+            let tokens = Tokens::for_mode(mode);
+            let pal = IconPalette::toolbar_duotone(&tokens, ToolbarIconInk::Destructive, tokens.icon, true, false);
+            let img = rasterize_icon_colored(IconId::Trash, IconWeight::Duotone, pal, 40, 40).expect("rasterize duotone trash");
+            // Destructive red duotone fill should produce red-dominant semi-transparent pixels alongside neutral outline pixels.
+            assert!(img.pixels.iter().any(|p| p.a() > 10 && p.a() < 245 && p.r() > p.b() + 6), "expected red-tinted duotone fill pixel in {mode:?}");
+            assert!(img.pixels.iter().any(|p| p.a() > 200), "expected opaque neutral outline pixel in {mode:?}");
+
+            // Primary CTA collapses secondary ink to `on_accent` white for contrast.
+            let cta_pal = IconPalette::toolbar_duotone(&tokens, ToolbarIconInk::Analysis, tokens.on_accent, true, true);
+            assert_eq!(cta_pal.secondary, tokens.on_accent.to_array());
+        }
     }
 
     proptest! {

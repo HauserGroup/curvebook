@@ -1383,3 +1383,54 @@ fn open_example_kaplan_meier_from_welcome_shows_number_at_risk_and_live_recomput
     assert!((p_edited - p_initial).abs() > 1e-4, "live edit should update log-rank P (initial={p_initial}, edited={p_edited})");
     Ok(())
 }
+
+#[test]
+fn n1_navigator_reveals_and_scrolls_to_externally_activated_and_nested_sheets() -> TestRes {
+    let mut app = UiApp::new();
+    for idx in 0..26usize {
+        app.execute_command(
+            "sheet.createData",
+            json!({
+                "sheet_id": format!("ds-{idx:02}"),
+                "title": format!("Experiment Sheet {idx:02}"),
+                "kind": "column",
+                "cols": 2,
+                "rows": 3,
+                "auto_graph": false,
+                "auto_info": false,
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    app.execute_command(
+        "table.setCells",
+        json!({ "sheet_id": "ds-25", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 2.0 }] }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-25", "sheet_id": "res-25-child", "kind": "descriptive_stats" }))
+        .map_err(|e| e.to_string())?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-00" })).map_err(|e| e.to_string())?;
+    app.nav.welcome.open = false;
+    app.nav.nesting_mode = NavigatorNestingMode::NestedResultsUnderData;
+    app.egui_views.leading_dock.nested_collapsed_parents.insert(SheetId::new("ds-25"));
+    app.sync_views();
+
+    let mut driver = ShellFixture::driver_at(app, 1280.0, 420.0);
+    // Initially ds-25 is collapsed, so child `res-25-child` is hidden from Navigator rows.
+    assert!(driver.frame_meta().find_by_widget_id("nav.sheet.res-25-child").is_none());
+
+    // Externally switch active sheet to `res-25-child` -> sync_navigator_selection auto-expands parent & queues scroll reveal.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "res-25-child" })).map_err(|e| e.to_string())?;
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+
+    assert!(
+        !driver.state().views.leading_dock.nested_collapsed_parents.contains(&SheetId::new("ds-25")),
+        "activating nested child sheet must auto-expand its collapsed parent"
+    );
+    assert!(
+        driver.frame_meta().find_by_widget_id("nav.sheet.res-25-child").is_some(),
+        "externally activated nested child sheet must become visible in Navigator"
+    );
+    Ok(())
+}

@@ -654,12 +654,7 @@ pub fn render_stat_params_modal(
         }
         state.custom_title_draft = effective_spec.custom_title.as_deref().unwrap_or("").to_owned();
     } else {
-        state.method_saved_as_default = state.saved_defaults.iter().any(|saved| {
-            super::saved_default_kind_key(&saved.kind) == spec_key
-                && saved.kind == spec.kind
-                && saved.confidence_level == spec.confidence_level
-                && saved.p_value_format == spec.p_value_format
-        });
+        state.method_saved_as_default = state.saved_defaults.iter().any(|saved| super::saved_default_matches_spec(doc, spec, saved));
         if !tabs.iter().any(|t| t.slug == state.active_tab) || !evaluate_edit_params_tab(ep, &state.active_tab).enabled {
             state.active_tab = first_enabled_tab.to_owned();
         }

@@ -265,6 +265,15 @@ pub fn outline_visual_rich_text_rotated_with_fonts_and_ttf(
                 (cmds, adv_em)
             };
             let advance = glyph_size * adv_em;
+            if span.underline && advance > 0.0 {
+                let uy0 = glyph_origin_y + glyph_size * 0.12;
+                let uy1 = glyph_origin_y + glyph_size * 0.18;
+                commands.push(GlyphOutlineCmd::MoveTo { x_pt: pen_x, y_pt: uy0 });
+                commands.push(GlyphOutlineCmd::LineTo { x_pt: pen_x + advance, y_pt: uy0 });
+                commands.push(GlyphOutlineCmd::LineTo { x_pt: pen_x + advance, y_pt: uy1 });
+                commands.push(GlyphOutlineCmd::LineTo { x_pt: pen_x, y_pt: uy1 });
+                commands.push(GlyphOutlineCmd::Close);
+            }
 
             if rotate_active && !commands.is_empty() {
                 rotate_commands(&mut commands, origin_x_pt, origin_y_pt, cos_a, sin_a);

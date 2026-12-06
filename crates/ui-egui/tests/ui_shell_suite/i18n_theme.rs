@@ -63,10 +63,13 @@ fn all_locales_are_complete_and_genuinely_translated() {
     let required_keys = [
         "menu.file",
         "menu.edit",
+        "menu.view",
         "menu.insert",
         "menu.analyze",
-        "menu.graph",
-        "menu.view",
+        "menu.change",
+        "menu.arrange",
+        "menu.family",
+        "menu.window",
         "menu.help",
         "nav.data_tables",
         "nav.info",
@@ -537,8 +540,17 @@ fn is_allowed_studio_invariant_label(widget_id: &str, label: &str) -> bool {
             | "Paul Tol Bright"
             | "Paul Tol Muted"
             | "Paul Tol Vibrant"
+            | "Set2"
+            | "Dark2"
+            | "ColorBrewer Set2"
+            | "ColorBrewer Dark2"
             | "Viridis"
             | "Plasma"
+            | "Batlow"
+            | "Lipari"
+            | "Bam"
+            | "Berlin"
+            | "PuOr"
             | "Tufte"
             // Authentic German/English scientific cognates identical in both languages.
             | "Auto"

@@ -1225,3 +1225,64 @@ fn shared_bounded_control_line_reader_handles_eof_oversized_timeout_and_shutdown
     );
     Ok(())
 }
+
+#[test]
+fn workspace_presets_family_navigation_axes_and_ui_diagnostics_routing() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+
+    use crate::egui_shell::trailing_studio::{GraphStudioTab, ResultsStudioTab};
+    use crate::{UiApp, WorkspacePreset};
+
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", json!({ "sheet_id": "ds-f", "kind": "column", "cols": 2, "rows": 4, "auto_family": false }))?;
+    for col in 0..2 {
+        for row in 0..4 {
+            app.execute_command("table.setCell", json!({ "sheet_id": "ds-f", "row": row, "col": col, "value": 10.0 + (row + col * 3) as f64 }))?;
+        }
+    }
+    app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-f", "sheet_id": "rs-f", "kind": "unpaired_t_test" }))?;
+    app.execute_command("graph.create", json!({ "sheet_id": "gs-f", "data_sheet_id": "ds-f" }))?;
+    app.sync_views();
+
+    // 1. All 5 Workspace Presets apply distinct layouts and report active preset accurately.
+    for (name, expected_preset) in [
+        ("data_prep", WorkspacePreset::DataPrep),
+        ("modeling", WorkspacePreset::Modeling),
+        ("publication", WorkspacePreset::Publication),
+        ("compact", WorkspacePreset::Compact),
+        ("default", WorkspacePreset::Default),
+    ] {
+        super::dispatch_ui_command_as_ui(&mut app, "ui.workspace.preset", &json!({ "preset": name }))?;
+        assert_eq!(app.active_workspace_preset(), Some(expected_preset));
+    }
+
+    // 2. Family navigation commands move between source and downstream sheets and select the family in Navigator.
+    app.execute_command("sheet.select", json!({ "sheet_id": "rs-f" }))?;
+    super::dispatch_ui_command_as_ui(&mut app, "ui.family.goToSource", &json!({}))?;
+    assert_eq!(app.document().active_sheet_id.as_ref().map(|s| s.as_str()), Some("ds-f"));
+
+    super::dispatch_ui_command_as_ui(&mut app, "ui.family.goToDownstream", &json!({}))?;
+    assert_ne!(app.document().active_sheet_id.as_ref().map(|s| s.as_str()), Some("ds-f"));
+
+    super::dispatch_ui_command_as_ui(&mut app, "ui.family.selectInNavigator", &json!({}))?;
+    assert_eq!(app.egui_views.leading_dock.selected_sheet_ids.len(), 3);
+
+    // 3. `ui.inspector.openAxes` opens the Trailing Studio directly on Graph Axes.
+    app.execute_command("sheet.select", json!({ "sheet_id": "gs-f" }))?;
+    app.nav.inspector_open = false;
+    super::dispatch_ui_command_as_ui(&mut app, "ui.inspector.openAxes", &json!({}))?;
+    assert!(app.nav.inspector_open && !app.egui_views.trailing_collapsed_rail);
+    assert_eq!(app.egui_views.trailing_studio.graph_tab, GraphStudioTab::Axes);
+
+    // 4. `ui.result.inspectDiagnostics`: headless preserves closed inspector; UI opens Trailing Studio on Interpret & Diagnostics.
+    app.execute_command("sheet.select", json!({ "sheet_id": "rs-f" }))?;
+    app.nav.inspector_open = false;
+    app.egui_views.trailing_collapsed_rail = true;
+    super::dispatch_ui_command(&mut app, "ui.result.inspectDiagnostics", &json!({}))?;
+    assert!(!app.nav.inspector_open);
+
+    super::dispatch_ui_command_as_ui(&mut app, "ui.result.inspectDiagnostics", &json!({}))?;
+    assert!(app.nav.inspector_open && !app.egui_views.trailing_collapsed_rail);
+    assert_eq!(app.egui_views.trailing_studio.results_tab, ResultsStudioTab::Assumptions);
+    Ok(())
+}

@@ -36,12 +36,12 @@ pub(super) use controls::{
 };
 pub use controls::{
     StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, icon_button, icon_button_info, layout_button, orientation_button, paint_icon_button_named,
-    paint_icon_button_state, status_badge,
+    paint_icon_button_state, paint_rail_toggle_button, status_badge,
 };
 #[allow(unused_imports)]
 pub(crate) use gallery::{
-    GalleryItemSpec, GalleryMoreSpec, GalleryOutput, GalleryWellSpec, PopoverGallerySpec, measure_gallery_more_width, measure_inline_gallery_width,
-    popover_gallery, render_gallery_well,
+    GalleryItemSpec, GalleryMoreSpec, GalleryOutput, GalleryWellSpec, PopoverGallerySpec, measure_gallery_more_width, popover_gallery,
+    render_gallery_well,
 };
 pub use tooltips::{TooltipMode, TooltipSpec};
 #[allow(unused_imports)]
@@ -596,9 +596,9 @@ pub enum ButtonRole {
     Ghost,
     /// `button_bg` fill at rest; `1 pt` border in `HighContrast` (`control_stroke`).
     Secondary,
-    /// On/off toggle: transparent at rest in `Light`/`Dark` (`surface_card` in `HighContrast`), `active_bg` + `1 pt` accent outline (`control_stroke`) when selected.
+    /// On/off toggle: transparent at rest in `Light`/`Dark` (`button_bg` + `1 pt` border in `HighContrast`), borderless `active_bg` fill in `Light`/`Dark` (`1 pt` accent outline in `HighContrast`).
     Toggle,
-    /// Swatch or card picker: `hover_bg` on hover, `active_bg` + `1 pt` accent outline (`control_stroke`) when selected.
+    /// Swatch or card picker: `hover_bg` on hover, `active_bg` + `1 pt` accent outline when selected.
     Picker,
 }
 
@@ -620,10 +620,11 @@ pub enum ButtonTextAlign {
 
 /// Resting, hover, and selection outline for a text, chip, or row control (`docs/design-language.md` V6.3, §7).
 ///
-/// `Light` and `Dark` draw no resting or hover outline: a text label identifies the control, and
-/// only editable inputs carry `input_border` (V6.3). A selected chip or toggle keeps a `1 pt`
-/// accent outline as its non-colour-fill cue (V2.9); the `2 pt` stroke stays reserved for keyboard
-/// focus (V6.4). `HighContrast` keeps every structural boundary (V2.10).
+/// `Light` and `Dark` draw no outline on standard buttons or toggles: selected toggles signal state
+/// via `active_bg` fill, `selected_accent_text()`, and filled/semibold weight (the `1 pt` accent
+/// border is reserved for visual `ButtonRole::Picker` swatches/cards and `HighContrast`, and the
+/// `2 pt` stroke stays reserved for keyboard focus, V6.4). `HighContrast` keeps every structural
+/// boundary (V2.10).
 #[must_use]
 pub fn control_stroke(tokens: &Tokens, enabled: bool, selected: bool, hovered: bool) -> Stroke {
     let thin = tokens.metrics.stroke_thin_pt;
@@ -638,8 +639,6 @@ pub fn control_stroke(tokens: &Tokens, enabled: bool, selected: bool, hovered: b
             tokens.button_border
         };
         Stroke::new(thin, c)
-    } else if enabled && selected {
-        Stroke::new(thin, tokens.accent)
     } else {
         Stroke::NONE
     }
@@ -724,7 +723,14 @@ pub(crate) fn role_colors(
                 }
             }
             ButtonRole::Secondary => control_stroke(tokens, true, false, hovered || pressed),
-            ButtonRole::Toggle | ButtonRole::Picker => control_stroke(tokens, true, selected, hovered || pressed),
+            ButtonRole::Toggle => control_stroke(tokens, true, selected, hovered || pressed),
+            ButtonRole::Picker => {
+                if selected {
+                    Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent)
+                } else {
+                    control_stroke(tokens, true, false, hovered || pressed)
+                }
+            }
         }
     };
     (bg, stroke)
@@ -751,7 +757,18 @@ pub fn paint_interactive_chrome_with_focus(ui: &Ui, rect: Rect, tokens: &Tokens,
     let at_rest = !spec.selected && !spec.hovered && !spec.pressed;
     let stroke = if spec.enabled && has_focus {
         Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-    } else if spec.base_border.is_none() && at_rest {
+    } else if let Some(border) = spec.base_border {
+        let c = if !spec.enabled {
+            tokens.divider
+        } else if spec.selected {
+            tokens.accent
+        } else if spec.hovered || spec.pressed {
+            tokens.hover_border
+        } else {
+            border
+        };
+        Stroke::new(tokens.metrics.stroke_thin_pt, c)
+    } else if at_rest {
         Stroke::NONE
     } else {
         control_stroke(tokens, spec.enabled, spec.selected, spec.hovered || spec.pressed)
@@ -2152,6 +2169,7 @@ fn render_analysis_footer_button(
     meta: &mut FrameInspectMeta,
     widget_id: &str,
     label: &str,
+    tooltip: Option<&str>,
     primary: bool,
     selected: bool,
     enablement: &ControlEnablement,
@@ -2173,6 +2191,7 @@ fn render_analysis_footer_button(
         ButtonSpec {
             widget_id,
             label,
+            tooltip,
             width: ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
             height: 25.0,
             font_size: tokens.metrics.font_ui_body_pt,
@@ -2205,16 +2224,44 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
     let enabled = ControlEnablement::enabled();
     let cancel_lbl = tr(spec.locale, "btn.cancel");
     let save_lbl = tr(spec.locale, if spec.saved_as_default { "dialog.analysis.saved_default" } else { "dialog.analysis.save_default" });
+    let save_tip = "Saves analysis method, test options, confidence level, and P-value formatting as the default for new future analyses (does not store dataset selections or custom titles).";
     let method_ref_lbl = tr(spec.locale, "dialog.analysis.method_ref");
     let apply_lbl = tr(spec.locale, "btn.apply");
     let primary_lbl = tr(spec.locale, if spec.is_create_mode { "dialog.analysis.run_analysis" } else { "btn.ok" });
 
     let mut action = AnalysisParamFooterAction::None;
 
-    if ui.available_width() < 640.0 {
+    let gap = ui.spacing().item_spacing.x;
+    let measure_btn = |lbl: &str, primary: bool| -> f32 {
+        let min_w: f32 = if primary { 92.0 } else { 66.0 };
+        let g = ui.ctx().fonts_mut(|f| f.layout_no_wrap(lbl.to_owned(), FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_primary));
+        (g.size().x + 18.0).max(min_w)
+    };
+    let mut needed_w = measure_btn(cancel_lbl, false) + gap + measure_btn(primary_lbl, true);
+    if !spec.is_create_mode {
+        needed_w += measure_btn(apply_lbl, false) + gap;
+    }
+    if spec.show_save_default {
+        needed_w += measure_btn(save_lbl, false) + gap;
+    }
+    if spec.show_method_reference {
+        needed_w += measure_btn(method_ref_lbl, false) + gap;
+    }
+    let avail_w = ui.available_width();
+    if avail_w < 640.0 || needed_w + 16.0 > avail_w {
         ui.horizontal_wrapped(|ui| {
             if spec.show_save_default
-                && render_analysis_footer_button(ui, tokens, meta, "dialog.button.save_default", save_lbl, false, spec.saved_as_default, &enabled)
+                && render_analysis_footer_button(
+                    ui,
+                    tokens,
+                    meta,
+                    "dialog.button.save_default",
+                    save_lbl,
+                    Some(save_tip),
+                    false,
+                    spec.saved_as_default,
+                    &enabled,
+                )
             {
                 action = AnalysisParamFooterAction::SaveDefault;
             }
@@ -2225,6 +2272,7 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
                     meta,
                     "dialog.button.method_ref",
                     method_ref_lbl,
+                    None,
                     false,
                     spec.method_reference_open,
                     &enabled,
@@ -2232,21 +2280,32 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
             {
                 action = AnalysisParamFooterAction::ToggleMethodReference;
             }
-            if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, false, false, &enabled) {
+            if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, None, false, false, &enabled) {
                 action = AnalysisParamFooterAction::Cancel;
             }
-            if !spec.is_create_mode && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, false, false, &spec.apply_enablement)
+            if !spec.is_create_mode
+                && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, None, false, false, &spec.apply_enablement)
             {
                 action = AnalysisParamFooterAction::Apply;
             }
-            if render_analysis_footer_button(ui, tokens, meta, "modal.ok", primary_lbl, true, false, &spec.ok_enablement) {
+            if render_analysis_footer_button(ui, tokens, meta, "modal.ok", primary_lbl, None, true, false, &spec.ok_enablement) {
                 action = AnalysisParamFooterAction::Commit;
             }
         });
     } else {
         ui.horizontal(|ui| {
             if spec.show_save_default
-                && render_analysis_footer_button(ui, tokens, meta, "dialog.button.save_default", save_lbl, false, spec.saved_as_default, &enabled)
+                && render_analysis_footer_button(
+                    ui,
+                    tokens,
+                    meta,
+                    "dialog.button.save_default",
+                    save_lbl,
+                    Some(save_tip),
+                    false,
+                    spec.saved_as_default,
+                    &enabled,
+                )
             {
                 action = AnalysisParamFooterAction::SaveDefault;
             }
@@ -2257,6 +2316,7 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
                     meta,
                     "dialog.button.method_ref",
                     method_ref_lbl,
+                    None,
                     false,
                     spec.method_reference_open,
                     &enabled,
@@ -2265,15 +2325,15 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
                 action = AnalysisParamFooterAction::ToggleMethodReference;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_analysis_footer_button(ui, tokens, meta, "modal.ok", primary_lbl, true, false, &spec.ok_enablement) {
+                if render_analysis_footer_button(ui, tokens, meta, "modal.ok", primary_lbl, None, true, false, &spec.ok_enablement) {
                     action = AnalysisParamFooterAction::Commit;
                 }
                 if !spec.is_create_mode
-                    && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, false, false, &spec.apply_enablement)
+                    && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, None, false, false, &spec.apply_enablement)
                 {
                     action = AnalysisParamFooterAction::Apply;
                 }
-                if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, false, false, &enabled) {
+                if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, None, false, false, &enabled) {
                     action = AnalysisParamFooterAction::Cancel;
                 }
             });

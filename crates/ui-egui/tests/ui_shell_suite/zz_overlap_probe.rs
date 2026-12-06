@@ -47,9 +47,11 @@ fn workspace_views_pass_overlap_target_size_rank_and_region_budgets() {
     let configs = [
         ("640x420_en", "en", 1.0_f32, 640.0, 420.0),
         ("800x600_en", "en", 1.0, 800.0, 600.0),
+        ("960x640_en", "en", 1.0, 960.0, 640.0),
         ("1024x700_en", "en", 1.0, 1024.0, 700.0),
+        ("1280x520_compact", "en", 1.0, 1280.0, 520.0),
         ("1280x800_en", "en", 1.0, 1280.0, 800.0),
-        ("1440x820_en", "en", 1.0, 1440.0, 820.0),
+        ("1440x900_en", "en", 1.0, 1440.0, 900.0),
         ("1920x1080_en", "en", 1.0, 1920.0, 1080.0),
         ("640x420_de", "de", 1.0, 640.0, 420.0),
         ("1024x700_de", "de", 1.0, 1024.0, 700.0),
@@ -188,11 +190,11 @@ fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
 }
 
 #[test]
-fn all_eight_menu_bar_menus_pass_overlap_target_size_and_budgets() {
+fn all_ten_menu_bar_menus_pass_overlap_target_size_and_budgets() {
     let mut base = ShellFixture::rich_workspace_app();
     base.execute_command("sheet.select", json!({ "sheet_id": "ds-xy" })).unwrap();
     let menu_keys: Vec<String> = menu_bar_tooltips(&base).into_iter().map(|s| s.menu_key.to_owned()).collect();
-    assert_eq!(menu_keys.len(), 8);
+    assert_eq!(menu_keys.len(), 10);
 
     let configs = [("800x600_en", "en", 800.0, 600.0), ("1280x800_en", "en", 1280.0, 800.0), ("1024x700_de", "de", 1024.0, 700.0)];
     let mut max_menu = 0usize;

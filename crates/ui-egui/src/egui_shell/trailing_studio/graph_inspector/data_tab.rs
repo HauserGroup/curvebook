@@ -19,24 +19,25 @@ use crate::egui_shell::ui_kit::{
 };
 use crate::egui_shell::unit_spinners::ScrubUnitFieldConfig;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, rgba8_to_color32, widgets};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_or_fallback};
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    SeriesChipSwatch, StudioButtonSpec, StudioChipSpec, StudioLengthSpinnerSpec, StudioMenuTriggerSpec, StudioPaletteCardSpec, StudioSeriesChipSpec,
-    StudioSpinnerOutcome, studio_chip, studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_menu_trigger,
-    studio_numeric_spinner, studio_palette_card, studio_series_chip, studio_sized_button,
+    SeriesChipSwatch, StudioButtonSpec, StudioChipSpec, StudioLengthSpinnerSpec, StudioMenuTriggerSpec, StudioPaletteTriggerSpec,
+    StudioSeriesChipSpec, StudioSpinnerOutcome, studio_chip, studio_disclosure_button, studio_full_button, studio_length_spinner_pt,
+    studio_menu_trigger, studio_numeric_spinner, studio_palette_menu_trigger, studio_section_header, studio_series_chip, studio_sized_button,
+    studio_two_col_row,
 };
 use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::{GraphInspectorPopup, advanced_mv_heatmap, push_per_series_patches, push_series_patch, series_primary_color, set_series_primary_color};
-
-const COMMON_PALETTES: [PaletteId; 4] = [PaletteId::OkabeIto, PaletteId::PaulTolBright, PaletteId::PaulTolMuted, PaletteId::MonochromePrint];
 
 pub(in crate::egui_shell) fn common_palette_label(locale: &str, pal: PaletteId) -> &'static str {
     match pal {
         PaletteId::OkabeIto => "Okabe-Ito",
         PaletteId::PaulTolBright => "Tol Bright",
         PaletteId::PaulTolMuted => "Tol Muted",
+        PaletteId::ColorBrewerSet2 => "Set2",
+        PaletteId::ColorBrewerDark2 => "Dark2",
         PaletteId::MonochromePrint => tr(locale, "inspector.palette.mono"),
         _ => advanced_palette_label(locale, pal),
     }
@@ -49,6 +50,8 @@ fn advanced_palette_label(locale: &str, pal: PaletteId) -> &'static str {
         PaletteId::PaulTolMuted => "Paul Tol Muted",
         PaletteId::PaulTolHighContrast => tr(locale, "inspector.palette.paul_tol_high_contrast"),
         PaletteId::PaulTolVibrant => "Paul Tol Vibrant",
+        PaletteId::ColorBrewerSet2 => "ColorBrewer Set2",
+        PaletteId::ColorBrewerDark2 => "ColorBrewer Dark2",
         PaletteId::MonochromePrint => tr(locale, "inspector.palette.monochrome_print"),
     }
 }
@@ -326,43 +329,19 @@ pub(super) fn render_data_tab(
         && !is_heatmap
         && !is_mv
     {
+        // 1. Series target, Color & Data points
         let apply_all = state.graph_inspector.apply_all_series && gs.spec.series.len() > 1;
         render_series_section_header(ui, gs, sel_idx, apply_all, tokens);
-        ui.add_space(gap);
         render_series_selector(ui, gs, state, tokens, ctx_in.enabled, meta);
 
         let apply_all = state.graph_inspector.apply_all_series && gs.spec.series.len() > 1;
         let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
 
-        // Color sits directly beneath the Series selector so picking a series immediately pairs with its ink.
         ui.add_space(tokens.metrics.space_sm);
         render_series_color_picker(ui, gs, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
 
-        // Symbol (shape / size / fill)
-        if targets.iter().any(series_supports_markers) {
-            ui.add_space(section_gap);
-            render_symbol_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
-        }
-
-        // Line (style / width)
-        if targets.iter().any(series_supports_line) {
-            ui.add_space(section_gap);
-            render_line_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
-        }
-
-        // Bars (width + auto reset)
-        if targets.iter().any(series_supports_bars) {
-            ui.add_space(section_gap);
-            render_bar_width_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
-        }
-
-        // Error Bars (metric + direction)
-        ui.add_space(section_gap);
-        render_error_bar_controls(ui, gs, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
-
-        // Data points overlay toggle
         let all_raw_shown = targets.iter().all(|s| s.show_raw_data);
-        ui.add_space(tokens.metrics.space_md);
+        ui.add_space(gap);
         if switch_row(
             ui,
             tokens,
@@ -386,28 +365,41 @@ pub(super) fn render_data_tab(
             push_series_patch(gs, sel_idx, apply_all, fields, intents);
         }
 
+        // Symbol (shape / size / fill)
+        if targets.iter().any(series_supports_markers) {
+            render_symbol_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+        }
+
+        // Line (style / width)
+        if targets.iter().any(series_supports_line) {
+            render_line_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+        }
+
+        // Bars (width + auto reset)
+        if targets.iter().any(series_supports_bars) {
+            render_bar_width_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+        }
+
+        // Error Bars (metric + direction)
+        render_error_bar_controls(ui, gs, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+
         // Regression Overlay (XY graphs) — main Data tab
         render_regression_overlay_controls(ui, app, gs, targets, sel_idx, apply_all, ctx_in, meta, intents);
     }
 
     // 2. Graph-wide styling (clearly separated from per-series controls).
-    let has_graph_wide = !is_heatmap || matches!(gs.spec.kind, GraphKind::Column | GraphKind::Grouped);
-    if has_graph_wide && !is_heatmap && !is_mv && !gs.spec.series.is_empty() {
-        ui.add_space(tokens.metrics.space_sm);
-        widgets::divider(ui);
-    }
-
     if !is_heatmap {
-        ui.add_space(gap);
-        widgets::subheader_name(ui, tr(locale, "inspector.graph.palette"));
-        ui.add_space(gap);
-        render_common_palette_grid(ui, gs, tokens, ctx_in.enabled, meta, intents);
+        if !is_mv && !gs.spec.series.is_empty() {
+            let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(48.0), 10.0), Sense::hover());
+            if ui.is_rect_visible(sep_rect) {
+                ui.painter().hline(sep_rect.x_range(), sep_rect.center().y, egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider));
+            }
+        }
+        render_palette_dropdown(ui, gs, state, ctx_in, meta, intents);
     }
 
     if matches!(gs.spec.kind, GraphKind::Column | GraphKind::Grouped) {
-        ui.add_space(section_gap);
-        widgets::subheader_name(ui, tr(locale, "inspector.graph.grouped_arrangement"));
-        ui.add_space(gap);
+        studio_section_header(ui, tokens, tr(locale, "inspector.graph.grouped_arrangement"), None, true);
         render_grouped_arrangement_grid(ui, gs, ctx_in, meta, intents);
     }
 
@@ -558,11 +550,10 @@ fn render_regression_overlay_controls(
         .collect();
     let any_overlay = targets.iter().any(|s| s.regression_overlay.is_some());
     if !compatible_fits.is_empty() || any_overlay {
-        ui.add_space(tokens.metrics.space_md);
-        widgets::dim_name(ui, tr(locale, "fg.regression_overlay"));
-        ui.add_space(gap);
+        studio_section_header(ui, tokens, tr(locale, "fg.regression_overlay"), None, true);
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
+            let chip_max_w = row.available_width().max(140.0);
             for (idx, rs) in compatible_fits.iter().enumerate() {
                 let mut eligible = targets.iter().filter(|s| is_overlay_eligible_for_series(rs, s)).peekable();
                 let selected =
@@ -574,11 +565,11 @@ fn render_regression_overlay_controls(
                     &StudioChipSpec {
                         label: rs.title(),
                         tooltip: tr(locale, "studio.tip.attach_overlay"),
-                        max_w: 140.0,
+                        max_w: chip_max_w,
                         selected,
                         pick_one: false,
                         enabled: ctx_in.enabled,
-                        border_override: None,
+                        border_override: Some(tokens.divider),
                         widget_id: &format!("inspector.graph.overlay.attach.{idx}"),
                         role: "button",
                         command_id: Some("graph.setRegressionOverlay"),
@@ -617,7 +608,7 @@ fn render_regression_overlay_controls(
                         selected: false,
                         pick_one: false,
                         enabled: ctx_in.enabled,
-                        border_override: None,
+                        border_override: Some(tokens.divider),
                         widget_id: "inspector.graph.overlay.clear",
                         role: "button",
                         command_id: Some("graph.setRegressionOverlay"),
@@ -668,15 +659,12 @@ fn render_regression_overlay_controls(
 fn render_series_section_header(ui: &mut egui::Ui, gs: &GraphSheet, sel_idx: usize, apply_all: bool, tokens: &Tokens) {
     let locale = tokens.locale;
     let count = gs.spec.series.len();
-    ui.horizontal(|row| {
-        widgets::subheader_name(row, tr(locale, "inspector.graph.series"));
-        if count > 1 {
-            let scope_text = if apply_all { format!("{} ({count})", tr(locale, "results.filter_all")) } else { format!("{} / {count}", sel_idx + 1) };
-            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                r.label(egui::RichText::new(scope_text).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
-            });
-        }
-    });
+    let scope_text = if count > 1 {
+        Some(if apply_all { format!("{} ({count})", tr(locale, "results.filter_all")) } else { format!("{} of {count}", sel_idx + 1) })
+    } else {
+        None
+    };
+    studio_section_header(ui, tokens, tr(locale, "inspector.graph.series"), scope_text.as_deref(), false);
 }
 
 fn render_series_selector(
@@ -694,60 +682,71 @@ fn render_series_selector(
     let sel_idx = state.graph_series_index;
     let apply_all = state.graph_inspector.apply_all_series && gs.spec.series.len() > 1;
     let locale = tokens.locale;
+    let avail_w = ui.available_width().max(120.0);
 
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
+    // Compact recessed swatch-strip container so series selection feels intentional rather than loose floating dots.
+    egui::Frame::NONE
+        .fill(tokens.surface_recessed)
+        .corner_radius(CornerRadius::same(tokens.metrics.radius_md))
+        .inner_margin(egui::Margin::same(3))
+        .show(ui, |box_ui| {
+            box_ui.set_width((avail_w - 6.0).max(80.0));
+            box_ui.horizontal_wrapped(|row| {
+                row.spacing_mut().item_spacing = Vec2::splat(gap * 0.75);
 
-        if gs.spec.series.len() > 1 {
-            let multi_swatches: Vec<Color32> =
-                gs.spec.series.iter().take(3).map(|s| rgba8_to_color32(series_primary_color(s).with_alpha(255))).collect();
-            if studio_series_chip(
-                row,
-                tokens,
-                meta,
-                &StudioSeriesChipSpec {
-                    label: tr(locale, "fg.apply_globally"),
-                    tooltip: tr(locale, "studio.tip.all_series"),
-                    max_w: 124.0,
-                    selected: apply_all,
-                    enabled,
-                    swatch: SeriesChipSwatch::Multi(&multi_swatches),
-                    widget_id: "inspector.graph.apply_all",
-                },
-            ) {
-                state.graph_inspector.apply_all_series = !state.graph_inspector.apply_all_series;
-                state.graph_inspector.active_popup = None;
-                state.graph_inspector.reset_series_spinners();
-            }
-        }
+                if gs.spec.series.len() > 1 {
+                    let multi_swatches: Vec<Color32> =
+                        gs.spec.series.iter().take(3).map(|s| rgba8_to_color32(series_primary_color(s).with_alpha(255))).collect();
+                    if studio_series_chip(
+                        row,
+                        tokens,
+                        meta,
+                        &StudioSeriesChipSpec {
+                            label: tr(locale, "results.filter_all"),
+                            tooltip: tr(locale, "studio.tip.all_series"),
+                            max_w: 84.0,
+                            selected: apply_all,
+                            enabled,
+                            swatch: SeriesChipSwatch::Multi(&multi_swatches),
+                            widget_id: "inspector.graph.apply_all",
+                        },
+                    ) {
+                        state.graph_inspector.apply_all_series = !state.graph_inspector.apply_all_series;
+                        state.graph_inspector.active_popup = None;
+                        state.graph_inspector.reset_series_spinners();
+                    }
+                }
 
-        for (idx, s) in gs.spec.series.iter().enumerate() {
-            let base_lbl = s.legend_label.clone().unwrap_or_else(|| format!("{} {}", tr(locale, "inspector.graph.series"), idx + 1));
-            let rgba = series_primary_color(s);
-            let swatch = rgba8_to_color32(rgba.with_alpha(255));
-            let wid = format!("inspector.graph.series.{idx}");
-            if studio_series_chip(
-                row,
-                tokens,
-                meta,
-                &StudioSeriesChipSpec {
-                    label: &base_lbl,
-                    tooltip: tr(locale, "studio.tip.single_series"),
-                    max_w: 120.0,
-                    selected: !apply_all && idx == sel_idx,
-                    enabled,
-                    swatch: SeriesChipSwatch::Single(swatch),
-                    widget_id: &wid,
-                },
-            ) && (state.graph_series_index != idx || state.graph_inspector.apply_all_series)
-            {
-                state.graph_series_index = idx;
-                state.graph_inspector.apply_all_series = false;
-                state.graph_inspector.active_popup = None;
-                state.graph_inspector.reset_series_spinners();
-            }
-        }
-    });
+                let compact_numbered = gs.spec.series.len() > 1;
+                for (idx, s) in gs.spec.series.iter().enumerate() {
+                    let full_lbl = s.legend_label.clone().unwrap_or_else(|| format!("{} {}", tr(locale, "inspector.graph.series"), idx + 1));
+                    let chip_lbl = if compact_numbered { format!("{}", idx + 1) } else { full_lbl.clone() };
+                    let rgba = series_primary_color(s);
+                    let swatch = rgba8_to_color32(rgba.with_alpha(255));
+                    let wid = format!("inspector.graph.series.{idx}");
+                    if studio_series_chip(
+                        row,
+                        tokens,
+                        meta,
+                        &StudioSeriesChipSpec {
+                            label: &chip_lbl,
+                            tooltip: &full_lbl,
+                            max_w: if compact_numbered { 48.0 } else { 180.0 },
+                            selected: !apply_all && idx == sel_idx,
+                            enabled,
+                            swatch: SeriesChipSwatch::Single(swatch),
+                            widget_id: &wid,
+                        },
+                    ) && (state.graph_series_index != idx || state.graph_inspector.apply_all_series)
+                    {
+                        state.graph_series_index = idx;
+                        state.graph_inspector.apply_all_series = false;
+                        state.graph_inspector.active_popup = None;
+                        state.graph_inspector.reset_series_spinners();
+                    }
+                }
+            });
+        });
 }
 
 pub(in crate::egui_shell) fn apply_palette_intent(gs: &GraphSheet, pal: PaletteId, intents: &mut PendingUiIntents) {
@@ -769,47 +768,78 @@ pub(in crate::egui_shell) fn apply_palette_intent(gs: &GraphSheet, pal: PaletteI
     intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": Value::Object(spec_patch) }));
 }
 
-fn render_common_palette_grid(
+fn render_palette_dropdown(
     ui: &mut egui::Ui,
     gs: &GraphSheet,
-    tokens: &Tokens,
-    enabled: bool,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
-    let card_w = ((ui.available_width() - gap) * 0.5).max(80.0);
-    for pair in COMMON_PALETTES.chunks(2) {
-        ui.horizontal(|row| {
-            row.spacing_mut().item_spacing.x = gap;
-            for &pal in pair {
-                let wid = format!("inspector.graph.palette.{pal:?}");
-                let swatches = [
-                    rgba8_to_color32(pal.color_at(0).with_alpha(255)),
-                    rgba8_to_color32(pal.color_at(1).with_alpha(255)),
-                    rgba8_to_color32(pal.color_at(2).with_alpha(255)),
-                    rgba8_to_color32(pal.color_at(3).with_alpha(255)),
-                ];
-                if studio_palette_card(
-                    row,
-                    tokens,
-                    meta,
-                    &StudioPaletteCardSpec {
-                        widget_id: &wid,
-                        label: common_palette_label(locale, pal),
-                        tooltip: pal.label(),
-                        swatches,
-                        width: card_w,
-                        selected: gs.spec.palette == pal,
-                        enabled,
-                    },
-                ) {
-                    apply_palette_intent(gs, pal, intents);
-                }
+    let cur = gs.spec.palette;
+    let swatches = [
+        rgba8_to_color32(cur.color_at(0).with_alpha(255)),
+        rgba8_to_color32(cur.color_at(1).with_alpha(255)),
+        rgba8_to_color32(cur.color_at(2).with_alpha(255)),
+        rgba8_to_color32(cur.color_at(3).with_alpha(255)),
+    ];
+    let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::Palette);
+    let (resp, clicked) = studio_palette_menu_trigger(
+        ui,
+        tokens,
+        meta,
+        &StudioPaletteTriggerSpec {
+            widget_id: "inspector.graph.palette",
+            label: tr(locale, "inspector.graph.palette"),
+            value_text: common_palette_label(locale, cur),
+            tooltip: cur.label(),
+            swatches,
+            open: is_open,
+            enabled: ctx_in.enabled,
+        },
+    );
+    if clicked {
+        state.graph_inspector.active_popup = if is_open { None } else { Some(GraphInspectorPopup::Palette) };
+    }
+    if state.graph_inspector.active_popup == Some(GraphInspectorPopup::Palette) && ctx_in.enabled {
+        let choices: Vec<(String, &'static str, PaletteId)> =
+            PaletteId::ALL.iter().map(|&pal| (format!("inspector.graph.palette.{pal:?}"), advanced_palette_label(locale, pal), pal)).collect();
+        let entries: Vec<ActionMenuEntry<'_>> = choices
+            .iter()
+            .map(|(wid, lbl, pal)| {
+                let checked = *pal == cur;
+                ActionMenuEntry::Item(
+                    ActionMenuItem::menu_item(wid, lbl)
+                        .command_id(Some("graph.setSpec"))
+                        .selected(checked)
+                        .icon(Some(ActionMenuIcon::Check(checked))),
+                )
+            })
+            .collect();
+        let out = action_menu_popup(
+            ui.ctx(),
+            tokens,
+            Some(meta),
+            ActionMenuSpec::dropdown(
+                egui::Id::unique(("inspector_graph_palette_popup", gs.id.as_str())),
+                "popup.inspector.graph.palette",
+                tr(locale, "inspector.graph.palette"),
+                ActionMenuAnchor::Trigger(resp.rect),
+            ),
+            &entries,
+        );
+        if let Some(hit) = out.clicked_entry
+            && let Some(&(_, _, picked)) = choices.get(hit)
+        {
+            if picked != cur {
+                apply_palette_intent(gs, picked, intents);
             }
-        });
-        ui.add_space(gap);
+            state.graph_inspector.active_popup = None;
+        } else if out.dismissed {
+            state.graph_inspector.active_popup = None;
+        }
     }
 }
 
@@ -973,8 +1003,7 @@ fn render_symbol_controls(
     let any_marker = sample_marker.is_some();
     let marker = sample_marker.unwrap_or_default();
 
-    widgets::subheader_name(ui, tr(locale, "inspector.graph.symbol"));
-    ui.add_space(gap);
+    studio_section_header(ui, tokens, tr(locale, "inspector.graph.symbol"), None, true);
 
     let shapes = [
         (MarkerShape::Circle, "●", "inspector.graph.shape.Circle"),
@@ -988,7 +1017,11 @@ fn render_symbol_controls(
         .iter()
         .map(|(_, lbl, wid)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some(tr(locale, "studio.tip.marker_shape")), value: None })
         .collect();
-    if let Some(chosen_idx) = segmented_control(ui, tokens, meta, &seg_opts, active_shape_idx, ctx_in.enabled, ZLayer::Workspace) {
+    let mut chosen_shape = None;
+    studio_two_col_row(ui, tokens, tr_or_fallback(locale, "fg.symbol_shape", "Shape"), ctx_in.enabled && any_marker, |right_ui, _| {
+        chosen_shape = segmented_control(right_ui, tokens, meta, &seg_opts, active_shape_idx, ctx_in.enabled, ZLayer::Workspace);
+    });
+    if let Some(chosen_idx) = chosen_shape {
         let mut fields = Map::new();
         fields.insert(String::from("marker"), json!({ "shape": shapes[chosen_idx].0 }));
         push_series_patch(gs, sel_idx, apply_all, fields, intents);
@@ -1132,8 +1165,7 @@ fn render_line_controls(
     let sample_line = current_series_line(series).or_else(|| targets.iter().find_map(current_series_line));
     let any_scatter = targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. }));
 
-    widgets::subheader_name(ui, tr(locale, "inspector.graph.line"));
-    ui.add_space(gap);
+    studio_section_header(ui, tokens, tr(locale, "inspector.graph.line"), None, true);
 
     if any_scatter {
         let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::LineStyle);
@@ -1284,8 +1316,7 @@ fn render_bar_width_controls(
     let disp_w = series.bar_width_override_pt.or_else(|| targets.iter().find_map(|s| s.bar_width_override_pt)).unwrap_or(24.0);
     let all_auto = targets.iter().all(|s| s.bar_width_override_pt.is_none());
 
-    widgets::subheader_name(ui, tr(locale, "fg.bar_width"));
-    ui.add_space(gap);
+    studio_section_header(ui, tokens, tr(locale, "fg.bar_width"), None, true);
     match studio_length_spinner_pt(
         ui,
         tokens,
@@ -1380,8 +1411,7 @@ fn render_error_bar_controls(
     let any_eb = targets.iter().any(|s| s.y_error_bars.is_some());
     let metric_text = uniform_metric.map_or_else(|| tr(locale, "inspector.mixed"), |m| error_bar_metric_label(locale, m));
 
-    widgets::subheader_name(ui, tr(locale, "w5.graph_type.error_bars"));
-    ui.add_space(gap);
+    studio_section_header(ui, tokens, tr(locale, "w5.graph_type.error_bars"), None, true);
 
     let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::ErrorBarMetric);
     let (resp, clicked) = studio_menu_trigger(
@@ -1470,7 +1500,11 @@ fn render_error_bar_controls(
                 value: None,
             })
             .collect();
-        if let Some(chosen) = segmented_control(ui, tokens, meta, &opts, active_dir, ctx_in.enabled, ZLayer::Workspace) {
+        let mut chosen_dir = None;
+        studio_two_col_row(ui, tokens, tr_or_fallback(locale, "inspector.graph.eb.direction", "Direction"), ctx_in.enabled, |right_ui, _| {
+            chosen_dir = segmented_control(right_ui, tokens, meta, &opts, active_dir, ctx_in.enabled, ZLayer::Workspace);
+        });
+        if let Some(chosen) = chosen_dir {
             push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "direction": dirs[chosen].0 }), intents);
         }
     }

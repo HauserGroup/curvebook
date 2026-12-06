@@ -79,8 +79,8 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
 
     let mut driver = make_driver(app);
 
-    // (a) Menu Bar Data -> Delete Sheet opens NavigatorDeleteConfirmState without mutating the document; Cancel preserves all sheets.
-    driver.click_widget_id("menu.data")?;
+    // (a) Menu Bar Edit -> Delete Sheet opens NavigatorDeleteConfirmState without mutating the document; Cancel preserves all sheets.
+    driver.click_widget_id("menu.edit")?;
     driver.click_widget_id("menu.sheet.delete")?;
     let confirm = driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm modal from Menu Bar")?;
     let listed_ids: Vec<SheetId> = confirm.dependents.iter().map(|(id, _)| id.clone()).collect();
@@ -117,7 +117,7 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     // (c) Leaf delete executes directly with cascade: false without opening modal.
     driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "ds-leaf" })).map_err(|e| e.to_string())?;
     driver.run_settled();
-    driver.click_widget_id("menu.data")?;
+    driver.click_widget_id("menu.edit")?;
     driver.click_widget_id("menu.sheet.delete")?;
     assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_none(), "leaf delete should not open confirmation modal");
     assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-leaf")).is_none(), "leaf sheet should be deleted immediately");
@@ -129,7 +129,7 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     driver.run_settled();
     let tip = curvebook_ui_egui::menus::command_tooltip(&driver.state().app, "sheet.delete").ok_or("missing sheet.delete tooltip")?;
     assert!(!tip.enabled, "sheet.delete tooltip must be disabled when active_sheet_id is None");
-    driver.click_widget_id("menu.data")?;
+    driver.click_widget_id("menu.edit")?;
     let menu_entry = driver.frame_meta().find_by_widget_id("menu.sheet.delete").ok_or("missing menu.sheet.delete")?;
     assert!(!menu_entry.enabled, "menu.sheet.delete must be disabled when active_sheet_id is None");
     let pal_rows = filter_palette_commands(&driver.state().app, "sheet.delete", 16);
@@ -162,7 +162,7 @@ fn paired_info_delete_prompts_affected_surviving_and_batch_table_plus_layout_del
     let mut driver = make_driver(app);
 
     // CB-029: RequestDeleteSheet on paired Info opens confirmation listing ds-pair as affected surviving; Cancel preserves association.
-    driver.click_widget_id("menu.data")?;
+    driver.click_widget_id("menu.edit")?;
     driver.click_widget_id("menu.sheet.delete")?;
     let confirm_info =
         driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm modal for paired Info sheet")?;

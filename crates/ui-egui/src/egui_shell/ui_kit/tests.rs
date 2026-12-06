@@ -281,7 +281,7 @@ fn r20_21_show_tooltip_bands_450ms_delay_immediate_dismiss_and_no_echo_invariant
     let ctx = Context::default();
     let tokens = Tokens::for_mode(UiThemeMode::Dark);
     ctx.all_styles_mut(|s| tokens.configure_style(s));
-    assert!((ctx.global_style().interaction.tooltip_delay - 0.45).abs() <= f32::EPSILON);
+    assert!((ctx.global_style().interaction.tooltip_delay - 0.28).abs() <= f32::EPSILON);
 
     let run_pass = |events: Vec<egui::Event>, time: f64| -> (Vec<String>, Rect, Rect) {
         let mut b_rect = Rect::NOTHING;
@@ -737,12 +737,24 @@ fn button_family_roles_render_and_honor_control_stroke_invariants() {
     for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
         let tokens = Tokens::for_mode(mode);
         let is_hc = matches!(mode, UiThemeMode::HighContrast);
-        // Resting secondary stroke is hidden outside HighContrast, and selected toggles get accent.
+        // Resting and selected strokes are hidden outside HighContrast (toggles use borderless active_bg);
+        // visual Picker roles keep the 1 pt accent border across all themes.
         assert_eq!(
             control_stroke(&tokens, true, false, false),
             if is_hc { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.button_border) } else { Stroke::NONE }
         );
-        assert_eq!(control_stroke(&tokens, true, true, false), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent));
+        assert_eq!(
+            control_stroke(&tokens, true, true, false),
+            if is_hc { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent) } else { Stroke::NONE }
+        );
+        assert_eq!(
+            role_colors(&tokens, ButtonRole::Toggle, true, true, false, false, None).1,
+            if is_hc { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent) } else { Stroke::NONE }
+        );
+        assert_eq!(
+            role_colors(&tokens, ButtonRole::Picker, true, true, false, false, None).1,
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent)
+        );
 
         let ctx = egui::Context::default();
         tokens.apply_to_ctx(&ctx);

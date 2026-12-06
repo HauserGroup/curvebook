@@ -34,8 +34,8 @@ pub(in crate::egui_shell) use shared::{
     linked_region_issue, scroll_cell_into_view,
 };
 pub use shortcuts::{
-    ResolvedGridSelection, first_linked_region_in_selection, push_clear_selection_intent, push_exclude_selection_intent, resolve_grid_selection,
-    selected_visual_subranges,
+    ResolvedGridSelection, first_linked_region_in_selection, is_x_column_readonly, push_clear_selection_intent, push_exclude_selection_intent,
+    resolve_grid_selection, selected_visual_subranges,
 };
 
 /// Target inside the `Column` grid currently undergoing buffered inline text editing.

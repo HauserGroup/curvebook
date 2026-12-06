@@ -232,6 +232,7 @@ fn wf39_human_cox_ph_efron_ties_and_covariate_curves() -> TestRes {
     let graph_id = find_linked_graph(run.document(), &rs_id, &ds_id, None)?.id.clone();
     run.select_sheet(&graph_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.show_all")?;
     run.click("graph_type.card.survival.km")?;
     run.commit_modal_ok()?;
@@ -329,6 +330,7 @@ fn wf40_human_multiple_linear_regression_type_iii_and_vif() -> TestRes {
     let graph_id = find_linked_graph(run.document(), &rs_id, &ds_id, None)?.id.clone();
     run.select_sheet(&graph_id)?;
     run.click("toolbar.graph_type")?;
+    run.click("toolbar.graph_type.more")?;
     run.click("graph_type.family.mv_diag")?;
     run.click("graph_type.show_all")?;
     let scroll_pos = run.widget_center("graph_type.show_all")? + Vec2::new(0.0, 100.0);

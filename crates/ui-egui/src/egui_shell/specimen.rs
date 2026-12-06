@@ -66,7 +66,7 @@ pub fn render_design_specimen_frame(ui: &mut Ui, tokens: &Tokens, state: &mut De
 
     let m = tokens.metrics;
     egui::Panel::top("specimen_top_header")
-        .exact_size(m.app_bar_h + m.action_strip_h + m.space_md)
+        .exact_size(m.app_bar_h + m.compact_action_strip_h + m.space_xl)
         .frame(egui::Frame::NONE.fill(tokens.surface_backdrop).inner_margin(egui::Margin::symmetric(m.space_lg as i8, m.space_xs as i8)))
         .show(ui, |ui| {
             render_specimen_header_and_toolbar(ui, tokens, meta);
