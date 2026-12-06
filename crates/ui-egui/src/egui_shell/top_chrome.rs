@@ -4660,7 +4660,7 @@ fn render_brand_home_grid_column(
         #[cfg(any(test, feature = "test-support"))]
         meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Caption { group_id: "toolbar.group.home", rect: cap_rect });
 
-        // Row 1: Warm Prism CurveBook mark (`toolbar.brand_mark`) — opens About CurveBook.
+        // Row 1: CurveBook mark (`toolbar.brand_mark`) — opens About CurveBook.
         let (logo_rect, logo_resp) = ui.allocate_exact_size(Vec2::splat(cell), if enabled { Sense::click() } else { Sense::hover() });
         let logo_resp = logo_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
         let logo_radius = super::ui_kit::nested_corner_radius(m.radius_lg, 2.0, tokens);

@@ -2370,22 +2370,23 @@ fn update_family_hover_preview_timer(
         i.pointer.any_down() || i.smooth_scroll_delta.length_sq() > 0.25 || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. }))
     });
     let now = ui.ctx().input(|i| i.time);
+    let hover_delay_sec = f64::from(ui.style().interaction.tooltip_delay).clamp_or_lo(0.05, 5.0);
     match if dismiss { None } else { hovered_family } {
         Some(id) => {
             if state.hover_preview_sheet_id.as_ref() == Some(&id) {
                 let start = state.hover_started_sec.unwrap_or(now);
                 let elapsed = (now - start).max(0.0);
-                if elapsed >= 0.45 {
+                if elapsed >= hover_delay_sec {
                     state.hover_preview_active = true;
                 } else {
                     state.hover_preview_active = false;
-                    ui.ctx().request_repaint_after(Duration::from_secs_f64((0.45 - elapsed).max(0.016)));
+                    ui.ctx().request_repaint_after(Duration::from_secs_f64((hover_delay_sec - elapsed).max(0.016)));
                 }
             } else {
                 state.hover_preview_sheet_id = Some(id);
                 state.hover_started_sec = Some(now);
                 state.hover_preview_active = false;
-                ui.ctx().request_repaint_after(Duration::from_millis(450));
+                ui.ctx().request_repaint_after(Duration::from_secs_f64(hover_delay_sec));
             }
         }
         None => {

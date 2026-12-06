@@ -56,28 +56,29 @@ fn build_popup_matrix_app() -> UiApp {
     app
 }
 
-fn verify_open_popup_and_dismiss(
+fn verify_open_surface_and_dismiss(
     driver: &mut EguiHumanPathDriver<'_, ShellTestState>,
-    menu_widget_id: &str,
+    surface_widget_id: &str,
+    expected_role: &str,
     expected_z: ZLayer,
     tag: &str,
     failures: &mut Vec<String>,
 ) {
-    let Some(menu_entry) = driver.frame_meta().find_by_widget_id(menu_widget_id).cloned() else {
-        failures.push(format!("[{tag}] missing menu container `{menu_widget_id}`"));
+    let Some(menu_entry) = driver.frame_meta().find_by_widget_id(surface_widget_id).cloned() else {
+        failures.push(format!("[{tag}] missing surface container `{surface_widget_id}`"));
         return;
     };
-    if menu_entry.role != "menu" || menu_entry.z_layer != expected_z {
+    if menu_entry.role != expected_role || menu_entry.z_layer != expected_z {
         failures.push(format!(
-            "[{tag}] `{menu_widget_id}` expected role=\"menu\" z={expected_z:?}, got role={:?} z={:?}",
+            "[{tag}] `{surface_widget_id}` expected role={expected_role:?} z={expected_z:?}, got role={:?} z={:?}",
             menu_entry.role, menu_entry.z_layer
         ));
     }
 
     // Frame 1 (first painted frame during opening click/dispatch) vs settled frame.
-    let observed = driver.observed_menu_rects(menu_widget_id);
+    let observed = driver.observed_menu_rects(surface_widget_id);
     if let Some(&frame1_rect) = observed.first()
-        && let Some(v) = check_popup_two_frame_stability(menu_widget_id, frame1_rect, menu_entry.unclipped_rect)
+        && let Some(v) = check_popup_two_frame_stability(surface_widget_id, frame1_rect, menu_entry.unclipped_rect)
     {
         failures.push(format!("[{tag}] {} (open->settle): {}", v.check, v.detail));
     }
@@ -91,20 +92,30 @@ fn verify_open_popup_and_dismiss(
     // Advance one explicit subsequent frame and verify Frame N -> Frame N+1 stability (<= 0.5 pt).
     let before_rect = menu_entry.unclipped_rect;
     driver.step_single_frame();
-    match driver.frame_meta().find_by_widget_id(menu_widget_id) {
+    match driver.frame_meta().find_by_widget_id(surface_widget_id) {
         Some(after) => {
-            if let Some(v) = check_popup_two_frame_stability(menu_widget_id, before_rect, after.unclipped_rect) {
+            if let Some(v) = check_popup_two_frame_stability(surface_widget_id, before_rect, after.unclipped_rect) {
                 failures.push(format!("[{tag}] {} (frame1->frame2): {}", v.check, v.detail));
             }
         }
-        None => failures.push(format!("[{tag}] `{menu_widget_id}` vanished unexpectedly on Frame 2")),
+        None => failures.push(format!("[{tag}] `{surface_widget_id}` vanished unexpectedly on Frame 2")),
     }
 
-    // Escape must cleanly dismiss the popup.
+    // Escape must cleanly dismiss the surface.
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    if driver.frame_meta().find_by_widget_id(menu_widget_id).is_some() {
-        failures.push(format!("[{tag}] `{menu_widget_id}` did not dismiss on Escape"));
+    if driver.frame_meta().find_by_widget_id(surface_widget_id).is_some() {
+        failures.push(format!("[{tag}] `{surface_widget_id}` did not dismiss on Escape"));
     }
+}
+
+fn verify_open_popup_and_dismiss(
+    driver: &mut EguiHumanPathDriver<'_, ShellTestState>,
+    menu_widget_id: &str,
+    expected_z: ZLayer,
+    tag: &str,
+    failures: &mut Vec<String>,
+) {
+    verify_open_surface_and_dismiss(driver, menu_widget_id, "menu", expected_z, tag, failures);
 }
 
 #[test]
@@ -124,7 +135,25 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
     for &(cfg_name, locale, w, h) in &configs {
         let mut drv = ShellFixture::driver_for_locale(base.clone(), locale, 1.0, w, h);
 
-        // 0. Native title strip host (`host_draws_menu_bar = true`) opens the trailing Help dropdown cleanly.
+        // 0. Native title strip host (`host_draws_menu_bar = true`) opens the replacement Help links modal cleanly.
+        if w >= 1000.0 {
+            let mut native = base.clone();
+            native.host_draws_menu_bar = true;
+            let mut help_drv = ShellFixture::driver_for_locale(native, locale, 1.0, w, h);
+            select_sheet_and_settle(&mut help_drv, "ds-xy").unwrap();
+            help_drv.click_widget_id("toolbar.help").unwrap();
+            verify_open_surface_and_dismiss(
+                &mut help_drv,
+                "dialog.help",
+                "dialog",
+                ZLayer::ModalDialog,
+                &format!("help_modal/{cfg_name}"),
+                &mut failures,
+            );
+            verified_menus.insert("dialog.help");
+            checked_cases += 1;
+        }
+
         // 1. Split presets dropdown (`popup.toolbar.split`), plus right-edge right-alignment check.
         select_sheet_and_settle(&mut drv, "ds-xy").unwrap();
         if drv.frame_meta().find_by_widget_id("toolbar.split").is_none() {
@@ -282,6 +311,7 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
     }
 
     for expected in [
+        "dialog.help",
         "popup.toolbar.split",
         "popup.toolbar.overflow",
         "popup.mv.role",

@@ -1475,7 +1475,8 @@ pub(crate) fn render_trailing_studio_with_cache(
             }
             let body_margin = egui::Margin::symmetric(ctx_in.tokens.metrics.space_md as i8, ctx_in.tokens.metrics.space_xs as i8);
             egui::Frame::NONE.inner_margin(body_margin).show(ui, |ui| {
-                let content_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
+                let scroll_reserve = SCROLL_BAR_RESERVE_PT.max(ui.spacing().scroll.allocated_width() + STUDIO_INNER_PAD);
+                let content_max_w = (ui.available_width() - scroll_reserve).max(120.0);
                 egui::ScrollArea::vertical()
                     .id_salt("egui_shell.trailing_studio.scroll")
                     .auto_shrink([false, false])

@@ -4898,3 +4898,107 @@ fn ui_table_clear_respects_sheet_ownership_and_clears_dragged_range() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn decimal_format_modal_preserves_existing_custom_pvalue_format() -> TestRes {
+    let mut app = UiApp::new();
+    app.execute_command("project.new", json!({ "title": "Custom P-Value Format" })).map_err(|e| e.to_string())?;
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command(
+        "table.setCells",
+        json!({
+            "sheet_id": "ds-1",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 10.0 },
+                { "row": 1, "col": 0, "value": 2.0 }, { "row": 1, "col": 1, "value": 11.0 },
+                { "row": 2, "col": 0, "value": 3.0 }, { "row": 2, "col": 1, "value": 12.0 }
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command(
+        "stats.run",
+        json!({
+            "sheet_id": "rs-1",
+            "source_sheet_id": "ds-1",
+            "kind": "descriptive_stats",
+            "p_value_format": { "Custom": { "decimals": 6, "scientific_below": null } }
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "rs-1" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+
+    let rs_id = SheetId::new("rs-1");
+    let expected = curvebook_doc::PValueFormat::Custom { decimals: 6, scientific_below: None };
+    assert_eq!(app.document().result_sheet(&rs_id).ok_or("missing rs-1")?.analysis.p_value_format, expected);
+
+    let mut driver = make_sync_driver(app, 1280.0, 800.0);
+    let modal = curvebook_ui_egui::egui_shell::app_modals::build_decimal_format_modal(driver.state().app.document(), &rs_id, None)
+        .ok_or("expected DecimalFormat modal for rs-1")?;
+    driver.state_mut().views.app_modals.shell_action = Some(modal);
+    driver.step_single_frame();
+    driver.step_single_frame();
+    assert!(
+        driver.frame_meta().find_by_widget_id("dialog.table.decimal_format.p_custom").is_some(),
+        "DecimalFormat modal must expose Custom P-value format option"
+    );
+
+    // Clicking Apply without changing format must preserve the existing 6-decimal custom P-value format.
+    driver.click_widget_id("modal.ok")?;
+    assert!(driver.state().views.app_modals.shell_action.is_none(), "DecimalFormat modal should close on Apply");
+    assert_eq!(
+        driver.state().app.document().result_sheet(&rs_id).ok_or("missing rs-1 after apply")?.analysis.p_value_format,
+        expected,
+        "Apply without changing P-value format must preserve 6-decimal Custom format"
+    );
+    Ok(())
+}
+
+#[test]
+fn rename_sheet_modal_confirms_on_return_key() -> TestRes {
+    let mut app = UiApp::new();
+    app.execute_command("project.new", json!({ "title": "Rename Return Test" })).map_err(|e| e.to_string())?;
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-ren", "title": "Original", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-ren" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+
+    let ds_id = SheetId::new("ds-ren");
+    let mut driver = make_sync_driver(app, 1280.0, 800.0);
+    let modal = curvebook_ui_egui::egui_shell::app_modals::build_rename_sheet_modal(driver.state().app.document(), &ds_id)
+        .ok_or("expected RenameSheet modal")?;
+    driver.state_mut().views.app_modals.shell_action = Some(modal);
+    driver.step_single_frame();
+    driver.step_single_frame();
+
+    // Blank draft must not confirm on Return.
+    if let Some(curvebook_ui_egui::egui_shell::app_modals::ShellActionModal::RenameSheet { title, .. }) =
+        &mut driver.state_mut().views.app_modals.shell_action
+    {
+        title.clear();
+    }
+    driver.step_single_frame();
+    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(driver.state().views.app_modals.shell_action.is_some(), "empty rename draft must stay open on Return");
+    assert_eq!(driver.state().app.document().data_sheet(&ds_id).ok_or("missing ds-ren")?.title, "Original");
+
+    // Focus input, type a valid new name, and confirm with Return (`I5.2`).
+    driver.click_widget_id("dialog.sheet.rename.input")?;
+    driver.type_text("Renamed Sheet")?;
+    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(driver.state().views.app_modals.shell_action.is_none(), "RenameSheet modal must close on Return");
+    assert_eq!(
+        driver.state().app.document().data_sheet(&ds_id).ok_or("missing ds-ren after rename")?.title,
+        "Renamed Sheet",
+        "Return must confirm RenameSheet when draft is valid"
+    );
+    Ok(())
+}

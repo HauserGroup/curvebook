@@ -339,8 +339,15 @@ fn r20_18_and_r20_9_logo_home_button_and_icon_only_undo_redo_tooltips() -> TestR
         let mut driver = make_top_driver(state, ViewportMetrics::new(1280.0, 720.0, 1.0), "de");
         let home = settled_widget(&driver, "toolbar.home")?.clone();
         assert_eq!(home.label, "Start");
-        assert!(home.clipped_rect.width() >= 36.0 && home.clipped_rect.height() >= 24.0);
-        assert!((home.clipped_rect.top() - if host_menu { 0.0 } else { 32.0 }).abs() <= 10.0);
+        assert!(home.clipped_rect.width() >= 32.0 && home.clipped_rect.height() >= 24.0);
+        if host_menu {
+            assert!((home.clipped_rect.top() - 0.0).abs() <= 10.0);
+        } else {
+            let brand = settled_widget(&driver, "toolbar.brand_mark")?.clone();
+            let redo = settled_widget(&driver, "toolbar.redo")?.clone();
+            assert!(brand.clipped_rect.bottom() <= home.clipped_rect.top() + 1.0);
+            assert!((home.clipped_rect.top() - redo.clipped_rect.top()).abs() <= 2.0);
+        }
         driver.hover_widget_id("toolbar.home")?;
         assert!(driver.visible_tooltip_texts().iter().any(|t| t == "Start"));
         for (wid, key, sc) in [("toolbar.undo", "toolbar.undo", undo_sc), ("toolbar.redo", "toolbar.redo", redo_sc)] {
@@ -1034,14 +1041,18 @@ fn modal_footers_follow_cancel_secondary_primary_order_and_render_cleanly() -> T
         };
         let driver = make_merge_driver(app, 1280.0, 800.0);
         let rects: Vec<egui::Rect> = ordered.iter().map(|w| widget_rect(&driver, w)).collect::<Result<_, _>>()?;
-        let lefts: Vec<f32> = rects.iter().map(|r| r.left()).collect();
-        for pair in lefts.windows(2) {
-            assert!(pair[0] < pair[1], "{name} footer order: {lefts:?}");
-        }
-        if name == "UnsavedChanges" {
-            assert!(rects[1].left() - rects[0].right() > rects[2].left() - rects[1].right() + 12.0);
-        } else if name == "About" {
+        if name == "About" {
+            // Lightweight I5.5 panel: stacked cards (Cite + Email on left, GitHub + Close X on right), no OK button.
+            assert!(rects[0].left() < rects[1].left() && rects[2].left() < rects[3].left(), "{name} layout: {rects:?}");
             assert!(!has_widget(&driver, "dialog.button.ok"));
+        } else {
+            let lefts: Vec<f32> = rects.iter().map(|r| r.left()).collect();
+            for pair in lefts.windows(2) {
+                assert!(pair[0] < pair[1], "{name} footer order: {lefts:?}");
+            }
+            if name == "UnsavedChanges" {
+                assert!(rects[1].left() - rects[0].right() > rects[2].left() - rects[1].right() + 12.0);
+            }
         }
         assert!(driver.verify_pixel_to_hit_box_parity().is_clean(), "{name} parity failed");
     }
@@ -3548,7 +3559,7 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
         let gtype_rect = settled_widget(&driver, "toolbar.graph_type")?.clipped_rect;
         assert_eq!(export_rect.size(), Vec2::splat(32.0));
         assert_eq!(gtype_rect.size(), export_rect.size());
-        let accent = driver.tokens().accent_strong;
+        let accent = driver.tokens().toolbar_cta_fill(curvebook_ui_egui::egui_shell::icons::ToolbarIconInk::Data, false, false);
         let has_fill_in = |drv: &EguiHumanPathDriver<'_, TopChromeHarnessState>, rect: egui::Rect, want: egui::Color32| -> bool {
             fn walk(s: &egui::Shape, rect: egui::Rect, want: egui::Color32) -> bool {
                 match s {
@@ -3872,10 +3883,16 @@ fn r29_13_graph_sheet_gallery_responsive_degradation() -> TestRes {
         assert_clean_parity(&driver, &format!("r31.3 graph {vw}x{vh}"))?;
         if expect_compact {
             assert!(has_widget(&driver, "toolbar.group.change"), "expected Change dropdown in compact mode at {vw}x{vh}");
+            assert!(has_widget(&driver, "toolbar.command_palette") && has_widget(&driver, "toolbar.group.pane"));
         } else {
             assert!(has_widget(&driver, "toolbar.graph_type") && has_widget(&driver, "toolbar.analyze") && has_widget(&driver, "toolbar.undo"));
+            let pane_ok = if vw >= 1280.0 {
+                has_widget(&driver, "toolbar.split")
+            } else {
+                has_widget(&driver, "toolbar.split") || has_widget(&driver, "toolbar.group.pane")
+            };
+            assert!(has_widget(&driver, "toolbar.command_palette") && pane_ok, "expected command_palette + split/pane at {vw}x{vh}");
         }
-        assert!(has_widget(&driver, "toolbar.command_palette") && has_widget(&driver, "toolbar.split"));
     }
 
     // 3. 1280x800 logical points at ui_scale 2.0 in German passes overlap/ellipsizing cleanly.
@@ -4253,8 +4270,15 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     driver.click_widget_id("toolbar.text_options")?;
     assert_present(
         &driver,
-        &["toolbar.text_font.sans", "toolbar.text_size.10", "toolbar.text_larger", "toolbar.text_smaller", "toolbar.text_color.black"],
+        &["toolbar.text_font.sans", "toolbar.text_size.10", "toolbar.text_larger", "toolbar.text_smaller"],
         "text options",
+    );
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    driver.click_widget_id("toolbar.text_color")?;
+    assert_present(
+        &driver,
+        &["toolbar.text_color.black", "toolbar.text_color.blue", "toolbar.text_color.vermilion"],
+        "text color",
     );
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("toolbar.text_bold")?;

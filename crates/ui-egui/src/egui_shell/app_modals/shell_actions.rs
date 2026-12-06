@@ -131,9 +131,18 @@ fn section_items_for_doc(doc: &ProjectDocument, section: SheetSection) -> Vec<(S
     }
 }
 
-fn record_singleline_input(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, buf: &mut String, width: f32) {
+fn record_singleline_input(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    buf: &mut String,
+    width: f32,
+) -> egui::Response {
     let resp = ui.add(crate::egui_shell::ui_kit::singleline_text_edit(buf).desired_width(width));
     FormCtx::modal(ui, tokens, meta).record_input(&resp, widget_id, label, buf, true);
+    resp
 }
 
 /// Build the initial [`ShellActionModal::ReorderSheets`] state from the document.
@@ -368,6 +377,7 @@ pub(crate) fn render_shell_action_modal(
 
         let is_manual = matches!(dialog, ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks);
         let mut can_commit = true;
+        let mut enter_submitted = false;
         egui::ScrollArea::vertical()
             .id_salt((widget_id, "scroll"))
             .max_height((max_h - 110.0).max(120.0))
@@ -380,7 +390,11 @@ pub(crate) fn render_shell_action_modal(
                     ShellActionModal::ReorderSheets { section, items, selected_idx } => {
                         render_reorder_body(ui, doc, tokens, meta, section, items, selected_idx)
                     }
-                    ShellActionModal::RenameSheet { sheet_id, title: edit_title, .. } => render_rename_body(ui, tokens, meta, sheet_id, edit_title),
+                    ShellActionModal::RenameSheet { sheet_id, title: edit_title, .. } => {
+                        let (valid, submitted) = render_rename_body(ui, tokens, meta, sheet_id, edit_title);
+                        enter_submitted = submitted;
+                        valid
+                    }
                     ShellActionModal::DecimalFormat(df) => render_decimal_format_body(ui, tokens, meta, df),
                     ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
                         render_recode_levels_body(ui, doc, tokens, meta, RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings })
@@ -478,6 +492,18 @@ pub(crate) fn render_shell_action_modal(
                 }
             },
         );
+        if !is_manual && can_commit && keep_open && !close_now {
+            let enter_pressed = if enter_submitted {
+                let _ = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+                true
+            } else {
+                !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+            };
+            if enter_pressed {
+                emit_shell_action_commit(&dialog, intents);
+                keep_open = false;
+            }
+        }
     });
 
     if modal_resp.backdrop_response.clicked() || close_now || !keep_open {
@@ -591,13 +617,14 @@ fn render_reorder_body(
     items.len() >= 2
 }
 
-fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sheet_id: &SheetId, title: &mut String) -> bool {
+fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sheet_id: &SheetId, title: &mut String) -> (bool, bool) {
     ui.label(egui::RichText::new(format!("Sheet ID: {}", sheet_id.as_str())).small().color(tokens.text_muted));
     ui.add_space(4.0);
     ui.label("Sheet name:");
-    record_singleline_input(ui, tokens, meta, "dialog.sheet.rename.input", "Sheet name", title, 280.0);
+    let input_resp = record_singleline_input(ui, tokens, meta, "dialog.sheet.rename.input", "Sheet name", title, 280.0);
+    let enter_submitted = input_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     let trimmed = title.trim();
-    if trimmed.is_empty() {
+    let valid = if trimmed.is_empty() {
         ui.label(egui::RichText::new("Name cannot be empty.").small().color(tokens.error));
         false
     } else if trimmed.len() > curvebook_doc::MAX_TITLE_BYTES {
@@ -605,7 +632,8 @@ fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta,
         false
     } else {
         true
-    }
+    };
+    (valid, enter_submitted)
 }
 
 fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, state: &mut DecimalFormatModalState) -> bool {
@@ -669,20 +697,40 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
             }
             let mut fctx = FormCtx::modal(ui, tokens, meta);
             fctx.section_title("P-Value Format");
-            let mut picked = match p_value_format {
-                PValueFormat::Apa => PValueFormat::Apa,
-                PValueFormat::Nejm => PValueFormat::Nejm,
-                _ => PValueFormat::FourDecimal,
+            let current_choice: u8 = match p_value_format {
+                PValueFormat::FourDecimal => 0,
+                PValueFormat::Apa => 1,
+                PValueFormat::Nejm => 2,
+                PValueFormat::Custom { .. } => 3,
+            };
+            let custom_label = match p_value_format {
+                PValueFormat::Custom { decimals, .. } => format!("Custom ({decimals} dec)"),
+                _ => String::from("Custom"),
             };
             let p_items = [
-                RadioItem::new("dialog.table.decimal_format.p_4dec", "Four Decimal (0.0012)", PValueFormat::FourDecimal),
-                RadioItem::new("dialog.table.decimal_format.p_apa", "APA (.001)", PValueFormat::Apa),
-                RadioItem::new("dialog.table.decimal_format.p_nejm", "NEJM (0.001)", PValueFormat::Nejm),
+                RadioItem::new("dialog.table.decimal_format.p_4dec", "Four Decimal (0.0012)", 0u8),
+                RadioItem::new("dialog.table.decimal_format.p_apa", "APA (.001)", 1u8),
+                RadioItem::new("dialog.table.decimal_format.p_nejm", "NEJM (0.001)", 2u8),
+                RadioItem::new("dialog.table.decimal_format.p_custom", &custom_label, 3u8),
             ];
-            if let Some(next_p) = fctx.radio_grid(p_items, |v| *v == picked) {
-                picked = next_p;
+            if let Some(next_choice) = fctx.radio_grid(p_items, |v| *v == current_choice)
+                && next_choice != current_choice
+            {
+                *p_value_format = match next_choice {
+                    1 => PValueFormat::Apa,
+                    2 => PValueFormat::Nejm,
+                    3 => PValueFormat::Custom { decimals: 4, scientific_below: None },
+                    _ => PValueFormat::FourDecimal,
+                };
             }
-            *p_value_format = picked;
+            if let PValueFormat::Custom { decimals, .. } = p_value_format {
+                ui.horizontal(|ui| {
+                    ui.label("P-value decimals (1-15):");
+                    let mut val = u32::from(*decimals);
+                    ui.add(egui::DragValue::new(&mut val).range(1..=15));
+                    *decimals = bound_u8(u8::try_from(val).unwrap_or(4), 1, 15);
+                });
+            }
             true
         }
     }
@@ -931,7 +979,7 @@ fn render_help_links_body(
 
         let text_left = rect.left() + 46.0;
         let text_max_w = (rect.right() - 12.0 - text_left).max(40.0);
-        let title_col = if hovered { tokens.text_link } else { tokens.text_strong };
+        let title_col = tokens.text_strong;
         let (title_galley, _) = ui_kit::elided_galley(
             ui.painter(),
             title,
