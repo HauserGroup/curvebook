@@ -2,7 +2,7 @@
 
 Claimable engineering roadmap for **CurveBook**, organized by current horizon rather than historical milestone number. Verified capabilities, live counts, and known limits live in [`STATUS.md`](STATUS.md); completed items live in the [archive index](#completed-roadmap-items) and [Roadmap History](history/roadmap.md).
 
-**Baseline (`2026-12-05`):** `v0.1.0-alpha.1` (2026-11-17) and `v0.1.0-beta.1` (2026-11-30, `9b69691`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), Homebrew tap [`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta)) are shipped; all **Beta** gates are complete. The `egui 0.37` desktop GUI (`65 / 65` five-stage workflows, `17` locales with native-reviewed `es` and `da`), `.pzfx`/`.prism` interop (`15` live-recompute designs, `R25.5` Probe Set E, schema `v11` project merging), `R23` analytical breadth, `R26.1`–`R26.11` modern statistical methods & graphics (`ec77630`, `6f4f857`), `R28.1`–`R28.12` & `R28.16` verification/oracle overhaul (`e900a9f`, `3307aa9`, `7864d7f3`, `aab2f2ac`, `5eac87b9`–`b5cf8959`, `1130e972`), `R10.43`–`R10.55` usability & Studio i18n fixes (`3999652`), `R10.59`–`R10.62` design specs, modern chrome, typography & controls (`28fcab7`, `4cf1a741`), `R27.1`–`R27.8` desktop interface declutter & screenshots (`4cf1a741`), `R29.1`–`R29.15` calm, tidy desktop overhaul (`17a8b266`, [`r29.md`](history/roadmap/r29.md#r29-a-calm-tidy-desktop)), `R12.15`–`R12.19` tutorial & live website search (`bc4065aa`), `R17.10`–`R17.12` undo grouping, recovery-journal rollback & explicit-role long-format extraction (`b8e9df1`, `0e076204`), the complete `R16.1`–`R16.40` streamlining & test-compaction track, WASM retirement (`bceb57b`), the 2026-12-02 PR/hotspot audit (`b4ec4f4`), 2026-12-03/04 Wave 1–3 audit remediation (`249ec13`, `2ef7666`, `1130e972`, closing `CB-001`–`CB-178` and `DOC-001`–`DOC-020`), `R14.5` `.mcpb` packaging, and the live Pages site (`curvebook.org`) are on `main`.
+**Baseline (`2026-12-06`):** `v0.1.0-alpha.1` (2026-11-17) and `v0.1.0-beta.1` (2026-11-30, `9b69691`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), Homebrew tap [`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta)) are shipped; all **Beta** gates are complete. The `egui 0.37` desktop GUI (`65 / 65` five-stage workflows, `17` locales with native-reviewed `es` and `da`), `.pzfx`/`.prism` interop (`15` live-recompute designs, `R25.5` Probe Set E, schema `v13` project merging & live-link reshape persistence), `R23` analytical breadth, `R26.1`–`R26.11` modern statistical methods & graphics (`ec77630`, `6f4f857`), complete `R28.1`–`R28.21` verification/oracle overhaul & preventive guards (`e900a9f`, `3307aa9`, `7864d7f3`–`b5cf8959`, `1130e972`, `806c47fd`, [`r28.md`](history/roadmap/r28.md#r28-verification-guards)), complete `R30.1`–`R30.7` audit P1 correctness fixes (`1130e972`, [`r30.md`](history/roadmap/r30.md#r30-audit-p1--high-impact-correctness-fixes)), `R10.33`–`R10.62` usability, Studio i18n, accessibility, per-window notices, design specs, modern chrome & typography (`3999652`, `28fcab7`, `4cf1a741`, `806c47fd`, [`r10.md`](history/roadmap/r10.md#r10-human-operable-gui--50-workflow-human-completion)), `R27.1`–`R27.8` desktop interface declutter & screenshots (`4cf1a741`), `R29.1`–`R29.15` calm, tidy desktop overhaul (`17a8b266`, [`r29.md`](history/roadmap/r29.md#r29-a-calm-tidy-desktop)), `R31.1`–`R31.5` familiar 10-menu/captioned-toolbar/11-slot-footer shell placement (`a2ba34b1`, [`r31.md`](history/roadmap/r31.md#r31-desktop-shell-placement--navigation)), `R12.15`–`R12.19` tutorial & live website search (`bc4065aa`), `R17.10`–`R17.12` undo grouping, recovery-journal rollback & explicit-role long-format extraction (`b8e9df1`, `0e076204`), the complete `R16.1`–`R16.40` streamlining & test-compaction track, WASM retirement (`bceb57b`), the 2026-12-02 PR/hotspot audit (`b4ec4f4`), 2026-12-03/04 Wave 1–3 audit remediation (`249ec13`, `2ef7666`, `1130e972`, closing `CB-001`–`CB-178` and `DOC-001`–`DOC-020`), `R14.5` `.mcpb` packaging, and the live Pages site (`curvebook.org`) are on `main`.
 
 ---
 
@@ -21,10 +21,6 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
-| **Desktop shell placement & navigation (`R31`)** | [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment)–[`R31.5`](#r315-backed-new-commands-and-n1n13-behavioralround-trip-polish) | Sequential core (`R31.1` → `R31.2` → `R31.3` → `R31.5`; `R31.4` parallel after `R31.1`) | Current focus |
-| **Desktop usability & docs finish** | [`R10.56`](#r1056-keyboard-navigation-and-accessible-cells-in-results-tables)–[`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers) | [`R10.44`](history/roadmap/r10.md#r1044-settings-first-analyze-flow-usability-u3)–[`R10.55`](history/roadmap/r10.md#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks), [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs), [`R27.1`](history/roadmap/r27.md#r271-one-home-per-action-inventory-and-duplicate-control-guard)–[`R27.8`](history/roadmap/r27.md#r278-highlighted-buttons-keep-settings-turn-off-what-is-on-and-restore-styles-when-switching-back), [`R29.1`](history/roadmap/r29.md#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.15`](history/roadmap/r29.md#r2915-three-platform-renders-for-every-visual-change), [`R12.15`](history/roadmap/r12.md#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step)–[`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) (done) | Current focus |
-| **Audit P1 & correctness fixes (`R30`)** | [`R30.1`](#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) (write guard & fingerprints), [`R30.2`](#r302-analytic-off-scale-line-clipping-and-hidden-point-warnings-in-xy-charts) (off-scale XY clipping), [`R30.4`](#r304-macos-open-with-and-finder-double-click-handling) (macOS Open With; GUI), [`R30.7`](#r307-second-launch-isolated-recovery-journal-fallback) (second launch; desktop) | Independent except `R30.7` after `R30.1`; [`R30.3`](history/roadmap/r30.md#r303-typed-comparison-bracket-target-identity-source-fingerprinting-and-effective-alpha-stars), [`R30.5`](history/roadmap/r30.md#r305-design-faithful-monte-carlo-bootstrap-resampling), [`R30.6`](history/roadmap/r30.md#r306-preserve-subject-identity-and-prevent-slot-shift-collisions-in-tidy-long-import) done (`1130e972`) | Current focus |
-| **Verification guards (`R28`)** | Audit preventive guards [`R28.13`](#r2813-stateful-sessionexecute-project-invariant-fuzzer)–[`R28.15`](#r2815-statistical-null-calibration-symmetry-tost-and-bootstrap-unit-oracle), [`R28.17`](#r2817-sub-method-metamorphic-and-internal-coherence-harness)–[`R28.19`](#r2819-semantic-chartscene-fidelity-assertions) | Builds on [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.12`](history/roadmap/r28.md#r2812-oracle-source-guard-in-cargo-xtask-citations), [`R28.16`](history/roadmap/r28.md#r2816-pre-specified-alternativehypothesis-for-rank-tests-and-lognormal-kernels), [`R28.20`](history/roadmap/r28.md#r2820-narrow-runtime-p-value-method-metadata)–[`R28.21`](history/roadmap/r28.md#r2821-all-entry-points-fix-checklist-and-desktop-os-smoke-qa-rows) (done) | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`) | Independent; [`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles), [`R10.33`](history/roadmap/r10.md#r1033-live-link-import-reshape-persistence--export-figure-polish) done | Current focus |
 | **1.0 signing, QA & MCP publish** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | Next public release for `R14.5`; Windows/Linux desktops for `R10.24` | **1.0 gate** |
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R10.13`, `R10.24` | Separate channel |
@@ -33,227 +29,6 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
 **Release gates:** **Alpha** (`v0.1.0-alpha.1`) and **Beta** (`v0.1.0-beta.1`) are complete. **1.0** requires Windows Authenticode signing ([`R8.11`](#r811-windows-authenticode-signing-after-beta)), cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), a representative macOS manual walkthrough & first-time README check ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)), and MCP Registry publication ([`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta)). Legacy `G1`–`G14`, `Slice 0`, `S1`–`S2`, `M0`–`M8+`, and `#known-defects` records live in [`history/legacy-ids-and-defects.md`](history/legacy-ids-and-defects.md).
-
----
-
-## Current focus — Desktop shell placement & navigation (R31)
-
-Realigns CurveBook's top chrome, 10-menu bar, captioned-group toolbar band, and 11-slot status footer with familiar scientific-workbench placement while preserving CurveBook's neutral design language, clean-room visual identity, and native capabilities (Split Comparison, Command Palette, all-sheet Trailing Studio, Power & Sample Size Studio, and scientific footer tools).
-
-### R31.1 Docs-first shell placement & design-language amendment
-Owner: docs-spec · Status: done — branch feature/r31-1-docs-spec · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: none · Gate: none
-
-Amends the tracked design, interaction, and layout specs in CurveBook's own neutral terms before shell code lands. Supersedes the [`R10.37`](history/roadmap/r10.md#r1037-simplify-the-core-desktop-workflow) retirement of the footer sheet-kind buttons and footer Gallery trigger, and supersedes the partial [`R27.4`](history/roadmap/r27.md#r274-project-navigator-one-way-to-create-a-sheet-and-decide-the-family-panes-role) toolbar duplication rule by declaring the captioned-group toolbar band and footer navigation cluster as stable `U10` catalogues (requiring zero internal duplicates inside the toolbar band itself and strict one-home across workspace surfaces).
-
-**Files:** [`docs/ROADMAP.md`](ROADMAP.md), [`docs/design-language.md`](design-language.md), [`docs/interface-design.md`](interface-design.md), [`docs/implementation/gui-layout-spec.md`](implementation/gui-layout-spec.md).
-
-- [x] Amend `design-language.md` (`V3.7`, `V4.8`, `V8.6`, and §7 toolbar band and overflow tokens) for the macOS merged strip, two-row/compact captioned-group toolbar band, label-drop behaviour, group collapse order, `More ▾` fallback, and `560 pt` compact-mode height breakpoint.
-- [x] Amend `interface-design.md` (`I4.4` and `U10`) to keep Project Navigator as the primary sheet browser while declaring the footer navigation cluster as a fast-switch shortcut route and adding both the captioned-group toolbar band (with zero internal duplicates) and the footer navigation cluster to `U10` catalogue exemptions.
-- [x] Rewrite `implementation/gui-layout-spec.md` §3.1 (10-menu bar), §3.2 (per-sheet captioned-group toolbar band, primary CTAs, backed-only presence, popover Graph Type thumbnail gallery, width/height fallbacks, and OS Search/Split placement), §7 (11-slot footer with MRU kind buttons, Split Comparison non-duplication, and `640 × 420 pt` collapse cascade), and `F5.3` `RegionBudgets` catalogue-vs-clutter model.
-- [x] Verify `cargo xtask brands`, `cargo xtask cleanroom`, `cargo xtask status`, and `cargo xtask docs-site --check` pass with zero errors.
-
-### R31.2 10-menu bar, Workspace Presets, and menu-path migration
-Owner: menus · Status: done — claimed: menus · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment) · Gate: none
-
-Replace the 8-menu top bar with the 10-menu hierarchy (`File`, `Edit`, `View`, `Insert`, `Analyze`, `Change`, `Arrange`, `Family`, `Window`, `Help`), move Workspace Presets and Split Comparison into `Window`, keep OS-adaptive `Quit`/`Settings`/`About` and the single merged macOS `Window` menu, and migrate `menu_path` metadata and manual references.
-
-**Files:** `crates/engine/src/cmd/command.rs`, `docs/commands.md`, `crates/ui-egui/src/menus/{menu_bar,ui_commands,tooltips}.rs`, `crates/mcp/src/ui_catalog.rs`, `crates/ui-egui/tests/{ui_shell_suite/manual_menu_paths.rs,human_wf_suite/}`, affected manual pages under `docs/`.
-
-- [x] Implement the 10-menu tree in `menu_bar.rs` with OS-adaptive `Quit`/`Settings`/`About` and macOS merged `Window` menu (`Split Comparison ▸`, `Workspace Presets ▸`, `Cycle Pane`).
-- [x] Update `menu_path` entries in `crates/engine/src/cmd/command.rs` and `tooltips.rs`, regenerate `docs/commands.md` (`cargo xtask commands`) and `crates/mcp/src/ui_catalog.rs` (`cargo xtask ui-commands`), and update `manual_menu_paths.rs`, `human_wf_suite` menu paths, and affected manual docs.
-
-### R31.3 Captioned-group toolbar band, overflow, and U10/F5.3 budget updates
-Owner: toolbar · Status: done — Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment), [`R31.2`](#r312-10-menu-bar-workspace-presets-and-menu-path-migration) · Gate: none
-
-Replace the `60 pt` single-row action card with the captioned-group toolbar band (standard two-row `~76 pt` card on `4 pt` margin and compact one-row `~36 pt` card below `560 pt` window height or user setting) and update `U10` and `F5.3` `RegionBudgets` gates.
-
-**Files:** `crates/ui-egui/src/egui_shell/{layout,top_chrome,top_bar_fit,driver}.rs`, `crates/ui-egui/tests/ui_shell_suite/{top_bar_fit,duplicate_controls,zz_overlap_probe}.rs`.
-
-- [x] Implement per-sheet captioned groups with backed-only group presence, popover `Graph Type` thumbnail gallery, macOS vs Windows/Linux `Search`/`Split` placement (`V3.7`), label drop to icon-only before group collapse (`V8.6`), deterministic group collapse order + `More ▾` overflow, and compact one-row fallback (`< 560 pt` height or Settings toggle).
-- [x] Update `duplicate_controls.rs` and `driver.rs` (`U10` toolbar-band catalogue exemption + internal uniqueness check across toolbar groups) and `F5.3` `RegionBudgets::CANONICAL.top_chrome` budget.
-
-### R31.4 Status footer 11-slot navigation cluster and collapse cascade
-Owner: footer · Status: done — claimed: footer · Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment) · Gate: none
-
-Restore the 11-slot status footer navigation cluster with per-kind MRU recall, Split Comparison §2.4 non-duplication, permanent sheet selector, and deterministic collapse cascade down to `640 × 420 pt`.
-
-**Files:** `crates/ui-egui/src/egui_shell/{status_footer,driver,mod}.rs`, `crates/ui-egui/tests/ui_shell_suite/{studio_and_footer,duplicate_controls}.rs`.
-
-- [x] Implement the 11-slot footer sequence (Navigator toggle, Back/Forward, Gallery toggle, 5 sheet-kind buttons with MRU recall and Split Comparison non-duplication, permanent sheet selector, Link status, Context Readout, Preview filter, Rulers, Zoom without slider, Inspector toggle) and deterministic collapse cascade (`1280` → `960` → `640 pt`).
-- [x] Exempt the footer navigation cluster in `duplicate_controls.rs` / `driver.rs` (`U10`) and update `RegionBudgets::CANONICAL.status_footer` (`F5.3`).
-
-### R31.5 Backed new commands and N1-N13 behavioral/round-trip polish
-Owner: integrator · Status: done — Was: shell placement & usability reconciliation 2026-12-05 · Depends on: [`R31.1`](#r311-docs-first-shell-placement--design-language-amendment), [`R31.2`](#r312-10-menu-bar-workspace-presets-and-menu-path-migration), [`R31.3`](#r313-captioned-group-toolbar-band-overflow-and-u10f53-budget-updates), [`R31.4`](#r314-status-footer-11-slot-navigation-cluster-and-collapse-cascade) · Gate: none
-
-Add the missing backed UI/engine commands required by the 10-menu bar and per-sheet captioned toolbar groups, and close the `N1`–`N13` behavioral, round-trip, and usability checks.
-
-**Files:** `crates/engine/src/cmd/`, `docs/commands.md`, `crates/ui-egui/src/{menus/,egui_shell/}`, `crates/mcp/src/ui_catalog.rs`, `crates/ui-egui/tests/`.
-
-- [x] Add backed commands and wire UI triggers for per-archetype quick-analysis shortcuts, table/MV editing (`Insert Column/Rows`, `Decimal Format`, `Clear Cells`, `Recode Levels`), Info/Sheet lifecycle (`Remove Constant`, `Reorder Sheets`, `Rename Sheet`), Graph/Layout actions (`Format Axes`, `Go to Source Table`, `Compact Letter Display`, `Link Constant`, `Arrange › Order ▸`, selection `Text` formatting), Family navigation (`Select Family in Navigator`, `Go to Source Data`, `Go to Downstream ▸`), and `Help` manual entry; regenerate `docs/commands.md` and `crates/mcp/src/ui_catalog.rs`.
-- [x] Complete `N1`–`N13` behavioral and round-trip polish: Navigator active-sheet reveal and Family usability, single results-page owner and tab-overflow polish, `Chain Analysis` flow from derived result tabs, same-property Inspector/toolbar/dialog round-trips, explicit `Save as Default` scope, diagnostic banner target accuracy and navigation, and end-to-end import/export and cross-platform footer checks.
-
----
-
-## Current focus — Desktop usability, docs & undo polish
-
-### R10.56 Keyboard navigation and accessible cells in results tables
-Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: none · Gate: none · Est. note: 14–20 h
-
-A results cell's AccessKit name is its value alone, or `R{n}C{m}` when empty (`record_result_cell_meta` in `crates/ui-egui/src/egui_shell/results_view.rs`), so a screen reader hears a number without its row or column. The table has no arrow-key handling (only `Ctrl+PageUp`/`PageDown` to switch tabs), so selection and range copy need a pointer. Which rows are visible after collapsing sections is worked out separately in the render loop, `visible_row_index_for_raw_row`, and `expand_section_containing_row`.
-
-**Files:** `crates/ui-egui/src/egui_shell/results_view.rs`, `crates/ui-egui/src/dialogs_canvas/` (`copy_result_table_to_clipboard`), `crates/ui-egui/src/lib.rs` (`copy_active_result_selection_tsv`).
-
-- [ ] Add one visible-row mapping (raw row index plus section flag, honouring collapsed sections) and use it for drawing, Find scrolling, and keyboard movement, deleting the separate copies.
-- [ ] Add keyboard navigation: arrow keys, `Shift`+arrow range extension, `Home`/`End`, and `PageUp`/`PageDown`, moving by visible row and scrolling the target cell into view.
-- [ ] Expose table semantics through AccessKit (`accesskit_node_builder`, as in `widgets.rs`): column and row header roles, row and column indices, a cell label combining column header, row label, and value, and the selected state.
-- [ ] Copy the selected range in visible-row terms. Decide and record whether hidden rows inside a collapsed section are copied (recommended: no, copy what is shown).
-- [ ] Test through a human-path test: a keyboard range selection across a scroll boundary, copied and checked against the headless result. Add a unit check of the AccessKit cell and header labels.
-
-### R10.57 Project Navigator tree: Left/Right keys and expanded state
-Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: none · Gate: none · Est. note: 8–12 h
-
-`handle_navigator_keyboard` in `crates/ui-egui/src/egui_shell/leading_dock.rs` handles only Up and Down, and moves the active sheet, so section headers cannot take keyboard focus and Left/Right do nothing. Section headers report `WidgetInfo::selected(Role::TreeItem, …, !collapsed)`, so assistive technology hears "selected" when a section is open. Collapse state is split between `app.nav.folders[].collapsed` (sections) and the dock-local `nested_collapsed_parents` (nested sheets).
-
-**Files:** `crates/ui-egui/src/egui_shell/leading_dock.rs`, the `app.nav` navigator model, `UiIntent::ToggleNavigatorSection`.
-
-- [ ] Hold section and nested-sheet expansion in one tree state (recommended: move `nested_collapsed_parents` into `app.nav`), and use it for drawing the disclosure triangle, keyboard handling, and accessibility.
-- [ ] Add a Navigator focus cursor that can rest on a section header or a sheet; only landing on a sheet changes the active sheet. Right expands a collapsed item or moves to its first child; Left collapses an expanded item or moves to its parent.
-- [ ] Report expansion with AccessKit `set_expanded` on section headers and nested parents (as in `widgets.rs`), and stop reporting it as selection.
-- [ ] Test through a human-path test that walks headers and sheets by keyboard, collapses and expands a section, and checks the AccessKit expanded state.
-
-### R10.58 Desktop notices that stay with their project and work with screen readers
-Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: none · Gate: none · Est. note: 8–12 h
-
-A save failure, analysis failure, or export warning should stay with the project that produced it, and the user should be able to hear, copy, or dismiss it without losing their place. Today the desktop keeps one notice for the whole app (`status_banner`, `status_banner_remediation`, `status_banner_copied_text` in `apps/curvebook/src/gui_window.rs`), cleared on every window switch (`on_active_window_switched`) and before every menu dispatch. Each window's `UiApp` holds a second copy (`canvas_dialogs.status_banner`) that `adopt_figure_export_warning` moves into the app-wide one each frame. After a batch, the current text is passed back through the setter even when nothing new happened, which resets **Copied**. Severity is guessed from a text prefix, colours are fixed RGB values, and a fixed analysis is matched by message prefix. The Dismiss button's accessible name is "×", and nothing is announced.
-
-**Files:** `apps/curvebook/src/gui_window.rs`, `apps/curvebook/src/desktop_host/mod.rs`, `crates/ui-egui/src/dialogs_canvas/` (`canvas_dialogs` notice state), `crates/ui-egui/src/egui_shell/{welcome_hub.rs,status_footer.rs}`, `crates/ui-egui/src/inspect.rs`.
-
-- [ ] **One notice per window.** Keep a single per-window notice on `UiApp` (where the Welcome Hub and `ui.inspect` already read it), and delete the app-wide fields and the per-frame `adopt_*` move. The status footer stops drawing it outside the Welcome Hub (keeping the `R0.36` no-duplicate rule). Every setter takes the window that started the action (menu actions, native file dialogs, GUI intent batches, clipboard, drag-and-drop). Graphics-device errors use a separate notice owned by the host.
-- [ ] **Lifetime.** A newer notice replaces the current one for that window, **Dismiss** clears it, and a successful retry clears only the failure it resolved. Switching windows, opening menus, and unrelated successful actions leave it in place. The Welcome Hub's inline file-open and template errors keep working.
-- [ ] **Notice value.** Event ID, severity (info, warning, error) set where the notice is created, message, optional recovery text, and an optional operation or result-sheet key for clearing on retry. Clean export summary = info, export with warnings = warning, failed save or analysis = error. Theme tokens replace the fixed colours; keep the "first error plus localized count of more" format. Publish only on a new outcome, so a re-published notice no longer resets **Copied**.
-- [ ] **Announcements and actions.** One AccessKit live node carrying message and recovery text: polite for summaries and warnings, assertive for failures that block the requested action. Key it to the event ID so a repaint or returning to a window stays silent, while a repeated failure with the same text is announced again. **Copy** and **Dismiss** use their localized labels as accessible names; Copy includes the recovery text; Dismiss returns focus to the previous control if it still exists.
-- [ ] **Tests (three, extending existing suites).** A two-window host test in `apps/curvebook/src/gui_window/tests.rs` (an export warning in one window and a save failure in the other survive switching; dismissing one leaves the other). Extend `status_banner_toast_surfaces_remediation_multi_error_batch_and_localized_actions` to check severity per outcome, retry clearing, and the AccessKit output (one live node, silent on repaint, fresh on repeat, Copy/Dismiss names). Extend `failed_nonlinear_fit_unblocks_parameters_and_toast_stays_above_modal_and_copyable` to check Copy and Dismiss are reachable by keyboard while Parameters is open.
-- Out of scope: a history or queue of several notices per window, macOS Notification Center delivery, and a recorded VoiceOver walkthrough (an optional spot check after merge).
-
----
-
-## Current focus — Audit P1 & high-impact correctness fixes (R30)
-
-High-ROI correctness fixes prioritized from Pass 5 of the 2026-12-03/04 code audit (`docs/audit/2026-12-03-ledger.md`, `CB-179`–`CB-197`) to stop silent data loss, corrupted saves, and wrong published figures. Wave 3 items [`R30.3`](history/roadmap/r30.md#r303-typed-comparison-bracket-target-identity-source-fingerprinting-and-effective-alpha-stars), [`R30.5`](history/roadmap/r30.md#r305-design-faithful-monte-carlo-bootstrap-resampling), and [`R30.6`](history/roadmap/r30.md#r306-preserve-subject-identity-and-prevent-slot-shift-collisions-in-tidy-long-import) landed in `1130e972`. Broad structural rewrites remain deferred until these targeted slices land. Items `R30.4` and `R30.7` are strictly desktop-GUI/OS-shell work; `R30.1` and `R30.2` are headless core (`platform`, `engine`, `chart`) with thin UI wiring where noted.
-
-### R30.1 Typed write guard and file fingerprints across all save and export entry points
-Owner: open · Status: todo · Was: code audit 2026-12-04 (`CB-179`, `CB-180`, `CB-181`; `CB-089` MCP fix landed in `1130e972`) · Depends on: none · Gate: none · Est. note: 10–16 h
-
-Save and export paths outside MCP (`CB-179`–`CB-181`) can still overwrite an open project with another format (e.g. template/export to the open project's own path) or silently clobber external file changes across windows/processes because overwrite checks are not enforced at one shared write boundary.
-
-**Files:** `crates/platform/src/`, `crates/engine/src/{cmd/project.rs,services/formats.rs}`, `crates/mcp/src/`, `apps/curvebook/src/gui_window.rs`, `crates/ui-egui/src/`.
-
-- [ ] Add a typed write guard with file-identity/mtime/content fingerprints at the single `curvebook-platform` / `curvebook-engine` write choke point so desktop save, CLI, headless MCP, and live-attach MCP all enforce identical overwrite and external-modification checks.
-- [ ] Refuse overwriting the open project with another format (templates, `.pzfx`/`.prism` exports) and ensure export or Save As to another format never clears the open project's dirty state (`CB-179`–`CB-181`).
-- [ ] Surface typed write-conflict errors cleanly in `ui-egui` / `apps/curvebook` with explicit overwrite confirmation only when intentional.
-- [ ] Add regression tests covering external modification detection, cross-format overwrite refusal, dirty-flag preservation, and all four save/export entry points.
-
-### R30.2 Analytic off-scale line clipping and hidden-point warnings in XY charts
-Owner: open · Status: todo · Was: code audit 2026-12-04 (`CB-188`) · Depends on: none · Gate: none · Est. note: 6–10 h
-
-When a user sets a manual axis range on an XY graph, off-scale points can drop connecting line segments instead of clipping cleanly at the plot boundary, leaving misleading gaps in every export format.
-
-**Files:** `crates/chart/src/xy/mod.rs`, `crates/chart/tests/`.
-
-- [ ] Project out-of-range XY line vertices without dropping them and without using `map_clamped` (which bends slopes along axis borders); clip segments analytically (Liang–Barsky / Cohen–Sutherland against `plot_rect` per axis segment, respecting broken-axis gaps from `CB-131` and guarding non-positive log-axis values or extreme outliers so SVG/PDF/EMF/PNG backends never receive huge or non-finite coordinates).
-- [ ] Suppress off-scale point markers while keeping clipped connecting line segments, and emit a structured hidden-point `ChartWarning`.
-- [ ] Add automated headless tests across SVG, PDF, EMF, and PNG exports covering manual axis ranges, broken axes, and log-axis clipping.
-
-### R30.4 macOS Open With and Finder double-click handling
-Owner: open · Status: todo · Was: code audit 2026-12-04 (`CB-183`) · Depends on: none · Gate: none · Est. note: 4–8 h
-
-Strictly desktop-GUI / macOS OS-shell work: double-clicking a project file in Finder or using macOS Open With can silently open an empty window because the macOS open-file delegate event is not wired into startup and active-window routing.
-
-**Files:** `apps/curvebook/src/{mac_menu.rs,gui_window.rs,main.rs}`, `docs/release/desktop-smoke-qa.md`.
-
-- [ ] Wire the macOS `application:openFile:` / `openURLs:` delegate hook with a startup queue for cold launches before session/window initialization completes.
-- [ ] Handle warm-launch open requests cleanly: open in a new window or trigger the unsaved-changes prompt (`CB-018`) rather than silently discarding dirty edits.
-- [ ] Verify manually on macOS (cold launch, warm launch clean, warm launch dirty) and record in `docs/release/desktop-smoke-qa.md`.
-
-### R30.7 Second-launch isolated recovery journal fallback
-Owner: open · Status: todo · Was: code audit 2026-12-04 (`CB-182`) · Depends on: [`R30.1`](#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) · Gate: none · Est. note: 4–8 h
-
-Strictly desktop-app work: launching a second desktop instance fails when the primary recovery lease is already held, even though `--new-instance` already supports an isolated journal.
-
-**Files:** `apps/curvebook/src/`, `crates/format/src/recovery.rs`, `docs/release/desktop-smoke-qa.md`.
-
-- [ ] When the primary recovery lease is held at launch, fall back to an isolated per-instance recovery journal instead of refusing startup.
-- [ ] Define crash-recovery rules for multiple isolated journals so concurrent sessions never cross-replay or silently discard edits, and show a clear concurrent-instance notice when opening a `.cbk` already open elsewhere (relying on `R30.1` write fingerprints to block silent clobber).
-
----
-
-## Current focus — Verification guards (R28)
-
-[`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.12`](history/roadmap/r28.md#r2812-oracle-source-guard-in-cargo-xtask-citations) (the complete oracle overhaul, now enforced by `cargo xtask citations` and the weekly [`.github/workflows/oracles.yml`](../.github/workflows/oracles.yml) drift check; rules live in [`development.md`](development.md#tests--numerical-verification) and [`ci.md`](ci.md)), [`R28.16`](history/roadmap/r28.md#r2816-pre-specified-alternativehypothesis-for-rank-tests-and-lognormal-kernels), and [`R28.20`](history/roadmap/r28.md#r2820-narrow-runtime-p-value-method-metadata)–[`R28.21`](history/roadmap/r28.md#r2821-all-entry-points-fix-checklist-and-desktop-os-smoke-qa-rows) are done. The remaining items (`R28.13`–`R28.15`, `R28.17`–`R28.19`) add audit preventive verification guards.
-
-### R28.13 Stateful Session::execute project-invariant fuzzer
-Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 · Depends on: [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran) (done) · Gate: none · Est. note: 18–26 h
-
-Guards the largest P1 cluster in the audit ledger (`CB-001`, `CB-007`, `CB-009`, `CB-028`, `CB-032`, `CB-034`, `CB-038`, `CB-048`, `CB-050`, `CB-059`, `CB-063`, `CB-155`, `CB-157`–`CB-159`, `CB-166`).
-
-**Files:** `crates/engine/tests/core_suite/`, `crates/testkit/src/`.
-
-- [ ] Build a model-based `proptest` in `crates/engine/tests/core_suite/` generating 5–15 step `Session::execute` sequences mixing cell edits, clipboard paste, CSV/linked import, archetype conversion, column rename, row insert/delete, analysis retarget/update, link refresh, project merge, and save/reload from a different working directory.
-- [ ] Assert a project-wide invariant checker after every command: manual cells outside a link's exact written footprint are untouched; formulas, graph series, brackets, fit cards, and live tables never silently rebind; no `UpToDate` sheet depends on a `Dirty`, `Failed`, or blocked upstream; no `Failed` sheet retains cached bootstrap/result outputs; non-native saves/exports preserve dirty state; and operations reporting lossless preserve values, exclusions, links, and formatting.
-- [ ] Track any newly exposed open ledger findings as strict `xfail` entries keyed by `CB-*` IDs so the suite runs green on everything else and turns red as soon as a tracked bug is fixed.
-
-### R28.14 Strict wire contracts, MCP parity, and UI-to-engine option-effectivity sweeps
-Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 · Depends on: none · Gate: none · Est. note: 10–16 h
-
-Guards wire drift, silent unknown keys, live-vs-headless divergence, and dead dialog controls (`CB-051`, `CB-079`, `CB-080`, `CB-089`–`CB-105`, `CB-123`, `CB-138`, `CB-146`, `CB-147`, `CB-154`, `CB-156`, `CB-168`, `CB-174`, `CB-178`).
-
-**Files:** `crates/engine/tests/core_suite/`, `crates/mcp/tests/`, `crates/ui-egui/tests/`.
-
-- [ ] Add an unknown-key and invalid-enum rejection sweep over all `123` registered engine commands and all MCP tools (`#[serde(deny_unknown_fields)]` at wire boundaries).
-- [ ] Add a headless vs live-attach MCP response-schema parity test running a canonical script across both transports (`CB-091`).
-- [ ] Add an option-effectivity sweep toggling every exposed boolean/enum knob on `AnalysisSpec` and every control in `stats_modals` on matching fixtures and asserting the resulting `AnalysisSpec` and/or `ResultSheet` changes (with a minimal explicit allowlist only for true display-only flags).
-
-### R28.15 Statistical null-calibration, symmetry, TOST, and bootstrap-unit oracle
-Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 (`CB-006`, `CB-010`, `CB-057`, `CB-064`, `CB-078`) · Depends on: [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran) (done) · Gate: none · Est. note: 10–14 h
-
-Test-only statistical calibration oracle in `curvebook-testkit` covering directional tests (including rank tests fixed in [`R28.16`](history/roadmap/r28.md#r2816-pre-specified-alternativehypothesis-for-rank-tests-and-lognormal-kernels)), TOST boundary rates, and design-faithful bootstrap resampling units (fixed in [`R30.5`](history/roadmap/r30.md#r305-design-faithful-monte-carlo-bootstrap-resampling)).
-
-**Files:** `crates/testkit/src/`, `crates/stats/tests/core_suite/`, `crates/engine/tests/core_suite/`.
-
-- [ ] Add a `curvebook-testkit` oracle helper that enumerates all group/sign assignments (small `n`, both untied and tied) or runs seeded Monte Carlo (larger `n`) under exchangeable or symmetric nulls.
-- [ ] Assert exact null rejection rates `<= alpha` on exact permutation/sign-flip paths (and documented Monte Carlo bounds separating asymptotic approximations), exact `Greater` ↔ `Less` group-swap symmetry (respecting `BrunnerMunzel` `p = P(A < B) + 0.5*P(A = B)` polarity), and one-sample reflection symmetry (`2*mu0 - x` additive; `mu0^2 / x` multiplicative).
-- [ ] Include TOST null-boundary rejection checks (`CB-010`), bootstrap experimental-unit checks (`CB-078`), rank-test directional checks (`CB-064`), and a `Session::execute` smoke pass covering `effective_alternative()`, `LognormalWelchT`, and `OneSampleRatioT`.
-
-### R28.17 Sub-method metamorphic and internal-coherence harness
-Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 (`CB-002`, `CB-003`, `CB-016`, `CB-020`, `CB-066`, `CB-070`, `CB-071`, `CB-084`, `CB-104`, `CB-112`, `CB-113`, `CB-134`, `CB-135`, `CB-145`, `CB-151`, `CB-171`, `CB-172`, `CB-177`, `CB-178`) · Depends on: [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran) (done) · Gate: none · Est. note: 24–36 h
-
-Dev-only metamorphic + internal-coherence suite in `curvebook-testkit` driven through `Session::execute` using typed `ResultSheet::lookup_scalar` assertions rather than display-string matching.
-
-**Files:** `crates/testkit/src/{lib.rs,metamorphic.rs}`, `crates/engine/tests/core_suite/`.
-
-- [ ] Build `testkit::metamorphic` and one `engine` `core_suite` driver running `Session::execute` with an applicability table keyed by `(AnalysisKindId, scenario/sub-method)`, guarded by exhaustiveness checks on all `33` `AnalysisKindId::ALL` variants and core method enums (`TwoGroupMethod`, `OneWayMethod`, `ContingencyMethod`, `CorrelationMethod`, and key `NonlinearRegression` equations including `polynomial_2`/`polynomial_3`).
-- [ ] Cover two-tier tame + stress-scale relations: `Shift Y`, `Scale Y` (up to `2^900` / `1e-200`), `Shift X` (`1990`, `45_000`, `1e6`, `1.7e9`), `Row permutation`, `Group swap`, split `Empty row insertion` (no-op) vs `Empty interior AR(1) timepoint` (lag increases), and `Raw replicates <-> Mean/SD/N` equivalence (`CB-070`, `CB-071`).
-- [ ] Add a universal `ResultSheet` internal-coherence pass: `P < alpha` vs matching CI agreement, `AIC`/`BIC` vs reported log-likelihood and `k` (`CB-135`), finite-sample rank/permutation `P > 0` (`CB-171`), self-correlation diagonal sanity (`CB-172`), `methods_report` status honesty for `Failed`/`Imported` sheets (`CB-112`, `CB-113`), and error classification accuracy (`CB-104`, `CB-178`).
-- [ ] Record any failing open findings as strict `xfail` ledger entries (`CB-*`), and start by landing the high-leverage slice (`TwoGroupMethod`, `OneWayMethod`, regression equations, `Raw <-> Mean/SD/N`) before filling all `33` kinds.
-
-### R28.18 Data-ingestion and locale equivalence matrix
-Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 (`CB-038`–`CB-040`, `CB-042`, `CB-074`, `CB-075`, `CB-087`, `CB-088`, `CB-115`–`CB-119`, `CB-125`, `CB-126`, `CB-143`, `CB-175`, `CB-176`) · Depends on: none · Gate: none · Est. note: 8–14 h
-
-Guards parser, exclusion, subject-alignment, and locale-number divergence across CurveBook's multiple ingestion and export/re-import code paths.
-
-**Files:** `crates/engine/tests/core_suite/`, `crates/format/tests/`.
-
-- [ ] Construct one canonical hostile fixture (quoted numbers, `+`/`-`/`=`/`@` labels, thousands separators, comma decimals, excluded cells with reasons, dates, blank rows, paired subject IDs) and push it through typed edit, clipboard paste, `importCsv`, `pasteLink`, tidy-long, plate-map, and CSV/`.pzfx` export → re-import in both `en-US` and `de-DE` locales.
-- [ ] Assert identical `DataSheet` values, cell types, exclusion flags/notes, and subject alignment across paths (or an explicit warning where lossy), marking known-open findings with strict `xfail` ledger IDs.
-
-### R28.19 Semantic ChartScene fidelity assertions
-Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 (`CB-015`, `CB-023`, `CB-060`, `CB-065`, `CB-107`–`CB-110`, `CB-121`, `CB-123`, `CB-136`–`CB-142`, `CB-158`, `CB-160`, `CB-161`, `CB-188`) · Depends on: none · Gate: none · Est. note: 12–18 h
-
-Guards data-to-visual correctness on pre-raster `ChartScene` primitives and metadata, catching wrong-bar brackets, sign flips, and clipped lines that pixel snapshots miss or over-couple.
-
-**Files:** `crates/chart/tests/`.
-
-- [ ] Add semantic `ChartScene` assertions verifying: bracket endpoints align with named `PairwiseComparison` bar centers and stars reflect effective `alpha`; linked vs unlinked estimation plots agree on contrast sign/magnitude and survive horizontal ↔ vertical rotation; hiding an observation removes its marker, error bar, and line vertex; non-default aspect ratios and layout orientations propagate into rendered bounds; and off-scale XY line segments clip analytically at `plot_rect` without slope distortion.
 
 ---
 
@@ -443,7 +218,7 @@ Each milestone links to its archive file and verification records.
 | [R7 Headless automation, CLI, `--control`, MCP & performance budgets](history/roadmap/r7.md#r7-headless-automation-cli---control-mcp--performance-budgets) | [`R7.1`](history/roadmap/r7.md#r71-slice-0-headless-cli---control-tcp-jsonl--mcp-server)–[`R7.4`](history/roadmap/r7.md#r74-accessible-mcp-guide-and-minimal-readme) |
 | [R8 Desktop & WebAssembly live shell, localization & `1.0` hardening](history/roadmap/r8.md#r8-desktop--webassembly-live-shell-localization--10-hardening) | [`R8.1`](history/roadmap/r8.md#r81-pure-rust-uiapp-shell-software-rgba-compositor-hidpirtl-input--webworkspacehost)–[`R8.8`](history/roadmap/r8.md#r88-clean-room-28-workflow-gui_only-acceptance-suite) (`R8.5` merged into `R10.24`), [`R8.10`](history/roadmap/r8.md#r810-signed-macos-installers--download-verification-beta-gate) *(merged)*, [`R8.13`](history/roadmap/r8.md#r813-older-macos-metal-device-lost-hardening--windows-console-suppression)–[`R8.14`](history/roadmap/r8.md#r814-danish-da-interface-locale) |
 | [R9 Post-parity scientific quality-of-life suite](history/roadmap/r9.md#r9-post-parity-scientific-quality-of-life-suite) | [`R9.1`](history/roadmap/r9.md#r91-non-destructive-table-archetype-conversion-qol-1)–[`R9.9`](history/roadmap/r9.md#r99-live-color-vision-deficiency--grayscale-canvas-preview-qol-9), [`R9.12`](history/roadmap/r9.md#r912-categorical--continuous-table-analysis-completions-qol-12), [`R9.14`](history/roadmap/r9.md#r914-experimental-subject-randomization--random-subset-sampling-qol-14), [`R9.16`](history/roadmap/r9.md#r916-live-best-fit-tex-equation-annotations-equations-only-qol-16)–[`R9.17`](history/roadmap/r9.md#r917-extended-multivariable-clustering-glm--statistical-graphing-gui_only-acceptance-suite-qol-17); dropped `R9.13`, `R9.15` |
-| [R10 Human-operable GUI & 50-workflow human completion](history/roadmap/r10.md#r10-human-operable-gui--50-workflow-human-completion) | [`R10.1`](history/roadmap/r10.md#r101-interactive-chrome-architecture-decision--spike)–[`R10.12`](history/roadmap/r10.md#r1012-import--paste-special-and-linked-region-provenance), [`R10.14`](history/roadmap/r10.md#r1014-external-branding-exclusion-sweep--gate)–[`R10.23`](history/roadmap/r10.md#r1023-close-the-remaining-desktop-gui-gaps-beta-gate), [`R10.25`](history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate)–[`R10.32`](history/roadmap/r10.md#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics), [`R10.34`](history/roadmap/r10.md#r1034-main-gui-file-extension-naming-for-imported-project-files-beta-gate)–[`R10.55`](history/roadmap/r10.md#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks), [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs) |
+| [R10 Human-operable GUI & 50-workflow human completion](history/roadmap/r10.md#r10-human-operable-gui--50-workflow-human-completion) | [`R10.1`](history/roadmap/r10.md#r101-interactive-chrome-architecture-decision--spike)–[`R10.12`](history/roadmap/r10.md#r1012-import--paste-special-and-linked-region-provenance), [`R10.14`](history/roadmap/r10.md#r1014-external-branding-exclusion-sweep--gate)–[`R10.23`](history/roadmap/r10.md#r1023-close-the-remaining-desktop-gui-gaps-beta-gate), [`R10.25`](history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs) |
 | [R12 User documentation](history/roadmap/r12.md#r12-user-documentation) | [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages)–[`R12.5`](history/roadmap/r12.md#r125-getting-started-files-settings-and-support), [`R12.6`](history/roadmap/r12.md#r126-contributor-documentation-on-pages) *(dropped)*, [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide)–[`R12.19`](history/roadmap/r12.md#r1219-search-box-on-every-page-and-the-live-search) |
 | [R13 Advanced regression, composite graphing & layout objects](history/roadmap/r13.md#r13-advanced-regression-diagnostics-composite-graphing-layout-objects--65-workflow-human-completion) | [`R13.1`](history/roadmap/r13.md#r131-domain-restricted-regression-fit-identifiability-replicate-unknown-interpolation--outlier-overlays)–[`R13.10`](history/roadmap/r13.md#r1310-missing-format-graph-controls-and-65-workflow-control-gap-sweep) |
 | [R14 Releases & distribution](history/roadmap/r14.md#r14-releases--distribution) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline)–[`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta), [`R14.6`](history/roadmap/r14.md#r146-alpha-to-beta-project-upgrade-test)–[`R14.8`](history/roadmap/r14.md#r148-capture-a-beta-compatibility-baseline) |
@@ -458,6 +233,7 @@ Each milestone links to its archive file and verification records.
 | [R25 Imported analysis live recompute & interop accuracy](history/roadmap/r25.md#r25-imported-analysis-live-recompute--interop-accuracy) | [`R25.1`](history/roadmap/r25.md#r251-promote-corpus-verified-imported-analyses-to-live-recompute-beta-gate)–[`R25.6`](history/roadmap/r25.md#r256-re-verify-the-fixed-imported-analysis-designs-against-the-corpus-post-beta) |
 | [R26 Modern statistical methods](history/roadmap/r26.md#r26-modern-statistical-methods) | [`R26.1`](history/roadmap/r26.md#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.11`](history/roadmap/r26.md#r2611-publication-grade-volcano-plots-at-omics-scale-optional) |
 | [R27 Interface declutter](history/roadmap/r27.md#r27-interface-declutter) | [`R27.1`](history/roadmap/r27.md#r271-one-home-per-action-inventory-and-duplicate-control-guard)–[`R27.8`](history/roadmap/r27.md#r278-highlighted-buttons-keep-settings-turn-off-what-is-on-and-restore-styles-when-switching-back) |
-| [R28 Verification guards](history/roadmap/r28.md#r28-verification-guards) | [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.12`](history/roadmap/r28.md#r2812-oracle-source-guard-in-cargo-xtask-citations), [`R28.16`](history/roadmap/r28.md#r2816-pre-specified-alternativehypothesis-for-rank-tests-and-lognormal-kernels) |
+| [R28 Verification guards](history/roadmap/r28.md#r28-verification-guards) | [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.21`](history/roadmap/r28.md#r2821-all-entry-points-fix-checklist-and-desktop-os-smoke-qa-rows) |
 | [R29 A calm, tidy desktop](history/roadmap/r29.md#r29-a-calm-tidy-desktop) | [`R29.1`](history/roadmap/r29.md#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.15`](history/roadmap/r29.md#r2915-three-platform-renders-for-every-visual-change) |
-| [R30 Audit P1 & high-impact correctness fixes](history/roadmap/r30.md#r30-audit-p1--high-impact-correctness-fixes) | [`R30.3`](history/roadmap/r30.md#r303-typed-comparison-bracket-target-identity-source-fingerprinting-and-effective-alpha-stars), [`R30.5`](history/roadmap/r30.md#r305-design-faithful-monte-carlo-bootstrap-resampling), [`R30.6`](history/roadmap/r30.md#r306-preserve-subject-identity-and-prevent-slot-shift-collisions-in-tidy-long-import) |
+| [R30 Audit P1 & high-impact correctness fixes](history/roadmap/r30.md#r30-audit-p1--high-impact-correctness-fixes) | [`R30.1`](history/roadmap/r30.md#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points)–[`R30.7`](history/roadmap/r30.md#r307-second-launch-isolated-recovery-journal-fallback) |
+| [R31 Desktop shell placement & navigation](history/roadmap/r31.md#r31-desktop-shell-placement--navigation) | [`R31.1`](history/roadmap/r31.md#r311-docs-first-shell-placement--design-language-amendment)–[`R31.5`](history/roadmap/r31.md#r315-backed-new-commands-and-n1n13-behavioralround-trip-polish) |
