@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generator": "crates/fit/tests/reference/r18_5_linear_deming.R",
+  "generator": "crates/fit/tests/reference/linear_deming.R",
   "versions": {
     "R": "4.6.1"
   },
@@ -9,7 +9,7 @@
     {
       "id": "fixed_point_linear_2_5",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_5_linear_deming.R §1 (R 4.5.2 lm(I(y - 5) ~ 0 + I(x - 2)))",
+      "source": "crates/fit/tests/reference/linear_deming.R §1 (R 4.5.2 lm(I(y - 5) ~ 0 + I(x - 2)))",
       "inputs": {
         "x": [1, 2, 3, 4, 5, 6],
         "y": [2.3999999999999999, 4.9000000000000004, 6.7999999999999998, 9.3000000000000007, 11.199999999999999, 13.699999999999999]
@@ -221,7 +221,7 @@
     {
       "id": "standard_addition_fieller",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_5_linear_deming.R §2 (R 4.5.2 lm + Fieller 1940)",
+      "source": "crates/fit/tests/reference/linear_deming.R §2 (R 4.5.2 lm + Fieller 1940)",
       "inputs": {
         "x": [0, 5, 10, 15, 20, 25],
         "y": [0.182, 0.34799999999999998, 0.505, 0.67800000000000005, 0.83499999999999996, 1.008]

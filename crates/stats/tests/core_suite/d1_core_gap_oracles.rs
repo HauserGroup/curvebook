@@ -32,7 +32,7 @@ use curvebook_stats::variance_homogeneity::levene_test_groups;
 use curvebook_testkit::oracle::{ActualValue, CaseFile};
 
 fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("core_gaps_legacy_r452.json", include_str!("../oracles/core_gaps_legacy_r452.json")).unwrap()
+    CaseFile::from_json_str("core_gaps.json", include_str!("../oracles/core_gaps.json")).unwrap()
 }
 
 #[test]

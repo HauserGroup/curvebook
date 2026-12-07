@@ -16,12 +16,12 @@ Uses 60-digit `decimal.Decimal` arithmetic (stdlib only) to compute arbitrary-pr
 reference values for hypergeometric functions (`hyp1f1`, `hyp2f1`, `confluent_u`),
 elementary/algebraic R23.1 functions, and exact R23.1 calculated-variable & window
 semantics edge cases, then cross-checks against the R 4.6.1 JSON output from
-`r23_transform_oracles.R` and writes the merged verified oracle artifact
+`formula_and_reduction_r.R` and writes the merged verified oracle artifact
 `crates/transform/tests/reference/r23_transform_oracles.json`.
 
 Run from repository root:
-    /usr/local/bin/Rscript crates/transform/tests/reference/r23_transform_oracles.R
-    /opt/homebrew/bin/python3 crates/transform/tests/reference/r23_transform_oracles.py
+    /usr/local/bin/Rscript crates/transform/tests/reference/formula_and_reduction_r.R
+    /opt/homebrew/bin/python3 crates/transform/tests/reference/formula_and_reduction.py
 """
 
 from __future__ import annotations
@@ -325,7 +325,7 @@ def main() -> None:
     ref_dir = pathlib.Path("crates/transform/tests/reference")
     r_json_path = ref_dir / "r23_transform_oracles_r.json"
     if not r_json_path.exists():
-        raise SystemExit(f"Run r23_transform_oracles.R first; missing {r_json_path}")
+        raise SystemExit(f"Run formula_and_reduction_r.R first; missing {r_json_path}")
 
     r_data = json.loads(r_json_path.read_text(encoding="utf-8"))
     py_special = build_special_function_oracles()
@@ -393,8 +393,8 @@ def main() -> None:
 
     merged = {
         "provenance": {
-            "r_script": "crates/transform/tests/reference/r23_transform_oracles.R",
-            "python_script": "crates/transform/tests/reference/r23_transform_oracles.py",
+            "r_script": "crates/transform/tests/reference/formula_and_reduction_r.R",
+            "python_script": "crates/transform/tests/reference/formula_and_reduction.py",
             "r_version": r_data["r_version"],
             "python_version": sys.version.split()[0],
             "r_python_hypergeometric_max_rel_diff": max_rel_err,

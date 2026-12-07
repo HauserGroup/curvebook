@@ -54,7 +54,7 @@ fn audit_security_categorical_overflow_hang_and_dos_guards() {
         assert!(matches!(res, Err(StatsError::InvalidParameter { name, .. }) if name == expected_name), "({a},{b},{c},{d}) -> {res:?}");
     }
     assert_close(fisher_exact_2x2(0, 0, 0, 0).unwrap(), 1.0, 1e-12, "fisher 0");
-    // oracle: tests/oracles/reference_categorical_survival_glm_legacy_r452.json (contingency_fisher_chi2_mcnemar_kappa_ratios_koopman::fisher_2x2)
+    // oracle: tests/oracles/reference_categorical_survival_glm.json (contingency_fisher_chi2_mcnemar_kappa_ratios_koopman::fisher_2x2)
     assert_close(fisher_exact_2x2(14, 6, 5, 15).unwrap(), 0.010_386_702_198_860_637, 1e-12, "fisher 14,6,5,15");
 
     // Large-N symmetric / twin-mode / mirror Fisher 2x2 & modal 3x3 (RV-01).
@@ -167,9 +167,7 @@ fn audit_security_contingency_ratios_kappa_and_binomial_overflow_guards() {
 fn audit_17_18_22_88_89_contingency_parts_boschloo_csm_and_baptista_pike() {
     let conf = ConfidenceLevel::DEFAULT_95;
 
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
-            .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("contingency.json", include_str!("../oracles/contingency.json")).unwrap();
     // 1. Empty margin reduction (#17) against R 4.5.2 oracles + <2x2 rejection.
     let r_pr = analyze_contingency(&[vec![10, 2], vec![3, 9], vec![0, 0]], false, conf).unwrap();
     assert_eq!((r_pr.n_rows, r_pr.n_cols, r_pr.dropped_empty_rows, r_pr.dropped_empty_cols), (2, 2, 1, 0));
@@ -237,9 +235,7 @@ fn audit_22_contingency_method_df_yates_label_and_no_silent_fallback() {
         run_kind(&contingency_sheet("ca", &[&[15, 5], &[10, 10], &[8, 12], &[3, 17]]), ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
     let ca_t = tab_by_id(&ca_res, "contingency-main");
     assert_eq!(ca_t.row_labels[0], "Cochran-Armitage trend");
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
-            .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("contingency.json", include_str!("../oracles/contingency.json")).unwrap();
     // AUD-05-60: Cochran-Armitage emits signed standard normal z (not z^2), so df is Empty.
     assert_eq!(ca_t.rows[0][1], ResultCell::Empty);
     oracles
@@ -311,9 +307,7 @@ fn audit_88_89_parts_of_whole_and_extreme_tail_boschloo_csm() {
     ] {
         assert!(matches!(run_kind(&sh, ct_kind(m)), Err(StatsError::InvalidParameter { name: "goodness_of_fit_count", .. })));
     }
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
-            .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("contingency.json", include_str!("../oracles/contingency.json")).unwrap();
     let multi_gof = parts_multi_sheet("mg", &["A", "B", "C"], &[("S0", &[50.0, 30.0, 20.0]), ("S1", &[34.0, 33.0, 33.0])]);
     let r0 = run_kind_sel(&multi_gof, ct_kind(ContingencyMethod::PearsonChiSquare { yates_continuity: false }), vec![0]).unwrap();
     assert_close(scalar_ds(&r0, "Goodness-of-fit chi-square", None), 14.0, 1e-12, "GOF S0 chi2");
@@ -377,9 +371,7 @@ fn audit_90_kappa_se_coverage_pe_one_and_erfc_tail() {
     let conf = ConfidenceLevel::DEFAULT_95;
     let z95 = 1.959_963_984_540_054;
 
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
-            .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("contingency.json", include_str!("../oracles/contingency.json")).unwrap();
     // 1. Cohen's kappa Fleiss-Cohen-Everitt (1969) SE oracles (R2-S02-02) + p_e == 1 ZeroVariance + erfc tail (S3 #3/#5).
     let k2 = cohens_kappa(&[vec![45, 5], vec![5, 45]], KappaWeighting::Unweighted, conf).unwrap();
     assert_close(k2.kappa, 0.8, 1e-12, "2x2 kappa");
@@ -564,9 +556,7 @@ fn audit_aud05_categorical_kappa_mcnemar_ca_barnard_fisher_and_nnt() {
     let ac_3x3 = analyze_contingency(&asym_3x3, false, conf).unwrap();
     assert_eq!((ac_3x3.mcnemar_chi2, ac_3x3.mcnemar_exact_p), (None, None));
 
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
-            .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("contingency.json", include_str!("../oracles/contingency.json")).unwrap();
     let with_gap = vec![vec![20_u64, 0], vec![0, 0], vec![5, 15], vec![5, 15]];
     let ca_gap = cochran_armitage_trend(&with_gap).unwrap().0;
     oracles.assert_assertion("cochran_armitage_gap_and_csm_boundary", "ca_gap_z", ca_gap);
@@ -774,9 +764,7 @@ fn pillar2_parts_of_whole_custom_expected_proportions_and_validation() {
         }),
     )
     .unwrap();
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
-            .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("contingency.json", include_str!("../oracles/contingency.json")).unwrap();
     oracles.assert_assertion("mendel_gof_and_binomial_sterne", "mendel_chi2", scalar(&res, "Goodness-of-fit chi-square"));
     oracles.assert_assertion("mendel_gof_and_binomial_sterne", "mendel_g2", scalar(&res, "Likelihood-ratio G-squared"));
     assert_eq!(tab_by_id(&res, "parts-gof-categories").rows.len(), 4);
@@ -790,9 +778,7 @@ fn pillar2_exact_binomial_all_table_inputs_p_methods_and_cis() {
     let conf = ConfidenceLevel::DEFAULT_95;
     let asym = exact_binomial_test(0, 10, 0.2, conf).unwrap();
     assert_close(asym.p_value_lower, 0.8_f64.powi(10), 1e-12, "lower P(X<=0)");
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("contingency_legacy_r452.json", include_str!("../oracles/contingency_legacy_r452.json"))
-            .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("contingency.json", include_str!("../oracles/contingency.json")).unwrap();
     oracles.assert_assertion("mendel_gof_and_binomial_sterne", "binom_0_10_02_sterne", asym.p_value_sterne);
     assert_close(asym.p_value_doubled_tail, 2.0 * 0.8_f64.powi(10), 1e-12, "doubled tail P");
 

@@ -227,9 +227,9 @@ cat(sprintf("Updated %s (%d cases)\n", out_path, length(cf$cases)))
 
 # ============================================================================
 # §6. Gray (1988) Eq. (2.5) Competing Risks & Breslow-Day/Tarone Homogeneity
-#     (`manova_cmh_cif_legacy_r452.json`) — pure Base R, zero `cmprsk`
+#     (`manova_cmh_cif.json`) — pure Base R, zero `cmprsk`
 # ============================================================================
-leg_path <- "crates/stats/tests/oracles/manova_cmh_cif_legacy_r452.json"
+leg_path <- "crates/stats/tests/oracles/manova_cmh_cif.json"
 cf_leg <- oracle_load_case_file(leg_path)
 cf_leg$generator <- "crates/stats/tests/reference/manova_cmh_cif_oracles.R"
 cf_leg$notes <- "Gray (1988) eq. (2.5) competing-risks test and Breslow-Day/Tarone (1985) homogeneity oracles regenerated under pinned R 4.6.1 via manova_cmh_cif_oracles.R (zero cmprsk dependency)."

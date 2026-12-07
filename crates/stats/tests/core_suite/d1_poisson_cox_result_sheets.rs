@@ -1,8 +1,8 @@
 //! D1 result-sheet oracle checks for Poisson GLM and Cox PH regression.
 //!
-//! Reference values were generated independently with R 4.5.2 (`stats::glm` and
-//! `survival` 3.8-3) via `reference/poisson_cox_result_sheet.R`. The Rust tests run
-//! offline against the full-precision stored R outputs.
+//! Reference values were generated independently with R 4.6.1 (`stats::glm` and
+//! `survival`) via `reference/glm_and_nb_oracles.R` and `reference/survival_and_cox.R`.
+//! The Rust tests run offline against the full-precision stored R outputs.
 //!
 //! Model settings and case-design provenance:
 //! - Poisson GLM (design modeled on UCLA OARC Poisson regression walkthrough,

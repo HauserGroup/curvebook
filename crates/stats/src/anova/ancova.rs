@@ -1201,10 +1201,7 @@ mod tests {
     /// `anova(lm(y ~ g + x), lm(y ~ g * x))`, `predict(..., se.fit=TRUE)`, and `p.adjust(..., "holm")`).
     #[test]
     fn d1_oracle_ancova_single_covariate_unbalanced_matches_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
-        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "unit_oracles_legacy_r452.json",
-            include_str!("../../tests/oracles/unit_oracles_legacy_r452.json"),
-        )?;
+        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("unit_oracles.json", include_str!("../../tests/oracles/unit_oracles.json"))?;
         let c = oracles.case("ancova_single_covariate_unbalanced")?;
         let group_levels = c.input_str_vec(&oracles.file, "group_levels")?;
         let group_indices = c.input_usize_vec(&oracles.file, "group_indices")?;
@@ -1269,10 +1266,7 @@ mod tests {
     /// Cross-validated against R 4.5.2 (`lm(y2 ~ g + x + x2)`, `drop1`, `anova(m2_add, m2_int)`, `predict`).
     #[test]
     fn d1_oracle_ancova_two_covariates_matches_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
-        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "unit_oracles_legacy_r452.json",
-            include_str!("../../tests/oracles/unit_oracles_legacy_r452.json"),
-        )?;
+        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("unit_oracles.json", include_str!("../../tests/oracles/unit_oracles.json"))?;
         let c = oracles.case("ancova_two_covariates_unbalanced")?;
         let group_levels = c.input_str_vec(&oracles.file, "group_levels")?;
         let g = c.input_usize_vec(&oracles.file, "group_indices")?;

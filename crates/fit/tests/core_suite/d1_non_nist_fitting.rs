@@ -19,8 +19,8 @@ fn load_mpmath_oracles() -> CaseFile {
 }
 
 fn load_r452_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/non_nist_fitting_r452.json", include_str!("../oracles/non_nist_fitting_r452.json"))
-        .expect("valid non_nist_fitting_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/non_nist_fitting.json", include_str!("../oracles/non_nist_fitting.json"))
+        .expect("valid non_nist_fitting.json")
 }
 
 #[test]

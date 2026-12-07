@@ -1,13 +1,13 @@
 #!/usr/bin/env Rscript
-# Reference oracle generator for `crates/fit/tests/oracles/dsl_builtins_r452.json` (R28.8).
+# Reference oracle generator for `crates/fit/tests/oracles/dsl_builtins.json` (R28.8).
 #
 # Uses bundled base R `stats` only (no external CRAN packages).
 #
 # Usage:
-#   Rscript crates/fit/tests/reference/r18_4_dsl_builtins.R [path/to/case_file.json]
+#   Rscript crates/fit/tests/reference/dsl_builtins.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/dsl_builtins_r452.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/dsl_builtins.json"
 
 source("crates/testkit/reference/oracle_io.R")
 
@@ -178,7 +178,7 @@ cf <- oracle_load_case_file(case_path)
   for (nm in names(vals)) cf <- oracle_set_expected(cf, cid, vals[[nm]], nm)
 }
 
-cf$generator <- "crates/fit/tests/reference/r18_4_dsl_builtins.R"
+cf$generator <- "crates/fit/tests/reference/dsl_builtins.R"
 cf$notes <- "DSL built-in special-function, distribution, Bessel, confluent-U, and noisy cumulative-normal fit oracles regenerated under pinned R 4.6.1 (R28.8)."
 cf <- oracle_record_versions(cf)
 oracle_save_case_file(case_path, cf)

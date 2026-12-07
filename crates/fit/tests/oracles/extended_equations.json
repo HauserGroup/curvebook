@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generator": "crates/fit/tests/reference/r18_3_extended_equations.R",
+  "generator": "crates/fit/tests/reference/extended_equations.R",
   "versions": {
     "R": "4.6.1"
   },
@@ -9,7 +9,7 @@
     {
       "id": "agonist_vs_response_normalized",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §agonist_vs_response_normalized (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §agonist_vs_response_normalized (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "agonist_vs_response_normalized"
@@ -47,7 +47,7 @@
     {
       "id": "agonist_vs_response_normalized_var",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §agonist_vs_response_normalized_var (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §agonist_vs_response_normalized_var (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "agonist_vs_response_normalized_var"
@@ -103,7 +103,7 @@
     {
       "id": "inhibitor_vs_response_normalized",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §inhibitor_vs_response_normalized (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §inhibitor_vs_response_normalized (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "inhibitor_vs_response_normalized"
@@ -141,7 +141,7 @@
     {
       "id": "inhibitor_vs_response_normalized_var",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §inhibitor_vs_response_normalized_var (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §inhibitor_vs_response_normalized_var (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "inhibitor_vs_response_normalized_var"
@@ -197,7 +197,7 @@
     {
       "id": "agonist_vs_response_5pl",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §agonist_vs_response_5pl (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §agonist_vs_response_5pl (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "agonist_vs_response_5pl"
@@ -307,7 +307,7 @@
     {
       "id": "biphasic_dose_response_conc",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §biphasic_dose_response_conc (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §biphasic_dose_response_conc (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "biphasic_dose_response_conc"
@@ -417,7 +417,7 @@
     {
       "id": "bell_shaped_dose_response_conc",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §bell_shaped_dose_response_conc (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §bell_shaped_dose_response_conc (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "bell_shaped_dose_response_conc"
@@ -527,7 +527,7 @@
     {
       "id": "ec50_shift_gaddum_schild_conc",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §ec50_shift_gaddum_schild_conc (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §ec50_shift_gaddum_schild_conc (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "ec50_shift_gaddum_schild_conc"
@@ -601,7 +601,7 @@
     {
       "id": "allosteric_ec50_shift_conc",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §allosteric_ec50_shift_conc (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §allosteric_ec50_shift_conc (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "allosteric_ec50_shift_conc"
@@ -675,7 +675,7 @@
     {
       "id": "agonist_vs_response_ecf",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §agonist_vs_response_ecf (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §agonist_vs_response_ecf (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "agonist_vs_response_ecf"
@@ -731,7 +731,7 @@
     {
       "id": "absolute_ic50_4pl_conc",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §absolute_ic50_4pl_conc (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §absolute_ic50_4pl_conc (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "absolute_ic50_4pl_conc"
@@ -787,7 +787,7 @@
     {
       "id": "operational_model_depletion_log",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §operational_model_depletion_log (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §operational_model_depletion_log (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "operational_model_depletion_log"
@@ -915,7 +915,7 @@
     {
       "id": "operational_model_depletion_conc",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §operational_model_depletion_conc (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §operational_model_depletion_conc (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "operational_model_depletion_conc"
@@ -989,7 +989,7 @@
     {
       "id": "ec50_shift_gaddum_schild_unity_log",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §ec50_shift_gaddum_schild_unity_log (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §ec50_shift_gaddum_schild_unity_log (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "ec50_shift_gaddum_schild_unity_log"
@@ -1045,7 +1045,7 @@
     {
       "id": "ec50_shift_gaddum_schild_unity_conc",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §ec50_shift_gaddum_schild_unity_conc (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §ec50_shift_gaddum_schild_unity_conc (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "ec50_shift_gaddum_schild_unity_conc"
@@ -1101,7 +1101,7 @@
     {
       "id": "ec50_shift_ratio_log",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §ec50_shift_ratio_log (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §ec50_shift_ratio_log (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "ec50_shift_ratio_log"
@@ -1157,7 +1157,7 @@
     {
       "id": "ec50_shift_ratio_conc",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §ec50_shift_ratio_conc (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §ec50_shift_ratio_conc (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "ec50_shift_ratio_conc"
@@ -1213,7 +1213,7 @@
     {
       "id": "one_site_total_ligand_depletion",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §one_site_total_ligand_depletion (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §one_site_total_ligand_depletion (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "one_site_total_ligand_depletion"
@@ -1287,7 +1287,7 @@
     {
       "id": "two_sites_fit_logic50",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §two_sites_fit_logic50 (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §two_sites_fit_logic50 (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "two_sites_fit_logic50"
@@ -1361,7 +1361,7 @@
     {
       "id": "allosteric_modulator_competition",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §allosteric_modulator_competition (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §allosteric_modulator_competition (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "allosteric_modulator_competition"
@@ -1435,7 +1435,7 @@
     {
       "id": "two_phase_association",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §two_phase_association (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §two_phase_association (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "two_phase_association"
@@ -1545,7 +1545,7 @@
     {
       "id": "two_lines_intersection",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §two_lines_intersection (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §two_lines_intersection (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "two_lines_intersection"
@@ -1637,7 +1637,7 @@
     {
       "id": "gaussian_area",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §gaussian_area (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §gaussian_area (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "gaussian_area"
@@ -1711,7 +1711,7 @@
     {
       "id": "lognormal_area",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §lognormal_area (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §lognormal_area (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "lognormal_area"
@@ -1785,7 +1785,7 @@
     {
       "id": "standard_sine_wave",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §standard_sine_wave (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §standard_sine_wave (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "standard_sine_wave"
@@ -1859,7 +1859,7 @@
     {
       "id": "log_exponential_growth",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §log_exponential_growth (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §log_exponential_growth (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "log_exponential_growth"
@@ -1915,7 +1915,7 @@
     {
       "id": "boltzmann_sigmoid",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §boltzmann_sigmoid (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §boltzmann_sigmoid (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "boltzmann_sigmoid"
@@ -2007,7 +2007,7 @@
     {
       "id": "power_series_two_term",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §power_series_two_term (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §power_series_two_term (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "power_series_two_term"
@@ -2099,7 +2099,7 @@
     {
       "id": "operational_model_agonist_conc",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §operational_model_agonist_conc (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §operational_model_agonist_conc (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "operational_model_agonist_conc"
@@ -2209,7 +2209,7 @@
     {
       "id": "linear_quadratic_percent_surviving",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §linear_quadratic_percent_surviving (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §linear_quadratic_percent_surviving (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "linear_quadratic_percent_surviving"
@@ -2265,7 +2265,7 @@
     {
       "id": "linear_quadratic_number_surviving",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §linear_quadratic_number_surviving (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §linear_quadratic_number_surviving (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "linear_quadratic_number_surviving"
@@ -2339,7 +2339,7 @@
     {
       "id": "linear_quadratic_fraction_dead",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §linear_quadratic_fraction_dead (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §linear_quadratic_fraction_dead (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "linear_quadratic_fraction_dead"
@@ -2395,7 +2395,7 @@
     {
       "id": "linear_quadratic_percent_dead",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §linear_quadratic_percent_dead (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §linear_quadratic_percent_dead (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "linear_quadratic_percent_dead"
@@ -2451,7 +2451,7 @@
     {
       "id": "linear_quadratic_number_dead",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_3_extended_equations.R §linear_quadratic_number_dead (R 4.5.2 stats::nls)",
+      "source": "crates/fit/tests/reference/extended_equations.R §linear_quadratic_number_dead (R 4.5.2 stats::nls)",
       "inputs": {},
       "settings": {
         "model": "linear_quadratic_number_dead"

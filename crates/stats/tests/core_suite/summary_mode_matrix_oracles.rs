@@ -34,7 +34,7 @@ use curvebook_testkit::assert_close;
 use curvebook_testkit::oracle::CaseFile;
 
 fn load_summary_oracles() -> CaseFile {
-    CaseFile::from_json_str("summary_mode_matrix_legacy_r452.json", include_str!("../oracles/summary_mode_matrix_legacy_r452.json")).unwrap()
+    CaseFile::from_json_str("summary_mode_matrix.json", include_str!("../oracles/summary_mode_matrix.json")).unwrap()
 }
 
 fn summary_cells_for_mode(mode: SubcolumnMode, mean: f64, sd: f64, n: f64) -> Vec<Cell> {

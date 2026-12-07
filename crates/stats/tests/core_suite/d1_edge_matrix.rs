@@ -6,7 +6,7 @@
 //! statistical families without duplicating `d1_reference_oracles.rs`.
 //!
 //! Clean-room black-box provenance (2026-11-13, extended 2026-12-03):
-//! - Reference values loaded from `crates/stats/tests/oracles/edge_matrix_legacy_r452.json`
+//! - Reference values loaded from `crates/stats/tests/oracles/edge_matrix.json`
 //!   (R `stats`, `nlme`, `survival`, and Welch t-test + Sidak Tamhane T2).
 //! - Zero proprietary software references, zero vendor text, and no runtime R dependency.
 
@@ -30,7 +30,7 @@ use curvebook_testkit::metrics::assert_approx_eq;
 use curvebook_testkit::oracle::CaseFile;
 
 fn load_edge_oracles() -> CaseFile {
-    CaseFile::from_json_str("edge_matrix_legacy_r452.json", include_str!("../oracles/edge_matrix_legacy_r452.json")).unwrap()
+    CaseFile::from_json_str("edge_matrix.json", include_str!("../oracles/edge_matrix.json")).unwrap()
 }
 
 fn unbalanced_3way_fixture() -> FactorialObservations {

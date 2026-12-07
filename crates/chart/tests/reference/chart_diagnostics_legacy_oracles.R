@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Reference oracle generator for `crates/chart/tests/oracles/chart_diagnostics_legacy_r452.json` (R28.8).
+# Reference oracle generator for `crates/chart/tests/oracles/chart_diagnostics.json` (R28.8).
 #
 # Uses bundled base R `stats` only (no external CRAN packages). Updates the 3 `tool`
 # cases (Blom Q-Q plotting positions, MLR covariate forest CI labels, and 4x4 Pearson
@@ -9,7 +9,7 @@
 #   Rscript crates/chart/tests/reference/chart_diagnostics_legacy_oracles.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/chart/tests/oracles/chart_diagnostics_legacy_r452.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/chart/tests/oracles/chart_diagnostics.json"
 
 source("crates/testkit/reference/oracle_io.R")
 

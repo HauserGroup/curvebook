@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Independent R 4.6.1 reference generator for `crates/fit/tests/oracles/fit_oracles_r452.json` (R28.8).
+# Independent R 4.6.1 reference generator for `crates/fit/tests/oracles/fit_oracles.json` (R28.8).
 #
 # Uses bundled base R (`base`, `stats`) only (no external CRAN packages).
 # Updates all 21 `tool` cases (4PL ROUT + inverse interpolation + uniroot edge cases,
@@ -10,7 +10,7 @@
 #   Rscript crates/fit/tests/reference/fit_oracles.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/fit_oracles_r452.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/fit_oracles.json"
 
 source("crates/testkit/reference/oracle_io.R")
 

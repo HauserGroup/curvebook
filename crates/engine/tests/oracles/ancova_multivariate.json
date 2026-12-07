@@ -9,7 +9,7 @@
     {
       "id": "ancova_two_covariate_type3_group_f",
       "kind": "tool",
-      "source": "R 4.5.2 stats::drop1(stats::lm(y ~ g + x1 + x2), test = 'F') Type III Group F (shares inputs with crates/stats/tests/reference/d1_ancova_duncan_oracles.R)",
+      "source": "R 4.6.1 stats::drop1(stats::lm(y ~ g + x1 + x2), test = 'F') Type III Group F (shares inputs with crates/stats/tests/reference/ancova_posthoc_oracles.R)",
       "inputs": {
         "groups": ["Ctrl", "Ctrl", "Ctrl", "Ctrl", "Ctrl", "Low", "Low", "Low", "Low", "High", "High", "High", "High", "High"],
         "x1": [1, 2.5, 4, 5.5, 7, 1.5, 3, 5, 6.5, 2, 3.5, 4.5, 6, 8],

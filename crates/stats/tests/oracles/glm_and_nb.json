@@ -6,7 +6,7 @@
     {
       "id": "simple_logistic_dose_response_pos",
       "kind": "tool",
-      "source": "R 4.5.2 stats::glm(binomial), MASS::confint.glm, MASS::dose.p, stats::predict.glm (crates/stats/tests/reference/r18_6_simple_logistic.R)",
+      "source": "R 4.5.2 stats::glm(binomial), MASS::confint.glm, MASS::dose.p, stats::predict.glm (crates/stats/tests/reference/glm_and_nb_oracles.R)",
       "inputs": {
         "x": [0.5, 0.80000000000000004, 1, 1.2, 1.5, 1.8, 2, 2.2000000000000002, 2.5, 2.7999999999999998, 3, 3.2000000000000002, 3.5, 3.7999999999999998, 4, 4.2000000000000002, 4.5, 4.7999999999999998, 5, 5.2000000000000002, 5.5, 5.7999999999999998, 6, 6.5],
         "y": [0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1],
@@ -286,7 +286,7 @@
     {
       "id": "simple_logistic_biomarker_neg",
       "kind": "tool",
-      "source": "R 4.5.2 stats::glm(binomial), MASS::dose.p, stats::predict.glm (crates/stats/tests/reference/r18_6_simple_logistic.R)",
+      "source": "R 4.5.2 stats::glm(binomial), MASS::dose.p, stats::predict.glm (crates/stats/tests/reference/glm_and_nb_oracles.R)",
       "inputs": {
         "x": [10, 12, 14, 15, 17, 19, 21, 22, 24, 26, 28, 30, 32, 35, 37, 40, 42, 45],
         "y": [1, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0],
@@ -446,7 +446,7 @@
     {
       "id": "simple_logistic_weak_nonsig",
       "kind": "tool",
-      "source": "R 4.5.2 stats::glm(binomial), MASS::confint.glm (crates/stats/tests/reference/r18_6_simple_logistic.R)",
+      "source": "R 4.5.2 stats::glm(binomial), MASS::confint.glm (crates/stats/tests/reference/glm_and_nb_oracles.R)",
       "inputs": {
         "x": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
         "y": [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1]

@@ -4,13 +4,13 @@
 #
 # Updates:
 #   - crates/stats/tests/oracles/reference_nb2_dfbetas_r461.json
-#   - crates/stats/tests/oracles/descriptive_and_outliers_legacy_r452.json (tool cases only; published/exact preserved)
-#   - crates/stats/tests/oracles/frequency_distribution_legacy_r452.json
-#   - crates/stats/tests/oracles/summary_mode_matrix_legacy_r452.json
-#   - crates/stats/tests/oracles/two_group_legacy_r452.json (tool cases only; exact preserved)
-#   - crates/stats/tests/oracles/power_legacy_r452.json
-#   - crates/stats/tests/oracles/core_gaps_legacy_r452.json (tool cases only; regression/published/exact preserved)
-#   - crates/stats/tests/oracles/contingency_legacy_r452.json (tool cases only; exact/published preserved)
+#   - crates/stats/tests/oracles/descriptive_and_outliers.json (tool cases only; published/exact preserved)
+#   - crates/stats/tests/oracles/frequency_distribution.json
+#   - crates/stats/tests/oracles/summary_mode_matrix.json
+#   - crates/stats/tests/oracles/two_group.json (tool cases only; exact preserved)
+#   - crates/stats/tests/oracles/power.json
+#   - crates/stats/tests/oracles/core_gaps.json (tool cases only; regression/published/exact preserved)
+#   - crates/stats/tests/oracles/contingency.json (tool cases only; exact/published preserved)
 #
 # Run: Rscript crates/stats/tests/reference/stats_core_and_edge_oracles.R
 
@@ -45,9 +45,9 @@ oracle_save_case_file(p_nb, cf_nb)
 cat(sprintf("Updated %s (%d cases)\n", p_nb, length(cf_nb$cases)))
 
 # ============================================================================
-# 2. descriptive_and_outliers_legacy_r452.json
+# 2. descriptive_and_outliers.json
 # ============================================================================
-p_desc <- "crates/stats/tests/oracles/descriptive_and_outliers_legacy_r452.json"
+p_desc <- "crates/stats/tests/oracles/descriptive_and_outliers.json"
 cf_desc <- oracle_load_case_file(p_desc)
 cf_desc$generator <- GEN_REL
 cf_desc$notes <- "Published Lilliefors (1967) / Dallal & Wilkinson (1986) tables and Efron (1987) BCa acceleration preserved verbatim; column SD CI regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R."
@@ -61,9 +61,9 @@ oracle_save_case_file(p_desc, cf_desc)
 cat(sprintf("Updated %s (%d cases)\n", p_desc, length(cf_desc$cases)))
 
 # ============================================================================
-# 3. frequency_distribution_legacy_r452.json
+# 3. frequency_distribution.json
 # ============================================================================
-p_freq <- "crates/stats/tests/oracles/frequency_distribution_legacy_r452.json"
+p_freq <- "crates/stats/tests/oracles/frequency_distribution.json"
 cf_freq <- oracle_load_case_file(p_freq)
 cf_freq$generator <- GEN_REL
 cf_freq$notes <- "Frequency distribution, histogram binning, ECDF, and Gaussian overlay oracles regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R."
@@ -107,9 +107,9 @@ oracle_save_case_file(p_freq, cf_freq)
 cat(sprintf("Updated %s (%d cases)\n", p_freq, length(cf_freq$cases)))
 
 # ============================================================================
-# 4. summary_mode_matrix_legacy_r452.json
+# 4. summary_mode_matrix.json
 # ============================================================================
-p_sm <- "crates/stats/tests/oracles/summary_mode_matrix_legacy_r452.json"
+p_sm <- "crates/stats/tests/oracles/summary_mode_matrix.json"
 cf_sm <- oracle_load_case_file(p_sm)
 cf_sm$generator <- GEN_REL
 cf_sm$notes <- "Summary-mode Student t, Welch t, one-sample t, and balanced one-way ANOVA oracles regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R."
@@ -154,9 +154,9 @@ oracle_save_case_file(p_sm, cf_sm)
 cat(sprintf("Updated %s (%d cases)\n", p_sm, length(cf_sm$cases)))
 
 # ============================================================================
-# 5. two_group_legacy_r452.json
+# 5. two_group.json
 # ============================================================================
-p_tg <- "crates/stats/tests/oracles/two_group_legacy_r452.json"
+p_tg <- "crates/stats/tests/oracles/two_group.json"
 cf_tg <- oracle_load_case_file(p_tg)
 cf_tg$generator <- GEN_REL
 cf_tg$notes <- "Two-group Welch noncentral-t CI, Hodges-Lehmann 210x210, pairing correlation, and TOST nct probe regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R; Pratt Wilcoxon exact case preserved verbatim."
@@ -217,9 +217,9 @@ oracle_save_case_file(p_tg, cf_tg)
 cat(sprintf("Updated %s (%d cases)\n", p_tg, length(cf_tg$cases)))
 
 # ============================================================================
-# 6. power_legacy_r452.json
+# 6. power.json
 # ============================================================================
-p_pw <- "crates/stats/tests/oracles/power_legacy_r452.json"
+p_pw <- "crates/stats/tests/oracles/power.json"
 cf_pw <- oracle_load_case_file(p_pw)
 cf_pw$generator <- GEN_REL
 cf_pw$notes <- "Power analysis and sample-size oracles regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R."
@@ -321,9 +321,9 @@ oracle_save_case_file(p_pw, cf_pw)
 cat(sprintf("Updated %s (%d cases)\n", p_pw, length(cf_pw$cases)))
 
 # ============================================================================
-# 7. core_gaps_legacy_r452.json
+# 7. core_gaps.json
 # ============================================================================
-p_cg <- "crates/stats/tests/oracles/core_gaps_legacy_r452.json"
+p_cg <- "crates/stats/tests/oracles/core_gaps.json"
 cf_cg <- oracle_load_case_file(p_cg)
 cf_cg$generator <- GEN_REL
 cf_cg$notes <- "Core gap tool oracles (cov2cor, Cox AIC/profile, silhouette/hclust/PCA, TukeyHSD 90%/99%) regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R; regression/published/exact cases preserved verbatim."
@@ -372,9 +372,9 @@ oracle_save_case_file(p_cg, cf_cg)
 cat(sprintf("Updated %s (%d cases)\n", p_cg, length(cf_cg$cases)))
 
 # ============================================================================
-# 8. contingency_legacy_r452.json
+# 8. contingency.json
 # ============================================================================
-p_ct <- "crates/stats/tests/oracles/contingency_legacy_r452.json"
+p_ct <- "crates/stats/tests/oracles/contingency.json"
 cf_ct <- oracle_load_case_file(p_ct)
 cf_ct$generator <- GEN_REL
 cf_ct$notes <- "Contingency chi-square, Cochran-Armitage, GOF/exact binomial, and Barnard CSM boundary oracles regenerated under pinned R 4.6.1 via stats_core_and_edge_oracles.R; exact/published cases preserved verbatim."

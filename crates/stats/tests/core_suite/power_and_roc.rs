@@ -212,11 +212,7 @@ fn audit_41_power_cohens_h_welch_allocation_bounds_and_mde() {
             .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 10.0, sd: 10.0, sd_group2: Some(1.0), within_pair_correlation: None }),
     )
     .unwrap();
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
-        "power_and_roc_legacy_r452.json",
-        include_str!("../oracles/power_and_roc_legacy_r452.json"),
-    )
-    .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("power_and_roc.json", include_str!("../oracles/power_and_roc.json")).unwrap();
     oracles.assert_case(
         "welch_unpaired_t_power_n5_n25",
         &[
@@ -344,11 +340,7 @@ fn audit_fa_sec05_08_power_one_sided_mde_and_bounds() {
     )
     .unwrap();
     assert_eq!((trap.n_per_group, trap.n_group2), (51, Some(3)));
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
-        "power_and_roc_legacy_r452.json",
-        include_str!("../oracles/power_and_roc_legacy_r452.json"),
-    )
-    .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("power_and_roc.json", include_str!("../oracles/power_and_roc.json")).unwrap();
     oracles.assert_single("two_proportions_pooled_null_unpooled_alt_51_3", trap.achieved_power);
 
     assert!(matches!(
@@ -575,11 +567,7 @@ fn cb004_cb005_roc_newcombe_score_pvalue_method_label_and_exact_singleton_mw() {
     let nc = roc_curve_analysis(&controls, &cases, RocCiMethod::Newcombe, conf).unwrap();
     assert_close(nc.auc, 0.75, 1e-12, "CB-004 AUC");
     assert!(nc.ci.0 < 0.5 && nc.ci.1 > 0.5, "95% Newcombe score CI {:?} includes 0.5", nc.ci);
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
-        "power_and_roc_legacy_r452.json",
-        include_str!("../oracles/power_and_roc_legacy_r452.json"),
-    )
-    .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("power_and_roc.json", include_str!("../oracles/power_and_roc.json")).unwrap();
     oracles.assert_single("roc_newcombe_score_pvalue_null_05", nc.p_value_vs_05);
     assert!(nc.p_value_vs_05 >= 0.05, "score P must agree with 95% score CI containing 0.5");
     assert_eq!(nc.p_value_method, RocPValueMethod::NewcombeScoreTest);

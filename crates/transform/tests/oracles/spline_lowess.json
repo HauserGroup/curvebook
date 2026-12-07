@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generator": "crates/transform/tests/reference/r18_7_spline_lowess.R",
+  "generator": "crates/transform/tests/reference/spline_lowess.R",
   "versions": {
     "R": "4.6.1"
   },
@@ -9,7 +9,7 @@
     {
       "id": "natural_cubic_spline_r452",
       "kind": "tool",
-      "source": "R 4.5.2 stats::splinefun(x_nat, y_nat, method=\"natural\")(xq_nat), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/r18_7_spline_lowess.R)",
+      "source": "R 4.5.2 stats::splinefun(x_nat, y_nat, method=\"natural\")(xq_nat), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/spline_lowess.R)",
       "inputs": {
         "x": [0, 1, 2.5, 4, 6, 9],
         "y": [1.2, 3.7999999999999998, 2.1000000000000001, 5.5, 4.9000000000000004, 8.1999999999999993],
@@ -51,7 +51,7 @@
     {
       "id": "smoothing_spline_df5_reinsch_exact_and_r452",
       "kind": "tool",
-      "source": "R 4.5.2 Reinsch (1967) exact lambda/g(0) and stats::smooth.spline(x_sm, y_sm, df=5.0, all.knots=TRUE), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/r18_7_spline_lowess.R)",
+      "source": "R 4.5.2 Reinsch (1967) exact lambda/g(0) and stats::smooth.spline(x_sm, y_sm, df=5.0, all.knots=TRUE), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/spline_lowess.R)",
       "inputs": {
         "x": [0, 0.5, 1.2, 2, 2.7999999999999998, 3.5, 4.4000000000000004, 5.0999999999999996, 6, 7.2000000000000002, 8.5, 10],
         "y": [0.40000000000000002, 1.8999999999999999, 3.1000000000000001, 3.7999999999999998, 4.9000000000000004, 4.2000000000000002, 3.6000000000000001, 4.0999999999999996, 5.2999999999999998, 6.7999999999999998, 7.4000000000000004, 8.9000000000000004],
@@ -98,7 +98,7 @@
     {
       "id": "smoothing_spline_df8_r452",
       "kind": "tool",
-      "source": "R 4.5.2 stats::smooth.spline(x_sm, y_sm, df=8.0, all.knots=TRUE), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/r18_7_spline_lowess.R)",
+      "source": "R 4.5.2 stats::smooth.spline(x_sm, y_sm, df=8.0, all.knots=TRUE), legacy values preserved pending R28.8 (script: crates/transform/tests/reference/spline_lowess.R)",
       "inputs": {
         "x": [0, 0.5, 1.2, 2, 2.7999999999999998, 3.5, 4.4000000000000004, 5.0999999999999996, 6, 7.2000000000000002, 8.5, 10],
         "y": [0.40000000000000002, 1.8999999999999999, 3.1000000000000001, 3.7999999999999998, 4.9000000000000004, 4.2000000000000002, 3.6000000000000001, 4.0999999999999996, 5.2999999999999998, 6.7999999999999998, 7.4000000000000004, 8.9000000000000004],
@@ -129,7 +129,7 @@
     {
       "id": "lowess_bisquare_outlier_r452",
       "kind": "tool",
-      "source": "R 4.5.2 stats::lowess(x_lo, y_lo, f=0.5, iter=3, delta=0.0)$y, legacy values preserved pending R28.8 (script: crates/transform/tests/reference/r18_7_spline_lowess.R)",
+      "source": "R 4.5.2 stats::lowess(x_lo, y_lo, f=0.5, iter=3, delta=0.0)$y, legacy values preserved pending R28.8 (script: crates/transform/tests/reference/spline_lowess.R)",
       "inputs": {
         "x": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
         "y": [1.1000000000000001, 2, 2.8999999999999999, 4.2000000000000002, 4.7999999999999998, 6.0999999999999996, 6.9000000000000004, 8.1999999999999993, 8.8000000000000007, 25, 11.1, 11.9, 13.199999999999999, 13.800000000000001, 15.1, 16, 17.199999999999999, 17.899999999999999, 19.100000000000001, 20]

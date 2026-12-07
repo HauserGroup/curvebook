@@ -102,9 +102,9 @@ oracle_save_case_file(out_path, cf)
 cat(sprintf("Updated %s (%d cases)\n", out_path, length(cf$cases)))
 
 # ============================================================================
-# §4. Simple Logistic & NB2 Omnibus LRT (`glm_and_nb_legacy_r452.json`)
+# §4. Simple Logistic & NB2 Omnibus LRT (`glm_and_nb.json`)
 # ============================================================================
-leg_path <- "crates/stats/tests/oracles/glm_and_nb_legacy_r452.json"
+leg_path <- "crates/stats/tests/oracles/glm_and_nb.json"
 cf_leg <- oracle_load_case_file(leg_path)
 cf_leg$generator <- "crates/stats/tests/reference/glm_and_nb_oracles.R"
 cf_leg$notes <- "Simple logistic regression and Negative Binomial omnibus LRT oracles regenerated under pinned R 4.6.1 via glm_and_nb_oracles.R."
