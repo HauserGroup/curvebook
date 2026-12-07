@@ -506,6 +506,30 @@ pub enum CaptionedGroupId {
 }
 
 impl CaptionedGroupId {
+    /// Flexoki landmark ink for a collapsed group picker (`docs/design-language.md` §2, §8):
+    /// 3 landmark tones (`Cyan` creation, `Purple` analysis, `Blue` export), everything else `Neutral`.
+    #[must_use]
+    pub const fn ink(self) -> super::icons::ToolbarIconInk {
+        use super::icons::ToolbarIconInk as Ink;
+        match self {
+            Self::File | Self::Sheet => Ink::Cyan,
+            Self::Analysis | Self::Interpret => Ink::Purple,
+            Self::Export => Ink::Blue,
+            Self::Import
+            | Self::Print
+            | Self::Clipboard
+            | Self::Change
+            | Self::Data
+            | Self::Arrange
+            | Self::Draw
+            | Self::Write
+            | Self::Undo
+            | Self::Text
+            | Self::Pane
+            | Self::Help => Ink::Neutral,
+        }
+    }
+
     /// Whole-group collapse priority (`Help -> Pane -> Print -> Text -> Write -> Arrange -> Draw ->
     /// Import -> Sheet -> File -> Export -> Data / Interpret -> Clipboard`).
     ///

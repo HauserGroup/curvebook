@@ -32,6 +32,32 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 
 ---
 
+## Current focus — Desktop shell placement & navigation (R31)
+
+### R31.6 Material Symbols toolbar glyphs, 3-tone landmarks, and tighter dropdowns
+Owner: toolbar · Status: done — branch feature/r31-6-material-toolbar-icons · Was: ribbon icon handoff 2026-12-06 · Depends on: [`R31.3`](history/roadmap/r31.md#r313-captioned-group-toolbar-band-overflow-and-u10f53-budget-updates) · Gate: none
+
+Replace the captioned toolbar band's Solar Line Duotone icons, which fail the squint test against Flexoki's muted inks, with solid Material Symbols Rounded filled glyphs (Apache-2.0) on a calm `icon_ink_neutral` ground (~80% neutral) with 3 landmark tones (`Cyan` create, `Purple` analysis, `Blue` export) rendered slightly bolder (`22 pt` vs. `20 pt`) without resting hero backgrounds, plus tighter vertically centered dropdown chevrons. The leading dock, status footer, and navigator stay on their current icons.
+
+**Files:** `crates/ui-egui/src/{theme.rs,egui_shell/{icons,tokens,top_chrome,top_bar_fit,frame_meta}.rs}`, `crates/ui-egui/tests/ui_shell_suite/shell_chrome.rs`, `assets/ui/icons/material/`, `ASSETS.md`, `ATTRIBUTION.md`, `xtask/src/assets.rs`, `docs/{design-language,clean-room,licences,extending}.md`.
+
+- [x] Vendor the pinned `@material-symbols/svg-500` rounded filled subset and draw CurveBook-own solid glyphs for curve fit, survival, pairwise brackets, histogram, and axes.
+- [x] Add the `IconWeight::Toolbar` registry column, `ICON_TOOLBAR_HERO_PT` (`22 pt`), `IconPalette::toolbar_solid` (disabled = ink at `35%`, neutral peers on `icon_ink_neutral`), 3-tone landmark inks without resting hero backgrounds, hover-only destructive red, tighter dropdown chevrons, and toolbar hover / toggled fills that keep every ink at `>= 3:1`.
+- [x] Guard the single-slot glyph rule, 3-tone landmarks, hero sizing, zero resting hero fills, tight dropdown alignment, and `3:1` ink contrast in the icon registry, toolbar grid, and SC 1.4.11 tests; amend `design-language.md` V1.1, V2.2, V8.2, V8.7.
+- [x] Squint-review regenerated light, dark, and high-contrast toolbar renders and refresh the reference screenshots.
+
+### R31.7 Larger toolbar cells and anchor buttons
+Owner: open · Status: todo · Was: ribbon icon handoff 2026-12-06 · Depends on: [`R31.6`](#r316-material-symbols-toolbar-glyphs-3-tone-landmarks-and-tighter-dropdowns) · Gate: none
+
+Adopt the handoff's `22 pt` glyphs in `36 pt` cells and `60 × 76 pt` labelled anchor buttons for Save, Paste, and Analyze (`D17`), updating the toolbar grid test, the `F5.3` top-chrome budget, and collapse fitting.
+
+### R31.8 Material glyphs for dock, footer, and navigator chrome
+Owner: open · Status: todo · Was: ribbon icon handoff 2026-12-06 · Depends on: [`R31.6`](#r316-material-symbols-toolbar-glyphs-3-tone-landmarks-and-tighter-dropdowns) · Gate: none
+
+Move the remaining duotone chrome to Material Symbols, then delete `IconPalette::toolbar_duotone`, the duotone registry column, the Solar subset, and the unused Phosphor `*-duotone.svg` files.
+
+---
+
 ## Current focus — Lab & office interoperability
 
 ### R17.8 Import OpenReadout plate reads with well provenance

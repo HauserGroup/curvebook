@@ -8,7 +8,7 @@
 //! including partial/ambiguous curves that trigger warnings and `Interpret`
 //! diagnostics, plus linked graphs and split view) across cross-platform chrome
 //! modes (`desktop` = Windows/Linux in-window menu bar; `macos` = merged title
-//! bar) and themes (`Light` and `Dark`).
+//! bar) and themes (`Light`, `Dark`, and `HighContrast` for the graph scene).
 
 use std::error::Error;
 use std::fs;
@@ -252,6 +252,17 @@ fn render_suite_for_chrome(out_dir: &Path, host_draws_menu_bar: bool, ui_scale: 
     app.sync_views();
     let png = capture_png(&mut app, host_draws_menu_bar, ui_scale)?;
     write_png(&out_dir.join("dense-graph-light.png"), &png)?;
+
+    // 4b. Dense GraphSheet + Inspector (Dark)
+    app.set_theme_mode(UiThemeMode::Dark);
+    let png = capture_png(&mut app, host_draws_menu_bar, ui_scale)?;
+    write_png(&out_dir.join("dense-graph-dark.png"), &png)?;
+
+    // 4c. Dense GraphSheet + Inspector (High Contrast)
+    app.set_theme_mode(UiThemeMode::HighContrast);
+    let png = capture_png(&mut app, host_draws_menu_bar, ui_scale)?;
+    write_png(&out_dir.join("dense-graph-high-contrast.png"), &png)?;
+    app.set_theme_mode(UiThemeMode::Light);
 
     // 5. Dense Split Comparison (Data + Graph) (Light)
     app.split.enabled = true;
