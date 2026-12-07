@@ -54,7 +54,7 @@ Synthetic BCA protein calibration standards (duplicate absorbance readings at 56
 <!-- Verified GUI path: human_wf_44_50::wf49_human_live_tex_model_equation_annotations -->
 
 1. Open the linked `BSA Calibration Curve` graph.
-2. Choose **Insert › Insert Object › Model Equation…**, pick the `Simple Linear Regression` result sheet, choose **Substituted (Best-Fit Values)**, and click **OK**.
+2. Choose **Insert › Insert Object › Insert Fitted Model Equation…**, pick the `Simple Linear Regression` result sheet, choose **Substituted (Best-Fit Values)**, and click **OK**.
 
 **You should see:** the formatted linear equation overlaid cleanly on the graph canvas alongside the fitted line and 95% confidence ribbon.
 
