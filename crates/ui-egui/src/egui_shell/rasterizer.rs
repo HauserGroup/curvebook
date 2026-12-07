@@ -27,8 +27,8 @@ impl TextureSurface {
     fn from_image_data(image: &egui::ImageData, options: egui::TextureOptions) -> Self {
         match image {
             egui::ImageData::Color(color_img) => {
-                let [width, height] = color_img.size;
-                let pixels = color_img.pixels.iter().map(|c| c.to_array()).collect();
+                let [width, height] = color_img.resolution();
+                let pixels = color_img.pixels().iter().map(|c| c.to_array()).collect();
                 Self { width, height, pixels, options }
             }
         }
