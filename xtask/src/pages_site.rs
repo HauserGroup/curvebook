@@ -197,6 +197,8 @@ pub fn check_publish_set_with_manual(root: &Path, manual_dir: Option<&Path>) -> 
 
 fn check_publish_entries(root: &Path, manual_dir: Option<&Path>) -> Result<Vec<StagedEntry>, String> {
     let entries = publish_entries(root, manual_dir)?;
+    #[cfg(feature = "docs-site")]
+    let has_generated_wf_images = entries.iter().any(|e| e.site_rel.starts_with("images/workflows/"));
     let published: BTreeSet<&str> = entries.iter().map(|e| e.site_rel.as_str()).collect();
     let mut problems = Vec::new();
     for entry in entries.iter().filter(|e| e.site_rel.ends_with(".html")) {
@@ -207,6 +209,10 @@ fn check_publish_entries(root: &Path, manual_dir: Option<&Path>) -> Result<Vec<S
                 for target in targets {
                     match resolve(rel, &target) {
                         Some(r) if published.contains(r.as_str()) => {}
+                        #[cfg(feature = "docs-site")]
+                        Some(r)
+                            if !has_generated_wf_images
+                                && r.strip_prefix("images/workflows/").is_some_and(crate::docs_site::sitemap::is_declared_workflow_screenshot) => {}
                         Some(r) => problems.push(format!("{rel} links to `{target}` ({r}), which is not published")),
                         None => problems.push(format!("{rel} links to `{target}`, which leaves the site root")),
                     }

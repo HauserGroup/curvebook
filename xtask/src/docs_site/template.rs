@@ -196,7 +196,7 @@ pub fn render_page(spec: &PageSpec<'_>) -> String {
     };
     let mut extra = format!("        <a href=\"{}section-contribute.html\">Contribute</a>\n", eh(&root));
     if spec.meta.is_release_snapshot {
-        let _ = writeln!(extra, "        <a href=\"{}index.html\">Home</a>", eh(&assets));
+        let _ = writeln!(extra, "        <a href=\"{}\">Home</a>", eh(&assets));
     }
     write_doc_close(&mut out, &p_href, p_label, &extra, spec.meta.commit_sha.as_deref());
     out
@@ -229,7 +229,7 @@ fn render_article_heading_toc_body(spec: &PageSpec<'_>, out: &mut String) {
 
 fn render_header(spec: &PageSpec<'_>, root: &str, assets: &str, out: &mut String) {
     if spec.meta.is_release_snapshot {
-        write_main_site_header(out, assets, &format!("{assets}index.html"), &format!("{root}index.html"), true);
+        write_main_site_header(out, assets, assets, &format!("{root}index.html"), true);
         return;
     }
     let (a, r) = (eh(assets), eh(root));
@@ -453,7 +453,7 @@ pub fn render_manual_versions_index(latest_dir: &str, version_label: &str, avail
             shell_class: "site-shell",
         },
     );
-    write_main_site_header(&mut out, "../", "../index.html", &target, true);
+    write_main_site_header(&mut out, "../", "../", &target, true);
     let _ = writeln!(
         out,
         "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <h1 id=\"page-title\" tabindex=\"-1\">CurveBook reference manual</h1>\n        <p class=\"lead\">Browse the live development manual for main, or open a published release snapshot.</p>\n        <p class=\"primary-action\"><a class=\"button primary\" href=\"{}\">Open latest manual ({}) <span aria-hidden=\"true\">→</span></a></p>",
@@ -592,7 +592,7 @@ mod tests {
                 && page_c.contains("Documents v0.1.0 · 2026-11-26")
                 && page_c.contains("aria-label=\"Main navigation\"")
                 && page_c.contains("<a href=\"../index.html\" aria-current=\"page\">Documentation</a>")
-                && page_c.contains("<a href=\"../../../index.html\">Home</a>")
+                && page_c.contains("<a href=\"../../../\">Home</a>")
                 && page_c.contains("<a href=\"../../../open-pzfx-files.html\">.pzfx &amp; .prism</a>")
                 && page_c.contains("<a href=\"../../../tutorials.html\">Tutorials</a>")
                 && page_c.contains("<a href=\"../../../faq.html\">FAQ</a>")

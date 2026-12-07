@@ -590,7 +590,7 @@ impl LinkResolver for RepoLinkResolver<'_> {
     }
 }
 
-pub(super) fn is_declared_workflow_screenshot(fname: &str) -> bool {
+pub(crate) fn is_declared_workflow_screenshot(fname: &str) -> bool {
     const SLUGS: &[&str] = &[
         "dose-response-4pl",
         "one-way-anova-tukey",

@@ -476,7 +476,8 @@ fn verify_target_with_cache(
     }
     let resolved = resolve_relative_segments(from_rel, target_part)
         .ok_or_else(|| format!("{from_rel}: root-absolute link `{raw_ref}` is forbidden (use relative paths)"))?;
-    if is_release_snapshot && let Some(docs_rel) = resolved.strip_prefix("../../") {
+    let parent_docs_rel = if resolved == "../.." { Some("index.html") } else { resolved.strip_prefix("../../") };
+    if is_release_snapshot && let Some(docs_rel) = parent_docs_rel {
         if docs_rel.is_empty() || docs_rel.starts_with('/') || docs_rel.split('/').any(|s| s == "..") {
             return Err(format!("{from_rel}: relative target `{raw_ref}` escapes `docs/` root (`{resolved}`)"));
         }
@@ -504,7 +505,8 @@ fn verify_target_with_cache(
             _ => Ok(()),
         };
     }
-    if is_regular_file(&out_dir.join(&resolved)) {
+    let is_generated_wf_img = resolved.strip_prefix("images/workflows/").is_some_and(super::sitemap::is_declared_workflow_screenshot);
+    if is_generated_wf_img || is_regular_file(&out_dir.join(&resolved)) {
         Ok(())
     } else {
         Err(format!("{from_rel}: broken internal link `{raw_ref}` (resolved `{resolved}` missing from site output)"))
@@ -805,6 +807,7 @@ fn verify_docs_relative_target(
     };
     let resolved =
         resolve_relative_segments(from_rel, target_part).ok_or_else(|| format!("docs/{from_rel}: root-absolute target `{raw_ref}` is forbidden"))?;
+    let resolved = if resolved.is_empty() { String::from("index.html") } else { resolved };
     if resolved.starts_with("..") {
         return Err(format!("docs/{from_rel}: relative target `{raw_ref}` escapes `docs/` root (`{resolved}`)"));
     }
