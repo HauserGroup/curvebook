@@ -166,11 +166,11 @@ pub struct Tokens {
     pub graph_thumb_secondary: Color32,
     pub graph_thumb_muted: Color32,
     pub icon_ink_neutral: Color32,
-    pub icon_ink_data: Color32,
-    pub icon_ink_create: Color32,
-    pub icon_ink_analysis: Color32,
-    pub icon_ink_graph: Color32,
-    pub icon_ink_destructive: Color32,
+    pub icon_ink_blue: Color32,
+    pub icon_ink_cyan: Color32,
+    pub icon_ink_purple: Color32,
+    pub icon_ink_orange: Color32,
+    pub icon_ink_red: Color32,
 }
 
 impl Default for Tokens {
@@ -278,34 +278,37 @@ impl Tokens {
             graph_thumb_secondary: rgba8_to_color32(p.graph_thumb_secondary),
             graph_thumb_muted: rgba8_to_color32(p.graph_thumb_muted),
             icon_ink_neutral: rgba8_to_color32(p.icon_ink_neutral),
-            icon_ink_data: rgba8_to_color32(p.icon_ink_data),
-            icon_ink_create: rgba8_to_color32(p.icon_ink_create),
-            icon_ink_analysis: rgba8_to_color32(p.icon_ink_analysis),
-            icon_ink_graph: rgba8_to_color32(p.icon_ink_graph),
-            icon_ink_destructive: rgba8_to_color32(p.icon_ink_destructive),
+            icon_ink_blue: rgba8_to_color32(p.icon_ink_blue),
+            icon_ink_cyan: rgba8_to_color32(p.icon_ink_cyan),
+            icon_ink_purple: rgba8_to_color32(p.icon_ink_purple),
+            icon_ink_orange: rgba8_to_color32(p.icon_ink_orange),
+            icon_ink_red: rgba8_to_color32(p.icon_ink_red),
         }
     }
 
-    /// Flexoki 600-series primary CTA fill for toolbar hero buttons (`Analyze`, `Parameters`, `Export Figure`),
-    /// harmonized with the Flexoki toolbar icon inks (`docs/design-language.md` §2, §8).
+    /// Hover fill for ghost buttons in the captioned toolbar band (`docs/design-language.md` §8).
+    ///
+    /// The shared `hover_bg` is blended back toward `app_bar` so every full-strength group ink keeps
+    /// WCAG 2.2 SC 1.4.11 non-text contrast (`>= 3:1`) on hover; HighContrast keeps the full cue.
     #[must_use]
-    pub fn toolbar_cta_fill(&self, ink: super::icons::ToolbarIconInk, hovered: bool, pressed: bool) -> Color32 {
-        let light = DerivedUiPalette::for_mode(UiThemeMode::Light);
-        let base = match ink {
-            super::icons::ToolbarIconInk::Analysis => light.icon_ink_analysis,
-            super::icons::ToolbarIconInk::Graph => light.icon_ink_graph,
-            super::icons::ToolbarIconInk::Create => light.icon_ink_create,
-            super::icons::ToolbarIconInk::Destructive => light.icon_ink_destructive,
-            super::icons::ToolbarIconInk::Data | super::icons::ToolbarIconInk::Neutral => light.icon_ink_data,
+    pub fn toolbar_hover_bg(&self) -> Color32 {
+        let strength = match self.mode {
+            UiThemeMode::Light => 0.6,
+            UiThemeMode::Dark => 0.25,
+            UiThemeMode::HighContrast => 1.0,
         };
-        let col = rgba8_to_color32(base);
-        if pressed {
-            col.gamma_multiply(0.80)
-        } else if hovered {
-            col.gamma_multiply(0.90)
-        } else {
-            col
-        }
+        self.app_bar.lerp_to_gamma(self.hover_bg, strength)
+    }
+
+    /// Toggled / pressed fill for ghost buttons in the captioned toolbar band; the glyph itself stays
+    /// unchanged (`docs/design-language.md` V8.7), so this fill must keep every ink at `>= 3:1`.
+    #[must_use]
+    pub fn toolbar_active_bg(&self) -> Color32 {
+        let strength = match self.mode {
+            UiThemeMode::Light | UiThemeMode::HighContrast => 1.0,
+            UiThemeMode::Dark => 0.3,
+        };
+        self.app_bar.lerp_to_gamma(self.active_bg, strength)
     }
 
     /// Retrieve active [`Tokens`] cached in `ctx`, defaulting to [`UiThemeMode::Light`].
@@ -681,6 +684,24 @@ mod tests {
             for (name, fg, bg) in state_cues {
                 let ratio = color32_to_rgba8(fg).contrast_ratio(color32_to_rgba8(bg));
                 assert!(ratio >= 3.0, "{mode:?} SC 1.4.11 failed for {name}: {ratio:.2}:1 < 3.0:1");
+            }
+
+            // Solid toolbar-band glyphs carry their landmark or neutral ink at full strength (`docs/design-language.md` §2, §8),
+            // so every ink must clear SC 1.4.11 on each surface a toolbar button can show: resting, hover, and toggled.
+            use super::super::icons::ToolbarIconInk as Ink;
+            let inks = [Ink::Neutral, Ink::Blue, Ink::Cyan, Ink::Purple, Ink::Orange, Ink::Red];
+            let surfaces = [
+                ("surface_backdrop", t.surface_backdrop),
+                ("surface_card", t.surface_card),
+                ("app_bar", t.app_bar),
+                ("toolbar_hover_bg", t.toolbar_hover_bg()),
+                ("toolbar_active_bg", t.toolbar_active_bg()),
+            ];
+            for ink in inks {
+                for (surface, bg) in surfaces {
+                    let ratio = color32_to_rgba8(ink.color(&t)).contrast_ratio(color32_to_rgba8(bg));
+                    assert!(ratio >= 3.0, "{mode:?} toolbar ink {ink:?} on {surface}: {ratio:.2}:1 < 3.0:1");
+                }
             }
         }
     }

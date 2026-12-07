@@ -1034,12 +1034,12 @@ struct FooterChipVisuals<'a> {
 
 fn footer_chip_icon_ink(widget_id: &str, accent_override: Option<Color32>, tokens: &Tokens) -> ToolbarIconInk {
     match widget_id {
-        "status.kind.data" => ToolbarIconInk::Data,
-        "status.kind.info" => ToolbarIconInk::Create,
-        "status.kind.results" => ToolbarIconInk::Analysis,
-        "status.kind.graphs" | "status.kind.layouts" => ToolbarIconInk::Graph,
-        "status.link_indicator" if accent_override == Some(tokens.link_red) => ToolbarIconInk::Destructive,
-        "status.import_warnings" | "status.figure_export_warning" => ToolbarIconInk::Destructive,
+        "status.kind.data" => ToolbarIconInk::Blue,
+        "status.kind.info" => ToolbarIconInk::Cyan,
+        "status.kind.results" => ToolbarIconInk::Purple,
+        "status.kind.graphs" | "status.kind.layouts" => ToolbarIconInk::Orange,
+        "status.link_indicator" if accent_override == Some(tokens.link_red) => ToolbarIconInk::Red,
+        "status.import_warnings" | "status.figure_export_warning" => ToolbarIconInk::Red,
         _ => ToolbarIconInk::Neutral,
     }
 }
