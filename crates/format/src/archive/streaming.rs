@@ -1604,7 +1604,7 @@ pub(crate) fn finalize_and_migrate_streamed_document(
     if doc_version <= 8 {
         migrate_v8_streamed_data_sheets(&mut doc.data_sheets, warnings);
     }
-    if doc_version <= 10 {
+    if doc_version <= 9 {
         for ds in &doc.data_sheets {
             for region in &ds.linked_regions {
                 if region.owned_cells.is_none() && !doc.legacy_unverified_links.iter().any(|l| l.sheet_id == ds.id && l.region_id == region.id) {

@@ -585,13 +585,13 @@ mod deprecation_and_migration {
             owned_cells: None,
         });
 
-        // Synthesize a schema v10 archive ZIP lacking `owned_cells` fields.
-        let v11_bytes = save_project_bytes(&doc).unwrap();
-        let v11_zip = ZipArchive::from_bytes(&v11_bytes).unwrap();
-        let mut manifest_val: Value = serde_json::from_slice(v11_zip.get("manifest.json").unwrap()).unwrap();
-        manifest_val["schema_version"] = json!(10);
+        // Synthesize a schema v9 archive ZIP lacking `owned_cells` fields.
+        let v10_bytes = save_project_bytes(&doc).unwrap();
+        let v10_zip = ZipArchive::from_bytes(&v10_bytes).unwrap();
+        let mut manifest_val: Value = serde_json::from_slice(v10_zip.get("manifest.json").unwrap()).unwrap();
+        manifest_val["schema_version"] = json!(9);
         let mut doc_val = serde_json::to_value(&doc).unwrap();
-        doc_val["schema_version"] = json!(10);
+        doc_val["schema_version"] = json!(9);
         for ds in doc_val["data_sheets"].as_array_mut().unwrap() {
             for reg in ds["linked_regions"].as_array_mut().unwrap() {
                 reg.as_object_mut().unwrap().remove("owned_cells");
@@ -608,7 +608,7 @@ mod deprecation_and_migration {
         manifest_val["document_crc32"] = json!(crc);
         let manifest_bytes = serde_json::to_vec(&manifest_val).unwrap();
         let mut zw = ZipWriter::new();
-        for (name, bytes) in v11_zip.iter() {
+        for (name, bytes) in v10_zip.iter() {
             if name != "manifest.json" && name != "document.json" {
                 zw.add_file(name, bytes.to_vec()).unwrap();
             }
@@ -616,17 +616,17 @@ mod deprecation_and_migration {
         zw.add_file("manifest.json", manifest_bytes).unwrap();
         zw.add_file("document.json", doc_bytes).unwrap();
         let zip_bytes = zw.finish().unwrap();
-        let v10_path = dir.child("legacy-v10.curvebook");
-        fs::write(&v10_path, &zip_bytes).unwrap();
+        let v9_path = dir.child("legacy-v9.curvebook");
+        fs::write(&v9_path, &zip_bytes).unwrap();
 
         let mut reopened = Session::new();
-        ok_cmd(&mut reopened, "project.open", json!({ "path": v10_path.to_string_lossy() }));
+        ok_cmd(&mut reopened, "project.open", json!({ "path": v9_path.to_string_lossy() }));
 
-        // Save and reopen before refreshing to ensure the migrated marker persists across v11 saves.
-        let v11_path = dir.child("migrated-v11.curvebook");
-        ok_cmd(&mut reopened, "project.save", json!({ "path": v11_path.to_string_lossy() }));
+        // Save and reopen before refreshing to ensure the migrated marker persists across v10 saves.
+        let v10_path = dir.child("migrated-v10.curvebook");
+        ok_cmd(&mut reopened, "project.save", json!({ "path": v10_path.to_string_lossy() }));
         let mut after_resave = Session::new();
-        ok_cmd(&mut after_resave, "project.open", json!({ "path": v11_path.to_string_lossy() }));
+        ok_cmd(&mut after_resave, "project.open", json!({ "path": v10_path.to_string_lossy() }));
 
         let recalc = ok_cmd(&mut after_resave, "project.recalculate", json!({ "include_external_links": true }));
         assert!(!recalc.warnings.is_empty(), "expected preservation warning on first migrated refresh");

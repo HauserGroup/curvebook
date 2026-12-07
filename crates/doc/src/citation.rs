@@ -81,7 +81,7 @@ pub const CURVEBOOK_CITATION: SoftwareCitation = SoftwareCitation {
     spdx_licenses: &["MIT", "Apache-2.0"],
     license_expression: "MIT OR Apache-2.0",
     concept_doi: Some("10.5281/zenodo.24687273"),
-    release_date: "2026-11-30",
+    release_date: "2026-12-07",
     release_year: 2026,
 };
 

@@ -422,7 +422,7 @@ fn rout_outlier_cells_migrate_v5_and_round_trip() {
 
 #[test]
 fn gap_06_05_levene_test_schema_v8_upgrades_v7_and_rejects_future_before_serde() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
 
     // 1. Persisting `AnalysisKind::LeveneTest` stamps both manifest and document with CURRENT_SCHEMA_VERSION and round-trips cleanly.
     let mut doc = ProjectDocument::new("Levene Schema V8").unwrap();

@@ -29,7 +29,7 @@ pub enum LinkRefreshWarningKind {
     ExternalSourceUnavailable,
     /// Upstream linked sheet retained stale/conflicted/unavailable cached cells, so this dependent link retained prior values.
     UpstreamLinkStale,
-    /// Migrated pre-v11 linked region had no recorded footprint; non-empty cells outside the refreshed link were preserved.
+    /// Migrated pre-v10 linked region had no recorded footprint; non-empty cells outside the refreshed link were preserved.
     LegacyFootprintPreserved,
 }
 
