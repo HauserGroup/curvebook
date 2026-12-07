@@ -3590,7 +3590,7 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
             }
             drv.clipped_shapes().iter().any(|cs| walk(&cs.shape, rect, want))
         };
-        assert!(has_fill_in(&driver, export_rect, accent), "GraphSheet `toolbar.export_figure` must render with primary accent fill");
+        assert!(!has_fill_in(&driver, export_rect, accent), "GraphSheet `toolbar.export_figure` must not paint a resting hero background fill");
         assert!(!has_fill_in(&driver, gtype_rect, accent), "GraphSheet `toolbar.graph_type` must remain non-primary until R29.13");
 
         // 5. InfoSheet
@@ -3599,7 +3599,7 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
             check_ctx(&mut driver, "info")?;
         }
 
-        // 6. LayoutSheet (primary Export Figure, non-primary Page Layout Composer)
+        // 6. LayoutSheet (landmark Export Figure without resting background, non-primary Page Layout Composer)
         exec_all(
             &mut driver.state_mut().app,
             &[("layout.create", json!({ "sheet_id": "ls-r29", "title": "Fig 1" })), ("sheet.select", json!({ "sheet_id": "ls-r29" }))],
@@ -3607,7 +3607,7 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
         check_ctx(&mut driver, "layout")?;
         let lay_export = settled_widget(&driver, "toolbar.export_figure")?.clipped_rect;
         let lay_comp = settled_widget(&driver, "toolbar.layout_composer")?.clipped_rect;
-        assert!(has_fill_in(&driver, lay_export, accent), "LayoutSheet `toolbar.export_figure` must render with primary accent fill");
+        assert!(!has_fill_in(&driver, lay_export, accent), "LayoutSheet `toolbar.export_figure` must not paint a resting hero background fill");
         assert!(!has_fill_in(&driver, lay_comp, accent), "LayoutSheet `toolbar.layout_composer` must be non-primary");
 
         // 7. Split view
@@ -4049,11 +4049,16 @@ fn r31_3_compact_toolbar_auto_and_preferences_rollback_and_platform_delta() -> T
     Ok(())
 }
 
-/// One solid glyph and one Flexoki ink per captioned group (`docs/design-language.md` §2, §8): only the
-/// semantic red overrides may differ, and the Home and Workspace columns stay neutral.
-fn assert_one_solid_ink_per_group(marks: &[curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark], captions: &[(&str, egui::Rect)], ctx: &str) {
+/// 3-tone landmark inks (`Cyan` create, `Purple` analysis, `Blue` export) on ~80% neutral ground
+/// (`docs/design-language.md` §2, §8): only `toolbar.text_color` keeps resting `Red`, and every
+/// toolbar glyph has a solid toolbar SVG.
+fn assert_three_tone_toolbar_landmarks(
+    marks: &[curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark],
+    captions: &[(&str, egui::Rect)],
+    ctx: &str,
+) {
     use curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark;
-    use curvebook_ui_egui::egui_shell::icons::ToolbarIconInk;
+    use curvebook_ui_egui::egui_shell::icons::ToolbarIconInk as Ink;
 
     let glyphs: Vec<_> = marks
         .iter()
@@ -4062,52 +4067,23 @@ fn assert_one_solid_ink_per_group(marks: &[curvebook_ui_egui::egui_shell::frame_
             _ => None,
         })
         .collect();
-    let red_override =
-        |id: &str| matches!(id, "toolbar.sheet_delete" | "toolbar.table_clear" | "toolbar.info_remove_constant" | "toolbar.text_color");
     for (id, _, icon, ink) in &glyphs {
         assert!(icon.has_toolbar(), "{id} paints {icon:?} without a solid toolbar glyph ({ctx})");
-        assert_eq!(*ink == ToolbarIconInk::Red, red_override(id), "{id} misuses the semantic red ink ({ctx})");
+        let expected = match *id {
+            "toolbar.new" | "toolbar.sheet_new" | "toolbar.info_add_constant" => Ink::Cyan,
+            "toolbar.analyze" | "toolbar.interpret" => Ink::Purple,
+            "toolbar.export_figure" | "toolbar.export" => Ink::Blue,
+            "toolbar.text_color" => Ink::Red,
+            _ => Ink::Neutral,
+        };
+        assert_eq!(*ink, expected, "{id} uses unexpected toolbar ink ({ctx})");
     }
-    let mut group_inks: Vec<(f32, &str, ToolbarIconInk)> = Vec::new();
     for (group_id, caption) in captions {
-        let mut inks = glyphs
-            .iter()
-            .filter(|(id, rect, ..)| caption.x_range().contains(rect.center().x) && !red_override(id))
-            .map(|(id, _, _, ink)| (*id, *ink));
-        let Some((first_id, first_ink)) = inks.next() else { continue };
-        for (id, ink) in inks {
-            assert_eq!(ink, first_ink, "{id} and {first_id} in {group_id} use different inks ({ctx})");
-        }
         if matches!(*group_id, "toolbar.group.home" | "toolbar.group.workspace") {
-            assert_eq!(first_ink, ToolbarIconInk::Neutral, "{group_id} must stay neutral ({ctx})");
+            for (id, _, _, ink) in glyphs.iter().filter(|(_, rect, ..)| caption.x_range().contains(rect.center().x)) {
+                assert_eq!(*ink, Ink::Neutral, "{id} in {group_id} must stay neutral ({ctx})");
+            }
         }
-        group_inks.push((caption.min.x, group_id, first_ink));
-    }
-    assert_neighbouring_group_inks_stay_apart(&mut group_inks, ctx);
-}
-
-/// Colour is the group's landmark, so two coloured groups side by side MUST NOT share an ink or
-/// use a pair that collapses under deuteranopia (CIE76 delta E below 10 for the Flexoki inks after
-/// the Machado, Oliveira & Fernandes (2009) simulation).
-fn assert_neighbouring_group_inks_stay_apart(group_inks: &mut [(f32, &str, curvebook_ui_egui::egui_shell::icons::ToolbarIconInk)], ctx: &str) {
-    use curvebook_ui_egui::egui_shell::icons::ToolbarIconInk as Ink;
-
-    let confusable = |a: Ink, b: Ink| {
-        a == b
-            || [(Ink::Purple, Ink::Blue), (Ink::Orange, Ink::Yellow), (Ink::Green, Ink::Yellow), (Ink::Cyan, Ink::Magenta)]
-                .iter()
-                .any(|&(x, y)| (a, b) == (x, y) || (a, b) == (y, x))
-    };
-    group_inks.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for pair in group_inks.windows(2) {
-        let [(_, left, left_ink), (_, right, right_ink)] = pair else { continue };
-        if *left_ink == Ink::Neutral || *right_ink == Ink::Neutral {
-            continue;
-        }
-        assert!(
-            !confusable(*left_ink, *right_ink),
-            "neighbouring groups {left} ({left_ink:?}) and {right} ({right_ink:?}) are not told apart ({ctx})"
-        );
     }
 }
 
@@ -4164,19 +4140,28 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
                 })
                 .collect();
             let is_split_trigger = |id: &str| matches!(id, "toolbar.new.options" | "toolbar.save.options" | "toolbar.paste_special");
+            let is_landmark_hero = |id: &str| {
+                matches!(
+                    id,
+                    "toolbar.new"
+                        | "toolbar.sheet_new"
+                        | "toolbar.info_add_constant"
+                        | "toolbar.analyze"
+                        | "toolbar.interpret"
+                        | "toolbar.export_figure"
+                        | "toolbar.export"
+                )
+            };
             for (id, rect, icon) in &cells {
-                let expected_w = if is_split_trigger(id) {
-                    24.0
-                } else if *id == "toolbar.paste" {
-                    44.0
-                } else {
-                    32.0
-                };
+                let expected_w = if is_split_trigger(id) { 24.0 } else { 32.0 };
                 assert!(near(rect.width(), expected_w) && near(rect.height(), 32.0), "{id} has an unexpected grid cell size: {rect:?}");
                 assert!(near(rect.top(), upper) || near(rect.top(), lower), "{id} falls between rows: {rect:?}");
+                let expected_icon = if is_landmark_hero(id) { 22.0 } else { 20.0 };
+                let dx = (icon.center().x - rect.center().x).abs();
+                let dy = (icon.center().y - rect.center().y).abs();
                 assert!(
-                    near(icon.width(), 20.0) && near(icon.height(), 20.0) && icon.center().distance(rect.center()) <= 0.6,
-                    "{id} uses a different glyph size or alignment: {icon:?}"
+                    near(icon.width(), expected_icon) && near(icon.height(), expected_icon) && dy <= 0.6 && (dx <= 0.6 || (dx - 3.0).abs() <= 0.6),
+                    "{id} uses a different glyph size or alignment: {icon:?} in {rect:?}"
                 );
             }
             for (group_id, caption) in &captions {
@@ -4191,7 +4176,7 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
                     assert!(near(rect.left(), left + col * 36.0), "{id} falls between columns: {rect:?}");
                 }
             }
-            assert_one_solid_ink_per_group(marks, &captions, &format!("{sheet_id} {locale} {width}"));
+            assert_three_tone_toolbar_landmarks(marks, &captions, &format!("{sheet_id} {locale} {width}"));
             let split_cells: Vec<_> = marks
                 .iter()
                 .filter_map(|mark| match mark {
@@ -4203,7 +4188,7 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
             for (main, options, expected_total) in [
                 ("toolbar.new", "toolbar.new.options", 56.0),
                 ("toolbar.save", "toolbar.save.options", 56.0),
-                ("toolbar.paste", "toolbar.paste_special", 68.0),
+                ("toolbar.paste", "toolbar.paste_special", 56.0),
             ] {
                 let locate = |id| cells.iter().find(|(widget, ..)| *widget == id).map(|(_, rect, _)| *rect);
                 let left = locate(main).ok_or(main)?;

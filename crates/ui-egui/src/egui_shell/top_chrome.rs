@@ -12,7 +12,9 @@ use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, ChangeGraphTypeState, GraphTypeOption, SplitWorkspaceState};
 use crate::egui_shell::command_palette::{commit_unified_search_item, paint_inline_ghost_completion, paint_unified_search_row_content};
 use crate::egui_shell::graph_modals::{active_graph_type_option_id, paint_graph_type_thumbnail};
-use crate::egui_shell::icons::{ICON_INLINE_PT, ICON_TOOLBAR_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at};
+use crate::egui_shell::icons::{
+    ICON_INLINE_PT, ICON_TOOLBAR_HERO_PT, ICON_TOOLBAR_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at,
+};
 use crate::egui_shell::inspect_bridge::HybridCoexistenceDecision;
 use crate::egui_shell::top_bar_fit::{
     CaptionedGroupId, CaptionedGroupSpec, CaptionedToolbarFitInput, GroupDisplayMode, SearchVisibility, fit_captioned_toolbar_groups,
@@ -292,7 +294,6 @@ struct Tier2ActionSpec {
     is_engine: bool,
     enabled: bool,
     disabled_reason: Option<String>,
-    primary: bool,
     rank: ActionRank,
     retarget_sheet_id: Option<SheetId>,
 }
@@ -2250,7 +2251,30 @@ impl BandItemSpec {
     }
 }
 
+/// Interactive width of the split-button dropdown half (`>= 24 pt` for WCAG 2.5.8 target size).
+/// Visually, the main icon and chevron are pulled tight toward the shared seam so they read as one
+/// compact control rather than a floating chevron.
 const SPLIT_CHEVRON_W_PT: f32 = 24.0;
+
+const fn is_landmark_hero_ink(ink: ToolbarIconInk) -> bool {
+    matches!(ink, ToolbarIconInk::Cyan | ToolbarIconInk::Purple | ToolbarIconInk::Blue)
+}
+
+fn is_destructive_toolbar_widget(widget_id: &str) -> bool {
+    matches!(widget_id, "toolbar.sheet_delete" | "toolbar.table_clear" | "toolbar.info_remove_constant" | "toolbar.exclude")
+}
+
+/// 3-tone landmark ink assignment for the captioned toolbar band (`docs/design-language.md` §2, §8):
+/// ~80% neutral ground with `Cyan` (Create), `Purple` (Analysis), and `Blue` (Export) landmarks.
+fn landmark_ink_for_widget(widget_id: &str) -> ToolbarIconInk {
+    match widget_id {
+        "toolbar.new" | "toolbar.sheet_new" | "toolbar.info_add_constant" => ToolbarIconInk::Cyan,
+        "toolbar.analyze" | "toolbar.interpret" => ToolbarIconInk::Purple,
+        "toolbar.export_figure" | "toolbar.export" => ToolbarIconInk::Blue,
+        "toolbar.text_color" => ToolbarIconInk::Red,
+        _ => ToolbarIconInk::Neutral,
+    }
+}
 
 /// Swap the shared ghost hover / toggled fills for the toolbar-band variants that keep every solid
 /// group ink at `>= 3:1` (`Tokens::toolbar_hover_bg`, `Tokens::toolbar_active_bg`).
@@ -2357,15 +2381,13 @@ fn render_band_item_button_sized(
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 
-    let role = if act.rank == ActionRank::Primary && act.enabled { ButtonRole::Primary } else { ButtonRole::Ghost };
+    // Toolbar band buttons never carry a resting primary background fill; backgrounds are reserved
+    // strictly for active toggles (`selected`), hover, and press so heroes never look highlighted.
+    let role = ButtonRole::Ghost;
     let hovered = act.enabled && resp.hovered();
     let pressed = act.enabled && resp.is_pointer_button_down_on();
     let (mut bg, mut stroke) = super::ui_kit::role_colors(tokens, role, selected, act.enabled, hovered, pressed, None);
-    if role == ButtonRole::Primary {
-        bg = tokens.toolbar_cta_fill(act.ink, hovered, pressed);
-    } else {
-        bg = toolbar_ghost_bg(tokens, bg);
-    }
+    bg = toolbar_ghost_bg(tokens, bg);
     if act.enabled && resp.has_focus() {
         stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
     }
@@ -2376,8 +2398,6 @@ fn render_band_item_button_sized(
 
     let fg = if !act.enabled {
         tokens.text_disabled
-    } else if role == ButtonRole::Primary {
-        tokens.on_accent
     } else if selected {
         tokens.selected_accent_text()
     } else if hovered {
@@ -2386,17 +2406,27 @@ fn render_band_item_button_sized(
         tokens.text_primary
     };
 
-    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_pt));
+    let effective_icon_pt =
+        if !chevron && is_landmark_hero_ink(act.ink) && (icon_pt - ICON_TOOLBAR_PT).abs() < 0.5 { ICON_TOOLBAR_HERO_PT } else { icon_pt };
+    let icon_center = if has_dropdown_indicator && !chevron { Pos2::new(rect.center().x - 3.0, rect.center().y) } else { rect.center() };
+    let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(effective_icon_pt));
     if chevron {
-        let chev_center = Pos2::new(rect.center().x - 2.0, rect.center().y);
-        paint_chevron_down(ui.painter(), chev_center, fg, 5.5);
+        let chev_center = Pos2::new(rect.center().x - 1.0, rect.center().y);
+        paint_chevron_down(ui.painter(), chev_center, fg, 4.8);
     } else {
-        let palette = IconPalette::toolbar_solid(tokens, act.ink, act.enabled, role == ButtonRole::Primary);
+        let paint_ink = if (hovered || pressed) && is_destructive_toolbar_widget(&act.widget_id) { ToolbarIconInk::Red } else { act.ink };
+        let palette = IconPalette::toolbar_solid(tokens, paint_ink, act.enabled, false);
         paint_icon_with_palette_at(ui.painter(), icon_rect.center(), icon_rect.width(), act.icon, IconWeight::Toolbar, palette);
     }
     if has_dropdown_indicator && !chevron {
-        let ind_col = if role == ButtonRole::Primary { tokens.on_accent } else { tokens.text_muted };
-        paint_chevron_down(ui.painter(), Pos2::new(rect.right() - 5.5, rect.bottom() - 5.0), ind_col, 4.5);
+        let ind_col = if !act.enabled {
+            tokens.text_disabled
+        } else if hovered || selected {
+            tokens.text_strong
+        } else {
+            tokens.text_muted
+        };
+        paint_chevron_down(ui.painter(), Pos2::new(rect.right() - 4.5, rect.center().y), ind_col, 4.5);
     }
     #[cfg(any(test, feature = "test-support"))]
     meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Cell {
@@ -2531,15 +2561,13 @@ fn render_split_band_button(
     let any_hov = left_hov || right_hov;
     let any_focus = (act.enabled && left_resp.has_focus()) || (trigger.enabled && right_resp.has_focus());
 
-    let role = if act.rank == ActionRank::Primary && act.enabled { ButtonRole::Primary } else { ButtonRole::Ghost };
+    let role = ButtonRole::Ghost;
     let radius = super::ui_kit::nested_corner_radius(m.radius_lg, 2.0, tokens);
 
     // Unified outer frame: quiet at rest, one bounded control on hover/open/focus.
     let (mut outer_bg, mut outer_stroke) =
         super::ui_kit::role_colors(tokens, role, selected || trig_open, act.enabled || trigger.enabled, any_hov, left_press || right_press, None);
-    if role == ButtonRole::Primary {
-        outer_bg = tokens.toolbar_cta_fill(act.ink, any_hov, left_press || right_press);
-    } else if any_hov && !selected && !trig_open {
+    if any_hov && !selected && !trig_open {
         outer_bg = tokens.toolbar_hover_bg().linear_multiply(0.55);
         outer_stroke = Stroke::new(m.stroke_thin_pt, tokens.border);
     } else {
@@ -2553,35 +2581,30 @@ fn render_split_band_button(
     }
 
     // Distinct half-highlight on the hovered or open segment.
-    if role == ButtonRole::Ghost {
-        if left_hov || left_press {
-            let half_r = CornerRadius { nw: radius.nw, sw: radius.sw, ne: 0, se: 0 };
-            let bg = if left_press { tokens.toolbar_active_bg() } else { tokens.toolbar_hover_bg() };
-            paint_rect_snapped(ui.painter(), left_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
-        } else if right_hov || right_press || trig_open {
-            let half_r = CornerRadius { nw: 0, sw: 0, ne: radius.ne, se: radius.se };
-            let bg = if right_press || trig_open { tokens.toolbar_active_bg() } else { tokens.toolbar_hover_bg() };
-            paint_rect_snapped(ui.painter(), right_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
-        }
+    if left_hov || left_press {
+        let half_r = CornerRadius { nw: radius.nw, sw: radius.sw, ne: 0, se: 0 };
+        let bg = if left_press { tokens.toolbar_active_bg() } else { tokens.toolbar_hover_bg() };
+        paint_rect_snapped(ui.painter(), left_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+    } else if right_hov || right_press || trig_open {
+        let half_r = CornerRadius { nw: 0, sw: 0, ne: radius.ne, se: radius.se };
+        let bg = if right_press || trig_open { tokens.toolbar_active_bg() } else { tokens.toolbar_hover_bg() };
+        paint_rect_snapped(ui.painter(), right_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
     }
 
     // Hover/open-only hairline divider between halves (V7.6).
     if any_hov || trig_open || any_focus {
         let inset = m.space_sm;
-        let div_col = if role == ButtonRole::Primary { tokens.on_accent.gamma_multiply(0.45) } else { tokens.divider };
         super::ui_kit::paint_vline_snapped(
             ui.painter(),
             left_rect.right(),
             outer_rect.top() + inset,
             outer_rect.bottom() - inset,
-            Stroke::new(m.stroke_thin_pt, div_col),
+            Stroke::new(m.stroke_thin_pt, tokens.divider),
         );
     }
 
     let right_fg = if !trigger.enabled {
         tokens.text_disabled
-    } else if role == ButtonRole::Primary {
-        tokens.on_accent
     } else if trig_open {
         tokens.selected_accent_text()
     } else if right_hov {
@@ -2590,12 +2613,13 @@ fn render_split_band_button(
         tokens.text_muted
     };
 
-    let icon_rect = Rect::from_center_size(left_rect.center(), Vec2::splat(icon_pt));
-    let palette = IconPalette::toolbar_solid(tokens, act.ink, act.enabled, role == ButtonRole::Primary);
+    let effective_icon_pt = if is_landmark_hero_ink(act.ink) && (icon_pt - ICON_TOOLBAR_PT).abs() < 0.5 { ICON_TOOLBAR_HERO_PT } else { icon_pt };
+    let icon_rect = Rect::from_center_size(Pos2::new(left_rect.center().x + 3.0, left_rect.center().y), Vec2::splat(effective_icon_pt));
+    let palette = IconPalette::toolbar_solid(tokens, act.ink, act.enabled, false);
     paint_icon_with_palette_at(ui.painter(), icon_rect.center(), icon_rect.width(), act.icon, IconWeight::Toolbar, palette);
     #[cfg(any(test, feature = "test-support"))]
     let chev_icon_rect = Rect::from_center_size(right_rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
-    paint_chevron_down(ui.painter(), Pos2::new(right_rect.center().x - 2.0, right_rect.center().y), right_fg, 5.5);
+    paint_chevron_down(ui.painter(), Pos2::new(left_rect.right() + 5.5, right_rect.center().y), right_fg, 4.8);
 
     #[cfg(any(test, feature = "test-support"))]
     {
@@ -2710,7 +2734,7 @@ fn render_band_slot(
     } else if item.opens_split_menu {
         act.active_fill || state.split_menu_open
     } else {
-        act.primary || act.active_fill || (normal_dropdown && state.open_dropdown_id.as_deref() == Some(act.widget_id.as_str()))
+        act.active_fill || (normal_dropdown && state.open_dropdown_id.as_deref() == Some(act.widget_id.as_str()))
     };
 
     if let Some(trigger) = &item.split_trigger {
@@ -2799,7 +2823,6 @@ fn render_captioned_group_box(
             is_engine: false,
             enabled,
             disabled_reason: modal_reason(enabled).map(str::to_owned),
-            primary: false,
             rank: ActionRank::Secondary,
             retarget_sheet_id: None,
         };
@@ -2842,22 +2865,8 @@ fn render_captioned_group_box(
                     }
                     ui.allocate_ui_with_layout(Vec2::new(rows_w, cell), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = m.space_xs;
-                        // If a single split button fills a 2-cell row (e.g. Clipboard Paste), widen its main cell to match the row width cleanly.
-                        let row_w = band_row_width(row, cell, m.space_xs);
-                        let extra_main = if row.len() == 1 && row[0].split_trigger.is_some() && rows_w > row_w { rows_w - row_w } else { 0.0 };
                         for item in row {
-                            render_band_slot(
-                                ui,
-                                tokens,
-                                item,
-                                Vec2::new(cell + extra_main, cell),
-                                ICON_TOOLBAR_PT,
-                                state,
-                                anchors,
-                                active_dropdown,
-                                meta,
-                                intents,
-                            );
+                            render_band_slot(ui, tokens, item, Vec2::splat(cell), ICON_TOOLBAR_PT, state, anchors, active_dropdown, meta, intents);
                         }
                     });
                 }
@@ -2925,7 +2934,6 @@ fn render_captioned_toolbar(
         is_engine: false,
         enabled,
         disabled_reason: modal_reason(enabled).map(str::to_owned),
-        primary: false,
         rank: ActionRank::Secondary,
         retarget_sheet_id: None,
     };
@@ -3139,7 +3147,6 @@ fn render_captioned_toolbar(
                         is_engine: false,
                         enabled,
                         disabled_reason: modal_reason(enabled).map(str::to_owned),
-                        primary: false,
                         rank: ActionRank::Secondary,
                         retarget_sheet_id: None,
                     };
@@ -3157,7 +3164,6 @@ fn render_captioned_toolbar(
                         is_engine: false,
                         enabled,
                         disabled_reason: modal_reason(enabled).map(str::to_owned),
-                        primary: false,
                         rank: ActionRank::Secondary,
                         retarget_sheet_id: None,
                     };
@@ -4278,21 +4284,17 @@ fn collect_captioned_groups(
             ]
         }
     };
-    apply_group_inks(&mut groups);
+    apply_landmark_inks(&mut groups);
     groups
 }
 
-/// One Flexoki ink per captioned group (`docs/design-language.md` §2, §8): every glyph takes its
-/// group's ink so colour works as navigation, except the semantic `Red` override (destructive
-/// actions and font colour).
-fn apply_group_inks(groups: &mut [CaptionedGroupDef]) {
+/// Assign 3-tone landmark inks (`Cyan` create, `Purple` analysis, `Blue` export) across the
+/// captioned toolbar band, leaving ~80% of glyphs `Neutral` (`docs/design-language.md` §2, §8).
+fn apply_landmark_inks(groups: &mut [CaptionedGroupDef]) {
     for group in groups {
-        let ink = group.id.ink();
         for item in group.rows.iter_mut().flatten() {
             for act in std::iter::once(&mut item.action).chain(item.split_trigger.as_mut()) {
-                if act.ink != ToolbarIconInk::Red {
-                    act.ink = ink;
-                }
+                act.ink = landmark_ink_for_widget(&act.widget_id);
             }
         }
     }
@@ -4354,7 +4356,6 @@ fn make_tier2_action(app: &UiApp, input: Tier2ActionInput<'_>, is_engine: bool, 
         is_engine,
         enabled: eff_enabled,
         disabled_reason: (!eff_enabled).then(|| disabled_reason.unwrap_or("modal dialog is active").to_owned()),
-        primary,
         rank,
         retarget_sheet_id: None,
     }

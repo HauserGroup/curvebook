@@ -41,6 +41,8 @@ const SHAPE_TO_PATH_TOLERANCE: f64 = 0.02;
 
 /// Canonical logical-point icon sizes (`docs/design-language.md` V8.1).
 pub const ICON_TOOLBAR_PT: f32 = 20.0;
+/// Slightly heavier optical size for 3-tone toolbar landmark heroes (`New`, `Analyze`, `Export`).
+pub const ICON_TOOLBAR_HERO_PT: f32 = 22.0;
 pub const ICON_INLINE_PT: f32 = 16.0;
 pub const ICON_TEXT_PT: f32 = 14.0;
 pub const ICON_BADGE_PT: f32 = 12.0;
@@ -63,8 +65,9 @@ pub enum IconWeight {
 
 /// Flexoki accent ink for toolbar and chrome icons (`docs/design-language.md` §2, §8).
 ///
-/// The captioned toolbar band assigns one ink per group (`CaptionedGroupId::ink`); `Red` is the only
-/// per-button semantic override (destructive actions and font colour).
+/// The captioned toolbar band keeps ~80% of glyphs `Neutral` and uses 3 landmark tones (`Cyan` for
+/// creation, `Purple` for analysis, `Blue` for export) without resting button backgrounds; `Red` is
+/// reserved for font colour and hover/press destructive feedback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ToolbarIconInk {
     #[default]
