@@ -799,7 +799,7 @@ pub fn render_canvas_view_for_sheet(
         state.last_fit_scale = fit_scale;
     }
     let eff_scale = if state.fit_zoom_active { fit_scale } else { zoom.clamp_or_lo(0.1, 8.0) };
-    if !state.synchronous_raster && (state.last_effective_scale - eff_scale).abs() > 1e-4 {
+    if (state.last_effective_scale - eff_scale).abs() > 1e-4 {
         ui.ctx().request_repaint();
     }
     state.last_effective_scale = eff_scale;

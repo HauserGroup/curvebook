@@ -811,6 +811,10 @@ struct ScreenshotEguiCache {
     rasterizer: egui_shell::rasterizer::EguiSoftwareRasterizer,
     time_sec: f64,
     last_viewport: (u32, u32, u16, u32),
+    last_effective_scale: f32,
+    last_fit_scale: f32,
+    secondary_effective_scale: f32,
+    secondary_fit_scale: f32,
 }
 
 /// Equality-transparent holder for a reusable offscreen screenshot `egui::Context` and
@@ -2260,6 +2264,10 @@ impl UiApp {
                         rasterizer: egui_shell::rasterizer::EguiSoftwareRasterizer::new(),
                         time_sec: 0.0,
                         last_viewport: viewport_key,
+                        last_effective_scale: self.egui_views.canvas_view.last_effective_scale,
+                        last_fit_scale: self.egui_views.canvas_view.last_fit_scale,
+                        secondary_effective_scale: self.egui_views.center_stage.secondary_canvas_view.last_effective_scale,
+                        secondary_fit_scale: self.egui_views.center_stage.secondary_canvas_view.last_fit_scale,
                     },
                 )
             }
@@ -2276,6 +2284,12 @@ impl UiApp {
         self.egui_views.canvas_view.slot.cached_texture = None;
         self.egui_views.center_stage.secondary_canvas_view.synchronous_raster = true;
         self.egui_views.center_stage.secondary_canvas_view.slot.cached_texture = None;
+        if is_warm {
+            self.egui_views.canvas_view.last_effective_scale = cache.last_effective_scale;
+            self.egui_views.canvas_view.last_fit_scale = cache.last_fit_scale;
+            self.egui_views.center_stage.secondary_canvas_view.last_effective_scale = cache.secondary_effective_scale;
+            self.egui_views.center_stage.secondary_canvas_view.last_fit_scale = cache.secondary_fit_scale;
+        }
         let defer_first_pass = !is_warm || viewport_changed;
         let mut pass_idx = 0u32;
         let run_res = run_settled_egui_on_ctx(
@@ -2296,6 +2310,10 @@ impl UiApp {
                 regions = rep.regions;
             },
         );
+        cache.last_effective_scale = self.egui_views.canvas_view.last_effective_scale;
+        cache.last_fit_scale = self.egui_views.canvas_view.last_fit_scale;
+        cache.secondary_effective_scale = self.egui_views.center_stage.secondary_canvas_view.last_effective_scale;
+        cache.secondary_fit_scale = self.egui_views.center_stage.secondary_canvas_view.last_fit_scale;
         self.egui_views = saved_views;
         let (mut output, _meta, stamp) = run_res.map_err(|err| RenderError::InvalidTarget { message: err.to_string() })?;
         let tokens = egui_shell::Tokens::from_theme_spec(&self.theme, &self.locale);
@@ -2832,6 +2850,7 @@ fn run_settled_egui_on_ctx(
                 .collect(),
             ..Default::default()
         };
+        let focused_before = ctx.memory(egui::Memory::focused);
         let mut not_discarded = false;
         let mut output = ctx.run_ui(raw_input, |ui| {
             let mut pass_intents = egui_shell::PendingUiIntents::default();
@@ -2839,9 +2858,11 @@ fn run_settled_egui_on_ctx(
             carried_intents.merge_pass(pass_intents);
             not_discarded = !ui.ctx().will_discard();
         });
+        let focus_changed = ctx.memory(egui::Memory::focused) != focused_before;
         let wants_immediate_repaint =
             output.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay == std::time::Duration::ZERO);
-        let settled_in_pass = not_discarded && !output.platform_output.requested_discard() && (!wants_immediate_repaint || pass >= 4);
+        let settled_in_pass =
+            not_discarded && !output.platform_output.requested_discard() && (!focus_changed || pass >= 4) && (!wants_immediate_repaint || pass >= 4);
         let stamp = egui_shell::GeometryStamp::from_context(u64::from(pass) + 1, ctx, [width_px, height_px], settled_in_pass);
         if let Some(rast) = rasterizer.as_deref_mut() {
             rast.consume_textures_set(&mut output.textures_delta);
