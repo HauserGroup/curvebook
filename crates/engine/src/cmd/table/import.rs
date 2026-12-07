@@ -30,9 +30,9 @@ use crate::{CommandOutcome, EngineError, ErrorCode, ExternalPathPolicy, dag};
 
 use super::{
     BaselineInput, CellRangeInput, ColumnEqualsFilterSchema, ImportFilterSchema, PlacementFields, ensure_insert_rows_does_not_split_linked_regions,
-    ensure_mv_edit_preserves_calculated, ensure_range_outside_linked_regions, finalize_insert_rows_dependents, parse_import_filter_val,
-    parse_table_kind, parse_target_archetype_kind, resolve_baseline_adjustment, resolve_decimal_char, resolve_delimiter,
-    validate_outbound_live_links_on_insert_rows, validate_project_cell_budget, validate_project_cell_budget_after_change,
+    ensure_mv_edit_preserves_calculated, ensure_range_outside_linked_regions, parse_import_filter_val, parse_table_kind, parse_target_archetype_kind,
+    remap_after_insert_rows, resolve_baseline_adjustment, resolve_decimal_char, resolve_delimiter, validate_outbound_live_links_on_insert_rows,
+    validate_project_cell_budget, validate_project_cell_budget_after_change,
 };
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
@@ -441,7 +441,7 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     };
 
     if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-        finalize_insert_rows_dependents(doc, &target_id, spec.placement.anchor.row, report.rows_placed);
+        remap_after_insert_rows(doc, &target_id, spec.placement.anchor.row, report.rows_placed);
     }
 
     let mut dirty_seeds = vec![target_id.clone()];
@@ -903,7 +903,7 @@ pub(super) fn import_into_existing_sheet(
         apply_xy_temporal_x_handling(target_ds, convert_unit, &mut placement_warnings)?;
     }
     if link_spec.placement.mode == PlacementMode::InsertRows && link_spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-        finalize_insert_rows_dependents(doc, id, link_spec.placement.anchor.row, report.rows_placed);
+        remap_after_insert_rows(doc, id, link_spec.placement.anchor.row, report.rows_placed);
     }
     Ok((info_idx.and(info_id), placement_warnings))
 }

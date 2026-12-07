@@ -2931,3 +2931,174 @@ fn recode_levels_preserves_unmatched_and_partial_case_variant_predicates() {
     assert_eq!(ne_vals, vec![Some(0.0), Some(0.0), Some(1.0)], "partial case recode must preserve untouched lowercase variant in `!=`");
     assert_eq!(cnt_vals, vec![Some(2.0), Some(2.0), Some(2.0)], "partial case recode must preserve untouched lowercase variant in `countif`");
 }
+
+#[test]
+fn structural_mutation_matrix_preserves_links_graphs_formulas_roles_and_legacy_markers() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, LegacyLinkRef, LinkedDataRegion, PlacementMode};
+
+    // Single unified fixture containing:
+    // - MultipleVariables source (`mv-main`) with categorical `Arm` (mixed case variants),
+    //   continuous `Time` and `Response`, plus `[Title]` and positional `C` calculated formulas
+    // - Outgoing live link from `mv-main` -> `dst-out` with a manual cell `999.0` outside the
+    //   refreshed payload and a legacy unverified link marker (`LegacyLinkRef`)
+    // - Downstream descriptive stats (`desc-out`) on `dst-out`
+    // - Multivariate scatter graph (`g-mv`) bound to `mv-main`
+    // - Saved Extract & Rearrange (`ext-xy`) using case-insensitive `roles.x = "time"`
+    let mv_main = mv_sheet(
+        "mv-main",
+        "MatrixMV",
+        &[],
+        &[
+            ("Arm", Some(VariableRole::Categorical), &txt_cells(&["Placebo", "placebo", "Drug"])),
+            ("Time", None, &num_cells(&[1.0, 2.0, 3.0])),
+            ("Response", None, &num_cells(&[100.0, 200.0, 300.0])),
+        ],
+    );
+    let col_src = col_sheet("col-src", "MatrixColSrc", &[("A", &[50.0, 150.0])]);
+    let mut dst_t = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+    dst_t.data_sets[0].title = String::from("LinkedResp");
+    dst_t.data_sets[0].cells = vec![vec![Cell::number(100.0)], vec![Cell::number(200.0)], vec![Cell::number(999.0)]];
+    dst_t.data_sets[1].title = String::from("LinkedCol");
+    dst_t.data_sets[1].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(150.0)], vec![Cell::empty()]];
+    let mut dst_out = DataSheet::new("dst-out", "DestOut", TableArchetype::Column(dst_t)).unwrap();
+    dst_out.linked_regions.push(LinkedDataRegion {
+        id: String::from("lnk-matrix"),
+        spec: ImportLinkSpec {
+            source: LinkSource::InternalSheet {
+                sheet_id: SheetId::new("mv-main"),
+                kind: InternalLinkKind::DataSheet,
+                range: SheetCellRange::new(CellCoord::new(0, 2, 0), CellCoord::new(1, 2, 0)),
+                tab_id: None,
+            },
+            filter: ImportFilterSpec::default(),
+            placement: ImportPlacementSpec { anchor: CellCoord::new(0, 0, 0), mode: PlacementMode::Overwrite, ..ImportPlacementSpec::default() },
+        },
+        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)),
+        owned_cells: None,
+        provenance_summary: String::from("mv-main"),
+    });
+    dst_out.linked_regions.push(LinkedDataRegion {
+        id: String::from("lnk-col-src"),
+        spec: ImportLinkSpec {
+            source: LinkSource::InternalSheet {
+                sheet_id: SheetId::new("col-src"),
+                kind: InternalLinkKind::DataSheet,
+                range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+                tab_id: None,
+            },
+            filter: ImportFilterSpec::default(),
+            placement: ImportPlacementSpec { anchor: CellCoord::new(0, 1, 0), mode: PlacementMode::Overwrite, ..ImportPlacementSpec::default() },
+        },
+        target_range: SheetCellRange::new(CellCoord::new(0, 1, 0), CellCoord::new(1, 1, 0)),
+        owned_cells: Some(vec![CellCoord::new(0, 1, 0), CellCoord::new(1, 1, 0)]),
+        provenance_summary: String::from("col-src"),
+    });
+
+    let mut g_spec = GraphSpec::default_for_data_sheet(&mv_main);
+    g_spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 1,
+        y_column: 2,
+        color: ColorChannelMapping::Categorical { column: 0, palette: PaletteId::OkabeIto, level_order_override: None },
+        size: SizeChannelMapping::Variable { column: 2, min_radius_pt: 3.0, max_radius_pt: 10.0 },
+        label_column: Some(0),
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+
+    let mut doc = ProjectDocument::new("Structural Mutation Matrix").unwrap();
+    doc.add_data_sheet(mv_main).unwrap();
+    doc.add_data_sheet(col_src).unwrap();
+    doc.add_data_sheet(dst_out).unwrap();
+    doc.legacy_unverified_links.push(LegacyLinkRef { sheet_id: SheetId::new("dst-out"), region_id: String::from("lnk-matrix") });
+    doc.add_graph_sheet(GraphSheet {
+        id: SheetId::new("g-mv"),
+        title: String::from("Matrix Scatter"),
+        initialized: true,
+        spec: g_spec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    })
+    .unwrap();
+
+    // Snapshot pre-mutation state (still carrying the unverified legacy link marker) for the merge branch.
+    let pre_merge_bytes = curvebook_format::save_project_bytes(&doc).unwrap();
+
+    let mut session = Session::from_document(doc);
+    ok_cmd(
+        &mut session,
+        "table.setCalculatedVariable",
+        json!({ "sheet_id": "mv-main", "title": "ByTitle", "formula": "IF([Arm] = \"Placebo\", [Response] * 2, [Response])" }),
+    );
+    ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-main", "title": "ByAlias", "formula": "C * 10" }));
+    ok_cmd(
+        &mut session,
+        "transform.run",
+        json!({
+            "sheet_id": "ext-xy",
+            "source_sheet_id": "mv-main",
+            "kind": "select_and_transform",
+            "target_archetype": "Xy",
+            "roles": { "x": "time", "response": "Response" }
+        }),
+    );
+    ok_cmd(&mut session, "stats.run", json!({ "source_sheet_id": "dst-out", "sheet_id": "desc-out", "kind": "descriptive_stats" }));
+
+    // Baseline invariants
+    assert_eq!(mv_table(&session, "mv-main").variables[3].cells[0].active_number(), Some(200.0));
+    assert_eq!(mv_table(&session, "mv-main").variables[3].cells[1].active_number(), Some(400.0));
+    assert_eq!(mv_table(&session, "mv-main").variables[4].cells[0].active_number(), Some(1000.0));
+    assert_eq!(ds(&session, "dst-out").cell(CellCoord::new(2, 0, 0)).unwrap().active_number(), Some(999.0));
+
+    // 1. table.insertColumn at col 0: remaps outbound link, multivariate graph, positional alias C->D, keeps role & manual 999.
+    ok_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "mv-main", "at_col": 0, "title": "Lead" }));
+    assert_eq!(ds(&session, "dst-out").cell(CellCoord::new(0, 0, 0)).unwrap().active_number(), Some(100.0));
+    assert_eq!(ds(&session, "dst-out").cell(CellCoord::new(1, 0, 0)).unwrap().active_number(), Some(200.0));
+    assert_eq!(ds(&session, "dst-out").cell(CellCoord::new(2, 0, 0)).unwrap().active_number(), Some(999.0));
+    let mv_enc = gs(&session, "g-mv").spec.multivariate.as_ref().unwrap();
+    assert_eq!((mv_enc.x_column, mv_enc.y_column, mv_enc.label_column), (2, 3, Some(1)));
+    assert!(matches!(mv_enc.color, ColorChannelMapping::Categorical { column: 1, .. }));
+    assert!(matches!(mv_enc.size, SizeChannelMapping::Variable { column: 3, .. }));
+    assert_eq!(mv_table(&session, "mv-main").variables[4].cells[0].active_number(), Some(200.0));
+    assert_eq!(mv_table(&session, "mv-main").variables[5].cells[0].active_number(), Some(1000.0));
+    let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(saved_roles), .. }) = &rs(&session, "ext-xy").analysis.kind
+    else {
+        panic!("expected saved roles");
+    };
+    assert_eq!(saved_roles.x, Some(ExtractColumnRef::Name(String::from("Time"))));
+
+    // 2. table.insertRows at row 0: shifts outbound link rows 0..=1 -> 1..=2 and keeps dst-out [100, 200, 999].
+    ok_cmd(&mut session, "table.insertRows", json!({ "sheet_id": "mv-main", "at_row": 0, "count": 1 }));
+    assert_eq!(ds(&session, "dst-out").cell(CellCoord::new(0, 0, 0)).unwrap().active_number(), Some(100.0));
+    assert_eq!(ds(&session, "dst-out").cell(CellCoord::new(1, 0, 0)).unwrap().active_number(), Some(200.0));
+    assert_eq!(ds(&session, "dst-out").cell(CellCoord::new(2, 0, 0)).unwrap().active_number(), Some(999.0));
+
+    // 3. table.paste with mode = insert_rows at row 0 on `col-src`: shares outbound link shift policy (rows 0..=1 -> 1..=2).
+    ok_cmd(&mut session, "table.paste", json!({ "sheet_id": "col-src", "rows": [[42.0]], "start_row": 0, "start_col": 0, "mode": "insert_rows" }));
+    assert_eq!(ds(&session, "dst-out").cell(CellCoord::new(0, 1, 0)).unwrap().active_number(), Some(50.0));
+    assert_eq!(ds(&session, "dst-out").cell(CellCoord::new(1, 1, 0)).unwrap().active_number(), Some(150.0));
+    assert_eq!(ds(&session, "dst-out").cell(CellCoord::new(2, 0, 0)).unwrap().active_number(), Some(999.0));
+
+    // 4. table.recodeLevels (partial case variant `Placebo` -> `PBO`, `placebo` untouched): preserves ByTitle on rows 1..=3.
+    ok_cmd(&mut session, "table.recodeLevels", json!({ "sheet_id": "mv-main", "col": 1, "mappings": { "Placebo": "PBO" } }));
+    let by_title_vals: Vec<Option<f64>> = (1..4).map(|r| mv_table(&session, "mv-main").variables[4].cells[r].active_number()).collect();
+    assert_eq!(by_title_vals, vec![Some(200.0), Some(400.0), Some(300.0)]);
+
+    // 5. project.merge with colliding `dst-out` -> `dst-out-2`, save/reopen, and recalculate: legacy marker preserves 999.
+    let mut host = ProjectDocument::new("Matrix Host").unwrap();
+    host.add_data_sheet(col_sheet("dst-out", "Host Collision", &[("H", &[1.0])])).unwrap();
+    let mut host_sess = Session::from_document(host);
+    let b64 = crate::common::encode_base64(&pre_merge_bytes);
+    ok_cmd(&mut host_sess, "project.merge", json!({ "bytes_base64": b64 }));
+    assert!(host_sess.document().legacy_unverified_links.iter().any(|l| l.sheet_id.as_str() == "dst-out-2" && l.region_id == "lnk-matrix"));
+    let reopened = curvebook_format::open_project_bytes(&curvebook_format::save_project_bytes(host_sess.document()).unwrap()).unwrap();
+    let mut reopened_sess = Session::from_document(reopened);
+    ok_cmd(&mut reopened_sess, "project.recalculate", json!({}));
+    assert_eq!(ds(&reopened_sess, "dst-out-2").cell(CellCoord::new(2, 0, 0)).unwrap().active_number(), Some(999.0));
+
+    // 6. table.convertArchetype on `dst-out` (Column -> MultipleVariables) succeeds cleanly and preserves manual 999.
+    ok_cmd(&mut session, "table.convertArchetype", json!({ "sheet_id": "dst-out", "target_kind": "MultipleVariables", "allow_lossy": true }));
+    assert_eq!(mv_table(&session, "dst-out").variables[0].cells[2].active_number(), Some(999.0));
+}

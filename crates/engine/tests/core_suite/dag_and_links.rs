@@ -906,7 +906,8 @@ fn sec03_03_dag_transform_multi_info_sheet_and_rejects_dirty_result_scalar() {
         .unwrap();
         doc.add_result_sheet(ResultSheet::new(spec).unwrap()).unwrap();
     }
-    recalculate_project_with_report(&mut doc).unwrap();
+    let report = recalculate_project_with_report(&mut doc).unwrap();
+    assert!(report.failed_result_sheets.is_empty());
     for (rid, expected) in [("tr-b", 10.0), ("tr-a", 100.0)] {
         let TableArchetype::Xy(xy) = &doc.result_sheet(&SheetId::new(rid)).unwrap().analyzable_data.as_ref().unwrap().archetype else {
             panic!("expected XY")

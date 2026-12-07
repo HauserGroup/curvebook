@@ -2548,9 +2548,53 @@ pub(super) fn shift_outbound_live_links_on_insert_rows(doc: &mut ProjectDocument
     }
 }
 
-pub(super) fn finalize_insert_rows_dependents(doc: &mut ProjectDocument, source_sheet_id: &SheetId, start_row: usize, count: usize) {
+pub(super) fn remap_after_insert_rows(doc: &mut ProjectDocument, source_sheet_id: &SheetId, start_row: usize, count: usize) {
     shift_outbound_live_links_on_insert_rows(doc, source_sheet_id, start_row, count);
     shift_point_overrides_on_insert_rows(doc, source_sheet_id, start_row, count);
+}
+
+fn remap_after_insert_columns(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    table_kind: TableKind,
+    insert_idx: usize,
+    existing_cols: usize,
+) -> Result<(), EngineError> {
+    if insert_idx >= existing_cols {
+        return Ok(());
+    }
+    let ds = require_unfrozen_data_sheet_mut(doc, target_sheet_id)?;
+    for note in &mut ds.exclusion_notes {
+        if note.coord.col >= insert_idx {
+            note.coord.col = note.coord.col.saturating_add(1);
+        }
+    }
+    for origin in &mut ds.plate_well_origins {
+        if origin.coord.col >= insert_idx {
+            origin.coord.col = origin.coord.col.saturating_add(1);
+        }
+    }
+    for region in &mut ds.linked_regions {
+        if region.target_range.start.col >= insert_idx {
+            region.target_range.start.col = region.target_range.start.col.saturating_add(1);
+        }
+        if region.target_range.end.col >= insert_idx {
+            region.target_range.end.col = region.target_range.end.col.saturating_add(1);
+        }
+        if region.spec.placement.anchor.col >= insert_idx {
+            region.spec.placement.anchor.col = region.spec.placement.anchor.col.saturating_add(1);
+        }
+        if let Some(coords) = &mut region.owned_cells {
+            for coord in coords {
+                if coord.col >= insert_idx {
+                    coord.col = coord.col.saturating_add(1);
+                }
+            }
+        }
+    }
+    shift_outbound_live_links_on_insert_column(doc, target_sheet_id, insert_idx);
+    convert::remap_dependents_on_insert_column(doc, target_sheet_id, table_kind, insert_idx, existing_cols);
+    Ok(())
 }
 
 fn validate_outbound_live_links_on_insert_column(doc: &ProjectDocument, source_sheet_id: &SheetId, insert_idx: usize) -> Result<(), EngineError> {
@@ -2781,7 +2825,7 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
             evaluate_data_sheet_calculated_variables(ds, info_snapshot.as_ref())?;
         }
         if start_row < existing_rows {
-            finalize_insert_rows_dependents(doc, id, start_row, count);
+            remap_after_insert_rows(doc, id, start_row, count);
         }
         Ok((start_row, new_rows))
     })?;
@@ -2928,37 +2972,7 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
         }
 
         if insert_idx < existing_cols {
-            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
-            for note in &mut ds.exclusion_notes {
-                if note.coord.col >= insert_idx {
-                    note.coord.col = note.coord.col.saturating_add(1);
-                }
-            }
-            for origin in &mut ds.plate_well_origins {
-                if origin.coord.col >= insert_idx {
-                    origin.coord.col = origin.coord.col.saturating_add(1);
-                }
-            }
-            for region in &mut ds.linked_regions {
-                if region.target_range.start.col >= insert_idx {
-                    region.target_range.start.col = region.target_range.start.col.saturating_add(1);
-                }
-                if region.target_range.end.col >= insert_idx {
-                    region.target_range.end.col = region.target_range.end.col.saturating_add(1);
-                }
-                if region.spec.placement.anchor.col >= insert_idx {
-                    region.spec.placement.anchor.col = region.spec.placement.anchor.col.saturating_add(1);
-                }
-                if let Some(coords) = &mut region.owned_cells {
-                    for coord in coords {
-                        if coord.col >= insert_idx {
-                            coord.col = coord.col.saturating_add(1);
-                        }
-                    }
-                }
-            }
-            shift_outbound_live_links_on_insert_column(doc, id, insert_idx);
-            convert::remap_dependents_on_insert_column(doc, id, table_kind, insert_idx, existing_cols);
+            remap_after_insert_columns(doc, id, table_kind, insert_idx, existing_cols)?;
         } else {
             let updated_ds = doc.data_sheet(id).cloned();
             if let Some(updated_ds) = updated_ds {
@@ -3253,7 +3267,7 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
             }
         }
         if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-            finalize_insert_rows_dependents(doc, id, spec.placement.anchor.row, report.rows_placed);
+            remap_after_insert_rows(doc, id, spec.placement.anchor.row, report.rows_placed);
         }
         Ok(report)
     })?;

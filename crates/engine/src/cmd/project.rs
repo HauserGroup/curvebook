@@ -30,6 +30,7 @@ use crate::services::{
 use crate::{CommandOutcome, EngineError, ExternalPathPolicy, dag};
 
 /// Summary returned by project link/recalculation helpers.
+#[must_use = "recalculation summaries carry failed-sheet and link-warning payloads that must be returned in the command outcome"]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RecalcSummary {
     pub recalculated_sheets: usize,
