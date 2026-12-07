@@ -734,9 +734,16 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         "layout.applyCanvasPreset" => json!({ "sheet_id": layout_str, "preset": "double_column_180mm" }),
         "layout.addPanel" | "layout.setSpec" => json!({ "sheet_id": layout_str }),
         "table.clearCells" | "table.excludeCells" => {
-            let coords = app.grid.selected_coords.iter().map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol })).collect::<Vec<_>>();
+            let sheet_sid = data_str.map(SheetId::new);
+            let coords = sheet_sid
+                .as_ref()
+                .map(|sid| app.grid.selected_coords_for_sheet(sid))
+                .unwrap_or(&[])
+                .iter()
+                .map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol }))
+                .collect::<Vec<_>>();
             if coords.is_empty() {
-                if let Some(c) = app.grid.tool.active {
+                if let Some(c) = sheet_sid.as_ref().and_then(|sid| app.grid.active_cell_for_sheet(sid)) {
                     json!({ "sheet_id": data_str, "cells": [{ "row": c.row, "col": c.col, "subcol": c.subcol }] })
                 } else {
                     json!({ "sheet_id": data_str })
@@ -1599,7 +1606,7 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
         let id = resolve_xy_or_data_sheet_id(doc).ok_or_else(|| format!("no data sheet available for `{cmd}`"))?;
         let ds = doc.data_sheet(&id).ok_or_else(|| format!("data sheet `{id}` not found"))?;
         let row_limit = ds.archetype.row_count().max(1);
-        let (raw_row, subcol) = app.grid.active_x_cell.unwrap_or((0, 0));
+        let (raw_row, subcol) = app.grid.active_x_cell_for_sheet(&id).unwrap_or((0, 0));
         let row = raw_row.min(row_limit - 1);
         let existing = ds.x_or_time_cell(row, subcol).map_or(Value::Null, |c| cell_value_to_json(&c.value));
         return Ok(json!({ "sheet_id": id.as_str(), "row": row, "subcol": subcol, "value": existing }));
@@ -1614,7 +1621,7 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
     }
 
     if cmd == "table.excludeCells"
-        && let Some((x_row, x_subcol)) = app.grid.active_x_cell
+        && let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&id)
         && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_))
     {
         let row = x_row.min(total_rows - 1);
@@ -1622,7 +1629,7 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
         return Ok(json!({ "sheet_id": id.as_str(), "target": "x", "row": row, "subcol": x_subcol, "excluded": !cur_excl }));
     }
 
-    let bounds = app.grid.tool.selection_bounds();
+    let bounds = app.grid.selection_bounds_for_sheet(&id);
     let fallback_col = first_editable_col_idx(ds).min(total_cols - 1);
     let active = app.grid.tool.active.unwrap_or_default();
     let row = active.row.min(total_rows - 1);

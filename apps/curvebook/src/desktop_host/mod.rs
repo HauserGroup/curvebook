@@ -665,6 +665,7 @@ where
         win.app_mut().session_mut().set_file_path(Some(final_path), clean_after_save);
         if clean_after_save {
             win.dirty_commands.clear();
+            win.recovered_unsaved_checkpoint = false;
             win.checkpoint_recovery_journal()?;
         }
     }
@@ -713,6 +714,7 @@ pub struct DesktopWindowSession {
     recovery_dir: Option<PathBuf>,
     recovery_journal: Option<CrashRecoveryJournal<BoxedJournalBackend>>,
     recovered_from_crash: bool,
+    recovered_unsaved_checkpoint: bool,
     recovery_warnings: Vec<JournalRecoveryWarning>,
     concurrent_open_notice: Option<String>,
     concurrent_open_remediation: Option<String>,
@@ -773,7 +775,7 @@ impl DesktopWindowSession {
     /// Whether this window has unsaved edits that should trigger [`CloseDisposition::PromptUnsaved`].
     #[must_use]
     pub fn has_unsaved_changes(&self) -> bool {
-        self.app.session().is_dirty() || !self.dirty_commands.is_empty()
+        self.app.session().is_dirty() || !self.dirty_commands.is_empty() || self.recovered_unsaved_checkpoint
     }
 
     /// Recorded mutating command IDs since the window was created or last saved/loaded cleanly.
@@ -929,6 +931,7 @@ impl DesktopWindowSession {
                 self.dirty_commands.push(command_id.to_owned());
             } else {
                 self.dirty_commands.clear();
+                self.recovered_unsaved_checkpoint = false;
             }
         } else if command_id == "project.save"
             && let Some(saved_path) = outcome.payload.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
@@ -939,6 +942,7 @@ impl DesktopWindowSession {
             if !self.app.session().is_dirty() {
                 self.checkpoint_recovery_journal()?;
                 self.dirty_commands.clear();
+                self.recovered_unsaved_checkpoint = false;
             }
         }
         self.sync_journal_document_path();
@@ -1084,12 +1088,14 @@ impl DesktopWindowSession {
                 self.dirty_commands.push(label);
             } else {
                 self.dirty_commands.clear();
+                self.recovered_unsaved_checkpoint = false;
             }
         } else if !now_dirty && (prev_dirty || !self.dirty_commands.is_empty()) {
             if prev_dirty || command_id == Some("project.save") {
                 self.checkpoint_recovery_journal()?;
             }
             self.dirty_commands.clear();
+            self.recovered_unsaved_checkpoint = false;
         }
         Ok(())
     }
@@ -1837,6 +1843,7 @@ impl DesktopHostRuntime {
         win.app_mut().session_mut().set_file_path(Some(final_path), true);
         win.app_mut().record_recent_file(&final_path_str);
         win.dirty_commands.clear();
+        win.recovered_unsaved_checkpoint = false;
         win.checkpoint_recovery_journal()?;
         self.notify_preferences_changed(window_id);
         Ok(Self::completed_file_dialog_outcome(window_id, command_id, &target_path))
@@ -2590,6 +2597,8 @@ impl DesktopHostRuntime {
         }
         self.focused_window = Some(id);
 
+        let recovered_unsaved_checkpoint = recovered_from_crash && session_has_document(app.session()) && app.session().file_path().is_none();
+
         let mut win = DesktopWindowSession {
             id,
             app,
@@ -2602,6 +2611,7 @@ impl DesktopHostRuntime {
             recovery_dir,
             recovery_journal,
             recovered_from_crash,
+            recovered_unsaved_checkpoint,
             recovery_warnings,
             concurrent_open_notice: None,
             concurrent_open_remediation: None,
@@ -3061,6 +3071,7 @@ impl DesktopHostRuntime {
                 Self::record_loaded_project_import_warnings(win.app_mut(), &path, import_command_id, &import_warnings);
                 win.app_mut().record_recent_file(&path.to_string_lossy());
                 win.dirty_commands.clear();
+                win.recovered_unsaved_checkpoint = false;
                 win.checkpoint_recovery_journal()?;
                 win.sync_journal_document_path();
                 self.refresh_concurrent_open_notice(window_id);
@@ -3537,7 +3548,7 @@ mod desktop_host_tests {
         {
             let win = rt.window_mut(wid)?;
             let ds = win.app.document().data_sheet(&SheetId::new("ds-large")).ok_or("missing ds-large")?.clone();
-            win.app.grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+            win.app.grid.select_single_for_sheet(&ds.id, CellCoord::new(0, 0, 0).into());
             win.app.grid.extend_shift_range(&ds, CellCoord::new(rows - 1, 1, 0).into());
         }
 
@@ -3572,7 +3583,7 @@ mod desktop_host_tests {
         {
             let win = rt.window_mut(wid)?;
             let ds = win.app.document().data_sheet(&SheetId::new("ds-1")).ok_or("missing ds-1")?.clone();
-            win.app.grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+            win.app.grid.select_single_for_sheet(&ds.id, CellCoord::new(0, 0, 0).into());
             win.app.grid.toggle_cmd_selection(&ds, CellCoord::new(4, 2, 0).into());
         }
 
@@ -3628,7 +3639,7 @@ mod desktop_host_tests {
 
         let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
         let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
-        rt.window_mut(wid)?.app.grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+        rt.window_mut(wid)?.app.grid.select_single_for_sheet(&SheetId::new("ds-1"), CellCoord::new(0, 0, 0).into());
 
         // `edit.cut` via host menu action copies and clears cell.
         let cut_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("edit.cut") })?;

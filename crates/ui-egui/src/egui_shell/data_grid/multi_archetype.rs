@@ -85,7 +85,11 @@ pub(super) fn render_multi_archetype_grid(
         state.active_link_popover = None;
         state.context_menu = None;
     }
-    let cur_app_y_sel = app.grid.selection_belongs_to(&ds.id).then_some((app.grid.tool.active, app.grid.tool.anchor, app.grid.selected_coords.len()));
+    let cur_app_y_sel = app.grid.selection_belongs_to(&ds.id).then_some((
+        app.grid.active_cell_for_sheet(&ds.id),
+        app.grid.tool.anchor,
+        app.grid.selected_coords_for_sheet(&ds.id).len(),
+    ));
     let app_x_cell = app.grid.active_x_cell_for_sheet(&ds.id);
     if app_x_cell != aux.last_app_x_cell {
         if let Some(cell) = app_x_cell {
@@ -751,7 +755,7 @@ fn render_single_multi_x_cell(
                 fstate.aux.set_single_x((row, subcol));
             }
         }
-        super::shared::push_select_x_if_needed(app, row, subcol, fstate.intents);
+        super::shared::push_select_x_if_needed(app, &ds.id, row, subcol, fstate.intents);
         fstate.aux.active_role_menu_col = None;
         fstate.state.context_menu = None;
         set_grid_focus_active(body_ui, true);
@@ -768,10 +772,10 @@ fn render_single_multi_x_cell(
         interacted = true;
         if !fstate.aux.x_contains(row, subcol) {
             fstate.aux.set_single_x((row, subcol));
-            super::shared::push_select_x_if_needed(app, row, subcol, fstate.intents);
+            super::shared::push_select_x_if_needed(app, &ds.id, row, subcol, fstate.intents);
         } else if app.grid.active_cell_for_sheet(&ds.id).is_some() || app.grid.active_x_cell_for_sheet(&ds.id).is_none() {
             let (xr, xs) = fstate.aux.selected_x_cell.unwrap_or((row, subcol));
-            super::shared::push_select_x_if_needed(app, xr, xs, fstate.intents);
+            super::shared::push_select_x_if_needed(app, &ds.id, xr, xs, fstate.intents);
         }
         body_ui.ctx().request_repaint();
         fstate.state.context_menu = Some(ContextMenuState {
@@ -1032,7 +1036,7 @@ fn handle_multi_data_cell_interactions(
         } else if drag_outcome.click_already_selected_data != Some(coord)
             && !(app.grid.active_cell_for_sheet(&ds.id) == Some(coord)
                 && app.grid.tool.anchor == Some(coord)
-                && app.grid.selected_coords.len() <= 1
+                && app.grid.selected_coords_for_sheet(&ds.id).len() <= 1
                 && app.grid.active_x_cell_for_sheet(&ds.id).is_none())
         {
             fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord });

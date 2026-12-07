@@ -81,7 +81,7 @@ fn build_populated_routing_app() -> Result<UiApp, Box<dyn std::error::Error>> {
     ] {
         let _ = app.execute_command(cmd_id, params)?;
     }
-    app.grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+    app.grid.select_single_for_sheet(&SheetId::new("data-xy"), CellCoord::new(0, 0, 0).into());
     app.sync_views();
     Ok(app)
 }
@@ -182,7 +182,7 @@ fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Re
         let mut fresh = Session::from_document(base_doc.clone());
         let _ = fresh.execute("table.setCell", json!({ "sheet_id": "data-xy", "row": 0, "col": 0, "value": 10.5 }));
         let (mut rt, wid) = spawn_routing_window(fresh)?;
-        rt.window_mut(wid)?.app_mut().grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+        rt.window_mut(wid)?.app_mut().grid.select_single_for_sheet(&SheetId::new("data-xy"), CellCoord::new(0, 0, 0).into());
         if matches!(cmd_id.as_str(), "edit.paste" | "table.pasteTranspose") {
             rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("edit.copy") })?;
         }
@@ -253,7 +253,7 @@ fn parameterized_commands_open_expected_dialogs_and_wizards() -> Result<(), Box<
             let mut session = Session::from_document(base_doc.clone());
             let _ = session.execute("sheet.select", json!({ "sheet_id": sheet }));
             let (mut rt, wid) = spawn_routing_window(session)?;
-            rt.window_mut(wid)?.app_mut().grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+            rt.window_mut(wid)?.app_mut().grid.select_single_for_sheet(&SheetId::new(sheet), CellCoord::new(0, 0, 0).into());
             let _ = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: cmd_id.to_owned() })?;
             assert!(check(rt.window(wid)?.app()), "`{cmd_id}` on `{sheet}` did not open expected dialog/wizard");
         }
@@ -313,8 +313,9 @@ fn keyboard_shortcuts_route_context_and_dialogs_correctly() -> Result<(), Box<dy
     let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, wid, None));
     h.settle(1);
 
-    h.ui_app_mut(wid)?.grid.tool.select_single(CellCoord::new(0, 0, 0).into());
-    h.ui_app_mut(wid)?.grid.tool.extend_selection(CellCoord::new(1, 0, 0).into());
+    let xy_sheet = h.ui_app(wid)?.document().data_sheet(&SheetId::new("data-xy")).cloned().ok_or("missing data-xy")?;
+    h.ui_app_mut(wid)?.grid.select_single_for_sheet(&xy_sheet.id, CellCoord::new(0, 0, 0).into());
+    h.ui_app_mut(wid)?.grid.extend_shift_range(&xy_sheet, CellCoord::new(1, 0, 0).into());
     let _ = h.key_down(egui::Key::E, cmd_mods);
     let ds = h.ui_app(wid)?.document().data_sheet(&SheetId::new("data-xy")).ok_or("missing data-xy")?;
     assert!(ds.cell(CellCoord::new(0, 0, 0)).is_some_and(|c| c.excluded) && ds.cell(CellCoord::new(1, 0, 0)).is_some_and(|c| c.excluded));
@@ -576,7 +577,7 @@ fn shortcuts_routing_fkeys_alt_cmd_x_and_cmd_zero_collision() -> Result<(), Box<
     };
     let (mut h, wid) = NativeHarness::from_config(cfg, Some(sess))?;
     h = h.with_scale(1.0);
-    h.ui_app_mut(wid)?.grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+    h.ui_app_mut(wid)?.grid.select_single_for_sheet(&SheetId::new("col-1"), CellCoord::new(0, 0, 0).into());
     let _ = h.step_events(Vec::new());
     let _ = h.step_events(vec![key_ev(egui::Key::X, cmd_modifiers())]);
     assert!(h.ui_app(wid)?.document().data_sheet(&SheetId::new("col-1")).and_then(|d| d.cell(CellCoord::new(0, 0, 0))).is_none_or(|c| c.is_empty()));

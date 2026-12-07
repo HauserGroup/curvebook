@@ -136,10 +136,16 @@ fn format_discontiguous_cells_tsv(sheet: &DataSheet, coords: &[CellCoord], decim
 }
 
 impl GridViewState {
-    /// Return `true` when the current grid selection belongs to `sheet_id` (or is unbound legacy state; `GAP-07-02`).
+    /// Return `true` only when the current grid selection is explicitly bound to `sheet_id` (`W3`).
     #[must_use]
     pub fn selection_belongs_to(&self, sheet_id: &SheetId) -> bool {
-        self.selection_sheet_id.as_ref().is_none_or(|id| id == sheet_id)
+        self.selection_sheet_id.as_ref() == Some(sheet_id)
+    }
+
+    /// Sheet that currently owns the grid selection, if any.
+    #[must_use]
+    pub const fn selection_sheet_id(&self) -> Option<&SheetId> {
+        self.selection_sheet_id.as_ref()
     }
 
     /// Return the active grid cell coordinate only when the current selection belongs to `sheet_id` (`GAP-07-02`).
@@ -154,6 +160,24 @@ impl GridViewState {
         self.selection_belongs_to(sheet_id).then_some(self.active_x_cell).flatten()
     }
 
+    /// Return rectangular `(start, end)` selection bounds only when the selection belongs to `sheet_id` (`W3`).
+    #[must_use]
+    pub fn selection_bounds_for_sheet(&self, sheet_id: &SheetId) -> Option<(GridCellCoord, GridCellCoord)> {
+        self.selection_belongs_to(sheet_id).then(|| self.tool.selection_bounds()).flatten()
+    }
+
+    /// Return discontiguous selected cell coordinates only when the selection belongs to `sheet_id` (`W3`).
+    #[must_use]
+    pub fn selected_coords_for_sheet(&self, sheet_id: &SheetId) -> &[GridCellCoord] {
+        if self.selection_belongs_to(sheet_id) { &self.selected_coords } else { &[] }
+    }
+
+    /// Return selected row indices only when the selection belongs to `sheet_id` (`W3`).
+    #[must_use]
+    pub fn selected_rows_for_sheet(&self, sheet_id: &SheetId) -> &[usize] {
+        if self.selection_belongs_to(sheet_id) { &self.selected_rows } else { &[] }
+    }
+
     /// Clear active cell, anchor, discontiguous selection, and sheet binding.
     pub fn clear_selection(&mut self) {
         self.active_x_cell = None;
@@ -164,22 +188,18 @@ impl GridViewState {
         self.selection_sheet_id = None;
     }
 
-    /// Clear multi-selection and select a single coordinate (`coord`).
-    pub fn select_single_sync(&mut self, coord: GridCellCoord) {
+    /// Clear multi-selection, bind selection ownership to `sheet_id`, and select `coord` (`GAP-07-02`, `W3`).
+    pub fn select_single_for_sheet(&mut self, sheet_id: &SheetId, coord: GridCellCoord) {
+        self.selection_sheet_id = Some(sheet_id.clone());
         self.active_x_cell = None;
         self.tool.select_single(coord);
         self.selected_rows = vec![coord.row];
         self.selected_coords = vec![coord];
     }
 
-    /// Clear multi-selection, bind selection ownership to `sheet_id`, and select `coord` (`GAP-07-02`).
-    pub fn select_single_for_sheet(&mut self, sheet_id: &SheetId, coord: GridCellCoord) {
+    /// Focus/select a single X-column cell and bind selection ownership to `sheet_id` (`GAP-07-02`, `W3`).
+    pub fn select_x_cell_for_sheet(&mut self, sheet_id: &SheetId, row: usize, subcol: usize) {
         self.selection_sheet_id = Some(sheet_id.clone());
-        self.select_single_sync(coord);
-    }
-
-    /// Focus/select a single X-column (or Survival Time-column) cell at `(row, subcol)`.
-    pub fn select_x_cell_sync(&mut self, row: usize, subcol: usize) {
         self.active_x_cell = Some((row, subcol));
         self.tool.active = None;
         self.tool.anchor = None;
@@ -187,10 +207,15 @@ impl GridViewState {
         self.selected_coords.clear();
     }
 
-    /// Focus/select a single X-column cell and bind selection ownership to `sheet_id` (`GAP-07-02`).
-    pub fn select_x_cell_for_sheet(&mut self, sheet_id: &SheetId, row: usize, subcol: usize) {
+    /// Replace discontiguous selected coordinates and bind selection ownership to `sheet_id` (`W3`).
+    pub fn set_selected_coords_for_sheet(&mut self, sheet_id: &SheetId, coords: Vec<GridCellCoord>) {
         self.selection_sheet_id = Some(sheet_id.clone());
-        self.select_x_cell_sync(row, subcol);
+        self.active_x_cell = None;
+        let mut rows: Vec<usize> = coords.iter().map(|c| c.row).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        self.selected_rows = rows;
+        self.selected_coords = coords;
     }
 
     /// Extend a contiguous rectangular / multi-row selection (`Shift+Click` or pointer drag) in `O(1)`

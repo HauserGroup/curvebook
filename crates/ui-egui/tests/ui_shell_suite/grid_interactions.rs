@@ -846,14 +846,14 @@ fn da_05_04_shift_tab_from_y_col0_inline_editor_focuses_x_cell() -> TestRes {
 fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions() -> TestRes {
     let (mut app, ds_id) = seed_column_app(&[("A", &[1.0, 2.0, 3.0]), ("B", &[11.0, 12.0, 13.0])], ColumnDesignHint::UnpairedReplicates);
     let sheet = app.document().data_sheet(&ds_id).ok_or("col-1")?.clone();
-    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    app.grid.select_single_for_sheet(&ds_id, GridCellCoord::new(0, 0, 0));
     app.grid.refresh_selection_stats(&app.document().clone());
     assert!(app.grid.quick_stats.is_some());
-    app.grid.selected_coords = vec![GridCellCoord::new(0, 99, 0), GridCellCoord::new(0, 0, 5)];
+    app.grid.set_selected_coords_for_sheet(&ds_id, vec![GridCellCoord::new(0, 99, 0), GridCellCoord::new(0, 0, 5)]);
     assert!(app.grid.all_selected_coords(&sheet).is_empty() && app.grid.selected_graph_point_targets(&sheet, 2).is_empty());
     app.grid.refresh_selection_stats(&app.document().clone());
     assert!(app.grid.quick_stats.is_none() && app.grid.extended_stats.is_none());
-    app.grid.selected_coords = vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(2, 1, 0)];
+    app.grid.set_selected_coords_for_sheet(&ds_id, vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(2, 1, 0)]);
     let ex_raw = handle_control_line(
         &mut app,
         &json!({ "id": "ex", "method": "ui.grid.excludeWithReason", "params": { "sheet_id": ds_id.as_str(), "reason_tag": "outlier", "commit": true } })
@@ -881,22 +881,23 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
     let mut gapp = app_from(gdoc);
     let gref = ds(&gapp, "grp-1")?;
     assert!(linked_region_for_cell_subcol(gref, 0, 0, 0).is_some() && linked_region_for_cell_subcol(gref, 0, 0, 1).is_none());
-    gapp.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    let grp_id = SheetId::new("grp-1");
+    gapp.grid.select_single_for_sheet(&grp_id, GridCellCoord::new(0, 0, 0));
     assert!(
         handle_grid_text_input(&gapp, "5").action == "grid_core.link_read_only_prompt"
             && prepare_grid_type_text_target(&mut gapp, Some("grid.cell.0.0.0"), None, false, false).is_err()
     );
-    gapp.grid.select_single_sync(GridCellCoord::new(0, 0, 1));
+    gapp.grid.select_single_for_sheet(&grp_id, GridCellCoord::new(0, 0, 1));
     assert!(
         !handle_grid_text_input(&gapp, "5").handled && prepare_grid_type_text_target(&mut gapp, Some("grid.cell.0.0.1"), None, false, false).is_ok()
     );
     let discontig = vec![GridCellCoord::new(0, 0, 1), GridCellCoord::new(2, 1, 0)];
-    gapp.grid.selected_coords = discontig.clone();
+    gapp.grid.set_selected_coords_for_sheet(&grp_id, discontig.clone());
     let u0 = gapp.session().undo_depth();
     assert_eq!(handle_grid_key_down(&mut gapp, "Delete", KeyModifiers::default())?.action, "grid_core.clear_selection");
     assert_eq!(gapp.session().undo_depth(), u0 + 1);
     let _ = gapp.session_mut().undo().map_err(err_s)?;
-    gapp.grid.selected_coords = discontig;
+    gapp.grid.set_selected_coords_for_sheet(&grp_id, discontig);
     let (ue, ctrl) = (gapp.session().undo_depth(), KeyModifiers { ctrl: true, ..Default::default() });
     assert!(key_down(&mut gapp, "e", ctrl)?.action == "shortcut:grid.toggle_exclude" && gapp.session().undo_depth() == ue + 1);
     app.save_to_virtual_workspace("p.curvebook").map_err(err_s)?;
@@ -909,7 +910,7 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
     let stub = Arc::new(StubPlatformClipboardAdapter::new());
     stub.seed_text("1,5\n2,25");
     app.set_clipboard_adapter(stub);
-    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    app.grid.select_single_for_sheet(&ds_id, GridCellCoord::new(0, 0, 0));
     assert_eq!(key_down(&mut app, "v", ctrl)?.action, "shortcut:table.paste");
     let ds_de = app.document().data_sheet(&ds_id).ok_or("col-1")?;
     assert_eq!((cell_number(ds_de, 0, 0), cell_number(ds_de, 1, 0)), (Some(1.5), Some(2.25)));
@@ -937,7 +938,7 @@ fn aud_09_grid_subranges_german_inline_edit_dup_columns_and_factor_discard() -> 
     exec(&mut grp3, "sheet.createData", p)?;
     let ranges = selected_visual_subranges(ds(&grp3, "dg")?, GridCellCoord::new(0, 0, 1), GridCellCoord::new(2, 1, 1));
     assert_eq!((ranges.len(), ranges[0].start.subcol, ranges[0].end.subcol, ranges[1].start.subcol, ranges[1].end.subcol), (2, 1, 2, 0, 1));
-    grp3.grid.selected_coords = vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(3, 1, 2)];
+    grp3.grid.set_selected_coords_for_sheet(&SheetId::new("dg"), vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(3, 1, 2)]);
     let dgr2 = ds(&grp3, "dg")?;
     let res = resolve_grid_selection(&grp3, dgr2).ok_or("resolve_grid_selection")?;
     let mut ci = PendingUiIntents::new();
@@ -1912,7 +1913,7 @@ fn r15_gui_06_quick_stats_empty_column_vec_at_r0_zero_no_panic() -> TestRes {
     doc.data_sheets.push(sheet);
     doc.active_sheet_id = Some(SheetId::from("ds-empty"));
     let mut app = app_from(doc);
-    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    app.grid.select_single_for_sheet(&SheetId::from("ds-empty"), GridCellCoord::new(0, 0, 0));
     let mut cache = QuickStatsCache::default();
     let summary = compute_cached_quick_stats(&app, &mut cache);
     assert_eq!((summary.n, summary.mean), (0, None));
@@ -2652,7 +2653,7 @@ fn fa_sec13_08_cmd_v_on_active_x_cell_pastes_x_and_spills_y() -> TestRes {
     stub.seed_text("11.5\t110.0\n22.5\t220.0");
     app.set_clipboard_adapter(stub);
     app.focus_widget_id = Some("grid.cell".into());
-    app.grid.select_x_cell_sync(0, 0);
+    app.grid.select_x_cell_for_sheet(&ds_id, 0, 0);
     ensure(key_down(&mut app, "v", cmd_key())?.handled, "Cmd+V unhandled")?;
     let sheet = app.document().data_sheet(&ds_id).ok_or("missing ds")?;
     for (row, exp_x, exp_y) in [(0, 11.5, 110.0), (1, 22.5, 220.0)] {
@@ -2843,7 +2844,7 @@ fn fa_sec13_14_x_plus_y_spill_paste_rolls_back_atomically_on_invalid_x() -> Test
     stub.seed_text("11.0\t999.0\n22.0");
     app.set_clipboard_adapter(stub);
     app.focus_widget_id = Some("grid.cell".into());
-    app.grid.select_x_cell_sync(3, 0);
+    app.grid.select_x_cell_for_sheet(&ds_id, 3, 0);
     ensure(key_down(&mut app, "v", cmd_key()).is_err(), "out-of-bounds X row paste must fail")?;
     ensure(app.document() == &before_doc, format!("Y partially mutated: {:?}", app.document().data_sheet(&ds_id)))?;
     ensure(app.session().undo_depth() == before_undo && app.mutation_seq() == before_seq, "session state drifted after rollback")
@@ -2873,11 +2874,12 @@ fn fa_sec15_01_shift_arrow_and_delete_uncapped_past_4096_rows() -> TestRes {
         json!({ "sheet_id": "big-col", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 4096, "col": 0, "value": 20.0 }, { "row": 4999, "col": 0, "value": 30.0 }] }),
     )?;
     exec(&mut app, "sheet.select", json!({ "sheet_id": "big-col" }))?;
-    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    let big_id = SheetId::new("big-col");
+    app.grid.select_single_for_sheet(&big_id, GridCellCoord::new(0, 0, 0));
     let shift_jump = KeyModifiers { shift: true, meta: true, ..Default::default() };
     assert!(handle_grid_key_down(&mut app, "ArrowDown", shift_jump)?.handled);
     assert!(handle_grid_key_down(&mut app, "ArrowDown", shift_jump)?.handled);
-    assert!(app.grid.selected_coords.is_empty());
+    assert!(app.grid.selected_coords_for_sheet(&big_id).is_empty());
     assert_eq!(app.grid.tool.selection_bounds(), Some((GridCellCoord::new(0, 0, 0), GridCellCoord::new(4999, 0, 0))));
     let sheet = ds(&app, "big-col")?;
     assert!(app.grid.is_cell_selected(sheet, GridCellCoord::new(4096, 0, 0)) && app.grid.is_cell_selected(sheet, GridCellCoord::new(4999, 0, 0)));
@@ -2896,13 +2898,11 @@ fn fa_sec15_02_empty_selection_and_discontiguous_clear_copy_cut() -> TestRes {
     exec(&mut app, "sheet.createData", json!({ "sheet_id": "d2", "kind": "column", "cols": 2, "rows": 3 }))?;
     exec(&mut app, "table.paste", json!({ "sheet_id": "d2", "start_row": 0, "start_col": 0, "text": "1\t2\n3\t4\n5\t6" }))?;
     exec(&mut app, "sheet.select", json!({ "sheet_id": "d2" }))?;
-    (app.grid.tool.active, app.grid.tool.anchor) = (None, None);
-    app.grid.selected_coords.clear();
-    app.grid.selected_rows.clear();
+    app.grid.clear_selection();
     assert_eq!(handle_grid_key_down(&mut app, "Delete", KeyModifiers::default())?.action, "grid_core.clear_selection_empty");
     assert_eq!(cell_number(ds(&app, "d2")?, 0, 0), Some(1.0));
     let select_discontig = |a: &mut UiApp| -> TestRes {
-        a.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+        a.grid.select_single_for_sheet(&SheetId::new("d2"), GridCellCoord::new(0, 0, 0));
         let ds_ref = ds(a, "d2")?.clone();
         a.grid.toggle_cmd_selection(&ds_ref, GridCellCoord::new(2, 1, 0));
         Ok(())
@@ -3569,7 +3569,7 @@ fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity()
     app.set_clipboard_adapter(stub.clone());
 
     stub.seed_text("1,234.5\n2,345.6");
-    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    app.grid.select_single_for_sheet(&col_sid, GridCellCoord::new(0, 0, 0));
     assert_eq!(key_down(&mut app, "v", cmd_key())?.action, "shortcut:table.paste");
     let ds_en = ds(&app, col_sid.as_str())?;
     assert_eq!(cell_number(ds_en, 0, 0), Some(1234.5));
@@ -3651,7 +3651,7 @@ fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity()
         }
 
         stub.seed_text(tokens.join("\n"));
-        app.grid.select_single_sync(GridCellCoord::new(0, 1, 0));
+        app.grid.select_single_for_sheet(&col_sid, GridCellCoord::new(0, 1, 0));
         assert_eq!(key_down(&mut app, "v", cmd_key())?.action, "shortcut:table.paste");
 
         let ds_loc = ds(&app, col_sid.as_str())?;
@@ -3679,7 +3679,7 @@ fn cb162_cb168_registered_row_col_select_and_rebindable_edit_paste_preserve_past
     stub.seed_text("99.5");
     app.set_clipboard_adapter(stub);
     app.shortcuts.set_shortcut("edit.paste", "Cmd+Alt+V").map_err(err_s)?;
-    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    app.grid.select_single_for_sheet(&col_sid, GridCellCoord::new(0, 0, 0));
 
     let unbound_v = key_down(&mut app, "v", cmd_key())?;
     assert_ne!(unbound_v.action, "shortcut:table.paste", "rebound edit.paste must no longer fire on old Cmd+V");
@@ -3771,7 +3771,8 @@ fn r29_8_two_tier_headers_and_header_only_selection_highlight() -> TestRes {
 
     // 2. Selecting one cell highlights the cell + matching column/row headers, never unselected column body cells.
     let mut app = app_from(build_column_doc(3, 6, SubcolumnMode::Single)?);
-    app.grid.tool.select_single(GridCellCoord::new(2, 1, 0));
+    let active_sid = app.document().active_sheet_id.clone().ok_or("active sheet")?;
+    app.grid.select_single_for_sheet(&active_sid, GridCellCoord::new(2, 1, 0));
     app.sync_views();
     let mut st = GridHarnessState::new(app, false);
     let tokens = Tokens::default();
@@ -3781,7 +3782,7 @@ fn r29_8_two_tier_headers_and_header_only_selection_highlight() -> TestRes {
     let row2_num = wid_rect(&ctx_drv, "grid.row_num.2")?;
     let sel_cell = wid_rect(&ctx_drv, "grid.cell.2.1.0")?;
     let same_col_unselected = wid_rect(&ctx_drv, "grid.cell.0.1.0")?;
-    st.app.grid.tool.select_single(GridCellCoord::new(2, 1, 0));
+    st.app.grid.select_single_for_sheet(&active_sid, GridCellCoord::new(2, 1, 0));
     let shapes = capture_grid_shapes(&mut st, 1024.0, 640.0);
     let has_active_fill_in = |target: egui::Rect| -> bool {
         fn visit(shape: &egui::Shape, target: egui::Rect, active: egui::Color32) -> bool {
@@ -3797,5 +3798,187 @@ fn r29_8_two_tier_headers_and_header_only_selection_highlight() -> TestRes {
     assert!(has_active_fill_in(row2_num), "matching row header must be tinted");
     assert!(has_active_fill_in(sel_cell), "selected cell must be tinted");
     assert!(!has_active_fill_in(same_col_unselected), "unselected cell in same column must NOT be tinted");
+    Ok(())
+}
+
+#[test]
+fn grid_tool_paste_link_intent_executes_through_engine() -> TestRes {
+    let mut app = UiApp::new();
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "src", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(
+        &mut app,
+        "table.setCells",
+        json!({ "sheet_id": "src", "edits": [{ "row": 0, "col": 0, "value": 42.0 }, { "row": 1, "col": 0, "value": 84.0 }] }),
+    )?;
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "dst", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+    )?;
+
+    let spec = curvebook_doc::ImportLinkSpec {
+        source: curvebook_doc::LinkSource::InternalSheet {
+            sheet_id: SheetId::new("src"),
+            kind: curvebook_doc::InternalLinkKind::DataSheet,
+            tab_id: None,
+            range: curvebook_doc::SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+        },
+        placement: curvebook_doc::ImportPlacementSpec::default(),
+        filter: curvebook_doc::ImportFilterSpec::default(),
+    };
+    let intent = app.grid.tool.emit_paste_link_intent(&SheetId::new("dst"), &spec);
+    assert_eq!(intent.command_id, "table.pasteLink");
+    exec(&mut app, &intent.command_id, intent.params)?;
+
+    let dst = ds(&app, "dst")?;
+    assert_eq!(dst.linked_regions.len(), 1);
+    assert_eq!(cell_number(dst, 0, 0), Some(42.0));
+    assert_eq!(cell_number(dst, 1, 0), Some(84.0));
+    Ok(())
+}
+
+#[test]
+fn edit_clear_does_not_erase_x_cell_selected_on_another_sheet() -> TestRes {
+    let mut app = UiApp::new();
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "xy-a", "title": "A", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "xy-b", "title": "B", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(&mut app, "table.setXCells", json!({ "sheet_id": "xy-a", "values": [10.0, 111.0, 30.0] }))?;
+    exec(&mut app, "table.setXCells", json!({ "sheet_id": "xy-b", "values": [10.0, 999.0, 30.0] }))?;
+
+    // 1. Select Y cell on A.
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "xy-a" }))?;
+    app.grid.select_single_for_sheet(&SheetId::new("xy-a"), GridCellCoord::new(0, 0, 0));
+
+    // 2. Switch to B and select B's second X cell via the rendered grid intent path.
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "xy-b" }))?;
+    app.sync_views();
+    let mut drv = make_grid_driver(app, 960.0, 600.0, Tokens::default(), true);
+    drv.click_widget_id("grid.xcell.1.0")?;
+    assert_eq!(drv.state().app.grid.active_x_cell_for_sheet(&SheetId::new("xy-b")), Some((1, 0)));
+    assert_eq!(drv.state().app.grid.active_x_cell_for_sheet(&SheetId::new("xy-a")), None);
+
+    // 3. Return to A without selecting a cell on A and invoke Edit -> Clear.
+    exec(&mut drv.state_mut().app, "sheet.select", json!({ "sheet_id": "xy-a" }))?;
+    drv.state_mut().app.sync_views();
+    let res = curvebook_ui_egui::control_io::dispatch_ui_command(&mut drv.state_mut().app, "ui.table.clear", &json!({}))?
+        .ok_or("missing clear response")?;
+    assert_eq!(res.get("applied"), Some(&json!(false)), "Clear with no selection on A must be a no-op");
+
+    // 4. Both A's X[1]=111 and B's X[1]=999 must remain intact.
+    let x_a = ds(&drv.state().app, "xy-a")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number());
+    let x_b = ds(&drv.state().app, "xy-b")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number());
+    assert_eq!(x_a, Some(111.0), "A's second X value must not be erased");
+    assert_eq!(x_b, Some(999.0), "B's second X value must not be erased");
+    Ok(())
+}
+
+#[test]
+fn grid_clipboard_shortcut_excludes_raw_control_without_command_modifier() -> TestRes {
+    let mut app = UiApp::new();
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "xy-cut", "kind": "xy", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }))?;
+    exec(&mut app, "table.setCells", json!({ "sheet_id": "xy-cut", "edits": [{ "row": 0, "col": 0, "value": 111.0 }] }))?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "xy-cut" }))?;
+    app.sync_views();
+
+    let mut drv = make_grid_driver(app, 960.0, 600.0, Tokens::default(), true);
+    drv.click_widget_id("grid.cell.0.0.0")?;
+    // Send raw Ctrl+X with `command: false` (the exact event shape of Control+X on macOS).
+    drv.dispatch_events(vec![egui::Event::Key {
+        key: egui::Key::X,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers { ctrl: true, command: false, mac_cmd: false, alt: false, shift: false },
+    }]);
+    let val = cell_number(ds(&drv.state().app, "xy-cut")?, 0, 0);
+    assert_eq!(val, Some(111.0), "raw Control+X without primary command modifier must not cut selected cell");
+    Ok(())
+}
+
+#[test]
+fn cross_sheet_selection_invariant_for_quick_stats_clear_and_insert_rows() -> TestRes {
+    use curvebook_ui_egui::egui_shell::app_modals::ShellActionModal;
+    use curvebook_ui_egui::egui_shell::status_footer::{QuickStatsCache, compute_cached_quick_stats_for_sheet};
+
+    let mut app = UiApp::new();
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "xs-a", "title": "Sheet A", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "xs-b", "title": "Sheet B", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(&mut app, "table.setXCells", json!({ "sheet_id": "xs-a", "values": [10.0, 111.0, 30.0] }))?;
+    exec(&mut app, "table.setXCells", json!({ "sheet_id": "xs-b", "values": [10.0, 999.0, 30.0] }))?;
+    exec(
+        &mut app,
+        "table.setCells",
+        json!({ "sheet_id": "xs-a", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 2, "col": 0, "value": 3.0 }] }),
+    )?;
+    exec(
+        &mut app,
+        "table.setCells",
+        json!({ "sheet_id": "xs-b", "edits": [{ "row": 0, "col": 0, "value": 900.0 }, { "row": 2, "col": 0, "value": 902.0 }] }),
+    )?;
+
+    let id_a = SheetId::new("xs-a");
+    let id_b = SheetId::new("xs-b");
+
+    // 0. Unbound selection must NEVER belong to any sheet (`W3`).
+    app.grid.clear_selection();
+    assert!(!app.grid.selection_belongs_to(&id_a));
+    assert!(!app.grid.selection_belongs_to(&id_b));
+
+    // 1. Select row 0 on A -> Quick Stats reads A (Mean=1), B sees empty selection (CB-213).
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "xs-a" }))?;
+    app.grid.select_single_for_sheet(&id_a, GridCellCoord::new(0, 0, 0));
+    let mut cache = QuickStatsCache::default();
+    let stats_a = compute_cached_quick_stats_for_sheet(&app, Some(&id_a), &mut cache).clone();
+    assert_eq!(stats_a.n, 1);
+    assert!((stats_a.mean.unwrap_or(0.0) - 1.0).abs() < 1e-9);
+    let stats_b = compute_cached_quick_stats_for_sheet(&app, Some(&id_b), &mut cache).clone();
+    assert_eq!((stats_b.n, stats_b.selected_cells), (0, 0));
+
+    // 2. Select row 2 on A, switch to B -> Insert Rows modal must NOT inherit row 2 from A (CB-219).
+    app.grid.select_single_for_sheet(&id_a, GridCellCoord::new(2, 0, 0));
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "xs-b" }))?;
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.insertColumnOrRows.open", &json!({}))?;
+    match app.egui_views.app_modals.shell_action.as_ref() {
+        Some(ShellActionModal::InsertColumnOrRows { sheet_id, at_row, at_col, insert_rows_at_selection, .. }) => {
+            assert_eq!(sheet_id, &id_b);
+            assert_eq!((*at_row, *at_col, *insert_rows_at_selection), (None, None, false));
+        }
+        other => return Err(format!("expected InsertColumnOrRows modal, got {other:?}")),
+    }
+    app.egui_views.app_modals.shell_action = None;
+
+    // 3. Select X[1] on B via UiIntent::SelectXCell, switch to A -> Edit -> Clear must NOT erase A's X[1] (CB-214).
+    let mut intents = PendingUiIntents::new();
+    intents.push(UiIntent::SelectXCell { sheet_id: id_b.clone(), row: 1, subcol: 0 });
+    let _ = intents.commit_all_if_settled(&mut app, false);
+    assert_eq!(app.grid.selection_sheet_id(), Some(&id_b));
+    assert_eq!(app.grid.active_x_cell_for_sheet(&id_b), Some((1, 0)));
+    assert_eq!(app.grid.active_x_cell_for_sheet(&id_a), None);
+
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "xs-a" }))?;
+    let clear_res = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.clear", &json!({}))?.ok_or("missing clear res")?;
+    assert_eq!(clear_res.get("applied"), Some(&json!(false)));
+    assert_eq!(ds(&app, "xs-a")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(111.0));
+    assert_eq!(ds(&app, "xs-b")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(999.0));
     Ok(())
 }

@@ -2965,7 +2965,10 @@ fn fa_sec16_08_find_replace_scans_x_cells_and_advances_with_wrap() -> TestRes {
     driver.run_settled();
     for (expect_x, expect_y) in [(Some((0, 0)), None), (None, Some(GridCellCoord::new(1, 0, 0))), (Some((2, 0)), None), (Some((0, 0)), None)] {
         driver.click_widget_id("find_replace.find")?;
-        assert_eq!((driver.state().views.app_modals.find_replace.match_count, driver.state().app.grid.active_x_cell), (3, expect_x));
+        assert_eq!(
+            (driver.state().views.app_modals.find_replace.match_count, driver.state().app.grid.active_x_cell_for_sheet(&SheetId::new("ds-xy"))),
+            (3, expect_x)
+        );
         if let Some(coord) = expect_y {
             assert_eq!(driver.state().app.grid.tool.active, Some(coord));
         }
@@ -2989,7 +2992,7 @@ fn fa_sec16_08_find_replace_scans_x_cells_and_advances_with_wrap() -> TestRes {
     (fr.find_query, fr.replace_with) = ("42".into(), "84".into());
     driver.run_settled();
     driver.click_widget_id("find_replace.find")?;
-    assert_eq!(driver.state().app.grid.active_x_cell, Some((1, 0)));
+    assert_eq!(driver.state().app.grid.active_x_cell_for_sheet(&SheetId::new("ds-surv")), Some((1, 0)));
     driver.click_widget_id("find_replace.replace_all")?;
     let surv = driver.state().app.document().data_sheet(&SheetId::new("ds-surv")).ok_or("missing ds-surv")?;
     assert_eq!(surv.x_or_time_cell(1, 0).map(|c| &c.value), Some(&CellValue::Number(84.0)));

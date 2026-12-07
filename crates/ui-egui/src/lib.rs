@@ -166,6 +166,22 @@ pub const UI_SCALE_STEP: f32 = 0.1;
 /// Current persisted `preferences.json` schema version supported for `ui_scale` migration.
 pub const CURRENT_UI_PREFERENCES_VERSION: u32 = 1;
 
+/// Single derived priority view of the highest-priority open modal across stacked modal storage (`W3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveModalKind {
+    WriteConflict,
+    UnsavedChanges,
+    Preferences,
+    FindReplace,
+    ShellAction,
+    ManageVariables,
+    ImportWizard,
+    TransformModal,
+    NavDeleteConfirm,
+    ProgressModal,
+    CanvasDialog,
+}
+
 /// Clamp and quantize a requested `ui_scale` into `[MIN_UI_SCALE, MAX_UI_SCALE]` (2 decimal places).
 #[must_use]
 pub fn clamp_ui_scale(scale: f32) -> f32 {
@@ -1612,18 +1628,67 @@ impl UiApp {
         Ok(())
     }
 
-    /// Return `true` when any modal dialog or blocking overlay is currently open (`GAP-07-04`).
+    /// Single derived priority view of the highest-priority open modal dialog (`W3`).
+    ///
+    /// Stacked modal storage (for example `write_conflict_prompt` layered over `unsaved_changes_open`
+    /// during Save & Close) stays intact, while `has_open_modal`, `HybridCoexistenceArbiter`, and
+    /// `render_app_modal` all derive their active modal decision from this single function.
+    #[must_use]
+    pub fn active_modal_kind(&self) -> Option<ActiveModalKind> {
+        self.active_modal_kind_with_views(&self.egui_views, false)
+    }
+
+    /// Derive the highest-priority open modal using explicit `views` and host close-dialog state (`W3`).
+    #[must_use]
+    pub fn active_modal_kind_with_views(&self, views: &egui_shell::EguiShellViewState, host_close_dialog_open: bool) -> Option<ActiveModalKind> {
+        if let Some(app_modal) = Self::active_app_modal_kind(&views.app_modals, host_close_dialog_open) {
+            return Some(app_modal);
+        }
+        if self.grid.variables_dialog.open {
+            return Some(ActiveModalKind::ManageVariables);
+        }
+        if self.grid.import.open {
+            return Some(ActiveModalKind::ImportWizard);
+        }
+        if views.transform_modals.open_kind.is_some() {
+            return Some(ActiveModalKind::TransformModal);
+        }
+        if views.leading_dock.delete_confirm.is_some() {
+            return Some(ActiveModalKind::NavDeleteConfirm);
+        }
+        if views.progress_modal.is_some() {
+            return Some(ActiveModalKind::ProgressModal);
+        }
+        if self.canvas_dialogs.active_dialog != ActiveDialog::None {
+            return Some(ActiveModalKind::CanvasDialog);
+        }
+        None
+    }
+
+    /// Derive the highest-priority app-modal layer (`WriteConflict`, `UnsavedChanges`, `Preferences`,
+    /// `FindReplace`, `ShellAction`) shared by [`Self::active_modal_kind_with_views`] and
+    /// `app_modals::render_app_modal` (`W3`).
+    #[must_use]
+    pub fn active_app_modal_kind(app_modals: &egui_shell::app_modals::AppModalsEguiState, host_close_dialog_open: bool) -> Option<ActiveModalKind> {
+        if app_modals.write_conflict_prompt.is_some() {
+            Some(ActiveModalKind::WriteConflict)
+        } else if host_close_dialog_open || app_modals.unsaved_changes_open {
+            Some(ActiveModalKind::UnsavedChanges)
+        } else if app_modals.preferences_open {
+            Some(ActiveModalKind::Preferences)
+        } else if app_modals.find_replace_open {
+            Some(ActiveModalKind::FindReplace)
+        } else if app_modals.shell_action.is_some() {
+            Some(ActiveModalKind::ShellAction)
+        } else {
+            None
+        }
+    }
+
+    /// Return `true` when any modal dialog or blocking overlay is currently open (`GAP-07-04`, `W3`).
     #[must_use]
     pub fn has_open_modal(&self) -> bool {
-        let shell_modal = self.egui_views.app_modals.unsaved_changes_open
-            || self.egui_views.app_modals.write_conflict_prompt.is_some()
-            || self.egui_views.app_modals.preferences_open
-            || self.egui_views.app_modals.find_replace_open
-            || self.egui_views.app_modals.shell_action.is_some()
-            || self.egui_views.transform_modals.open_kind.is_some()
-            || self.egui_views.leading_dock.delete_confirm.is_some()
-            || self.egui_views.progress_modal.is_some();
-        self.canvas_dialogs.active_dialog != ActiveDialog::None || self.grid.variables_dialog.open || self.grid.import.open || shell_modal
+        self.active_modal_kind().is_some()
     }
 
     /// Open the replace-or-merge confirmation modal before importing a multi-sheet file (`R10.29`).

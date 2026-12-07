@@ -983,7 +983,7 @@ impl GridToolState {
         let intent = ToolCommandIntent::new(
             "table.pasteLink",
             json!({
-                "sheet_id": target_sheet_id.as_str(),
+                "target_sheet_id": target_sheet_id.as_str(),
                 "anchor": { "row": anchor.row, "col": anchor.col, "subcol": anchor.subcol },
                 "link_spec": spec_json,
             }),
@@ -1696,6 +1696,8 @@ mod tests {
         assert_eq!(set_intent.command_id, "table.setCells");
         let link_intent = tool.emit_paste_link_intent(&sheet.id, &sheet.linked_regions[0].spec);
         assert_eq!(link_intent.command_id, "table.pasteLink");
+        assert_eq!(link_intent.params["target_sheet_id"], sheet.id.as_str());
+        assert!(link_intent.params.get("sheet_id").is_none());
 
         tool.hover_column_divider = Some(0);
         assert_eq!(tool.cursor(), Cursor::AxisResize);

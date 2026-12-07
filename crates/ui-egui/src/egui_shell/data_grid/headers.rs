@@ -502,7 +502,7 @@ fn render_multi_x_headers(
                 } else if !drag_outcome.press_selected_x && !blocked && geom.row_count > 0 {
                     fstate.aux.selected_x_anchor = Some((0, sx));
                     fstate.aux.selected_x_cell = Some((geom.row_count - 1, sx));
-                    super::shared::push_select_x_if_needed(mctx.app, geom.row_count - 1, sx, fstate.intents);
+                    super::shared::push_select_x_if_needed(mctx.app, &ds.id, geom.row_count - 1, sx, fstate.intents);
                     set_grid_focus_active(hdr_ui, true);
                     hdr_ui.ctx().request_repaint();
                 }
@@ -554,7 +554,7 @@ fn render_multi_x_headers(
                 if !drag_outcome.suppress_click_this_frame && !drag_outcome.press_selected_x && sresp.clicked() && !blocked && geom.row_count > 0 {
                     fstate.aux.selected_x_anchor = Some((0, sx));
                     fstate.aux.selected_x_cell = Some((geom.row_count - 1, sx));
-                    super::shared::push_select_x_if_needed(mctx.app, geom.row_count - 1, sx, fstate.intents);
+                    super::shared::push_select_x_if_needed(mctx.app, &ds.id, geom.row_count - 1, sx, fstate.intents);
                     set_grid_focus_active(hdr_ui, true);
                     hdr_ui.ctx().request_repaint();
                 } else if !blocked && sresp.secondary_clicked() {

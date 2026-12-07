@@ -203,7 +203,7 @@ fn render_standard_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &
                     if is_x {
                         if let Some((xr, xs)) = nx_opt {
                             fstate.aux.set_single_x((xr, xs));
-                            push_select_x_if_needed(mctx.app, xr, xs, fstate.intents);
+                            push_select_x_if_needed(mctx.app, &mctx.ds.id, xr, xs, fstate.intents);
                         }
                     } else if let Some(nc) = nc_opt {
                         fstate.aux.clear_x_selection();
@@ -270,20 +270,20 @@ fn render_aux_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut M
                 {
                     let next_row = if mods.shift { row.saturating_sub(1) } else { (row + 1).min(mctx.geom.row_count - 1) };
                     fstate.aux.set_single_x((next_row, subcol));
-                    push_select_x_if_needed(mctx.app, next_row, subcol, fstate.intents);
+                    push_select_x_if_needed(mctx.app, &mctx.ds.id, next_row, subcol, fstate.intents);
                 } else if let Some(mods) = tab {
                     let (is_x, nc_opt, nx_opt) = step_cell_horiz(mctx.geom, None, Some((row, subcol)), mods.shift);
                     if is_x {
                         if let Some((xr, xs)) = nx_opt {
                             fstate.aux.set_single_x((xr, xs));
-                            push_select_x_if_needed(mctx.app, xr, xs, fstate.intents);
+                            push_select_x_if_needed(mctx.app, &mctx.ds.id, xr, xs, fstate.intents);
                         }
                     } else if let Some(nc) = nc_opt {
                         fstate.aux.clear_x_selection();
                         fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(mctx.ds.id.clone()), coord: nc });
                     }
                 } else if fstate.aux.selected_x_cell == Some((row, subcol)) {
-                    push_select_x_if_needed(mctx.app, row, subcol, fstate.intents);
+                    push_select_x_if_needed(mctx.app, &mctx.ds.id, row, subcol, fstate.intents);
                 }
             }
             if retry_discard {

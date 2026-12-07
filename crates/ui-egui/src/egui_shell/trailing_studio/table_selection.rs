@@ -253,7 +253,7 @@ pub(super) fn render_table_selection_studio(
 
     studio_section_header(ui, tokens, tr(locale, "inspector.table.selection_subset"), None, true);
     let resolved_sel = crate::egui_shell::data_grid::resolve_grid_selection(app, ds);
-    let selection_in_other_sheet = app.grid.selection_sheet_id.as_ref().is_some_and(|sid| sid != &ds.id);
+    let selection_in_other_sheet = app.grid.selection_sheet_id().is_some_and(|sid| sid != &ds.id);
     let sel_text = resolved_sel.as_ref().map_or_else(
         || {
             String::from(if selection_in_other_sheet {

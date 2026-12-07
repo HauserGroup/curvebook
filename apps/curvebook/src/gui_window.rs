@@ -139,6 +139,12 @@ pub(crate) fn should_bypass_native_file_picker(command_id: &str, params: &serde_
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingPostSaveAction {
+    CloseWindow { quit_in_progress: bool },
+    UnsavedPrompt(curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext),
+}
+
 pub struct CurveBookNativeApp {
     pub(crate) runtime: DesktopHostRuntime,
     pub(crate) primary_window_id: DesktopWindowId,
@@ -149,6 +155,7 @@ pub struct CurveBookNativeApp {
     hovered_paths_active: bool,
     pub(crate) close_dialog_open: bool,
     pub(crate) quit_in_progress: bool,
+    pending_post_save_action: Option<(DesktopWindowId, PendingPostSaveAction)>,
     window_switcher_rects: std::collections::BTreeMap<DesktopWindowId, (egui::Rect, egui::Rect)>,
     pub(crate) close_confirmed: bool,
     graphics_device_notice: Option<StatusNotice>,
@@ -245,6 +252,7 @@ impl CurveBookNativeApp {
             hovered_paths_active: false,
             close_dialog_open: false,
             quit_in_progress: false,
+            pending_post_save_action: None,
             window_switcher_rects: std::collections::BTreeMap::new(),
             close_confirmed: false,
             graphics_device_notice: None,
@@ -747,7 +755,7 @@ impl CurveBookNativeApp {
             self.apply_egui_unsaved_close_action(ctx, window_id, action, unsaved_context);
         }
         if let Some((action, prompt)) = write_conflict_action {
-            self.apply_egui_write_conflict_action(window_id, action, prompt);
+            self.apply_egui_write_conflict_action(Some(ctx), window_id, action, prompt);
         }
         self.dispatch_spreadsheet_import_requests(window_id, spreadsheet_import_requests);
         self.dispatch_host_clipboard_intents(ctx, window_id, host_copy, host_cut, host_paste);
@@ -835,25 +843,14 @@ impl CurveBookNativeApp {
                     Ok(()) => {
                         self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("project.save")));
                         let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(false);
-                        if !still_dirty && let Ok(win) = self.runtime.window_mut(window_id) {
-                            let mut commit = PendingUiIntents::default();
-                            match prompt_context {
-                                Some(UnsavedChangesPromptContext::NewProject) => {
-                                    commit.push_engine("project.new", serde_json::json!({}));
-                                }
-                                Some(UnsavedChangesPromptContext::OpenExample(example_id)) => {
-                                    commit.push(UiIntent::UiCommand {
-                                        command_id: String::from("ui.project.openExample"),
-                                        params: serde_json::json!({ "example_id": example_id.slug(), "force": true }),
-                                    });
-                                }
-                                _ => {
-                                    commit.push(UiIntent::CommitImportDataPreview);
-                                }
+                        let conflict_open =
+                            self.runtime.window(window_id).is_ok_and(|w| w.app().egui_views.app_modals.write_conflict_prompt.is_some());
+                        if conflict_open {
+                            if let Some(prompt_ctx) = prompt_context {
+                                self.pending_post_save_action = Some((window_id, PendingPostSaveAction::UnsavedPrompt(prompt_ctx)));
                             }
-                            if let Err(err) = win.commit_ui_intent_batch(&mut commit) {
-                                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::RecoveryJournal));
-                            }
+                        } else if !still_dirty {
+                            self.resume_unsaved_prompt_context(window_id, prompt_context);
                         }
                     }
                     Err(err) => {
@@ -868,22 +865,14 @@ impl CurveBookNativeApp {
                 Ok(()) => {
                     self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("project.save")));
                     let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(false);
-                    if still_dirty {
+                    let conflict_open = self.runtime.window(window_id).is_ok_and(|w| w.app().egui_views.app_modals.write_conflict_prompt.is_some());
+                    if conflict_open {
+                        let quit = self.quit_in_progress;
+                        self.pending_post_save_action = Some((window_id, PendingPostSaveAction::CloseWindow { quit_in_progress: quit }));
+                    } else if still_dirty {
                         self.quit_in_progress = false;
                     } else {
-                        match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: false }) {
-                            Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
-                            Err(err) => {
-                                self.quit_in_progress = false;
-                                self.set_window_notice(
-                                    window_id,
-                                    NoticeSeverity::Error,
-                                    err,
-                                    None,
-                                    Some(NoticeKey::Operation(String::from("window.close"))),
-                                );
-                            }
-                        }
+                        self.resume_window_close_after_save(Some(ctx), window_id);
                     }
                 }
                 Err(err) => {
@@ -1417,8 +1406,54 @@ impl CurveBookNativeApp {
         Some(Ok(completed))
     }
 
+    fn resume_unsaved_prompt_context(
+        &mut self,
+        window_id: DesktopWindowId,
+        prompt_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
+    ) {
+        use curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext;
+
+        if let Ok(win) = self.runtime.window_mut(window_id) {
+            let mut commit = PendingUiIntents::default();
+            match prompt_context {
+                Some(UnsavedChangesPromptContext::NewProject) => {
+                    commit.push_engine("project.new", serde_json::json!({}));
+                }
+                Some(UnsavedChangesPromptContext::OpenExample(example_id)) => {
+                    commit.push(UiIntent::UiCommand {
+                        command_id: String::from("ui.project.openExample"),
+                        params: serde_json::json!({ "example_id": example_id.slug(), "force": true }),
+                    });
+                }
+                _ => {
+                    commit.push(UiIntent::CommitImportDataPreview);
+                }
+            }
+            if let Err(err) = win.commit_ui_intent_batch(&mut commit) {
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::RecoveryJournal));
+            }
+        }
+    }
+
+    fn resume_window_close_after_save(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) {
+        match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: false }) {
+            Ok(outcome) => self.apply_close_outcome(ctx, &outcome),
+            Err(err) => {
+                self.quit_in_progress = false;
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
+            }
+        }
+    }
+
+    fn clear_pending_post_save_action_for(&mut self, window_id: DesktopWindowId) {
+        if self.pending_post_save_action.as_ref().is_some_and(|(wid, _)| *wid == window_id) {
+            self.pending_post_save_action = None;
+        }
+    }
+
     fn apply_egui_write_conflict_action(
         &mut self,
+        ctx: Option<&egui::Context>,
         window_id: DesktopWindowId,
         action: curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction,
         prompt: curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt,
@@ -1426,17 +1461,54 @@ impl CurveBookNativeApp {
         use curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction;
 
         match action {
-            WriteConflictAction::Cancel => {}
-            WriteConflictAction::SaveAs => {
-                if let Err(err) = self.handle_native_save(window_id, true) {
+            WriteConflictAction::Cancel => {
+                self.clear_pending_post_save_action_for(window_id);
+                self.quit_in_progress = false;
+            }
+            WriteConflictAction::SaveAs => match self.handle_native_save(window_id, true) {
+                Ok(()) => self.maybe_resume_pending_post_save_action(ctx, window_id),
+                Err(err) => {
+                    self.clear_pending_post_save_action_for(window_id);
+                    self.quit_in_progress = false;
                     self.set_window_status_banner(window_id, err);
                 }
-            }
-            WriteConflictAction::Overwrite => {
-                if let Err(err) = self.runtime.dispatch_native_save_overwrite(window_id, PathBuf::from(&prompt.path)) {
+            },
+            WriteConflictAction::Overwrite => match self.runtime.dispatch_native_save_overwrite(window_id, PathBuf::from(&prompt.path)) {
+                Ok(_) => self.maybe_resume_pending_post_save_action(ctx, window_id),
+                Err(err) => {
+                    self.clear_pending_post_save_action_for(window_id);
+                    self.quit_in_progress = false;
                     self.set_window_status_banner(window_id, err);
                 }
+            },
+        }
+    }
+
+    fn maybe_resume_pending_post_save_action(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) {
+        let conflict_open = self.runtime.window(window_id).is_ok_and(|w| w.app().egui_views.app_modals.write_conflict_prompt.is_some());
+        if conflict_open {
+            // Save As hit another write conflict; keep the pending action until resolved or cancelled.
+            return;
+        }
+        let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(true);
+        let pending = if self.pending_post_save_action.as_ref().is_some_and(|(wid, _)| *wid == window_id) {
+            self.pending_post_save_action.take().map(|(_, action)| action)
+        } else {
+            None
+        };
+        if still_dirty {
+            self.quit_in_progress = false;
+            return;
+        }
+        match pending {
+            Some(PendingPostSaveAction::CloseWindow { quit_in_progress }) => {
+                self.quit_in_progress = self.quit_in_progress || quit_in_progress;
+                self.resume_window_close_after_save(ctx, window_id);
             }
+            Some(PendingPostSaveAction::UnsavedPrompt(prompt_ctx)) => {
+                self.resume_unsaved_prompt_context(window_id, Some(prompt_ctx));
+            }
+            None => {}
         }
     }
 

@@ -214,26 +214,18 @@ impl HybridCoexistenceArbiter {
     /// Classify the active modal layer using explicit `views` state alongside `app`.
     #[must_use]
     pub fn evaluate_with_views(app: &UiApp, views: &EguiShellViewState, host_close_dialog_open: bool) -> HybridCoexistenceDecision {
-        let modal_surface = if host_close_dialog_open || views.app_modals.unsaved_changes_open {
-            HybridModalSurface::HostUnsavedClose
-        } else if views.app_modals.preferences_open {
-            HybridModalSurface::EguiPreferences
-        } else if views.app_modals.find_replace_open {
-            HybridModalSurface::EguiFindReplace
-        } else if views.app_modals.shell_action.is_some() {
-            HybridModalSurface::EguiAppModal
-        } else if app.grid.variables_dialog.open {
-            HybridModalSurface::EguiManageVariables
-        } else if app.grid.import.open {
-            HybridModalSurface::EguiImportWizard
-        } else if views.transform_modals.open_kind.is_some() {
-            HybridModalSurface::EguiTransformModal
-        } else if views.leading_dock.delete_confirm.is_some() {
-            HybridModalSurface::EguiNavDeleteConfirm
-        } else if views.progress_modal.is_some() {
-            HybridModalSurface::EguiProgressModal
-        } else {
-            classify_active_dialog_surface(app)
+        let modal_surface = match app.active_modal_kind_with_views(views, host_close_dialog_open) {
+            None => HybridModalSurface::None,
+            Some(crate::ActiveModalKind::WriteConflict | crate::ActiveModalKind::ShellAction) => HybridModalSurface::EguiAppModal,
+            Some(crate::ActiveModalKind::UnsavedChanges) => HybridModalSurface::HostUnsavedClose,
+            Some(crate::ActiveModalKind::Preferences) => HybridModalSurface::EguiPreferences,
+            Some(crate::ActiveModalKind::FindReplace) => HybridModalSurface::EguiFindReplace,
+            Some(crate::ActiveModalKind::ManageVariables) => HybridModalSurface::EguiManageVariables,
+            Some(crate::ActiveModalKind::ImportWizard) => HybridModalSurface::EguiImportWizard,
+            Some(crate::ActiveModalKind::TransformModal) => HybridModalSurface::EguiTransformModal,
+            Some(crate::ActiveModalKind::NavDeleteConfirm) => HybridModalSurface::EguiNavDeleteConfirm,
+            Some(crate::ActiveModalKind::ProgressModal) => HybridModalSurface::EguiProgressModal,
+            Some(crate::ActiveModalKind::CanvasDialog) => classify_active_dialog_surface(app),
         };
 
         let modal_backdrop_active = modal_surface != HybridModalSurface::None;

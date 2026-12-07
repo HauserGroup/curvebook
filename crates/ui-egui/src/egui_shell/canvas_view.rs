@@ -291,7 +291,8 @@ pub(crate) fn apply_focused_manual_zoom(app: &mut UiApp, zoom: f64) -> f64 {
 /// Multiply the focused pane's manual zoom by `factor` (`R29.1`).
 pub(crate) fn step_focused_manual_zoom(app: &mut UiApp, factor: f64) -> f64 {
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
-    let cur = if is_secondary { app.egui_views.center_stage.secondary_canvas_view.manual_zoom } else { app.egui_views.canvas_view.manual_zoom };
+    let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.1)) } else { cur_view.manual_zoom };
     let next = (cur * factor).clamp_or_lo(0.1, 8.0);
     app.canvas_dialogs.canvas.zoom = next;
     app.canvas_dialogs.pan_zoom.zoom = next;
@@ -312,9 +313,9 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
         if !scale_delta.is_finite() || scale_delta <= 0.0 || !anchor_pt.iter().all(|v| v.is_finite()) {
             return;
         }
-        let next = (view.manual_zoom * scale_delta).clamp_or_lo(0.1, 8.0);
-        let old_scale = (f64::from(view.last_fit_scale) * view.manual_zoom).clamp_or_lo(0.1, 8.0);
-        let new_scale = (f64::from(view.last_fit_scale) * next).clamp_or_lo(0.1, 8.0);
+        let old_scale = if view.fit_zoom_active { f64::from(view.last_effective_scale.max(0.1)) } else { view.manual_zoom.clamp_or_lo(0.1, 8.0) };
+        let next = (old_scale * scale_delta).clamp_or_lo(0.1, 8.0);
+        let new_scale = next;
         let mut camera = curvebook_tools::PanZoomInertiaState { zoom: old_scale, pan_pt: view.pan_pt.map(f64::from), ..Default::default() };
         camera.apply_pinch_zoom(new_scale / old_scale, anchor_pt);
         #[allow(clippy::cast_possible_truncation)]
@@ -329,7 +330,8 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
     }
 
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
-    let cur = if is_secondary { app.egui_views.center_stage.secondary_canvas_view.manual_zoom } else { app.egui_views.canvas_view.manual_zoom };
+    let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.1)) } else { cur_view.manual_zoom };
     app.canvas_dialogs.pan_zoom.zoom = cur;
     app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
     let next = app.canvas_dialogs.pan_zoom.zoom.clamp_or_lo(0.1, 8.0);
@@ -792,7 +794,7 @@ pub fn render_canvas_view_for_sheet(
     if state.fit_zoom_active {
         state.last_fit_scale = fit_scale;
     }
-    let eff_scale = if state.fit_zoom_active { fit_scale } else { (state.last_fit_scale.max(0.2) * zoom).clamp_or_lo(0.1, 8.0) };
+    let eff_scale = if state.fit_zoom_active { fit_scale } else { zoom.clamp_or_lo(0.1, 8.0) };
     if (state.last_effective_scale - eff_scale).abs() > 1e-4 {
         ui.ctx().request_repaint();
     }

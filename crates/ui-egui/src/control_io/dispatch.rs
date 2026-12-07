@@ -766,7 +766,7 @@ fn handle_ui_state(app: &mut UiApp) -> Value {
         "preview_filter": app.preview_filter.as_str(),
         "brushed_cell": app.brushed_cell,
         "brushed_points": app.brushed_points,
-        "selected_rows": app.grid.selected_rows,
+        "selected_rows": app.document().active_sheet_id.as_ref().map_or(&[][..], |sid| app.grid.selected_rows_for_sheet(sid)),
         "inline_editor_active": app.inline_editor.active,
         "preflight_issue_count": app.canvas_dialogs.preflight_issues.len(),
     })

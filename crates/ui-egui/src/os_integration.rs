@@ -143,6 +143,7 @@ impl ClipboardBundle {
 pub enum OsAdapterAvailability {
     Submitted,
     Read,
+    Cancelled,
     Unavailable,
 }
 
@@ -177,6 +178,17 @@ impl OsAdapterStatus {
         Self {
             available: true,
             availability: OsAdapterAvailability::Submitted,
+            backend: backend.into(),
+            detail: detail.into(),
+            text: None,
+            job_id: None,
+        }
+    }
+
+    fn cancelled(backend: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            available: true,
+            availability: OsAdapterAvailability::Cancelled,
             backend: backend.into(),
             detail: detail.into(),
             text: None,
@@ -882,8 +894,9 @@ struct StageDirGuard {
 impl StageDirGuard {
     fn create(prefix: &str) -> Result<Self, String> {
         let base = std::env::temp_dir();
-        if prefix == "print-preview" {
-            cleanup_stale_stage_dirs(&base, prefix);
+        if prefix == "print-preview" || prefix == "print-dialog" {
+            cleanup_stale_stage_dirs(&base, "print-preview");
+            cleanup_stale_stage_dirs(&base, "print-dialog");
         }
         Self::create_in(&base, prefix)
     }
@@ -1548,26 +1561,130 @@ pub fn open_os_system_print_dialog_titled(spool: &crate::PrintSpoolOutput, title
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn try_open_xdg_print_portal(pdf_path: &std::path::Path, title: &str) -> Option<OsAdapterStatus> {
-    use std::collections::HashMap;
-    use zbus::zvariant::{Fd, OwnedObjectPath, Value};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XdgPortalPrintOutcome {
+    Submitted,
+    Cancelled,
+    Failed,
+}
 
+#[cfg(all(unix, not(target_os = "macos")))]
+trait XdgPrintPortalAdapter {
+    fn sender_segment(&self) -> String;
+    fn subscribe_response(&mut self, request_path: &str) -> bool;
+    fn call_print(&mut self, pdf_file: &std::fs::File, title: &str, handle_token: &str) -> Option<String>;
+    fn await_response(&mut self, actual_handle_path: &str, predicted_path: &str) -> Option<u32>;
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+struct ZbusPrintPortalAdapter {
+    conn: zbus::blocking::Connection,
+    destination: &'static str,
+    predicted_signals: Option<zbus::blocking::proxy::SignalIterator<'static>>,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl ZbusPrintPortalAdapter {
+    fn connect_session() -> Option<Self> {
+        let conn = zbus::blocking::Connection::session().ok()?;
+        Some(Self { conn, destination: "org.freedesktop.portal.Desktop", predicted_signals: None })
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl XdgPrintPortalAdapter for ZbusPrintPortalAdapter {
+    fn sender_segment(&self) -> String {
+        self.conn.unique_name().map_or_else(|| String::from("peer"), |name| name.as_str().trim_start_matches(':').replace('.', "_"))
+    }
+
+    fn subscribe_response(&mut self, request_path: &str) -> bool {
+        let Ok(path) = zbus::zvariant::OwnedObjectPath::try_from(request_path) else {
+            return false;
+        };
+        let Ok(proxy) = zbus::blocking::Proxy::new(&self.conn, self.destination, path, "org.freedesktop.portal.Request") else {
+            return false;
+        };
+        let Ok(signals) = proxy.receive_signal("Response") else {
+            return false;
+        };
+        self.predicted_signals = Some(signals);
+        true
+    }
+
+    fn call_print(&mut self, pdf_file: &std::fs::File, title: &str, handle_token: &str) -> Option<String> {
+        use std::collections::HashMap;
+        use zbus::zvariant::{Fd, OwnedObjectPath, Value};
+
+        let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+        options.insert("modal", Value::from(false));
+        options.insert("handle_token", Value::from(handle_token));
+        let fd = Fd::from(pdf_file);
+        let reply = self
+            .conn
+            .call_method(
+                Some(self.destination),
+                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.Print"),
+                "Print",
+                &("", title, fd, options),
+            )
+            .ok()?;
+        let actual_handle: OwnedObjectPath = reply.body().deserialize().ok()?;
+        Some(actual_handle.as_str().to_owned())
+    }
+
+    fn await_response(&mut self, actual_handle_path: &str, predicted_path: &str) -> Option<u32> {
+        use std::collections::HashMap;
+        use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+
+        let signal = if actual_handle_path == predicted_path {
+            self.predicted_signals.as_mut()?.next()?
+        } else {
+            let path = OwnedObjectPath::try_from(actual_handle_path).ok()?;
+            let proxy = zbus::blocking::Proxy::new(&self.conn, self.destination, path, "org.freedesktop.portal.Request").ok()?;
+            let mut signals = proxy.receive_signal("Response").ok()?;
+            signals.next()?
+        };
+        let (response_code, _results): (u32, HashMap<String, OwnedValue>) = signal.body().deserialize().ok()?;
+        Some(response_code)
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn try_open_xdg_print_portal_with<A: XdgPrintPortalAdapter>(adapter: &mut A, pdf_path: &std::path::Path, title: &str) -> Option<OsAdapterStatus> {
     let file = curvebook_platform::open_regular_file_readonly(pdf_path).ok()?;
-    let conn = zbus::blocking::Connection::session().ok()?;
-    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-    options.insert("modal", Value::from(false));
-    let fd = Fd::from(&file);
-    let reply = conn
-        .call_method(
-            Some("org.freedesktop.portal.Desktop"),
-            "/org/freedesktop/portal/desktop",
-            Some("org.freedesktop.portal.Print"),
-            "Print",
-            &("", title, fd, options),
-        )
-        .ok()?;
-    let _handle: OwnedObjectPath = reply.body().deserialize().ok()?;
-    Some(OsAdapterStatus::submitted("org.freedesktop.portal.Print", format!("opened system print dialog for `{title}`")))
+    let seq = STAGE_DIR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let handle_token = format!("curvebook_print_{}_{:016x}", std::process::id(), stage_dir_nonce(seq));
+    let sender_seg = adapter.sender_segment();
+    let predicted_path = format!("/org/freedesktop/portal/desktop/request/{sender_seg}/{handle_token}");
+
+    // Subscribe to `org.freedesktop.portal.Request.Response` BEFORE invoking `Print` so fast
+    // portal responses cannot race ahead of the match rule, and keep the connection alive until completion.
+    if !adapter.subscribe_response(&predicted_path) {
+        return None;
+    }
+    let actual_handle = adapter.call_print(&file, title, &handle_token)?;
+    let response_code = adapter.await_response(&actual_handle, &predicted_path)?;
+    let outcome = match response_code {
+        0 => XdgPortalPrintOutcome::Submitted,
+        1 => XdgPortalPrintOutcome::Cancelled,
+        _ => XdgPortalPrintOutcome::Failed,
+    };
+    match outcome {
+        XdgPortalPrintOutcome::Submitted => {
+            Some(OsAdapterStatus::submitted("org.freedesktop.portal.Print", format!("printed `{title}` via system print dialog")))
+        }
+        XdgPortalPrintOutcome::Cancelled => {
+            Some(OsAdapterStatus::cancelled("org.freedesktop.portal.Print", format!("system print dialog cancelled for `{title}`")))
+        }
+        XdgPortalPrintOutcome::Failed => None,
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn try_open_xdg_print_portal(pdf_path: &std::path::Path, title: &str) -> Option<OsAdapterStatus> {
+    let mut adapter = ZbusPrintPortalAdapter::connect_session()?;
+    try_open_xdg_print_portal_with(&mut adapter, pdf_path, title)
 }
 
 fn open_os_print_dialog_impl(
@@ -2366,6 +2483,95 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
         assert_eq!(wide_bundle.width_px, 8192);
         assert_eq!(wide_bundle.height_px, 576);
         assert_eq!(wide_bundle.dpi, 288);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_stage_dir_cleanup_sweeps_both_print_preview_and_print_dialog() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("curvebook-stale-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
+
+        let fresh_preview = super::StageDirGuard::create_in(&root, "print-preview")?;
+        let fresh_dialog = super::StageDirGuard::create_in(&root, "print-dialog")?;
+        let fresh_preview_path = fresh_preview.path().to_path_buf();
+        let fresh_dialog_path = fresh_dialog.path().to_path_buf();
+
+        // Both fresh dirs must survive stale sweeps.
+        super::cleanup_stale_stage_dirs(&root, "print-preview");
+        super::cleanup_stale_stage_dirs(&root, "print-dialog");
+        assert!(fresh_preview_path.is_dir(), "fresh print-preview dir must remain readable");
+        assert!(fresh_dialog_path.is_dir(), "fresh print-dialog dir must remain readable");
+
+        // Verify `StageDirGuard::create("print-dialog")` uses the same retention sweep policy
+        // as `print-preview` without failing.
+        let live_dialog = super::StageDirGuard::create("print-dialog")?;
+        assert!(live_dialog.path().is_dir());
+        drop(live_dialog);
+
+        drop(fresh_preview);
+        drop(fresh_dialog);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn xdg_print_portal_handles_success_cancellation_and_failure_responses() -> Result<(), String> {
+        struct MockPortal {
+            response_code: Option<u32>,
+            subscribed_path: Option<String>,
+            subscribed_before_print: bool,
+            print_called: bool,
+            awaited_response: bool,
+        }
+        impl super::XdgPrintPortalAdapter for MockPortal {
+            fn sender_segment(&self) -> String {
+                String::from("1_42")
+            }
+            fn subscribe_response(&mut self, request_path: &str) -> bool {
+                self.subscribed_path = Some(request_path.to_owned());
+                self.subscribed_before_print = !self.print_called;
+                true
+            }
+            fn call_print(&mut self, _pdf_file: &std::fs::File, _title: &str, handle_token: &str) -> Option<String> {
+                self.print_called = true;
+                Some(format!("/org/freedesktop/portal/desktop/request/1_42/{handle_token}"))
+            }
+            fn await_response(&mut self, actual_handle_path: &str, predicted_path: &str) -> Option<u32> {
+                assert_eq!(actual_handle_path, predicted_path);
+                assert_eq!(self.subscribed_path.as_deref(), Some(predicted_path));
+                self.awaited_response = true;
+                self.response_code
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("curvebook-xdg-portal-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
+        let pdf_path = root.join("sample.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF\n").map_err(|e| format!("write pdf: {e}"))?;
+
+        for (response_code, expected_avail) in [
+            (Some(0_u32), Some(super::OsAdapterAvailability::Submitted)),
+            (Some(1_u32), Some(super::OsAdapterAvailability::Cancelled)),
+            (Some(2_u32), None),
+            (None, None),
+        ] {
+            let mut portal =
+                MockPortal { response_code, subscribed_path: None, subscribed_before_print: false, print_called: false, awaited_response: false };
+            let status = super::try_open_xdg_print_portal_with(&mut portal, &pdf_path, "Assay Figure");
+            assert!(portal.subscribed_before_print, "must subscribe to Request.Response before calling Print");
+            assert!(portal.print_called, "must call Print");
+            assert!(portal.awaited_response, "must keep portal session alive through Request.Response");
+            assert_eq!(
+                status.as_ref().map(|s| s.availability),
+                expected_avail,
+                "portal response_code={response_code:?} produced unexpected status: {status:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 }

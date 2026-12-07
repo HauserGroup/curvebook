@@ -166,9 +166,10 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
     let ds = mctx.ds;
     let label_has_selection = crate::egui_shell::has_label_text_selection(ui.ctx());
     let has_workspace_copy = fstate.intents.intents().iter().any(|it| matches!(it, UiIntent::WorkspaceCopy { .. }));
+    let is_primary_shortcut = |m: egui::Modifiers| !m.shift && !m.alt && m.command && (!cfg!(target_os = "macos") || !m.ctrl);
     let copy_key = !label_has_selection
         && (ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Copy)))
-            || pressed_key_event_modifiers(ui, Key::C).is_some_and(|m| !m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl)));
+            || pressed_key_event_modifiers(ui, Key::C).is_some_and(is_primary_shortcut));
     if !label_has_selection && (has_workspace_copy || copy_key) {
         if let Some((xr0, xr1, xs0, xs1)) = fstate.aux.selected_x_bounds() {
             let _ = take_workspace_copy_intent(fstate.intents);
@@ -183,7 +184,7 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
     }
 
     let cut_key = ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Cut)))
-        || pressed_key_event_modifiers(ui, Key::X).is_some_and(|m| !m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl));
+        || pressed_key_event_modifiers(ui, Key::X).is_some_and(is_primary_shortcut);
     if cut_key {
         if let Some((xr0, xr1, xs0, xs1)) = fstate.aux.selected_x_bounds() {
             copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
@@ -364,18 +365,17 @@ pub fn resolve_grid_selection(app: &UiApp, ds: &DataSheet) -> Option<ResolvedGri
     if row_count == 0 || col_count == 0 {
         return None;
     }
-    let has_discontig = app.grid.selected_coords.len() > 1 || (!app.grid.selected_coords.is_empty() && app.grid.tool.anchor == app.grid.tool.active);
+    let sheet_coords = app.grid.selected_coords_for_sheet(&ds.id);
+    let has_discontig = sheet_coords.len() > 1 || (!sheet_coords.is_empty() && app.grid.tool.anchor == app.grid.tool.active);
     if has_discontig {
-        let coords: Vec<GridCellCoord> = app
-            .grid
-            .selected_coords
+        let coords: Vec<GridCellCoord> = sheet_coords
             .iter()
             .copied()
             .filter(|c| c.row < row_count && c.col < col_count && c.subcol < data_set_subcolumn_count(&ds.archetype, c.col).max(1))
             .collect();
         return (!coords.is_empty()).then_some(ResolvedGridSelection::Discontiguous(coords));
     }
-    let (a, b) = app.grid.tool.selection_bounds()?;
+    let (a, b) = app.grid.selection_bounds_for_sheet(&ds.id)?;
     let ranges = selected_visual_subranges(ds, a, b);
     (!ranges.is_empty()).then_some(ResolvedGridSelection::Ranges(ranges))
 }
@@ -684,7 +684,7 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
     if fstate.state.inline_edit.is_some() || fstate.aux.aux_edit.is_some() || ui.ctx().egui_wants_keyboard_input() {
         return;
     }
-    if app.grid.selection_sheet_id.as_ref().is_some_and(|sid| sid != &ds.id) && fstate.aux.selected_x_cell.is_none() {
+    if app.grid.selection_sheet_id().is_some_and(|sid| sid != &ds.id) && fstate.aux.selected_x_cell.is_none() {
         return;
     }
     let active_for_sheet = app.grid.active_cell_for_sheet(&ds.id);
@@ -727,7 +727,7 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
             if let Some((_, xs)) = fstate.aux.selected_x_cell {
                 fstate.aux.set_single_x((0, xs));
                 fstate.aux.extend_x_selection((last_row, xs));
-                push_select_x_if_needed(app, 0, xs, fstate.intents);
+                push_select_x_if_needed(app, &ds.id, 0, xs, fstate.intents);
                 ui.ctx().request_repaint();
                 return;
             } else if let Some(c) = active_for_sheet {
@@ -760,7 +760,7 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
                 } else {
                     fstate.aux.set_single_x((next_row, next_flat));
                 }
-                push_select_x_if_needed(app, next_row, next_flat, fstate.intents);
+                push_select_x_if_needed(app, &ds.id, next_row, next_flat, fstate.intents);
                 ui.ctx().request_repaint();
             } else if let Some((nc, ns)) = geom.flat_data_to_coord(next_flat - geom.x_subcols) {
                 fstate.aux.clear_x_selection();
@@ -784,7 +784,7 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
         if let Some((xr, xs)) = fstate.aux.selected_x_cell {
             let next_row = xr.saturating_add_signed(dy).min(geom.row_count - 1);
             fstate.aux.set_single_x((next_row, xs));
-            push_select_x_if_needed(app, next_row, xs, fstate.intents);
+            push_select_x_if_needed(app, &ds.id, next_row, xs, fstate.intents);
             ui.ctx().request_repaint();
         } else if let Some(c) = active_for_sheet {
             let next_row = c.row.saturating_add_signed(dy).min(geom.row_count - 1);
@@ -799,7 +799,7 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
         if is_x {
             if let Some((xr, xs)) = x_opt {
                 fstate.aux.set_single_x((xr, xs));
-                push_select_x_if_needed(app, xr, xs, fstate.intents);
+                push_select_x_if_needed(app, &ds.id, xr, xs, fstate.intents);
             }
             ui.ctx().request_repaint();
         } else if let Some(nc) = nc_opt {

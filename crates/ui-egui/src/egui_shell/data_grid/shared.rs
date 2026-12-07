@@ -62,26 +62,26 @@ impl<'a> SelectionFastLookup<'a> {
         if !app.grid.selection_belongs_to(sheet_id) {
             return Self { active: None, rect_bounds: None, discontig_slice: None, discontig_set: None };
         }
-        let active = app.grid.tool.active;
-        let has_discontig =
-            app.grid.selected_coords.len() > 1 || (app.grid.selected_coords.len() == 1 && app.grid.tool.anchor != app.grid.tool.active);
+        let active = app.grid.active_cell_for_sheet(sheet_id);
+        let coords = app.grid.selected_coords_for_sheet(sheet_id);
+        let has_discontig = coords.len() > 1 || (coords.len() == 1 && app.grid.tool.anchor != app.grid.tool.active);
         if has_discontig {
-            if app.grid.selected_coords.len() > 8 {
-                let set = app.grid.selected_coords.iter().copied().collect();
+            if coords.len() > 8 {
+                let set = coords.iter().copied().collect();
                 return Self { active, rect_bounds: None, discontig_slice: None, discontig_set: Some(set) };
             }
-            return Self { active, rect_bounds: None, discontig_slice: Some(&app.grid.selected_coords), discontig_set: None };
+            return Self { active, rect_bounds: None, discontig_slice: Some(coords), discontig_set: None };
         }
         let rect_bounds = if geom.row_count == 0 || geom.total_data_flat_cols == 0 {
             None
-        } else if let Some((min_c, max_c)) = app.grid.tool.selection_bounds() {
+        } else if let Some((min_c, max_c)) = app.grid.selection_bounds_for_sheet(sheet_id) {
             let r0 = min_c.row;
             let r1 = max_c.row.min(geom.row_count.saturating_sub(1));
             let f0 = geom.coord_to_flat_all(false, min_c.col, min_c.subcol).saturating_sub(geom.x_subcols);
             let f1 = geom.coord_to_flat_all(false, max_c.col, max_c.subcol).saturating_sub(geom.x_subcols);
             if r0 <= r1 && f0 < geom.total_data_flat_cols { Some((r0, r1, f0.min(f1), f0.max(f1).min(geom.total_data_flat_cols - 1))) } else { None }
-        } else if app.grid.selected_coords.len() == 1 {
-            let c = app.grid.selected_coords[0];
+        } else if coords.len() == 1 {
+            let c = coords[0];
             let f = geom.coord_to_flat_all(false, c.col, c.subcol).saturating_sub(geom.x_subcols);
             (c.row < geom.row_count && f < geom.total_data_flat_cols).then_some((c.row, c.row, f, f))
         } else {
@@ -1430,7 +1430,7 @@ fn step_active_drag_selection(
             outcome.press_selected_x = true;
             if drag.last_emitted_x != Some(pair) {
                 drag.last_emitted_x = Some(pair);
-                push_select_x_if_needed(app, row, sx, fstate.intents);
+                push_select_x_if_needed(app, input.sheet_id, row, sx, fstate.intents);
                 if !ui.ctx().will_discard() {
                     ui.ctx().request_repaint();
                 }
@@ -1447,7 +1447,7 @@ fn step_active_drag_selection(
             outcome.press_selected_x = true;
             if drag.last_emitted_x != Some(pair) {
                 drag.last_emitted_x = Some(pair);
-                push_select_x_if_needed(app, pair.1.0, pair.1.1, fstate.intents);
+                push_select_x_if_needed(app, input.sheet_id, pair.1.0, pair.1.1, fstate.intents);
                 if !ui.ctx().will_discard() {
                     ui.ctx().request_repaint();
                 }
@@ -1615,9 +1615,12 @@ pub(super) fn prepare_grid_drag_and_autoscroll(
     outcome
 }
 
-pub(super) fn push_select_x_if_needed(app: &UiApp, row: usize, subcol: usize, intents: &mut PendingUiIntents) {
-    if app.grid.active_x_cell != Some((row, subcol)) || app.grid.tool.active.is_some() || !app.grid.selected_coords.is_empty() {
-        intents.push(UiIntent::SelectXCell { row, subcol });
+pub(super) fn push_select_x_if_needed(app: &UiApp, sheet_id: &SheetId, row: usize, subcol: usize, intents: &mut PendingUiIntents) {
+    if app.grid.active_x_cell_for_sheet(sheet_id) != Some((row, subcol))
+        || app.grid.active_cell_for_sheet(sheet_id).is_some()
+        || !app.grid.selected_coords_for_sheet(sheet_id).is_empty()
+    {
+        intents.push(UiIntent::SelectXCell { sheet_id: sheet_id.clone(), row, subcol });
     }
 }
 

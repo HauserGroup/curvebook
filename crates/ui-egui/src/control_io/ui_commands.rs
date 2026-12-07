@@ -156,6 +156,7 @@ fn dispatch_ui_app_feedback(app: &mut UiApp, _params: &Value) -> Result<Value, C
     let availability = match status.availability {
         crate::os_integration::OsAdapterAvailability::Submitted => "submitted",
         crate::os_integration::OsAdapterAvailability::Read => "read",
+        crate::os_integration::OsAdapterAvailability::Cancelled => "cancelled",
         crate::os_integration::OsAdapterAvailability::Unavailable => "unavailable",
     };
     Ok(json!({
@@ -2028,8 +2029,11 @@ fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -> Result<Va
             None => return Ok(json!({ "applied": false, "reason": "no data or result sheet available" })),
         },
     };
-    let preferred_col =
-        params.get("col").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).or_else(|| app.grid.tool.active.map(|c| c.col));
+    let preferred_col = params
+        .get("col")
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .or_else(|| app.grid.active_cell_for_sheet(&sheet_id).map(|c| c.col));
     let Some(modal) = crate::egui_shell::app_modals::build_decimal_format_modal(&doc, &sheet_id, preferred_col) else {
         return Err(format!("sheet `{}` does not support Decimal Format", sheet_id.as_str()));
     };
@@ -2051,8 +2055,11 @@ fn dispatch_ui_recode_levels_open(app: &mut UiApp, params: &Value) -> Result<Val
             None => return Ok(json!({ "applied": false, "reason": "no Multiple Variables table available" })),
         },
     };
-    let preferred_col =
-        params.get("col").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).or_else(|| app.grid.tool.active.map(|c| c.col));
+    let preferred_col = params
+        .get("col")
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .or_else(|| app.grid.active_cell_for_sheet(&sheet_id).map(|c| c.col));
     let Some(modal) = crate::egui_shell::app_modals::build_recode_levels_modal(&doc, &sheet_id, preferred_col) else {
         return Err(format!("sheet `{}` is not an editable Multiple Variables table", sheet_id.as_str()));
     };
@@ -2071,8 +2078,9 @@ fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Value) -> Resul
         },
     };
     let default_column = params.get("column").and_then(Value::as_bool).unwrap_or(false);
-    let at_row = app.grid.tool.active.map(|c| c.row);
-    let at_col = app.grid.tool.active.map(|c| c.col);
+    let active_cell = app.grid.active_cell_for_sheet(&sheet_id);
+    let at_row = active_cell.map(|c| c.row).or_else(|| app.grid.active_x_cell_for_sheet(&sheet_id).map(|(r, _)| r));
+    let at_col = active_cell.map(|c| c.col);
     let modal = crate::egui_shell::app_modals::build_insert_col_or_rows_modal(&doc, &sheet_id, default_column, at_row, at_col)
         .ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
     open_shell_action_modal(app, modal);
@@ -2104,7 +2112,8 @@ fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result<Value, Str
         if crate::egui_shell::data_grid::is_x_column_readonly(ds) {
             return Ok(json!({ "applied": false, "reason": "X/Time column is read-only" }));
         }
-        let mut rows: Vec<usize> = if app.grid.selected_rows.is_empty() { vec![xr] } else { app.grid.selected_rows.clone() };
+        let sheet_rows = app.grid.selected_rows_for_sheet(&ds.id);
+        let mut rows: Vec<usize> = if sheet_rows.is_empty() { vec![xr] } else { sheet_rows.to_vec() };
         if !rows.contains(&xr) {
             rows.push(xr);
         }
@@ -2266,14 +2275,18 @@ fn dispatch_ui_compact_letter_display(app: &mut UiApp, params: &Value) -> Result
 
 fn dispatch_ui_layout_order(app: &mut UiApp, params: &Value, action: &'static str) -> Result<Value, String> {
     let doc = app.document().clone();
-    let has_explicit_sheet = resolve_sheet_id_param(params)?.is_some();
-    let layout_id = match resolve_target_layout_id(&doc, params) {
-        Ok(id) => id,
-        Err(msg) => {
-            if has_explicit_sheet {
-                return Err(msg);
-            }
-            return Ok(json!({ "applied": false, "reason": msg }));
+    let explicit_sheet = resolve_sheet_id_param(params)?;
+    let has_explicit_sheet = explicit_sheet.is_some();
+    let layout_id = if let Some(id) = explicit_sheet {
+        if doc.layout_sheet(&id).is_none() {
+            return Err(format!("layout sheet `{}` not found", id.as_str()));
+        }
+        id
+    } else {
+        let (focused_sheet, _) = crate::egui_shell::canvas_view::focused_pane_sheet_and_slot(app);
+        match focused_sheet.filter(|id| doc.layout_sheet(id).is_some()) {
+            Some(id) => id,
+            None => return Ok(json!({ "applied": false, "reason": "focus a layout sheet first" })),
         }
     };
     let Some(ls) = doc.layout_sheet(&layout_id) else {
@@ -2282,14 +2295,17 @@ fn dispatch_ui_layout_order(app: &mut UiApp, params: &Value, action: &'static st
     if ls.spec.items.len() < 2 && !has_explicit_sheet {
         return Ok(json!({ "applied": false, "reason": "layout requires at least 2 items to change stacking order" }));
     }
-    let panel_index = params
-        .get("panel_index")
-        .and_then(Value::as_u64)
-        .and_then(|v| usize::try_from(v).ok())
-        .or_else(|| app.egui_views.canvas_view.selection_for_sheet(Some(&layout_id)).0)
-        .unwrap_or(0);
+    let explicit_panel_index = params.get("panel_index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+    let selected_panel_index = {
+        let (_, is_secondary) = crate::egui_shell::canvas_view::focused_pane_sheet_and_slot(app);
+        let focused_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+        focused_view.selection_for_sheet(Some(&layout_id)).0.or_else(|| app.egui_views.canvas_view.selection_for_sheet(Some(&layout_id)).0)
+    };
+    let Some(panel_index) = explicit_panel_index.or(selected_panel_index) else {
+        return Ok(json!({ "applied": false, "reason": "select a layout item first" }));
+    };
     if panel_index >= ls.spec.items.len() {
-        return if has_explicit_sheet || params.get("panel_index").is_some() {
+        return if has_explicit_sheet || explicit_panel_index.is_some() {
             Err(format!("panel_index {panel_index} out of bounds"))
         } else {
             Ok(json!({ "applied": false, "reason": "select a layout item first" }))

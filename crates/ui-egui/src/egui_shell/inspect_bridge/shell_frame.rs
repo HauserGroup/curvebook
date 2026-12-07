@@ -464,7 +464,8 @@ fn handle_shell_global_shortcuts(
     decision: &HybridCoexistenceDecision,
     intents: &mut PendingUiIntents,
 ) {
-    let egui_wants_kb = ctx.egui_wants_keyboard_input() || views.column_grid.inline_edit.is_some();
+    let nav_tree_focused = views.leading_dock.last_focused_tree_item_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+    let egui_wants_kb = (ctx.egui_wants_keyboard_input() && !nav_tree_focused) || views.column_grid.inline_edit.is_some();
     if decision.modal_backdrop_active || egui_wants_kb {
         return;
     }
