@@ -1501,6 +1501,28 @@ impl IconTextureCache {
     }
 }
 
+fn cached_rasterized_icon_image(key: IconCacheKey, rasterize: impl FnOnce() -> Result<ColorImage, SvgIconError>) -> Result<ColorImage, SvgIconError> {
+    use curvebook_platform::sync::Mutex;
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+
+    static IMAGE_CACHE: OnceLock<Mutex<HashMap<IconCacheKey, ColorImage>>> = OnceLock::new();
+    let cache = IMAGE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(img) = guard.get(&key)
+    {
+        return Ok(img.clone());
+    }
+    let img = rasterize()?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_CACHED_ICON_TEXTURES.saturating_mul(2) {
+            guard.clear();
+        }
+        guard.insert(key, img.clone());
+    }
+    Ok(img)
+}
+
 fn icon_cache_id() -> Id {
     Id::unique("curvebook-svg-icon-cache")
 }
@@ -1519,7 +1541,7 @@ pub fn icon_texture(ctx: &Context, id: IconId, weight: IconWeight, phys_w: u16, 
         return Ok(tex);
     }
 
-    let img = rasterize_icon(id, eff_weight, phys_w, phys_h)?;
+    let img = cached_rasterized_icon_image(key, || rasterize_icon(id, eff_weight, phys_w, phys_h))?;
     let options = TextureOptions {
         magnification: egui::TextureFilter::Linear,
         minification: egui::TextureFilter::Linear,
@@ -1559,7 +1581,7 @@ pub fn icon_texture_colored(
         return Ok(tex);
     }
 
-    let img = rasterize_icon_colored(id, eff_weight, palette, phys_w, phys_h)?;
+    let img = cached_rasterized_icon_image(key, || rasterize_icon_colored(id, eff_weight, palette, phys_w, phys_h))?;
     let options = TextureOptions {
         magnification: egui::TextureFilter::Linear,
         minification: egui::TextureFilter::Linear,
@@ -1688,7 +1710,7 @@ pub fn thumbnail_texture(
         return Ok(tex);
     }
 
-    let img = rasterize_thumbnail(kind, palette, phys_w, phys_h)?;
+    let img = cached_rasterized_icon_image(key, || rasterize_thumbnail(kind, palette, phys_w, phys_h))?;
     let options = TextureOptions {
         magnification: egui::TextureFilter::Linear,
         minification: egui::TextureFilter::Linear,

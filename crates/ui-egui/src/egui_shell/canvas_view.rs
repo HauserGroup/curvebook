@@ -136,6 +136,9 @@ pub struct CanvasViewEguiState {
     pub tex_equation_count: usize,
     /// Render uncached scenes inline synchronously (used by software screenshot capture).
     pub synchronous_raster: bool,
+    /// Defer synchronous rasterization on warmup layout passes (`pass == 0`) so offscreen capture
+    /// does not rasterize transient pre-settlement canvas sizes twice.
+    pub defer_synchronous_raster: bool,
     /// Active layout panel or canvas right-click context menu `(layout_sheet_id, opt_item_index, anchor_pos_pt)`.
     pub layout_context_menu: Option<(SheetId, Option<usize>, Pos2)>,
     /// Selected annotation index on the active `GraphSheet` (`EmbeddedResultTable` or `EmbeddedImage`).
@@ -184,6 +187,7 @@ impl Default for CanvasViewEguiState {
             km_at_risk_rows: 0,
             tex_equation_count: 0,
             synchronous_raster: false,
+            defer_synchronous_raster: false,
             layout_context_menu: None,
             selected_graph_annotation: None,
             graph_context_menu: None,
@@ -837,7 +841,7 @@ pub fn render_canvas_view_for_sheet(
         composite_async_scene_texture(
             ui,
             app,
-            CompositeSceneSpec { scene: sc, sheet_id: target_id, paper_rect, slot_tag, painter: &clipped_painter },
+            CompositeSceneSpec { scene: sc, sheet_id: target_id, paper_rect: snapped_paper, slot_tag, painter: &clipped_painter },
             state,
         );
     }
@@ -1042,9 +1046,9 @@ fn render_layout_breadcrumb_bar(
     });
 }
 
-pub(super) fn resolve_cached_scene(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId, slot_tag: &str) -> Option<Arc<ChartScene>> {
+pub(super) fn resolve_cached_scene(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId, _slot_tag: &str) -> Option<Arc<ChartScene>> {
     let seq = app.mutation_seq();
-    let cache_id = Id::unique(("egui_shell.compiled_scene", slot_tag, sheet_id.as_str()));
+    let cache_id = Id::unique(("egui_shell.compiled_scene", sheet_id.as_str()));
     let cached: Option<CachedCompiledScene> = ctx.data(|d| d.get_temp(cache_id));
     if let Some(entry) = cached
         && entry.mutation_seq == seq
@@ -1105,6 +1109,10 @@ fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: CompositeScen
 
     let worker = (!state.synchronous_raster).then(|| AsyncRasterWorkerHandle::get_or_spawn(ui.ctx())).flatten();
     if state.synchronous_raster || worker.is_none() {
+        if state.synchronous_raster && (state.defer_synchronous_raster || ui.ctx().will_discard()) {
+            ui.ctx().request_repaint();
+            return;
+        }
         let mut rendered = render_scene(scene, RenderTargetSpec { width_px, height_px, dpi }).ok();
         if let Some(ref mut img) = rendered
             && app.preview_filter != CanvasPreviewFilter::Normal

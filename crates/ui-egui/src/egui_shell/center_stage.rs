@@ -2004,7 +2004,21 @@ fn detect_bottom_banner(
     None
 }
 
+#[derive(Clone)]
+struct CachedGraphClipWarnings {
+    mutation_seq: u64,
+    details: Vec<String>,
+}
+
 fn collect_graph_clipping_warnings(ctx: &egui::Context, app: &UiApp, gs: &GraphSheet) -> (usize, Vec<String>) {
+    let seq = app.mutation_seq();
+    let cache_id = egui::Id::unique(("egui_shell.graph_clip_warnings", gs.id.as_str()));
+    if let Some(cached) = ctx.data(|d| d.get_temp::<CachedGraphClipWarnings>(cache_id))
+        && cached.mutation_seq == seq
+    {
+        return (cached.details.len(), cached.details);
+    }
+
     let mut details = Vec::new();
     if let Some(scene) = super::canvas_view::resolve_cached_scene(ctx, app, &gs.id, "canvas") {
         for w in &scene.warnings {
@@ -2019,6 +2033,7 @@ fn collect_graph_clipping_warnings(ctx: &egui::Context, app: &UiApp, gs: &GraphS
     if details.is_empty() && gs.spec.x_axis.segments.iter().any(|s| s.min.is_some() && s.max.is_some() && s.min >= s.max) {
         details.push(String::from("Invalid axis segment bounds clip plotted data."));
     }
+    ctx.data_mut(|d| d.insert_temp(cache_id, CachedGraphClipWarnings { mutation_seq: seq, details: details.clone() }));
     (details.len(), details)
 }
 

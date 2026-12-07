@@ -874,7 +874,7 @@ struct CoverageMask {
 enum BakedPixel {
     Empty,
     Opaque([u8; 4]),
-    Blend { straight: [u8; 4], pr: f32, pg: f32, pb: f32, sa: f32, inv_sa: f32 },
+    Blend { straight: [u8; 4], pr: f32, pg: f32, pb: f32, sa: f32, inv_sa: f32, pr_q: u16, pg_q: u16, pb_q: u16, inv_sa_q: u16 },
 }
 
 struct BakedStamp {
@@ -1537,7 +1537,14 @@ fn bake_pixel(fill_hits: u8, stroke_hits: u8, fill_color: Option<Rgba8>, stroke_
         return BakedPixel::Opaque([clamp_u8(pr), clamp_u8(pg), clamp_u8(pb), u8::MAX]);
     }
     let straight = [clamp_u8(pr / a), clamp_u8(pg / a), clamp_u8(pb / a), clamp_u8(a * 255.0)];
-    BakedPixel::Blend { straight, pr: pr as f32, pg: pg as f32, pb: pb as f32, sa: a as f32, inv_sa: (1.0 - a) as f32 }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (pr_q, pg_q, pb_q, inv_sa_q) = (
+        (pr * 256.0).round().clamp_or_lo(0.0, 65_280.0) as u16,
+        (pg * 256.0).round().clamp_or_lo(0.0, 65_280.0) as u16,
+        (pb * 256.0).round().clamp_or_lo(0.0, 65_280.0) as u16,
+        ((1.0 - a) * 256.0).round().clamp_or_lo(0.0, 256.0) as u16,
+    );
+    BakedPixel::Blend { straight, pr: pr as f32, pg: pg as f32, pb: pb as f32, sa: a as f32, inv_sa: (1.0 - a) as f32, pr_q, pg_q, pb_q, inv_sa_q }
 }
 
 fn bake_stamp_from_mask(mask: &CoverageMask, fill_color: Option<Rgba8>, stroke_color: Option<Rgba8>) -> BakedStamp {
@@ -1620,10 +1627,14 @@ fn blit_baked_stamp(img: &mut RasterImage, stamp: &BakedStamp, anchor_x: i32, an
                 match px {
                     BakedPixel::Empty => {}
                     BakedPixel::Opaque(rgba) => *dst = rgba,
-                    BakedPixel::Blend { pr, pg, pb, inv_sa, .. } => {
-                        dst[0] = clamp_u8_f32(pr + f32::from(dst[0]) * inv_sa);
-                        dst[1] = clamp_u8_f32(pg + f32::from(dst[1]) * inv_sa);
-                        dst[2] = clamp_u8_f32(pb + f32::from(dst[2]) * inv_sa);
+                    BakedPixel::Blend { pr_q, pg_q, pb_q, inv_sa_q, .. } => {
+                        let inv = u32::from(inv_sa_q);
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            dst[0] = ((u32::from(pr_q) + u32::from(dst[0]) * inv + 128) >> 8).min(255) as u8;
+                            dst[1] = ((u32::from(pg_q) + u32::from(dst[1]) * inv + 128) >> 8).min(255) as u8;
+                            dst[2] = ((u32::from(pb_q) + u32::from(dst[2]) * inv + 128) >> 8).min(255) as u8;
+                        }
                     }
                 }
             }
@@ -1632,13 +1643,17 @@ fn blit_baked_stamp(img: &mut RasterImage, stamp: &BakedStamp, anchor_x: i32, an
                 match px {
                     BakedPixel::Empty => {}
                     BakedPixel::Opaque(rgba) => *dst = rgba,
-                    BakedPixel::Blend { straight, pr, pg, pb, sa, inv_sa } => {
+                    BakedPixel::Blend { straight, pr, pg, pb, sa, inv_sa, pr_q, pg_q, pb_q, inv_sa_q } => {
                         if dst[3] == 0 {
                             *dst = straight;
                         } else if dst[3] == u8::MAX {
-                            dst[0] = clamp_u8_f32(pr + f32::from(dst[0]) * inv_sa);
-                            dst[1] = clamp_u8_f32(pg + f32::from(dst[1]) * inv_sa);
-                            dst[2] = clamp_u8_f32(pb + f32::from(dst[2]) * inv_sa);
+                            let inv = u32::from(inv_sa_q);
+                            #[allow(clippy::cast_possible_truncation)]
+                            {
+                                dst[0] = ((u32::from(pr_q) + u32::from(dst[0]) * inv + 128) >> 8).min(255) as u8;
+                                dst[1] = ((u32::from(pg_q) + u32::from(dst[1]) * inv + 128) >> 8).min(255) as u8;
+                                dst[2] = ((u32::from(pb_q) + u32::from(dst[2]) * inv + 128) >> 8).min(255) as u8;
+                            }
                         } else {
                             blend_baked_translucent_dst(dst, pr, pg, pb, sa, inv_sa);
                         }

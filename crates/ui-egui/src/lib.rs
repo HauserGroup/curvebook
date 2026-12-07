@@ -2206,8 +2206,13 @@ impl UiApp {
         self.egui_views.canvas_view.slot.cached_texture = None;
         self.egui_views.center_stage.secondary_canvas_view.synchronous_raster = true;
         self.egui_views.center_stage.secondary_canvas_view.slot.cached_texture = None;
+        let mut pass_idx = 0u32;
         let run_res = self.run_settled_egui_shell_frame([w_pt, h_pt], ppp, Some(rasterizer), |ui, app_ref, meta, intents| {
             let mut views = std::mem::take(&mut app_ref.egui_views);
+            let defer = pass_idx == 0;
+            pass_idx = pass_idx.saturating_add(1);
+            views.canvas_view.defer_synchronous_raster = defer;
+            views.center_stage.secondary_canvas_view.defer_synchronous_raster = defer;
             let rep = egui_shell::inspect_bridge::render_egui_shell_frame(ui, app_ref, &mut views, meta, intents);
             app_ref.egui_views = views;
             regions = rep.regions;
