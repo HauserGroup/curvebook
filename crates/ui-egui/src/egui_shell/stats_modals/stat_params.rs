@@ -683,7 +683,7 @@ pub fn render_stat_params_modal(
             subtitle_or_banner: Some(&banner),
             banner_widget_id: "edit.resolved_test_banner",
             max_width_pt: 780.0,
-            max_height_pt: 610.0,
+            max_height_pt: 680.0,
             use_body_scroll: true,
             footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
         },

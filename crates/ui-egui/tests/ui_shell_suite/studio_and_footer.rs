@@ -2854,6 +2854,7 @@ fn gwf15_layout_add_graph_panel_studio_ctx_corner_resize_and_zorder() -> TestRes
     app.egui_views.trailing_collapsed_rail = false;
     let mut driver = make_sync_driver(app, 1440.0, 820.0);
     assert_eq!(active_sheet_str(&driver.state().app), Some("lay-1"));
+    crate::helpers::scroll_inspector_to(&mut driver, "studio.layout.add_panel.0")?;
     assert_eq!(
         driver.frame_meta().find_by_widget_id("studio.layout.add_panel.0").ok_or("missing studio.layout.add_panel.0")?.command_id.as_deref(),
         Some("layout.addPanel")
