@@ -106,23 +106,27 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
 pub(crate) fn open_example_project_in_app(
     app: &mut UiApp,
     example_id: curvebook_engine::ExampleProjectId,
+    mode: curvebook_engine::ExampleOpenMode,
     force: bool,
 ) -> Result<Value, EngineError> {
     if app.session.is_dirty() && !force {
-        app.egui_views.app_modals.unsaved_changes_context = crate::egui_shell::app_modals::UnsavedChangesPromptContext::OpenExample(example_id);
+        app.egui_views.app_modals.unsaved_changes_context =
+            crate::egui_shell::app_modals::UnsavedChangesPromptContext::OpenExample { id: example_id, mode };
         app.egui_views.app_modals.unsaved_changes_open = true;
         return Ok(json!({
             "example_id": example_id.slug(),
+            "mode": mode.as_wire(),
             "prompted_unsaved": true,
         }));
     }
-    let session = curvebook_engine::build_example_session(example_id)?;
+    let session = curvebook_engine::build_example_session_with_mode(example_id, mode)?;
     let active_sheet_id = session.document().active_sheet_id.as_ref().map(|id| id.as_str().to_owned());
     app.replace_session_preserving_policies(session);
     app.egui_views.launcher_open = false;
     app.sync_views();
     Ok(json!({
         "example_id": example_id.slug(),
+        "mode": mode.as_wire(),
         "active_sheet_id": active_sheet_id,
         "opened": true,
     }))
@@ -134,8 +138,14 @@ fn dispatch_ui_open_example(app: &mut UiApp, params: &Value) -> Result<Value, Co
             .ok_or_else(|| ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, format!("unknown example project `{slug}`"))))?,
         None => curvebook_engine::ExampleProjectId::DoseResponse4pl,
     };
+    let mode = match opt_non_empty_str_param(params, &["mode"]).map_err(ControlCallError::from)? {
+        Some(raw) => curvebook_engine::ExampleOpenMode::from_wire(raw).ok_or_else(|| {
+            ControlCallError::from(EngineError::with_code(ErrorCode::BadInput, format!("unknown example open mode `{raw}` (use `complete` or `starter`)")))
+        })?,
+        None => curvebook_engine::ExampleOpenMode::CompleteProject,
+    };
     let force = opt_bool_param(params, &["force"]).map_err(ControlCallError::from)?.unwrap_or(false);
-    open_example_project_in_app(app, example_id, force).map_err(ControlCallError::from)
+    open_example_project_in_app(app, example_id, mode, force).map_err(ControlCallError::from)
 }
 
 fn dispatch_ui_sort_rows(app: &mut UiApp, command_id: &str, params: &Value) -> Result<Value, ControlCallError> {

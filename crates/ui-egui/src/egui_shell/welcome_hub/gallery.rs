@@ -369,8 +369,6 @@ pub(super) fn render_middle_open_example(ui: &mut egui::Ui, cx: &mut WelcomeMidd
         cx.meta,
     );
     ui.add_space(tokens.metrics.space_xs);
-    render_sample_example_mode_switcher(ui, cx);
-    ui.add_space(tokens.metrics.space_xs);
     render_clipped_text_label(
         ui,
         "welcome.example.subtitle",
@@ -388,10 +386,7 @@ pub(super) fn render_middle_open_example(ui: &mut egui::Ui, cx: &mut WelcomeMidd
         let wid = format!("welcome.example.{}", ex.slug);
         if render_pill_button(ui, content_w, tokens, cx.meta, LabelSpec::radio(&wid, ex.title, idx == sel_idx, enabled, z_layer)) && enabled {
             cx.state.schema.selected_example_index = idx;
-            cx.state.schema.archetype = match ex.id {
-                curvebook_engine::ExampleProjectId::DoseResponse4pl => WelcomeArchetypeChoice::Xy,
-                curvebook_engine::ExampleProjectId::KaplanMeierSurvival => WelcomeArchetypeChoice::Survival,
-            };
+            cx.state.schema.archetype = WelcomeArchetypeChoice::from_table_kind(ex.archetype);
         }
         ui.add_space(tokens.metrics.space_xxs);
     }
@@ -400,15 +395,11 @@ pub(super) fn render_middle_open_example(ui: &mut egui::Ui, cx: &mut WelcomeMidd
         ui.add_space(tokens.metrics.space_xs);
         render_wrapped_status_text(ui, "welcome.example.summary", chosen.summary, tokens.text_muted, false, z_layer, cx.meta);
         ui.add_space(tokens.metrics.space_xs);
-        render_wrapped_status_text(
-            ui,
-            "welcome.example.hint",
-            tr(locale, "welcome.example.live_edit_hint"),
-            tokens.text_primary,
-            false,
-            z_layer,
-            cx.meta,
-        );
+        let hint = match cx.state.schema.example_open_mode {
+            curvebook_engine::ExampleOpenMode::StarterData => chosen.starter_hint,
+            curvebook_engine::ExampleOpenMode::CompleteProject => tr(locale, "welcome.example.live_edit_hint"),
+        };
+        render_wrapped_status_text(ui, "welcome.example.hint", hint, tokens.text_primary, false, z_layer, cx.meta);
     }
 }
 
@@ -1052,9 +1043,12 @@ pub(super) fn render_right_pane(
             }
             WelcomeLeftMode::OpenExample => {
                 let idx = state.schema.selected_example_index.min(curvebook_engine::EXAMPLE_PROJECTS.len().saturating_sub(1));
-                match curvebook_engine::EXAMPLE_PROJECTS.get(idx).map(|ex| ex.id) {
-                    Some(curvebook_engine::ExampleProjectId::KaplanMeierSurvival) => "Data -> Kaplan-Meier -> Styled Graph",
-                    _ => "Data -> 4PL Fit -> Styled Graph",
+                match (state.schema.example_open_mode, curvebook_engine::EXAMPLE_PROJECTS.get(idx).map(|ex| ex.id)) {
+                    (curvebook_engine::ExampleOpenMode::StarterData, _) => "Data + Info (Tutorial Starter)",
+                    (curvebook_engine::ExampleOpenMode::CompleteProject, Some(curvebook_engine::ExampleProjectId::PublicationFigureLayout)) => {
+                        "Data -> Analyses -> Two-Panel Layout"
+                    }
+                    (curvebook_engine::ExampleOpenMode::CompleteProject, _) => "Data -> Analysis -> Styled Graph",
                 }
             }
             WelcomeLeftMode::StarterTemplates => "Data -> Info -> Linked Graph",
@@ -1074,6 +1068,33 @@ pub(super) fn render_right_pane(
             z_layer,
             meta,
         );
+
+        if matches!(state.left_mode, WelcomeLeftMode::OpenExample) {
+            ui.add_space(tokens.metrics.space_md);
+            let mode_w = ui.available_width().clamp_or_lo(120.0, 260.0);
+            let complete_sel = matches!(state.schema.example_open_mode, curvebook_engine::ExampleOpenMode::CompleteProject);
+            if render_pill_button(
+                ui,
+                mode_w,
+                tokens,
+                meta,
+                LabelSpec::radio("welcome.example.mode.complete", "Finished Example", complete_sel, enabled, z_layer),
+            ) && enabled
+            {
+                state.schema.example_open_mode = curvebook_engine::ExampleOpenMode::CompleteProject;
+            }
+            ui.add_space(tokens.metrics.space_xxs);
+            if render_pill_button(
+                ui,
+                mode_w,
+                tokens,
+                meta,
+                LabelSpec::radio("welcome.example.mode.starter", "Starter Data Only", !complete_sel, enabled, z_layer),
+            ) && enabled
+            {
+                state.schema.example_open_mode = curvebook_engine::ExampleOpenMode::StarterData;
+            }
+        }
 
         if show_auto_options {
             ui.add_space(tokens.metrics.space_md);
@@ -1114,10 +1135,9 @@ fn active_preview_archetype(app: &UiApp, state: &WelcomeHubEguiState) -> Welcome
         WelcomeLeftMode::NewTableArchetype(a) => a,
         WelcomeLeftMode::OpenExample => {
             let idx = state.schema.selected_example_index.min(curvebook_engine::EXAMPLE_PROJECTS.len().saturating_sub(1));
-            match curvebook_engine::EXAMPLE_PROJECTS.get(idx).map(|ex| ex.id) {
-                Some(curvebook_engine::ExampleProjectId::KaplanMeierSurvival) => WelcomeArchetypeChoice::Survival,
-                _ => WelcomeArchetypeChoice::Xy,
-            }
+            curvebook_engine::EXAMPLE_PROJECTS
+                .get(idx)
+                .map_or(state.schema.archetype, |ex| WelcomeArchetypeChoice::from_table_kind(ex.archetype))
         }
         WelcomeLeftMode::SampleData => {
             let idx = state.schema.selected_sample_index.min(SAMPLE_FIXTURES.len().saturating_sub(1));

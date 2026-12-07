@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Step-by-step CurveBook tutorials paired with built-in Welcome screen example projects and starter datasets for dose-response curves, ANOVA, survival analysis, qPCR, regression, ROC curves, and publication figures.">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'">
+  <meta name="color-scheme" content="light">
+  <title>Tutorials and example datasets — CurveBook</title>
+  <link rel="canonical" href="https://curvebook.org/tutorials.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="CurveBook">
+  <meta property="og:title" content="Tutorials and example datasets — CurveBook">
+  <meta property="og:description" content="Step-by-step CurveBook tutorials paired with built-in Welcome screen example projects and starter datasets for dose-response curves, ANOVA, survival analysis, qPCR, regression, ROC curves, and publication figures.">
+  <meta property="og:url" content="https://curvebook.org/tutorials.html">
+  <meta property="og:image" content="https://curvebook.org/images/workspace-split-fit.png">
+  <meta property="og:image:alt" content="CurveBook split workspace showing an XY dose-response table beside a fitted 4PL curve with 95% confidence band and live equation.">
+  <meta property="og:image:width" content="1440">
+  <meta property="og:image:height" content="900">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="images/curvebook.png">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <!-- Audience: Tier 1 Scientist Guide (tutorial) — keep copy concise and plain; link to detailed workflow guides under manual/latest/workflows/. -->
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-shell">
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="wordmark" href="index.html">
+          <img src="images/curvebook.png" width="32" height="32" alt="">
+          <span>CurveBook</span>
+        </a>
+        <nav class="site-nav" aria-label="Main navigation">
+          <a href="index.html">Home</a>
+          <a href="manual/latest/index.html">Documentation</a>
+          <a href="open-pzfx-files.html">.pzfx &amp; .prism</a>
+          <a href="tutorials.html" aria-current="page">Tutorials</a>
+          <a href="faq.html">FAQ</a>
+          <a class="nav-icon" href="https://github.com/HauserGroup/curvebook" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
+        </nav>
+        <form class="site-search" role="search" action="https://search.curvebook.org/search" method="get">
+          <label class="visually-hidden" for="site-search-q">Search the CurveBook site</label>
+          <input type="search" id="site-search-q" name="q" maxlength="200">
+          <button type="submit">Search</button>
+        </form>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <div class="overview doc-body">
+        <section id="summary" aria-labelledby="page-title" tabindex="-1">
+          <p class="eyebrow">Tutorials &amp; Built-In Examples</p>
+          <h1 id="page-title">Learn CurveBook with real lab workflows.<br><span>Every guide matches a built-in dataset.</span></h1>
+          <p class="lead">Open any workflow from <strong>Welcome to CurveBook › Open Example</strong>. Pick <strong>Starter Data Only</strong> to follow the steps yourself, or <strong>Finished Example</strong> to inspect the completed analysis and edit cells live. New to the app? Start with <a href="manual/latest/desktop-gui.html">Your first curve fit</a>.</p>
+        </section>
+
+        <hr>
+
+        <section id="curve-fitting" aria-labelledby="fitting-title" tabindex="-1">
+          <h2 id="fitting-title">Curve fitting &amp; regression</h2>
+          <div class="section-grid">
+            <article class="section-card">
+              <img src="images/workflows/wf-dose-response-4pl-figure.png" width="920" height="560" loading="lazy" alt="Fitted 4PL inhibition curves for two compounds with 95% confidence ribbons">
+              <h3><a href="manual/latest/workflows/dose-response-curve-ec50.html">Dose-response 4PL &amp; EC50</a></h3>
+              <p>Fit four-parameter logistic curves, compare 4PL and 5PL, interpolate unknowns, and flag ROUT outliers.</p>
+            </article>
+            <article class="section-card">
+              <img src="images/workflows/wf-linear-regression-equation-figure.png" width="920" height="560" loading="lazy" alt="Linear regression calibration curve with 95% confidence band and live equation box">
+              <h3><a href="manual/latest/workflows/linear-regression-equation.html">Linear regression &amp; live equation</a></h3>
+              <p>Fit an OLS protein standard curve with confidence bands and a live best-fit equation annotation.</p>
+            </article>
+          </div>
+        </section>
+
+        <hr>
+
+        <section id="group-comparisons" aria-labelledby="groups-title" tabindex="-1">
+          <h2 id="groups-title">Group, factorial &amp; nested comparisons</h2>
+          <div class="section-grid">
+            <article class="section-card">
+              <img src="images/workflows/wf-one-way-anova-tukey-figure.png" width="920" height="560" loading="lazy" alt="Four-arm column bar-with-points graph with Tukey significance brackets">
+              <h3><a href="manual/latest/workflows/one-way-anova-tukey-export.html">One-way ANOVA &amp; Tukey brackets</a></h3>
+              <p>Compare treatment arms with Tukey, Dunnett, Welch, or Kruskal–Wallis tests and add brackets or CLD letters.</p>
+            </article>
+            <article class="section-card">
+              <img src="images/workflows/wf-two-group-comparison-figure.png" width="920" height="560" loading="lazy" alt="Two-group Control versus Treated column bar-with-points graph">
+              <h3><a href="manual/latest/workflows/two-group-comparisons.html">Two-group t-test &amp; Mann–Whitney</a></h3>
+              <p>Run Welch's t-test with effect sizes, check outlier invariance with Mann–Whitney U, and compare paired cohorts.</p>
+            </article>
+            <article class="section-card">
+              <img src="images/workflows/wf-two-way-anova-interaction-figure.png" width="920" height="560" loading="lazy" alt="Grouped interleaved bar chart crossing three time points with two genotypes">
+              <h3><a href="manual/latest/workflows/two-way-anova-interaction.html">Two-way ANOVA &amp; interaction plots</a></h3>
+              <p>Test main effects and interactions on replicated grouped tables with Šídák multiple comparisons.</p>
+            </article>
+            <article class="section-card">
+              <img src="images/workflows/wf-nested-t-test-figure.png" width="920" height="560" loading="lazy" alt="Nested plot separating biological subjects and technical replicate reads">
+              <h3><a href="manual/latest/workflows/nested-t-test-pseudoreplication.html">Nested t-test &amp; pseudoreplication</a></h3>
+              <p>Partition biological subject variance from technical reads using REML and Kenward–Roger degrees of freedom.</p>
+            </article>
+          </div>
+        </section>
+
+        <hr>
+
+        <section id="clinical" aria-labelledby="clinical-title" tabindex="-1">
+          <h2 id="clinical-title">Survival &amp; clinical diagnostics</h2>
+          <div class="section-grid">
+            <article class="section-card">
+              <img src="images/workflows/wf-kaplan-meier-survival-figure.png" width="920" height="560" loading="lazy" alt="Kaplan-Meier step survival curves with X-axis-coupled number-at-risk table">
+              <h3><a href="manual/latest/workflows/kaplan-meier-survival-log-rank.html">Kaplan–Meier survival &amp; log-rank</a></h3>
+              <p>Estimate survival medians, Mantel–Cox log-rank tests, hazard ratios, and an aligned number-at-risk table.</p>
+            </article>
+            <article class="section-card">
+              <img src="images/workflows/wf-contingency-and-roc-figure.png" width="920" height="560" loading="lazy" alt="Diagnostic ROC curve plotting sensitivity against 100% minus specificity">
+              <h3><a href="manual/latest/workflows/contingency-and-roc-curve.html">Contingency 2×2 &amp; ROC curves</a></h3>
+              <p>Compute Fisher's exact test, Baptista–Pike odds ratios, DeLong ROC AUC, and optimal Youden cutoffs.</p>
+            </article>
+          </div>
+        </section>
+
+        <hr>
+
+        <section id="tidy-figures" aria-labelledby="tidy-title" tabindex="-1">
+          <h2 id="tidy-title">Tidy data, formulas &amp; publication figures</h2>
+          <div class="section-grid">
+            <article class="section-card">
+              <img src="images/workflows/wf-qpcr-tidy-calculated-figure.png" width="920" height="560" loading="lazy" alt="Categorical summary graph of qPCR relative fold change by group">
+              <h3><a href="manual/latest/workflows/qpcr-tidy-calculated-variables.html">Tidy qPCR ddCt &amp; formulas</a></h3>
+              <p>Calculate fold change with formula-bar Calculated Variables and run a direct Welch's t-test without reshaping.</p>
+            </article>
+            <article class="section-card">
+              <img src="images/workflows/wf-publication-figure-layout-figure.png" width="920" height="560" loading="lazy" alt="Two-panel publication layout combining a 4PL curve and an efficacy bar graph">
+              <h3><a href="manual/latest/workflows/make-a-publication-figure.html">Multi-panel publication figure</a></h3>
+              <p>Apply colorblind-safe palettes, align multi-panel layouts, check print readiness, and export vector SVG or PDF.</p>
+            </article>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <p><strong>Licence:</strong> MIT OR Apache-2.0. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.</p>
+      <p class="footer-links">
+        <a href="index.html">CurveBook home</a>
+        <a href="manual/latest/index.html">Documentation</a>
+        <a href="faq.html">FAQ</a>
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>
+      </p>
+    </footer>
+  </div>
+</body>
+</html>

@@ -272,6 +272,48 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
         "docs/reference/workflows/make-a-publication-figure.md",
     ),
     guide(
+        "workflows/two-group-comparisons.html",
+        "Two-group t-test & Mann–Whitney",
+        "Run unpaired Welch's t-test with effect sizes, check outlier sensitivity with Mann–Whitney U, and switch to paired before–after comparisons.",
+        "workflows",
+        "docs/reference/workflows/two-group-comparisons.md",
+    ),
+    guide(
+        "workflows/two-way-anova-interaction.html",
+        "Two-way ANOVA & interaction plots",
+        "Analyze a two-factor replicated experiment in a Grouped table, test main effects and interactions with Šídák comparisons, and plot grouped bars.",
+        "workflows",
+        "docs/reference/workflows/two-way-anova-interaction.md",
+    ),
+    guide(
+        "workflows/qpcr-tidy-calculated-variables.html",
+        "Tidy qPCR ddCt & formulas",
+        "Compute dCt and relative fold change with formula-bar Calculated Variables on a tidy Multiple Variables table and run a direct Welch's t-test.",
+        "workflows",
+        "docs/reference/workflows/qpcr-tidy-calculated-variables.md",
+    ),
+    guide(
+        "workflows/linear-regression-equation.html",
+        "Linear regression & live equation",
+        "Fit an OLS standard curve with 95% confidence ribbons, place a live best-fit equation annotation, and watch it update when points are excluded.",
+        "workflows",
+        "docs/reference/workflows/linear-regression-equation.md",
+    ),
+    guide(
+        "workflows/contingency-and-roc-curve.html",
+        "Contingency 2×2 & ROC curves",
+        "Evaluate a 2x2 responder table with Fisher's exact test and Baptista–Pike odds ratios alongside a diagnostic DeLong ROC curve and Youden cutoff.",
+        "workflows",
+        "docs/reference/workflows/contingency-and-roc-curve.md",
+    ),
+    guide(
+        "workflows/nested-t-test-pseudoreplication.html",
+        "Nested t-test & pseudoreplication",
+        "Model biological subjects and technical replicates in a Nested table with REML variance partitioning and Kenward–Roger degrees of freedom.",
+        "workflows",
+        "docs/reference/workflows/nested-t-test-pseudoreplication.md",
+    ),
+    guide(
         "using-the-app.html",
         "Using the desktop application",
         "Workspace panes, navigator and sheet lifecycle, menus and dialogs, accessibility, and reaching every scientific capability in the GUI.",
@@ -528,7 +570,8 @@ impl LinkResolver for RepoLinkResolver<'_> {
             return String::from("#");
         };
         if let Some(img) = normalized.strip_prefix("docs/images/") {
-            if !is_regular_file(&self.repo_root.join("docs/images").join(img)) {
+            let is_generated_workflow_img = img.strip_prefix("workflows/").is_some_and(is_declared_workflow_screenshot);
+            if !is_generated_workflow_img && !is_regular_file(&self.repo_root.join("docs/images").join(img)) {
                 self.broken_links
                     .borrow_mut()
                     .push(format!("{}: missing image asset `{raw_src}` (resolved repo path `{normalized}` does not exist)", self.source_repo_rel));
@@ -545,6 +588,28 @@ impl LinkResolver for RepoLinkResolver<'_> {
             .push(format!("{}: missing image asset `{raw_src}` (resolved repo path `{normalized}` does not exist)", self.source_repo_rel));
         format!("{assets}images/{normalized}")
     }
+}
+
+pub(super) fn is_declared_workflow_screenshot(fname: &str) -> bool {
+    const SLUGS: &[&str] = &[
+        "dose-response-4pl",
+        "one-way-anova-tukey",
+        "kaplan-meier-survival",
+        "two-group-comparison",
+        "two-way-anova-interaction",
+        "qpcr-tidy-calculated",
+        "linear-regression-equation",
+        "contingency-and-roc",
+        "nested-t-test",
+        "publication-figure-layout",
+    ];
+    let Some(rest) = fname.strip_prefix("wf-") else {
+        return false;
+    };
+    let Some(slug) = rest.strip_suffix("-table.png").or_else(|| rest.strip_suffix("-figure.png")) else {
+        return false;
+    };
+    SLUGS.contains(&slug)
 }
 
 fn normalize_repo_rel(base_dir: &Path, raw: &str) -> Option<String> {

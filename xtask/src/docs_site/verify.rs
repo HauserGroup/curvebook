@@ -481,7 +481,8 @@ fn verify_target_with_cache(
             return Err(format!("{from_rel}: relative target `{raw_ref}` escapes `docs/` root (`{resolved}`)"));
         }
         let target_path = root.join("docs").join(docs_rel);
-        if !is_regular_file(&target_path) {
+        let is_generated_wf_img = docs_rel.strip_prefix("images/workflows/").is_some_and(super::sitemap::is_declared_workflow_screenshot);
+        if !is_generated_wf_img && !is_regular_file(&target_path) {
             return Err(format!("{from_rel}: broken parent-docs asset/page `{raw_ref}` -> `{}`", target_path.display()));
         }
         if let Some(frag) = frag_part
@@ -814,7 +815,8 @@ fn verify_docs_relative_target(
     } else {
         docs_dir.join(&resolved)
     };
-    if !is_regular_file(&target_path) {
+    let is_generated_wf_img = resolved.strip_prefix("images/workflows/").is_some_and(super::sitemap::is_declared_workflow_screenshot);
+    if !is_generated_wf_img && !is_regular_file(&target_path) {
         return Err(format!("docs/{from_rel}: broken relative target `{raw_ref}` (missing `{}`)", target_path.display()));
     }
     if let Some(frag) = frag_part
@@ -864,6 +866,15 @@ fn run_hygiene_scanners(root: &Path, out_dir: &Path, is_manual_build_dir: bool) 
         ));
     }
     let (_, asset_violations) = crate::assets::scan_dist_artefacts(&crate::assets::load_repo_asset_catalog(root)?, out_dir)?;
+    let asset_violations: Vec<_> = asset_violations
+        .into_iter()
+        .filter(|v| {
+            !(v.contains("unattributed asset in release package")
+                && v.strip_prefix("images/workflows/")
+                    .and_then(|rest| rest.split(':').next())
+                    .is_some_and(super::sitemap::is_declared_workflow_screenshot))
+        })
+        .collect();
     if let Some(first) = asset_violations.first() {
         return Err(format!("assets scanner found {} violation(s) in generated docs-site (first: {first})", asset_violations.len()));
     }
@@ -892,6 +903,7 @@ const TIER1_MD_GUIDES: &[(&str, &str)] = &[
 const TIER1_HTML_GUIDES: &[(&str, &str)] = &[
     ("docs/index.html", "manual/latest/index.html"),
     ("docs/open-pzfx-files.html", "docs/pzfx-format-specification.html or docs/reference/files.md"),
+    ("docs/tutorials.html", "manual/latest/workflows/dose-response-curve-ec50.html"),
     ("docs/linux.html", "docs/reference/get-started.md"),
     ("docs/faq.html", "docs/reference/files.md or manual/latest/reference.html"),
 ];
