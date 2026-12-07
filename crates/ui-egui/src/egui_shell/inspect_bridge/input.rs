@@ -766,12 +766,7 @@ pub fn ensure_widget_scrolled_into_view_state(app: &mut UiApp, metrics: Viewport
         let sid = curvebook_doc::SheetId::from(sheet_str);
         if app.nav.folders.iter().any(|f| f.entries.iter().any(|e| e.sheet_id == sid)) {
             app.nav.navigator_open = true;
-            for folder in &mut app.nav.folders {
-                if folder.entries.iter().any(|e| e.sheet_id == sid) {
-                    folder.collapsed = false;
-                }
-            }
-            app.egui_views.leading_dock.nested_collapsed_parents.clear();
+            app.nav.expand_ancestors_for_sheet(&sid);
             app.egui_views.leading_dock.scroll_to_sheet = Some(sid);
             return true;
         }

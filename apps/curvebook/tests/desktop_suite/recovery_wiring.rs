@@ -733,3 +733,150 @@ fn desktop_post_publication_clear_journal_failure_preserves_edit_and_matches_rec
     rec_rt.close_all_force()?;
     Ok(())
 }
+
+#[test]
+fn second_launch_falls_back_to_isolated_journal_when_primary_lease_held() -> Result<(), Box<dyn std::error::Error>> {
+    let bin = env!("CARGO_BIN_EXE_curvebook");
+    let dir = TempDirGuard::new("cb182-second-launch")?;
+    let data_dir = dir.child("curvebook-data");
+    let recovery_dir = data_dir.join("recovery");
+    let proj_path = dir.child("second-launch.curvebook");
+    save_project_file(&proj_path, &crate::common::build_col_doc("s-init", "Initial", &[("A", &[1.0, 2.0])])?)?;
+
+    // Primary instance holds the primary recovery lease with an uncheckpointed edit.
+    let (mut primary_session, mut primary_journal, _) =
+        Session::open_dir_with_recovery(&recovery_dir, "primary-live-owner", 300_000, now_epoch_ms())?;
+    primary_session.execute_and_record(
+        &mut primary_journal,
+        "sheet.createData",
+        json!({ "sheet_id": "primary-unsaved", "title": "Primary Only", "kind": "column", "cols": 1, "rows": 2 }),
+    )?;
+
+    // Second launch WITHOUT `--new-instance` and WITHOUT a file succeeds via isolated fallback.
+    let no_file_out = Command::new(bin).env("HOME", dir.path()).args(["--headless-once", "--portable-dir"]).arg(dir.path()).output()?;
+    assert!(
+        no_file_out.status.success(),
+        "second launch without file must fall back to isolated journal, stderr: {}",
+        String::from_utf8_lossy(&no_file_out.stderr)
+    );
+
+    // Second launch WITHOUT `--new-instance` and WITH a `.curvebook` file succeeds via isolated fallback.
+    let with_file_out =
+        Command::new(bin).env("HOME", dir.path()).args(["--headless-once", "--portable-dir"]).arg(dir.path()).arg(&proj_path).output()?;
+    assert!(
+        with_file_out.status.success(),
+        "second launch with file must fall back to isolated journal, stderr: {}",
+        String::from_utf8_lossy(&with_file_out.stderr)
+    );
+
+    // Primary lease and WAL must remain untouched by both second launches.
+    let lease_after = DirectoryJournalBackend::open_dir(&recovery_dir)?.read_lease()?;
+    assert_eq!(lease_after.map(|l| l.owner_id), Some(String::from("primary-live-owner")));
+    assert!(!DirectoryJournalBackend::open_dir(&recovery_dir)?.read_journal_bytes()?.is_empty());
+
+    let _ = primary_session.close_journal_cleanly(primary_journal)?;
+    Ok(())
+}
+
+#[test]
+fn isolated_journals_recover_without_cross_replay_and_preserve_live_sessions() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb182-no-cross-replay")?;
+    let recovery_root = dir.child("recovery-root");
+    let viewport = ViewportMetrics::new(960.0, 640.0, 1.0);
+
+    // Instance A claims primary journal; Instance B (default `new_instance: false`) falls back to isolated dir.
+    let mut rt_a = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let w_a = rt_a.open_window(None, viewport)?;
+    assert_eq!(rt_a.window(w_a)?.recovery_dir(), Some(recovery_root.as_path()));
+    rt_a.window_mut(w_a)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "a-only", "title": "Instance A" }))?;
+
+    let mut rt_b = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let w_b = rt_b.open_window(None, viewport)?;
+    let dir_b = rt_b.window(w_b)?.recovery_dir().ok_or("missing isolated dir for instance B")?.to_path_buf();
+    assert_ne!(dir_b, recovery_root);
+    assert!(rt_b.window(w_b)?.app().document().data_sheet(&SheetId::new("a-only")).is_none(), "instance B must never cross-replay A");
+    rt_b.window_mut(w_b)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "b-only", "title": "Instance B" }))?;
+
+    // Instance B crashes while Instance A stays alive; a third instance recovers ONLY B's crashed journal.
+    drop(rt_b);
+    let future_for_b = now_epoch_ms().saturating_add(400_000);
+    // Keep A's lease alive at `future_for_b` by renewing A's lockfile directly.
+    let mut refreshed_a = DirectoryJournalBackend::open_dir(&recovery_root)?.read_lease()?.ok_or("missing lease A")?;
+    refreshed_a.acquired_epoch_ms = future_for_b;
+    fs::write(recovery_root.join(LOCKFILE_NAME), serde_json::to_vec(&refreshed_a)?)?;
+
+    let mut rt_c = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let recovered_b = rt_c.recover_stale_journals(viewport, future_for_b)?;
+    assert_eq!(recovered_b.len(), 1);
+    let rec_b_doc = rt_c.window(recovered_b[0])?.app().document();
+    assert!(rec_b_doc.data_sheet(&SheetId::new("b-only")).is_some());
+    assert!(rec_b_doc.data_sheet(&SheetId::new("a-only")).is_none());
+    rt_c.close_all_force()?;
+
+    // Now Instance A also crashes; a fresh relaunch recovers A cleanly without duplicating B.
+    drop(rt_a);
+    let mut rt_d = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let recovered_a = rt_d.recover_stale_journals(viewport, future_for_b.saturating_add(400_000))?;
+    assert_eq!(recovered_a.len(), 1);
+    let rec_a_doc = rt_d.window(recovered_a[0])?.app().document();
+    assert!(rec_a_doc.data_sheet(&SheetId::new("a-only")).is_some());
+    assert!(rec_a_doc.data_sheet(&SheetId::new("b-only")).is_none());
+    rt_d.close_all_force()?;
+    Ok(())
+}
+
+#[test]
+fn concurrent_open_shows_notice_and_fingerprint_blocks_silent_clobber() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb182-concurrent-notice")?;
+    let recovery_root = dir.child("recovery-root");
+    let shared_path = dir.child("shared.curvebook");
+    let viewport = ViewportMetrics::new(1100.0, 720.0, 1.0);
+    save_project_file(&shared_path, &crate::common::build_col_doc("s-shared", "Shared", &[("A", &[10.0, 20.0])])?)?;
+
+    // Instance A opens `shared.curvebook` on the primary recovery journal.
+    let mut rt_a = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let w_a = rt_a.open_window(Some(shared_path.clone()), viewport)?;
+    assert!(rt_a.window(w_a)?.concurrent_open_notice().is_none());
+
+    // Instance B opens the SAME `shared.curvebook` without `--new-instance`: falls back to an
+    // isolated journal and surfaces a clear concurrent-instance notice in both host & GUI banner.
+    let mut rt_b = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let w_b = rt_b.open_window(Some(shared_path.clone()), viewport)?;
+    let notice = rt_b.window(w_b)?.concurrent_open_notice().ok_or("expected concurrent-instance notice on second open")?.to_owned();
+    assert!(notice.contains("shared.curvebook"), "notice should name file: {notice}");
+    assert!(notice.contains("already open in another CurveBook instance"), "notice should explain concurrent open: {notice}");
+
+    // Render one GUI frame on Instance B and verify the amber warning banner is surfaced.
+    let mut h_b = NativeHarness::new(CurveBookNativeApp::new(rt_b, w_b, None));
+    h_b.settle(2);
+    let banner = h_b.app.status_banner().ok_or("expected GUI status banner for concurrent open")?;
+    assert!(banner.contains("shared.curvebook"), "GUI status banner should display concurrent notice: {banner}");
+
+    // Instance A edits and saves `shared.curvebook`.
+    rt_a.window_mut(w_a)?.execute_and_journal("table.setCell", json!({ "sheet_id": "s-shared", "row": 0, "col": 0, "value": 111.0 }))?;
+    rt_a.window_mut(w_a)?.execute_and_journal("project.save", json!({ "path": shared_path.to_string_lossy() }))?;
+
+    // Instance B edits and attempts `project.save`: R30.1 write fingerprint blocks silent clobber
+    // and opens the WriteConflict modal instead of overwriting Instance A's saved value.
+    h_b.app
+        .runtime_mut()
+        .window_mut(w_b)?
+        .execute_and_journal("table.setCell", json!({ "sheet_id": "s-shared", "row": 0, "col": 0, "value": 222.0 }))?;
+    let save_outcome =
+        h_b.app.runtime_mut().dispatch_native_file_command(w_b, "project.save")?.ok_or("expected write-conflict outcome from project.save")?;
+    assert_eq!(save_outcome.action, "native_file_dialog.write_conflict:external_modification");
+    assert!(
+        h_b.app.runtime().window(w_b)?.app().egui_views.app_modals.write_conflict_prompt.is_some(),
+        "R30.1 write-conflict modal must open when another instance saved first"
+    );
+    let on_disk = curvebook_format::open_project_file(&shared_path)?;
+    assert_eq!(
+        on_disk.data_sheet(&SheetId::new("s-shared")).and_then(|s| s.cell(CellCoord::new(0, 0, 0))).and_then(|c| c.active_number()),
+        Some(111.0),
+        "Instance A's saved value must not be silently clobbered"
+    );
+
+    h_b.app.runtime_mut().close_all_force()?;
+    rt_a.close_all_force()?;
+    Ok(())
+}

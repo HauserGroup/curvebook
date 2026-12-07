@@ -15,7 +15,7 @@ use super::{
     render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash, summarize_subcells,
 };
 use crate::markers::emit_marker;
-use crate::scales::scale_transform;
+use crate::scales::{ResolvedSegment, clip_edge_to_segment_cell, clip_point_segment_to_rect, scale_transform, segment_cell_rect};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
 };
@@ -632,49 +632,20 @@ fn render_xy_series(
         return;
     }
 
-    // 2. Map summary points & emit warnings for off-domain coordinates
-    let mut mapped_runs: Vec<Vec<PointPt>> = Vec::new();
-    let mut current_run: Vec<PointPt> = Vec::new();
-    let mut summary_markers: Vec<(PointPt, usize, f64, f64)> = Vec::new();
-    let mut prev_seg_pair: Option<(usize, usize)> = None;
-    let mut warned_x_domain = false;
-    let mut warned_y_domain = false;
-
-    for pt in &data.points {
-        if is_xy_summary_row_hidden(graph_spec, spec, data, pt.row) {
-            continue;
-        }
-        let shifted_x = pt.x_center + dx_data;
-        let Some((sx, px)) = x_axis.map_value(shifted_x) else {
-            if !warned_x_domain {
-                warned_x_domain = true;
-                push_domain_omission_warning(&mut scene.warnings, x_axis, "X", shifted_x);
-            }
-            flush_run(&mut current_run, &mut mapped_runs);
-            prev_seg_pair = None;
-            continue;
-        };
-        let Some((sy, py)) = y_axis.map_value(pt.y_center) else {
-            if !warned_y_domain {
-                warned_y_domain = true;
-                push_domain_omission_warning(&mut scene.warnings, y_axis, "Y", pt.y_center);
-            }
-            flush_run(&mut current_run, &mut mapped_runs);
-            prev_seg_pair = None;
-            continue;
-        };
-
-        if let Some(prev) = prev_seg_pair
-            && prev != (sx, sy)
-        {
-            flush_run(&mut current_run, &mut mapped_runs);
-        }
-        prev_seg_pair = Some((sx, sy));
-        let mapped_pt = PointPt::new(px + dx_pt, py + dy_pt);
-        current_run.push(mapped_pt);
-        summary_markers.push((mapped_pt, pt.row, pt.x_center, pt.y_center));
-    }
-    flush_run(&mut current_run, &mut mapped_runs);
+    // 2. Collect domain-valid data runs (preserving off-scale vertices for analytic clipping),
+    //    suppress off-scale markers, and count hidden points for structured warnings.
+    let markers_emit_replicates = marker_opt.is_some() && !data.replicates.is_empty() && spec.y_error_bars.is_none();
+    let track_replicates_for_hidden = !data.replicates.is_empty() && (is_spaghetti || markers_emit_replicates);
+    let CollectedXyRuns { data_runs, summary_markers } = collect_xy_runs_and_hidden_warnings(
+        graph_spec,
+        spec,
+        data,
+        x_axis,
+        y_axis,
+        (dx_data, dx_pt, dy_pt),
+        track_replicates_for_hidden,
+        &mut scene.warnings,
+    );
 
     // 2b. Vertical bars when series GDO is `BarWithReplicates`
     let mut bars_emitted_points = false;
@@ -682,28 +653,36 @@ fn render_xy_series(
         bars_emitted_points = render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { graph_spec, spec, y_axis, dy_pt, clip });
     }
 
-    // 3. Area fill under connecting lines (clipped per discontinuous segment)
+    // 3. Area fill under connecting lines (clipped analytically per discontinuous segment)
     if let Some(af) = area_opt {
-        let (_, base_py, base_clipped) = y_axis.map_clamped_to_nearest(af.baseline_y);
-        if base_clipped && y_axis.segments.iter().any(|s| is_log_like(s.scale)) && af.baseline_y <= 0.0 {
-            scene
-                .warnings
-                .push(ChartWarning::new("log_axis_floor_clip", format!("area fill baseline {} clipped to segment floor on log axis", af.baseline_y)));
-        }
         let kind = line_opt.map_or(LineConnectionKind::PointToPoint, |l| l.kind);
-        for run in &mapped_runs {
-            if let Some(poly) = build_area_polygon(run, kind, base_py + dy_pt) {
+        let cell_paths = build_clipped_xy_cell_paths(&data_runs, x_axis, y_axis, kind, (dx_pt, dy_pt), clip);
+        let mut warned_log_floor = false;
+        for (y_seg_idx, cell_clip, top_path) in cell_paths {
+            let (raw_base_py, base_clipped) = y_axis.segments.get(y_seg_idx).map_or_else(
+                || {
+                    let (_, p, c) = y_axis.map_clamped_to_nearest(af.baseline_y);
+                    (p, c)
+                },
+                |seg| seg.map_clamped(af.baseline_y),
+            );
+            if base_clipped && !warned_log_floor && y_axis.segments.iter().any(|s| is_log_like(s.scale)) && af.baseline_y <= 0.0 {
+                warned_log_floor = true;
+                scene.warnings.push(ChartWarning::new(
+                    "log_axis_floor_clip",
+                    format!("area fill baseline {} clipped to segment floor on log axis", af.baseline_y),
+                ));
+            }
+            if let Some(poly) = build_area_polygon_from_path(top_path, raw_base_py + dy_pt) {
                 scene.primitives.push(ScenePrimitive::Path {
                     path: poly,
                     fill: Some(FillPaint::solid(af.fill_color)),
                     stroke: None,
-                    clip: Some(clip),
+                    clip: Some(cell_clip),
                 });
             }
         }
     }
-
-    let markers_emit_replicates = marker_opt.is_some() && !data.replicates.is_empty() && spec.y_error_bars.is_none();
 
     // 4. Connecting lines (either per-replicate longitudinal trajectories or summary-center polyline)
     if is_spaghetti && !data.replicates.is_empty() {
@@ -728,10 +707,9 @@ fn render_xy_series(
         );
     } else if let Some(line_style) = line_opt {
         let stroke = stroke_with_dash(line_style.color, line_style.stroke_width_pt, line_style.dash_style);
-        for run in &mapped_runs {
-            if let Some(path) = build_connecting_path(run, line_style.kind) {
-                scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: Some(clip) });
-            }
+        let cell_paths = build_clipped_xy_cell_paths(&data_runs, x_axis, y_axis, line_style.kind, (dx_pt, dy_pt), clip);
+        for (_, cell_clip, path) in cell_paths {
+            scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: Some(cell_clip) });
         }
     }
 
@@ -784,8 +762,6 @@ fn render_xy_series(
             dx_data,
             dx_pt,
             dy_pt,
-            warned_x_domain,
-            warned_y_domain,
         };
         emit_xy_markers(scene, data, &summary_markers, &ctx);
     } else if line_opt.is_some() && !is_spaghetti && !bars_emitted_points {
@@ -910,38 +886,28 @@ fn render_replicate_trajectories(scene: &mut ChartScene, graph_spec: &GraphSpec,
 
     let stroke = stroke_with_dash(line_style.color, line_style.stroke_width_pt.max(0.75), line_style.dash_style);
     for sc in subcols {
-        let mut runs: Vec<Vec<PointPt>> = Vec::new();
-        let mut current: Vec<PointPt> = Vec::new();
-        let mut prev_seg_pair: Option<(usize, usize)> = None;
+        let mut data_runs: Vec<Vec<(f64, f64)>> = Vec::new();
+        let mut current: Vec<(f64, f64)> = Vec::new();
         for &(row, _) in &ordered_rows {
             let Some(&(rx, ry)) = cell_lookup.get(&(row, sc)) else {
-                flush_run(&mut current, &mut runs);
-                prev_seg_pair = None;
+                flush_data_run(&mut current, &mut data_runs);
                 continue;
             };
             let shifted_x = rx + dx_data;
-            let (Some((sx, px)), Some((sy, py))) = (x_axis.map_value(shifted_x), y_axis.map_value(ry)) else {
-                flush_run(&mut current, &mut runs);
-                prev_seg_pair = None;
+            if !shifted_x.is_finite() || !ry.is_finite() || is_out_of_axis_domain(x_axis, shifted_x) || is_out_of_axis_domain(y_axis, ry) {
+                flush_data_run(&mut current, &mut data_runs);
                 continue;
-            };
-            if let Some(prev) = prev_seg_pair
-                && prev != (sx, sy)
-            {
-                flush_run(&mut current, &mut runs);
             }
-            prev_seg_pair = Some((sx, sy));
-            let pt = PointPt::new(px + dx_pt, py + dy_pt);
-            current.push(pt);
-            if emit_meta {
+            current.push((shifted_x, ry));
+            if emit_meta && let (Some((_, px)), Some((_, py))) = (x_axis.map_value(shifted_x), y_axis.map_value(ry)) {
+                let pt = PointPt::new(px + dx_pt, py + dy_pt);
                 push_xy_point_meta(scene, data, pt, 6.0, (row, sc, rx, ry));
             }
         }
-        flush_run(&mut current, &mut runs);
-        for run in &runs {
-            if let Some(path) = build_connecting_path(run, line_style.kind) {
-                scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: Some(clip) });
-            }
+        flush_data_run(&mut current, &mut data_runs);
+        let cell_paths = build_clipped_xy_cell_paths(&data_runs, x_axis, y_axis, line_style.kind, (dx_pt, dy_pt), clip);
+        for (_, cell_clip, path) in cell_paths {
+            scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: Some(cell_clip) });
         }
     }
 }
@@ -1045,8 +1011,6 @@ struct XyMarkerCtx<'a> {
     dx_data: f64,
     dx_pt: f64,
     dy_pt: f64,
-    warned_x_domain: bool,
-    warned_y_domain: bool,
 }
 
 fn push_xy_point_meta(
@@ -1067,8 +1031,6 @@ fn push_xy_point_meta(
 }
 
 fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_markers: &[(PointPt, usize, f64, f64)], ctx: &XyMarkerCtx<'_>) {
-    let mut warned_x = ctx.warned_x_domain;
-    let mut warned_y = ctx.warned_y_domain;
     if ctx.use_replicates {
         for &(rx, ry, row, subcol) in &data.replicates {
             let Some(marker) = crate::resolve_overridden_marker_for_cell(ctx.spec, data.series_index, row, Some(subcol), ctx.marker) else {
@@ -1076,17 +1038,9 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
             };
             let shifted_x = rx + ctx.dx_data;
             let Some((_, px)) = ctx.x_axis.map_value(shifted_x) else {
-                if !warned_x && is_out_of_axis_domain(ctx.x_axis, shifted_x) {
-                    warned_x = true;
-                    push_domain_omission_warning(&mut scene.warnings, ctx.x_axis, "X", shifted_x);
-                }
                 continue;
             };
             let Some((_, py)) = ctx.y_axis.map_value(ry) else {
-                if !warned_y && is_out_of_axis_domain(ctx.y_axis, ry) {
-                    warned_y = true;
-                    push_domain_omission_warning(&mut scene.warnings, ctx.y_axis, "Y", ry);
-                }
                 continue;
             };
             let pt = PointPt::new(px + ctx.dx_pt, py + ctx.dy_pt);
@@ -1108,8 +1062,15 @@ fn is_out_of_axis_domain(axis: &SegmentedAxis, val: f64) -> bool {
     axis.segments.iter().all(|s| scale_transform(s.scale, val).is_none())
 }
 
-fn push_domain_omission_warning(warnings: &mut Vec<ChartWarning>, axis: &SegmentedAxis, axis_label: &str, val: f64) {
-    if is_out_of_axis_domain(axis, val) {
+#[derive(Debug, Clone, Copy)]
+enum AxisMissKind {
+    DomainRejected(&'static str, AxisScale),
+    BreakGap,
+    OutOfRange,
+}
+
+fn classify_axis_miss(axis: &SegmentedAxis, val: f64) -> AxisMissKind {
+    if !val.is_finite() || is_out_of_axis_domain(axis, val) {
         let scale = axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
         let code = match scale {
             AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => "non_positive_on_log_axis",
@@ -1118,21 +1079,399 @@ fn push_domain_omission_warning(warnings: &mut Vec<ChartWarning>, axis: &Segment
             AxisScale::Reciprocal => "zero_on_reciprocal_axis",
             AxisScale::Linear => "invalid_axis_coordinate",
         };
-        warnings.push(ChartWarning::new(code, format!("omitted {axis_label} coordinate {val} outside {scale:?} axis domain")));
+        AxisMissKind::DomainRejected(code, scale)
     } else if axis.segments.windows(2).any(|w| val > w[0].domain_min.max(w[0].domain_max) && val < w[1].domain_min.min(w[1].domain_max)) {
-        warnings.push(ChartWarning::new("axis_break_gap_skipped", format!("omitted {axis_label} coordinate {val} inside broken-axis gap")));
+        AxisMissKind::BreakGap
     } else {
-        warnings.push(ChartWarning::new(
-            "axis_segment_out_of_range",
-            format!("omitted {axis_label} coordinate {val} outside explicit axis segment bounds"),
-        ));
+        AxisMissKind::OutOfRange
     }
 }
 
-fn flush_run(current: &mut Vec<PointPt>, runs: &mut Vec<Vec<PointPt>>) {
+#[derive(Default)]
+struct XyHiddenTracker {
+    out_of_range_count: usize,
+    break_gap_count: usize,
+    domain_rejections: Vec<(&'static str, &'static str, AxisScale, usize)>,
+}
+
+impl XyHiddenTracker {
+    fn record_domain_rejection(&mut self, code: &'static str, axis_label: &'static str, scale: AxisScale) {
+        if let Some(entry) = self.domain_rejections.iter_mut().find(|e| e.0 == code && e.1 == axis_label) {
+            entry.3 += 1;
+        } else {
+            self.domain_rejections.push((code, axis_label, scale, 1));
+        }
+    }
+
+    fn record_miss(&mut self, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, x_val: f64, y_val: f64, x_ok: bool, y_ok: bool) {
+        let x_miss = (!x_ok).then(|| classify_axis_miss(x_axis, x_val));
+        let y_miss = (!y_ok).then(|| classify_axis_miss(y_axis, y_val));
+
+        let mut recorded_domain = false;
+        if let Some(AxisMissKind::DomainRejected(code, scale)) = x_miss {
+            self.record_domain_rejection(code, "X", scale);
+            recorded_domain = true;
+        }
+        if let Some(AxisMissKind::DomainRejected(code, scale)) = y_miss {
+            self.record_domain_rejection(code, "Y", scale);
+            recorded_domain = true;
+        }
+        if recorded_domain {
+            return;
+        }
+        if matches!(x_miss, Some(AxisMissKind::BreakGap)) || matches!(y_miss, Some(AxisMissKind::BreakGap)) {
+            self.break_gap_count += 1;
+        } else {
+            self.out_of_range_count += 1;
+        }
+    }
+
+    fn emit_warnings(&self, series_label: &str, warnings: &mut Vec<ChartWarning>) {
+        for &(code, axis_label, scale, count) in &self.domain_rejections {
+            warnings.push(ChartWarning::new(
+                code,
+                format!("omitted {count} {axis_label} coordinate(s) in '{series_label}' outside {scale:?} axis domain"),
+            ));
+        }
+        if self.break_gap_count > 0 {
+            warnings.push(ChartWarning::new(
+                "axis_break_gap_skipped",
+                format!("{} point(s) in '{series_label}' hidden inside broken-axis gap", self.break_gap_count),
+            ));
+        }
+        if self.out_of_range_count > 0 {
+            warnings.push(ChartWarning::new(
+                "axis_segment_out_of_range",
+                format!("{} off-scale point(s) in '{series_label}' hidden outside axis range", self.out_of_range_count),
+            ));
+        }
+    }
+}
+
+fn flush_data_run(current: &mut Vec<(f64, f64)>, runs: &mut Vec<Vec<(f64, f64)>>) {
     if !current.is_empty() {
         runs.push(std::mem::take(current));
     }
+}
+
+fn append_clipped_segment(path: &mut Path2D, last_pt: &mut Option<PointPt>, p0: PointPt, p1: PointPt) {
+    let same_start = last_pt.is_some_and(|prev| (prev.x - p0.x).abs() <= 1e-4 && (prev.y - p0.y).abs() <= 1e-4);
+    if !same_start {
+        path.commands.push(PathCmd::MoveTo(p0));
+    }
+    path.commands.push(PathCmd::LineTo(p1));
+    *last_pt = Some(p1);
+}
+
+fn clip_edge_with_pt_offset(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    x_seg: &ResolvedSegment,
+    y_seg: &ResolvedSegment,
+    pt_offset: (f64, f64),
+    plot_clip: RectPt,
+) -> Option<(PointPt, PointPt)> {
+    let (c0, c1) = clip_edge_to_segment_cell(p0, p1, x_seg, y_seg)?;
+    if pt_offset.0 == 0.0 && pt_offset.1 == 0.0 {
+        return Some((c0, c1));
+    }
+    let s0 = PointPt::new(c0.x + pt_offset.0, c0.y + pt_offset.1);
+    let s1 = PointPt::new(c1.x + pt_offset.0, c1.y + pt_offset.1);
+    clip_point_segment_to_rect(s0, s1, plot_clip)
+}
+
+fn point_inside_rect(p: PointPt, r: RectPt) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.x >= r.x - 1e-6 && p.x <= r.right() + 1e-6 && p.y >= r.y - 1e-6 && p.y <= r.bottom() + 1e-6
+}
+
+fn eval_cubic(p0: PointPt, c1: PointPt, c2: PointPt, p1: PointPt, t: f64) -> PointPt {
+    let mt = 1.0 - t;
+    let mt2 = mt * mt;
+    let t2 = t * t;
+    let w0 = mt2 * mt;
+    let w1 = 3.0 * mt2 * t;
+    let w2 = 3.0 * mt * t2;
+    let w3 = t2 * t;
+    PointPt::new(w0 * p0.x + w1 * c1.x + w2 * c2.x + w3 * p1.x, w0 * p0.y + w1 * c1.y + w2 * c2.y + w3 * p1.y)
+}
+
+fn project_run_unclamped_for_spline(
+    run: &[(f64, f64)],
+    x_seg: &ResolvedSegment,
+    y_seg: &ResolvedSegment,
+    pt_offset: (f64, f64),
+) -> Option<Vec<PointPt>> {
+    const MAX_SPLINE_COORD_PT: f64 = 1e6;
+    let x_map = x_seg.mapping();
+    let y_map = y_seg.mapping();
+    let mut out = Vec::with_capacity(run.len());
+    for &(xv, yv) in run {
+        if x_seg.scale == AxisScale::Reciprocal {
+            let anchor = if x_seg.domain_min != 0.0 { x_seg.domain_min } else { x_seg.domain_max };
+            if xv == 0.0 || (anchor != 0.0 && xv.signum() != anchor.signum()) {
+                return None;
+            }
+        }
+        if y_seg.scale == AxisScale::Reciprocal {
+            let anchor = if y_seg.domain_min != 0.0 { y_seg.domain_min } else { y_seg.domain_max };
+            if yv == 0.0 || (anchor != 0.0 && yv.signum() != anchor.signum()) {
+                return None;
+            }
+        }
+        let px = x_map.map_value(xv, x_seg.span_start_pt, x_seg.span_end_pt)? + pt_offset.0;
+        let py = y_map.map_value(yv, y_seg.span_start_pt, y_seg.span_end_pt)? + pt_offset.1;
+        if !px.is_finite() || !py.is_finite() || px.abs() > MAX_SPLINE_COORD_PT || py.abs() > MAX_SPLINE_COORD_PT {
+            return None;
+        }
+        out.push(PointPt::new(px, py));
+    }
+    Some(out)
+}
+
+struct CollectedXyRuns {
+    data_runs: Vec<Vec<(f64, f64)>>,
+    summary_markers: Vec<(PointPt, usize, f64, f64)>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_xy_runs_and_hidden_warnings(
+    graph_spec: &GraphSpec,
+    spec: &SeriesSpec,
+    data: &ExtractedXySeries,
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    offsets: (f64, f64, f64),
+    track_replicates_for_hidden: bool,
+    warnings: &mut Vec<ChartWarning>,
+) -> CollectedXyRuns {
+    let (dx_data, dx_pt, dy_pt) = offsets;
+    let mut data_runs: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut current_data_run: Vec<(f64, f64)> = Vec::new();
+    let mut summary_markers: Vec<(PointPt, usize, f64, f64)> = Vec::new();
+    let mut hidden_tracker = XyHiddenTracker::default();
+
+    for pt in &data.points {
+        if is_xy_summary_row_hidden(graph_spec, spec, data, pt.row) {
+            continue;
+        }
+        let shifted_x = pt.x_center + dx_data;
+        let x_mapped = x_axis.map_value(shifted_x);
+        let y_mapped = y_axis.map_value(pt.y_center);
+
+        if !shifted_x.is_finite()
+            || !pt.y_center.is_finite()
+            || is_out_of_axis_domain(x_axis, shifted_x)
+            || is_out_of_axis_domain(y_axis, pt.y_center)
+        {
+            flush_data_run(&mut current_data_run, &mut data_runs);
+            if !track_replicates_for_hidden {
+                hidden_tracker.record_miss(x_axis, y_axis, shifted_x, pt.y_center, x_mapped.is_some(), y_mapped.is_some());
+            }
+            continue;
+        }
+
+        current_data_run.push((shifted_x, pt.y_center));
+
+        if let (Some((_, px)), Some((_, py))) = (x_mapped, y_mapped) {
+            let mapped_pt = PointPt::new(px + dx_pt, py + dy_pt);
+            summary_markers.push((mapped_pt, pt.row, pt.x_center, pt.y_center));
+        } else if !track_replicates_for_hidden {
+            hidden_tracker.record_miss(x_axis, y_axis, shifted_x, pt.y_center, x_mapped.is_some(), y_mapped.is_some());
+        }
+    }
+    flush_data_run(&mut current_data_run, &mut data_runs);
+
+    if track_replicates_for_hidden {
+        for &(rx, ry, row, subcol) in &data.replicates {
+            if crate::is_point_hidden(graph_spec, data.series_index, row, Some(subcol)) {
+                continue;
+            }
+            let shifted_x = rx + dx_data;
+            let x_ok = x_axis.map_value(shifted_x).is_some();
+            let y_ok = y_axis.map_value(ry).is_some();
+            if !x_ok || !y_ok {
+                hidden_tracker.record_miss(x_axis, y_axis, shifted_x, ry, x_ok, y_ok);
+            }
+        }
+    }
+    hidden_tracker.emit_warnings(&data.label, warnings);
+    CollectedXyRuns { data_runs, summary_markers }
+}
+
+#[derive(Clone, Copy)]
+struct SplineCellClipCtx<'a> {
+    x_seg: &'a ResolvedSegment,
+    y_seg: &'a ResolvedSegment,
+    kind: LineConnectionKind,
+    pt_offset: (f64, f64),
+    cell_clip: RectPt,
+    plot_clip: RectPt,
+}
+
+fn append_clipped_spline_run(cell_path: &mut Path2D, last_pt: &mut Option<PointPt>, run: &[(f64, f64)], ctx: SplineCellClipCtx<'_>) {
+    let SplineCellClipCtx { x_seg, y_seg, kind, pt_offset, cell_clip, plot_clip } = ctx;
+    // Fast path: when every vertex in the run lies inside this segment cell, emit native CubicTo directly.
+    if pt_offset.0 == 0.0
+        && pt_offset.1 == 0.0
+        && run.iter().all(|&(xv, yv)| x_seg.map_strict(xv).is_some() && y_seg.map_strict(yv).is_some())
+        && let Some(pts) = project_run_unclamped_for_spline(run, x_seg, y_seg, pt_offset)
+        && let Some(path) = build_connecting_path(&pts, kind)
+    {
+        cell_path.commands.extend(path.commands);
+        *last_pt = None;
+        return;
+    }
+
+    if let Some(proj) = project_run_unclamped_for_spline(run, x_seg, y_seg, pt_offset)
+        && let Some(raw_path) = build_connecting_path(&proj, kind)
+    {
+        let mut cur: Option<PointPt> = None;
+        for cmd in raw_path.commands {
+            match cmd {
+                PathCmd::MoveTo(p) => {
+                    cur = Some(p);
+                    *last_pt = None;
+                }
+                PathCmd::LineTo(to) => {
+                    if let Some(from) = cur {
+                        if let Some((c0, c1)) = clip_point_segment_to_rect(from, to, cell_clip) {
+                            append_clipped_segment(cell_path, last_pt, c0, c1);
+                        } else {
+                            *last_pt = None;
+                        }
+                    }
+                    cur = Some(to);
+                }
+                PathCmd::CubicTo { c1, c2, to } => {
+                    if let Some(from) = cur {
+                        if point_inside_rect(from, cell_clip)
+                            && point_inside_rect(c1, cell_clip)
+                            && point_inside_rect(c2, cell_clip)
+                            && point_inside_rect(to, cell_clip)
+                        {
+                            let same_start = last_pt.is_some_and(|prev| (prev.x - from.x).abs() <= 1e-4 && (prev.y - from.y).abs() <= 1e-4);
+                            if !same_start {
+                                cell_path.commands.push(PathCmd::MoveTo(from));
+                            }
+                            cell_path.commands.push(PathCmd::CubicTo { c1, c2, to });
+                            *last_pt = Some(to);
+                        } else {
+                            const STEPS: usize = 24;
+                            let mut prev_s = from;
+                            for step in 1..=STEPS {
+                                let t = (step as f64) / (STEPS as f64);
+                                let next_s = eval_cubic(from, c1, c2, to, t);
+                                if let Some((a, b)) = clip_point_segment_to_rect(prev_s, next_s, cell_clip) {
+                                    append_clipped_segment(cell_path, last_pt, a, b);
+                                } else {
+                                    *last_pt = None;
+                                }
+                                prev_s = next_s;
+                            }
+                        }
+                    }
+                    cur = Some(to);
+                }
+                PathCmd::QuadTo { to, .. } => {
+                    cur = Some(to);
+                }
+                PathCmd::Close => {}
+            }
+        }
+        return;
+    }
+
+    // Extreme outlier or domain-incompatible segment: fall back to overflow-safe analytic line clipping.
+    for pair in run.windows(2) {
+        if let Some((c0, c1)) = clip_edge_with_pt_offset(pair[0], pair[1], x_seg, y_seg, pt_offset, plot_clip) {
+            append_clipped_segment(cell_path, last_pt, c0, c1);
+        } else {
+            *last_pt = None;
+        }
+    }
+}
+
+/// Analytically clip XY connecting line runs per `(x_seg, y_seg)` cell, returning `(y_seg_idx, clip_rect, path)`.
+fn build_clipped_xy_cell_paths(
+    data_runs: &[Vec<(f64, f64)>],
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    kind: LineConnectionKind,
+    pt_offset: (f64, f64),
+    plot_clip: RectPt,
+) -> Vec<(usize, RectPt, Path2D)> {
+    let mut out = Vec::new();
+    let has_pt_offset = pt_offset.0 != 0.0 || pt_offset.1 != 0.0;
+    for x_seg in &x_axis.segments {
+        for (yi, y_seg) in y_axis.segments.iter().enumerate() {
+            let cell_clip = if has_pt_offset { plot_clip } else { segment_cell_rect(x_seg, y_seg) };
+            for run in data_runs {
+                if run.len() < 2 {
+                    continue;
+                }
+                let mut run_path = Path2D::new();
+                let mut last_pt: Option<PointPt> = None;
+                match kind {
+                    LineConnectionKind::PointToPoint => {
+                        for pair in run.windows(2) {
+                            if let Some((c0, c1)) = clip_edge_with_pt_offset(pair[0], pair[1], x_seg, y_seg, pt_offset, plot_clip) {
+                                append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
+                            } else {
+                                last_pt = None;
+                            }
+                        }
+                    }
+                    LineConnectionKind::Staircase => {
+                        for pair in run.windows(2) {
+                            let corner = (pair[1].0, pair[0].1);
+                            if let Some((c0, c1)) = clip_edge_with_pt_offset(pair[0], corner, x_seg, y_seg, pt_offset, plot_clip) {
+                                append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
+                            } else {
+                                last_pt = None;
+                            }
+                            if let Some((c0, c1)) = clip_edge_with_pt_offset(corner, pair[1], x_seg, y_seg, pt_offset, plot_clip) {
+                                append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
+                            } else {
+                                last_pt = None;
+                            }
+                        }
+                    }
+                    LineConnectionKind::MonotonicCubicSpline | LineConnectionKind::AkimaSpline => {
+                        append_clipped_spline_run(
+                            &mut run_path,
+                            &mut last_pt,
+                            run,
+                            SplineCellClipCtx { x_seg, y_seg, kind, pt_offset, cell_clip, plot_clip },
+                        );
+                    }
+                }
+                if !run_path.is_empty() {
+                    out.push((yi, cell_clip, run_path));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn build_area_polygon_from_path(mut top_path: Path2D, baseline_py: f64) -> Option<Path2D> {
+    // Convert interior MoveTo commands (from clipped peak exit/re-entry) into LineTo along the border
+    // so the area under an off-scale peak remains continuously filled to the plot boundary.
+    let mut seen_first = false;
+    for cmd in &mut top_path.commands {
+        if let PathCmd::MoveTo(p) = *cmd {
+            if seen_first {
+                *cmd = PathCmd::LineTo(p);
+            } else {
+                seen_first = true;
+            }
+        }
+    }
+    let (first, last) = path_start_and_end(&top_path)?;
+    top_path.commands.push(PathCmd::LineTo(PointPt::new(last.x, baseline_py)));
+    top_path.commands.push(PathCmd::LineTo(PointPt::new(first.x, baseline_py)));
+    top_path.commands.push(PathCmd::Close);
+    Some(top_path)
 }
 
 pub(super) fn build_connecting_path(run: &[PointPt], kind: LineConnectionKind) -> Option<Path2D> {
@@ -1174,15 +1513,6 @@ fn path_start_and_end(path: &Path2D) -> Option<(PointPt, PointPt)> {
         PathCmd::Close => None,
     })?;
     Some((first, last))
-}
-
-fn build_area_polygon(run: &[PointPt], kind: LineConnectionKind, baseline_py: f64) -> Option<Path2D> {
-    let mut top_path = build_connecting_path(run, kind)?;
-    let (first, last) = path_start_and_end(&top_path)?;
-    top_path.commands.push(PathCmd::LineTo(PointPt::new(last.x, baseline_py)));
-    top_path.commands.push(PathCmd::LineTo(PointPt::new(first.x, baseline_py)));
-    top_path.commands.push(PathCmd::Close);
-    Some(top_path)
 }
 
 /// Append a `MoveTo` + cubic Hermite spline segments (Fritsch & Carlson, *SIAM J. Numer. Anal.*

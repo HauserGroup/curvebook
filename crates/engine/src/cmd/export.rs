@@ -335,7 +335,7 @@ fn exec_svg_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportSvgParams
 
     let req = ExportArtifactRequest { target: ExportTarget::Explicit(id.clone()), format: ExportArtifactFormat::Svg { options: opts } };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
-    artifact.write_if_requested(&ctx.session.path_policy, params.path.as_deref())?;
+    artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "svg")?;
     let width_pt = artifact.width_pt.unwrap_or(0.0);
     let height_pt = artifact.height_pt.unwrap_or(0.0);
     let warnings = artifact.warnings.clone();
@@ -408,7 +408,7 @@ fn exec_pdf_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPdfParams
 
     let req = ExportArtifactRequest { target, format: ExportArtifactFormat::Pdf { options: opts, all_graphs: false, sheet_ids } };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
-    artifact.write_if_requested(&ctx.session.path_policy, params.path.as_deref())?;
+    artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "pdf")?;
 
     Ok(figure_export_outcome(
         command_id,
@@ -449,7 +449,7 @@ fn exec_png_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPngParams
         },
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
-    artifact.write_if_requested(&ctx.session.path_policy, params.path.as_deref())?;
+    artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "png")?;
     let raster = artifact.raster.ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "PNG export missing raster metadata"))?;
 
     Ok(figure_export_outcome(
@@ -495,7 +495,7 @@ pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> R
         },
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.tiff")?;
-    artifact.write_if_requested(&ctx.session.path_policy, params.path.as_deref())?;
+    artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "tiff")?;
     let raster = artifact.raster.ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "TIFF export missing raster metadata"))?;
 
     Ok(figure_export_outcome(
@@ -534,7 +534,7 @@ pub(crate) fn exec_export_jpg(ctx: &mut Ctx<'_>, params: ExportJpgParams) -> Res
         },
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.jpg")?;
-    artifact.write_if_requested(&ctx.session.path_policy, params.path.as_deref())?;
+    artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "jpg")?;
     let raster = artifact.raster.ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "JPEG export missing raster metadata"))?;
 
     Ok(figure_export_outcome(
@@ -567,7 +567,7 @@ fn exec_emf_with_kind(ctx: &mut Ctx<'_>, command_id: &str, kind: EmfSheetKind, p
     let req = ExportArtifactRequest { target: ExportTarget::Explicit(id.clone()), format: ExportArtifactFormat::Emf { require_kind: Some(kind) } };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
     let bytes_written = if params.path.is_some() {
-        artifact.write_if_requested(&ctx.session.path_policy, params.path.as_deref())?;
+        artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "emf")?;
         artifact.bytes.len()
     } else {
         0

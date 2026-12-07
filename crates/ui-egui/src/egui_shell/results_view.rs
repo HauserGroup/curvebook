@@ -894,8 +894,8 @@ pub(super) fn render_results_view_for_sheet_with_options(
                 let y = if target_kind == ResultFindMatchKind::Header {
                     0.0
                 } else {
-                    expand_section_containing_row(&rs.id, tab, target_row, &mut state.collapsed_sections);
-                    let vis_row = visible_row_index_for_raw_row(&rs.id, tab, target_row, &state.collapsed_sections);
+                    let visible = ResultVisibleRows::expand_for_raw_row(&rs.id, tab, target_row, &mut state.collapsed_sections);
+                    let vis_row = visible.visible_index_of_raw(target_row).unwrap_or(0);
                     #[allow(clippy::cast_precision_loss)]
                     ((vis_row as f32) * row_stride - row_stride * 2.0).max(0.0)
                 };
@@ -1002,44 +1002,164 @@ pub(super) fn render_results_view_for_sheet_with_options(
     report
 }
 
-fn expand_section_containing_row(sheet_id: &SheetId, tab: &ResultTab, target_row: usize, collapsed_sections: &mut BTreeSet<String>) {
-    if collapsed_sections.is_empty() || tab.rows.is_empty() {
-        return;
-    }
-    let upper = target_row.min(tab.rows.len().saturating_sub(1));
-    for r in (0..=upper).rev() {
-        let lbl = tab.row_labels.get(r).map_or("", String::as_str);
-        if !lbl.is_empty() && tab.rows[r].iter().all(|c| matches!(c, ResultCell::Empty)) {
-            let sec_key = format!("{}:{}:{r}", sheet_id.as_str(), tab.id);
-            collapsed_sections.remove(&sec_key);
-            break;
-        }
-    }
+/// One visible row in a [`ResultTab`] after collapsed-section filtering (`R10.56`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisibleResultRow {
+    /// Raw index into `tab.rows` and `tab.row_labels`.
+    pub raw_row: usize,
+    /// `true` when this row is a collapsible section header (non-empty label and all empty cells).
+    pub is_section: bool,
 }
 
-/// Map a raw `tab.rows` index to its visible row index after accounting for collapsed sections.
-#[must_use]
-pub fn visible_row_index_for_raw_row(sheet_id: &SheetId, tab: &ResultTab, target_row: usize, collapsed_sections: &BTreeSet<String>) -> usize {
-    if tab.rows.is_empty() {
-        return 0;
+/// Unified visible-row mapping for a [`ResultTab`] honouring `collapsed_sections` (`R10.56`).
+///
+/// Serves as the single source of truth for table rendering, Find scrolling, keyboard navigation,
+/// AccessKit row indices, and visible-row range copy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResultVisibleRows {
+    rows: Vec<VisibleResultRow>,
+}
+
+impl ResultVisibleRows {
+    /// Return `true` if `raw_row` is a collapsible section header (non-empty row label and all empty cells).
+    #[must_use]
+    pub fn is_section_row(tab: &ResultTab, raw_row: usize) -> bool {
+        let Some(cells) = tab.rows.get(raw_row) else {
+            return false;
+        };
+        let lbl = tab.row_labels.get(raw_row).map_or("", String::as_str);
+        !lbl.is_empty() && cells.iter().all(|c| matches!(c, ResultCell::Empty))
     }
-    let clamped = target_row.min(tab.rows.len().saturating_sub(1));
-    if collapsed_sections.is_empty() {
-        return clamped;
+
+    /// Canonical collapse-state key for a section header at `raw_row`.
+    #[must_use]
+    pub fn section_key(sheet_id: &SheetId, tab: &ResultTab, raw_row: usize) -> String {
+        format!("{}:{}:{raw_row}", sheet_id.as_str(), tab.id)
     }
-    let mut visible_idx = 0usize;
-    let mut current_section: Option<String> = None;
-    for r_idx in 0..clamped {
-        let lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
-        let is_sec = !lbl.is_empty() && tab.rows[r_idx].iter().all(|c| matches!(c, ResultCell::Empty));
-        if is_sec {
-            current_section = Some(format!("{}:{}:{r_idx}", sheet_id.as_str(), tab.id));
-            visible_idx += 1;
-        } else if !current_section.as_ref().is_some_and(|sec_key| collapsed_sections.contains(sec_key)) {
-            visible_idx += 1;
+
+    /// Build the ordered visible-row mapping for `(sheet_id, tab)` honouring `collapsed_sections`.
+    #[must_use]
+    pub fn build(sheet_id: &SheetId, tab: &ResultTab, collapsed_sections: &BTreeSet<String>) -> Self {
+        let mut rows = Vec::with_capacity(tab.rows.len());
+        let mut current_collapsed = false;
+        for raw_row in 0..tab.rows.len() {
+            if Self::is_section_row(tab, raw_row) {
+                current_collapsed = !collapsed_sections.is_empty() && collapsed_sections.contains(&Self::section_key(sheet_id, tab, raw_row));
+                rows.push(VisibleResultRow { raw_row, is_section: true });
+            } else if !current_collapsed {
+                rows.push(VisibleResultRow { raw_row, is_section: false });
+            }
+        }
+        Self { rows }
+    }
+
+    /// Expand the section containing `target_row` (if collapsed) and return the updated visible-row mapping.
+    pub fn expand_for_raw_row(sheet_id: &SheetId, tab: &ResultTab, target_row: usize, collapsed_sections: &mut BTreeSet<String>) -> Self {
+        if !collapsed_sections.is_empty() && !tab.rows.is_empty() {
+            let upper = target_row.min(tab.rows.len().saturating_sub(1));
+            for r in (0..=upper).rev() {
+                if Self::is_section_row(tab, r) {
+                    collapsed_sections.remove(&Self::section_key(sheet_id, tab, r));
+                    break;
+                }
+            }
+        }
+        Self::build(sheet_id, tab, collapsed_sections)
+    }
+
+    /// Ordered slice of visible rows.
+    #[must_use]
+    pub fn rows(&self) -> &[VisibleResultRow] {
+        &self.rows
+    }
+
+    /// Number of visible rows (including visible section headers).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// `true` when there are no visible rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Look up the visible row at `vis_idx`.
+    #[must_use]
+    pub fn get(&self, vis_idx: usize) -> Option<VisibleResultRow> {
+        self.rows.get(vis_idx).copied()
+    }
+
+    /// Map a raw `tab.rows` index to its visible row index, or `None` if hidden inside a collapsed section.
+    #[must_use]
+    pub fn visible_index_of_raw(&self, raw_row: usize) -> Option<usize> {
+        self.rows.binary_search_by_key(&raw_row, |r| r.raw_row).ok()
+    }
+
+    /// First visible non-section data row as `(vis_idx, raw_row)`.
+    #[must_use]
+    pub fn first_data_row(&self) -> Option<(usize, usize)> {
+        self.rows.iter().enumerate().find(|(_, r)| !r.is_section).map(|(vis, r)| (vis, r.raw_row))
+    }
+
+    /// Last visible non-section data row as `(vis_idx, raw_row)`.
+    #[must_use]
+    pub fn last_data_row(&self) -> Option<(usize, usize)> {
+        self.rows.iter().enumerate().rev().find(|(_, r)| !r.is_section).map(|(vis, r)| (vis, r.raw_row))
+    }
+
+    /// Resolve the nearest visible data row for `raw_row` (returning itself if visible and non-section).
+    #[must_use]
+    pub fn nearest_data_row_for_raw(&self, raw_row: usize) -> Option<(usize, usize)> {
+        let pos = self.rows.partition_point(|r| r.raw_row < raw_row);
+        if let Some(r) = self.rows.get(pos)
+            && !r.is_section
+        {
+            return Some((pos, r.raw_row));
+        }
+        self.nearest_data_row_from_vis(pos.min(self.rows.len().saturating_sub(1)), true)
+    }
+
+    /// Nearest visible data row starting at `vis_idx`, preferring `prefer_forward` direction first.
+    #[must_use]
+    pub fn nearest_data_row_from_vis(&self, vis_idx: usize, prefer_forward: bool) -> Option<(usize, usize)> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let clamped = vis_idx.min(self.rows.len() - 1);
+        if !self.rows[clamped].is_section {
+            return Some((clamped, self.rows[clamped].raw_row));
+        }
+        if prefer_forward {
+            if let Some(found) = self.rows[clamped..].iter().enumerate().find(|(_, r)| !r.is_section).map(|(off, r)| (clamped + off, r.raw_row)) {
+                return Some(found);
+            }
+            self.rows[..clamped].iter().enumerate().rev().find(|(_, r)| !r.is_section).map(|(i, r)| (i, r.raw_row))
+        } else {
+            if let Some(found) = self.rows[..=clamped].iter().enumerate().rev().find(|(_, r)| !r.is_section).map(|(i, r)| (i, r.raw_row)) {
+                return Some(found);
+            }
+            self.rows[clamped..].iter().enumerate().find(|(_, r)| !r.is_section).map(|(off, r)| (clamped + off, r.raw_row))
         }
     }
-    visible_idx
+
+    /// Next visible data row strictly after `from_vis`, or `None` if already at the last data row.
+    #[must_use]
+    pub fn next_data_row(&self, from_vis: usize) -> Option<(usize, usize)> {
+        let start = from_vis.saturating_add(1);
+        if start >= self.rows.len() {
+            return None;
+        }
+        self.rows[start..].iter().enumerate().find(|(_, r)| !r.is_section).map(|(off, r)| (start + off, r.raw_row))
+    }
+
+    /// Previous visible data row strictly before `from_vis`, or `None` if already at the first data row.
+    #[must_use]
+    pub fn prev_data_row(&self, from_vis: usize) -> Option<(usize, usize)> {
+        let end = from_vis.min(self.rows.len());
+        self.rows[..end].iter().enumerate().rev().find(|(_, r)| !r.is_section).map(|(i, r)| (i, r.raw_row))
+    }
 }
 
 fn tab_contains_ambiguity(tab: &ResultTab, _p_format: PValueFormat, is_survival_summary: bool) -> bool {
@@ -2897,8 +3017,10 @@ fn render_result_table_header(
     ui: &mut egui::Ui,
     tab: &ResultTab,
     tokens: &Tokens,
+    enabled: bool,
     layout: ResultTableLayout<'_>,
     find_hl: Option<&ResultsFindHighlight>,
+    meta: &mut FrameInspectMeta,
 ) {
     let hdr_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
     let hdr_vis = hdr_rect.intersect(layout.visible_clip);
@@ -2922,9 +3044,32 @@ fn render_result_table_header(
             egui::Align::LEFT,
             layout.visible_clip,
         );
+        let corner_resp = ui.interact(corner_vis, egui::Id::unique(("res_hdr_corner", tab.id.as_str())), Sense::hover());
+        let ak_corner = corner_lbl.to_owned();
+        corner_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ColumnHeader, enabled, ak_corner.clone()));
+        ui.ctx().accesskit_node_builder(corner_resp.id, |node| {
+            node.set_row_index(0);
+            node.set_column_index(0);
+        });
+        meta.record(super::FrameInspectNodeMeta {
+            egui_id: corner_resp.id,
+            accesskit_id: corner_resp.id.accesskit_id(),
+            widget_id: String::from("result.header.corner"),
+            role: String::from("columnheader"),
+            label: corner_lbl.to_owned(),
+            command_id: None,
+            value: None,
+            enabled,
+            disabled_reason: (!enabled).then(|| String::from("modal dialog is active")),
+            unclipped_rect: corner_rect,
+            clipped_rect: corner_vis,
+            z_layer: ZLayer::Workspace,
+            ellipsized: corner_elided,
+            full_label: corner_elided.then(|| corner_lbl.to_owned()),
+            action_rank: None,
+        });
         if corner_elided {
-            let resp = ui.interact(corner_vis, egui::Id::unique(("res_hdr_corner", tab.id.as_str())), Sense::hover());
-            let _ = show_tooltip(&resp, tokens, TooltipSpec::new(corner_lbl));
+            let _ = show_tooltip(&corner_resp, tokens, TooltipSpec::new(corner_lbl));
         }
     }
 
@@ -2952,9 +3097,32 @@ fn render_result_table_header(
             egui::Align::RIGHT,
             layout.visible_clip,
         );
+        let hdr_resp = ui.interact(cell_vis, egui::Id::unique(("res_hdr", tab.id.as_str(), c_idx)), Sense::hover());
+        let ak_hdr = display_h.to_owned();
+        hdr_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ColumnHeader, enabled, ak_hdr.clone()));
+        ui.ctx().accesskit_node_builder(hdr_resp.id, |node| {
+            node.set_row_index(0);
+            node.set_column_index(c_idx + 1);
+        });
+        meta.record(super::FrameInspectNodeMeta {
+            egui_id: hdr_resp.id,
+            accesskit_id: hdr_resp.id.accesskit_id(),
+            widget_id: format!("result.header.col.{c_idx}"),
+            role: String::from("columnheader"),
+            label: display_h.to_owned(),
+            command_id: None,
+            value: None,
+            enabled,
+            disabled_reason: (!enabled).then(|| String::from("modal dialog is active")),
+            unclipped_rect: cell_rect,
+            clipped_rect: cell_vis,
+            z_layer: ZLayer::Workspace,
+            ellipsized: h_elided,
+            full_label: h_elided.then(|| display_h.to_owned()),
+            action_rank: None,
+        });
         let diag_tip = diagnostic_metric_summary(tokens.locale, display_h);
         if h_elided || diag_tip.is_some() {
-            let hdr_resp = ui.interact(cell_vis, egui::Id::unique(("res_hdr", tab.id.as_str(), c_idx)), Sense::hover());
             let spec = TooltipSpec { title: display_h, shortcut: None, summary: diag_tip, disabled_reason: None };
             let _ = if diag_tip.is_some() {
                 show_domain_tooltip(&hdr_resp, tokens, display_h, h_elided, spec)
@@ -2965,9 +3133,11 @@ fn render_result_table_header(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_result_section_row(
     ui: &mut egui::Ui,
     ctx: &ResultTabRenderCtx<'_>,
+    vis_row_idx: usize,
     r_idx: usize,
     row_lbl: &str,
     state: &mut ResultsViewEguiState,
@@ -2975,7 +3145,7 @@ fn render_result_section_row(
     meta: &mut FrameInspectMeta,
 ) -> String {
     let ResultTabRenderCtx { rs, tab, tokens, enabled } = *ctx;
-    let sec_key = format!("{}:{}:{r_idx}", rs.id.as_str(), tab.id);
+    let sec_key = ResultVisibleRows::section_key(&rs.id, tab, r_idx);
     let is_collapsed = state.collapsed_sections.contains(&sec_key);
     let out_key = sec_key.clone();
 
@@ -3006,6 +3176,11 @@ fn render_result_section_row(
     let sec_resp = ui.interact(sec_vis, egui::Id::unique(("res_sec", &sec_key)), if enabled { Sense::click() } else { Sense::hover() });
     let sec_ak = sec_text.clone();
     sec_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, sec_ak.clone()));
+    ui.ctx().accesskit_node_builder(sec_resp.id, |node| {
+        node.set_expanded(!is_collapsed);
+        node.set_row_index(vis_row_idx + 1);
+        node.set_column_index(0);
+    });
     let sec_wid = format!("result.section.{r_idx}");
     meta.record_response_with_unclipped(
         ui,
@@ -3094,6 +3269,7 @@ fn update_result_cell_selection_from_pointer(
 
 struct ResultDataRowInput<'a> {
     active_tab_idx: usize,
+    vis_row_idx: usize,
     r_idx: usize,
     row_lbl: &'a str,
     row: &'a [ResultCell],
@@ -3110,7 +3286,7 @@ fn render_result_data_row(
     meta: &mut FrameInspectMeta,
 ) {
     let ResultTabRenderCtx { rs, tab, tokens, enabled } = *ctx;
-    let ResultDataRowInput { active_tab_idx, r_idx, row_lbl, row, is_survival_summary, ptr, layout } = input;
+    let ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, is_survival_summary, ptr, layout } = input;
     let row_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
     let row_vis = row_rect.intersect(layout.visible_clip);
     if row_vis.width() < 4.0 || row_vis.height() < 4.0 {
@@ -3137,9 +3313,33 @@ fn render_result_data_row(
             egui::Align::LEFT,
             layout.visible_clip,
         );
+        let stub_resp = ui.interact(stub_vis, egui::Id::unique(("res_stub", rs.id.as_str(), active_tab_idx, r_idx)), Sense::hover());
+        let ak_row_lbl = if row_lbl.trim().is_empty() { format!("Row {}", r_idx + 1) } else { row_lbl.to_owned() };
+        let ak_row_meta = ak_row_lbl.clone();
+        stub_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::RowHeader, enabled, ak_row_lbl.clone()));
+        ui.ctx().accesskit_node_builder(stub_resp.id, |node| {
+            node.set_row_index(vis_row_idx + 1);
+            node.set_column_index(0);
+        });
+        meta.record(super::FrameInspectNodeMeta {
+            egui_id: stub_resp.id,
+            accesskit_id: stub_resp.id.accesskit_id(),
+            widget_id: format!("result.header.row.{r_idx}"),
+            role: String::from("rowheader"),
+            label: ak_row_meta,
+            command_id: None,
+            value: None,
+            enabled,
+            disabled_reason: (!enabled).then(|| String::from("modal dialog is active")),
+            unclipped_rect: stub_rect,
+            clipped_rect: stub_vis,
+            z_layer: ZLayer::Workspace,
+            ellipsized: stub_elided,
+            full_label: stub_elided.then(|| row_lbl.to_owned()),
+            action_rank: None,
+        });
         let stub_diag_tip = diagnostic_metric_summary(tokens.locale, row_lbl);
         if (stub_elided || stub_diag_tip.is_some()) && !row_lbl.is_empty() {
-            let stub_resp = ui.interact(stub_vis, egui::Id::unique(("res_stub", rs.id.as_str(), active_tab_idx, r_idx)), Sense::hover());
             let spec = TooltipSpec { title: row_lbl, shortcut: None, summary: stub_diag_tip, disabled_reason: None };
             let _ = if stub_diag_tip.is_some() {
                 show_domain_tooltip(&stub_resp, tokens, row_lbl, stub_elided, spec)
@@ -3211,7 +3411,23 @@ fn render_result_data_row(
             *slot = needed_w;
             ui.ctx().request_repaint();
         }
-        record_result_cell_meta(ui, meta, &cell_resp, cell_rect, cell_vis, &fmt.text, enabled, r_idx, c_idx, elided);
+        let col_hdr = tab.column_headers.get(c_idx).map_or("", String::as_str);
+        record_result_cell_meta(
+            ui,
+            meta,
+            &cell_resp,
+            cell_rect,
+            cell_vis,
+            col_hdr,
+            row_lbl,
+            &fmt.text,
+            enabled,
+            selected,
+            vis_row_idx,
+            r_idx,
+            c_idx,
+            elided,
+        );
     }
 }
 
@@ -3447,21 +3663,42 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     (elided, measured_num_w)
 }
 
+/// Format the accessible AccessKit label for a results table cell combining column header,
+/// row label, and formatted cell value (`R10.56`).
+#[must_use]
+pub fn format_result_cell_accessible_label(col_hdr: &str, row_lbl: &str, value_text: &str, r_idx: usize, c_idx: usize) -> String {
+    let col_trimmed = col_hdr.trim();
+    let row_trimmed = row_lbl.trim();
+    let val_trimmed = value_text.trim();
+    let col_part = if col_trimmed.is_empty() { format!("Col {}", c_idx + 1) } else { col_trimmed.to_owned() };
+    let row_part = if row_trimmed.is_empty() { format!("Row {}", r_idx + 1) } else { row_trimmed.to_owned() };
+    if val_trimmed.is_empty() { format!("{col_part}, {row_part}") } else { format!("{col_part}, {row_part}: {val_trimmed}") }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_result_cell_meta(
-    _ui: &egui::Ui,
+    ui: &egui::Ui,
     meta: &mut FrameInspectMeta,
     cell_resp: &egui::Response,
     cell_rect: Rect,
     cell_vis: Rect,
+    col_hdr: &str,
+    row_lbl: &str,
     text: &str,
     enabled: bool,
+    selected: bool,
+    vis_row_idx: usize,
     r_idx: usize,
     c_idx: usize,
     elided: bool,
 ) {
-    let ak_cell = if text.trim().is_empty() { format!("R{}C{}", r_idx + 1, c_idx + 1) } else { text.to_owned() };
+    let ak_cell = format_result_cell_accessible_label(col_hdr, row_lbl, text, r_idx, c_idx);
     cell_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Cell, enabled, ak_cell.clone()));
+    ui.ctx().accesskit_node_builder(cell_resp.id, |node| {
+        node.set_row_index(vis_row_idx + 1);
+        node.set_column_index(c_idx + 1);
+        node.set_selected(selected);
+    });
     let cell_wid = format!("result.cell.{r_idx}.{c_idx}");
     meta.record(super::FrameInspectNodeMeta {
         egui_id: cell_resp.id,
@@ -3480,6 +3717,178 @@ fn record_result_cell_meta(
         full_label: elided.then(|| text.to_owned()),
         action_rank: None,
     });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResultNavKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    RowHome,
+    RowEnd,
+    TableHome,
+    TableEnd,
+    PageUp,
+    PageDown,
+}
+
+fn consume_result_table_nav_key(ui: &egui::Ui) -> Option<(ResultNavKey, bool)> {
+    ui.input_mut(|i| {
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Home) || i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Home) {
+            return Some((ResultNavKey::TableHome, true));
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::Home) || i.consume_key(Modifiers::CTRL, Key::Home) {
+            return Some((ResultNavKey::TableHome, false));
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::End) || i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::End) {
+            return Some((ResultNavKey::TableEnd, true));
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::End) || i.consume_key(Modifiers::CTRL, Key::End) {
+            return Some((ResultNavKey::TableEnd, false));
+        }
+        if i.consume_key(Modifiers::SHIFT, Key::ArrowUp) {
+            return Some((ResultNavKey::Up, true));
+        }
+        if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+            return Some((ResultNavKey::Up, false));
+        }
+        if i.consume_key(Modifiers::SHIFT, Key::ArrowDown) {
+            return Some((ResultNavKey::Down, true));
+        }
+        if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+            return Some((ResultNavKey::Down, false));
+        }
+        if i.consume_key(Modifiers::SHIFT, Key::ArrowLeft) {
+            return Some((ResultNavKey::Left, true));
+        }
+        if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+            return Some((ResultNavKey::Left, false));
+        }
+        if i.consume_key(Modifiers::SHIFT, Key::ArrowRight) {
+            return Some((ResultNavKey::Right, true));
+        }
+        if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
+            return Some((ResultNavKey::Right, false));
+        }
+        if i.consume_key(Modifiers::SHIFT, Key::Home) {
+            return Some((ResultNavKey::RowHome, true));
+        }
+        if i.consume_key(Modifiers::NONE, Key::Home) {
+            return Some((ResultNavKey::RowHome, false));
+        }
+        if i.consume_key(Modifiers::SHIFT, Key::End) {
+            return Some((ResultNavKey::RowEnd, true));
+        }
+        if i.consume_key(Modifiers::NONE, Key::End) {
+            return Some((ResultNavKey::RowEnd, false));
+        }
+        if i.consume_key(Modifiers::SHIFT, Key::PageUp) {
+            return Some((ResultNavKey::PageUp, true));
+        }
+        if i.consume_key(Modifiers::NONE, Key::PageUp) {
+            return Some((ResultNavKey::PageUp, false));
+        }
+        if i.consume_key(Modifiers::SHIFT, Key::PageDown) {
+            return Some((ResultNavKey::PageDown, true));
+        }
+        if i.consume_key(Modifiers::NONE, Key::PageDown) {
+            return Some((ResultNavKey::PageDown, false));
+        }
+        None
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_result_table_keyboard_nav(
+    ui: &mut egui::Ui,
+    rs_id: &SheetId,
+    active_tab_idx: usize,
+    visible_rows: &ResultVisibleRows,
+    num_cols: usize,
+    table_origin: Pos2,
+    row_h: f32,
+    row_stride: f32,
+    viewport_body_h: f32,
+    col_x_offsets: &[f32],
+    col_widths: &[f32],
+    state: &mut ResultsViewEguiState,
+) {
+    if num_cols == 0 || visible_rows.is_empty() {
+        return;
+    }
+    let Some((nav_key, extend)) = consume_result_table_nav_key(ui) else {
+        return;
+    };
+    let Some((first_vis, first_raw)) = visible_rows.first_data_row() else {
+        return;
+    };
+    let Some((last_vis, last_raw)) = visible_rows.last_data_row() else {
+        return;
+    };
+    let max_col = num_cols - 1;
+
+    let current = state.selected_cell.as_ref().filter(|(sid, t, _, _)| sid == rs_id && *t == active_tab_idx).map(|(_, _, r, c)| (*r, *c));
+    let (new_vis, new_raw, new_col) = if let Some((cur_raw, cur_col_raw)) = current {
+        let cur_col = cur_col_raw.min(max_col);
+        let (cur_vis, cur_valid_raw) = visible_rows
+            .visible_index_of_raw(cur_raw)
+            .and_then(|v| visible_rows.get(v).filter(|vr| !vr.is_section).map(|vr| (v, vr.raw_row)))
+            .or_else(|| visible_rows.nearest_data_row_for_raw(cur_raw))
+            .unwrap_or((first_vis, first_raw));
+        let page_step = ((viewport_body_h / row_stride).floor() as usize).max(1);
+        match nav_key {
+            ResultNavKey::Up => {
+                let (v, r) = visible_rows.prev_data_row(cur_vis).unwrap_or((cur_vis, cur_valid_raw));
+                (v, r, cur_col)
+            }
+            ResultNavKey::Down => {
+                let (v, r) = visible_rows.next_data_row(cur_vis).unwrap_or((cur_vis, cur_valid_raw));
+                (v, r, cur_col)
+            }
+            ResultNavKey::Left => (cur_vis, cur_valid_raw, cur_col.saturating_sub(1)),
+            ResultNavKey::Right => (cur_vis, cur_valid_raw, (cur_col + 1).min(max_col)),
+            ResultNavKey::RowHome => (cur_vis, cur_valid_raw, 0),
+            ResultNavKey::RowEnd => (cur_vis, cur_valid_raw, max_col),
+            ResultNavKey::TableHome => (first_vis, first_raw, 0),
+            ResultNavKey::TableEnd => (last_vis, last_raw, max_col),
+            ResultNavKey::PageUp => {
+                let target_vis = cur_vis.saturating_sub(page_step);
+                let (v, r) = visible_rows.nearest_data_row_from_vis(target_vis, false).unwrap_or((first_vis, first_raw));
+                (v, r, cur_col)
+            }
+            ResultNavKey::PageDown => {
+                let target_vis = cur_vis.saturating_add(page_step).min(visible_rows.len().saturating_sub(1));
+                let (v, r) = visible_rows.nearest_data_row_from_vis(target_vis, true).unwrap_or((last_vis, last_raw));
+                (v, r, cur_col)
+            }
+        }
+    } else {
+        match nav_key {
+            ResultNavKey::RowEnd | ResultNavKey::TableEnd => (last_vis, last_raw, max_col),
+            _ => (first_vis, first_raw, 0),
+        }
+    };
+
+    if extend {
+        if state.selection_anchor.as_ref().is_none_or(|(sid, t, _, _)| sid != rs_id || *t != active_tab_idx) {
+            let fallback_anchor = current.map_or((new_raw, new_col), |(r, c)| (r, c.min(max_col)));
+            state.selection_anchor = Some((rs_id.clone(), active_tab_idx, fallback_anchor.0, fallback_anchor.1));
+        }
+    } else {
+        state.selection_anchor = Some((rs_id.clone(), active_tab_idx, new_raw, new_col));
+    }
+    state.selected_cell = Some((rs_id.clone(), active_tab_idx, new_raw, new_col));
+    state.hovered_row = Some(new_raw);
+    state.selection_sync_needed = true;
+
+    if let (Some(&col_x), Some(&col_w)) = (col_x_offsets.get(new_col), col_widths.get(new_col)) {
+        #[allow(clippy::cast_precision_loss)]
+        let cell_y = table_origin.y + row_stride + (new_vis as f32) * row_stride;
+        let target_rect = Rect::from_min_size(pos2(table_origin.x + col_x, cell_y), vec2(col_w, row_h));
+        ui.scroll_to_rect(target_rect, None);
+    }
+    ui.ctx().request_repaint();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3559,6 +3968,7 @@ fn render_result_tab_table(
     let vis_x_max = viewport.max.x.max(0.0);
     let col_start = col_x_offsets[1..=num_cols].partition_point(|&right| right <= vis_x_min);
     let col_end = col_x_offsets[..num_cols].partition_point(|&left| left < vis_x_max).min(num_cols).max(col_start);
+    let viewport_screen_rect = Rect::from_min_size(table_origin + viewport.min.to_vec2(), viewport.size());
     let layout = ResultTableLayout {
         col_start,
         col_end,
@@ -3567,88 +3977,65 @@ fn render_result_tab_table(
         col_x_offsets: &col_x_offsets,
         row_h,
         total_w,
-        visible_clip: ui.clip_rect().intersect(meta.viewport_rect),
+        visible_clip: ui.clip_rect().intersect(meta.viewport_rect).intersect(viewport_screen_rect),
         pane_focused,
         high_contrast,
     };
 
-    let hdr_find_hl = state.active_find_matches.as_ref().filter(|h| h.tab_idx == active_tab_idx);
-    render_result_table_header(ui, tab, tokens, layout, hdr_find_hl);
+    let visible_rows = ResultVisibleRows::build(&rs.id, tab, &state.collapsed_sections);
+    if ctx.enabled && pane_focused && state.context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
+        let viewport_body_h = (viewport.height() - row_stride).max(row_stride);
+        handle_result_table_keyboard_nav(
+            ui,
+            &rs.id,
+            active_tab_idx,
+            &visible_rows,
+            num_cols,
+            table_origin,
+            row_h,
+            row_stride,
+            viewport_body_h,
+            &col_x_offsets,
+            &col_widths,
+            state,
+        );
+    }
 
-    let is_section_at = |r_idx: usize| -> bool {
-        let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
-        !row_lbl.is_empty() && tab.rows[r_idx].iter().all(|c| matches!(c, ResultCell::Empty))
-    };
+    let hdr_find_hl = state.active_find_matches.as_ref().filter(|h| h.tab_idx == active_tab_idx);
+    render_result_table_header(ui, tab, tokens, ctx.enabled, layout, hdr_find_hl, meta);
 
     let body_top = (viewport.min.y - row_stride).max(0.0);
     let body_bot = (viewport.max.y - row_stride).max(0.0);
-    if state.collapsed_sections.is_empty() {
-        let total_rows = tab.rows.len();
-        let start_r = ((body_top / row_stride).floor().max(0.0) as usize).saturating_sub(1).min(total_rows);
-        let end_r = (((body_bot / row_stride).ceil().max(0.0) as usize) + 1).min(total_rows).max(start_r);
-        if start_r > 0 {
-            let spacer_h = ((start_r as f32) * row_stride - spacing_y).max(0.0);
-            ui.allocate_space(vec2(layout.total_w, spacer_h));
-        }
-        for r_idx in start_r..end_r {
-            let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
+    let total_vis = visible_rows.len();
+    let start_d = ((body_top / row_stride).floor().max(0.0) as usize).saturating_sub(1).min(total_vis);
+    let end_d = (((body_bot / row_stride).ceil().max(0.0) as usize) + 1).min(total_vis).max(start_d);
+    if start_d > 0 {
+        #[allow(clippy::cast_precision_loss)]
+        let spacer_h = ((start_d as f32) * row_stride - spacing_y).max(0.0);
+        ui.allocate_space(vec2(layout.total_w, spacer_h));
+    }
+    for (offset, vr) in visible_rows.rows()[start_d..end_d].iter().enumerate() {
+        let vis_row_idx = start_d + offset;
+        let r_idx = vr.raw_row;
+        let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
+        if vr.is_section {
+            let _ = render_result_section_row(ui, ctx, vis_row_idx, r_idx, row_lbl, state, layout, meta);
+        } else {
             let row = &tab.rows[r_idx];
-            if is_section_at(r_idx) {
-                let _ = render_result_section_row(ui, ctx, r_idx, row_lbl, state, layout, meta);
-            } else {
-                render_result_data_row(
-                    ui,
-                    ctx,
-                    ResultDataRowInput { active_tab_idx, r_idx, row_lbl, row, is_survival_summary, ptr, layout },
-                    state,
-                    meta,
-                );
-            }
+            render_result_data_row(
+                ui,
+                ctx,
+                ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, is_survival_summary, ptr, layout },
+                state,
+                meta,
+            );
         }
-        let tail = total_rows.saturating_sub(end_r);
-        if tail > 0 {
-            let spacer_h = ((tail as f32) * row_stride - spacing_y).max(0.0);
-            ui.allocate_space(vec2(layout.total_w, spacer_h));
-        }
-    } else {
-        let mut visible_rows: Vec<(usize, bool)> = Vec::with_capacity(tab.rows.len());
-        let mut current_section: Option<String> = None;
-        for r_idx in 0..tab.rows.len() {
-            if is_section_at(r_idx) {
-                let sec_key = format!("{}:{}:{r_idx}", rs.id.as_str(), tab.id);
-                current_section = Some(sec_key);
-                visible_rows.push((r_idx, true));
-            } else if !current_section.as_ref().is_some_and(|sec_key| state.collapsed_sections.contains(sec_key)) {
-                visible_rows.push((r_idx, false));
-            }
-        }
-        let total_vis = visible_rows.len();
-        let start_d = ((body_top / row_stride).floor().max(0.0) as usize).saturating_sub(1).min(total_vis);
-        let end_d = (((body_bot / row_stride).ceil().max(0.0) as usize) + 1).min(total_vis).max(start_d);
-        if start_d > 0 {
-            let spacer_h = ((start_d as f32) * row_stride - spacing_y).max(0.0);
-            ui.allocate_space(vec2(layout.total_w, spacer_h));
-        }
-        for &(r_idx, is_sec) in &visible_rows[start_d..end_d] {
-            let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
-            if is_sec {
-                let _ = render_result_section_row(ui, ctx, r_idx, row_lbl, state, layout, meta);
-            } else {
-                let row = &tab.rows[r_idx];
-                render_result_data_row(
-                    ui,
-                    ctx,
-                    ResultDataRowInput { active_tab_idx, r_idx, row_lbl, row, is_survival_summary, ptr, layout },
-                    state,
-                    meta,
-                );
-            }
-        }
-        let tail = total_vis.saturating_sub(end_d);
-        if tail > 0 {
-            let spacer_h = ((tail as f32) * row_stride - spacing_y).max(0.0);
-            ui.allocate_space(vec2(layout.total_w, spacer_h));
-        }
+    }
+    let tail = total_vis.saturating_sub(end_d);
+    if tail > 0 {
+        #[allow(clippy::cast_precision_loss)]
+        let spacer_h = ((tail as f32) * row_stride - spacing_y).max(0.0);
+        ui.allocate_space(vec2(layout.total_w, spacer_h));
     }
 
     if ptr_released || !ptr_down {

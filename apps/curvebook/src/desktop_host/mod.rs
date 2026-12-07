@@ -14,7 +14,8 @@ use std::time::Instant;
 use curvebook_doc::{SheetId, SheetSection};
 use curvebook_engine::{CommandOutcome, Session};
 use curvebook_format::{
-    CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend, JournalRecoveryWarning, RecoveryReport, is_unpacked_project_dir,
+    CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend, JournalRecoveryWarning, RecoveryReport, find_concurrent_document_leases,
+    is_unpacked_project_dir, scan_recovery_root,
 };
 use curvebook_ui_egui::control_io::host_routing::{
     HostPrefFingerprint, capture_pref_fingerprint, is_read_only_control_method, resolve_renderable_sheet_id,
@@ -62,13 +63,14 @@ use file_ops::{
     open_import_mode_prompt_if_needed, resolve_native_export_sheet_id_with_hint, session_from_loaded_project, write_staged_export_batch_with_hook,
 };
 use recovery::{
-    BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, abort_journal_lease_best_effort, maybe_renew_journal_lease_periodically,
-    paths_contain_equivalent, paths_equal, recovery_owner_for_window, renew_journal_lease_on_command, session_has_document,
-    validate_path_with_policy,
+    BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, abort_journal_lease_best_effort, format_concurrent_open_notice,
+    is_recovery_lease_contention_message, maybe_renew_journal_lease_periodically, paths_contain_equivalent, paths_equal, recovery_owner_for_window,
+    renew_journal_lease_on_command, session_has_document, sync_journal_document_path, validate_path_with_policy,
 };
 pub use recovery::{
-    allocate_fresh_isolated_journal_dir, claim_isolated_journal_dir, current_epoch_ms, default_recovery_ttl_ms, dir_has_active_lease,
-    dir_has_unrecovered_crash, find_stale_recovery_dirs, open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session,
+    CONCURRENT_OPEN_NOTICE_PREFIX, allocate_fresh_isolated_journal_dir, claim_isolated_journal_dir, current_epoch_ms, default_recovery_ttl_ms,
+    dir_has_active_lease, dir_has_unrecovered_crash, find_stale_recovery_dirs, open_dir_with_policy_safe_recovery,
+    open_fresh_journal_for_seeded_session,
 };
 use routing::open_desktop_dialog;
 pub use routing::{DesktopCommandRoute, DesktopDialogOpener, match_routed_desktop_shortcut, resolve_desktop_command_route};
@@ -712,6 +714,8 @@ pub struct DesktopWindowSession {
     recovery_journal: Option<CrashRecoveryJournal<BoxedJournalBackend>>,
     recovered_from_crash: bool,
     recovery_warnings: Vec<JournalRecoveryWarning>,
+    concurrent_open_notice: Option<String>,
+    concurrent_open_remediation: Option<String>,
     hovered_files: Vec<PathBuf>,
     last_frame: Option<DesktopFrameOutput>,
     /// Export All Data Tables batch waiting for the user to decide what to do about files that
@@ -811,6 +815,26 @@ impl DesktopWindowSession {
         &self.recovery_warnings
     }
 
+    /// Concurrent-instance notice shown when this window opened a project already open in another
+    /// active CurveBook instance (`R30.7`), if any.
+    #[must_use]
+    pub fn concurrent_open_notice(&self) -> Option<&str> {
+        self.concurrent_open_notice.as_deref()
+    }
+
+    /// Actionable remediation paired with [`Self::concurrent_open_notice`], if any (`R30.7`).
+    #[must_use]
+    pub fn concurrent_open_remediation(&self) -> Option<&str> {
+        self.concurrent_open_remediation.as_deref()
+    }
+
+    fn sync_journal_document_path(&mut self) {
+        let file_path = self.app.session().file_path().map(Path::to_path_buf);
+        if let Some(journal) = &mut self.recovery_journal {
+            sync_journal_document_path(journal, file_path.as_deref());
+        }
+    }
+
     /// Paths currently hovering over this window between `FileHovered` and `FileDropped`/`FileHoverCancelled`.
     #[must_use]
     pub fn hovered_files(&self) -> &[PathBuf] {
@@ -882,12 +906,21 @@ impl DesktopWindowSession {
     /// # Errors
     /// Returns an error if lease renewal, command serialization, execution, or WAL journaling fails.
     pub fn execute_typed_and_journal(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, String> {
+        self.execute_typed_and_journal_engine(cmd).map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn execute_typed_and_journal_engine(
+        &mut self,
+        cmd: curvebook_engine::EngineCommand,
+    ) -> Result<CommandOutcome, curvebook_engine::EngineError> {
         if let Some(journal) = &mut self.recovery_journal {
-            renew_journal_lease_on_command(journal)?;
+            renew_journal_lease_on_command(journal)
+                .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))?;
         }
         let command_id = cmd.command_id();
-        let outcome = self.app.execute_typed_with_journal(self.recovery_journal.as_mut(), cmd).map_err(|err| err.to_string())?;
+        let outcome = self.app.execute_typed_with_journal(self.recovery_journal.as_mut(), cmd)?;
         self.finish_desktop_command_bookkeeping(command_id, outcome)
+            .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))
     }
 
     fn finish_desktop_command_bookkeeping(&mut self, command_id: &str, outcome: CommandOutcome) -> Result<CommandOutcome, String> {
@@ -908,6 +941,7 @@ impl DesktopWindowSession {
                 self.dirty_commands.clear();
             }
         }
+        self.sync_journal_document_path();
         self.app.sync_views();
         Ok(outcome)
     }
@@ -967,10 +1001,12 @@ impl DesktopWindowSession {
     /// # Errors
     /// Returns an error if writing or publishing the snapshot fails before recovery recognizes it.
     pub fn checkpoint_recovery_journal(&mut self) -> Result<(), String> {
+        let file_path = self.app.session().file_path().map(Path::to_path_buf);
         let session = self.app.session();
         if let Some(journal) = &mut self.recovery_journal {
             renew_journal_lease_on_command(journal)?;
             checkpoint_session_into_journal(session, journal, &mut self.recovery_warnings, "checkpoint recovery journal")?;
+            sync_journal_document_path(journal, file_path.as_deref());
         }
         Ok(())
     }
@@ -996,6 +1032,7 @@ impl DesktopWindowSession {
             self.dirty_commands = prev_dirty_commands;
             return Err(err);
         }
+        self.sync_journal_document_path();
         Ok(batch)
     }
 
@@ -1715,6 +1752,15 @@ impl DesktopHostRuntime {
         Value::Object(map)
     }
 
+    /// Save the active window's project to `target_path` with explicit overwrite confirmation
+    /// after the user resolves an external-modification conflict prompt (`R30.1`, `CB-179`).
+    ///
+    /// # Errors
+    /// Returns an error if the window is unknown or saving/checkpointing fails.
+    pub fn dispatch_native_save_overwrite(&mut self, window_id: DesktopWindowId, target_path: PathBuf) -> Result<DesktopEventOutcome, String> {
+        self.execute_native_save_at_path(window_id, "project.save", target_path, true)
+    }
+
     fn execute_native_save_with_adapter(
         &mut self,
         window_id: DesktopWindowId,
@@ -1738,14 +1784,54 @@ impl DesktopHostRuntime {
                 None => return Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
             }
         };
+        self.execute_native_save_at_path(window_id, command_id, target_path, false)
+    }
+
+    fn execute_native_save_at_path(
+        &mut self,
+        window_id: DesktopWindowId,
+        command_id: &str,
+        target_path: PathBuf,
+        allow_overwrite: bool,
+    ) -> Result<DesktopEventOutcome, String> {
         let is_unpacked = is_unpacked_project_dir(&target_path) || has_unpacked_dir_suffix(&target_path);
         let path_str = target_path.to_string_lossy().into_owned();
         let win = self.window_mut(window_id)?;
-        win.execute_typed_and_journal(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
-            path: Some(path_str),
-            return_bytes: None,
-            unpacked: Some(is_unpacked),
-        }))?;
+        let save_res =
+            win.execute_typed_and_journal_engine(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
+                path: Some(path_str.clone()),
+                return_bytes: None,
+                unpacked: Some(is_unpacked),
+                overwrite: if allow_overwrite { Some(true) } else { None },
+            }));
+        if let Err(err) = save_res {
+            if err.code == curvebook_doc::ErrorCode::Conflict {
+                let conflict_kind = err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(Value::as_str);
+                let prompt_kind = match conflict_kind {
+                    Some("external_modification") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ExternalModification),
+                    Some("read_only_target") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ReadOnlyTarget),
+                    _ => None,
+                };
+                if let (Some(kind), Some(kind_slug)) = (prompt_kind, conflict_kind) {
+                    win.app_mut().egui_views.app_modals.open_write_conflict(curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt {
+                        kind,
+                        path: path_str.clone(),
+                        message: err.message().to_owned(),
+                    });
+                    return Ok(DesktopEventOutcome::command(
+                        window_id,
+                        format!("native_file_dialog.write_conflict:{kind_slug}"),
+                        command_id,
+                        Some(json!({
+                            "conflict_kind": kind_slug,
+                            "path": path_str,
+                            "message": err.message(),
+                        })),
+                    ));
+                }
+            }
+            return Err(err.to_string());
+        }
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
         let final_path_str = final_path.to_string_lossy().into_owned();
         win.app_mut().session_mut().set_file_path(Some(final_path), true);
@@ -2179,13 +2265,32 @@ impl DesktopHostRuntime {
         self.clipboard_bundle.as_ref()
     }
 
+    /// Return the ID of an already-open window whose active project path refers to the same file
+    /// as `path`, if any (`R30.1`, `CB-179`).
+    #[must_use]
+    pub fn find_open_window_for_path(&self, path: &Path) -> Option<DesktopWindowId> {
+        self.windows.iter().find_map(|(&id, win)| {
+            win.app().session().file_path().filter(|open_path| curvebook_platform::paths_refer_to_same_file(open_path, path)).map(|_| id)
+        })
+    }
+
     /// Open a new desktop window with an optional initial project/template/CSV file.
+    ///
+    /// If `initial_file` is already open in an existing window, focuses and returns that window
+    /// instead of opening a duplicate editor on the same file (`R30.1`, `CB-179`).
     ///
     /// # Errors
     /// Returns an error if loading `initial_file` or initializing crash recovery fails.
     pub fn open_window(&mut self, initial_file: Option<PathBuf>, viewport: ViewportMetrics) -> Result<DesktopWindowId, String> {
         let files: Vec<PathBuf> = match initial_file {
-            Some(path) => vec![validate_path_with_policy(&self.config.path_policy, &path)?],
+            Some(path) => {
+                let validated = validate_path_with_policy(&self.config.path_policy, &path)?;
+                if let Some(existing_id) = self.find_open_window_for_path(&validated) {
+                    self.focused_window = Some(existing_id);
+                    return Ok(existing_id);
+                }
+                vec![validated]
+            }
             None => Vec::new(),
         };
         let (session, startup_warnings) = open_document_from_files_with_warnings(&files)?;
@@ -2267,27 +2372,34 @@ impl DesktopHostRuntime {
     /// Scan `config.recovery_root` for stale crashed journals (`win-*`, `instance-*`, or an
     /// unopened root) and reopen each one into its own recovered desktop window.
     ///
+    /// Active leases owned by live concurrent instances are never evicted or cross-replayed, and
+    /// stale directories concurrently claimed by another launching instance are skipped cleanly (`R30.7`).
+    ///
     /// # Errors
-    /// Returns an error if recovering any discovered stale journal fails.
+    /// Returns an error if recovering any uncontended stale journal fails.
     pub fn recover_stale_journals(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> Result<Vec<DesktopWindowId>, String> {
         let Some(root) = self.config.recovery_root.clone() else {
             return Ok(Vec::new());
         };
         let mut open_dirs: Vec<PathBuf> = self.windows.values().filter_map(|win| win.recovery_dir.clone()).collect();
-        let mut candidates = Vec::new();
-        if dir_has_unrecovered_crash(&root, now_epoch_ms) {
-            candidates.push(root.clone());
-        }
-        candidates.extend(find_stale_recovery_dirs(&root, now_epoch_ms));
+        let candidates = scan_recovery_root(&root, now_epoch_ms).stale_crash_dirs;
 
         let mut recovered_ids = Vec::new();
         for dir in candidates {
             if paths_contain_equivalent(&open_dirs, &dir) {
                 continue;
             }
-            let win_id = self.recover_window_from_dir(dir.clone(), viewport, now_epoch_ms)?;
-            open_dirs.push(dir);
-            recovered_ids.push(win_id);
+            match self.recover_window_from_dir(dir.clone(), viewport, now_epoch_ms) {
+                Ok(win_id) => {
+                    open_dirs.push(dir);
+                    recovered_ids.push(win_id);
+                }
+                Err(err) if is_recovery_lease_contention_message(&err) => {
+                    // Another concurrent instance claimed this stale journal between scan and open.
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
         }
         Ok(recovered_ids)
     }
@@ -2307,14 +2419,28 @@ impl DesktopHostRuntime {
                 let journal_dir = self.choose_window_journal_dir(&dir, id, has_doc, now_epoch_ms)?;
                 let owner_id = recovery_owner_for_window(id);
                 if !has_doc {
-                    let (recovered_session, journal, report) = open_dir_with_policy_safe_recovery(
+                    let (final_dir, recovered_session, journal, report) = match open_dir_with_policy_safe_recovery(
                         &journal_dir,
                         &owner_id,
                         DEFAULT_RECOVERY_LOCK_TTL_MS,
                         now_epoch_ms,
                         &self.config.path_policy,
-                    )?;
-                    return self.install_window_session(id, recovered_session, viewport, Some((journal_dir, journal, Some(report))));
+                    ) {
+                        Ok((recovered_session, journal, report)) => (journal_dir, recovered_session, journal, report),
+                        Err(err) if is_recovery_lease_contention_message(&err) => {
+                            let fallback_dir = allocate_fresh_isolated_journal_dir(&dir, id, now_epoch_ms)?;
+                            let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
+                                &fallback_dir,
+                                &owner_id,
+                                DEFAULT_RECOVERY_LOCK_TTL_MS,
+                                now_epoch_ms,
+                                &self.config.path_policy,
+                            )?;
+                            (fallback_dir, fresh_session, fresh_journal, fresh_report)
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    return self.install_window_session(id, recovered_session, viewport, Some((final_dir, journal, Some(report))));
                 }
                 let (final_dir, final_journal) =
                     open_fresh_journal_for_seeded_session(&dir, &journal_dir, id, &owner_id, DEFAULT_RECOVERY_LOCK_TTL_MS, now_epoch_ms, &session)?;
@@ -2331,11 +2457,44 @@ impl DesktopHostRuntime {
         let candidate = claim_isolated_journal_dir(root, self.config.new_instance, id, now_epoch_ms)?;
         let already_open = self.windows.values().any(|win| win.recovery_dir.as_deref().is_some_and(|p| paths_equal(p, &candidate)));
         let preserve_existing_crash = has_doc && dir_has_unrecovered_crash(&candidate, now_epoch_ms);
-        let non_primary_active = (self.config.new_instance || id.0 > 1) && dir_has_active_lease(&candidate, now_epoch_ms);
-        if already_open || preserve_existing_crash || non_primary_active {
+        let active_lease = dir_has_active_lease(&candidate, now_epoch_ms);
+        if already_open || preserve_existing_crash || active_lease {
             return allocate_fresh_isolated_journal_dir(root, id, now_epoch_ms);
         }
         Ok(candidate)
+    }
+
+    fn refresh_concurrent_open_notice(&mut self, window_id: DesktopWindowId) {
+        let Some(root) = self.config.recovery_root.clone() else {
+            if let Some(win) = self.windows.get_mut(&window_id) {
+                win.concurrent_open_notice = None;
+                win.concurrent_open_remediation = None;
+            }
+            return;
+        };
+        let (doc_path, exclude_dir) = match self.windows.get(&window_id) {
+            Some(win) => (win.app.session().file_path().map(Path::to_path_buf), win.recovery_dir.clone()),
+            None => return,
+        };
+        let Some(doc_path) = doc_path else {
+            if let Some(win) = self.windows.get_mut(&window_id) {
+                win.concurrent_open_notice = None;
+                win.concurrent_open_remediation = None;
+            }
+            return;
+        };
+        let active_others = find_concurrent_document_leases(&root, &doc_path, exclude_dir.as_deref(), current_epoch_ms());
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            if active_others.is_empty() {
+                win.concurrent_open_notice = None;
+                win.concurrent_open_remediation = None;
+            } else {
+                let (message, remediation) = format_concurrent_open_notice(&doc_path, &active_others);
+                win.concurrent_open_notice = Some(message.clone());
+                win.concurrent_open_remediation = Some(remediation.clone());
+                win.app.canvas_dialogs.publish_notice(curvebook_ui_egui::NoticeSeverity::Warning, message, Some(remediation), None);
+            }
+        }
     }
 
     fn install_window_session(
@@ -2399,7 +2558,7 @@ impl DesktopHostRuntime {
         }
         self.focused_window = Some(id);
 
-        let win = DesktopWindowSession {
+        let mut win = DesktopWindowSession {
             id,
             app,
             viewport: effective_viewport,
@@ -2412,11 +2571,15 @@ impl DesktopHostRuntime {
             recovery_journal,
             recovered_from_crash,
             recovery_warnings,
+            concurrent_open_notice: None,
+            concurrent_open_remediation: None,
             hovered_files: Vec::new(),
             last_frame: None,
             pending_all_tables_export: None,
         };
+        win.sync_journal_document_path();
         self.windows.insert(id, win);
+        self.refresh_concurrent_open_notice(id);
         Ok(id)
     }
 
@@ -2728,11 +2891,81 @@ impl DesktopHostRuntime {
     /// table, and projects, templates, and interchange files load in place (or in a new window when
     /// the target has unsaved changes or `new_instance` is set). Used by File › Open (for non-interchange
     /// files or empty windows) and by drops that need no prompt.
+    fn find_window_by_file_path(&self, target: &Path) -> Option<DesktopWindowId> {
+        let canon_target = std::fs::canonicalize(target).ok();
+        self.windows.iter().find_map(|(&id, win)| {
+            let open_path = win.app().session().file_path()?;
+            if open_path == target || (canon_target.is_some() && std::fs::canonicalize(open_path).ok() == canon_target) { Some(id) } else { None }
+        })
+    }
+
+    /// Route an OS open-file request (macOS Finder double-click / Open With / Dock drop) for
+    /// `path` against `window_id` (`R30.4` / `CB-183`).
+    ///
+    /// - If another open window already has `path` open, focuses that window without duplicating it.
+    /// - If `window_id` is clean and has no blocking modal (and `!force_new_window`), routes through
+    ///   the canonical drop/open pipeline (loading `.curvebook`/`.cbtemplate` in place, or prompting
+    ///   on `.pzfx`/`.prism`/`.xlsx`/`.csv`/`.tsv` when sheets already exist).
+    /// - If `window_id` has unsaved changes, an open blocking modal, or `force_new_window` is set,
+    ///   opens project/interchange files in a new window without discarding dirty edits or
+    ///   disturbing the open modal, and prompts (`CB-018`) for tabular imports when applicable.
+    ///
+    /// # Errors
+    /// Returns an error if `path` fails policy validation, cannot be loaded, or is a tabular file
+    /// opened while a modal dialog is blocking `window_id`.
+    pub fn handle_os_open_file(&mut self, window_id: DesktopWindowId, path: PathBuf, force_new_window: bool) -> Result<DesktopEventOutcome, String> {
+        let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
+        if let Some(existing_id) = self.find_window_by_file_path(&resolved_path) {
+            let _ = self.focus_window(existing_id)?;
+            return Ok(DesktopEventOutcome::window_action(true, existing_id, "os_open_file.focused_existing"));
+        }
+        let is_native_project_or_template = is_unpacked_project_target(&resolved_path)
+            || resolved_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("curvebook") || ext.eq_ignore_ascii_case("cbtemplate"));
+        if is_native_project_or_template {
+            return self.open_path_in_window_with_policy(window_id, resolved_path, force_new_window);
+        }
+        let modal_open = self.window(window_id)?.app().has_open_modal();
+        if force_new_window || modal_open {
+            let is_delimited = matches!(
+                curvebook_ui_egui::SpreadsheetFileKind::from_path(&resolved_path),
+                Some(curvebook_ui_egui::SpreadsheetFileKind::Csv | curvebook_ui_egui::SpreadsheetFileKind::Tsv)
+            );
+            if is_delimited && modal_open {
+                return Err(String::from("cannot open tabular file while a dialog is open; close or finish the current dialog first"));
+            }
+            if !is_delimited {
+                return self.open_path_in_window_with_policy(window_id, resolved_path, true);
+            }
+        }
+        self.handle_file_dropped(window_id, resolved_path)
+    }
+
     fn open_path_in_window(&mut self, window_id: DesktopWindowId, path: PathBuf) -> Result<DesktopEventOutcome, String> {
+        self.open_path_in_window_with_policy(window_id, path, false)
+    }
+
+    fn open_path_in_window_with_policy(
+        &mut self,
+        window_id: DesktopWindowId,
+        path: PathBuf,
+        force_new_window: bool,
+    ) -> Result<DesktopEventOutcome, String> {
         let path = self.validate_host_path_for_window(Some(window_id), &path)?;
         {
             let win = self.window_mut(window_id)?;
             win.hovered_files.clear();
+        }
+        if let Some(existing_id) = self.find_open_window_for_path(&path)
+            && existing_id != window_id
+        {
+            self.focused_window = Some(existing_id);
+            return Ok(DesktopEventOutcome {
+                opened_window_id: Some(existing_id),
+                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
+            });
         }
         match classify_and_load_path(&path)? {
             LoadedPathPayload::DelimitedTable { title, is_tsv, .. } => {
@@ -2755,7 +2988,7 @@ impl DesktopHostRuntime {
             LoadedPathPayload::Project { doc, archive_path, clean_archive, import_warnings, import_command_id } => {
                 let (open_new, viewport) = {
                     let win = self.window(window_id)?;
-                    (self.config.new_instance || win.has_unsaved_changes(), win.viewport)
+                    (force_new_window || self.config.new_instance || win.has_unsaved_changes() || win.app().has_open_modal(), win.viewport)
                 };
                 let session = session_from_loaded_project(*doc, archive_path, clean_archive);
                 if open_new {
@@ -2797,6 +3030,8 @@ impl DesktopHostRuntime {
                 win.app_mut().record_recent_file(&path.to_string_lossy());
                 win.dirty_commands.clear();
                 win.checkpoint_recovery_journal()?;
+                win.sync_journal_document_path();
+                self.refresh_concurrent_open_notice(window_id);
                 self.notify_preferences_changed(window_id);
                 Ok(DesktopEventOutcome::window_action(true, window_id, "file.dropped_loaded_in_window"))
             }

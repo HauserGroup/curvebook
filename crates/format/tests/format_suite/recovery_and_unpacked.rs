@@ -863,3 +863,74 @@ fn r2_s06_07_journal_lock_waits_for_fresh_empty_in_flight_lockfile() -> TestResu
     assert_eq!(backend_b.read_lease()?.map(|l| l.owner_id), Some(String::from("owner-a")));
     Ok(())
 }
+
+#[test]
+fn isolated_fallback_multi_journal_scan_and_concurrent_document_leases() -> TestResult {
+    use curvebook_format::{canonicalize_document_path_string, find_concurrent_document_leases, open_or_fallback_isolated_dir, scan_recovery_root};
+
+    let dir = TempDirGuard::new("r30-7-multi-journal")?;
+    let root = dir.child("recovery-root");
+    let shared_project = dir.child("shared.curvebook");
+    let other_project = dir.child("other.curvebook");
+    fs::write(&shared_project, b"placeholder-shared")?;
+    fs::write(&other_project, b"placeholder-other")?;
+
+    // 1. Primary instance acquires root lease and records commands + open document path.
+    let mut primary = open_or_fallback_isolated_dir(&root, &root, "primary", "owner-primary", 60_000, 10_000)?;
+    assert!(!primary.fell_back_to_isolated);
+    assert_eq!(primary.dir, root);
+    let _ = primary.journal.record_command(json!({ "command_id": "sheet.createData", "params": { "sheet_id": "primary-only" } }))?;
+    primary.journal.set_document_path(Some(canonicalize_document_path_string(&shared_project)), 10_050)?;
+
+    // 2. Second launch targeting the same primary root falls back to an isolated `instance-*` dir
+    //    without evicting or replaying primary commands.
+    let mut second = open_or_fallback_isolated_dir(&root, &root, "second", "owner-second", 60_000, 10_100)?;
+    assert!(second.fell_back_to_isolated);
+    assert_ne!(second.dir, root);
+    assert!(second.report.recovered_commands.is_empty(), "isolated fallback must never cross-replay primary WAL");
+    let _ = second.journal.record_command(json!({ "command_id": "sheet.createData", "params": { "sheet_id": "second-only" } }))?;
+    second.journal.set_document_path(Some(canonicalize_document_path_string(&shared_project)), 10_150)?;
+
+    // 3. Concurrent-document discovery finds the other active lease for `shared.curvebook`,
+    //    excludes the caller's own dir, and returns empty for unrelated files.
+    let seen_by_second = find_concurrent_document_leases(&root, &shared_project, Some(&second.dir), 10_200);
+    assert_eq!(seen_by_second.len(), 1);
+    assert_eq!(seen_by_second[0].lease.owner_id, "owner-primary");
+    assert!(find_concurrent_document_leases(&root, &other_project, Some(&second.dir), 10_200).is_empty());
+
+    // 4. Third isolated launch closes cleanly and must NOT appear as a stale crash dir.
+    let third = open_or_fallback_isolated_dir(&root, &root, "third", "owner-third", 60_000, 10_250)?;
+    assert!(third.fell_back_to_isolated && third.dir != second.dir);
+    let _ = third.journal.close_cleanly(b"clean-snapshot")?;
+
+    // 5. While primary is still alive (now = 10_300), scan reports both primary & second as active
+    //    and zero stale crash dirs.
+    let live_scan = scan_recovery_root(&root, 10_300);
+    assert_eq!(live_scan.active_leases.len(), 2);
+    assert!(live_scan.stale_crash_dirs.is_empty());
+
+    // 6. Simulate crash of BOTH primary and second (abandon without clean close), then advance
+    //    past TTL: scan finds BOTH crashed dirs (excluding the cleanly closed third dir), and
+    //    reopening each replays ONLY its own commands with zero cross-replay.
+    let second_dir = second.dir.clone();
+    drop(primary.journal.abandon());
+    drop(second.journal.abandon());
+
+    let crash_scan = scan_recovery_root(&root, 100_000);
+    assert!(crash_scan.active_leases.is_empty());
+    assert_eq!(crash_scan.stale_crash_dirs, vec![root.clone(), second_dir.clone()]);
+    assert!(find_concurrent_document_leases(&root, &shared_project, None, 100_000).is_empty(), "stale leases must not trigger concurrent notice");
+
+    let (rec_primary, rep_primary) =
+        CrashRecoveryJournal::open_or_recover(DirectoryJournalBackend::open_dir(&root)?, "recover-primary", 60_000, 100_000)?;
+    let (rec_second, rep_second) =
+        CrashRecoveryJournal::open_or_recover(DirectoryJournalBackend::open_dir(&second_dir)?, "recover-second", 60_000, 100_000)?;
+    assert_eq!(rep_primary.recovered_commands.len(), 1);
+    assert_eq!(rep_primary.recovered_commands[0]["params"]["sheet_id"], json!("primary-only"));
+    assert_eq!(rep_second.recovered_commands.len(), 1);
+    assert_eq!(rep_second.recovered_commands[0]["params"]["sheet_id"], json!("second-only"));
+
+    let _ = rec_primary.close_cleanly(b"done-primary")?;
+    let _ = rec_second.close_cleanly(b"done-second")?;
+    Ok(())
+}

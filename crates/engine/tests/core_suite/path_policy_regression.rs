@@ -652,6 +652,119 @@ mod output_file_atomic_policy {
         assert!(!dir.child("g1.svg").exists());
         Ok(())
     }
+
+    #[test]
+    fn write_guard_refuses_external_modification_cross_format_overwrite_and_readonly() -> TestResult {
+        let dir = TempDir::try_new("write-guard-engine")?;
+        let project_path = dir.child("shared.curvebook");
+        let unpacked_path = dir.child("shared.curvebook.d");
+
+        // 1. Seed a saved project with data + graph.
+        let mut seed = Session::new();
+        ok_cmd(&mut seed, "sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "rows": 2, "cols": 2, "graph_sheet_id": "g1" }))?;
+        ok_cmd(
+            &mut seed,
+            "table.setCells",
+            json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 2.0 }] }),
+        )?;
+        ok_cmd(&mut seed, "project.save", json!({ "path": project_path.to_string_lossy() }))?;
+        assert!(!seed.is_dirty());
+        assert!(seed.file_fingerprint().is_some());
+
+        // 2. Two sessions open the same project; B edits and saves, then A edits and saves -> Conflict.
+        let mut sess_a = Session::new();
+        let mut sess_b = Session::new();
+        ok_cmd(&mut sess_a, "project.open", json!({ "path": project_path.to_string_lossy() }))?;
+        ok_cmd(&mut sess_b, "project.open", json!({ "path": project_path.to_string_lossy() }))?;
+
+        ok_cmd(&mut sess_b, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 1, "col": 1, "value": 222.0 }] }))?;
+        ok_cmd(&mut sess_b, "project.save", json!({ "path": project_path.to_string_lossy() }))?;
+        let bytes_from_b = fs::read(&project_path)?;
+
+        ok_cmd(&mut sess_a, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 1, "value": 111.0 }] }))?;
+        let conflict = err_cmd(&mut sess_a, "project.save", json!({ "path": project_path.to_string_lossy() }))?;
+        assert_eq!(conflict.code, ErrorCode::Conflict);
+        assert_eq!(conflict.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+        assert!(sess_a.is_dirty(), "conflicted save must keep session dirty");
+        assert_eq!(fs::read(&project_path)?, bytes_from_b, "external bytes from session B must remain untouched");
+
+        // Explicit overwrite confirmation succeeds and clears dirty flag.
+        ok_cmd(&mut sess_a, "project.save", json!({ "path": project_path.to_string_lossy(), "overwrite": true }))?;
+        assert!(!sess_a.is_dirty());
+
+        // 3. Cross-format overwrite refusal (CB-180) and dirty-flag preservation.
+        ok_cmd(&mut sess_a, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 9.0 }] }))?;
+        assert!(sess_a.is_dirty());
+        let saved_bytes = fs::read(&project_path)?;
+
+        for (cmd_id, params) in [
+            ("project.saveTemplate", json!({ "path": project_path.to_string_lossy() })),
+            ("project.exportPzfx", json!({ "path": project_path.to_string_lossy() })),
+            ("project.exportPrism", json!({ "path": project_path.to_string_lossy() })),
+            ("table.exportCsv", json!({ "sheet_id": "d1", "path": project_path.to_string_lossy() })),
+            ("export.svg", json!({ "sheet_id": "g1", "path": project_path.to_string_lossy() })),
+        ] {
+            let err = err_cmd(&mut sess_a, cmd_id, params)?;
+            assert_eq!(err.code, ErrorCode::BadInput, "{cmd_id} must refuse overwriting open project");
+            assert_eq!(
+                err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()),
+                Some("cross_format_overwrite"),
+                "{cmd_id} must report cross_format_overwrite"
+            );
+            assert!(sess_a.is_dirty(), "{cmd_id} refusal must preserve dirty flag");
+        }
+        assert_eq!(fs::read(&project_path)?, saved_bytes, "project bytes must remain intact after refused cross-format writes");
+
+        // Exporting to separate paths succeeds and never clears dirty flag or alters file_path.
+        let tpl_path = dir.child("template.cbtemplate");
+        let pzfx_path = dir.child("export.pzfx");
+        let prism_path = dir.child("export.prism");
+        let csv_path = dir.child("table.csv");
+        ok_cmd(&mut sess_a, "project.saveTemplate", json!({ "path": tpl_path.to_string_lossy() }))?;
+        ok_cmd(&mut sess_a, "project.exportPzfx", json!({ "path": pzfx_path.to_string_lossy() }))?;
+        ok_cmd(&mut sess_a, "project.exportPrism", json!({ "path": prism_path.to_string_lossy() }))?;
+        ok_cmd(&mut sess_a, "table.exportCsv", json!({ "sheet_id": "d1", "path": csv_path.to_string_lossy() }))?;
+        assert!(sess_a.is_dirty(), "exports and template saves must never clear open project dirty flag");
+        assert_eq!(sess_a.file_path(), Some(project_path.as_path()));
+
+        // Reopening project_path still works cleanly.
+        let mut verify_reopen = Session::new();
+        ok_cmd(&mut verify_reopen, "project.open", json!({ "path": project_path.to_string_lossy() }))?;
+
+        // 4. Unpacked project directory also detects external modifications.
+        ok_cmd(&mut sess_a, "project.save", json!({ "path": unpacked_path.to_string_lossy(), "unpacked": true }))?;
+        let mut peer_unpacked = Session::new();
+        ok_cmd(&mut peer_unpacked, "project.open", json!({ "path": unpacked_path.to_string_lossy(), "unpacked": true }))?;
+        ok_cmd(&mut peer_unpacked, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 1, "col": 0, "value": 77.0 }] }))?;
+        ok_cmd(&mut peer_unpacked, "project.save", json!({ "path": unpacked_path.to_string_lossy(), "unpacked": true }))?;
+        let unpacked_conflict = err_cmd(&mut sess_a, "project.save", json!({ "path": unpacked_path.to_string_lossy(), "unpacked": true }))?;
+        assert_eq!(unpacked_conflict.code, ErrorCode::Conflict);
+        assert_eq!(unpacked_conflict.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+
+        // 5. Read-only target refusal (CB-181) for both project.save and table.exportCsv.
+        let mut perms = fs::metadata(&project_path)?.permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&project_path, perms)?;
+        let ro_save = err_cmd(&mut verify_reopen, "project.save", json!({ "path": project_path.to_string_lossy() }))?;
+        assert_eq!(ro_save.code, ErrorCode::Conflict);
+        assert_eq!(ro_save.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("read_only_target"));
+        assert_eq!(fs::read(&project_path)?, saved_bytes);
+
+        let mut csv_perms = fs::metadata(&csv_path)?.permissions();
+        csv_perms.set_readonly(true);
+        fs::set_permissions(&csv_path, csv_perms)?;
+        let ro_csv = err_cmd(&mut verify_reopen, "table.exportCsv", json!({ "sheet_id": "d1", "path": csv_path.to_string_lossy() }))?;
+        assert_eq!(ro_csv.code, ErrorCode::Conflict);
+        assert_eq!(ro_csv.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("read_only_target"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = fs::set_permissions(&project_path, fs::Permissions::from_mode(0o644));
+            let _ = fs::set_permissions(&csv_path, fs::Permissions::from_mode(0o644));
+        }
+        Ok(())
+    }
 }
 
 mod arbitrary_dir_path_policy {

@@ -817,3 +817,104 @@ fn save_file_and_export_refuse_extension_mismatch_archive_overwrite_and_newer_fi
     call_ok_json(&mut reopen_state, "open_file", json!({ "path": "study.curvebook" }))?;
     Ok(())
 }
+
+#[test]
+fn save_file_and_export_enforce_fingerprints_readonly_and_dirty_preservation_headless_and_live() -> TestResult {
+    let dir = TempDir::new_canonical("r30-1-mcp-guard")?;
+    let study_path = dir.child("study.curvebook");
+    let mut state = McpServerState::with_workdir(&dir.path).map_err(|e| e.to_string())?;
+    run_command_steps(
+        &mut state,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "c1", "title": "Data", "kind": "Column", "rows": 2, "cols": 2 })),
+            ("table.setCells", json!({ "sheet_id": "c1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }] })),
+        ],
+    )?;
+    call_ok_json(&mut state, "save_file", json!({ "path": "study.curvebook" }))?;
+    assert!(!state.session().is_dirty());
+
+    // External session modifies study.curvebook on disk.
+    let mut external = curvebook_engine::Session::new();
+    external.execute("project.open", json!({ "path": study_path.display().to_string() })).map_err(|e| e.to_string())?;
+    external.execute("table.setCells", json!({ "sheet_id": "c1", "edits": [{ "row": 1, "col": 0, "value": 99.0 }] })).map_err(|e| e.to_string())?;
+    external.execute("project.save", json!({ "path": study_path.display().to_string() })).map_err(|e| e.to_string())?;
+    let external_bytes = fs::read(&study_path).map_err(|e| e.to_string())?;
+
+    // Headless MCP edits and attempts save_file without overwrite -> conflict, external bytes preserved, dirty kept.
+    run_command_steps(&mut state, &[("table.setCells", json!({ "sheet_id": "c1", "edits": [{ "row": 0, "col": 1, "value": 42.0 }] }))])?;
+    assert!(state.session().is_dirty());
+    run_tool_cases(
+        &mut state,
+        &[ToolCallCase {
+            label: "headless_save_external_conflict",
+            tool: "save_file",
+            args: json!({ "path": "study.curvebook" }),
+            expect: ToolExpect::IsErrorCode("conflict"),
+            check: noop_check,
+        }],
+    )?;
+    assert_eq!(fs::read(&study_path).map_err(|e| e.to_string())?, external_bytes);
+    assert!(state.session().is_dirty());
+
+    // Non-project exports / template save never clear dirty state.
+    call_ok_json(&mut state, "save_file", json!({ "path": "tpl.cbtemplate" }))?;
+    call_ok_json(&mut state, "save_file", json!({ "path": "out.pzfx", "format": "pzfx" }))?;
+    call_ok_json(&mut state, "export", json!({ "format": "csv", "sheet_id": "c1", "output_path": "out.csv" }))?;
+    assert!(state.session().is_dirty(), "template/pzfx/csv exports must preserve dirty state");
+
+    // Explicit overwrite succeeds and clears dirty state.
+    call_ok_json(&mut state, "save_file", json!({ "path": "study.curvebook", "overwrite": true }))?;
+    assert!(!state.session().is_dirty());
+
+    // Read-only target refused for save_file and export.
+    let mut perms = fs::metadata(&study_path).map_err(|e| e.to_string())?.permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&study_path, perms).map_err(|e| e.to_string())?;
+    let csv_out = dir.child("out.csv");
+    let mut csv_perms = fs::metadata(&csv_out).map_err(|e| e.to_string())?.permissions();
+    csv_perms.set_readonly(true);
+    fs::set_permissions(&csv_out, csv_perms).map_err(|e| e.to_string())?;
+    run_tool_cases(
+        &mut state,
+        &[
+            ToolCallCase {
+                label: "headless_save_readonly_conflict",
+                tool: "save_file",
+                args: json!({ "path": "study.curvebook", "overwrite": true }),
+                expect: ToolExpect::IsErrorCode("conflict"),
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "headless_export_readonly_conflict",
+                tool: "export",
+                args: json!({ "format": "csv", "sheet_id": "c1", "output_path": "out.csv" }),
+                expect: ToolExpect::IsErrorCode("conflict"),
+                check: noop_check,
+            },
+        ],
+    )?;
+
+    // Live-attach MCP forwards `overwrite: true` to `project.save`.
+    let saw_overwrite = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_overwrite_clone = std::sync::Arc::clone(&saw_overwrite);
+    let live_target = dir.child("live_out.curvebook");
+    let mut live_state = McpServerState::with_control_port(49872)?.with_control_handler(move |method, params| {
+        if method == "engine.execute" && params.get("command_id").and_then(|v| v.as_str()) == Some("project.save") {
+            if params.pointer("/params/overwrite").and_then(|v| v.as_bool()) == Some(true) {
+                saw_overwrite_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            return Ok(json!({ "ok": true, "payload": { "path": live_target.display().to_string() } }));
+        }
+        Ok(json!({ "schema_version": 1, "counts": { "total": 1 } }))
+    });
+    call_ok_json(&mut live_state, "save_file", json!({ "path": dir.child("live_out.curvebook").display().to_string(), "overwrite": true }))?;
+    assert!(saw_overwrite.load(std::sync::atomic::Ordering::SeqCst), "live-attach save_file must forward overwrite: true");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&study_path, fs::Permissions::from_mode(0o644));
+        let _ = fs::set_permissions(&csv_out, fs::Permissions::from_mode(0o644));
+    }
+    Ok(())
+}

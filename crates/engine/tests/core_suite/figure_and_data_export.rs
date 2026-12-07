@@ -658,6 +658,131 @@ mod export_interop_suite {
         verify_tiff_ifd_metadata(&fs::read(&engine_tiff)?, 300, 8)?;
         Ok(())
     }
+
+    #[test]
+    fn cb_188_xy_off_scale_broken_and_log_clipping_across_svg_pdf_emf_png() -> TestResult {
+        let line_color = Rgba8::rgb(200, 30, 30);
+
+        let verify_all_four_backends = |scene: &ChartScene, label: &str| -> Result<(String, RgbaImage), Box<dyn Error>> {
+            // 1. SVG
+            let svg = render_svg(scene, &SvgExportOptions::default())?;
+            validate_svg_structure(&svg)?;
+            assert!(!svg.contains("NaN") && !svg.contains("inf") && !svg.contains("e+"), "{label}: invalid SVG numbers");
+
+            // 2. PDF
+            let pdf = render_pdf(scene, &PdfExportOptions::default())?;
+            assert!(pdf.starts_with(b"%PDF-"), "{label}: invalid PDF header");
+            let pdf_lossy = String::from_utf8_lossy(&pdf);
+            assert!(pdf_lossy.contains("%%EOF"), "{label}: missing PDF EOF");
+            assert!(!pdf_lossy.contains("NaN") && !pdf_lossy.contains("inf"), "{label}: invalid PDF numbers");
+
+            // 3. EMF
+            let emf = encode_emf(scene)?;
+            assert!(emf.len() >= 108, "{label}: EMF too short");
+            assert_eq!(u32::from_le_bytes([emf[0], emf[1], emf[2], emf[3]]), 1, "{label}: EMF header record type");
+            assert_eq!(&emf[40..44], b" EMF", "{label}: EMF signature");
+
+            // 4. PNG
+            let rendered = render_scene(scene, RenderTargetSpec::from_scene_dpi(scene, 150)?)?;
+            let png = encode_png(&rendered)?;
+            let img = image::load_from_memory(&png)?.to_rgba8();
+            assert!(img.width() > 50 && img.height() > 50, "{label}: PNG dimensions");
+            Ok((svg, img))
+        };
+
+        // Scenario A: Manual linear Y=[0, 10] with Y=[1, 15, 5, 8] (plus extreme 1e300 outlier check)
+        let mut xy_lin = XyTable::new(SubcolumnMode::Single, 1, 4)?;
+        for (r, (xv, yv)) in [(1.0, 1.0), (2.0, 15.0), (3.0, 5.0), (4.0, 8.0)].into_iter().enumerate() {
+            xy_lin.x_cells[r][0] = Cell::number(xv);
+            xy_lin.data_sets[0].cells[r][0] = Cell::number(yv);
+        }
+        let ds_lin = DataSheet::new("d-exp-lin", "Manual Range", TableArchetype::Xy(xy_lin))?;
+        let mut gs_lin = GraphSheet::new_uninitialized_for_data("g-exp-lin", &ds_lin)?;
+        gs_lin.spec.x_axis.segments[0].min = Some(0.0);
+        gs_lin.spec.x_axis.segments[0].max = Some(5.0);
+        gs_lin.spec.y_axis.segments[0].min = Some(0.0);
+        gs_lin.spec.y_axis.segments[0].max = Some(10.0);
+        gs_lin.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+            marker: Some(MarkerStyle { fill_color: line_color, stroke_color: line_color, ..MarkerStyle::default() }),
+            line: Some(ConnectingLineStyle {
+                kind: LineConnectionKind::PointToPoint,
+                dash_style: LineDashStyle::Solid,
+                stroke_width_pt: 2.0,
+                color: line_color,
+            }),
+            area_fill: None,
+            replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+        };
+        let mut doc_lin = ProjectDocument::default();
+        doc_lin.add_data_sheet(ds_lin)?;
+        doc_lin.add_graph_sheet(gs_lin.clone())?;
+        let sc_lin = compile_graph(&gs_lin, &doc_lin)?;
+        let (svg_lin, png_lin) = verify_all_four_backends(&sc_lin, "manual-linear")?;
+
+        // Verify the clipped connecting line from (1, 1) -> (1.643, 10) actually renders red ink in the PNG
+        // around midpoint x=1.32, y=5.5 (which was completely blank before CB-188).
+        let scale = (png_lin.width() as f64) / sc_lin.width_pt;
+        let r = sc_lin.plot_rect_pt;
+        let mid_pt_x = r.x + (1.3214 / 5.0) * r.width;
+        let mid_pt_y = r.bottom() - (5.5 / 10.0) * r.height;
+        let px_cx = (mid_pt_x * scale).round() as i32;
+        let px_cy = (mid_pt_y * scale).round() as i32;
+        let mut found_red_ink = false;
+        for dy in -4..=4 {
+            for dx in -4..=4 {
+                let x = (px_cx + dx).max(0).min((png_lin.width() - 1) as i32) as u32;
+                let y = (px_cy + dy).max(0).min((png_lin.height() - 1) as i32) as u32;
+                let p = png_lin.get_pixel(x, y);
+                if p[0] > 160 && p[1] < 90 && p[2] < 90 {
+                    found_red_ink = true;
+                }
+            }
+        }
+        assert!(found_red_ink, "rasterized PNG must contain clipped connecting line ink along 1->2 segment");
+        assert!(svg_lin.to_ascii_lowercase().contains("#c81e1e") || svg_lin.contains("rgb(200,30,30)"), "SVG must contain series stroke color");
+
+        // Verify engine `graph.preflightCheck` reports the hidden off-scale point.
+        let mut session = Session::from_document(doc_lin);
+        let pf = ok_cmd(&mut session, "graph.preflightCheck", json!({ "sheet_id": "g-exp-lin" }));
+        assert!(pf.payload["issue_count"].as_u64().unwrap_or(0) >= 1, "preflight must report hidden point: {}", pf.payload);
+
+        // Scenario B: Broken Y axis [0, 12] + [990, 1110] with Y=500 in gap
+        let mut xy_brk = XyTable::new(SubcolumnMode::Single, 1, 5)?;
+        for (r, (xv, yv)) in [(1.0, 2.0), (2.0, 5.0), (3.0, 500.0), (4.0, 8.0), (5.0, 1050.0)].into_iter().enumerate() {
+            xy_brk.x_cells[r][0] = Cell::number(xv);
+            xy_brk.data_sets[0].cells[r][0] = Cell::number(yv);
+        }
+        let ds_brk = DataSheet::new("d-exp-brk", "Broken Export", TableArchetype::Xy(xy_brk))?;
+        let mut gs_brk = GraphSheet::new_uninitialized_for_data("g-exp-brk", &ds_brk)?;
+        gs_brk.spec.y_axis.segments = vec![
+            AxisSegment { min: Some(0.0), max: Some(12.0), ..AxisSegment::default() },
+            AxisSegment { min: Some(990.0), max: Some(1110.0), ..AxisSegment::default() },
+        ];
+        gs_brk.spec.series[0].gdo = gs_lin.spec.series[0].gdo.clone();
+        let mut doc_brk = ProjectDocument::default();
+        doc_brk.add_data_sheet(ds_brk)?;
+        doc_brk.add_graph_sheet(gs_brk.clone())?;
+        let sc_brk = compile_graph(&gs_brk, &doc_brk)?;
+        let _ = verify_all_four_backends(&sc_brk, "broken-axis")?;
+
+        // Scenario C: Log10 Y axis [1, 100] with off-scale Y=1000, extreme Y=1e300, and non-positive Y=-5
+        let mut xy_log = XyTable::new(SubcolumnMode::Single, 1, 5)?;
+        for (r, (xv, yv)) in [(1.0, 10.0), (2.0, 1000.0), (3.0, 10.0), (4.0, -5.0), (5.0, 1e300)].into_iter().enumerate() {
+            xy_log.x_cells[r][0] = Cell::number(xv);
+            xy_log.data_sets[0].cells[r][0] = Cell::number(yv);
+        }
+        let ds_log = DataSheet::new("d-exp-log", "Log Export", TableArchetype::Xy(xy_log))?;
+        let mut gs_log = GraphSheet::new_uninitialized_for_data("g-exp-log", &ds_log)?;
+        gs_log.spec.y_axis.segments = vec![AxisSegment { min: Some(1.0), max: Some(100.0), scale: AxisScale::Log10, ..AxisSegment::default() }];
+        gs_log.spec.series[0].gdo = gs_lin.spec.series[0].gdo.clone();
+        let mut doc_log = ProjectDocument::default();
+        doc_log.add_data_sheet(ds_log)?;
+        doc_log.add_graph_sheet(gs_log.clone())?;
+        let sc_log = compile_graph(&gs_log, &doc_log)?;
+        let _ = verify_all_four_backends(&sc_log, "log-axis")?;
+
+        Ok(())
+    }
 }
 
 mod pending_fit_export {

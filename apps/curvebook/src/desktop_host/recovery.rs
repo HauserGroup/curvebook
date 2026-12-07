@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::{ExternalPathPolicy, Session};
-use curvebook_format::recovery::{JournalLockLease, is_lease_reclaimable};
+use curvebook_format::recovery::{ActiveJournalLease, JournalLockLease, canonicalize_document_path_string, is_lease_reclaimable, scan_recovery_root};
 use curvebook_format::{
     CrashRecoveryJournal, DirectoryJournalBackend, FormatError, JournalBackend, JournalRecoveryWarning, RecoveryReport, SnapshotPublishOutcome,
 };
@@ -105,6 +105,9 @@ impl JournalBackend for BoxedJournalBackend {
     }
 }
 
+/// Prefix used for concurrent-instance open notices so the GUI renders them as amber warnings (`R30.7`).
+pub const CONCURRENT_OPEN_NOTICE_PREFIX: &str = "Concurrent instance notice: ";
+
 pub(super) const DEFAULT_RECOVERY_LOCK_TTL_MS: u64 = 5 * 60 * 1000;
 
 static NEXT_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -139,6 +142,36 @@ fn lease_renewal_timestamp<B: JournalBackend>(journal: &CrashRecoveryJournal<B>)
 pub(super) fn renew_journal_lease_on_command<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>) -> Result<(), String> {
     let ts = lease_renewal_timestamp(journal);
     journal.renew_lease(ts).map_err(|err| format!("failed to renew recovery lease: {err}"))
+}
+
+pub(super) fn is_recovery_lease_contention_message(msg: &str) -> bool {
+    msg.contains("is actively held by")
+        || msg.contains("claimed concurrently by another writer")
+        || msg.contains("concurrent journal lock contention")
+}
+
+pub(super) fn sync_journal_document_path<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>, file_path: Option<&Path>) {
+    let desired = file_path.map(canonicalize_document_path_string);
+    if journal.lease().document_path == desired {
+        return;
+    }
+    let ts = lease_renewal_timestamp(journal);
+    if let Err(err) = journal.set_document_path(desired, ts) {
+        eprintln!("curvebook recovery lease document-path sync warning: {err}");
+    }
+}
+
+pub(super) fn format_concurrent_open_notice(path: &Path, active_leases: &[ActiveJournalLease]) -> (String, String) {
+    let file_name = path.file_name().and_then(|n| n.to_str()).map_or_else(|| path.to_string_lossy().into_owned(), str::to_owned);
+    let mut owners: Vec<&str> = active_leases.iter().map(|entry| entry.lease.owner_id.as_str()).collect();
+    owners.sort_unstable();
+    owners.dedup();
+    let owner_summary = if owners.is_empty() { String::from("another active session") } else { owners.join(", ") };
+    let message = format!(
+        "{CONCURRENT_OPEN_NOTICE_PREFIX}\"{file_name}\" is already open in another CurveBook instance ({owner_summary}). Saving will check file fingerprints to block silent overwrites."
+    );
+    let remediation = String::from("Use File › Save As to save a separate copy, or close the other instance before saving.");
+    (message, remediation)
 }
 
 pub(super) fn maybe_renew_journal_lease_periodically<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>) {
@@ -207,27 +240,38 @@ pub fn open_fresh_journal_for_seeded_session(
     now_epoch_ms: u64,
     session: &Session,
 ) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>), String> {
-    let (journal, report) = Session::open_dir_journal_lease_only(candidate_dir, owner_id, ttl_ms, now_epoch_ms)
-        .map_err(|err| format!("failed to open recovery journal in `{}`: {err}", candidate_dir.display()))?;
+    let (candidate_dir_owned, journal, report) = match Session::open_dir_journal_lease_only(candidate_dir, owner_id, ttl_ms, now_epoch_ms) {
+        Ok((journal, report)) => (candidate_dir.to_path_buf(), journal, report),
+        Err(err) if is_recovery_lease_contention_message(&err.to_string()) => {
+            let fresh_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
+            let (fresh_journal, fresh_report) = Session::open_dir_journal_lease_only(&fresh_dir, owner_id, ttl_ms, now_epoch_ms)
+                .map_err(|iso_err| format!("failed to open isolated recovery journal in `{}`: {iso_err}", fresh_dir.display()))?;
+            (fresh_dir, fresh_journal, fresh_report)
+        }
+        Err(err) => return Err(format!("failed to open recovery journal in `{}`: {err}", candidate_dir.display())),
+    };
 
     let had_prior_crash = report.recovered_from_stale_lock.is_some() || !report.recovered_commands.is_empty();
     let (final_dir, mut final_journal) = if had_prior_crash {
         let evicted_stale = report.recovered_from_stale_lock.clone();
         abort_journal_lease_best_effort(journal);
         if let Some(ref stale_lease) = evicted_stale {
-            restore_evicted_stale_lease_best_effort(candidate_dir, stale_lease);
+            restore_evicted_stale_lease_best_effort(&candidate_dir_owned, stale_lease);
         }
         let fresh_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
         let (fresh_journal, _) = Session::open_dir_journal_lease_only(&fresh_dir, owner_id, ttl_ms, now_epoch_ms)
             .map_err(|err| format!("failed to open fresh recovery journal in `{}`: {err}", fresh_dir.display()))?;
         (fresh_dir, fresh_journal)
     } else {
-        (candidate_dir.to_path_buf(), journal)
+        (candidate_dir_owned, journal)
     };
 
     if let Err(err) = session.checkpoint_journal(&mut final_journal) {
         abort_journal_lease_best_effort(final_journal);
         return Err(format!("failed to seed recovery snapshot in `{}`: {err}", final_dir.display()));
+    }
+    if let Some(file_path) = session.file_path() {
+        let _ = final_journal.set_document_path(Some(canonicalize_document_path_string(file_path)), now_epoch_ms);
     }
     Ok((final_dir, final_journal))
 }
@@ -306,20 +350,7 @@ pub fn dir_has_unrecovered_crash(candidate: &Path, now_epoch_ms: u64) -> bool {
 /// whose recovery lock leases are reclaimable or which contain uncheckpointed WAL entries.
 #[must_use]
 pub fn find_stale_recovery_dirs(recovery_root: &Path, now_epoch_ms: u64) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(recovery_root) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_dir()
-                && path.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.starts_with("instance-") || name.starts_with("win-"))
-                && dir_has_unrecovered_crash(path, now_epoch_ms)
-        })
-        .collect();
-    dirs.sort();
-    dirs
+    scan_recovery_root(recovery_root, now_epoch_ms).stale_crash_dirs.into_iter().filter(|path| path != recovery_root).collect()
 }
 
 /// Allocate a fresh, collision-free isolated recovery directory under `root` without

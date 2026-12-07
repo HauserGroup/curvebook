@@ -1,6 +1,6 @@
 # CurveBook Status
 
-> **Updated:** 2026-12-05 · **Docs index:** [`README.md`](README.md) · **Roadmap:** [`ROADMAP.md`](ROADMAP.md) · **Parity overview:** [`evidence/overview.md`](evidence/overview.md)
+> **Updated:** 2026-12-06 · **Docs index:** [`README.md`](README.md) · **Roadmap:** [`ROADMAP.md`](ROADMAP.md) · **Parity overview:** [`evidence/overview.md`](evidence/overview.md)
 
 Summarizes what works in CurveBook today, the gates verifying it, and current limits. Every Markdown table below uses unique Column 1 keys (`cargo xtask status`). Inspect volatile file, line, test, and catalog counts on demand via `cargo xtask stats --exact` and `cargo xtask i18n-report`. Historical wave logs live in [`history/roadmap.md`](history/roadmap.md).
 

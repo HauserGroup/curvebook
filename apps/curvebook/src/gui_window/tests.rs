@@ -929,58 +929,56 @@ fn r20_13_gui_harness_installs_bold_and_numeral_font_metadata() -> Result<(), St
     Ok(())
 }
 
-#[test]
-fn status_banner_toast_surfaces_remediation_multi_error_batch_and_localized_actions() -> Result<(), String> {
-    fn collect_shape_texts(shape: &egui::Shape, out: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-            egui::Shape::Vec(children) => {
-                for child in children {
-                    collect_shape_texts(child, out);
-                }
+fn collect_shape_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+        egui::Shape::Vec(children) => {
+            for child in children {
+                collect_shape_texts(child, out);
             }
-            _ => {}
         }
+        _ => {}
     }
+}
 
-    let mut h = GuiHarness::new(1024.0, 640.0, false, |rt, id| {
-        rt.set_clipboard_adapter(Box::new(TestGuiClipboard { available: true, fail_writes: false }));
-        rt.window_mut(id)?
-            .execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-toast", "title": "Toast Data", "kind": "column", "auto_graph": false }))
-    })?;
+fn live_accesskit_nodes(out: &egui::FullOutput) -> Vec<(egui::accesskit::NodeId, egui::accesskit::Live, String)> {
+    let Some(upd) = out.platform_output.accesskit_update.as_ref() else {
+        return Vec::new();
+    };
+    upd.nodes
+        .iter()
+        .filter_map(|(id, node)| {
+            let live = node.live()?;
+            if live == egui::accesskit::Live::Off {
+                return None;
+            }
+            Some((*id, live, node.label().unwrap_or("").to_owned()))
+        })
+        .collect()
+}
 
-    // 1. Multi-error batch in English: first error's remediation + "(+2 more)" rendered in toast.
-    h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
-    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-1" }));
-    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-2" }));
-    h.app.commit_pending_intents(&h.ctx, h.win_id, false);
+fn has_accesskit_button(out: &egui::FullOutput, expected: &str) -> bool {
+    out.platform_output
+        .accesskit_update
+        .as_ref()
+        .is_some_and(|upd| upd.nodes.iter().any(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label() == Some(expected)))
+}
 
-    assert!(
-        h.app.status_banner().is_some_and(|s| s.contains("title") && s.ends_with("(+2 more)")),
-        "expected multi-error banner with '(+2 more)', got {:?}",
-        h.app.status_banner()
-    );
-    assert_eq!(h.app.status_banner_remediation(), Some("Provide a non-empty sheet title."));
-
+fn click_gui_point(h: &mut GuiHarness, pos: egui::Pos2) {
+    let _ = h.step(vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+    ]);
     let _ = h.step(Vec::new());
-    let out_en = h.step(Vec::new());
-    let mut texts_en = Vec::new();
-    for clipped in &out_en.shapes {
-        collect_shape_texts(&clipped.shape, &mut texts_en);
-    }
-    assert!(texts_en.iter().any(|t| t.contains("(+2 more)")), "toast must render multi-error banner message; rendered texts: {texts_en:?}");
-    assert!(
-        texts_en.iter().any(|t| t.contains("Provide a non-empty sheet title.")),
-        "toast must render remediation text under message; rendered texts: {texts_en:?}"
-    );
-    assert!(texts_en.iter().any(|t| t == "Copy"), "English toast must render 'Copy' button");
+}
 
-    // 2. German locale: 2-error batch uses localized "(und 1 weitere)" and localized Copy button ("Kopieren").
+fn verify_toast_de_and_severities(h: &mut GuiHarness) -> Result<(), String> {
+    // 3. German locale: 2-error batch uses localized "(und 1 weitere)" and localized Copy/Dismiss names.
     h.app.runtime_mut().window_mut(h.win_id)?.app_mut().locale = String::from("de");
     h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
     h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet" }));
     h.app.commit_pending_intents(&h.ctx, h.win_id, false);
-
     assert!(
         h.app.status_banner().is_some_and(|s| s.ends_with("(und 1 weitere)")),
         "expected localized German '(und 1 weitere)' banner, got {:?}",
@@ -992,16 +990,280 @@ fn status_banner_toast_surfaces_remediation_multi_error_batch_and_localized_acti
     for clipped in &out_de.shapes {
         collect_shape_texts(&clipped.shape, &mut texts_de);
     }
-    assert!(
-        texts_de.iter().any(|t| t == "Kopieren"),
-        "German toast must render localized 'Kopieren' button instead of English 'Copy'; rendered: {texts_de:?}"
-    );
+    assert!(texts_de.iter().any(|t| t == "Kopieren"), "German toast must render localized 'Kopieren' button; rendered: {texts_de:?}");
+    assert!(has_accesskit_button(&out_de, "Kopieren"), "German Copy button must expose accessible name 'Kopieren'");
+    assert!(has_accesskit_button(&out_de, "Schließen"), "German Dismiss button must expose accessible name 'Schließen'");
     assert!(texts_de.iter().any(|t| t.contains("Provide a non-empty sheet title.")), "German toast must still render remediation text");
 
-    // 3. Clearing the banner also clears remediation so no stale advice lingers.
+    // 4. Severity per outcome: clean `.pzfx` export summary = Info (Polite), export warning = Warning (Polite),
+    //    and retry clearing clears only the matching operation key.
+    h.app.runtime_mut().window_mut(h.win_id)?.app_mut().locale = String::from("en");
+    h.app.pending_intents.push_engine("project.exportPzfx", json!({ "return_bytes": true }));
+    h.app.commit_pending_intents(&h.ctx, h.win_id, false);
+    assert_eq!(h.app.active_notice().map(|n| n.severity), Some(NoticeSeverity::Info), "clean pzfx export summary must be Info");
+    let out_info = h.step(Vec::new());
+    let live_info = live_accesskit_nodes(&out_info);
+    assert_eq!(live_info.len(), 1);
+    assert_eq!(live_info[0].1, egui::accesskit::Live::Polite, "Info summary must announce politely");
+
+    h.app.set_window_notice(
+        h.win_id,
+        NoticeSeverity::Warning,
+        String::from("Export completed with 1 warning(s): pending_regression_result"),
+        None,
+        Some(NoticeKey::FigureExport),
+    );
+    assert_eq!(h.app.active_notice().map(|n| n.severity), Some(NoticeSeverity::Warning));
+    let out_warn = h.step(Vec::new());
+    let live_warn = live_accesskit_nodes(&out_warn);
+    assert_eq!(live_warn.len(), 1);
+    assert_eq!(live_warn[0].1, egui::accesskit::Live::Polite, "Warning notice must announce politely");
+
+    // Unrelated successful retry does NOT clear the FigureExport warning; matching key DOES clear it.
+    h.app.clear_window_notice_if_key(h.win_id, &NoticeKey::Operation(String::from("project.save")));
+    assert!(h.app.status_banner().is_some(), "unrelated operation success must leave FigureExport warning intact");
+    h.app.clear_window_notice_if_key(h.win_id, &NoticeKey::FigureExport);
+    assert_eq!(h.app.status_banner(), None, "matching FigureExport retry must clear the warning");
+
+    // 5. Setting a plain notice without remediation clears any stale remediation, and Dismiss restores
+    //    focus to the previous control when it still exists.
     h.app.set_window_status_banner(h.win_id, String::from("Plain notice without remediation"));
     assert_eq!(h.app.status_banner(), Some("Plain notice without remediation"));
     assert_eq!(h.app.status_banner_remediation(), None);
+    let _ = h.step(Vec::new());
+    let prev_focus_id = h.app.inspect_meta().find_by_widget_id("toolbar.analyze").ok_or("missing toolbar.analyze")?.egui_id;
+    h.ctx.memory_mut(|m| m.request_focus(prev_focus_id));
+    let _ = h.step(Vec::new());
+    let toast_rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique("desktop.status_banner"))).ok_or("missing toast rect")?;
+    click_gui_point(h, egui::pos2(toast_rect.right() - 18.0, toast_rect.center().y));
+    assert_eq!(h.app.status_banner(), None);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(prev_focus_id), "Dismiss must return focus to the previous control");
+    Ok(())
+}
+
+#[test]
+fn status_banner_toast_surfaces_remediation_multi_error_batch_and_localized_actions() -> Result<(), String> {
+    let mut h = GuiHarness::new(1024.0, 640.0, false, |rt, id| {
+        rt.set_clipboard_adapter(Box::new(TestGuiClipboard { available: true, fail_writes: false }));
+        rt.window_mut(id)?
+            .execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-toast", "title": "Toast Data", "kind": "column", "auto_graph": false }))
+    })?;
+    h.ctx.enable_accesskit();
+
+    // 1. Multi-error batch in English: Error severity, first error's remediation + "(+2 more)",
+    //    one assertive AccessKit live node carrying message + recovery text, localized button names.
+    h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
+    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-1" }));
+    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-2" }));
+    h.app.commit_pending_intents(&h.ctx, h.win_id, false);
+
+    assert_eq!(h.app.active_notice().map(|n| n.severity), Some(NoticeSeverity::Error));
+    assert!(
+        h.app.status_banner().is_some_and(|s| s.contains("title") && s.ends_with("(+2 more)")),
+        "expected multi-error banner with '(+2 more)', got {:?}",
+        h.app.status_banner()
+    );
+    assert_eq!(h.app.status_banner_remediation(), Some("Provide a non-empty sheet title."));
+
+    let _ = h.step(Vec::new()); // First frame sizes the anchored toast area.
+    let out_en_1 = h.step(Vec::new());
+    let out_en_2 = h.step(Vec::new());
+    let mut texts_en = Vec::new();
+    for clipped in &out_en_2.shapes {
+        collect_shape_texts(&clipped.shape, &mut texts_en);
+    }
+    assert!(texts_en.iter().any(|t| t.contains("(+2 more)")), "toast must render multi-error banner message; rendered texts: {texts_en:?}");
+    assert!(
+        texts_en.iter().any(|t| t.contains("Provide a non-empty sheet title.")),
+        "toast must render remediation text under message; rendered texts: {texts_en:?}"
+    );
+    assert!(texts_en.iter().any(|t| t == "Copy"), "English toast must render 'Copy' button");
+
+    let live_1 = live_accesskit_nodes(&out_en_1);
+    let live_2 = live_accesskit_nodes(&out_en_2);
+    assert_eq!(live_1.len(), 1, "expected exactly one live node on first render, got {live_1:?}");
+    assert_eq!(live_2.len(), 1, "expected exactly one live node on repaint, got {live_2:?}");
+    assert_eq!(live_1[0].1, egui::accesskit::Live::Assertive);
+    assert!(live_1[0].2.contains("(+2 more)") && live_1[0].2.contains("Provide a non-empty sheet title."));
+    assert_eq!(live_1[0].0, live_2[0].0, "repaint must keep the same live NodeId");
+    assert_eq!(live_1[0].2, live_2[0].2, "repaint must keep the same live label");
+    assert!(has_accesskit_button(&out_en_2, "Copy"), "Copy button must expose localized accessible name 'Copy'");
+    assert!(has_accesskit_button(&out_en_2, "Dismiss"), "Dismiss button must expose localized accessible name 'Dismiss'");
+    assert!(!has_accesskit_button(&out_en_2, "×"), "Dismiss button must not expose '×' as its accessible name");
+
+    // Clicking Copy copies message + recovery text, and an unrelated successful commit does NOT reset Copied.
+    let toast_rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique("desktop.status_banner"))).ok_or("missing toast rect")?;
+    click_gui_point(&mut h, egui::pos2(toast_rect.right() - 52.0, toast_rect.center().y));
+    assert!(
+        h.app.runtime().clipboard_text().is_some_and(|c| c.contains("(+2 more)") && c.contains("Provide a non-empty sheet title.")),
+        "Copy must include recovery text; got {:?}",
+        h.app.runtime().clipboard_text()
+    );
+    assert_eq!(h.app.active_notice().map(|n| n.copied), Some(true));
+    h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "Renamed Toast Data" }));
+    h.app.commit_pending_intents(&h.ctx, h.win_id, false);
+    assert_eq!(h.app.active_notice().map(|n| n.copied), Some(true), "unrelated commit must not reset Copied state");
+
+    // 2. Repeated failure with identical text gets a fresh event_id and new AccessKit live NodeId.
+    let prev_event_id = h.app.active_notice().map(|n| n.event_id).ok_or("missing event_id")?;
+    h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
+    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-1" }));
+    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-2" }));
+    h.app.commit_pending_intents(&h.ctx, h.win_id, false);
+    let repeat_event_id = h.app.active_notice().map(|n| n.event_id).ok_or("missing repeat event_id")?;
+    assert_ne!(prev_event_id, repeat_event_id, "repeated failure must allocate a fresh event_id");
+    let out_repeat = h.step(Vec::new());
+    let live_repeat = live_accesskit_nodes(&out_repeat);
+    assert_eq!(live_repeat.len(), 1);
+    assert_ne!(live_repeat[0].0, live_1[0].0, "repeated failure with same text must emit a fresh live NodeId");
+    assert_eq!(live_repeat[0].1, egui::accesskit::Live::Assertive);
+
+    verify_toast_de_and_severities(&mut h)
+}
+
+#[test]
+fn two_window_notices_stay_with_their_project_and_dismiss_independently() -> Result<(), String> {
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: true,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let w1 = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?.window_id.ok_or("missing w1")?;
+    let w2 = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?.window_id.ok_or("missing w2")?;
+    rt.window_mut(w1)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-w1", "title": "Project A", "auto_graph": false }))?;
+    rt.window_mut(w2)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-w2", "title": "Project B", "auto_graph": false }))?;
+    rt.focus_window(w1)?;
+
+    let device_lost = Arc::new(curvebook_platform::sync::Mutex::new(None));
+    let mut app = CurveBookNativeApp::new(rt, w1, None).with_device_lost_slot(Arc::clone(&device_lost), false);
+    let ctx = egui::Context::default();
+    install_desktop_font_definitions(&ctx, None);
+    ctx.enable_accesskit();
+
+    let step = |app: &mut CurveBookNativeApp, events: Vec<egui::Event>| -> egui::FullOutput {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 640.0))),
+            events,
+            ..Default::default()
+        };
+        app.drain_synthetic_events_into(&mut raw);
+        let mut out = ctx.run_ui(raw, |ui| app.step_ui(ui));
+        out.textures_delta.clear();
+        out
+    };
+
+    // Publish an export warning on Window 1 and a save failure on Window 2.
+    app.set_window_notice(
+        w1,
+        NoticeSeverity::Warning,
+        String::from("Export completed with 1 warning(s): pending_regression_result"),
+        None,
+        Some(NoticeKey::FigureExport),
+    );
+    app.set_window_notice(
+        w2,
+        NoticeSeverity::Error,
+        String::from("Failed to save Project B: disk full"),
+        Some(String::from("Free space or choose another folder.")),
+        Some(NoticeKey::Operation(String::from("project.save"))),
+    );
+
+    let _ = step(&mut app, Vec::new()); // First frame sizes the anchored toast area.
+    let out_w1_initial = step(&mut app, Vec::new());
+    assert_eq!(app.active_window_id(), w1);
+    assert_eq!(app.active_notice().map(|n| n.severity), Some(NoticeSeverity::Warning));
+    assert!(app.status_banner().is_some_and(|s| s.contains("pending_regression_result")));
+    assert!(
+        out_w1_initial
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .is_some_and(|u| u.nodes.iter().any(|(_, n)| n.live() == Some(egui::accesskit::Live::Polite))),
+        "Window 1 export warning must announce politely on initial render"
+    );
+
+    // Opening a menu / running an unrelated menu action on Window 1 must leave its notice in place.
+    app.execute_menu_command(Some(&ctx), w1, "ui.rulers.toggle");
+    assert!(app.window_notice(w1).is_some_and(|n| n.message.contains("pending_regression_result")));
+
+    // Switch to Window 2: Window 2's save failure is shown and Window 1's warning survives.
+    let (w2_switch_rect, _) = app.window_switcher_button_rects(w2).ok_or("missing w2 switcher rect")?;
+    let click_w2 = w2_switch_rect.center();
+    let _ = step(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(click_w2),
+            egui::Event::PointerButton { pos: click_w2, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos: click_w2, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+    );
+    let _ = step(&mut app, Vec::new());
+    assert_eq!(app.active_window_id(), w2);
+    assert_eq!(app.active_notice().map(|n| n.severity), Some(NoticeSeverity::Error));
+    assert!(app.status_banner().is_some_and(|s| s.contains("disk full")));
+    assert!(app.window_notice(w1).is_some_and(|n| n.message.contains("pending_regression_result")));
+
+    // Switch back to Window 1: Window 1's warning is still there AND stays silent in AccessKit (already announced).
+    let (w1_switch_rect, _) = app.window_switcher_button_rects(w1).ok_or("missing w1 switcher rect")?;
+    let click_w1 = w1_switch_rect.center();
+    let _ = step(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(click_w1),
+            egui::Event::PointerButton { pos: click_w1, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos: click_w1, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+    );
+    let out_w1_return = step(&mut app, Vec::new());
+    assert_eq!(app.active_window_id(), w1);
+    assert!(app.status_banner().is_some_and(|s| s.contains("pending_regression_result")));
+    assert!(
+        out_w1_return.platform_output.accesskit_update.as_ref().is_some_and(|u| !u
+            .nodes
+            .iter()
+            .any(|(_, n)| matches!(n.live(), Some(egui::accesskit::Live::Polite | egui::accesskit::Live::Assertive)))),
+        "returning to Window 1 must stay silent for an already-announced notice"
+    );
+
+    // Dismissing Window 1's notice clears Window 1 while leaving Window 2's save failure intact.
+    let toast_rect = ctx.memory(|m| m.area_rect(egui::Id::unique("desktop.status_banner"))).ok_or("missing w1 toast rect")?;
+    let dismiss_w1 = egui::pos2(toast_rect.right() - 18.0, toast_rect.center().y);
+    let _ = step(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(dismiss_w1),
+            egui::Event::PointerButton { pos: dismiss_w1, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos: dismiss_w1, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+    );
+    let _ = step(&mut app, Vec::new());
+    assert_eq!(app.window_notice(w1), None);
+    assert!(app.window_notice(w2).is_some_and(|n| n.message.contains("disk full")));
+
+    // Host-owned graphics-device error is visible regardless of active window and dismissing it leaves Window 2's notice intact.
+    app.runtime_mut().focus_window(w2)?;
+    if let Ok(mut guard) = device_lost.lock() {
+        *guard = Some(String::from("GPU device lost: Metal reset"));
+    }
+    let _ = step(&mut app, Vec::new());
+    assert!(app.graphics_device_notice().is_some());
+    assert!(app.status_banner().is_some_and(|s| s.contains("Metal reset")));
+    let gpu_toast_rect = ctx.memory(|m| m.area_rect(egui::Id::unique("desktop.status_banner"))).ok_or("missing gpu toast rect")?;
+    let dismiss_gpu = egui::pos2(gpu_toast_rect.right() - 18.0, gpu_toast_rect.center().y);
+    let _ = step(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(dismiss_gpu),
+            egui::Event::PointerButton { pos: dismiss_gpu, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos: dismiss_gpu, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+    );
+    let _ = step(&mut app, Vec::new());
+    assert_eq!(app.graphics_device_notice(), None);
+    assert!(app.status_banner().is_some_and(|s| s.contains("disk full")), "dismissing host graphics notice must reveal Window 2's notice");
     Ok(())
 }
 
@@ -1082,7 +1344,8 @@ fn step_logic_runs_once_per_frame_and_independently_of_ui_pass() -> Result<(), S
     // Calling step_logic without ui() drains device-lost state and advances frame_seq once.
     app.step_logic(&ctx);
     assert_eq!(app.frame_seq, 1);
-    assert!(app.status_banner.as_deref().is_some_and(|s| s.contains("GPU device lost test")));
+    assert!(app.graphics_device_notice().is_some_and(|n| n.message.contains("GPU device lost test")));
+    assert!(app.status_banner().is_some_and(|s| s.contains("GPU device lost test")));
 
     // Following step_logic with step_ui in the same frame must not double-increment frame_seq.
     let mut out = ctx.run_ui(
@@ -1091,5 +1354,197 @@ fn step_logic_runs_once_per_frame_and_independently_of_ui_pass() -> Result<(), S
     );
     out.textures_delta.clear();
     assert_eq!(app.frame_seq, 1, "step_ui must not re-run step_logic in the same frame");
+    Ok(())
+}
+
+struct OsOpenTestDir {
+    path: PathBuf,
+}
+
+impl OsOpenTestDir {
+    fn new(prefix: &str) -> Result<Self, String> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&path).map_err(|err| err.to_string())?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for OsOpenTestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn write_test_curvebook_project(path: &std::path::Path, sheet_id: &str, title: &str) -> Result<(), String> {
+    let mut session = curvebook_engine::Session::new();
+    session.execute("sheet.createData", json!({ "sheet_id": sheet_id, "title": title, "kind": "xy" })).map_err(|err| err.to_string())?;
+    curvebook_format::save_project_file(path, session.document()).map_err(|err| err.to_string())
+}
+
+#[test]
+fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> Result<(), String> {
+    let temp = OsOpenTestDir::new("cb-os-open-cold")?;
+    let proj_a = temp.path().join("alpha assay.curvebook");
+    let proj_b = temp.path().join("beta assay.curvebook");
+    write_test_curvebook_project(&proj_a, "ds-alpha", "Alpha")?;
+    write_test_curvebook_project(&proj_b, "ds-beta", "Beta")?;
+
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: false,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
+    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let ctx = egui::Context::default();
+
+    // Cold launch: two `.curvebook` files queued (with percent-encoded space in `file://` URL).
+    let url_a = format!("file://{}", proj_a.to_string_lossy().replace(' ', "%20"));
+    let url_b = format!("file://localhost{}", proj_b.to_string_lossy().replace(' ', "%20"));
+    assert_eq!(app.enqueue_os_open_file_urls([url_a.as_str(), url_b.as_str()]), 2);
+
+    app.step_logic(&ctx);
+    assert_eq!(app.runtime().window_count(), 2, "first project replaces empty Welcome, second opens a new window");
+    let ids = app.runtime().window_ids();
+    assert!(app.runtime().window(win_id)?.app().document().data_sheet(&SheetId::new("ds-alpha")).is_some());
+    let second_id = ids.into_iter().find(|&id| id != win_id).ok_or_else(|| String::from("missing second window"))?;
+    assert!(app.runtime().window(second_id)?.app().document().data_sheet(&SheetId::new("ds-beta")).is_some());
+    assert_eq!(app.runtime().focused_window_id(), Some(second_id));
+    Ok(())
+}
+
+#[test]
+fn os_open_file_warm_launch_clean_replaces_and_focuses_already_open() -> Result<(), String> {
+    let temp = OsOpenTestDir::new("cb-os-open-warm-clean")?;
+    let proj_a = temp.path().join("clean_a.curvebook");
+    let proj_b = temp.path().join("clean_b.curvebook");
+    write_test_curvebook_project(&proj_a, "ds-clean-a", "Clean A")?;
+    write_test_curvebook_project(&proj_b, "ds-clean-b", "Clean B")?;
+
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: false,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: Some(proj_a.clone()), viewport: vp })?;
+    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let ctx = egui::Context::default();
+
+    assert!(!app.runtime().window(win_id)?.has_unsaved_changes());
+    assert!(app.enqueue_os_open_file(proj_b.clone()));
+    app.step_logic(&ctx);
+
+    assert_eq!(app.runtime().window_count(), 1, "clean window opens second project in place");
+    assert!(app.runtime().window(win_id)?.app().document().data_sheet(&SheetId::new("ds-clean-b")).is_some());
+    assert!(app.status_banner().is_none(), "unexpected banner: {:?}", app.status_banner());
+
+    // Re-opening the already-open project focuses it without duplicating the window.
+    assert!(app.enqueue_os_open_file(proj_b));
+    app.step_logic(&ctx);
+    assert_eq!(app.runtime().window_count(), 1);
+    assert_eq!(app.runtime().focused_window_id(), Some(win_id));
+    Ok(())
+}
+
+#[test]
+fn os_open_file_warm_launch_dirty_and_modal_preserve_unsaved_edits() -> Result<(), String> {
+    let temp = OsOpenTestDir::new("cb-os-open-warm-dirty")?;
+    let proj_a = temp.path().join("dirty_a.curvebook");
+    let proj_b = temp.path().join("dirty_b.curvebook");
+    let proj_c = temp.path().join("dirty_c.curvebook");
+    let csv_path = temp.path().join("extra.csv");
+    write_test_curvebook_project(&proj_a, "ds-dirty-a", "Dirty A")?;
+    write_test_curvebook_project(&proj_b, "ds-dirty-b", "Dirty B")?;
+    write_test_curvebook_project(&proj_c, "ds-dirty-c", "Dirty C")?;
+    std::fs::write(&csv_path, "X,Y\n1,2\n3,4\n").map_err(|err| err.to_string())?;
+
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: false,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: Some(proj_a), viewport: vp })?;
+    let win_a = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    rt.window_mut(win_a)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-unsaved", "title": "Unsaved", "kind": "column" }))?;
+    assert!(rt.window(win_a)?.has_unsaved_changes());
+
+    let mut app = CurveBookNativeApp::new(rt, win_a, None);
+    let ctx = egui::Context::default();
+
+    // 1. Warm launch `.curvebook` on a dirty window opens a new window and preserves dirty edits.
+    assert!(app.enqueue_os_open_file(proj_b));
+    app.step_logic(&ctx);
+    assert_eq!(app.runtime().window_count(), 2, "dirty window must not be overwritten");
+    assert!(app.runtime().window(win_a)?.has_unsaved_changes());
+    assert!(app.runtime().window(win_a)?.app().document().data_sheet(&SheetId::new("ds-unsaved")).is_some());
+    let win_b = app.runtime().focused_window_id().ok_or_else(|| String::from("missing focused window"))?;
+    assert_ne!(win_b, win_a);
+    assert!(app.runtime().window(win_b)?.app().document().data_sheet(&SheetId::new("ds-dirty-b")).is_some());
+
+    // 2. Warm launch `.curvebook` while `close_dialog_open` (unsaved-changes modal) is active opens
+    //    a new window rather than discarding edits or clobbering the modal window.
+    let _ = app.runtime_mut().focus_window(win_a)?;
+    app.close_dialog_open = true;
+    assert!(app.enqueue_os_open_file(proj_c));
+    app.step_logic(&ctx);
+    assert_eq!(app.runtime().window_count(), 3);
+    assert!(app.runtime().window(win_a)?.has_unsaved_changes());
+
+    // 3. Warm launch `.csv` on a dirty window opens the Import Data dialog (never silently
+    //    replacing the dirty project).
+    let _ = app.runtime_mut().focus_window(win_a)?;
+    app.close_dialog_open = false;
+    assert!(app.enqueue_os_open_file(csv_path));
+    app.step_logic(&ctx);
+    assert!(app.runtime().window(win_a)?.has_unsaved_changes());
+    assert!(app.runtime().window(win_a)?.app().has_open_modal(), "CSV warm open should present Import Data modal");
+    Ok(())
+}
+
+#[test]
+fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), String> {
+    let temp = OsOpenTestDir::new("cb-macos-delegate-seam")?;
+    let proj = temp.path().join("finder_clicked.curvebook");
+    write_test_curvebook_project(&proj, "ds-finder", "Finder Clicked")?;
+
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: false,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
+    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let ctx = egui::Context::default();
+
+    crate::mac_menu::install_os_open_file_repaint_ctx(ctx.clone());
+    let file_url = format!("file://{}", proj.to_string_lossy());
+    assert_eq!(crate::mac_menu::handle_macos_delegate_open_urls([file_url.as_str()]), 1);
+
+    app.step_logic(&ctx);
+    crate::mac_menu::clear_os_open_file_repaint_ctx();
+
+    assert!(app.runtime().window(win_id)?.app().document().data_sheet(&SheetId::new("ds-finder")).is_some());
+    assert_eq!(app.runtime().window_count(), 1);
     Ok(())
 }

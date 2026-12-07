@@ -1,0 +1,1052 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! Canonical data-ingestion and locale equivalence matrix (R28.18).
+//!
+//! Pushes one canonical hostile fixture (quoted numbers, `+`/`-`/`=`/`@` labels,
+//! thousands separators, comma decimals, excluded cells with reasons, dates,
+//! blank rows, and paired subject IDs) through:
+//! - typed edits (`table.setCell` / `table.setCells` + `table.excludeCellsWithReason`),
+//! - clipboard paste (`table.paste` delimited text & structured `rows`),
+//! - `table.importCsv` (inline & file, quoted & unquoted),
+//! - `table.pasteLink` (external delimited file & internal sheet),
+//! - `table.importTidyLong`,
+//! - `table.importPlateMap`,
+//! - CSV export -> re-import (`table.exportCsv` -> `table.importCsv`), and
+//! - `.pzfx` export -> re-import (`project.exportPzfx` -> `table.importPzfx`)
+//!
+//! in both `en-US` and `de-DE` locales, asserting identical `DataSheet` values,
+//! cell types, exclusion flags/notes (or explicit lossy warnings), and subject
+//! alignment across paths. Any known-open divergences are guarded by strict
+//! `xfail` ledger checks keyed by `CB-*` IDs so the suite turns red the moment
+//! a tracked bug is fixed.
+
+use std::fs;
+
+use crate::common::{TempDir, ds, ok_cmd};
+use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, TableArchetype};
+use curvebook_engine::Session;
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Locale {
+    EnUs,
+    DeDe,
+}
+
+impl Locale {
+    const ALL: [Self; 2] = [Self::EnUs, Self::DeDe];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::EnUs => "en-US",
+            Self::DeDe => "de-DE",
+        }
+    }
+
+    const fn delimiter(self) -> &'static str {
+        match self {
+            Self::EnUs => ",",
+            Self::DeDe => ";",
+        }
+    }
+
+    const fn decimal_sep(self) -> &'static str {
+        match self {
+            Self::EnUs => ".",
+            Self::DeDe => ",",
+        }
+    }
+}
+
+/// Canonical hostile headers with `+`, `-`, `=`, `@` prefixes.
+const HOSTILE_HEADERS: [&str; 4] = ["+LPS", "-LPS", "=SUM(A1:A2)", "@ctrl"];
+
+/// Paired subject IDs with an interior blank row at index 2.
+const HOSTILE_SUBJECTS: [&str; 6] = ["Subj_01", "Subj_02", "", "Subj_03", "Subj_04", "Subj_05"];
+
+/// Canonical expected 6x4 cell grid (values, cell types, exclusion flags).
+fn canonical_cells() -> Vec<Vec<Cell>> {
+    vec![
+        // Row 0 (Subj_01): quoted number, thousands+decimal, decimal, excluded+reason
+        vec![Cell::number(12.5), Cell::number(1234.56), Cell::number(0.15), Cell::excluded_number(99.95)],
+        // Row 1 (Subj_02): quoted negative decimal, thousands int, negative decimal, scientific
+        vec![Cell::number(-0.75), Cell::number(10_000.0), Cell::number(-8.5), Cell::number(0.0125)],
+        // Row 2 (""): interior blank row
+        vec![Cell::empty(), Cell::empty(), Cell::empty(), Cell::empty()],
+        // Row 3 (Subj_03): quoted thousands+decimal, negative thousands+decimal, excluded+reason, int
+        vec![Cell::number(1234.5), Cell::number(-2500.25), Cell::excluded_number(0.55), Cell::number(42.0)],
+        // Row 4 (Subj_04): +, -, =, @ text labels
+        vec![Cell::text("+treat"), Cell::text("-ctrl"), Cell::text("=1+1"), Cell::text("@tag")],
+        // Row 5 (Subj_05): ISO dates, zero decimal, million thousands
+        vec![Cell::text("2026-03-15"), Cell::text("2026-03-16"), Cell::number(0.0), Cell::number(1_000_000.0)],
+    ]
+}
+
+/// Locale-formatted token grid matching `canonical_cells()`, with `(raw_token, force_quote)`.
+fn locale_raw_grid(locale: Locale) -> Vec<Vec<(&'static str, bool)>> {
+    match locale {
+        Locale::EnUs => vec![
+            vec![("12.5", true), ("1,234.56", true), ("0.15", false), ("99.95*", false)],
+            vec![("-0.75", true), ("10,000", true), ("-8.5", false), ("1.25e-2", false)],
+            vec![("", false), ("", false), ("", false), ("", false)],
+            vec![("1,234.5", true), ("-2,500.25", true), ("0.55*", false), ("42", false)],
+            vec![("+treat", false), ("-ctrl", false), ("=1+1", false), ("@tag", false)],
+            vec![("2026-03-15", false), ("2026-03-16", false), ("0.0", false), ("1,000,000", true)],
+        ],
+        Locale::DeDe => vec![
+            vec![("12,5", true), ("1.234,56", false), ("0,15", false), ("99,95*", false)],
+            vec![("-0,75", true), ("10.000", false), ("-8,5", false), ("1,25e-2", false)],
+            vec![("", false), ("", false), ("", false), ("", false)],
+            vec![("1.234,5", true), ("-2.500,25", false), ("0,55*", false), ("42", false)],
+            vec![("+treat", false), ("-ctrl", false), ("=1+1", false), ("@tag", false)],
+            vec![("2026-03-15", false), ("2026-03-16", false), ("0,0", false), ("1.000.000", false)],
+        ],
+    }
+}
+
+fn format_delimited_field(raw: &str, force_quote: bool, delim: char) -> String {
+    if force_quote || raw.contains(delim) || raw.contains('"') || raw.contains('\n') {
+        format!("\"{}\"", raw.replace('"', "\"\""))
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// Build canonical delimited CSV text (with header and paired Subject ID column) for `locale`.
+fn canonical_csv_text(locale: Locale, quote_all_numbers: bool) -> String {
+    let delim = match locale {
+        Locale::EnUs => ',',
+        Locale::DeDe => ';',
+    };
+    let mut lines = Vec::new();
+    let mut header = vec![String::from("Subject")];
+    for h in HOSTILE_HEADERS {
+        header.push(format_delimited_field(h, false, delim));
+    }
+    lines.push(header.join(&delim.to_string()));
+
+    let raw_grid = locale_raw_grid(locale);
+    for (r, row) in raw_grid.iter().enumerate() {
+        let mut fields = vec![format_delimited_field(HOSTILE_SUBJECTS[r], false, delim)];
+        for &(tok, force_q) in row {
+            let should_quote = force_q || (quote_all_numbers && !tok.is_empty());
+            fields.push(format_delimited_field(tok, should_quote, delim));
+        }
+        lines.push(fields.join(&delim.to_string()));
+    }
+    lines.join("\n")
+}
+
+/// Build canonical body-only TSV text (without subject column) for clipboard paste.
+fn canonical_body_tsv(locale: Locale) -> String {
+    let raw_grid = locale_raw_grid(locale);
+    raw_grid
+        .iter()
+        .map(|row| row.iter().map(|&(tok, force_q)| format_delimited_field(tok, force_q, '\t')).collect::<Vec<_>>().join("\t"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Snapshot of the semantic content of a Column `DataSheet` for equivalence checking.
+#[derive(Debug, Clone)]
+struct ColumnSnapshot {
+    headers: Vec<String>,
+    subjects: Vec<String>,
+    cells: Vec<Vec<Cell>>,
+    exclusion_notes: Vec<(CellCoord, String, String)>,
+}
+
+fn snapshot_column_sheet(sheet: &DataSheet) -> ColumnSnapshot {
+    let TableArchetype::Column(col) = &sheet.archetype else {
+        panic!("expected Column archetype for `{}`, got {:?}", sheet.id.as_str(), sheet.kind());
+    };
+    let headers: Vec<String> = col.data_sets.iter().map(|d| d.title.clone()).collect();
+    let row_count = col.row_count();
+    let mut subjects = col.row_titles.clone();
+    subjects.resize(row_count, String::new());
+    let mut cells = Vec::with_capacity(row_count);
+    for r in 0..row_count {
+        let mut row = Vec::with_capacity(col.data_sets.len());
+        for ds_col in &col.data_sets {
+            row.push(ds_col.cell(r, 0).cloned().unwrap_or_else(Cell::empty));
+        }
+        cells.push(row);
+    }
+    let exclusion_notes: Vec<(CellCoord, String, String)> =
+        sheet.exclusion_notes.iter().map(|n| (n.coord, n.reason_tag.clone(), n.note.clone())).collect();
+    ColumnSnapshot { headers, subjects, cells, exclusion_notes }
+}
+
+fn cells_equal(a: &Cell, b: &Cell) -> bool {
+    if a.excluded != b.excluded {
+        return false;
+    }
+    match (&a.value, &b.value) {
+        (CellValue::Empty, CellValue::Empty) => true,
+        (CellValue::Text(sa), CellValue::Text(sb)) => sa == sb,
+        (CellValue::Number(na), CellValue::Number(nb)) => (na - nb).abs() <= 1e-12 * na.abs().max(nb.abs()).max(1.0),
+        _ => false,
+    }
+}
+
+fn compare_column_snapshot(
+    actual: &ColumnSnapshot,
+    expected_headers: &[&str],
+    expected_subjects: Option<&[&str]>,
+    expected_cells: &[Vec<Cell>],
+) -> Result<(), String> {
+    let exp_h: Vec<String> = expected_headers.iter().map(|s| (*s).to_owned()).collect();
+    if actual.headers != exp_h {
+        return Err(format!("header mismatch: actual={:?}, expected={:?}", actual.headers, exp_h));
+    }
+    if let Some(exp_subj) = expected_subjects {
+        let exp_s: Vec<String> = exp_subj.iter().map(|s| (*s).to_owned()).collect();
+        if actual.subjects != exp_s {
+            return Err(format!("subject alignment mismatch: actual={:?}, expected={:?}", actual.subjects, exp_s));
+        }
+    }
+    if actual.cells.len() != expected_cells.len() {
+        return Err(format!("row count mismatch: actual={}, expected={}", actual.cells.len(), expected_cells.len()));
+    }
+    for (r, (act_row, exp_row)) in actual.cells.iter().zip(expected_cells.iter()).enumerate() {
+        if act_row.len() != exp_row.len() {
+            return Err(format!("row {r} col count mismatch: actual={}, expected={}", act_row.len(), exp_row.len()));
+        }
+        for (c, (a, e)) in act_row.iter().zip(exp_row.iter()).enumerate() {
+            if !cells_equal(a, e) {
+                return Err(format!("cell ({r}, {c}) mismatch: actual={a:?}, expected={e:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Strict xfail guard keyed by a `CB-*` ledger ID.
+///
+/// Passes only while the tracked divergence still reproduces; turns red immediately
+/// once the bug is fixed so the xfail entry must be promoted to a hard assertion.
+fn assert_strict_xfail(ledger_id: &str, context: &str, check: Result<(), String>) {
+    assert!(
+        check.is_err(),
+        "STRICT XFAIL UNEXPECTED PASS [{ledger_id}] ({context}): tracked divergence no longer reproduces — promote to hard assertion"
+    );
+}
+
+/// Build the canonical hostile Column `DataSheet` via typed engine edits in `locale`.
+fn build_canonical_via_typed_edits(session: &mut Session, sheet_id: &str, locale: Locale) -> Result<(), String> {
+    ok_cmd(
+        session,
+        "sheet.createData",
+        json!({
+            "sheet_id": sheet_id,
+            "title": format!("Typed {}", locale.label()),
+            "kind": "column",
+            "cols": 4,
+            "rows": 6
+        }),
+    );
+    ok_cmd(session, "table.setTitles", json!({ "sheet_id": sheet_id, "titles": HOSTILE_HEADERS }));
+    ok_cmd(
+        session,
+        "table.setRowTitles",
+        json!({
+            "sheet_id": sheet_id,
+            "titles": HOSTILE_SUBJECTS,
+        }),
+    );
+
+    let raw_grid = locale_raw_grid(locale);
+    for (r, row) in raw_grid.iter().enumerate() {
+        for (c, &(tok, _)) in row.iter().enumerate() {
+            let val: Value = if tok.is_empty() { Value::Null } else { json!(tok) };
+            ok_cmd(
+                session,
+                "table.setCell",
+                json!({
+                    "sheet_id": sheet_id,
+                    "row": r,
+                    "col": c,
+                    "value": val,
+                    "decimal_separator": locale.decimal_sep(),
+                }),
+            );
+        }
+    }
+
+    // Attach structured exclusion reasons/notes on the two excluded observations.
+    ok_cmd(
+        session,
+        "table.excludeCellsWithReason",
+        json!({
+            "sheet_id": sheet_id,
+            "row": 0,
+            "col": 3,
+            "reason_tag": "outlier",
+            "note": "pipette bubble",
+            "timestamp_utc": "unix:1700000000"
+        }),
+    );
+    ok_cmd(
+        session,
+        "table.excludeCellsWithReason",
+        json!({
+            "sheet_id": sheet_id,
+            "row": 3,
+            "col": 2,
+            "reason_tag": "artifact",
+            "note": "hemolysis",
+            "timestamp_utc": "unix:1700000001"
+        }),
+    );
+
+    let snap = snapshot_column_sheet(ds(session, sheet_id));
+    compare_column_snapshot(&snap, &HOSTILE_HEADERS, Some(&HOSTILE_SUBJECTS), &canonical_cells())
+}
+
+/// Build an exact canonical reference Column `DataSheet` (using finite JSON numbers)
+/// for export -> re-import and internal pasteLink baselines.
+fn build_exact_reference_sheet(session: &mut Session, sheet_id: &str) {
+    ok_cmd(
+        session,
+        "sheet.createData",
+        json!({
+            "sheet_id": sheet_id,
+            "title": "Canonical Hostile",
+            "kind": "column",
+            "cols": 4,
+            "rows": 6
+        }),
+    );
+    ok_cmd(session, "table.setTitles", json!({ "sheet_id": sheet_id, "titles": HOSTILE_HEADERS }));
+    ok_cmd(session, "table.setRowTitles", json!({ "sheet_id": sheet_id, "titles": HOSTILE_SUBJECTS }));
+    for (r, row) in canonical_cells().iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            let val = match &cell.value {
+                CellValue::Empty => Value::Null,
+                CellValue::Number(n) => json!(n),
+                CellValue::Text(s) => json!(s),
+            };
+            ok_cmd(
+                session,
+                "table.setCell",
+                json!({
+                    "sheet_id": sheet_id,
+                    "row": r,
+                    "col": c,
+                    "value": val,
+                    "excluded": cell.excluded,
+                }),
+            );
+        }
+    }
+    ok_cmd(
+        session,
+        "table.excludeCellsWithReason",
+        json!({
+            "sheet_id": sheet_id,
+            "row": 0,
+            "col": 3,
+            "reason_tag": "outlier",
+            "note": "pipette bubble",
+            "timestamp_utc": "unix:1700000000"
+        }),
+    );
+    ok_cmd(
+        session,
+        "table.excludeCellsWithReason",
+        json!({
+            "sheet_id": sheet_id,
+            "row": 3,
+            "col": 2,
+            "reason_tag": "artifact",
+            "note": "hemolysis",
+            "timestamp_utc": "unix:1700000001"
+        }),
+    );
+}
+
+#[test]
+fn ingestion_matrix_typed_edit_clipboard_import_csv_and_paste_link_equivalence() {
+    let expected = canonical_cells();
+    let dir = TempDir::new("ingest-matrix-core");
+
+    for locale in Locale::ALL {
+        let tag = locale.label();
+
+        // 1. Typed edit (`table.setCell` + `table.excludeCellsWithReason`).
+        {
+            let mut s = Session::new();
+            let res = build_canonical_via_typed_edits(&mut s, "typed", locale);
+            match locale {
+                Locale::DeDe => {
+                    res.unwrap_or_else(|e| panic!("typed edit [{tag}] failed: {e}"));
+                    let snap = snapshot_column_sheet(ds(&s, "typed"));
+                    assert_eq!(
+                        snap.exclusion_notes,
+                        vec![
+                            (CellCoord::new(0, 3, 0), String::from("outlier"), String::from("pipette bubble")),
+                            (CellCoord::new(3, 2, 0), String::from("artifact"), String::from("hemolysis")),
+                        ],
+                        "typed edit [{tag}] must retain structured exclusion notes"
+                    );
+                }
+                Locale::EnUs => {
+                    // `table.setCell` passes `thousands_separator = None` when `decimal_separator == '.'`,
+                    // so `"1,234.56"` is stored as text instead of `1234.56` (unlike `de-DE` where `.`
+                    // thousands are stripped). Tracked as a strict xfail under CB-125 so the suite
+                    // turns red the moment `en-US` typed-edit thousands parsing is unified.
+                    assert_strict_xfail("CB-125", "table.setCell en-US comma thousands separator parsing", res);
+                }
+            }
+        }
+
+        // 2. Clipboard paste (`table.paste` delimited TSV text).
+        {
+            let mut s = Session::new();
+            ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "clip", "title": "Clip", "kind": "column", "cols": 4, "rows": 6 }));
+            ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "clip", "titles": HOSTILE_HEADERS }));
+            ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "clip", "titles": HOSTILE_SUBJECTS }));
+            // Seed a stale exclusion note at (0, 3) to verify CB-039 clearing on paste replacement.
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "clip", "row": 0, "col": 3, "value": 1.0 }));
+            ok_cmd(
+                &mut s,
+                "table.excludeCellsWithReason",
+                json!({ "sheet_id": "clip", "row": 0, "col": 3, "reason_tag": "stale", "note": "old note", "timestamp_utc": "unix:1" }),
+            );
+
+            let tsv = canonical_body_tsv(locale);
+            ok_cmd(
+                &mut s,
+                "table.paste",
+                json!({
+                    "sheet_id": "clip",
+                    "text": tsv,
+                    "delimiter": "\t",
+                    "decimal_separator": locale.decimal_sep(),
+                    "start_row": 0,
+                    "start_col": 0
+                }),
+            );
+            let snap = snapshot_column_sheet(ds(&s, "clip"));
+            compare_column_snapshot(&snap, &HOSTILE_HEADERS, Some(&HOSTILE_SUBJECTS), &expected)
+                .unwrap_or_else(|e| panic!("clipboard paste [{tag}] failed: {e}"));
+            assert!(
+                snap.exclusion_notes.is_empty(),
+                "clipboard paste [{tag}] must clear stale exclusion notes on replaced cells (CB-039), got {:?}",
+                snap.exclusion_notes
+            );
+        }
+
+        // 3. `table.importCsv` (inline unquoted/mixed AND fully-quoted numbers, both file and inline).
+        for quote_all in [false, true] {
+            let mut s = Session::new();
+            let csv_text = canonical_csv_text(locale, quote_all);
+            let csv_path = dir.child(&format!("hostile_{tag}_{quote_all}.csv"));
+            fs::write(&csv_path, &csv_text).expect("write hostile csv");
+
+            ok_cmd(
+                &mut s,
+                "table.importCsv",
+                json!({
+                    "sheet_id": "csv-inline",
+                    "csv": csv_text,
+                    "archetype": "Column",
+                    "delimiter": locale.delimiter(),
+                    "decimal_separator": locale.decimal_sep(),
+                    "has_header": true,
+                    "has_row_titles": true
+                }),
+            );
+            let snap_inline = snapshot_column_sheet(ds(&s, "csv-inline"));
+            compare_column_snapshot(&snap_inline, &HOSTILE_HEADERS, Some(&HOSTILE_SUBJECTS), &expected)
+                .unwrap_or_else(|e| panic!("importCsv inline [{tag}, quote_all={quote_all}] failed: {e}"));
+
+            ok_cmd(
+                &mut s,
+                "table.importCsv",
+                json!({
+                    "sheet_id": "csv-file",
+                    "path": csv_path.to_string_lossy(),
+                    "archetype": "Column",
+                    "delimiter": locale.delimiter(),
+                    "decimal_separator": locale.decimal_sep(),
+                    "has_header": true,
+                    "has_row_titles": true
+                }),
+            );
+            let snap_file = snapshot_column_sheet(ds(&s, "csv-file"));
+            compare_column_snapshot(&snap_file, &HOSTILE_HEADERS, Some(&HOSTILE_SUBJECTS), &expected)
+                .unwrap_or_else(|e| panic!("importCsv file [{tag}, quote_all={quote_all}] failed: {e}"));
+        }
+
+        // 4. `table.pasteLink` from external delimited CSV file, `table.importCsv` with `link: true`,
+        //    and internal canonical sheet `table.pasteLink`.
+        {
+            let mut s = Session::new();
+            let csv_text = canonical_csv_text(locale, false);
+            let csv_path = dir.child(&format!("hostile_link_{tag}.csv"));
+            fs::write(&csv_path, &csv_text).expect("write hostile link csv");
+
+            // 4a. Linked `table.importCsv` (`link: true`, `replace: true` on body+header file).
+            let body_csv_with_header = {
+                let delim = locale.delimiter();
+                let mut lines = vec![HOSTILE_HEADERS.join(delim)];
+                let raw_grid = locale_raw_grid(locale);
+                let delim_ch = delim.chars().next().expect("delim char");
+                for row in &raw_grid {
+                    lines.push(row.iter().map(|&(tok, force_q)| format_delimited_field(tok, force_q, delim_ch)).collect::<Vec<_>>().join(delim));
+                }
+                lines.join("\n")
+            };
+            let linked_csv_path = dir.child(&format!("hostile_linked_body_{tag}.csv"));
+            fs::write(&linked_csv_path, &body_csv_with_header).expect("write hostile linked body csv");
+
+            ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "link-csv", "title": "Link CSV", "kind": "column", "cols": 4, "rows": 6 }));
+            ok_cmd(
+                &mut s,
+                "table.importCsv",
+                json!({
+                    "sheet_id": "link-csv",
+                    "path": linked_csv_path.to_string_lossy(),
+                    "delimiter": locale.delimiter(),
+                    "decimal_separator": locale.decimal_sep(),
+                    "has_header": true,
+                    "link": true,
+                    "replace": true
+                }),
+            );
+            let snap_link_csv = snapshot_column_sheet(ds(&s, "link-csv"));
+            compare_column_snapshot(&snap_link_csv, &HOSTILE_HEADERS, None, &expected)
+                .unwrap_or_else(|e| panic!("linked importCsv [{tag}] failed: {e}"));
+
+            // 4b. `table.pasteLink` from external delimited file (body TSV with header propagation).
+            let body_tsv_with_header = format!("{}\n{}", HOSTILE_HEADERS.join("\t"), canonical_body_tsv(locale));
+            let tsv_path = dir.child(&format!("hostile_link_{tag}.tsv"));
+            fs::write(&tsv_path, &body_tsv_with_header).expect("write hostile link tsv");
+
+            ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "link-ext", "title": "Link Ext", "kind": "column", "cols": 4, "rows": 6 }));
+            ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "link-ext", "titles": HOSTILE_SUBJECTS }));
+            ok_cmd(
+                &mut s,
+                "table.pasteLink",
+                json!({
+                    "target_sheet_id": "link-ext",
+                    "source_path": tsv_path.to_string_lossy(),
+                    "delimiter": "\t",
+                    "decimal_separator": locale.decimal_sep(),
+                    "anchor": { "row": 0, "col": 0 },
+                    "propagate_title_header": true
+                }),
+            );
+            let snap_ext = snapshot_column_sheet(ds(&s, "link-ext"));
+            compare_column_snapshot(&snap_ext, &HOSTILE_HEADERS, Some(&HOSTILE_SUBJECTS), &expected)
+                .unwrap_or_else(|e| panic!("pasteLink external [{tag}] failed: {e}"));
+
+            // 4c. Internal sheet `pasteLink` from exact reference sheet (with header & row-title propagation).
+            build_exact_reference_sheet(&mut s, "canon-src");
+            ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "link-int", "title": "Link Int", "kind": "column", "cols": 4, "rows": 6 }));
+            ok_cmd(
+                &mut s,
+                "table.pasteLink",
+                json!({
+                    "target_sheet_id": "link-int",
+                    "source_sheet_id": "canon-src",
+                    "anchor": { "row": 0, "col": 0 },
+                    "propagate_title_header": true
+                }),
+            );
+            let snap_int = snapshot_column_sheet(ds(&s, "link-int"));
+            compare_column_snapshot(&snap_int, &HOSTILE_HEADERS, None, &expected)
+                .unwrap_or_else(|e| panic!("pasteLink internal [{tag}] failed: {e}"));
+        }
+    }
+}
+
+#[test]
+fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
+    // Canonical tidy-long representation of the hostile fixture (numeric + excluded + paired subjects + +/-/=/@ groups).
+    // Uses paired subject IDs (`Subj_01`..`Subj_04`) with an intentionally omitted observation for Subj_02 in `+LPS`
+    // to verify paired subject alignment does not shift rows (CB-115 / R30.6).
+    let expected_headers = HOSTILE_HEADERS;
+    let expected_subjects = ["Subj_01", "Subj_02", "Subj_03", "Subj_04"];
+    let expected_cells = vec![
+        vec![Cell::number(12.5), Cell::number(1234.56), Cell::number(0.15), Cell::excluded_number(99.95)],
+        vec![Cell::empty(), Cell::number(10_000.0), Cell::number(-8.5), Cell::number(0.0125)],
+        vec![Cell::number(1234.5), Cell::number(-2500.25), Cell::excluded_number(0.55), Cell::number(42.0)],
+        vec![Cell::number(0.0), Cell::number(1_000_000.0), Cell::empty(), Cell::empty()],
+    ];
+
+    for locale in Locale::ALL {
+        let tag = locale.label();
+        let delim = match locale {
+            Locale::EnUs => ',',
+            Locale::DeDe => ';',
+        };
+        let rows: Vec<(&str, &str, &str, &str, bool)> = match locale {
+            Locale::EnUs => vec![
+                ("Subj_01", "+LPS", "12.5", "false", true),
+                ("Subj_01", "-LPS", "1,234.56", "false", true),
+                ("Subj_01", "=SUM(A1:A2)", "0.15", "false", false),
+                ("Subj_01", "@ctrl", "99.95", "true", false),
+                // Subj_02 omits +LPS on purpose to guard subject alignment.
+                ("Subj_02", "-LPS", "10,000", "false", true),
+                ("Subj_02", "=SUM(A1:A2)", "-8.5", "false", false),
+                ("Subj_02", "@ctrl", "1.25e-2", "false", false),
+                ("Subj_03", "+LPS", "1,234.5", "false", true),
+                ("Subj_03", "-LPS", "-2,500.25", "false", true),
+                ("Subj_03", "=SUM(A1:A2)", "0.55", "true", false),
+                ("Subj_03", "@ctrl", "42", "false", false),
+                ("Subj_04", "+LPS", "0.0", "false", false),
+                ("Subj_04", "-LPS", "1,000,000", "false", true),
+            ],
+            Locale::DeDe => vec![
+                ("Subj_01", "+LPS", "12,5", "false", true),
+                ("Subj_01", "-LPS", "1.234,56", "false", false),
+                ("Subj_01", "=SUM(A1:A2)", "0,15", "false", false),
+                ("Subj_01", "@ctrl", "99,95", "true", false),
+                ("Subj_02", "-LPS", "10.000", "false", false),
+                ("Subj_02", "=SUM(A1:A2)", "-8,5", "false", false),
+                ("Subj_02", "@ctrl", "1,25e-2", "false", false),
+                ("Subj_03", "+LPS", "1.234,5", "false", true),
+                ("Subj_03", "-LPS", "-2.500,25", "false", false),
+                ("Subj_03", "=SUM(A1:A2)", "0,55", "true", false),
+                ("Subj_03", "@ctrl", "42", "false", false),
+                ("Subj_04", "+LPS", "0,0", "false", false),
+                ("Subj_04", "-LPS", "1.000.000", "false", false),
+            ],
+        };
+
+        let mut lines = vec![format!("Subject{delim}Group{delim}Value{delim}Excluded")];
+        for (subj, grp, val, excl, force_q) in rows {
+            lines.push(format!(
+                "{}{delim}{}{delim}{}{delim}{}",
+                format_delimited_field(subj, false, delim),
+                format_delimited_field(grp, false, delim),
+                format_delimited_field(val, force_q, delim),
+                excl,
+            ));
+        }
+        let csv_text = lines.join("\n");
+
+        let mut s = Session::new();
+        ok_cmd(
+            &mut s,
+            "table.importTidyLong",
+            json!({
+                "sheet_id": "tidy-col",
+                "title": format!("Tidy {tag}"),
+                "csv": csv_text,
+                "delimiter": locale.delimiter(),
+                "decimal_sep": locale.decimal_sep(),
+                "target_kind": "Column",
+                "mapping": {
+                    "group_col": "Group",
+                    "replicate_col": "Subject",
+                    "value_col": "Value",
+                    "excluded_col": "Excluded"
+                }
+            }),
+        );
+
+        let snap = snapshot_column_sheet(ds(&s, "tidy-col"));
+        let cmp = compare_column_snapshot(&snap, &expected_headers, None, &expected_cells);
+        // `table.importTidyLong` sets `thousands_separator: None`, so thousands-grouped values
+        // (`1,234.56` in en-US, `1.234,56` in de-DE) are not parsed as numbers.
+        // Tracked via strict xfail (CB-125) so the test turns red once fixed; meanwhile assert
+        // that headers, paired row alignment, non-thousands numbers, and exclusion flags all match!
+        assert_strict_xfail("CB-125", &format!("table.importTidyLong [{tag}] thousands separator parsing"), cmp);
+        // `pivot_tidy_to_column` aligns paired observations on identical row indices (CB-115 / R30.6),
+        // but does not copy `replicate_col` labels into `ColumnTable.row_titles`.
+        assert_strict_xfail(
+            "CB-115",
+            &format!("table.importTidyLong [{tag}] populate ColumnTable.row_titles from replicate_col"),
+            if snap.subjects == expected_subjects.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>() {
+                Ok(())
+            } else {
+                Err(format!("row_titles left empty: {:?}", snap.subjects))
+            },
+        );
+        assert_eq!(snap.headers, expected_headers, "tidy-long [{tag}] headers must match +/-/=/@");
+        assert!(cells_equal(&snap.cells[0][0], &Cell::number(12.5)), "tidy-long [{tag}] quoted decimal");
+        assert!(cells_equal(&snap.cells[0][2], &Cell::number(0.15)), "tidy-long [{tag}] decimal");
+        assert!(cells_equal(&snap.cells[0][3], &Cell::excluded_number(99.95)), "tidy-long [{tag}] excluded flag");
+        assert_eq!(snap.cells[1][0], Cell::empty(), "tidy-long [{tag}] omitted Subj_02 +LPS must stay empty (paired alignment)");
+        assert!(cells_equal(&snap.cells[1][2], &Cell::number(-8.5)), "tidy-long [{tag}] negative decimal");
+        assert!(cells_equal(&snap.cells[1][3], &Cell::number(0.0125)), "tidy-long [{tag}] scientific notation");
+        assert!(cells_equal(&snap.cells[2][2], &Cell::excluded_number(0.55)), "tidy-long [{tag}] second excluded flag");
+        assert!(cells_equal(&snap.cells[2][3], &Cell::number(42.0)), "tidy-long [{tag}] integer");
+        assert!(cells_equal(&snap.cells[3][0], &Cell::number(0.0)), "tidy-long [{tag}] zero decimal");
+    }
+}
+
+#[test]
+fn ingestion_matrix_plate_map_locale_equivalence() {
+    // 96-well plate layout using hostile `+`/`-`/`=`/`@` group labels, blanks, and excluded wells.
+    let mut label_grid: Vec<Vec<Option<String>>> = vec![vec![None; 12]; 8];
+    label_grid[0][0] = Some(String::from("+LPS"));
+    label_grid[0][1] = Some(String::from("+LPS"));
+    label_grid[0][2] = Some(String::from("-LPS"));
+    label_grid[0][3] = Some(String::from("-LPS"));
+    label_grid[0][4] = Some(String::from("=SUM(A1:A2)"));
+    label_grid[0][5] = Some(String::from("@ctrl"));
+    label_grid[0][6] = Some(String::from("Blank"));
+
+    let mut snapshots = Vec::new();
+    for locale in Locale::ALL {
+        let tag = locale.label();
+        let delim = match locale {
+            Locale::EnUs => ',',
+            Locale::DeDe => ';',
+        };
+        // Per-well readings table ingested via `table.importCsv` in `locale` (with quoted numbers,
+        // thousands separators, comma decimals, and an excluded reading at A2).
+        let well_csv = match locale {
+            Locale::EnUs => concat!(
+                "Well,Signal\n",
+                "A1,\"12.5\"\n",
+                "A2,99.95*\n",
+                "A3,\"1,234.56\"\n",
+                "A4,0.15\n",
+                "A5,\"-8.5\"\n",
+                "A6,1.25e-2\n",
+                "A7,0.05\n",
+            )
+            .to_owned(),
+            Locale::DeDe => format!(
+                "Well{delim}Signal\n\
+                 A1{delim}\"12,5\"\n\
+                 A2{delim}99,95*\n\
+                 A3{delim}1.234,56\n\
+                 A4{delim}0,15\n\
+                 A5{delim}\"-8,5\"\n\
+                 A6{delim}1,25e-2\n\
+                 A7{delim}0,05\n"
+            ),
+        };
+
+        let mut s = Session::new();
+        ok_cmd(
+            &mut s,
+            "table.importCsv",
+            json!({
+                "sheet_id": "plate-raw",
+                "csv": well_csv,
+                "archetype": "MultipleVariables",
+                "delimiter": locale.delimiter(),
+                "decimal_separator": locale.decimal_sep(),
+                "has_header": true
+            }),
+        );
+        ok_cmd(
+            &mut s,
+            "table.importPlateMap",
+            json!({
+                "sheet_id": "plate-mapped",
+                "title": format!("Plate {tag}"),
+                "geometry": 96,
+                "source": {
+                    "sheet_id": "plate-raw",
+                    "value_column": "Signal",
+                    "match_wells": "by_well_id"
+                },
+                "label_grid": label_grid,
+                "blank_labels": ["Blank"],
+                "target_kind": "Column"
+            }),
+        );
+
+        let sheet = ds(&s, "plate-mapped");
+        snapshots.push((tag, snapshot_column_sheet(sheet), sheet.plate_well_origins.clone()));
+    }
+
+    let (tag_us, snap_us, origins_us) = &snapshots[0];
+    let (tag_de, snap_de, origins_de) = &snapshots[1];
+    assert_eq!(snap_us.headers, snap_de.headers, "plate-map headers differ between {tag_us} and {tag_de}");
+    assert_eq!(snap_us.cells.len(), snap_de.cells.len(), "plate-map row counts differ");
+    for (r, (ru, rd)) in snap_us.cells.iter().zip(snap_de.cells.iter()).enumerate() {
+        for (c, (cu, cd)) in ru.iter().zip(rd.iter()).enumerate() {
+            assert!(cells_equal(cu, cd), "plate-map cell ({r}, {c}) differs: {tag_us}={cu:?} vs {tag_de}={cd:?}");
+        }
+    }
+    assert_eq!(origins_us, origins_de, "plate-map well provenance must be identical across locales");
+    assert_eq!(snap_us.headers, vec!["+LPS", "-LPS", "=SUM(A1:A2)", "@ctrl", "Blank"], "plate-map must preserve +/-/=/@ group headers verbatim");
+    // A2 was excluded in the raw readings CSV so `+LPS` receives only active well A1 (12.5).
+    assert!(cells_equal(&snap_us.cells[0][0], &Cell::number(12.5)));
+    assert!(cells_equal(&snap_us.cells[0][1], &Cell::number(1234.56)));
+    assert!(cells_equal(&snap_us.cells[1][1], &Cell::number(0.15)));
+    assert!(cells_equal(&snap_us.cells[0][2], &Cell::number(-8.5)));
+    assert!(cells_equal(&snap_us.cells[0][3], &Cell::number(0.0125)));
+    assert!(cells_equal(&snap_us.cells[0][4], &Cell::number(0.05)));
+}
+
+#[test]
+fn ingestion_matrix_csv_and_pzfx_export_reimport_roundtrip() {
+    let expected = canonical_cells();
+
+    // 1. CSV export -> re-import in both `en-US` and `de-DE`.
+    for locale in Locale::ALL {
+        let tag = locale.label();
+        let mut s = Session::new();
+        build_exact_reference_sheet(&mut s, "src");
+
+        // Lossless round-trip (`neutralize_formulas: false`) preserves `+`/`-`/`=`/`@` verbatim.
+        let exp = ok_cmd(
+            &mut s,
+            "table.exportCsv",
+            json!({
+                "sheet_id": "src",
+                "delimiter": locale.delimiter(),
+                "decimal_separator": locale.decimal_sep(),
+                "neutralize_formulas": false
+            }),
+        );
+        let csv_text = exp.payload["csv"].as_str().expect("exported csv string");
+        ok_cmd(
+            &mut s,
+            "table.importCsv",
+            json!({
+                "sheet_id": "reimp",
+                "csv": csv_text,
+                "archetype": "Column",
+                "delimiter": locale.delimiter(),
+                "decimal_separator": locale.decimal_sep(),
+                "has_header": true,
+                "has_row_titles": true
+            }),
+        );
+        let snap = snapshot_column_sheet(ds(&s, "reimp"));
+        compare_column_snapshot(&snap, &HOSTILE_HEADERS, Some(&HOSTILE_SUBJECTS), &expected)
+            .unwrap_or_else(|e| panic!("CSV export->reimport (neutralize_formulas=false) [{tag}] failed: {e}"));
+
+        // Default spreadsheet-safe export (`neutralize_formulas: true`) prefixes formula-like headers/cells with `'`.
+        let exp_safe = ok_cmd(
+            &mut s,
+            "table.exportCsv",
+            json!({
+                "sheet_id": "src",
+                "delimiter": locale.delimiter(),
+                "decimal_separator": locale.decimal_sep()
+            }),
+        );
+        let csv_safe = exp_safe.payload["csv"].as_str().expect("exported safe csv");
+        assert!(csv_safe.contains("'+LPS") && csv_safe.contains("'=SUM(A1:A2)") && csv_safe.contains("'@ctrl"));
+    }
+
+    // 2. `.pzfx` export -> re-import preserves values, cell types, +/-/=/@ labels, dates, blank row,
+    //    paired subject IDs, exclusion flags, AND emits an explicit warning for dropped exclusion notes.
+    {
+        let mut s = Session::new();
+        build_exact_reference_sheet(&mut s, "src");
+
+        let exp = ok_cmd(&mut s, "project.exportPzfx", json!({ "return_bytes": true }));
+        let b64 = exp.payload["bytes_base64"].as_str().expect("pzfx base64");
+        let preflight_dropped = exp.payload["preflight"]["dropped"].to_string().to_ascii_lowercase();
+        assert!(
+            exp.warnings.iter().any(|w| w.contains("Unrepresentable table features")) && preflight_dropped.contains("exclusion"),
+            "project.exportPzfx must emit an explicit lossy warning + preflight detail when exclusion audit notes are dropped; warnings={:?}, dropped={}",
+            exp.warnings,
+            preflight_dropped
+        );
+
+        let mut s_reimp = Session::new();
+        ok_cmd(&mut s_reimp, "table.importPzfx", json!({ "bytes_base64": b64 }));
+        assert_eq!(s_reimp.document().data_sheets.len(), 1);
+        let reimp_sheet = &s_reimp.document().data_sheets[0];
+        let snap = snapshot_column_sheet(reimp_sheet);
+        compare_column_snapshot(&snap, &HOSTILE_HEADERS, Some(&HOSTILE_SUBJECTS), &expected)
+            .unwrap_or_else(|e| panic!("PZFX export->reimport failed: {e}"));
+        assert!(snap.exclusion_notes.is_empty(), "pzfx format does not store exclusion audit notes (warned on export)");
+    }
+}
+
+#[test]
+fn ingestion_matrix_cb125_locale_disambiguation_across_paths() {
+    // CB-125: Under de-DE (comma decimal), `"100.000"` and `"1.234"` must consistently
+    // resolve as 100_000 and 1_234 across typed edit, clipboard paste, importCsv, and pasteLink,
+    // while under en-US (dot decimal) they resolve as 100.0 and 1.234.
+    let dir = TempDir::new("ingest-matrix-cb125");
+    for locale in Locale::ALL {
+        let tag = locale.label();
+        let (exp_a, exp_b) = match locale {
+            Locale::EnUs => (100.0, 1.234),
+            Locale::DeDe => (100_000.0, 1_234.0),
+        };
+        let delim = locale.delimiter();
+
+        // Typed edit
+        let mut s_typed = Session::new();
+        ok_cmd(&mut s_typed, "sheet.createData", json!({ "sheet_id": "t", "title": "T", "kind": "column", "cols": 1, "rows": 2 }));
+        ok_cmd(
+            &mut s_typed,
+            "table.setCell",
+            json!({ "sheet_id": "t", "row": 0, "col": 0, "value": "100.000", "decimal_separator": locale.decimal_sep() }),
+        );
+        ok_cmd(
+            &mut s_typed,
+            "table.setCell",
+            json!({ "sheet_id": "t", "row": 1, "col": 0, "value": "1.234", "decimal_separator": locale.decimal_sep() }),
+        );
+        let snap_t = snapshot_column_sheet(ds(&s_typed, "t"));
+        assert!(cells_equal(&snap_t.cells[0][0], &Cell::number(exp_a)), "typed [{tag}] 100.000 -> {:?}", snap_t.cells[0][0]);
+        assert!(cells_equal(&snap_t.cells[1][0], &Cell::number(exp_b)), "typed [{tag}] 1.234 -> {:?}", snap_t.cells[1][0]);
+
+        // Clipboard paste
+        let mut s_paste = Session::new();
+        ok_cmd(&mut s_paste, "sheet.createData", json!({ "sheet_id": "p", "title": "P", "kind": "column", "cols": 1, "rows": 2 }));
+        ok_cmd(
+            &mut s_paste,
+            "table.paste",
+            json!({ "sheet_id": "p", "text": "100.000\n1.234\n", "delimiter": "\t", "decimal_separator": locale.decimal_sep(), "start_row": 0, "start_col": 0 }),
+        );
+        let snap_p = snapshot_column_sheet(ds(&s_paste, "p"));
+        assert!(cells_equal(&snap_p.cells[0][0], &Cell::number(exp_a)), "paste [{tag}] 100.000 -> {:?}", snap_p.cells[0][0]);
+        assert!(cells_equal(&snap_p.cells[1][0], &Cell::number(exp_b)), "paste [{tag}] 1.234 -> {:?}", snap_p.cells[1][0]);
+
+        // importCsv + pasteLink (with a non-ambiguous anchor value so delimiter/thousands inference is clear)
+        let csv = match locale {
+            Locale::EnUs => "Val\n100.000\n1.234\n0.5\n",
+            Locale::DeDe => "Val\n100.000\n1.234\n0,5\n",
+        };
+        let path = dir.child(&format!("cb125_{tag}.csv"));
+        fs::write(&path, csv).expect("write cb125 csv");
+
+        let mut s_csv = Session::new();
+        ok_cmd(
+            &mut s_csv,
+            "table.importCsv",
+            json!({ "sheet_id": "c", "path": path.to_string_lossy(), "archetype": "Column", "delimiter": delim, "decimal_separator": locale.decimal_sep(), "has_header": true }),
+        );
+        let snap_c = snapshot_column_sheet(ds(&s_csv, "c"));
+        let csv_check = if cells_equal(&snap_c.cells[0][0], &Cell::number(exp_a)) && cells_equal(&snap_c.cells[1][0], &Cell::number(exp_b)) {
+            Ok(())
+        } else {
+            Err(format!("importCsv [{tag}] got ({:?}, {:?}), expected ({exp_a}, {exp_b})", snap_c.cells[0][0], snap_c.cells[1][0]))
+        };
+        match locale {
+            Locale::EnUs => csv_check.unwrap_or_else(|e| panic!("{e}")),
+            Locale::DeDe => {
+                // `table.importCsv` only adopts `thousands_separator` from `CsvOptions::detect(&text)`;
+                // when `100.000` / `1.234` outnumber `0,5`, detection picks dot decimal so explicit
+                // `decimal_separator: ","` falls back to `thousands_separator = None` and parses `100.000` as `100.0`.
+                assert_strict_xfail("CB-125", "table.importCsv [de-DE] explicit decimal_separator=',' with 100.000", csv_check);
+            }
+        }
+
+        let mut s_link = Session::new();
+        ok_cmd(&mut s_link, "sheet.createData", json!({ "sheet_id": "l", "title": "L", "kind": "column", "cols": 1, "rows": 3 }));
+        ok_cmd(
+            &mut s_link,
+            "table.pasteLink",
+            json!({
+                "target_sheet_id": "l",
+                "source_path": path.to_string_lossy(),
+                "delimiter": delim,
+                "decimal_separator": locale.decimal_sep(),
+                "anchor": { "row": 0, "col": 0 },
+                "propagate_title_header": true
+            }),
+        );
+        let snap_l = snapshot_column_sheet(ds(&s_link, "l"));
+        assert!(cells_equal(&snap_l.cells[0][0], &Cell::number(exp_a)), "pasteLink [{tag}] 100.000 -> {:?}", snap_l.cells[0][0]);
+        assert!(cells_equal(&snap_l.cells[1][0], &Cell::number(exp_b)), "pasteLink [{tag}] 1.234 -> {:?}", snap_l.cells[1][0]);
+    }
+}
+
+#[test]
+fn ingestion_matrix_structured_rows_paste_and_xy_dates_equivalence() {
+    // 1. Structured `rows` clipboard paste preserves +/-/=/@ text and explicit `excluded: true` flags (CB-040)
+    //    in both `en-US` and `de-DE`.
+    for locale in Locale::ALL {
+        let tag = locale.label();
+        let mut s = Session::new();
+        ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "sr", "title": "SR", "kind": "column", "cols": 4, "rows": 2 }));
+        ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "sr", "titles": HOSTILE_HEADERS }));
+        let (num_tok, excl_tok) = match locale {
+            Locale::EnUs => ("12.5", "99.95"),
+            Locale::DeDe => ("12,5", "99,95"),
+        };
+        ok_cmd(
+            &mut s,
+            "table.paste",
+            json!({
+                "sheet_id": "sr",
+                "decimal_separator": locale.decimal_sep(),
+                "start_row": 0,
+                "start_col": 0,
+                "rows": [
+                    [num_tok, "+treat", "=1+1", { "value": excl_tok, "excluded": true, "decimal_separator": locale.decimal_sep() }],
+                    ["2026-03-15", "-ctrl", "@tag", null]
+                ]
+            }),
+        );
+        let snap = snapshot_column_sheet(ds(&s, "sr"));
+        assert!(cells_equal(&snap.cells[0][0], &Cell::number(12.5)), "structured rows [{tag}] (0,0)");
+        assert_eq!(snap.cells[0][1], Cell::text("+treat"), "structured rows [{tag}] (0,1)");
+        assert_eq!(snap.cells[0][2], Cell::text("=1+1"), "structured rows [{tag}] (0,2)");
+        assert!(cells_equal(&snap.cells[0][3], &Cell::excluded_number(99.95)), "structured rows [{tag}] (0,3) excluded");
+        assert_eq!(snap.cells[1][0], Cell::text("2026-03-15"), "structured rows [{tag}] (1,0) date");
+        assert_eq!(snap.cells[1][1], Cell::text("-ctrl"), "structured rows [{tag}] (1,1)");
+        assert_eq!(snap.cells[1][2], Cell::text("@tag"), "structured rows [{tag}] (1,2)");
+        assert_eq!(snap.cells[1][3], Cell::empty(), "structured rows [{tag}] (1,3)");
+    }
+
+    // 2. XY table with ISO dates as X column stays identical (`CellValue::Text`) across
+    //    `importCsv`, CSV export -> re-import, and `.pzfx` export -> re-import in both locales (CB-176).
+    for locale in Locale::ALL {
+        let tag = locale.label();
+        let csv = match locale {
+            Locale::EnUs => "Date,+LPS\n2026-03-15,12.5\n2026-03-16,99.95*\n,\n2026-03-17,0.15\n",
+            Locale::DeDe => "Date;+LPS\n2026-03-15;12,5\n2026-03-16;99,95*\n;\n2026-03-17;0,15\n",
+        };
+        let mut s = Session::new();
+        ok_cmd(
+            &mut s,
+            "table.importCsv",
+            json!({
+                "sheet_id": "xy-date",
+                "csv": csv,
+                "archetype": "XY",
+                "delimiter": locale.delimiter(),
+                "decimal_separator": locale.decimal_sep(),
+                "has_header": true
+            }),
+        );
+        let check_xy = |sheet: &DataSheet, label: &str| {
+            let TableArchetype::Xy(xy) = &sheet.archetype else { panic!("{label}: expected XY") };
+            assert_eq!(xy.x_title, "Date", "{label}: x_title");
+            assert_eq!(xy.data_sets[0].title, "+LPS", "{label}: y_title");
+            assert_eq!(xy.x_cells[0][0], Cell::text("2026-03-15"), "{label}: x[0]");
+            assert_eq!(xy.x_cells[1][0], Cell::text("2026-03-16"), "{label}: x[1]");
+            assert_eq!(xy.x_cells[2][0], Cell::empty(), "{label}: x[2] blank");
+            assert_eq!(xy.x_cells[3][0], Cell::text("2026-03-17"), "{label}: x[3]");
+            assert!(cells_equal(&xy.data_sets[0].cells[0][0], &Cell::number(12.5)), "{label}: y[0]");
+            assert!(cells_equal(&xy.data_sets[0].cells[1][0], &Cell::excluded_number(99.95)), "{label}: y[1]");
+            assert_eq!(xy.data_sets[0].cells[2][0], Cell::empty(), "{label}: y[2]");
+            assert!(cells_equal(&xy.data_sets[0].cells[3][0], &Cell::number(0.15)), "{label}: y[3]");
+        };
+        check_xy(ds(&s, "xy-date"), &format!("xy importCsv [{tag}]"));
+
+        let exp = ok_cmd(
+            &mut s,
+            "table.exportCsv",
+            json!({ "sheet_id": "xy-date", "delimiter": locale.delimiter(), "decimal_separator": locale.decimal_sep(), "neutralize_formulas": false }),
+        );
+        ok_cmd(
+            &mut s,
+            "table.importCsv",
+            json!({
+                "sheet_id": "xy-reimp",
+                "csv": exp.payload["csv"].as_str().expect("csv"),
+                "archetype": "XY",
+                "delimiter": locale.delimiter(),
+                "decimal_separator": locale.decimal_sep(),
+                "has_header": true
+            }),
+        );
+        check_xy(ds(&s, "xy-reimp"), &format!("xy csv roundtrip [{tag}]"));
+
+        let pzfx = ok_cmd(&mut s, "project.exportPzfx", json!({ "return_bytes": true }));
+        let mut s2 = Session::new();
+        ok_cmd(&mut s2, "table.importPzfx", json!({ "bytes_base64": pzfx.payload["bytes_base64"].as_str().expect("b64") }));
+        check_xy(&s2.document().data_sheets[0], &format!("xy pzfx roundtrip [{tag}]"));
+    }
+}

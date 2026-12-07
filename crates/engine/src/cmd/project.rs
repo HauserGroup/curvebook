@@ -740,6 +740,9 @@ pub struct SaveProjectParams {
     /// Save as an unpacked `.curvebook.d/` project directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpacked: Option<bool>,
+    /// Explicitly overwrite the target even if it was modified externally since it was opened or last saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
 }
 
 pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) -> Result<CommandOutcome, EngineError> {
@@ -749,29 +752,33 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
             .with_remediation("Provide a target directory `path` when saving unpacked format."));
     }
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
+    let allow_overwrite = parsed.overwrite.unwrap_or(false);
 
-    let (used_unpacked, archive_bytes, saved_path) = if let Some(ref path) = parsed.path {
+    let (used_unpacked, archive_bytes, saved_path, saved_fingerprint) = if let Some(ref path) = parsed.path {
         if path.trim().is_empty() {
             return Err(bad_input("project.save `path` must not be empty"));
         }
         let (resolved, use_unpacked) = ctx.session.path_policy.resolve_project_save_target(path, explicit_unpacked)?;
+        let guard = ctx.session.write_guard_context(allow_overwrite);
         if use_unpacked {
+            ctx.session.path_policy.guard_unpacked_project_write(&resolved, path, &guard)?;
             save_project_unpacked_dir(&ctx.session.doc, &resolved)?;
+            let fp = crate::capture_project_fingerprint(&resolved, true);
             let bytes = if return_bytes { save_project_bytes(&ctx.session.doc)? } else { Vec::new() };
-            (true, bytes, Some(resolved))
+            (true, bytes, Some(resolved), fp)
         } else {
             let bytes = save_project_bytes(&ctx.session.doc)?;
-            ctx.session.path_policy.write_atomic_archive_bytes(path, &bytes)?;
-            (false, bytes, Some(resolved))
+            let fp = ctx.session.path_policy.write_guarded_bytes(path, &bytes, crate::WriteTargetKind::ProjectArchive, &guard)?;
+            (false, bytes, Some(resolved), Some(fp))
         }
     } else {
         let bytes = save_project_bytes(&ctx.session.doc)?;
-        (false, bytes, None)
+        (false, bytes, None, None)
     };
 
     let reported_path = saved_path.as_ref().map(|p| p.to_string_lossy().into_owned()).or(parsed.path);
     if let Some(resolved_path) = saved_path {
-        ctx.session.mark_saved_clean(resolved_path);
+        ctx.session.mark_saved_clean_with_fingerprint(resolved_path, saved_fingerprint);
     }
 
     let bytes_len = archive_bytes.len();
@@ -804,7 +811,7 @@ pub(crate) fn exec_project_save_template(ctx: &mut Ctx<'_>, parsed: SaveTemplate
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let bytes = save_template_bytes(&ctx.session.doc)?;
     if let Some(ref path) = parsed.path {
-        ctx.session.path_policy.write_atomic_archive_bytes(path, &bytes)?;
+        let _ = ctx.session.write_guarded_template(path, &bytes)?;
     }
     let encoded = if return_bytes { Some(encode_base64(&bytes)) } else { None };
     Ok(CommandOutcome::read_only(
@@ -839,7 +846,7 @@ pub(crate) fn exec_project_export_pzfx(ctx: &mut Ctx<'_>, parsed: ExportPzfxPara
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let report = export_pzfx_bytes(&ctx.session.doc)?;
     if let Some(ref path) = parsed.path {
-        ctx.session.path_policy.write_atomic_bytes(path, &report.bytes)?;
+        let _ = ctx.session.write_guarded_export(path, &report.bytes, "pzfx")?;
     }
     let encoded = if return_bytes { Some(encode_base64(&report.bytes)) } else { None };
     let warning_lines: Vec<String> = report.warnings.iter().map(format_pzfx_export_warning).collect();
@@ -890,7 +897,7 @@ pub(crate) fn exec_project_export_prism(ctx: &mut Ctx<'_>, parsed: ExportPrismPa
     let report = export_prism_bytes(&ctx.session.doc)?;
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     if let Some(ref path) = parsed.path {
-        ctx.session.path_policy.write_atomic_bytes(path, &report.bytes)?;
+        let _ = ctx.session.write_guarded_export(path, &report.bytes, DESC_PRISM.id)?;
     }
     let encoded = if return_bytes { Some(encode_base64(&report.bytes)) } else { None };
     let warning_lines: Vec<String> = report.warnings.iter().map(format_import_or_archive_warning).collect();
@@ -1199,6 +1206,7 @@ pub(crate) fn exec_project_create_checkpoint(ctx: &mut Ctx<'_>, parsed: CreateCh
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListCheckpointsParams {}
 
 pub(crate) fn exec_project_list_checkpoints(ctx: &mut Ctx<'_>, _parsed: ListCheckpointsParams) -> Result<CommandOutcome, EngineError> {

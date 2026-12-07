@@ -86,7 +86,9 @@ fn new_instance_isolates_recovery_lock_and_opens_window_separately() -> Result<(
     let portable = portable_dir.to_str().ok_or("non-UTF-8 portable path")?;
 
     let (_primary_session, primary_journal, _) = Session::open_dir_with_recovery(&recovery_dir, "primary-instance-holder", 300_000, now_epoch_ms())?;
-    assert!(!run_bin(&["--portable-dir", portable, "--headless-once"], None, &[])?.status.success());
+    // Second launch without `--new-instance` falls back to an isolated per-instance journal (`R30.7`).
+    let fallback_launch = run_bin(&["--portable-dir", portable, "--headless-once"], None, &[])?;
+    assert!(fallback_launch.status.success() && recovery_dir.join(LOCKFILE_NAME).is_file());
 
     std::fs::write(tmp.child("-new-inst-data.csv"), "X,Y\n1,2\n")?;
     let isolated = run_bin(&["--portable-dir", portable, "--new-instance", "--headless-once", "--", "-new-inst-data.csv"], Some(tmp.path()), &[])?;

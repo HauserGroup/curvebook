@@ -211,19 +211,118 @@ const fn default_grid_overlay_spacing_pt() -> f64 {
     18.0
 }
 
+static NEXT_NOTICE_EVENT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Allocate a strictly monotonic event ID for a newly published status notice (`R10.58`).
+#[must_use]
+pub fn next_notice_event_id() -> u64 {
+    NEXT_NOTICE_EVENT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Severity of a per-window desktop or shell notice, set where the notice is created (`R10.58`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeSeverity {
+    /// Clean summary or confirmation (e.g. `.pzfx`/`.prism` export with zero warnings).
+    Info,
+    /// Non-blocking warning (e.g. figure or `.pzfx`/`.prism` export with warnings).
+    Warning,
+    /// Blocking failure or error (e.g. failed save, failed analysis, validation/command error).
+    Error,
+}
+
+/// Retry-clearing key attached to a [`StatusNotice`] so a subsequent successful retry clears
+/// only the specific failure it resolved while unrelated successes leave the notice in place (`R10.58`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "key", rename_all = "snake_case")]
+pub enum NoticeKey {
+    /// Analysis failure tied to a specific result sheet ID.
+    AnalysisSheet(String),
+    /// Crash-recovery journal / lease failure.
+    RecoveryJournal,
+    /// Figure export warning or failure.
+    FigureExport,
+    /// Named host or shell operation (e.g. `"project.save"`, `"ui.export.allTablesCsv"`, `"clipboard"`, `"file.drop"`).
+    Operation(String),
+    /// External browser URL launch fallback.
+    ExternalUrl(String),
+}
+
+/// Canonical retry-clearing key for a host or engine command ID (`R10.58`).
+#[must_use]
+pub fn notice_key_for_command(command_id: &str) -> NoticeKey {
+    if crate::is_figure_export_command(command_id) {
+        return NoticeKey::FigureExport;
+    }
+    match command_id {
+        "project.save" | "file.save" | "file.save_as" | "project.saveAs" => NoticeKey::Operation(String::from("project.save")),
+        "project.exportPzfx" | "project.exportPrism" => NoticeKey::Operation(String::from("project.export_interchange")),
+        "project.open" | "file.open" => NoticeKey::Operation(String::from("project.open")),
+        "project.saveTemplate" | "file.save_template" => NoticeKey::Operation(String::from("project.saveTemplate")),
+        "edit.copy" | "edit.cut" | "edit.paste" => NoticeKey::Operation(String::from("clipboard")),
+        other => NoticeKey::Operation(other.to_owned()),
+    }
+}
+
+/// Structured per-window status notice (`R10.58`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusNotice {
+    /// Strictly monotonic event ID distinguishing repeated publications of identical text.
+    pub event_id: u64,
+    /// Severity set where the notice is created (never guessed from message prefix).
+    pub severity: NoticeSeverity,
+    /// Primary user-facing message.
+    pub message: String,
+    /// Optional actionable recovery / remediation text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+    /// Optional key identifying the operation or result sheet whose failure this notice reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<NoticeKey>,
+    /// Whether the user copied this notice event (preserved across repaints and window switches).
+    #[serde(skip)]
+    pub copied: bool,
+    /// Whether this notice event has already been announced via AccessKit live region.
+    #[serde(skip)]
+    pub announced: bool,
+}
+
+impl StatusNotice {
+    /// Construct a new notice with a fresh monotonic `event_id` and normalized remediation.
+    #[must_use]
+    pub fn new(severity: NoticeSeverity, message: String, remediation: Option<String>, key: Option<NoticeKey>) -> Self {
+        let remediation = remediation.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+        });
+        Self { event_id: next_notice_event_id(), severity, message, remediation, key, copied: false, announced: false }
+    }
+
+    /// Plain-text payload copied by the Copy action and announced by AccessKit (message + recovery text).
+    #[must_use]
+    pub fn copy_text(&self) -> String {
+        match self.remediation.as_deref() {
+            Some(rem) => format!("{}\n{rem}", self.message),
+            None => self.message.clone(),
+        }
+    }
+}
+
 /// Interactive state for the graph/layout canvas, non-modal inspectors, and parameter dialogs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanvasDialogState {
     pub canvas: CanvasToolState,
     pub active_dialog: ActiveDialog,
+    /// Structured per-window status notice (`R10.58`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<StatusNotice>,
     pub status_banner: Option<String>,
     /// Optional actionable remediation paired with `status_banner` when sourced from a failing
     /// [`curvebook_engine::EngineError`] (`R10.48`).
     #[serde(default)]
     pub status_banner_remediation: Option<String>,
-    /// Non-fatal warnings from the last figure export, shown by the shell status footer until
-    /// dismissed or replaced (`GAP-06-02`, `R0.36`). Kept apart from `status_banner`, which the
-    /// Welcome hub reads as an open-file error.
+    /// Non-fatal warnings from the last figure export, shown by the standalone shell status footer
+    /// when no desktop host toast is active (`GAP-06-02`, `R0.36`).
     #[serde(default)]
     pub figure_export_warning: Option<String>,
     pub active_inspector: ActiveInspector,
@@ -303,6 +402,7 @@ impl Default for CanvasDialogState {
         Self {
             canvas: CanvasToolState::default(),
             active_dialog: ActiveDialog::default(),
+            notice: None,
             status_banner: None,
             status_banner_remediation: None,
             figure_export_warning: None,
@@ -352,6 +452,65 @@ impl Default for CanvasDialogState {
 }
 
 impl CanvasDialogState {
+    /// Publish a new per-window status notice, replacing any prior notice for this window (`R10.58`).
+    pub fn publish_notice(
+        &mut self,
+        severity: NoticeSeverity,
+        message: String,
+        remediation: Option<String>,
+        key: Option<NoticeKey>,
+    ) -> &StatusNotice {
+        let notice = StatusNotice::new(severity, message, remediation, key);
+        self.status_banner = Some(notice.message.clone());
+        self.status_banner_remediation = notice.remediation.clone();
+        self.figure_export_warning = None;
+        self.notice.insert(notice)
+    }
+
+    /// Publish a figure-export warning notice (`R10.58`). When `mirror_footer_warning` is `true`
+    /// (standalone shell without a desktop host toast), mirrors into `figure_export_warning` and
+    /// leaves `status_banner` untouched so the Welcome Hub never treats it as an open-file error.
+    pub fn publish_figure_export_warning(&mut self, message: String, mirror_footer_warning: bool) -> &StatusNotice {
+        let notice = StatusNotice::new(NoticeSeverity::Warning, message.clone(), None, Some(NoticeKey::FigureExport));
+        if mirror_footer_warning {
+            self.figure_export_warning = Some(message);
+        } else {
+            self.figure_export_warning = None;
+            self.status_banner = Some(message);
+            self.status_banner_remediation = None;
+        }
+        self.notice.insert(notice)
+    }
+
+    /// Clear the current per-window status notice (`R10.58`).
+    pub fn clear_notice(&mut self) {
+        self.notice = None;
+        self.status_banner = None;
+        self.status_banner_remediation = None;
+        self.figure_export_warning = None;
+    }
+
+    /// Clear the current notice only when its retry-clearing key matches `key` (`R10.58`).
+    pub fn clear_notice_if_key(&mut self, key: &NoticeKey) -> bool {
+        if self.notice.as_ref().and_then(|n| n.key.as_ref()) == Some(key) {
+            self.clear_notice();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Borrow the active structured per-window notice, if any (`R10.58`).
+    #[must_use]
+    pub const fn active_notice(&self) -> Option<&StatusNotice> {
+        self.notice.as_ref()
+    }
+
+    /// Mutably borrow the active structured per-window notice, if any (`R10.58`).
+    pub fn active_notice_mut(&mut self) -> Option<&mut StatusNotice> {
+        self.notice.as_mut()
+    }
+
     /// Compile the currently active graph or layout sheet into a [`ChartScene`], if applicable.
     pub fn active_scene(&self, session: &Session) -> Result<Option<ChartScene>, EngineError> {
         let Some(active_id) = &session.document().active_sheet_id else {

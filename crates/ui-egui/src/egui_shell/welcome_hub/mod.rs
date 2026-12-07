@@ -322,6 +322,8 @@ pub struct WelcomeHubEguiState {
     pub pending_open_frame_nr: u64,
     /// Snapshot of `app.canvas_dialogs.status_banner` before dispatch so a stale pre-existing banner is never rendered as an error.
     pub pending_open_prior_banner: Option<String>,
+    /// Snapshot of `app.canvas_dialogs.active_notice().map(|n| n.event_id)` before dispatch (`R10.58`).
+    pub pending_open_prior_notice_id: Option<u64>,
     /// Whether the armed open/import dispatch came from `welcome.btn.open_template_file` (routes errors to `template_error`).
     pub pending_open_is_template: bool,
 }
@@ -579,6 +581,7 @@ fn clear_pending_open(state: &mut WelcomeHubEguiState) {
     state.pending_open_mutation_seq = None;
     state.pending_open_frame_nr = 0;
     state.pending_open_prior_banner = None;
+    state.pending_open_prior_notice_id = None;
     state.pending_open_is_template = false;
 }
 
@@ -586,6 +589,7 @@ fn begin_pending_open(app: &UiApp, state: &mut WelcomeHubEguiState, frame_nr: u6
     state.pending_open_mutation_seq = Some(app.mutation_seq());
     state.pending_open_frame_nr = frame_nr;
     state.pending_open_prior_banner = app.canvas_dialogs.status_banner.clone();
+    state.pending_open_prior_notice_id = app.canvas_dialogs.active_notice().map(|n| n.event_id);
     state.pending_open_is_template = is_template;
 }
 
@@ -613,7 +617,12 @@ pub fn render_welcome_hub(
             state.template_error = None;
             intents.push(UiIntent::SetLauncherOpen { open: false });
         } else if !ui.ctx().will_discard() && ui.ctx().cumulative_frame_nr() > state.pending_open_frame_nr {
-            let new_banner = app.canvas_dialogs.status_banner.as_ref().filter(|b| state.pending_open_prior_banner.as_ref() != Some(*b)).cloned();
+            let new_banner = app
+                .canvas_dialogs
+                .active_notice()
+                .filter(|n| state.pending_open_prior_notice_id != Some(n.event_id))
+                .map(|n| n.message.clone())
+                .or_else(|| app.canvas_dialogs.status_banner.as_ref().filter(|b| state.pending_open_prior_banner.as_ref() != Some(*b)).cloned());
             if let Some(banner) = new_banner {
                 if state.pending_open_is_template {
                     state.template_error = Some(banner);

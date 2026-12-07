@@ -77,9 +77,10 @@ pub use pzfx::{
 };
 pub use recovery::DirectoryJournalBackend;
 pub use recovery::{
-    CURRENT_JOURNAL_VERSION, CURRENT_LOCK_VERSION, CheckpointOutcome, CrashRecoveryJournal, JOURNAL_FILE_NAME, JournalBackend, JournalLockLease,
-    JournalOpRecord, JournalRecoveryWarning, LOCKFILE_NAME, MemoryJournalBackend, RecoveryReport, SNAPSHOT_FILE_NAME, SnapshotPublishOutcome,
-    compute_record_crc32,
+    ActiveJournalLease, CURRENT_JOURNAL_VERSION, CURRENT_LOCK_VERSION, CheckpointOutcome, CrashRecoveryJournal, IsolatedJournalOpen,
+    JOURNAL_FILE_NAME, JournalBackend, JournalLockLease, JournalOpRecord, JournalRecoveryWarning, LOCKFILE_NAME, MemoryJournalBackend,
+    RecoveryReport, RecoveryRootScan, SNAPSHOT_FILE_NAME, SnapshotPublishOutcome, canonicalize_document_path_string, compute_record_crc32,
+    find_concurrent_document_leases, is_isolated_journal_dir_name, is_lease_contention_error, open_or_fallback_isolated_dir, scan_recovery_root,
 };
 pub use registry::{
     DESC_PLATE_MAP, ExportOptions, ExportSource, Exporter, FormatDescriptor, FormatKind, FormatRegistry, ImportOptions, ImportPayload, Importer,

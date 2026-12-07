@@ -778,6 +778,8 @@ pub struct WorkspaceNavState {
     pub folders: Vec<NavigatorFolder>,
     pub all_entries: Vec<NavigatorEntry>,
     pub collapsed_sections: Vec<SheetSection>,
+    #[serde(default)]
+    pub nested_collapsed_parents: BTreeSet<SheetId>,
     pub family_anchor_sheet_id: Option<SheetId>,
     pub family_nodes: Vec<FamilyPaneNode>,
     pub transitive_upstream_ids: Vec<SheetId>,
@@ -802,6 +804,7 @@ impl Default for WorkspaceNavState {
             folders: default_empty_folders(),
             all_entries: Vec::new(),
             collapsed_sections: Vec::new(),
+            nested_collapsed_parents: BTreeSet::new(),
             family_anchor_sheet_id: None,
             family_nodes: Vec::new(),
             transitive_upstream_ids: Vec::new(),
@@ -1239,9 +1242,64 @@ impl WorkspaceNavState {
         self.entries.iter().collect()
     }
 
+    /// Whether a Project Navigator folder section is currently collapsed.
+    #[must_use]
+    pub fn is_section_collapsed(&self, section: SheetSection) -> bool {
+        self.collapsed_sections.contains(&section)
+    }
+
+    /// Expand or collapse a Project Navigator folder section, keeping `folders` in sync.
+    pub fn set_section_collapsed(&mut self, section: SheetSection, collapsed: bool) {
+        if collapsed {
+            if !self.collapsed_sections.contains(&section) {
+                self.collapsed_sections.push(section);
+            }
+        } else {
+            self.collapsed_sections.retain(|s| *s != section);
+        }
+        for folder in &mut self.folders {
+            if folder.section == section {
+                folder.collapsed = collapsed;
+            }
+        }
+    }
+
+    /// Toggle a Project Navigator folder section and return its new collapsed state.
+    pub fn toggle_section(&mut self, section: SheetSection) -> bool {
+        let next = !self.is_section_collapsed(section);
+        self.set_section_collapsed(section, next);
+        next
+    }
+
+    /// Whether a nested parent sheet in `NestedResultsUnderData` mode is currently collapsed.
+    #[must_use]
+    pub fn is_nested_parent_collapsed(&self, sheet_id: &SheetId) -> bool {
+        self.nested_collapsed_parents.contains(sheet_id)
+    }
+
+    /// Expand or collapse a nested parent sheet in `NestedResultsUnderData` mode.
+    pub fn set_nested_parent_collapsed(&mut self, sheet_id: SheetId, collapsed: bool) {
+        if collapsed {
+            self.nested_collapsed_parents.insert(sheet_id);
+        } else {
+            self.nested_collapsed_parents.remove(&sheet_id);
+        }
+    }
+
+    /// Expand the folder section and any collapsed nested parents that could hide `sheet_id`.
+    pub fn expand_ancestors_for_sheet(&mut self, sheet_id: &SheetId) {
+        let sections: Vec<SheetSection> =
+            self.folders.iter().filter(|f| f.entries.iter().any(|e| &e.sheet_id == sheet_id)).map(|f| f.section).collect();
+        for section in sections {
+            self.set_section_collapsed(section, false);
+        }
+        self.nested_collapsed_parents.clear();
+    }
+
     /// Synchronize navigator folders, search results, transitive dependency highlighting, badges,
     /// and anchored Family-pane nodes from `doc`.
     pub fn sync_from_document(&mut self, doc: &ProjectDocument) {
+        self.nested_collapsed_parents.retain(|id| doc.sheet_section(id).is_some());
         let upstream_map = build_upstream_map(doc);
         let downstream_map = build_downstream_map(&upstream_map);
 

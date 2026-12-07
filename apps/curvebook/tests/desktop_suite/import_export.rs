@@ -839,7 +839,12 @@ fn all_tables_export_handles_unicode_long_titles_reserved_names_and_dir_conflict
     h.settle(2);
     assert!(matches!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::ExportAllTablesExistingFiles { .. }));
     h.ui_app_mut(wid)?.canvas_dialogs.close_dialog();
-    h.ui_app_mut(wid)?.canvas_dialogs.status_banner = Some(replace_err);
+    h.ui_app_mut(wid)?.canvas_dialogs.publish_notice(
+        curvebook_ui_egui::NoticeSeverity::Error,
+        replace_err,
+        None,
+        Some(curvebook_ui_egui::NoticeKey::Operation(String::from("ui.export.allTablesCsv"))),
+    );
     h.settle(2);
     assert!(h.app.status_banner().is_some_and(|s| s.contains("directory")));
     Ok(())
@@ -1136,5 +1141,81 @@ fn native_export_rejects_missing_or_incompatible_explicit_sheet_id_before_dialog
     adapter.push_response("export.svg", Some(empty_hint_svg.clone()));
     let empty_res = rt.dispatch_native_file_command_with_params(wid, "export.svg", &json!({ "sheet_id": "" }))?;
     assert!(empty_res.is_some() && empty_hint_svg.exists(), "empty sheet_id should fall back");
+    Ok(())
+}
+
+#[test]
+fn desktop_write_guard_focuses_existing_window_and_prompts_on_external_or_readonly_conflict() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind;
+
+    let tmp = TempDirGuard::new("desktop-write-guard")?;
+    let project_path = tmp.child("shared.curvebook");
+    let tpl_path = tmp.child("template.cbtemplate");
+
+    let (mut rt, w1, adapter) = spawn_runtime_with_adapter(Session::new())?;
+    rt.window_mut(w1)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "rows": 2, "cols": 1 }))?;
+    rt.window_mut(w1)?.execute_and_journal(
+        "table.setCells",
+        json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }] }),
+    )?;
+    adapter.push_response("project.save", Some(project_path.clone()));
+    let saved = rt.dispatch_native_file_command(w1, "project.save")?.ok_or("missing save outcome")?;
+    assert!(saved.action.starts_with("native_file_dialog.completed:"));
+    assert!(!rt.window(w1)?.has_unsaved_changes());
+
+    // 1. Opening the same path again focuses window 1 instead of creating a duplicate window (CB-179).
+    let reopened_id = rt.open_window(Some(project_path.clone()), ViewportMetrics::new(1280.0, 800.0, 1.0))?;
+    assert_eq!(reopened_id, w1, "opening an already-open project path must focus the existing window");
+    assert_eq!(rt.focused_window_id(), Some(w1));
+
+    // 2. External process modifies shared.curvebook on disk.
+    let mut external = Session::new();
+    external.execute("project.open", json!({ "path": project_path.to_string_lossy() }))?;
+    external.execute("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 1, "col": 0, "value": 222.0 }] }))?;
+    external.execute("project.save", json!({ "path": project_path.to_string_lossy() }))?;
+    let external_bytes = fs::read(&project_path)?;
+
+    // Window 1 edits and tries to save -> surfaces ExternalModification write-conflict prompt without clobbering disk.
+    rt.window_mut(w1)?.execute_and_journal("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 111.0 }] }))?;
+    assert!(rt.window(w1)?.has_unsaved_changes());
+    let conflict_out = rt.dispatch_native_file_command(w1, "project.save")?.ok_or("missing conflict outcome")?;
+    assert_eq!(conflict_out.action, "native_file_dialog.write_conflict:external_modification");
+    assert!(rt.window(w1)?.has_unsaved_changes(), "conflicted save must keep window dirty");
+    assert_eq!(fs::read(&project_path)?, external_bytes, "external bytes must stay intact until confirmed");
+    let prompt = rt.window(w1)?.app().egui_views.app_modals.write_conflict_prompt.as_ref().ok_or("expected WriteConflictPrompt modal")?;
+    assert_eq!(prompt.kind, WriteConflictKind::ExternalModification);
+
+    // Dismissing prompt and saving a template to another path must NOT clear dirty state (CB-180).
+    rt.window_mut(w1)?.app_mut().egui_views.app_modals.write_conflict_prompt = None;
+    adapter.push_response("project.saveTemplate", Some(tpl_path.clone()));
+    let tpl_out = rt.dispatch_native_file_command(w1, "project.saveTemplate")?.ok_or("missing template outcome")?;
+    assert!(tpl_out.action.starts_with("native_file_dialog.completed:"));
+    assert!(tpl_path.is_file());
+    assert!(rt.window(w1)?.has_unsaved_changes(), "saving a template must never clear project dirty state");
+
+    // Explicit overwrite confirmation succeeds and clears dirty flag.
+    let overwrite_out = rt.dispatch_native_save_overwrite(w1, project_path.clone())?;
+    assert!(overwrite_out.action.starts_with("native_file_dialog.completed:"));
+    assert!(!rt.window(w1)?.has_unsaved_changes());
+    assert_ne!(fs::read(&project_path)?, external_bytes);
+
+    // 3. Read-only target surfaces ReadOnlyTarget conflict prompt (Save As only, never clobbers) (CB-181).
+    let before_ro_bytes = fs::read(&project_path)?;
+    let mut perms = fs::metadata(&project_path)?.permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&project_path, perms)?;
+    rt.window_mut(w1)?.execute_and_journal("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 333.0 }] }))?;
+    let ro_out = rt.dispatch_native_file_command(w1, "project.save")?.ok_or("missing readonly conflict outcome")?;
+    assert_eq!(ro_out.action, "native_file_dialog.write_conflict:read_only_target");
+    assert!(rt.window(w1)?.has_unsaved_changes());
+    assert_eq!(fs::read(&project_path)?, before_ro_bytes);
+    let ro_prompt = rt.window(w1)?.app().egui_views.app_modals.write_conflict_prompt.as_ref().ok_or("expected ReadOnlyTarget modal")?;
+    assert_eq!(ro_prompt.kind, WriteConflictKind::ReadOnlyTarget);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&project_path, fs::Permissions::from_mode(0o644));
+    }
     Ok(())
 }

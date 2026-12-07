@@ -20,7 +20,7 @@ pub mod guard;
 pub mod methods_report;
 pub mod monte_carlo;
 pub mod path_policy;
-pub use path_policy::{ExternalPathPolicy, PATH_PARAM_KEYS};
+pub use path_policy::{ExternalPathPolicy, PATH_PARAM_KEYS, WriteGuardContext, WriteTargetKind, capture_project_fingerprint};
 pub mod services;
 pub use services::{BatchCommandStep, BatchStepFailure, UserEquationEntry, UserEquationLibrary, normalize_loaded_document};
 
@@ -41,7 +41,7 @@ use curvebook_format::recovery::{CrashRecoveryJournal, JournalBackend, JournalRe
 use curvebook_format::{FormatError, normalize_command_params_in_place};
 use curvebook_math::MathError;
 use curvebook_pdf::PdfError;
-use curvebook_platform::PlatformError;
+use curvebook_platform::{FileFingerprint, PlatformError};
 use curvebook_render::RenderError;
 use curvebook_stats::StatsError;
 use curvebook_svg::SvgError;
@@ -573,6 +573,18 @@ impl From<PlatformError> for EngineError {
                 Some("Keep file paths confined inside the allowed working directory."),
                 false,
             ),
+            PlatformError::ReadOnlyTarget { path } => (
+                ErrorCode::Conflict,
+                Some(json!({ "conflict_kind": "read_only_target", "path": path })),
+                Some("Use Save As to write to a new file, or clear the read-only attribute on the target file."),
+                false,
+            ),
+            PlatformError::ModifiedExternally { path } => (
+                ErrorCode::Conflict,
+                Some(json!({ "conflict_kind": "external_modification", "path": path })),
+                Some("Use Save As to save a separate copy, or retry with overwrite confirmation to replace the external changes."),
+                false,
+            ),
             PlatformError::Io { context, message } => (ErrorCode::IoError, Some(json!({ "context": context, "reason": message })), None, true),
         };
         build_mapped_error(code, msg, details, remediation, retryable)
@@ -800,6 +812,7 @@ enum UndoPayload {
 struct UndoEntryInner {
     payload: UndoPayload,
     file_path: Option<PathBuf>,
+    file_fingerprint: Option<FileFingerprint>,
     cell_slots: usize,
     checkpoint_bytes: usize,
     cp_verified: bool,
@@ -818,14 +831,28 @@ impl PartialEq for UndoEntryInner {
 struct UndoEntry(Arc<UndoEntryInner>);
 
 impl UndoEntry {
-    fn from_snapshot(doc: ProjectDocument, file_path: Option<PathBuf>, cp_verified: bool) -> Self {
+    fn from_snapshot(doc: ProjectDocument, file_path: Option<PathBuf>, file_fingerprint: Option<FileFingerprint>, cp_verified: bool) -> Self {
         let cell_slots = document_allocated_cell_slots(&doc);
         let checkpoint_bytes = document_checkpoint_bytes(&doc);
-        Self(Arc::new(UndoEntryInner { payload: UndoPayload::Snapshot(doc), file_path, cell_slots, checkpoint_bytes, cp_verified }))
+        Self(Arc::new(UndoEntryInner { payload: UndoPayload::Snapshot(doc), file_path, file_fingerprint, cell_slots, checkpoint_bytes, cp_verified }))
     }
 
-    fn from_cell_delta(delta: SingleCellDelta, file_path: Option<PathBuf>, cell_slots: usize, checkpoint_bytes: usize, cp_verified: bool) -> Self {
-        Self(Arc::new(UndoEntryInner { payload: UndoPayload::CellDelta(delta), file_path, cell_slots, checkpoint_bytes, cp_verified }))
+    fn from_cell_delta(
+        delta: SingleCellDelta,
+        file_path: Option<PathBuf>,
+        file_fingerprint: Option<FileFingerprint>,
+        cell_slots: usize,
+        checkpoint_bytes: usize,
+        cp_verified: bool,
+    ) -> Self {
+        Self(Arc::new(UndoEntryInner {
+            payload: UndoPayload::CellDelta(delta),
+            file_path,
+            file_fingerprint,
+            cell_slots,
+            checkpoint_bytes,
+            cp_verified,
+        }))
     }
 
     fn cell_slots(&self) -> usize {
@@ -840,6 +867,7 @@ impl UndoEntry {
         self,
         doc: &mut ProjectDocument,
         file_path: &mut Option<PathBuf>,
+        file_fingerprint: &mut Option<FileFingerprint>,
         current_cp_verified: bool,
     ) -> Result<(Self, bool), EngineError> {
         let mut inner = match Arc::try_unwrap(self.0) {
@@ -850,7 +878,8 @@ impl UndoEntry {
             UndoPayload::Snapshot(prev_doc) => {
                 let current_doc = std::mem::replace(doc, prev_doc);
                 let current_path = std::mem::replace(file_path, inner.file_path);
-                Ok((Self::from_snapshot(current_doc, current_path, current_cp_verified), inner.cp_verified))
+                let current_fp = std::mem::replace(file_fingerprint, inner.file_fingerprint);
+                Ok((Self::from_snapshot(current_doc, current_path, current_fp, current_cp_verified), inner.cp_verified))
             }
             UndoPayload::CellDelta(ref mut delta) => {
                 let ds = doc
@@ -879,7 +908,9 @@ impl UndoEntry {
                     delta.plate_well_origins = Some(old_origins);
                 }
                 let current_path = std::mem::replace(file_path, inner.file_path.take());
+                let current_fp = std::mem::replace(file_fingerprint, inner.file_fingerprint.take());
                 inner.file_path = current_path;
+                inner.file_fingerprint = current_fp;
                 inner.cp_verified = current_cp_verified;
                 Ok((Self(Arc::new(inner)), true))
             }
@@ -919,6 +950,7 @@ fn command_may_modify_checkpoints(command_id: &str) -> bool {
 pub struct Session {
     doc: ProjectDocument,
     file_path: Option<PathBuf>,
+    file_fingerprint: Option<FileFingerprint>,
     dirty: bool,
     path_policy: ExternalPathPolicy,
     undo_stack: VecDeque<UndoEntry>,
@@ -1384,6 +1416,7 @@ impl Session {
         Self {
             doc: document,
             file_path: None,
+            file_fingerprint: None,
             dirty: false,
             path_policy: ExternalPathPolicy::Unconstrained,
             undo_stack: VecDeque::new(),
@@ -1426,14 +1459,54 @@ impl Session {
     }
 
     /// Atomically write `bytes` to `raw_path`, enforcing this session's [`ExternalPathPolicy`]
-    /// before touching the host filesystem.
+    /// and write guard before touching the host filesystem.
     ///
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation,
-    /// [`ErrorCode::BadInput`] if `raw_path` is blank or contains NUL bytes, or
+    /// [`ErrorCode::BadInput`] if `raw_path` is blank, contains NUL bytes, or targets a protected
+    /// native archive, [`ErrorCode::Conflict`] if the target is read-only, or
     /// [`ErrorCode::IoError`] on filesystem write failure.
     pub fn write_host_file_atomic(&self, raw_path: &str, bytes: &[u8]) -> Result<(), EngineError> {
-        self.path_policy.write_atomic_bytes(raw_path, bytes)
+        let _ = self.write_guarded_export(raw_path, bytes, "file")?;
+        Ok(())
+    }
+
+    /// Borrow the recorded on-disk [`FileFingerprint`] for [`Self::file_path`], if captured.
+    #[must_use]
+    pub const fn file_fingerprint(&self) -> Option<&FileFingerprint> {
+        self.file_fingerprint.as_ref()
+    }
+
+    /// Build a [`WriteGuardContext`] bound to this session's active `file_path` and fingerprint.
+    #[must_use]
+    pub fn write_guard_context(&self, allow_overwrite_conflict: bool) -> WriteGuardContext<'_> {
+        WriteGuardContext {
+            active_project_path: self.file_path.as_deref(),
+            expected_fingerprint: self.file_fingerprint.as_ref(),
+            allow_overwrite_conflict,
+        }
+    }
+
+    /// Atomically write non-project export bytes through the shared write guard without modifying
+    /// this session's active `file_path` or dirty state (`R30.1`, `CB-180`, `CB-181`).
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] on path-policy escape, cross-format overwrite refusal, read-only
+    /// target refusal, or I/O failure.
+    pub fn write_guarded_export(&self, raw_path: &str, bytes: &[u8], format_id: &'static str) -> Result<FileFingerprint, EngineError> {
+        let guard = self.write_guard_context(false);
+        self.path_policy.write_guarded_bytes(raw_path, bytes, WriteTargetKind::Export(format_id), &guard)
+    }
+
+    /// Atomically write `.cbtemplate` archive bytes through the shared write guard without
+    /// modifying this session's active `file_path` or dirty state (`R30.1`, `CB-180`, `CB-181`).
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] on path-policy escape, cross-format overwrite refusal, newer-schema
+    /// refusal, read-only target refusal, or I/O failure.
+    pub fn write_guarded_template(&self, raw_path: &str, bytes: &[u8]) -> Result<FileFingerprint, EngineError> {
+        let guard = self.write_guard_context(false);
+        self.path_policy.write_guarded_bytes(raw_path, bytes, WriteTargetKind::TemplateArchive, &guard)
     }
 
     /// Execute an engine command explicitly on behalf of the GUI (`Caller::Ui`).
@@ -1475,14 +1548,27 @@ impl Session {
             }
             (_, other) => other,
         };
+        let path_changed = self.file_path != normalized;
         self.file_path = normalized;
+        match self.file_path.as_deref() {
+            None => self.file_fingerprint = None,
+            Some(p) if mark_clean || path_changed => {
+                let is_unpacked = curvebook_format::is_unpacked_project_dir(p)
+                    || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".curvebook.d"));
+                self.file_fingerprint = capture_project_fingerprint(p, is_unpacked);
+            }
+            Some(_) => {}
+        }
         if mark_clean {
             self.dirty = false;
         }
     }
 
-    pub(crate) fn mark_saved_clean(&mut self, path: PathBuf) {
+    pub(crate) fn mark_saved_clean_with_fingerprint(&mut self, path: PathBuf, fingerprint: Option<FileFingerprint>) {
         self.set_file_path(Some(path), true);
+        if fingerprint.is_some() {
+            self.file_fingerprint = fingerprint;
+        }
         self.clean_epoch = self.clean_epoch.wrapping_add(1);
     }
 
@@ -1528,8 +1614,8 @@ impl Session {
         }
     }
 
-    fn push_undo_snapshot(&mut self, doc: ProjectDocument, file_path: Option<PathBuf>, cp_verified: bool) {
-        self.push_undo_entry(UndoEntry::from_snapshot(doc, file_path, cp_verified));
+    fn push_undo_snapshot(&mut self, doc: ProjectDocument, file_path: Option<PathBuf>, file_fingerprint: Option<FileFingerprint>, cp_verified: bool) {
+        self.push_undo_entry(UndoEntry::from_snapshot(doc, file_path, file_fingerprint, cp_verified));
     }
 
     /// Collapse a sequence of mutating operations executed after `baseline` into a single atomic
@@ -1552,8 +1638,9 @@ impl Session {
         if content_changed {
             let pre_doc = std::mem::take(&mut baseline.doc);
             let pre_path = baseline.file_path.take();
+            let pre_fp = baseline.file_fingerprint.take();
             self.undo_stack = baseline.undo_stack;
-            self.push_undo_snapshot(pre_doc, pre_path, baseline.baseline_verified);
+            self.push_undo_snapshot(pre_doc, pre_path, pre_fp, baseline.baseline_verified);
             self.redo_stack.clear();
             if !saved_or_opened_clean {
                 self.dirty = true;
@@ -1792,11 +1879,17 @@ impl Session {
             if res.mutated {
                 if spec.id == "edit.undo" {
                     if let Some(before_entry) = self.redo_stack.pop() {
-                        let (restored, _) = before_entry.swap_into_document(&mut self.doc, &mut self.file_path, self.baseline_verified)?;
+                        let (restored, _) = before_entry.swap_into_document(
+                            &mut self.doc,
+                            &mut self.file_path,
+                            &mut self.file_fingerprint,
+                            self.baseline_verified,
+                        )?;
                         self.undo_stack.push_back(restored);
                     }
                 } else if let Some(prev_entry) = self.undo_stack.pop_back() {
-                    let (restored, _) = prev_entry.swap_into_document(&mut self.doc, &mut self.file_path, self.baseline_verified)?;
+                    let (restored, _) =
+                        prev_entry.swap_into_document(&mut self.doc, &mut self.file_path, &mut self.file_fingerprint, self.baseline_verified)?;
                     self.redo_stack.push(restored);
                     if let Some(full_undo) = undo_backup {
                         self.undo_stack = full_undo;
@@ -1889,7 +1982,14 @@ impl Session {
                     exclusion_notes: prev_exclusion_notes,
                     plate_well_origins: prev_plate_well_origins,
                 };
-                self.push_undo_entry(UndoEntry::from_cell_delta(delta, self.file_path.clone(), cell_slots, checkpoint_bytes, true));
+                self.push_undo_entry(UndoEntry::from_cell_delta(
+                    delta,
+                    self.file_path.clone(),
+                    self.file_fingerprint.clone(),
+                    cell_slots,
+                    checkpoint_bytes,
+                    true,
+                ));
                 self.redo_stack.clear();
                 self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
                 return Ok(outcome);
@@ -1907,6 +2007,7 @@ impl Session {
         let before_cp_verified = self.baseline_verified;
         let before = self.doc.clone();
         let before_path = self.file_path.clone();
+        let before_fingerprint = self.file_fingerprint.clone();
         let before_dirty = self.dirty;
         let outcome = invoke_typed_command(self, command, caller, cancelled);
 
@@ -1915,6 +2016,7 @@ impl Session {
                 if cancelled.load(Ordering::Relaxed) {
                     self.doc = before;
                     self.file_path = before_path;
+                    self.file_fingerprint = before_fingerprint;
                     self.dirty = before_dirty;
                     return Err(EngineError::with_code(ErrorCode::Cancelled, format!("command `{}` cancelled", spec.id))
                         .with_retryable(true)
@@ -1930,22 +2032,25 @@ impl Session {
                     if let Err(err) = val_res {
                         self.doc = before;
                         self.file_path = before_path;
+                        self.file_fingerprint = before_fingerprint;
                         self.dirty = before_dirty;
                         return Err(err.into());
                     }
                     if clears_file_path_on_mutate {
                         self.file_path = None;
+                        self.file_fingerprint = None;
                     }
                     self.dirty = !opens_project_path;
                     if let Err(hook_err) = after_commit(self, &res) {
                         self.doc = before;
                         self.file_path = before_path;
+                        self.file_fingerprint = before_fingerprint;
                         self.dirty = before_dirty;
                         return Err(hook_err);
                     }
                     self.baseline_verified = true;
                     let before_snapshot_verified = before_cp_verified && !may_modify_checkpoints && !cp_len_changed;
-                    self.push_undo_snapshot(before, before_path, before_snapshot_verified);
+                    self.push_undo_snapshot(before, before_path, before_fingerprint, before_snapshot_verified);
                     self.redo_stack.clear();
                     self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
                     if opens_project_path {
@@ -1959,6 +2064,7 @@ impl Session {
             Err(err) => {
                 self.doc = before;
                 self.file_path = before_path;
+                self.file_fingerprint = before_fingerprint;
                 self.dirty = before_dirty;
                 Err(err)
             }
@@ -1970,7 +2076,8 @@ impl Session {
         let Some(prev) = self.undo_stack.pop_back() else {
             return Ok(false);
         };
-        let (redo_entry, restored_verified) = prev.swap_into_document(&mut self.doc, &mut self.file_path, self.baseline_verified)?;
+        let (redo_entry, restored_verified) =
+            prev.swap_into_document(&mut self.doc, &mut self.file_path, &mut self.file_fingerprint, self.baseline_verified)?;
         self.redo_stack.push(redo_entry);
         self.baseline_verified = restored_verified;
         self.dirty = true;
@@ -1983,7 +2090,8 @@ impl Session {
         let Some(next) = self.redo_stack.pop() else {
             return Ok(false);
         };
-        let (undo_entry, restored_verified) = next.swap_into_document(&mut self.doc, &mut self.file_path, self.baseline_verified)?;
+        let (undo_entry, restored_verified) =
+            next.swap_into_document(&mut self.doc, &mut self.file_path, &mut self.file_fingerprint, self.baseline_verified)?;
         self.push_undo_entry(undo_entry);
         self.baseline_verified = restored_verified;
         self.dirty = true;
