@@ -47,9 +47,9 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 weezl = { version = "0.2", default-features = false, features = ["std"] }
 
 # native GPU desktop windowing (without default_fonts to keep only permissive licenses)
-eframe = { version = "0.37", default-features = false }
-egui = { version = "0.37", default-features = false }
-egui_kittest = { version = "0.37", default-features = false }
+eframe = { version = "0.38", default-features = false }
+egui = { version = "0.38", default-features = false }
+egui_kittest = { version = "0.38", default-features = false }
 fontdb = { version = "0.24", default-features = false }
 muda = { version = "0.22.0", default-features = false }
 png = "0.18"
