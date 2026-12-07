@@ -1121,12 +1121,17 @@ mod tests {
             }
             for item in mac_host.muda_section_specs().iter().flat_map(|s| s.items.iter()) {
                 assert!(
-                    !item.label.ends_with("...") && !item.label.ends_with('…'),
-                    "R20.15 violation on macOS menu `{}`: `{}`",
+                    !item.label.contains("..."),
+                    "I6.3 violation on macOS menu `{}`: use Unicode ellipsis `…`, not ASCII `...`: `{}`",
                     item.command_id,
                     item.label
                 );
             }
+            let file_sec = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.file").ok_or("missing macOS menu.file")?;
+            assert!(
+                file_sec.items.iter().any(|i| i.command_id == "project.open" && i.label == "Open…"),
+                "I6.3 requires trailing `…` on `project.open` (opens a file chooser)"
+            );
 
             let mut rt_in_win =
                 DesktopHostRuntime::new(DesktopHostConfig { in_window_menus: true, recovery_root: None, ..DesktopHostConfig::default() });

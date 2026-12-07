@@ -933,3 +933,74 @@ fn project_merge_keeps_unresolved_metadata_references_missing() {
     let g_host_e = doc_e.graph_sheet(&SheetId::new("g-host")).unwrap();
     assert_eq!(resolve_template_hooks(&g_host_e.spec.title, doc_e, Some(&g_host_e.spec.primary_source_sheet_id)), "Host 99");
 }
+
+#[test]
+fn merge_preserves_legacy_unverified_link_markers_across_save_and_refresh() {
+    use curvebook_doc::{
+        CellCoord, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InternalLinkKind, LegacyLinkRef, LinkSource, LinkedDataRegion,
+        PlacementMode, SheetCellRange,
+    };
+
+    let build_legacy_doc = || -> ProjectDocument {
+        let mut imp = ProjectDocument::new("Legacy Link Project").unwrap();
+        let mut src_t = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
+        src_t.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(11.0)]];
+        let src_ds = DataSheet::new("src", "Source", TableArchetype::Column(src_t)).unwrap();
+
+        let mut dst_t = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
+        dst_t.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(11.0)], vec![Cell::number(999.0)]];
+        let mut dst_ds = DataSheet::new("dst", "Dest", TableArchetype::Column(dst_t)).unwrap();
+        dst_ds.linked_regions.push(LinkedDataRegion {
+            id: String::from("lnk-legacy"),
+            spec: ImportLinkSpec {
+                source: LinkSource::InternalSheet {
+                    sheet_id: SheetId::new("src"),
+                    kind: InternalLinkKind::DataSheet,
+                    range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+                    tab_id: None,
+                },
+                filter: ImportFilterSpec::default(),
+                placement: ImportPlacementSpec { anchor: CellCoord::new(0, 0, 0), mode: PlacementMode::Overwrite, ..ImportPlacementSpec::default() },
+            },
+            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)),
+            owned_cells: None,
+            provenance_summary: String::from("src"),
+        });
+        imp.add_data_sheet(src_ds).unwrap();
+        imp.add_data_sheet(dst_ds).unwrap();
+        imp.legacy_unverified_links.push(LegacyLinkRef { sheet_id: SheetId::new("dst"), region_id: String::from("lnk-legacy") });
+        imp
+    };
+
+    // Case 1: Merge without ID collision, save/reopen, then recalculate.
+    let imp_bytes = save_project_bytes(&build_legacy_doc()).unwrap();
+    let imp_b64 = encode_base64(&imp_bytes);
+    let mut sess_no_col = Session::from_document(ProjectDocument::new("Host Clean").unwrap());
+    sess_no_col.execute("project.merge", json!({ "bytes_base64": imp_b64 })).unwrap();
+    assert!(
+        sess_no_col.document().legacy_unverified_links.iter().any(|l| l.sheet_id.as_str() == "dst" && l.region_id == "lnk-legacy"),
+        "merge must carry legacy_unverified_links into host"
+    );
+    let reopened = curvebook_format::open_project_bytes(&save_project_bytes(sess_no_col.document()).unwrap()).unwrap();
+    let mut sess_reopened = Session::from_document(reopened);
+    sess_reopened.execute("project.recalculate", json!({})).unwrap();
+    let dst_cell = sess_reopened.document().data_sheet(&SheetId::new("dst")).unwrap().cell(CellCoord::new(2, 0, 0)).unwrap();
+    assert_eq!(dst_cell.active_number(), Some(999.0), "manually entered 999 must survive refresh after merge + save/reopen");
+
+    // Case 2: Merge WITH destination ID collision (`dst` -> `dst-2`), save/reopen, then recalculate.
+    let mut host_col = ProjectDocument::new("Host Collide").unwrap();
+    let host_dst =
+        DataSheet::new("dst", "Host Dst", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap();
+    host_col.add_data_sheet(host_dst).unwrap();
+    let mut sess_col = Session::from_document(host_col);
+    sess_col.execute("project.merge", json!({ "bytes_base64": imp_b64 })).unwrap();
+    assert!(
+        sess_col.document().legacy_unverified_links.iter().any(|l| l.sheet_id.as_str() == "dst-2" && l.region_id == "lnk-legacy"),
+        "merge must carry remapped legacy_unverified_links for dst-2"
+    );
+    let reopened_col = curvebook_format::open_project_bytes(&save_project_bytes(sess_col.document()).unwrap()).unwrap();
+    let mut sess_col_reopened = Session::from_document(reopened_col);
+    sess_col_reopened.execute("project.recalculate", json!({})).unwrap();
+    let dst2_cell = sess_col_reopened.document().data_sheet(&SheetId::new("dst-2")).unwrap().cell(CellCoord::new(2, 0, 0)).unwrap();
+    assert_eq!(dst2_cell.active_number(), Some(999.0), "manually entered 999 on collided dst-2 must survive refresh");
+}

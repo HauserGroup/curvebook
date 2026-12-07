@@ -282,3 +282,72 @@ fn survival_power_extreme_allocation_ratios_and_unattainable_power_guards() {
         }
     }
 }
+
+#[test]
+fn hyp1f1_and_hyp2f1_large_parameter_cancellation_accuracy() {
+    // 250-digit exact-arithmetic reference values for the six CB-196 cases (1e-12 rel tol):
+    let hyp1f1_cases: &[(f64, f64, f64, f64)] = &[
+        (50.0, 0.5, -50.0, 6.069_452_196_215_518e-12),
+        (100.0, 1.0, -80.0, -6.972_713_977_216_931e-20),
+        (-100.5, 20.0, 100.0, -1.161_687_806_316_633e-1),
+        (-100.5, 0.5, 30.0, -6.291_892_752_518_869e5),
+    ];
+    for &(a, b, x, exact) in hyp1f1_cases {
+        let got = hyp1f1(a, b, x).unwrap();
+        assert_rel_close(got, exact, 1e-12, &format!("hyp1f1({a}, {b}, {x})"));
+    }
+
+    // Additional sweep cases over a in [-100, 100], x in [-80, 100] (1e-11 rel tol):
+    let hyp1f1_sweep: &[(f64, f64, f64, f64)] = &[
+        (-50.0, 0.5, 100.0, -6.106_754_011_217_644e21),
+        (-20.5, 0.5, 100.0, -9.033_329_245_937_842e22),
+        (20.5, 0.5, -80.0, 5.482_482_500_924_216e-18),
+    ];
+    for &(a, b, x, exact) in hyp1f1_sweep {
+        let got = hyp1f1(a, b, x).unwrap();
+        assert_rel_close(got, exact, 1e-11, &format!("hyp1f1({a}, {b}, {x})"));
+    }
+
+    let hyp2f1_cases: &[(f64, f64, f64, f64, f64)] =
+        &[(60.0, 45.0, 2.5, -0.5, -4.822_213_596_474_235e-13), (30.0, 10.0, 40.0, 0.6, 5.246_602_098_874_198e2)];
+    for &(a, b, c, x, exact) in hyp2f1_cases {
+        let got = hyp2f1(a, b, c, x).unwrap();
+        assert_rel_close(got, exact, 1e-12, &format!("hyp2f1({a}, {b}, {c}, {x})"));
+    }
+}
+
+#[test]
+fn inverse_gamma_and_beta_underflow_to_exact_binary64_boundaries() {
+    use curvebook_math::special::inc_beta::{reg_beta_c_inv, reg_beta_inv};
+    use curvebook_math::special::inc_gamma::{reg_gamma_p_inv, reg_gamma_q_inv};
+
+    // R qgamma(0.5, shape = 1e-8) == 0.0; R qbeta(0.5, 1, 1e-5) == 1.0 (CB-197).
+    assert_eq!(reg_gamma_p_inv(1e-8, 0.5).unwrap(), 0.0);
+    assert_eq!(reg_gamma_q_inv(1e-8, 0.5).unwrap(), 0.0);
+    assert_eq!(reg_gamma_p_inv(1e-4, 1e-50).unwrap(), 0.0);
+
+    assert_eq!(reg_beta_inv(1.0, 1e-5, 0.5).unwrap(), 1.0);
+    assert_eq!(reg_beta_inv(1e-5, 1.0, 0.5).unwrap(), 0.0);
+    assert_eq!(reg_beta_c_inv(1.0, 1e-5, 0.5).unwrap(), 1.0);
+    assert_eq!(reg_beta_inv(1e-4, 1.0, 1e-50).unwrap(), 0.0);
+}
+
+#[test]
+fn covariance_extreme_scale_symmetry_and_sem_no_overflow() {
+    use curvebook_math::sum::{SummaryMoments, covariance};
+
+    // CB-246: covariance(x, y) must be symmetric and finite when scales offset each other.
+    let x = [-1e308_f64, 1e308_f64];
+    let y = [-1e-180_f64, 1e-180_f64];
+    let c_xy = covariance(&x, &y).unwrap();
+    let c_yx = covariance(&y, &x).unwrap();
+    assert_eq!(c_xy, c_yx, "covariance must be bit-for-bit symmetric");
+    assert_rel_close(c_xy, 2.0e128, 1e-14, "covariance([-1e308, 1e308], [-1e-180, 1e-180])");
+
+    // CB-247: SummaryMoments::sem must stay finite for [-f64::MAX, f64::MAX] where SD overflows.
+    let extreme = [-f64::MAX, f64::MAX];
+    let m = SummaryMoments::from_slice(&extreme).unwrap();
+    let sem = m.sem().unwrap();
+    assert!(sem.is_finite(), "sem overflowed: {sem}");
+    assert_rel_close(sem, f64::MAX, 1e-14, "sem([-f64::MAX, f64::MAX])");
+}

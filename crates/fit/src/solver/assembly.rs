@@ -651,6 +651,7 @@ pub(in crate::solver) fn assemble_dataset_results(
             weighted_rmse: None,
             weighted_sy_x: None,
             poisson_gof: None,
+            centered_poly_eval: None,
             curve_overlay,
         });
     }

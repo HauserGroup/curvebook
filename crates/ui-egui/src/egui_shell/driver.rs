@@ -2222,15 +2222,40 @@ impl<'a, State> EguiHumanPathDriver<'a, State> {
         if !delta.x.is_finite() || !delta.y.is_finite() {
             return Err(format!("non-finite wheel delta: {delta:?}"));
         }
+        let moved = self.pointer_pos != Some(pos);
         self.pointer_pos = Some(pos);
-        self.dispatch_events(vec![Event::PointerMoved(pos)]);
-        self.dispatch_events(vec![Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta,
-            phase: TouchPhase::Move,
-            source: MouseWheelSource::Wheel,
-            modifiers: Modifiers::NONE,
-        }]);
+        if moved {
+            self.dispatch_events(vec![Event::PointerMoved(pos)]);
+        }
+        // Start + Move with MouseWheelSource::Wheel delivers the full logical scroll delta in a
+        // single frame without egui's multi-frame discrete-wheel smoothing tail or trackpad
+        // overscroll holding, then End resets the scroll gesture state.
+        self.dispatch_events(vec![
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::ZERO,
+                phase: TouchPhase::Start,
+                source: MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta,
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        self.step_events(
+            vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::ZERO,
+                phase: TouchPhase::End,
+                source: MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            }],
+            1.0 / 60.0,
+        );
         Ok(())
     }
 

@@ -1,5 +1,8 @@
 //! Multivariate 5-channel bubble scatter and categorical summary figure builders.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use curvebook_doc::{
     ColorChannelMapping, ErrorBarDirection, ErrorBarMetric, GraphSheet, GraphicalDataObject, LevelOrderSpec, MultivariateGraphEncoding,
     MultivariatePlotMode, ProjectDocument, ReplicateOverlayStyle, SizeChannelMapping, SummaryMeasure, TableArchetype, VariableColumn, VariableRole,
@@ -19,7 +22,7 @@ use crate::scene::{
 };
 use crate::survival_cat::{
     LegendEntry, PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_colorbar, draw_empty_open_frame, draw_legend_entries,
-    layout_and_render_segmented_chrome, path_line, path_move, polygon_path, sanitize_range, solid_stroke,
+    layout_and_render_segmented_chrome, normalize_domain_fraction, path_line, path_move, polygon_path, sanitize_range, solid_stroke,
 };
 use crate::xy::{
     AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, format_point_value, is_log_like,
@@ -95,7 +98,7 @@ pub(super) fn column_categorical_levels(col: &VariableColumn, override_order: Op
     col.ordered_levels_with(spec).into_iter().map(|s| s.level).collect()
 }
 
-pub(super) fn cell_token(col: &VariableColumn, row: usize) -> Option<String> {
+pub(super) fn cell_token_cow<'a>(col: &'a VariableColumn, row: usize) -> Option<Cow<'a, str>> {
     let cell = col.cells.get(row)?;
     if cell.excluded {
         return None;
@@ -104,11 +107,15 @@ pub(super) fn cell_token(col: &VariableColumn, row: usize) -> Option<String> {
         curvebook_doc::CellValue::Empty => None,
         curvebook_doc::CellValue::Text(s) => {
             let tr = s.trim();
-            (!tr.is_empty()).then(|| tr.to_owned())
+            (!tr.is_empty()).then_some(Cow::Borrowed(tr))
         }
-        curvebook_doc::CellValue::Number(v) if v.is_finite() => Some(format!("{v}")),
+        curvebook_doc::CellValue::Number(v) if v.is_finite() => Some(Cow::Owned(format!("{v}"))),
         curvebook_doc::CellValue::Number(_) => None,
     }
+}
+
+pub(super) fn cell_token(col: &VariableColumn, row: usize) -> Option<String> {
+    cell_token_cow(col, row).map(Cow::into_owned)
 }
 
 fn compile_bubble_scatter(
@@ -218,10 +225,7 @@ fn compile_bubble_scatter(
             UNASSIGNED_COLOR
         } else {
             match (&continuous_ramp, pt.color_scalar) {
-                (Some(ramp), Some(v)) => {
-                    let denom = (col_hi - col_lo).abs().max(1e-12);
-                    ramp.sample(crate::clamp_f64_safe((v - col_lo) / denom, 0.0, 1.0))
-                }
+                (Some(ramp), Some(v)) => ramp.sample(normalize_domain_fraction(v, col_lo, col_hi)),
                 _ => match enc.color {
                     ColorChannelMapping::Constant(c) => c,
                     _ => cat_palette.color_at(pt.color_cat_idx.unwrap_or(0)),
@@ -821,11 +825,13 @@ fn compile_categorical_summary(
 
     let sheet_id = &graph.spec.primary_source_sheet_id;
     let override_series_index = crate::override_series_index_for_col(&graph.spec, sheet_id, enc.y_column);
-    let mut groups: Vec<Vec<RawObs>> = vec![Vec::new(); levels.len()];
+    let level_index: HashMap<&str, usize> = levels.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect();
+    let per_bucket = mv.row_count() / levels.len().max(1);
+    let mut groups: Vec<Vec<RawObs>> = (0..levels.len()).map(|_| Vec::with_capacity(per_bucket)).collect();
     for row in 0..mv.row_count() {
-        let Some(tok) = cell_token(x_col, row) else { continue };
+        let Some(tok) = cell_token_cow(x_col, row) else { continue };
         let Some(yv) = y_col.cells.get(row).and_then(|c| c.active_number()).filter(|v| v.is_finite()) else { continue };
-        if let Some(pos) = levels.iter().position(|l| l == &tok)
+        if let Some(&pos) = level_index.get(tok.as_ref())
             && let Some(bucket) = groups.get_mut(pos)
         {
             bucket.push(RawObs { value: yv, source: SourceCellId { sheet_id: sheet_id.clone(), row, col: enc.y_column, subcol: 0 } });

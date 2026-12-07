@@ -1337,3 +1337,94 @@ fn cb079_cb169_cb170_simulate_param_validation_baseline_column_drop_and_1based_w
     assert!(out.warnings.iter().any(|w| w.contains("row 2 of \"A\"") && w.contains("baseline=0")));
     assert!(out.warnings.iter().any(|w| w.contains("row 4 of \"A\"") && w.contains("missing baseline")));
 }
+
+#[test]
+fn simulate_xy_reports_skipped_observations_on_partial_eval_failure() {
+    use curvebook_transform::simulate_xy_sheet_with_report;
+
+    // CB-251: Michaelis-Menten with Vmax=10, Km=1 over X = -2..=2 (5 rows) has a pole at X = -1.
+    let params = vec![(String::from("Vmax"), 10.0), (String::from("Km"), 1.0)];
+    let rep = simulate_xy_sheet_with_report("cb251", "MM Pole", 7, 5, 1, -2.0, 2.0, "michaelis_menten", &params, SimulationNoise::None).unwrap();
+    assert_eq!(rep.skipped_rows, 1);
+    assert_eq!(rep.skipped_observations, 1);
+    assert_eq!(rep.warnings.len(), 1);
+    assert!(rep.warnings[0].contains("Skipped 1") && rep.warnings[0].contains("denominator"), "got {:?}", rep.warnings);
+
+    // Also verify execute_transform(Simulate) propagates warnings.
+    let dummy = col_sheet("dummy", &[("A", &[num(1.0)])]);
+    let out = execute_transform(
+        &dummy,
+        &TransformAnalysisSpec::Simulate {
+            seed: 7,
+            row_count: 5,
+            replicates: 1,
+            x_min: -2.0,
+            x_max: 2.0,
+            equation_id: String::from("michaelis_menten"),
+            parameters: params,
+            noise: SimulationNoise::None,
+            simulation_mode: None,
+        },
+        &TransformContext::default(),
+    )
+    .unwrap();
+    assert_eq!(out.warnings.len(), 1);
+    assert!(out.warnings[0].contains("Skipped 1"));
+}
+
+#[test]
+fn hill_4pl_zero_slope_continuous_at_zero_dose() {
+    // CB-252: HillSlope = 0 gives Y = 0.5 * (Bottom + Top) = 50 for all X >= 0 including X = 0.
+    let params = vec![(String::from("Bottom"), 0.0), (String::from("Top"), 100.0), (String::from("EC50"), 1.0), (String::from("HillSlope"), 0.0)];
+    let sheet = simulate_xy_sheet("cb252", "Hill0", 1, 3, 1, 0.0, 2.0, "hill_4pl", &params, SimulationNoise::None).unwrap();
+    let xy = as_xy(&sheet);
+    for r in 0..3 {
+        assert_approx(xy.data_sets[0].cells[r][0].active_number().unwrap(), 50.0, 1e-12);
+    }
+}
+
+#[test]
+fn random_sample_rows_generated_x_respects_exclusions_and_overflow() {
+    use curvebook_doc::{Cell, DataSheet, SequenceProgression, SubcolumnMode, XColumnMode, XyTable};
+    use curvebook_transform::{RowSampleConfig, random_sample_rows_with_population};
+
+    let cfg = |sample_size: usize| RowSampleConfig {
+        sample_size,
+        seed: 1,
+        stratify_column: None,
+        proportional_allocation: false,
+        output_id: None,
+        output_title: None,
+    };
+
+    // CB-253 (a): generated arithmetic X = [1, 2, 3] with row 1 excluded and no Y values.
+    let mut xy = XyTable::new_with_x_mode(
+        XColumnMode::GeneratedSequence { start: 1.0, step: 1.0, progression: SequenceProgression::Arithmetic },
+        SubcolumnMode::Single,
+        1,
+        3,
+    )
+    .unwrap();
+    xy.x_cells = vec![vec![Cell::empty()], vec![Cell::excluded_number(2.0)], vec![Cell::empty()]];
+    let sheet = DataSheet::new("gen-excl", "Gen Excl", TableArchetype::Xy(xy)).unwrap();
+
+    // Requesting 3 rows must fail because only 2 rows are eligible (row 1 is excluded).
+    assert!(random_sample_rows_with_population(&sheet, &cfg(3)).is_err(), "must reject sample_size=3 when middle generated X is excluded");
+    let (sampled, pop) = random_sample_rows_with_population(&sheet, &cfg(2)).unwrap();
+    assert_eq!(pop, 2);
+    let TableArchetype::Xy(s_xy) = &sampled.archetype else { panic!("expected Xy") };
+    assert_eq!(s_xy.row_count(), 2);
+
+    // CB-253 (b): geometric sequence overflowing after row 0 -> only 1 eligible row.
+    let xy_ovf = XyTable::new_with_x_mode(
+        XColumnMode::GeneratedSequence { start: 1e200, step: 1e200, progression: SequenceProgression::Geometric },
+        SubcolumnMode::Single,
+        1,
+        3,
+    )
+    .unwrap();
+    let sheet_ovf = DataSheet::new("gen-ovf", "Gen Ovf", TableArchetype::Xy(xy_ovf)).unwrap();
+    assert!(random_sample_rows_with_population(&sheet_ovf, &cfg(2)).is_err(), "must reject sample_size=2 when only 1 generated X value is finite");
+    let (_, pop_ovf) = random_sample_rows_with_population(&sheet_ovf, &cfg(1)).unwrap();
+    assert_eq!(pop_ovf, 1);
+}

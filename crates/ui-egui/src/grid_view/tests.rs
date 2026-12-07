@@ -114,7 +114,7 @@ fn rv50_one_million_row_range_selection_and_brushing_completes_under_5ms_without
 
     let mut grid = GridViewState::default();
     let t0 = Instant::now();
-    grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    grid.select_single_for_sheet(&ds.id, GridCellCoord::new(0, 0, 0));
     grid.extend_shift_range(ds, GridCellCoord::new(MAX_ROWS - 1, 1, 0));
     grid.refresh_selection_stats(&doc);
     let coords = grid.all_selected_coords(ds);
@@ -153,7 +153,7 @@ fn one_million_row_selection_block_scan_handles_late_columns_distant_tail_and_sp
     let sheet = DataSheet::new("xy-1m-late-col", "1M Late Col", TableArchetype::Xy(xy)).expect("datasheet");
     let mut grid = GridViewState::default();
     let t0 = Instant::now();
-    grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    grid.select_single_for_sheet(&sheet.id, GridCellCoord::new(0, 0, 0));
     grid.extend_shift_range(&sheet, GridCellCoord::new(MAX_ROWS - 1, 1, 0));
     let coords = grid.all_selected_coords(&sheet);
     let targets = grid.selected_graph_point_targets(&sheet, 2);
@@ -194,7 +194,7 @@ fn one_million_row_selection_block_scan_handles_late_columns_distant_tail_and_sp
         }
         let ds = DataSheet::new(case.name, case.name, TableArchetype::Column(col)).expect("datasheet");
         let mut g = GridViewState::default();
-        g.select_single_sync(GridCellCoord::new(0, 0, 0));
+        g.select_single_for_sheet(&ds.id, GridCellCoord::new(0, 0, 0));
         g.extend_shift_range(&ds, GridCellCoord::new(5_999, 1, 0));
         let c = g.all_selected_coords(&ds);
         let t = g.selected_graph_point_targets(&ds, 2);

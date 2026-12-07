@@ -498,9 +498,11 @@ pub fn compute_cached_quick_stats_for_sheet<'a>(
     let doc = app.document();
     let sheet_id = target_sheet_id.cloned();
     let mutation_seq = app.mutation_seq();
-    let bounds_key = app.grid.tool.selection_bounds().map(|(a, b)| (a.row, a.col, a.subcol, b.row, b.col, b.subcol));
-    let discontig_len = app.grid.selected_coords.len();
-    let discontig_hash = hash_discontiguous_coords(&app.grid.selected_coords);
+    let bounds_key =
+        sheet_id.as_ref().and_then(|sid| app.grid.selection_bounds_for_sheet(sid)).map(|(a, b)| (a.row, a.col, a.subcol, b.row, b.col, b.subcol));
+    let selected_coords = sheet_id.as_ref().map_or(&[][..], |sid| app.grid.selected_coords_for_sheet(sid));
+    let discontig_len = selected_coords.len();
+    let discontig_hash = hash_discontiguous_coords(selected_coords);
 
     if cache.sheet_id == sheet_id
         && cache.mutation_seq == mutation_seq
@@ -529,7 +531,7 @@ pub fn compute_cached_quick_stats_for_sheet<'a>(
         let truncated_at_cap = total_selected > QUICK_STATS_CELL_CAP;
         let cap = total_selected.min(QUICK_STATS_CELL_CAP);
         let mut acc = StatsAccum::new(&mut cache.scratch_values.0, cap);
-        for &coord in app.grid.selected_coords.iter().take(cap) {
+        for &coord in selected_coords.iter().take(cap) {
             if let Some(cell) = ds.cell(CellCoord::from(coord)) {
                 acc.push_cell(cell);
             }
@@ -538,7 +540,7 @@ pub fn compute_cached_quick_stats_for_sheet<'a>(
         return &cache.summary;
     }
 
-    let rect_bounds = bounds_key.or_else(|| app.grid.selected_coords.first().map(|c| (c.row, c.col, c.subcol, c.row, c.col, c.subcol)));
+    let rect_bounds = bounds_key.or_else(|| selected_coords.first().map(|c| (c.row, c.col, c.subcol, c.row, c.col, c.subcol)));
     let Some((ar, ac, asub, br, bc, bsub)) = rect_bounds else {
         cache.summary = QuickStatsSummary::default();
         return &cache.summary;
@@ -1886,7 +1888,8 @@ fn render_footer_center_readout(
         let active_ds =
             ctx_in.focused_sheet_id.and_then(|sid| doc.data_sheet(sid).or_else(|| doc.result_sheet(sid).and_then(|r| r.analyzable_data.as_ref())));
         let mut full_tooltip = full_text;
-        if let (Some(ds), Some(active_coord)) = (active_ds, app.grid.tool.active)
+        if let Some(ds) = active_ds
+            && let Some(active_coord) = app.grid.active_cell_for_sheet(&ds.id)
             && let Some(well) = ds.plate_well_origin(CellCoord::from(active_coord))
         {
             let prefix = tr_or_fallback(locale, "grid.tooltip.source_well", "Source well");
@@ -2526,8 +2529,16 @@ fn render_footer_popovers(
             let focused_view = if data.focused_secondary { &views.center_stage.secondary_canvas_view } else { &views.canvas_view };
             f64::from(focused_view.last_effective_scale.max(0.05)) * 100.0
         };
-        let zoom_rows: Vec<(Option<u32>, String, String)> =
-            ZOOM_PRESET_PERCENTS.iter().map(|&pct| (Some(pct), format!("status.zoom.menu.{pct}"), format!("{pct}%"))).collect();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let gallery_min_pct = ((GALLERY_MIN_ZOOM_PT / GALLERY_DEFAULT_ZOOM_PT) * 100.0).ceil() as u32;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let gallery_max_pct = ((GALLERY_MAX_ZOOM_PT / GALLERY_DEFAULT_ZOOM_PT) * 100.0).floor() as u32;
+        let zoom_rows: Vec<(Option<u32>, String, String)> = ZOOM_PRESET_PERCENTS
+            .iter()
+            .copied()
+            .filter(|&pct| !gallery_open || (pct >= gallery_min_pct && pct <= gallery_max_pct))
+            .map(|pct| (Some(pct), format!("status.zoom.menu.{pct}"), format!("{pct}%")))
+            .collect();
         let mut entries: Vec<ActionMenuEntry<'_>> = Vec::with_capacity(zoom_rows.len() + 2);
         entries.push(ActionMenuEntry::Item(
             ActionMenuItem::menu_item("status.zoom.menu.fit", tr_or_fallback(&app.locale, "status.zoom.fit", "Fit"))

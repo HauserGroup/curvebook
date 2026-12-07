@@ -2506,20 +2506,26 @@ fn per_row_slot_stride(arch: &TableArchetype) -> usize {
     }
 }
 
-fn validate_outbound_live_links_on_insert_rows(doc: &ProjectDocument, source_sheet_id: &SheetId, start_row: usize) -> Result<(), EngineError> {
+pub(super) fn validate_outbound_live_links_on_insert_rows(
+    doc: &ProjectDocument,
+    source_sheet_id: &SheetId,
+    start_row: usize,
+) -> Result<(), EngineError> {
     for other in &doc.data_sheets {
         for region in &other.linked_regions {
             if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &region.spec.source
                 && *sheet_id == *source_sheet_id
             {
-                if range.start.row < start_row && start_row <= range.end.row {
+                let min_row = range.start.row.min(range.end.row);
+                let max_row = range.start.row.max(range.end.row);
+                if min_row < start_row && start_row <= max_row {
                     return Err(bad_input(format!(
                         "cannot insert rows inside the middle of live linked source range `{}` on sheet `{}`",
                         region.id, other.id
                     ))
                     .with_remediation("Insert rows before or after the linked source range, or unlink the dependent range first."));
                 }
-                if other.frozen && range.start.row >= start_row {
+                if other.frozen && min_row >= start_row {
                     return Err(EngineError::from(DocError::SheetFrozen { sheet_id: other.id.clone() }));
                 }
             }
@@ -2528,18 +2534,245 @@ fn validate_outbound_live_links_on_insert_rows(doc: &ProjectDocument, source_she
     Ok(())
 }
 
-fn shift_outbound_live_links_on_insert_rows(doc: &mut ProjectDocument, source_sheet_id: &SheetId, start_row: usize, count: usize) {
+pub(super) fn shift_outbound_live_links_on_insert_rows(doc: &mut ProjectDocument, source_sheet_id: &SheetId, start_row: usize, count: usize) {
     for other in &mut doc.data_sheets {
         for region in &mut other.linked_regions {
             if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &mut region.spec.source
                 && *sheet_id == *source_sheet_id
-                && range.start.row >= start_row
+                && range.start.row.min(range.end.row) >= start_row
             {
                 range.start.row = range.start.row.saturating_add(count);
                 range.end.row = range.end.row.saturating_add(count);
             }
         }
     }
+}
+
+pub(super) fn remap_after_insert_rows(doc: &mut ProjectDocument, source_sheet_id: &SheetId, start_row: usize, count: usize) {
+    shift_outbound_live_links_on_insert_rows(doc, source_sheet_id, start_row, count);
+    shift_point_overrides_on_insert_rows(doc, source_sheet_id, start_row, count);
+}
+
+fn remap_after_insert_columns(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    table_kind: TableKind,
+    insert_idx: usize,
+    existing_cols: usize,
+) -> Result<(), EngineError> {
+    if insert_idx >= existing_cols {
+        return Ok(());
+    }
+    let ds = require_unfrozen_data_sheet_mut(doc, target_sheet_id)?;
+    for note in &mut ds.exclusion_notes {
+        if note.coord.col >= insert_idx {
+            note.coord.col = note.coord.col.saturating_add(1);
+        }
+    }
+    for origin in &mut ds.plate_well_origins {
+        if origin.coord.col >= insert_idx {
+            origin.coord.col = origin.coord.col.saturating_add(1);
+        }
+    }
+    for region in &mut ds.linked_regions {
+        if region.target_range.start.col >= insert_idx {
+            region.target_range.start.col = region.target_range.start.col.saturating_add(1);
+        }
+        if region.target_range.end.col >= insert_idx {
+            region.target_range.end.col = region.target_range.end.col.saturating_add(1);
+        }
+        if region.spec.placement.anchor.col >= insert_idx {
+            region.spec.placement.anchor.col = region.spec.placement.anchor.col.saturating_add(1);
+        }
+        if let Some(coords) = &mut region.owned_cells {
+            for coord in coords {
+                if coord.col >= insert_idx {
+                    coord.col = coord.col.saturating_add(1);
+                }
+            }
+        }
+    }
+    shift_outbound_live_links_on_insert_column(doc, target_sheet_id, insert_idx);
+    convert::remap_dependents_on_insert_column(doc, target_sheet_id, table_kind, insert_idx, existing_cols);
+    Ok(())
+}
+
+fn validate_outbound_live_links_on_insert_column(doc: &ProjectDocument, source_sheet_id: &SheetId, insert_idx: usize) -> Result<(), EngineError> {
+    for other in &doc.data_sheets {
+        for region in &other.linked_regions {
+            if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &region.spec.source
+                && *sheet_id == *source_sheet_id
+            {
+                let min_col = range.start.col.min(range.end.col);
+                let max_col = range.start.col.max(range.end.col);
+                if min_col < insert_idx && insert_idx <= max_col {
+                    return Err(bad_input(format!(
+                        "cannot insert a column inside the middle of live linked source range `{}` on sheet `{}`",
+                        region.id, other.id
+                    ))
+                    .with_remediation("Insert the column before or after the linked source range, or unlink the dependent range first."));
+                }
+                if other.frozen && min_col >= insert_idx {
+                    return Err(EngineError::from(DocError::SheetFrozen { sheet_id: other.id.clone() }));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn shift_outbound_live_links_on_insert_column(doc: &mut ProjectDocument, source_sheet_id: &SheetId, insert_idx: usize) {
+    for other in &mut doc.data_sheets {
+        for region in &mut other.linked_regions {
+            if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &mut region.spec.source
+                && *sheet_id == *source_sheet_id
+                && range.start.col.min(range.end.col) >= insert_idx
+            {
+                range.start.col = range.start.col.saturating_add(1);
+                range.end.col = range.end.col.saturating_add(1);
+            }
+        }
+    }
+}
+
+struct PendingMvInsertFormulaRewrites {
+    calc_var_rewrites: Vec<(usize, String)>,
+    result_filter_rewrites: Vec<(usize, String)>,
+    result_derived_rewrites: Vec<(usize, usize, String)>,
+}
+
+fn apply_mv_insert_formula_rewrites(doc: &mut ProjectDocument, sheet_id: &SheetId, rewrites: PendingMvInsertFormulaRewrites) {
+    if let Some(ds) = doc.data_sheet_mut(sheet_id)
+        && let TableArchetype::MultipleVariables(mv) = &mut ds.archetype
+    {
+        for (dest_idx, new_formula) in rewrites.calc_var_rewrites {
+            if let Some(var) = mv.variables.get_mut(dest_idx)
+                && let VariableSource::Calculated { formula } = &mut var.source
+            {
+                *formula = new_formula;
+            }
+        }
+    }
+    for (rs_idx, new_formula) in rewrites.result_filter_rewrites {
+        if let Some(rs) = doc.result_sheets.get_mut(rs_idx)
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, .. }) = &mut rs.analysis.kind
+        {
+            *filter_formula = Some(new_formula);
+        }
+    }
+    for (rs_idx, dc_idx, new_formula) in rewrites.result_derived_rewrites {
+        if let Some(rs) = doc.result_sheets.get_mut(rs_idx)
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { derived_columns, .. }) = &mut rs.analysis.kind
+            && let Some(dc) = derived_columns.get_mut(dc_idx)
+        {
+            dc.formula = new_formula;
+        }
+    }
+}
+
+fn validate_mv_insert_column_no_role_conflict(
+    doc: &ProjectDocument,
+    sheet_id: &SheetId,
+    old_titles: &[String],
+    insert_idx: usize,
+    inserted_title: &str,
+) -> Result<(), EngineError> {
+    let clamped_idx = insert_idx.min(old_titles.len());
+    let mut new_titles = Vec::with_capacity(old_titles.len().saturating_add(1));
+    new_titles.extend_from_slice(old_titles.get(..clamped_idx).unwrap_or(&[]));
+    new_titles.push(inserted_title.to_owned());
+    new_titles.extend_from_slice(old_titles.get(clamped_idx..).unwrap_or(&[]));
+
+    for rs in &doc.result_sheets {
+        if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { derived_columns, roles: Some(bindings), .. }) =
+                &rs.analysis.kind
+        {
+            for (_, col_ref) in bindings.iter_refs() {
+                if let ExtractColumnRef::Name(role_name) = col_ref
+                    && !is_derived_extract_role(role_name, derived_columns, old_titles)
+                    && let Some(orig_col) = resolve_mv_role_title_index(old_titles, role_name)
+                {
+                    let expected_new_col = if orig_col >= clamped_idx { orig_col.saturating_add(1) } else { orig_col };
+                    let after_col = resolve_mv_role_title_index(&new_titles, role_name);
+                    if after_col != Some(expected_new_col) {
+                        let msg = match after_col {
+                            Some(other_col) => format!(
+                                "inserting variable `{}` at column {clamped_idx} would silently rebind Extract & Rearrange role `{}` from column {orig_col} to column {other_col}",
+                                inserted_title.trim(),
+                                role_name.trim(),
+                            ),
+                            None => format!(
+                                "inserting variable `{}` at column {clamped_idx} would make Extract & Rearrange role `{}` ambiguous",
+                                inserted_title.trim(),
+                                role_name.trim(),
+                            ),
+                        };
+                        return Err(EngineError::with_code(ErrorCode::Conflict, msg).with_remediation(
+                            "Choose a variable title that does not shadow or collide with active Extract & Rearrange role bindings.",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn plan_mv_formula_rewrites_on_insert_column(
+    doc: &ProjectDocument,
+    sheet_id: &SheetId,
+    mv: &MultipleVariablesTable,
+    insert_idx: usize,
+    inserted_title: &str,
+) -> Result<PendingMvInsertFormulaRewrites, EngineError> {
+    let old_titles: Vec<String> = mv.variables.iter().map(|v| v.title.clone()).collect();
+    validate_mv_insert_column_no_role_conflict(doc, sheet_id, &old_titles, insert_idx, inserted_title)?;
+    let mut calc_var_rewrites = Vec::new();
+    for (var_idx, var) in mv.variables.iter().enumerate() {
+        if let VariableSource::Calculated { formula } = &var.source {
+            let rewritten = curvebook_transform::formula::rewrite_formula_on_mv_insert_column(formula, &old_titles, insert_idx, inserted_title)
+                .map_err(|msg| {
+                    EngineError::with_code(ErrorCode::Conflict, msg)
+                        .with_remediation("Choose a variable title that does not shadow existing calculated-column references.")
+                })?;
+            if let Some(new_formula) = rewritten {
+                let dest_idx = if var_idx >= insert_idx { var_idx.saturating_add(1) } else { var_idx };
+                calc_var_rewrites.push((dest_idx, new_formula));
+            }
+        }
+    }
+    let mut result_filter_rewrites = Vec::new();
+    let mut result_derived_rewrites = Vec::new();
+    for (rs_idx, rs) in doc.result_sheets.iter().enumerate() {
+        if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) = &rs.analysis.kind
+        {
+            if let Some(f) = filter_formula.as_deref() {
+                let rewritten = curvebook_transform::formula::rewrite_formula_on_mv_insert_column(f, &old_titles, insert_idx, inserted_title)
+                    .map_err(|msg| {
+                        EngineError::with_code(ErrorCode::Conflict, msg)
+                            .with_remediation("Choose a variable title that does not shadow Select & Transform formula references.")
+                    })?;
+                if let Some(new_formula) = rewritten {
+                    result_filter_rewrites.push((rs_idx, new_formula));
+                }
+            }
+            for (dc_idx, dc) in derived_columns.iter().enumerate() {
+                let rewritten =
+                    curvebook_transform::formula::rewrite_formula_on_mv_insert_column(&dc.formula, &old_titles, insert_idx, inserted_title).map_err(
+                        |msg| {
+                            EngineError::with_code(ErrorCode::Conflict, msg)
+                                .with_remediation("Choose a variable title that does not shadow Select & Transform formula references.")
+                        },
+                    )?;
+                if let Some(new_formula) = rewritten {
+                    result_derived_rewrites.push((rs_idx, dc_idx, new_formula));
+                }
+            }
+        }
+    }
+    Ok(PendingMvInsertFormulaRewrites { calc_var_rewrites, result_filter_rewrites, result_derived_rewrites })
 }
 
 pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result<CommandOutcome, EngineError> {
@@ -2592,8 +2825,7 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
             evaluate_data_sheet_calculated_variables(ds, info_snapshot.as_ref())?;
         }
         if start_row < existing_rows {
-            shift_outbound_live_links_on_insert_rows(doc, id, start_row, count);
-            shift_point_overrides_on_insert_rows(doc, id, start_row, count);
+            remap_after_insert_rows(doc, id, start_row, count);
         }
         Ok((start_row, new_rows))
     })?;
@@ -2632,55 +2864,70 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
     let (id, (insert_idx, resolved_title, new_col_count), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
         let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
-        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
-        let table_kind = ds.kind();
-        let existing_cols = ds.archetype.column_count();
-        let insert_idx = at_col_opt.unwrap_or(existing_cols);
-        if insert_idx > existing_cols {
-            return Err(bad_input(format!("`at_col` ({insert_idx}) exceeds column count ({existing_cols})"))
-                .with_remediation("Supply `at_col <= column_count` or omit `at_col` to append at the end.")
-                .with_details(json!({ "pointer": "/at_col" })));
+        let (table_kind, existing_cols, insert_idx, next_cols, row_count, title) = {
+            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            let table_kind = ds.kind();
+            let existing_cols = ds.archetype.column_count();
+            let insert_idx = at_col_opt.unwrap_or(existing_cols);
+            if insert_idx > existing_cols {
+                return Err(bad_input(format!("`at_col` ({insert_idx}) exceeds column count ({existing_cols})"))
+                    .with_remediation("Supply `at_col <= column_count` or omit `at_col` to append at the end.")
+                    .with_details(json!({ "pointer": "/at_col" })));
+            }
+            if requested_role.is_some() && !matches!(ds.archetype, TableArchetype::MultipleVariables(_)) {
+                return Err(bad_input("`role` is only supported on MultipleVariables tables")
+                    .with_remediation("Omit `role` or target a MultipleVariables data sheet.")
+                    .with_details(json!({ "pointer": "/role" })));
+            }
+            if insert_idx < existing_cols
+                && ds.linked_regions.iter().any(|r| r.target_range.start.col < insert_idx && insert_idx <= r.target_range.end.col)
+            {
+                return Err(bad_input("cannot insert a column inside the middle of a live linked range")
+                    .with_remediation("Insert the column before or after the linked range, or unlink it first."));
+            }
+            let next_cols = existing_cols.saturating_add(1);
+            curvebook_doc::validate_data_sets(next_cols)?;
+
+            let row_count = ds.archetype.row_count();
+            let added_slots = match &ds.archetype {
+                TableArchetype::Xy(t) => row_count.saturating_mul(t.y_subcolumn_mode.subcolumn_count()),
+                TableArchetype::Column(t) => row_count.saturating_mul(t.subcolumn_mode.subcolumn_count()),
+                TableArchetype::Grouped(t) => row_count.saturating_mul(t.subcolumn_mode.subcolumn_count()),
+                TableArchetype::Nested(t) => {
+                    row_count.saturating_mul(t.groups.first().map_or(2, curvebook_doc::NestedGroupColumn::biological_unit_count))
+                }
+                TableArchetype::Contingency(_)
+                | TableArchetype::Survival(_)
+                | TableArchetype::PartsOfWhole(_)
+                | TableArchetype::MultipleVariables(_) => row_count,
+            };
+            let next_sheet_slots = cur_slots.saturating_add(added_slots);
+            if next_sheet_slots > MAX_SHEET_CELLS {
+                return Err(DocError::TooManyCells { count: next_sheet_slots, max: MAX_SHEET_CELLS }.into());
+            }
+            validate_project_cells(other_cells, next_sheet_slots)?;
+
+            let default_label = if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) {
+                format!("Variable {}", default_column_label(existing_cols))
+            } else {
+                default_column_label(existing_cols)
+            };
+            let title = requested_title.unwrap_or(default_label);
+            validate_title(&title)?;
+            (table_kind, existing_cols, insert_idx, next_cols, row_count, title)
+        };
+        if insert_idx < existing_cols {
+            validate_outbound_live_links_on_insert_column(doc, id, insert_idx)?;
         }
-        if requested_role.is_some() && !matches!(ds.archetype, TableArchetype::MultipleVariables(_)) {
-            return Err(bad_input("`role` is only supported on MultipleVariables tables")
-                .with_remediation("Omit `role` or target a MultipleVariables data sheet.")
-                .with_details(json!({ "pointer": "/role" })));
-        }
-        if insert_idx < existing_cols
-            && ds.linked_regions.iter().any(|r| r.target_range.start.col < insert_idx && insert_idx <= r.target_range.end.col)
+        let pending_mv_rewrites = if let Some(ds) = doc.data_sheet(id)
+            && let TableArchetype::MultipleVariables(ref mv) = ds.archetype
         {
-            return Err(bad_input("cannot insert a column inside the middle of a live linked range")
-                .with_remediation("Insert the column before or after the linked range, or unlink it first."));
-        }
-        let next_cols = existing_cols.saturating_add(1);
-        curvebook_doc::validate_data_sets(next_cols)?;
-
-        let row_count = ds.archetype.row_count();
-        let added_slots = match &ds.archetype {
-            TableArchetype::Xy(t) => row_count.saturating_mul(t.y_subcolumn_mode.subcolumn_count()),
-            TableArchetype::Column(t) => row_count.saturating_mul(t.subcolumn_mode.subcolumn_count()),
-            TableArchetype::Grouped(t) => row_count.saturating_mul(t.subcolumn_mode.subcolumn_count()),
-            TableArchetype::Nested(t) => {
-                row_count.saturating_mul(t.groups.first().map_or(2, curvebook_doc::NestedGroupColumn::biological_unit_count))
-            }
-            TableArchetype::Contingency(_) | TableArchetype::Survival(_) | TableArchetype::PartsOfWhole(_) | TableArchetype::MultipleVariables(_) => {
-                row_count
-            }
-        };
-        let next_sheet_slots = cur_slots.saturating_add(added_slots);
-        if next_sheet_slots > MAX_SHEET_CELLS {
-            return Err(DocError::TooManyCells { count: next_sheet_slots, max: MAX_SHEET_CELLS }.into());
-        }
-        validate_project_cells(other_cells, next_sheet_slots)?;
-
-        let default_label = if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) {
-            format!("Variable {}", default_column_label(existing_cols))
+            Some(plan_mv_formula_rewrites_on_insert_column(doc, id, mv, insert_idx, &title)?)
         } else {
-            default_column_label(existing_cols)
+            None
         };
-        let title = requested_title.unwrap_or(default_label);
-        validate_title(&title)?;
 
+        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
         match &mut ds.archetype {
             TableArchetype::Xy(t) => {
                 let col = DataSetColumn::new(title.clone(), row_count, t.y_subcolumn_mode.subcolumn_count())?;
@@ -2720,54 +2967,25 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
             }
         }
 
+        if let Some(rewrites) = pending_mv_rewrites {
+            apply_mv_insert_formula_rewrites(doc, id, rewrites);
+        }
+
         if insert_idx < existing_cols {
-            for note in &mut ds.exclusion_notes {
-                if note.coord.col >= insert_idx {
-                    note.coord.col = note.coord.col.saturating_add(1);
-                }
-            }
-            for origin in &mut ds.plate_well_origins {
-                if origin.coord.col >= insert_idx {
-                    origin.coord.col = origin.coord.col.saturating_add(1);
-                }
-            }
-            for region in &mut ds.linked_regions {
-                if region.target_range.start.col >= insert_idx {
-                    region.target_range.start.col = region.target_range.start.col.saturating_add(1);
-                }
-                if region.target_range.end.col >= insert_idx {
-                    region.target_range.end.col = region.target_range.end.col.saturating_add(1);
-                }
-                if region.spec.placement.anchor.col >= insert_idx {
-                    region.spec.placement.anchor.col = region.spec.placement.anchor.col.saturating_add(1);
-                }
-                if let Some(coords) = &mut region.owned_cells {
-                    for coord in coords {
-                        if coord.col >= insert_idx {
-                            coord.col = coord.col.saturating_add(1);
-                        }
-                    }
-                }
-            }
-            for g in &mut doc.graph_sheets {
-                for s in &mut g.spec.series {
-                    if s.source_sheet_id == *id && s.data_set_index >= insert_idx {
-                        s.data_set_index = s.data_set_index.saturating_add(1);
-                    }
-                }
-            }
-            convert::remap_analyses_on_insert_column(doc, id, table_kind, insert_idx, existing_cols);
+            remap_after_insert_columns(doc, id, table_kind, insert_idx, existing_cols)?;
         } else {
-            let updated_ds = ds.clone();
-            let default_spec = GraphSpec::default_for_data_sheet(&updated_ds);
-            for g in &mut doc.graph_sheets {
-                if g.spec.primary_source_sheet_id == *id
-                    && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
-                    && g.spec.series.len() == existing_cols
-                    && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
-                    && let Some(new_series) = default_spec.series.get(existing_cols..next_cols)
-                {
-                    g.spec.series.extend(new_series.iter().cloned());
+            let updated_ds = doc.data_sheet(id).cloned();
+            if let Some(updated_ds) = updated_ds {
+                let default_spec = GraphSpec::default_for_data_sheet(&updated_ds);
+                for g in &mut doc.graph_sheets {
+                    if g.spec.primary_source_sheet_id == *id
+                        && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
+                        && g.spec.series.len() == existing_cols
+                        && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
+                        && let Some(new_series) = default_spec.series.get(existing_cols..next_cols)
+                    {
+                        g.spec.series.extend(new_series.iter().cloned());
+                    }
                 }
             }
         }
@@ -2996,7 +3214,13 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
     let (id, report, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, true, |doc, id| {
         let existing_rows_before = doc.data_sheet(id).map_or(0, |d| d.archetype.row_count());
         let other_project_cells = doc.total_allocated_cells()?.saturating_sub(doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots()));
+        let outbound_insert_check = if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before {
+            validate_outbound_live_links_on_insert_rows(doc, id, spec.placement.anchor.row)
+        } else {
+            Ok(())
+        };
         let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+        let prev_ds_for_rollback = outbound_insert_check.is_err().then(|| ds.clone());
         let old_cols = ds.archetype.column_count();
         let existing_links = ds.linked_regions.len();
         let opts = ImportPipelineOptions::default();
@@ -3017,6 +3241,15 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
             );
         };
 
+        if let Err(err) = outbound_insert_check
+            && report.rows_placed > 0
+        {
+            if let Some(prev) = prev_ds_for_rollback {
+                *ds = prev;
+            }
+            return Err(err);
+        }
+
         ds.linked_regions.truncate(existing_links);
         let new_cols = ds.archetype.column_count();
         let appended_ds = (spec.placement.mode == PlacementMode::AppendColumns && new_cols > old_cols).then(|| ds.clone());
@@ -3034,7 +3267,7 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
             }
         }
         if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-            shift_point_overrides_on_insert_rows(doc, id, spec.placement.anchor.row, report.rows_placed);
+            remap_after_insert_rows(doc, id, spec.placement.anchor.row, report.rows_placed);
         }
         Ok(report)
     })?;
@@ -3914,15 +4147,37 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
             }
             let mv = require_mv_table_mut(doc, id)?;
             let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
-            let (col_title, recoded_count) = {
+            let col_titles: Vec<String> = mv.variables.iter().map(|v| v.title.clone()).collect();
+            let (observed_levels_before, recoded_count) = {
                 let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
-                (var.title.clone(), var.recode_levels(&pairs))
+                let mut observed: Vec<String> = Vec::new();
+                for cell in &var.cells {
+                    let token = match &cell.value {
+                        CellValue::Text(s) => {
+                            let t = s.trim();
+                            (!t.is_empty()).then(|| t.to_string())
+                        }
+                        CellValue::Number(v) if v.is_finite() => Some(v.to_string()),
+                        _ => None,
+                    };
+                    if let Some(tok) = token
+                        && !observed.iter().any(|existing| existing == &tok)
+                    {
+                        observed.push(tok);
+                    }
+                }
+                (observed, var.recode_levels(&pairs))
             };
             let mut updated_formula_literals = 0_usize;
             for var in &mut mv.variables {
                 if let VariableSource::Calculated { formula } = &mut var.source
-                    && let Some(rewritten) =
-                        curvebook_transform::formula::rewrite_formula_recoded_level_literals(formula, col_idx, &col_title, &pairs)
+                    && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                        formula,
+                        &col_titles,
+                        col_idx,
+                        &observed_levels_before,
+                        &pairs,
+                    )
                 {
                     *formula = rewritten;
                     updated_formula_literals += 1;
@@ -3937,15 +4192,25 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
                         &mut rs.analysis.kind
                 {
                     if let Some(f) = filter_formula.as_mut()
-                        && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(f, col_idx, &col_title, &pairs)
+                        && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                            f,
+                            &col_titles,
+                            col_idx,
+                            &observed_levels_before,
+                            &pairs,
+                        )
                     {
                         *f = rewritten;
                         updated_formula_literals += 1;
                     }
                     for dc in derived_columns {
-                        if let Some(rewritten) =
-                            curvebook_transform::formula::rewrite_formula_recoded_level_literals(&dc.formula, col_idx, &col_title, &pairs)
-                        {
+                        if let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                            &dc.formula,
+                            &col_titles,
+                            col_idx,
+                            &observed_levels_before,
+                            &pairs,
+                        ) {
                             dc.formula = rewritten;
                             updated_formula_literals += 1;
                         }
@@ -4197,27 +4462,48 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
     let (id, col_idx, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let other_cells = doc.total_allocated_cells()?.saturating_sub(doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots()));
         let info_snapshot = doc.data_sheet(id).and_then(|ds| ds.info_sheet_id.as_ref()).and_then(|iid| doc.info_sheet(iid)).cloned();
-        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
-        let (resolved_col_idx, created_new, row_count, cur_slots) = {
+        let (resolved_col_idx, created_new, row_count, cur_slots, old_titles) = {
+            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             let cur_slots = ds.archetype.allocated_cell_slots();
             let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
                 return Err(
                     bad_input(format!("sheet `{id}` is not a MultipleVariables table")).with_remediation("Select a MultipleVariables data sheet.")
                 );
             };
+            let old_titles: Vec<String> = mv.variables.iter().map(|v| v.title.clone()).collect();
             if let Some(ref col_ref) = p.col {
-                (resolve_mv_variable_index(mv, Some(col_ref), None)?, false, mv.row_count(), cur_slots)
+                (resolve_mv_variable_index(mv, Some(col_ref), None)?, false, mv.row_count(), cur_slots, old_titles)
             } else if let Some(ref title) = p.title {
                 if let Some(existing) = mv.find_variable(title) {
-                    (existing, false, mv.row_count(), cur_slots)
+                    (existing, false, mv.row_count(), cur_slots, old_titles)
                 } else {
-                    (mv.variables.len(), true, mv.row_count(), cur_slots)
+                    (mv.variables.len(), true, mv.row_count(), cur_slots, old_titles)
                 }
             } else {
                 return Err(bad_input("table.setCalculatedVariable requires `col` or `title`")
                     .with_remediation("Specify a target column index or a `title` for the calculated variable."));
             }
         };
+        if created_new {
+            if let Some(ref new_title) = p.title {
+                validate_mv_insert_column_no_role_conflict(doc, id, &old_titles, old_titles.len(), new_title)?;
+            }
+        } else if let Some(ref new_title) = p.title
+            && old_titles.get(resolved_col_idx).is_some_and(|old| old != new_title)
+        {
+            let mut proposed_titles = old_titles.clone();
+            if let Some(slot) = proposed_titles.get_mut(resolved_col_idx) {
+                *slot = new_title.clone();
+            }
+            let downstream_formulas = collect_downstream_mv_formulas(doc, id);
+            let downstream_role_names = collect_downstream_mv_role_names(doc, id);
+            if let Some(ds) = doc.data_sheet(id)
+                && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+            {
+                validate_mv_title_edits_no_formula_collision(mv, &downstream_formulas, &downstream_role_names, &old_titles, &proposed_titles)?;
+            }
+        }
+        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
         if !created_new {
             ensure_range_outside_linked_regions(
                 ds,
@@ -4268,6 +4554,9 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
 
         evaluate_data_sheet_calculated_variables(ds, info_snapshot.as_ref())?;
         ds.prune_stale_plate_well_origins();
+        if !created_new && p.title.is_some() {
+            propagate_mv_variable_renames(doc, id, &old_titles);
+        }
         Ok(col_idx)
     })?;
     Ok(recalc.outcome(

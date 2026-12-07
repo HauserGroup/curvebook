@@ -18,11 +18,12 @@ use curvebook_text::glyph_paths::outline_visual_rich_text_rotated_with_fonts_and
 use curvebook_text::metrics::{core14_advance_em, is_combining_mark, reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines};
 use curvebook_text::{
     BUNDLED_FONTS, GlyphOutlineCmd, PositionedGlyphOutline, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, SystemFontSet, TrueTypeFont,
-    TrueTypeFontInfo,
+    TrueTypeFontInfo, is_invisible_ignorable_char, sanitize_metadata_text,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 pub use crate::{PdfColorSpace, PdfVersion};
 
@@ -296,9 +297,23 @@ fn resolve_embedded_truetype(options: &PdfExportOptions, max_raw_bytes: usize) -
                 message: format!("embedded PDF TrueType font size {} bytes exceeds maximum {max_raw_bytes} bytes", bytes.len()),
             });
         }
-        parse_embedded_sfnt(bytes)
+        let parsed = parse_embedded_sfnt(bytes);
+        if let Some((_, _, ref info)) = parsed
+            && !info.allows_document_embedding()
+        {
+            return Err(PdfError::InvalidScene {
+                message: format!(
+                    "TrueType font '{}' forbids document embedding (OS/2 fsType = 0x{:04X}); use a font that permits embedding or enable outline_text",
+                    info.family_name, info.fs_type
+                ),
+            });
+        }
+        parsed
     } else {
-        BUNDLED_FONTS.iter().find_map(|&(_, bytes)| parse_embedded_sfnt(bytes))
+        BUNDLED_FONTS.iter().find_map(|&(_, bytes)| {
+            let entry = parse_embedded_sfnt(bytes)?;
+            entry.2.allows_document_embedding().then_some(entry)
+        })
     };
 
     let Some((raw_bytes, parsed, info)) = candidate else {
@@ -742,7 +757,10 @@ fn build_info_dict(pages: &[&ChartScene], options: &PdfExportOptions) -> String 
     let creator = if options.creator.is_empty() { "CurveBook" } else { options.creator.as_str() };
     let mut dict = String::from("<< ");
     if let Some(t) = title {
-        let _ = write!(dict, "/Title {} ", format_pdf_info_string(t));
+        let clean = sanitize_metadata_text(t);
+        if !clean.is_empty() {
+            let _ = write!(dict, "/Title {} ", format_pdf_info_string(&clean));
+        }
     }
     let _ = writeln!(dict, "/Creator {} /Producer (CurveBook) >>", format_pdf_info_string(creator));
     dict
@@ -1724,7 +1742,8 @@ fn split_span_into_pdf_segments(span: &RichSpan, base_font_size_pt: f64, embedde
     let size_pt = effective_span_font_size(base_font_size_pt, span);
     let core14_font = PdfFontId::from_style(span.weight, span.slope);
     let mut segments: Vec<SpanPdfSegment> = Vec::new();
-    let mut chars = span.text.chars().peekable();
+    let normalized: String = span.text.nfc().filter(|&ch| !is_invisible_ignorable_char(ch)).collect();
+    let mut chars = normalized.chars().peekable();
 
     while let Some(ch) = chars.next() {
         if matches!(ch, '\n' | '\r') {
@@ -1973,7 +1992,7 @@ fn try_winansi_font_byte(ch: char) -> Option<u8> {
         'œ' => 0x9C,
         'ž' => 0x9E,
         'Ÿ' => 0x9F,
-        c if ('\u{00A0}'..='\u{00FF}').contains(&c) => c as u8,
+        c if ('\u{00A0}'..='\u{00FF}').contains(&c) && c != '\u{00AD}' => c as u8,
         _ => return None,
     };
     Some(byte)
@@ -1996,14 +2015,15 @@ fn write_pdf_bytes_literal(out: &mut String, bytes: &[u8]) {
 }
 
 fn format_pdf_info_string(raw: &str) -> String {
-    if raw.chars().all(|c| (' '..='~').contains(&c)) {
-        let mut out = String::with_capacity(raw.len() + 2);
-        write_pdf_bytes_literal(&mut out, raw.as_bytes());
+    let clean: String = raw.chars().filter(|&c| !c.is_control() && !is_invisible_ignorable_char(c)).collect();
+    if clean.chars().all(|c| (' '..='~').contains(&c)) {
+        let mut out = String::with_capacity(clean.len() + 2);
+        write_pdf_bytes_literal(&mut out, clean.as_bytes());
         out
     } else {
         // UTF-16BE BOM hex string per PDF 1.4 §3.8.1 for Unicode metadata.
         let mut out = String::from("<FEFF");
-        for unit in raw.encode_utf16() {
+        for unit in clean.encode_utf16() {
             let _ = write!(out, "{unit:04X}");
         }
         out.push('>');

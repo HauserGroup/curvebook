@@ -729,6 +729,12 @@ pub fn validate_ttf_font_bytes(bytes: &[u8], source_label: &str) -> Result<TrueT
             format!("unsupported SFNT font `{source_label}`: expected TrueType outlines (`0x00010000` or `true`), not CFF/OTTO"),
         ));
     }
+    if !info.allows_document_embedding() {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("TrueType font `{source_label}` ('{}') forbids document embedding (OS/2 fsType = 0x{:04X})", info.family_name, info.fs_type),
+        ));
+    }
     Ok(info)
 }
 
@@ -1496,13 +1502,20 @@ pub fn export_document_artifact(
             let (id, scene) = resolve_visual_scene(doc, &request.target)?;
             check_cancelled(cancelled, context)?;
             let svg = render_svg(&scene, options)?;
+            let mut warnings = scene.warnings.clone();
+            if options.embed_fonts && !options.outline_text && !curvebook_svg::has_embeddable_bundled_fonts() {
+                warnings.push(ChartWarning::new(
+                    "svg_embed_fonts_unavailable",
+                    "embed_fonts was requested, but no embeddable TrueType fonts are available in this build; exported editable SVG relies on system font fallbacks (use outline_text for portable glyph shapes)",
+                ));
+            }
             Ok(ExportedArtifact {
                 target_id: id.as_str().to_owned(),
                 bytes: svg.into_bytes(),
                 page_count: 1,
                 width_pt: Some(scene.width_pt),
                 height_pt: Some(scene.height_pt),
-                warnings: scene.warnings.clone(),
+                warnings,
                 raster: None,
             })
         }
@@ -1617,5 +1630,47 @@ mod tests {
 
         let denied = load_validated_ttf_font(&ExternalPathPolicy::RejectExternal, "font.ttf").unwrap_err();
         assert_eq!(denied.code, ErrorCode::PathEscape);
+
+        // Restricted License embedding (OS/2 fsType = 0x0002) must be rejected.
+        let mut restricted = build_minimal_truetype_font();
+        let num_tables = u16::from_be_bytes([restricted[4], restricted[5]]) as usize;
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            if &restricted[rec..rec + 4] == b"OS/2" {
+                let off = u32::from_be_bytes([restricted[rec + 8], restricted[rec + 9], restricted[rec + 10], restricted[rec + 11]]) as usize;
+                restricted[off + 8] = 0x00;
+                restricted[off + 9] = 0x02;
+            }
+        }
+        let err = validate_ttf_font_bytes(&restricted, "restricted.ttf").unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadInput);
+        assert!(err.message.contains("0x0002"));
+    }
+
+    #[test]
+    fn svg_embed_fonts_emits_warning_when_no_bundled_fonts_available() {
+        use curvebook_doc::{Cell, DataSheet, GraphSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+        xy.x_cells[0][0] = Cell::number(1.0);
+        xy.x_cells[1][0] = Cell::number(2.0);
+        xy.data_sets[0].cells[0][0] = Cell::number(3.0);
+        xy.data_sets[0].cells[1][0] = Cell::number(4.0);
+        let ds = DataSheet::new(SheetId::new("ds-emb"), "Emb", TableArchetype::Xy(xy)).unwrap();
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-emb"), &ds).unwrap();
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).unwrap();
+        doc.add_graph_sheet(gs.clone()).unwrap();
+
+        let opts = curvebook_svg::SvgExportOptions { embed_fonts: true, outline_text: false, ..Default::default() };
+        let req =
+            super::ExportArtifactRequest { target: super::ExportTarget::Explicit(gs.id), format: super::ExportArtifactFormat::Svg { options: opts } };
+        let artifact = super::export_document_artifact(&doc, &req, None, "export.svg").unwrap();
+        if !curvebook_svg::has_embeddable_bundled_fonts() {
+            assert!(
+                artifact.warnings.iter().any(|w| w.code == "svg_embed_fonts_unavailable"),
+                "expected svg_embed_fonts_unavailable warning when bundled fonts are absent: {:?}",
+                artifact.warnings
+            );
+        }
     }
 }

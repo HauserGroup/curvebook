@@ -800,24 +800,7 @@ fn finalize_non_analysis_sheet_inspect(obj: &mut Map<String, Value>, section: &s
 }
 
 fn truncate_csv_preview_lines(csv: &str, max_rows: usize) -> (String, bool) {
-    let mut lines = csv.lines();
-    let Some(header) = lines.next() else {
-        return (String::new(), false);
-    };
-    let mut out = String::from(header);
-    let mut kept = 0usize;
-    let mut truncated = false;
-    for line in lines {
-        if kept < max_rows {
-            out.push('\n');
-            out.push_str(line);
-            kept += 1;
-        } else {
-            truncated = true;
-            break;
-        }
-    }
-    (out, truncated)
+    curvebook_engine::services::truncate_csv_preview_records(csv, max_rows)
 }
 
 fn apply_live_sheet_inspect_filters(

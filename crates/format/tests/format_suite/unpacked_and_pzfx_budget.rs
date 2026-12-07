@@ -450,3 +450,66 @@ fn issue_80_project_at_import_limit_saves_and_reopens_and_over_limit_refused_up_
         Err(FormatError::FileTooLarge { limit_bytes, .. }) if limit_bytes == MAX_ARCHIVE_FILE_BYTES
     ));
 }
+
+#[test]
+fn save_project_allows_damaged_targets_and_blocks_newer_schema() {
+    // CB-186: ensure_existing_archive_not_newer / save_project_file must allow overwriting
+    // truncated archives, renamed non-ZIP files, and empty files, while still blocking a proven
+    // newer schema version.
+    let root = TempDirGuard::new("cb186-damaged-target").unwrap();
+    let doc = curvebook_doc::ProjectDocument::new("Rebuilt Project").unwrap();
+
+    // 1. Truncated `.curvebook` archive.
+    let valid_bytes = save_project_bytes(&doc).unwrap();
+    let truncated_path = root.child("truncated.curvebook");
+    std::fs::write(&truncated_path, &valid_bytes[..valid_bytes.len() / 2]).unwrap();
+    save_project_file(&truncated_path, &doc).expect("overwriting truncated .curvebook must succeed");
+    assert_eq!(open_project_file(&truncated_path).unwrap().title, "Rebuilt Project");
+
+    // 2. CSV renamed to `.curvebook`.
+    let csv_renamed_path = root.child("csv_renamed.curvebook");
+    std::fs::write(&csv_renamed_path, b"X,Y\n1,2\n").unwrap();
+    save_project_file(&csv_renamed_path, &doc).expect("overwriting renamed CSV must succeed");
+    assert_eq!(open_project_file(&csv_renamed_path).unwrap().title, "Rebuilt Project");
+
+    // 3. Empty file.
+    let empty_path = root.child("empty.curvebook");
+    std::fs::write(&empty_path, b"").unwrap();
+    save_project_file(&empty_path, &doc).expect("overwriting empty file must succeed");
+    assert_eq!(open_project_file(&empty_path).unwrap().title, "Rebuilt Project");
+
+    // 4. Archive from a newer release must still be refused.
+    let future_manifest =
+        format!(r#"{{"format":"curvebook","schema_version":{},"kind":"project","sheets":[]}}"#, curvebook_doc::CURRENT_SCHEMA_VERSION + 10);
+    let future_zip = build_zip_entries(&[("manifest.json", future_manifest.as_bytes()), ("document.json", b"{}")]);
+    let future_path = root.child("future.curvebook");
+    std::fs::write(&future_path, &future_zip).unwrap();
+    let err = save_project_file(&future_path, &doc).unwrap_err();
+    assert!(matches!(err, FormatError::UnsupportedSchemaVersion { .. }), "newer release must be refused, got {err:?}");
+}
+
+#[test]
+fn open_project_json_enforces_archive_memory_budget() {
+    // CB-185: standalone .json projects must enforce the same bounded streaming/DOM budget as archives.
+    // 1. Current schema with a huge hostile numeric array inside `data_sheets`.
+    let mut hostile_current = String::with_capacity(4 * 1024 * 1024);
+    hostile_current.push_str(r#"{"schema_version":13,"title":"Hostile","data_sheets":[0"#);
+    for _ in 0..1_500_000_usize {
+        hostile_current.push_str(",0");
+    }
+    hostile_current.push_str(r#"],"info_sheets":[],"result_sheets":[],"graph_sheets":[],"layout_sheets":[]}"#);
+    let err_current = curvebook_format::archive::open_project_json_bytes_with_warnings(hostile_current.as_bytes()).unwrap_err();
+    assert!(matches!(err_current, FormatError::Json(_)), "hostile current-schema JSON must fail within budget, got {err_current:?}");
+
+    // 2. Legacy schema with a huge hostile numeric array under an unknown key (stopped by JsonDomBudget).
+    let mut hostile_legacy = String::with_capacity(4 * 1024 * 1024);
+    hostile_legacy.push_str(
+        r#"{"schema_version":8,"title":"HostileLegacy","data_sheets":[],"info_sheets":[],"result_sheets":[],"graph_sheets":[],"layout_sheets":[],"extra_blob":[0"#,
+    );
+    for _ in 0..1_500_000_usize {
+        hostile_legacy.push_str(",0");
+    }
+    hostile_legacy.push_str("]}");
+    let err_legacy = curvebook_format::archive::open_project_json_bytes_with_warnings(hostile_legacy.as_bytes()).unwrap_err();
+    assert!(matches!(err_legacy, FormatError::Json(_)), "hostile legacy JSON must fail within JsonDomBudget, got {err_legacy:?}");
+}

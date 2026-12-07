@@ -145,7 +145,7 @@ Preflight inspects the compiled vector primitives before export. It shows a warn
 
 Format-specific export options:
 
-- **SVG:** Options include `pretty`, `include_xml_declaration`, `include_metadata`, `outline_text` (glyphs drawn as paths), and coordinate `precision`. `embed_fonts` embeds the TrueType faces that are available at run time.
+- **SVG:** Options include `pretty`, `include_xml_declaration`, `include_metadata`, `outline_text` (glyphs drawn as paths), and coordinate `precision`. `embed_fonts` embeds bundled TrueType faces when compiled into the build, or emits a warning (`svg_embed_fonts_unavailable`) when no embeddable faces are available.
 - **PDF 1.7:** Options include `compress_streams`. Text can use the 14 standard PDF fonts (WinAnsi text encoding plus the standard Symbol font), embedded TrueType fonts, or `outline_text` vector glyphs. Output supports alpha transparency, sRGB, CMYK, and Grayscale colour spaces, and physical `trim_pt` and `bleed_pt` boxes.
 - **PNG & TIFF:** Rasterization uses 4×4 subpixel coverage antialiasing with a Bézier flatness tolerance of 0.15 px. PNG files carry `pHYs` resolution metadata, and TIFF files carry `dpi` metadata. TIFF can be uncompressed or use LZW or Deflate compression. The aspect ratio is always preserved: if a uniform DPI target would exceed the size limits, the export returns an explicit limit error instead of stretching the image.
 - **Windows EMF:** Output uses `MM_ANISOTROPIC` mapping, with frame coordinates in units of 0.01 mm and a logical precision of 20 twips per point. It supports cubic Bézier curves, Unicode text records, and an optional BGRA DIB raster fallback.

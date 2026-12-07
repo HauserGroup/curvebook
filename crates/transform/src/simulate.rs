@@ -233,9 +233,24 @@ pub fn evaluate_equation(equation_id: &str, x: f64, parameters: &[(String, f64)]
     compiled.eval(x)
 }
 
-/// Generate a synthetic [`DataSheet`] deterministically using `curvebook_math::DeterministicRng`.
+/// Outcome of an XY curve simulation, including counts and diagnostics for any rows or
+/// observations skipped due to isolated poles, domain errors, or numeric overflow (CB-251).
+#[derive(Debug, Clone)]
+pub struct XySimulationReport {
+    /// Simulated XY [`DataSheet`].
+    pub sheet: DataSheet,
+    /// Number of rows where at least one observation could not be evaluated.
+    pub skipped_rows: usize,
+    /// Total number of individual Y replicate cells left empty due to evaluation/overflow errors.
+    pub skipped_observations: usize,
+    /// Human-readable warnings summarizing skipped rows/observations and the first cause.
+    pub warnings: Vec<String>,
+}
+
+/// Deterministically simulate an XY [`DataSheet`] from a built-in equation or `expr:` formula,
+/// returning both the generated sheet and a structured report of any skipped rows/observations.
 #[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
-pub fn simulate_xy_sheet(
+pub fn simulate_xy_sheet_with_report(
     sheet_id: &str,
     title: &str,
     seed: u64,
@@ -246,7 +261,7 @@ pub fn simulate_xy_sheet(
     equation_id: &str,
     parameters: &[(String, f64)],
     noise: SimulationNoise,
-) -> Result<DataSheet, TransformError> {
+) -> Result<XySimulationReport, TransformError> {
     if row_count == 0 || row_count > MAX_ROWS {
         validate_rows(row_count)?;
         if row_count == 0 {
@@ -270,6 +285,8 @@ pub fn simulate_xy_sheet(
     let mut rng = DeterministicRng::from_seed(seed);
     let mut any_finite = false;
     let mut first_eval_err: Option<TransformError> = None;
+    let mut skipped_rows = 0_usize;
+    let mut skipped_observations = 0_usize;
     for row in 0..row_count {
         let x = if row_count == 1 {
             x_min
@@ -282,10 +299,13 @@ pub fn simulate_xy_sheet(
             Ok(v) => v,
             Err(err @ TransformError::EvalError { .. }) => {
                 first_eval_err.get_or_insert(err);
+                skipped_rows += 1;
+                skipped_observations += replicates;
                 continue;
             }
             Err(other) => return Err(other),
         };
+        let mut row_had_skip = false;
         for rep in 0..replicates {
             match sample_noisy_observation(&mut rng, y_true, noise) {
                 Ok(y_obs) if y_obs.is_finite() => {
@@ -296,12 +316,19 @@ pub fn simulate_xy_sheet(
                     first_eval_err.get_or_insert_with(|| TransformError::EvalError {
                         message: format!("simulated observation overflowed finite f64 range at x={x}"),
                     });
+                    skipped_observations += 1;
+                    row_had_skip = true;
                 }
                 Err(err @ TransformError::EvalError { .. }) => {
                     first_eval_err.get_or_insert(err);
+                    skipped_observations += 1;
+                    row_had_skip = true;
                 }
                 Err(other) => return Err(other),
             }
+        }
+        if row_had_skip {
+            skipped_rows += 1;
         }
     }
 
@@ -311,8 +338,33 @@ pub fn simulate_xy_sheet(
         }));
     }
 
+    let mut warnings = Vec::new();
+    if skipped_observations > 0 {
+        let cause = first_eval_err.map_or_else(|| String::from("undefined or non-finite value"), |e| e.to_string());
+        warnings.push(format!(
+            "Skipped {skipped_observations} simulated observation(s) across {skipped_rows} row(s) because `{equation_id}` failed to evaluate ({cause})"
+        ));
+    }
+
     let sheet = DataSheet::new(sheet_id, title, TableArchetype::Xy(xy))?;
-    Ok(sheet)
+    Ok(XySimulationReport { sheet, skipped_rows, skipped_observations, warnings })
+}
+
+/// Deterministically simulate an XY [`DataSheet`] from a built-in equation or `expr:` formula.
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+pub fn simulate_xy_sheet(
+    sheet_id: &str,
+    title: &str,
+    seed: u64,
+    row_count: usize,
+    replicates: usize,
+    x_min: f64,
+    x_max: f64,
+    equation_id: &str,
+    parameters: &[(String, f64)],
+    noise: SimulationNoise,
+) -> Result<DataSheet, TransformError> {
+    simulate_xy_sheet_with_report(sheet_id, title, seed, row_count, replicates, x_min, x_max, equation_id, parameters, noise).map(|r| r.sheet)
 }
 
 /// Deterministically simulate a `2 × 2` [`ContingencyTable`] [`DataSheet`] under one of the four
@@ -702,7 +754,13 @@ fn eval_builtin(kind: &BuiltinEquation, x: f64) -> Result<f64, TransformError> {
         }
         BuiltinEquation::LinearHill { bottom, top, ec50, hill_slope } => {
             if x <= 0.0 {
-                if hill_slope >= 0.0 { bottom } else { top }
+                if hill_slope == 0.0 {
+                    0.5 * (bottom + top)
+                } else if hill_slope > 0.0 {
+                    bottom
+                } else {
+                    top
+                }
             } else {
                 bottom + (top - bottom) / (1.0 + (ec50 / x).powf(hill_slope))
             }

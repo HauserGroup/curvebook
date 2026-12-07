@@ -1117,3 +1117,44 @@ fn compact_toolbar_only_persists_on_fresh_install_and_syncs_siblings() -> Result
     assert!(relaunched.compact_toolbar, "compact_toolbar must persist across restart");
     Ok(())
 }
+
+#[test]
+fn concurrent_instances_preserve_other_instance_theme_locale_and_recents() -> Result<(), Box<dyn std::error::Error>> {
+    // CB-187: Instance B quitting later must not overwrite Instance A's theme, locale, or recent files.
+    let dir = TestDir::new("cb187-concurrent-prefs")?;
+    let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
+    std::fs::create_dir_all(&app_paths.config_dir)?;
+
+    // Seed initial preferences (light theme, English, one shared recent file).
+    let mut seed = UiApp::new();
+    seed.record_recent_file("/lab/shared/baseline.curvebook");
+    super::save_shortcut_preferences(&seed, &app_paths)?;
+
+    // Two concurrent instances load the same preferences file.
+    let mut app_a = UiApp::new();
+    let mut app_b = UiApp::new();
+    super::configure_window_preferences(&mut app_a, &app_paths, &LaunchConfig::default(), false);
+    super::configure_window_preferences(&mut app_b, &app_paths, &LaunchConfig::default(), false);
+
+    // Instance A switches to Dark + German, opens file A, and quits first.
+    app_a.set_theme_mode(UiThemeMode::Dark);
+    app_a.set_locale("de");
+    app_a.record_recent_file("/lab/run_a/alpha.curvebook");
+    super::save_shortcut_preferences(&app_a, &app_paths)?;
+
+    // Instance B (still Light + English) opens file B and quits later.
+    app_b.record_recent_file("/lab/run_b/beta.curvebook");
+    super::save_shortcut_preferences(&app_b, &app_paths)?;
+
+    // Next launch must see A's Dark theme & German locale AND both A's and B's recent files.
+    let mut relaunched = UiApp::new();
+    super::configure_window_preferences(&mut relaunched, &app_paths, &LaunchConfig::default(), false);
+    assert_eq!(relaunched.theme.mode, UiThemeMode::Dark, "Instance B must not revert Instance A's theme");
+    assert_eq!(relaunched.locale, "de", "Instance B must not revert Instance A's locale");
+    assert_eq!(
+        relaunched.recent_items().files,
+        vec![String::from("/lab/run_b/beta.curvebook"), String::from("/lab/run_a/alpha.curvebook"), String::from("/lab/shared/baseline.curvebook"),],
+        "recent files from both instances must be merged without dropping Instance A's entry"
+    );
+    Ok(())
+}

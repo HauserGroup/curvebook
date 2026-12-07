@@ -874,7 +874,7 @@ struct CoverageMask {
 enum BakedPixel {
     Empty,
     Opaque([u8; 4]),
-    Blend { straight: [u8; 4], pr: f32, pg: f32, pb: f32, sa: f32, inv_sa: f32 },
+    Blend { straight: [u8; 4], pr: f32, pg: f32, pb: f32, sa: f32, inv_sa: f32, pr_q: u16, pg_q: u16, pb_q: u16, inv_sa_q: u16 },
 }
 
 struct BakedStamp {
@@ -884,12 +884,23 @@ struct BakedStamp {
     pixels: Vec<BakedPixel>,
 }
 
+struct LastEllipseStyleCache {
+    rx_q: u32,
+    ry_q: u32,
+    sr_q: u32,
+    fill: Option<[u8; 4]>,
+    stroke: Option<[u8; 4]>,
+    slots: [Option<usize>; 64],
+}
+
 #[derive(Default)]
 struct MarkerStampCache {
     ellipse_masks: FastMap<EllipseMaskKey, usize>,
     poly_masks: FastMap<SmallPolyKey, usize>,
     masks: Vec<CoverageMask>,
-    baked: FastMap<BakedStampKey, BakedStamp>,
+    baked: Vec<BakedStamp>,
+    baked_index: FastMap<BakedStampKey, usize>,
+    last_ellipse_style: Option<LastEllipseStyleCache>,
 }
 
 #[derive(Default)]
@@ -1137,12 +1148,36 @@ fn try_extract_axis_aligned_ellipse(path: &Path2D, sx: f64, sy: f64) -> Option<E
 
     let tol_x = (0.005 * rx).max(1e-3);
     let tol_y = (0.005 * ry).max(1e-3);
-    let segs = [
-        (p0, scale(*raw_a1), scale(*raw_a2), p1),
-        (p1, scale(*raw_b1), scale(*raw_b2), p2),
-        (p2, scale(*raw_c1), scale(*raw_c2), p3),
-        (p3, scale(*raw_d1), scale(*raw_d2), p4),
-    ];
+    // Fast path for canonical clockwise `ellipse_path` order:
+    // p0=(cx+rx, cy), p1=(cx, cy+ry), p2=(cx-rx, cy), p3=(cx, cy-ry).
+    let (a1, a2, b1, b2, c1, c2, d1, d2) =
+        (scale(*raw_a1), scale(*raw_a2), scale(*raw_b1), scale(*raw_b2), scale(*raw_c1), scale(*raw_c2), scale(*raw_d1), scale(*raw_d2));
+    if (p0.x - (cx + rx)).abs() <= 1e-3 && (p0.y - cy).abs() <= 1e-3 && (p1.x - cx).abs() <= 1e-3 && (p1.y - (cy + ry)).abs() <= 1e-3 {
+        let ox = CIRCLE_KAPPA * rx;
+        let oy = CIRCLE_KAPPA * ry;
+        if (a1.x - (cx + rx)).abs() <= tol_x
+            && (a1.y - (cy + oy)).abs() <= tol_y
+            && (a2.x - (cx + ox)).abs() <= tol_x
+            && (a2.y - (cy + ry)).abs() <= tol_y
+            && (b1.x - (cx - ox)).abs() <= tol_x
+            && (b1.y - (cy + ry)).abs() <= tol_y
+            && (b2.x - (cx - rx)).abs() <= tol_x
+            && (b2.y - (cy + oy)).abs() <= tol_y
+            && (c1.x - (cx - rx)).abs() <= tol_x
+            && (c1.y - (cy - oy)).abs() <= tol_y
+            && (c2.x - (cx - ox)).abs() <= tol_x
+            && (c2.y - (cy - ry)).abs() <= tol_y
+            && (d1.x - (cx + ox)).abs() <= tol_x
+            && (d1.y - (cy - ry)).abs() <= tol_y
+            && (d2.x - (cx + rx)).abs() <= tol_x
+            && (d2.y - (cy - oy)).abs() <= tol_y
+        {
+            return Some(EllipsePx { cx, cy, rx, ry });
+        }
+        return None;
+    }
+
+    let segs = [(p0, a1, a2, p1), (p1, b1, b2, p2), (p2, c1, c2, p3), (p3, d1, d2, p4)];
     for (q0, c1, c2, q1) in segs {
         if !c1.is_finite() || !c2.is_finite() {
             return None;
@@ -1387,9 +1422,32 @@ fn try_rasterize_ellipse_path(
             let iy0 = anchor_y + min_dy;
             let iy1 = anchor_y + max_dy;
             if f64::from(ix0) >= c_min_x && f64::from(ix1) <= c_max_x && f64::from(iy0) >= c_min_y && f64::from(iy1) <= c_max_y {
+                let fill_arr = fill_color.map(|c| [c.r, c.g, c.b, c.a]);
+                let stroke_arr = stroke_color.map(|c| [c.r, c.g, c.b, c.a]);
+                let phase_slot = (usize::from(qy) << 3) | usize::from(qx);
+                if let Some(ref style_cache) = scratch.stamps.last_ellipse_style
+                    && style_cache.rx_q == rx_q
+                    && style_cache.ry_q == ry_q
+                    && style_cache.sr_q == sr_q
+                    && style_cache.fill == fill_arr
+                    && style_cache.stroke == stroke_arr
+                    && let Some(baked_idx) = style_cache.slots.get(phase_slot).copied().flatten()
+                    && let Some(stamp) = scratch.stamps.baked.get(baked_idx)
+                {
+                    blit_baked_stamp(img, stamp, anchor_x, anchor_y, scratch.canvas_opaque);
+                    return true;
+                }
                 let mask_id = get_or_build_ellipse_mask(key, &mut scratch.stamps);
                 if let Some(id) = mask_id {
-                    blit_mask_or_baked(img, id, anchor_x, anchor_y, fill_color, stroke_color, scratch);
+                    if let Some(baked_idx) = blit_mask_or_baked(img, id, anchor_x, anchor_y, fill_color, stroke_color, scratch) {
+                        let style_cache = match &mut scratch.stamps.last_ellipse_style {
+                            Some(c) if c.rx_q == rx_q && c.ry_q == ry_q && c.sr_q == sr_q && c.fill == fill_arr && c.stroke == stroke_arr => c,
+                            slot => slot.insert(LastEllipseStyleCache { rx_q, ry_q, sr_q, fill: fill_arr, stroke: stroke_arr, slots: [None; 64] }),
+                        };
+                        if let Some(entry) = style_cache.slots.get_mut(phase_slot) {
+                            *entry = Some(baked_idx);
+                        }
+                    }
                     return true;
                 }
             }
@@ -1537,7 +1595,14 @@ fn bake_pixel(fill_hits: u8, stroke_hits: u8, fill_color: Option<Rgba8>, stroke_
         return BakedPixel::Opaque([clamp_u8(pr), clamp_u8(pg), clamp_u8(pb), u8::MAX]);
     }
     let straight = [clamp_u8(pr / a), clamp_u8(pg / a), clamp_u8(pb / a), clamp_u8(a * 255.0)];
-    BakedPixel::Blend { straight, pr: pr as f32, pg: pg as f32, pb: pb as f32, sa: a as f32, inv_sa: (1.0 - a) as f32 }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (pr_q, pg_q, pb_q, inv_sa_q) = (
+        (pr * 256.0).round().clamp_or_lo(0.0, 65_280.0) as u16,
+        (pg * 256.0).round().clamp_or_lo(0.0, 65_280.0) as u16,
+        (pb * 256.0).round().clamp_or_lo(0.0, 65_280.0) as u16,
+        ((1.0 - a) * 256.0).round().clamp_or_lo(0.0, 256.0) as u16,
+    );
+    BakedPixel::Blend { straight, pr: pr as f32, pg: pg as f32, pb: pb as f32, sa: a as f32, inv_sa: (1.0 - a) as f32, pr_q, pg_q, pb_q, inv_sa_q }
 }
 
 fn bake_stamp_from_mask(mask: &CoverageMask, fill_color: Option<Rgba8>, stroke_color: Option<Rgba8>) -> BakedStamp {
@@ -1556,21 +1621,25 @@ fn blit_mask_or_baked(
     fill_color: Option<Rgba8>,
     stroke_color: Option<Rgba8>,
     scratch: &mut RasterScratch,
-) {
+) -> Option<usize> {
     let key = BakedStampKey { mask_id, fill: fill_color.map(|c| [c.r, c.g, c.b, c.a]), stroke: stroke_color.map(|c| [c.r, c.g, c.b, c.a]) };
-    if let Some(stamp) = scratch.stamps.baked.get(&key) {
+    if let Some(&baked_idx) = scratch.stamps.baked_index.get(&key)
+        && let Some(stamp) = scratch.stamps.baked.get(baked_idx)
+    {
         blit_baked_stamp(img, stamp, anchor_x, anchor_y, scratch.canvas_opaque);
-        return;
+        return Some(baked_idx);
     }
-    let Some(mask) = scratch.stamps.masks.get(mask_id) else {
-        return;
-    };
+    let mask = scratch.stamps.masks.get(mask_id)?;
     if scratch.stamps.baked.len() < MAX_CACHED_BAKED_STAMPS {
         let stamp = bake_stamp_from_mask(mask, fill_color, stroke_color);
         blit_baked_stamp(img, &stamp, anchor_x, anchor_y, scratch.canvas_opaque);
-        scratch.stamps.baked.insert(key, stamp);
+        let baked_idx = scratch.stamps.baked.len();
+        scratch.stamps.baked.push(stamp);
+        scratch.stamps.baked_index.insert(key, baked_idx);
+        Some(baked_idx)
     } else {
         blit_mask_uncached(img, mask, anchor_x, anchor_y, fill_color, stroke_color);
+        None
     }
 }
 
@@ -1620,10 +1689,14 @@ fn blit_baked_stamp(img: &mut RasterImage, stamp: &BakedStamp, anchor_x: i32, an
                 match px {
                     BakedPixel::Empty => {}
                     BakedPixel::Opaque(rgba) => *dst = rgba,
-                    BakedPixel::Blend { pr, pg, pb, inv_sa, .. } => {
-                        dst[0] = clamp_u8_f32(pr + f32::from(dst[0]) * inv_sa);
-                        dst[1] = clamp_u8_f32(pg + f32::from(dst[1]) * inv_sa);
-                        dst[2] = clamp_u8_f32(pb + f32::from(dst[2]) * inv_sa);
+                    BakedPixel::Blend { pr_q, pg_q, pb_q, inv_sa_q, .. } => {
+                        let inv = u32::from(inv_sa_q);
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            dst[0] = ((u32::from(pr_q) + u32::from(dst[0]) * inv + 128) >> 8).min(255) as u8;
+                            dst[1] = ((u32::from(pg_q) + u32::from(dst[1]) * inv + 128) >> 8).min(255) as u8;
+                            dst[2] = ((u32::from(pb_q) + u32::from(dst[2]) * inv + 128) >> 8).min(255) as u8;
+                        }
                     }
                 }
             }
@@ -1632,13 +1705,17 @@ fn blit_baked_stamp(img: &mut RasterImage, stamp: &BakedStamp, anchor_x: i32, an
                 match px {
                     BakedPixel::Empty => {}
                     BakedPixel::Opaque(rgba) => *dst = rgba,
-                    BakedPixel::Blend { straight, pr, pg, pb, sa, inv_sa } => {
+                    BakedPixel::Blend { straight, pr, pg, pb, sa, inv_sa, pr_q, pg_q, pb_q, inv_sa_q } => {
                         if dst[3] == 0 {
                             *dst = straight;
                         } else if dst[3] == u8::MAX {
-                            dst[0] = clamp_u8_f32(pr + f32::from(dst[0]) * inv_sa);
-                            dst[1] = clamp_u8_f32(pg + f32::from(dst[1]) * inv_sa);
-                            dst[2] = clamp_u8_f32(pb + f32::from(dst[2]) * inv_sa);
+                            let inv = u32::from(inv_sa_q);
+                            #[allow(clippy::cast_possible_truncation)]
+                            {
+                                dst[0] = ((u32::from(pr_q) + u32::from(dst[0]) * inv + 128) >> 8).min(255) as u8;
+                                dst[1] = ((u32::from(pg_q) + u32::from(dst[1]) * inv + 128) >> 8).min(255) as u8;
+                                dst[2] = ((u32::from(pb_q) + u32::from(dst[2]) * inv + 128) >> 8).min(255) as u8;
+                            }
                         } else {
                             blend_baked_translucent_dst(dst, pr, pg, pb, sa, inv_sa);
                         }

@@ -539,13 +539,39 @@ fn table_multiple_variables_and_simulate_xy_commands() {
     let log_val = cell_num(&session, "mv-1", 2, 2, 0).expect("computed log10(100)");
     assert!((log_val - 2.0).abs() < 1e-9);
 
-    ok_cmd(
+    let clean = ok_cmd(
         &mut session,
         "table.simulateXy",
         json!({ "sheet_id": "sim-1", "title": "Simulated Curve", "seed": 42, "row_count": 6, "replicates": 2, "x_min": -9.0, "x_max": -4.0, "equation_id": "hill_4pl", "parameters": [0.0, 100.0, -6.5, 1.0], "noise_kind": "gaussian", "noise_sd": 0.5 }),
     );
     assert_eq!(ds(&session, "sim-1").archetype.row_count(), 6);
     assert!(cell_num(&session, "sim-1", 0, 0, 1).is_some());
+    assert_eq!(clean.payload["skipped_rows"], 0);
+    assert_eq!(clean.payload["skipped_observations"], 0);
+    assert_eq!(clean.payload["warnings"].as_array().map(Vec::len), Some(0));
+    assert!(clean.warnings.is_empty());
+
+    // CB-251: isolated pole at x = -2.0 for Michaelis-Menten (Km = 2.0) must surface skipped counts and warnings.
+    let with_pole = ok_cmd(
+        &mut session,
+        "table.simulateXy",
+        json!({
+            "sheet_id": "sim-pole",
+            "title": "MM Pole",
+            "seed": 7,
+            "row_count": 5,
+            "replicates": 2,
+            "x_min": -2.0,
+            "x_max": 2.0,
+            "equation_id": "michaelis_menten",
+            "parameters": { "Vmax": 100.0, "Km": 2.0 },
+            "noise_kind": "none"
+        }),
+    );
+    assert_eq!(with_pole.payload["skipped_rows"], 1);
+    assert_eq!(with_pole.payload["skipped_observations"], 2);
+    assert!(with_pole.payload["warnings"].as_array().is_some_and(|w| !w.is_empty()));
+    assert!(!with_pole.warnings.is_empty());
 }
 
 #[test]

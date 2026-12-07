@@ -1099,24 +1099,29 @@ fn fa_sec14_07_grid_cmd_deselect_single_cell_and_row_and_navigate_clears_stale_d
     let (c00, c10, c21) = (GridCellCoord::new(0, 0, 0), GridCellCoord::new(1, 0, 0), GridCellCoord::new(2, 1, 0));
 
     let mut grid = GridViewState::default();
-    grid.select_single_sync(c00);
+    grid.select_single_for_sheet(&sid, c00);
     grid.toggle_cmd_selection(ds, c21);
     assert!(grid.is_cell_selected(ds, c00) && grid.is_cell_selected(ds, c21) && !grid.is_cell_selected(ds, c10));
 
     grid.toggle_cmd_selection(ds, c21);
-    assert!(grid.is_cell_selected(ds, c00) && !grid.is_cell_selected(ds, c21) && !grid.is_cell_selected(ds, c10) && grid.selected_coords.is_empty());
+    assert!(
+        grid.is_cell_selected(ds, c00)
+            && !grid.is_cell_selected(ds, c21)
+            && !grid.is_cell_selected(ds, c10)
+            && grid.selected_coords_for_sheet(&sid).is_empty()
+    );
 
     grid.toggle_cmd_selection(ds, c21);
     grid.refresh_selection_stats(&doc);
     assert_eq!(grid.quick_stats.map(|q| q.selected_cells), Some(2));
     grid.navigate(ds, MoveDirection::Down, false, false);
-    assert!(grid.selected_coords.is_empty() && grid.quick_stats.map(|q| q.selected_cells) == Some(1));
+    assert!(grid.selected_coords_for_sheet(&sid).is_empty() && grid.quick_stats.map(|q| q.selected_cells) == Some(1));
 
     grid.select_row_click(ds, 0, false, false);
     grid.select_row_click(ds, 2, false, true);
-    assert_eq!(grid.selected_rows, vec![0, 2]);
+    assert_eq!(grid.selected_rows_for_sheet(&sid), &[0, 2]);
     grid.select_row_click(ds, 2, false, true);
-    assert_eq!(grid.selected_rows, vec![0]);
+    assert_eq!(grid.selected_rows_for_sheet(&sid), &[0]);
     assert!(grid.is_cell_selected(ds, GridCellCoord::new(0, 1, 0)) && !grid.is_cell_selected(ds, c21));
 }
 
@@ -1161,11 +1166,11 @@ fn fa_sec14_10_grid_large_sheet_empty_selection_trailing_empty_rows_and_sparse_t
     let ds = DataSheet::new("ds-6k", "Large", TableArchetype::Column(col)).unwrap();
 
     let mut grid = GridViewState::default();
-    grid.select_single_sync(GridCellCoord::new(5_000, 0, 0));
+    grid.select_single_for_sheet(&ds.id, GridCellCoord::new(5_000, 0, 0));
     grid.extend_shift_range(&ds, GridCellCoord::new(5_003, 1, 0));
     assert_eq!(grid.all_selected_coords(&ds).len(), 8);
 
-    grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    grid.select_single_for_sheet(&ds.id, GridCellCoord::new(0, 0, 0));
     grid.extend_shift_range(&ds, GridCellCoord::new(5_999, 1, 0));
     let sparse = grid.all_selected_coords(&ds);
     assert!(sparse.contains(&GridCellCoord::new(5_500, 0, 0)) && sparse.contains(&GridCellCoord::new(5_500, 1, 0)));
@@ -1177,7 +1182,7 @@ fn fa_sec14_10_grid_large_sheet_empty_selection_trailing_empty_rows_and_sparse_t
     let mut g_sm = GridViewState::default();
     g_sm.select_row_click(&ds_sm, 0, false, false);
     g_sm.select_row_click(&ds_sm, 3, true, false);
-    assert_eq!(g_sm.selected_rows, vec![0, 1, 2, 3]);
+    assert_eq!(g_sm.selected_rows_for_sheet(&ds_sm.id), &[0, 1, 2, 3]);
 }
 
 #[test]
@@ -3289,7 +3294,7 @@ fn r2_s10_05_06_07_08_inspect_predicates_and_format_graph() -> TestRes {
     let out = exec(&mut big_app, "sheet.createData", json!({ "title": "Big", "kind": "xy", "cols": 1, "rows": 2000, "auto_graph": false }))?;
     let big_id = SheetId::try_new(out.payload["sheet_id"].as_str().ok_or("big id")?).map_err(|e| e.to_string())?;
     let doc = big_app.document().clone();
-    big_app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    big_app.grid.select_single_for_sheet(&big_id, GridCellCoord::new(0, 0, 0));
     big_app.grid.extend_shift_range(doc.data_sheet(&big_id).ok_or("big ds")?, GridCellCoord::new(1999, 0, 0));
     big_app.grid.refresh_selection_stats(&doc);
 
@@ -3429,7 +3434,7 @@ fn r2_s10_10_13_14_15_17_18_line_arrow_formula_discontig_print_wizard_row_labels
     app.grid.formula_bar.active = false;
 
     // R2-S10-14: Discontiguous Cmd+Click preserves exact 2 selected cells.
-    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    app.grid.select_single_for_sheet(&ds.id, GridCellCoord::new(0, 0, 0));
     app.grid.toggle_cmd_selection(ds, GridCellCoord::new(2, 1, 0));
     app.grid.refresh_selection_stats(&doc_mv);
     let sel: Vec<GridCellCoord> = app
@@ -5064,5 +5069,247 @@ fn ui_table_clear_clears_selected_xy_x_and_survival_time_and_guards_generated_x(
         ds_surv.archetype.x_or_time_cell(0, 0).is_some_and(|c| matches!(c.value, curvebook_doc::CellValue::Number(v) if (v - 1.0).abs() < 1e-9)),
         "other Time rows must stay intact"
     );
+    Ok(())
+}
+
+#[test]
+fn decimal_format_preserves_automatic_y_and_refreshes_on_target_change() -> TestRes {
+    use curvebook_ui_egui::egui_shell::app_modals::{DecimalFormatModalState, ShellActionModal, build_decimal_format_modal};
+
+    let mut app = UiApp::new();
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "xy-dec", "kind": "xy", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }))?;
+    exec(&mut app, "table.setDisplayDecimals", json!({ "sheet_id": "xy-dec", "x_column": true, "decimals": 2 }))?;
+
+    // Open Decimal Format targeting Y column (col 0), which is Automatic (`None`), while X is fixed 2.
+    let modal = build_decimal_format_modal(app.document(), &SheetId::new("xy-dec"), Some(0)).ok_or("expected DecimalFormat modal")?;
+    match modal {
+        ShellActionModal::DecimalFormat(DecimalFormatModalState::DataTable { is_xy, selected_target, automatic, target_decimals, .. }) => {
+            assert!(is_xy);
+            assert_eq!(selected_target, 2, "Y col 0 is target index 2 after All Columns (0) and X Column (1)");
+            assert!(automatic, "Automatic Y column must not inherit X column's fixed 2 decimals");
+            assert_eq!(target_decimals.get(1).copied().flatten(), Some(2), "X target must retain 2 decimals");
+            assert_eq!(target_decimals.get(2).copied().flatten(), None, "Y target must remain Automatic");
+        }
+        other => return Err(format!("unexpected modal: {other:?}")),
+    }
+
+    // Confirming an untouched modal opened via ui.table.decimalFormat.open must keep Y Automatic.
+    app.grid.select_single_for_sheet(&SheetId::new("xy-dec"), GridCellCoord::new(0, 0, 0));
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.decimalFormat.open", &json!({}))?;
+    let mut drv = crate::helpers::make_commit_driver(app);
+    drv.run_settled();
+    drv.click_widget_id("modal.ok")?;
+    drv.run_settled();
+    let ds = drv.state().app.document().data_sheet(&SheetId::new("xy-dec")).ok_or("missing xy-dec")?;
+    let TableArchetype::Xy(xy) = &ds.archetype else {
+        return Err(String::from("expected XY table"));
+    };
+    assert_eq!(xy.x_display_decimals, Some(2), "X column decimals must stay 2");
+    assert_eq!(xy.data_sets[0].display_decimals, None, "untouched Y column must remain Automatic");
+    Ok(())
+}
+
+#[test]
+fn insert_rows_modal_ignores_selection_from_another_sheet() -> TestRes {
+    use curvebook_ui_egui::egui_shell::app_modals::ShellActionModal;
+
+    let mut app = UiApp::new();
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "s-a", "title": "A", "kind": "column", "cols": 1, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "s-b", "title": "B", "kind": "column", "cols": 1, "rows": 3, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(
+        &mut app,
+        "table.setCells",
+        json!({ "sheet_id": "s-b", "edits": [{ "row": 0, "col": 0, "value": 101.0 }, { "row": 1, "col": 0, "value": 202.0 }, { "row": 2, "col": 0, "value": 303.0 }] }),
+    )?;
+
+    // Select row 2 on sheet A, then switch to sheet B without selecting any cell on B.
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "s-a" }))?;
+    app.grid.select_single_for_sheet(&SheetId::new("s-a"), GridCellCoord::new(2, 0, 0));
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "s-b" }))?;
+    app.sync_views();
+
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.insertColumnOrRows.open", &json!({}))?;
+    match app.egui_views.app_modals.shell_action.as_ref() {
+        Some(ShellActionModal::InsertColumnOrRows { sheet_id, at_row, at_col, insert_rows_at_selection, .. }) => {
+            assert_eq!(sheet_id.as_str(), "s-b");
+            assert_eq!(*at_row, None, "must not inherit row selection from sheet A");
+            assert_eq!(*at_col, None, "must not inherit col selection from sheet A");
+            assert!(!*insert_rows_at_selection, "must default to appending rows when target sheet has no selection");
+        }
+        other => return Err(format!("expected InsertColumnOrRows modal, got {other:?}")),
+    }
+
+    // Accepting the default must append a row at the end rather than inserting above row 2.
+    let mut drv = crate::helpers::make_commit_driver(app);
+    drv.run_settled();
+    drv.click_widget_id("modal.ok")?;
+    drv.run_settled();
+    let ds_b = drv.state().app.document().data_sheet(&SheetId::new("s-b")).ok_or("missing s-b")?;
+    assert_eq!(ds_b.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(101.0));
+    assert_eq!(ds_b.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.active_number()), Some(202.0));
+    assert_eq!(ds_b.cell(CellCoord::new(2, 0, 0)).and_then(|c| c.active_number()), Some(303.0));
+    Ok(())
+}
+
+#[test]
+fn arrange_order_disabled_and_noop_when_data_sheet_active_or_no_layout_selection() -> TestRes {
+    let mut app = UiApp::new();
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "d-arr", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(&mut app, "layout.create", json!({ "sheet_id": "lay-arr", "title": "Layout" }))?;
+    exec(&mut app, "layout.addPanel", json!({ "sheet_id": "lay-arr", "kind": "text", "markdown": "P1", "bounds_pt": [10.0, 10.0, 80.0, 30.0] }))?;
+    exec(&mut app, "layout.addPanel", json!({ "sheet_id": "lay-arr", "kind": "text", "markdown": "P2", "bounds_pt": [20.0, 20.0, 80.0, 30.0] }))?;
+
+    let item_texts = |app: &UiApp| -> Vec<String> {
+        app.document()
+            .layout_sheet(&SheetId::new("lay-arr"))
+            .map(|ls| {
+                ls.spec
+                    .items
+                    .iter()
+                    .map(|it| match it {
+                        curvebook_doc::LayoutItem::TextCallout { markdown, .. } => markdown.clone(),
+                        _ => String::new(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(item_texts(&app), vec!["P1", "P2"]);
+
+    // 1. Focus data sheet: Arrange -> Bring to Front must be disabled and no-op.
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "d-arr" }))?;
+    app.sync_views();
+    let arrange_sec =
+        curvebook_ui_egui::menus::curated_menu_bar(&app).into_iter().find(|s| s.menu_key == "menu.arrange").ok_or("missing menu.arrange")?;
+    let btf = arrange_sec.flat_actions().into_iter().find(|i| i.command_id == "ui.layout.bringToFront").ok_or("missing bringToFront")?;
+    assert!(!btf.enabled, "Bring to Front must be disabled while data sheet is active");
+    let res = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.layout.bringToFront", &json!({}))?.ok_or("missing res")?;
+    assert_eq!(res.get("applied"), Some(&json!(false)));
+    assert_eq!(item_texts(&app), vec!["P1", "P2"], "hidden layout order must remain unchanged");
+
+    // 2. Focus layout with NO item selected: still disabled and no-op.
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "lay-arr" }))?;
+    app.sync_views();
+    let arrange_sec2 =
+        curvebook_ui_egui::menus::curated_menu_bar(&app).into_iter().find(|s| s.menu_key == "menu.arrange").ok_or("missing menu.arrange")?;
+    let btf2 = arrange_sec2.flat_actions().into_iter().find(|i| i.command_id == "ui.layout.bringToFront").ok_or("missing bringToFront")?;
+    assert!(!btf2.enabled, "Bring to Front must be disabled when no layout item is selected");
+    let res2 = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.layout.bringToFront", &json!({}))?.ok_or("missing res2")?;
+    assert_eq!(res2.get("applied"), Some(&json!(false)));
+    assert_eq!(item_texts(&app), vec!["P1", "P2"]);
+
+    // 3. Explicit sheet_id + panel_index must still be honored.
+    let _ =
+        curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.layout.bringToFront", &json!({ "sheet_id": "lay-arr", "panel_index": 0 }))?;
+    assert_eq!(item_texts(&app), vec!["P2", "P1"]);
+    Ok(())
+}
+
+#[test]
+fn modal_visibility_invariant_every_open_modal_renders_via_arbiter() -> TestRes {
+    use curvebook_ui_egui::ActiveModalKind;
+    use curvebook_ui_egui::egui_shell::app_modals::{WriteConflictKind, WriteConflictPrompt};
+    use curvebook_ui_egui::egui_shell::inspect_bridge::{HybridCoexistenceArbiter, HybridModalSurface};
+
+    type ModalCase = (&'static str, ActiveModalKind, fn(&mut UiApp), &'static str);
+    let cases: &[ModalCase] = &[
+        (
+            "write_conflict_external",
+            ActiveModalKind::WriteConflict,
+            |app| {
+                app.egui_views.app_modals.open_write_conflict(WriteConflictPrompt {
+                    kind: WriteConflictKind::ExternalModification,
+                    path: String::from("/tmp/example.curvebook"),
+                    message: String::from("modified externally"),
+                });
+            },
+            "dialog.button.overwrite",
+        ),
+        (
+            "write_conflict_readonly",
+            ActiveModalKind::WriteConflict,
+            |app| {
+                app.egui_views.app_modals.open_write_conflict(WriteConflictPrompt {
+                    kind: WriteConflictKind::ReadOnlyTarget,
+                    path: String::from("/tmp/readonly.curvebook"),
+                    message: String::from("read-only target"),
+                });
+            },
+            "dialog.button.save_as",
+        ),
+        (
+            "unsaved_changes",
+            ActiveModalKind::UnsavedChanges,
+            |app| {
+                app.egui_views.app_modals.unsaved_changes_open = true;
+            },
+            "dialog.button.cancel",
+        ),
+        (
+            "preferences",
+            ActiveModalKind::Preferences,
+            |app| {
+                app.egui_views.app_modals.preferences_open = true;
+            },
+            "dialog.preferences",
+        ),
+        (
+            "find_replace",
+            ActiveModalKind::FindReplace,
+            |app| {
+                app.egui_views.app_modals.find_replace_open = true;
+            },
+            "dialog.find_replace",
+        ),
+        (
+            "about",
+            ActiveModalKind::CanvasDialog,
+            |app| {
+                app.canvas_dialogs.active_dialog = ActiveDialog::About;
+            },
+            "dialog.about",
+        ),
+        (
+            "command_palette",
+            ActiveModalKind::CanvasDialog,
+            |app| {
+                app.canvas_dialogs.open_command_palette();
+            },
+            "palette.query",
+        ),
+    ];
+
+    for &(name, expected_kind, setup, expected_widget_id) in cases {
+        let mut app = UiApp::new();
+        exec(
+            &mut app,
+            "sheet.createData",
+            json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+        )?;
+        app.nav.welcome.open = false;
+        setup(&mut app);
+
+        assert!(app.has_open_modal(), "{name}: has_open_modal() must be true");
+        assert_eq!(app.active_modal_kind(), Some(expected_kind), "{name}: active_modal_kind mismatch");
+        let decision = HybridCoexistenceArbiter::evaluate(&app, false);
+        assert_ne!(decision.modal_surface, HybridModalSurface::None, "{name}: arbiter must not classify open modal as None");
+        assert!(decision.modal_backdrop_active, "{name}: modal backdrop must be active");
+
+        let mut drv = crate::helpers::make_commit_driver(app);
+        drv.run_settled();
+        assert!(drv.frame_meta().find_by_widget_id(expected_widget_id).is_some(), "{name}: expected rendered modal control `{expected_widget_id}`");
+    }
     Ok(())
 }

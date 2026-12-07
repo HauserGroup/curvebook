@@ -161,8 +161,9 @@ fn spike_s1_grouped_one_million_cells_120_frames_sub_16ms() {
 fn spike_s1_grouped_one_million_cells_select_all_and_exclude_budget() {
     let mut app = UiApp::from_session(Session::from_document(build_large_grouped_doc().expect("build 1M cell doc")));
     app.sync_views();
-    app.grid.tool.anchor = Some(GridCellCoord::new(0, 0, 0));
-    app.grid.tool.active = Some(GridCellCoord::new(999, 249, 3));
+    let big_sheet = app.document().data_sheet(&SheetId::from("tbl-big")).expect("tbl-big").clone();
+    app.grid.select_single_for_sheet(&big_sheet.id, GridCellCoord::new(0, 0, 0));
+    app.grid.extend_shift_range(&big_sheet, GridCellCoord::new(999, 249, 3));
     let start = Instant::now();
     app.sync_views();
     let frame = app.grid.visible_frame(app.document()).expect("select all visible frame");
@@ -638,9 +639,10 @@ fn emitted_intents_round_trip_through_ui_app_execute_command() {
     assert_eq!(linked.cell(CellCoord::new(1, 1, 0)).expect("linked cell").value.finite_f64(), Some(40.5));
 
     // 5. table.excludeCells batched partial-subcolumn rectangular ranges on replicate Xy sheet.
-    grid.tool.anchor = Some(GridCellCoord::new(0, 0, 1));
-    grid.tool.active = Some(GridCellCoord::new(2, 1, 1));
-    assert_eq!(grid.emit_toggle_exclude_intents(app.document().data_sheet(&xy_id).expect("xy"), true), 2);
+    let xy_sheet = app.document().data_sheet(&xy_id).expect("xy");
+    grid.select_single_for_sheet(&xy_id, GridCellCoord::new(0, 0, 1));
+    grid.extend_shift_range(xy_sheet, GridCellCoord::new(2, 1, 1));
+    assert_eq!(grid.emit_toggle_exclude_intents(xy_sheet, true), 2);
     for intent in grid.tool.pending_intents.drain(..) {
         exec_intent(&mut app, intent);
     }

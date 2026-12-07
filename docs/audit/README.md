@@ -1,6 +1,6 @@
 # CurveBook Audit Index
 
-**Consolidated:** 2026-12-04 (integrated Wave 3 remediation swarm on `swarm-integrator-b9292a83` over `main` @ `fbffeede`).
+**Consolidated:** 2026-12-07 (integrated audit-remediation swarm on `bugfix/audit-bugs` over `main` @ `a0cf547b`; prior Wave 3 consolidated 2026-12-04 over `fbffeede`).
 **Policy:** Fixed, partially fixed, and superseded items are marked inline (`[FIXED]`, `[PARTIAL]`, `[OPEN]`, `[DONE]`, `[SUPERSEDED]`) and **never deleted**, so all evidence, retest notes, and decision history stay intact.
 
 ---
@@ -22,14 +22,25 @@
 
 ---
 
-## Code audit status at Pass 5 (`CB-001`–`CB-197`)
+## Code audit status (`CB-001`–`CB-263`)
+
+### December 3 ledger (`CB-001`–`CB-197`)
 
 | Status | Total | P1 | P2 | P3 | Findings |
 | --- | ---: | ---: | ---: | ---: | --- |
-| **Fixed** | 178 | 23 | 84 | 71 | `CB-001`–`CB-035` (`249ec13`, `CB-032` follow-up in `2ef7666`); `CB-036`–`CB-037`, `CB-040`–`CB-047`, `CB-049`–`CB-060` (`2ef7666`); `CB-038`, `CB-039`, `CB-048`, `CB-061`–`CB-178` (Wave 3 swarm: `25e057f6`, `ca140720`, `6a8562c7`, `87c5382f`) |
+| **Fixed** | 196 | 25 | 89 | 82 | `CB-001`–`CB-035` (`249ec13`, `CB-032` follow-up in `2ef7666`); `CB-036`–`CB-037`, `CB-040`–`CB-047`, `CB-049`–`CB-060` (`2ef7666`); `CB-038`, `CB-039`, `CB-048`, `CB-061`–`CB-178` (Wave 3 swarm: `25e057f6`, `ca140720`, `6a8562c7`, `87c5382f`); `CB-179`–`CB-182`, `CB-184`–`CB-197` (`b4124682` + `bugfix/audit-bugs`) |
 | **Partially fixed** | 0 | 0 | 0 | 0 | — |
-| **Open** | 19 | 2 | 6 | 11 | Pass 5 `CB-179`–`CB-197` (`014094d`) |
+| **Open** | 1 | 0 | 1 | 0 | `CB-183` (safe intake queue & URL parser verified on HEAD; native `NSApplicationDelegate` blocked by `#![forbid(unsafe_code)]` / `winit 0.30.13` / `eframe 0.37`) |
 | **Total** | **197** | **25** | **90** | **82** | All 197 findings preserved in [`2026-12-03-ledger.md`](2026-12-03-ledger.md) |
+
+### December 6 & 7 ledger (`CB-198`–`CB-263`)
+
+| Status | Total | P1 | P2 | P3 | Findings |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **Fixed** | 66 | 19 | 40 | 7 | `CB-198`–`CB-263` (all 66 findings fixed and verified on `bugfix/audit-bugs`) |
+| **Partially fixed** | 0 | 0 | 0 | 0 | — |
+| **Open** | 0 | 0 | 0 | 0 | — |
+| **Total** | **66** | **19** | **40** | **7** | All 66 findings preserved in [`2026-12-06-ledger.md`](2026-12-06-ledger.md) |
 
 ### Resolved Wave 2 partial & P1 items (closed in Wave 3)
 
@@ -48,12 +59,13 @@
 | `CB-157` | P1 | Reopening a project from a different working directory can silently bind a relative link to a different file | Fixed in `swarm-engine-links-ef3694fe` (`b0d3232c`, merged in `ca140720`). |
 | `CB-158` | P1 | Retargeting an analysis can draw another study's significance markings on an unchanged figure | Fixed in `swarm-charts-render-043616ba` (`b467a168`/`cf4292da`, merged in `25e057f6`). |
 
-### Remaining open P1 items (Pass 5)
+### Remaining open items (`CB-001`–`CB-263`)
 
-| ID | Title | Area |
-| --- | --- | --- |
-| `CB-179` | Two windows or processes can save the same project, and the second save silently erases the first | Desktop / save |
-| `CB-180` | Saving a template or exporting .pzfx or .prism to the open project's own path destroys the project | Engine / file writes |
+Zero P1 items remain open (`CB-179` and `CB-180`, plus all 19 P1 items in `CB-198`–`CB-263`, are fixed). One P2 item remains open:
+
+| ID | Priority | Title | Status |
+| --- | --- | --- | --- |
+| `CB-183` | P2 | On macOS, double-clicking a project in Finder opens CurveBook without the project | Safe intake queue & URL parser verified on HEAD; native `NSApplicationDelegate` binding is blocked by `#![forbid(unsafe_code)]` and `winit 0.30.13` / `eframe 0.37` exposing no safe delegate hook. |
 
 ---
 

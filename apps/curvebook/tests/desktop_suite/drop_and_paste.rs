@@ -704,7 +704,7 @@ fn clipboard_reads_os_first_blocks_bundle_into_table_and_surfaces_os_status() ->
         let win = rt.window_mut(wid)?;
         win.execute_and_journal("sheet.createData", json!({ "sheet_id": "cb-ds", "kind": "column", "cols": 2, "rows": 3, "auto_graph": true }))?;
         win.execute_and_journal("table.setCell", json!({ "sheet_id": "cb-ds", "row": 0, "col": 0, "value": 10.0 }))?;
-        win.app_mut().grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+        win.app_mut().grid.select_single_for_sheet(&SheetId::new("cb-ds"), CellCoord::new(0, 0, 0).into());
     }
 
     let mock = ScriptedOsClipboard::available();
@@ -814,7 +814,7 @@ fn desktop_host_ordinary_copy_routes_figures_at_300_dpi_and_preserves_text_and_t
     );
 
     rt.window_mut(win_id)?.execute_and_journal("sheet.select", json!({ "sheet_id": "ds-slides" }))?;
-    rt.window_mut(win_id)?.app_mut().grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+    rt.window_mut(win_id)?.app_mut().grid.select_single_for_sheet(&SheetId::new("ds-slides"), CellCoord::new(0, 0, 0).into());
     assert!(
         rt.dispatch(DesktopHostEvent::MenuAction { window_id: win_id, command_id: String::from("edit.copy") })?.action == "clipboard.copied_tsv"
             && rt.clipboard_text().map(str::trim) == Some("42.5")

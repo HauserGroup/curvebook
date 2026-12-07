@@ -55,11 +55,62 @@ pub struct WriteGuardContext<'a> {
 }
 
 /// Capture the on-disk [`FileFingerprint`] for a project archive or unpacked `.curvebook.d`
-/// directory (tracking `manifest.json` for unpacked projects).
+/// directory (tracking `manifest.json`, `document.json`, and all manifest-tracked sheet/asset
+/// entries for unpacked projects, `CB-239`).
 #[must_use]
 pub fn capture_project_fingerprint(path: &Path, is_unpacked: bool) -> Option<FileFingerprint> {
-    let target = if is_unpacked { path.join("manifest.json") } else { path.to_path_buf() };
-    FileFingerprint::capture(&target).ok().flatten()
+    if is_unpacked { capture_unpacked_project_fingerprint(path).ok().flatten() } else { FileFingerprint::capture(path).ok().flatten() }
+}
+
+fn is_safe_unpacked_rel_path(rel: &str) -> bool {
+    let p = Path::new(rel);
+    !rel.is_empty() && !p.is_absolute() && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+fn capture_unpacked_project_fingerprint(dir: &Path) -> Result<Option<FileFingerprint>, PlatformError> {
+    let manifest_path = dir.join("manifest.json");
+    let Some(manifest_fp) = FileFingerprint::capture(&manifest_path)? else {
+        return Ok(None);
+    };
+    let mut tracked_paths: Vec<String> = vec![String::from("manifest.json"), String::from("document.json")];
+    if let Ok(Some(manifest_bytes)) = curvebook_platform::fs::read_regular_file_bytes_if_exists(&manifest_path, MAX_ARCHIVE_FILE_BYTES)
+        && let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&manifest_bytes)
+    {
+        for sheet in &manifest.sheets {
+            if let Some(ref csv_path) = sheet.csv_path
+                && is_safe_unpacked_rel_path(csv_path)
+            {
+                tracked_paths.push(csv_path.clone());
+            }
+        }
+        for asset in &manifest.assets {
+            if is_safe_unpacked_rel_path(&asset.path) {
+                tracked_paths.push(asset.path.clone());
+            }
+        }
+    }
+    tracked_paths.sort();
+    tracked_paths.dedup();
+
+    let mut hasher = curvebook_platform::sha256::Sha256::new();
+    let mut total_len = 0_u64;
+    for rel in &tracked_paths {
+        hasher.update(rel.as_bytes());
+        hasher.update(&[0u8]);
+        let entry_path = dir.join(rel);
+        match FileFingerprint::capture(&entry_path)? {
+            Some(fp) => {
+                hasher.update(b"F");
+                hasher.update(&fp.len.to_le_bytes());
+                hasher.update(&fp.sha256);
+                total_len = total_len.saturating_add(fp.len);
+            }
+            None => {
+                hasher.update(b"M");
+            }
+        }
+    }
+    Ok(Some(FileFingerprint { len: total_len, modified: manifest_fp.modified, identity: manifest_fp.identity, sha256: hasher.finalize() }))
 }
 
 /// Canonical JSON parameter keys interpreted as host filesystem paths across engine commands (`AUD-13-23`).
@@ -299,7 +350,7 @@ impl ExternalPathPolicy {
     ) -> Result<FileFingerprint, EngineError> {
         validate_raw_path(raw_path, "output path")?;
         let resolved = self.resolve_target_path(raw_path, "output path")?;
-        if matches!(kind, WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
+        if matches!(kind, WriteTargetKind::ProjectArchive | WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
             guard_non_project_write_target(&resolved, raw_path, kind, guard.active_project_path)?;
         }
         if matches!(kind, WriteTargetKind::ProjectArchive | WriteTargetKind::TemplateArchive) {
@@ -336,13 +387,10 @@ impl ExternalPathPolicy {
         if !guard.allow_overwrite_conflict
             && guard.active_project_path.is_some_and(|active| paths_refer_to_same_file(resolved, active))
             && let Some(expected) = guard.expected_fingerprint
+            && let Some(actual) = capture_unpacked_project_fingerprint(resolved).map_err(|err| map_write_platform_err(err, display_path))?
+            && !expected.matches_on_disk(&actual)
         {
-            let manifest_path = resolved.join("manifest.json");
-            if let Some(actual) = FileFingerprint::capture(&manifest_path).map_err(|err| map_write_platform_err(err, display_path))?
-                && !expected.matches_on_disk(&actual)
-            {
-                return Err(external_modification_err(display_path));
-            }
+            return Err(external_modification_err(display_path));
         }
         Ok(())
     }
@@ -525,29 +573,32 @@ fn guard_non_project_write_target(
     active_project_path: Option<&Path>,
 ) -> Result<(), EngineError> {
     let label = kind.label();
-    if let Some(active) = active_project_path
-        && paths_refer_to_same_file(resolved, active)
-    {
-        return Err(cross_format_overwrite_err(
-            display_path,
-            format!("cannot overwrite active project file '{}' with '{label}' output", active.display()),
-            kind,
-            Some(active),
-        ));
-    }
-    if has_unpacked_dir_suffix(resolved) || is_unpacked_project_dir(resolved) {
-        return Err(cross_format_overwrite_err(
-            display_path,
-            format!("cannot overwrite native project directory '{}' with '{label}' output", resolved.display()),
-            kind,
-            active_project_path,
-        ));
+    if matches!(kind, WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
+        if let Some(active) = active_project_path
+            && paths_refer_to_same_file(resolved, active)
+        {
+            return Err(cross_format_overwrite_err(
+                display_path,
+                format!("cannot overwrite active project file '{}' with '{label}' output", active.display()),
+                kind,
+                Some(active),
+            ));
+        }
+        if has_unpacked_dir_suffix(resolved) || is_unpacked_project_dir(resolved) {
+            return Err(cross_format_overwrite_err(
+                display_path,
+                format!("cannot overwrite native project directory '{}' with '{label}' output", resolved.display()),
+                kind,
+                active_project_path,
+            ));
+        }
     }
     let ext = resolved.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     let protected_ext = match kind {
+        WriteTargetKind::ProjectArchive => ext.as_deref() == Some("cbtemplate"),
         WriteTargetKind::TemplateArchive => ext.as_deref() == Some("curvebook"),
         WriteTargetKind::Export(_) => matches!(ext.as_deref(), Some("curvebook" | "cbtemplate")),
-        WriteTargetKind::ProjectArchive | WriteTargetKind::ProjectUnpacked => false,
+        WriteTargetKind::ProjectUnpacked => false,
     };
     if protected_ext {
         return Err(cross_format_overwrite_err(
@@ -559,9 +610,10 @@ fn guard_non_project_write_target(
     }
     if let Some(existing_kind) = inspect_existing_native_archive_kind(resolved)? {
         let forbidden = match kind {
+            WriteTargetKind::ProjectArchive => existing_kind == ArchiveKind::Template,
             WriteTargetKind::TemplateArchive => existing_kind == ArchiveKind::Project,
             WriteTargetKind::Export(_) => true,
-            WriteTargetKind::ProjectArchive | WriteTargetKind::ProjectUnpacked => false,
+            WriteTargetKind::ProjectUnpacked => false,
         };
         if forbidden {
             return Err(cross_format_overwrite_err(

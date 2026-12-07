@@ -46,34 +46,120 @@ if ! git -C "$REPO_ROOT" rev-parse --verify --quiet "$BASE_REF" >/dev/null; then
   BASE_REF="main"
 fi
 
-for wt in "$WT_ROOT"/*; do
+WT_ROOT_REAL="$(cd "$WT_ROOT" && pwd -P)"
+REGISTERED_WORKTREES=()
+while IFS= read -r line; do
+  case "$line" in
+    "worktree "*)
+      wt_path="${line#worktree }"
+      if [ -d "$wt_path" ]; then
+        wt_real="$(cd "$wt_path" && pwd -P)"
+        REGISTERED_WORKTREES+=("$wt_real")
+      fi
+      ;;
+  esac
+done < <(git -C "$REPO_ROOT" worktree list --porcelain)
+
+is_registered_worktree() {
+  local needle="$1"
+  local item
+  for item in "${REGISTERED_WORKTREES[@]+"${REGISTERED_WORKTREES[@]}"}"; do
+    if [ "$item" = "$needle" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Returns 0 only when positive evidence shows no process holds a Cargo lock or
+# open handle inside the target directory. Returns 1 when active/in-use, and 2
+# when idle state cannot be established (in which case the target is retained).
+check_target_idle() {
+  local target_dir="$1"
+  local lock_file
+  for lock_file in "$target_dir/.cargo-lock" "$target_dir"/*/.cargo-lock; do
+    [ -e "$lock_file" ] || continue
+    if command -v flock >/dev/null 2>&1; then
+      if ! flock -n "$lock_file" true 2>/dev/null; then
+        return 1
+      fi
+    else
+      return 2
+    fi
+  done
+
+  if ! command -v lsof >/dev/null 2>&1; then
+    return 2
+  fi
+
+  local lsof_out=""
+  local lsof_rc=0
+  lsof_out="$(lsof -w +D "$target_dir" 2>/dev/null)" || lsof_rc=$?
+  if [ "$lsof_rc" -eq 0 ] || [ -n "$lsof_out" ]; then
+    return 1
+  fi
+  if [ "$lsof_rc" -eq 1 ]; then
+    return 0
+  fi
+  return 2
+}
+
+for wt in "$WT_ROOT_REAL"/*; do
   [ -d "$wt" ] || continue
   name="$(basename "$wt")"
-  branch="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'detached')"
-  dirty="$(git -C "$wt" status --porcelain 2>/dev/null || true)"
+  wt_real="$(cd "$wt" && pwd -P)"
+  if ! is_registered_worktree "$wt_real"; then
+    printf '  [skip non-worktree] %s\n' "$name"
+    continue
+  fi
+
+  branch="$(git -C "$wt_real" rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'detached')"
+  dirty="$(git -C "$wt_real" status --porcelain 2>/dev/null || true)"
   merged=0
   if [ "$branch" != "detached" ] && git -C "$REPO_ROOT" merge-base --is-ancestor "$branch" "$BASE_REF" 2>/dev/null; then
     merged=1
   fi
 
-  if [ -d "${wt}/target" ]; then
-    size="$(du -sh "${wt}/target" 2>/dev/null | cut -f1)"
-    if [ "$APPLY" -eq 1 ]; then
-      rm -rf "${wt}/target"
-      printf '  [cleaned target] %s/target (%s)\n' "$name" "$size"
+  eligible=0
+  if [ "$merged" -eq 1 ] && [ -z "$dirty" ]; then
+    eligible=1
+  fi
+
+  target_retained=0
+  if [ -d "${wt_real}/target" ]; then
+    size="$(du -sh "${wt_real}/target" 2>/dev/null | cut -f1)"
+    if [ "$eligible" -eq 0 ]; then
+      printf '  [keep target] %s/target (%s)\n' "$name" "$size"
     else
-      printf '  [would clean target] %s/target (%s)\n' "$name" "$size"
+      idle_rc=0
+      check_target_idle "${wt_real}/target" || idle_rc=$?
+      if [ "$idle_rc" -eq 0 ]; then
+        if [ "$APPLY" -eq 1 ]; then
+          rm -rf "${wt_real}/target"
+          printf '  [cleaned target] %s/target (%s)\n' "$name" "$size"
+        else
+          printf '  [would clean target] %s/target (%s)\n' "$name" "$size"
+        fi
+      elif [ "$idle_rc" -eq 1 ]; then
+        target_retained=1
+        printf '  [keep busy target] %s/target (%s)\n' "$name" "$size"
+      else
+        target_retained=1
+        printf '  [keep target (idle state unverified)] %s/target (%s)\n' "$name" "$size"
+      fi
     fi
   fi
 
-  if [ "$merged" -eq 1 ] && [ -z "$dirty" ]; then
+  if [ "$eligible" -eq 1 ] && [ "$target_retained" -eq 0 ]; then
     if [ "$APPLY" -eq 1 ]; then
-      git -C "$REPO_ROOT" worktree remove "$wt"
+      git -C "$REPO_ROOT" worktree remove "$wt_real"
       git -C "$REPO_ROOT" branch -d "$branch" >/dev/null 2>&1 || true
       printf '  [removed merged worktree] %s (%s)\n' "$name" "$branch"
     else
       printf '  [would remove merged worktree] %s (%s)\n' "$name" "$branch"
     fi
+  elif [ "$eligible" -eq 1 ]; then
+    printf '  [keep worktree (target not verified idle)] %s (%s)\n' "$name" "$branch"
   elif [ -n "$dirty" ]; then
     printf '  [keep dirty] %s (%s)\n' "$name" "$branch"
   else

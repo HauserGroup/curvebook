@@ -546,9 +546,14 @@ pub struct FittedDatasetResult {
     /// Per-dataset weighted residual SD `sqrt(SS_w / df)` (populated for converged least-squares fits when `df > 0`; `None` for Poisson, Robust Cauchy, or when `df == 0` / degenerate).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weighted_sy_x: Option<f64>,
-    /// Per-dataset Poisson deviance goodness-of-fit diagnostics (`None` unless `FitMethod::PoissonDeviance`).
+    /// Per-dataset Poisson deviance goodness-of-fit diagnostics (`None` unless `FitMethod::PoissonDeviance` with raw counts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poisson_gof: Option<PoissonNonlinearGof>,
+    /// When a raw polynomial (`polynomial_2`..`polynomial_6`) was solved in centered/scaled
+    /// coordinates `u = (x - mu_x) / s_x`, stores `(mu_x, s_x, centered_theta)` so downstream
+    /// evaluation (e.g. AUC under explicit plot bounds) avoids raw monomial cancellation (CB-218).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centered_poly_eval: Option<(f64, f64, Vec<f64>)>,
     /// Sampled fitted curve polyline and optional two-sided confidence/prediction bands (`None` when `compute_bands` is `false` and overlay omitted).
     pub curve_overlay: Option<FittedCurveOverlay>,
 }

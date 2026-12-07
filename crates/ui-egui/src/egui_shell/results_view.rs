@@ -92,6 +92,16 @@ impl ResultTabCategory {
         }
     }
 
+    /// Classify a concrete [`ResultTab`] using both its [`ResultTabKind`] and producer tab semantics
+    /// (for example PCA component loadings, which are a plot-ready matrix per `gui-layout-spec.md`).
+    #[must_use]
+    pub fn for_tab(tab: &curvebook_doc::ResultTab) -> Self {
+        if tab.id == "pca-loadings" {
+            return Self::PlotReadyMatrix;
+        }
+        Self::for_kind(tab.kind)
+    }
+
     /// Concise badge label surfaced on the tab sub-header.
     #[must_use]
     pub const fn badge_label(self) -> &'static str {
@@ -836,7 +846,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_card_rect.shrink(tokens.metrics.space_xs)), |ui| {
         ui.set_clip_rect(body_card_rect.shrink(tokens.metrics.space_xs));
 
-        let plot_ready_tab = rs.tabs.get(active_idx).filter(|tab| ResultTabCategory::for_kind(tab.kind) == ResultTabCategory::PlotReadyMatrix);
+        let plot_ready_tab = rs.tabs.get(active_idx).filter(|tab| ResultTabCategory::for_tab(tab) == ResultTabCategory::PlotReadyMatrix);
         let mut fallback_cache = ExcludedCellCountCache::default();
         let cache = excluded_cache.unwrap_or(&mut fallback_cache);
         render_result_links_and_tab_bar(ui, app, rs, plot_ready_tab, state, cache, tokens, enabled, meta, intents);
@@ -853,7 +863,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
             return;
         };
 
-        let category = ResultTabCategory::for_kind(tab.kind);
+        let category = ResultTabCategory::for_tab(tab);
         report.active_tab_category = Some(category);
 
         // Consolidated warning banner

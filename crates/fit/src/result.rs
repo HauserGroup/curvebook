@@ -1420,9 +1420,21 @@ fn append_independent_nonlinear_gof_tab(
     );
     gof.push_row("Number of points analyzed", fit.datasets.iter().map(|ds| count_cell(ds.n_obs)));
     if weighted_obj {
-        let label = if is_poisson { "Poisson Deviance" } else { "Weighted Sum of Squares" };
+        let is_poisson_presum = is_poisson && fit.datasets.iter().any(|ds| ds.is_converged_or_ambiguous() && ds.poisson_gof.is_none());
+        let label = if is_poisson_presum {
+            "Poisson Deviance (grouped means)"
+        } else if is_poisson {
+            "Poisson Deviance"
+        } else {
+            "Weighted Sum of Squares"
+        };
         gof.push_row(label, fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.weighted_ss) } else { ResultCell::Empty }));
         gof.push_footnote(weighted_footnote);
+        if is_poisson_presum {
+            gof.push_footnote(
+                "Pre-summarized Poisson input uses the grouped-count likelihood for parameter estimates and grouped deviance; individual-observation NLL, AICc, BIC, Pearson chi-squared, and dispersion are unavailable because within-row counts are not observed.",
+            );
+        }
         if nl_spec.weighting == curvebook_doc::WeightingScheme::ObservedSd {
             gof.push_footnote(
                 "1/SD^2 weighting treats each row mean as a single observation (w_i = 1 / SD_i^2; n equals the row count rather than sum(N)).",
@@ -3531,6 +3543,33 @@ pub(crate) fn compute_curve_overlay_auc(
     trapezoidal_auc_over_interval(collapsed, x_min, x_max)
 }
 
+fn compute_centered_poly_auc(mu_x: f64, s_x: f64, c_theta: &[f64], x_min: f64, x_max: f64) -> Option<f64> {
+    if !mu_x.is_finite() || !s_x.is_finite() || s_x <= 0.0 || !x_min.is_finite() || !x_max.is_finite() || x_max < x_min || c_theta.is_empty() {
+        return None;
+    }
+    if x_max == x_min {
+        return Some(0.0);
+    }
+    let u_min = (x_min - mu_x) / s_x;
+    let u_max = (x_max - mu_x) / s_x;
+    if !u_min.is_finite() || !u_max.is_finite() {
+        return None;
+    }
+    let mut sum = curvebook_math::sum::NeumaierSum::new();
+    let mut p_min = u_min;
+    let mut p_max = u_max;
+    for (k, &c) in c_theta.iter().enumerate() {
+        if !c.is_finite() {
+            return None;
+        }
+        sum.add(c * (p_max - p_min) / ((k + 1) as f64));
+        p_min *= u_min;
+        p_max *= u_max;
+    }
+    let auc = s_x * sum.total();
+    auc.is_finite().then_some(auc)
+}
+
 fn compute_model_grid_auc(
     model: &dyn ParametricModel,
     params: &[f64],
@@ -3618,13 +3657,16 @@ fn append_auc_scalars_and_tab(
         let overlay_unconverged = overlay.is_some_and(|ov| !ov.converged);
         let fitted_auc = overlay.filter(|ov| ov.converged).and_then(|ov| {
             if let Some((model, fit, custom_bounds)) = nl_auc
-                && custom_bounds
                 && let Some(ds_res) = fit.datasets.iter().find(|fd| fd.data_set_index == ds.data_set_index && fd.is_converged_or_ambiguous())
             {
-                compute_model_grid_auc(model, &ds_res.params, ds.data_set_index, x_min, x_max, &mut curve_raw_scratch)
-            } else {
-                compute_curve_overlay_auc(ov, x_min, x_max, &mut curve_raw_scratch, &mut curve_collapsed_scratch)
+                if let Some((mu_x, s_x, ref c_theta)) = ds_res.centered_poly_eval {
+                    return compute_centered_poly_auc(mu_x, s_x, c_theta, x_min, x_max);
+                }
+                if custom_bounds {
+                    return compute_model_grid_auc(model, &ds_res.params, ds.data_set_index, x_min, x_max, &mut curve_raw_scratch);
+                }
             }
+            compute_curve_overlay_auc(ov, x_min, x_max, &mut curve_raw_scratch, &mut curve_collapsed_scratch)
         });
         if let Some(fit_auc) = fitted_auc {
             result.scalars.push(ResultScalarEntry {

@@ -25,6 +25,150 @@ const SCALE_UP: f64 = f64::from_bits(0x5ff0_0000_0000_0000);
 const SCALE_DN: f64 = f64::from_bits(0x1ff0_0000_0000_0000);
 const LN_SCALE: f64 = 512.0 * std::f64::consts::LN_2;
 const EXP_OVERFLOW_LN: f64 = 709.782_712_893_384;
+/// Cancellation threshold in binary64 series before switching to an extended-precision or
+/// recurrence/Bessel method (~11+ digits retained below this ratio).
+const CANC_F64_SWITCH: f64 = 1e5;
+/// Hard cancellation ceiling in binary64 when no fallback succeeds (refuse to return garbage).
+const CANC_F64_REJECT: f64 = 1e7;
+/// Hard cancellation ceiling in double-double (~31 decimal digits -> >= 13 digits retained).
+const CANC_DD_REJECT: f64 = 1e18;
+
+/// Error-free double-double scalar (`hi + lo`, ~106-bit significand / ~31 decimal digits)
+/// following Dekker (1971) and Hida, Li & Bailey (2000), used strictly in cancellation
+/// fallbacks for `hyp1f1` and `hyp2f1`.
+#[derive(Clone, Copy, Debug)]
+struct Dd {
+    hi: f64,
+    lo: f64,
+}
+
+impl Dd {
+    const ZERO: Self = Self { hi: 0.0, lo: 0.0 };
+    const ONE: Self = Self { hi: 1.0, lo: 0.0 };
+
+    #[inline]
+    const fn from_f64(x: f64) -> Self {
+        Self { hi: x, lo: 0.0 }
+    }
+
+    #[inline]
+    fn quick_two_sum(a: f64, b: f64) -> Self {
+        let s = a + b;
+        let e = b - (s - a);
+        Self { hi: s, lo: e }
+    }
+
+    #[inline]
+    fn two_sum(a: f64, b: f64) -> Self {
+        let s = a + b;
+        let v = s - a;
+        let e = (a - (s - v)) + (b - v);
+        Self { hi: s, lo: e }
+    }
+
+    #[inline]
+    fn two_prod(a: f64, b: f64) -> Self {
+        let p = a * b;
+        let e = a.mul_add(b, -p);
+        Self { hi: p, lo: e }
+    }
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        let s = Self::two_sum(self.hi, rhs.hi);
+        let t = Self::two_sum(self.lo, rhs.lo);
+        let c = Self::quick_two_sum(s.hi, s.lo + t.hi);
+        Self::quick_two_sum(c.hi, c.lo + t.lo)
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        self.add(Self { hi: -rhs.hi, lo: -rhs.lo })
+    }
+
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        let p = Self::two_prod(self.hi, rhs.hi);
+        let e = self.hi.mul_add(rhs.lo, self.lo * rhs.hi);
+        Self::quick_two_sum(p.hi, p.lo + e)
+    }
+
+    #[inline]
+    fn mul_f64(self, rhs: f64) -> Self {
+        let p = Self::two_prod(self.hi, rhs);
+        Self::quick_two_sum(p.hi, self.lo.mul_add(rhs, p.lo))
+    }
+
+    #[inline]
+    fn div(self, rhs: Self) -> Self {
+        let q1 = self.hi / rhs.hi;
+        let r = self.sub(rhs.mul_f64(q1));
+        let q2 = r.hi / rhs.hi;
+        let r2 = r.sub(rhs.mul_f64(q2));
+        let q3 = r2.hi / rhs.hi;
+        let c = Self::quick_two_sum(q1, q2);
+        c.add(Self::from_f64(q3))
+    }
+
+    #[inline]
+    fn div_f64(self, rhs: f64) -> Self {
+        self.div(Self::from_f64(rhs))
+    }
+
+    #[inline]
+    fn sqrt(self) -> Self {
+        if self.hi <= 0.0 {
+            return Self::ZERO;
+        }
+        let x = Self::from_f64(self.hi.sqrt());
+        // One Newton-Raphson step doubles precision from 53 bits to ~106 bits.
+        x.add(self.div(x)).mul_pow2(0.5)
+    }
+
+    /// Exact multiplication by a power of two (no mantissa rounding).
+    #[inline]
+    fn mul_pow2(self, pow2: f64) -> Self {
+        Self { hi: self.hi * pow2, lo: self.lo * pow2 }
+    }
+
+    #[inline]
+    fn abs_hi(self) -> f64 {
+        self.hi.abs()
+    }
+
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.hi.is_finite() && self.lo.is_finite()
+    }
+}
+
+fn rescale_triple(a: &mut f64, b: &mut f64, c: &mut f64, ln_scale: &mut f64) {
+    let peak = a.abs().max(b.abs());
+    if peak > 1e150 {
+        *a *= SCALE_DN;
+        *b *= SCALE_DN;
+        *c *= SCALE_DN;
+        *ln_scale += LN_SCALE;
+    } else if peak > 0.0 && peak < 1e-150 {
+        *a *= SCALE_UP;
+        *b *= SCALE_UP;
+        *c *= SCALE_UP;
+        *ln_scale -= LN_SCALE;
+    }
+}
+
+fn rescale_dd_pair(a: &mut Dd, b: &mut Dd, ln_scale: &mut f64) {
+    let peak = a.abs_hi().max(b.abs_hi());
+    if peak > 1e150 {
+        *a = a.mul_pow2(SCALE_DN);
+        *b = b.mul_pow2(SCALE_DN);
+        *ln_scale += LN_SCALE;
+    } else if peak > 0.0 && peak < 1e-150 {
+        *a = a.mul_pow2(SCALE_UP);
+        *b = b.mul_pow2(SCALE_UP);
+        *ln_scale -= LN_SCALE;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NonPosInt {
@@ -155,6 +299,7 @@ pub fn hyp1f1(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
 fn hyp1f1_polynomial_scaled(deg: usize, b: f64, x: f64, ln_pre: f64) -> Result<f64, MathError> {
     let mut term = 1.0_f64;
     let mut sum = 1.0_f64;
+    let mut max_term = 1.0_f64;
     let mut ln_scale = 0.0_f64;
     let a = -(deg as f64);
     for k in 0..deg {
@@ -167,18 +312,40 @@ fn hyp1f1_polynomial_scaled(deg: usize, b: f64, x: f64, ln_pre: f64) -> Result<f
         if !term.is_finite() {
             return Err(MathError::DomainError { name: "x", value: x });
         }
+        max_term = max_term.max(term.abs());
         sum += term;
-        rescale_pair(&mut term, &mut sum, &mut ln_scale);
+        rescale_triple(&mut term, &mut sum, &mut max_term, &mut ln_scale);
     }
-    if sum == 0.0 {
-        return Ok(0.0);
+    let canc = if sum == 0.0 { f64::INFINITY } else { max_term / sum.abs() };
+    if canc <= CANC_F64_SWITCH {
+        if sum == 0.0 {
+            return Ok(0.0);
+        }
+        return Ok(signed_exp(ln_pre + ln_scale + sum.abs().ln(), sum.signum()));
     }
-    Ok(signed_exp(ln_pre + ln_scale + sum.abs().ln(), sum.signum()))
+    // Cancellation detected in the terminating polynomial: use the exact Laguerre three-term
+    // recurrence in double-double (DLMF §13.3.1), or Tricomi's Bessel expansion (DLMF §13.11.1).
+    if b > 0.0 && x > 0.0 {
+        if let Some(val) = hyp1f1_laguerre_dd(deg, b, x, ln_pre)? {
+            return Ok(val);
+        }
+        if let Some(val) = hyp1f1_tricomi_dd(a, b, x, ln_pre)? {
+            return Ok(val);
+        }
+    }
+    if canc <= CANC_F64_REJECT {
+        if sum == 0.0 {
+            return Ok(0.0);
+        }
+        return Ok(signed_exp(ln_pre + ln_scale + sum.abs().ln(), sum.signum()));
+    }
+    Err(MathError::NotConverged { algorithm: "hyp1f1_polynomial_cancellation", iterations: deg })
 }
 
 fn hyp1f1_series_scaled(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<f64, MathError> {
     let mut term = 1.0_f64;
     let mut sum = 1.0_f64;
+    let mut max_term = 1.0_f64;
     let mut ln_scale = 0.0_f64;
     let min_k = (-a).max(-b).max(0.0);
     for k in 0..MAX_HYPER_ITERS {
@@ -191,24 +358,213 @@ fn hyp1f1_series_scaled(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<f64, Math
         if !term.is_finite() {
             return Ok(term);
         }
+        max_term = max_term.max(term.abs());
         let next = sum + term;
-        if term == 0.0 {
-            if next == 0.0 {
-                return Ok(0.0);
+        let converged = term == 0.0
+            || (kf > min_k
+                && (((a + kf + 1.0) / ((b + kf + 1.0) * (kf + 2.0))) * x).abs() < 1.0
+                && term.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE));
+        if converged {
+            let canc = if next == 0.0 { f64::INFINITY } else { max_term / next.abs() };
+            if canc <= CANC_F64_SWITCH {
+                if next == 0.0 {
+                    return Ok(0.0);
+                }
+                return Ok(signed_exp(ln_pre + ln_scale + next.abs().ln(), next.signum()));
             }
-            return Ok(signed_exp(ln_pre + ln_scale + next.abs().ln(), next.signum()));
-        }
-        let next_mult = (((a + kf + 1.0) / ((b + kf + 1.0) * (kf + 2.0))) * x).abs();
-        if kf > min_k && next_mult < 1.0 && term.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE) {
-            if next == 0.0 {
-                return Ok(0.0);
+            if x > 0.0
+                && b > 0.0
+                && 0.5 * b - a > 0.0
+                && let Some(val) = hyp1f1_tricomi_dd(a, b, x, ln_pre)?
+            {
+                return Ok(val);
             }
-            return Ok(signed_exp(ln_pre + ln_scale + next.abs().ln(), next.signum()));
+            if canc <= CANC_F64_REJECT {
+                if next == 0.0 {
+                    return Ok(0.0);
+                }
+                return Ok(signed_exp(ln_pre + ln_scale + next.abs().ln(), next.signum()));
+            }
+            return Err(MathError::NotConverged { algorithm: "hyp1f1_series_cancellation", iterations: k });
         }
         sum = next;
-        rescale_pair(&mut term, &mut sum, &mut ln_scale);
+        rescale_triple(&mut term, &mut sum, &mut max_term, &mut ln_scale);
     }
     Err(MathError::NotConverged { algorithm: "hyp1f1_series", iterations: MAX_HYPER_ITERS })
+}
+
+/// Exact generalized Laguerre three-term recurrence (DLMF §13.3.1) for `exp(ln_pre) * M(-deg, b, x)`
+/// evaluated in double-double precision to avoid alternating-series cancellation.
+fn hyp1f1_laguerre_dd(deg: usize, b: f64, x: f64, ln_pre: f64) -> Result<Option<f64>, MathError> {
+    if deg == 0 {
+        return Ok(Some(signed_exp(ln_pre, 1.0)));
+    }
+    let b_dd = Dd::from_f64(b);
+    let x_dd = Dd::from_f64(x);
+    let mut f_prev = Dd::ONE; // M(0, b, x) = 1
+    let mut f_curr = Dd::ONE.sub(x_dd.div(b_dd)); // M(-1, b, x) = 1 - x / b
+    let mut ln_sc = 0.0_f64;
+    let mut max_amp = f_prev.abs_hi().max(f_curr.abs_hi());
+    for k in 1..deg {
+        let ak = -(k as f64);
+        let ak_dd = Dd::from_f64(ak);
+        let coeff_curr = Dd::from_f64(2.0 * ak).sub(b_dd).add(x_dd);
+        let denom = b_dd.sub(ak_dd);
+        if denom.abs_hi() <= 1e-15 {
+            return Ok(None);
+        }
+        let f_next = ak_dd.mul(f_prev).sub(coeff_curr.mul(f_curr)).div(denom);
+        if !f_next.is_finite() {
+            return Ok(None);
+        }
+        f_prev = f_curr;
+        f_curr = f_next;
+        max_amp = max_amp.max(f_curr.abs_hi());
+        let old_ln = ln_sc;
+        rescale_dd_pair(&mut f_prev, &mut f_curr, &mut ln_sc);
+        if ln_sc > old_ln {
+            max_amp *= SCALE_DN;
+        } else if ln_sc < old_ln {
+            max_amp *= SCALE_UP;
+        }
+    }
+    let abs_val = f_curr.abs_hi();
+    if abs_val == 0.0 || max_amp / abs_val > CANC_DD_REJECT {
+        return Ok(None);
+    }
+    Ok(Some(signed_exp(ln_pre + ln_sc + abs_val.ln(), f_curr.hi.signum())))
+}
+
+/// Compute `J_{nu_start + n}(z)` for `n = 0..count` (with `nu_start > -1`, `z > 0`) in double-double
+/// precision via Miller's backward recurrence and unified Neumann normalization (DLMF §10.23.9),
+/// returning `(scaled_values, ln_scale)` such that `J_{nu_start + n}(z) = scaled_values[n] * exp(ln_scale)`.
+fn bessel_j_seq_dd(nu_start: f64, count: usize, z: Dd) -> Result<Option<(Vec<Dd>, f64)>, MathError> {
+    if !nu_start.is_finite() || nu_start <= -1.0 || !z.is_finite() || z.hi <= 0.0 {
+        return Ok(None);
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let extra = (z.hi.ceil() as usize).min(2_000);
+    let n_top = count.saturating_add(extra).saturating_add(120);
+    let mut vals = vec![Dd::ZERO; n_top + 1];
+    let mut j_next = Dd::ZERO;
+    let mut j_curr = Dd::from_f64(1e-100);
+    if let Some(slot) = vals.get_mut(n_top) {
+        *slot = j_curr;
+    }
+    let two_over_z = Dd::from_f64(2.0).div(z);
+    for k in (1..=n_top).rev() {
+        let nu = Dd::from_f64(nu_start).add(Dd::from_f64(k as f64));
+        let j_prev = nu.mul(two_over_z).mul(j_curr).sub(j_next);
+        if !j_prev.is_finite() {
+            return Ok(None);
+        }
+        if let Some(slot) = vals.get_mut(k - 1) {
+            *slot = j_prev;
+        }
+        j_next = j_curr;
+        j_curr = j_prev;
+        if j_curr.abs_hi() > 1e150 {
+            if let Some(slice) = vals.get_mut((k - 1)..=n_top) {
+                for v in slice {
+                    *v = v.mul_pow2(SCALE_DN);
+                }
+            }
+            j_next = j_next.mul_pow2(SCALE_DN);
+            j_curr = j_curr.mul_pow2(SCALE_DN);
+        }
+    }
+    // Unified Neumann sum (DLMF §10.23.9): valid for all `nu_start > -1` including `nu_start == 0`.
+    let nu_dd = Dd::from_f64(nu_start);
+    let Some(&v0) = vals.first() else {
+        return Ok(None);
+    };
+    let mut norm = v0;
+    let mut prod_part = Dd::ONE;
+    for m in 1..=(n_top / 2) {
+        if m >= 2 {
+            let factor = nu_dd.add(Dd::from_f64((m - 1) as f64)).div_f64(m as f64);
+            prod_part = prod_part.mul(factor);
+        }
+        let coeff = nu_dd.add(Dd::from_f64((2 * m) as f64)).mul(prod_part);
+        let Some(&v2m) = vals.get(2 * m) else {
+            return Ok(None);
+        };
+        let term = coeff.mul(v2m);
+        if !term.is_finite() {
+            return Ok(None);
+        }
+        norm = norm.add(term);
+    }
+    if norm.abs_hi() == 0.0 || !norm.is_finite() {
+        return Ok(None);
+    }
+    let ln_target = nu_start * (0.5 * z.hi).ln() - ln_gamma(nu_start + 1.0)?;
+    let ln_scale = ln_target - norm.abs_hi().ln();
+    let sign = if norm.hi >= 0.0 { 1.0 } else { -1.0 };
+    let out = vals.into_iter().take(count).map(|v| if sign < 0.0 { Dd { hi: -v.hi, lo: -v.lo } } else { v }).collect();
+    Ok(Some((out, ln_scale)))
+}
+
+/// Tricomi's Bessel-function expansion of `exp(ln_pre) * M(a, b, x)` (DLMF §13.11.1; Tricomi 1950;
+/// Pearson, Olver & Porter 2017 §3.4) in double-double precision for `b > 0`, `x > 0`, and
+/// `kappa = b/2 - a > 0`.
+fn hyp1f1_tricomi_dd(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<Option<f64>, MathError> {
+    let kappa_dd = Dd::from_f64(0.5 * b).sub(Dd::from_f64(a));
+    if kappa_dd.hi <= 0.0 || b <= 0.0 || x <= 0.0 {
+        return Ok(None);
+    }
+    let kx_dd = kappa_dd.mul(Dd::from_f64(x));
+    let z_dd = kx_dd.sqrt().mul_pow2(2.0);
+    let max_n = 350_usize;
+    let Some((j_seq, ln_j_sc)) = bessel_j_seq_dd(b - 1.0, max_n, z_dd)? else {
+        return Ok(None);
+    };
+    let ratio = Dd::from_f64(x).div(z_dd);
+    let r2 = ratio.mul(ratio);
+    let r3 = r2.mul(ratio);
+    let b_dd = Dd::from_f64(b);
+    let two_kappa_r3 = kappa_dd.mul_pow2(2.0).mul(r3);
+
+    let mut b_m2 = Dd::ONE;
+    let mut b_m1 = Dd::ZERO;
+    let mut b_0 = b_dd.mul_pow2(0.5).mul(r2);
+    let (Some(&j0), Some(&j2)) = (j_seq.first(), j_seq.get(2)) else {
+        return Ok(None);
+    };
+    let t0 = b_m2.mul(j0);
+    let t2 = b_0.mul(j2);
+    let mut sum = t0.add(t2);
+    let mut max_term = t0.abs_hi().max(t2.abs_hi());
+    let mut converged = false;
+    for n in 2..(max_n - 1) {
+        let c1 = Dd::from_f64((n - 1) as f64).add(b_dd).mul(r2);
+        let b_next = c1.mul(b_m1).sub(two_kappa_r3.mul(b_m2)).div_f64((n + 1) as f64);
+        let Some(&jn1) = j_seq.get(n + 1) else {
+            return Ok(None);
+        };
+        let term = b_next.mul(jn1);
+        if !term.is_finite() {
+            return Ok(None);
+        }
+        sum = sum.add(term);
+        max_term = max_term.max(term.abs_hi());
+        b_m2 = b_m1;
+        b_m1 = b_0;
+        b_0 = b_next;
+        if n > 12 && term.abs_hi() <= 1e-26 * sum.abs_hi().max(f64::MIN_POSITIVE) {
+            converged = true;
+            break;
+        }
+    }
+    if !converged || !sum.is_finite() {
+        return Ok(None);
+    }
+    let abs_sum = sum.abs_hi();
+    if abs_sum == 0.0 || max_term / abs_sum > CANC_DD_REJECT {
+        return Ok(None);
+    }
+    let ln_pref = ln_pre + 0.5 * x + ln_gamma(b)? - 0.5 * (b - 1.0) * kx_dd.hi.ln() + ln_j_sc;
+    Ok(Some(signed_exp(ln_pref + abs_sum.ln(), sum.hi.signum())))
 }
 
 /// Large negative-argument asymptotic expansion for `M(a, b, -z)` (`z = -x >> 1`, DLMF §13.7.2):
@@ -777,7 +1133,7 @@ pub fn hyp2f1(a: f64, b: f64, c: f64, x: f64) -> Result<f64, MathError> {
     if b == c {
         return Ok(signed_exp(-a * (-x).ln_1p(), 1.0));
     }
-    if x.abs() <= 0.5 {
+    if x.abs() <= 0.5 || (x > 0.5 && x <= 0.85 && a > 0.0 && b > 0.0 && c > 0.0) {
         return hyp2f1_series_scaled(a, b, c, x, 0.0);
     }
     if x < -0.5 {
@@ -830,6 +1186,7 @@ fn hyp2f1_polynomial_scaled(deg: usize, other: f64, c: f64, x: f64, ln_pre: f64)
 fn hyp2f1_series_scaled(a: f64, b: f64, c: f64, x: f64, ln_pre: f64) -> Result<f64, MathError> {
     let mut term = 1.0_f64;
     let mut sum = 1.0_f64;
+    let mut max_term = 1.0_f64;
     let mut ln_scale = 0.0_f64;
     let min_k = (-a).max(-b).max(-c).max(0.0);
     for k in 0..MAX_HYPER_ITERS {
@@ -842,23 +1199,156 @@ fn hyp2f1_series_scaled(a: f64, b: f64, c: f64, x: f64, ln_pre: f64) -> Result<f
         if !term.is_finite() {
             return Ok(term);
         }
+        max_term = max_term.max(term.abs());
         let next = sum + term;
-        if term == 0.0 {
-            if next == 0.0 {
-                return Ok(0.0);
+        if term == 0.0 || (kf > min_k && term.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE)) {
+            let canc = if next == 0.0 { f64::INFINITY } else { max_term / next.abs() };
+            if canc <= CANC_F64_SWITCH {
+                if next == 0.0 {
+                    return Ok(0.0);
+                }
+                return Ok(signed_exp(ln_pre + ln_scale + next.abs().ln(), next.signum()));
             }
-            return Ok(signed_exp(ln_pre + ln_scale + next.abs().ln(), next.signum()));
-        }
-        if kf > min_k && term.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE) {
-            if next == 0.0 {
-                return Ok(0.0);
+            if let Some(val) = hyp2f1_cancellation_fallback(a, b, c, x, ln_pre)? {
+                return Ok(val);
             }
-            return Ok(signed_exp(ln_pre + ln_scale + next.abs().ln(), next.signum()));
+            if canc <= CANC_F64_REJECT {
+                if next == 0.0 {
+                    return Ok(0.0);
+                }
+                return Ok(signed_exp(ln_pre + ln_scale + next.abs().ln(), next.signum()));
+            }
+            return Err(MathError::NotConverged { algorithm: "hyp2f1_series_cancellation", iterations: k });
         }
         sum = next;
-        rescale_pair(&mut term, &mut sum, &mut ln_scale);
+        rescale_triple(&mut term, &mut sum, &mut max_term, &mut ln_scale);
     }
     Err(MathError::NotConverged { algorithm: "hyp2f1_series", iterations: MAX_HYPER_ITERS })
+}
+
+/// Evaluate `2F1(a, b; c; w)` for `w in (0, 0.85]` with all-positive parameters in double-double
+/// precision (returns `(scaled_value, ln_scale)`).
+fn hyp2f1_series_pos_dd(a: f64, b: f64, c: f64, w: Dd) -> Result<Option<(Dd, f64)>, MathError> {
+    if a <= 0.0 || b <= 0.0 || c <= 0.0 || w.hi <= 0.0 || w.hi >= 1.0 {
+        return Ok(None);
+    }
+    let a_dd = Dd::from_f64(a);
+    let b_dd = Dd::from_f64(b);
+    let c_dd = Dd::from_f64(c);
+    let mut term = Dd::ONE;
+    let mut sum = Dd::ONE;
+    let mut ln_scale = 0.0_f64;
+    for k in 0..MAX_HYPER_ITERS {
+        let k_dd = Dd::from_f64(k as f64);
+        let num = a_dd.add(k_dd).mul(b_dd.add(k_dd)).mul(w);
+        let den = c_dd.add(k_dd).mul_f64((k + 1) as f64);
+        term = term.mul(num).div(den);
+        if !term.is_finite() {
+            return Ok(None);
+        }
+        sum = sum.add(term);
+        if term.abs_hi() <= 1e-28 * sum.abs_hi().max(f64::MIN_POSITIVE) {
+            return Ok(Some((sum, ln_scale)));
+        }
+        rescale_dd_pair(&mut term, &mut sum, &mut ln_scale);
+    }
+    Ok(None)
+}
+
+/// Gauss three-term contiguous recurrence in `b` (DLMF §15.5.11) in double-double precision for
+/// `exp(ln_pre) * 2F1(a, b_target; c; w)` with `a > 0`, `c > 0`, `b_target < 0`, `w in (0, 0.5]`.
+fn hyp2f1_recur_b_dd(a: f64, b_target: f64, c: f64, w: Dd, ln_pre: f64) -> Result<Option<f64>, MathError> {
+    if a <= 0.0 || c <= 0.0 || b_target >= 0.0 || w.hi <= 0.0 || w.hi > 0.55 {
+        return Ok(None);
+    }
+    let steps_f = (-b_target).ceil();
+    if steps_f > MAX_CONTIGUOUS_STEPS as f64 {
+        return Ok(None);
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let mut steps = steps_f as usize;
+    let mut b0 = b_target + steps as f64; // in (0, 1]
+    if (c - b0).abs() < 0.25 {
+        b0 += 1.0;
+        steps += 1;
+    }
+    let Some((f1, ln1)) = hyp2f1_series_pos_dd(a, b0 + 1.0, c, w)? else {
+        return Ok(None);
+    };
+    let Some((f0, ln0)) = hyp2f1_series_pos_dd(a, b0, c, w)? else {
+        return Ok(None);
+    };
+    let mut ln_sc = ln0.max(ln1);
+    let mut f_prev = f1.mul_f64((ln1 - ln_sc).exp());
+    let mut f_curr = f0.mul_f64((ln0 - ln_sc).exp());
+    let mut max_amp = f_prev.abs_hi().max(f_curr.abs_hi());
+
+    let a_dd = Dd::from_f64(a);
+    let c_dd = Dd::from_f64(c);
+    let one_minus_w = Dd::ONE.sub(w);
+    for s in 0..steps {
+        let bk = b0 - s as f64;
+        let bk_dd = Dd::from_f64(bk);
+        let denom = c_dd.sub(bk_dd);
+        if denom.abs_hi() <= 1e-15 {
+            return Ok(None);
+        }
+        let coeff_prev = bk_dd.mul(one_minus_w);
+        let coeff_curr = bk_dd.mul_pow2(2.0).sub(c_dd).add(a_dd.sub(bk_dd).mul(w));
+        let f_next = coeff_prev.mul(f_prev).sub(coeff_curr.mul(f_curr)).div(denom);
+        if !f_next.is_finite() {
+            return Ok(None);
+        }
+        f_prev = f_curr;
+        f_curr = f_next;
+        max_amp = max_amp.max(f_curr.abs_hi());
+        let old_ln = ln_sc;
+        rescale_dd_pair(&mut f_prev, &mut f_curr, &mut ln_sc);
+        if ln_sc > old_ln {
+            max_amp *= SCALE_DN;
+        } else if ln_sc < old_ln {
+            max_amp *= SCALE_UP;
+        }
+    }
+    let abs_val = f_curr.abs_hi();
+    if abs_val == 0.0 || max_amp / abs_val > CANC_DD_REJECT {
+        return Ok(None);
+    }
+    Ok(Some(signed_exp(ln_pre + ln_sc + abs_val.ln(), f_curr.hi.signum())))
+}
+
+/// Fallback when direct `hyp2f1_series_scaled` suffers severe cancellation (CB-196).
+fn hyp2f1_cancellation_fallback(a: f64, b: f64, c: f64, x: f64, ln_pre: f64) -> Result<Option<f64>, MathError> {
+    if x < 0.0 && c > 0.0 {
+        let x_dd = Dd::from_f64(x);
+        let w_dd = x_dd.div(x_dd.sub(Dd::ONE));
+        // Try Pfaff with smaller `a` first (smaller shift in `c - b` / lower recurrence growth).
+        if a > 0.0 && c - b < 0.0 {
+            let ln_pf = ln_pre - a * (-x).ln_1p();
+            if let Some(val) = hyp2f1_recur_b_dd(a, c - b, c, w_dd, ln_pf)? {
+                return Ok(Some(val));
+            }
+        }
+        if b > 0.0 && c - a < 0.0 {
+            let ln_pf = ln_pre - b * (-x).ln_1p();
+            if let Some(val) = hyp2f1_recur_b_dd(b, c - a, c, w_dd, ln_pf)? {
+                return Ok(Some(val));
+            }
+        }
+    } else if x > 0.0 && x <= 0.5 && c > 0.0 {
+        let x_dd = Dd::from_f64(x);
+        if a < 0.0 && b > 0.0 {
+            if let Some(val) = hyp2f1_recur_b_dd(b, a, c, x_dd, ln_pre)? {
+                return Ok(Some(val));
+            }
+        } else if b < 0.0
+            && a > 0.0
+            && let Some(val) = hyp2f1_recur_b_dd(a, b, c, x_dd, ln_pre)?
+        {
+            return Ok(Some(val));
+        }
+    }
+    Ok(None)
 }
 
 /// Evaluate `exp(ln_pre) * 2F1(a, b; c; x)` for `0.5 < x < 1.0` with exact `one_minus_x = 1 - x`.
@@ -927,7 +1417,12 @@ fn hyp2f1_near_one_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64, ln_p
             };
             sg_pref2 * val
         };
-        return Ok(term1 + term2);
+        let total = term1 + term2;
+        let peak = term1.abs().max(term2.abs());
+        if peak > 0.0 && total.abs() < 1e-6 * peak {
+            return hyp2f1_near_one_euler_or_shift(a, b, c, x, one_minus_x, ln_pre, 0);
+        }
+        return Ok(total);
     }
 
     // Exact integer `d = c - a - b` (DLMF §15.8.10): fast, closed logarithmic connection formula
@@ -935,7 +1430,9 @@ fn hyp2f1_near_one_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64, ln_p
     if dist_to_int <= 1e-12 && m_round.abs() <= MAX_INT_D_DIRECT as f64 {
         #[allow(clippy::cast_possible_truncation)]
         let m = m_round as i64;
-        return hyp2f1_near_one_int_d(a, b, c, x, one_minus_x, m, ln_pre);
+        if let Ok(val) = hyp2f1_near_one_int_d(a, b, c, x, one_minus_x, m, ln_pre) {
+            return Ok(val);
+        }
     }
 
     // Near-integer `d` (or huge integer `|m| > 2000`): endpoint-safe tanh-sinh Euler integral
@@ -1006,6 +1503,7 @@ fn hyp2f1_near_one_int_d(a: f64, b: f64, c: f64, x: f64, w: f64, m: i64, ln_pre:
         let mut h = digamma(1.0)? + digamma(mf + 1.0)? - digamma(a + mf)? - digamma(b + mf)? - ln_w;
         let mut coeff = 1.0_f64;
         let mut s = h;
+        let mut max_term = h.abs();
         let mut ln_sc = 0.0_f64;
         let min_j = (-(a + mf)).max(-(b + mf)).max(0.0);
         let mut converged = false;
@@ -1019,14 +1517,15 @@ fn hyp2f1_near_one_int_d(a: f64, b: f64, c: f64, x: f64, w: f64, m: i64, ln_pre:
             if !term.is_finite() {
                 return Err(MathError::NotConverged { algorithm: "hyp2f1_int_d", iterations: j });
             }
+            max_term = max_term.max(term.abs());
             s += term;
             if jf > min_j && term.abs() <= 0.25 * f64::EPSILON * s.abs().max(f64::MIN_POSITIVE) {
                 converged = true;
                 break;
             }
-            rescale_pair(&mut coeff, &mut s, &mut ln_sc);
+            rescale_triple(&mut coeff, &mut s, &mut max_term, &mut ln_sc);
         }
-        if !converged {
+        if !converged || (max_term > 0.0 && s.abs() < 1e-6 * max_term) {
             return Err(MathError::NotConverged { algorithm: "hyp2f1_int_d", iterations: MAX_HYPER_ITERS });
         }
         if s == 0.0 { 0.0 } else { signed_exp(ln_p2 + ln_sc + s.abs().ln(), sg_p2 * s.signum()) }
@@ -1034,7 +1533,12 @@ fn hyp2f1_near_one_int_d(a: f64, b: f64, c: f64, x: f64, w: f64, m: i64, ln_pre:
         0.0
     };
 
-    Ok(part1 + part2)
+    let total = part1 + part2;
+    let peak = part1.abs().max(part2.abs());
+    if peak > 0.0 && total.abs() < 1e-6 * peak {
+        return Err(MathError::NotConverged { algorithm: "hyp2f1_int_d_cancellation", iterations: 0 });
+    }
+    Ok(total)
 }
 
 /// Evaluate `exp(ln_pre) * 2F1(a, b; c; x)` near integer `d = c - a - b` via the endpoint-safe

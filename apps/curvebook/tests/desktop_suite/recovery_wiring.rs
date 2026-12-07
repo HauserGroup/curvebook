@@ -880,3 +880,161 @@ fn concurrent_open_shows_notice_and_fingerprint_blocks_silent_clobber() -> Resul
     rt_a.close_all_force()?;
     Ok(())
 }
+
+#[test]
+fn damaged_recovery_snapshot_preserves_other_window_in_both_scan_orders() -> Result<(), Box<dyn std::error::Error>> {
+    // CB-257: a damaged snapshot in one expired lease must not abort startup or hide a healthy
+    // checkpoint (with an empty journal) in another expired lease, in either scan order.
+    let viewport = ViewportMetrics::new(1100.0, 720.0, 1.0);
+    for (damaged_name, healthy_name) in [("instance-a-damaged", "instance-b-healthy"), ("instance-z-damaged", "instance-a-healthy")] {
+        let dir = TempDirGuard::new(&format!("cb257-{damaged_name}"))?;
+        let recovery_root = dir.child("recovery-root");
+        let damaged_dir = recovery_root.join(damaged_name);
+        let healthy_dir = recovery_root.join(healthy_name);
+        fs::create_dir_all(&damaged_dir)?;
+        fs::create_dir_all(&healthy_dir)?;
+
+        let old_ms = now_epoch_ms().saturating_sub(600_000);
+        // Seed healthy snapshot with an empty WAL journal and an expired lease.
+        let healthy_doc = crate::common::build_col_doc("s-healthy", "Healthy Recovered", &[("A", &[42.0, 84.0])])?;
+        let healthy_session = Session::from_document(healthy_doc);
+        let (mut healthy_journal, _) = Session::open_dir_journal_lease_only(&healthy_dir, "old-healthy-owner", 30_000, old_ms)?;
+        healthy_session.checkpoint_journal(&mut healthy_journal)?;
+        drop(healthy_journal);
+
+        // Seed damaged snapshot with an expired lease.
+        let (damaged_journal, _) = Session::open_dir_journal_lease_only(&damaged_dir, "old-damaged-owner", 30_000, old_ms)?;
+        fs::write(damaged_dir.join("snapshot.curvebook"), b"not a valid zip archive")?;
+        drop(damaged_journal);
+
+        // Startup recovery scan must succeed, recover the healthy window, preserve the damaged dir,
+        // and surface the recovery failure in `failures`.
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+        let (recovered_ids, failures) = rt.recover_stale_journals_with_failures(viewport, now_epoch_ms());
+        assert_eq!(recovered_ids.len(), 1, "healthy snapshot must be recovered for order ({damaged_name}, {healthy_name})");
+        assert_eq!(failures.len(), 1, "damaged snapshot failure must be surfaced for order ({damaged_name}, {healthy_name})");
+        assert!(damaged_dir.join("snapshot.curvebook").is_file(), "failing recovery directory must be preserved");
+        let rec_doc = rt.window(recovered_ids[0])?.app().document();
+        assert!(rec_doc.data_sheet(&SheetId::new("s-healthy")).is_some(), "recovered window must contain healthy data sheet");
+        rt.close_all_force()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn write_conflict_modal_renders_via_shell_arbiter_and_resumes_close_after_overwrite() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook::desktop_host::{CloseDisposition, DesktopHostEvent};
+    use curvebook_ui_egui::egui_shell::inspect_bridge::{HybridCoexistenceArbiter, HybridModalSurface};
+
+    let dir = TempDirGuard::new("write-conflict-arbiter-close")?;
+    let recovery_root = dir.child("recovery-root");
+    let shared_path = dir.child("conflict.curvebook");
+    let viewport = ViewportMetrics::new(1100.0, 720.0, 1.0);
+    save_project_file(&shared_path, &crate::common::build_col_doc("s-conf", "Conflict", &[("A", &[10.0, 20.0])])?)?;
+
+    // Session A and Session B both open `conflict.curvebook`.
+    let mut rt_a = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let w_a = rt_a.open_window(Some(shared_path.clone()), viewport)?;
+    let mut rt_b = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let w_b = rt_b.open_window(Some(shared_path.clone()), viewport)?;
+    let mut h_b = NativeHarness::new(CurveBookNativeApp::new(rt_b, w_b, None));
+    h_b.settle(2);
+
+    // Session A saves an external edit; Session B edits locally.
+    rt_a.window_mut(w_a)?.execute_and_journal("table.setCell", json!({ "sheet_id": "s-conf", "row": 0, "col": 0, "value": 111.0 }))?;
+    rt_a.window_mut(w_a)?.execute_and_journal("project.save", json!({ "path": shared_path.to_string_lossy() }))?;
+    h_b.app
+        .runtime_mut()
+        .window_mut(w_b)?
+        .execute_and_journal("table.setCell", json!({ "sheet_id": "s-conf", "row": 0, "col": 0, "value": 222.0 }))?;
+
+    // CB-244: Trigger File -> Save on Session B without any close prompt open.
+    // The shell modal arbiter MUST classify the active modal as EguiAppModal and render the dialog controls.
+    let save_outcome = h_b.app.runtime_mut().dispatch_native_file_command(w_b, "project.save")?.ok_or("expected write conflict")?;
+    assert_eq!(save_outcome.action, "native_file_dialog.write_conflict:external_modification");
+    {
+        let app_b = h_b.app.runtime().window(w_b)?.app();
+        let decision = HybridCoexistenceArbiter::evaluate(app_b, false);
+        assert_eq!(decision.modal_surface, HybridModalSurface::EguiAppModal);
+        assert!(decision.modal_backdrop_active);
+    }
+    h_b.settle(3);
+    assert!(h_b.app.inspect_meta().find_by_widget_id("dialog.write_conflict").is_some(), "Write Conflict modal must render via shell arbiter");
+    assert!(
+        h_b.app.inspect_meta().find_by_widget_id("dialog.button.overwrite").is_some(),
+        "Write Conflict Overwrite button must render via shell arbiter"
+    );
+    assert!(
+        h_b.app.inspect_meta().find_by_widget_id("dialog.button.save_as").is_some(),
+        "Write Conflict Save As button must render via shell arbiter"
+    );
+    assert!(h_b.app.inspect_meta().find_by_widget_id("dialog.button.cancel").is_some(), "Write Conflict Cancel button must render via shell arbiter");
+
+    // Dismiss the conflict via Cancel; document stays dirty and open.
+    h_b.click_widget("dialog.button.cancel")?;
+    h_b.settle(2);
+    assert!(h_b.app.runtime().window(w_b)?.has_unsaved_changes());
+    assert!(h_b.app.runtime().window(w_b)?.app().egui_views.app_modals.write_conflict_prompt.is_none());
+
+    // CB-245: Request close -> Unsaved Changes prompt opens -> click Save -> hits Write Conflict ->
+    // click Overwrite -> file saves AND window closes automatically.
+    let close_outcome = h_b.app.runtime_mut().dispatch(DesktopHostEvent::WindowCloseRequested { window_id: w_b, force: false })?;
+    assert!(matches!(close_outcome.close_disposition, Some(CloseDisposition::PromptUnsaved { .. })));
+    h_b.app.runtime_mut().window_mut(w_b)?.app_mut().egui_views.app_modals.unsaved_changes_open = true;
+    h_b.settle(2);
+    h_b.click_widget("dialog.button.save")?;
+    h_b.settle(3);
+    assert!(
+        h_b.app.inspect_meta().find_by_widget_id("dialog.button.overwrite").is_some(),
+        "Save from Unsaved Close prompt must open visible Write Conflict dialog"
+    );
+    h_b.click_widget("dialog.button.overwrite")?;
+    h_b.settle(3);
+
+    assert!(h_b.app.runtime().window(w_b).is_err(), "resolving Write Conflict with Overwrite after Save & Close must close the window");
+    let saved_doc = curvebook_format::open_project_file(&shared_path)?;
+    assert_eq!(
+        saved_doc.data_sheet(&SheetId::new("s-conf")).and_then(|s| s.cell(CellCoord::new(0, 0, 0))).and_then(|c| c.active_number()),
+        Some(222.0)
+    );
+
+    rt_a.close_all_force()?;
+    Ok(())
+}
+
+#[test]
+fn recovered_checkpoint_without_file_path_prompts_unsaved_on_close() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb249-recovered-checkpoint-dirty")?;
+    let recovery_root = dir.child("recovery-root");
+    let viewport = ViewportMetrics::new(1000.0, 640.0, 1.0);
+
+    // 1. Create an unsaved table via a checkpoint-backed edit (empty WAL journal after checkpoint).
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let wid = rt.open_window(None, viewport)?;
+    rt.window_mut(wid)?.execute_and_journal("table.importCsv", json!({ "sheet_id": "imp-1", "title": "Imported", "csv": "A,B\n10,20\n30,40\n" }))?;
+    assert!(rt.window(wid)?.has_unsaved_changes());
+    assert!(rt.window(wid)?.app().session().file_path().is_none());
+    let rec_dir = rt.window(wid)?.recovery_dir().ok_or("missing recovery dir")?.to_path_buf();
+    assert!(
+        DirectoryJournalBackend::open_dir(&rec_dir)?.read_journal_bytes()?.is_empty(),
+        "importCsv must checkpoint snapshot and leave WAL journal empty"
+    );
+
+    // 2. Simulate crash (drop without closing) and recover after lease expiry.
+    drop(rt);
+    let future_ms = now_epoch_ms().saturating_add(400_000);
+    let mut rt_rec = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root), ..DesktopHostConfig::default() });
+    let rec_ids = rt_rec.recover_stale_journals(viewport, future_ms)?;
+    assert_eq!(rec_ids.len(), 1);
+    let rec_wid = rec_ids[0];
+    assert!(rt_rec.window(rec_wid)?.app().document().data_sheet(&SheetId::new("imp-1")).is_some());
+    assert!(rt_rec.window(rec_wid)?.app().session().file_path().is_none());
+    assert!(rt_rec.window(rec_wid)?.has_unsaved_changes(), "nonempty recovered checkpoint without a saved file path must report unsaved changes");
+
+    // 3. Closing the recovered window must prompt to save instead of silently discarding data.
+    let close_out = rt_rec.dispatch(curvebook::desktop_host::DesktopHostEvent::WindowCloseRequested { window_id: rec_wid, force: false })?;
+    assert!(matches!(close_out.close_disposition, Some(curvebook::desktop_host::CloseDisposition::PromptUnsaved { .. })));
+
+    rt_rec.close_all_force()?;
+    Ok(())
+}

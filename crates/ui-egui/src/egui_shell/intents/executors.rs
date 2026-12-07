@@ -154,14 +154,12 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             let target_sheet = sheet_id.or_else(|| app.document().active_sheet_id.clone());
             if let Some(sid) = target_sheet {
                 app.grid.select_single_for_sheet(&sid, coord);
-            } else {
-                app.grid.select_single_sync(coord);
             }
             app.focus_widget_id = Some(format!("grid.cell.{}.{}.{}", coord.row, coord.col, coord.subcol));
             Ok(UiIntentOutcome::ShellUpdated)
         }
-        UiIntent::SelectXCell { row, subcol } => {
-            app.grid.select_x_cell_sync(row, subcol);
+        UiIntent::SelectXCell { sheet_id, row, subcol } => {
+            app.grid.select_x_cell_for_sheet(&sheet_id, row, subcol);
             app.focus_widget_id = Some(format!("grid.xcell.{row}.{subcol}"));
             Ok(UiIntentOutcome::ShellUpdated)
         }

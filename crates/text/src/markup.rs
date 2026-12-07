@@ -66,6 +66,79 @@ const fn clamp_finite(value: f64, lo: f64, hi: f64) -> f64 {
     }
 }
 
+/// Returns `true` iff `inner` does not close the outer tag opened before `inner` (i.e. nesting depth
+/// stays `>= 1` across `inner` and returns to `1` at the end, so the trailing `close_tag` matches the
+/// leading opening tag rather than an adjacent sibling span).
+fn is_enclosing_attr_tag_body(inner: &str, open_prefix: &str, close_tag: &str) -> bool {
+    let mut depth: usize = 1;
+    let mut rem = inner;
+    while let Some(pos) = rem.find('<') {
+        let Some(tail) = rem.get(pos..) else { break };
+        if let Some(after_open) = tail.strip_prefix(open_prefix)
+            && let Some((_, after_close_angle)) = after_open.split_once("\">")
+        {
+            depth = depth.saturating_add(1);
+            rem = after_close_angle;
+        } else if let Some(after_close) = tail.strip_prefix(close_tag) {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return false;
+            }
+            rem = after_close;
+        } else {
+            rem = tail.get(1..).unwrap_or("");
+        }
+    }
+    depth == 1
+}
+
+/// Returns `true` iff `inner` keeps nesting depth `>= 1` for a simple tag pair like `<b>...</b>`.
+fn is_enclosing_simple_tag_body(inner: &str, open_tag: &str, close_tag: &str) -> bool {
+    let mut depth: usize = 1;
+    let mut rem = inner;
+    while let Some(pos) = rem.find('<') {
+        let Some(tail) = rem.get(pos..) else { break };
+        if let Some(after_open) = tail.strip_prefix(open_tag) {
+            depth = depth.saturating_add(1);
+            rem = after_open;
+        } else if let Some(after_close) = tail.strip_prefix(close_tag) {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return false;
+            }
+            rem = after_close;
+        } else {
+            rem = tail.get(1..).unwrap_or("");
+        }
+    }
+    depth == 1
+}
+
+/// Remove all nested attribute tags matching `open_prefix..."...">` and `close_tag` from `input`
+/// so a whole-box override (such as setting a single text color or font family) replaces inner spans.
+fn strip_all_attr_tags(input: &str, open_prefix: &str, close_tag: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rem = input;
+    while let Some(pos) = rem.find('<') {
+        if let Some(prefix) = rem.get(..pos) {
+            out.push_str(prefix);
+        }
+        let Some(tail) = rem.get(pos..) else { break };
+        if let Some(after_open) = tail.strip_prefix(open_prefix)
+            && let Some((_, after_close_angle)) = after_open.split_once("\">")
+        {
+            rem = after_close_angle;
+        } else if let Some(after_close) = tail.strip_prefix(close_tag) {
+            rem = after_close;
+        } else {
+            out.push('<');
+            rem = tail.get(1..).unwrap_or("");
+        }
+    }
+    out.push_str(rem);
+    out
+}
+
 /// Extracted block directives `(align, explicit_font_size_pt, inner_body)` from a text box string.
 #[must_use]
 pub fn parse_text_box_directives(input: &str) -> (TextBoxAlign, Option<f64>, &str) {
@@ -77,6 +150,7 @@ pub fn parse_text_box_directives(input: &str) -> (TextBoxAlign, Option<f64>, &st
         if let Some(after_open) = trimmed.strip_prefix("<align=\"")
             && let Some((val, tail)) = after_open.split_once("\">")
             && let Some(stripped_tail) = tail.strip_suffix("</align>")
+            && is_enclosing_attr_tag_body(stripped_tail, "<align=\"", "</align>")
         {
             align = match val.to_ascii_lowercase().as_str() {
                 "center" => TextBoxAlign::Center,
@@ -89,6 +163,7 @@ pub fn parse_text_box_directives(input: &str) -> (TextBoxAlign, Option<f64>, &st
         if let Some(after_open) = trimmed.strip_prefix("<size=\"")
             && let Some((val, tail)) = after_open.split_once("\">")
             && let Some(stripped_tail) = tail.strip_suffix("</size>")
+            && is_enclosing_attr_tag_body(stripped_tail, "<size=\"", "</size>")
         {
             if let Ok(pt) = val.parse::<f64>()
                 && pt.is_finite()
@@ -108,10 +183,16 @@ fn unwrap_tag_pair<'a>(s: &'a str, open_prefix: &str, close_tag: &str) -> (Optio
     if let Some(after) = s.strip_prefix(open_prefix)
         && let Some((attr, body)) = after.split_once("\">")
         && let Some(inner) = body.strip_suffix(close_tag)
+        && is_enclosing_attr_tag_body(inner, open_prefix, close_tag)
     {
         return (Some(attr), inner);
     }
     (None, s)
+}
+
+fn unwrap_simple_tag_pair<'a>(s: &'a str, open_tag: &str, close_tag: &str) -> Option<&'a str> {
+    let inner = s.strip_prefix(open_tag)?.strip_suffix(close_tag)?;
+    is_enclosing_simple_tag_body(inner, open_tag, close_tag).then_some(inner)
 }
 
 fn strip_outer_style_tags(input: &str) -> (Option<String>, Option<Rgba8>, bool, bool, bool, &str) {
@@ -136,17 +217,17 @@ fn strip_outer_style_tags(input: &str) -> (Option<String>, Option<Rgba8>, bool, 
             rest = next;
             continue;
         }
-        if let Some(inner) = rest.strip_prefix("<b>").and_then(|s| s.strip_suffix("</b>")) {
+        if let Some(inner) = unwrap_simple_tag_pair(rest, "<b>", "</b>") {
             bold = true;
             rest = inner;
             continue;
         }
-        if let Some(inner) = rest.strip_prefix("<i>").and_then(|s| s.strip_suffix("</i>")) {
+        if let Some(inner) = unwrap_simple_tag_pair(rest, "<i>", "</i>") {
             italic = true;
             rest = inner;
             continue;
         }
-        if let Some(inner) = rest.strip_prefix("<u>").and_then(|s| s.strip_suffix("</u>")) {
+        if let Some(inner) = unwrap_simple_tag_pair(rest, "<u>", "</u>") {
             underline = true;
             rest = inner;
             continue;
@@ -161,6 +242,7 @@ fn strip_outer_style_tags(input: &str) -> (Option<String>, Option<Rgba8>, bool, 
 pub fn apply_text_box_style_patch(input: &str, default_size_pt: f64, patch: &TextBoxStylePatch) -> (String, Option<f64>) {
     let (mut align, mut size_pt, after_box) = parse_text_box_directives(input);
     let (mut font, mut color, mut bold, mut italic, mut underline, body) = strip_outer_style_tags(after_box);
+    let mut out = body.to_owned();
     if let Some(next_align) = patch.align {
         align = next_align;
     }
@@ -177,9 +259,11 @@ pub fn apply_text_box_style_patch(input: &str, default_size_pt: f64, patch: &Tex
     if let Some(next_font) = &patch.font_family {
         let trimmed = next_font.trim();
         font = if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) };
+        out = strip_all_attr_tags(&out, "<font=\"", "</font>");
     }
     if let Some(next_color) = patch.color {
         color = Some(next_color);
+        out = strip_all_attr_tags(&out, "<color=\"", "</color>");
     }
     if patch.toggle_bold {
         bold = !bold;
@@ -191,7 +275,6 @@ pub fn apply_text_box_style_patch(input: &str, default_size_pt: f64, patch: &Tex
         underline = !underline;
     }
 
-    let mut out = body.to_owned();
     if underline {
         out = format!("<u>{out}</u>");
     }
@@ -202,7 +285,7 @@ pub fn apply_text_box_style_patch(input: &str, default_size_pt: f64, patch: &Tex
         out = format!("<b>{out}</b>");
     }
     if let Some(rgba) = color {
-        let hex = rgba.to_hex_rgb();
+        let hex = if rgba.a == u8::MAX { rgba.to_hex_rgb() } else { format!("#{:02X}{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b, rgba.a) };
         out = format!("<color=\"{hex}\">{out}</color>");
     }
     if let Some(fam) = font {
@@ -218,6 +301,26 @@ pub fn apply_text_box_style_patch(input: &str, default_size_pt: f64, patch: &Tex
         TextBoxAlign::Right => out = format!("<align=\"right\">{out}</align>"),
     }
     (out, size_pt)
+}
+
+/// Convert a figure title or metadata string (which may contain CurveBook rich-text markup tags
+/// like `CO<sub>2</sub>` or C0/C1 control characters) into clean plain text suitable for SVG
+/// `<title>` and PDF `/Title` metadata.
+#[must_use]
+pub fn sanitize_metadata_text(raw: &str) -> String {
+    let (_, _, inner) = parse_text_box_directives(raw);
+    let plain = parse_markup(inner).plain_text();
+    let mut out = String::with_capacity(plain.len());
+    for ch in plain.chars() {
+        if matches!(ch, '\n' | '\r' | '\t') {
+            if !out.ends_with(' ') && !out.is_empty() {
+                out.push(' ');
+            }
+        } else if !ch.is_control() && !crate::metrics::is_invisible_ignorable_char(ch) {
+            out.push(ch);
+        }
+    }
+    out.trim().to_owned()
 }
 
 /// A styled segment inside a [`RichText`] paragraph or label.

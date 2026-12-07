@@ -415,10 +415,20 @@ pub fn collapse_datasets_to_row_means(datasets: &mut [DatasetSeries]) {
     collapse_datasets_to_row_means_impl(datasets, false);
 }
 
-/// Collapse replicate points at the same table row index into row means while retaining the
-/// row replicate count `n` (Poisson sufficient statistic `n_i * y_bar_i` under `PoissonDeviance`).
+/// Preserve raw replicate counts under `PoissonDeviance` even when `ReplicateFitMode::RowMeansOnly`
+/// is selected: the Poisson score equations and Fisher information are mathematically identical on
+/// raw counts versus `(n_i, y_bar_i)`, while keeping individual counts enforces negative-count
+/// domain validation before aggregation (CB-232) and preserves exact individual-observation
+/// deviance, Pearson dispersion, and AICc/BIC (CB-231). Pre-summarized datasets retain their
+/// grouped counts `n` and drop `sd`.
 pub(crate) fn collapse_datasets_to_row_means_preserving_n(datasets: &mut [DatasetSeries]) {
-    collapse_datasets_to_row_means_impl(datasets, true);
+    for ds in datasets.iter_mut() {
+        if ds.is_pre_summarized {
+            for pt in &mut ds.points {
+                pt.sd = None;
+            }
+        }
+    }
 }
 
 fn collapse_datasets_to_row_means_impl(datasets: &mut [DatasetSeries], preserve_n: bool) {

@@ -281,6 +281,7 @@ pub(in crate::solver) fn fit_plot_function_only(
             weighted_rmse: None,
             weighted_sy_x: None,
             poisson_gof: None,
+            centered_poly_eval: None,
             curve_overlay: Some(overlay),
         });
     }

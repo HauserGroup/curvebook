@@ -117,6 +117,7 @@ pub enum UiIntent {
         coord: curvebook_tools::GridCellCoord,
     },
     SelectXCell {
+        sheet_id: SheetId,
         row: usize,
         subcol: usize,
     },
@@ -827,12 +828,13 @@ mod tests {
     #[test]
     fn pending_intents_route_grid_and_dialog_actions_once_settled() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = UiApp::new();
+        let sid = curvebook_doc::SheetId::new("d1");
         let mut intents = PendingUiIntents::new();
-        intents.push(UiIntent::SelectGridCell { sheet_id: None, coord: curvebook_tools::GridCellCoord::new(2, 1, 0) });
+        intents.push(UiIntent::SelectGridCell { sheet_id: Some(sid.clone()), coord: curvebook_tools::GridCellCoord::new(2, 1, 0) });
         intents.push(UiIntent::SetRowTitlesCollapsed { collapsed: true });
         let outcomes = intents.commit_if_settled(&mut app, false)?;
         assert_eq!(outcomes.len(), 2);
-        assert_eq!(app.grid.tool.active, Some(curvebook_tools::GridCellCoord::new(2, 1, 0)));
+        assert_eq!(app.grid.active_cell_for_sheet(&sid), Some(curvebook_tools::GridCellCoord::new(2, 1, 0)));
         assert_eq!(app.focus_widget_id.as_deref(), Some("grid.cell.2.1.0"));
         assert_eq!(app.grid.row_titles_collapsed_override, Some(true));
         Ok(())

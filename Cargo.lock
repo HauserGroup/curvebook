@@ -910,6 +910,7 @@ dependencies = [
  "curvebook-text",
  "flate2",
  "serde",
+ "unicode-normalization",
 ]
 
 [[package]]

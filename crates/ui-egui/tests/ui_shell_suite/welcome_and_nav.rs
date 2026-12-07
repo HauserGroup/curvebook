@@ -1060,7 +1060,7 @@ fn fa_sec13_14_xy_spill_paste_collapses_into_single_undo_entry() -> TestRes {
     stub.seed_text("2.0\t20.0\n3.0\t30.0");
     app.set_clipboard_adapter(stub);
     app.focus_widget_id = Some(String::from("grid.cell"));
-    app.grid.select_x_cell_sync(1, 0);
+    app.grid.select_x_cell_for_sheet(&sid, 1, 0);
 
     key_down(&mut app, "v", KeyModifiers { meta: true, ..Default::default() }).map_err(|e| format!("paste: {e}"))?;
     assert_eq!(app.session().undo_depth(), before_undo + 1);
@@ -1468,6 +1468,10 @@ fn verify_folder_nav_tree_keyboard(driver: &mut EguiHumanPathDriver<'_, ShellTes
         Some("data-1"),
         "moving cursor onto section header must not change active sheet"
     );
+    let header_entry = driver.frame_meta().find_by_widget_id("nav.section.data").ok_or("missing nav.section.data")?;
+    let header_ak_id = header_entry.accesskit_id;
+    let focused_after_up = driver.accesskit_tree().map(|u| u.focus);
+    assert_eq!(focused_after_up, Some(header_ak_id), "AccessKit focus must follow ArrowUp onto section header");
 
     // 3. Left collapses expanded section; AccessKit reflects expanded=false and hides child sheet.
     driver.press_key("ArrowLeft", no_mod)?;
@@ -1593,6 +1597,55 @@ fn n1_navigator_reveals_and_scrolls_to_externally_activated_and_nested_sheets() 
     assert!(
         driver.frame_meta().find_by_widget_id("nav.sheet.res-25-child").is_some(),
         "externally activated nested child sheet must become visible in Navigator"
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_navigator_arrow_navigation_handles_shared_layout_across_branches() -> BoxRes {
+    let mut app = UiApp::new();
+    for (ds_id, gr_id) in [("d1", "g1"), ("d2", "g2")] {
+        app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": ds_id, "title": ds_id, "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+        )
+        .map_err(|e| e.to_string())?;
+        app.execute_command("graph.create", json!({ "sheet_id": gr_id, "title": gr_id, "data_sheet_id": ds_id })).map_err(|e| e.to_string())?;
+    }
+    app.execute_command("layout.create", json!({ "sheet_id": "shared-lay", "title": "Shared Layout" })).map_err(|e| e.to_string())?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": "shared-lay", "graph_sheet_id": "g1", "bounds_pt": [10.0, 10.0, 100.0, 80.0] }))
+        .map_err(|e| e.to_string())?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": "shared-lay", "graph_sheet_id": "g2", "bounds_pt": [120.0, 10.0, 100.0, 80.0] }))
+        .map_err(|e| e.to_string())?;
+    app.nav.welcome.open = false;
+    app.nav.nesting_mode = NavigatorNestingMode::NestedResultsUnderData;
+    app.execute_command("sheet.select", json!({ "sheet_id": "d2" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+    let no_mod = KeyModifiers::default();
+    driver.click_widget_id("nav.sheet.d2")?;
+
+    // Order in nested tree: d1 -> g1 -> shared-lay -> d2 -> g2 -> shared-lay.
+    // Starting on d2, 6 Down presses must visit ALL 6 nodes including d1 and g1 without looping on d2!
+    let mut visited = Vec::new();
+    for _ in 0..6 {
+        driver.press_key("ArrowDown", no_mod)?;
+        if let Some(NavigatorTreeNode::Sheet(id)) = &driver.state().views.leading_dock.focus_cursor {
+            visited.push(id.as_str().to_owned());
+        }
+    }
+    assert_eq!(visited, vec!["g2", "shared-lay", "d1", "g1", "shared-lay", "d2"]);
+
+    // Move Down twice to the second occurrence of shared-lay (under d2), then Left must go to parent d2 (not d1!).
+    driver.press_key("ArrowDown", no_mod)?;
+    driver.press_key("ArrowDown", no_mod)?;
+    assert_eq!(driver.state().views.leading_dock.focus_cursor, Some(NavigatorTreeNode::Sheet(SheetId::new("shared-lay"))));
+    driver.press_key("ArrowLeft", no_mod)?;
+    assert_eq!(
+        driver.state().views.leading_dock.focus_cursor,
+        Some(NavigatorTreeNode::Sheet(SheetId::new("d2"))),
+        "Left from shared layout under d2 must focus d2, not d1"
     );
     Ok(())
 }

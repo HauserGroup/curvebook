@@ -261,14 +261,22 @@ fn trackpad_magnify_pinch_zoom_inertial_coasting_and_clipboard() -> Result<(), B
     let _ = rt.window_mut(win)?.app_mut().execute_command("sheet.select", json!({ "sheet_id": "graph-xy" }))?;
 
     let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, win, None), egui::vec2(1200.0, 800.0)).with_scale(2.0);
-    h.settle(2);
+    h.settle(4);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
     let center = h.app.inspect_meta().find_by_widget_id("canvas.viewport").ok_or("missing canvas.viewport")?.clipped_rect.intersect(screen).center();
 
-    let zoom0 = h.app.runtime().window(win)?.app().canvas_dialogs.pan_zoom.zoom;
+    let zoom0 = {
+        let app = h.app.runtime().window(win)?.app();
+        if app.egui_views.canvas_view.fit_zoom_active {
+            f64::from(app.egui_views.canvas_view.last_effective_scale)
+        } else {
+            app.canvas_dialogs.pan_zoom.zoom
+        }
+    };
     let _ = h.step_events(vec![egui::Event::PointerMoved(center), egui::Event::Zoom(1.5)]);
     let _ = h.step_events(Vec::new());
-    assert!((h.app.runtime().window(win)?.app().canvas_dialogs.pan_zoom.zoom - zoom0 * 1.5).abs() < 1e-4);
+    let after_zoom = h.app.runtime().window(win)?.app().canvas_dialogs.pan_zoom.zoom;
+    assert!((after_zoom - zoom0 * 1.5).abs() < 1e-4, "expected zoom ~{} (zoom0={zoom0} * 1.5), got {after_zoom}", zoom0 * 1.5);
 
     let pan0 = h.app.runtime().window(win)?.app().canvas_dialogs.pan_zoom.pan_pt;
     h.send_wheel(center, egui::vec2(30.0, -15.0), egui::Modifiers::NONE);

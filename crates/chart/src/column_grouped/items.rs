@@ -1333,10 +1333,28 @@ pub(crate) fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs
         ReplicateOverlayStyle::DeterministicBeeswarm => deterministic_beeswarm_offsets(&pts_v, ctx.max_half_w, max_dot_r),
     };
     let mut extent_pt = if ctx.is_horizontal { clip.x } else { clip.bottom() };
+    scene.primitives.reserve(mapped.len());
+    scene.plotted_points.reserve(mapped.len());
+    let mut last_val_fmt: Option<(u64, String)> = None;
     for (&(pv, raw, resolved), off) in mapped.iter().zip(offsets.iter()) {
         let dot_pt = oriented_pt(ctx.cx, ctx.is_horizontal, *off, pv);
         emit_marker(&mut scene.primitives, dot_pt, &resolved, Some(clip));
-        push_col_point_meta(scene, dot_pt, resolved.size_pt, raw, ctx.series_label);
+        let bits = raw.value.to_bits();
+        let value_summary = match &last_val_fmt {
+            Some((prev_bits, prev_str)) if *prev_bits == bits => prev_str.clone(),
+            _ => {
+                let formatted = format_point_value(raw.value);
+                last_val_fmt = Some((bits, formatted.clone()));
+                formatted
+            }
+        };
+        scene.plotted_points.push(PlottedPointMeta {
+            center_pt: dot_pt,
+            radius_pt: (resolved.size_pt * 0.5).max(3.0),
+            source_cell: raw.source.clone(),
+            series_label: ctx.series_label.to_owned(),
+            value_summary,
+        });
         extent_pt = if ctx.is_horizontal { extent_pt.max(pv + resolved.size_pt * 0.5) } else { extent_pt.min(pv - max_dot_r) };
     }
     Some(extent_pt)

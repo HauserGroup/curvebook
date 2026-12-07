@@ -613,8 +613,9 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
 
     // 2. TableSelection
     select_sheet(&mut driver, "col-1")?;
-    driver.state_mut().app.grid.tool.select_single(GridCellCoord::new(0, 0, 0));
-    driver.state_mut().app.grid.tool.extend_selection(GridCellCoord::new(1, 0, 0));
+    let col1_sheet = driver.state().app.document().data_sheet(&SheetId::new("col-1")).cloned().ok_or("col-1")?;
+    driver.state_mut().app.grid.select_single_for_sheet(&col1_sheet.id, GridCellCoord::new(0, 0, 0));
+    driver.state_mut().app.grid.extend_shift_range(&col1_sheet, GridCellCoord::new(1, 0, 0));
     driver.run_settled();
     assert_eq!(resolve_studio_surface(&driver.state().app), StudioContextSurface::TableSelection);
     driver.click_widget_id("inspector.table.decimals.3")?;
@@ -835,8 +836,10 @@ fn quick_stats_50k_cells_under_half_ms_and_cached_steady_frames() -> TestRes {
         .with_data_sheet(DataSheet::new("col-50k", "Big Sheet", TableArchetype::Column(table)).map_err(|e| e.to_string())?)
         .select_in_navigator("col-50k")
         .into_app();
-    app.grid.tool.select_single(GridCellCoord::new(0, 0, 0));
-    app.grid.tool.extend_selection(GridCellCoord::new(49_999, 0, 0));
+    app.grid.select_single_for_sheet(&SheetId::new("col-50k"), GridCellCoord::new(0, 0, 0));
+    if let Some(ds50) = app.document().data_sheet(&SheetId::new("col-50k")).cloned() {
+        app.grid.extend_shift_range(&ds50, GridCellCoord::new(49_999, 0, 0));
+    }
 
     let mut cache = QuickStatsCache::default();
     let t0 = Instant::now();
@@ -1837,7 +1840,8 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
         mv_ds.frozen = true;
         Ok(())
     })?;
-    (mv_app.nav.welcome.open, mv_app.nav.inspector_open, mv_app.grid.tool.active) = (false, true, Some(GridCellCoord::new(0, 0, 0)));
+    (mv_app.nav.welcome.open, mv_app.nav.inspector_open) = (false, true);
+    mv_app.grid.select_single_for_sheet(&SheetId::new("ds-mv"), GridCellCoord::new(0, 0, 0));
     mv_app.sync_views();
     let mut frozen_mv = make_merge_driver(mv_app.clone(), 1280.0, 960.0);
     for wid in ["inspector.mv.apply_formula", "inspector.mv.insert_var.0", "inspector.mv.fn.0"] {
@@ -1856,7 +1860,7 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
     assert!(linked.state().views.column_grid.inline_edit.is_none() && linked.state().views.column_grid.active_link_popover.is_some());
     linked.press_key("Escape", KeyModifiers::default())?;
     assert!(linked.state().views.column_grid.active_link_popover.is_none());
-    linked.state_mut().app.grid.tool.active = Some(GridCellCoord::new(0, 1, 0));
+    linked.state_mut().app.grid.select_single_for_sheet(&SheetId::new("ds-mv"), GridCellCoord::new(0, 1, 0));
     linked.run_settled();
     linked.press_key("F2", KeyModifiers::default())?;
     assert!(linked.state().views.column_grid.inline_edit.is_none());
@@ -2050,7 +2054,7 @@ fn fa_sec17_09_popovers_discard_retry_and_meta_toggle() -> TestRes {
     assert!(no_meta.frame_meta().entries.is_empty());
     let mut xy_app = make_xy_two_graph_layout_app()?;
     exec(&mut xy_app, "sheet.select", json!({ "sheet_id": "ds-xy" }))?;
-    xy_app.grid.tool.active = Some(GridCellCoord::new(0, 0, 0));
+    xy_app.grid.select_single_for_sheet(&SheetId::new("ds-xy"), GridCellCoord::new(0, 0, 0));
     xy_app.sync_views();
     let mut disc = run_panel_driver((xy_app, ColumnGridEguiState::default(), true), 960.0, 560.0, |ui, meta, (ap, st, trig)| {
         let (mut intents, t) = (PendingUiIntents::new(), Tokens::get(ui.ctx()));
@@ -3509,12 +3513,11 @@ fn cb120_cb068_grid_per_column_decimals_and_unbiased_randomization_option() -> T
 
     // Verify table.setDisplayDecimals intent payload builder for X, selected col, and whole sheet.
     assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(3)), vec![json!({ "sheet_id": "xy-dec", "decimals": 3 })]);
-    app.grid.selection_sheet_id = Some(SheetId::new("xy-dec"));
-    app.grid.tool.select_single(GridCellCoord::new(0, 0, 0));
+    app.grid.select_single_for_sheet(&SheetId::new("xy-dec"), GridCellCoord::new(0, 0, 0));
     assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(4)), vec![json!({ "sheet_id": "xy-dec", "col": 0, "decimals": 4 })]);
-    app.grid.active_x_cell = Some((0, 0));
+    app.grid.select_x_cell_for_sheet(&SheetId::new("xy-dec"), 0, 0);
     assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(1)), vec![json!({ "sheet_id": "xy-dec", "x_column": true, "decimals": 1 })]);
-    app.grid.active_x_cell = None;
+    app.grid.clear_selection();
 
     let driver = make_merge_driver(app, 1280.0, 760.0);
     assert_eq!(widget_value(&driver, "grid.xcell.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("2.5"));
@@ -4026,8 +4029,10 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
     // Part B: Quick-Stats collapse progression on Data sheet with link (`col-1`): Full (1280) -> Medium (960) -> Minimal (640).
     let mut data_app = seed_full_workspace_app()?;
     exec(&mut data_app, "sheet.select", json!({ "sheet_id": "col-1" }))?;
-    data_app.grid.tool.select_single(GridCellCoord::new(0, 0, 0));
-    data_app.grid.tool.extend_selection(GridCellCoord::new(4, 0, 0));
+    data_app.grid.select_single_for_sheet(&SheetId::new("col-1"), GridCellCoord::new(0, 0, 0));
+    if let Some(ds_col) = data_app.document().data_sheet(&SheetId::new("col-1")).cloned() {
+        data_app.grid.extend_shift_range(&ds_col, GridCellCoord::new(4, 0, 0));
+    }
     data_app.sync_views();
     let mut data_drv = make_shell_driver_with_state(ShellTestState::new(data_app), ViewportMetrics::new(1280.0, 800.0, 1.0), Tokens::default());
     let s1280 = widget_label(&data_drv, "status.summary")?;
@@ -4042,5 +4047,159 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
     let s640 = widget_label(&data_drv, "status.summary")?;
     assert_eq!(s640, "N=5");
     assert_clean_frame(&data_drv, "r31_4_data_640")?;
+    Ok(())
+}
+
+#[test]
+fn footer_quick_stats_clears_when_switching_to_unselected_sheet() -> TestRes {
+    let mut app = UiApp::new();
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "qs-a", "title": "A", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "qs-b", "title": "B", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(&mut app, "table.setCells", json!({ "sheet_id": "qs-a", "edits": [{ "row": 0, "col": 0, "value": 1.0 }] }))?;
+    exec(&mut app, "table.setCells", json!({ "sheet_id": "qs-b", "edits": [{ "row": 0, "col": 0, "value": 999.0 }] }))?;
+
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "qs-a" }))?;
+    app.grid.select_single_for_sheet(&SheetId::new("qs-a"), GridCellCoord::new(0, 0, 0));
+
+    let mut cache = QuickStatsCache::default();
+    let stats_a =
+        curvebook_ui_egui::egui_shell::status_footer::compute_cached_quick_stats_for_sheet(&app, Some(&SheetId::new("qs-a")), &mut cache).clone();
+    assert_eq!(stats_a.n, 1);
+    assert!((stats_a.mean.unwrap_or(0.0) - 1.0).abs() < 1e-9);
+
+    // Switch to sheet B without selecting a cell there: footer Quick Stats must NOT read B[0,0]=999.
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "qs-b" }))?;
+    let stats_b =
+        curvebook_ui_egui::egui_shell::status_footer::compute_cached_quick_stats_for_sheet(&app, Some(&SheetId::new("qs-b")), &mut cache).clone();
+    assert_eq!(stats_b.n, 0, "switching to unselected sheet must clear footer quick stats");
+    assert_eq!(stats_b.selected_cells, 0);
+    assert!(stats_b.mean.is_none());
+    Ok(())
+}
+
+#[test]
+fn footer_zoom_presets_match_readout_on_graph_and_gallery() -> TestRes {
+    let mut app = seed_full_workspace_app()?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "graph-1" }))?;
+    app.sync_views();
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app), ViewportMetrics::new(1440.0, 600.0, 1.0), Tokens::default());
+
+    // Choose 100% and 200% presets on a graph whose initial Fit scale != 1.0; readout must match exact preset.
+    click_seq(&mut driver, &["status.zoom.reset", "status.zoom.menu.100"])?;
+    assert_eq!(widget_label(&driver, "status.zoom.reset")?, "100%");
+    click_seq(&mut driver, &["status.zoom.reset", "status.zoom.menu.200"])?;
+    assert_eq!(widget_label(&driver, "status.zoom.reset")?, "200%");
+
+    // Open Gallery and open zoom menu: unreachable 50% and 200% presets must not be offered,
+    // while reachable 75% and 150% presets apply and display their exact percentages.
+    click_seq(&mut driver, &["status.gallery", "status.zoom.reset"])?;
+    assert!(!has_widget(&driver, "status.zoom.menu.50"), "Gallery must omit unreachable 50% preset");
+    assert!(!has_widget(&driver, "status.zoom.menu.200"), "Gallery must omit unreachable 200% preset");
+    assert!(has_widget(&driver, "status.zoom.menu.75"));
+    assert!(has_widget(&driver, "status.zoom.menu.150"));
+    driver.click_widget_id("status.zoom.menu.75")?;
+    assert_eq!(widget_label(&driver, "status.zoom.reset")?, "75%");
+    click_seq(&mut driver, &["status.zoom.reset", "status.zoom.menu.150"])?;
+    assert_eq!(widget_label(&driver, "status.zoom.reset")?, "150%");
+    Ok(())
+}
+
+#[test]
+fn pca_loadings_tab_exposes_new_graph_from_tab_action() -> TestRes {
+    use curvebook_ui_egui::egui_shell::results_view::ResultTabCategory;
+
+    let mut app = UiApp::new();
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "mv-pca", "title": "PCA Data", "kind": "multiple_variables", "cols": 3, "rows": 5, "auto_graph": false, "auto_info": false }),
+    )?;
+    exec(
+        &mut app,
+        "table.setCells",
+        json!({
+            "sheet_id": "mv-pca",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 2.0 }, { "row": 0, "col": 2, "value": 5.0 },
+                { "row": 1, "col": 0, "value": 2.0 }, { "row": 1, "col": 1, "value": 4.1 }, { "row": 1, "col": 2, "value": 4.0 },
+                { "row": 2, "col": 0, "value": 3.0 }, { "row": 2, "col": 1, "value": 5.9 }, { "row": 2, "col": 2, "value": 3.0 },
+                { "row": 3, "col": 0, "value": 4.0 }, { "row": 3, "col": 1, "value": 8.0 }, { "row": 3, "col": 2, "value": 2.0 },
+                { "row": 4, "col": 0, "value": 5.0 }, { "row": 4, "col": 1, "value": 10.1 }, { "row": 4, "col": 2, "value": 1.0 },
+            ]
+        }),
+    )?;
+    exec(&mut app, "analysis.run", json!({ "source_sheet_id": "mv-pca", "sheet_id": "res-pca", "kind": "pca" }))?;
+    let rs = app.document().result_sheet(&SheetId::new("res-pca")).ok_or("missing res-pca")?;
+    let loadings_idx = rs.tabs.iter().position(|t| t.id == "pca-loadings").ok_or("missing pca-loadings tab")?;
+    let scores_idx = rs.tabs.iter().position(|t| t.id == "pca-scores").ok_or("missing pca-scores tab")?;
+    assert_eq!(ResultTabCategory::for_tab(&rs.tabs[scores_idx]), ResultTabCategory::PlotReadyMatrix);
+    assert_eq!(ResultTabCategory::for_tab(&rs.tabs[loadings_idx]), ResultTabCategory::PlotReadyMatrix);
+
+    app.nav.welcome.open = false;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "res-pca" }))?;
+    app.sync_views();
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app), ViewportMetrics::new(1280.0, 800.0, 1.0), Tokens::default());
+    driver.click_widget_id("result.tab.pca-loadings")?;
+    assert!(has_widget(&driver, "result.new_graph_from_tab"), "PCA loadings tab must expose New Graph from Tab action");
+    let graphs_before = driver.state().app.document().graph_sheets.len();
+    driver.click_widget_id("result.new_graph_from_tab")?;
+    assert_eq!(
+        driver.state().app.document().graph_sheets.len(),
+        graphs_before + 1,
+        "clicking New Graph from Tab on PCA loadings must create a linked graph"
+    );
+    Ok(())
+}
+
+#[test]
+fn copy_results_table_and_layout_paste_both_omit_collapsed_rows() -> TestRes {
+    let mut doc = ProjectDocument::default();
+    let ds = DataSheet::new(
+        "d-col",
+        "Data",
+        TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).map_err(|e| e.to_string())?),
+    )
+    .map_err(|e| e.to_string())?;
+    doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+    let mut spec =
+        AnalysisSpec::new("Summary", SheetId::new("d-col"), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(|e| e.to_string())?;
+    spec.id = SheetId::new("res-collapse");
+    let mut rs = ResultSheet::new(spec).map_err(|e| e.to_string())?;
+    let tab = curvebook_doc::ResultTab {
+        id: String::from("main"),
+        title: String::from("Summary"),
+        kind: curvebook_doc::ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Value")],
+        row_labels: vec![String::from("Section A"), String::from("A1_VISIBLE"), String::from("Section B"), String::from("B1_HIDDEN")],
+        rows: vec![
+            vec![curvebook_doc::ResultCell::Empty],
+            vec![curvebook_doc::ResultCell::Number { value: 111.0, prefix: None, units: None }],
+            vec![curvebook_doc::ResultCell::Empty],
+            vec![curvebook_doc::ResultCell::Number { value: 991.0, prefix: None, units: None }],
+        ],
+        footnotes: Vec::new(),
+    };
+    let collapse_key = curvebook_ui_egui::egui_shell::results_view::ResultVisibleRows::section_key(&SheetId::new("res-collapse"), &tab, 2);
+    rs.tabs.push(tab);
+    doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
+
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.egui_views.results_view.collapsed_sections.insert(collapse_key);
+    let outcome = curvebook_ui_egui::dialogs_canvas::copy_result_table_to_clipboard(&mut app, "res-collapse", true);
+    assert!(outcome.handled);
+    let tsv = app.interaction.last_clipboard_text.as_deref().unwrap_or("");
+    assert!(tsv.contains("A1_VISIBLE") && !tsv.contains("B1_HIDDEN"), "TSV must omit collapsed row: {tsv}");
+    let copied = app.interaction.last_copied_result_table.as_ref().ok_or("missing copied result table")?;
+    let selected_rows = copied.selected_rows.as_ref().ok_or("full-table copy with collapsed sections must populate selected_rows")?;
+    assert!(!selected_rows.contains(&3), "selected_rows must omit collapsed row index 3: {selected_rows:?}");
+    assert!(selected_rows.contains(&1), "selected_rows must include visible row index 1: {selected_rows:?}");
     Ok(())
 }

@@ -65,6 +65,8 @@ pub enum DecimalFormatModalState {
         sheet_id: SheetId,
         is_xy: bool,
         column_labels: Vec<String>,
+        /// Stored display precision for each dropdown target (`[All Columns, (X Column if XY), col 0, col 1, ...]`).
+        target_decimals: Vec<Option<u8>>,
         selected_target: usize,
         automatic: bool,
         decimals: u8,
@@ -176,52 +178,57 @@ pub fn build_rename_sheet_modal(doc: &ProjectDocument, sheet_id: &SheetId) -> Op
 #[must_use]
 pub fn build_decimal_format_modal(doc: &ProjectDocument, sheet_id: &SheetId, preferred_col: Option<usize>) -> Option<ShellActionModal> {
     if let Some(ds) = doc.data_sheet(sheet_id) {
-        let (is_xy, column_labels, current_dec) = match &ds.archetype {
+        let (is_xy, x_dec, column_labels, col_decimals): (bool, Option<u8>, Vec<String>, Vec<Option<u8>>) = match &ds.archetype {
             TableArchetype::Xy(t) => (
                 true,
-                t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
-                preferred_col.and_then(|c| t.data_sets.get(c)).and_then(|c| c.display_decimals).or(t.x_display_decimals),
+                t.x_display_decimals,
+                t.data_sets.iter().map(|c| c.title.clone()).collect(),
+                t.data_sets.iter().map(|c| c.display_decimals).collect(),
             ),
-            TableArchetype::Column(t) => (
-                false,
-                t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
-                preferred_col.and_then(|c| t.data_sets.get(c)).and_then(|c| c.display_decimals),
-            ),
-            TableArchetype::Grouped(t) => (
-                false,
-                t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
-                preferred_col.and_then(|c| t.data_sets.get(c)).and_then(|c| c.display_decimals),
-            ),
-            TableArchetype::Contingency(t) => (
-                false,
-                t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
-                preferred_col.and_then(|c| t.data_sets.get(c)).and_then(|c| c.display_decimals),
-            ),
-            TableArchetype::PartsOfWhole(t) => (
-                false,
-                t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
-                preferred_col.and_then(|c| t.data_sets.get(c)).and_then(|c| c.display_decimals),
-            ),
-            TableArchetype::Survival(t) => (
-                false,
-                t.cohorts.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
-                preferred_col.and_then(|c| t.cohorts.get(c)).and_then(|c| c.display_decimals),
-            ),
-            TableArchetype::MultipleVariables(t) => (
-                false,
-                t.variables.iter().map(|v| v.title.clone()).collect::<Vec<_>>(),
-                preferred_col.and_then(|c| t.variables.get(c)).and_then(|v| v.display_decimals),
-            ),
+            TableArchetype::Column(t) => {
+                (false, None, t.data_sets.iter().map(|c| c.title.clone()).collect(), t.data_sets.iter().map(|c| c.display_decimals).collect())
+            }
+            TableArchetype::Grouped(t) => {
+                (false, None, t.data_sets.iter().map(|c| c.title.clone()).collect(), t.data_sets.iter().map(|c| c.display_decimals).collect())
+            }
+            TableArchetype::Contingency(t) => {
+                (false, None, t.data_sets.iter().map(|c| c.title.clone()).collect(), t.data_sets.iter().map(|c| c.display_decimals).collect())
+            }
+            TableArchetype::PartsOfWhole(t) => {
+                (false, None, t.data_sets.iter().map(|c| c.title.clone()).collect(), t.data_sets.iter().map(|c| c.display_decimals).collect())
+            }
+            TableArchetype::Survival(t) => {
+                (false, None, t.cohorts.iter().map(|c| c.title.clone()).collect(), t.cohorts.iter().map(|c| c.display_decimals).collect())
+            }
+            TableArchetype::MultipleVariables(t) => {
+                (false, None, t.variables.iter().map(|v| v.title.clone()).collect(), t.variables.iter().map(|v| v.display_decimals).collect())
+            }
             TableArchetype::Nested(_) => return None,
         };
+        let all_cols_dec = {
+            let mut iter = is_xy.then_some(x_dec).into_iter().chain(col_decimals.iter().copied());
+            match iter.next() {
+                Some(first) if iter.all(|d| d == first) => first,
+                _ => None,
+            }
+        };
+        let mut target_decimals = Vec::with_capacity(1 + usize::from(is_xy) + col_decimals.len());
+        target_decimals.push(all_cols_dec);
+        if is_xy {
+            target_decimals.push(x_dec);
+        }
+        target_decimals.extend(col_decimals);
+
         let selected_target = match preferred_col {
             Some(c) if c < column_labels.len() => usize::from(is_xy) + 1 + c,
             _ => 0,
         };
+        let current_dec = target_decimals.get(selected_target).copied().flatten();
         return Some(ShellActionModal::DecimalFormat(DecimalFormatModalState::DataTable {
             sheet_id: sheet_id.clone(),
             is_xy,
             column_labels,
+            target_decimals,
             selected_target,
             automatic: current_dec.is_none(),
             decimals: current_dec.unwrap_or(3),
@@ -638,7 +645,7 @@ fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta,
 
 fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, state: &mut DecimalFormatModalState) -> bool {
     match state {
-        DecimalFormatModalState::DataTable { is_xy, column_labels, selected_target, automatic, decimals, .. } => {
+        DecimalFormatModalState::DataTable { is_xy, column_labels, target_decimals, selected_target, automatic, decimals, .. } => {
             let mut choices: Vec<String> = vec![String::from("All Columns")];
             if *is_xy {
                 choices.push(String::from("X Column"));
@@ -648,12 +655,18 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
                 choices.push(text);
             }
             ui.label("Target column:");
+            let prev_target = *selected_target;
             let cur_lbl = choices.get(*selected_target).map_or("All Columns", String::as_str).to_owned();
             let _ = crate::egui_shell::widgets::dropdown("dialog.table.decimal_format.col", cur_lbl).show_ui(ui, |ui| {
                 for (i, ch) in choices.iter().enumerate() {
                     let _ = ui.selectable_value(selected_target, i, ch);
                 }
             });
+            if *selected_target != prev_target {
+                let next_dec = target_decimals.get(*selected_target).copied().flatten();
+                *automatic = next_dec.is_none();
+                *decimals = next_dec.unwrap_or(3);
+            }
             ui.add_space(6.0);
             let mut fctx = FormCtx::modal(ui, tokens, meta);
             let mode_items = [

@@ -555,3 +555,160 @@ fn cb071_observed_sd_row_mean_semantics_footnote_and_matrix_verdict() {
         gof.footnotes
     );
 }
+
+#[test]
+fn polynomial_auc_centered_under_custom_plot_bounds() {
+    use curvebook_doc::{Cell, DataSheet, TableArchetype, XyTable};
+
+    // CB-218: y = 2 + 0.05 * (x - offset)^6 at 10 consecutive integer points offset + 0..=9.
+    // Exact integral over [0, 9]: 2 * 9 + 0.05 * 9^7 / 7 = 18 + 0.05 * 4_782_969 / 7 = 34_182.06428571429.
+    let exact_auc = 18.0 + 0.05 * 9.0_f64.powi(7) / 7.0;
+
+    for &offset in &[0.0_f64, 1.7e9_f64] {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 10).unwrap();
+        for i in 0..10 {
+            let t = i as f64;
+            let x = offset + t;
+            let y = 2.0 + 0.05 * t.powi(6);
+            xy.set_x_cell(i, Cell::number(x)).unwrap();
+            xy.data_sets[0].cells[i][0] = Cell::number(y);
+        }
+        let sheet = DataSheet::new("poly6", "Poly6", TableArchetype::Xy(xy)).unwrap();
+
+        let base_spec = NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("polynomial_6") };
+        let res_default = execute_analysis(
+            &AnalysisSpec::new("d", "poly6", AnalysisKind::NonlinearRegression(Box::new(base_spec.clone()))).unwrap(),
+            &sheet,
+            &HookContext::default(),
+        )
+        .unwrap();
+        let res_same_bounds = execute_analysis(
+            &AnalysisSpec::new(
+                "s",
+                "poly6",
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                    plot_x_min: Some(offset),
+                    plot_x_max: Some(offset + 9.0),
+                    ..base_spec.clone()
+                })),
+            )
+            .unwrap(),
+            &sheet,
+            &HookContext::default(),
+        )
+        .unwrap();
+        let res_wider_bounds = execute_analysis(
+            &AnalysisSpec::new(
+                "w",
+                "poly6",
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                    plot_x_min: Some(offset - 2.0),
+                    plot_x_max: Some(offset + 11.0),
+                    ..base_spec
+                })),
+            )
+            .unwrap(),
+            &sheet,
+            &HookContext::default(),
+        )
+        .unwrap();
+
+        for (tag, res) in [("default", &res_default), ("same_bounds", &res_same_bounds), ("wider_bounds", &res_wider_bounds)] {
+            let auc = res.lookup_scalar("AUC (fitted curve)", Some(0)).unwrap();
+            assert!(auc.is_finite(), "offset={offset:.1e} {tag}: AUC not finite: {auc}");
+            assert_close(auc, exact_auc, 1e-4, &format!("offset={offset:.1e} {tag} polynomial_6 AUC"));
+        }
+    }
+}
+
+#[test]
+fn poisson_row_means_preserves_overdispersion_and_aicc() {
+    use curvebook_doc::{Cell, DataSheet, ReplicateFitMode, TableArchetype, XyTable};
+
+    // CB-231: overdispersed Poisson counts at X = 0..5.
+    let pairs: [(f64, [f64; 2]); 6] =
+        [(0.0, [0.0, 8.0]), (1.0, [0.0, 14.0]), (2.0, [1.0, 23.0]), (3.0, [2.0, 38.0]), (4.0, [3.0, 63.0]), (5.0, [5.0, 105.0])];
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 6).unwrap();
+    for (r, &(x, [y0, y1])) in pairs.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y0);
+        xy.data_sets[0].cells[r][1] = Cell::number(y1);
+    }
+    let sheet = DataSheet::new("pois-od", "Poisson Overdispersed", TableArchetype::Xy(xy)).unwrap();
+
+    let ind_spec = NonlinearFitSpec {
+        method: FitMethod::PoissonDeviance,
+        profile_likelihood_ci: false,
+        replicate_fit_mode: ReplicateFitMode::IndividualReplicates,
+        ..NonlinearFitSpec::new("exponential_growth")
+    };
+    let rm_spec = NonlinearFitSpec { replicate_fit_mode: ReplicateFitMode::RowMeansOnly, ..ind_spec.clone() };
+
+    let ind_res = execute_analysis(
+        &AnalysisSpec::new("ind", "pois-od", AnalysisKind::NonlinearRegression(Box::new(ind_spec))).unwrap(),
+        &sheet,
+        &HookContext::default(),
+    )
+    .unwrap();
+    let rm_res = execute_analysis(
+        &AnalysisSpec::new("rm", "pois-od", AnalysisKind::NonlinearRegression(Box::new(rm_spec))).unwrap(),
+        &sheet,
+        &HookContext::default(),
+    )
+    .unwrap();
+
+    let gof_val = |res: &curvebook_doc::ResultSheet, lbl: &str| -> f64 {
+        let gof = res.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
+        let idx = gof.row_labels.iter().position(|r| r == lbl).unwrap();
+        gof.rows[idx][0].as_f64().unwrap()
+    };
+
+    for metric in ["Poisson Deviance", "Poisson Dispersion (phi)", "Poisson Deviance Pseudo-R squared", "AICc", "BIC"] {
+        let v_ind = gof_val(&ind_res, metric);
+        let v_rm = gof_val(&rm_res, metric);
+        assert_close(v_rm, v_ind, 1e-8, &format!("RowMeansOnly vs IndividualReplicates {metric}"));
+    }
+    // Check against R 4.6.1 reference values from CB-231:
+    assert_close(gof_val(&rm_res, "Poisson Deviance"), 273.9656, 1e-3, "Poisson Deviance vs R");
+    assert_close(gof_val(&rm_res, "Poisson Dispersion (phi)"), 22.0006, 1e-3, "Poisson Dispersion vs R");
+}
+
+#[test]
+fn poisson_row_means_rejects_negative_raw_count_and_accepts_excluded() {
+    use curvebook_doc::{Cell, DataSheet, ReplicateFitMode, TableArchetype, XyTable};
+
+    // CB-232: first count is -2 paired with 8 (row mean = +3 > 0).
+    let pairs: [(f64, [f64; 2]); 6] =
+        [(0.0, [-2.0, 8.0]), (1.0, [0.0, 14.0]), (2.0, [1.0, 23.0]), (3.0, [2.0, 38.0]), (4.0, [3.0, 63.0]), (5.0, [5.0, 105.0])];
+    let mut xy_neg = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 6).unwrap();
+    for (r, &(x, [y0, y1])) in pairs.iter().enumerate() {
+        xy_neg.set_x_cell(r, Cell::number(x)).unwrap();
+        xy_neg.data_sets[0].cells[r][0] = Cell::number(y0);
+        xy_neg.data_sets[0].cells[r][1] = Cell::number(y1);
+    }
+    let sheet_neg = DataSheet::new("pois-neg", "Poisson Neg", TableArchetype::Xy(xy_neg.clone())).unwrap();
+    let rm_spec = NonlinearFitSpec {
+        method: FitMethod::PoissonDeviance,
+        profile_likelihood_ci: false,
+        replicate_fit_mode: ReplicateFitMode::RowMeansOnly,
+        ..NonlinearFitSpec::new("exponential_growth")
+    };
+    let err = execute_analysis(
+        &AnalysisSpec::new("rm-neg", "pois-neg", AnalysisKind::NonlinearRegression(Box::new(rm_spec.clone()))).unwrap(),
+        &sheet_neg,
+        &HookContext::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("non-negative counts"), "expected non-negative counts rejection under RowMeansOnly, got: {err}");
+
+    // Explicitly excluding the negative cell allows the fit to succeed cleanly.
+    xy_neg.data_sets[0].cells[0][0] = Cell::excluded_number(-2.0);
+    let sheet_excl = DataSheet::new("pois-excl", "Poisson Excl", TableArchetype::Xy(xy_neg)).unwrap();
+    let ok = execute_analysis(
+        &AnalysisSpec::new("rm-excl", "pois-excl", AnalysisKind::NonlinearRegression(Box::new(rm_spec))).unwrap(),
+        &sheet_excl,
+        &HookContext::default(),
+    )
+    .unwrap();
+    assert!(ok.fitted_curves.iter().all(|fc| fc.converged));
+}

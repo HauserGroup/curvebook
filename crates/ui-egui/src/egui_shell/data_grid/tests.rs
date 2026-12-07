@@ -348,7 +348,7 @@ fn r20_8_multi_cell_drag_zero_lag_drag_back_clamped_and_deduped() {
 
     // Frame 2: commit pending intents manually into app to simulate next step, then move 2 px INSIDE (4,2):
     // deduplication must emit ZERO ExtendGridSelection intents.
-    app.grid.select_single_sync(GridCellCoord::new(2, 1, 0));
+    app.grid.select_single_for_sheet(&SheetId::from("col-1"), GridCellCoord::new(2, 1, 0));
     if let Some(ds) = app.document().data_sheet(&SheetId::from("col-1")).cloned() {
         app.grid.extend_shift_range(&ds, GridCellCoord::new(4, 2, 0));
     }
@@ -472,7 +472,7 @@ fn r20_8_single_outer_perimeter_highlight_across_all_themes() {
     for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
         let mut app = build_column_app(4, 6);
         app.theme = UiThemeSpec::for_mode(mode);
-        app.grid.select_single_sync(GridCellCoord::new(1, 0, 0));
+        app.grid.select_single_for_sheet(&SheetId::from("col-1"), GridCellCoord::new(1, 0, 0));
         if let Some(ds) = app.document().data_sheet(&SheetId::from("col-1")).cloned() {
             app.grid.extend_shift_range(&ds, GridCellCoord::new(3, 1, 0));
         }
@@ -743,7 +743,7 @@ fn r20_11_unemphasized_datagrid_selection_colors_and_high_contrast_dashed() {
     for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
         let mut app = build_column_app(4, 6);
         app.theme = UiThemeSpec::for_mode(mode);
-        app.grid.select_single_sync(GridCellCoord::new(1, 0, 0));
+        app.grid.select_single_for_sheet(&SheetId::from("col-1"), GridCellCoord::new(1, 0, 0));
         if let Some(ds) = app.document().data_sheet(&SheetId::from("col-1")).cloned() {
             app.grid.extend_shift_range(&ds, GridCellCoord::new(2, 1, 0));
         }
@@ -875,8 +875,9 @@ fn r20_11_x_y_selection_mutual_exclusion_zero_stale_highlights() {
         true,
     );
     let (out_y, meta_y, _) = settle_grid_raw_frames(&ctx, &mut app, &mut grid_state, &tokens, vp, 0.12);
-    assert_eq!(app.grid.tool.active, Some(GridCellCoord::new(1, 0, 0)));
-    assert_eq!(app.grid.active_x_cell, None);
+    let xy_sid = app.document().active_sheet_id.clone().expect("active xy sheet");
+    assert_eq!(app.grid.active_cell_for_sheet(&xy_sid), Some(GridCellCoord::new(1, 0, 0)));
+    assert_eq!(app.grid.active_x_cell_for_sheet(&xy_sid), None);
     assert!(is_sel(&meta_y, "grid.cell.1.0.0"));
     assert!(!is_sel(&meta_y, "grid.xcell.2.0"));
     assert_eq!(count_focus_rings(&out_y), 1);
@@ -897,9 +898,9 @@ fn r20_11_x_y_selection_mutual_exclusion_zero_stale_highlights() {
         true,
     );
     let (out_x, meta_x, _) = settle_grid_raw_frames(&ctx, &mut app, &mut grid_state, &tokens, vp, 0.18);
-    assert_eq!(app.grid.active_x_cell, Some((2, 0)));
-    assert_eq!(app.grid.tool.active, None);
-    assert!(app.grid.selected_coords.is_empty());
+    assert_eq!(app.grid.active_x_cell_for_sheet(&xy_sid), Some((2, 0)));
+    assert_eq!(app.grid.active_cell_for_sheet(&xy_sid), None);
+    assert!(app.grid.selected_coords_for_sheet(&xy_sid).is_empty());
     assert!(is_sel(&meta_x, "grid.xcell.2.0"));
     assert!(!is_sel(&meta_x, "grid.cell.1.0.0"));
     assert_eq!(count_focus_rings(&out_x), 1);
@@ -908,8 +909,8 @@ fn r20_11_x_y_selection_mutual_exclusion_zero_stale_highlights() {
     let arrow_r = egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let _ = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, vp, vec![arrow_r], 0.22, true);
     let (out_ar, meta_ar, _) = settle_grid_raw_frames(&ctx, &mut app, &mut grid_state, &tokens, vp, 0.24);
-    assert_eq!(app.grid.active_x_cell, None);
-    assert_eq!(app.grid.tool.active, Some(GridCellCoord::new(2, 0, 0)));
+    assert_eq!(app.grid.active_x_cell_for_sheet(&xy_sid), None);
+    assert_eq!(app.grid.active_cell_for_sheet(&xy_sid), Some(GridCellCoord::new(2, 0, 0)));
     assert!(is_sel(&meta_ar, "grid.cell.2.0.0"));
     assert!(!is_sel(&meta_ar, "grid.xcell.2.0"));
     assert_eq!(count_focus_rings(&out_ar), 1);
@@ -918,8 +919,8 @@ fn r20_11_x_y_selection_mutual_exclusion_zero_stale_highlights() {
     let arrow_l = egui::Event::Key { key: egui::Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let _ = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, vp, vec![arrow_l], 0.28, true);
     let (out_al, meta_al, _) = settle_grid_raw_frames(&ctx, &mut app, &mut grid_state, &tokens, vp, 0.30);
-    assert_eq!(app.grid.active_x_cell, Some((2, 0)));
-    assert_eq!(app.grid.tool.active, None);
+    assert_eq!(app.grid.active_x_cell_for_sheet(&xy_sid), Some((2, 0)));
+    assert_eq!(app.grid.active_cell_for_sheet(&xy_sid), None);
     assert!(is_sel(&meta_al, "grid.xcell.2.0"));
     assert!(!is_sel(&meta_al, "grid.cell.2.0.0"));
     assert_eq!(count_focus_rings(&out_al), 1);

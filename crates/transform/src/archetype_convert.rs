@@ -892,6 +892,29 @@ fn finalize_grouped_mv(mv: &mut MultipleVariablesTable) {
     }
 }
 
+fn resolve_stacked_display_decimals(data_sets: &[DataSetColumn], rows: usize, subcols: usize, acc: &mut ConversionAcc) -> Option<u8> {
+    let mut populated_decimals = BTreeSet::new();
+    for ds in data_sets {
+        let populated = (0..rows).any(|r| ds.cells.get(r).is_some_and(|rc| rc.iter().take(subcols).any(is_occupied)));
+        if populated {
+            populated_decimals.insert(ds.display_decimals);
+        }
+    }
+    let distinct = if populated_decimals.is_empty() {
+        data_sets.iter().map(|ds| ds.display_decimals).collect::<BTreeSet<Option<u8>>>()
+    } else {
+        populated_decimals
+    };
+    if distinct.len() == 1 {
+        distinct.into_iter().next().flatten()
+    } else if distinct.len() > 1 {
+        acc.warn_lossy("Multiple column display_decimals settings cannot be preserved in a single stacked Value variable");
+        None
+    } else {
+        None
+    }
+}
+
 fn convert_grouped_reps_to_mv(
     grp: &GroupedTable,
     rows: usize,
@@ -920,11 +943,8 @@ fn convert_grouped_reps_to_mv(
     let val_col_idx = 1 + extra_titles.len();
     let mut mv = init_grouped_factor_mv(out_rows, row_title, col_title, extra_titles, "Grouped-to-MultipleVariables replicate reshape")?;
     let mut acc = ConversionAcc::default();
-    let distinct_decimals: BTreeSet<u8> = grp.data_sets.iter().filter_map(|ds| ds.display_decimals).collect();
-    if distinct_decimals.len() == 1 {
-        mv.variables[val_col_idx].display_decimals = distinct_decimals.into_iter().next();
-    } else if distinct_decimals.len() > 1 {
-        acc.warn_lossy("Multiple column display_decimals settings cannot be preserved in a single stacked Value variable");
+    if let Some(val_var) = mv.variables.get_mut(val_col_idx) {
+        val_var.display_decimals = resolve_stacked_display_decimals(&grp.data_sets, rows, n, &mut acc);
     }
     let col_labels: Vec<String> = grp.data_sets.iter().enumerate().map(|(c, ds)| non_empty_or(&ds.title, &default_column_label(c))).collect();
 
@@ -1375,9 +1395,27 @@ fn convert_xy_reps_to_mv(xy: &XyTable, rows: usize, n: usize) -> Result<BuiltArc
     mv.variables[3].title = String::from("Value");
 
     let mut acc = ConversionAcc::default();
+    if let Some(val_var) = mv.variables.get_mut(3) {
+        val_var.display_decimals = resolve_stacked_display_decimals(&xy.data_sets, rows, n, &mut acc);
+    }
     let mut paired_y_rows = BTreeSet::new();
     let mut counted_x_rows = BTreeSet::new();
     let grp_labels: Vec<String> = xy.data_sets.iter().enumerate().map(|(c, ds)| non_empty_or(&ds.title, &default_column_label(c))).collect();
+    let mut seen_populated_labels = BTreeSet::new();
+    let mut duplicate_labels = BTreeSet::new();
+    for (c, ds) in xy.data_sets.iter().enumerate() {
+        let populated = (0..rows).any(|r| ds.cells.get(r).is_some_and(|rc| rc.iter().take(n).any(is_occupied)));
+        if populated
+            && let Some(label) = grp_labels.get(c)
+            && !seen_populated_labels.insert(label.as_str())
+        {
+            duplicate_labels.insert(label.as_str());
+        }
+    }
+    if !duplicate_labels.is_empty() {
+        let joined = duplicate_labels.into_iter().collect::<Vec<_>>().join(", ");
+        acc.warn_lossy(format!("Multiple XY series share the same title ({joined}) and will be pooled into a single Group in MultipleVariables"));
+    }
     let mut out_r = 0_usize;
 
     for r in 0..rows {
@@ -2291,5 +2329,72 @@ mod conversion_tests {
         ];
         let err = prev(&th::mv_sheet("mv-dup-ovf", &cols), K::Grouped).unwrap_err();
         assert!(matches!(err, TransformError::Doc(DocError::TooManySubcolumns { .. })), "got {err:?}");
+    }
+
+    #[test]
+    fn grouped_reps_to_mv_flags_mixed_fixed_and_automatic_decimals_lossy() {
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).unwrap();
+        grp.data_sets[0].title = String::from("G1");
+        grp.data_sets[0].display_decimals = Some(2);
+        grp.data_sets[0].cells = vec![th::nums(&[1.25, 1.5]), th::nums(&[2.25, 2.5])];
+        grp.data_sets[1].title = String::from("G2");
+        grp.data_sets[1].display_decimals = None;
+        grp.data_sets[1].cells = vec![th::nums(&[3.125, 3.375]), th::nums(&[4.125, 4.375])];
+        let sheet = DataSheet::new("grp-dec", "MixedDec", TableArchetype::Grouped(grp)).unwrap();
+
+        let preview = prev(&sheet, K::MultipleVariables).unwrap();
+        assert!(preview.lossy, "mixed fixed + Automatic display_decimals must be lossy");
+        assert!(preview.warnings.iter().any(|w| w.contains("display_decimals")), "expected display_decimals warning, got {:?}", preview.warnings);
+        assert!(conv(&sheet, K::MultipleVariables, false).is_err(), "allow_lossy=false must reject mixed decimals");
+
+        let (converted, _) = conv(&sheet, K::MultipleVariables, true).unwrap();
+        let mv = th::as_mv(&converted);
+        assert_eq!(mv.variables[3].display_decimals, None, "Value column must remain Automatic when input precisions differ");
+    }
+
+    #[test]
+    fn xy_reps_to_mv_flags_same_titled_series_pooling_lossy() {
+        let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 2).unwrap();
+        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+        xy.data_sets[0].title = String::from("Control");
+        xy.data_sets[0].cells = vec![th::nums(&[10.0, 12.0]), th::nums(&[20.0, 22.0])];
+        xy.data_sets[1].title = String::from("Control");
+        xy.data_sets[1].cells = vec![th::nums(&[100.0, 102.0]), th::nums(&[200.0, 202.0])];
+        let sheet = DataSheet::new("xy-dup-title", "DupTitle", TableArchetype::Xy(xy)).unwrap();
+
+        let preview = prev(&sheet, K::MultipleVariables).unwrap();
+        assert!(preview.lossy, "same-titled XY series must be marked lossy before pooling into one Group");
+        assert!(preview.warnings.iter().any(|w| w.contains("Control")), "expected duplicate title warning, got {:?}", preview.warnings);
+        assert!(conv(&sheet, K::MultipleVariables, false).is_err(), "allow_lossy=false must block silent pooling");
+
+        let (converted, _) = conv(&sheet, K::MultipleVariables, true).unwrap();
+        let mv = th::as_mv(&converted);
+        assert_eq!(mv.row_count(), 8);
+    }
+
+    #[test]
+    fn xy_reps_to_mv_preserves_shared_y_display_decimals_and_warns_when_mixed() {
+        let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 2).unwrap();
+        xy.x_display_decimals = Some(2);
+        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+        xy.data_sets[0].title = String::from("Control");
+        xy.data_sets[0].display_decimals = Some(4);
+        xy.data_sets[0].cells = vec![th::nums(&[1.1234, 1.2345]), th::nums(&[2.1234, 2.2345])];
+        xy.data_sets[1].title = String::from("Treated");
+        xy.data_sets[1].display_decimals = Some(4);
+        xy.data_sets[1].cells = vec![th::nums(&[3.1234, 3.2345]), th::nums(&[4.1234, 4.2345])];
+        let sheet = DataSheet::new("xy-dec-shared", "SharedDec", TableArchetype::Xy(xy.clone())).unwrap();
+
+        let (converted, preview) = conv(&sheet, K::MultipleVariables, false).unwrap();
+        assert!(!preview.lossy, "shared Y display_decimals should convert losslessly");
+        let mv = th::as_mv(&converted);
+        assert_eq!(mv.variables[0].display_decimals, Some(2));
+        assert_eq!(mv.variables[3].display_decimals, Some(4));
+
+        xy.data_sets[1].display_decimals = None;
+        let mixed_sheet = DataSheet::new("xy-dec-mixed", "MixedDec", TableArchetype::Xy(xy)).unwrap();
+        let mixed_preview = prev(&mixed_sheet, K::MultipleVariables).unwrap();
+        assert!(mixed_preview.lossy, "mixed Y display_decimals must be flagged lossy");
+        assert!(mixed_preview.warnings.iter().any(|w| w.contains("display_decimals")));
     }
 }

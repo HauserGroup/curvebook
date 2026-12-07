@@ -103,7 +103,7 @@ pub fn measure_text_pt(rich: &RichText, font_size_pt: f64) -> TextMetricsPt {
                 line_count += 1;
                 continue;
             }
-            if ch == '\r' {
+            if ch == '\r' || is_invisible_ignorable_char(ch) {
                 continue;
             }
             has_visible_chars = true;
@@ -142,6 +142,42 @@ pub fn char_advance_pt(ch: char, font_size_pt: f64, weight: SpanWeight, slope: S
 #[must_use]
 pub const fn is_combining_mark(ch: char) -> bool {
     matches!(ch as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
+/// Returns `true` if `ch` is a default-ignorable, format, or non-whitespace control character
+/// (such as soft hyphen U+00AD, ZWJ/ZWNJ/ZWSP, LRM/RLM, BOM U+FEFF, or C0/C1 controls other
+/// than `\t`/`\n`/`\r`) that must have zero advance and emit no visible glyph across all formats.
+#[must_use]
+pub const fn is_invisible_ignorable_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0000..=0x0008
+            | 0x000B..=0x000C
+            | 0x000E..=0x001F
+            | 0x007F..=0x009F
+            | 0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0xE0001
+            | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
+}
+
+/// Remove all [`is_invisible_ignorable_char`] code points from `raw`.
+#[must_use]
+pub fn strip_invisible_chars(raw: &str) -> String {
+    if !raw.chars().any(is_invisible_ignorable_char) {
+        return raw.to_owned();
+    }
+    raw.chars().filter(|&ch| !is_invisible_ignorable_char(ch)).collect()
 }
 
 /// Split `rich` into individual lines separated by `\n` (ignoring `\r`), preserving per-span styling.
@@ -305,7 +341,7 @@ pub fn core14_advance_em(ch: char, weight: SpanWeight, _slope: SpanSlope) -> f64
 }
 
 pub(crate) fn char_advance_em_with_font(ch: char, weight: SpanWeight, slope: SpanSlope, bundled: Option<&TrueTypeFont<'_>>) -> f64 {
-    if matches!(ch, '\n' | '\r') {
+    if matches!(ch, '\n' | '\r') || is_invisible_ignorable_char(ch) {
         return 0.0;
     }
     if ch == '\t' {
@@ -827,6 +863,7 @@ impl<'a> TrueTypeFont<'a> {
         };
         let postscript_name = if !parsed_ps.is_empty() { sanitize_postscript_name(&parsed_ps) } else { sanitize_postscript_name(&family_name) };
 
+        let fs_type = os2_metrics.map_or(0, |m| m.fs_type);
         Ok(TrueTypeFontInfo {
             postscript_name,
             family_name,
@@ -840,6 +877,7 @@ impl<'a> TrueTypeFont<'a> {
             bbox_1000,
             widths_1000,
             cmap_basic,
+            fs_type,
         })
     }
 }
@@ -1077,9 +1115,27 @@ pub struct TrueTypeFontInfo {
     pub bbox_1000: [i32; 4],
     pub widths_1000: Vec<u16>,
     pub cmap_basic: Vec<(u32, u16)>,
+    /// OpenType `OS/2.fsType` embedding licensing bitfield (`0` = installable).
+    #[serde(default)]
+    pub fs_type: u16,
 }
 
 impl TrueTypeFontInfo {
+    /// Returns `true` iff the font's OpenType `OS/2.fsType` licensing flags permit embedding
+    /// outline font data into exported documents (PDF/SVG).
+    ///
+    /// Per the OpenType specification, bits 0–3 specify usage permissions (least-restrictive bit
+    /// wins when multiple are set): bit 1 (`0x0002`) alone means Restricted License embedding
+    /// (forbidden), while `0x0000` (installable), bit 2 (`0x0004`, Preview & Print), and bit 3
+    /// (`0x0008`, Editable) permit embedding. Bit 9 (`0x0200`, Bitmap embedding only) forbids
+    /// outline embedding.
+    #[must_use]
+    pub const fn allows_document_embedding(&self) -> bool {
+        let usage = self.fs_type & 0x000F;
+        let restricted_only = usage == 0x0002;
+        let bitmap_only = (self.fs_type & 0x0200) != 0;
+        !restricted_only && !bitmap_only
+    }
     /// Look up the TrueType glyph ID for Unicode scalar `ch` (`0` for `.notdef` when unmapped).
     #[must_use]
     pub fn glyph_id(&self, ch: char) -> u16 {
@@ -1347,6 +1403,7 @@ fn map_read_error(err: ReadError) -> crate::TextError {
 struct Os2Metrics {
     weight_class: u16,
     family_class: i16,
+    fs_type: u16,
     is_bold: bool,
     is_italic: bool,
     typo_ascender: i16,
@@ -1363,6 +1420,7 @@ fn parse_os2_table(data: FontData<'_>) -> Result<Os2Metrics, crate::TextError> {
     Ok(Os2Metrics {
         weight_class: os2.us_weight_class(),
         family_class: os2.s_family_class(),
+        fs_type: os2.fs_type(),
         is_bold: fs.contains(SelectionFlags::BOLD),
         is_italic: fs.contains(SelectionFlags::ITALIC),
         typo_ascender: os2.s_typo_ascender(),

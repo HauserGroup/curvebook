@@ -728,25 +728,10 @@ fn apply_live_resource_query_to_json(val: &mut Value, id_str: &str, query: &crat
     if let Some(row_cap) = query.max_rows
         && let Some(csv) = obj.get("csv_preview").and_then(Value::as_str).map(str::to_owned)
     {
-        let mut lines = csv.lines();
-        if let Some(header) = lines.next() {
-            let mut sliced = String::from(header);
-            let mut kept = 0usize;
-            let mut truncated = false;
-            for line in lines {
-                if kept < row_cap {
-                    sliced.push('\n');
-                    sliced.push_str(line);
-                    kept += 1;
-                } else {
-                    truncated = true;
-                    break;
-                }
-            }
-            obj.insert(String::from("csv_preview"), Value::String(sliced));
-            if truncated {
-                obj.insert(String::from("csv_preview_truncated"), Value::Bool(true));
-            }
+        let (sliced, truncated) = curvebook_engine::services::truncate_csv_preview_records(&csv, row_cap);
+        obj.insert(String::from("csv_preview"), Value::String(sliced));
+        if truncated {
+            obj.insert(String::from("csv_preview_truncated"), Value::Bool(true));
         }
     }
 

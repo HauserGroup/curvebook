@@ -72,6 +72,36 @@ def discover_oracle_files(repo_root: pathlib.Path) -> list[pathlib.Path]:
     return sorted(repo_root.glob("crates/*/tests/oracles/*.json"))
 
 
+def is_oracle_rel_path(rel_path: str) -> bool:
+    parts = rel_path.split("/")
+    return (
+        len(parts) == 5
+        and parts[0] == "crates"
+        and parts[2] == "tests"
+        and parts[3] == "oracles"
+        and parts[4].endswith(".json")
+    )
+
+
+def discover_git_head_oracle_files(repo_root: pathlib.Path) -> list[str]:
+    proc = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", "HEAD", "--", "crates"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git ls-tree HEAD failed ({proc.returncode}): {(proc.stderr or '').strip()}"
+        )
+    return sorted(
+        line.strip()
+        for line in proc.stdout.splitlines()
+        if line.strip() and is_oracle_rel_path(line.strip())
+    )
+
+
 def rel_posix(repo_root: pathlib.Path, path: pathlib.Path) -> str:
     return path.relative_to(repo_root).as_posix()
 
@@ -164,6 +194,115 @@ def is_non_finite_tag(val: Any) -> bool:
         isinstance(val, dict)
         and set(val.keys()) == {"non_finite"}
         and isinstance(val["non_finite"], str)
+    )
+
+
+def is_valid_comparator(comparator: Any) -> bool:
+    if not isinstance(comparator, dict):
+        return False
+    kind = comparator.get("kind")
+    if kind == "exact":
+        return True
+    if kind in ("abs", "rel"):
+        tol = comparator.get("tol")
+        return is_number(tol) and math.isfinite(float(tol)) and float(tol) >= 0.0
+    if kind == "approx":
+        abs_tol = comparator.get("abs_tol")
+        rel_tol = comparator.get("rel_tol")
+        return (
+            is_number(abs_tol)
+            and is_number(rel_tol)
+            and math.isfinite(float(abs_tol))
+            and math.isfinite(float(rel_tol))
+            and float(abs_tol) >= 0.0
+            and float(rel_tol) >= 0.0
+        )
+    if kind == "lre":
+        min_digits = comparator.get("min_digits")
+        return is_number(min_digits) and math.isfinite(float(min_digits))
+    return False
+
+
+def numbers_within_ulp(old: float, new: float, max_ulps: int = 2) -> bool:
+    if not (math.isfinite(old) and math.isfinite(new)):
+        return False
+    if old == new:
+        return True
+    mag = max(abs(old), abs(new))
+    return abs(new - old) <= max_ulps * math.ulp(mag)
+
+
+def comparators_equivalent(old_comp: Any, new_comp: Any, max_ulps: int = 2) -> bool:
+    """Compare comparator metadata allowing bounded floating-point rounding on numeric fields."""
+    if old_comp is None or new_comp is None:
+        return old_comp is new_comp
+    if isinstance(old_comp, bool) or isinstance(new_comp, bool):
+        return type(old_comp) is type(new_comp) and old_comp == new_comp
+    if is_number(old_comp) and is_number(new_comp):
+        return numbers_within_ulp(float(old_comp), float(new_comp), max_ulps=max_ulps)
+    if isinstance(old_comp, dict) and isinstance(new_comp, dict):
+        if set(old_comp.keys()) != set(new_comp.keys()):
+            return False
+        return all(
+            comparators_equivalent(old_comp[k], new_comp[k], max_ulps=max_ulps)
+            for k in old_comp
+        )
+    if isinstance(old_comp, list) and isinstance(new_comp, list):
+        return len(old_comp) == len(new_comp) and all(
+            comparators_equivalent(a, b, max_ulps=max_ulps)
+            for a, b in zip(old_comp, new_comp)
+        )
+    return type(old_comp) is type(new_comp) and old_comp == new_comp
+
+
+def compare_metadata_values(
+    label: str,
+    old: Any,
+    new: Any,
+    failures: list[str],
+    max_ulps: int = 2,
+) -> None:
+    """Compare case `inputs`/`settings` trees strictly, allowing only bounded ULP float roundtrip noise."""
+    if old is None or new is None:
+        if old is not new:
+            failures.append(f"{label}: null mismatch (old={old!r}, new={new!r})")
+        return
+    if isinstance(old, bool) or isinstance(new, bool):
+        if type(old) is not type(new) or old != new:
+            failures.append(f"{label}: bool mismatch (old={old!r}, new={new!r})")
+        return
+    if is_non_finite_tag(old) or is_non_finite_tag(new):
+        if old != new:
+            failures.append(f"{label}: non-finite mismatch (old={old!r}, new={new!r})")
+        return
+    if is_number(old) and is_number(new):
+        old_f = float(old)
+        new_f = float(new)
+        if not numbers_within_ulp(old_f, new_f, max_ulps=max_ulps):
+            failures.append(f"{label}: numeric mismatch (old={old!r}, new={new!r})")
+        return
+    if isinstance(old, str) and isinstance(new, str):
+        if old != new:
+            failures.append(f"{label}: string mismatch (old={old!r}, new={new!r})")
+        return
+    if isinstance(old, list) and isinstance(new, list):
+        if len(old) != len(new):
+            failures.append(f"{label}: list length mismatch (old={len(old)}, new={len(new)})")
+            return
+        for idx, (o_item, n_item) in enumerate(zip(old, new)):
+            compare_metadata_values(f"{label}[{idx}]", o_item, n_item, failures, max_ulps=max_ulps)
+        return
+    if isinstance(old, dict) and isinstance(new, dict):
+        if set(old.keys()) != set(new.keys()):
+            failures.append(
+                f"{label}: object keys mismatch (old={sorted(old.keys())}, new={sorted(new.keys())})"
+            )
+            return
+        for key in sorted(old.keys()):
+            compare_metadata_values(f"{label}.{key}", old[key], new[key], failures, max_ulps=max_ulps)
+        return
+    failures.append(
+        f"{label}: type mismatch (old={type(old).__name__} {old!r}, new={type(new).__name__} {new!r})"
     )
 
 
@@ -357,6 +496,21 @@ def compare_case_files(
                     f"{rel_path}:{cid}: case `kind` changed (old={oc.get('kind')!r}, new={nc.get('kind')!r})"
                 )
 
+            if "inputs" in oc or "inputs" in nc:
+                compare_metadata_values(
+                    f"{rel_path}:{cid}:inputs",
+                    oc.get("inputs"),
+                    nc.get("inputs"),
+                    report.failures,
+                )
+            if "settings" in oc or "settings" in nc:
+                compare_metadata_values(
+                    f"{rel_path}:{cid}:settings",
+                    oc.get("settings"),
+                    nc.get("settings"),
+                    report.failures,
+                )
+
             old_asserts = extract_assertions(oc)
             new_asserts = extract_assertions(nc)
             old_map = {name: (comp, exp) for name, comp, exp in old_asserts}
@@ -377,10 +531,15 @@ def compare_case_files(
                 old_comp, old_exp = old_map[aname]
                 new_comp, new_exp = new_map[aname]
                 label = f"{rel_path}:{cid}:{aname}"
-                if old_comp != new_comp:
+                if not comparators_equivalent(old_comp, new_comp):
                     report.failures.append(
                         f"{label}: comparator changed (old={old_comp!r}, new={new_comp!r})"
                     )
+                if not is_valid_comparator(old_comp):
+                    if comparators_equivalent(old_comp, new_comp):
+                        report.failures.append(
+                            f"{label}: invalid committed comparator ({old_comp!r})"
+                        )
                     continue
                 is_exact, allowed_abs, allowed_rel = drift_tolerances(
                     old_comp, base_atol=base_atol, base_rtol=base_rtol
@@ -441,24 +600,28 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, repo_root: pathlib.Path | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    repo_root = pathlib.Path(__file__).resolve().parents[3]
+    if repo_root is None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
     oracle_paths = discover_oracle_files(repo_root)
-    if not oracle_paths:
-        print("error: no oracle case files found under crates/*/tests/oracles/*.json", file=sys.stderr)
-        return 1
 
     original_bytes: dict[str, bytes] = {}
     baselines: dict[str, dict[str, Any]] = {}
 
     if args.check_only:
-        for p in oracle_paths:
-            rel = rel_posix(repo_root, p)
+        head_oracle_paths = discover_git_head_oracle_files(repo_root)
+        if not oracle_paths and not head_oracle_paths:
+            print("error: no oracle case files found under crates/*/tests/oracles/*.json", file=sys.stderr)
+            return 1
+        for rel in head_oracle_paths:
             head_doc = load_git_head_json(repo_root, rel)
             if head_doc is not None:
                 baselines[rel] = head_doc
     else:
+        if not oracle_paths:
+            print("error: no oracle case files found under crates/*/tests/oracles/*.json", file=sys.stderr)
+            return 1
         for p in oracle_paths:
             rel = rel_posix(repo_root, p)
             raw = p.read_bytes()
@@ -467,7 +630,8 @@ def main(argv: list[str] | None = None) -> int:
 
     generators, _ = discover_generators(baselines)
     print(
-        f"Discovered {len(oracle_paths)} oracle case files and {len(generators)} unique generators.",
+        f"Discovered {len(oracle_paths)} oracle case files on disk "
+        f"({len(baselines)} baseline) and {len(generators)} unique generators.",
         flush=True,
     )
 
@@ -513,7 +677,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {msg}", file=sys.stderr)
         return 1
 
-    print("PASSED: all oracle generators succeeded and all case files are within drift tolerance.")
+    if args.check_only:
+        print("PASSED: check-only mode (generators skipped); all case files are within drift tolerance.")
+    else:
+        print("PASSED: all oracle generators succeeded and all case files are within drift tolerance.")
     return 0
 
 

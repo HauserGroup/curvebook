@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use curvebook_doc::{ConstantValue, GraphSheet, InfoSheet, ProjectDocument, SheetId, SimulationNoise, validate_rows};
 use curvebook_transform::{
     AllocationScheme, DistributionSimulationConfig, GroupAllocationWeight, RowSampleConfig, SimulatedColumnSpec, SimulatedDistribution,
-    SubjectRandomizationConfig, random_sample_rows_with_population, randomize_subjects_to_groups, simulate_distribution_columns, simulate_xy_sheet,
+    SubjectRandomizationConfig, random_sample_rows_with_population, randomize_subjects_to_groups, simulate_distribution_columns,
+    simulate_xy_sheet_with_report,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -150,7 +151,8 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
         None => next_unique_sheet_id(doc, "data")?,
     };
 
-    let mut simulated = simulate_xy_sheet(id.as_str(), title, seed, row_count, replicates, x_min, x_max, equation_id, &sim_params, noise)?;
+    let report = simulate_xy_sheet_with_report(id.as_str(), title, seed, row_count, replicates, x_min, x_max, equation_id, &sim_params, noise)?;
+    let mut simulated = report.sheet;
 
     if doc.data_sheet(&id).is_some() {
         validate_project_cell_budget_after_change(doc, Some(&id), simulated.archetype.allocated_cell_slots())?;
@@ -188,9 +190,13 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
             "equation_id": equation_id,
             "row_count": row_count,
             "replicates": replicates,
+            "skipped_rows": report.skipped_rows,
+            "skipped_observations": report.skipped_observations,
+            "warnings": report.warnings,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    ))
+    )
+    .with_warnings(report.warnings))
 }
 
 fn resolve_new_data_sheet_id(doc: &ProjectDocument, raw_id: Option<&str>, prefix: &str) -> Result<SheetId, EngineError> {

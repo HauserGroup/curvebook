@@ -30,7 +30,7 @@ use curvebook_doc::{
 
 use crate::error::TransformError;
 use crate::randomize::{RowSampleConfig, random_sample_rows};
-use crate::simulate::{simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet};
+use crate::simulate::{simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet_with_report};
 
 /// External context (linked `InfoSheet`, upstream `ResultSheet`s, `DataSheet`s, and column slice)
 /// supplied when executing a derived data transformation.
@@ -309,18 +309,22 @@ fn execute_transform_with_alpha(
             let (id, title) = ctx.derived_ids(source, "simulate", "Simulated");
             match simulation_mode.as_ref().unwrap_or(&SimulationMode::XyCurve) {
                 SimulationMode::XyCurve => {
-                    let data_sheet = simulate_xy_sheet(&id, &title, *seed, *row_count, *replicates, *x_min, *x_max, equation_id, parameters, *noise)?;
-                    let summary_tab = build_summary_tab(
-                        "Simulation summary",
-                        vec![
-                            ("Equation", ResultCell::Text(equation_id.clone())),
-                            ("Rows", ResultCell::Number { value: *row_count as f64, prefix: None, units: None }),
-                            ("Replicates", ResultCell::Number { value: *replicates as f64, prefix: None, units: None }),
-                            ("Seed", ResultCell::Text(seed.to_string())),
-                        ],
-                        Vec::new(),
-                    );
-                    Ok(TransformOutput { data_sheet, summary_tab, scalars: Vec::new(), warnings: Vec::new() })
+                    let report =
+                        simulate_xy_sheet_with_report(&id, &title, *seed, *row_count, *replicates, *x_min, *x_max, equation_id, parameters, *noise)?;
+                    let mut rows = vec![
+                        ("Equation", ResultCell::Text(equation_id.clone())),
+                        ("Rows", ResultCell::Number { value: *row_count as f64, prefix: None, units: None }),
+                        ("Replicates", ResultCell::Number { value: *replicates as f64, prefix: None, units: None }),
+                        ("Seed", ResultCell::Text(seed.to_string())),
+                    ];
+                    if report.skipped_observations > 0 {
+                        rows.push((
+                            "Skipped observations",
+                            ResultCell::Number { value: report.skipped_observations as f64, prefix: None, units: None },
+                        ));
+                    }
+                    let summary_tab = build_summary_tab("Simulation summary", rows, report.warnings.clone());
+                    Ok(TransformOutput { data_sheet: report.sheet, summary_tab, scalars: Vec::new(), warnings: report.warnings })
                 }
                 SimulationMode::Contingency2x2(cspec) => {
                     let data_sheet = simulate_contingency_2x2(&id, &title, *seed, cspec)?;

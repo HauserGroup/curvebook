@@ -1,15 +1,18 @@
 //! Filesystem safety primitives: crash-safe atomic writes and bounded regular-file reads.
 
+use std::collections::HashMap;
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::PlatformError;
 use crate::sha256::{Sha256, sha256_bytes};
+use crate::sync::{Mutex, MutexGuard};
 
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -326,26 +329,183 @@ where
         return Err(PlatformError::ModifiedExternally { path: resolved_target.display().to_string() });
     }
     let parent = validate_target_path(&resolved_target)?;
+    let had_existing = existing_perms.is_some();
     let staged = write_staged_sibling(parent, &resolved_target, "tmp", bytes, existing_perms)?;
+    if had_existing {
+        preserve_macos_metadata_best_effort(&resolved_target, staged.path());
+    }
 
+    before_rename(staged.path()).map_err(|err| io_err(&format!("pre-rename hook for `{}`", resolved_target.display()), &err))?;
+
+    let _write_lock = acquire_target_write_lock(&resolved_target);
+    if guard.refuse_readonly
+        && let Ok(meta) = std::fs::metadata(&resolved_target)
+        && meta.permissions().readonly()
+    {
+        return Err(PlatformError::ReadOnlyTarget { path: resolved_target.display().to_string() });
+    }
     if let Some(expected) = guard.expected_fingerprint.as_ref()
         && let Some(actual) = FileFingerprint::capture(&resolved_target)?
         && !expected.matches_on_disk(&actual)
     {
         return Err(PlatformError::ModifiedExternally { path: resolved_target.display().to_string() });
     }
-    before_rename(staged.path()).map_err(|err| io_err(&format!("pre-rename hook for `{}`", resolved_target.display()), &err))?;
     staged.persist_to(&resolved_target)?;
 
     sync_dir(parent)?;
+    let post_meta =
+        std::fs::metadata(&resolved_target).map_err(|err| io_err(&format!("inspect saved file `{}`", resolved_target.display()), &err))?;
+    drop(_write_lock);
+
     // Best-effort cleanup of stale orphaned `.{stem}.tmp.{pid}.{seq}` siblings left behind by
     // prior hard crashes (SIGKILL/power loss) for the same target stem.
     let stem = sanitize_sibling_stem(&resolved_target);
     let _ = sweep_stale_temp_files_inner(parent, Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
-    let post_meta =
-        std::fs::metadata(&resolved_target).map_err(|err| io_err(&format!("inspect saved file `{}`", resolved_target.display()), &err))?;
     Ok(FileFingerprint::from_metadata_and_bytes(&post_meta, bytes))
 }
+
+struct TargetWriteLockGuard {
+    _in_process: MutexGuard<'static, ()>,
+    _os_lock: Option<File>,
+}
+
+fn target_write_lock_key(resolved_target: &Path) -> [u8; 32] {
+    let canonical = std::fs::canonicalize(resolved_target).or_else(|_| std::path::absolute(resolved_target));
+    let path_for_key = canonical.as_deref().unwrap_or(resolved_target);
+    sha256_bytes(path_for_key.as_os_str().as_encoded_bytes())
+}
+
+fn hex_digest_lower(digest: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in digest {
+        out.push(char::from(HEX.get(usize::from(b >> 4)).copied().unwrap_or(b'0')));
+        out.push(char::from(HEX.get(usize::from(b & 0x0f)).copied().unwrap_or(b'0')));
+    }
+    out
+}
+
+fn acquire_target_write_lock(resolved_target: &Path) -> Option<TargetWriteLockGuard> {
+    static LOCK_TABLE: OnceLock<Mutex<HashMap<[u8; 32], &'static Mutex<()>>>> = OnceLock::new();
+    let key = target_write_lock_key(resolved_target);
+    let table = LOCK_TABLE.get_or_init(|| Mutex::new(HashMap::new()));
+    let entry_mutex: &'static Mutex<()> = {
+        let mut guard = table.lock().ok()?;
+        let &mut m = guard.entry(key).or_insert_with(|| Box::leak(Box::new(Mutex::new(()))));
+        m
+    };
+    let in_process = entry_mutex.lock().ok()?;
+
+    // Best-effort cross-process OS advisory lock stored outside the user's target directory
+    // so user folders remain clean and the lock file is never unlinked while held.
+    let os_lock = (|| -> Option<File> {
+        let lock_dir = std::env::temp_dir().join("curvebook-write-locks");
+        std::fs::create_dir_all(&lock_dir).ok()?;
+        let lock_path = lock_dir.join(format!("{}.lock", hex_digest_lower(&key)));
+        let file = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(lock_path).ok()?;
+        file.lock().ok()?;
+        Some(file)
+    })();
+
+    Some(TargetWriteLockGuard { _in_process: in_process, _os_lock: os_lock })
+}
+
+#[cfg(target_os = "macos")]
+fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
+    let Some(src_str) = src.to_str() else {
+        return;
+    };
+    let Some(dst_str) = dst.to_str() else {
+        return;
+    };
+    let xattr_bin = "/usr/bin/xattr";
+    if Path::new(xattr_bin).exists()
+        && let Ok(list_out) = crate::process::ProcessCommand::new(xattr_bin)
+            .args([src_str])
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
+            .wall_timeout(Duration::from_secs(5))
+            .idle_timeout(Duration::from_secs(5))
+            .run()
+        && list_out.success
+    {
+        let stdout = String::from_utf8_lossy(&list_out.stdout);
+        for attr in stdout.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            if matches!(attr, "com.apple.quarantine" | "com.apple.provenance") {
+                continue;
+            }
+            let Ok(read_out) = crate::process::ProcessCommand::new(xattr_bin)
+                .args(["-px", attr, src_str])
+                .env("LC_ALL", "C")
+                .env("LANG", "C")
+                .wall_timeout(Duration::from_secs(5))
+                .idle_timeout(Duration::from_secs(5))
+                .run()
+            else {
+                continue;
+            };
+            if !read_out.success {
+                continue;
+            }
+            let hex: String = String::from_utf8_lossy(&read_out.stdout).chars().filter(char::is_ascii_hexdigit).collect();
+            let _ = crate::process::ProcessCommand::new(xattr_bin)
+                .args(["-wx", attr, &hex, dst_str])
+                .env("LC_ALL", "C")
+                .env("LANG", "C")
+                .wall_timeout(Duration::from_secs(5))
+                .idle_timeout(Duration::from_secs(5))
+                .run();
+        }
+    }
+
+    // Best-effort ACL preservation via `ls -led` + `chmod +a`.
+    let ls_bin = "/bin/ls";
+    let chmod_bin = "/bin/chmod";
+    if Path::new(ls_bin).exists()
+        && Path::new(chmod_bin).exists()
+        && let Ok(ls_out) = crate::process::ProcessCommand::new(ls_bin)
+            .args(["-led", "--", src_str])
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
+            .wall_timeout(Duration::from_secs(5))
+            .idle_timeout(Duration::from_secs(5))
+            .run()
+        && ls_out.success
+    {
+        let stdout = String::from_utf8_lossy(&ls_out.stdout);
+        for line in stdout.lines().skip(1) {
+            let trimmed = line.trim();
+            let Some((idx_part, rest)) = trimmed.split_once(':') else {
+                continue;
+            };
+            if idx_part.is_empty() || !idx_part.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let entry = rest.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            // Convert `group:everyone deny delete` / `user:alice allow ...` to `chmod +a` syntax.
+            let chmod_entry = if let Some(after) = entry.strip_prefix("group:") {
+                format!("group:{after}")
+            } else if let Some(after) = entry.strip_prefix("user:") {
+                format!("user:{after}")
+            } else {
+                entry.to_owned()
+            };
+            let _ = crate::process::ProcessCommand::new(chmod_bin)
+                .args(["+a", &chmod_entry, dst_str])
+                .env("LC_ALL", "C")
+                .env("LANG", "C")
+                .wall_timeout(Duration::from_secs(5))
+                .idle_timeout(Duration::from_secs(5))
+                .run();
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn preserve_macos_metadata_best_effort(_src: &Path, _dst: &Path) {}
 
 fn resolve_atomic_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf, Option<Permissions>), PlatformError> {
     let lmeta = match std::fs::symlink_metadata(path) {
@@ -1192,22 +1352,137 @@ mod tests {
         assert_eq!(sweep_stale_temp_files(&dir, Duration::from_secs(3600)).unwrap(), 0);
         assert!(stale_orphan.exists());
 
-        // Stem-filtered sweep removes only the matching stem's stale dead-PID `.tmp.` file.
-        assert_eq!(sweep_stale_temp_files_inner(&dir, Some("project.curvebook"), Duration::ZERO, 1024).unwrap(), 1);
-        assert!(!stale_orphan.exists(), "matching dead-PID orphan must be removed");
-        assert!(other_stem_orphan.exists(), "non-matching stem must be preserved by stem-filtered sweep");
-        assert!(live_self.exists(), "active current-PID temp file must never be removed");
-        assert!(unrelated_hidden.exists());
-        assert!(non_tmp_tag.exists());
+        // Stem-filtered sweep removes only the matching stem's stale dead-PID `.tmp.` file on Unix
+        // where foreign PID liveness can be determined; on non-Unix unknown foreign PIDs are
+        // conservatively preserved until `STALE_TEMP_HARD_MAX_AGE` (CB-255).
         #[cfg(unix)]
-        assert!(std::fs::symlink_metadata(&symlink_orphan).unwrap().file_type().is_symlink());
+        {
+            assert_eq!(sweep_stale_temp_files_inner(&dir, Some("project.curvebook"), Duration::ZERO, 1024).unwrap(), 1);
+            assert!(!stale_orphan.exists(), "matching dead-PID orphan must be removed");
+            assert!(other_stem_orphan.exists(), "non-matching stem must be preserved by stem-filtered sweep");
+            assert!(live_self.exists(), "active current-PID temp file must never be removed");
+            assert!(unrelated_hidden.exists());
+            assert!(non_tmp_tag.exists());
+            assert!(std::fs::symlink_metadata(&symlink_orphan).unwrap().file_type().is_symlink());
 
-        // Full directory sweep cleans the remaining dead-PID `.tmp.` orphan and leaves everything else.
-        assert_eq!(sweep_stale_temp_files(&dir, Duration::ZERO).unwrap(), 1);
-        assert!(!other_stem_orphan.exists());
-        assert!(live_self.exists());
-        assert!(unrelated_hidden.exists());
-        assert!(non_tmp_tag.exists());
+            // Full directory sweep cleans the remaining dead-PID `.tmp.` orphan and leaves everything else.
+            assert_eq!(sweep_stale_temp_files(&dir, Duration::ZERO).unwrap(), 1);
+            assert!(!other_stem_orphan.exists());
+            assert!(live_self.exists());
+            assert!(unrelated_hidden.exists());
+            assert!(non_tmp_tag.exists());
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(sweep_stale_temp_files_inner(&dir, Some("project.curvebook"), Duration::ZERO, 1024).unwrap(), 0);
+            assert_eq!(sweep_stale_temp_files(&dir, Duration::ZERO).unwrap(), 0);
+            assert!(stale_orphan.exists(), "unknown-PID orphan must be preserved on non-Unix");
+            assert!(other_stem_orphan.exists(), "unknown-PID orphan must be preserved on non-Unix");
+
+            // Confirmed-dead cleanup still works across platforms via the injected liveness seam.
+            assert_eq!(
+                super::sweep_stale_temp_files_with(&dir, Some("project.curvebook"), Duration::ZERO, 1024, &|pid| Some(pid != dead_pid)).unwrap(),
+                1
+            );
+            assert!(!stale_orphan.exists(), "matching confirmed-dead orphan must be removed");
+            assert!(other_stem_orphan.exists(), "non-matching stem must be preserved by stem-filtered sweep");
+            assert_eq!(super::sweep_stale_temp_files_with(&dir, None, Duration::ZERO, 1024, &|pid| Some(pid != dead_pid)).unwrap(), 1);
+            assert!(!other_stem_orphan.exists());
+            assert!(live_self.exists());
+            assert!(unrelated_hidden.exists());
+            assert!(non_tmp_tag.exists());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn simultaneous_guarded_writes_serialize_and_reject_losing_writer() {
+        use std::sync::{Arc, Barrier};
+
+        use super::{AtomicWriteGuard, FileFingerprint, write_atomic_guarded_with_hook};
+
+        let dir = temp_dir("simultaneous-guarded");
+        let target = dir.join("shared.curvebook");
+        write_atomic(&target, b"initial-state").unwrap();
+        let expected = FileFingerprint::capture(&target).unwrap().expect("initial fingerprint");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let t1_path = target.clone();
+        let t1_fp = expected.clone();
+        let t1_barrier = Arc::clone(&barrier);
+        let h1 = std::thread::spawn(move || {
+            let guard = AtomicWriteGuard::default().with_expected_fingerprint(Some(t1_fp));
+            write_atomic_guarded_with_hook(&t1_path, b"writer-one-payload", &guard, |_| {
+                t1_barrier.wait();
+                Ok(())
+            })
+        });
+
+        let t2_path = target.clone();
+        let t2_fp = expected;
+        let t2_barrier = Arc::clone(&barrier);
+        let h2 = std::thread::spawn(move || {
+            let guard = AtomicWriteGuard::default().with_expected_fingerprint(Some(t2_fp));
+            write_atomic_guarded_with_hook(&t2_path, b"writer-two-payload", &guard, |_| {
+                t2_barrier.wait();
+                Ok(())
+            })
+        });
+
+        let r1 = h1.join().unwrap();
+        let r2 = h2.join().unwrap();
+        let (ok_bytes, err) = match (r1, r2) {
+            (Ok(_), Err(e)) => (b"writer-one-payload".as_slice(), e),
+            (Err(e), Ok(_)) => (b"writer-two-payload".as_slice(), e),
+            (other1, other2) => panic!("expected exactly one winner and one conflict, got ({other1:?}, {other2:?})"),
+        };
+        assert!(matches!(err, PlatformError::ModifiedExternally { .. }), "losing writer must receive ModifiedExternally, got {err:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), ok_bytes);
+        assert_eq!(list_dir_entries(&dir), vec![String::from("shared.curvebook")]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn write_atomic_preserves_macos_xattrs_and_finder_tags() {
+        let dir = temp_dir("macos-xattr");
+        let target = dir.join("tagged.curvebook");
+        std::fs::write(&target, b"v1").unwrap();
+
+        let status1 =
+            std::process::Command::new("/usr/bin/xattr").args(["-w", "user.note", "important-run", target.to_str().unwrap()]).status().unwrap();
+        assert!(status1.success());
+        let tag_hex = "62706c6973743030a10153526564080a000000000000010100000000000000020000000000000000000000000000000e";
+        let status2 = std::process::Command::new("/usr/bin/xattr")
+            .args(["-wx", "com.apple.metadata:_kMDItemUserTags", tag_hex, target.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(status2.success());
+        let status3 = std::process::Command::new("/usr/bin/xattr")
+            .args(["-w", "com.apple.quarantine", "0081;00000000;Test;", target.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(status3.success());
+
+        write_atomic(&target, b"v2").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"v2");
+
+        let note_out = std::process::Command::new("/usr/bin/xattr").args(["-p", "user.note", target.to_str().unwrap()]).output().unwrap();
+        assert!(note_out.status.success());
+        assert_eq!(String::from_utf8_lossy(&note_out.stdout).trim(), "important-run");
+
+        let tag_out = std::process::Command::new("/usr/bin/xattr")
+            .args(["-px", "com.apple.metadata:_kMDItemUserTags", target.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(tag_out.status.success());
+        let got_hex: String = String::from_utf8_lossy(&tag_out.stdout).chars().filter(char::is_ascii_hexdigit).collect();
+        assert_eq!(got_hex.to_ascii_lowercase(), tag_hex);
+
+        let quar_out = std::process::Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine", target.to_str().unwrap()]).output().unwrap();
+        assert!(!quar_out.status.success(), "quarantine xattr must not be copied");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

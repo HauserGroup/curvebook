@@ -345,20 +345,25 @@ pub fn render_app_modal(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> AppModalFrameReport {
-    if let Some(prompt) = state.write_conflict_prompt.as_ref() {
-        return render_write_conflict_modal(ctx, app, prompt, tokens, meta, intents);
-    }
-    if host_unsaved_close || state.unsaved_changes_open {
-        return render_unsaved_modal(ctx, app, state, tokens, meta, intents);
-    }
-    if state.preferences_open {
-        return render_preferences_modal(ctx, app, state, tokens, meta, intents);
-    }
-    if state.find_replace_open {
-        return render_find_replace_modal(ctx, app, state, tokens, meta, intents);
-    }
-    if state.shell_action.is_some() {
-        return render_shell_action_modal(ctx, app, state, tokens, meta, intents);
+    match UiApp::active_app_modal_kind(state, host_unsaved_close) {
+        Some(crate::ActiveModalKind::WriteConflict) => {
+            if let Some(prompt) = state.write_conflict_prompt.as_ref() {
+                return render_write_conflict_modal(ctx, app, prompt, tokens, meta, intents);
+            }
+        }
+        Some(crate::ActiveModalKind::UnsavedChanges) => {
+            return render_unsaved_modal(ctx, app, state, tokens, meta, intents);
+        }
+        Some(crate::ActiveModalKind::Preferences) => {
+            return render_preferences_modal(ctx, app, state, tokens, meta, intents);
+        }
+        Some(crate::ActiveModalKind::FindReplace) => {
+            return render_find_replace_modal(ctx, app, state, tokens, meta, intents);
+        }
+        Some(crate::ActiveModalKind::ShellAction) => {
+            return render_shell_action_modal(ctx, app, state, tokens, meta, intents);
+        }
+        _ => {}
     }
 
     if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::Checkpoints) {

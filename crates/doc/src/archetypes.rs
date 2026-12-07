@@ -1599,10 +1599,10 @@ impl VariableColumn {
         let mut entries: Vec<(usize, CategoricalLevelSummary)> = Vec::new();
         let mut index_by_level: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for cell in &self.cells {
-            let Some(tok) = cell_categorical_token(&cell.value) else {
+            let Some(tok) = cell_categorical_token_cow(&cell.value) else {
                 continue;
             };
-            if let Some(&idx) = index_by_level.get(&tok)
+            if let Some(&idx) = index_by_level.get(tok.as_ref())
                 && let Some((_, existing)) = entries.get_mut(idx)
             {
                 if cell.excluded {
@@ -1612,10 +1612,11 @@ impl VariableColumn {
                 }
             } else {
                 let rank = entries.len();
-                index_by_level.insert(tok.clone(), rank);
+                let owned = tok.into_owned();
+                index_by_level.insert(owned.clone(), rank);
                 entries.push((
                     rank,
-                    CategoricalLevelSummary { level: tok, included_count: usize::from(!cell.excluded), excluded_count: usize::from(cell.excluded) },
+                    CategoricalLevelSummary { level: owned, included_count: usize::from(!cell.excluded), excluded_count: usize::from(cell.excluded) },
                 ));
             }
         }
@@ -1657,16 +1658,20 @@ impl VariableColumn {
     }
 }
 
-fn cell_categorical_token(val: &CellValue) -> Option<String> {
+fn cell_categorical_token_cow(val: &CellValue) -> Option<std::borrow::Cow<'_, str>> {
     match val {
         CellValue::Empty => None,
         CellValue::Text(s) => {
             let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            (!trimmed.is_empty()).then_some(std::borrow::Cow::Borrowed(trimmed))
         }
-        CellValue::Number(v) if v.is_finite() => Some(format!("{v}")),
+        CellValue::Number(v) if v.is_finite() => Some(std::borrow::Cow::Owned(format!("{v}"))),
         CellValue::Number(_) => None,
     }
+}
+
+fn cell_categorical_token(val: &CellValue) -> Option<String> {
+    cell_categorical_token_cow(val).map(std::borrow::Cow::into_owned)
 }
 
 fn natural_case_insensitive_cmp(a: &str, b: &str) -> Ordering {

@@ -47,6 +47,7 @@ pub struct LinkRefreshWarning {
 }
 
 /// Summary of a deterministic topological recalculation pass across a [`ProjectDocument`].
+#[must_use = "recalculation reports carry failed-sheet and link-refresh diagnostics that must be surfaced or explicitly inspected"]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecalcReport {
     /// Complete topological sheet evaluation order computed before mutating the document.

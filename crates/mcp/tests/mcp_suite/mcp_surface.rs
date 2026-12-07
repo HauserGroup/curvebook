@@ -793,3 +793,38 @@ fn mcp_consumed_command_schemas_preserve_nullable_open_maps_and_deprecated_alias
     let create_data = find_schema("sheet.createData");
     assert!(create_data.get("x-deprecated-aliases").is_none() && create_data.get("x-aliases").is_none());
 }
+
+#[test]
+fn mcp_csv_preview_respects_multiline_quoted_record_boundaries() {
+    // CB-220: multiline quoted cells must not be split by `doc_inspect` or `curvebook://sheets/...`.
+    let mut state = McpServerState::new();
+    for group in ["sheet", "table"] {
+        call_ok_json(&mut state, "enable_toolset", json!({ "group": group })).expect("enable group");
+    }
+    call_ok_json(&mut state, "sheet_create_data", json!({ "sheet_id": "ml", "title": "Multiline", "kind": "column", "rows": 2, "cols": 1 }))
+        .expect("create sheet");
+    call_ok_json(
+        &mut state,
+        "table_set_cells",
+        json!({ "sheet_id": "ml", "edits": [{ "row": 0, "col": 0, "value": "first\nsecond" }, { "row": 1, "col": 0, "value": "row2" }] }),
+    )
+    .expect("set cells");
+
+    let one_row = call_ok_json(&mut state, "doc_inspect", json!({ "sheet_id": "ml", "detail": "full", "max_rows": 1 })).expect("inspect 1 row");
+    let preview_1 = one_row["csv_preview"].as_str().expect("csv_preview 1");
+    assert_eq!(preview_1.chars().filter(|&c| c == '"').count() % 2, 0, "unterminated quote in 1-row preview: {preview_1:?}");
+    assert!(preview_1.contains("first\nsecond"), "1-row preview must keep full multiline cell: {preview_1:?}");
+    assert_eq!(one_row["csv_preview_truncated"], json!(true));
+
+    let two_rows = call_ok_json(&mut state, "doc_inspect", json!({ "sheet_id": "ml", "detail": "full", "max_rows": 2 })).expect("inspect 2 rows");
+    let preview_2 = two_rows["csv_preview"].as_str().expect("csv_preview 2");
+    assert!(preview_2.contains("first\nsecond") && preview_2.contains("row2"), "2-row preview must include both records: {preview_2:?}");
+    assert_eq!(two_rows["csv_preview_truncated"], json!(false));
+
+    let res = rpc_roundtrip(&mut state, 220, "resources/read", json!({ "uri": "sheet://ml?max_rows=1" })).expect("resource read");
+    let res_text = res["result"]["contents"][0]["text"].as_str().expect("resource text");
+    let res_json: Value = serde_json::from_str(res_text).expect("resource json");
+    let res_preview = res_json["csv_preview"].as_str().expect("resource csv_preview");
+    assert!(res_preview.contains("first\nsecond"), "resource preview must keep full multiline cell: {res_preview:?}");
+    assert_eq!(res_preview.chars().filter(|&c| c == '"').count() % 2, 0);
+}

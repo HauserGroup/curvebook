@@ -665,6 +665,7 @@ where
         win.app_mut().session_mut().set_file_path(Some(final_path), clean_after_save);
         if clean_after_save {
             win.dirty_commands.clear();
+            win.recovered_unsaved_checkpoint = false;
             win.checkpoint_recovery_journal()?;
         }
     }
@@ -713,6 +714,7 @@ pub struct DesktopWindowSession {
     recovery_dir: Option<PathBuf>,
     recovery_journal: Option<CrashRecoveryJournal<BoxedJournalBackend>>,
     recovered_from_crash: bool,
+    recovered_unsaved_checkpoint: bool,
     recovery_warnings: Vec<JournalRecoveryWarning>,
     concurrent_open_notice: Option<String>,
     concurrent_open_remediation: Option<String>,
@@ -773,7 +775,7 @@ impl DesktopWindowSession {
     /// Whether this window has unsaved edits that should trigger [`CloseDisposition::PromptUnsaved`].
     #[must_use]
     pub fn has_unsaved_changes(&self) -> bool {
-        self.app.session().is_dirty() || !self.dirty_commands.is_empty()
+        self.app.session().is_dirty() || !self.dirty_commands.is_empty() || self.recovered_unsaved_checkpoint
     }
 
     /// Recorded mutating command IDs since the window was created or last saved/loaded cleanly.
@@ -929,6 +931,7 @@ impl DesktopWindowSession {
                 self.dirty_commands.push(command_id.to_owned());
             } else {
                 self.dirty_commands.clear();
+                self.recovered_unsaved_checkpoint = false;
             }
         } else if command_id == "project.save"
             && let Some(saved_path) = outcome.payload.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
@@ -939,6 +942,7 @@ impl DesktopWindowSession {
             if !self.app.session().is_dirty() {
                 self.checkpoint_recovery_journal()?;
                 self.dirty_commands.clear();
+                self.recovered_unsaved_checkpoint = false;
             }
         }
         self.sync_journal_document_path();
@@ -1084,12 +1088,14 @@ impl DesktopWindowSession {
                 self.dirty_commands.push(label);
             } else {
                 self.dirty_commands.clear();
+                self.recovered_unsaved_checkpoint = false;
             }
         } else if !now_dirty && (prev_dirty || !self.dirty_commands.is_empty()) {
             if prev_dirty || command_id == Some("project.save") {
                 self.checkpoint_recovery_journal()?;
             }
             self.dirty_commands.clear();
+            self.recovered_unsaved_checkpoint = false;
         }
         Ok(())
     }
@@ -1837,6 +1843,7 @@ impl DesktopHostRuntime {
         win.app_mut().session_mut().set_file_path(Some(final_path), true);
         win.app_mut().record_recent_file(&final_path_str);
         win.dirty_commands.clear();
+        win.recovered_unsaved_checkpoint = false;
         win.checkpoint_recovery_journal()?;
         self.notify_preferences_changed(window_id);
         Ok(Self::completed_file_dialog_outcome(window_id, command_id, &target_path))
@@ -2374,17 +2381,18 @@ impl DesktopHostRuntime {
     ///
     /// Active leases owned by live concurrent instances are never evicted or cross-replayed, and
     /// stale directories concurrently claimed by another launching instance are skipped cleanly (`R30.7`).
-    ///
-    /// # Errors
-    /// Returns an error if recovering any uncontended stale journal fails.
-    pub fn recover_stale_journals(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> Result<Vec<DesktopWindowId>, String> {
+    /// Damaged recovery directories are preserved untouched and reported in the returned failure list
+    /// so they never abort startup or hide other windows' recovered work (`CB-257`).
+    #[must_use]
+    pub fn recover_stale_journals_with_failures(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> (Vec<DesktopWindowId>, Vec<String>) {
         let Some(root) = self.config.recovery_root.clone() else {
-            return Ok(Vec::new());
+            return (Vec::new(), Vec::new());
         };
         let mut open_dirs: Vec<PathBuf> = self.windows.values().filter_map(|win| win.recovery_dir.clone()).collect();
         let candidates = scan_recovery_root(&root, now_epoch_ms).stale_crash_dirs;
 
         let mut recovered_ids = Vec::new();
+        let mut failures = Vec::new();
         for dir in candidates {
             if paths_contain_equivalent(&open_dirs, &dir) {
                 continue;
@@ -2398,7 +2406,38 @@ impl DesktopHostRuntime {
                     // Another concurrent instance claimed this stale journal between scan and open.
                     continue;
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    // Preserve the failing recovery directory and continue scanning remaining
+                    // journals so one damaged snapshot never blocks startup or hides other
+                    // windows' recovered work (CB-257).
+                    failures.push(err);
+                }
+            }
+        }
+        (recovered_ids, failures)
+    }
+
+    /// Scan `config.recovery_root` for stale crashed journals (`win-*`, `instance-*`, or an
+    /// unopened root) and reopen each one into its own recovered desktop window.
+    ///
+    /// Any damaged recovery directories are preserved and surfaced as warnings on the focused (or
+    /// first) window rather than aborting startup (`CB-257`).
+    ///
+    /// # Errors
+    /// Retained as `Result` for API compatibility; damaged recovery directories are reported as
+    /// non-fatal warnings rather than returning `Err`.
+    pub fn recover_stale_journals(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> Result<Vec<DesktopWindowId>, String> {
+        let (recovered_ids, failures) = self.recover_stale_journals_with_failures(viewport, now_epoch_ms);
+        if !failures.is_empty()
+            && let Some(target_id) = self.focused_window_id().or_else(|| self.window_ids().first().copied())
+        {
+            let root_path = self.config.recovery_root.clone().unwrap_or_else(|| PathBuf::from("recovery"));
+            if let Ok(win) = self.window_mut(target_id) {
+                let import_warnings: Vec<curvebook_format::ImportWarning> = failures
+                    .into_iter()
+                    .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::MissingMetadata, "recovery", msg))
+                    .collect();
+                Self::record_loaded_project_import_warnings(win.app_mut(), &root_path, Some("recovery.scan"), &import_warnings);
             }
         }
         Ok(recovered_ids)
@@ -2558,6 +2597,8 @@ impl DesktopHostRuntime {
         }
         self.focused_window = Some(id);
 
+        let recovered_unsaved_checkpoint = recovered_from_crash && session_has_document(app.session()) && app.session().file_path().is_none();
+
         let mut win = DesktopWindowSession {
             id,
             app,
@@ -2570,6 +2611,7 @@ impl DesktopHostRuntime {
             recovery_dir,
             recovery_journal,
             recovered_from_crash,
+            recovered_unsaved_checkpoint,
             recovery_warnings,
             concurrent_open_notice: None,
             concurrent_open_remediation: None,
@@ -3029,6 +3071,7 @@ impl DesktopHostRuntime {
                 Self::record_loaded_project_import_warnings(win.app_mut(), &path, import_command_id, &import_warnings);
                 win.app_mut().record_recent_file(&path.to_string_lossy());
                 win.dirty_commands.clear();
+                win.recovered_unsaved_checkpoint = false;
                 win.checkpoint_recovery_journal()?;
                 win.sync_journal_document_path();
                 self.refresh_concurrent_open_notice(window_id);
@@ -3505,7 +3548,7 @@ mod desktop_host_tests {
         {
             let win = rt.window_mut(wid)?;
             let ds = win.app.document().data_sheet(&SheetId::new("ds-large")).ok_or("missing ds-large")?.clone();
-            win.app.grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+            win.app.grid.select_single_for_sheet(&ds.id, CellCoord::new(0, 0, 0).into());
             win.app.grid.extend_shift_range(&ds, CellCoord::new(rows - 1, 1, 0).into());
         }
 
@@ -3540,7 +3583,7 @@ mod desktop_host_tests {
         {
             let win = rt.window_mut(wid)?;
             let ds = win.app.document().data_sheet(&SheetId::new("ds-1")).ok_or("missing ds-1")?.clone();
-            win.app.grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+            win.app.grid.select_single_for_sheet(&ds.id, CellCoord::new(0, 0, 0).into());
             win.app.grid.toggle_cmd_selection(&ds, CellCoord::new(4, 2, 0).into());
         }
 
@@ -3596,7 +3639,7 @@ mod desktop_host_tests {
 
         let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
         let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
-        rt.window_mut(wid)?.app.grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+        rt.window_mut(wid)?.app.grid.select_single_for_sheet(&SheetId::new("ds-1"), CellCoord::new(0, 0, 0).into());
 
         // `edit.cut` via host menu action copies and clears cell.
         let cut_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("edit.cut") })?;

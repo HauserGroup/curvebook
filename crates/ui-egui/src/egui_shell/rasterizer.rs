@@ -20,6 +20,7 @@ struct TextureSurface {
     height: usize,
     /// Premultiplied sRGBA pixels `[r, g, b, a]` matching `egui::Color32`.
     pixels: Vec<[u8; 4]>,
+    all_opaque: bool,
     options: egui::TextureOptions,
 }
 
@@ -28,14 +29,28 @@ impl TextureSurface {
         match image {
             egui::ImageData::Color(color_img) => {
                 let [width, height] = color_img.resolution();
-                let pixels = color_img.pixels().iter().map(|c| c.to_array()).collect();
-                Self { width, height, pixels, options }
+                let mut all_opaque = true;
+                let pixels: Vec<[u8; 4]> = color_img
+                    .pixels()
+                    .iter()
+                    .map(|c| {
+                        let a = c.to_array();
+                        if a[3] != 255 {
+                            all_opaque = false;
+                        }
+                        a
+                    })
+                    .collect();
+                Self { width, height, pixels, all_opaque, options }
             }
         }
     }
 
     fn blit_subrect(&mut self, pos: [usize; 2], patch: &Self) {
         self.options = patch.options;
+        if !patch.all_opaque {
+            self.all_opaque = false;
+        }
         if patch.width == 0 || patch.height == 0 || self.width == 0 || self.height == 0 {
             return;
         }
@@ -351,17 +366,125 @@ fn rasterize_axis_aligned_white_tex_span(span: &mut [[u8; 4]], tex: &TextureSurf
         let Some(row) = tex.pixels.get(iy * w..(iy + 1) * w) else {
             return;
         };
+        let mut fx = (if u.is_finite() { u } else { 0.0 }) * w_f;
+        let dfx = if du_dx.is_finite() { du_dx * w_f } else { 0.0 };
         for dst in span {
-            let uw = (if u.is_finite() { u } else { 0.0 }).clamp_or_lo(0.0, 1.0);
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let ix = ((uw * w_f).floor().max(0.0) as usize).min(max_x);
+            let ix = (fx.clamp_or_lo(0.0, max_x_f) as usize).min(max_x);
             let px = row.get(ix).copied().unwrap_or([255, 255, 255, 255]);
             blend_pm_over_u8(dst, px);
-            u += du_dx;
+            fx += dfx;
         }
         return;
     }
 
+    #[allow(clippy::cast_precision_loss)]
+    let y_shifted = (fy - 0.5).clamp_or_lo(0.0, max_y as f32);
+    let y_round = y_shifted.round();
+    let y_aligned = (y_shifted - y_round).abs() <= 1e-2;
+    let y0_f = if y_aligned { y_round } else { y_shifted.floor() };
+    let ty = if y_aligned { 0.0 } else { y_shifted - y0_f };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let y0 = (y0_f as usize).min(max_y);
+    let y1 = (y0 + 1).min(max_y);
+    let (Some(row0), Some(row1)) = (tex.pixels.get(y0 * w..(y0 + 1) * w), tex.pixels.get(y1 * w..(y1 + 1) * w)) else {
+        return;
+    };
+
+    let mut fx = (if u.is_finite() { u } else { 0.0 }) * w_f - 0.5;
+    let dfx = if du_dx.is_finite() { du_dx * w_f } else { 0.0 };
+
+    // Fast path for 1:1 pixel-aligned blits (canvas viewport textures, crisp icons).
+    if y_aligned && (dfx - 1.0).abs() <= 1e-3 && fx >= -1e-2 && (fx - fx.round()).abs() <= 1e-2 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let start_x = fx.round().max(0.0) as usize;
+        if let Some(src_slice) = row0.get(start_x..start_x.saturating_add(span.len())) {
+            if tex.all_opaque {
+                span.copy_from_slice(src_slice);
+            } else {
+                for (dst, &src) in span.iter_mut().zip(src_slice) {
+                    blend_pm_over_u8(dst, src);
+                }
+            }
+            return;
+        }
+    }
+
+    if ty <= 1e-4 {
+        for dst in span {
+            let fx_c = fx.clamp_or_lo(0.0, max_x_f);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let x0 = (fx_c as usize).min(max_x);
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let wx = ((fx_c - x0 as f32) * 256.0 + 0.5) as u32;
+            let c0 = row0.get(x0).copied().unwrap_or([255, 255, 255, 255]);
+            if wx == 0 {
+                blend_pm_over_u8(dst, c0);
+            } else {
+                let c1 = row0.get((x0 + 1).min(max_x)).copied().unwrap_or([255, 255, 255, 255]);
+                let iwx = 256 - wx;
+                #[allow(clippy::cast_possible_truncation)]
+                let src = [
+                    ((u32::from(c0[0]) * iwx + u32::from(c1[0]) * wx + 128) >> 8).min(255) as u8,
+                    ((u32::from(c0[1]) * iwx + u32::from(c1[1]) * wx + 128) >> 8).min(255) as u8,
+                    ((u32::from(c0[2]) * iwx + u32::from(c1[2]) * wx + 128) >> 8).min(255) as u8,
+                    ((u32::from(c0[3]) * iwx + u32::from(c1[3]) * wx + 128) >> 8).min(255) as u8,
+                ];
+                blend_pm_over_u8(dst, src);
+            }
+            fx += dfx;
+        }
+        return;
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let wy = (ty * 256.0 + 0.5).clamp_or_lo(0.0, 256.0) as u32;
+    let iwy = 256 - wy;
+    for dst in span {
+        let fx_c = fx.clamp_or_lo(0.0, max_x_f);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let x0 = (fx_c as usize).min(max_x);
+        let x1 = (x0 + 1).min(max_x);
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let wx = ((fx_c - x0 as f32) * 256.0 + 0.5).clamp_or_lo(0.0, 256.0) as u32;
+        let iwx = 256 - wx;
+        let c00 = row0.get(x0).copied().unwrap_or([255, 255, 255, 255]);
+        let c10 = row0.get(x1).copied().unwrap_or([255, 255, 255, 255]);
+        let c01 = row1.get(x0).copied().unwrap_or([255, 255, 255, 255]);
+        let c11 = row1.get(x1).copied().unwrap_or([255, 255, 255, 255]);
+        let t0 = u32::from(c00[0]) * iwx + u32::from(c10[0]) * wx;
+        let b0 = u32::from(c01[0]) * iwx + u32::from(c11[0]) * wx;
+        let t1 = u32::from(c00[1]) * iwx + u32::from(c10[1]) * wx;
+        let b1 = u32::from(c01[1]) * iwx + u32::from(c11[1]) * wx;
+        let t2 = u32::from(c00[2]) * iwx + u32::from(c10[2]) * wx;
+        let b2 = u32::from(c01[2]) * iwx + u32::from(c11[2]) * wx;
+        let t3 = u32::from(c00[3]) * iwx + u32::from(c10[3]) * wx;
+        let b3 = u32::from(c01[3]) * iwx + u32::from(c11[3]) * wx;
+        #[allow(clippy::cast_possible_truncation)]
+        let src = [
+            ((t0 * iwy + b0 * wy + 32768) >> 16).min(255) as u8,
+            ((t1 * iwy + b1 * wy + 32768) >> 16).min(255) as u8,
+            ((t2 * iwy + b2 * wy + 32768) >> 16).min(255) as u8,
+            ((t3 * iwy + b3 * wy + 32768) >> 16).min(255) as u8,
+        ];
+        blend_pm_over_u8(dst, src);
+        fx += dfx;
+        let _ = &mut u;
+    }
+}
+
+#[inline]
+fn rasterize_axis_aligned_tinted_tex_span(span: &mut [[u8; 4]], tex: &TextureSurface, u: f32, du_dx: f32, v: f32, tint: [u8; 4]) {
+    let w = tex.width;
+    let max_x = w - 1;
+    let max_y = tex.height - 1;
+    let vw = (if v.is_finite() { v } else { 0.0 }).clamp_or_lo(0.0, 1.0);
+    #[allow(clippy::cast_precision_loss)]
+    let w_f = w as f32;
+    #[allow(clippy::cast_precision_loss)]
+    let max_x_f = max_x as f32;
+    #[allow(clippy::cast_precision_loss)]
+    let fy = vw * tex.height as f32;
     #[allow(clippy::cast_precision_loss)]
     let y_shifted = (fy - 0.5).clamp_or_lo(0.0, max_y as f32);
     let y0_f = y_shifted.floor();
@@ -373,62 +496,66 @@ fn rasterize_axis_aligned_white_tex_span(span: &mut [[u8; 4]], tex: &TextureSurf
         return;
     };
 
-    if ty <= 1e-4 {
+    let mut fx = (if u.is_finite() { u } else { 0.0 }) * w_f - 0.5;
+    let dfx = if du_dx.is_finite() { du_dx * w_f } else { 0.0 };
+    let nearest = matches!(tex.options.magnification, egui::TextureFilter::Nearest);
+    if nearest {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let iy = (fy.floor().max(0.0) as usize).min(max_y);
+        let Some(row) = tex.pixels.get(iy * w..(iy + 1) * w) else {
+            return;
+        };
+        let mut nfx = (if u.is_finite() { u } else { 0.0 }) * w_f;
         for dst in span {
-            let uw = (if u.is_finite() { u } else { 0.0 }).clamp_or_lo(0.0, 1.0);
-            let x_shifted = (uw * w_f - 0.5).clamp_or_lo(0.0, max_x_f);
-            let x0_f = x_shifted.floor();
-            let tx = x_shifted - x0_f;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let x0 = (x0_f as usize).min(max_x);
-            let c0 = row0.get(x0).copied().unwrap_or([255, 255, 255, 255]);
-            if tx <= 1e-4 {
-                blend_pm_over_u8(dst, c0);
-            } else {
-                let c1 = row0.get((x0 + 1).min(max_x)).copied().unwrap_or([255, 255, 255, 255]);
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let src = [
-                    (f32::from(c0[0]) + (f32::from(c1[0]) - f32::from(c0[0])) * tx).round().clamp_or_lo(0.0, 255.0) as u8,
-                    (f32::from(c0[1]) + (f32::from(c1[1]) - f32::from(c0[1])) * tx).round().clamp_or_lo(0.0, 255.0) as u8,
-                    (f32::from(c0[2]) + (f32::from(c1[2]) - f32::from(c0[2])) * tx).round().clamp_or_lo(0.0, 255.0) as u8,
-                    (f32::from(c0[3]) + (f32::from(c1[3]) - f32::from(c0[3])) * tx).round().clamp_or_lo(0.0, 255.0) as u8,
-                ];
-                blend_pm_over_u8(dst, src);
+            let ix = (nfx.clamp_or_lo(0.0, max_x_f) as usize).min(max_x);
+            let px = row.get(ix).copied().unwrap_or([255, 255, 255, 255]);
+            if px[3] > 0 {
+                blend_pm_over_u8(
+                    dst,
+                    [mul_div_255(tint[0], px[0]), mul_div_255(tint[1], px[1]), mul_div_255(tint[2], px[2]), mul_div_255(tint[3], px[3])],
+                );
             }
-            u += du_dx;
+            nfx += dfx;
         }
         return;
     }
 
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let wy = (ty * 256.0 + 0.5).clamp_or_lo(0.0, 256.0) as u32;
+    let iwy = 256 - wy;
     for dst in span {
-        let uw = (if u.is_finite() { u } else { 0.0 }).clamp_or_lo(0.0, 1.0);
-        let x_shifted = (uw * w_f - 0.5).clamp_or_lo(0.0, max_x_f);
-        let x0_f = x_shifted.floor();
-        let tx = x_shifted - x0_f;
+        let fx_c = fx.clamp_or_lo(0.0, max_x_f);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let x0 = (x0_f as usize).min(max_x);
+        let x0 = (fx_c as usize).min(max_x);
         let x1 = (x0 + 1).min(max_x);
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let wx = ((fx_c - x0 as f32) * 256.0 + 0.5).clamp_or_lo(0.0, 256.0) as u32;
+        let iwx = 256 - wx;
         let c00 = row0.get(x0).copied().unwrap_or([255, 255, 255, 255]);
         let c10 = row0.get(x1).copied().unwrap_or([255, 255, 255, 255]);
         let c01 = row1.get(x0).copied().unwrap_or([255, 255, 255, 255]);
         let c11 = row1.get(x1).copied().unwrap_or([255, 255, 255, 255]);
-        let top0 = f32::from(c00[0]) + (f32::from(c10[0]) - f32::from(c00[0])) * tx;
-        let bot0 = f32::from(c01[0]) + (f32::from(c11[0]) - f32::from(c01[0])) * tx;
-        let top1 = f32::from(c00[1]) + (f32::from(c10[1]) - f32::from(c00[1])) * tx;
-        let bot1 = f32::from(c01[1]) + (f32::from(c11[1]) - f32::from(c01[1])) * tx;
-        let top2 = f32::from(c00[2]) + (f32::from(c10[2]) - f32::from(c00[2])) * tx;
-        let bot2 = f32::from(c01[2]) + (f32::from(c11[2]) - f32::from(c01[2])) * tx;
-        let top3 = f32::from(c00[3]) + (f32::from(c10[3]) - f32::from(c00[3])) * tx;
-        let bot3 = f32::from(c01[3]) + (f32::from(c11[3]) - f32::from(c01[3])) * tx;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let src = [
-            (top0 + (bot0 - top0) * ty).round().clamp_or_lo(0.0, 255.0) as u8,
-            (top1 + (bot1 - top1) * ty).round().clamp_or_lo(0.0, 255.0) as u8,
-            (top2 + (bot2 - top2) * ty).round().clamp_or_lo(0.0, 255.0) as u8,
-            (top3 + (bot3 - top3) * ty).round().clamp_or_lo(0.0, 255.0) as u8,
-        ];
-        blend_pm_over_u8(dst, src);
-        u += du_dx;
+        let t3 = u32::from(c00[3]) * iwx + u32::from(c10[3]) * wx;
+        let b3 = u32::from(c01[3]) * iwx + u32::from(c11[3]) * wx;
+        #[allow(clippy::cast_possible_truncation)]
+        let ta = ((t3 * iwy + b3 * wy + 32768) >> 16).min(255) as u8;
+        if ta > 0 {
+            let t0 = u32::from(c00[0]) * iwx + u32::from(c10[0]) * wx;
+            let b0 = u32::from(c01[0]) * iwx + u32::from(c11[0]) * wx;
+            let t1 = u32::from(c00[1]) * iwx + u32::from(c10[1]) * wx;
+            let b1 = u32::from(c01[1]) * iwx + u32::from(c11[1]) * wx;
+            let t2 = u32::from(c00[2]) * iwx + u32::from(c10[2]) * wx;
+            let b2 = u32::from(c01[2]) * iwx + u32::from(c11[2]) * wx;
+            #[allow(clippy::cast_possible_truncation)]
+            let tr = ((t0 * iwy + b0 * wy + 32768) >> 16).min(255) as u8;
+            #[allow(clippy::cast_possible_truncation)]
+            let tg = ((t1 * iwy + b1 * wy + 32768) >> 16).min(255) as u8;
+            #[allow(clippy::cast_possible_truncation)]
+            let tb = ((t2 * iwy + b2 * wy + 32768) >> 16).min(255) as u8;
+            blend_pm_over_u8(dst, [mul_div_255(tint[0], tr), mul_div_255(tint[1], tg), mul_div_255(tint[2], tb), mul_div_255(tint[3], ta)]);
+        }
+        fx += dfx;
     }
 }
 
@@ -513,9 +640,10 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
     if const_color && let Some(tex) = ctx.texture {
         let vc = tv0.color_pm;
         let white_tint = vc == [1.0, 1.0, 1.0, 1.0];
+        let tint_u8 = pm_f32_to_u8(vc);
         let du_dx = dw0_dx * tv0.uv[0] + dw1_dx * tv1.uv[0] + dw2_dx * tv2.uv[0];
         let dv_dx = dw0_dx * tv0.uv[1] + dw1_dx * tv1.uv[1] + dw2_dx * tv2.uv[1];
-        let axis_aligned_clamp = dv_dx.abs() < 1e-9
+        let axis_aligned_clamp = dv_dx.abs() < 1e-6
             && matches!(tex.options.wrap_mode, egui::TextureWrapMode::ClampToEdge)
             && tex.width > 0
             && tex.height > 0
@@ -537,6 +665,8 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
                 if let Some(span) = buf.get_mut(row_offset + ux0..row_offset + ux1) {
                     if axis_aligned_clamp && white_tint {
                         rasterize_axis_aligned_white_tex_span(span, tex, u, du_dx, v);
+                    } else if axis_aligned_clamp {
+                        rasterize_axis_aligned_tinted_tex_span(span, tex, u, du_dx, v, tint_u8);
                     } else if white_tint {
                         for dst in span {
                             let tex_pm = tex.sample(u, v);
@@ -564,7 +694,81 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
         return;
     }
 
-    // General path: per-vertex color interpolation (gradients, anti-aliased feather edges).
+    // Fast path 3: per-vertex color interpolation with constant UV (shadows, gradients, AA feathers).
+    if const_uv {
+        let tex_pm = ctx.texture.map_or([1.0, 1.0, 1.0, 1.0], |tex| tex.sample(tv0.uv[0], tv0.uv[1]));
+        if tex_pm[3] <= 0.0 {
+            return;
+        }
+        let c0 = [
+            tv0.color_pm[0] * tex_pm[0] * 255.0,
+            tv0.color_pm[1] * tex_pm[1] * 255.0,
+            tv0.color_pm[2] * tex_pm[2] * 255.0,
+            tv0.color_pm[3] * tex_pm[3] * 255.0,
+        ];
+        let c1 = [
+            tv1.color_pm[0] * tex_pm[0] * 255.0,
+            tv1.color_pm[1] * tex_pm[1] * 255.0,
+            tv1.color_pm[2] * tex_pm[2] * 255.0,
+            tv1.color_pm[3] * tex_pm[3] * 255.0,
+        ];
+        let c2 = [
+            tv2.color_pm[0] * tex_pm[0] * 255.0,
+            tv2.color_pm[1] * tex_pm[1] * 255.0,
+            tv2.color_pm[2] * tex_pm[2] * 255.0,
+            tv2.color_pm[3] * tex_pm[3] * 255.0,
+        ];
+        let dr_dx = dw0_dx * c0[0] + dw1_dx * c1[0] + dw2_dx * c2[0];
+        let dg_dx = dw0_dx * c0[1] + dw1_dx * c1[1] + dw2_dx * c2[1];
+        let db_dx = dw0_dx * c0[2] + dw1_dx * c1[2] + dw2_dx * c2[2];
+        let da_dx = dw0_dx * c0[3] + dw1_dx * c1[3] + dw2_dx * c2[3];
+        for py in y0..y1 {
+            if let Some((sx0, sx1)) = clip_scanline_span(x0, x1, [w0_row, w1_row, w2_row], [dw0_dx, dw1_dx, dw2_dx])
+                && let (Ok(uy), Ok(ux0), Ok(ux1)) = (usize::try_from(py), usize::try_from(sx0), usize::try_from(sx1))
+            {
+                #[allow(clippy::cast_precision_loss)]
+                let dx_start = (sx0 - x0) as f32;
+                let w0 = (w0_row + dx_start * dw0_dx).max(0.0);
+                let w1 = (w1_row + dx_start * dw1_dx).max(0.0);
+                let w2 = (w2_row + dx_start * dw2_dx).max(0.0);
+                let inv_sum = 1.0 / (w0 + w1 + w2).max(1e-6);
+                let b0 = w0 * inv_sum;
+                let b1 = w1 * inv_sum;
+                let b2 = w2 * inv_sum;
+                let mut r = b0 * c0[0] + b1 * c1[0] + b2 * c2[0];
+                let mut g = b0 * c0[1] + b1 * c1[1] + b2 * c2[1];
+                let mut b = b0 * c0[2] + b1 * c1[2] + b2 * c2[2];
+                let mut a = b0 * c0[3] + b1 * c1[3] + b2 * c2[3];
+                let row_offset = uy * ctx.fb_w;
+                if let Some(span) = buf.get_mut(row_offset + ux0..row_offset + ux1) {
+                    for dst in span {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let sa = (a + 0.5).clamp_or_lo(0.0, 255.0) as u8;
+                        if sa > 0 {
+                            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                            let src = [
+                                (r + 0.5).clamp_or_lo(0.0, 255.0) as u8,
+                                (g + 0.5).clamp_or_lo(0.0, 255.0) as u8,
+                                (b + 0.5).clamp_or_lo(0.0, 255.0) as u8,
+                                sa,
+                            ];
+                            blend_pm_over_u8(dst, src);
+                        }
+                        r += dr_dx;
+                        g += dg_dx;
+                        b += db_dx;
+                        a += da_dx;
+                    }
+                }
+            }
+            w0_row += dw0_dy;
+            w1_row += dw1_dy;
+            w2_row += dw2_dy;
+        }
+        return;
+    }
+
+    // General path: per-vertex color interpolation with varying UV.
     for py in y0..y1 {
         if let Some((sx0, sx1)) = clip_scanline_span(x0, x1, [w0_row, w1_row, w2_row], [dw0_dx, dw1_dx, dw2_dx])
             && let (Ok(uy), Ok(ux0), Ok(ux1)) = (usize::try_from(py), usize::try_from(sx0), usize::try_from(sx1))
@@ -608,13 +812,14 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
     }
 }
 
-fn premultiplied_buf_to_straight_rgba(buf: &[[u8; 4]]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(buf.len() * 4);
-    for &[pr, pg, pb, pa] in buf {
+fn unpremultiply_rgba_in_place(buf: &mut [[u8; 4]]) {
+    for px in buf {
+        let [pr, pg, pb, pa] = *px;
         if pa == 255 {
-            out.extend_from_slice(&[pr, pg, pb, 255]);
-        } else if pa == 0 {
-            out.extend_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        if pa == 0 {
+            *px = [0, 0, 0, 0];
         } else {
             let a = u16::from(pa);
             #[allow(clippy::cast_possible_truncation)]
@@ -623,10 +828,9 @@ fn premultiplied_buf_to_straight_rgba(buf: &[[u8; 4]]) -> Vec<u8> {
             let g = ((u16::from(pg) * 255 + a / 2) / a).min(255) as u8;
             #[allow(clippy::cast_possible_truncation)]
             let b = ((u16::from(pb) * 255 + a / 2) / a).min(255) as u8;
-            out.extend_from_slice(&[r, g, b, pa]);
+            *px = [r, g, b, pa];
         }
     }
-    out
 }
 
 fn logical_rect_to_pixel_crop(rect_pt: egui::Rect, ppp: f32, img_w: u32, img_h: u32) -> Result<(u32, u32, u32, u32), RenderError> {
@@ -765,37 +969,44 @@ impl EguiSoftwareRasterizer {
         let fb_h_i32 = i32::try_from(target.height_px).map_err(|_| RenderError::InvalidTarget { message: String::from("height overflow") })?;
 
         let total_pixels = fb_w.checked_mul(fb_h).ok_or_else(|| RenderError::InvalidTarget { message: String::from("framebuffer size overflow") })?;
-        let mut buf = vec![clear_color.to_array(); total_pixels];
-
-        for clipped in clipped_primitives {
-            let Some(scissor) = ScissorBoxPx::from_clip_rect(clipped.clip_rect, pixels_per_point, fb_w_i32, fb_h_i32) else {
-                continue;
-            };
-            let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
-                continue;
-            };
-            let texture = self.textures.get(&mesh.texture_id);
-            let ctx = EdgeRasterContext { fb_w, scissor, texture };
-            for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
-                let Some(v0) = mesh.vertices.get(usize::try_from(i0).unwrap_or(usize::MAX)) else {
+        let total_bytes =
+            total_pixels.checked_mul(4).ok_or_else(|| RenderError::InvalidTarget { message: String::from("framebuffer byte size overflow") })?;
+        let mut rgba = vec![0u8; total_bytes];
+        let clear_px = clear_color.to_array();
+        {
+            let buf = rgba.as_chunks_mut::<4>().0;
+            buf.fill(clear_px);
+            for clipped in clipped_primitives {
+                let Some(scissor) = ScissorBoxPx::from_clip_rect(clipped.clip_rect, pixels_per_point, fb_w_i32, fb_h_i32) else {
                     continue;
                 };
-                let Some(v1) = mesh.vertices.get(usize::try_from(i1).unwrap_or(usize::MAX)) else {
+                let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
                     continue;
                 };
-                let Some(v2) = mesh.vertices.get(usize::try_from(i2).unwrap_or(usize::MAX)) else {
-                    continue;
-                };
-                let tri = [
-                    TriangleVertex::from_epaint(v0, pixels_per_point),
-                    TriangleVertex::from_epaint(v1, pixels_per_point),
-                    TriangleVertex::from_epaint(v2, pixels_per_point),
-                ];
-                rasterize_triangle(&mut buf, ctx, tri);
+                let texture = self.textures.get(&mesh.texture_id);
+                let ctx = EdgeRasterContext { fb_w, scissor, texture };
+                for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
+                    let Some(v0) = mesh.vertices.get(usize::try_from(i0).unwrap_or(usize::MAX)) else {
+                        continue;
+                    };
+                    let Some(v1) = mesh.vertices.get(usize::try_from(i1).unwrap_or(usize::MAX)) else {
+                        continue;
+                    };
+                    let Some(v2) = mesh.vertices.get(usize::try_from(i2).unwrap_or(usize::MAX)) else {
+                        continue;
+                    };
+                    let tri = [
+                        TriangleVertex::from_epaint(v0, pixels_per_point),
+                        TriangleVertex::from_epaint(v1, pixels_per_point),
+                        TriangleVertex::from_epaint(v2, pixels_per_point),
+                    ];
+                    rasterize_triangle(buf, ctx, tri);
+                }
+            }
+            if clear_px[3] != 255 {
+                unpremultiply_rgba_in_place(buf);
             }
         }
-
-        let rgba = premultiplied_buf_to_straight_rgba(&buf);
         Ok(RasterImage { width_px: target.width_px, height_px: target.height_px, dpi: target.dpi, rgba })
     }
 

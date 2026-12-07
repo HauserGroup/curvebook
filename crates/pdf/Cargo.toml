@@ -19,6 +19,7 @@ curvebook-math = { workspace = true }
 curvebook-palette = { workspace = true }
 curvebook-text = { workspace = true }
 serde = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 curvebook-testkit = { workspace = true }

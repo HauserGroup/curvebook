@@ -533,9 +533,17 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
         )?);
     }
 
+    let is_bky = ps.method == PValueStackMethod::TwoStageBky;
     let sum_headers: Vec<String> = col_results.iter().map(|c| c.column_label.clone()).collect();
     let threshold_label = if ps.method.is_fdr() { String::from("Desired FDR (Q)") } else { String::from("Significance level (alpha)") };
-    let adj_header = if ps.method.is_fdr() { String::from("q-value") } else { String::from("Adjusted P") };
+    let adj_header = if is_bky {
+        format!("BKY decision value (at Q = {})", ps.threshold)
+    } else if ps.method.is_fdr() {
+        String::from("q-value")
+    } else {
+        String::from("Adjusted P")
+    };
+    let min_adj_label = if is_bky { String::from("Minimum BKY decision value") } else { String::from("Minimum adjusted P / q") };
     let err_rate_label = if ps.method.is_fdr() { "False Discovery Rate (FDR)" } else { "Family-Wise Error Rate (FWER)" };
     let sum_row_labels = vec![
         String::from("Multiplicity procedure"),
@@ -547,7 +555,7 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
         String::from("Discovery fraction"),
         String::from("Skipped (empty / excluded)"),
         String::from("Minimum raw P"),
-        String::from("Minimum adjusted P / q"),
+        min_adj_label,
     ];
     let mut sum_rows = vec![Vec::with_capacity(col_results.len()); sum_row_labels.len()];
     let mut total_m = 0_usize;
@@ -610,43 +618,18 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
     if let Some(note) = dep_note {
         sum_tab.footnotes.push(String::from(note));
     }
+    let bky_note = is_bky.then(|| {
+        format!(
+            "Two-stage BKY decision values depend on the configured target Q = {} (Benjamini, Krieger & Yekutieli 2006) and are not threshold-independent q-values.",
+            ps.threshold
+        )
+    });
+    if let Some(note) = &bky_note {
+        sum_tab.footnotes.push(note.clone());
+    }
     res.tabs.push(sum_tab);
 
-    let detail_headers = vec![
-        String::from("Column"),
-        String::from("Row Index (1-based)"),
-        String::from("Rank (ascending P)"),
-        String::from("Raw P"),
-        adj_header,
-        String::from("Discovery?"),
-    ];
-    let mut detail_row_labels = Vec::with_capacity(total_m);
-    let mut detail_rows = Vec::with_capacity(total_m);
-    for col in &col_results {
-        for r in &col.rows {
-            let label = if col_results.len() > 1 { format!("{}: {}", col.column_label, r.row_label) } else { r.row_label.clone() };
-            detail_row_labels.push(label);
-            detail_rows.push(vec![
-                ResultCell::Text(col.column_label.clone()),
-                count_cell(r.table_row_index + 1),
-                count_cell(r.rank),
-                p_cell_at_alpha(r.raw_p, p_fmt, col.threshold),
-                p_cell_at_alpha(r.adjusted_p_or_q, p_fmt, col.threshold),
-                ResultCell::Boolean(r.discovery),
-            ]);
-        }
-    }
-    let mut detail_tab = build_tab(
-        "pvalue-stack-adjusted",
-        "Adjusted P Values & Discoveries",
-        ResultTabKind::MultipleComparisons,
-        detail_headers,
-        detail_row_labels,
-        detail_rows,
-    );
-    if let Some(note) = dep_note {
-        detail_tab.footnotes.push(String::from(note));
-    }
+    let detail_tab = build_pvalue_stack_detail_tab(&col_results, total_m, adj_header, is_bky, p_fmt, dep_note, bky_note);
     res.tabs.push(detail_tab);
 
     let threshold_symbol = if ps.method.is_fdr() { "Q" } else { "alpha" };
@@ -662,4 +645,56 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
     append_ignored_text_checklist_and_footnote(&mut res, "P-value stack analysis", &ignored_text_cols);
     sanitize_result_sheet_floats(&mut res)?;
     Ok(res)
+}
+
+fn build_pvalue_stack_detail_tab(
+    col_results: &[PValueStackColumnResult],
+    total_m: usize,
+    adj_header: String,
+    is_bky: bool,
+    p_fmt: curvebook_doc::PValueFormat,
+    dep_note: Option<&'static str>,
+    bky_note: Option<String>,
+) -> curvebook_doc::ResultTab {
+    let mut detail_headers =
+        vec![String::from("Column"), String::from("Row Index (1-based)"), String::from("Rank (ascending P)"), String::from("Raw P"), adj_header];
+    if is_bky {
+        detail_headers.push(String::from("Target Q"));
+    }
+    detail_headers.push(String::from("Discovery?"));
+    let mut detail_row_labels = Vec::with_capacity(total_m);
+    let mut detail_rows = Vec::with_capacity(total_m);
+    for col in col_results {
+        for r in &col.rows {
+            let label = if col_results.len() > 1 { format!("{}: {}", col.column_label, r.row_label) } else { r.row_label.clone() };
+            detail_row_labels.push(label);
+            let mut row = vec![
+                ResultCell::Text(col.column_label.clone()),
+                count_cell(r.table_row_index + 1),
+                count_cell(r.rank),
+                p_cell_at_alpha(r.raw_p, p_fmt, col.threshold),
+                p_cell_at_alpha(r.adjusted_p_or_q, p_fmt, col.threshold),
+            ];
+            if is_bky {
+                row.push(num_cell(col.threshold));
+            }
+            row.push(ResultCell::Boolean(r.discovery));
+            detail_rows.push(row);
+        }
+    }
+    let mut detail_tab = build_tab(
+        "pvalue-stack-adjusted",
+        "Adjusted P Values & Discoveries",
+        ResultTabKind::MultipleComparisons,
+        detail_headers,
+        detail_row_labels,
+        detail_rows,
+    );
+    if let Some(note) = dep_note {
+        detail_tab.footnotes.push(String::from(note));
+    }
+    if let Some(note) = bky_note {
+        detail_tab.footnotes.push(note);
+    }
+    detail_tab
 }

@@ -2968,7 +2968,10 @@ fn fa_sec16_08_find_replace_scans_x_cells_and_advances_with_wrap() -> TestRes {
     driver.run_settled();
     for (expect_x, expect_y) in [(Some((0, 0)), None), (None, Some(GridCellCoord::new(1, 0, 0))), (Some((2, 0)), None), (Some((0, 0)), None)] {
         driver.click_widget_id("find_replace.find")?;
-        assert_eq!((driver.state().views.app_modals.find_replace.match_count, driver.state().app.grid.active_x_cell), (3, expect_x));
+        assert_eq!(
+            (driver.state().views.app_modals.find_replace.match_count, driver.state().app.grid.active_x_cell_for_sheet(&SheetId::new("ds-xy"))),
+            (3, expect_x)
+        );
         if let Some(coord) = expect_y {
             assert_eq!(driver.state().app.grid.tool.active, Some(coord));
         }
@@ -2992,7 +2995,7 @@ fn fa_sec16_08_find_replace_scans_x_cells_and_advances_with_wrap() -> TestRes {
     (fr.find_query, fr.replace_with) = ("42".into(), "84".into());
     driver.run_settled();
     driver.click_widget_id("find_replace.find")?;
-    assert_eq!(driver.state().app.grid.active_x_cell, Some((1, 0)));
+    assert_eq!(driver.state().app.grid.active_x_cell_for_sheet(&SheetId::new("ds-surv")), Some((1, 0)));
     driver.click_widget_id("find_replace.replace_all")?;
     let surv = driver.state().app.document().data_sheet(&SheetId::new("ds-surv")).ok_or("missing ds-surv")?;
     assert_eq!(surv.x_or_time_cell(1, 0).map(|c| &c.value), Some(&CellValue::Number(84.0)));
@@ -4428,5 +4431,81 @@ fn split_and_menu_buttons_open_on_alt_down_and_meet_wcag_target_size() -> TestRe
         "Alt+Down on focused toolbar.new should open its split dropdown"
     );
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    Ok(())
+}
+
+#[test]
+fn structured_table_extract_rearrange_toolbar_opens_modal() -> TestRes {
+    let mut app = seed_r29_13_column_graph_app()?;
+    app.host_draws_menu_bar = false;
+    let mut driver = ShellFixture::driver_for_locale(app, "en", 1.0, 1440.0, 900.0);
+    select_sheet(&mut driver.state_mut().app, "ds-col13")?;
+    driver.run_settled();
+
+    let before_results = driver.state().app.document().result_sheets.len();
+    driver.click_widget_id("toolbar.transform_run")?;
+    assert_eq!(driver.state().last_intent_error, None, "toolbar.transform_run must open modal instead of failing transform.run");
+    assert!(has_widget(&driver, "modal.ok"), "Extract & Rearrange modal should open with OK button");
+    driver.click_widget_id("modal.ok")?;
+    assert_eq!(driver.state().last_intent_error, None, "confirming Extract & Rearrange on Column table must succeed");
+    assert_eq!(driver.state().app.document().result_sheets.len(), before_results + 1);
+    Ok(())
+}
+
+#[test]
+fn quick_t_test_respects_paired_and_unpaired_column_design_hint() -> TestRes {
+    let make_col_app = |design: curvebook_doc::ColumnDesignHint| -> Result<UiApp, String> {
+        let mut tbl = curvebook_doc::ColumnTable::new(design, 2, 5).map_err(|e| e.to_string())?;
+        tbl.data_sets[0].title = String::from("Before");
+        tbl.data_sets[1].title = String::from("After");
+        for (r, (&a, &b)) in [10.0, 20.0, 30.0, 40.0, 50.0].iter().zip([11.0, 21.0, 32.0, 41.0, 51.0].iter()).enumerate() {
+            tbl.data_sets[0].cells[r][0] = curvebook_doc::Cell::number(a);
+            tbl.data_sets[1].cells[r][0] = curvebook_doc::Cell::number(b);
+        }
+        let ds = curvebook_doc::DataSheet::new("ds-t", "TData", curvebook_doc::TableArchetype::Column(tbl)).map_err(|e| e.to_string())?;
+        let mut doc = curvebook_doc::ProjectDocument::new("CB-224").map_err(|e| e.to_string())?;
+        doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        select_sheet(&mut app, "ds-t")?;
+        Ok(app)
+    };
+
+    let extract_p = |app: &UiApp| -> Option<f64> {
+        let rs = app.document().result_sheets.last()?;
+        let tab = rs.tabs.first()?;
+        let idx = tab.row_labels.iter().position(|lbl| lbl.eq_ignore_ascii_case("P value"))?;
+        tab.rows.get(idx)?.iter().find_map(|cell| match cell {
+            curvebook_doc::ResultCell::PValue { raw: value, .. } | curvebook_doc::ResultCell::Number { value, .. } => Some(*value),
+            _ => None,
+        })
+    };
+
+    // 1. Paired design -> toolbar label shows "Paired t", produces paired t-test (P ~= 0.00388254).
+    let mut paired_driver =
+        ShellFixture::driver_for_locale(make_col_app(curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures)?, "en", 1.0, 1440.0, 900.0);
+    paired_driver.run_settled();
+    let paired_btn = settled_widget(&paired_driver, "toolbar.quick_analyze.t_test")?;
+    assert_eq!(paired_btn.label, "Paired t");
+    paired_driver.click_widget_id("toolbar.quick_analyze.t_test")?;
+    assert_eq!(paired_driver.state().last_intent_error, None);
+    let p_paired = extract_p(&paired_driver.state().app).ok_or("missing paired P value")?;
+    assert!((p_paired - 0.00388254).abs() < 1e-6, "expected paired P ~= 0.00388254, got {p_paired}");
+
+    // 2. Unpaired design -> toolbar label shows "Unpaired t", produces unpaired t-test (P ~= 0.90746048).
+    let mut unpaired_driver =
+        ShellFixture::driver_for_locale(make_col_app(curvebook_doc::ColumnDesignHint::UnpairedReplicates)?, "en", 1.0, 1440.0, 900.0);
+    unpaired_driver.run_settled();
+    let unpaired_btn = settled_widget(&unpaired_driver, "toolbar.quick_analyze.t_test")?;
+    assert_eq!(unpaired_btn.label, "Unpaired t");
+    unpaired_driver.click_widget_id("toolbar.quick_analyze.t_test")?;
+    assert_eq!(unpaired_driver.state().last_intent_error, None);
+    let p_unpaired = extract_p(&unpaired_driver.state().app).ok_or("missing unpaired P value")?;
+    assert!((p_unpaired - 0.90746048).abs() < 1e-6, "expected unpaired P ~= 0.90746048, got {p_unpaired}");
+
+    // 3. `ui.analyze.quick` without explicit preset also respects paired design.
+    let mut quick_app = make_col_app(curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures)?;
+    curvebook_ui_egui::dispatch_ui_command(&mut quick_app, "ui.analyze.quick", &json!({ "sheet_id": "ds-t" }))?;
+    let p_quick = extract_p(&quick_app).ok_or("missing quick paired P value")?;
+    assert!((p_quick - 0.00388254).abs() < 1e-6, "ui.analyze.quick must run paired t-test, got {p_quick}");
     Ok(())
 }

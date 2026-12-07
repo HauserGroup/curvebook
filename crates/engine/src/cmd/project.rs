@@ -30,6 +30,7 @@ use crate::services::{
 use crate::{CommandOutcome, EngineError, ExternalPathPolicy, dag};
 
 /// Summary returned by project link/recalculation helpers.
+#[must_use = "recalculation summaries carry failed-sheet and link-warning payloads that must be returned in the command outcome"]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RecalcSummary {
     pub recalculated_sheets: usize,
@@ -526,6 +527,11 @@ fn merge_imported_document_with_remap_and_warnings(
     }
     for ls in imported.layout_sheets {
         doc.add_layout_sheet(ls)?;
+    }
+    for legacy in imported.legacy_unverified_links {
+        if !doc.legacy_unverified_links.iter().any(|l| l.sheet_id == legacy.sheet_id && l.region_id == legacy.region_id) {
+            doc.legacy_unverified_links.push(legacy);
+        }
     }
     let _ = dag::topological_order(doc)?;
     Ok((btree_map, dangling_warnings))

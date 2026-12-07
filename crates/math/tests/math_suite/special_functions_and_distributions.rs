@@ -68,11 +68,13 @@ fn r1_s01_05_small_shape_inverse_gamma_converges_accurately() {
 
 #[test]
 fn r1_s01_05_unbracketable_or_underflowing_inverses_return_not_converged() {
-    assert!(matches!(reg_gamma_q_inv(0.001, 0.6), Err(MathError::NotConverged { .. })));
-    assert!(matches!(reg_gamma_p_inv(0.001, 0.1), Err(MathError::NotConverged { .. })));
-    assert!(matches!(reg_gamma_p_inv(1e-6, 0.5), Err(MathError::NotConverged { .. })));
-    assert!(matches!(reg_beta_inv(0.001, 1.0, 0.1), Err(MathError::NotConverged { .. })));
-    assert!(matches!(reg_beta_inv_pair(1.0, 0.001, 0.7, 0.3), Err(MathError::NotConverged { .. })));
+    // CB-197: when the true quantile underflows binary64 (0.0 for gamma/lower beta, (1.0, 0.0)
+    // for upper beta), return the exact binary64 boundary instead of NotConverged (matches R).
+    assert_eq!(reg_gamma_q_inv(0.001, 0.6).unwrap(), 0.0);
+    assert_eq!(reg_gamma_p_inv(0.001, 0.1).unwrap(), 0.0);
+    assert_eq!(reg_gamma_p_inv(1e-6, 0.5).unwrap(), 0.0);
+    assert_eq!(reg_beta_inv(0.001, 1.0, 0.1).unwrap(), 0.0);
+    assert_eq!(reg_beta_inv_pair(1.0, 0.001, 0.7, 0.3).unwrap(), (1.0, 0.0));
 
     // Outside Temme window at a >= 4e6: must deterministically return the accurate root
     // matching the 120-dps mpmath reference (`special_and_hypergeom.json`).

@@ -602,7 +602,7 @@ pub(crate) fn data_column_title(sheet: &DataSheet, col_idx: usize) -> Option<&st
 /// Copies in visible-row terms (`R10.56`): rows hidden inside collapsed sections are omitted so
 /// the clipboard matches what is shown on screen.
 pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, force_full: bool) -> crate::interaction::UiEventOutcome {
-    let (source_sheet_id, tab_id, tsv, sel, copied_rows) = {
+    let (source_sheet_id, tab_id, tsv, sel, copied_rows, total_tab_rows) = {
         let Some(rs) = app.document().result_sheets.iter().find(|r| r.id.as_str() == sheet_id) else {
             return crate::interaction::UiEventOutcome::default();
         };
@@ -632,16 +632,17 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
             matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Survival(_)) && matches!(tab.kind, curvebook_doc::ResultTabKind::MainSummary);
         let sig_figs = rs.analysis.kind.output_significant_digits();
         let (tsv, copied_rows) = format_tab_selection_tsv(tab, &visible_rows, rs.analysis.p_value_format, is_survival_summary, sig_figs, sel);
-        (rs.id.clone(), tab.id.clone(), tsv, sel, copied_rows)
+        (rs.id.clone(), tab.id.clone(), tsv, sel, copied_rows, tab.rows.len())
     };
     app.canvas_dialogs.result_view.last_copied_tsv = Some(tsv.clone());
     app.interaction.last_clipboard_bundle = None;
     app.interaction.last_clipboard_image_png = None;
     app.interaction.last_clipboard_text = Some(tsv.clone());
+    let has_hidden_rows = copied_rows.len() < total_tab_rows;
     app.interaction.last_copied_result_table = Some(crate::interaction::ResultTableClipboard {
         source_sheet_id,
         tab_id: Some(tab_id),
-        selected_rows: sel.map(|_| copied_rows),
+        selected_rows: (sel.is_some() || has_hidden_rows).then_some(copied_rows),
         selected_cols: sel.map(|(_, _, c0, c1)| (c0..=c1).collect()),
     });
     let _ = app.write_clipboard_text(&tsv);

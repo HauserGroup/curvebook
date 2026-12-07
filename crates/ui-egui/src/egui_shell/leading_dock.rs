@@ -125,6 +125,9 @@ pub struct LeadingDockEguiState {
     pub selection_anchor_sheet_id: Option<SheetId>,
     pub last_synced_active_sheet_id: Option<SheetId>,
     pub focus_cursor: Option<NavigatorTreeNode>,
+    pub focus_cursor_parent: Option<NavigatorTreeNode>,
+    pub keyboard_focus_sync_pending: bool,
+    pub last_focused_tree_item_id: Option<egui::Id>,
     pub renaming_sheet_id: Option<SheetId>,
     pub rename_draft: String,
     pub rename_initial_title: String,
@@ -152,6 +155,9 @@ impl Default for LeadingDockEguiState {
             selection_anchor_sheet_id: None,
             last_synced_active_sheet_id: None,
             focus_cursor: None,
+            focus_cursor_parent: None,
+            keyboard_focus_sync_pending: false,
+            last_focused_tree_item_id: None,
             renaming_sheet_id: None,
             rename_draft: String::new(),
             rename_initial_title: String::new(),
@@ -245,11 +251,12 @@ struct FolderHeaderSpec<'a> {
     enabled: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct NavigatorRowSpec<'a> {
     app: &'a UiApp,
     dock: LeadingDockContext<'a>,
     entry: &'a NavigatorEntry,
+    parent_node: Option<NavigatorTreeNode>,
     section_index: usize,
     indent_depth: usize,
     is_nested_parent: bool,
@@ -338,6 +345,14 @@ pub fn render_leading_dock(
     intents: &mut PendingUiIntents,
 ) -> LeadingDockFrameReport {
     let mut report = LeadingDockFrameReport::default();
+    if !ctx_in.focused
+        && !state.keyboard_focus_sync_pending
+        && let Some(id) = state.last_focused_tree_item_id
+        && ui.ctx().memory(|m| m.has_focus(id))
+    {
+        ui.ctx().memory_mut(|m| m.surrender_focus(id));
+        state.last_focused_tree_item_id = None;
+    }
     sync_navigator_selection(app, state, intents);
     if ctx_in.enabled {
         handle_leading_dock_shortcuts(ui, app, state, &ctx_in, intents);
@@ -481,7 +496,8 @@ fn handle_leading_dock_shortcuts(
     ctx_in: &LeadingDockContext<'_>,
     intents: &mut PendingUiIntents,
 ) {
-    if ui.ctx().egui_wants_keyboard_input() {
+    let tree_item_has_egui_focus = state.last_focused_tree_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
+    if ui.ctx().egui_wants_keyboard_input() && !tree_item_has_egui_focus {
         return;
     }
 
@@ -1165,6 +1181,7 @@ fn render_folder_navigator_tree(
                         app,
                         dock: ctx_in,
                         entry,
+                        parent_node: Some(NavigatorTreeNode::Section(folder.section)),
                         section_index: section_idx,
                         indent_depth: 1,
                         is_nested_parent: false,
@@ -1233,6 +1250,7 @@ fn render_nested_navigator_tree(
                     app,
                     dock: ctx_in,
                     entry: data_entry,
+                    parent_node: None,
                     section_index: data_idx,
                     indent_depth: 0,
                     is_nested_parent: has_children,
@@ -1257,6 +1275,7 @@ fn render_nested_navigator_tree(
                             app,
                             dock: ctx_in,
                             entry: child,
+                            parent_node: Some(NavigatorTreeNode::Sheet(ds.id.clone())),
                             section_index: s_idx,
                             indent_depth: depth,
                             is_nested_parent: false,
@@ -1290,6 +1309,7 @@ fn render_nested_navigator_tree(
                         app,
                         dock: ctx_in,
                         entry,
+                        parent_node: None,
                         section_index: idx,
                         indent_depth: 0,
                         is_nested_parent: false,
@@ -1519,8 +1539,17 @@ fn render_folder_header(
     }
     if resp.clicked() && enabled {
         state.focus_cursor = Some(NavigatorTreeNode::Section(section));
+        state.focus_cursor_parent = None;
+        state.keyboard_focus_sync_pending = false;
+        focus_nav_tree_item(ui, &resp, state);
         intents.push(UiIntent::ToggleNavigatorSection { section });
         intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::Navigator });
+    } else if enabled && state.keyboard_focus_sync_pending && state.focus_cursor == Some(NavigatorTreeNode::Section(section)) {
+        state.keyboard_focus_sync_pending = false;
+        focus_nav_tree_item(ui, &resp, state);
+    } else if resp.has_focus() {
+        lock_nav_tree_arrows(ui, resp.id);
+        state.last_focused_tree_item_id = Some(resp.id);
     }
     let wid = section_header_widget_id(section);
     let a11y_lbl = label.clone();
@@ -1674,6 +1703,7 @@ fn paint_navigator_row_drag_drop(
 struct NavRowInteractionCtx<'a> {
     app: &'a UiApp,
     entry: &'a NavigatorEntry,
+    parent_node: Option<&'a NavigatorTreeNode>,
     visible_ids: &'a [SheetId],
     enabled: bool,
 }
@@ -1686,7 +1716,7 @@ fn handle_navigator_row_interaction(
     state: &mut LeadingDockEguiState,
     intents: &mut PendingUiIntents,
 ) {
-    let NavRowInteractionCtx { app, entry, visible_ids, enabled } = ctx;
+    let NavRowInteractionCtx { app, entry, parent_node, visible_ids, enabled } = ctx;
     if !enabled {
         return;
     }
@@ -1750,6 +1780,9 @@ fn handle_navigator_row_interaction(
         state.selection_anchor_sheet_id = Some(entry.sheet_id.clone());
         state.last_synced_active_sheet_id = Some(entry.sheet_id.clone());
         state.focus_cursor = Some(NavigatorTreeNode::Sheet(entry.sheet_id.clone()));
+        state.focus_cursor_parent = parent_node.cloned();
+        state.keyboard_focus_sync_pending = false;
+        focus_nav_tree_item(ui, resp, state);
         intents.push_engine("sheet.select", json!({ "sheet_id": entry.sheet_id.as_str(), "mode": "navigator" }));
         intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::Navigator });
     }
@@ -1802,7 +1835,18 @@ fn render_navigator_row(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let NavigatorRowSpec { app, dock: ctx_in, entry, section_index, indent_depth, is_nested_parent, nested_collapsed, row_w, visible_ids } = row;
+    let NavigatorRowSpec {
+        app,
+        dock: ctx_in,
+        entry,
+        parent_node,
+        section_index,
+        indent_depth,
+        is_nested_parent,
+        nested_collapsed,
+        row_w,
+        visible_ids,
+    } = row;
     let tokens = ctx_in.tokens;
     let enabled = ctx_in.enabled;
     let doc = app.document();
@@ -1868,6 +1912,9 @@ fn render_navigator_row(
         if tri_resp.clicked() && enabled {
             tri_clicked = true;
             state.focus_cursor = Some(NavigatorTreeNode::Sheet(entry.sheet_id.clone()));
+            state.focus_cursor_parent = parent_node.clone();
+            state.keyboard_focus_sync_pending = false;
+            focus_nav_tree_item(ui, &resp, state);
             intents.push(UiIntent::SetNavigatorNestedParentCollapsed { sheet_id: entry.sheet_id.clone(), collapsed: !nested_collapsed });
             intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::Navigator });
         }
@@ -1938,8 +1985,16 @@ fn render_navigator_row(
     };
 
     if !tri_clicked {
-        handle_navigator_row_interaction(ui, &resp, rect, NavRowInteractionCtx { app, entry, visible_ids, enabled }, state, intents);
+        handle_navigator_row_interaction(
+            ui,
+            &resp,
+            rect,
+            NavRowInteractionCtx { app, entry, parent_node: parent_node.as_ref(), visible_ids, enabled },
+            state,
+            intents,
+        );
     }
+    sync_nav_row_keyboard_focus(ui, &resp, &entry.sheet_id, parent_node.as_ref(), enabled, state);
 
     let wid = format!("nav.sheet.{}", entry.sheet_id.as_str());
     let a11y_lbl = title.to_owned();
@@ -2723,8 +2778,51 @@ pub fn collect_visible_sheet_ids(app: &UiApp, state: &LeadingDockEguiState) -> V
         .collect()
 }
 
-fn move_navigator_cursor(target: NavigatorTreeNode, state: &mut LeadingDockEguiState, intents: &mut PendingUiIntents) {
+fn lock_nav_tree_arrows(ui: &egui::Ui, id: egui::Id) {
+    ui.ctx().memory_mut(|m| {
+        m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() });
+    });
+}
+
+fn sync_nav_row_keyboard_focus(
+    ui: &egui::Ui,
+    resp: &Response,
+    sheet_id: &SheetId,
+    parent_node: Option<&NavigatorTreeNode>,
+    enabled: bool,
+    state: &mut LeadingDockEguiState,
+) {
+    if enabled
+        && state.keyboard_focus_sync_pending
+        && state.focus_cursor.as_ref().is_some_and(|c| matches!(c, NavigatorTreeNode::Sheet(id) if id == sheet_id))
+        && (state.focus_cursor_parent.is_none() || state.focus_cursor_parent.as_ref() == parent_node)
+    {
+        state.keyboard_focus_sync_pending = false;
+        focus_nav_tree_item(ui, resp, state);
+    } else if resp.has_focus() {
+        lock_nav_tree_arrows(ui, resp.id);
+        state.last_focused_tree_item_id = Some(resp.id);
+    }
+}
+
+fn focus_nav_tree_item(ui: &egui::Ui, resp: &Response, state: &mut LeadingDockEguiState) {
+    resp.request_focus();
+    lock_nav_tree_arrows(ui, resp.id);
+    state.last_focused_tree_item_id = Some(resp.id);
+    ui.ctx().request_repaint();
+}
+
+fn move_navigator_cursor(
+    ui: &egui::Ui,
+    target: NavigatorTreeNode,
+    parent: Option<NavigatorTreeNode>,
+    state: &mut LeadingDockEguiState,
+    intents: &mut PendingUiIntents,
+) {
     state.focus_cursor = Some(target.clone());
+    state.focus_cursor_parent = parent;
+    state.keyboard_focus_sync_pending = true;
+    ui.ctx().request_repaint();
     match target {
         NavigatorTreeNode::Sheet(id) => {
             state.scroll_to_sheet = Some(id.clone());
@@ -2744,7 +2842,13 @@ fn handle_navigator_keyboard(
     visible_nodes: &[VisibleNavNode],
     intents: &mut PendingUiIntents,
 ) {
-    if !ctx_in.enabled || ui.ctx().egui_wants_keyboard_input() || !(ctx_in.focused || state.nav_pointer_hovered) || visible_nodes.is_empty() {
+    let tree_item_has_egui_focus = state.last_focused_tree_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
+    let blocked_by_text_input = ui.ctx().egui_wants_keyboard_input() && !tree_item_has_egui_focus;
+    if !ctx_in.enabled
+        || blocked_by_text_input
+        || !(ctx_in.focused || state.nav_pointer_hovered || tree_item_has_egui_focus)
+        || visible_nodes.is_empty()
+    {
         return;
     }
     let down = ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
@@ -2754,12 +2858,21 @@ fn handle_navigator_keyboard(
     if !down && !up && !right && !left {
         return;
     }
-    let cur_idx = state.focus_cursor.as_ref().and_then(|cursor| visible_nodes.iter().position(|n| &n.node == cursor)).or_else(|| {
-        app.document()
-            .active_sheet_id
-            .as_ref()
-            .and_then(|aid| visible_nodes.iter().position(|n| matches!(&n.node, NavigatorTreeNode::Sheet(id) if id == aid)))
-    });
+    let cur_idx = state
+        .focus_cursor
+        .as_ref()
+        .and_then(|cursor| {
+            visible_nodes
+                .iter()
+                .position(|n| &n.node == cursor && n.parent == state.focus_cursor_parent)
+                .or_else(|| visible_nodes.iter().position(|n| &n.node == cursor))
+        })
+        .or_else(|| {
+            app.document()
+                .active_sheet_id
+                .as_ref()
+                .and_then(|aid| visible_nodes.iter().position(|n| matches!(&n.node, NavigatorTreeNode::Sheet(id) if id == aid)))
+        });
 
     if down || up {
         let next_idx = match (cur_idx, down) {
@@ -2775,7 +2888,7 @@ fn handle_navigator_keyboard(
             (None, false) => visible_nodes.len() - 1,
         };
         if let Some(target) = visible_nodes.get(next_idx) {
-            move_navigator_cursor(target.node.clone(), state, intents);
+            move_navigator_cursor(ui, target.node.clone(), target.parent.clone(), state, intents);
         }
         return;
     }
@@ -2787,6 +2900,9 @@ fn handle_navigator_keyboard(
     if right {
         if cur.can_collapse && cur.collapsed {
             state.focus_cursor = Some(cur.node.clone());
+            state.focus_cursor_parent = cur.parent.clone();
+            state.keyboard_focus_sync_pending = true;
+            ui.ctx().request_repaint();
             match &cur.node {
                 NavigatorTreeNode::Section(section) => {
                     intents.push(UiIntent::SetNavigatorSectionCollapsed { section: *section, collapsed: false });
@@ -2798,11 +2914,14 @@ fn handle_navigator_keyboard(
         } else if cur.can_collapse
             && let Some(child) = cur.first_child.clone()
         {
-            move_navigator_cursor(child, state, intents);
+            move_navigator_cursor(ui, child, Some(cur.node.clone()), state, intents);
         }
     } else if left {
         if cur.can_collapse && !cur.collapsed {
             state.focus_cursor = Some(cur.node.clone());
+            state.focus_cursor_parent = cur.parent.clone();
+            state.keyboard_focus_sync_pending = true;
+            ui.ctx().request_repaint();
             match &cur.node {
                 NavigatorTreeNode::Section(section) => {
                     intents.push(UiIntent::SetNavigatorSectionCollapsed { section: *section, collapsed: true });
@@ -2812,7 +2931,8 @@ fn handle_navigator_keyboard(
                 }
             }
         } else if let Some(parent) = cur.parent.clone() {
-            move_navigator_cursor(parent, state, intents);
+            let grand_parent = visible_nodes.iter().find(|n| n.node == parent).and_then(|n| n.parent.clone());
+            move_navigator_cursor(ui, parent, grand_parent, state, intents);
         }
     }
 }

@@ -207,7 +207,7 @@ fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
         rich: RichText::new(vec![
             RichSpan { weight: SpanWeight::Bold, ..RichSpan::plain("Bold ") },
             RichSpan { slope: SpanSlope::Italic, ..RichSpan::plain("Ital ") },
-            RichSpan::plain("Cafe\u{0301} ok"),
+            RichSpan::plain("q\u{0301} ok"),
         ]),
         anchor_pt: PointPt::new(20.0, 60.0),
         font_size_pt: 12.0,
@@ -230,10 +230,9 @@ fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
     assert!(!styled_str.contains("/F3 12.00 Tf"), "Mapped Italic TTF span must stay in /F6 instead of Core-14 Helvetica-Oblique");
     assert!(styled_str.contains("/F6 12.00 Tf\n(Bold ) Tj"), "Bold TTF text should emit under /F6");
     assert!(styled_str.contains("(Ital ) Tj"), "Italic TTF text should emit under /F6");
-    // `'e\u{0301}'` cluster is grouped cleanly into outlined vector fallback alongside selectable `(Caf) Tj` and `( ok) Tj`.
-    assert!(styled_str.contains("(Caf) Tj"), "base ASCII prefix stays selectable");
+    // Non-composable `'q\u{0301}'` cluster is grouped cleanly into outlined vector fallback alongside selectable `( ok) Tj`.
     assert!(styled_str.contains("( ok) Tj"), "trailing ASCII remains selectable");
-    assert!(styled_str.contains(" m\n") && styled_str.matches("\nf\nQ\n").count() >= 2, "expected both base 'e' and combining acute outlined paths");
+    assert!(styled_str.contains(" m\n") && styled_str.matches("\nf\nQ\n").count() >= 2, "expected both base 'q' and combining acute outlined paths");
 }
 
 #[test]
@@ -605,4 +604,114 @@ fn selectable_pdf_draws_underline_for_underlined_annotation_and_keeps_text_selec
     assert!(rot_stream.contains("(Tilted) Tj"), "rotated underlined text must remain selectable: {rot_stream}");
     let (_, rot_after_et) = rot_stream.split_once("ET\nQ\n").unwrap_or_else(|| panic!("missing rotated ET: {rot_stream}"));
     assert!(rot_after_et.contains("h\nf\nQ\n"), "rotated underlined text must emit underline quad: {rot_after_et}");
+}
+
+fn patch_sfnt_os2_fs_type(sfnt: &mut [u8], fs_type: u16) {
+    let num_tables = u16::from_be_bytes([sfnt[4], sfnt[5]]) as usize;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        if &sfnt[rec..rec + 4] == b"OS/2" {
+            let offset = u32::from_be_bytes([sfnt[rec + 8], sfnt[rec + 9], sfnt[rec + 10], sfnt[rec + 11]]) as usize;
+            let bytes = fs_type.to_be_bytes();
+            sfnt[offset + 8] = bytes[0];
+            sfnt[offset + 9] = bytes[1];
+            return;
+        }
+    }
+    panic!("OS/2 table not found in minimal TrueType fixture");
+}
+
+#[test]
+fn pdf_title_metadata_strips_markup_and_control_chars() {
+    let scene = ChartScene::new("g-title", "IC<sub>50</sub>\u{0007}\u{0001} (nM)", 240.0, 120.0, Some(Rgba8::WHITE));
+    let pdf = render_pdf(&scene, &pdf_opts(false)).expect("render pdf");
+    let raw = String::from_utf8_lossy(&pdf);
+    assert!(raw.contains("/Title (IC50 \\(nM\\))"), "PDF Info /Title must strip markup and controls: {raw}");
+    assert!(!raw.contains("<sub>"));
+    assert!(!raw.contains('\u{0007}'));
+    assert!(!raw.contains('\u{0001}'));
+}
+
+#[test]
+fn pdf_strips_soft_hyphen_and_invisible_chars_from_text_layer() {
+    // Soft hyphen alone keeps the word intact in a single Tj operator with no WinAnsi 0xAD (\255).
+    let mut scene_shy = ChartScene::new("g-shy", "SoftHyphen", 240.0, 120.0, None);
+    scene_shy.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Fluor\u{00AD}escence"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let stream_shy = inflate_stream(&render_pdf(&scene_shy, &pdf_opts(false)).expect("render soft-hyphen pdf"));
+    assert!(stream_shy.contains("(Fluorescence) Tj"), "soft hyphen must be stripped: {stream_shy}");
+    assert!(!stream_shy.contains("\\255"), "soft hyphen 0xAD must not be emitted into WinAnsi text: {stream_shy}");
+
+    // Mixed invisible/format/control chars (soft hyphen, ZWJ, LRM, BOM, BEL) all strip cleanly.
+    let mut scene = ChartScene::new("g-inv", "Invisible", 240.0, 120.0, None);
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Fluor\u{00AD}\u{200D}\u{200E}\u{FEFF}\u{0007}escence"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let stream = inflate_stream(&render_pdf(&scene, &pdf_opts(false)).expect("render pdf"));
+    let extracted: String = stream.lines().filter_map(|line| line.strip_prefix('(')?.strip_suffix(") Tj")).collect();
+    assert_eq!(extracted, "Fluorescence", "invisible chars must strip so extracted PDF text equals Fluorescence: {stream}");
+    assert!(!stream.contains("\\255"), "soft hyphen 0xAD must not be emitted into WinAnsi text: {stream}");
+}
+
+#[test]
+fn pdf_normalizes_decomposed_accents_to_nfc_in_searchable_text_layer() {
+    let mut scene = ChartScene::new("g-nfc", "Decomposed", 240.0, 120.0, None);
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("comb: e\u{0301}te\u{0301} n\u{0303}"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let stream = inflate_stream(&render_pdf(&scene, &pdf_opts(false)).expect("render pdf"));
+    // WinAnsi: é = 0xE9 (\351), ñ = 0xF1 (\361).
+    assert!(stream.contains("(comb: \\351t\\351 \\361) Tj"), "decomposed accents must NFC-normalize into WinAnsi text layer: {stream}");
+}
+
+#[test]
+fn pdf_enforces_truetype_os2_fs_type_embedding_licence() {
+    let mut scene = ChartScene::new("g-lic", "Licence", 240.0, 120.0, None);
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Sample"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    // fsType = 0x0002 (Restricted License embedding): must be refused.
+    let mut restricted_ttf = curvebook_text::build_minimal_truetype_font();
+    patch_sfnt_os2_fs_type(&mut restricted_ttf, 0x0002);
+    let restricted_info = curvebook_text::parse_truetype_font_info(&restricted_ttf).expect("inspect restricted ttf");
+    assert_eq!(restricted_info.fs_type, 0x0002);
+    assert!(!restricted_info.allows_document_embedding());
+    let mut opts = pdf_opts(false);
+    opts.embedded_truetype_font = Some(restricted_ttf);
+    let err = render_pdf(&scene, &opts).expect_err("restricted fsType=0x0002 font must be refused");
+    assert!(err.to_string().contains("0x0002"), "error should cite fsType: {err}");
+
+    // fsType = 0x0004 (Preview & Print) and 0x0008 (Editable): must be permitted.
+    for permitted in [0x0004_u16, 0x0008_u16] {
+        let mut ok_ttf = curvebook_text::build_minimal_truetype_font();
+        patch_sfnt_os2_fs_type(&mut ok_ttf, permitted);
+        let ok_info = curvebook_text::parse_truetype_font_info(&ok_ttf).expect("inspect permitted ttf");
+        assert!(ok_info.allows_document_embedding());
+        let mut ok_opts = pdf_opts(false);
+        ok_opts.embedded_truetype_font = Some(ok_ttf);
+        let pdf = render_pdf(&scene, &ok_opts).expect("preview/print or editable font must embed");
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
 }

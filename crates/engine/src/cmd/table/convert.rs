@@ -1539,9 +1539,10 @@ pub(crate) fn remap_pivot_dataset_order(doc: &mut ProjectDocument, id: &SheetId,
 }
 
 /// Remap analysis specifications (explicit `selected_data_sets`, analysis-specific column
-/// references, column-title hooks, and eliminated-outlier column coordinates) when a column is
+/// references, column-title hooks, and eliminated-outlier column coordinates) and graph
+/// specifications (`series`, `point_overrides`, and `multivariate` encodings) when a column is
 /// inserted at `insert_idx < existing_cols` on `target_sheet_id`.
-pub(crate) fn remap_analyses_on_insert_column(
+pub(crate) fn remap_dependents_on_insert_column(
     doc: &mut ProjectDocument,
     target_sheet_id: &SheetId,
     table_kind: TableKind,
@@ -1572,6 +1573,12 @@ pub(crate) fn remap_analyses_on_insert_column(
             {
                 outlier.col = new_c;
             }
+        }
+    }
+    let updated_ds = doc.data_sheet(target_sheet_id).cloned();
+    for gs in &mut doc.graph_sheets {
+        if gs.spec.primary_source_sheet_id == *target_sheet_id || gs.spec.series.iter().any(|s| s.source_sheet_id == *target_sheet_id) {
+            remap_graph_spec_for_conversion(&mut gs.spec, target_sheet_id, &plan, updated_ds.as_ref(), &mut warnings, &gs.id);
         }
     }
 }

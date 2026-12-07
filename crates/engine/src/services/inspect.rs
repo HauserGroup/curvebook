@@ -680,19 +680,64 @@ fn slice_archetype_rows(archetype: &TableArchetype, max_rows: usize) -> TableArc
     }
 }
 
+/// Return byte offsets marking the end of each complete RFC-4180 CSV record in `csv`
+/// (including the header record at index 0), never splitting inside a quoted field (`CB-220`).
+fn csv_record_boundaries(csv: &str) -> Vec<usize> {
+    let bytes = csv.as_bytes();
+    let mut ends = Vec::new();
+    let mut in_quotes = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes.get(i).copied() {
+            Some(b'"') => {
+                if in_quotes && bytes.get(i + 1) == Some(&b'"') {
+                    i += 2;
+                    continue;
+                }
+                in_quotes = !in_quotes;
+                i += 1;
+            }
+            Some(b'\n') if !in_quotes => {
+                ends.push(i + 1);
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    if !bytes.is_empty() && ends.last().copied() != Some(bytes.len()) {
+        ends.push(bytes.len());
+    }
+    ends
+}
+
+fn strip_final_eol(s: &str) -> &str {
+    s.strip_suffix('\n').map_or(s, |t| t.strip_suffix('\r').unwrap_or(t))
+}
+
+/// Truncate a CSV preview to at most `max_rows` data records after the header record, stopping only
+/// at complete RFC-4180 record boundaries so multiline quoted fields are never split (`CB-220`).
+#[must_use]
+pub fn truncate_csv_preview_records(csv: &str, max_rows: usize) -> (String, bool) {
+    let ends = csv_record_boundaries(csv);
+    if ends.is_empty() {
+        return (String::new(), false);
+    }
+    let keep_records = max_rows.saturating_add(1);
+    if ends.len() <= keep_records {
+        return (strip_final_eol(csv).to_owned(), false);
+    }
+    let end = ends.get(keep_records.saturating_sub(1)).copied().unwrap_or(0);
+    let sliced = csv.get(..end).unwrap_or("");
+    (strip_final_eol(sliced).to_owned(), true)
+}
+
 fn truncate_csv_bytes(mut csv: String, max_bytes: usize) -> (String, bool) {
     if csv.len() <= max_bytes {
         return (csv, false);
     }
-    let mut end = max_bytes;
-    while end > 0 && !csv.is_char_boundary(end) {
-        end -= 1;
-    }
-    if let Some(nl) = csv.get(..end).and_then(|s| s.rfind('\n'))
-        && nl > 0
-    {
-        end = nl + 1;
-    }
+    let end = csv_record_boundaries(&csv).into_iter().take_while(|&offset| offset <= max_bytes).last().unwrap_or(0);
     csv.truncate(end);
     (csv, true)
 }

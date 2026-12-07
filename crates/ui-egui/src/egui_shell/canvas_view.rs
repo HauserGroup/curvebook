@@ -136,6 +136,9 @@ pub struct CanvasViewEguiState {
     pub tex_equation_count: usize,
     /// Render uncached scenes inline synchronously (used by software screenshot capture).
     pub synchronous_raster: bool,
+    /// Defer synchronous rasterization on warmup layout passes (`pass == 0`) so offscreen capture
+    /// does not rasterize transient pre-settlement canvas sizes twice.
+    pub defer_synchronous_raster: bool,
     /// Active layout panel or canvas right-click context menu `(layout_sheet_id, opt_item_index, anchor_pos_pt)`.
     pub layout_context_menu: Option<(SheetId, Option<usize>, Pos2)>,
     /// Selected annotation index on the active `GraphSheet` (`EmbeddedResultTable` or `EmbeddedImage`).
@@ -184,6 +187,7 @@ impl Default for CanvasViewEguiState {
             km_at_risk_rows: 0,
             tex_equation_count: 0,
             synchronous_raster: false,
+            defer_synchronous_raster: false,
             layout_context_menu: None,
             selected_graph_annotation: None,
             graph_context_menu: None,
@@ -291,7 +295,8 @@ pub(crate) fn apply_focused_manual_zoom(app: &mut UiApp, zoom: f64) -> f64 {
 /// Multiply the focused pane's manual zoom by `factor` (`R29.1`).
 pub(crate) fn step_focused_manual_zoom(app: &mut UiApp, factor: f64) -> f64 {
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
-    let cur = if is_secondary { app.egui_views.center_stage.secondary_canvas_view.manual_zoom } else { app.egui_views.canvas_view.manual_zoom };
+    let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.1)) } else { cur_view.manual_zoom };
     let next = (cur * factor).clamp_or_lo(0.1, 8.0);
     app.canvas_dialogs.canvas.zoom = next;
     app.canvas_dialogs.pan_zoom.zoom = next;
@@ -312,9 +317,9 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
         if !scale_delta.is_finite() || scale_delta <= 0.0 || !anchor_pt.iter().all(|v| v.is_finite()) {
             return;
         }
-        let next = (view.manual_zoom * scale_delta).clamp_or_lo(0.1, 8.0);
-        let old_scale = (f64::from(view.last_fit_scale) * view.manual_zoom).clamp_or_lo(0.1, 8.0);
-        let new_scale = (f64::from(view.last_fit_scale) * next).clamp_or_lo(0.1, 8.0);
+        let old_scale = if view.fit_zoom_active { f64::from(view.last_effective_scale.max(0.1)) } else { view.manual_zoom.clamp_or_lo(0.1, 8.0) };
+        let next = (old_scale * scale_delta).clamp_or_lo(0.1, 8.0);
+        let new_scale = next;
         let mut camera = curvebook_tools::PanZoomInertiaState { zoom: old_scale, pan_pt: view.pan_pt.map(f64::from), ..Default::default() };
         camera.apply_pinch_zoom(new_scale / old_scale, anchor_pt);
         #[allow(clippy::cast_possible_truncation)]
@@ -329,7 +334,8 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
     }
 
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
-    let cur = if is_secondary { app.egui_views.center_stage.secondary_canvas_view.manual_zoom } else { app.egui_views.canvas_view.manual_zoom };
+    let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.1)) } else { cur_view.manual_zoom };
     app.canvas_dialogs.pan_zoom.zoom = cur;
     app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
     let next = app.canvas_dialogs.pan_zoom.zoom.clamp_or_lo(0.1, 8.0);
@@ -792,7 +798,7 @@ pub fn render_canvas_view_for_sheet(
     if state.fit_zoom_active {
         state.last_fit_scale = fit_scale;
     }
-    let eff_scale = if state.fit_zoom_active { fit_scale } else { (state.last_fit_scale.max(0.2) * zoom).clamp_or_lo(0.1, 8.0) };
+    let eff_scale = if state.fit_zoom_active { fit_scale } else { zoom.clamp_or_lo(0.1, 8.0) };
     if (state.last_effective_scale - eff_scale).abs() > 1e-4 {
         ui.ctx().request_repaint();
     }
@@ -835,7 +841,7 @@ pub fn render_canvas_view_for_sheet(
         composite_async_scene_texture(
             ui,
             app,
-            CompositeSceneSpec { scene: sc, sheet_id: target_id, paper_rect, slot_tag, painter: &clipped_painter },
+            CompositeSceneSpec { scene: sc, sheet_id: target_id, paper_rect: snapped_paper, slot_tag, painter: &clipped_painter },
             state,
         );
     }
@@ -1040,9 +1046,9 @@ fn render_layout_breadcrumb_bar(
     });
 }
 
-pub(super) fn resolve_cached_scene(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId, slot_tag: &str) -> Option<Arc<ChartScene>> {
+pub(super) fn resolve_cached_scene(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId, _slot_tag: &str) -> Option<Arc<ChartScene>> {
     let seq = app.mutation_seq();
-    let cache_id = Id::unique(("egui_shell.compiled_scene", slot_tag, sheet_id.as_str()));
+    let cache_id = Id::unique(("egui_shell.compiled_scene", sheet_id.as_str()));
     let cached: Option<CachedCompiledScene> = ctx.data(|d| d.get_temp(cache_id));
     if let Some(entry) = cached
         && entry.mutation_seq == seq
@@ -1103,6 +1109,10 @@ fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: CompositeScen
 
     let worker = (!state.synchronous_raster).then(|| AsyncRasterWorkerHandle::get_or_spawn(ui.ctx())).flatten();
     if state.synchronous_raster || worker.is_none() {
+        if state.synchronous_raster && (state.defer_synchronous_raster || ui.ctx().will_discard()) {
+            ui.ctx().request_repaint();
+            return;
+        }
         let mut rendered = render_scene(scene, RenderTargetSpec { width_px, height_px, dpi }).ok();
         if let Some(ref mut img) = rendered
             && app.preview_filter != CanvasPreviewFilter::Normal
@@ -1117,7 +1127,11 @@ fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: CompositeScen
         state.slot.last_dpi = dpi;
         state.slot.last_filter_slug = filter_slug.clone();
         if let Some(raster) = rendered {
-            let color_img = egui::ColorImage::from_rgba_unmultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba);
+            let color_img = if scene.background.is_none_or(|bg| bg.a == u8::MAX) {
+                egui::ColorImage::from_rgba_premultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba)
+            } else {
+                egui::ColorImage::from_rgba_unmultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba)
+            };
             let tex_id = upload_canvas_texture(ui.ctx(), slot_tag, color_img);
             state.slot.cached_texture = Some(tex_id);
             state.slot.last_raster_failed = false;

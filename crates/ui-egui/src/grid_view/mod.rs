@@ -73,16 +73,16 @@ pub struct GridViewState {
     #[serde(default)]
     pub hover_exclusion_tooltip: Option<String>,
     #[serde(default)]
-    pub selected_rows: Vec<usize>,
+    pub(super) selected_rows: Vec<usize>,
     #[serde(default)]
-    pub selected_coords: Vec<GridCellCoord>,
-    /// Sheet that owns `tool` / `selected_rows` / `selected_coords` / `active_x_cell` (`GAP-07-02`).
+    pub(super) selected_coords: Vec<GridCellCoord>,
+    /// Sheet that owns `tool` / `selected_rows` / `selected_coords` / `active_x_cell` (`GAP-07-02`, `W3`).
     ///
-    /// When `Some(id)`, selection queries against any other `DataSheet` return empty so clicking
-    /// cells in one split pane can never target another sheet pinned in Trailing Studio.
+    /// Selection queries against any sheet other than `Some(id)` (including unbound `None`) return
+    /// empty so clicking cells in one sheet can never leak into another sheet.
     #[serde(default)]
-    pub selection_sheet_id: Option<SheetId>,
+    pub(super) selection_sheet_id: Option<SheetId>,
     /// Currently focused/active X (or Time) column cell `(row, subcol)` for XY / Survival sheets.
     #[serde(default)]
-    pub active_x_cell: Option<(usize, usize)>,
+    pub(super) active_x_cell: Option<(usize, usize)>,
 }

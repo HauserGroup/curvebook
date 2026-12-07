@@ -33,20 +33,52 @@ pub(crate) fn escape_inline_markup_text(text: &str, escape_stars: bool, escape_d
     out
 }
 
-/// Return `true` when `rest` begins with an inline CurveBook formatting tag (`<b>`, `</b>`, `<i>`,
-/// `</i>`, `<sup>`, `</sup>`, `<sub>`, `</sub>`, ASCII case-insensitive).
+/// Return `true` when `rest` begins with an inline CurveBook formatting tag accepted by
+/// `curvebook-text`'s markup parser (`<b>`, `<i>`, `<u>`, `<sup>`, `<sub>`, `<color=...>`,
+/// `<font=...>`, `<scale=...>`, `<align=...>`, `<size=...>` and their closing tags, ASCII
+/// case-insensitive, `CB-234`).
 pub(crate) fn starts_with_curvebook_markup_tag(rest: &str) -> bool {
     let Some(after) = rest.strip_prefix('<') else {
         return false;
     };
-    let Some(close_idx) = after.as_bytes().iter().take(8).position(|&b| b == b'>') else {
+    let Some((inner, _)) = after.split_once('>') else {
         return false;
     };
-    let Some(inner) = after.get(..close_idx) else {
+    if inner.is_empty() || inner.len() > 64 {
         return false;
-    };
+    }
     let tag = inner.strip_prefix('/').unwrap_or(inner);
-    tag.eq_ignore_ascii_case("b") || tag.eq_ignore_ascii_case("i") || tag.eq_ignore_ascii_case("sup") || tag.eq_ignore_ascii_case("sub")
+    if tag.eq_ignore_ascii_case("b")
+        || tag.eq_ignore_ascii_case("i")
+        || tag.eq_ignore_ascii_case("u")
+        || tag.eq_ignore_ascii_case("sup")
+        || tag.eq_ignore_ascii_case("sub")
+    {
+        return true;
+    }
+    if inner.starts_with('/') {
+        return tag.eq_ignore_ascii_case("color")
+            || tag.eq_ignore_ascii_case("font")
+            || tag.eq_ignore_ascii_case("scale")
+            || tag.eq_ignore_ascii_case("align")
+            || tag.eq_ignore_ascii_case("size");
+    }
+    let Some((attr, raw_val)) = inner.split_once('=') else {
+        return false;
+    };
+    let val = raw_val.trim().strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or_else(|| raw_val.trim());
+    if attr.eq_ignore_ascii_case("color") {
+        let hex = val.strip_prefix('#').unwrap_or(val);
+        parse_hex_color(hex).is_some()
+    } else if attr.eq_ignore_ascii_case("font") {
+        !val.is_empty() && val.len() <= 48 && val.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+    } else if attr.eq_ignore_ascii_case("scale") || attr.eq_ignore_ascii_case("size") {
+        val.parse::<f64>().ok().is_some_and(|n| n.is_finite() && n > 0.0)
+    } else if attr.eq_ignore_ascii_case("align") {
+        val.eq_ignore_ascii_case("left") || val.eq_ignore_ascii_case("center") || val.eq_ignore_ascii_case("right")
+    } else {
+        false
+    }
 }
 
 /// Return `true` when `rest` begins with a named or numeric HTML/XML character reference
@@ -133,5 +165,28 @@ pub(crate) fn parse_hex_color(hex: &str) -> Option<Rgba8> {
         }
         6 | 8 => Rgba8::from_hex(hex),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_inline_markup_text;
+
+    #[test]
+    fn markup_escape_protects_underline_and_extended_tags() {
+        // CB-234: literal `<u>` and other supported markup tags must be escaped on import.
+        let samples = [
+            ("Literal <u>flag</u> in notes", r"Literal \<u>flag\</u> in notes"),
+            ("Literal <b>bold</b>", r"Literal \<b>bold\</b>"),
+            ("<color=#FF0000>red</color>", r"\<color=#FF0000>red\</color>"),
+            ("<font=Arial>txt</font>", r"\<font=Arial>txt\</font>"),
+            ("<scale=1.5>big</scale>", r"\<scale=1.5>big\</scale>"),
+            ("<align=center>mid</align>", r"\<align=center>mid\</align>"),
+            ("<size=12>pt</size>", r"\<size=12>pt\</size>"),
+            ("keep <unknown> tag", "keep <unknown> tag"),
+        ];
+        for (input, expected) in samples {
+            assert_eq!(escape_inline_markup_text(input, false, false, false), expected, "input={input}");
+        }
     }
 }

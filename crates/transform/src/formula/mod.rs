@@ -13,5 +13,5 @@ pub use dag::{
 pub use eval::{FormulaContext, FormulaValue, ScalarEnv, TableEvalContext, eval_column_expr, eval_scalar_expr, evaluate_formula_for_sheet};
 pub use parser::{
     BinaryOp, Expr, FrameBound, NullsOrder, OrderByExpr, SortDirection, UnaryOp, VarRef, WindowFrame, WindowSpec, parse_formula,
-    rewrite_formula_column_refs, rewrite_formula_recoded_level_literals,
+    rewrite_formula_column_refs, rewrite_formula_on_mv_insert_column, rewrite_formula_recoded_level_literals,
 };
