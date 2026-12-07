@@ -23,7 +23,10 @@ pub use segments::{
     SegmentIntervalPt, SegmentedErrorBar, SegmentedPointMatch, segment_cell_rect, segment_has_manual_limits, segment_is_auto_range,
     split_polyline_across_segments,
 };
-pub(crate) use segments::{clip_edge_to_segment_cell, clip_point_segment_to_rect, resolve_exact_domain_with_warnings, sanitize_linear_range};
+pub(crate) use segments::{
+    clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect,
+    resolve_exact_domain_with_warnings, sanitize_linear_range,
+};
 pub(crate) use ticks::{
     AdditionalYTickLayout, compute_additional_ticks_for_segments, compute_segment_major_ticks_with_labels, compute_segment_tick_values,
     emit_additional_tick_gridline_segments, emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, format_scalar_clean,

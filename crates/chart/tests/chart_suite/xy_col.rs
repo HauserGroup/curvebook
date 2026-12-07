@@ -3206,3 +3206,159 @@ fn cb_188_broken_axis_and_log_axis_analytic_clipping_and_warnings() -> TestResul
     assert!((log_segs[1].0.x - map_lx(2.5)).abs() < 1e-3 && (log_segs[1].0.y - lr.y).abs() < 1e-3, "log10 clip entry: {:?}", log_segs[1]);
     Ok(())
 }
+
+#[test]
+fn broken_axis_spline_with_offset_clips_per_segment_without_duplicate_traces() -> TestResult {
+    let line_color = Rgba8::rgb(24, 112, 196);
+    let fill_color = Rgba8::rgba(24, 112, 196, 80);
+
+    for kind in [LineConnectionKind::MonotonicCubicSpline, LineConnectionKind::AkimaSpline] {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5)?;
+        xy.data_sets[0].title = String::from("Spline");
+        for (r, &(x, y)) in [(1.0, 2.0), (2.0, 3.0), (3.0, 5.0), (4.0, 6.0), (5.0, 8.0)].iter().enumerate() {
+            xy.x_cells[r][0] = Cell::number(x);
+            xy.data_sets[0].cells[r][0] = Cell::number(y);
+        }
+        let ds = DataSheet::new(SheetId::new("xy-broken-spline"), "BrokenSpline", TableArchetype::Xy(xy))?;
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-broken-spline"), &ds)?;
+        gs.spec.kind = GraphKind::Xy;
+        gs.spec.x_axis.segments = vec![
+            curvebook_doc::AxisSegment { min: Some(0.0), max: Some(2.0), length_share: 1.0, ..Default::default() },
+            curvebook_doc::AxisSegment { min: Some(4.0), max: Some(6.0), length_share: 1.0, ..Default::default() },
+        ];
+        gs.spec.y_axis.segments[0].min = Some(0.0);
+        gs.spec.y_axis.segments[0].max = Some(10.0);
+        gs.spec.series[0].offset.x_pt = 4.0;
+        gs.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+            marker: None,
+            line: Some(curvebook_doc::ConnectingLineStyle { kind, dash_style: LineDashStyle::Solid, stroke_width_pt: 1.5, color: line_color }),
+            area_fill: Some(curvebook_doc::AreaFillSpec { fill_color, baseline_y: 0.0 }),
+            replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+        };
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds)?;
+        doc.add_graph_sheet(gs.clone())?;
+
+        let scene = compile_graph(&gs, &doc)?;
+        assert!(all_points_finite(&scene));
+
+        let stroke_paths: Vec<&curvebook_chart::Path2D> = scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: None, stroke: Some(st), .. } if st.color == line_color => Some(path),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stroke_paths.len(), 2, "{kind:?} should emit exactly two disjoint cell traces, got {}", stroke_paths.len());
+
+        let x_bounds = |path: &curvebook_chart::Path2D| -> (f64, f64) {
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for cmd in &path.commands {
+                match *cmd {
+                    PathCmd::MoveTo(p) | PathCmd::LineTo(p) => {
+                        lo = lo.min(p.x);
+                        hi = hi.max(p.x);
+                    }
+                    PathCmd::QuadTo { control, to } => {
+                        lo = lo.min(control.x).min(to.x);
+                        hi = hi.max(control.x).max(to.x);
+                    }
+                    PathCmd::CubicTo { c1, c2, to } => {
+                        lo = lo.min(c1.x).min(c2.x).min(to.x);
+                        hi = hi.max(c1.x).max(c2.x).max(to.x);
+                    }
+                    PathCmd::Close => {}
+                }
+            }
+            (lo, hi)
+        };
+        let (l_min, l_max) = x_bounds(stroke_paths[0]);
+        let (r_min, r_max) = x_bounds(stroke_paths[1]);
+        assert!(
+            l_max + 2.0 < r_min,
+            "{kind:?} left cell trace [{l_min:.2}, {l_max:.2}] and right cell trace [{r_min:.2}, {r_max:.2}] must stay disjoint across the broken-axis gap"
+        );
+
+        let fill_paths: Vec<&curvebook_chart::Path2D> = scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: Some(f), stroke: None, .. } if f.color == fill_color => Some(path),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fill_paths.len(), 2, "{kind:?} should emit two disjoint area fills");
+        let (fl_min, fl_max) = x_bounds(fill_paths[0]);
+        let (fr_min, fr_max) = x_bounds(fill_paths[1]);
+        assert!(
+            fl_max + 2.0 < fr_min,
+            "{kind:?} area fills [{fl_min:.2}, {fl_max:.2}] and [{fr_min:.2}, {fr_max:.2}] must not overlap across the gap"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn off_scale_line_above_y_max_preserves_visible_area_fill_underneath() -> TestResult {
+    let fill_color = Rgba8::rgba(46, 134, 171, 110);
+    let line_color = Rgba8::rgb(46, 134, 171);
+
+    for kind in [LineConnectionKind::PointToPoint, LineConnectionKind::Staircase, LineConnectionKind::MonotonicCubicSpline] {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2)?;
+        xy.data_sets[0].title = String::from("High");
+        xy.x_cells[0][0] = Cell::number(1.0);
+        xy.x_cells[1][0] = Cell::number(2.0);
+        xy.data_sets[0].cells[0][0] = Cell::number(11.0);
+        xy.data_sets[0].cells[1][0] = Cell::number(12.0);
+        let ds = DataSheet::new(SheetId::new("xy-offscale-area"), "OffscaleArea", TableArchetype::Xy(xy))?;
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-offscale-area"), &ds)?;
+        gs.spec.kind = GraphKind::Xy;
+        gs.spec.x_axis.segments[0].min = Some(0.0);
+        gs.spec.x_axis.segments[0].max = Some(3.0);
+        gs.spec.y_axis.segments[0].min = Some(0.0);
+        gs.spec.y_axis.segments[0].max = Some(10.0);
+        gs.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+            marker: None,
+            line: Some(curvebook_doc::ConnectingLineStyle { kind, dash_style: LineDashStyle::Solid, stroke_width_pt: 1.5, color: line_color }),
+            area_fill: Some(curvebook_doc::AreaFillSpec { fill_color, baseline_y: 0.0 }),
+            replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+        };
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds)?;
+        doc.add_graph_sheet(gs.clone())?;
+
+        let scene = compile_graph(&gs, &doc)?;
+        assert!(all_points_finite(&scene));
+
+        let fills: Vec<&curvebook_chart::Path2D> = scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: Some(f), stroke: None, .. } if f.color == fill_color => Some(path),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills.len(), 1, "{kind:?}: entirely off-scale upper curve must still emit visible area fill");
+
+        let r = scene.plot_rect_pt;
+        let expected_x1 = r.x + (1.0 / 3.0) * r.width;
+        let expected_x2 = r.x + (2.0 / 3.0) * r.width;
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for cmd in &fills[0].commands {
+            if let PathCmd::MoveTo(p) | PathCmd::LineTo(p) = *cmd {
+                min_x = min_x.min(p.x);
+                max_x = max_x.max(p.x);
+                min_y = min_y.min(p.y);
+                max_y = max_y.max(p.y);
+            }
+        }
+        assert!((min_x - expected_x1).abs() < 1e-3 && (max_x - expected_x2).abs() < 1e-3, "{kind:?} X span [{min_x}, {max_x}]");
+        assert!((min_y - r.y).abs() < 1e-3 && (max_y - r.bottom()).abs() < 1e-3, "{kind:?} Y span [{min_y}, {max_y}] vs [{}, {}]", r.y, r.bottom());
+    }
+    Ok(())
+}

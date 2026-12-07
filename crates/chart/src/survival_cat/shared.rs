@@ -108,6 +108,34 @@ pub(crate) fn sanitize_range(min_v: f64, max_v: f64, fallback: (f64, f64)) -> (f
     sanitize_linear_range(min_v, max_v, fallback)
 }
 
+/// Normalize a finite value `val` within `[lo, hi]` to `[0.0, 1.0]` without flooring small
+/// non-constant domains (e.g. `1e-14`) or overflowing wide finite domains (e.g. `[-1e308, 1e308]`).
+pub(crate) fn normalize_domain_fraction(val: f64, lo: f64, hi: f64) -> f64 {
+    if !val.is_finite() || !lo.is_finite() || !hi.is_finite() {
+        return 0.0;
+    }
+    let (a, b) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+    if a == b || val <= a {
+        return 0.0;
+    }
+    if val >= b {
+        return 1.0;
+    }
+    let span = b - a;
+    if span.is_finite() && span > 0.0 {
+        let num = val - a;
+        if num.is_finite() {
+            return crate::clamp_f64_safe(num / span, 0.0, 1.0);
+        }
+    }
+    let half_span = b * 0.5 - a * 0.5;
+    if !half_span.is_finite() || half_span <= 0.0 {
+        return 0.0;
+    }
+    let half_num = val * 0.5 - a * 0.5;
+    crate::clamp_f64_safe(half_num / half_span, 0.0, 1.0)
+}
+
 pub(crate) fn format_tick_value(val: f64, scale: AxisScale, fmt: TickLabelFormat) -> String {
     if !val.is_finite() {
         return String::new();
@@ -394,7 +422,7 @@ pub(crate) fn draw_colorbar(scene: &mut ChartScene, ramp: &ColorRamp, min_v: f64
     }
 
     let (lo, hi) = sanitize_range(min_v, max_v, (0.0, 1.0));
-    let mid = 0.5 * (lo + hi);
+    let mid = lo * 0.5 + hi * 0.5;
     for (v, y) in [(hi, bar_rect.y + 4.0), (mid, bar_rect.y + bar_rect.height * 0.5 + 3.0), (lo, bar_rect.bottom())] {
         let lbl = format_tick_value(v, AxisScale::Linear, TickLabelFormat::Decimal);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {

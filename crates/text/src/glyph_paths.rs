@@ -213,7 +213,7 @@ pub fn outline_visual_rich_text_rotated_with_fonts_and_ttf(
                 last_base = None;
                 continue;
             }
-            if ch == '\r' {
+            if ch == '\r' || crate::metrics::is_invisible_ignorable_char(ch) {
                 let (gx, gy) = rotate_point(pen_x, line_y + y_offset, origin_x_pt, origin_y_pt, cos_a, sin_a, rotate_active);
                 out.push(PositionedGlyphOutline {
                     codepoint: ch,

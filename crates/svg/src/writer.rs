@@ -11,7 +11,10 @@ use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_palette::Rgba8;
 use curvebook_platform::base64::encode as encode_base64;
 use curvebook_text::metrics::split_rich_text_lines;
-use curvebook_text::{BUNDLED_FONTS, GlyphOutlineCmd, RichText, SpanScript, SpanSlope, SpanWeight, outline_rich_text};
+use curvebook_text::{
+    BUNDLED_FONTS, GlyphOutlineCmd, RichText, SpanScript, SpanSlope, SpanWeight, outline_rich_text, parse_truetype_font_info, sanitize_metadata_text,
+    strip_invisible_chars,
+};
 use png::{BitDepth, ColorType, Encoder as PngEncoder};
 use quick_xml::events::{BytesEnd, BytesRef, BytesStart, Event};
 use quick_xml::{Reader as XmlReader, XmlVersion};
@@ -140,6 +143,7 @@ struct SvgRenderCtx<'a> {
     options: &'a SvgExportOptions,
     bundled_fonts: &'a [(&'a str, &'a [u8])],
     prec: usize,
+    style_prec: usize,
     opacity_prec: usize,
     id_prefix: String,
     clips: ClipRegistry,
@@ -159,6 +163,7 @@ impl<'a> SvgRenderCtx<'a> {
             options,
             bundled_fonts,
             prec,
+            style_prec: prec.max(3),
             opacity_prec: prec.max(3),
             clips: ClipRegistry::with_prefix(id_prefix.clone()),
             id_prefix,
@@ -447,13 +452,16 @@ fn render_svg_with_limits(
     }
 
     if options.include_metadata && !scene.title.is_empty() {
-        let escaped = escape_xml(&scene.title);
-        if options.pretty {
-            out.push_str("  ");
-        }
-        let _ = write!(out, "<title>{escaped}</title>");
-        if options.pretty {
-            out.push('\n');
+        let plain_title = sanitize_metadata_text(&scene.title);
+        if !plain_title.is_empty() {
+            let escaped = escape_xml(&plain_title);
+            if options.pretty {
+                out.push_str("  ");
+            }
+            let _ = write!(out, "<title>{escaped}</title>");
+            if options.pretty {
+                out.push('\n');
+            }
         }
     }
 
@@ -467,8 +475,35 @@ fn render_svg_with_limits(
     Ok(out)
 }
 
+fn face_allows_svg_embedding(name: &str, bytes: &[u8]) -> bool {
+    if name.is_empty() || bytes.is_empty() {
+        return false;
+    }
+    parse_truetype_font_info(bytes).ok().is_none_or(|info| info.allows_document_embedding())
+}
+
 fn has_embeddable_faces(options: &SvgExportOptions, bundled_fonts: &[(&str, &[u8])]) -> bool {
-    options.embed_fonts && !options.outline_text && bundled_fonts.iter().any(|(name, bytes)| !name.is_empty() && !bytes.is_empty())
+    options.embed_fonts && !options.outline_text && bundled_fonts.iter().any(|(name, bytes)| face_allows_svg_embedding(name, bytes))
+}
+
+/// Returns `true` iff this build includes at least one licence-embeddable bundled TrueType face
+/// for `SvgExportOptions::embed_fonts`.
+#[must_use]
+pub fn has_embeddable_bundled_fonts() -> bool {
+    BUNDLED_FONTS.iter().any(|(name, bytes)| face_allows_svg_embedding(name, bytes))
+}
+
+/// Returns an explanatory warning message if `options.embed_fonts` was requested for editable SVG
+/// output but none of the supplied `bundled_fonts` can be embedded.
+#[must_use]
+pub fn svg_embed_fonts_warning_for_faces(options: &SvgExportOptions, bundled_fonts: &[(&str, &[u8])]) -> Option<&'static str> {
+    if options.embed_fonts && !options.outline_text && !has_embeddable_faces(options, bundled_fonts) {
+        Some(
+            "embed_fonts was requested, but no embeddable TrueType fonts are available in this build; exported editable SVG relies on system font fallbacks (use outline_text for portable glyph shapes)",
+        )
+    } else {
+        None
+    }
 }
 
 fn write_defs(out: &mut String, clips: &[ClipEntry], images: &[SvgImageAsset<'_>], options: &SvgExportOptions, bundled_fonts: &[(&str, &[u8])]) {
@@ -500,7 +535,7 @@ fn write_defs(out: &mut String, clips: &[ClipEntry], images: &[SvgImageAsset<'_>
     if embed_faces {
         let mut css = String::from(nl);
         for (name, bytes) in bundled_fonts {
-            if name.is_empty() || bytes.is_empty() {
+            if !face_allows_svg_embedding(name, bytes) {
                 continue;
             }
             let b64 = encode_base64(bytes);
@@ -676,14 +711,14 @@ fn write_stroke_attrs(ctx: &mut SvgRenderCtx<'_>, st: &StrokePaint) -> Result<()
         let opacity = format_opacity(st.color.a, ctx.opacity_prec)?;
         let _ = write!(ctx.body, " stroke-opacity=\"{opacity}\"");
     }
-    let width_str = format_scalar(st.width_pt, ctx.prec)?;
+    let width_str = format_style_scalar(st.width_pt, ctx.prec, ctx.style_prec)?;
     let _ = write!(ctx.body, " stroke-width=\"{width_str}\"");
 
     let dash_mults = st.dash.dash_multipliers();
     if !dash_mults.is_empty() {
         let mut tokens = Vec::with_capacity(dash_mults.len());
         for &mult in dash_mults {
-            tokens.push(format_scalar(mult * st.width_pt, ctx.prec)?);
+            tokens.push(format_style_scalar(mult * st.width_pt, ctx.prec, ctx.style_prec)?);
         }
         if !tokens.iter().all(|tok| is_formatted_zero(tok)) {
             ctx.body.push_str(" stroke-dasharray=\"");
@@ -766,7 +801,7 @@ fn write_text_element(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Resu
 
 fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Result<(), SvgError> {
     let (x, y) = format_pt(text.anchor_pt, ctx.prec)?;
-    let font_size = format_scalar(text.font_size_pt, ctx.prec)?;
+    let font_size = format_style_scalar(text.font_size_pt, ctx.prec, ctx.style_prec)?;
     let anchor = match text.anchor {
         TextAnchor::Start => "start",
         TextAnchor::Middle => "middle",
@@ -803,7 +838,8 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
         let line_y = (line_idx as f64) * line_step;
         let mut need_line_x = line_idx > 0;
         for span in &line.spans {
-            if span.text.is_empty() {
+            let clean_text = strip_invisible_chars(&span.text);
+            if clean_text.is_empty() {
                 continue;
             }
             let script_y_offset = match span.script {
@@ -827,7 +863,7 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
                 let _ = write!(ctx.body, " dy=\"{dy_str}\"");
             }
             if (effective_scale - 1.0).abs() > 1e-6 {
-                let span_size = format_scalar(text.font_size_pt * effective_scale, ctx.prec)?;
+                let span_size = format_style_scalar(text.font_size_pt * effective_scale, ctx.prec, ctx.style_prec)?;
                 let _ = write!(ctx.body, " font-size=\"{span_size}\"");
             }
             if span.weight == SpanWeight::Bold {
@@ -853,7 +889,7 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
                     let _ = write!(ctx.body, " fill-opacity=\"{span_op}\"");
                 }
             }
-            let escaped_text = escape_xml(&span.text);
+            let escaped_text = escape_xml(&clean_text);
             let _ = write!(ctx.body, ">{escaped_text}</tspan>");
         }
     }
@@ -991,16 +1027,17 @@ fn resolve_span_scale(scale: f64, script: SpanScript) -> f64 {
 fn needs_xml_space_preserve_lines(lines: &[RichText]) -> bool {
     for line in lines {
         let mut prev_space = false;
-        let mut seen_non_empty = false;
         for span in &line.spans {
-            if span.text.is_empty() {
+            let clean = strip_invisible_chars(&span.text);
+            if clean.is_empty() {
                 continue;
             }
-            if !seen_non_empty && span.text.starts_with(char::is_whitespace) {
+            // Inkscape strips leading/trailing spaces on inner <tspan> boundaries (e.g. after <sub>/<sup>)
+            // unless xml:space="preserve" is set on the enclosing <text> element.
+            if clean.starts_with(char::is_whitespace) || clean.ends_with(char::is_whitespace) {
                 return true;
             }
-            seen_non_empty = true;
-            for ch in span.text.chars() {
+            for ch in clean.chars() {
                 if ch.is_whitespace() {
                     if prev_space || ch != ' ' {
                         return true;
@@ -1040,6 +1077,25 @@ fn format_scalar(value: f64, prec: usize) -> Result<String, SvgError> {
     Ok(formatted)
 }
 
+/// Format stroke widths, dash lengths, and font sizes with at least `style_prec` decimals so low
+/// coordinate `prec` (e.g. `0`) never rounds hairlines (0.25 pt) or fractional font sizes to zero,
+/// while trimming superfluous trailing zeros beyond `prec`.
+fn format_style_scalar(value: f64, prec: usize, style_prec: usize) -> Result<String, SvgError> {
+    if prec >= style_prec {
+        return format_scalar(value, prec);
+    }
+    let mut formatted = format_scalar(value, style_prec)?;
+    if let Some(dot_idx) = formatted.find('.') {
+        while formatted.len() > dot_idx + 1 + prec && formatted.ends_with('0') {
+            formatted.pop();
+        }
+        if formatted.ends_with('.') {
+            formatted.pop();
+        }
+    }
+    Ok(formatted)
+}
+
 fn is_formatted_zero(s: &str) -> bool {
     let rest = s.strip_prefix('-').unwrap_or(s);
     !rest.is_empty() && rest.bytes().all(|b| b == b'0' || b == b'.')
@@ -1073,7 +1129,7 @@ fn build_editable_font_family(bundled_fonts: &[(&str, &[u8])], embed_faces: bool
     }
     let mut stack = String::new();
     for &(name, bytes) in bundled_fonts {
-        if name.is_empty() || bytes.is_empty() {
+        if !face_allows_svg_embedding(name, bytes) {
             continue;
         }
         let quoted = format!("\"{}\"", escape_css_string(name));

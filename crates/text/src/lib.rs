@@ -18,12 +18,13 @@ pub use markup::{
     BidiRun, EquationSegment, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TexDelimiter, TextBoxAlign, TextBoxStylePatch, TextDirection,
     apply_text_box_style_patch, contains_rtl_script, expand_template_hooks, extract_braced, extract_braced_opt_ws, is_rtl_locale,
     lookup_greek_escape, lookup_latex_escape, lookup_math_escape, lookup_roman_operator, match_balanced_math_delimiters, parse_equation_segments,
-    parse_markup, parse_tex_delimiter_token, parse_text_box_directives, reorder_visual_bidi, shape_bidi_runs, unwrap_outer_math_delimiters,
+    parse_markup, parse_tex_delimiter_token, parse_text_box_directives, reorder_visual_bidi, sanitize_metadata_text, shape_bidi_runs,
+    unwrap_outer_math_delimiters,
 };
 pub use metrics::{
     SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo, build_minimal_truetype_font, effective_span_scale,
-    has_bundled_or_ttf_font, measure_text_pt, parse_truetype_font_info, script_baseline_offset_pt, sfnt_variation_axes, sfnt_vertical_metrics_em,
-    system_cjk_font_candidates,
+    has_bundled_or_ttf_font, is_invisible_ignorable_char, measure_text_pt, parse_truetype_font_info, script_baseline_offset_pt, sfnt_variation_axes,
+    sfnt_vertical_metrics_em, strip_invisible_chars, system_cjk_font_candidates,
 };
 pub use number::{
     LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_tick_series, format_axis_tick_series_with_options,
@@ -100,5 +101,79 @@ mod tests {
         let policy = LocaleNumberPolicy::default();
         assert_eq!(format_axis_tick(100.0, AxisScale::Linear, &policy), "100");
         assert_eq!(format_pvalue_label(0.0023, PValueFormat::FourDecimal, true, true, &policy), "P = 0.0023 **");
+    }
+
+    #[test]
+    fn text_box_style_patch_preserves_rgba_alpha_across_edits() {
+        use curvebook_palette::Rgba8;
+        let translucent = Rgba8::rgba(255, 0, 0, 64);
+        let (colored, _) =
+            super::apply_text_box_style_patch("Note", 10.0, &super::TextBoxStylePatch { color: Some(translucent), ..Default::default() });
+        assert_eq!(colored, "<color=\"#FF000040\">Note</color>");
+        let parsed = parse_markup(&colored);
+        assert_eq!(parsed.spans.len(), 1);
+        assert_eq!(parsed.spans[0].color, Some(translucent));
+
+        let (centered, _) = super::apply_text_box_style_patch(
+            &colored,
+            10.0,
+            &super::TextBoxStylePatch { align: Some(super::TextBoxAlign::Center), ..Default::default() },
+        );
+        assert!(centered.contains("#FF000040"), "alignment edit must keep alpha: {centered}");
+        let (_, _, inner) = super::parse_text_box_directives(&centered);
+        let parsed_after = parse_markup(inner);
+        assert_eq!(parsed_after.spans[0].color, Some(translucent));
+    }
+
+    #[test]
+    fn text_box_style_patch_respects_tag_nesting_for_adjacent_and_nested_spans() {
+        use curvebook_palette::Rgba8;
+        // Adjacent bold spans must not be treated as a single enclosing <b>...</b> wrapper.
+        let (toggled, _) = super::apply_text_box_style_patch(
+            "<b>First</b> <b>Second</b>",
+            10.0,
+            &super::TextBoxStylePatch { toggle_bold: true, ..Default::default() },
+        );
+        assert_eq!(toggled, "<b><b>First</b> <b>Second</b></b>");
+        let parsed = parse_markup(&toggled);
+        assert_eq!(parsed.plain_text(), "First Second");
+        assert!(parsed.spans.iter().all(|s| s.weight == SpanWeight::Bold));
+
+        // Nested enclosing wrapper unwraps only the outer pair.
+        let (unwrapped, _) =
+            super::apply_text_box_style_patch("<b>a <b>b</b> c</b>", 10.0, &super::TextBoxStylePatch { toggle_bold: true, ..Default::default() });
+        assert_eq!(unwrapped, "a <b>b</b> c");
+
+        // Whole-box color replaces separately colored spans across the entire text box.
+        let green = Rgba8::rgb(0, 170, 0);
+        let (recolored, _) = super::apply_text_box_style_patch(
+            "<color=\"#FF0000\">First</color> <color=\"#0000FF\">Second</color>",
+            10.0,
+            &super::TextBoxStylePatch { color: Some(green), ..Default::default() },
+        );
+        let parsed_color = parse_markup(&recolored);
+        assert_eq!(parsed_color.plain_text(), "First Second");
+        assert!(parsed_color.spans.iter().all(|s| s.color == Some(green)), "all spans must take new color: {parsed_color:?}");
+    }
+
+    #[test]
+    fn invisible_ignorable_chars_measure_and_outline_like_plain_text() {
+        let dirty = parse_markup("Fluor\u{00AD}\u{200D}\u{200E}\u{FEFF}\u{0007}escence");
+        let clean = parse_markup("Fluorescence");
+        let m_dirty = measure_text_pt(&dirty, 10.0);
+        let m_clean = measure_text_pt(&clean, 10.0);
+        assert!((m_dirty.width_pt - m_clean.width_pt).abs() < 1e-9, "width mismatch: {m_dirty:?} vs {m_clean:?}");
+
+        let o_dirty = outline_rich_text(&dirty, 0.0, 12.0, 10.0);
+        let o_clean = outline_rich_text(&clean, 0.0, 12.0, 10.0);
+        let visible_dirty: Vec<_> = o_dirty.iter().filter(|g| !g.commands.is_empty() || g.advance_x_pt != 0.0).collect();
+        let visible_clean: Vec<_> = o_clean.iter().filter(|g| !g.commands.is_empty() || g.advance_x_pt != 0.0).collect();
+        assert_eq!(visible_dirty.len(), visible_clean.len());
+        for (a, b) in visible_dirty.iter().zip(visible_clean.iter()) {
+            assert_eq!(a.codepoint, b.codepoint);
+            assert!((a.origin_x_pt - b.origin_x_pt).abs() < 1e-9);
+            assert!((a.advance_x_pt - b.advance_x_pt).abs() < 1e-9);
+            assert_eq!(a.commands.len(), b.commands.len());
+        }
     }
 }

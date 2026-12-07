@@ -42,20 +42,33 @@ fn colormap_label(locale: &str, cmap: ColormapId) -> &'static str {
     }
 }
 
-fn current_heatmap_ramp(gs: &GraphSheet) -> (ColormapId, bool, Option<(f64, f64)>) {
+fn current_heatmap_ramp(gs: &GraphSheet) -> (ColorRamp, Option<(f64, f64)>) {
     if let Some(enc) = &gs.spec.multivariate
         && let ColorChannelMapping::Continuous { ramp, domain_clamp, .. } = &enc.color
     {
-        let (id, rev) = match ramp {
-            ColorRamp::Named { id, reversed } => (*id, *reversed),
-            ColorRamp::Custom { .. } => (ColormapId::Viridis, false),
-        };
-        return (id, rev, *domain_clamp);
+        return (ramp.clone(), *domain_clamp);
     }
-    (ColormapId::Viridis, false, None)
+    (ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None)
 }
 
-fn build_heatmap_encoding(gs: &GraphSheet, cmap: ColormapId, reversed: bool, clamp: Option<(f64, f64)>) -> MultivariateGraphEncoding {
+fn reverse_color_ramp(ramp: &ColorRamp) -> ColorRamp {
+    match ramp {
+        ColorRamp::Named { id, reversed } => ColorRamp::Named { id: *id, reversed: !*reversed },
+        ColorRamp::Custom { stops } => {
+            let mut reversed_stops: Vec<curvebook_palette::ColorStop> = stops
+                .iter()
+                .rev()
+                .map(|s| curvebook_palette::ColorStop { position: (1.0 - s.position).clamp_or_lo(0.0, 1.0), color: s.color })
+                .collect();
+            if reversed_stops.len() < 2 {
+                reversed_stops = stops.clone();
+            }
+            ColorRamp::Custom { stops: reversed_stops }
+        }
+    }
+}
+
+fn build_heatmap_encoding(gs: &GraphSheet, ramp: ColorRamp, clamp: Option<(f64, f64)>) -> MultivariateGraphEncoding {
     let mut enc = gs.spec.multivariate.clone().unwrap_or_else(|| MultivariateGraphEncoding {
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
@@ -71,7 +84,7 @@ fn build_heatmap_encoding(gs: &GraphSheet, cmap: ColormapId, reversed: bool, cla
         ColorChannelMapping::Continuous { column, .. } | ColorChannelMapping::Categorical { column, .. } => column,
         ColorChannelMapping::Constant(_) => enc.y_column,
     };
-    enc.color = ColorChannelMapping::Continuous { column: col, ramp: ColorRamp::Named { id: cmap, reversed }, domain_clamp: clamp };
+    enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp };
     enc
 }
 
@@ -108,7 +121,15 @@ pub(super) fn render_heatmap_advanced(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    let (cur_cmap, cur_rev, cur_clamp) = current_heatmap_ramp(gs);
+    let (cur_ramp, cur_clamp) = current_heatmap_ramp(gs);
+    let cur_named_cmap = match &cur_ramp {
+        ColorRamp::Named { id, .. } => Some(*id),
+        ColorRamp::Custom { .. } => None,
+    };
+    let cur_rev = match &cur_ramp {
+        ColorRamp::Named { reversed, .. } => *reversed,
+        ColorRamp::Custom { .. } => false,
+    };
 
     let sync_key = (gs.id.clone(), app.mutation_seq());
     let min_id = Id::unique(("inspector_hm_min", gs.id.as_str()));
@@ -151,7 +172,7 @@ pub(super) fn render_heatmap_advanced(
                         label: colormap_label(locale, cmap),
                         tooltip: tr(locale, "studio.tip.heatmap_colormap"),
                         max_w: 148.0,
-                        selected: cur_cmap == cmap,
+                        selected: cur_named_cmap == Some(cmap),
                         pick_one: true,
                         enabled: ctx_in.enabled,
                         border_override: None,
@@ -161,7 +182,7 @@ pub(super) fn render_heatmap_advanced(
                         disabled_reason: None,
                     },
                 ) {
-                    let enc = build_heatmap_encoding(gs, cmap, cur_rev, cur_clamp);
+                    let enc = build_heatmap_encoding(gs, ColorRamp::Named { id: cmap, reversed: cur_rev }, cur_clamp);
                     intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
                 }
             }
@@ -173,12 +194,11 @@ pub(super) fn render_heatmap_advanced(
     let ramp_w = ui.available_width().max(80.0);
     let ramp_h = tokens.metrics.space_lg + tokens.metrics.space_xs;
     let (ramp_rect, _) = ui.allocate_exact_size(Vec2::new(ramp_w, ramp_h), Sense::hover());
-    let samples = cur_cmap.sample_discrete(24);
-    let n = samples.len().max(1);
+    let n = 24usize;
     let sw = ramp_rect.width() / (n as f32);
-    for (i, base_c) in samples.iter().enumerate() {
-        let idx = if cur_rev { n - 1 - i } else { i };
-        let c = samples.get(idx).copied().unwrap_or(*base_c);
+    for i in 0..n {
+        let t = (i as f64) / ((n - 1) as f64);
+        let c = cur_ramp.sample(t);
         let preview_c = match state.graph_inspector.cvd_preview {
             Some(kind) => simulate_cvd(c, kind, 1.0),
             None => c,
@@ -212,7 +232,7 @@ pub(super) fn render_heatmap_advanced(
             tooltip_mode: TooltipMode::Standard,
         },
     ) {
-        let enc = build_heatmap_encoding(gs, cur_cmap, !cur_rev, cur_clamp);
+        let enc = build_heatmap_encoding(gs, reverse_color_ramp(&cur_ramp), cur_clamp);
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
     }
 
@@ -237,12 +257,12 @@ pub(super) fn render_heatmap_advanced(
         state.graph_inspector.heatmap_auto_range = !state.graph_inspector.heatmap_auto_range;
         state.graph_inspector.heatmap_range_error = None;
         if state.graph_inspector.heatmap_auto_range {
-            let enc = build_heatmap_encoding(gs, cur_cmap, cur_rev, None);
+            let enc = build_heatmap_encoding(gs, cur_ramp.clone(), None);
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
         } else if let Ok(Some(pair)) =
             parse_range_pair(&state.graph_inspector.heatmap_min_draft, &state.graph_inspector.heatmap_max_draft, "Heatmap", &app.locale_preset)
         {
-            let enc = build_heatmap_encoding(gs, cur_cmap, cur_rev, Some(pair));
+            let enc = build_heatmap_encoding(gs, cur_ramp.clone(), Some(pair));
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
         }
     }
@@ -298,7 +318,7 @@ pub(super) fn render_heatmap_advanced(
                 Ok(next_clamp) => {
                     state.graph_inspector.heatmap_range_error = None;
                     if commit_range && next_clamp != cur_clamp {
-                        let enc = build_heatmap_encoding(gs, cur_cmap, cur_rev, next_clamp);
+                        let enc = build_heatmap_encoding(gs, cur_ramp.clone(), next_clamp);
                         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
                     }
                 }
@@ -1280,4 +1300,64 @@ fn render_mv_symbol_sizing_controls(
         }
     }
     enc_changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_heatmap_encoding, current_heatmap_ramp, reverse_color_ramp};
+    use curvebook_doc::{
+        ColorChannelMapping, DataSheet, GraphKind, GraphSheet, MultivariateGraphEncoding, MultivariatePlotMode, SheetId, SizeChannelMapping,
+        SubcolumnMode, TableArchetype,
+    };
+    use curvebook_palette::{ColorRamp, ColorStop, ColormapId, Rgba8};
+
+    #[test]
+    fn heatmap_bounds_edit_preserves_custom_color_ramp() {
+        let grp = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2).expect("grouped table");
+        let ds = DataSheet::new(SheetId::new("hm-ds"), "HM", TableArchetype::Grouped(grp)).expect("data sheet");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("hm-g"), &ds).expect("graph sheet");
+        gs.spec.kind = GraphKind::Diagnostic(curvebook_doc::DiagnosticPlotKind::Heatmap);
+        let custom_ramp = ColorRamp::Custom {
+            stops: vec![ColorStop { position: 0.0, color: Rgba8::rgb(10, 20, 200) }, ColorStop { position: 1.0, color: Rgba8::rgb(220, 40, 30) }],
+        };
+        gs.spec.multivariate = Some(MultivariateGraphEncoding {
+            plot_mode: MultivariatePlotMode::BubbleScatter,
+            x_column: 0,
+            y_column: 0,
+            color: ColorChannelMapping::Continuous { column: 0, ramp: custom_ramp.clone(), domain_clamp: Some((-6.0, 6.0)) },
+            size: SizeChannelMapping::Constant { radius_pt: 5.0 },
+            label_column: None,
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+
+        let (cur_ramp, cur_clamp) = current_heatmap_ramp(&gs);
+        assert_eq!(cur_ramp, custom_ramp, "custom ramp must not be collapsed to Viridis");
+        assert_eq!(cur_clamp, Some((-6.0, 6.0)));
+
+        // Clearing bounds (Auto Bounds) must preserve the custom palette.
+        let cleared = build_heatmap_encoding(&gs, cur_ramp.clone(), None);
+        assert_eq!(cleared.color, ColorChannelMapping::Continuous { column: 0, ramp: custom_ramp.clone(), domain_clamp: None });
+
+        // Updating bounds must also preserve the custom palette.
+        let updated = build_heatmap_encoding(&gs, cur_ramp.clone(), Some((-2.0, 4.0)));
+        assert_eq!(updated.color, ColorChannelMapping::Continuous { column: 0, ramp: custom_ramp.clone(), domain_clamp: Some((-2.0, 4.0)) });
+
+        // Explicit palette switch replaces the ramp with the selected named preset.
+        let named = build_heatmap_encoding(&gs, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None);
+        assert_eq!(
+            named.color,
+            ColorChannelMapping::Continuous { column: 0, ramp: ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, domain_clamp: None }
+        );
+
+        // Reversing a custom ramp reverses its stops without replacing it with Viridis.
+        let rev = reverse_color_ramp(&custom_ramp);
+        assert_eq!(
+            rev,
+            ColorRamp::Custom {
+                stops: vec![ColorStop { position: 0.0, color: Rgba8::rgb(220, 40, 30) }, ColorStop { position: 1.0, color: Rgba8::rgb(10, 20, 200) },]
+            }
+        );
+    }
 }

@@ -19,7 +19,7 @@ use crate::scene::{
 };
 use crate::survival_cat::{
     LegendEntry, PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_colorbar, draw_empty_open_frame, draw_legend_entries,
-    layout_and_render_segmented_chrome, path_line, path_move, polygon_path, sanitize_range, solid_stroke,
+    layout_and_render_segmented_chrome, normalize_domain_fraction, path_line, path_move, polygon_path, sanitize_range, solid_stroke,
 };
 use crate::xy::{
     AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, format_point_value, is_log_like,
@@ -218,10 +218,7 @@ fn compile_bubble_scatter(
             UNASSIGNED_COLOR
         } else {
             match (&continuous_ramp, pt.color_scalar) {
-                (Some(ramp), Some(v)) => {
-                    let denom = (col_hi - col_lo).abs().max(1e-12);
-                    ramp.sample(crate::clamp_f64_safe((v - col_lo) / denom, 0.0, 1.0))
-                }
+                (Some(ramp), Some(v)) => ramp.sample(normalize_domain_fraction(v, col_lo, col_hi)),
                 _ => match enc.color {
                     ColorChannelMapping::Constant(c) => c,
                     _ => cat_palette.color_at(pt.color_cat_idx.unwrap_or(0)),

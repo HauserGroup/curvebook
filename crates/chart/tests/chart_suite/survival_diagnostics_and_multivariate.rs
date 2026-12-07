@@ -1696,3 +1696,61 @@ fn delta_forest_raw_table_pooled_diamond_states_assumed_95_ci() -> TestResult {
     assert!(scene.warnings.is_empty(), "an ordinary raw-table forest plot compiles without warnings: {:?}", scene.warnings);
     Ok(())
 }
+
+#[test]
+fn heatmap_tiles_match_colorbar_across_small_and_wide_numeric_domains() -> TestResult {
+    let compile_three_cell_heatmap = |vals: [f64; 3], cmap: curvebook_palette::ColormapId| -> Result<Vec<Rgba8>, Box<dyn std::error::Error>> {
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 3, 1)?;
+        grp.row_titles = vec![String::from("R1")];
+        for (c, &v) in vals.iter().enumerate() {
+            grp.data_sets[c].title = format!("C{}", c + 1);
+            grp.data_sets[c].cells[0][0] = Cell::number(v);
+        }
+        let ds = DataSheet::new(SheetId::new("hm-scale"), "HmScale", TableArchetype::Grouped(grp))?;
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-hm-scale"), &ds)?;
+        gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
+        gs.spec.multivariate = Some(curvebook_doc::MultivariateGraphEncoding {
+            plot_mode: curvebook_doc::MultivariatePlotMode::BubbleScatter,
+            x_column: 0,
+            y_column: 0,
+            color: curvebook_doc::ColorChannelMapping::Continuous {
+                column: 0,
+                ramp: curvebook_palette::ColorRamp::Named { id: cmap, reversed: false },
+                domain_clamp: None,
+            },
+            size: curvebook_doc::SizeChannelMapping::Constant { radius_pt: 4.0 },
+            label_column: None,
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds)?;
+        doc.add_graph_sheet(gs.clone())?;
+        let scene = compile_graph(&gs, &doc)?;
+        // Heatmap tiles are stroked rects with solid fills (colorbar steps have stroke: None).
+        let tile_colors: Vec<Rgba8> = scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { fill: Some(f), stroke: Some(_), .. } => Some(f.color),
+                _ => None,
+            })
+            .collect();
+        Ok(tile_colors)
+    };
+
+    let base_viridis = compile_three_cell_heatmap([1.0, 2.0, 3.0], curvebook_palette::ColormapId::Viridis)?;
+    let tiny_viridis = compile_three_cell_heatmap([1e-14, 2e-14, 3e-14], curvebook_palette::ColormapId::Viridis)?;
+    assert_eq!(base_viridis.len(), 3);
+    assert_eq!(tiny_viridis, base_viridis, "rescaling by 1e-14 must preserve exact heatmap tile colors");
+
+    let wide_div = compile_three_cell_heatmap([-1e308, 0.0, 1e308], curvebook_palette::ColormapId::DivergingBlueRed)?;
+    let ramp = curvebook_palette::ColorRamp::Named { id: curvebook_palette::ColormapId::DivergingBlueRed, reversed: false };
+    assert_eq!(
+        wide_div,
+        vec![ramp.sample(0.0), ramp.sample(0.5), ramp.sample(1.0)],
+        "wide finite domain [-1e308, 1e308] must map to [0.0, 0.5, 1.0]"
+    );
+    Ok(())
+}

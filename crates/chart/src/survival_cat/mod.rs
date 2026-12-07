@@ -10,8 +10,9 @@ use curvebook_doc::{GraphKind, GraphSheet, ProjectDocument};
 
 pub(crate) use shared::{
     LegendEntry, PlotMarginConfig, SegmentedFrameSpec, SheetGrid, alpha_fill, draw_colorbar, draw_empty_open_frame, draw_graph_annotations,
-    draw_legend_entries, extract_sheet_grid, format_result_cell_with_sig_figs, layout_and_render_segmented_chrome, path_close, path_line, path_move,
-    polygon_path, resolve_graph_text, sanitize_range, solid_stroke, text_metrics, update_plot_rect_for_labels, y_title_horizontal_extents_pt,
+    draw_legend_entries, extract_sheet_grid, format_result_cell_with_sig_figs, layout_and_render_segmented_chrome, normalize_domain_fraction,
+    path_close, path_line, path_move, polygon_path, resolve_graph_text, sanitize_range, solid_stroke, text_metrics, update_plot_rect_for_labels,
+    y_title_horizontal_extents_pt,
 };
 
 use crate::scene::{ChartError, ChartScene, ChartWarning};

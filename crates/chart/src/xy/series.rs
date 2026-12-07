@@ -15,7 +15,10 @@ use super::{
     render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash, summarize_subcells,
 };
 use crate::markers::emit_marker;
-use crate::scales::{ResolvedSegment, clip_edge_to_segment_cell, clip_point_segment_to_rect, scale_transform, segment_cell_rect};
+use crate::scales::{
+    ResolvedSegment, clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect, scale_transform,
+    segment_cell_rect,
+};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
 };
@@ -653,12 +656,13 @@ fn render_xy_series(
         bars_emitted_points = render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { graph_spec, spec, y_axis, dy_pt, clip });
     }
 
-    // 3. Area fill under connecting lines (clipped analytically per discontinuous segment)
+    // 3. Area fill under connecting lines (clipped analytically per discontinuous segment,
+    //    preserving visible fill even when the upper boundary lies completely off-scale).
     if let Some(af) = area_opt {
         let kind = line_opt.map_or(LineConnectionKind::PointToPoint, |l| l.kind);
-        let cell_paths = build_clipped_xy_cell_paths(&data_runs, x_axis, y_axis, kind, (dx_pt, dy_pt), clip);
+        let area_cells = build_clipped_xy_area_cell_paths(&data_runs, x_axis, y_axis, kind, (dx_pt, dy_pt), clip);
         let mut warned_log_floor = false;
-        for (y_seg_idx, cell_clip, top_path) in cell_paths {
+        for (y_seg_idx, cell_clip, top_path) in area_cells {
             let (raw_base_py, base_clipped) = y_axis.segments.get(y_seg_idx).map_or_else(
                 || {
                     let (_, p, c) = y_axis.map_clamped_to_nearest(af.baseline_y);
@@ -673,7 +677,10 @@ fn render_xy_series(
                     format!("area fill baseline {} clipped to segment floor on log axis", af.baseline_y),
                 ));
             }
-            if let Some(poly) = build_area_polygon_from_path(top_path, raw_base_py + dy_pt) {
+            if let Some(mut poly) = build_area_polygon_from_path(top_path, raw_base_py) {
+                if dx_pt != 0.0 || dy_pt != 0.0 {
+                    translate_path(&mut poly, dx_pt, dy_pt);
+                }
                 scene.primitives.push(ScenePrimitive::Path {
                     path: poly,
                     fill: Some(FillPaint::solid(af.fill_color)),
@@ -1304,17 +1311,33 @@ struct SplineCellClipCtx<'a> {
     y_seg: &'a ResolvedSegment,
     kind: LineConnectionKind,
     pt_offset: (f64, f64),
-    cell_clip: RectPt,
+    seg_rect: RectPt,
     plot_clip: RectPt,
 }
 
+fn clip_and_offset_point_segment(
+    from: PointPt,
+    to: PointPt,
+    seg_rect: RectPt,
+    pt_offset: (f64, f64),
+    plot_clip: RectPt,
+) -> Option<(PointPt, PointPt)> {
+    let (c0, c1) = clip_point_segment_to_rect(from, to, seg_rect)?;
+    if pt_offset.0 == 0.0 && pt_offset.1 == 0.0 {
+        return Some((c0, c1));
+    }
+    let s0 = PointPt::new(c0.x + pt_offset.0, c0.y + pt_offset.1);
+    let s1 = PointPt::new(c1.x + pt_offset.0, c1.y + pt_offset.1);
+    clip_point_segment_to_rect(s0, s1, plot_clip)
+}
+
 fn append_clipped_spline_run(cell_path: &mut Path2D, last_pt: &mut Option<PointPt>, run: &[(f64, f64)], ctx: SplineCellClipCtx<'_>) {
-    let SplineCellClipCtx { x_seg, y_seg, kind, pt_offset, cell_clip, plot_clip } = ctx;
+    let SplineCellClipCtx { x_seg, y_seg, kind, pt_offset, seg_rect, plot_clip } = ctx;
+    let has_pt_offset = pt_offset.0 != 0.0 || pt_offset.1 != 0.0;
     // Fast path: when every vertex in the run lies inside this segment cell, emit native CubicTo directly.
-    if pt_offset.0 == 0.0
-        && pt_offset.1 == 0.0
+    if !has_pt_offset
         && run.iter().all(|&(xv, yv)| x_seg.map_strict(xv).is_some() && y_seg.map_strict(yv).is_some())
-        && let Some(pts) = project_run_unclamped_for_spline(run, x_seg, y_seg, pt_offset)
+        && let Some(pts) = project_run_unclamped_for_spline(run, x_seg, y_seg, (0.0, 0.0))
         && let Some(path) = build_connecting_path(&pts, kind)
     {
         cell_path.commands.extend(path.commands);
@@ -1322,7 +1345,9 @@ fn append_clipped_spline_run(cell_path: &mut Path2D, last_pt: &mut Option<PointP
         return;
     }
 
-    if let Some(proj) = project_run_unclamped_for_spline(run, x_seg, y_seg, pt_offset)
+    // Always project without page-space offset, clip to `seg_rect` first, then apply `pt_offset`
+    // and clip to `plot_clip` so broken-axis cells never project duplicate traces across gaps.
+    if let Some(proj) = project_run_unclamped_for_spline(run, x_seg, y_seg, (0.0, 0.0))
         && let Some(raw_path) = build_connecting_path(&proj, kind)
     {
         let mut cur: Option<PointPt> = None;
@@ -1334,7 +1359,7 @@ fn append_clipped_spline_run(cell_path: &mut Path2D, last_pt: &mut Option<PointP
                 }
                 PathCmd::LineTo(to) => {
                     if let Some(from) = cur {
-                        if let Some((c0, c1)) = clip_point_segment_to_rect(from, to, cell_clip) {
+                        if let Some((c0, c1)) = clip_and_offset_point_segment(from, to, seg_rect, pt_offset, plot_clip) {
                             append_clipped_segment(cell_path, last_pt, c0, c1);
                         } else {
                             *last_pt = None;
@@ -1344,24 +1369,48 @@ fn append_clipped_spline_run(cell_path: &mut Path2D, last_pt: &mut Option<PointP
                 }
                 PathCmd::CubicTo { c1, c2, to } => {
                     if let Some(from) = cur {
-                        if point_inside_rect(from, cell_clip)
-                            && point_inside_rect(c1, cell_clip)
-                            && point_inside_rect(c2, cell_clip)
-                            && point_inside_rect(to, cell_clip)
+                        if point_inside_rect(from, seg_rect)
+                            && point_inside_rect(c1, seg_rect)
+                            && point_inside_rect(c2, seg_rect)
+                            && point_inside_rect(to, seg_rect)
                         {
-                            let same_start = last_pt.is_some_and(|prev| (prev.x - from.x).abs() <= 1e-4 && (prev.y - from.y).abs() <= 1e-4);
-                            if !same_start {
-                                cell_path.commands.push(PathCmd::MoveTo(from));
+                            let s_from = PointPt::new(from.x + pt_offset.0, from.y + pt_offset.1);
+                            let s_c1 = PointPt::new(c1.x + pt_offset.0, c1.y + pt_offset.1);
+                            let s_c2 = PointPt::new(c2.x + pt_offset.0, c2.y + pt_offset.1);
+                            let s_to = PointPt::new(to.x + pt_offset.0, to.y + pt_offset.1);
+                            if !has_pt_offset
+                                || (point_inside_rect(s_from, plot_clip)
+                                    && point_inside_rect(s_c1, plot_clip)
+                                    && point_inside_rect(s_c2, plot_clip)
+                                    && point_inside_rect(s_to, plot_clip))
+                            {
+                                let same_start = last_pt.is_some_and(|prev| (prev.x - s_from.x).abs() <= 1e-4 && (prev.y - s_from.y).abs() <= 1e-4);
+                                if !same_start {
+                                    cell_path.commands.push(PathCmd::MoveTo(s_from));
+                                }
+                                cell_path.commands.push(PathCmd::CubicTo { c1: s_c1, c2: s_c2, to: s_to });
+                                *last_pt = Some(s_to);
+                            } else {
+                                const STEPS: usize = 24;
+                                let mut prev_s = s_from;
+                                for step in 1..=STEPS {
+                                    let t = (step as f64) / (STEPS as f64);
+                                    let next_s = eval_cubic(s_from, s_c1, s_c2, s_to, t);
+                                    if let Some((a, b)) = clip_point_segment_to_rect(prev_s, next_s, plot_clip) {
+                                        append_clipped_segment(cell_path, last_pt, a, b);
+                                    } else {
+                                        *last_pt = None;
+                                    }
+                                    prev_s = next_s;
+                                }
                             }
-                            cell_path.commands.push(PathCmd::CubicTo { c1, c2, to });
-                            *last_pt = Some(to);
                         } else {
                             const STEPS: usize = 24;
                             let mut prev_s = from;
                             for step in 1..=STEPS {
                                 let t = (step as f64) / (STEPS as f64);
                                 let next_s = eval_cubic(from, c1, c2, to, t);
-                                if let Some((a, b)) = clip_point_segment_to_rect(prev_s, next_s, cell_clip) {
+                                if let Some((a, b)) = clip_and_offset_point_segment(prev_s, next_s, seg_rect, pt_offset, plot_clip) {
                                     append_clipped_segment(cell_path, last_pt, a, b);
                                 } else {
                                     *last_pt = None;
@@ -1404,7 +1453,8 @@ fn build_clipped_xy_cell_paths(
     let has_pt_offset = pt_offset.0 != 0.0 || pt_offset.1 != 0.0;
     for x_seg in &x_axis.segments {
         for (yi, y_seg) in y_axis.segments.iter().enumerate() {
-            let cell_clip = if has_pt_offset { plot_clip } else { segment_cell_rect(x_seg, y_seg) };
+            let seg_rect = segment_cell_rect(x_seg, y_seg);
+            let cell_clip = if has_pt_offset { plot_clip } else { seg_rect };
             for run in data_runs {
                 if run.len() < 2 {
                     continue;
@@ -1441,7 +1491,7 @@ fn build_clipped_xy_cell_paths(
                             &mut run_path,
                             &mut last_pt,
                             run,
-                            SplineCellClipCtx { x_seg, y_seg, kind, pt_offset, cell_clip, plot_clip },
+                            SplineCellClipCtx { x_seg, y_seg, kind, pt_offset, seg_rect, plot_clip },
                         );
                     }
                 }
@@ -1454,7 +1504,176 @@ fn build_clipped_xy_cell_paths(
     out
 }
 
+fn append_area_polyline(path: &mut Path2D, last_pt: &mut Option<PointPt>, pts: &[PointPt]) {
+    if pts.len() < 2 {
+        *last_pt = None;
+        return;
+    }
+    for pair in pts.windows(2) {
+        append_clipped_segment(path, last_pt, pair[0], pair[1]);
+    }
+}
+
+fn append_clipped_spline_area_top(
+    cell_path: &mut Path2D,
+    last_pt: &mut Option<PointPt>,
+    run: &[(f64, f64)],
+    x_seg: &ResolvedSegment,
+    y_seg: &ResolvedSegment,
+    kind: LineConnectionKind,
+    seg_rect: RectPt,
+) {
+    if let Some(proj) = project_run_unclamped_for_spline(run, x_seg, y_seg, (0.0, 0.0))
+        && let Some(raw_path) = build_connecting_path(&proj, kind)
+    {
+        let mut cur: Option<PointPt> = None;
+        for cmd in raw_path.commands {
+            match cmd {
+                PathCmd::MoveTo(p) => {
+                    cur = Some(p);
+                    *last_pt = None;
+                }
+                PathCmd::LineTo(to) => {
+                    if let Some(from) = cur {
+                        let pts = clip_point_segment_for_area_top(from, to, seg_rect);
+                        append_area_polyline(cell_path, last_pt, &pts);
+                    }
+                    cur = Some(to);
+                }
+                PathCmd::CubicTo { c1, c2, to } => {
+                    if let Some(from) = cur {
+                        if point_inside_rect(from, seg_rect)
+                            && point_inside_rect(c1, seg_rect)
+                            && point_inside_rect(c2, seg_rect)
+                            && point_inside_rect(to, seg_rect)
+                        {
+                            let same_start = last_pt.is_some_and(|prev| (prev.x - from.x).abs() <= 1e-4 && (prev.y - from.y).abs() <= 1e-4);
+                            if !same_start {
+                                cell_path.commands.push(PathCmd::MoveTo(from));
+                            }
+                            cell_path.commands.push(PathCmd::CubicTo { c1, c2, to });
+                            *last_pt = Some(to);
+                        } else {
+                            const STEPS: usize = 24;
+                            let mut prev_s = from;
+                            for step in 1..=STEPS {
+                                let t = (step as f64) / (STEPS as f64);
+                                let next_s = eval_cubic(from, c1, c2, to, t);
+                                let pts = clip_point_segment_for_area_top(prev_s, next_s, seg_rect);
+                                append_area_polyline(cell_path, last_pt, &pts);
+                                prev_s = next_s;
+                            }
+                        }
+                    }
+                    cur = Some(to);
+                }
+                PathCmd::QuadTo { to, .. } => {
+                    cur = Some(to);
+                }
+                PathCmd::Close => {}
+            }
+        }
+        return;
+    }
+
+    for pair in run.windows(2) {
+        let pts = clip_edge_for_area_top(pair[0], pair[1], x_seg, y_seg);
+        append_area_polyline(cell_path, last_pt, &pts);
+    }
+}
+
+/// Build per-cell area-fill upper boundary paths by clipping each run to the cell's X interval
+/// and clamping its Y trajectory to the cell's Y interval (so an entirely off-scale upper curve
+/// still produces the visible filled polygon between the baseline and the plot border).
+fn build_clipped_xy_area_cell_paths(
+    data_runs: &[Vec<(f64, f64)>],
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    kind: LineConnectionKind,
+    pt_offset: (f64, f64),
+    plot_clip: RectPt,
+) -> Vec<(usize, RectPt, Path2D)> {
+    let mut out = Vec::new();
+    let has_pt_offset = pt_offset.0 != 0.0 || pt_offset.1 != 0.0;
+    for x_seg in &x_axis.segments {
+        for (yi, y_seg) in y_axis.segments.iter().enumerate() {
+            let seg_rect = segment_cell_rect(x_seg, y_seg);
+            let cell_clip = if has_pt_offset { plot_clip } else { seg_rect };
+            for run in data_runs {
+                if run.len() < 2 {
+                    continue;
+                }
+                let mut run_path = Path2D::new();
+                let mut last_pt: Option<PointPt> = None;
+                match kind {
+                    LineConnectionKind::PointToPoint => {
+                        for pair in run.windows(2) {
+                            let pts = clip_edge_for_area_top(pair[0], pair[1], x_seg, y_seg);
+                            append_area_polyline(&mut run_path, &mut last_pt, &pts);
+                        }
+                    }
+                    LineConnectionKind::Staircase => {
+                        for pair in run.windows(2) {
+                            let corner = (pair[1].0, pair[0].1);
+                            let pts0 = clip_edge_for_area_top(pair[0], corner, x_seg, y_seg);
+                            append_area_polyline(&mut run_path, &mut last_pt, &pts0);
+                            let pts1 = clip_edge_for_area_top(corner, pair[1], x_seg, y_seg);
+                            append_area_polyline(&mut run_path, &mut last_pt, &pts1);
+                        }
+                    }
+                    LineConnectionKind::MonotonicCubicSpline | LineConnectionKind::AkimaSpline => {
+                        append_clipped_spline_area_top(&mut run_path, &mut last_pt, run, x_seg, y_seg, kind, seg_rect);
+                    }
+                }
+                if !run_path.is_empty() {
+                    out.push((yi, cell_clip, run_path));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn translate_path(path: &mut Path2D, dx: f64, dy: f64) {
+    for cmd in &mut path.commands {
+        match cmd {
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => {
+                p.x += dx;
+                p.y += dy;
+            }
+            PathCmd::QuadTo { control, to } => {
+                control.x += dx;
+                control.y += dy;
+                to.x += dx;
+                to.y += dy;
+            }
+            PathCmd::CubicTo { c1, c2, to } => {
+                c1.x += dx;
+                c1.y += dy;
+                c2.x += dx;
+                c2.y += dy;
+                to.x += dx;
+                to.y += dy;
+            }
+            PathCmd::Close => {}
+        }
+    }
+}
+
 fn build_area_polygon_from_path(mut top_path: Path2D, baseline_py: f64) -> Option<Path2D> {
+    // Skip degenerate polygons where the entire clamped boundary coincides with the baseline
+    // (e.g. both the curve and baseline lie on the same side outside this Y segment).
+    let has_visible_height = top_path.commands.iter().any(|cmd| match *cmd {
+        PathCmd::MoveTo(p) | PathCmd::LineTo(p) => (p.y - baseline_py).abs() > 1e-6,
+        PathCmd::QuadTo { control, to } => (control.y - baseline_py).abs() > 1e-6 || (to.y - baseline_py).abs() > 1e-6,
+        PathCmd::CubicTo { c1, c2, to } => {
+            (c1.y - baseline_py).abs() > 1e-6 || (c2.y - baseline_py).abs() > 1e-6 || (to.y - baseline_py).abs() > 1e-6
+        }
+        PathCmd::Close => false,
+    });
+    if !has_visible_height {
+        return None;
+    }
     // Convert interior MoveTo commands (from clipped peak exit/re-entry) into LineTo along the border
     // so the area under an off-scale peak remains continuously filled to the plot boundary.
     let mut seen_first = false;

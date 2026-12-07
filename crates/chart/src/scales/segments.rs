@@ -529,6 +529,191 @@ pub(crate) fn clip_point_segment_to_rect(p0: PointPt, p1: PointPt, rect: RectPt)
     Some((PointPt::new(x0, y0), PointPt::new(x1, y1)))
 }
 
+/// Safe interpolation parameter `t in (0, 1)` where a linear ramp from `a` to `b` crosses `bound`.
+fn crossing_t_safe(a: f64, b: f64, bound: f64) -> Option<f64> {
+    if !((a < bound && b > bound) || (a > bound && b < bound)) {
+        return None;
+    }
+    let diff = b - a;
+    let raw = if diff.is_finite() && diff != 0.0 {
+        (bound - a) / diff
+    } else {
+        let half_diff = b * 0.5 - a * 0.5;
+        if !half_diff.is_finite() || half_diff == 0.0 {
+            return None;
+        }
+        (bound * 0.5 - a * 0.5) / half_diff
+    };
+    raw.is_finite().then(|| raw.clamp_or_lo(0.0, 1.0))
+}
+
+/// Safe linear interpolation `(1 - t) * a + t * b` for `t in [0, 1]` that avoids overflow when `b - a`
+/// would overflow `f64`.
+fn lerp_safe(a: f64, b: f64, t: f64) -> f64 {
+    (1.0 - t) * a + t * b
+}
+
+/// Clip a data-space edge `(p0, p1)` to the X interval of `x_seg` and clamp its Y trajectory to the
+/// Y interval of `y_seg`, splitting at any Y boundary crossings so the resulting page-space polyline
+/// traces the exact visible upper/lower boundary of an area fill inside `(x_seg, y_seg)`.
+pub(crate) fn clip_edge_for_area_top(p0: (f64, f64), p1: (f64, f64), x_seg: &ResolvedSegment, y_seg: &ResolvedSegment) -> Vec<PointPt> {
+    if !p0.0.is_finite() || !p0.1.is_finite() || !p1.0.is_finite() || !p1.1.is_finite() {
+        return Vec::new();
+    }
+    if x_seg.scale == AxisScale::Reciprocal {
+        let anchor = if x_seg.domain_min != 0.0 { x_seg.domain_min } else { x_seg.domain_max };
+        if p0.0 == 0.0 || p1.0 == 0.0 || (anchor != 0.0 && (p0.0.signum() != anchor.signum() || p1.0.signum() != anchor.signum())) {
+            return Vec::new();
+        }
+    }
+    if y_seg.scale == AxisScale::Reciprocal {
+        let anchor = if y_seg.domain_min != 0.0 { y_seg.domain_min } else { y_seg.domain_max };
+        if p0.1 == 0.0 || p1.1 == 0.0 || (anchor != 0.0 && (p0.1.signum() != anchor.signum() || p1.1.signum() != anchor.signum())) {
+            return Vec::new();
+        }
+    }
+
+    let (Some(mut gx0), Some(mut gy0), Some(mut gx1), Some(mut gy1)) = (
+        scale_transform(x_seg.scale, p0.0),
+        scale_transform(y_seg.scale, p0.1),
+        scale_transform(x_seg.scale, p1.0),
+        scale_transform(y_seg.scale, p1.1),
+    ) else {
+        return Vec::new();
+    };
+    let (Some(gx_min), Some(gx_max), Some(gy_min), Some(gy_max)) = (
+        scale_transform(x_seg.scale, x_seg.domain_min),
+        scale_transform(x_seg.scale, x_seg.domain_max),
+        scale_transform(y_seg.scale, y_seg.domain_min),
+        scale_transform(y_seg.scale, y_seg.domain_max),
+    ) else {
+        return Vec::new();
+    };
+
+    let x_lo = gx_min.min(gx_max);
+    let x_hi = gx_min.max(gx_max);
+    let y_lo = gy_min.min(gy_max);
+    let y_hi = gy_min.max(gy_max);
+
+    if (gx0 < x_lo && gx1 < x_lo) || (gx0 > x_hi && gx1 > x_hi) {
+        return Vec::new();
+    }
+    if gx0 < x_lo {
+        let Some(t) = crossing_t_safe(gx0, gx1, x_lo) else { return Vec::new() };
+        gy0 = lerp_safe(gy0, gy1, t);
+        gx0 = x_lo;
+    } else if gx0 > x_hi {
+        let Some(t) = crossing_t_safe(gx0, gx1, x_hi) else { return Vec::new() };
+        gy0 = lerp_safe(gy0, gy1, t);
+        gx0 = x_hi;
+    }
+    if gx1 < x_lo {
+        let Some(t) = crossing_t_safe(gx0, gx1, x_lo) else { return Vec::new() };
+        gy1 = lerp_safe(gy0, gy1, t);
+        gx1 = x_lo;
+    } else if gx1 > x_hi {
+        let Some(t) = crossing_t_safe(gx0, gx1, x_hi) else { return Vec::new() };
+        gy1 = lerp_safe(gy0, gy1, t);
+        gx1 = x_hi;
+    }
+
+    let mut ts = Vec::with_capacity(4);
+    ts.push(0.0_f64);
+    if let Some(t) = crossing_t_safe(gy0, gy1, y_lo)
+        && t > 1e-12
+        && t < 1.0 - 1e-12
+    {
+        ts.push(t);
+    }
+    if let Some(t) = crossing_t_safe(gy0, gy1, y_hi)
+        && t > 1e-12
+        && t < 1.0 - 1e-12
+    {
+        ts.push(t);
+    }
+    ts.push(1.0_f64);
+    ts.sort_by(f64::total_cmp);
+
+    let mut pts = Vec::with_capacity(ts.len());
+    for t in ts {
+        let tx = lerp_safe(gx0, gx1, t);
+        let ty = lerp_safe(gy0, gy1, t).clamp_or_lo(y_lo, y_hi);
+        let (Some(px), Some(py)) = (
+            map_transformed_to_span(tx, gx_min, gx_max, x_seg.span_start_pt, x_seg.span_end_pt),
+            map_transformed_to_span(ty, gy_min, gy_max, y_seg.span_start_pt, y_seg.span_end_pt),
+        ) else {
+            return Vec::new();
+        };
+        if pts.last().is_none_or(|prev: &PointPt| (prev.x - px).abs() > 1e-6 || (prev.y - py).abs() > 1e-6) {
+            pts.push(PointPt::new(px, py));
+        }
+    }
+    if pts.len() < 2 { Vec::new() } else { pts }
+}
+
+/// Clip a page-space segment `(p0, p1)` to the X interval of `rect` and clamp its Y trajectory to the
+/// Y interval of `rect`, splitting at any Y boundary crossings for area-fill polygon construction.
+pub(crate) fn clip_point_segment_for_area_top(p0: PointPt, p1: PointPt, rect: RectPt) -> Vec<PointPt> {
+    if !p0.x.is_finite() || !p0.y.is_finite() || !p1.x.is_finite() || !p1.y.is_finite() {
+        return Vec::new();
+    }
+    let x_lo = rect.x;
+    let x_hi = rect.right();
+    let y_lo = rect.y;
+    let y_hi = rect.bottom();
+    let (mut x0, mut y0) = (p0.x, p0.y);
+    let (mut x1, mut y1) = (p1.x, p1.y);
+
+    if (x0 < x_lo && x1 < x_lo) || (x0 > x_hi && x1 > x_hi) {
+        return Vec::new();
+    }
+    if x0 < x_lo {
+        let Some(t) = crossing_t_safe(x0, x1, x_lo) else { return Vec::new() };
+        y0 = lerp_safe(y0, y1, t);
+        x0 = x_lo;
+    } else if x0 > x_hi {
+        let Some(t) = crossing_t_safe(x0, x1, x_hi) else { return Vec::new() };
+        y0 = lerp_safe(y0, y1, t);
+        x0 = x_hi;
+    }
+    if x1 < x_lo {
+        let Some(t) = crossing_t_safe(x0, x1, x_lo) else { return Vec::new() };
+        y1 = lerp_safe(y0, y1, t);
+        x1 = x_lo;
+    } else if x1 > x_hi {
+        let Some(t) = crossing_t_safe(x0, x1, x_hi) else { return Vec::new() };
+        y1 = lerp_safe(y0, y1, t);
+        x1 = x_hi;
+    }
+
+    let mut ts = Vec::with_capacity(4);
+    ts.push(0.0_f64);
+    if let Some(t) = crossing_t_safe(y0, y1, y_lo)
+        && t > 1e-12
+        && t < 1.0 - 1e-12
+    {
+        ts.push(t);
+    }
+    if let Some(t) = crossing_t_safe(y0, y1, y_hi)
+        && t > 1e-12
+        && t < 1.0 - 1e-12
+    {
+        ts.push(t);
+    }
+    ts.push(1.0_f64);
+    ts.sort_by(f64::total_cmp);
+
+    let mut pts = Vec::with_capacity(ts.len());
+    for t in ts {
+        let px = lerp_safe(x0, x1, t);
+        let py = lerp_safe(y0, y1, t).clamp_or_lo(y_lo, y_hi);
+        if pts.last().is_none_or(|prev: &PointPt| (prev.x - px).abs() > 1e-6 || (prev.y - py).abs() > 1e-6) {
+            pts.push(PointPt::new(px, py));
+        }
+    }
+    if pts.len() < 2 { Vec::new() } else { pts }
+}
+
 /// Overflow-safe, cancellation-free analytic line clipping against `[b_min, b_max]` (Cohen–Sutherland
 /// with endpoint-relative interpolation so extreme outliers like `±1e300`/`±1e308` retain exact slopes).
 fn clip_segment_to_box(p0: (f64, f64), p1: (f64, f64), b_min: (f64, f64), b_max: (f64, f64)) -> Option<((f64, f64), (f64, f64))> {

@@ -7,7 +7,7 @@ use curvebook_palette::{ColorRamp, LineDashStyle, Rgba8};
 use curvebook_text::RichText;
 
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
-use crate::survival_cat::{draw_colorbar, path_line, path_move, sanitize_range, solid_stroke, text_metrics};
+use crate::survival_cat::{draw_colorbar, normalize_domain_fraction, path_line, path_move, sanitize_range, solid_stroke, text_metrics};
 
 /// Maximum vector heatmap tiles emitted per compiled scene (`GAP-02-13` OOM DoS guard).
 const MAX_HEATMAP_RENDER_CELLS: usize = 25_000;
@@ -184,17 +184,10 @@ pub(super) struct HeatmapColorbarSpec<'a> {
     pub(super) height_inset_pt: f64,
 }
 
-fn draw_heatmap_tile(
-    scene: &mut ChartScene,
-    tile_rect: RectPt,
-    val_opt: Option<f64>,
-    spec: &HeatmapGridSpec<'_>,
-    denom: f64,
-    show_cell_values: bool,
-) {
+fn draw_heatmap_tile(scene: &mut ChartScene, tile_rect: RectPt, val_opt: Option<f64>, spec: &HeatmapGridSpec<'_>, show_cell_values: bool) {
     let cell_border = solid_stroke(Rgba8::rgba(255, 255, 255, spec.cell_border_alpha), 0.5, LineDashStyle::Solid);
     if let Some(val) = val_opt {
-        let t = crate::clamp_f64_safe((val - spec.dom_lo) / denom, 0.0, 1.0);
+        let t = normalize_domain_fraction(val, spec.dom_lo, spec.dom_hi);
         let fill_color = spec.ramp.sample(t);
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(tile_rect),
@@ -239,7 +232,6 @@ pub(super) fn draw_heatmap_tiles_and_labels(scene: &mut ChartScene, spec: &Heatm
         0.0
     };
     let half_gap = gap * 0.5;
-    let denom = (spec.dom_hi - spec.dom_lo).abs().max(1e-12);
     let show_cell_values =
         spec.cell_text.enabled && spec.cell_text.min_tile_size.is_none_or(|(min_w, min_h)| (cell_w - gap) >= min_w && (cell_h - gap) >= min_h);
 
@@ -250,7 +242,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(scene: &mut ChartScene, spec: &Heatm
             let x = grid.x + (vis_col as f64) * cell_w;
             let tile_rect = RectPt::new(x + half_gap, y + half_gap, (cell_w - gap).max(1.0), (cell_h - gap).max(1.0));
             let val_opt = row_vals.get(orig_col).copied().flatten().filter(|v| v.is_finite());
-            draw_heatmap_tile(scene, tile_rect, val_opt, spec, denom, show_cell_values);
+            draw_heatmap_tile(scene, tile_rect, val_opt, spec, show_cell_values);
         }
 
         let row_rich = match spec.lbl_spec.row_labels {
