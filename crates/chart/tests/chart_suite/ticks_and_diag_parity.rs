@@ -321,7 +321,7 @@ fn normal_qq_plot_consumes_normal_qq_tab_and_residuals_tab() -> TestResult {
     let nl_spec = AnalysisSpec::new(
         SheetId::new("fit-res"),
         fit_ds.id.clone(),
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("four_pl_log_agonist")),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("four_pl_log_agonist"))),
     )?;
     let mut fit_res = ResultSheet::new(nl_spec)?;
     fit_res.status = ResultStatus::UpToDate;
@@ -493,7 +493,7 @@ fn residual_plot_consumes_nonlinear_regression_residuals_tab() -> TestResult {
     let ds = DataSheet::new(SheetId::new("nl-ds"), "Agonist Curve", TableArchetype::Xy(xy))?;
     let mut nl_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     nl_spec.emit_residuals_tab = true;
-    let an_spec = AnalysisSpec::new(SheetId::new("nl-res"), ds.id.clone(), AnalysisKind::NonlinearRegression(nl_spec))?;
+    let an_spec = AnalysisSpec::new(SheetId::new("nl-res"), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl_spec)))?;
     let fit_res = execute_fit_analysis(&an_spec, &ds, &Default::default())?;
     assert!(
         fit_res.tabs.iter().any(|t| t.kind == ResultTabKind::Residuals),

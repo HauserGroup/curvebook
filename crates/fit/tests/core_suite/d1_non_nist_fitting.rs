@@ -19,8 +19,8 @@ fn load_mpmath_oracles() -> CaseFile {
 }
 
 fn load_r452_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/non_nist_fitting_r452.json", include_str!("../oracles/non_nist_fitting_r452.json"))
-        .expect("valid non_nist_fitting_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/non_nist_fitting.json", include_str!("../oracles/non_nist_fitting.json"))
+        .expect("valid non_nist_fitting.json")
 }
 
 #[test]
@@ -192,7 +192,8 @@ fn r_4_5_2_noisy_oracles_exponential_growth_hill_mixed_inhibition_and_lq_surviva
     };
     let sheets = [mix_sheet.clone()];
     let hooks = HookContext { data_sheets: &sheets, ..HookContext::default() };
-    let mix_spec = AnalysisSpec::new(SheetId::new("ana-mix"), mix_sheet.id.clone(), AnalysisKind::NonlinearRegression(mix_nl.clone())).unwrap();
+    let mix_spec =
+        AnalysisSpec::new(SheetId::new("ana-mix"), mix_sheet.id.clone(), AnalysisKind::NonlinearRegression(Box::new(mix_nl.clone()))).unwrap();
     let res_mix = execute_nonlinear_analysis(&mix_spec, &mix_nl, &mix_sheet, &hooks).unwrap();
     assert_eq!(res_mix.status, ResultStatus::UpToDate);
     oracles.assert_case(

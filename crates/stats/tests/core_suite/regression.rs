@@ -27,7 +27,7 @@ fn load_glm_nb_oracles() -> CaseFile {
 }
 
 fn load_glm_nb_legacy_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb_legacy_r452.json", include_str!("../oracles/glm_and_nb_legacy_r452.json"))
+    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb.json", include_str!("../oracles/glm_and_nb.json"))
         .expect("valid legacy R 4.5.2 GLM/NB oracle case file")
 }
 

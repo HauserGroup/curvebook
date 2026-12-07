@@ -221,9 +221,10 @@ fn analyze_modal_surfaces_log_x_scale_warning_and_very_wide_ci_formatting() {
     assert!(driver.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_none());
 
     // Verify `"Very wide"` CI cells format cleanly and trigger the nonlinear diagnostic banner.
-    let mut nl_rs =
-        ResultSheet::new(AnalysisSpec::new("res-vw", "xy-molar", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("straight_line"))).unwrap())
-            .unwrap();
+    let mut nl_rs = ResultSheet::new(
+        AnalysisSpec::new("res-vw", "xy-molar", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).unwrap(),
+    )
+    .unwrap();
     nl_rs.status = ResultStatus::UpToDate;
     let tab = ResultTab {
         id: String::from("nonlinear_parameters"),

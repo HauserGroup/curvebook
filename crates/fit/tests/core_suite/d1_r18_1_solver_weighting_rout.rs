@@ -1,6 +1,6 @@
 //! D1 independent R 4.5.2 oracle tests for R18.1 (§1.4 Nonlinear Solver, Weighting & Method Extensions).
 //!
-//! Reference R script: `crates/fit/tests/reference/r18_1_solver_weighting_rout.R` (R 4.5.2).
+//! Reference R script: `crates/fit/tests/reference/solver_weighting_rout.R` (R 4.5.2).
 //!
 //! References:
 //! - Carroll, R. J. & Ruppert, D. (1988). *Transformation and Weighting in Regression*. Chapman & Hall.
@@ -30,8 +30,8 @@ use common::{
 };
 
 fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/solver_weighting_rout_r452.json", include_str!("../oracles/solver_weighting_rout_r452.json"))
-        .expect("valid solver_weighting_rout_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/solver_weighting_rout.json", include_str!("../oracles/solver_weighting_rout.json"))
+        .expect("valid solver_weighting_rout.json")
 }
 
 #[test]
@@ -645,7 +645,7 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     let mut nl_py = nl_fast("straight_line");
     nl_py.weighting = WeightingScheme::RelativeSquare;
     nl_py.weighting_source = WeightingSource::PredictedY;
-    let spec_py = AnalysisSpec::new("fit-py-horiz", "xy-py-horiz", AnalysisKind::NonlinearRegression(nl_py)).unwrap();
+    let spec_py = AnalysisSpec::new("fit-py-horiz", "xy-py-horiz", AnalysisKind::NonlinearRegression(Box::new(nl_py))).unwrap();
     let report_py = compare_nonlinear_analysis_vs_horizontal_line(&spec_py, &sheet_py, &HookContext::default()).unwrap();
     let d_py = &report_py.per_dataset[0];
     assert!(d_py.p_value.is_some_and(|p| p < 0.001), "PredictedY horizontal-line LRT must reject flat model: {d_py:?}");
@@ -722,7 +722,7 @@ fn t1b2_predicted_y_extra_ss_f_omits_comparison_with_diagnostic() {
         nl_py_cmp.comparison_method = comp_method_opt;
         nl_py_cmp.comparison_question =
             Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("Slope"), theoretical_value: 0.0 });
-        let spec_py_cmp = AnalysisSpec::new("fit-py-cmp", "xy-py-cmp", AnalysisKind::NonlinearRegression(nl_py_cmp)).unwrap();
+        let spec_py_cmp = AnalysisSpec::new("fit-py-cmp", "xy-py-cmp", AnalysisKind::NonlinearRegression(Box::new(nl_py_cmp))).unwrap();
         let rs_py_cmp = curvebook_fit::execute_analysis(&spec_py_cmp, &sheet_py, &HookContext::default())
             .expect("T1B-2: unsupported Extra-SS F under PredictedY must not fail the whole fit");
         assert_eq!(rs_py_cmp.status, ResultStatus::UpToDate);
@@ -745,7 +745,7 @@ fn t1b2_predicted_y_extra_ss_f_omits_comparison_with_diagnostic() {
     nl_py_lrt.comparison_method = Some(ModelComparisonMethod::LikelihoodRatioTest);
     nl_py_lrt.comparison_question =
         Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("Slope"), theoretical_value: 0.0 });
-    let spec_py_lrt = AnalysisSpec::new("fit-py-lrt", "xy-py-cmp", AnalysisKind::NonlinearRegression(nl_py_lrt)).unwrap();
+    let spec_py_lrt = AnalysisSpec::new("fit-py-lrt", "xy-py-cmp", AnalysisKind::NonlinearRegression(Box::new(nl_py_lrt))).unwrap();
     let rs_py_lrt = curvebook_fit::execute_analysis(&spec_py_lrt, &sheet_py, &HookContext::default()).expect("LRT under PredictedY");
     assert!(rs_py_lrt.tabs.iter().any(|t| t.id == "model_comparison_lrt" && t.kind == ResultTabKind::ModelComparison));
 }

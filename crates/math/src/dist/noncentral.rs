@@ -1374,8 +1374,8 @@ mod tests {
     #[test]
     fn gap_03_01_nct_cdf_large_delta_log_space_oracle() {
         let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "crates/math/tests/oracles/math_src_oracles.json",
-            include_str!("../../tests/oracles/math_src_oracles.json"),
+            "crates/math/tests/oracles/math_src_mpmath.json",
+            include_str!("../../tests/oracles/math_src_mpmath.json"),
         )
         .unwrap();
         for case_id in [
@@ -1403,8 +1403,8 @@ mod tests {
     #[test]
     fn r0_36_upper_tail_log_mixture_includes_k0_term_oracle() {
         let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "crates/math/tests/oracles/math_src_legacy_r452.json",
-            include_str!("../../tests/oracles/math_src_legacy_r452.json"),
+            "crates/math/tests/oracles/math_src.json",
+            include_str!("../../tests/oracles/math_src.json"),
         )
         .unwrap();
 

@@ -207,7 +207,7 @@ fn sanitize_circular_hooks_breaks_cycles_while_preserving_valid_hooks() {
             }),
         ),
     ]);
-    doc.add_result_sheet(result_sheet_with_kind("res-self", "data-1", AnalysisKind::NonlinearRegression(fit_self))).unwrap();
+    doc.add_result_sheet(result_sheet_with_kind("res-self", "data-1", AnalysisKind::NonlinearRegression(Box::new(fit_self)))).unwrap();
 
     let norm = |zero_anchor| {
         AnalysisKind::Transform(TransformAnalysisSpec::Normalize {

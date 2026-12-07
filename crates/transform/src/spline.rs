@@ -2105,8 +2105,8 @@ mod tests {
     #[test]
     fn aud_04_05_solve_inverse_scale_invariance_and_extrapolated_tails() {
         let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "crates/transform/tests/oracles/spline_lowess_legacy.json",
-            include_str!("../tests/oracles/spline_lowess_legacy.json"),
+            "crates/transform/tests/oracles/spline_lowess.json",
+            include_str!("../tests/oracles/spline_lowess.json"),
         )
         .unwrap();
         let arch = fit_natural_cubic_spline(&[(0.0, 0.0), (1e8, 1.0), (2e8, 1.0), (3e8, 0.0)]).unwrap();

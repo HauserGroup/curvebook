@@ -1,8 +1,8 @@
 //! Wave 8 third-pass review ledger tests (`RV-75..RV-81` UI/UX items and Section 11 `R8` notes).
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CellValue, ContingencySpec, MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec,
-    OneWayAnovaSpec, OneWayMethod, OutlierSpec, ResidualCovariance, ResultSheet, SheetId, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    AnalysisKind, AnalysisSpec, CellValue, ContingencySpec, MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod,
+    OutlierSpec, ResidualCovariance, ResultSheet, SheetId, TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::i18n::{CATALOG, LOCALES, catalog_len};
@@ -170,7 +170,7 @@ fn rv76_outlier_dialog_methods_parameters_and_parse_fit_method() -> TestRes {
     }
     gui(&mut xy_app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" }))?;
     assert!(
-        matches!(xy_app.document().result_sheet(&fit_rs_id).ok_or("fit_rs")?.analysis.kind, AnalysisKind::NonlinearRegression(NonlinearFitSpec { method: curvebook_doc::FitMethod::RoutOutlierElimination { fdr_q_percent }, .. }) if (fdr_q_percent - 4.5).abs() < 1e-9)
+        matches!(&xy_app.document().result_sheet(&fit_rs_id).ok_or("fit_rs")?.analysis.kind, AnalysisKind::NonlinearRegression(nl) if matches!(nl.method, curvebook_doc::FitMethod::RoutOutlierElimination { fdr_q_percent } if (fdr_q_percent - 4.5).abs() < 1e-9))
     );
     Ok(())
 }

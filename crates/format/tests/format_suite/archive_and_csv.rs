@@ -394,7 +394,8 @@ fn linear_fit_range_schema_migrates_v3_and_round_trips() {
 fn nonlinear_fit_diagnostics_migrate_v4_and_round_trip() {
     let mut doc = ProjectDocument::new("Dose Response").unwrap();
     doc.add_data_sheet(xy_sheet("xy", SubcolumnMode::Single, 1, 4)).unwrap();
-    doc.add_result_sheet(result_sheet_with_kind("fit", "xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("straight_line")))).unwrap();
+    doc.add_result_sheet(result_sheet_with_kind("fit", "xy", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))))
+        .unwrap();
     let mut migrated = migrate_doc_from(&doc, 4, |v| {
         v["result_sheets"][0]["analysis"]["kind"]["NonlinearRegression"].as_object_mut().unwrap().remove("identify_unstable_parameters");
     });

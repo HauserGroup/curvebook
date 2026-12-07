@@ -406,7 +406,7 @@ impl ExportFixture {
         let ds = DataSheet::new("d", "Dose response", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?;
         doc.add_data_sheet(ds.clone()).map_err(|e| e.to_string())?;
         let mut res = ResultSheet::new(
-            AnalysisSpec::new("fit", "d", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear"))).map_err(|e| e.to_string())?,
+            AnalysisSpec::new("fit", "d", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear")))).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         res.status = status;

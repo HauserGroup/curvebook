@@ -2580,7 +2580,7 @@ fn translate_nonlinear(content: Option<&JsonMap>, blocking: &mut Vec<String>) ->
     if get_bool(get_obj(content, "interpolation"), "enabled") == Some(true) {
         spec.interpolate_unknowns = true;
     }
-    AnalysisKind::NonlinearRegression(spec)
+    AnalysisKind::NonlinearRegression(Box::new(spec))
 }
 
 /// Map `data.handleReplicatesAs` onto CurveBook replicate aggregation. Corpus spellings are

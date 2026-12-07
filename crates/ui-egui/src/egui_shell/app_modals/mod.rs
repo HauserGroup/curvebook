@@ -93,7 +93,10 @@ pub enum UnsavedChangesPromptContext {
     WindowClose,
     ImportDataOpenAsNewProject,
     NewProject,
-    OpenExample(curvebook_engine::ExampleProjectId),
+    OpenExample {
+        id: curvebook_engine::ExampleProjectId,
+        mode: curvebook_engine::ExampleOpenMode,
+    },
 }
 
 /// Typed write-conflict category surfaced when saving a project file (`R30.1`, `CB-179`, `CB-181`).

@@ -1359,7 +1359,8 @@ fn build_rich_project_doc() -> Result<(ProjectDocument, SheetId, SheetId, SheetI
 
 fn add_fit_result(doc: &mut ProjectDocument, id: &str, xy_id: SheetId, eq: &str) -> Result<SheetId, String> {
     let sid = SheetId::new(id);
-    let mut sp = AnalysisSpec::new("Fit", xy_id, AnalysisKind::NonlinearRegression(NonlinearFitSpec::new(eq))).map_err(|e| e.to_string())?;
+    let mut sp =
+        AnalysisSpec::new("Fit", xy_id, AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new(eq)))).map_err(|e| e.to_string())?;
     sp.id = sid.clone();
     doc.add_result_sheet(ResultSheet::new(sp).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     Ok(sid)

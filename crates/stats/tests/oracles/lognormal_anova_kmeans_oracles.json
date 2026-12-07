@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generator": "crates/stats/tests/reference/r23_stats_oracles.R",
+  "generator": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R",
   "versions": {
     "cluster": "2.1.8.2",
     "MASS": "7.3.65",
@@ -14,7 +14,7 @@
     {
       "id": "r23_2_lognormal_suite.normality_skewed_pos",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_2_lognormal_suite",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_2_lognormal_suite",
       "inputs": {
         "values": [1.1200000000000001, 1.48, 1.8500000000000001, 2.04, 2.3100000000000001, 2.7400000000000002, 3.1499999999999999, 3.6200000000000001, 4.1799999999999997, 4.9500000000000002, 5.8200000000000003, 6.9000000000000004, 8.4499999999999993, 10.199999999999999, 12.800000000000001, 16.5, 21.399999999999999, 29.800000000000001, 44.5, 72]
       },
@@ -236,7 +236,7 @@
     {
       "id": "r23_2_lognormal_suite.normality_gaussian_pos",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_2_lognormal_suite",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_2_lognormal_suite",
       "inputs": {
         "values": [42.100000000000001, 45.299999999999997, 46.799999999999997, 47.5, 48.200000000000003, 48.899999999999999, 49.399999999999999, 49.799999999999997, 50.100000000000001, 50.399999999999999, 50.700000000000003, 51, 51.5, 52.100000000000001, 52.799999999999997, 53.600000000000001, 54.399999999999999, 55.200000000000003, 56.5, 58.899999999999999]
       },
@@ -458,7 +458,7 @@
     {
       "id": "r23_2_lognormal_suite.normality_with_nonpositive",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_2_lognormal_suite",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_2_lognormal_suite",
       "inputs": {
         "values": [-1.5, 0, 1.2, 2.3999999999999999, 3.7999999999999998, 5.0999999999999996, 7.2999999999999998, 9.5, 12, 15.199999999999999]
       },
@@ -547,7 +547,7 @@
     {
       "id": "r23_2_lognormal_suite.one_sample_ratio_t",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_2_lognormal_suite",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_2_lognormal_suite",
       "inputs": {
         "values": [4.2000000000000002, 5.7999999999999998, 6.0999999999999996, 7.5, 8.9000000000000004, 5.0999999999999996, 6.7999999999999998, 9.4000000000000004, 7.2000000000000002, 5.5, 8.0999999999999996, 6.4000000000000004],
         "hypothetical_geo_mean": 5
@@ -630,7 +630,7 @@
     {
       "id": "r23_2_lognormal_suite.unpaired_lognormal_t",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_2_lognormal_suite",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_2_lognormal_suite",
       "inputs": {
         "group_a": [10.5, 11.199999999999999, 12.1, 10.800000000000001, 11.699999999999999, 12.4, 11, 11.9],
         "group_b": [14, 28.5, 19.199999999999999, 42, 16.5, 35.799999999999997, 22.399999999999999, 51, 18.100000000000001, 31.199999999999999]
@@ -749,7 +749,7 @@
     {
       "id": "r23_2_lognormal_suite.lognormal_one_way_anova",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_2_lognormal_suite",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_2_lognormal_suite",
       "inputs": {
         "G1": [4.2000000000000002, 4.7999999999999998, 5.0999999999999996, 4.5, 5.2999999999999998, 4.9000000000000004],
         "G2": [6.5, 9.1999999999999993, 7.0999999999999996, 11.4, 8, 10.5, 7.5999999999999996],
@@ -1355,7 +1355,7 @@
     {
       "id": "r23_2_lognormal_suite.multiple_row_lognormal_and_ratio",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_2_lognormal_suite",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_2_lognormal_suite",
       "inputs": {
         "group_a_rows": [
           [10.199999999999999, 11.4, 9.8000000000000007, 12.1, 10.6],
@@ -2182,7 +2182,7 @@
     {
       "id": "r23_4_anova_kmeans_power.rm_2way_splitplot",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power",
       "inputs": {
         "group1_matrix": [
           [10.199999999999999, 12.1, 18.5, 19.199999999999999],
@@ -2322,7 +2322,7 @@
     {
       "id": "r23_4_anova_kmeans_power.rm_2way_both_matched",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power",
       "inputs": {
         "flat_subjects_x_rowmajor_3x4": [
           [10, 12.199999999999999, 16.5, 17.800000000000001, 14.1, 17, 23.199999999999999, 25, 18.5, 22.800000000000001, 32, 35.100000000000001],
@@ -2501,7 +2501,7 @@
     {
       "id": "r23_4_anova_kmeans_power.rm_3way_mixed_sphericity",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power",
       "inputs": {
         "a1_matrix": [
           [10.1, 13.5, 19, 12, 16.199999999999999, 24.5],
@@ -2776,7 +2776,7 @@
     {
       "id": "r23_4_anova_kmeans_power.two_way_one_factor_diff",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power",
       "inputs": {
         "cells": {
           "R1:C1": [10.1, 10.800000000000001, 9.5999999999999996, 10.5],
@@ -3633,7 +3633,7 @@
     {
       "id": "r23_4_anova_kmeans_power.spearman_heteroscedasticity_2x2",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power",
       "inputs": {
         "predicted": [9.9999999999999769, 10.000000000000012, 10, 10.000000000000004, 10.000000000000007, 20, 20, 20, 20, 20, 40, 40, 40, 40, 40, 80, 80, 80, 80, 80],
         "abs_residuals": [2.3567860721662652e-14, 0.19999999999998702, 0.19999999999999996, 0.099999999999996689, 0.10000000000000656, 2.390305617125663e-16, 1.1000000000000014, 1.1000000000000014, 0.60000000000000164, 0.6000000000000012, 1.6873548264331996e-16, 4.5000000000000018, 4.5, 2.7999999999999972, 2.7999999999999972, 8.1405261570669217e-16, 14, 14.000000000000002, 8.4999999999999964, 8.5],
@@ -3668,7 +3668,7 @@
     {
       "id": "r23_4_anova_kmeans_power.kmeans_validity_and_hw",
       "kind": "regression",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power (white-box formula mirror for 2D CH/DB/Dunn/C-index/McClain-Rao; Hartigan-Wong WCSS from stats::kmeans)",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power (white-box formula mirror for 2D CH/DB/Dunn/C-index/McClain-Rao; Hartigan-Wong WCSS from stats::kmeans)",
       "notes": "Kept as regression under Rule 1/Rule 6. Independent D1 tool/exact oracles for Silhouette (cluster::silhouette), 1-D Calinski-Harabasz (stats::aov F-identity), and exact-symmetry Calinski-Harabasz & Davies-Bouldin live in crates/stats/tests/oracles/clustering_validity.json.",
       "inputs": {
         "points_30x2": [
@@ -4312,7 +4312,7 @@
     {
       "id": "r23_4_anova_kmeans_power.survival_power.hr065_a005_p80_r1_2s",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power",
       "inputs": {
         "hr": 0.65000000000000002,
         "alpha": 0.050000000000000003,
@@ -4408,7 +4408,7 @@
     {
       "id": "r23_4_anova_kmeans_power.survival_power.hr050_a005_p90_r1_2s",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power",
       "inputs": {
         "hr": 0.5,
         "alpha": 0.050000000000000003,
@@ -4504,7 +4504,7 @@
     {
       "id": "r23_4_anova_kmeans_power.survival_power.hr075_a001_p80_r2_2s",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power",
       "inputs": {
         "hr": 0.75,
         "alpha": 0.01,
@@ -4600,7 +4600,7 @@
     {
       "id": "r23_4_anova_kmeans_power.survival_power.hr065_a005_p80_r05_1s",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power",
       "inputs": {
         "hr": 0.65000000000000002,
         "alpha": 0.050000000000000003,
@@ -4696,7 +4696,7 @@
     {
       "id": "r23_4_anova_kmeans_power.survival_power.hr150_a005_p80_r1_2s",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/r23_stats_oracles.R §r23_4_anova_kmeans_power",
+      "source": "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R §r23_4_anova_kmeans_power",
       "inputs": {
         "hr": 1.5,
         "alpha": 0.050000000000000003,

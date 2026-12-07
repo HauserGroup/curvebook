@@ -652,7 +652,7 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
     });
 
     let base_app = ShellFixture::all_eight_archetypes()
-        .with_result("rs-fit", "FitRes", "ds-xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear")), |res| {
+        .with_result("rs-fit", "FitRes", "ds-xy", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear"))), |res| {
             res.analysis.custom_title = Some(String::from("FitRes"));
             res.status = ResultStatus::UpToDate;
             res.checklist.clear();

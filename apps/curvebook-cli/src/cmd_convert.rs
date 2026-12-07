@@ -369,7 +369,6 @@ pub fn load_project_from_path(path: &Path, allow_delimited: bool) -> Result<(Loa
 
 /// Load a [`ProjectDocument`] from a file path or unpacked `.curvebook.d` directory, optionally
 /// restricting `.xlsx` imports to specific worksheet tab names.
-#[allow(dead_code)]
 pub fn load_project_from_path_with_xlsx_sheets(
     path: &Path,
     allow_delimited: bool,
@@ -779,7 +778,7 @@ mod tests {
         };
 
         let mut doc = build_sample_doc_with_graph_and_layout().unwrap();
-        let spec = AnalysisSpec::new("fit-1", "data-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear"))).unwrap();
+        let spec = AnalysisSpec::new("fit-1", "data-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear")))).unwrap();
         let mut res = ResultSheet::new(spec).unwrap();
         res.status = ResultStatus::Dirty;
         let pt = |x: f64, y: f64| CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };

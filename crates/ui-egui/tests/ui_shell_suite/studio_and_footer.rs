@@ -567,7 +567,8 @@ fn seed_full_workspace_app() -> Result<UiApp, String> {
             lower_bound: None,
             upper_bound: None,
         }];
-        doc.add_result_sheet(make_result_sheet("res-nlr", "col-1", None, AnalysisKind::NonlinearRegression(nlr_fit))?).map_err(|e| e.to_string())
+        doc.add_result_sheet(make_result_sheet("res-nlr", "col-1", None, AnalysisKind::NonlinearRegression(Box::new(nlr_fit)))?)
+            .map_err(|e| e.to_string())
     })?;
     exec_batch(
         &mut app,
@@ -2423,7 +2424,7 @@ fn gap_06_02_ui_app_figure_export_surfaces_and_clears_warning_banner() -> TestRe
     let mut app = open_app(
         ShellFixture::new("Export Warning UI")
             .with_xy("xy-1", "Dose", "X", &[1.0, 2.0, 3.0, 4.0], &[("Y", &[2.0, 4.1, 5.9, 8.2])])
-            .with_result("rs-fit", "rs-fit", "xy-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear")), |res| {
+            .with_result("rs-fit", "rs-fit", "xy-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear"))), |res| {
                 res.status = ResultStatus::Dirty;
                 res.fitted_curves.push(FittedCurveOverlay {
                     data_set_index: 0,
@@ -2858,6 +2859,7 @@ fn gwf15_layout_add_graph_panel_studio_ctx_corner_resize_and_zorder() -> TestRes
     app.egui_views.trailing_collapsed_rail = false;
     let mut driver = make_sync_driver(app, 1440.0, 820.0);
     assert_eq!(active_sheet_str(&driver.state().app), Some("lay-1"));
+    crate::helpers::scroll_inspector_to(&mut driver, "studio.layout.add_panel.0")?;
     assert_eq!(
         driver.frame_meta().find_by_widget_id("studio.layout.add_panel.0").ok_or("missing studio.layout.add_panel.0")?.command_id.as_deref(),
         Some("layout.addPanel")

@@ -799,7 +799,8 @@ fn wf49_human_live_tex_model_equation_annotations() -> TestRes {
     let ref_sheet =
         DataSheet::new("ref-decay-xy", "One-Phase Decay Live TeX", curvebook_doc::TableArchetype::Xy(ref_xy)).map_err(|e| e.to_string())?;
     let ref_ds_id = ref_sheet.id.clone();
-    let oracle_kind = AnalysisKind::NonlinearRegression(NonlinearFitSpec { prediction_bands: true, ..NonlinearFitSpec::new("one_phase_decay") });
+    let oracle_kind =
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { prediction_bands: true, ..NonlinearFitSpec::new("one_phase_decay") }));
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), |sess| {
             let fit_out = exec(sess, "analysis.run", json!({ "source_sheet_id": ref_ds_id.as_str(), "kind": oracle_kind }))?;

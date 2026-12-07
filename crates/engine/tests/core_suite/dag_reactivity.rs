@@ -90,10 +90,10 @@ fn multi_hop_data_transform_fit_and_downstream_graph_reactivity() {
             AnalysisSpec::new(
                 "res-fit",
                 "res-norm",
-                AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                     weighting: WeightingScheme::None,
                     ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
-                }),
+                })),
             )
             .unwrap(),
         )
@@ -278,14 +278,14 @@ fn hook_source_bindings_info_constant_result_scalar_and_column_title_reactivity(
     let fit1_spec = AnalysisSpec::new(
         "res-ki",
         "res-scale",
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
             weighting: WeightingScheme::None,
             parameter_rules: vec![
                 hook_rule("HotConc_nM", HookSource::InfoConstant { info_sheet_id: None, constant_name: String::from("HotConc_nM") }),
                 hook_rule("HotKd_nM", HookSource::InfoConstant { info_sheet_id: None, constant_name: String::from("HotKd_nM") }),
             ],
             ..NonlinearFitSpec::new("one_site_fit_ki")
-        }),
+        })),
     )
     .unwrap();
     doc.add_result_sheet(ResultSheet::new(fit1_spec).unwrap()).unwrap();
@@ -297,7 +297,7 @@ fn hook_source_bindings_info_constant_result_scalar_and_column_title_reactivity(
     let fit2_spec = AnalysisSpec::new(
         "res-chained",
         "ds-enz",
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
             custom_dsl: Some(String::from("Y = K * A * X / (B + X)")),
             weighting: WeightingScheme::None,
             parameter_rules: vec![
@@ -315,7 +315,7 @@ fn hook_source_bindings_info_constant_result_scalar_and_column_title_reactivity(
                 ),
             ],
             ..NonlinearFitSpec::new("custom_enz")
-        }),
+        })),
     )
     .unwrap();
     doc.add_result_sheet(ResultSheet::new(fit2_spec).unwrap()).unwrap();
@@ -689,7 +689,9 @@ fn cycle_detection_and_atomic_rollback_across_all_topologies() {
             )],
             ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
         };
-        doc_b.add_result_sheet(ResultSheet::new(AnalysisSpec::new(rid, "ds-xy", AnalysisKind::NonlinearRegression(nl)).unwrap()).unwrap()).unwrap();
+        doc_b
+            .add_result_sheet(ResultSheet::new(AnalysisSpec::new(rid, "ds-xy", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap()).unwrap())
+            .unwrap();
     }
     let snap = doc_b.clone();
     assert!(recalculate_project(&mut doc_b).is_err() && doc_b == snap);
@@ -823,7 +825,9 @@ fn aud_02_27_and_13_04_07_22_dag_cycles_failed_fits_source_resolution_and_cancel
     let mut doc_f = s_fail.document().clone();
     let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     nl.max_iters = 1;
-    doc_f.add_result_sheet(ResultSheet::new(AnalysisSpec::new("fit-fail", "xy-1", AnalysisKind::NonlinearRegression(nl)).unwrap()).unwrap()).unwrap();
+    doc_f
+        .add_result_sheet(ResultSheet::new(AnalysisSpec::new("fit-fail", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap()).unwrap())
+        .unwrap();
     let rep_f = recalculate_project_with_report(&mut doc_f).unwrap();
     let rf = doc_f.result_sheet(&SheetId::new("fit-fail")).unwrap();
     assert!(matches!(rf.status, ResultStatus::Failed { code: ErrorCode::SolverFailed, .. }) && rf.scalars.is_empty() && rf.fitted_curves.is_empty());

@@ -484,9 +484,12 @@ mod fit_report_clarity_and_null_diag {
 
         let sheet =
             xy_sheet("xy-horiz", "Flat vs Partial", &xs, &[("CleanCurve", &clean_ys), ("FlatVehicle", &flat_ys), ("PartialCurve", &partial_ys)]);
-        let spec =
-            AnalysisSpec::new("fit-horiz", "xy-horiz", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")))
-                .unwrap();
+        let spec = AnalysisSpec::new(
+            "fit-horiz",
+            "xy-horiz",
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+        )
+        .unwrap();
         let report = compare_nonlinear_analysis_vs_horizontal_line(&spec, &sheet, &HookContext::default()).unwrap();
 
         assert_eq!(report.per_dataset.len(), 3);
@@ -593,7 +596,7 @@ mod fit_report_clarity_and_null_diag {
         let mut nl = NonlinearFitSpec::new("custom_sum");
         nl.custom_dsl = Some("Y = (A + B) * exp(-K * X) + Base\n# Inits: A=2.0, B=3.0, K=0.5, Base=1.0".to_owned());
         nl.summary_parameter = Some("A".to_owned());
-        let spec = AnalysisSpec::new("fit-sum", "xy-sum", AnalysisKind::NonlinearRegression(nl)).unwrap();
+        let spec = AnalysisSpec::new("fit-sum", "xy-sum", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
         let rs = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
 
         assert_eq!(rs.status.clone(), ResultStatus::UpToDate);

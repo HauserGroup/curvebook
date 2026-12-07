@@ -480,7 +480,7 @@ struct PreparedNonlinearFit {
 
 fn prepare_nonlinear_fit(spec: &AnalysisSpec, nl_spec: &NonlinearFitSpec, sheet: &DataSheet) -> Result<PreparedNonlinearFit, FitError> {
     if !nl_spec.plot_function_only {
-        enforce_summary_mode_matrix(sheet, &AnalysisKind::NonlinearRegression(nl_spec.clone()))?;
+        enforce_summary_mode_matrix(sheet, &AnalysisKind::NonlinearRegression(Box::new(nl_spec.clone())))?;
     }
     if nl_spec.flag_r_squared_below.is_some_and(|value| !(0.0..=1.0).contains(&value)) {
         return Err(FitError::InvalidParameter { name: "flag_r_squared_below", reason: "threshold must be a finite number from 0 to 1".to_owned() });
@@ -3748,7 +3748,7 @@ mod tests {
 
     fn make_4pl_spec(id: &str, interpolate_unknowns: bool) -> AnalysisSpec {
         let nl = NonlinearFitSpec { weighting: WeightingScheme::None, interpolate_unknowns, ..NonlinearFitSpec::new("log_agonist_vs_response_4pl") };
-        let mut spec = AnalysisSpec::new(id, "dose-4pl", AnalysisKind::NonlinearRegression(nl)).unwrap();
+        let mut spec = AnalysisSpec::new(id, "dose-4pl", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
         spec.confidence_level = ConfidenceLevel::DEFAULT_95;
         spec
     }
@@ -3774,7 +3774,7 @@ mod tests {
         nl.identify_unstable_parameters = true;
         nl.flag_r_squared_below = Some(0.96);
         let run = |nl| {
-            let spec = AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(nl)).unwrap();
+            let spec = AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
             execute_analysis(&spec, &sheet, &HookContext::default())
         };
         let result = run(nl.clone()).unwrap();
@@ -3797,9 +3797,10 @@ mod tests {
         assert!(saturated.fitted_curves.iter().all(|overlay| overlay.ambiguous));
 
         nl.flag_r_squared_below = Some(f64::NAN);
-        assert!(AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(nl.clone())).is_err());
-        let mut mutated_spec = AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("straight_line"))).unwrap();
-        mutated_spec.kind = AnalysisKind::NonlinearRegression(nl);
+        assert!(AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).is_err());
+        let mut mutated_spec =
+            AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).unwrap();
+        mutated_spec.kind = AnalysisKind::NonlinearRegression(Box::new(nl));
         assert!(execute_analysis(&mutated_spec, &sheet, &HookContext::default()).is_err());
     }
 
@@ -3824,7 +3825,7 @@ mod tests {
             nl.profile_likelihood_ci = false;
             nl.x_range_filter = Some((None, Some(-6.75)));
             nl.plot_x_max = Some(-5.0);
-            let make_spec = |nl| AnalysisSpec::new("fit", "dose", AnalysisKind::NonlinearRegression(nl)).unwrap();
+            let make_spec = |nl| AnalysisSpec::new("fit", "dose", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
             let restricted = execute_analysis(&make_spec(nl.clone()), &sheet, &HookContext::default()).unwrap();
             let estimate = restricted.lookup_scalar(param_name, Some(0)).unwrap();
             assert!((estimate - midpoint).abs() < 1e-7, "{param_name}: {estimate}");
@@ -3858,7 +3859,7 @@ mod tests {
         let mut nl = NonlinearFitSpec::new("straight_line");
         nl.interpolate_unknowns = true;
         nl.profile_likelihood_ci = false;
-        let spec = AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(nl)).unwrap();
+        let spec = AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
         let result = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
         let mean = result.tabs.iter().find(|t| t.title == "Interpolated Mean X").unwrap();
         let reps = result.tabs.iter().find(|t| t.title == "Interpolated Replicates").unwrap();
@@ -4068,7 +4069,7 @@ mod tests {
 
         // 1. Unconstrained 4PL IC50 fit.
         let nl_free = NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("log_inhibitor_vs_response_4pl") };
-        let spec_free = AnalysisSpec::new("fit-ic50-free", "ic50-auc-ds", AnalysisKind::NonlinearRegression(nl_free)).unwrap();
+        let spec_free = AnalysisSpec::new("fit-ic50-free", "ic50-auc-ds", AnalysisKind::NonlinearRegression(Box::new(nl_free))).unwrap();
         let res_free = execute_analysis(&spec_free, &sheet, &HookContext::default()).unwrap();
         assert_eq!(res_free.status, ResultStatus::UpToDate);
 
@@ -4122,7 +4123,7 @@ mod tests {
                 upper_bound: None,
             },
         ];
-        let spec_const = AnalysisSpec::new("fit-ic50-const", "ic50-auc-ds", AnalysisKind::NonlinearRegression(nl_const)).unwrap();
+        let spec_const = AnalysisSpec::new("fit-ic50-const", "ic50-auc-ds", AnalysisKind::NonlinearRegression(Box::new(nl_const))).unwrap();
         let res_const = execute_analysis(&spec_const, &sheet, &HookContext::default()).unwrap();
         assert_eq!(res_const.status, ResultStatus::UpToDate);
 
@@ -4197,7 +4198,7 @@ mod tests {
             lower_bound: None,
             upper_bound: None,
         }];
-        let mut spec = AnalysisSpec::new("fit-edge-auc", "edge-auc-ds", AnalysisKind::NonlinearRegression(nl)).unwrap();
+        let mut spec = AnalysisSpec::new("fit-edge-auc", "edge-auc-ds", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
         // Fit only DS0 with plot_x bounds, or let DS0 & DS1 run: DS1 has 1 finite point so must be skipped by AUC.
         spec.selected_data_sets = vec![0, 1];
         let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
@@ -4371,7 +4372,7 @@ mod tests {
             let mut nl = NonlinearFitSpec::new("test_eq");
             nl.profile_likelihood_ci = profile_ci;
             nl.identifiability_mode = Some(IdentifiabilityMode::IdentifyUnstableParameters);
-            let spec = AnalysisSpec::new("r196-unit", "ds1", AnalysisKind::NonlinearRegression(nl.clone())).unwrap();
+            let spec = AnalysisSpec::new("r196-unit", "ds1", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
             let mut res = ResultSheet::new(spec).unwrap();
             super::append_nonlinear_parameter_tab(&mut res, &fit, &nl);
             let tab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
@@ -4426,7 +4427,7 @@ mod tests {
             summary_parameter: Some("K".to_owned()),
             ..NonlinearFitSpec::new("one_phase_decay")
         };
-        let spec = AnalysisSpec::new("fit-partial-1", "partial-decay", AnalysisKind::NonlinearRegression(nl)).unwrap();
+        let spec = AnalysisSpec::new("fit-partial-1", "partial-decay", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
         let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
         (sheet, spec, res)
     }
@@ -4543,7 +4544,7 @@ mod tests {
         }
         let nl_w =
             NonlinearFitSpec { weighting: WeightingScheme::RelativeSquare, profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") };
-        let spec_w = AnalysisSpec::new("fit-partial-w", "partial-w", AnalysisKind::NonlinearRegression(nl_w)).unwrap();
+        let spec_w = AnalysisSpec::new("fit-partial-w", "partial-w", AnalysisKind::NonlinearRegression(Box::new(nl_w))).unwrap();
         let res_w = execute_analysis(&spec_w, &sheet_w, &HookContext::default()).unwrap();
         assert_eq!(res_w.status, ResultStatus::UpToDate);
         assert!(res_w.fitted_curves[0].converged && !res_w.fitted_curves[1].converged && res_w.fitted_curves[2].converged);
@@ -4570,7 +4571,7 @@ mod tests {
             lower_bound: None,
             upper_bound: None,
         }];
-        let spec_d = AnalysisSpec::new("fit-partial-d", "partial-div", AnalysisKind::NonlinearRegression(nl_d)).unwrap();
+        let spec_d = AnalysisSpec::new("fit-partial-d", "partial-div", AnalysisKind::NonlinearRegression(Box::new(nl_d))).unwrap();
         let res_d = execute_analysis(&spec_d, &sheet_d, &HookContext::default()).unwrap();
         assert_eq!(res_d.status, ResultStatus::UpToDate);
         assert!(res_d.fitted_curves[0].converged && !res_d.fitted_curves[1].converged && res_d.fitted_curves[1].points.is_empty());
@@ -4594,7 +4595,7 @@ mod tests {
             profile_likelihood_ci: false,
             ..NonlinearFitSpec::new("straight_line")
         };
-        let spec_r = AnalysisSpec::new("fit-partial-r", "partial-rout", AnalysisKind::NonlinearRegression(nl_r)).unwrap();
+        let spec_r = AnalysisSpec::new("fit-partial-r", "partial-rout", AnalysisKind::NonlinearRegression(Box::new(nl_r))).unwrap();
         let res_r = execute_analysis(&spec_r, &sheet_r, &HookContext::default()).unwrap();
         assert_eq!(res_r.status, ResultStatus::UpToDate);
         assert!(res_r.fitted_curves[0].converged && !res_r.fitted_curves[1].converged);
@@ -4609,7 +4610,8 @@ mod tests {
             sheet_all_bad.set_cell(CellCoord::new(r, 1, 0), Cell::number((r + 2) as f64)).unwrap();
         }
         let spec_all_bad =
-            AnalysisSpec::new("fit-all-short", "all-short", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("one_phase_decay"))).unwrap();
+            AnalysisSpec::new("fit-all-short", "all-short", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("one_phase_decay"))))
+                .unwrap();
         assert!(matches!(execute_analysis(&spec_all_bad, &sheet_all_bad, &HookContext::default()), Err(FitError::InsufficientData { .. })));
     }
 
@@ -4641,11 +4643,11 @@ mod tests {
         let nl_spec = AnalysisSpec::new(
             "fit-nl-int",
             "xy-int",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                 output_significant_digits: Some(2),
                 profile_likelihood_ci: false,
                 ..NonlinearFitSpec::new("straight_line")
-            }),
+            })),
         )
         .unwrap();
         let nl_res = execute_analysis(&nl_spec, &sheet, &HookContext::default()).unwrap();

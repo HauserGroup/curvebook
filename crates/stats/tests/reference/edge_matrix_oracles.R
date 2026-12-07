@@ -1,4 +1,4 @@
-# Independent D1 oracle generator for `crates/stats/tests/oracles/edge_matrix_legacy_r452.json` (R 4.6.1).
+# Independent D1 oracle generator for `crates/stats/tests/oracles/edge_matrix.json` (R 4.6.1).
 # Uses ONLY Base R (`base`, `stats`) + bundled `nlme`, `survival`.
 # Zero external CRAN dependencies.
 #
@@ -11,7 +11,7 @@ suppressPackageStartupMessages({
 })
 source("crates/testkit/reference/oracle_io.R")
 
-edge_path <- "crates/stats/tests/oracles/edge_matrix_legacy_r452.json"
+edge_path <- "crates/stats/tests/oracles/edge_matrix.json"
 cf <- oracle_load_case_file(edge_path)
 cf$generator <- "crates/stats/tests/reference/edge_matrix_oracles.R"
 cf$notes <- "Edge-matrix tool oracles regenerated under pinned R 4.6.1 via edge_matrix_oracles.R; Baptista-Pike exact case preserved verbatim."

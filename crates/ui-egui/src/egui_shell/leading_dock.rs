@@ -642,10 +642,10 @@ fn rail_command_tooltip(app: &UiApp, command_id: Option<&str>) -> (Option<String
 
 fn section_toolbar_ink(section: SheetSection) -> ToolbarIconInk {
     match section {
-        SheetSection::Data => ToolbarIconInk::Data,
-        SheetSection::Info => ToolbarIconInk::Create,
-        SheetSection::Analyses => ToolbarIconInk::Analysis,
-        SheetSection::Graphs | SheetSection::Layouts => ToolbarIconInk::Graph,
+        SheetSection::Data => ToolbarIconInk::Blue,
+        SheetSection::Info => ToolbarIconInk::Cyan,
+        SheetSection::Analyses => ToolbarIconInk::Purple,
+        SheetSection::Graphs | SheetSection::Layouts => ToolbarIconInk::Orange,
     }
 }
 
@@ -692,7 +692,7 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
         RailIconKind::FamilyTree => {
             let id = IconId::GitFork;
             let weight = if selected && id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
-            let palette = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Analysis, fg, enabled, false);
+            let palette = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Purple, fg, enabled, false);
             paint_icon_with_palette_at(ui.painter(), rect.center(), icon_sz, id, weight, palette);
         }
     }
@@ -1409,10 +1409,10 @@ fn draw_disclosure_triangle(painter: &egui::Painter, center: Pos2, collapsed: bo
 
 const fn section_flexoki_ink(section: SheetSection, tokens: &Tokens) -> Color32 {
     match section {
-        SheetSection::Data => tokens.icon_ink_data,
-        SheetSection::Info => tokens.icon_ink_create,
-        SheetSection::Analyses => tokens.icon_ink_analysis,
-        SheetSection::Graphs | SheetSection::Layouts => tokens.icon_ink_graph,
+        SheetSection::Data => tokens.icon_ink_blue,
+        SheetSection::Info => tokens.icon_ink_cyan,
+        SheetSection::Analyses => tokens.icon_ink_purple,
+        SheetSection::Graphs | SheetSection::Layouts => tokens.icon_ink_orange,
     }
 }
 
@@ -2145,8 +2145,8 @@ fn render_family_collapsed_strip(
     let tri_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
     draw_disclosure_triangle(ui.painter(), Pos2::new(rect.left() + 12.0, rect.center().y), true, tri_fg);
     let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + 22.0, rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-    let icon_fg = if enabled { tokens.icon_ink_analysis } else { tokens.text_disabled };
-    let family_palette = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Analysis, icon_fg, enabled, false);
+    let icon_fg = if enabled { tokens.icon_ink_purple } else { tokens.text_disabled };
+    let family_palette = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Purple, icon_fg, enabled, false);
     paint_icon_with_palette(ui.painter(), icon_rect, IconId::TreeStructure, IconWeight::Duotone, family_palette);
     let family_title = tr(&app.locale, "nav.family");
     let text_fg = if enabled { tokens.text_strong } else { tokens.text_disabled };

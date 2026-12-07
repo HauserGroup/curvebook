@@ -486,7 +486,7 @@ pub fn sample_dose_project() -> ProjectDocument {
     );
     rule.lower_bound = Some(0.0);
     fit.parameter_rules.push(rule);
-    let mut res = result_sheet_with_kind("fit-1", "data-xy", AnalysisKind::NonlinearRegression(fit));
+    let mut res = result_sheet_with_kind("fit-1", "data-xy", AnalysisKind::NonlinearRegression(Box::new(fit)));
     res.status = ResultStatus::UpToDate;
     res.scalars.push(ResultScalarEntry { key: String::from("EC50"), data_set_index: Some(0), value: 1.25e-8, units: Some(String::from("M")) });
     doc.add_result_sheet(res).unwrap();

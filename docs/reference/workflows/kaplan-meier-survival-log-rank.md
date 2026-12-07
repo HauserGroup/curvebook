@@ -9,6 +9,12 @@ Compare survival across three treatment arms. By the end you will have Kaplan–
 
 **You need:** CurveBook installed and the basics from the [Your first curve fit](../desktop-gui.md).
 
+> **Open the matching built-in project:** On **Welcome to CurveBook**, select **Sample Data** › **Open Example** › **Kaplan-Meier Survival**. Choose **Starter Data Only** to start from the two-cohort `Cohort Survival Follow-Up` table (median survival 22 vs. 60 days, Mantel–Cox log-rank *P* = 0.0008), or **Finished Example** to inspect the completed step curves and number-at-risk table.
+
+![Two-cohort survival follow-up table with elapsed days and event/censored indicators](../../images/workflows/wf-kaplan-meier-survival-table.png)
+
+![Kaplan-Meier step curves for Control and Treatment with X-axis-coupled number-at-risk table](../../images/workflows/wf-kaplan-meier-survival-figure.png)
+
 ---
 
 ## Example dataset {#dataset}

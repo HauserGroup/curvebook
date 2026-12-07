@@ -18,7 +18,7 @@ use curvebook_stats::power::{
 use curvebook_testkit::oracle::CaseFile;
 
 fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("power_legacy_r452.json", include_str!("../oracles/power_legacy_r452.json")).unwrap()
+    CaseFile::from_json_str("power.json", include_str!("../oracles/power.json")).unwrap()
 }
 
 #[test]

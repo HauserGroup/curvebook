@@ -382,8 +382,8 @@ fn circular_hook_sanitization_prevents_dag_stall() {
     };
 
     for (id, kind) in [
-        ("r1", AnalysisKind::NonlinearRegression(fit1)),
-        ("r2", AnalysisKind::NonlinearRegression(fit2)),
+        ("r1", AnalysisKind::NonlinearRegression(Box::new(fit1))),
+        ("r2", AnalysisKind::NonlinearRegression(Box::new(fit2))),
         ("r-norm", AnalysisKind::Transform(norm_cycle)),
     ] {
         doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(id, "xy-hook", kind).unwrap()).unwrap()).unwrap();

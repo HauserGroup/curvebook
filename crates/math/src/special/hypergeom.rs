@@ -1777,8 +1777,8 @@ mod tests {
             assert!((lhs - rhs).abs() <= 1e-12 * rhs.abs(), "Wronskian mismatch at x={x}: lhs={lhs} vs rhs={rhs}");
         }
         let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "crates/math/tests/oracles/math_src_oracles.json",
-            include_str!("../../tests/oracles/math_src_oracles.json"),
+            "crates/math/tests/oracles/math_src_mpmath.json",
+            include_str!("../../tests/oracles/math_src_mpmath.json"),
         )
         .unwrap();
         for case_id in ["hyp1f1_neg0_5_1_5_x20", "hyp1f1_neg0_5_1_5_x30", "hyp1f1_neg0_5_1_5_x40"] {

@@ -369,7 +369,7 @@ fn regression_families_report_exact_observation_accounting() {
                 ..LinearRegressionSpec::default()
             }),
         ),
-        ("res-nl", AnalysisKind::NonlinearRegression(nl_spec)),
+        ("res-nl", AnalysisKind::NonlinearRegression(Box::new(nl_spec))),
     ] {
         run_spec(&mut session, "fit.run", id, "xy-reg", kind);
         let acc = rs(&session, id).observation_accounting().unwrap_or_else(|| panic!("{id}: missing observation_accounting"));

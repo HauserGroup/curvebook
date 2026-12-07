@@ -132,7 +132,7 @@ fn poisson_log_linear_profile_deviance_intervals_match_independent_oracle() {
         emit_residuals_tab: true,
         ..NonlinearFitSpec::new("poisson_log_linear")
     };
-    let mut spec = AnalysisSpec::new("pois-fit", "pois-sheet", AnalysisKind::NonlinearRegression(nl)).unwrap();
+    let mut spec = AnalysisSpec::new("pois-fit", "pois-sheet", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
     spec.confidence_level = ConfidenceLevel::DEFAULT_95;
     let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
     assert_eq!(res.status, ResultStatus::UpToDate);
@@ -286,7 +286,7 @@ fn shared_weighted_gaussian_covariance_and_pointwise_bands_match_independent_ora
         emit_residuals_tab: true,
         ..NonlinearFitSpec::new("straight_line")
     };
-    let mut spec = AnalysisSpec::new("shared-wls-fit", "shared-wls-sheet", AnalysisKind::NonlinearRegression(nl)).unwrap();
+    let mut spec = AnalysisSpec::new("shared-wls-fit", "shared-wls-sheet", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
     spec.confidence_level = ConfidenceLevel::DEFAULT_95;
     let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
     assert_eq!(res.status, ResultStatus::UpToDate);

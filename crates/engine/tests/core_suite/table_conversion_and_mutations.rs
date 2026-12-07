@@ -774,8 +774,10 @@ fn audit_74_convert_archetype_remaps_dependents_and_handles_links() {
             upper_bound: None,
         },
     ];
-    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-hook", "xy2", AnalysisKind::NonlinearRegression(nl_hook)).unwrap()).unwrap())
-        .unwrap();
+    doc.add_result_sheet(
+        ResultSheet::new(AnalysisSpec::new("res-hook", "xy2", AnalysisKind::NonlinearRegression(Box::new(nl_hook))).unwrap()).unwrap(),
+    )
+    .unwrap();
 
     let mut session = Session::from_document(doc);
     run_wire_as_typed(

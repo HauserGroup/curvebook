@@ -174,7 +174,7 @@ Agonist\t-4\t2\t99.2\tOp2";
                 .execute("analysis.run", json!({ "source_sheet_id": ref_mv_id.as_str(), "kind": sel_kind, "selected_data_sets": [1, 3, 0, 2] }))
                 .map_err(|e| e.to_string())?;
             let xy_sid = sel_out.payload["sheet_id"].as_str().ok_or("missing ref extract sheet_id")?;
-            let fit_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")))
+            let fit_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
                 .map_err(|e| e.to_string())?;
             sess.execute("analysis.run", json!({ "source_sheet_id": xy_sid, "kind": fit_kind })).map_err(|e| e.to_string())?;
             Ok(())

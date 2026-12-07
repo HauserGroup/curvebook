@@ -23,8 +23,7 @@ use curvebook_testkit::oracle::{ActualValue, CaseFile};
 use curvebook_testkit::{assert_approx_eq, assert_close};
 
 fn fit_oracles_r452() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/fit_oracles_r452.json", include_str!("../oracles/fit_oracles_r452.json"))
-        .expect("valid fit_oracles_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/fit_oracles.json", include_str!("../oracles/fit_oracles.json")).expect("valid fit_oracles.json")
 }
 
 fn fit_oracles_r461() -> CaseFile {
@@ -417,7 +416,7 @@ fn r13_1_4pl_replicate_rout_outlier_and_inverse_ci_r_oracle() {
     assert_eq!(result.status, ResultStatus::UpToDate);
     assert_eq!(result.eliminated_outliers, vec![SourceCellId { sheet_id: SheetId::new(sheet_id), row: 3, col: 0, subcol: 1 }]);
 
-    // R 4.5.2 stats::nls oracle on the 23 clean observations (`crates/fit/tests/oracles/fit_oracles_r452.json`).
+    // R 4.5.2 stats::nls oracle on the 23 clean observations (`crates/fit/tests/oracles/fit_oracles.json`).
     let oracles = fit_oracles_r452();
     let row_b = tab_row(&result, "nonlinear_parameters", "Bottom");
     let row_t = tab_row(&result, "nonlinear_parameters", "Top");
@@ -641,7 +640,7 @@ fn r13_1_sparse_4pl_identifiability_recovery_r_oracle() {
         .expect("expected LogEC50 outside observed X range (B) Warn checklist item");
     assert!(extrap_warn.remediation.is_none());
 
-    // R 4.5.2 pooled stats::nls oracle (`crates/fit/tests/oracles/fit_oracles_r452.json`).
+    // R 4.5.2 pooled stats::nls oracle (`crates/fit/tests/oracles/fit_oracles.json`).
     let oracles = fit_oracles_r452();
     let r_top = tab_row(&rec_res, "nonlinear_parameters", "Top");
     let r_hill = tab_row(&rec_res, "nonlinear_parameters", "HillSlope");
@@ -670,7 +669,7 @@ fn r13_1_domain_restricted_ols_and_deming_r_oracle() {
     let yr = [85.0, 42.0, 23.2, 26.5, 29.1, 32.8, 35.4, -12.0, -45.0];
     let points = xy_pts(&xr, &yr);
 
-    // Direct OLS and Deming domain-restricted oracle (`crates/fit/tests/oracles/fit_oracles_r452.json`).
+    // Direct OLS and Deming domain-restricted oracle (`crates/fit/tests/oracles/fit_oracles.json`).
     let oracles = fit_oracles_r452();
     let ols =
         simple_linear_regression(&points, &SimpleLinearOptions { x_range_filter: Some((Some(10.0), Some(16.0))), ..SimpleLinearOptions::default() })
@@ -1239,7 +1238,7 @@ fn cb177_raw_polynomial_translation_invariance_and_r_oracles() {
     let ys: Vec<f64> = t.iter().zip(noise).map(|(&ti, eps)| 2.0 + 0.5 * ti - 0.03 * ti * ti + eps).collect();
     let offsets = [0.0_f64, 1990.0, 45_000.0, 1e6, 1.7e9];
 
-    // Independent R oracle: `lm(y ~ poly(x, d, raw = TRUE))` + `confint(...)` at 95% confidence (`fit_oracles_r452.json`).
+    // Independent R oracle: `lm(y ~ poly(x, d, raw = TRUE))` + `confint(...)` at 95% confidence (`fit_oracles.json`).
     let oracles = fit_oracles_r452();
     let mut poly_actuals: Vec<(&str, ActualValue)> = Vec::new();
     for deg in [2_usize, 3] {

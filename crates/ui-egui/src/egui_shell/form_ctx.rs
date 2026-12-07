@@ -27,7 +27,6 @@ pub(super) fn edit_analysis_draft(spec: &AnalysisSpec, intents: &mut PendingUiIn
 }
 
 /// Declarative option item for [`FormCtx::radio_grid`].
-#[allow(dead_code)]
 pub(super) struct RadioItem<'a, T> {
     pub widget_id: Cow<'a, str>,
     pub label: Cow<'a, str>,
@@ -36,7 +35,6 @@ pub(super) struct RadioItem<'a, T> {
     pub tooltip: Option<&'a str>,
 }
 
-#[allow(dead_code)]
 impl<'a, T> RadioItem<'a, T> {
     /// Construct an enabled radio option.
     #[must_use]
@@ -60,7 +58,6 @@ impl<'a, T> RadioItem<'a, T> {
 }
 
 /// Declarative button item for [`FormCtx::segmented_row`].
-#[allow(dead_code)]
 pub(super) struct SegmentItem<'a, T> {
     pub widget_id: Cow<'a, str>,
     pub label: Cow<'a, str>,
@@ -70,7 +67,6 @@ pub(super) struct SegmentItem<'a, T> {
     pub tooltip: Option<&'a str>,
 }
 
-#[allow(dead_code)]
 impl<'a, T> SegmentItem<'a, T> {
     /// Construct an enabled segmented button option.
     #[must_use]
@@ -94,7 +90,6 @@ impl<'a, T> SegmentItem<'a, T> {
 }
 
 /// Declarative checkbox item for [`FormCtx::check_list`].
-#[allow(dead_code)]
 pub(super) struct CheckItem<'a, T> {
     pub widget_id: Cow<'a, str>,
     pub label: Cow<'a, str>,
@@ -104,7 +99,6 @@ pub(super) struct CheckItem<'a, T> {
     pub tooltip: Option<&'a str>,
 }
 
-#[allow(dead_code)]
 impl<'a, T> CheckItem<'a, T> {
     /// Construct an enabled checkbox item.
     #[must_use]
@@ -129,14 +123,11 @@ impl<'a, T> CheckItem<'a, T> {
 
 /// Declarative validation bounds for [`FormCtx::f64_input`] and [`FormCtx::u32_input`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)]
 pub(super) enum NumericBounds {
     AnyFinite,
     StrictlyPositive,
-    Inclusive { min: f64, max: f64 },
 }
 
-#[allow(dead_code)]
 impl NumericBounds {
     /// Return `true` when `value` is finite and satisfies this bound.
     #[must_use]
@@ -147,13 +138,11 @@ impl NumericBounds {
         match self {
             Self::AnyFinite => true,
             Self::StrictlyPositive => value > 0.0,
-            Self::Inclusive { min, max } => value >= min && value <= max,
         }
     }
 }
 
 /// Declarative configuration for a localized, self-recording numeric modal field.
-#[allow(dead_code)]
 pub(super) struct NumericFieldSpec<'a> {
     pub widget_id: &'a str,
     pub error_key: &'a str,
@@ -165,7 +154,6 @@ pub(super) struct NumericFieldSpec<'a> {
 }
 
 /// Declarative configuration for [`FormCtx::stepper_row`].
-#[allow(dead_code)]
 pub(super) struct StepperRowSpec<'a> {
     pub id_prefix: &'a str,
     pub label: &'a str,
@@ -173,7 +161,6 @@ pub(super) struct StepperRowSpec<'a> {
     pub enablement: ControlEnablement,
 }
 
-#[allow(dead_code)]
 impl<'a> StepperRowSpec<'a> {
     /// Construct an enabled `- [value] +` stepper row spec.
     #[must_use]
@@ -200,7 +187,6 @@ pub(super) struct FormCtx<'a> {
     pub z_layer: ZLayer,
 }
 
-#[allow(dead_code)]
 impl<'a> FormCtx<'a> {
     /// Construct a [`FormCtx`] with an explicit [`ZLayer`].
     #[must_use]
@@ -218,12 +204,6 @@ impl<'a> FormCtx<'a> {
     #[must_use]
     pub fn workspace(ui: &'a mut Ui, tokens: &'a Tokens, meta: &'a mut FrameInspectMeta) -> Self {
         Self::new(ui, tokens, meta, ZLayer::Workspace)
-    }
-
-    /// Reborrow `self` with a child `sub_ui` inside a nested layout closure.
-    #[must_use]
-    pub fn reborrow<'b>(&'b mut self, sub_ui: &'b mut Ui) -> FormCtx<'b> {
-        FormCtx { ui: sub_ui, tokens: self.tokens, meta: self.meta, z_layer: self.z_layer }
     }
 
     /// Run a nested `ui.horizontal_wrapped` layout with a scoped child [`FormCtx`].
@@ -433,28 +413,9 @@ impl<'a> FormCtx<'a> {
         resp
     }
 
-    /// Render a token-styled [`ui_kit::choice_pill`] and record it with an explicit optional value.
-    pub fn choice_pill_value(&mut self, widget_id: &str, role: &str, label: &str, selected: bool, enabled: bool, value: Option<String>) -> Response {
-        let resp = ui_kit::choice_pill(self.ui, self.tokens, label, selected, enabled);
-        self.record_modal(&resp, widget_id, role, label, value, enabled);
-        resp
-    }
-
-    /// Render a native `egui::Checkbox` (respecting `enabled`) and record it in [`FrameInspectMeta`].
-    pub fn checkbox(&mut self, widget_id: &str, meta_label: &str, display_label: &str, checked: &mut bool, enabled: bool) -> Response {
-        let resp = self.ui.add_enabled(enabled, egui::Checkbox::new(checked, display_label));
-        self.record_modal(&resp, widget_id, "checkbox", meta_label, Some(checked.to_string()), enabled);
-        resp
-    }
-
     /// Render a token-styled [`ui_kit::modal_button`] with automatic `FrameInspectMeta` recording.
     pub fn modal_button(&mut self, spec: ModalButtonSpec<'_>) -> Response {
         ui_kit::modal_button(self.ui, self.meta, spec, self.tokens)
-    }
-
-    /// Render a token-styled [`ui_kit::toggle_button`] with automatic `FrameInspectMeta` recording.
-    pub fn toggle_button(&mut self, spec: ButtonSpec<'_>) -> (Option<Response>, bool) {
-        ui_kit::toggle_button(self.ui, self.tokens, Some(self.meta), spec)
     }
 
     /// Render a token-styled [`ui_kit::modal_tab`] with automatic `FrameInspectMeta` recording.
@@ -912,11 +873,5 @@ mod tests {
         assert!(NumericBounds::StrictlyPositive.contains_f64(1e-12));
         assert!(!NumericBounds::StrictlyPositive.contains_f64(0.0));
         assert!(!NumericBounds::StrictlyPositive.contains_f64(-1.0));
-
-        let range = NumericBounds::Inclusive { min: 1.0, max: 10.0 };
-        assert!(range.contains_f64(1.0));
-        assert!(range.contains_f64(10.0));
-        assert!(!range.contains_f64(0.999));
-        assert!(!range.contains_f64(10.001));
     }
 }

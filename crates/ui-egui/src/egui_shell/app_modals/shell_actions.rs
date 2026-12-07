@@ -930,7 +930,7 @@ fn render_help_links_body(ui: &mut egui::Ui, tokens: &Tokens, body_w: f32, meta:
         (
             "dialog.help.website",
             crate::egui_shell::icons::IconId::Globe,
-            Some(crate::egui_shell::icons::ToolbarIconInk::Create),
+            Some(crate::egui_shell::icons::ToolbarIconInk::Cyan),
             "CurveBook Manual ↗",
             "curvebook.org/manual/latest/index.html",
             crate::os_integration::MANUAL_WEBSITE_URL,

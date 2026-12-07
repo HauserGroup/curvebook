@@ -115,7 +115,8 @@ fn build_fixture_corpus() -> Result<String, Box<dyn std::error::Error>> {
     missing_res.status = ResultStatus::Dirty;
     doc.add_result_sheet(missing_res)?;
 
-    let nl_res = ResultSheet::new(AnalysisSpec::new("res-nl", "ds-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear")))?)?;
+    let nl_res =
+        ResultSheet::new(AnalysisSpec::new("res-nl", "ds-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear"))))?)?;
     doc.add_result_sheet(nl_res)?;
 
     let mut corpus = String::new();
@@ -195,7 +196,7 @@ fn r20_7_report_scope_parsing_and_methods_vs_full_report() -> Result<(), Box<dyn
     let mut fit_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     fit_spec.weighting = WeightingScheme::RelativeSquare;
     fit_spec.weighting_source = WeightingSource::PredictedY;
-    let mut res = ResultSheet::new(AnalysisSpec::new("res-4pl-1", "ds-xy-1", AnalysisKind::NonlinearRegression(fit_spec))?)?;
+    let mut res = ResultSheet::new(AnalysisSpec::new("res-4pl-1", "ds-xy-1", AnalysisKind::NonlinearRegression(Box::new(fit_spec)))?)?;
     res.status = ResultStatus::UpToDate;
     res.tabs.push(ResultTab {
         id: String::from("best-fit"),

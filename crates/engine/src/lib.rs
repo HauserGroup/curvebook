@@ -15,7 +15,7 @@ pub use cmd::graph_presets::{
 pub use cmd::{Caller, EngineCommand};
 pub mod dag;
 pub mod examples;
-pub use examples::{EXAMPLE_PROJECTS, ExampleProjectId, ExampleProjectSpec, build_example_session};
+pub use examples::{EXAMPLE_PROJECTS, ExampleOpenMode, ExampleProjectId, ExampleProjectSpec, build_example_session, build_example_session_with_mode};
 pub mod guard;
 pub mod methods_report;
 pub mod monte_carlo;

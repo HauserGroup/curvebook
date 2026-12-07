@@ -697,7 +697,7 @@ fn metamorphic_nonlinear_equations_shift_x_and_raw_vs_mean_sd_n_cb070_cb071() {
     let xy_poly = build_xy_single("xy-poly", &xs, &ys_poly);
 
     for eq_id in ["straight_line", "polynomial_2", "polynomial_3", "centered_poly_2", "centered_poly_3"] {
-        let kind = AnalysisKind::NonlinearRegression(NonlinearFitSpec::new(eq_id));
+        let kind = AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new(eq_id)));
         let base_res = run_spec_on_sheet(xy_poly.clone(), kind.clone()).unwrap();
         assert_result_sheet_coherent(&base_res, &format!("nl/{eq_id}/base"));
 
@@ -731,20 +731,24 @@ fn metamorphic_nonlinear_equations_shift_x_and_raw_vs_mean_sd_n_cb070_cb071() {
 
     // Exercise remaining KEY_NONLINEAR_EQUATIONS (log_agonist_vs_response_4pl, exponential_growth, michaelis_menten)
     let xy_4pl = build_xy_single("xy-4pl", &[-9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0], &[10.2, 12.1, 25.4, 54.8, 84.1, 95.3, 98.9]);
-    let r_4pl = run_spec_on_sheet(xy_4pl.clone(), AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).unwrap();
+    let r_4pl =
+        run_spec_on_sheet(xy_4pl.clone(), AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl")))).unwrap();
     assert_result_sheet_coherent(&r_4pl, "nl/log_agonist_vs_response_4pl/base");
     let r_4pl_perm = run_spec_on_sheet(
         transform_permute_rows(&xy_4pl, 0x2817_0006),
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
     )
     .unwrap();
     check_scalar_relation(&r_4pl, &r_4pl_perm, &ScalarCheck::invariant("R2", None, 1e-8, 1e-8), "nl/4pl/perm").unwrap();
 
     let xy_mm = build_xy_single("xy-mm", &[0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0], &[16.5, 28.4, 44.1, 66.2, 79.8, 91.2, 95.5]);
-    let r_mm = run_spec_on_sheet(xy_mm.clone(), AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("michaelis_menten"))).unwrap();
+    let r_mm = run_spec_on_sheet(xy_mm.clone(), AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("michaelis_menten")))).unwrap();
     assert_result_sheet_coherent(&r_mm, "nl/michaelis_menten/base");
-    let r_mm_scaled =
-        run_spec_on_sheet(transform_scale_y(&xy_mm, 3.5, &[]), AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("michaelis_menten"))).unwrap();
+    let r_mm_scaled = run_spec_on_sheet(
+        transform_scale_y(&xy_mm, 3.5, &[]),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("michaelis_menten"))),
+    )
+    .unwrap();
     check_scalar_relation(&r_mm, &r_mm_scaled, &ScalarCheck::invariant("R2", None, 1e-8, 1e-8), "nl/mm/scale").unwrap();
 
     // CB-070: Poisson regression Raw replicates <-> Mean/SD/N equivalence on exponential_growth
@@ -756,8 +760,8 @@ fn metamorphic_nonlinear_equations_shift_x_and_raw_vs_mean_sd_n_cb070_cb071() {
     let xy_pois_summary = raw_replicates_to_mean_sd_n(&xy_pois_raw).unwrap();
     let mut pois_spec = NonlinearFitSpec::new("exponential_growth");
     pois_spec.method = FitMethod::PoissonDeviance;
-    let pois_raw_res = run_spec_on_sheet(xy_pois_raw, AnalysisKind::NonlinearRegression(pois_spec.clone())).unwrap();
-    let pois_sum_res = run_spec_on_sheet(xy_pois_summary, AnalysisKind::NonlinearRegression(pois_spec)).unwrap();
+    let pois_raw_res = run_spec_on_sheet(xy_pois_raw, AnalysisKind::NonlinearRegression(Box::new(pois_spec.clone()))).unwrap();
+    let pois_sum_res = run_spec_on_sheet(xy_pois_summary, AnalysisKind::NonlinearRegression(Box::new(pois_spec))).unwrap();
     assert_result_sheet_coherent(&pois_raw_res, "cb070/poisson/raw");
     assert_result_sheet_coherent(&pois_sum_res, "cb070/poisson/summary");
     let case_cb070 = "nl/exponential_growth/cb070_poisson_raw_vs_mean_sd_n".to_owned();
@@ -778,8 +782,8 @@ fn metamorphic_nonlinear_equations_shift_x_and_raw_vs_mean_sd_n_cb070_cb071() {
     w_unweighted.weighting = WeightingScheme::None;
     let mut w_inv_sd2 = NonlinearFitSpec::new("straight_line");
     w_inv_sd2.weighting = WeightingScheme::ObservedSd;
-    let unw_res = run_spec_on_sheet(eq_sd_sheet.clone(), AnalysisKind::NonlinearRegression(w_unweighted)).unwrap();
-    let inv_res = run_spec_on_sheet(eq_sd_sheet, AnalysisKind::NonlinearRegression(w_inv_sd2)).unwrap();
+    let unw_res = run_spec_on_sheet(eq_sd_sheet.clone(), AnalysisKind::NonlinearRegression(Box::new(w_unweighted))).unwrap();
+    let inv_res = run_spec_on_sheet(eq_sd_sheet, AnalysisKind::NonlinearRegression(Box::new(w_inv_sd2))).unwrap();
     assert_result_sheet_coherent(&unw_res, "cb071/unweighted");
     assert_result_sheet_coherent(&inv_res, "cb071/inv_sd2");
     let case_cb071 = "nl/straight_line/cb071_inv_sd2_equal_sd_matches_unweighted".to_owned();
@@ -971,7 +975,7 @@ fn metamorphic_all_33_analysis_kinds_coherence_and_relations() {
         run_spec_on_sheet(transform_shift_x(&xy1, 45_000.0, &[]), AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
     check_scalar_relation(&lr_base, &lr_shift_x, &ScalarCheck::invariant("Slope", Some(0), 1e-8, 1e-8), "kind/lr/shift_x").unwrap();
     // 17. NonlinearRegression
-    exercise(xy1.clone(), AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("straight_line")), "kind/nonlinear");
+    exercise(xy1.clone(), AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line"))), "kind/nonlinear");
     // 18. PValueStack
     let p_col = build_column_sheet("c-p", "PValues", ColumnDesignHint::UnpairedReplicates, &[("P", &[0.001, 0.012, 0.04, 0.25, 0.80])]).unwrap();
     exercise(p_col, AnalysisKind::PValueStack(PValueStackSpec::default()), "kind/pvalue_stack");

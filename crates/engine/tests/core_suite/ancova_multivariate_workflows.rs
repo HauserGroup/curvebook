@@ -10,10 +10,8 @@ use super::common::{col_sheet, mv_sheet, session_with, xy_sheet};
 
 #[test]
 fn ancova_mv_xy_multiplicity_and_methods_report_e2e() -> Result<(), Box<dyn std::error::Error>> {
-    let oracles = CaseFile::from_json_str(
-        "crates/engine/tests/oracles/ancova_multivariate_legacy_r452.json",
-        include_str!("../oracles/ancova_multivariate_legacy_r452.json"),
-    )?;
+    let oracles =
+        CaseFile::from_json_str("crates/engine/tests/oracles/ancova_multivariate.json", include_str!("../oracles/ancova_multivariate.json"))?;
     let case = oracles.case("ancova_two_covariate_type3_group_f")?;
     let g_labels = case.input_str_vec(&oracles.file, "groups")?;
     let x1 = case.input_f64_vec(&oracles.file, "x1")?;

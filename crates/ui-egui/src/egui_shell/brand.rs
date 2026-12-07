@@ -332,16 +332,16 @@ mod tests {
     #[test]
     fn brand_mark_trims_letterbox_to_natural_aspect_ratio_and_high_res() {
         let img = decode_brand_mark();
-        let [w, h] = img.size;
+        let [w, h] = img.resolution();
         assert!(w >= 300 && h >= 200, "expected high-res trimmed brand mark, got {w}x{h}");
         let ratio = w as f32 / h as f32;
         assert!((ratio - 1.43).abs() <= 0.03, "expected ~1.43:1 natural ratio, got {ratio:.4} ({w}x{h})");
         // All four trimmed borders contain artwork pixels (double letterboxing removed).
-        assert!((0..w).any(|x| img.pixels[x].a() >= ALPHA_TRIM_THRESHOLD), "top border empty");
-        assert!((0..w).any(|x| img.pixels[(h - 1) * w + x].a() >= ALPHA_TRIM_THRESHOLD), "bottom border empty");
-        assert!((0..h).any(|y| img.pixels[y * w].a() >= ALPHA_TRIM_THRESHOLD), "left border empty");
-        assert!((0..h).any(|y| img.pixels[y * w + (w - 1)].a() >= ALPHA_TRIM_THRESHOLD), "right border empty");
-        assert!(img.pixels.iter().any(|p| p.a() == 255), "brand mark must contain opaque artwork pixels");
+        assert!((0..w).any(|x| img.pixels()[x].a() >= ALPHA_TRIM_THRESHOLD), "top border empty");
+        assert!((0..w).any(|x| img.pixels()[(h - 1) * w + x].a() >= ALPHA_TRIM_THRESHOLD), "bottom border empty");
+        assert!((0..h).any(|y| img.pixels()[y * w].a() >= ALPHA_TRIM_THRESHOLD), "left border empty");
+        assert!((0..h).any(|y| img.pixels()[y * w + (w - 1)].a() >= ALPHA_TRIM_THRESHOLD), "right border empty");
+        assert!(img.pixels().iter().any(|p| p.a() == 255), "brand mark must contain opaque artwork pixels");
     }
 
     #[test]
@@ -359,16 +359,16 @@ mod tests {
         }
         // Downsample 4×4 -> 1×1: should yield ~50% alpha and retain coral hue (not dark RGB).
         let img = resample_rgba_premultiplied(4, 4, &rgba, 1, 1);
-        assert_eq!(img.size, [1, 1]);
-        let px = img.pixels[0];
+        assert_eq!(img.resolution(), [1, 1]);
+        let px = img.pixels()[0];
         assert!((120..=135).contains(&px.a()), "expected ~50% alpha, got {}", px.a());
         // `Color32` stores premultiplied sRGBA: red channel should dominate green/blue cleanly without black crush.
         assert!(px.r() >= 100 && px.r() > px.g() * 2 && px.r() > px.b() * 2, "unexpected dark fringe / hue shift: {px:?}");
 
         // Pure transparent region stays fully transparent.
         let half = resample_rgba_premultiplied(4, 4, &rgba, 2, 2);
-        assert_eq!(half.pixels[1], Color32::TRANSPARENT);
-        assert_eq!(half.pixels[3], Color32::TRANSPARENT);
+        assert_eq!(half.pixels()[1], Color32::TRANSPARENT);
+        assert_eq!(half.pixels()[3], Color32::TRANSPARENT);
     }
 
     #[test]
@@ -391,7 +391,7 @@ mod tests {
                 .iter()
                 .filter(|(id, _)| **id != egui::TextureId::Managed(0))
                 .flat_map(|(_, deltas)| deltas.iter())
-                .map(|d| d.image.size())
+                .map(|d| d.image.resolution())
                 .collect();
             out.textures_delta.clear();
             let tex_id = texture_id_for_size(&ctx, phys_w, phys_h);

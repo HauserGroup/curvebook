@@ -142,7 +142,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     let fit_spec = AnalysisSpec::new(
         SheetId::try_new("pending-fit-footer")?,
         xy_id.clone(),
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_variable_slope")),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_variable_slope"))),
     )?;
     let doc = fit_create.document().clone();
     let _ = fit_create.canvas_dialogs.open_edit_parameters_for_create(&doc, fit_spec, None);

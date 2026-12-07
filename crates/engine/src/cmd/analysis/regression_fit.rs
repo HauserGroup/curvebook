@@ -1081,11 +1081,11 @@ pub(super) fn resolve_fit_shorthand(
             } else if let Some(dsl) = explicit_dsl {
                 let mut fit = NonlinearFitSpec::new(explicit_eq.unwrap_or(other));
                 fit.custom_dsl = Some(dsl.to_owned());
-                return Ok(AnalysisKind::NonlinearRegression(fit));
+                return Ok(AnalysisKind::NonlinearRegression(Box::new(fit)));
             } else if let Some(user_eq) = lookup_user_eq(other) {
                 let mut fit = NonlinearFitSpec::new(user_eq.id);
                 fit.custom_dsl = Some(user_eq.dsl_source);
-                return Ok(AnalysisKind::NonlinearRegression(fit));
+                return Ok(AnalysisKind::NonlinearRegression(Box::new(fit)));
             } else {
                 let suggestions = suggest_analysis_kinds(other);
                 let mut remediation = String::from(
@@ -1110,7 +1110,7 @@ pub(super) fn resolve_fit_shorthand(
         fit.equation_id = user_eq.id;
         fit.custom_dsl = Some(user_eq.dsl_source);
     }
-    Ok(AnalysisKind::NonlinearRegression(fit))
+    Ok(AnalysisKind::NonlinearRegression(Box::new(fit)))
 }
 
 fn suggest_analysis_kinds(raw: &str) -> Vec<String> {

@@ -2699,7 +2699,7 @@ fn fa_sec13_09_all_textbox_nodes_accept_typing_and_sync_including_info_notes() -
     doc.add_info_sheet(info).map_err(err_s)?;
     let mi = MultivariateSpec::MultipleImputation { response_column: Some(0), predictor_columns: vec![1], imputations_m: 5, max_iters: 10, seed: 42 };
     for (id, kind) in [
-        ("res-fit", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("hyperbolic"))),
+        ("res-fit", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("hyperbolic")))),
         ("res-tr", math_spec(None, ErrorPropagationMode::default())),
         ("res-glm", glm_spec(0, vec![1], false)),
         ("res-mi", AnalysisKind::Multivariate(mi)),

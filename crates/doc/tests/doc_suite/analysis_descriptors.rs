@@ -62,7 +62,7 @@ fn representative_variants() -> Vec<(AnalysisKindId, AnalysisKind)> {
         ),
         (AnalysisKindId::Multivariate, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None })),
         (AnalysisKindId::LinearRegression, AnalysisKind::LinearRegression(LinearRegressionSpec::default())),
-        (AnalysisKindId::NonlinearRegression, AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+        (AnalysisKindId::NonlinearRegression, AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl")))),
         (AnalysisKindId::PValueStack, AnalysisKind::PValueStack(PValueStackSpec::default())),
         (AnalysisKindId::PowerAnalysis, AnalysisKind::PowerAnalysis(PowerAnalysisSpec::default())),
         (AnalysisKindId::SimpleLogisticRegression, AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default())),
@@ -551,7 +551,7 @@ fn r23_additive_extensions_preserve_v8_deserialization_and_round_trip() {
             baseline_kind: Some(BaselineKind::OlsLinearWithX { first_k: 3, last_k: 3 }),
             retain_unselected_columns: true,
         }),
-        AnalysisKind::NonlinearRegression(fit),
+        AnalysisKind::NonlinearRegression(Box::new(fit)),
         AnalysisKind::Ancova(AncovaSpec {
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, ..MultiplicitySpec::default() },
             ..AncovaSpec::default()
@@ -723,6 +723,6 @@ fn descriptive_spec_additive_extensions_preserve_legacy_json_and_precision_helpe
     assert_eq!(AnalysisKind::DescriptiveStats(DescriptiveSpec::default()).output_significant_digits(), None);
     let mut nl = NonlinearFitSpec::new("straight_line");
     nl.output_significant_digits = Some(5);
-    assert_eq!(AnalysisKind::NonlinearRegression(nl).output_significant_digits(), Some(5));
+    assert_eq!(AnalysisKind::NonlinearRegression(Box::new(nl)).output_significant_digits(), Some(5));
     assert_eq!(AnalysisKind::LinearRegression(LinearRegressionSpec::default()).output_significant_digits(), None);
 }

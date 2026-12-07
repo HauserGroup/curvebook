@@ -1097,24 +1097,6 @@ pub(super) fn build_data_cell_tooltip(
     well_line.map(|well| StructuredCellTooltip { title: well, summary: None })
 }
 
-/// Format the hover tooltip string for a data cell (`format_data_cell_hover_tooltip` helper preserved for callers/tests).
-#[allow(dead_code)]
-#[must_use]
-pub(super) fn format_data_cell_hover_tooltip(
-    ds: &DataSheet,
-    coord: GridCellCoord,
-    excluded: bool,
-    contingency_invalid: bool,
-    elided_text: Option<&str>,
-    locale: &str,
-) -> Option<String> {
-    let tip = build_data_cell_tooltip(ds, coord, excluded, contingency_invalid, elided_text, locale)?;
-    Some(match tip.summary {
-        Some(body) => format!("{}\n{body}", tip.title),
-        None => tip.title,
-    })
-}
-
 pub(super) fn pending_commit_key(sheet_id: &SheetId) -> Id {
     Id::unique(("column_grid_pending_commit", sheet_id.as_str()))
 }

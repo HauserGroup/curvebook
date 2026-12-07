@@ -69,36 +69,36 @@ fn representative_fit_kinds(proc_id: SummaryModeProcedure) -> Vec<AnalysisKind> 
             vec![AnalysisKind::LinearRegression(LinearRegressionSpec { deming_model_ii: true, ..LinearRegressionSpec::default() })]
         }
         SummaryModeProcedure::NonlinearRegressionStandard => vec![
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                 method: FitMethod::PoissonDeviance,
                 weighting: WeightingScheme::None,
                 profile_likelihood_ci: false,
                 ..NonlinearFitSpec::new("straight_line")
-            }),
+            })),
         ],
-        SummaryModeProcedure::NonlinearRegressionObservedSdWeighted => vec![AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+        SummaryModeProcedure::NonlinearRegressionObservedSdWeighted => vec![AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
             weighting: WeightingScheme::ObservedSd,
             profile_likelihood_ci: false,
             ..NonlinearFitSpec::new("straight_line")
-        })],
+        }))],
         SummaryModeProcedure::NonlinearRegressionRobustOrOutlier => vec![
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                 method: FitMethod::RobustCauchy,
                 profile_likelihood_ci: false,
                 ..NonlinearFitSpec::new("straight_line")
-            }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+            })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                 method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
                 profile_likelihood_ci: false,
                 ..NonlinearFitSpec::new("straight_line")
-            }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+            })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                 method: FitMethod::LeastSquares,
                 outlier_handling: OutlierHandling::Eliminate,
                 profile_likelihood_ci: false,
                 ..NonlinearFitSpec::new("straight_line")
-            }),
+            })),
         ],
         other => panic!("unexpected non-fit procedure {other:?}"),
     }
@@ -186,7 +186,10 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
         &AnalysisSpec::new(
             "rn",
             "raw-mm",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("michaelis_menten") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                profile_likelihood_ci: false,
+                ..NonlinearFitSpec::new("michaelis_menten")
+            })),
         )
         .unwrap(),
         &raw_sheet,
@@ -247,7 +250,10 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
             &AnalysisSpec::new(
                 "sn",
                 sum_sheet.id.as_str(),
-                AnalysisKind::NonlinearRegression(NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("michaelis_menten") }),
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                    profile_likelihood_ci: false,
+                    ..NonlinearFitSpec::new("michaelis_menten")
+                })),
             )
             .unwrap(),
             &sum_sheet,
@@ -320,7 +326,7 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
             ..NonlinearFitSpec::new("straight_line")
         };
         let res = execute_analysis(
-            &AnalysisSpec::new("wls", sheet.id.as_str(), AnalysisKind::NonlinearRegression(nl_spec)).unwrap(),
+            &AnalysisSpec::new("wls", sheet.id.as_str(), AnalysisKind::NonlinearRegression(Box::new(nl_spec))).unwrap(),
             &sheet,
             &HookContext::default(),
         )
@@ -372,7 +378,10 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
             &AnalysisSpec::new(
                 "cent",
                 sheet.id.as_str(),
-                AnalysisKind::NonlinearRegression(NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("michaelis_menten") }),
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                    profile_likelihood_ci: false,
+                    ..NonlinearFitSpec::new("michaelis_menten")
+                })),
             )
             .unwrap(),
             &sheet,
@@ -410,20 +419,20 @@ fn cb070_poisson_pre_summarized_and_row_means_match_raw_fisher_se_n_df() {
     let pois_se_spec =
         NonlinearFitSpec { method: FitMethod::PoissonDeviance, profile_likelihood_ci: false, ..NonlinearFitSpec::new("exponential_growth") };
     let raw_res = execute_analysis(
-        &AnalysisSpec::new("r", "raw-pois", AnalysisKind::NonlinearRegression(pois_se_spec.clone())).unwrap(),
+        &AnalysisSpec::new("r", "raw-pois", AnalysisKind::NonlinearRegression(Box::new(pois_se_spec.clone()))).unwrap(),
         &raw_sheet,
         &HookContext::default(),
     )
     .unwrap();
     let sum_res = execute_analysis(
-        &AnalysisSpec::new("s", "sum-pois", AnalysisKind::NonlinearRegression(pois_se_spec.clone())).unwrap(),
+        &AnalysisSpec::new("s", "sum-pois", AnalysisKind::NonlinearRegression(Box::new(pois_se_spec.clone()))).unwrap(),
         &sum_sheet,
         &HookContext::default(),
     )
     .unwrap();
     let rowmean_spec = NonlinearFitSpec { replicate_fit_mode: ReplicateFitMode::RowMeansOnly, ..pois_se_spec };
     let rowmean_res = execute_analysis(
-        &AnalysisSpec::new("rm", "raw-pois", AnalysisKind::NonlinearRegression(rowmean_spec)).unwrap(),
+        &AnalysisSpec::new("rm", "raw-pois", AnalysisKind::NonlinearRegression(Box::new(rowmean_spec))).unwrap(),
         &raw_sheet,
         &HookContext::default(),
     )
@@ -465,13 +474,13 @@ fn cb070_poisson_pre_summarized_and_row_means_match_raw_fisher_se_n_df() {
     let pois_prof_spec =
         NonlinearFitSpec { method: FitMethod::PoissonDeviance, profile_likelihood_ci: true, ..NonlinearFitSpec::new("exponential_growth") };
     let raw_prof = execute_analysis(
-        &AnalysisSpec::new("rp", "raw-pois", AnalysisKind::NonlinearRegression(pois_prof_spec.clone())).unwrap(),
+        &AnalysisSpec::new("rp", "raw-pois", AnalysisKind::NonlinearRegression(Box::new(pois_prof_spec.clone()))).unwrap(),
         &raw_sheet,
         &HookContext::default(),
     )
     .unwrap();
     let sum_prof = execute_analysis(
-        &AnalysisSpec::new("sp", "sum-pois", AnalysisKind::NonlinearRegression(pois_prof_spec)).unwrap(),
+        &AnalysisSpec::new("sp", "sum-pois", AnalysisKind::NonlinearRegression(Box::new(pois_prof_spec))).unwrap(),
         &sum_sheet,
         &HookContext::default(),
     )
@@ -515,7 +524,7 @@ fn cb071_observed_sd_row_mean_semantics_footnote_and_matrix_verdict() {
         &AnalysisSpec::new(
             "unw",
             sheet_n1.id.as_str(),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") })),
         )
         .unwrap(),
         &sheet_n1,
@@ -526,11 +535,11 @@ fn cb071_observed_sd_row_mean_semantics_footnote_and_matrix_verdict() {
         &AnalysisSpec::new(
             "wsd",
             sheet_n1.id.as_str(),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                 weighting: WeightingScheme::ObservedSd,
                 profile_likelihood_ci: false,
                 ..NonlinearFitSpec::new("straight_line")
-            }),
+            })),
         )
         .unwrap(),
         &sheet_n1,
@@ -568,7 +577,7 @@ fn polynomial_auc_centered_under_custom_plot_bounds() {
 
         let base_spec = NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("polynomial_6") };
         let res_default = execute_analysis(
-            &AnalysisSpec::new("d", "poly6", AnalysisKind::NonlinearRegression(base_spec.clone())).unwrap(),
+            &AnalysisSpec::new("d", "poly6", AnalysisKind::NonlinearRegression(Box::new(base_spec.clone()))).unwrap(),
             &sheet,
             &HookContext::default(),
         )
@@ -577,7 +586,11 @@ fn polynomial_auc_centered_under_custom_plot_bounds() {
             &AnalysisSpec::new(
                 "s",
                 "poly6",
-                AnalysisKind::NonlinearRegression(NonlinearFitSpec { plot_x_min: Some(offset), plot_x_max: Some(offset + 9.0), ..base_spec.clone() }),
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                    plot_x_min: Some(offset),
+                    plot_x_max: Some(offset + 9.0),
+                    ..base_spec.clone()
+                })),
             )
             .unwrap(),
             &sheet,
@@ -588,7 +601,11 @@ fn polynomial_auc_centered_under_custom_plot_bounds() {
             &AnalysisSpec::new(
                 "w",
                 "poly6",
-                AnalysisKind::NonlinearRegression(NonlinearFitSpec { plot_x_min: Some(offset - 2.0), plot_x_max: Some(offset + 11.0), ..base_spec }),
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                    plot_x_min: Some(offset - 2.0),
+                    plot_x_max: Some(offset + 11.0),
+                    ..base_spec
+                })),
             )
             .unwrap(),
             &sheet,
@@ -627,12 +644,18 @@ fn poisson_row_means_preserves_overdispersion_and_aicc() {
     };
     let rm_spec = NonlinearFitSpec { replicate_fit_mode: ReplicateFitMode::RowMeansOnly, ..ind_spec.clone() };
 
-    let ind_res =
-        execute_analysis(&AnalysisSpec::new("ind", "pois-od", AnalysisKind::NonlinearRegression(ind_spec)).unwrap(), &sheet, &HookContext::default())
-            .unwrap();
-    let rm_res =
-        execute_analysis(&AnalysisSpec::new("rm", "pois-od", AnalysisKind::NonlinearRegression(rm_spec)).unwrap(), &sheet, &HookContext::default())
-            .unwrap();
+    let ind_res = execute_analysis(
+        &AnalysisSpec::new("ind", "pois-od", AnalysisKind::NonlinearRegression(Box::new(ind_spec))).unwrap(),
+        &sheet,
+        &HookContext::default(),
+    )
+    .unwrap();
+    let rm_res = execute_analysis(
+        &AnalysisSpec::new("rm", "pois-od", AnalysisKind::NonlinearRegression(Box::new(rm_spec))).unwrap(),
+        &sheet,
+        &HookContext::default(),
+    )
+    .unwrap();
 
     let gof_val = |res: &curvebook_doc::ResultSheet, lbl: &str| -> f64 {
         let gof = res.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
@@ -671,7 +694,7 @@ fn poisson_row_means_rejects_negative_raw_count_and_accepts_excluded() {
         ..NonlinearFitSpec::new("exponential_growth")
     };
     let err = execute_analysis(
-        &AnalysisSpec::new("rm-neg", "pois-neg", AnalysisKind::NonlinearRegression(rm_spec.clone())).unwrap(),
+        &AnalysisSpec::new("rm-neg", "pois-neg", AnalysisKind::NonlinearRegression(Box::new(rm_spec.clone()))).unwrap(),
         &sheet_neg,
         &HookContext::default(),
     )
@@ -682,7 +705,7 @@ fn poisson_row_means_rejects_negative_raw_count_and_accepts_excluded() {
     xy_neg.data_sets[0].cells[0][0] = Cell::excluded_number(-2.0);
     let sheet_excl = DataSheet::new("pois-excl", "Poisson Excl", TableArchetype::Xy(xy_neg)).unwrap();
     let ok = execute_analysis(
-        &AnalysisSpec::new("rm-excl", "pois-excl", AnalysisKind::NonlinearRegression(rm_spec)).unwrap(),
+        &AnalysisSpec::new("rm-excl", "pois-excl", AnalysisKind::NonlinearRegression(Box::new(rm_spec))).unwrap(),
         &sheet_excl,
         &HookContext::default(),
     )

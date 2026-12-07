@@ -78,7 +78,7 @@ fn gap_01_01_deep_scripted_chains_do_not_overflow_stack_and_tex_fallback_escapes
     let (mut doc, mut graph) = build_xy_doc_with_fit(&[(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)]);
     let mut nl = NonlinearFitSpec::new("custom_dsl");
     nl.custom_dsl = Some(chained_caret_dsl);
-    let spec = AnalysisSpec::new("fit-evil", "d-xy", AnalysisKind::NonlinearRegression(nl)).unwrap();
+    let spec = AnalysisSpec::new("fit-evil", "d-xy", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
     let mut res = ResultSheet::new(spec).unwrap();
     res.status = ResultStatus::UpToDate;
     res.fitted_curves.push(FittedCurveOverlay {
@@ -379,7 +379,7 @@ fn gap_01_04_broken_axis_auto_segments_partition_samples_and_bounds_cleanly() {
 #[test]
 fn gap_01_05_series_offset_shifts_fitted_curve_bands_and_domain() {
     let (mut doc, mut graph) = build_xy_doc_with_fit(&[(1.0, 10.0), (2.0, 20.0), (3.0, 30.0), (4.0, 40.0)]);
-    let spec = AnalysisSpec::new("fit-off", "d-xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("straight_line"))).unwrap();
+    let spec = AnalysisSpec::new("fit-off", "d-xy", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).unwrap();
     let mut res = ResultSheet::new(spec).unwrap();
     res.status = ResultStatus::UpToDate;
     res.scalars.push(ResultScalarEntry { key: String::from("R2"), data_set_index: Some(0), value: 0.999, units: None });
@@ -517,7 +517,7 @@ fn gap_01_06_fit_summary_swatch_uses_resolved_series_line_or_marker_color() {
     let ds = DataSheet::new("d-sw", "XY", TableArchetype::Xy(xy)).unwrap();
     doc.add_data_sheet(ds.clone()).unwrap();
 
-    let spec = AnalysisSpec::new("fit-sw", "d-sw", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("straight_line"))).unwrap();
+    let spec = AnalysisSpec::new("fit-sw", "d-sw", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).unwrap();
     let mut res = ResultSheet::new(spec).unwrap();
     res.status = ResultStatus::UpToDate;
     for s in 0..2 {

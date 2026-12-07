@@ -686,7 +686,7 @@ fn r10_60_pr4a_switch_row_and_tick_slider_and_settings_row_meet_target_sizes_and
 fn status_badge_renders_all_tones_and_cues_across_themes() {
     let tones = [
         ("Neutral", StatusBadgeTone::Neutral, StatusBadgeCue::None),
-        ("Error", StatusBadgeTone::Error, StatusBadgeCue::BrokenLink),
+        ("Error", StatusBadgeTone::Error, StatusBadgeCue::Icon(crate::egui_shell::icons::IconId::LinkBreak)),
         ("Warning", StatusBadgeTone::Warning, StatusBadgeCue::Icon(crate::egui_shell::icons::IconId::WarningTriangle)),
         ("Stale", StatusBadgeTone::Stale, StatusBadgeCue::Dot),
         ("Linked", StatusBadgeTone::Provenance, StatusBadgeCue::Dot),
@@ -717,7 +717,11 @@ fn status_badge_renders_all_tones_and_cues_across_themes() {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (label, tone, cue) in tones {
-                        let resp = status_badge(ui, &tokens, StatusBadgeSpec::new(label, tone).with_cue(cue).with_tooltip(label));
+                        let resp = status_badge(
+                            ui,
+                            &tokens,
+                            StatusBadgeSpec::new(label, tone).with_cue(cue).with_dashed_border(tone == StatusBadgeTone::Error),
+                        );
                         assert!(resp.rect.width() > 0.0 && resp.rect.height() >= 18.0);
                     }
                 });

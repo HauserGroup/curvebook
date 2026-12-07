@@ -541,7 +541,7 @@ fn wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7() -> TestRes {
     let mut fit4 = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     fit4.interpolate_unknowns = true;
     fit4.confidence_bands = true;
-    let fit4_val = serde_json::to_value(AnalysisKind::NonlinearRegression(fit4)).map_err(|e| e.to_string())?;
+    let fit4_val = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(fit4))).map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(r4pl_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-4pl", "kind": fit4_val })).map(|_| ()).map_err(|e| e.to_string())
@@ -564,8 +564,8 @@ fn wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7() -> TestRes {
     run.click("fit.eq.item.log_agonist_vs_response_5pl")?;
     run.commit_modal_ok()?;
     let ref5 = fx5.to_data_sheet("ref-5pl").map_err(|e| e.to_string())?;
-    let fit5_val =
-        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_5pl"))).map_err(|e| e.to_string())?;
+    let fit5_val = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_5pl"))))
+        .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(r5pl_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-5pl", "kind": fit5_val })).map(|_| ()).map_err(|e| e.to_string())
@@ -749,7 +749,7 @@ fn wf18_human_enzyme_kinetics_global_vmax_diagnostics() -> TestRes {
     fit_mm.emit_residuals_tab = true;
     fit_mm.emit_covariance_tab = true;
     fit_mm.confidence_bands = true;
-    let mm_val = serde_json::to_value(AnalysisKind::NonlinearRegression(fit_mm)).map_err(|e| e.to_string())?;
+    let mm_val = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(fit_mm))).map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-mm", "kind": mm_val })).map(|_| ()).map_err(|e| e.to_string())

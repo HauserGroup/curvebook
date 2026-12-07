@@ -960,20 +960,26 @@ fn canvas_view_async_raster_hover_pairwise_cld_km_tex_layout_drilldown() -> BoxR
             gs.initialized = true;
             gs.spec.survival_number_at_risk = true;
         })
-        .with_result("res-nl", "res-nl", "col-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_inhibitor_vs_response_3pl")), |rs| {
-            rs.status = ResultStatus::UpToDate;
-            rs.scalars = [("Bottom", 5.0), ("Top", 95.0), ("LogIC50", -6.2)]
-                .into_iter()
-                .map(|(k, v)| ResultScalarEntry { key: k.to_owned(), data_set_index: Some(0), value: v, units: None })
-                .collect();
-            rs.fitted_curves = vec![FittedCurveOverlay {
-                equation_id: String::from("log_inhibitor_vs_response_3pl"),
-                converged: true,
-                ambiguous: false,
-                data_set_index: 0,
-                points: vec![CurveSamplePoint { x: 0.0, y: 95.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None }],
-            }];
-        })
+        .with_result(
+            "res-nl",
+            "res-nl",
+            "col-1",
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_inhibitor_vs_response_3pl"))),
+            |rs| {
+                rs.status = ResultStatus::UpToDate;
+                rs.scalars = [("Bottom", 5.0), ("Top", 95.0), ("LogIC50", -6.2)]
+                    .into_iter()
+                    .map(|(k, v)| ResultScalarEntry { key: k.to_owned(), data_set_index: Some(0), value: v, units: None })
+                    .collect();
+                rs.fitted_curves = vec![FittedCurveOverlay {
+                    equation_id: String::from("log_inhibitor_vs_response_3pl"),
+                    converged: true,
+                    ambiguous: false,
+                    data_set_index: 0,
+                    points: vec![CurveSamplePoint { x: 0.0, y: 95.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None }],
+                }];
+            },
+        )
         .with_doc_mut(|doc| {
             if let Some(ds) = doc.data_sheet_mut(&SheetId::new("surv-1"))
                 && let TableArchetype::Survival(ref mut surv) = ds.archetype
@@ -1390,7 +1396,7 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
             &[("Slope", 2.0, 0), ("YIntercept", 3.0, 0)][..],
             None,
         ),
-        ("r-nl", AnalysisKind::NonlinearRegression(nls), &[("b", 4.0, 1), ("c", 7.0, 1)][..], None),
+        ("r-nl", AnalysisKind::NonlinearRegression(Box::new(nls)), &[("b", 4.0, 1), ("c", 7.0, 1)][..], None),
         (
             "r-sp",
             AnalysisKind::FitSplineLowess(SplineLowessSpec::default()),
@@ -1464,7 +1470,7 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
 
     let mut nl3 = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     nl3.output_significant_digits = Some(3);
-    let mut rs = ResultSheet::new(AnalysisSpec::new("rs-f", "ds-xy-f", AnalysisKind::NonlinearRegression(nl3))?)?;
+    let mut rs = ResultSheet::new(AnalysisSpec::new("rs-f", "ds-xy-f", AnalysisKind::NonlinearRegression(Box::new(nl3)))?)?;
     rs.status = ResultStatus::UpToDate;
     rs.tabs = vec![
         make_tab("e", "E", ResultTabKind::Diagnostics, &["Est"], &[], vec![], &[]),
@@ -3115,7 +3121,7 @@ fn n11_diagnostic_banner_excludes_summary_headers_and_deleted_upstream_links() -
 
     // 1. NL ResultSheet with non-dataset summary headers (`Term`, `Estimate`, `Summary`, `Group`) must NOT miscount dataset columns.
     let mut rs = ResultSheet::new(
-        AnalysisSpec::new("res-nl-n11", "xy-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")))
+        AnalysisSpec::new("res-nl-n11", "xy-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
             .map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;

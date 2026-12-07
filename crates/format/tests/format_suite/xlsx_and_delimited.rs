@@ -1274,7 +1274,7 @@ fn fa_sec04_10_export_result_sheet_json_rejects_non_finite_analysis_floats() {
                 per_data_set: true,
             }),
         ),
-        ("r_nl", AnalysisKind::NonlinearRegression(nl_spec)),
+        ("r_nl", AnalysisKind::NonlinearRegression(Box::new(nl_spec))),
     ];
 
     let reg = FormatRegistry::default_registry();

@@ -476,7 +476,8 @@ fn r45_chart_xy_suppresses_robust_bands_even_on_tampered_overlay_and_keeps_rout_
             weighting: WeightingScheme::None,
             ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
         };
-        execute_analysis(&AnalysisSpec::new(id, "d-chart", AnalysisKind::NonlinearRegression(nl)).unwrap(), &sheet, &HookContext::default()).unwrap()
+        execute_analysis(&AnalysisSpec::new(id, "d-chart", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap(), &sheet, &HookContext::default())
+            .unwrap()
     };
     let mut res_robust = mk_fit("res-robust", FitMethod::RobustCauchy);
     for pt in &mut res_robust.fitted_curves[0].points {

@@ -1776,8 +1776,8 @@ fn human_export_figure_pending_fit_warning_omits_curve_and_clears_on_clean_expor
 
     // Stage 4 (Verify): D1 reference verification of the recalculated 4PL fit & graph overlay.
     let ref_sheet = fx.to_data_sheet("ref-r19-5-xy").map_err(|e| e.to_string())?;
-    let nl_kind =
-        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+    let nl_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+        .map_err(|e| e.to_string())?;
     let expected_fit_id = cloned_fit_id.clone();
     run.verify_reference(
         ReferenceSpec::for_result(cloned_fit_id.clone(), move |sess| {
@@ -2124,8 +2124,8 @@ fn desktop_workflow_xlsx_import_live_4pl_fit_and_export_figure() -> TestRes {
         "4PL nonlinear fit ResultSheet must be UpToDate after commit",
     )?;
     let xlsx_for_oracle = xlsx_path.clone();
-    let fit_kind =
-        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+    let fit_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+        .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(fit_id.clone(), move |sess| {
             sess.execute("table.importXlsx", json!({ "path": xlsx_for_oracle.to_string_lossy() }))
@@ -2282,8 +2282,8 @@ fn desktop_tutorial_dose_response_exclude_export_and_file_save() -> TestRes {
         }
     }
     let ref_sheet = DataSheet::new(SheetId::new("ref-tutorial-xy"), "Agonist assay", TableArchetype::Xy(ref_xy)).map_err(|e| e.to_string())?;
-    let nl_kind =
-        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+    let nl_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+        .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(fit_id.clone(), move |sess| {
             sess.execute(

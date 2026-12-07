@@ -28,6 +28,11 @@ const KEY_PAGES: &[(&str, &str, &str)] = &[
         "Clean-room empirical specification of .prism (ZIP/JSON/CSV, .dt digests, and proprietary vendor blobs) and .pzfx (XML and legacy PCFF) files observed across 3,719 public Zenodo files.",
     ),
     (
+        "Tutorials and example datasets",
+        "tutorials.html",
+        "Ten step-by-step scientific workflows paired with built-in Welcome screen example projects and starter datasets.",
+    ),
+    (
         "CurveBook on Linux",
         "linux.html",
         "Native pure-Rust biostatistics and nonlinear curve fitting AppImage for Linux (x86_64 and aarch64), Wayland/X11, headless CLI, and local MCP.",

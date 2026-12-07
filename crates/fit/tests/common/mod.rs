@@ -216,7 +216,7 @@ pub fn mv_sheet_num(id: &str, title: &str, cols: &[(&str, &[f64])]) -> DataSheet
 }
 
 pub fn exec_nl_res(sheet: &DataSheet, nl: NonlinearFitSpec) -> Result<ResultSheet, FitError> {
-    let spec = AnalysisSpec::new("fit", sheet.id.clone(), AnalysisKind::NonlinearRegression(nl)).unwrap();
+    let spec = AnalysisSpec::new("fit", sheet.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
     execute_analysis(&spec, sheet, &HookContext::default())
 }
 
@@ -225,7 +225,7 @@ pub fn exec_nl(sheet: &DataSheet, nl: NonlinearFitSpec) -> ResultSheet {
 }
 
 pub fn exec_nl_hooks(sheet: &DataSheet, nl: NonlinearFitSpec, hooks: &HookContext<'_>) -> ResultSheet {
-    let spec = AnalysisSpec::new("fit", sheet.id.clone(), AnalysisKind::NonlinearRegression(nl)).unwrap();
+    let spec = AnalysisSpec::new("fit", sheet.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
     execute_analysis(&spec, sheet, hooks).unwrap()
 }
 

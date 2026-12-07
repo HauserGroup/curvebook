@@ -24,11 +24,8 @@ fn load_deming_odr() -> CaseFile {
 }
 
 fn load_pharma_r452() -> CaseFile {
-    CaseFile::from_json_str(
-        "crates/fit/tests/oracles/pharma_model_comparison_r452.json",
-        include_str!("../oracles/pharma_model_comparison_r452.json"),
-    )
-    .expect("valid pharma_model_comparison_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/pharma_model_comparison.json", include_str!("../oracles/pharma_model_comparison.json"))
+        .expect("valid pharma_model_comparison.json")
 }
 
 use crate::common::{
@@ -46,7 +43,7 @@ fn cfg_max_iters(parameter_rules: Vec<ParameterRule>, max_iters: usize) -> Solve
 }
 
 fn exec_nl_id(id: &str, nl: NonlinearFitSpec, sheet: &DataSheet, hooks: &HookContext<'_>) -> curvebook_doc::ResultSheet {
-    let spec = AnalysisSpec::new(SheetId::new(id), sheet.id.clone(), AnalysisKind::NonlinearRegression(nl.clone())).unwrap();
+    let spec = AnalysisSpec::new(SheetId::new(id), sheet.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
     execute_nonlinear_analysis(&spec, &nl, sheet, hooks).unwrap()
 }
 
@@ -927,7 +924,8 @@ fn deming_model_ii_and_weighting_and_poisson_and_robust_oracles() {
         sheet_msd.set_cell(CellCoord::new(r, 0, 2), Cell::number(3.0)).unwrap();
     }
     let msd_nl = NonlinearFitSpec { weighting: WeightingScheme::ObservedSd, ..nl_fast("one_site_specific_binding") };
-    let msd_spec = AnalysisSpec::new(SheetId::new("ana-msd"), sheet_msd.id.clone(), AnalysisKind::NonlinearRegression(msd_nl.clone())).unwrap();
+    let msd_spec =
+        AnalysisSpec::new(SheetId::new("ana-msd"), sheet_msd.id.clone(), AnalysisKind::NonlinearRegression(Box::new(msd_nl.clone()))).unwrap();
     let kd_msd = execute_nonlinear_analysis(&msd_spec, &msd_nl, &sheet_msd, &HookContext::default()).unwrap().lookup_scalar("Kd", Some(0)).unwrap();
     assert!((kd_msd - true_kd).abs() < 0.2, "kd_msd={kd_msd}");
 
