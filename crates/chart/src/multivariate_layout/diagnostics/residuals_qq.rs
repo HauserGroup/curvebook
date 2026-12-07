@@ -558,8 +558,8 @@ mod tests {
     #[test]
     fn qq_points_use_blom_positions() {
         let oracles = CaseFile::from_json_str(
-            "crates/chart/tests/oracles/chart_diagnostics_legacy_r452.json",
-            include_str!("../../../tests/oracles/chart_diagnostics_legacy_r452.json"),
+            "crates/chart/tests/oracles/chart_diagnostics.json",
+            include_str!("../../../tests/oracles/chart_diagnostics.json"),
         )
         .expect("load legacy chart oracles");
         let case = oracles.case("qq_points_use_blom_positions").expect("qq case");

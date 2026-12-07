@@ -27,11 +27,8 @@ use super::common::{
 };
 
 fn legacy_chart_oracles() -> CaseFile {
-    CaseFile::from_json_str(
-        "crates/chart/tests/oracles/chart_diagnostics_legacy_r452.json",
-        include_str!("../oracles/chart_diagnostics_legacy_r452.json"),
-    )
-    .expect("load legacy chart oracles")
+    CaseFile::from_json_str("crates/chart/tests/oracles/chart_diagnostics.json", include_str!("../oracles/chart_diagnostics.json"))
+        .expect("load legacy chart oracles")
 }
 
 fn censor_tick_x_coords(scene: &ChartScene) -> Vec<f64> {

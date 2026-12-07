@@ -9,6 +9,12 @@ Turn two finished graphs into one two-panel figure for a manuscript. By the end 
 
 **You need:** the ANOVA graph from [One-way ANOVA with Tukey](one-way-anova-tukey-export.md) and the dose-response graph from [Fit a dose-response curve and find the EC50](dose-response-curve-ec50.md), in one project.
 
+> **Open the matching built-in project:** On **Welcome to CurveBook**, select **Sample Data** › **Open Example** › **Multi-Panel Publication Figure**. Choose **Starter Data Only** to load both source tables (`Inhibitor Dose-Response` and `Endpoint Efficacy Summary`), or **Finished Example** to open the completed two-panel layout directly.
+
+![Source dose-response table paired with the endpoint efficacy table for the two-panel figure](../../images/workflows/wf-publication-figure-layout-table.png)
+
+![Two-panel LayoutSheet combining the fitted 4PL curve in Panel A and the bracketed efficacy graph in Panel B](../../images/workflows/wf-publication-figure-layout-figure.png)
+
 ---
 
 ## Example dataset {#dataset}

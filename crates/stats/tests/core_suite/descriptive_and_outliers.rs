@@ -407,11 +407,9 @@ fn r017_lilliefors_edge_cases_invariance_and_math_primitive_parity() {
 }
 #[test]
 fn r017_lilliefors_dallal_wilkinson_1986_and_lilliefors_1967_table1_oracles() {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
-        "descriptive_and_outliers_legacy_r452.json",
-        include_str!("../oracles/descriptive_and_outliers_legacy_r452.json"),
-    )
-    .unwrap();
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("descriptive_and_outliers.json", include_str!("../oracles/descriptive_and_outliers.json"))
+            .unwrap();
     let dw_case = oracles.case("lilliefors_dw_1986_table1_alpha05").unwrap();
     let dw_ns = dw_case.input_usize_vec(&oracles.file, "n").unwrap();
     let dw_ds = dw_case.input_f64_vec(&oracles.file, "d_crit").unwrap();
@@ -510,11 +508,9 @@ fn r017_lilliefors_independent_seeded_mc_calibration_including_large_n() {
 }
 #[test]
 fn pillar2_column_sd_confidence_interval() {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
-        "descriptive_and_outliers_legacy_r452.json",
-        include_str!("../oracles/descriptive_and_outliers_legacy_r452.json"),
-    )
-    .unwrap();
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("descriptive_and_outliers.json", include_str!("../oracles/descriptive_and_outliers.json"))
+            .unwrap();
     let vals = oracles.case("column_sd_ci_qchisq_df4").unwrap().input_f64_vec(&oracles.file, "values").unwrap();
     let s = summarize_column("Sample", &vals, 0, ConfidenceLevel::DEFAULT_95, None).unwrap();
     let (lo, hi) = s.sd_ci.unwrap();
@@ -611,11 +607,9 @@ fn cb016_bca_median_interval_is_translation_invariant_under_large_offset() {
     let offset = 1.0e15;
     let shifted: Vec<f64> = base.iter().map(|&v| v + offset).collect();
 
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
-        "descriptive_and_outliers_legacy_r452.json",
-        include_str!("../oracles/descriptive_and_outliers_legacy_r452.json"),
-    )
-    .unwrap();
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("descriptive_and_outliers.json", include_str!("../oracles/descriptive_and_outliers.json"))
+            .unwrap();
     // Direct jackknife acceleration is invariant under additive offset and zero on constant inputs.
     let jack_base = oracles.case("bca_jackknife_acceleration_efron_1987").unwrap().input_f64_vec(&oracles.file, "jack").unwrap();
     let jack_shifted: Vec<f64> = jack_base.iter().map(|&v| v + offset).collect();

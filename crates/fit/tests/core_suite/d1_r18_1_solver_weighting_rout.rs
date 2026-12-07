@@ -1,6 +1,6 @@
 //! D1 independent R 4.5.2 oracle tests for R18.1 (§1.4 Nonlinear Solver, Weighting & Method Extensions).
 //!
-//! Reference R script: `crates/fit/tests/reference/r18_1_solver_weighting_rout.R` (R 4.5.2).
+//! Reference R script: `crates/fit/tests/reference/solver_weighting_rout.R` (R 4.5.2).
 //!
 //! References:
 //! - Carroll, R. J. & Ruppert, D. (1988). *Transformation and Weighting in Regression*. Chapman & Hall.
@@ -30,8 +30,8 @@ use common::{
 };
 
 fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/solver_weighting_rout_r452.json", include_str!("../oracles/solver_weighting_rout_r452.json"))
-        .expect("valid solver_weighting_rout_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/solver_weighting_rout.json", include_str!("../oracles/solver_weighting_rout.json"))
+        .expect("valid solver_weighting_rout.json")
 }
 
 #[test]

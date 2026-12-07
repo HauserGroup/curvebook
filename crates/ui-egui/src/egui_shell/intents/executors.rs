@@ -1469,11 +1469,11 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                         }
                     }
                 }
-            } else if let crate::egui_shell::app_modals::UnsavedChangesPromptContext::OpenExample(example_id) = prompt_ctx {
+            } else if let crate::egui_shell::app_modals::UnsavedChangesPromptContext::OpenExample { id: example_id, mode } = prompt_ctx {
                 match action {
                     crate::egui_shell::app_modals::UnsavedCloseAction::Cancel => {}
                     crate::egui_shell::app_modals::UnsavedCloseAction::DontSave => {
-                        let result = crate::control_io::ui_commands::open_example_project_in_app(app, example_id, true)?;
+                        let result = crate::control_io::ui_commands::open_example_project_in_app(app, example_id, mode, true)?;
                         return Ok(UiIntentOutcome::Ui { command_id: String::from("ui.project.openExample"), result: Some(result) });
                     }
                     crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
@@ -1487,7 +1487,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                                     overwrite: None,
                                 }))?;
                             if !app.session.is_dirty() {
-                                let result = crate::control_io::ui_commands::open_example_project_in_app(app, example_id, true)?;
+                                let result = crate::control_io::ui_commands::open_example_project_in_app(app, example_id, mode, true)?;
                                 return Ok(UiIntentOutcome::Ui { command_id: String::from("ui.project.openExample"), result: Some(result) });
                             }
                         } else {

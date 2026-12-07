@@ -44,6 +44,7 @@ struct CliArgs {
     out_dir: PathBuf,
     ui_scale: f32,
     native_chrome: bool,
+    workflows_only: bool,
 }
 
 fn parse_ui_scale(raw: &str) -> Result<f32, Box<dyn Error>> {
@@ -58,6 +59,7 @@ fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
     let mut out_dir: Option<PathBuf> = None;
     let mut ui_scale: Option<f32> = None;
     let mut native_chrome = false;
+    let mut workflows_only = false;
     let mut args = std::env::args_os().skip(1);
 
     while let Some(arg) = args.next() {
@@ -79,8 +81,12 @@ fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
             ui_scale = Some(parse_ui_scale(val_str)?);
         } else if lossy == "--native-chrome" {
             native_chrome = true;
+        } else if lossy == "--workflows-only" {
+            workflows_only = true;
         } else if lossy.starts_with('-') {
-            return Err(format!("unknown flag `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>] [--native-chrome])").into());
+            return Err(
+                format!("unknown flag `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>] [--native-chrome] [--workflows-only])").into()
+            );
         } else if out_dir.is_none() {
             out_dir = Some(PathBuf::from(arg));
         } else {
@@ -88,7 +94,7 @@ fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
         }
     }
 
-    Ok(CliArgs { out_dir: out_dir.unwrap_or_else(|| PathBuf::from("docs/images")), ui_scale: ui_scale.unwrap_or(1.0), native_chrome })
+    Ok(CliArgs { out_dir: out_dir.unwrap_or_else(|| PathBuf::from("docs/images")), ui_scale: ui_scale.unwrap_or(1.0), native_chrome, workflows_only })
 }
 
 fn target_for_scale(logical_w_pt: u32, logical_h_pt: u32, ui_scale: f32) -> RenderTargetSpec {
@@ -104,6 +110,13 @@ fn target_for_scale(logical_w_pt: u32, logical_h_pt: u32, ui_scale: f32) -> Rend
 fn main() -> Result<(), Box<dyn Error>> {
     let cli = parse_cli_args()?;
     fs::create_dir_all(&cli.out_dir)?;
+
+    if cli.workflows_only {
+        for (file_name, bytes) in build_workflow_tutorial_pngs(cli.ui_scale)? {
+            write_png(&cli.out_dir.join(file_name), &bytes)?;
+        }
+        return Ok(());
+    }
 
     let split_png = build_split_fit_png(&cli)?;
     write_png(&cli.out_dir.join("workspace-split-fit.png"), &split_png)?;
@@ -749,5 +762,35 @@ fn build_tutorial_step_pngs(ui_scale: f32) -> Result<Vec<NamedPng>, Box<dyn Erro
     app.sync_views();
     out.push(("tutorial-step6-export-pdf.png", render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::Dialog)?));
 
+    Ok(out)
+}
+
+type OwnedNamedPng = (String, Vec<u8>);
+
+fn build_workflow_tutorial_pngs(ui_scale: f32) -> Result<Vec<OwnedNamedPng>, Box<dyn Error>> {
+    let mut out = Vec::with_capacity(curvebook_engine::EXAMPLE_PROJECTS.len() * 2);
+    for spec in curvebook_engine::EXAMPLE_PROJECTS {
+        let session = curvebook_engine::build_example_session(spec.id)?;
+        let final_sheet_id = session.document().active_sheet_id.as_ref().map(|id| id.as_str().to_owned()).unwrap_or_else(|| String::from("graph-1"));
+        let mut app = UiApp::from_session(session);
+        app.set_theme_mode(UiThemeMode::Light);
+        app.nav.navigator_open = false;
+        app.nav.inspector_open = false;
+        app.family_open = false;
+        app.split.enabled = false;
+        app.egui_views.launcher_open = false;
+
+        // 1. Source data table crop (W12: Light theme, English, focused region).
+        app.execute_command("sheet.select", json!({ "sheet_id": "data-1" }))?;
+        app.sync_views();
+        let table_png = render_region_png_bytes(&mut app, 780, 380, ui_scale, ScreenshotRegionTarget::Canvas)?;
+        out.push((format!("wf-{}-table.png", spec.slug), table_png));
+
+        // 2. Finished graph or multi-panel layout crop.
+        app.execute_command("sheet.select", json!({ "sheet_id": final_sheet_id }))?;
+        app.sync_views();
+        let figure_png = render_region_png_bytes(&mut app, 920, 560, ui_scale, ScreenshotRegionTarget::Canvas)?;
+        out.push((format!("wf-{}-figure.png", spec.slug), figure_png));
+    }
     Ok(out)
 }

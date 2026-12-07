@@ -33,7 +33,7 @@ use curvebook_testkit::oracle::CaseFile;
 use crate::common::{col_sheet_hint, contingency_sheet, mv_cells_sheet, run_kind, scalar as scalar_by_key, tab_by_kind, xy_multi_sheet};
 
 fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("barnard_pb_mi_legacy_r452.json", include_str!("../oracles/barnard_pb_mi_legacy_r452.json")).unwrap()
+    CaseFile::from_json_str("barnard_pb_mi.json", include_str!("../oracles/barnard_pb_mi.json")).unwrap()
 }
 
 #[test]

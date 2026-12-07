@@ -225,7 +225,7 @@ fn docs_site_check_passes_and_output_is_deterministic() -> Result<(), String> {
     {
         assert!(home.contains(s), "index.html missing `{s}`");
     }
-    for bad in ["desktop-window", "title-bar", "1 pages", "class=\"breadcrumbs\"", "class=\"pager\""] {
+    for bad in ["desktop-window", "title-bar", ">1 pages<", "class=\"breadcrumbs\"", "class=\"pager\""] {
         assert!(!home.contains(bad), "index.html contains `{bad}`");
     }
     assert!(map_a["fitting.html"].contains("href=\"#hougaard-skewness-g1\">Hougaard Skewness (g1)</a>"));

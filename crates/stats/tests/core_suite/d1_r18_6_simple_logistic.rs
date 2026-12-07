@@ -1,8 +1,8 @@
 //! Independent `D1` oracle tests for R18.6 Standalone XY Simple Logistic Regression.
 //!
-//! Reference values generated with R `4.5.2` (`stats::glm(..., family = binomial(link = "logit"))`,
+//! Reference values generated with R `4.6.1` (`stats::glm(..., family = binomial(link = "logit"))`,
 //! `stats::confint` / `MASS::confint.glm`, `stats::predict.glm`) using
-//! `crates/stats/tests/reference/r18_6_simple_logistic.R`.
+//! `crates/stats/tests/reference/glm_and_nb_oracles.R`.
 //!
 //! Literature references:
 //! - Hosmer, D. W., Lemeshow, S., & Sturdivant, R. X. (2013). *Applied Logistic Regression* (3rd ed.). Wiley.
@@ -23,7 +23,7 @@ use curvebook_testkit::{assert_close, assert_rel_close};
 use crate::common::{run_kind, xy_multi_sheet};
 
 fn load_legacy_glm_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb_legacy_r452.json", include_str!("../oracles/glm_and_nb_legacy_r452.json"))
+    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb.json", include_str!("../oracles/glm_and_nb.json"))
         .expect("valid legacy R 4.5.2 GLM oracle case file")
 }
 

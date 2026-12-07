@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 # Independent R 4.6.1 black-box reference generator for:
-#   - `crates/fit/tests/oracles/non_nist_fitting_r452.json`
-#   - `crates/fit/tests/oracles/pharma_model_comparison_r452.json`
+#   - `crates/fit/tests/oracles/non_nist_fitting.json`
+#   - `crates/fit/tests/oracles/pharma_model_comparison.json`
 #
 # Uses bundled base R `stats` only (no external CRAN packages).
 #
@@ -13,9 +13,9 @@ source("crates/testkit/reference/oracle_io.R")
 ctl <- stats::nls.control(tol = 1e-8, maxiter = 1000L)
 
 # ==============================================================================
-# Part A: crates/fit/tests/oracles/non_nist_fitting_r452.json
+# Part A: crates/fit/tests/oracles/non_nist_fitting.json
 # ==============================================================================
-non_nist_path <- "crates/fit/tests/oracles/non_nist_fitting_r452.json"
+non_nist_path <- "crates/fit/tests/oracles/non_nist_fitting.json"
 cf_nn <- oracle_load_case_file(non_nist_path)
 
 # 1. exponential_growth_noisy
@@ -101,9 +101,9 @@ oracle_save_case_file(non_nist_path, cf_nn)
 cat(sprintf("Updated %s (R %s)\n", non_nist_path, cf_nn$versions[["R"]]))
 
 # ==============================================================================
-# Part B: crates/fit/tests/oracles/pharma_model_comparison_r452.json
+# Part B: crates/fit/tests/oracles/pharma_model_comparison.json
 # ==============================================================================
-pharma_path <- "crates/fit/tests/oracles/pharma_model_comparison_r452.json"
+pharma_path <- "crates/fit/tests/oracles/pharma_model_comparison.json"
 cf_ph <- oracle_load_case_file(pharma_path)
 
 # 1. competition_ki_1site_vs_2site

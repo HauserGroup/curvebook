@@ -9,6 +9,12 @@ Fit a dose-response standard curve to duplicate data. By the end you will have a
 
 **You need:** CurveBook installed and the basics from the [Your first curve fit](../desktop-gui.md), which walks through a simpler version of this fit.
 
+> **Open the matching built-in project:** On **Welcome to CurveBook**, select **Sample Data** › **Open Example** › **Dose-Response 4PL Inhibition**. Choose **Starter Data Only** to start from the populated two-compound inhibition table (`Compound A` $\log\text{IC}_{50} \approx -8.20$, `Compound B` $\log\text{IC}_{50} \approx -7.10$), or **Finished Example** to inspect and live-edit the completed 4PL fit and graph immediately.
+
+![Two-compound triplicate dose-response table ready for 4PL inhibition fitting](../../images/workflows/wf-dose-response-4pl-table.png)
+
+![Fitted 4PL inhibition curves for Compound A and Compound B with 95% confidence ribbons](../../images/workflows/wf-dose-response-4pl-figure.png)
+
 ---
 
 ## Example dataset {#dataset}

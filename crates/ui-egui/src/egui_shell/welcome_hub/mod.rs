@@ -227,6 +227,7 @@ pub struct WelcomeSchemaDraft {
     pub auto_info: bool,
     pub entry_mode_sample: bool,
     pub selected_example_index: usize,
+    pub example_open_mode: curvebook_engine::ExampleOpenMode,
     pub selected_sample_index: usize,
     pub include_sample_notes: bool,
     pub x_mode_kind: usize,
@@ -267,6 +268,7 @@ impl Default for WelcomeSchemaDraft {
             auto_info: true,
             entry_mode_sample: false,
             selected_example_index: 0,
+            example_open_mode: curvebook_engine::ExampleOpenMode::CompleteProject,
             selected_sample_index: 0,
             include_sample_notes: false,
             x_mode_kind: 0,
@@ -401,22 +403,25 @@ fn render_wrapped_status_text(
         lbl = lbl.selectable(true);
     }
     let resp = ui.add(lbl);
-    meta.record_response(
-        ui,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id,
-            role: "text",
-            label: text,
-            command_id: None,
-            value: None,
-            enabled: true,
-            disabled_reason: None,
-            z_layer,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    if resp.rect.intersect(vis_clip).is_positive() {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id,
+                role: "text",
+                label: text,
+                command_id: None,
+                value: None,
+                enabled: true,
+                disabled_reason: None,
+                z_layer,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
 }
 
 fn render_title_field(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, hint: &str) {

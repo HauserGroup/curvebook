@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
-  "generator": "crates/transform/tests/reference/r23_transform_oracles.py",
+  "generator": "crates/transform/tests/reference/formula_and_reduction.py",
   "versions": {
     "R": "4.6.1",
     "python": "3.13.14"
   },
-  "notes": "Migrated bit-for-bit from crates/transform/tests/reference/r23_transform_oracles.json; r_script=crates/transform/tests/reference/r23_transform_oracles.R, r_python_hypergeometric_max_rel_diff=3.718892254130647e-14",
+  "notes": "Migrated bit-for-bit from crates/transform/tests/reference/r23_transform_oracles.json; r_script=crates/transform/tests/reference/formula_and_reduction_r.R, r_python_hypergeometric_max_rel_diff=3.718892254130647e-14",
   "cases": [
     {
       "id": "row_statistics.row0",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §row_statistics",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §row_statistics",
       "inputs": {
         "values": [
           10.199999999999999,
@@ -215,7 +215,7 @@
     {
       "id": "row_statistics.row1",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §row_statistics",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §row_statistics",
       "inputs": {
         "values": [
           2.3999999999999999,
@@ -420,7 +420,7 @@
     {
       "id": "row_statistics.row2_missing",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §row_statistics",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §row_statistics",
       "inputs": {
         "values": [
           100.5,
@@ -624,7 +624,7 @@
     {
       "id": "row_statistics.row3_with_zero",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §row_statistics",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §row_statistics",
       "inputs": {
         "values": [
           0,
@@ -821,7 +821,7 @@
     {
       "id": "fraction_of_total.r0_c0",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 0,
         "col": 0,
@@ -959,7 +959,7 @@
     {
       "id": "fraction_of_total.r0_c1",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 0,
         "col": 1,
@@ -1097,7 +1097,7 @@
     {
       "id": "fraction_of_total.r0_c2",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 0,
         "col": 2,
@@ -1235,7 +1235,7 @@
     {
       "id": "fraction_of_total.r0_c3",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 0,
         "col": 3,
@@ -1373,7 +1373,7 @@
     {
       "id": "fraction_of_total.r1_c0",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 1,
         "col": 0,
@@ -1511,7 +1511,7 @@
     {
       "id": "fraction_of_total.r1_c1",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 1,
         "col": 1,
@@ -1649,7 +1649,7 @@
     {
       "id": "fraction_of_total.r1_c2",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 1,
         "col": 2,
@@ -1787,7 +1787,7 @@
     {
       "id": "fraction_of_total.r1_c3",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 1,
         "col": 3,
@@ -1925,7 +1925,7 @@
     {
       "id": "fraction_of_total.r2_c0",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 2,
         "col": 0,
@@ -2063,7 +2063,7 @@
     {
       "id": "fraction_of_total.r2_c1",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 2,
         "col": 1,
@@ -2201,7 +2201,7 @@
     {
       "id": "fraction_of_total.r2_c2",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 2,
         "col": 2,
@@ -2339,7 +2339,7 @@
     {
       "id": "fraction_of_total.r2_c3",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "row": 2,
         "col": 3,
@@ -2477,7 +2477,7 @@
     {
       "id": "fraction_of_total.boundary_k_eq_n",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §fraction_of_total",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §fraction_of_total",
       "inputs": {
         "k": 15,
         "n": 15
@@ -2524,7 +2524,7 @@
     {
       "id": "curve_calculus.nonuniform",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §curve_calculus",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §curve_calculus",
       "inputs": {
         "x": [
           0,
@@ -2625,7 +2625,7 @@
     {
       "id": "curve_calculus.uniform",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §curve_calculus",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §curve_calculus",
       "inputs": {
         "x": [
           0,
@@ -2891,7 +2891,7 @@
     {
       "id": "baseline_removal.columns_row_wise_col1_vs_col0",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §baseline_removal",
       "inputs": {
         "x": [
           0,
@@ -3058,7 +3058,7 @@
     {
       "id": "baseline_removal.columns_mean_col0_col2",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §baseline_removal",
       "inputs": {},
       "assertions": [
         {
@@ -3183,7 +3183,7 @@
     {
       "id": "baseline_removal.constant_2_5",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §baseline_removal",
       "inputs": {},
       "assertions": [
         {
@@ -3299,7 +3299,7 @@
     {
       "id": "baseline_removal.row_range_mean_rows_0_to_1",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §baseline_removal",
       "inputs": {},
       "assertions": [
         {
@@ -3424,7 +3424,7 @@
     {
       "id": "baseline_removal.first_and_last_linear_row_index",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §baseline_removal",
       "inputs": {},
       "assertions": [
         {
@@ -3540,7 +3540,7 @@
     {
       "id": "baseline_removal.ols_with_x_first2_last2",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §baseline_removal",
       "inputs": {},
       "assertions": [
         {
@@ -3656,7 +3656,7 @@
     {
       "id": "baseline_removal.paired_col1_minus_col0",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §baseline_removal",
       "inputs": {},
       "assertions": [
         {
@@ -3772,7 +3772,7 @@
     {
       "id": "baseline_removal.paired_col3_minus_col2",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §baseline_removal",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §baseline_removal",
       "inputs": {},
       "assertions": [
         {
@@ -3888,7 +3888,7 @@
     {
       "id": "special_functions.scalar_r23_1",
       "kind": "exact",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.py §scalar_r23_1_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction.py §scalar_r23_1_functions",
       "assertions": [
         {
           "name": "log_base10_100",
@@ -4093,7 +4093,7 @@
     {
       "id": "special_functions.gamma",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "gamma(0.5)",
@@ -4136,7 +4136,7 @@
     {
       "id": "special_functions.ln_gamma",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "lgamma(0.5)",
@@ -4179,7 +4179,7 @@
     {
       "id": "special_functions.igamma_lower_P",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "igamma(0.5, 1.0)",
@@ -4231,7 +4231,7 @@
     {
       "id": "special_functions.igammac_upper_Q",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "igammac(0.5, 1.0)",
@@ -4283,7 +4283,7 @@
     {
       "id": "special_functions.beta",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "beta(0.5, 0.5)",
@@ -4317,7 +4317,7 @@
     {
       "id": "special_functions.ibeta",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "ibeta(0.5, 0.5, 0.25)",
@@ -4360,7 +4360,7 @@
     {
       "id": "special_functions.digamma",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "digamma(0.5)",
@@ -4412,7 +4412,7 @@
     {
       "id": "special_functions.bessel_j",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "J0(0.0)",
@@ -4491,7 +4491,7 @@
     {
       "id": "special_functions.bessel_y",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "Y0(1.5)",
@@ -4552,7 +4552,7 @@
     {
       "id": "special_functions.bessel_i",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "I0(0.0)",
@@ -4622,7 +4622,7 @@
     {
       "id": "special_functions.bessel_k",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §special_functions",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §special_functions",
       "assertions": [
         {
           "name": "K0(1.5)",
@@ -4683,7 +4683,7 @@
     {
       "id": "special_functions.hyp1f1",
       "kind": "exact",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.py §hyp1f1",
+      "source": "crates/transform/tests/reference/formula_and_reduction.py §hyp1f1",
       "assertions": [
         {
           "name": "M(1.5, 3.0, 1.2)",
@@ -4744,7 +4744,7 @@
     {
       "id": "special_functions.confluent_u_integral_crosscheck",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §confluent_u_integral_crosscheck",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §confluent_u_integral_crosscheck",
       "assertions": [
         {
           "name": "U(1.5, 2.0, 1.0)",
@@ -4760,7 +4760,7 @@
     {
       "id": "special_functions.confluent_u_nonint_b",
       "kind": "exact",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.py §confluent_u_nonint_b",
+      "source": "crates/transform/tests/reference/formula_and_reduction.py §confluent_u_nonint_b",
       "assertions": [
         {
           "name": "U(0.5, 1.5, 2.5)",
@@ -4803,7 +4803,7 @@
     {
       "id": "special_functions.hyp2f1",
       "kind": "exact",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.py §hyp2f1",
+      "source": "crates/transform/tests/reference/formula_and_reduction.py §hyp2f1",
       "assertions": [
         {
           "name": "2F1(0.5, 1.0; 1.5; 0.25)",
@@ -4864,7 +4864,7 @@
     {
       "id": "formula_window_semantics",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.py §formula_window_semantics",
+      "source": "crates/transform/tests/reference/formula_and_reduction.py §formula_window_semantics",
       "inputs": {
         "dataset": [
           {

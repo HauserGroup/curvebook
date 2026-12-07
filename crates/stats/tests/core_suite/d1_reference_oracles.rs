@@ -66,29 +66,23 @@ use curvebook_testkit::oracle::CaseFile;
 use curvebook_testkit::{assert_approx_eq, assert_lre_at_least, oracle_univariate_f64};
 
 fn ref_desc_oracles() -> CaseFile {
-    CaseFile::from_json_str(
-        "reference_descriptive_two_group_legacy_r452.json",
-        include_str!("../oracles/reference_descriptive_two_group_legacy_r452.json"),
-    )
-    .expect("valid reference_descriptive_two_group_legacy_r452.json")
+    CaseFile::from_json_str("reference_descriptive_two_group.json", include_str!("../oracles/reference_descriptive_two_group.json"))
+        .expect("valid reference_descriptive_two_group.json")
 }
 
 fn ref_anova_oracles() -> CaseFile {
-    CaseFile::from_json_str("reference_anova_posthoc_legacy_r452.json", include_str!("../oracles/reference_anova_posthoc_legacy_r452.json"))
-        .expect("valid reference_anova_posthoc_legacy_r452.json")
+    CaseFile::from_json_str("reference_anova_posthoc.json", include_str!("../oracles/reference_anova_posthoc.json"))
+        .expect("valid reference_anova_posthoc.json")
 }
 
 fn ref_cat_surv_glm_oracles() -> CaseFile {
-    CaseFile::from_json_str(
-        "reference_categorical_survival_glm_legacy_r452.json",
-        include_str!("../oracles/reference_categorical_survival_glm_legacy_r452.json"),
-    )
-    .expect("valid reference_categorical_survival_glm_legacy_r452.json")
+    CaseFile::from_json_str("reference_categorical_survival_glm.json", include_str!("../oracles/reference_categorical_survival_glm.json"))
+        .expect("valid reference_categorical_survival_glm.json")
 }
 
 fn ref_tost_boot_oracles() -> CaseFile {
-    CaseFile::from_json_str("reference_tost_bootstrap_legacy_r452.json", include_str!("../oracles/reference_tost_bootstrap_legacy_r452.json"))
-        .expect("valid reference_tost_bootstrap_legacy_r452.json")
+    CaseFile::from_json_str("reference_tost_bootstrap.json", include_str!("../oracles/reference_tost_bootstrap.json"))
+        .expect("valid reference_tost_bootstrap.json")
 }
 
 fn ref_nb2_dfbetas_oracles() -> CaseFile {

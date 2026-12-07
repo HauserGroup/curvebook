@@ -26,7 +26,7 @@ fn load_survival_oracles() -> CaseFile {
 }
 
 fn load_legacy_survival_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/survival_legacy_r452.json", include_str!("../oracles/survival_legacy_r452.json"))
+    CaseFile::from_json_str("crates/stats/tests/oracles/survival.json", include_str!("../oracles/survival.json"))
         .expect("valid survival_legacy_r452 oracle case file")
 }
 

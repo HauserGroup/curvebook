@@ -73,6 +73,8 @@ jobs:
         with:
           path: target/docs-manual
           key: pages-release-manual-${{ steps.release-tag.outputs.tag }}
+      - name: Render workflow tutorial screenshots
+        run: cargo run --locked -p curvebook-ui-egui --example doc_screenshots -- --workflows-only target/docs-manual/images/workflows
       - name: Build and verify manual HTML
         run: cargo run --locked -p xtask --features docs-site -- docs-site --build-manual target/docs-manual --check
       - name: Stage only the published files

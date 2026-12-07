@@ -8,10 +8,10 @@
 # exclude-newer = "2026-12-04"
 # ///
 """Independent high-precision mpmath reference generator for exact cases in
-`crates/math/tests/oracles/math_src_oracles.json` (R28.7 Slice 1b).
+`crates/math/tests/oracles/math_src_mpmath.json` (R28.7 Slice 1b).
 
 Usage:
-    uv run --script crates/math/tests/reference/math_src_oracles.py [path/to/math_src_oracles.json]
+    uv run --script crates/math/tests/reference/math_src_oracles.py [path/to/math_src_mpmath.json]
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ def main() -> None:
     case_path = (
         pathlib.Path(sys.argv[1])
         if len(sys.argv) >= 2
-        else REPO_ROOT / "crates" / "math" / "tests" / "oracles" / "math_src_oracles.json"
+        else REPO_ROOT / "crates" / "math" / "tests" / "oracles" / "math_src_mpmath.json"
     )
     cf = oracle_io.load_case_file(case_path)
 

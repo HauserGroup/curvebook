@@ -3066,10 +3066,7 @@ mod tests {
             n_slices: 1,
             pairs,
         })?;
-        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "unit_oracles_legacy_r452.json",
-            include_str!("../../tests/oracles/unit_oracles_legacy_r452.json"),
-        )?;
+        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("unit_oracles.json", include_str!("../../tests/oracles/unit_oracles.json"))?;
         oracles.assert_case(
             "posthoc_duncan_4mean_df12",
             &[("span4_adjusted_p", fam_dunc[0].adjusted_p_or_q.into()), ("span3_adjusted_p", fam_dunc[1].adjusted_p_or_q.into())],
