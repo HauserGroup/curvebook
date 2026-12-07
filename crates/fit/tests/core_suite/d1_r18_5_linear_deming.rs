@@ -293,7 +293,7 @@ fn d1_r18_5_duplicate_pair_repeatability_sd_matches_r_4_5_2() {
 fn d1_compare_linear_lines_ancova_matches_r_4_5_2_lm_anova() {
     let oracles = load_linear_r452();
 
-    // 1. 3 groups with significantly different slopes -> elevations test omitted (None).
+    // 1. 3 groups with significantly different slopes -> elevations test is still computed when !force_through_origin.
     let c1 = oracles.case("ancova_compare_lines_diff_slopes").unwrap();
     let g1 = xy_pts(&c1.input_f64_vec(&oracles.file, "x1").unwrap(), &c1.input_f64_vec(&oracles.file, "y1").unwrap());
     let g2 = xy_pts(&c1.input_f64_vec(&oracles.file, "x2").unwrap(), &c1.input_f64_vec(&oracles.file, "y2").unwrap());
@@ -305,7 +305,10 @@ fn d1_compare_linear_lines_ancova_matches_r_4_5_2_lm_anova() {
         "ancova_compare_lines_diff_slopes",
         &[("f_slopes", ActualValue::from(cmp_diff.f_slopes)), ("p_slopes", ActualValue::from(cmp_diff.p_slopes))],
     );
-    assert!(cmp_diff.f_intercepts.is_none() && cmp_diff.p_intercepts.is_none());
+    assert_eq!(cmp_diff.df_intercepts, Some((2, 14)));
+    assert!(cmp_diff.f_intercepts.is_some_and(f64::is_finite));
+    assert!(cmp_diff.p_intercepts.is_some_and(|p| p.is_finite() && (0.0..=1.0).contains(&p)));
+    assert!(cmp_diff.intercepts_significantly_different.is_some());
 
     // 2. 3 parallel groups with different elevations -> slopes NS, elevations highly significant.
     let c2 = oracles.case("ancova_compare_lines_parallel").unwrap();

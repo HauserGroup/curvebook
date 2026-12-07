@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use curvebook_doc::{SheetSection, TableKind};
 use curvebook_format::CsvOptions;
 use curvebook_math::{AxisScale, PValueFormat};
-use curvebook_text::{LocaleNumberPolicy, format_axis_tick, format_pvalue_label};
+use curvebook_text::{LocaleNumberPolicy, format_axis_tick, format_pvalue_label, format_pvalue_label_at_alpha};
 use serde::{Deserialize, Serialize};
 
 /// Supported BCP-47 interface locale identifiers (`en` + 8 Tier-1 + 6 Tier-2 European + 2 RTL).
@@ -518,6 +518,12 @@ impl LocalePreset {
     #[must_use]
     pub fn format_pvalue(&self, p: f64, format: PValueFormat, include_prefix: bool, include_stars: bool) -> String {
         format_pvalue_label(p, format, include_prefix, include_stars, &self.number_policy())
+    }
+
+    /// Format a *p*-value string using this preset's [`LocaleNumberPolicy`], evaluating optional stars against `alpha`.
+    #[must_use]
+    pub fn format_pvalue_at_alpha(&self, p: f64, format: PValueFormat, include_prefix: bool, include_stars: bool, alpha: f64) -> String {
+        format_pvalue_label_at_alpha(p, format, include_prefix, include_stars, &self.number_policy(), alpha)
     }
 }
 

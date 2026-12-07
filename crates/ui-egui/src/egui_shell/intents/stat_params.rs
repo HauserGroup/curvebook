@@ -142,6 +142,9 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
             app.canvas_dialogs.edit_params.set_p_value_format(next);
         }
         StatParamsIntent::StepPValueDigits { delta } => step_pvalue_digits(app, delta)?,
+        StatParamsIntent::SetShowSignificanceStars { show } => {
+            app.canvas_dialogs.edit_params.set_show_significance_stars(show);
+        }
         StatParamsIntent::StepTwoGroupHypothetical { delta } => step_hypothetical_value(app, delta),
         StatParamsIntent::CycleContingencyCi { which } => cycle_contingency_ci(app, which)?,
         StatParamsIntent::ToggleCorrAllPairs => {

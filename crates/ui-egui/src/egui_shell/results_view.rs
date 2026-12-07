@@ -214,8 +214,6 @@ pub struct ResultsViewEguiState {
     pub graph_picker_open_sheet: Option<SheetId>,
     /// Sheet whose multi-graph `Add Brackets to Graph` chooser popup is open (`R10.51`).
     pub brackets_picker_open_sheet: Option<SheetId>,
-    /// `(result_sheet_id, target_graph_id)` awaiting explicit `Show all pairs (ns)` opt-in (`R10.51`).
-    pub brackets_no_sig_prompt: Option<(SheetId, SheetId)>,
     /// Deferred horizontal match scroll target until column x-offsets are resolved.
     #[doc(hidden)]
     pub pending_scroll_to_match_col: Option<(SheetId, usize, ResultFindMatchKind, usize)>,
@@ -1454,14 +1452,6 @@ fn clear_stale_result_link_popups(
     if (!enabled || bracket_targets.len() <= 1) && state.brackets_picker_open_sheet.as_ref() == Some(&rs.id) {
         state.brackets_picker_open_sheet = None;
     }
-    if let Some((prompt_rs_id, prompt_gs_id)) = state.brackets_no_sig_prompt.as_ref()
-        && prompt_rs_id == &rs.id
-    {
-        let still_valid = enabled && bracket_targets.contains(prompt_gs_id) && !rs.pairwise_comparisons.iter().any(|c| c.significant);
-        if !still_valid {
-            state.brackets_no_sig_prompt = None;
-        }
-    }
 }
 
 fn handle_result_brackets_click(
@@ -1478,17 +1468,11 @@ fn handle_result_brackets_click(
     if bracket_targets.len() == 1 {
         state.brackets_picker_open_sheet = None;
         let target_gs_id = &bracket_targets[0];
-        if rs.pairwise_comparisons.iter().any(|c| c.significant) {
-            state.brackets_no_sig_prompt = None;
-            if let Some(gs) = doc.graph_sheet(target_gs_id) {
-                intents.push(build_auto_add_brackets_intent(gs, rs, true));
-                intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
-            }
-        } else {
-            state.brackets_no_sig_prompt = Some((rs.id.clone(), target_gs_id.clone()));
+        if let Some(gs) = doc.graph_sheet(target_gs_id) {
+            intents.push(build_auto_add_brackets_intent(gs, rs, false));
+            intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
         }
     } else {
-        state.brackets_no_sig_prompt = None;
         state.brackets_picker_open_sheet = (!brackets_open).then(|| rs.id.clone());
     }
 }
@@ -1894,13 +1878,6 @@ fn render_result_links_and_tab_bar(
     {
         render_result_brackets_chooser_popup(ui.ctx(), doc, rs, &bracket_targets, anchor, tokens, locale, brackets_lbl, state, meta, intents);
     }
-
-    if enabled
-        && let Some((prompt_rs_id, target_gs_id)) = state.brackets_no_sig_prompt.clone()
-        && prompt_rs_id == rs.id
-    {
-        render_result_brackets_no_sig_bar(ui, doc, rs, &target_gs_id, bar_h, pad_h, &body_font, tokens, locale, enabled, state, meta, intents);
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1947,69 +1924,13 @@ fn render_result_brackets_chooser_popup(
         && let Some(target_gs_id) = bracket_targets.get(hit)
     {
         state.brackets_picker_open_sheet = None;
-        if rs.pairwise_comparisons.iter().any(|c| c.significant) {
-            state.brackets_no_sig_prompt = None;
-            if let Some(gs) = doc.graph_sheet(target_gs_id) {
-                intents.push(build_auto_add_brackets_intent(gs, rs, true));
-                intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
-            }
-        } else {
-            state.brackets_no_sig_prompt = Some((rs.id.clone(), target_gs_id.clone()));
+        if let Some(gs) = doc.graph_sheet(target_gs_id) {
+            intents.push(build_auto_add_brackets_intent(gs, rs, false));
+            intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
         }
     } else if out.dismissed {
         state.brackets_picker_open_sheet = None;
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_result_brackets_no_sig_bar(
-    ui: &mut egui::Ui,
-    doc: &curvebook_doc::ProjectDocument,
-    rs: &ResultSheet,
-    target_gs_id: &SheetId,
-    bar_h: f32,
-    pad_h: f32,
-    body_font: &FontId,
-    tokens: &Tokens,
-    locale: &str,
-    enabled: bool,
-    state: &mut ResultsViewEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let m = tokens.metrics;
-    let prompt_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), bar_h)).1;
-    ui.painter().rect_filled(prompt_rect, CornerRadius::ZERO, tokens.header_bg);
-    ui.painter().line_segment(
-        [pos2(prompt_rect.left(), prompt_rect.bottom()), pos2(prompt_rect.right(), prompt_rect.bottom())],
-        Stroke::new(m.stroke_thin_pt, tokens.divider),
-    );
-    let prompt_inner =
-        Rect::from_min_max(pos2(prompt_rect.left() + pad_h, prompt_rect.top()), pos2(prompt_rect.right() - pad_h, prompt_rect.bottom()));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(prompt_inner).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-        ui.set_clip_rect(prompt_inner);
-        ui.spacing_mut().item_spacing.x = m.space_sm;
-        let msg = tr(locale, "inspector.graph.pairwise_no_significant");
-        ui.label(RichText::new(msg).font(body_font.clone()).color(tokens.text_muted));
-        let (_, clicked) = ghost_action_button(
-            ui,
-            tokens,
-            meta,
-            "result.add_brackets_to_graph.show_all_ns",
-            tr(locale, "inspector.graph.pairwise_show_all_ns"),
-            Some("graph.addComparisonBrackets"),
-            false,
-            enabled,
-            ZLayer::Workspace,
-        );
-        if clicked {
-            state.brackets_no_sig_prompt = None;
-            if let Some(gs) = doc.graph_sheet(target_gs_id) {
-                intents.push(build_auto_add_brackets_intent(gs, rs, false));
-                intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
-            }
-        }
-    });
 }
 
 #[allow(clippy::too_many_arguments)]

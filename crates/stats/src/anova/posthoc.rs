@@ -31,7 +31,7 @@ use crate::anova::results::FactorialAnovaResult;
 use crate::anova::rm_two_way::{RmBalancedPostHocModel, RmThreeWayPostHocModel};
 use crate::error::StatsError;
 use crate::multiplicity::{
-    ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, build_multiplicity_tab, try_adjust_p_values, zero_se_stat_p,
+    ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, build_multiplicity_tab_with_options, try_adjust_p_values, zero_se_stat_p,
 };
 
 #[derive(Debug, Clone)]
@@ -1147,7 +1147,7 @@ pub(in crate::anova) fn push_pairwise_outputs_with_footnote(
     if details.is_empty() {
         return;
     }
-    let mut tab = build_multiplicity_tab(details, title, p_fmt, confidence);
+    let mut tab = build_multiplicity_tab_with_options(details, title, p_fmt, confidence, out.analysis.show_significance_stars);
     tab.id = tab_id.to_owned();
     if let Some(note) = extra_footnote {
         tab.footnotes.push(note);

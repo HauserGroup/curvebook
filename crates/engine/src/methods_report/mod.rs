@@ -352,12 +352,17 @@ fn build_manuscript_methods_blocks(
         AnalysisKind::NonlinearRegression(nl) if nl.method == FitMethod::RobustCauchy => {
             vec![plain(format!("Statistical analyses were performed in {software_tag}."))]
         }
-        _ => vec![
+        _ if spec.show_significance_stars => vec![
             plain(format!("Statistical analyses were performed in {software_tag} with ")),
             pct_math(&conf_pct),
             plain(" confidence intervals and a nominal significance threshold of "),
             math_pm(format!("alpha = {alpha}"), format!("\\alpha = {alpha}")),
             plain("."),
+        ],
+        _ => vec![
+            plain(format!("Statistical analyses were performed in {software_tag} reporting ")),
+            pct_math(&conf_pct),
+            plain(" confidence intervals and exact P values."),
         ],
     };
     if matches!(res.status, ResultStatus::Dirty) {
@@ -522,32 +527,41 @@ fn append_methods_section(
     let spec = &res.analysis;
     let (eff_conf_pct, eff_alpha) = effective_report_alpha(doc, res);
     let conf_pct = format_exact_float(eff_conf_pct);
-    let alpha = format_exact_float(eff_alpha);
-    let (t2_raw, t3_raw, t4_raw) = PValueFormat::star_thresholds(eff_alpha);
-    let t2 = format_exact_float(clean_alpha_cutoff(t2_raw));
-    let t3 = format_exact_float(clean_alpha_cutoff(t3_raw));
-    let t4 = format_exact_float(clean_alpha_cutoff(t4_raw));
-    let mut star_legend = format!("ns for p > {alpha}, * for p <= {alpha}, ** for p <= {t2}, *** for p <= {t3}");
-    if spec.p_value_format.star_ceiling() >= 4 {
-        let _ = write!(star_legend, ", **** for p <= {t4}");
-    }
-
     let software_tag = CURVEBOOK_CITATION.methods_software_tag_with_doi(software.version, software.concept_doi);
-    blocks.push(ReportBlock::Paragraph(vec![
-        plain(format!("Analyses were conducted in {software_tag} with ")),
-        pct_math(&conf_pct),
-        plain(" confidence intervals and nominal significance threshold "),
-        math_pm(format!("alpha = {alpha}"), format!("\\alpha = {alpha}")),
-        plain(" ("),
-        math_pm("p < alpha", "p < \\alpha"),
-        plain(" vs. "),
-        math_pm("p >= alpha", "p \\ge \\alpha"),
-        plain("; inclusive test-rejection and star boundary "),
-        math_pm("p <= alpha", "p \\le \\alpha"),
-        plain(format!("; significance stars at alpha = {alpha}: {star_legend}), using stored P-value formatting rule ")),
-        plain(p_format_label(spec.p_value_format)),
-        plain(". Stored summary estimates use exact integer or short verbatim decimal formatting, or compact 6-decimal fixed/scientific formatting when representations exceed 10-12 characters."),
-    ]));
+    if spec.show_significance_stars {
+        let alpha = format_exact_float(eff_alpha);
+        let (t2_raw, t3_raw, t4_raw) = PValueFormat::star_thresholds(eff_alpha);
+        let t2 = format_exact_float(clean_alpha_cutoff(t2_raw));
+        let t3 = format_exact_float(clean_alpha_cutoff(t3_raw));
+        let t4 = format_exact_float(clean_alpha_cutoff(t4_raw));
+        let mut star_legend = format!("ns for p > {alpha}, * for p <= {alpha}, ** for p <= {t2}, *** for p <= {t3}");
+        if spec.p_value_format.star_ceiling() >= 4 {
+            let _ = write!(star_legend, ", **** for p <= {t4}");
+        }
+        blocks.push(ReportBlock::Paragraph(vec![
+            plain(format!("Analyses were conducted in {software_tag} with ")),
+            pct_math(&conf_pct),
+            plain(" confidence intervals and nominal significance threshold "),
+            math_pm(format!("alpha = {alpha}"), format!("\\alpha = {alpha}")),
+            plain(" ("),
+            math_pm("p < alpha", "p < \\alpha"),
+            plain(" vs. "),
+            math_pm("p >= alpha", "p \\ge \\alpha"),
+            plain("; inclusive test-rejection and star boundary "),
+            math_pm("p <= alpha", "p \\le \\alpha"),
+            plain(format!("; significance stars at alpha = {alpha}: {star_legend}), using stored P-value formatting rule ")),
+            plain(p_format_label(spec.p_value_format)),
+            plain(". Stored summary estimates use exact integer or short verbatim decimal formatting, or compact 6-decimal fixed/scientific formatting when representations exceed 10-12 characters."),
+        ]));
+    } else {
+        blocks.push(ReportBlock::Paragraph(vec![
+            plain(format!("Analyses were conducted in {software_tag} reporting ")),
+            pct_math(&conf_pct),
+            plain(" confidence intervals and exact P values, using stored P-value formatting rule "),
+            plain(p_format_label(spec.p_value_format)),
+            plain(". Stored summary estimates use exact integer or short verbatim decimal formatting, or compact 6-decimal fixed/scientific formatting when representations exceed 10-12 characters."),
+        ]));
+    }
 
     let mut method_paragraphs = describe_analysis_kind(doc, spec, res, source_ds);
     blocks.append(&mut method_paragraphs);

@@ -72,6 +72,11 @@ Schema v10 (`CURRENT_SCHEMA_VERSION = 10`, `migrate_v9_to_v10`, all additive wit
 
 Projects saved under `v0` through `v9` migrate forward cleanly (`v9 -> v10`), while older `v9` binaries refuse `v10` archives cleanly with `FormatError::UnsupportedSchemaVersion`.
 
+Schema v11 (`CURRENT_SCHEMA_VERSION = 11`, `migrate_v10_to_v11`, additive with `serde(default)`) adds:
+- `AnalysisSpec::show_significance_stars` (`bool`, defaulting to `false` for new v11 analyses so *p*-values report exact numeric evidence without significance stars by default), and
+- changes `BracketLabelMode`'s default from `SummaryStars` to `NumericPOrQ`.
+
+Projects saved under `v0` through `v10` migrate forward cleanly (`v10 -> v11` explicitly backfills `show_significance_stars: true` on `AnalysisSpec` objects omitting it and `label_mode: "SummaryStars"` on `PairwiseBracketSpec` objects omitting `label_mode` so reopened v10 files preserve existing visuals), while older `v10` binaries refuse `v11` archives cleanly with `FormatError::UnsupportedSchemaVersion`.
 `ops.journal` `v2` (paired with `curvebook.batch.v1` normalization via `normalize_batch_manifest_v1`) upgrades retired command parameter spellings from `v1` records after validating CRC32 over the raw `v1` `(seq, command_json)` payload and recomputing the in-memory CRC32 for the canonicalized `v2` `command_json`. New `ops.journal` appends write `format_version = 2` with canonical `snake_case` parameters.
 
 ## 2. Forward & Backward Compatibility Policy

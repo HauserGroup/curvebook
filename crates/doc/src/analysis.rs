@@ -5186,6 +5186,8 @@ pub struct AnalysisSpec {
     pub confidence_level: ConfidenceLevel,
     /// Publication formatting and asterisk-threshold preset applied to `ResultCell::PValue` entries.
     pub p_value_format: PValueFormat,
+    /// When `true`, emit significance star tiers (`*`/`**`/`***`/`****`/`ns`) alongside formatted *p*-values; defaults to `false` (opt-in).
+    pub show_significance_stars: bool,
     /// Concrete statistical, regression, or transformation payload.
     pub kind: AnalysisKind,
 }
@@ -5204,6 +5206,7 @@ impl AnalysisSpec {
             custom_title: None,
             confidence_level: ConfidenceLevel::DEFAULT_95,
             p_value_format: PValueFormat::FourDecimal,
+            show_significance_stars: false,
             kind,
         };
         spec.validate_structural()?;
@@ -5226,6 +5229,7 @@ impl AnalysisSpec {
             custom_title: None,
             confidence_level: ConfidenceLevel::DEFAULT_95,
             p_value_format: PValueFormat::FourDecimal,
+            show_significance_stars: false,
             kind,
         };
         spec.validate_structural()?;
@@ -5369,6 +5373,8 @@ impl<'de> serde::Deserialize<'de> for AnalysisSpec {
             custom_title: Option<String>,
             confidence_level: ConfidenceLevel,
             p_value_format: PValueFormat,
+            #[serde(default)]
+            show_significance_stars: bool,
             kind: AnalysisKind,
         }
 
@@ -5381,6 +5387,7 @@ impl<'de> serde::Deserialize<'de> for AnalysisSpec {
             custom_title: raw.custom_title,
             confidence_level: raw.confidence_level,
             p_value_format: raw.p_value_format,
+            show_significance_stars: raw.show_significance_stars,
             kind: raw.kind,
         };
         spec.validate_structural().map_err(serde::de::Error::custom)?;
@@ -5537,7 +5544,7 @@ mod linear_spec_tests {
 
     #[test]
     fn linear_regression_spec_backward_compat_and_deming_error_spec() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 11);
 
         let levene_default: LeveneTestSpec = serde_json::from_str("{}").unwrap();
         assert_eq!(levene_default.center, LeveneCenter::Median);

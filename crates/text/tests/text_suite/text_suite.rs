@@ -17,7 +17,7 @@ use curvebook_text::metrics::{
 };
 use curvebook_text::number::{
     AxisTickFormat, LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_tick_with_format, format_axis_ticks_with_step,
-    format_pvalue_label, shared_tick_decimals,
+    format_pvalue_label, format_pvalue_label_at_alpha, shared_tick_decimals,
 };
 use curvebook_text::{
     BUNDLED_FONTS, EquationSegment, SystemFontSet, TextError, TextMeasurer, UiTextStyle, has_bundled_fonts_feature, parse_equation_segments,
@@ -375,6 +375,11 @@ fn format_pvalue_label_covers_all_formats_boundaries_and_non_finite() {
     }
     assert_eq!(format_pvalue_label(0.0, PValueFormat::FourDecimal, true, true, &default_policy), "P < 0.0001 ****");
     assert_eq!(format_pvalue_label(-0.0, PValueFormat::FourDecimal, true, true, &default_policy), "P < 0.0001 ****");
+
+    // Custom alpha thresholds propagate through `format_pvalue_label_at_alpha`.
+    assert_eq!(format_pvalue_label_at_alpha(0.03, PValueFormat::FourDecimal, true, true, &default_policy, 0.05), "P = 0.0300 *");
+    assert_eq!(format_pvalue_label_at_alpha(0.03, PValueFormat::FourDecimal, true, true, &default_policy, 0.01), "P = 0.0300 ns");
+    assert_eq!(format_pvalue_label_at_alpha(0.03, PValueFormat::FourDecimal, true, false, &default_policy, 0.01), "P = 0.0300");
 }
 
 // ---------------------------------------------------------------------------

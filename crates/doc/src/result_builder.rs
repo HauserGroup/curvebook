@@ -90,6 +90,22 @@ pub fn p_cell_at_alpha(raw_p: f64, format: PValueFormat, alpha: f64) -> ResultCe
     ResultCell::PValue { raw: clamped, formatted: format.format_p(clamped), stars: stars.to_owned() }
 }
 
+/// Build a [`ResultCell::PValue`] storing unrounded `raw` probability, formatted strings, and
+/// optional significance stars evaluated against `alpha` (`p <= alpha`) when `show_stars` is `true`,
+/// or an empty `stars` string when `show_stars` is `false`.
+#[must_use]
+pub fn p_cell_opt_stars(raw_p: f64, format: PValueFormat, alpha: f64, show_stars: bool) -> ResultCell {
+    if !raw_p.is_finite() {
+        return ResultCell::Empty;
+    }
+    if show_stars {
+        p_cell_at_alpha(raw_p, format, alpha)
+    } else {
+        let clamped = raw_p.clamp_or_lo(0.0, 1.0);
+        ResultCell::PValue { raw: clamped, formatted: format.format_p(clamped), stars: String::new() }
+    }
+}
+
 /// Build a [`ResultCell::Text`] from any string-like value.
 #[must_use]
 pub fn text_cell(text: impl Into<String>) -> ResultCell {
@@ -382,7 +398,7 @@ impl KvTabBuilder {
 mod tests {
     use super::{
         KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, finite_ci_cell, int_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell,
-        p_cell_at_alpha, text_cell,
+        p_cell_at_alpha, p_cell_opt_stars, text_cell,
     };
     use crate::{CiBound, PValueFormat, ResultCell, ResultTabKind};
 
@@ -409,6 +425,12 @@ mod tests {
             p_cell_at_alpha(0.03, PValueFormat::FourDecimal, 0.01),
             ResultCell::PValue { raw: 0.03, formatted: String::from("0.0300"), stars: String::from("ns") }
         );
+        assert_eq!(
+            p_cell_opt_stars(0.002, PValueFormat::FourDecimal, 0.05, false),
+            ResultCell::PValue { raw: 0.002, formatted: String::from("0.0020"), stars: String::new() }
+        );
+        assert_eq!(p_cell_opt_stars(0.002, PValueFormat::FourDecimal, 0.05, true), p_cell_at_alpha(0.002, PValueFormat::FourDecimal, 0.05));
+        assert_eq!(p_cell_opt_stars(f64::NAN, PValueFormat::FourDecimal, 0.05, false), ResultCell::Empty);
         assert_eq!(text_cell("ok"), ResultCell::Text(String::from("ok")));
         assert_eq!(bool_cell(true), ResultCell::Boolean(true));
     }

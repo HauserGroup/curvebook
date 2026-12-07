@@ -1890,6 +1890,12 @@ fn recompute_result_sheet(
                 computed.p_value_method = None;
                 let message = augment_xy_non_numeric_x_error(&source_ds, code, message);
                 computed.status = ResultStatus::Failed { code, message: message.clone() };
+                if !computed.analysis.show_significance_stars
+                    && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_))
+                    && !computed.is_imported()
+                {
+                    clear_pvalue_stars(&mut computed);
+                }
                 if validate_result_sheet_finite(&computed, &existing.id).is_ok() {
                     *target = computed;
                 } else {
@@ -1919,6 +1925,12 @@ fn recompute_result_sheet(
             computed.origin = existing.origin;
             computed.floating_notes = existing.floating_notes;
             computed.color_tag = existing.color_tag;
+            if !computed.analysis.show_significance_stars
+                && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_))
+                && !computed.is_imported()
+            {
+                clear_pvalue_stars(&mut computed);
+            }
             if let AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, .. }) = &computed.analysis.kind {
                 let (tie_label, tie_desc) = match tie_method {
                     curvebook_doc::CoxTieMethod::Efron => ("Efron", "Efron approximation"),
@@ -1946,6 +1958,18 @@ fn recompute_result_sheet(
                 clear_failed_result_sheet(target, code, message);
             }
             Ok(RecomputeOutcome::Failed)
+        }
+    }
+}
+
+fn clear_pvalue_stars(result: &mut ResultSheet) {
+    for tab in &mut result.tabs {
+        for row in &mut tab.rows {
+            for cell in row {
+                if let ResultCell::PValue { stars, .. } = cell {
+                    stars.clear();
+                }
+            }
         }
     }
 }

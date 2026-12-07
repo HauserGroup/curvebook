@@ -774,6 +774,13 @@ impl EditAnalysisParametersState {
         }
     }
 
+    /// Toggle whether P-value cells display trailing significance stars (`*` / `ns`).
+    pub fn set_show_significance_stars(&mut self, show: bool) {
+        if let Some(spec) = &mut self.draft {
+            spec.show_significance_stars = show;
+        }
+    }
+
     /// Update custom decimal precision when `PValueFormat::Custom` is active.
     pub fn set_p_value_decimals(&mut self, decimals: u8) -> Result<(), String> {
         if let Some(spec) = &mut self.draft {
@@ -1219,6 +1226,7 @@ impl EditAnalysisParametersState {
             "confidence_percent": spec.confidence_level.percent(),
             "selected_data_sets": spec.selected_data_sets,
             "p_value_format": spec.p_value_format,
+            "show_significance_stars": spec.show_significance_stars,
         });
         let map = payload.as_object_mut()?;
         if self.pending_create {

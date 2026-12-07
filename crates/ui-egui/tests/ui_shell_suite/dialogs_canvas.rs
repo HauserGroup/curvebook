@@ -665,8 +665,9 @@ fn pairwise_one_click_cld_undo_repeat_style_and_zero_sig_prompt() {
     {
         let gs = h.app().document().graph_sheet(&graph_id).unwrap();
         assert_eq!(gs.spec.pairwise_display_mode, PairwiseDisplayMode::BracketsAndCompactLetterDisplay);
-        assert_eq!(gs.spec.comparisons.len(), 1);
+        assert_eq!(gs.spec.comparisons.len(), 2);
         assert_eq!((gs.spec.comparisons[0].group_a, gs.spec.comparisons[0].group_b), (0, 1));
+        assert_eq!(gs.spec.comparisons[0].label_mode, BracketLabelMode::NumericPOrQ);
     }
     h.app_mut().execute_command("edit.undo", json!({})).unwrap();
     h.driver.run_settled();
@@ -699,7 +700,7 @@ fn pairwise_one_click_cld_undo_repeat_style_and_zero_sig_prompt() {
     h.click("inspector.graph.auto_add_brackets").unwrap();
     {
         let gs = h.app().document().graph_sheet(&graph_id).unwrap();
-        assert_eq!(gs.spec.comparisons.len(), 1, "repeated clicks must not pile up duplicate brackets");
+        assert_eq!(gs.spec.comparisons.len(), 2, "repeated clicks must not pile up duplicate brackets");
         let b = &gs.spec.comparisons[0];
         assert_eq!(b.style, BracketStyle::CurlyBrace);
         assert_eq!(b.label_mode, BracketLabelMode::NumericPOrQ);
@@ -708,7 +709,7 @@ fn pairwise_one_click_cld_undo_repeat_style_and_zero_sig_prompt() {
         assert!((b.bracket_step_pt - 16.0).abs() < 1e-6);
     }
 
-    // (c) Zero-significant-pairs prompt on both Result link bar and Annotations tab.
+    // (c) Zero-significant-pairs adds all pairs immediately with NumericPOrQ labels (no dead-end prompt).
     let mut doc_ns = build_project();
     doc_ns.graph_sheet_mut(&graph_id).unwrap().initialized = true;
     for cmp in &mut doc_ns.result_sheet_mut(&res_id).unwrap().pairwise_comparisons {
@@ -719,29 +720,25 @@ fn pairwise_one_click_cld_undo_repeat_style_and_zero_sig_prompt() {
     app_ns.egui_views.trailing_collapsed_rail = false;
     let mut h_ns = crate::human_wf_common::EguiWfHarness::from_app(app_ns, metrics);
 
-    // Result link bar: clicking Add Brackets to Graph does NOT add ns brackets; surfaces Show all pairs (ns).
+    // Result link bar: clicking Add Brackets to Graph immediately adds all pairs with numeric labels.
     h_ns.click("result.add_brackets_to_graph").unwrap();
-    assert!(h_ns.app().document().graph_sheet(&graph_id).unwrap().spec.comparisons.is_empty());
-    assert!(h_ns.driver.frame_meta().find_by_widget_id("result.add_brackets_to_graph.show_all_ns").is_some());
-    h_ns.click("result.add_brackets_to_graph.show_all_ns").unwrap();
     assert_eq!(h_ns.app().document().active_sheet_id.as_ref(), Some(&graph_id));
     {
         let gs = h_ns.app().document().graph_sheet(&graph_id).unwrap();
         assert_eq!(gs.spec.comparisons.len(), 2);
         assert!(gs.spec.comparisons.iter().all(|b| !b.hide_if_non_significant));
+        assert!(gs.spec.comparisons.iter().all(|b| b.label_mode == BracketLabelMode::NumericPOrQ));
     }
 
-    // Annotations tab: clear brackets, click Auto-Add Brackets -> prompts instead of adding ns brackets -> opt in adds them.
+    // Annotations tab: clear brackets, click Auto-Add Brackets -> adds all pairs immediately.
     h_ns.app_mut().execute_command("graph.setSpec", json!({ "sheet_id": graph_id.as_str(), "comparisons": [] })).unwrap();
     h_ns.driver.run_settled();
     h_ns.click("inspector.graph.tab.annotations").unwrap();
     h_ns.click("inspector.graph.auto_add_brackets").unwrap();
-    assert!(h_ns.app().document().graph_sheet(&graph_id).unwrap().spec.comparisons.is_empty());
-    assert!(h_ns.driver.frame_meta().find_by_widget_id("inspector.graph.auto_add_brackets.show_all_ns").is_some());
-    h_ns.click("inspector.graph.auto_add_brackets.show_all_ns").unwrap();
     {
         let gs = h_ns.app().document().graph_sheet(&graph_id).unwrap();
         assert_eq!(gs.spec.comparisons.len(), 2);
         assert!(gs.spec.comparisons.iter().all(|b| !b.hide_if_non_significant));
+        assert!(gs.spec.comparisons.iter().all(|b| b.label_mode == BracketLabelMode::NumericPOrQ));
     }
 }

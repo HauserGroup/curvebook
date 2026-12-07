@@ -125,7 +125,7 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
 - **I6.7 Show/hide commands** SHOULD be named after the thing they show (**Project Navigator**), with a checkmark showing its state in menus, rather than **Toggle …**. *Check: review.*
 - **I6.8 No internal names.** Labels and messages MUST NOT show command IDs, crate or type names, roadmap IDs, or code names. *Check: review.*
 - **I6.9 Imported project files** are called ".pzfx files" and ".prism files" (lowercase extension), as [AGENTS.md §1](../AGENTS.md#1-non-negotiable-principles) allows. *Check: gate `cargo xtask brands`.*
-- **I6.10 Numbers.** Display formatting never changes stored values or calculations. *P* values follow the analysis's chosen format (four decimals by default; APA, NEJM, or custom), as described in [concepts: number formatting](reference/concepts.md#number-and-pvalue-formatting). Decimal separators follow the locale. *Check: tests in `crates/doc` for `PValueFormat`.*
+- **I6.10 Numbers.** Display formatting never changes stored values or calculations. *P* values follow the analysis's chosen format (four decimals by default; APA, NEJM, or custom) and render unbolded and star-free by default; bolding and `*`/`ns` annotations apply only when opt-in significance stars (`show_significance_stars`) are enabled, as described in [concepts: number formatting](reference/concepts.md#number-and-pvalue-formatting). Decimal separators follow the locale. *Check: tests in `crates/doc` for `PValueFormat`.*
 
 ---
 

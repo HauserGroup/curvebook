@@ -422,7 +422,7 @@ fn rout_outlier_cells_migrate_v5_and_round_trip() {
 
 #[test]
 fn gap_06_05_levene_test_schema_v8_upgrades_v7_and_rejects_future_before_serde() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
 
     // 1. Persisting `AnalysisKind::LeveneTest` stamps both manifest and document with CURRENT_SCHEMA_VERSION and round-trips cleanly.
     let mut doc = ProjectDocument::new("Levene Schema V8").unwrap();
@@ -494,6 +494,47 @@ fn gap_06_05_levene_test_schema_v8_upgrades_v7_and_rejects_future_before_serde()
         ),
         "expected UnsupportedSchemaVersion(9, 8) before serde, got {future_err:?}"
     );
+}
+
+#[test]
+fn migrate_v10_to_v11_preserves_legacy_stars_and_bracket_label_mode() {
+    let mut doc = ProjectDocument::new("V10 Significance Migration").unwrap();
+    doc.add_data_sheet(col_sheet("data-col", 3, 4)).unwrap();
+    let res = result_sheet_with_kind(
+        "res-anova",
+        "data-col",
+        AnalysisKind::LeveneTest(curvebook_doc::LeveneTestSpec { center: curvebook_doc::LeveneCenter::Median }),
+    );
+    assert!(!res.analysis.show_significance_stars, "v11 default must be opt-in false");
+    doc.add_result_sheet(res).unwrap();
+
+    let mut graph = curvebook_doc::GraphSheet::new_uninitialized_for_data("graph-1", &doc.data_sheets[0]).unwrap();
+    graph.spec.comparisons.push(crate::common::bracket_spec("res-anova"));
+    doc.add_graph_sheet(graph).unwrap();
+
+    // Simulate a legacy v10 archive where `show_significance_stars` and `label_mode` were omitted.
+    let mut v10_val = serde_json::to_value(&doc).unwrap();
+    v10_val["schema_version"] = json!(10_u32);
+    v10_val["result_sheets"][0]["analysis"].as_object_mut().unwrap().remove("show_significance_stars");
+    v10_val["graph_sheets"][0]["spec"]["comparisons"][0].as_object_mut().unwrap().remove("label_mode");
+
+    let migrated = open_project_bytes(&build_archive_zip_from_value(&v10_val, 10)).unwrap();
+    assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+    assert!(migrated.result_sheets[0].analysis.show_significance_stars, "v10 analyses must preserve significance stars on upgrade");
+    assert_eq!(
+        migrated.graph_sheets[0].spec.comparisons[0].label_mode,
+        curvebook_doc::BracketLabelMode::SummaryStars,
+        "v10 brackets omitting label_mode must preserve SummaryStars on upgrade"
+    );
+
+    // Explicit v10 values (e.g. show_significance_stars: false, label_mode: NumericPOrQ) must not be overwritten.
+    let mut v10_explicit = serde_json::to_value(&doc).unwrap();
+    v10_explicit["schema_version"] = json!(10_u32);
+    v10_explicit["result_sheets"][0]["analysis"]["show_significance_stars"] = json!(false);
+    v10_explicit["graph_sheets"][0]["spec"]["comparisons"][0]["label_mode"] = json!("NumericPOrQ");
+    let migrated_explicit = open_project_bytes(&build_archive_zip_from_value(&v10_explicit, 10)).unwrap();
+    assert!(!migrated_explicit.result_sheets[0].analysis.show_significance_stars);
+    assert_eq!(migrated_explicit.graph_sheets[0].spec.comparisons[0].label_mode, curvebook_doc::BracketLabelMode::NumericPOrQ);
 }
 
 #[test]

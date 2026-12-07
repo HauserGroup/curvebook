@@ -48,6 +48,8 @@ pub(crate) struct AnalysisBaseSchema {
     selected_data_sets: Option<Vec<usize>>,
     /// P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object).
     p_value_format: Option<Value>,
+    /// Opt-in significance stars (`*`/`ns`) on P-value cells and methods-report alpha/star legend (default `false`).
+    show_significance_stars: Option<bool>,
     /// When true, commit the ResultSheet in ResultStatus::Failed instead of rolling back on solver/compute failure and surface the failure notice as a non-blocking warning.
     allow_failed: Option<bool>,
 }
@@ -160,6 +162,9 @@ pub struct StatsPvalueStackParams {
     /// P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p_value_format: Option<Value>,
+    /// Opt-in significance stars (`*`/`ns`) on P-value cells and methods-report alpha/star legend (default `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_significance_stars: Option<bool>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -268,6 +273,7 @@ pub(crate) fn exec_stats_pvalue_stack(ctx: &mut Ctx<'_>, parsed: StatsPvalueStac
         confidence_percent: None,
         selected_data_sets: parsed.selected_data_sets,
         p_value_format: parsed.p_value_format,
+        show_significance_stars: parsed.show_significance_stars,
         create_graph: None,
         graph_sheet_id: None,
         allow_failed: extra.remove("allow_failed").and_then(|v| v.as_bool()),

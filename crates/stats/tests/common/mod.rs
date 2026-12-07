@@ -431,6 +431,18 @@ pub fn run_kind_conf(sheet: &DataSheet, kind: AnalysisKind, pct: f64) -> Result<
     run_analysis(sheet, &spec_conf(sheet.id.as_str(), kind, pct))
 }
 
+pub fn run_kind_stars(sheet: &DataSheet, kind: AnalysisKind) -> Result<ResultSheet, StatsError> {
+    let mut spec = spec_for("res", sheet.id.as_str(), kind);
+    spec.show_significance_stars = true;
+    run_analysis(sheet, &spec)
+}
+
+pub fn run_kind_conf_stars(sheet: &DataSheet, kind: AnalysisKind, pct: f64) -> Result<ResultSheet, StatsError> {
+    let mut spec = spec_conf(sheet.id.as_str(), kind, pct);
+    spec.show_significance_stars = true;
+    run_analysis(sheet, &spec)
+}
+
 // ============================================================================
 // Result Inspection Helpers
 // ============================================================================

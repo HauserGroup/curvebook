@@ -123,20 +123,19 @@ pub fn run_levene_analysis(sheet: &DataSheet, spec: &AnalysisSpec, lt: &LeveneTe
     let reject = out.test.p_value <= alpha;
     let conclusion = if reject { "Variances differ" } else { "Equal variances not rejected" };
 
-    res.tabs.push(
-        KvTabBuilder::new("levene-summary", "Homogeneity of variances", ResultTabKind::MainSummary, format!("{k} groups"))
-            .text("Method", out.center.method_label())
-            .text("Deviations from group", out.center.center_name())
-            .count("Number of groups", k)
-            .count("Total N", total_n)
-            .num("F", out.test.f_statistic)
-            .num("DFn", out.test.df_between)
-            .num("DFd", out.test.df_within)
-            .p("P value", out.test.p_value, p_fmt, alpha)
-            .text(format!("Significantly different variances (alpha = {alpha})?"), if reject { "Yes" } else { "No" })
-            .text("Conclusion", conclusion)
-            .build(),
-    );
+    let mut summary = KvTabBuilder::new("levene-summary", "Homogeneity of variances", ResultTabKind::MainSummary, format!("{k} groups"))
+        .text("Method", out.center.method_label())
+        .text("Deviations from group", out.center.center_name())
+        .count("Number of groups", k)
+        .count("Total N", total_n)
+        .num("F", out.test.f_statistic)
+        .num("DFn", out.test.df_between)
+        .num("DFd", out.test.df_within)
+        .p("P value", out.test.p_value, p_fmt, alpha);
+    if spec.show_significance_stars {
+        summary = summary.text(format!("Significantly different variances (alpha = {alpha})?"), if reject { "Yes" } else { "No" });
+    }
+    res.tabs.push(summary.text("Conclusion", conclusion).build());
 
     let mut group_tab = TabBuilder::new("levene-groups", "Group centers and absolute deviations", ResultTabKind::DescriptiveSummary).headers([
         "N",

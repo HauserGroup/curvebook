@@ -785,9 +785,9 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
                 fmt_p(p_tarone)
             )),
             if hetero {
-                "Breslow-Day-Tarone test indicates significant heterogeneity of odds ratios across strata; interpret the pooled common OR with caution."
+                "Breslow-Day-Tarone test suggests heterogeneity of odds ratios across strata; inspect stratum-specific odds ratios and interpret the pooled common OR with caution."
             } else {
-                "Breslow-Day-Tarone test shows no significant heterogeneity of odds ratios across strata, supporting a pooled common OR."
+                "Breslow-Day-Tarone test shows weak evidence of odds-ratio heterogeneity across strata; a large P value does not prove homogeneous odds ratios, so inspect stratum-specific estimates alongside the pooled common OR."
             },
         ));
     }

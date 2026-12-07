@@ -4280,3 +4280,85 @@ fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
     assert!(drv.state().views.stats_modals.method_saved_as_default);
     Ok(())
 }
+
+#[test]
+fn edit_params_show_significance_stars_toggle() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::ResultCell;
+
+    let metrics = ViewportMetrics::new(1120.0, 760.0, 1.0);
+    let (mut app, col_id) = seed_column_anova_app(true)?;
+    let _ = app.execute_command(
+        "analysis.run",
+        json!({ "sheet_id": "res-stars", "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
+    )?;
+    let rs_id = SheetId::try_new("res-stars")?;
+    {
+        let rs = app.document().result_sheet(&rs_id).ok_or("missing res-stars")?;
+        assert!(!rs.analysis.show_significance_stars, "show_significance_stars must default to false");
+        let p_cells: Vec<&str> = rs
+            .tabs
+            .iter()
+            .flat_map(|t| t.rows.iter().flatten())
+            .filter_map(|c| match c {
+                ResultCell::PValue { stars, .. } => Some(stars.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(!p_cells.is_empty(), "expected at least one PValue cell");
+        assert!(p_cells.iter().all(|s| s.is_empty()), "default PValue cells must not carry stars: {p_cells:?}");
+    }
+
+    // Open Edit Analysis Parameters -> Options -> toggle edit.pval.show_stars ON -> commit.
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_edit_parameters(&snap, &rs_id));
+    let mut drv = make_shell_driver(app, metrics);
+    drv.click_widget_id("edit.tab.options")?;
+    let chk = drv.frame_meta().find_by_widget_id("edit.pval.show_stars").ok_or("missing edit.pval.show_stars")?;
+    assert!(chk.enabled, "edit.pval.show_stars must be enabled");
+    drv.click_widget_id("edit.pval.show_stars")?;
+    assert!(
+        drv.state().app.canvas_dialogs.edit_params.draft.as_ref().is_some_and(|d| d.show_significance_stars),
+        "draft.show_significance_stars must toggle true"
+    );
+    let commit = drv.state().app.canvas_dialogs.edit_params.commit_intent().ok_or("missing commit_intent")?;
+    assert_eq!(commit.command_id, "analysis.updateParams");
+    assert_eq!(commit.params.get("show_significance_stars"), Some(&json!(true)));
+    drv.click_widget_id("modal.ok")?;
+    {
+        let rs = drv.state().app.document().result_sheet(&rs_id).ok_or("missing res-stars after commit")?;
+        assert!(rs.analysis.show_significance_stars, "committed ResultSheet must enable show_significance_stars");
+        let p_cells: Vec<&str> = rs
+            .tabs
+            .iter()
+            .flat_map(|t| t.rows.iter().flatten())
+            .filter_map(|c| match c {
+                ResultCell::PValue { stars, .. } => Some(stars.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(p_cells.iter().any(|s| !s.is_empty()), "opt-in show_significance_stars must populate stars: {p_cells:?}");
+    }
+
+    // Re-open -> toggle edit.pval.show_stars OFF -> commit -> stars cleared.
+    let snap2 = drv.state().app.document().clone();
+    assert!(drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap2, &rs_id));
+    drv.run_settled();
+    drv.click_widget_id("edit.tab.options")?;
+    drv.click_widget_id("edit.pval.show_stars")?;
+    drv.click_widget_id("modal.ok")?;
+    {
+        let rs = drv.state().app.document().result_sheet(&rs_id).ok_or("missing res-stars after disable")?;
+        assert!(!rs.analysis.show_significance_stars, "disabling show_significance_stars must persist");
+        let p_cells: Vec<&str> = rs
+            .tabs
+            .iter()
+            .flat_map(|t| t.rows.iter().flatten())
+            .filter_map(|c| match c {
+                ResultCell::PValue { stars, .. } => Some(stars.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(p_cells.iter().all(|s| s.is_empty()), "disabling show_significance_stars must clear stars: {p_cells:?}");
+    }
+    Ok(())
+}

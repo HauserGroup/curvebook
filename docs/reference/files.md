@@ -64,7 +64,7 @@ A `.curvebook` archive bundles all data tables, exclusion notes, plate well orig
 
 | Format or record | Current version | Migration and compatibility |
 |---|---:|---|
-| Project and template (`document.json`, `manifest.json`) | 10 | Upgrades schemas 0 through 10 automatically. The additive `v9 -> v10` migration persists modern statistical method options, diagnostic plot specs, Extract & Rearrange role bindings, and live-link import filters and reshape settings (`missing_sentinels`, `filter_pattern`, and `reshape` modes). On load, a dangling `active_sheet_id` or `family_anchor_sheet_id` is cleared with a warning. Newer versions (`> 10`) are rejected. |
+| Project and template (`document.json`, `manifest.json`) | 11 | Upgrades schemas 0 through 11 automatically. The `v10 -> v11` migration adds opt-in `show_significance_stars` (defaulting to `false` for new analyses, while backfilling `true` on older files omitting it) and changes the default pairwise bracket label mode to exact numeric `p`/`q` values (preserving `SummaryStars` on older brackets omitting `label_mode`), building on `v10`'s statistical method options, diagnostic plot specs, Extract & Rearrange role bindings, and live-link import filters/reshape settings. On load, a dangling `active_sheet_id` or `family_anchor_sheet_id` is cleared with a warning. Newer versions (`> 11`) are rejected. |
 | Plate map layout (`.cbplate`) | 1 | Upgrades legacy `v0` to `v1` in memory; rejects `format_version > 1`. |
 | User preferences (`preferences.json`) | 1 | Preserves unknown extension keys; refuses to overwrite a file with `version > 1`. |
 | Recovery WAL (`ops.journal` / `curvebook.lock`) | 2 / 1 | Validates the NDJSON and the CRC-32 of each line; upgrades `v1` journals to `v2` in memory. |

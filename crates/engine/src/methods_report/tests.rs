@@ -169,7 +169,7 @@ fn methods_report_outputs_stay_byte_identical() {
         }
     };
     let digest = dual_fnv1a(corpus.as_bytes());
-    assert_eq!(digest, (79_216, 14_079_199_159_433_599_712, 10_392_830_350_598_610_136));
+    assert_eq!(digest, (76_891, 3_277_134_052_274_549_202, 8_734_859_554_334_565_950));
 }
 
 #[test]
@@ -576,6 +576,80 @@ fn runtime_p_value_method_populated_for_variable_tests_and_none_for_fixed_tests(
     kw_sheet.checklist.clear();
     let kw_report = generate_methods_report_with_scope(&stripped, &SheetId::new("res-kw"), ReportFormat::PlainText, ReportScope::Methods)?;
     assert!(kw_report.contains("exact conditional permutation P values"), "KW must use typed metadata:\n{kw_report}");
+
+    Ok(())
+}
+
+#[test]
+fn methods_report_opt_in_significance_stars_controls_preamble_and_pvalue_cells() -> Result<(), Box<dyn std::error::Error>> {
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
+    col.data_sets[0].title = String::from("Control");
+    col.data_sets[1].title = String::from("Treated");
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(1.0 + r as f64);
+        col.data_sets[1].cells[r][0] = Cell::number(10.0 + r as f64);
+    }
+    let mut doc = ProjectDocument::new("Opt-In Stars Report")?;
+    doc.add_data_sheet(DataSheet::new("ds-stars", "Groups", TableArchetype::Column(col))?)?;
+
+    let mut default_spec = AnalysisSpec::new("res-default", "ds-stars", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?;
+    assert!(!default_spec.show_significance_stars, "AnalysisSpec::show_significance_stars must default to false");
+    let mut default_res = ResultSheet::new(default_spec.clone())?;
+    default_res.status = ResultStatus::UpToDate;
+    default_res.tabs.push(ResultTab {
+        id: String::from("summary"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("P value")],
+        row_labels: vec![String::from("Comparison")],
+        rows: vec![vec![ResultCell::PValue { raw: 0.0042, formatted: String::from("0.0042"), stars: String::new() }]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(default_res)?;
+
+    default_spec.id = SheetId::new("res-opt-in");
+    default_spec.show_significance_stars = true;
+    let mut opt_in_res = ResultSheet::new(default_spec)?;
+    opt_in_res.status = ResultStatus::UpToDate;
+    opt_in_res.tabs.push(ResultTab {
+        id: String::from("summary"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("P value")],
+        row_labels: vec![String::from("Comparison")],
+        rows: vec![vec![ResultCell::PValue { raw: 0.0042, formatted: String::from("0.0042"), stars: String::from("**") }]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(opt_in_res)?;
+
+    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+        let full_default = generate_methods_report_with_scope(&doc, &SheetId::new("res-default"), fmt, ReportScope::FullReport)?;
+        assert!(full_default.contains("exact P values"), "{fmt:?} default FullReport must use continuous-evidence prose:\n{full_default}");
+        assert!(
+            !full_default.contains("nominal significance threshold") && !full_default.contains("significance stars at"),
+            "{fmt:?} default FullReport must omit nominal alpha and star legend:\n{full_default}"
+        );
+        assert!(
+            full_default.contains("0.0042") && !full_default.contains("0.0042 (**)"),
+            "{fmt:?} default PValue must not re-synthesize stars:\n{full_default}"
+        );
+
+        let methods_default = generate_methods_report_with_scope(&doc, &SheetId::new("res-default"), fmt, ReportScope::Methods)?;
+        assert!(
+            methods_default.contains("exact P values") && !methods_default.contains("nominal significance threshold"),
+            "{fmt:?} default Methods:\n{methods_default}"
+        );
+
+        let full_opt_in = generate_methods_report_with_scope(&doc, &SheetId::new("res-opt-in"), fmt, ReportScope::FullReport)?;
+        assert!(
+            full_opt_in.contains("nominal significance threshold") && full_opt_in.contains("significance stars at alpha = 0.05:"),
+            "{fmt:?} opt-in FullReport must emit alpha and star legend:\n{full_opt_in}"
+        );
+        assert!(full_opt_in.contains("0.0042 (**)"), "{fmt:?} opt-in PValue must append stored stars:\n{full_opt_in}");
+
+        let methods_opt_in = generate_methods_report_with_scope(&doc, &SheetId::new("res-opt-in"), fmt, ReportScope::Methods)?;
+        assert!(methods_opt_in.contains("nominal significance threshold of"), "{fmt:?} opt-in Methods:\n{methods_opt_in}");
+    }
 
     Ok(())
 }

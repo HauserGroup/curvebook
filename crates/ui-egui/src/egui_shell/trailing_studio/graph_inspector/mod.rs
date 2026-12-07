@@ -116,9 +116,8 @@ pub struct GraphInspectorEguiState {
     pub mv_min_radius_spinner: ScrubUnitFieldState,
     pub mv_max_radius_spinner: ScrubUnitFieldState,
 
-    // Pairwise one-click auto-add brackets picker & zero-significant-pairs prompt (`R10.51`)
+    // Pairwise one-click auto-add brackets picker (`R10.51`)
     pub auto_brackets_picker_open: Option<SheetId>,
-    pub auto_brackets_no_sig_prompt: Option<(SheetId, SheetId)>,
 
     // Volcano plot spinners (`R26.11`)
     pub volcano_p_spinner: ScrubUnitFieldState,
@@ -197,7 +196,6 @@ impl Default for GraphInspectorEguiState {
             mv_min_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             mv_max_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             auto_brackets_picker_open: None,
-            auto_brackets_no_sig_prompt: None,
             volcano_p_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_fc_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_top_n_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),

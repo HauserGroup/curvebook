@@ -2747,7 +2747,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             if *emit_cox_snell_residuals {
                 append_cox_snell_and_covariate_tabs(&mut out, &extraction.subjects, &extraction.row_labels, &extraction.pred_names, &beta_hat, &cox)?;
             }
-            append_cox_ph_diagnostics(&mut out, &cox);
+            append_cox_ph_diagnostics(&mut out, &cox, confidence.alpha());
             let mut accounting = extraction.accounting;
             accounting.analyzed = cox.n_subjects;
             accounting.events = Some(cox.n_events);
@@ -3048,7 +3048,7 @@ fn append_cox_snell_and_covariate_tabs(
     Ok(())
 }
 
-fn append_cox_ph_diagnostics(out: &mut ResultSheet, cox: &CoxPhResult) {
+fn append_cox_ph_diagnostics(out: &mut ResultSheet, cox: &CoxPhResult, alpha: f64) {
     let has_non_estimable = cox.covariates.iter().any(|c| !c.se.is_finite());
     out.checklist.push(checklist_item(
         "Cox PH convergence & estimability",
@@ -3062,14 +3062,14 @@ fn append_cox_ph_diagnostics(out: &mut ResultSheet, cox: &CoxPhResult) {
     ));
 
     let (ph_status, ph_metric, ph_expl) = if cox.global_schoenfeld_p.is_finite() {
-        let ph_ok = cox.global_schoenfeld_p >= 0.05;
+        let ph_ok = cox.global_schoenfeld_p >= alpha;
         (
             if ph_ok { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
             Some(format!("Global chi2 = {:.3}, P = {:.4}", cox.global_schoenfeld_chi2, cox.global_schoenfeld_p)),
             if ph_ok {
-                "Scaled Schoenfeld residuals show no significant time-varying slope (PH assumption satisfied)."
+                "Global Schoenfeld test shows weak evidence against proportional hazards at this sample size; inspect scaled Schoenfeld residual plots over time before assuming constant hazard ratios."
             } else {
-                "Schoenfeld residual test indicates time-varying hazard ratios (P < 0.05), violating the proportional hazards assumption."
+                "Scaled Schoenfeld residuals suggest time-varying hazard ratios; inspect Schoenfeld residual plots and consider stratified or time-varying Cox terms."
             },
         )
     } else {
@@ -4250,14 +4250,17 @@ fn append_km_endpoint_comparisons(
         .headers([String::from("Ratio"), format!("{}% CI", confidence.percent())]);
     let mut mr_rows = 0_usize;
 
-    let mut pw_tab = TabBuilder::new("survival-pairwise", "Pairwise survival comparisons", ResultTabKind::MultipleComparisons).headers([
+    let mut pw_headers = vec![
         String::from("Chi-square"),
         String::from("Raw P"),
         String::from("Adjusted P / q"),
         String::from("Hazard Ratio"),
         format!("{}% CI (HR)", confidence.percent()),
-        String::from("Significant"),
-    ]);
+    ];
+    if out.analysis.show_significance_stars {
+        pw_headers.push(String::from("Significant"));
+    }
+    let mut pw_tab = TabBuilder::new("survival-pairwise", "Pairwise survival comparisons", ResultTabKind::MultipleComparisons).headers(pw_headers);
     let mut pw_rows = 0_usize;
     let mut pw_non_estimable = Vec::new();
     let mut pw_notes = Vec::new();
@@ -4634,17 +4637,17 @@ fn append_survival_pairwise_rows(
             non_estimable_pairs.push(pair_label.clone());
             ResultCell::Empty
         };
-        pw_tab.push_row(
-            pair_label,
-            [
-                num_cell(chi2),
-                p_cell_at_alpha(rp, p_fmt, sig_alpha),
-                p_cell_at_alpha(ap, p_fmt, sig_alpha),
-                opt_num_cell(hr.log_rank_hr_opt()),
-                opt_ci_cell(hr.log_rank_ci),
-                sig_cell,
-            ],
-        );
+        let mut row = vec![
+            num_cell(chi2),
+            p_cell_at_alpha(rp, p_fmt, sig_alpha),
+            p_cell_at_alpha(ap, p_fmt, sig_alpha),
+            opt_num_cell(hr.log_rank_hr_opt()),
+            opt_ci_cell(hr.log_rank_ci),
+        ];
+        if out.analysis.show_significance_stars {
+            row.push(sig_cell);
+        }
+        pw_tab.push_row(pair_label, row);
     }
     Ok((row_count, plan.note))
 }

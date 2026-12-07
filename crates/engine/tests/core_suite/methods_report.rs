@@ -191,8 +191,9 @@ fn t_test_and_anova_reports_all_formats_and_preserve_stored_numbers() {
         assert!(
             tex.contains("\\section*{")
                 && tex.contains("\\subsection*{Statistical and Mathematical Methods}")
-                && tex.contains("$p < \\alpha$")
-                && tex.contains("$p \\ge \\alpha$")
+                && tex.contains("95\\%")
+                && tex.contains("exact P values")
+                && !tex.contains("$p < \\alpha$")
                 && tex.contains("\\begin{tabular}")
         );
         assert_eq!(doc_snap.result_sheet(&sid).unwrap(), &original);
@@ -346,8 +347,8 @@ fn nonlinear_regression_formula_rout_weighting_global_comparison_and_latex_escap
         "$Q = 1\\%$",
         "$\\ge 0.1$",
         "$\\le 10$",
-        "$p < \\alpha$",
-        "$p \\ge \\alpha$",
+        "95\\%",
+        "exact P values",
         "IC50\\_Project \\& 100\\% \\$Test\\$",
         "Dose\\_Response\\_100\\% \\& \\$Assay\\$",
     ] {
@@ -1060,6 +1061,7 @@ fn alpha_aware_stars_and_legend() {
 
     let mut spec_t = AnalysisSpec::new("res-t99", "col-2", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
     spec_t.confidence_level = ConfidenceLevel::from_percent(99.0).unwrap();
+    spec_t.show_significance_stars = true;
     let mut spec_aov = AnalysisSpec::new(
         "res-aov99",
         "col-3p",
@@ -1071,6 +1073,7 @@ fn alpha_aware_stars_and_legend() {
     )
     .unwrap();
     spec_aov.confidence_level = ConfidenceLevel::from_percent(99.0).unwrap();
+    spec_aov.show_significance_stars = true;
     run_cmds(&mut session, &[("analysis.run", json!({ "spec": spec_t })), ("analysis.run", json!({ "spec": spec_aov }))]);
 
     for id in ["res-t99", "res-aov99"] {
@@ -1100,6 +1103,7 @@ fn alpha_aware_stars_and_legend() {
     let mut b_spec = AnalysisSpec::new("res-apa99", "col-2", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
     b_spec.confidence_level = ConfidenceLevel::from_percent(99.0).unwrap();
     b_spec.p_value_format = PValueFormat::Apa;
+    b_spec.show_significance_stars = true;
     let mut b_res = ResultSheet::new(b_spec).unwrap();
     b_res.status = ResultStatus::UpToDate;
     b_res.tabs.push(ResultTab {
