@@ -181,8 +181,8 @@ mod tests {
         assert!((root - std::f64::consts::SQRT_2).abs() < 1e-15);
 
         let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "crates/math/tests/oracles/math_src_oracles.json",
-            include_str!("../tests/oracles/math_src_oracles.json"),
+            "crates/math/tests/oracles/math_src_mpmath.json",
+            include_str!("../tests/oracles/math_src_mpmath.json"),
         )
         .unwrap();
         let case = cf.case("dottie_number").unwrap();

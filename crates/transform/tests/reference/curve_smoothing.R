@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Reference oracle generator for `crates/transform/tests/oracles/curve_smoothing_legacy.json` (R28.8).
+# Reference oracle generator for `crates/transform/tests/oracles/curve_smoothing.json` (R28.8).
 #
 # Uses bundled base R `stats` only (`stats::lm.fit`, `stats::lowess`).
 # Updates all 5 `tool` cases (Savitzky-Golay 5/7/9 and LOWESS iter 0/2), leaving the
@@ -9,7 +9,7 @@
 #   Rscript crates/transform/tests/reference/curve_smoothing.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/transform/tests/oracles/curve_smoothing_legacy.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/transform/tests/oracles/curve_smoothing.json"
 
 source("crates/testkit/reference/oracle_io.R")
 

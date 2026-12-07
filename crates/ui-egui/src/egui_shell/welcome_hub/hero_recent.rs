@@ -143,7 +143,7 @@ pub(super) fn render_left_rail(
         }
         ui.add_space(tokens.metrics.space_xxs);
 
-        // 4. Sample Data & Complete Examples
+        // 4. Examples & Starter Datasets (unified 10-workflow catalog)
         let sample_sel = matches!(state.left_mode, WelcomeLeftMode::SampleData | WelcomeLeftMode::OpenExample);
         if render_rail_mode_button(
             ui,
@@ -151,11 +151,11 @@ pub(super) fn render_left_rail(
             RailModeGlyph::SampleData,
             tokens,
             meta,
-            LabelSpec::tab("welcome.mode.sample_data", tr(locale, "welcome.mode.sample_data"), sample_sel, enabled, z_layer),
+            LabelSpec::tab("welcome.mode.sample_data", tr(locale, "welcome.mode.open_example"), sample_sel, enabled, z_layer),
         ) && enabled
         {
             clear_pending_open(state);
-            state.left_mode = WelcomeLeftMode::SampleData;
+            state.left_mode = WelcomeLeftMode::OpenExample;
             state.sample_error = None;
         }
 
@@ -540,7 +540,11 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
             }
             WelcomeLeftMode::OpenExample => {
                 let has_example = !curvebook_engine::EXAMPLE_PROJECTS.is_empty();
-                ("welcome.btn.open_example", tr(locale, "welcome.btn.open_example"), Some("ui.project.openExample"), enabled && has_example, None)
+                let label = match state.schema.example_open_mode {
+                    curvebook_engine::ExampleOpenMode::CompleteProject => tr(locale, "welcome.btn.open_example"),
+                    curvebook_engine::ExampleOpenMode::StarterData => "Open Starter Data",
+                };
+                ("welcome.btn.open_example", label, Some("ui.project.openExample"), enabled && has_example, None)
             }
             WelcomeLeftMode::SampleData => {
                 let has_fixture = !SAMPLE_FIXTURES.is_empty();
@@ -648,7 +652,13 @@ pub(super) fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHu
         WelcomeLeftMode::OpenExample => {
             let idx = state.schema.selected_example_index.min(curvebook_engine::EXAMPLE_PROJECTS.len().saturating_sub(1));
             let slug = curvebook_engine::EXAMPLE_PROJECTS.get(idx).map_or(curvebook_engine::ExampleProjectId::DoseResponse4pl.slug(), |ex| ex.slug);
-            intents.push(UiIntent::UiCommand { command_id: String::from("ui.project.openExample"), params: json!({ "example_id": slug }) });
+            intents.push(UiIntent::UiCommand {
+                command_id: String::from("ui.project.openExample"),
+                params: json!({
+                    "example_id": slug,
+                    "mode": state.schema.example_open_mode.as_wire(),
+                }),
+            });
         }
         WelcomeLeftMode::SampleData => {
             match dispatch_sample_by_index(app, SAMPLE_FIXTURES, &state.schema, intents) {

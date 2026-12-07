@@ -305,7 +305,8 @@ fn welcome_hub_creates_all_eight_archetypes_with_conditional_schemas_single_comm
     }
 
     driver.click_widget_id("toolbar.home")?;
-    driver.click_widget_id("welcome.mode.sample_data")?;
+    driver.state_mut().views.welcome_hub.left_mode = curvebook_ui_egui::egui_shell::welcome_hub::WelcomeLeftMode::SampleData;
+    driver.run_settled();
     driver.click_widget_id("welcome.btn.create")?;
     match &driver.state().app.document().data_sheets.last().ok_or("missing sample sheet")?.archetype {
         TableArchetype::Xy(t) => assert!(!t.x_cells.is_empty() && t.x_cells[0][0].active_number().is_some()),
@@ -753,15 +754,17 @@ fn r20_12_disambiguation_two_line_rows_kind_dropdown_and_multi_select() -> BoxRe
 fn welcome_hub_sample_notes_and_clone_override_replicates_human_path() -> BoxRes {
     // (a) Tutorial sample optional instructional FloatingNote via welcome.toggle.sample_notes.
     let mut driver = ShellFixture::driver_at(UiApp::new(), 1440.0, 720.0);
-    driver.click_widget_id("welcome.mode.sample_data")?;
+    driver.state_mut().views.welcome_hub.left_mode = curvebook_ui_egui::egui_shell::welcome_hub::WelcomeLeftMode::SampleData;
+    driver.run_settled();
     assert!(driver.frame_meta().find_by_widget_id("welcome.toggle.sample_notes").is_some());
     assert!(!driver.state().views.welcome_hub.schema.include_sample_notes);
     driver.click_widget_id("welcome.btn.create")?;
     assert!(driver.state().app.document().data_sheets.last().ok_or("missing sample")?.floating_notes.is_empty());
 
-    for wid in ["toolbar.home", "welcome.mode.sample_data", "welcome.toggle.sample_notes"] {
-        driver.click_widget_id(wid)?;
-    }
+    driver.click_widget_id("toolbar.home")?;
+    driver.state_mut().views.welcome_hub.left_mode = curvebook_ui_egui::egui_shell::welcome_hub::WelcomeLeftMode::SampleData;
+    driver.run_settled();
+    driver.click_widget_id("welcome.toggle.sample_notes")?;
     assert!(driver.state().views.welcome_hub.schema.include_sample_notes);
     let sheets_before_noted = driver.state().app.document().data_sheets.len();
     driver.click_widget_id("welcome.btn.create")?;
@@ -1301,9 +1304,8 @@ fn open_example_4pl_from_welcome_and_file_menu_live_refits() -> TestRes {
     driver.state_mut().views.launcher_open = true;
     driver.run_settled();
 
-    // 1. Open the 4PL example from the Welcome Hub (Sample Data -> Open Example tab).
+    // 1. Open the 4PL example from the Welcome Hub (lands directly on unified examples list).
     driver.click_widget_id("welcome.mode.sample_data")?;
-    driver.click_widget_id("welcome.mode.open_example")?;
     assert!(driver.frame_meta().find_by_widget_id("welcome.example.dose-response-4pl").is_some(), "4PL example card should appear in Welcome Hub");
     driver.click_widget_id("welcome.btn.open_example")?;
     assert!(driver.state().last_intent_error.is_none(), "unexpected error: {:?}", driver.state().last_intent_error);
@@ -1375,7 +1377,6 @@ fn open_example_kaplan_meier_from_welcome_shows_number_at_risk_and_live_recomput
 
     // 1. Select Kaplan-Meier Survival in the Welcome Hub and open it.
     driver.click_widget_id("welcome.mode.sample_data")?;
-    driver.click_widget_id("welcome.mode.open_example")?;
     driver.click_widget_id("welcome.example.kaplan-meier-survival")?;
     driver.click_widget_id("welcome.btn.open_example")?;
     assert!(driver.state().last_intent_error.is_none(), "unexpected error: {:?}", driver.state().last_intent_error);
@@ -1411,6 +1412,26 @@ fn open_example_kaplan_meier_from_welcome_shows_number_at_risk_and_live_recomput
     assert!(driver.state().app.session().is_dirty());
     let p_edited = find_log_rank_p(driver.state().app.document())?;
     assert!((p_edited - p_initial).abs() > 1e-4, "live edit should update log-rank P (initial={p_initial}, edited={p_edited})");
+    Ok(())
+}
+
+#[test]
+fn open_example_starter_mode_from_welcome_opens_data_only_without_results() -> TestRes {
+    let mut driver = make_doc_driver(ProjectDocument::new("Empty").map_err(|e| e.to_string())?, 1280.0, 800.0);
+    driver.state_mut().app.egui_views.launcher_open = true;
+    driver.state_mut().views.launcher_open = true;
+    driver.run_settled();
+
+    driver.click_widget_id("welcome.mode.sample_data")?;
+    driver.click_widget_id("welcome.example.one-way-anova-tukey")?;
+    driver.click_widget_id("welcome.example.mode.starter")?;
+    driver.click_widget_id("welcome.btn.open_example")?;
+
+    assert!(driver.state().last_intent_error.is_none(), "unexpected error: {:?}", driver.state().last_intent_error);
+    assert!(!driver.state().app.egui_views.launcher_open, "Welcome Hub must close after opening starter data");
+    assert!(!driver.state().app.session().is_dirty(), "freshly opened starter data must start clean");
+    assert_eq!(driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("data-1"));
+    assert!(driver.state().app.document().result_sheets.is_empty(), "starter data mode must not pre-run analyses");
     Ok(())
 }
 

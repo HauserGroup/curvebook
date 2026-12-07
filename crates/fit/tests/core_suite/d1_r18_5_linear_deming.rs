@@ -7,7 +7,7 @@
 //!
 //! D1 Provenance:
 //! - Independent reference values verified with `R 4.5.2 (2025-10-31)` via
-//!   `crates/fit/tests/reference/r18_5_linear_deming.R` (2026-11-23).
+//!   `crates/fit/tests/reference/linear_deming.R` (2026-11-23).
 //! - Primary literature: Fieller (1940) *J. R. Stat. Soc. Suppl.* 7:1–64;
 //!   Deming (1943) *Statistical Adjustment of Data*;
 //!   Linnet (1990) *Stat. Med.* 9:1463–1473 & Linnet (1993) *Clin. Chem.* 39:424–432;
@@ -29,8 +29,8 @@ use curvebook_testkit::oracle::{ActualValue, CaseFile};
 use common::{assert_ci_cell, tab_row, xy_pts, xy_sheet_single};
 
 fn load_linear_r452() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/linear_and_deming_r452.json", include_str!("../oracles/linear_and_deming_r452.json"))
-        .expect("valid linear_and_deming_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/linear_and_deming.json", include_str!("../oracles/linear_and_deming.json"))
+        .expect("valid linear_and_deming.json")
 }
 
 fn load_deming_odr() -> CaseFile {

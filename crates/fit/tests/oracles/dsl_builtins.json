@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generator": "crates/fit/tests/reference/r18_4_dsl_builtins.R",
+  "generator": "crates/fit/tests/reference/dsl_builtins.R",
   "versions": {
     "R": "4.6.1"
   },
@@ -9,7 +9,7 @@
     {
       "id": "incomplete_beta_and_gamma",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_4_dsl_builtins.R §ibeta_igamma (R 4.5.2)",
+      "source": "crates/fit/tests/reference/dsl_builtins.R §ibeta_igamma (R 4.5.2)",
       "inputs": {},
       "settings": {},
       "assertions": [
@@ -81,7 +81,7 @@
     {
       "id": "normal_t_f_chi2_binomial",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_4_dsl_builtins.R §distributions (R 4.5.2)",
+      "source": "crates/fit/tests/reference/dsl_builtins.R §distributions (R 4.5.2)",
       "inputs": {},
       "settings": {},
       "assertions": [
@@ -342,7 +342,7 @@
     {
       "id": "helpers_bessel_and_aliases",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_4_dsl_builtins.R §helpers_bessel (R 4.5.2)",
+      "source": "crates/fit/tests/reference/dsl_builtins.R §helpers_bessel (R 4.5.2)",
       "inputs": {},
       "settings": {},
       "assertions": [

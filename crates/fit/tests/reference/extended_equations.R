@@ -1,14 +1,14 @@
 #!/usr/bin/env Rscript
-# Reference generator for `crates/fit/tests/oracles/extended_equations_r452.json` (R28.8).
+# Reference generator for `crates/fit/tests/oracles/extended_equations.json` (R28.8).
 #
 # Uses bundled base R `stats` only (no external CRAN packages).
 # Updates all 34 R18.3 built-in equation library cases via `stats::nls` / `stats::lm`.
 #
 # Usage:
-#   Rscript crates/fit/tests/reference/r18_3_extended_equations.R [path/to/case_file.json]
+#   Rscript crates/fit/tests/reference/extended_equations.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/extended_equations_r452.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/extended_equations.json"
 
 source("crates/testkit/reference/oracle_io.R")
 
@@ -271,7 +271,7 @@ y <- 2.4 * x_ps^0.7 + 0.35 * x_ps^2.2 + eps_vec(length(x_ps), 0.08)
 update_fit("power_series_two_term",
            run_nls(y ~ A * x_ps^B + C * x_ps^D, start = list(A = 2.2, B = 0.65, C = 0.3, D = 2.1)))
 
-cf$generator <- "crates/fit/tests/reference/r18_3_extended_equations.R"
+cf$generator <- "crates/fit/tests/reference/extended_equations.R"
 cf$notes <- "34 R18.3 built-in equation library oracles regenerated under pinned R 4.6.1 (R28.8)."
 cf <- oracle_record_versions(cf)
 oracle_save_case_file(case_path, cf)

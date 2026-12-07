@@ -638,8 +638,8 @@ mod tests {
     #[test]
     fn bessel_i_series_converges_when_half_x_exceeds_max_series_iters() {
         let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "crates/math/tests/oracles/math_src_oracles.json",
-            include_str!("../../tests/oracles/math_src_oracles.json"),
+            "crates/math/tests/oracles/math_src_mpmath.json",
+            include_str!("../../tests/oracles/math_src_mpmath.json"),
         )
         .unwrap();
         // With x = 4200, half_x = 2100 > MAX_SERIES_ITERS (2048), so the monotonic power series

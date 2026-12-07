@@ -827,7 +827,7 @@ impl CurveBookNativeApp {
             Some(
                 UnsavedChangesPromptContext::ImportDataOpenAsNewProject
                     | UnsavedChangesPromptContext::NewProject
-                    | UnsavedChangesPromptContext::OpenExample(_)
+                    | UnsavedChangesPromptContext::OpenExample { .. }
             )
         ) {
             if action == UnsavedCloseAction::Save {
@@ -841,10 +841,14 @@ impl CurveBookNativeApp {
                                 Some(UnsavedChangesPromptContext::NewProject) => {
                                     commit.push_engine("project.new", serde_json::json!({}));
                                 }
-                                Some(UnsavedChangesPromptContext::OpenExample(example_id)) => {
+                                Some(UnsavedChangesPromptContext::OpenExample { id: example_id, mode }) => {
                                     commit.push(UiIntent::UiCommand {
                                         command_id: String::from("ui.project.openExample"),
-                                        params: serde_json::json!({ "example_id": example_id.slug(), "force": true }),
+                                        params: serde_json::json!({
+                                            "example_id": example_id.slug(),
+                                            "mode": mode.as_wire(),
+                                            "force": true,
+                                        }),
                                     });
                                 }
                                 _ => {

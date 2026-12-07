@@ -13,11 +13,11 @@ use curvebook_transform::{
 
 use crate::common::{Xy3Col, xy_3sub, xy_3sub_clean, xy_single};
 
-const CURVE_SMOOTHING_ORACLES: &str = include_str!("../oracles/curve_smoothing_legacy.json");
+const CURVE_SMOOTHING_ORACLES: &str = include_str!("../oracles/curve_smoothing.json");
 const LINEWEAVER_BURK_ORACLES: &str = include_str!("../oracles/lineweaver_burk.json");
 
 fn load_curve_smoothing_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/transform/tests/oracles/curve_smoothing_legacy.json", CURVE_SMOOTHING_ORACLES).unwrap()
+    CaseFile::from_json_str("crates/transform/tests/oracles/curve_smoothing.json", CURVE_SMOOTHING_ORACLES).unwrap()
 }
 
 // Geometry is exact for piecewise-linear curves. The allowance covers binary64 rounding of

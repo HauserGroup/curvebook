@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Reference oracle generator for `crates/math/tests/oracles/core_distributions_legacy_r452.json` (R28.8).
+# Reference oracle generator for `crates/math/tests/oracles/core_distributions_extended.json` (R28.8).
 #
 # Uses bundled base R (`base`, `stats`) + bundled `MASS::ginv` only (no external CRAN packages).
 # Updates all 47 `tool` cases, leaving the 6 `exact` and 1 `published` cases untouched.
@@ -8,7 +8,7 @@
 #   Rscript crates/math/tests/reference/core_distributions_legacy_oracles.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/math/tests/oracles/core_distributions_legacy_r452.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/math/tests/oracles/core_distributions_extended.json"
 
 source("crates/testkit/reference/oracle_io.R")
 

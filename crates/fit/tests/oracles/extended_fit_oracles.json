@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generator": "crates/fit/tests/reference/r23_fit_oracles.R",
+  "generator": "crates/fit/tests/reference/extended_fit_oracles.R",
   "versions": {
     "R": "4.6.1"
   },
@@ -9,7 +9,7 @@
     {
       "id": "relational_constraints.two_phase_decay_direct",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §relational_constraints",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §relational_constraints",
       "inputs": {
         "x": [
           0,
@@ -306,7 +306,7 @@
     {
       "id": "relational_constraints.two_phase_decay_active_min_gap_2_0",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §relational_constraints",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §relational_constraints",
       "inputs": {
         "x": [
           0,
@@ -468,7 +468,7 @@
     {
       "id": "relational_constraints.two_site_binding_kdlo_gt_kdhi",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §relational_constraints",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §relational_constraints",
       "inputs": {
         "x": [
           0.050000000000000003,
@@ -590,7 +590,7 @@
     {
       "id": "derived_scalar_cis.four_pl_ec50_and_span",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §derived_scalar_cis",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §derived_scalar_cis",
       "inputs": {
         "x": [
           -9,
@@ -695,7 +695,7 @@
     {
       "id": "derived_scalar_cis.schild_unity_kb_bound_reversal",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §derived_scalar_cis",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §derived_scalar_cis",
       "assertions": [
         {
           "name": "pkb_ci95",
@@ -753,7 +753,7 @@
     {
       "id": "derived_scalar_cis.one_phase_decay_halflife_and_span",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §derived_scalar_cis",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §derived_scalar_cis",
       "inputs": {
         "x": [
           0,
@@ -879,7 +879,7 @@
     {
       "id": "fixed_8_canonical_builtins.operational_model_agonist_log",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           -9,
@@ -1209,7 +1209,7 @@
     {
       "id": "fixed_8_canonical_builtins.operational_model_agonist_conc",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           1.0000000000000001e-09,
@@ -1539,7 +1539,7 @@
     {
       "id": "fixed_8_canonical_builtins.log_agonist_vs_response_5pl_logec50",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           -9,
@@ -1819,7 +1819,7 @@
     {
       "id": "fixed_8_canonical_builtins.two_sites_fit_ki_dual_kd",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           -11,
@@ -2102,7 +2102,7 @@
     {
       "id": "fixed_8_canonical_builtins.association_kinetics_one_conc_kon_bmax",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           0,
@@ -2284,7 +2284,7 @@
     {
       "id": "fixed_8_canonical_builtins.lorentzian_hwhm",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           -6,
@@ -2509,7 +2509,7 @@
     {
       "id": "fixed_8_canonical_builtins.sine_wave_wavelength",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           0,
@@ -2770,7 +2770,7 @@
     {
       "id": "fixed_8_canonical_builtins.damped_sine_wave_wavelength",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           0,
@@ -3031,7 +3031,7 @@
     {
       "id": "fixed_8_canonical_builtins.sinc_wave_wavelength",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           -6,
@@ -3220,7 +3220,7 @@
     {
       "id": "fixed_8_canonical_builtins.logistic_growth_inflection",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           0,
@@ -3472,7 +3472,7 @@
     {
       "id": "fixed_8_canonical_builtins.gompertz_growth_inflection",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           0,
@@ -3724,7 +3724,7 @@
     {
       "id": "fixed_8_canonical_builtins.allosteric_ec50_shift_logkb_logalpha",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §fixed_8_canonical_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §fixed_8_canonical_builtins",
       "inputs": {
         "x": [
           -9,
@@ -4063,7 +4063,7 @@
     {
       "id": "new_7_modern_builtins.horizontal_line",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §new_7_modern_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §new_7_modern_builtins",
       "inputs": {
         "x": [
           1,
@@ -4145,7 +4145,7 @@
     {
       "id": "new_7_modern_builtins.pade_1_1",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §new_7_modern_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §new_7_modern_builtins",
       "inputs": {
         "x": [
           0,
@@ -4343,7 +4343,7 @@
     {
       "id": "new_7_modern_builtins.semilog_x_lin_y_log",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §new_7_modern_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §new_7_modern_builtins",
       "inputs": {
         "x": [
           0,
@@ -4503,7 +4503,7 @@
     {
       "id": "new_7_modern_builtins.sum_of_two_lorentzians",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §new_7_modern_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §new_7_modern_builtins",
       "inputs": {
         "x": [
           0,
@@ -4839,7 +4839,7 @@
     {
       "id": "new_7_modern_builtins.cumulative_gaussian_percent",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §new_7_modern_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §new_7_modern_builtins",
       "inputs": {
         "x": [
           -2,
@@ -5007,7 +5007,7 @@
     {
       "id": "new_7_modern_builtins.cumulative_gaussian_fraction",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §new_7_modern_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §new_7_modern_builtins",
       "inputs": {
         "x": [
           -2,
@@ -5175,7 +5175,7 @@
     {
       "id": "new_7_modern_builtins.cumulative_gaussian_counts",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §new_7_modern_builtins",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §new_7_modern_builtins",
       "inputs": {
         "x": [
           -2,
@@ -5379,7 +5379,7 @@
     {
       "id": "legacy_reparameterizations.classic_one_phase_decay",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           0,
@@ -5577,7 +5577,7 @@
     {
       "id": "legacy_reparameterizations.classic_two_phase_decay",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           0,
@@ -5865,7 +5865,7 @@
     {
       "id": "legacy_reparameterizations.classic_one_phase_association",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           0,
@@ -6027,7 +6027,7 @@
     {
       "id": "legacy_reparameterizations.classic_two_phase_association",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           0,
@@ -6279,7 +6279,7 @@
     {
       "id": "legacy_reparameterizations.classic_exponential_growth",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           0,
@@ -6439,7 +6439,7 @@
     {
       "id": "legacy_reparameterizations.classic_one_site_binding",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           0.10000000000000001,
@@ -6589,7 +6589,7 @@
     {
       "id": "legacy_reparameterizations.classic_two_site_binding",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           0.050000000000000003,
@@ -6819,7 +6819,7 @@
     {
       "id": "legacy_reparameterizations.classic_sigmoidal_dose_response",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           -9,
@@ -7001,7 +7001,7 @@
     {
       "id": "legacy_reparameterizations.classic_sigmoidal_dose_response_variable_slope",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           -9,
@@ -7219,7 +7219,7 @@
     {
       "id": "legacy_reparameterizations.classic_one_site_competition",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           -9,
@@ -7401,7 +7401,7 @@
     {
       "id": "legacy_reparameterizations.classic_two_site_competition",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           -11,
@@ -7667,7 +7667,7 @@
     {
       "id": "legacy_reparameterizations.classic_sine_wave",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §legacy_reparameterizations",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §legacy_reparameterizations",
       "inputs": {
         "x": [
           0,
@@ -7919,7 +7919,7 @@
     {
       "id": "gof_and_poisson_nonlinear.weighted_1_over_y2",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §gof_and_poisson_nonlinear",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §gof_and_poisson_nonlinear",
       "assertions": [
         {
           "name": "Bmax",
@@ -7998,7 +7998,7 @@
     {
       "id": "gof_and_poisson_nonlinear.weighted_1_over_abs_y",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §gof_and_poisson_nonlinear",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §gof_and_poisson_nonlinear",
       "assertions": [
         {
           "name": "Bmax",
@@ -8077,7 +8077,7 @@
     {
       "id": "gof_and_poisson_nonlinear.poisson_nonlinear_mm",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §gof_and_poisson_nonlinear",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §gof_and_poisson_nonlinear",
       "inputs": {
         "x": [
           0.5,
@@ -8216,7 +8216,7 @@
     {
       "id": "gof_and_poisson_nonlinear.poisson_nonlinear_mm_zeros",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §gof_and_poisson_nonlinear",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §gof_and_poisson_nonlinear",
       "inputs": {
         "x": [
           0.050000000000000003,
@@ -8375,7 +8375,7 @@
     {
       "id": "section_6_2_distribution_grids.normal_z_two_tailed_005",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §section_6_2_distribution_grids",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §section_6_2_distribution_grids",
       "inputs": {
         "cutoff": 1.9599639845400534
       },
@@ -8493,7 +8493,7 @@
     {
       "id": "section_6_2_distribution_grids.student_t_df12_two_tailed_005",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §section_6_2_distribution_grids",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §section_6_2_distribution_grids",
       "inputs": {
         "cutoff": 2.1788128296672284,
         "df": 12
@@ -8585,7 +8585,7 @@
     {
       "id": "section_6_2_distribution_grids.snedecor_f_4_20_upper_005",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §section_6_2_distribution_grids",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §section_6_2_distribution_grids",
       "inputs": {
         "cutoff": 2.8660814020156589,
         "df1": 4,
@@ -8643,7 +8643,7 @@
     {
       "id": "section_6_2_distribution_grids.chi_square_df5_upper_005",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §section_6_2_distribution_grids",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §section_6_2_distribution_grids",
       "inputs": {
         "cutoff": 11.070497693516351,
         "df": 5
@@ -8700,7 +8700,7 @@
     {
       "id": "section_6_2_distribution_grids.binomial_n12_p035",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §section_6_2_distribution_grids",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §section_6_2_distribution_grids",
       "inputs": {
         "n": 12,
         "p": 0.34999999999999998
@@ -8780,7 +8780,7 @@
     {
       "id": "section_6_2_distribution_grids.poisson_lambda4_2",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r23_fit_oracles.R §section_6_2_distribution_grids",
+      "source": "crates/fit/tests/reference/extended_fit_oracles.R §section_6_2_distribution_grids",
       "inputs": {
         "lambda": 4.2000000000000002
       },

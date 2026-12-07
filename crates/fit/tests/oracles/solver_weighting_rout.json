@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generator": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R",
+  "generator": "crates/fit/tests/reference/solver_weighting_rout.R",
   "versions": {
     "R": "4.6.1"
   },
@@ -9,7 +9,7 @@
     {
       "id": "predicted_y_irls_relative_square",
       "kind": "regression",
-      "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §irls_predicted_y (k=2.0 custom base-R IRLS mirror; tagged regression per Rule 1)",
+      "source": "crates/fit/tests/reference/solver_weighting_rout.R §irls_predicted_y (k=2.0 custom base-R IRLS mirror; tagged regression per Rule 1)",
       "inputs": {
         "x": [0, 0, 1, 2, 3, 4, 5, 6, 8, 10, 10, 12, 12],
         "y": [114.2, 116.8, 82.099999999999994, 59.5, 44, 34.200000000000003, 27.5, 23.100000000000001, 18.399999999999999, 0, 32.200000000000003, 15.800000000000001, 16.399999999999999]
@@ -80,7 +80,7 @@
     {
       "id": "predicted_y_irls_relative",
       "kind": "regression",
-      "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §irls_predicted_y (k=1.0 custom base-R IRLS mirror; tagged regression per Rule 1)",
+      "source": "crates/fit/tests/reference/solver_weighting_rout.R §irls_predicted_y (k=1.0 custom base-R IRLS mirror; tagged regression per Rule 1)",
       "inputs": {},
       "settings": {
         "weighting": "Relative",
@@ -148,7 +148,7 @@
     {
       "id": "predicted_y_irls_general_power_1_5",
       "kind": "regression",
-      "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §irls_predicted_y (k=1.5 custom base-R IRLS mirror; tagged regression per Rule 1)",
+      "source": "crates/fit/tests/reference/solver_weighting_rout.R §irls_predicted_y (k=1.5 custom base-R IRLS mirror; tagged regression per Rule 1)",
       "inputs": {},
       "settings": {
         "weighting": "GeneralPowerY(1.5)",
@@ -216,7 +216,7 @@
     {
       "id": "rout_identify_count_only_and_cleaned",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §rout_count_and_clean (R 4.5.2 lm)",
+      "source": "crates/fit/tests/reference/solver_weighting_rout.R §rout_count_and_clean (R 4.5.2 lm)",
       "inputs": {
         "jitter": [0.10000000000000001, -0.10000000000000001, 0.050000000000000003, -0.080000000000000002, 0.12, -0.050000000000000003, 0.070000000000000007, -0.089999999999999997, 0.059999999999999998, -0.040000000000000001, 0.080000000000000002, -0.070000000000000007, 0.029999999999999999, 40]
       },
@@ -277,7 +277,7 @@
     {
       "id": "rout_union_of_outliers_comparison",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §rout_union_compare (R 4.5.2 anova(lm))",
+      "source": "crates/fit/tests/reference/solver_weighting_rout.R §rout_union_compare (R 4.5.2 anova(lm))",
       "inputs": {
         "noise": [0.050000000000000003, -0.040000000000000001, 0.029999999999999999, -0.059999999999999998, 0.02, -0.029999999999999999, 0.040000000000000001, -0.050000000000000003, 0.059999999999999998, -0.02, 0.029999999999999999, -0.040000000000000001, 0.050000000000000003, -0.029999999999999999, 0.02, -0.050000000000000003, 0.040000000000000001, -0.02, 0.029999999999999999, -0.040000000000000001, 0.050000000000000003]
       },
@@ -306,7 +306,7 @@
     {
       "id": "replicate_fit_mode_individual_and_row_means",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §replicate_fit_mode (R 4.5.2 nls)",
+      "source": "crates/fit/tests/reference/solver_weighting_rout.R §replicate_fit_mode (R 4.5.2 nls)",
       "inputs": {
         "x": [1, 2, 4, 8, 16, 32],
         "y_reps": [
@@ -375,7 +375,7 @@
     {
       "id": "multivar_multi_response_mv_y_columns",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_1_solver_weighting_rout.R §mv_multi_y (R 4.5.2 lm)",
+      "source": "crates/fit/tests/reference/solver_weighting_rout.R §mv_multi_y (R 4.5.2 lm)",
       "inputs": {
         "x": [1, 2, 3, 4, 5, 6]
       },

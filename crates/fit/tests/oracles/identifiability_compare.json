@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generator": "crates/fit/tests/reference/r18_2_identifiability_compare.R",
+  "generator": "crates/fit/tests/reference/identifiability_compare.R",
   "versions": {
     "R": "4.6.1"
   },
@@ -9,7 +9,7 @@
     {
       "id": "greedy_hessian_identifiability",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §1 (R 4.5.2)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R §1 (R 4.5.2)",
       "inputs": {
         "noise": [0.02, -0.014999999999999999, 0.01, -0.025000000000000001, 0.014999999999999999, -0.01, 0.02, -0.02, 0.0050000000000000001, -0.014999999999999999, 0.025000000000000001, -0.01]
       },
@@ -60,7 +60,7 @@
     {
       "id": "model_comparison_q1_extra_ss_f",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §2 Q1 (R 4.5.2)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R §2 Q1 (R 4.5.2)",
       "inputs": {
         "x_dr": [-9, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4],
         "e_a": [0.40000000000000002, -0.29999999999999999, 0.20000000000000001, -0.5, 0.29999999999999999, -0.20000000000000001, 0.40000000000000002, -0.29999999999999999, 0.10000000000000001],
@@ -112,7 +112,7 @@
     {
       "id": "model_comparison_q4_hill_slope_1",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §2 Q4 (R 4.5.2)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R §2 Q4 (R 4.5.2)",
       "inputs": {},
       "settings": {
         "question": "ParameterEqualsTheoretical:HillSlope=1.0"
@@ -160,7 +160,7 @@
     {
       "id": "model_comparison_q2_shared_hill_slope",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §2 Q2 (R 4.5.2)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R §2 Q2 (R 4.5.2)",
       "inputs": {},
       "settings": {
         "question": "ParameterInvarianceAcrossDatasets:HillSlope"
@@ -208,7 +208,7 @@
     {
       "id": "model_comparison_q3_global_vs_separate",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §2 Q3 (R 4.5.2)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R §2 Q3 (R 4.5.2)",
       "inputs": {},
       "settings": {
         "question": "SingleGlobalCurveVsSeparate"
@@ -256,7 +256,7 @@
     {
       "id": "model_comparison_q1_aicc",
       "kind": "regression",
-      "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §2 Q1 AICc (Burnham & Anderson 2002 formula from R 4.5.2 RSS)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R §2 Q1 AICc (Burnham & Anderson 2002 formula from R 4.5.2 RSS)",
       "inputs": {},
       "settings": {
         "method": "Aicc"
@@ -291,7 +291,7 @@
     {
       "id": "parameter_summary_kinetics",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §3 (R 4.5.2 nls)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R §3 (R 4.5.2 nls)",
       "inputs": {
         "t": [0, 1, 2, 4, 8, 12, 20],
         "eps": [0.10000000000000001, -0.14999999999999999, 0.080000000000000002, -0.12, 0.089999999999999997, -0.050000000000000003, 0.050000000000000003],
@@ -315,7 +315,7 @@
     {
       "id": "dual_interpolated_antilog",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/r18_2_identifiability_compare.R §4 (R 4.5.2 lm + uniroot)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R §4 (R 4.5.2 lm + uniroot)",
       "inputs": {},
       "settings": {
         "model": "straight_line",

@@ -9,6 +9,12 @@ Compare three treatment groups. By the end you will have an ordinary one-way ANO
 
 **You need:** CurveBook installed and the basics from the [Your first curve fit](../desktop-gui.md).
 
+> **Open the matching built-in project:** On **Welcome to CurveBook**, select **Sample Data** › **Open Example** › **One-Way ANOVA & Tukey Brackets**. Choose **Starter Data Only** to start from the four-arm `Cytokine Dose Screen` table (`n = 6` per arm; ordinary ANOVA *F* = 599.94, *P* < 0.0001, *R*² = 0.989), or **Finished Example** to inspect the completed Tukey HSD results and bracketed bar graph.
+
+![Four-arm Cytokine Dose Screen column table with six replicates per arm](../../images/workflows/wf-one-way-anova-tukey-table.png)
+
+![Bar-with-points graph of Cytokine Dose Screen with significant Tukey comparison brackets](../../images/workflows/wf-one-way-anova-tukey-figure.png)
+
 ---
 
 ## Example dataset {#dataset}

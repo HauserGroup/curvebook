@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generator": "crates/transform/tests/reference/r23_transform_oracles.R",
+  "generator": "crates/transform/tests/reference/formula_and_reduction_r.R",
   "versions": {
     "R": "4.6.1"
   },
@@ -22,7 +22,7 @@
     {
       "id": "lineweaver_burk_noisy_r461",
       "kind": "tool",
-      "source": "crates/transform/tests/reference/r23_transform_oracles.R §lineweaver_burk (R 4.6.1 stats::lm(I(1/v) ~ I(1/s)))",
+      "source": "crates/transform/tests/reference/formula_and_reduction_r.R §lineweaver_burk (R 4.6.1 stats::lm(I(1/v) ~ I(1/s)))",
       "inputs": {
         "s": [0.5, 1.0, 2.0, 4.0, 8.0, 16.0],
         "v": [18.5, 31.2, 48.0, 64.5, 78.2, 86.4]
