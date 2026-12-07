@@ -4070,7 +4070,7 @@ fn assert_three_tone_toolbar_landmarks(
     for (id, _, icon, ink) in &glyphs {
         assert!(icon.has_toolbar(), "{id} paints {icon:?} without a solid toolbar glyph ({ctx})");
         let expected = match *id {
-            "toolbar.new" | "toolbar.sheet_new" | "toolbar.info_add_constant" => Ink::Cyan,
+            "toolbar.new" | "toolbar.info_add_constant" => Ink::Cyan,
             "toolbar.analyze" | "toolbar.interpret" => Ink::Purple,
             "toolbar.export_figure" | "toolbar.export" => Ink::Blue,
             "toolbar.text_color" => Ink::Red,
@@ -4144,7 +4144,6 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
                 matches!(
                     id,
                     "toolbar.new"
-                        | "toolbar.sheet_new"
                         | "toolbar.info_add_constant"
                         | "toolbar.analyze"
                         | "toolbar.interpret"

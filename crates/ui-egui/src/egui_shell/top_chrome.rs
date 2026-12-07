@@ -2268,7 +2268,7 @@ fn is_destructive_toolbar_widget(widget_id: &str) -> bool {
 /// ~80% neutral ground with `Cyan` (Create), `Purple` (Analysis), and `Blue` (Export) landmarks.
 fn landmark_ink_for_widget(widget_id: &str) -> ToolbarIconInk {
     match widget_id {
-        "toolbar.new" | "toolbar.sheet_new" | "toolbar.info_add_constant" => ToolbarIconInk::Cyan,
+        "toolbar.new" | "toolbar.info_add_constant" => ToolbarIconInk::Cyan,
         "toolbar.analyze" | "toolbar.interpret" => ToolbarIconInk::Purple,
         "toolbar.export_figure" | "toolbar.export" => ToolbarIconInk::Blue,
         "toolbar.text_color" => ToolbarIconInk::Red,

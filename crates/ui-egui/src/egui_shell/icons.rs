@@ -83,11 +83,12 @@ pub enum ToolbarIconInk {
 }
 
 impl ToolbarIconInk {
-    /// Resolve this ink to its theme colour (`Neutral` uses the calm charcoal `tokens.icon`).
+    /// Resolve this ink to its theme colour (`Neutral` uses the softer Flexoki `icon_ink_neutral`
+    /// so neutral peers recede cleanly behind the 3-tone coloured landmarks).
     #[must_use]
     pub const fn color(self, tokens: &super::Tokens) -> Color32 {
         match self {
-            Self::Neutral => tokens.icon,
+            Self::Neutral => tokens.icon_ink_neutral,
             Self::Blue => tokens.icon_ink_blue,
             Self::Cyan => tokens.icon_ink_cyan,
             Self::Purple => tokens.icon_ink_purple,
