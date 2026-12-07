@@ -1464,7 +1464,10 @@ fn render_graph_hud_overlays(
         enabled: ctx_in.enabled,
         is_secondary_split: ctx_in.is_secondary_split,
     };
-    let (ann_claimed_click, ann_opened_ctx_menu) = render_graph_embedded_objects(ui, &canvas_ov, gs, state, meta, intents);
+    let (ann_claimed_click, ann_opened_ctx_menu) = render_graph_embedded_objects(ui, &canvas_ov, gs, scene, state, meta, intents);
+    if ctx_in.enabled && !ann_claimed_click && canvas_resp.clicked() {
+        state.selected_graph_annotation = None;
+    }
 
     if ctx_in.enabled && !ann_opened_ctx_menu && canvas_resp.secondary_clicked() {
         let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(paper_rect.center());
@@ -3111,9 +3114,10 @@ enum EmbeddedAnnKind {
     TextBox,
     Shape,
     LineOrArrow,
+    ModelEquation,
 }
 
-fn graph_annotation_embedded_bounds(ann: &GraphAnnotation) -> Option<(DocRectPt, EmbeddedAnnKind, f64, bool)> {
+fn graph_annotation_embedded_bounds(scene: &ChartScene, ann: &GraphAnnotation) -> Option<(DocRectPt, EmbeddedAnnKind, f64, bool)> {
     match ann {
         GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } => Some((*bounds_pt, EmbeddedAnnKind::ResultTable, 0.0, false)),
         GraphAnnotation::EmbeddedImage { bounds_pt, rotation_deg, lock_aspect_ratio, .. } => {
@@ -3128,7 +3132,18 @@ fn graph_annotation_embedded_bounds(ann: &GraphAnnotation) -> Option<(DocRectPt,
         GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => {
             Some((line_bounds_doc(*start_pt, *end_pt), EmbeddedAnnKind::LineOrArrow, 0.0, false))
         }
-        _ => None,
+        GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, bordered, .. } => {
+            let rect = match resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered) {
+                Some(r) if r.width > 0.0 && r.height > 0.0 => DocRectPt::new(r.x, r.y, r.width, r.height),
+                _ => DocRectPt::new(
+                    bounds_pt.x,
+                    bounds_pt.y,
+                    if bounds_pt.width > 0.0 { bounds_pt.width } else { 160.0 },
+                    if bounds_pt.height > 0.0 { bounds_pt.height } else { 28.0 },
+                ),
+            };
+            Some((rect, EmbeddedAnnKind::ModelEquation, 0.0, false))
+        }
     }
 }
 
@@ -3278,12 +3293,13 @@ fn render_graph_embedded_objects(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
     gs: &GraphSheet,
+    scene: &ChartScene,
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> (bool, bool) {
     if let Some(sel) = state.selected_graph_annotation
-        && gs.spec.annotations.get(sel).and_then(graph_annotation_embedded_bounds).is_none()
+        && gs.spec.annotations.get(sel).and_then(|a| graph_annotation_embedded_bounds(scene, a)).is_none()
     {
         state.selected_graph_annotation = None;
     }
@@ -3298,7 +3314,7 @@ fn render_graph_embedded_objects(
         let compatible = ov.enabled
             && g.sheet_id == gs.id
             && gs.spec.annotations.get(g.target_index).is_some_and(|ann| match g.kind {
-                ImageGestureKind::Move => graph_annotation_embedded_bounds(ann).is_some(),
+                ImageGestureKind::Move => graph_annotation_embedded_bounds(scene, ann).is_some(),
                 ImageGestureKind::ResizeCorner { .. } => {
                     matches!(ann, GraphAnnotation::EmbeddedImage { .. } | GraphAnnotation::Shape { .. })
                 }
@@ -3318,7 +3334,7 @@ fn render_graph_embedded_objects(
     let mut claimed_click = false;
     let mut opened_ctx_menu = false;
     for (ann_idx, ann) in gs.spec.annotations.iter().enumerate() {
-        let Some((init_bounds, kind, _, _)) = graph_annotation_embedded_bounds(ann) else {
+        let Some((init_bounds, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann) else {
             continue;
         };
         let is_editing_this_textbox =
@@ -3384,6 +3400,7 @@ fn render_graph_embedded_objects(
             EmbeddedAnnKind::TextBox => "Text Box",
             EmbeddedAnnKind::Shape => "Shape",
             EmbeddedAnnKind::LineOrArrow => "Line or Arrow",
+            EmbeddedAnnKind::ModelEquation => "Model Equation",
         };
         let value_json = if let Some((disp_start, disp_end, _)) = line_disp {
             json!({
@@ -3482,6 +3499,24 @@ fn render_graph_embedded_objects(
         None => {}
     }
 
+    if pointer_in_handle || resize_or_rot_active {
+        claimed_click = true;
+    }
+
+    let (_, focused_is_secondary) = focused_pane_sheet_and_slot(ov.app);
+    let pane_focused =
+        ov.app.nav.active_pane == crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid && ov.is_secondary_split == focused_is_secondary;
+    if ov.enabled
+        && pane_focused
+        && state.editing_textbox.is_none()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && let Some(sel_idx) = state.selected_graph_annotation
+        && sel_idx < gs.spec.annotations.len()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
+    {
+        commit_graph_remove_annotation(gs, sel_idx, state, intents);
+    }
+
     (claimed_click, opened_ctx_menu)
 }
 
@@ -3513,6 +3548,9 @@ fn handle_graph_annotation_double_click(
                 });
                 ui.ctx().request_repaint();
             }
+        }
+        EmbeddedAnnKind::ModelEquation => {
+            intents.push_ui("ui.graph.insertModelEquation", json!({ "sheet_id": gs.id.as_str() }));
         }
         EmbeddedAnnKind::Shape | EmbeddedAnnKind::LineOrArrow => {}
     }
@@ -3628,15 +3666,33 @@ fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnn
         return;
     }
     let mut updated = gs.spec.annotations.clone();
-    if let Some(
-        GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }
-        | GraphAnnotation::TextBox { bounds_pt, .. }
-        | GraphAnnotation::Shape { bounds_pt, .. },
-    ) = updated.get_mut(ann_idx)
-    {
-        *bounds_pt = bounds;
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
+    match updated.get_mut(ann_idx) {
+        Some(
+            GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }
+            | GraphAnnotation::TextBox { bounds_pt, .. }
+            | GraphAnnotation::Shape { bounds_pt, .. },
+        ) => {
+            *bounds_pt = bounds;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
+        }
+        Some(GraphAnnotation::ModelEquation { bounds_pt, .. }) => {
+            bounds_pt.x = bounds.x;
+            bounds_pt.y = bounds.y;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
+        }
+        _ => {}
     }
+}
+
+fn commit_graph_remove_annotation(gs: &GraphSheet, ann_idx: usize, state: &mut CanvasViewEguiState, intents: &mut PendingUiIntents) {
+    if ann_idx >= gs.spec.annotations.len() {
+        return;
+    }
+    let mut next_annots = gs.spec.annotations.clone();
+    next_annots.remove(ann_idx);
+    state.selected_graph_annotation = None;
+    state.image_gesture = None;
+    intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": next_annots } }));
 }
 
 fn commit_graph_line_update(gs: &GraphSheet, ann_idx: usize, next_start: (f64, f64), next_end: (f64, f64), intents: &mut PendingUiIntents) {
@@ -3664,6 +3720,7 @@ enum GraphCtxAction {
     InsertImage,
     FormatTable(usize),
     FormatImage(usize),
+    RemoveAnnotation(usize),
     ToggleGrid,
 }
 
@@ -3716,7 +3773,9 @@ fn render_graph_context_menu(
         Some(GraphCtxAction::InsertImage),
     ];
 
-    if let Some(ann_idx) = opt_ann_idx {
+    if let Some(ann_idx) = opt_ann_idx
+        && ann_idx < gs.spec.annotations.len()
+    {
         if target_is_table {
             entries.push(ActionMenuEntry::Item(
                 ActionMenuItem::menu_item("canvas.graph_ctx.format_embedded_table", tr(locale, "r13.canvas.format_embedded_table"))
@@ -3731,6 +3790,11 @@ fn render_graph_context_menu(
             ));
             actions.push(Some(GraphCtxAction::FormatImage(ann_idx)));
         }
+        entries.push(ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("canvas.graph_ctx.remove_annotation", tr(locale, "studio.tip.remove_annotation"))
+                .command_id(Some("graph.setSpec")),
+        ));
+        actions.push(Some(GraphCtxAction::RemoveAnnotation(ann_idx)));
     }
 
     entries.push(ActionMenuEntry::Separator);
@@ -3763,6 +3827,9 @@ fn render_graph_context_menu(
             }
             GraphCtxAction::FormatImage(ann_idx) => {
                 intents.push_ui("ui.image.format.open", json!({ "sheet_id": gs.id.as_str(), "annotation_index": ann_idx }));
+            }
+            GraphCtxAction::RemoveAnnotation(ann_idx) => {
+                commit_graph_remove_annotation(gs, ann_idx, state, intents);
             }
             GraphCtxAction::ToggleGrid => intents.push_ui("ui.gridOverlay.toggle", json!({})),
         }

@@ -3,10 +3,13 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, RectPt, SheetId};
+use curvebook_doc::{AnnotationShapeKind, EquationDisplayMode, GraphAnnotation, RectPt, SheetId};
 use curvebook_palette::{LineDashStyle, Rgba8};
+use curvebook_ui_egui::PointerButton;
 use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
 use curvebook_ui_egui::inspect::ZLayer;
+use curvebook_ui_egui::interaction::KeyModifiers;
+use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
 use egui::{Key, Modifiers, Vec2};
 use serde_json::json;
 
@@ -391,5 +394,146 @@ fn textbox_focus_loss_commit_preserves_same_frame_toolbar_insert() -> TestRes {
     let second_md = textbox_markdown(&driver, &gs_id, 1)?;
     ensure(first_md == "Edited Before Insert", format!("expected first TextBox edit to survive, got `{first_md}`"))?;
     ensure(second_md == "Annotation", format!("expected newly inserted TextBox to survive, got `{second_md}`"))?;
+    Ok(())
+}
+
+fn model_equation_bounds(driver: &EguiHumanPathDriver<'_, ShellTestState>, gs_id: &SheetId, idx: usize) -> Result<RectPt, String> {
+    match annotation_at(driver, gs_id, idx)? {
+        GraphAnnotation::ModelEquation { bounds_pt, .. } => Ok(bounds_pt),
+        other => Err(format!("expected ModelEquation at index {idx}, got {other:?}")),
+    }
+}
+
+#[test]
+fn graph_model_equation_drag_move_and_undo() -> TestRes {
+    let (mut driver, gs_id) = setup_graph_driver()?;
+    let ds_id = driver.state().app.document().data_sheets.first().map(|d| d.id.clone()).ok_or("missing seeded data sheet")?;
+    exec(
+        &mut driver.state_mut().app,
+        "analysis.run",
+        json!({ "sheet_id": "rs-lin", "source_sheet_id": ds_id.as_str(), "kind": "linear_regression" }),
+    )?;
+    exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": gs_id.as_str() }))?;
+
+    let init_bounds = RectPt::new(40.0, 40.0, 0.0, 0.0);
+    let annotations = vec![GraphAnnotation::ModelEquation {
+        result_sheet_id: SheetId::new("rs-lin"),
+        data_set_index: 0,
+        mode: EquationDisplayMode::Symbolic,
+        bounds_pt: init_bounds,
+        font_size_pt: 10.0,
+        bordered: true,
+    }];
+    exec(&mut driver.state_mut().app, "graph.setSpec", json!({ "sheet_id": gs_id.as_str(), "spec": { "annotations": annotations } }))?;
+    sync_app_to_driver(&mut driver);
+
+    let entry = driver.frame_meta().find_by_widget_id("canvas.graph_ann.0").ok_or("missing ModelEquation overlay `canvas.graph_ann.0`")?;
+    ensure(entry.label == "Model Equation", format!("expected label `Model Equation`, got `{}`", entry.label))?;
+    let eq_screen = widget_rect(&driver, "canvas.graph_ann.0")?;
+    ensure(eq_screen.width() > 20.0 && eq_screen.height() > 8.0, format!("expected fallback hit rect, got {eq_screen:?}"))?;
+
+    let from = eq_screen.center();
+    driver.drag(from, from + Vec2::new(50.0, 36.0))?;
+    ensure(driver.state().last_intent_error.is_none(), format!("model equation drag error: {:?}", driver.state().last_intent_error))?;
+
+    let moved = model_equation_bounds(&driver, &gs_id, 0)?;
+    ensure(moved.x > init_bounds.x + 5.0, format!("expected ModelEquation x to increase from {}, got {}", init_bounds.x, moved.x))?;
+    ensure(moved.y > init_bounds.y + 5.0, format!("expected ModelEquation y to increase from {}, got {}", init_bounds.y, moved.y))?;
+    assert_close_res(moved.width, 0.0, 1e-6, "auto-sized ModelEquation width preserved")?;
+    assert_close_res(moved.height, 0.0, 1e-6, "auto-sized ModelEquation height preserved")?;
+
+    undo_and_settle(&mut driver)?;
+    let undone = model_equation_bounds(&driver, &gs_id, 0)?;
+    assert_close_res(undone.x, init_bounds.x, 1e-6, "ModelEquation undo x")?;
+    assert_close_res(undone.y, init_bounds.y, 1e-6, "ModelEquation undo y")?;
+    Ok(())
+}
+
+#[test]
+fn graph_annotation_delete_shortcut_and_textbox_backspace_guard() -> TestRes {
+    let (mut driver, gs_id) = setup_graph_driver()?;
+
+    // Insert a Rectangle (index 0), select it, verify Delete is ignored when another workspace pane has focus.
+    insert_draw_item(&mut driver, "toolbar.draw_shape.rect")?;
+    driver.click_widget_id("canvas.graph_ann.0")?;
+    ensure(has_widget(&driver, "canvas.image.handle.se"), "expected Rectangle to be selected")?;
+    driver.state_mut().app.nav.active_pane = ActiveWorkspacePane::Navigator;
+    driver.press_egui_key(Key::Delete, Modifiers::NONE);
+    driver.run_settled();
+    let count_unfocused = driver.state().app.document().graph_sheet(&gs_id).map_or(0, |g| g.spec.annotations.len());
+    ensure(count_unfocused == 1, format!("Delete while Navigator is focused must not remove annotation, got {count_unfocused}"))?;
+
+    // Return focus to MainCanvasOrGrid and press Delete -> removes it.
+    driver.state_mut().app.nav.active_pane = ActiveWorkspacePane::MainCanvasOrGrid;
+    driver.press_egui_key(Key::Delete, Modifiers::NONE);
+    driver.run_settled();
+    ensure(driver.state().last_intent_error.is_none(), format!("delete shortcut error: {:?}", driver.state().last_intent_error))?;
+    let after_del = driver.state().app.document().graph_sheet(&gs_id).map_or(0, |g| g.spec.annotations.len());
+    ensure(after_del == 0, format!("expected 0 annotations after Delete, got {after_del}"))?;
+    ensure(!has_widget(&driver, "canvas.image.handle.se"), "selection handles must clear after Delete")?;
+
+    // Undo restores the Rectangle.
+    undo_and_settle(&mut driver)?;
+    let after_undo = driver.state().app.document().graph_sheet(&gs_id).map_or(0, |g| g.spec.annotations.len());
+    ensure(after_undo == 1, format!("expected 1 annotation after undo, got {after_undo}"))?;
+
+    // Insert a TextBox (index 1) and double-click it to enter inline edit mode;
+    // pressing Backspace must edit the text and NOT delete the annotation.
+    driver.click_widget_id("toolbar.write_text_box")?;
+    dbl_click_widget(&mut driver, "canvas.graph_ann.1")?;
+    ensure(has_widget(&driver, "canvas.graph_ann.1.editor"), "expected TextBox inline editor to open")?;
+    driver.press_egui_key(Key::Backspace, Modifiers::NONE);
+    driver.run_settled();
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
+    driver.run_settled();
+    let count_after_bs = driver.state().app.document().graph_sheet(&gs_id).map_or(0, |g| g.spec.annotations.len());
+    ensure(count_after_bs == 2, format!("Backspace while inline-editing TextBox must not delete annotation, got {count_after_bs}"))?;
+    let edited_md = textbox_markdown(&driver, &gs_id, 1)?;
+    ensure(edited_md == "Annotatio", format!("expected Backspace to trim last char (`Annotatio`), got `{edited_md}`"))?;
+    Ok(())
+}
+
+#[test]
+fn graph_annotation_context_menu_remove_annotation() -> TestRes {
+    let (mut driver, gs_id) = setup_graph_driver()?;
+
+    insert_draw_item(&mut driver, "toolbar.draw_shape.rect")?;
+    let pos = widget_center(&driver, "canvas.graph_ann.0")?;
+    driver.click_at_button(pos, PointerButton::Secondary, KeyModifiers::default())?;
+    ensure(has_widget(&driver, "canvas.graph_ctx.remove_annotation"), "expected `canvas.graph_ctx.remove_annotation` in annotation context menu")?;
+
+    driver.click_widget_id("canvas.graph_ctx.remove_annotation")?;
+    ensure(driver.state().last_intent_error.is_none(), format!("context menu remove error: {:?}", driver.state().last_intent_error))?;
+    let count_after = driver.state().app.document().graph_sheet(&gs_id).map_or(0, |g| g.spec.annotations.len());
+    ensure(count_after == 0, format!("expected 0 annotations after context menu remove, got {count_after}"))?;
+    ensure(driver.state().views.canvas_view.selected_graph_annotation.is_none(), "selection must clear after context menu remove")?;
+
+    undo_and_settle(&mut driver)?;
+    let count_undone = driver.state().app.document().graph_sheet(&gs_id).map_or(0, |g| g.spec.annotations.len());
+    ensure(count_undone == 1, format!("expected undo to restore removed annotation, got {count_undone}"))?;
+    Ok(())
+}
+
+#[test]
+fn graph_annotation_empty_canvas_click_deselects_but_handle_click_preserves() -> TestRes {
+    let (mut driver, _gs_id) = setup_graph_driver()?;
+
+    insert_draw_item(&mut driver, "toolbar.draw_shape.rect")?;
+    driver.click_widget_id("canvas.graph_ann.0")?;
+    ensure(driver.state().views.canvas_view.selected_graph_annotation == Some(0), "expected Rectangle to be selected")?;
+    ensure(has_widget(&driver, "canvas.image.handle.se"), "expected SE handle when selected")?;
+
+    // Clicking a resize handle without dragging must keep the annotation selected.
+    let se_pos = widget_center(&driver, "canvas.image.handle.se")?;
+    driver.click_at(se_pos)?;
+    ensure(driver.state().views.canvas_view.selected_graph_annotation == Some(0), "clicking a resize handle must not deselect the annotation")?;
+    ensure(has_widget(&driver, "canvas.image.handle.se"), "SE handle must remain visible after handle click")?;
+
+    // Clicking empty canvas outside the annotation clears selection.
+    let rect_screen = widget_rect(&driver, "canvas.graph_ann.0")?;
+    let empty_pos = rect_screen.right_bottom() + Vec2::new(90.0, 90.0);
+    driver.click_at(empty_pos)?;
+    ensure(driver.state().views.canvas_view.selected_graph_annotation.is_none(), "clicking empty canvas must clear selected_graph_annotation")?;
+    ensure(!has_widget(&driver, "canvas.image.handle.se"), "handles must disappear after empty canvas click")?;
     Ok(())
 }
