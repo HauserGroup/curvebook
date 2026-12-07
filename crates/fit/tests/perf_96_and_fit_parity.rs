@@ -75,7 +75,7 @@ fn g12_96_curve_4pl_batch_runs_under_50ms_and_recovers_all_curves() {
 
     let mut nl_spec = nl_fast("log_agonist_vs_response_4pl");
     nl_spec.confidence_bands = false;
-    let analysis = AnalysisSpec::new(SheetId::new("fit_96"), ds.id.clone(), AnalysisKind::NonlinearRegression(nl_spec)).unwrap();
+    let analysis = AnalysisSpec::new(SheetId::new("fit_96"), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl_spec))).unwrap();
 
     let t1 = Instant::now();
     let sheet = execute_analysis(&analysis, &ds, &HookContext::default()).unwrap();

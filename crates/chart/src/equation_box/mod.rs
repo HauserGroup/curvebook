@@ -481,7 +481,7 @@ mod tests {
     ) -> ResultSheet {
         let mut nl = NonlinearFitSpec::new(equation_id);
         nl.custom_dsl = custom_dsl.map(str::to_owned);
-        let spec = AnalysisSpec::new(id, "data-1", AnalysisKind::NonlinearRegression(nl)).expect("AnalysisSpec::new");
+        let spec = AnalysisSpec::new(id, "data-1", AnalysisKind::NonlinearRegression(Box::new(nl))).expect("AnalysisSpec::new");
         let mut sheet = ResultSheet::new(spec).expect("ResultSheet::new");
         sheet.status = ResultStatus::UpToDate;
         sheet.scalars = scalars;

@@ -113,12 +113,15 @@ fn setup_s07_12_session() -> Session {
 
     let mut nl = NonlinearFitSpec::new("straight_line");
     nl.parameter_rules.push(hook_rule("Slope", HookSource::InfoConstant { info_sheet_id: None, constant_name: "Multiplier".into() }));
-    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-c2", "res-c", AnalysisKind::NonlinearRegression(nl)).unwrap()).unwrap()).unwrap();
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-c2", "res-c", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap()).unwrap())
+        .unwrap();
 
     let mut nl_title = NonlinearFitSpec::new("straight_line");
     nl_title.parameter_rules.push(hook_rule("Slope", HookSource::ColumnTitleValue { data_sheet_id: SheetId::new("data-c"), data_set_index: 0 }));
-    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-title", "data-c", AnalysisKind::NonlinearRegression(nl_title)).unwrap()).unwrap())
-        .unwrap();
+    doc.add_result_sheet(
+        ResultSheet::new(AnalysisSpec::new("res-title", "data-c", AnalysisKind::NonlinearRegression(Box::new(nl_title))).unwrap()).unwrap(),
+    )
+    .unwrap();
 
     dag::recalculate_project(&mut doc).unwrap();
     let mut session = Session::from_document(doc);
@@ -502,8 +505,10 @@ fn r1_s07_08b_fit_and_transform_hooks_strictly_require_bound_info_sheet() {
         nl
     };
     for (rid, src, info_id) in [("res-fit", "xy-1", None), ("res-chain", "res-xform", None), ("res-explicit", "xy-2", Some("curve-info"))] {
-        doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(rid, src, AnalysisKind::NonlinearRegression(mk_nl(info_id))).unwrap()).unwrap())
-            .unwrap();
+        doc.add_result_sheet(
+            ResultSheet::new(AnalysisSpec::new(rid, src, AnalysisKind::NonlinearRegression(Box::new(mk_nl(info_id)))).unwrap()).unwrap(),
+        )
+        .unwrap();
     }
 
     dag::recalculate_project(&mut doc).unwrap();
@@ -723,7 +728,7 @@ fn r1_x2_01_failed_recompute_clears_stale_outputs_and_consumers_reject_failed() 
         }),
     )
     .unwrap();
-    let nl_spec = AnalysisSpec::new("nl", "tr", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("straight_line"))).unwrap();
+    let nl_spec = AnalysisSpec::new("nl", "tr", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).unwrap();
 
     let mut doc2 = s.document().clone();
     doc2.add_result_sheet(ResultSheet::new(norm_spec).unwrap()).unwrap();
@@ -776,9 +781,10 @@ fn r1_x2_01_failed_recompute_clears_stale_outputs_and_consumers_reject_failed() 
         assert_eq!(res.floating_notes.len(), usize::from(failed_id == "lin"));
     }
 
-    let mut stale_failed =
-        ResultSheet::new(AnalysisSpec::new("fake_lin", "d", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("straight_line"))).unwrap())
-            .unwrap();
+    let mut stale_failed = ResultSheet::new(
+        AnalysisSpec::new("fake_lin", "d", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).unwrap(),
+    )
+    .unwrap();
     stale_failed.status = ResultStatus::Failed { code: ErrorCode::SolverFailed, message: "synthetic solver error".into() };
     stale_failed.scalars.push(ResultScalarEntry { key: "Slope".into(), data_set_index: None, value: 42.0, units: None });
     stale_failed.analyzable_data = Some(xy_sheet("fake_analyzable", "fake_analyzable", "X", &[1.0, 2.0, 3.0], &[("Y", &[9.0, 9.0, 9.0])]));
@@ -966,7 +972,7 @@ fn r1_s07_12_info_title_freeze_and_explicit_force_recalc() {
     ));
     doc.add_info_sheet(info_extra).unwrap();
     doc.add_result_sheet(
-        ResultSheet::new(AnalysisSpec::new("res-standalone", "data-b", AnalysisKind::NonlinearRegression(nl_extra)).unwrap()).unwrap(),
+        ResultSheet::new(AnalysisSpec::new("res-standalone", "data-b", AnalysisKind::NonlinearRegression(Box::new(nl_extra))).unwrap()).unwrap(),
     )
     .unwrap();
     dag::recalculate_project(&mut doc).unwrap();

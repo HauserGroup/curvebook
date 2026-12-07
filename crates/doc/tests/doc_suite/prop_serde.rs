@@ -557,7 +557,7 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
         }),
         AnalysisKind::PassingBablok(PassingBablokSpec::default()),
         AnalysisKind::LinearRegression(LinearRegressionSpec::default()),
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
             method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
             weighting: WeightingScheme::GeneralPowerY(2.0),
             parameter_rules: vec![ParameterRule {
@@ -569,7 +569,7 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
             }],
             comparison: Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("three_pl") }),
             ..NonlinearFitSpec::new("four_pl")
-        }),
+        })),
     ];
     for kind in extra_analyses {
         assert_json_roundtrip(&kind);
@@ -710,7 +710,7 @@ fn extended_nonlinear_parameters_tabs_and_axis_additional_ticks() {
     nl.mv_group_columns = vec![0, 1];
     nl.mv_x_columns = vec![2];
     nl.mv_y_column = Some(3);
-    let nl_kind = AnalysisKind::NonlinearRegression(nl);
+    let nl_kind = AnalysisKind::NonlinearRegression(Box::new(nl));
     assert_eq!(nl_kind.upstream_sheet_ids(), vec![SheetId::new("info-1")]);
     assert_json_roundtrip(&nl_kind);
 
@@ -993,7 +993,7 @@ fn wave20_model_equation_annotation_seam() {
     let mut proj = ProjectDocument::new("ModelEquation DAG").unwrap();
     let ds = DataSheet::new("data-1", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 2).unwrap())).unwrap();
     proj.add_data_sheet(ds.clone()).unwrap();
-    let fit_spec = AnalysisSpec::new("fit-1", "data-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("four_pl"))).unwrap();
+    let fit_spec = AnalysisSpec::new("fit-1", "data-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("four_pl")))).unwrap();
     proj.add_result_sheet(ResultSheet::new(fit_spec).unwrap()).unwrap();
     let mut gs = GraphSheet::new_uninitialized_for_data("graph-1", &ds).unwrap();
     gs.spec.annotations.push(eq_ann);

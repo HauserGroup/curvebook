@@ -764,8 +764,10 @@ fn rv61_sheet_delete_checks_and_prunes_result_backed_graph_overlays_and_annotati
     doc.add_data_sheet(ds_xy).unwrap();
     doc.add_data_sheet(ds_col).unwrap();
     doc.add_result_sheet(
-        ResultSheet::new(AnalysisSpec::new("res-fit", "d-xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("straight_line"))).unwrap())
-            .unwrap(),
+        ResultSheet::new(
+            AnalysisSpec::new("res-fit", "d-xy", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).unwrap(),
+        )
+        .unwrap(),
     )
     .unwrap();
     doc.add_result_sheet(

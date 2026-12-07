@@ -177,7 +177,7 @@ fn build_rich_valid_project() -> Result<ProjectDocument, FormatError> {
     let mut rule = param_rule("Top", ParameterScope::Constant(100.0));
     (rule.initial_override, rule.lower_bound, rule.upper_bound) = (Some(95.0), Some(0.0), Some(200.0));
     fit.parameter_rules.push(rule);
-    let mut res = result_sheet_with_kind("res-1", "data-1", AnalysisKind::NonlinearRegression(fit));
+    let mut res = result_sheet_with_kind("res-1", "data-1", AnalysisKind::NonlinearRegression(Box::new(fit)));
     res.analyzable_data = Some(ds.clone());
     doc.add_result_sheet(res)?;
 
@@ -977,24 +977,24 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
         ),
         (
             "nonlinear.weighting",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                 weighting: WeightingScheme::GeneralPowerY(f64::NAN),
                 ..NonlinearFitSpec::new("four_pl")
-            }),
+            })),
         ),
         (
             "nonlinear.rout",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                 method: FitMethod::RoutOutlierElimination { fdr_q_percent: f64::INFINITY },
                 ..NonlinearFitSpec::new("four_pl")
-            }),
+            })),
         ),
         (
             "nonlinear.rule_bound",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                 parameter_rules: vec![param_rule("EC50", ParameterScope::Constant(f64::NAN))],
                 ..NonlinearFitSpec::new("four_pl")
-            }),
+            })),
         ),
     ];
     for (label, kind) in bad_kinds {

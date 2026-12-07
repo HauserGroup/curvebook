@@ -4864,7 +4864,6 @@ pub struct ImportedSnapshotSpec {
 // ============================================================================
 
 /// Discriminated statistical, regression, or transformation specification.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AnalysisKind {
     /// Derived data-table transformation, normalization, baseline removal, transpose, pruning, or Monte Carlo simulation ([`TransformAnalysisSpec`]).
@@ -4900,7 +4899,7 @@ pub enum AnalysisKind {
     /// Simple OLS (Model I), ANCOVA line comparison, or Deming (Model II) linear regression ([`LinearRegressionSpec`]).
     LinearRegression(LinearRegressionSpec),
     /// Nonlinear least-squares, Poisson deviance, Cauchy robust, or ROUT curve fitting and custom DSL/ODE modeling ([`NonlinearFitSpec`]).
-    NonlinearRegression(NonlinearFitSpec),
+    NonlinearRegression(Box<NonlinearFitSpec>),
     /// Model-free XY spline (natural cubic, Akima, smoothing), LOWESS, and dense point-to-point curve fitting ([`SplineLowessSpec`]).
     FitSplineLowess(SplineLowessSpec),
     /// Standalone FWER/FDR adjustment of a column of pre-computed *P* values ([`PValueStackSpec`]).

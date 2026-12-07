@@ -465,7 +465,6 @@ pub(in crate::egui_shell) struct SettingsRowSpec<'a> {
 }
 
 /// Render a full (Preferences/dialog) or compact (Inspector) settings row (`V7.5`, `C4`).
-#[allow(dead_code)]
 pub(in crate::egui_shell) fn settings_row<R>(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -569,9 +568,6 @@ pub enum StatusBadgeCue {
     None,
     /// Filled provenance/status dot in the tone's foreground colour.
     Dot,
-    /// Broken-link vector icon + dashed outline for broken linked-data provenance (`V2.6`).
-    #[allow(dead_code)]
-    BrokenLink,
     /// Leading `12 pt` vector icon from [`IconId`] (`V8.1`, `V8.2`).
     Icon(IconId),
 }
@@ -598,22 +594,6 @@ impl<'a> StatusBadgeSpec<'a> {
     #[must_use]
     pub const fn with_cue(mut self, cue: StatusBadgeCue) -> Self {
         self.cue = cue;
-        self
-    }
-
-    /// Override the badge font size (defaults to `tokens.metrics.font_ui_small_pt`).
-    #[allow(dead_code)]
-    #[must_use]
-    pub const fn with_font_size(mut self, font_size: f32) -> Self {
-        self.font_size = Some(font_size);
-        self
-    }
-
-    /// Attach an explanatory hover tooltip.
-    #[allow(dead_code)]
-    #[must_use]
-    pub const fn with_tooltip(mut self, tooltip: &'a str) -> Self {
-        self.tooltip = Some(tooltip);
         self
     }
 
@@ -661,14 +641,13 @@ pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter,
     let pad_x = tokens.metrics.space_sm;
     let cue_gap = tokens.metrics.space_xs;
     let badge_icon = match spec.cue {
-        StatusBadgeCue::BrokenLink => Some(IconId::LinkBreak),
         StatusBadgeCue::Icon(id) => Some(id),
         StatusBadgeCue::None | StatusBadgeCue::Dot => None,
     };
     let cue_w = match spec.cue {
         StatusBadgeCue::None => 0.0,
         StatusBadgeCue::Dot => tokens.metrics.space_sm + cue_gap,
-        StatusBadgeCue::BrokenLink | StatusBadgeCue::Icon(_) => ICON_BADGE_PT + cue_gap,
+        StatusBadgeCue::Icon(_) => ICON_BADGE_PT + cue_gap,
     };
     let text_max_w = (rect.width() - pad_x * 2.0 - cue_w).max(tokens.metrics.space_md);
     let (text_galley, _) = elided_galley(painter, spec.label, font_id, fg, text_max_w, true);
@@ -677,7 +656,7 @@ pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter,
     painter.rect_filled(rect, radius, bg);
 
     let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
-    let use_dashed = spec.dashed_border || matches!(spec.cue, StatusBadgeCue::BrokenLink);
+    let use_dashed = spec.dashed_border;
     if use_dashed {
         paint_dashed_badge_outline(painter, rect.shrink(0.5), Stroke::new(tokens.metrics.stroke_thin_pt, fg));
     } else if high_contrast {
@@ -716,7 +695,7 @@ pub fn status_badge(ui: &mut Ui, tokens: &Tokens, spec: StatusBadgeSpec<'_>) -> 
     let cue_w = match spec.cue {
         StatusBadgeCue::None => 0.0,
         StatusBadgeCue::Dot => tokens.metrics.space_sm + cue_gap,
-        StatusBadgeCue::BrokenLink | StatusBadgeCue::Icon(_) => ICON_BADGE_PT + cue_gap,
+        StatusBadgeCue::Icon(_) => ICON_BADGE_PT + cue_gap,
     };
 
     let width = (pad_x * 2.0 + cue_w + text_galley.size().x).ceil();

@@ -53,7 +53,7 @@ fn build_nonlinear_result_sheet(
 ) -> Result<ResultSheet, Box<dyn std::error::Error>> {
     let mut nl = NonlinearFitSpec::new(equation_id);
     nl.custom_dsl = custom_dsl.map(str::to_owned);
-    let spec = AnalysisSpec::new(id, data_id, AnalysisKind::NonlinearRegression(nl))?;
+    let spec = AnalysisSpec::new(id, data_id, AnalysisKind::NonlinearRegression(Box::new(nl)))?;
     let mut sheet = ResultSheet::new(spec)?;
     sheet.status = ResultStatus::UpToDate;
     sheet.scalars = scalars;
@@ -81,7 +81,8 @@ fn build_4pl_and_linear_doc() -> Result<EquationProjectFixture, Box<dyn std::err
     let ds = DataSheet::new("xy-4pl", "Dose Response", TableArchetype::Xy(xy))?;
     doc.add_data_sheet(ds.clone())?;
 
-    let nl_spec = AnalysisSpec::new("res-4pl", "xy-4pl", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")))?;
+    let nl_spec =
+        AnalysisSpec::new("res-4pl", "xy-4pl", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))?;
     let nl_res = execute_analysis(&nl_spec, &ds, &HookContext::default())?;
     assert_eq!(nl_res.status, ResultStatus::UpToDate);
     doc.add_result_sheet(nl_res)?;
@@ -762,7 +763,10 @@ fn greek_parameters_builtins_polynomials_dsl_and_determinism() {
         AnalysisSpec::new(
             "res-greek",
             "ds-1",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { custom_dsl: Some(greek_dsl.to_owned()), ..NonlinearFitSpec::new("custom") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                custom_dsl: Some(greek_dsl.to_owned()),
+                ..NonlinearFitSpec::new("custom")
+            })),
         )
         .unwrap(),
     )
@@ -797,9 +801,10 @@ fn greek_parameters_builtins_polynomials_dsl_and_determinism() {
     assert!(catalog.len() >= 117);
     for entry in &catalog {
         let mut nl_doc = ProjectDocument::new("AllModels").unwrap();
-        let mut nl_sheet =
-            ResultSheet::new(AnalysisSpec::new("res-all", "ds-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new(&entry.id))).unwrap())
-                .unwrap();
+        let mut nl_sheet = ResultSheet::new(
+            AnalysisSpec::new("res-all", "ds-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new(&entry.id)))).unwrap(),
+        )
+        .unwrap();
         nl_sheet.status = ResultStatus::UpToDate;
         nl_sheet.scalars = entry
             .param_names
@@ -841,7 +846,8 @@ fn wf49_live_coefficient_refresh_on_upstream_table_edits_across_models() {
     let ds = DataSheet::new("xy-decay", "Decay", TableArchetype::Xy(xy)).unwrap();
     doc.add_data_sheet(ds.clone()).unwrap();
 
-    let nl_spec = AnalysisSpec::new("res-decay", "xy-decay", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("one_phase_decay"))).unwrap();
+    let nl_spec =
+        AnalysisSpec::new("res-decay", "xy-decay", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("one_phase_decay")))).unwrap();
     let res_before = execute_analysis(&nl_spec, &ds, &HookContext::default()).unwrap();
     assert_eq!(res_before.status, ResultStatus::UpToDate);
     doc.add_result_sheet(res_before).unwrap();
@@ -936,7 +942,7 @@ fn unstable_parameters_never_leak_to_equation_box_hooks_or_fit_summary() {
     nl.identifiability_mode = Some(IdentifiabilityMode::IdentifyUnstableParameters);
     nl.identify_unstable_parameters = true;
     let res_live = execute_analysis(
-        &AnalysisSpec::new("res-unstable-live", "xy-collinear", AnalysisKind::NonlinearRegression(nl)).expect("spec"),
+        &AnalysisSpec::new("res-unstable-live", "xy-collinear", AnalysisKind::NonlinearRegression(Box::new(nl))).expect("spec"),
         &ds,
         &HookContext::default(),
     )
@@ -969,7 +975,8 @@ fn unstable_parameters_never_leak_to_equation_box_hooks_or_fit_summary() {
             identify_unstable_parameters: true,
             ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
         };
-        let mut r = ResultSheet::new(AnalysisSpec::new(id, "xy-collinear", AnalysisKind::NonlinearRegression(nl_4pl)).expect("spec")).expect("res");
+        let mut r =
+            ResultSheet::new(AnalysisSpec::new(id, "xy-collinear", AnalysisKind::NonlinearRegression(Box::new(nl_4pl))).expect("spec")).expect("res");
         r.status = ResultStatus::UpToDate;
         r
     };
@@ -1079,7 +1086,7 @@ fn linear_fixed_point_custom_dsl_branch_b_and_spline_equation_suppression() {
         upper_bound: None,
     }];
     let dsl_res = execute_analysis(
-        &AnalysisSpec::new("res-dsl-ab", "xy-dsl", AnalysisKind::NonlinearRegression(nl_dsl)).expect("spec"),
+        &AnalysisSpec::new("res-dsl-ab", "xy-dsl", AnalysisKind::NonlinearRegression(Box::new(nl_dsl))).expect("spec"),
         &dsl_ds,
         &HookContext::default(),
     )
@@ -1446,8 +1453,11 @@ fn r2_s08_01_model_equation_never_fabricates_defaults_or_uses_summary_scalars() 
     assert!(!dirty_texts.contains("1 · X"), "must not fabricate Slope=1.0 on dirty sheet: {dirty_texts}");
 
     // 3. Polynomial (`polynomial_2`) with only shared GOF scalars (`R2`, `RSS`) or partial params must NOT substitute R2/RSS or 0.0.
-    let poly_spec =
-        AnalysisSpec::new(SheetId::new("res-poly"), ds_id.clone(), AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("polynomial_2")))?;
+    let poly_spec = AnalysisSpec::new(
+        SheetId::new("res-poly"),
+        ds_id.clone(),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("polynomial_2"))),
+    )?;
     let mut poly_res = ResultSheet::new(poly_spec)?;
     poly_res.status = ResultStatus::UpToDate;
     poly_res.scalars = vec![
@@ -1475,7 +1485,8 @@ fn r2_s08_01_model_equation_never_fabricates_defaults_or_uses_summary_scalars() 
     assert!(!poly_texts.contains("0.876") && !poly_texts.contains("12.34"), "R2/RSS leaked into polynomial: {poly_texts}");
 
     // 4. Nonlinear multi-dataset with overlay on dataset 0 + global parameter `Plateau` must not bleed onto missing/unconverged dataset 1.
-    let nl_spec = AnalysisSpec::new(SheetId::new("res-nl"), ds_id, AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("one_phase_decay")))?;
+    let nl_spec =
+        AnalysisSpec::new(SheetId::new("res-nl"), ds_id, AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("one_phase_decay"))))?;
     let mut nl_res = ResultSheet::new(nl_spec)?;
     nl_res.status = ResultStatus::UpToDate;
     nl_res.scalars = vec![

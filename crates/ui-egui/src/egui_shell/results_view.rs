@@ -4512,7 +4512,7 @@ mod tests {
         let spec = AnalysisSpec::new(
             rs_id.clone(),
             SheetId::new("ds-1"),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
         )
         .unwrap();
         let mut rs = ResultSheet::new(spec).unwrap();
@@ -4725,7 +4725,7 @@ mod tests {
             AnalysisSpec::new(
                 narrow_id.clone(),
                 SheetId::new("ds-1"),
-                AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")),
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
             )
             .unwrap(),
         )
@@ -4979,7 +4979,8 @@ mod tests {
             footnotes: Vec::new(),
         };
         let mut rs = ResultSheet::new(
-            AnalysisSpec::new("res-diag", "ds-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).unwrap(),
+            AnalysisSpec::new("res-diag", "ds-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+                .unwrap(),
         )
         .unwrap();
         rs.status = ResultStatus::UpToDate;
@@ -5144,7 +5145,8 @@ mod tests {
 
         let mut nl_spec = NonlinearFitSpec::new("straight_line");
         nl_spec.output_significant_digits = Some(3);
-        let mut rs_nl = ResultSheet::new(AnalysisSpec::new("res-nl-sig3", "ds-1", AnalysisKind::NonlinearRegression(nl_spec)).unwrap()).unwrap();
+        let mut rs_nl =
+            ResultSheet::new(AnalysisSpec::new("res-nl-sig3", "ds-1", AnalysisKind::NonlinearRegression(Box::new(nl_spec))).unwrap()).unwrap();
         rs_nl.status = ResultStatus::UpToDate;
         let nl_tab = dummy_tab("nonlinear_gof");
         assert_eq!(format_result_cell_display_text(&ResultCell::Integer(1234), &rs_nl, &nl_tab), "1234");
@@ -5164,7 +5166,7 @@ mod tests {
         let mut nl_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
         nl_spec.output_significant_digits = Some(15);
         let rs_id = SheetId::new("res-r27-5");
-        let mut spec = AnalysisSpec::new(rs_id.clone(), SheetId::new("ds-1"), AnalysisKind::NonlinearRegression(nl_spec)).unwrap();
+        let mut spec = AnalysisSpec::new(rs_id.clone(), SheetId::new("ds-1"), AnalysisKind::NonlinearRegression(Box::new(nl_spec))).unwrap();
         spec.p_value_format = PValueFormat::FourDecimal;
         let mut rs = ResultSheet::new(spec).unwrap();
         rs.status = ResultStatus::UpToDate;

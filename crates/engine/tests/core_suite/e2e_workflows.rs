@@ -101,7 +101,7 @@ fn make_nonlinear_spec(
     AnalysisSpec::new(
         result_id,
         source_id,
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
             equation_id: eq_id.to_owned(),
             method,
             parameter_rules: rules,
@@ -109,7 +109,7 @@ fn make_nonlinear_spec(
             confidence_bands: true,
             interpolate_unknowns,
             ..NonlinearFitSpec::new(eq_id)
-        }),
+        })),
     )
     .unwrap()
 }

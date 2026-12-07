@@ -479,7 +479,7 @@ mod tests {
             lower_bound: Some(0.0),
             upper_bound: None,
         });
-        let analysis = AnalysisSpec::new("fit-1", "data-xy", AnalysisKind::NonlinearRegression(fit_spec)).unwrap();
+        let analysis = AnalysisSpec::new("fit-1", "data-xy", AnalysisKind::NonlinearRegression(Box::new(fit_spec))).unwrap();
         let mut res = ResultSheet::new(analysis).unwrap();
         res.status = super::ResultStatus::UpToDate;
         res.scalars.push(ResultScalarEntry { key: String::from("Ki"), data_set_index: Some(0), value: 4.2e-9, units: Some(String::from("M")) });

@@ -391,7 +391,7 @@ fn seed_dose_response_4pl(session: &mut Session) -> Result<(), EngineError> {
 }
 
 fn complete_dose_response_4pl(session: &mut Session) -> Result<(), EngineError> {
-    let fit_kind = AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_inhibitor_vs_response_4pl"));
+    let fit_kind = AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_inhibitor_vs_response_4pl")));
     let fit_out = session.execute(
         "analysis.run",
         json!({

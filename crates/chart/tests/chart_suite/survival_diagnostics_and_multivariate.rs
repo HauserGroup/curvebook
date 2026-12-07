@@ -979,7 +979,7 @@ fn gap_02_12_nonlinear_residuals_dataset_column_and_filtering() -> TestResult {
         lower_bound: None,
         upper_bound: None,
     });
-    let an = AnalysisSpec::new(SheetId::new("res-nl-multi"), ds.id.clone(), AnalysisKind::NonlinearRegression(nl_spec))?;
+    let an = AnalysisSpec::new(SheetId::new("res-nl-multi"), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl_spec)))?;
     let fit_res = execute_fit_analysis(&an, &ds, &Default::default())?;
 
     let resid_tab = fit_res.tabs.iter().find(|t| t.id == "nonlinear_residuals").expect("nonlinear_residuals tab");
@@ -1191,7 +1191,7 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
     let ds_xy = xy_single_sheet("xy-dirty", "XY", &[1.0, 2.0, 3.0, 4.0, 5.0], &[3.0, 5.0, 7.0, 9.0, 11.0])?;
     let mut nl_spec = NonlinearFitSpec::new("straight_line");
     nl_spec.emit_residuals_tab = true;
-    let an_nl = AnalysisSpec::new(SheetId::new("res-nl-dirty"), ds_xy.id.clone(), AnalysisKind::NonlinearRegression(nl_spec))?;
+    let an_nl = AnalysisSpec::new(SheetId::new("res-nl-dirty"), ds_xy.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl_spec)))?;
     let mut res_nl = execute_fit_analysis(&an_nl, &ds_xy, &Default::default())?;
     res_nl.status = ResultStatus::Dirty;
     doc.add_data_sheet(ds_xy.clone())?;

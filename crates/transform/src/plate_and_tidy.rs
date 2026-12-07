@@ -20,8 +20,6 @@ use crate::archetype_convert::TargetArchetypeKind;
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
 
-const MAX_CBTEMPLATE_JSON_BYTES: usize = 4 * 1024 * 1024;
-
 /// Mapping between a physical microplate well label and its destination cell coordinate (`R17.7`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlateWellCellEntry {
@@ -232,35 +230,6 @@ impl PlateMapTemplate {
             validate_well_role(role, self.geometry, idx)?;
         }
         Ok(())
-    }
-
-    /// Serialize this template as legacy `.cbtemplate` UTF-8 JSON.
-    #[deprecated(note = "use versioned `.cbplate` persistence (`curvebook_format::PlateMapFile`) instead")]
-    pub fn to_cbtemplate_json(&self) -> Result<String, TransformError> {
-        for role in &self.wells {
-            if let PlateWellRole::Treatment { dilution_x, .. } = role
-                && !dilution_x.is_finite()
-            {
-                return Err(TransformError::InvalidInput {
-                    message: format!("failed to serialize plate template JSON: cannot serialize non-finite float {dilution_x} to JSON"),
-                });
-            }
-        }
-        serde_json::to_string(self).map_err(|err| TransformError::InvalidInput { message: format!("failed to serialize plate template JSON: {err}") })
-    }
-
-    /// Parse a legacy `.cbtemplate` JSON string back into a validated [`PlateMapTemplate`].
-    #[deprecated(note = "use versioned `.cbplate` persistence (`curvebook_format::PlateMapFile`) instead")]
-    pub fn from_cbtemplate_json(json: &str) -> Result<Self, TransformError> {
-        if json.len() > MAX_CBTEMPLATE_JSON_BYTES {
-            return Err(TransformError::InvalidInput {
-                message: format!("plate template JSON length ({} bytes) exceeds maximum {MAX_CBTEMPLATE_JSON_BYTES} bytes", json.len()),
-            });
-        }
-        let parsed: Self = serde_json::from_str(json)
-            .map_err(|err| TransformError::InvalidInput { message: format!("failed to parse plate template JSON: {err}") })?;
-        parsed.validate()?;
-        Ok(parsed)
     }
 }
 

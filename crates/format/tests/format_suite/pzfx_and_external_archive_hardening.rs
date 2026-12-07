@@ -587,7 +587,7 @@ fn fa_sec04_12_container_sheet_id_remap_covers_hooks_outliers_notes_and_inline_t
 
     let mut nl_spec = NonlinearFitSpec::new("one_site_binding");
     nl_spec.parameter_rules.push(param_rule("Bmax", ParameterScope::HookedConstant(info_hook)));
-    let rs_nl = result_sheet_with_kind("res_nl", "Data 1", AnalysisKind::NonlinearRegression(nl_spec));
+    let rs_nl = result_sheet_with_kind("res_nl", "Data 1", AnalysisKind::NonlinearRegression(Box::new(nl_spec)));
 
     let mut gs = GraphSheet::new_uninitialized_for_data("Graph 1", &ds).unwrap();
     gs.spec.title = String::from("Title {{info:Info 1:Conc}} / {{result:Result 1:0:EC50}}");

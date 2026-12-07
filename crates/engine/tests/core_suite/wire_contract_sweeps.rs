@@ -933,71 +933,80 @@ fn analysis_spec_option_effectivity_sweep() -> Result<(), String> {
         (
             "NonlinearFitSpec::method",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { method: FitMethod::LeastSquares, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { method: FitMethod::RobustCauchy, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                method: FitMethod::LeastSquares,
+                ..NonlinearFitSpec::new("straight_line")
+            })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                method: FitMethod::RobustCauchy,
+                ..NonlinearFitSpec::new("straight_line")
+            })),
         ),
         (
             "NonlinearFitSpec::weighting",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { weighting: WeightingScheme::None, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                weighting: WeightingScheme::None,
+                ..NonlinearFitSpec::new("straight_line")
+            })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
                 weighting: WeightingScheme::RelativeSquare,
                 ..NonlinearFitSpec::new("straight_line")
-            }),
+            })),
         ),
         (
             "NonlinearFitSpec::profile_likelihood_ci",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { profile_likelihood_ci: true, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { profile_likelihood_ci: true, ..NonlinearFitSpec::new("straight_line") })),
         ),
         (
             "NonlinearFitSpec::normality_of_residuals",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { normality_of_residuals: false, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { normality_of_residuals: true, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { normality_of_residuals: false, ..NonlinearFitSpec::new("straight_line") })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { normality_of_residuals: true, ..NonlinearFitSpec::new("straight_line") })),
         ),
         (
             "NonlinearFitSpec::homoscedasticity_test",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { homoscedasticity_test: false, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { homoscedasticity_test: true, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { homoscedasticity_test: false, ..NonlinearFitSpec::new("straight_line") })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { homoscedasticity_test: true, ..NonlinearFitSpec::new("straight_line") })),
         ),
         (
             "NonlinearFitSpec::emit_residuals_tab",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { emit_residuals_tab: false, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { emit_residuals_tab: true, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { emit_residuals_tab: false, ..NonlinearFitSpec::new("straight_line") })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { emit_residuals_tab: true, ..NonlinearFitSpec::new("straight_line") })),
         ),
         (
             "NonlinearFitSpec::emit_covariance_tab",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { emit_covariance_tab: false, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { emit_covariance_tab: true, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { emit_covariance_tab: false, ..NonlinearFitSpec::new("straight_line") })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { emit_covariance_tab: true, ..NonlinearFitSpec::new("straight_line") })),
         ),
         (
             "NonlinearFitSpec::emit_extra_gof",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { emit_extra_gof: false, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { emit_extra_gof: true, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { emit_extra_gof: false, ..NonlinearFitSpec::new("straight_line") })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { emit_extra_gof: true, ..NonlinearFitSpec::new("straight_line") })),
         ),
         (
             "NonlinearFitSpec::confidence_bands",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { confidence_bands: false, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { confidence_bands: true, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { confidence_bands: false, ..NonlinearFitSpec::new("straight_line") })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { confidence_bands: true, ..NonlinearFitSpec::new("straight_line") })),
         ),
         (
             "NonlinearFitSpec::prediction_bands",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { prediction_bands: false, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { prediction_bands: true, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { prediction_bands: false, ..NonlinearFitSpec::new("straight_line") })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { prediction_bands: true, ..NonlinearFitSpec::new("straight_line") })),
         ),
         (
             "NonlinearFitSpec::create_summary_graph",
             "xy-rep",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { create_summary_graph: false, ..NonlinearFitSpec::new("straight_line") }),
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec { create_summary_graph: true, ..NonlinearFitSpec::new("straight_line") }),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { create_summary_graph: false, ..NonlinearFitSpec::new("straight_line") })),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec { create_summary_graph: true, ..NonlinearFitSpec::new("straight_line") })),
         ),
         // SplineLowessSpec
         (

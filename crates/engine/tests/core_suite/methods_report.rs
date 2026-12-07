@@ -310,8 +310,14 @@ fn nonlinear_regression_formula_rout_weighting_global_comparison_and_latex_escap
     run_cmds(
         &mut session,
         &[
-            ("analysis.run", json!({ "spec": AnalysisSpec::new("res-4pl-f", "xy-4pl", AnalysisKind::NonlinearRegression(fit_f)).unwrap() })),
-            ("analysis.run", json!({ "spec": AnalysisSpec::new("res-4pl-aicc", "xy-4pl", AnalysisKind::NonlinearRegression(fit_aicc)).unwrap() })),
+            (
+                "analysis.run",
+                json!({ "spec": AnalysisSpec::new("res-4pl-f", "xy-4pl", AnalysisKind::NonlinearRegression(Box::new(fit_f))).unwrap() }),
+            ),
+            (
+                "analysis.run",
+                json!({ "spec": AnalysisSpec::new("res-4pl-aicc", "xy-4pl", AnalysisKind::NonlinearRegression(Box::new(fit_aicc))).unwrap() }),
+            ),
         ],
     );
 
@@ -1300,7 +1306,7 @@ fn mi_clamping_nonlinear_rules_pb_deming_and_power_dirty_fallback() {
     };
     let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     nl.parameter_rules = vec![const_rule("EC50", 1e-7), const_rule("hillslope", 1.0), const_rule("HillSlope", 2.0)];
-    let mut nl_res = ResultSheet::new(AnalysisSpec::new("res-nl-legacy", "xy-pb", AnalysisKind::NonlinearRegression(nl)).unwrap()).unwrap();
+    let mut nl_res = ResultSheet::new(AnalysisSpec::new("res-nl-legacy", "xy-pb", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap()).unwrap();
     nl_res.status = ResultStatus::UpToDate;
     synth_doc.add_result_sheet(nl_res).unwrap();
     let nl_rep = rep_txt(&synth_doc, "res-nl-legacy");
@@ -1314,7 +1320,8 @@ fn mi_clamping_nonlinear_rules_pb_deming_and_power_dirty_fallback() {
     let mut dsl_nl = NonlinearFitSpec::new("custom_hill");
     dsl_nl.custom_dsl = Some(String::from("Y = Top * X / (Kd + X)"));
     dsl_nl.parameter_rules = vec![const_rule("kd", 5.0), const_rule("BogusParam", 9.0)];
-    let mut dsl_res = ResultSheet::new(AnalysisSpec::new("res-dsl-rules", "xy-pb", AnalysisKind::NonlinearRegression(dsl_nl)).unwrap()).unwrap();
+    let mut dsl_res =
+        ResultSheet::new(AnalysisSpec::new("res-dsl-rules", "xy-pb", AnalysisKind::NonlinearRegression(Box::new(dsl_nl))).unwrap()).unwrap();
     dsl_res.status = ResultStatus::UpToDate;
     synth_doc.add_result_sheet(dsl_res).unwrap();
     let dsl_rep = rep_txt(&synth_doc, "res-dsl-rules");
@@ -1418,7 +1425,7 @@ fn hook_sources_format_without_debug_prose() {
         hook_rule("Top", HookSource::InfoConstant { info_sheet_id: None, constant_name: String::from("Top") }),
         hook_rule("Bottom", HookSource::ColumnTitleValue { data_sheet_id: SheetId::new("xy-1"), data_set_index: 0 }),
     ];
-    let mut nl_res = ResultSheet::new(AnalysisSpec::new("fit-hook", "xy-1", AnalysisKind::NonlinearRegression(nl_fit)).unwrap()).unwrap();
+    let mut nl_res = ResultSheet::new(AnalysisSpec::new("fit-hook", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl_fit))).unwrap()).unwrap();
     nl_res.status = ResultStatus::UpToDate;
     doc.add_result_sheet(nl_res).unwrap();
 
@@ -1568,7 +1575,7 @@ fn report_accuracy_coercions_latex_safety_and_exclusion_audit_parity() {
     });
     let mut nfit = NonlinearFitSpec::new("custom_dsl");
     nfit.custom_dsl = Some("Y = a_1 & α\n+ b".into());
-    let mut fit_res = ResultSheet::new(AnalysisSpec::new("res-tex", "xy-tr", AnalysisKind::NonlinearRegression(nfit)).unwrap()).unwrap();
+    let mut fit_res = ResultSheet::new(AnalysisSpec::new("res-tex", "xy-tr", AnalysisKind::NonlinearRegression(Box::new(nfit))).unwrap()).unwrap();
     fit_res.tabs.push(ResultTab {
         id: "t1".into(),
         title: "Params".into(),

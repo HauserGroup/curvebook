@@ -687,7 +687,7 @@ fn wf43_human_xy_serial_dilution_constrained_4pl_and_auc() -> TestRes {
         zero_x_substitute: None,
         asymmetric_ci_policy: Default::default(),
     });
-    let fit_kind = AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+    let fit_kind = AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
         parameter_rules: vec![
             ParameterRule {
                 name: String::from("Bottom"),
@@ -705,7 +705,7 @@ fn wf43_human_xy_serial_dilution_constrained_4pl_and_auc() -> TestRes {
             },
         ],
         ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
-    });
+    }));
     run.verify_reference(
         ReferenceSpec::for_result(fit_id.clone(), |sess| {
             let xf_out = exec(sess, "analysis.run", json!({ "source_sheet_id": ref_ds_id.as_str(), "kind": xform_kind }))?;

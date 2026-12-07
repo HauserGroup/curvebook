@@ -1148,7 +1148,7 @@ fn r20_14_clickable_links_use_link_button_and_open_destinations() -> TestRes {
         lower_bound: None,
         upper_bound: None,
     }];
-    let mut fit_spec = err_s(AnalysisSpec::new("4PL Fit", SheetId::from("ds-xy"), AnalysisKind::NonlinearRegression(nl)))?;
+    let mut fit_spec = err_s(AnalysisSpec::new("4PL Fit", SheetId::from("ds-xy"), AnalysisKind::NonlinearRegression(Box::new(nl))))?;
     fit_spec.id = fit_id.clone();
     err_s(doc.add_result_sheet(err_s(ResultSheet::new(fit_spec))?))?;
     let mut fit_app = UiApp::from_session(Session::from_document(doc));
@@ -1488,8 +1488,11 @@ fn r15_gui_39_command_search_uses_localized_label_and_platform_shortcut_formatti
 #[test]
 fn r15_gui_40_live_tex_equation_does_not_double_paint_egui_overlay_text() -> TestRes {
     let mut app = seed_xy_row_titled_app()?;
-    let spec =
-        err_s(AnalysisSpec::new("res-nl", "ds-xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_inhibitor_vs_response_3pl"))))?;
+    let spec = err_s(AnalysisSpec::new(
+        "res-nl",
+        "ds-xy",
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_inhibitor_vs_response_3pl"))),
+    ))?;
     let mut nl_rs = err_s(ResultSheet::new(spec))?;
     nl_rs.status = ResultStatus::UpToDate;
     nl_rs.scalars = [("Bottom", 5.0), ("Top", 95.0), ("LogIC50", -6.2)]

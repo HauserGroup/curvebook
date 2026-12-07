@@ -1178,7 +1178,7 @@ fn r23_6_regression_distribution_overflow_and_sheet_id_truncation() {
     for raw_id in [long_ascii_id, long_utf8_id] {
         let mut nl = nl_fast("plot_distribution");
         nl.plot_distribution = Some(norm_std.clone());
-        let spec = AnalysisSpec::new(raw_id, empty_sheet.id.clone(), AnalysisKind::NonlinearRegression(nl)).unwrap();
+        let spec = AnalysisSpec::new(raw_id, empty_sheet.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
         let rs = execute_analysis(&spec, &empty_sheet, &hooks).unwrap();
         let analyzable = rs.analyzable_data.as_ref().expect("analyzable_data must not be silently dropped");
         assert!(analyzable.id.as_str().len() <= curvebook_doc::error::MAX_SHEET_ID_BYTES && analyzable.id.as_str().ends_with("_curve"));

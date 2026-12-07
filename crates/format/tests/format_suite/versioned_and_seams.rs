@@ -842,7 +842,7 @@ fn v8_to_v9_migrations_remap_curve_and_pharma_equations() {
         spec.weighting = WeightingScheme::None;
         spec.parameter_rules = rules;
         spec.comparison = cmp;
-        let an = AnalysisSpec::new(id, "xy-1", AnalysisKind::NonlinearRegression(spec)).unwrap();
+        let an = AnalysisSpec::new(id, "xy-1", AnalysisKind::NonlinearRegression(Box::new(spec))).unwrap();
         serde_json::to_value(ResultSheet::new(an).unwrap()).unwrap()
     };
 

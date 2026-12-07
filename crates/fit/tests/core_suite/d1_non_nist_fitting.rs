@@ -192,7 +192,8 @@ fn r_4_5_2_noisy_oracles_exponential_growth_hill_mixed_inhibition_and_lq_surviva
     };
     let sheets = [mix_sheet.clone()];
     let hooks = HookContext { data_sheets: &sheets, ..HookContext::default() };
-    let mix_spec = AnalysisSpec::new(SheetId::new("ana-mix"), mix_sheet.id.clone(), AnalysisKind::NonlinearRegression(mix_nl.clone())).unwrap();
+    let mix_spec =
+        AnalysisSpec::new(SheetId::new("ana-mix"), mix_sheet.id.clone(), AnalysisKind::NonlinearRegression(Box::new(mix_nl.clone()))).unwrap();
     let res_mix = execute_nonlinear_analysis(&mix_spec, &mix_nl, &mix_sheet, &hooks).unwrap();
     assert_eq!(res_mix.status, ResultStatus::UpToDate);
     oracles.assert_case(

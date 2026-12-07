@@ -260,7 +260,7 @@ fn wf01_human_xy_dose_response_format_exclude_with_reason() -> TestRes {
     let mut ref_nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     ref_nl.profile_likelihood_ci = true;
     ref_nl.confidence_bands = true;
-    let nl_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(ref_nl)).map_err(|e| e.to_string())?;
+    let nl_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(ref_nl))).map_err(|e| e.to_string())?;
 
     run.verify_reference(
         ReferenceSpec::for_result(fit_id.clone(), move |sess| {
@@ -1042,7 +1042,7 @@ fn r20_4_five_stage_dose_response_split_view_acceptance() -> TestRes {
     let mut ref_sheet = fx.to_data_sheet("ref-r20-4").map_err(|e| e.to_string())?;
     ref_sheet.title = String::from("Dose-Response Split 4PL");
     let ref_nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
-    let nl_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(ref_nl)).map_err(|e| e.to_string())?;
+    let nl_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(ref_nl))).map_err(|e| e.to_string())?;
 
     run.verify_reference(
         ReferenceSpec::for_result(fit_id.clone(), move |sess| {
@@ -1218,8 +1218,8 @@ fn r10_39_analyze_short_list_search_and_raw_dose_response_workflow() -> TestRes 
         ref_xy.data_sets[1].cells[r][0] = Cell::number(format!("{:.6}", raw_ys_b[r]).parse::<f64>().unwrap());
     }
     let ref_sheet = DataSheet::new("ref-r10-39-raw", "Raw Dose-Response Assay", TableArchetype::Xy(ref_xy)).map_err(|e| e.to_string())?;
-    let nl_kind =
-        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+    let nl_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("agonist_vs_response_4pl"))))
+        .map_err(|e| e.to_string())?;
 
     run.verify_reference(
         ReferenceSpec::for_result(fit_id.clone(), move |sess| {
@@ -1331,8 +1331,8 @@ fn r10_39_analyze_log_dose_response_workflow() -> TestRes {
     // Stage 3: D1 oracle verification against fresh headless Session.
     let mut ref_sheet = fx.to_data_sheet("ref-r10-39-log").map_err(|e| e.to_string())?;
     ref_sheet.title = String::from("Log Dose-Response Assay");
-    let nl_kind =
-        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+    let nl_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+        .map_err(|e| e.to_string())?;
 
     run.verify_reference(
         ReferenceSpec::for_result(fit_id.clone(), move |sess| {
@@ -1558,8 +1558,8 @@ fn fit_auto_attaches_overlay_to_linked_xy_graph_atomic_undo_and_main_data_tab() 
     // Stage 4: D1 oracle verification against fresh headless Session.
     let mut ref_sheet = fx.to_data_sheet("ref-auto-overlay").map_err(|e| e.to_string())?;
     ref_sheet.title = String::from("Auto Overlay Assay");
-    let nl_kind =
-        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+    let nl_kind = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+        .map_err(|e| e.to_string())?;
     let expected_fit_id = fit_id.clone();
 
     run.verify_reference(

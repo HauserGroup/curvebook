@@ -2609,9 +2609,10 @@ fn issue_74_nonlinear_crosswalk_model1_only_and_inhibitor_hill_slope_sign() {
     use curvebook_doc::NonlinearFitSpec;
 
     let nl_sheet = |eq_id: &str, items: &[(&str, f64)]| {
-        let mut rs =
-            ResultSheet::new(AnalysisSpec::new("res-nl", "src-xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new(eq_id))).unwrap())
-                .unwrap();
+        let mut rs = ResultSheet::new(
+            AnalysisSpec::new("res-nl", "src-xy", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new(eq_id)))).unwrap(),
+        )
+        .unwrap();
         rs.scalars = items.iter().map(|&(k, v)| ResultScalarEntry { key: k.into(), data_set_index: Some(0), value: v, units: None }).collect();
         rs
     };
@@ -3021,7 +3022,12 @@ fn prism_crosswalk_matches_rm_f_treatment_two_way_custom_titles_and_inhibitor_4p
     let nl_rs = ResultSheet {
         scalars: vec![sc("HillSlope", Some(0), -1.4)],
         ..ResultSheet::new(
-            AnalysisSpec::new("res-nl", "data-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_inhibitor_vs_response_4pl"))).unwrap(),
+            AnalysisSpec::new(
+                "res-nl",
+                "data-1",
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_inhibitor_vs_response_4pl"))),
+            )
+            .unwrap(),
         )
         .unwrap()
     };

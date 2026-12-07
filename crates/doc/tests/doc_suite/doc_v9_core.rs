@@ -349,7 +349,8 @@ fn section_10_2_consolidated_remap_updates_every_sheet_id_field_and_inline_hook(
         },
     ];
     let mut res_fit =
-        ResultSheet::new(AnalysisSpec::new(old_res_fit.clone(), old_data.clone(), AnalysisKind::NonlinearRegression(fit_spec)).unwrap()).unwrap();
+        ResultSheet::new(AnalysisSpec::new(old_res_fit.clone(), old_data.clone(), AnalysisKind::NonlinearRegression(Box::new(fit_spec))).unwrap())
+            .unwrap();
     res_fit.status = ResultStatus::UpToDate;
     res_fit.eliminated_outliers.push(SourceCellId { sheet_id: old_data.clone(), row: 0, col: 0, subcol: 0 });
     res_fit.floating_notes.push(make_note("fn-fit", &format!("Ref {{{{scalar:{old_res_norm}:Zero}}}}")));

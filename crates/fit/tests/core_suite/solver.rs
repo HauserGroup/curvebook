@@ -945,7 +945,7 @@ fn ext_01_raw_x_scale_detection_and_nonlinear_checklist_warning() {
 
     let sheet_molar = xy_sheet_single("xy-molar", "Molar", "Drug", &raw_molar, &raw_molar.map(|c| 10.0 + 90.0 * c / (3e-8 + c)));
     let nl = nl_fast("log_agonist_vs_response_4pl");
-    let spec = AnalysisSpec::new("res-molar", "xy-molar", AnalysisKind::NonlinearRegression(nl.clone())).unwrap();
+    let spec = AnalysisSpec::new("res-molar", "xy-molar", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
     let res = execute_nonlinear_analysis(&spec, &nl, &sheet_molar, &HookContext::default()).unwrap();
     assert!(res.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.explanation.contains("agonist_vs_response_4pl")));
     let res_ki = exec_nl(&sheet_molar, nl_fast("one_site_fit_logic50"));

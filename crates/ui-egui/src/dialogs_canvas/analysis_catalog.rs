@@ -521,7 +521,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         "stats.roc" => Some(AnalysisKind::RocCurve(RocSpec::default())),
         "stats.factorial_anova" => Some(AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())),
         "fit.linear" => Some(AnalysisKind::LinearRegression(LinearRegressionSpec::default())),
-        "fit.nonlinear" => Some(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+        "fit.nonlinear" => Some(AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl")))),
         "fit.spline_lowess" => Some(AnalysisKind::FitSplineLowess(SplineLowessSpec::default())),
         "stats.survival_km" => Some(AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
             log_rank_mantel_cox: true,
