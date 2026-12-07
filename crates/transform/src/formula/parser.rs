@@ -671,6 +671,7 @@ enum ColRefKind {
     Bracketed,
     Ident,
     ColumnByName,
+    ColumnByIndex(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -681,11 +682,21 @@ struct ColRefSpan {
     kind: ColRefKind,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LevelCompareKind {
+    Eq,
+    Ne,
+    CountIf,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LevelCompareSpan {
     var: VarRef,
-    start: usize,
-    end: usize,
+    lit_start: usize,
+    lit_end: usize,
+    expr_start: usize,
+    expr_end: usize,
+    kind: LevelCompareKind,
     value: String,
 }
 
@@ -761,6 +772,120 @@ fn splice_formula_edits(formula: &str, mut edits: Vec<(usize, usize, String)>) -
     Some(out)
 }
 
+fn format_col_ref_replacement(kind: ColRefKind, target_name: &str) -> String {
+    match kind {
+        ColRefKind::Bracketed | ColRefKind::Ident => {
+            if target_name.contains(']') {
+                format!("col(\"{}\")", escape_formula_string_literal(target_name))
+            } else {
+                format!("[{target_name}]")
+            }
+        }
+        ColRefKind::ColumnByName => format!("\"{}\"", escape_formula_string_literal(target_name)),
+        ColRefKind::ColumnByIndex(_) => target_name.to_string(),
+    }
+}
+
+/// Rewrite positional column references (`col(idx)` and positional letter aliases such as `C`,
+/// `[C]`, or `col("C")`) when a new variable titled `inserted_title` is inserted at `insert_idx`
+/// into a `MultipleVariablesTable` whose pre-insertion titles are `old_titles`.
+///
+/// Uses the evaluator's exact lookup rules to preserve each reference's resolved input column.
+/// Returns `Ok(Some(rewritten))` if the formula changed, `Ok(None)` if it already preserves all
+/// bindings, or `Err(reason)` if the inserted column title would silently shadow/rebind a
+/// non-positional reference.
+pub fn rewrite_formula_on_mv_insert_column(
+    formula: &str,
+    old_titles: &[String],
+    insert_idx: usize,
+    inserted_title: &str,
+) -> Result<Option<String>, String> {
+    let old_refs: Vec<&str> = old_titles.iter().map(String::as_str).collect();
+    let mut new_refs: Vec<&str> = Vec::with_capacity(old_refs.len().saturating_add(1));
+    let clamped_idx = insert_idx.min(old_refs.len());
+    new_refs.extend_from_slice(old_refs.get(..clamped_idx).unwrap_or(&[]));
+    new_refs.push(inserted_title);
+    new_refs.extend_from_slice(old_refs.get(clamped_idx..).unwrap_or(&[]));
+
+    let Ok((_, collected)) = parse_formula_internal(formula, true) else {
+        return Ok(None);
+    };
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for span in collected.refs {
+        match span.kind {
+            ColRefKind::ColumnByIndex(orig_col) => {
+                if orig_col >= clamped_idx {
+                    let new_col = orig_col.saturating_add(1);
+                    edits.push((span.start, span.end, new_col.to_string()));
+                }
+            }
+            ColRefKind::Ident | ColRefKind::Bracketed | ColRefKind::ColumnByName => {
+                let is_ident = matches!(span.kind, ColRefKind::Ident);
+                let orig_col = if is_ident {
+                    super::eval::resolve_ident_mv_titles(&old_refs, &span.name)
+                } else {
+                    super::eval::resolve_mv_titles(&old_refs, &span.name)
+                };
+                let Some(orig_col) = orig_col else {
+                    continue;
+                };
+                let expected_new_col = if orig_col >= clamped_idx { orig_col.saturating_add(1) } else { orig_col };
+                let after_col = if is_ident {
+                    super::eval::resolve_ident_mv_titles(&new_refs, &span.name)
+                } else {
+                    super::eval::resolve_mv_titles(&new_refs, &span.name)
+                };
+                if after_col == Some(expected_new_col) {
+                    continue;
+                }
+                let needle = span.name.trim();
+                let matched_old_title = old_refs.iter().any(|t| t.trim().eq_ignore_ascii_case(needle));
+                let was_positional_alias = !matched_old_title && curvebook_doc::default_column_label(orig_col).eq_ignore_ascii_case(needle);
+                if was_positional_alias && orig_col >= clamped_idx {
+                    let new_alias = curvebook_doc::default_column_label(expected_new_col);
+                    let alias_resolves = if is_ident {
+                        super::eval::resolve_ident_mv_titles(&new_refs, &new_alias)
+                    } else {
+                        super::eval::resolve_mv_titles(&new_refs, &new_alias)
+                    };
+                    if alias_resolves == Some(expected_new_col) {
+                        let replacement = match span.kind {
+                            ColRefKind::Ident => new_alias,
+                            ColRefKind::Bracketed => format!("[{new_alias}]"),
+                            ColRefKind::ColumnByName => format!("\"{}\"", escape_formula_string_literal(&new_alias)),
+                            ColRefKind::ColumnByIndex(_) => unreachable_or_fallback(expected_new_col),
+                        };
+                        edits.push((span.start, span.end, replacement));
+                        continue;
+                    }
+                    let orig_title = old_refs.get(orig_col).map_or("", |t| t.trim());
+                    if !orig_title.is_empty() && super::eval::resolve_mv_titles(&new_refs, orig_title) == Some(expected_new_col) {
+                        edits.push((span.start, span.end, format_col_ref_replacement(span.kind, orig_title)));
+                        continue;
+                    }
+                    if !matches!(span.kind, ColRefKind::ColumnByName) {
+                        edits.push((span.start, span.end, format!("col({expected_new_col})")));
+                        continue;
+                    }
+                }
+                let rebound_desc = match after_col {
+                    Some(other_col) => format!("column {other_col}"),
+                    None => String::from("no column"),
+                };
+                return Err(format!(
+                    "inserting variable `{}` at column {clamped_idx} would silently rebind formula reference `{needle}` from column {orig_col} to {rebound_desc}",
+                    inserted_title.trim(),
+                ));
+            }
+        }
+    }
+    Ok(splice_formula_edits(formula, edits))
+}
+
+fn unreachable_or_fallback(col: usize) -> String {
+    col.to_string()
+}
+
 /// Rewrite column references in `formula` according to simultaneous `(old_title, new_title)` renames.
 ///
 /// Matches column names using exact trimmed case-sensitive lookup (consistent with
@@ -779,20 +904,14 @@ pub fn rewrite_formula_column_refs(formula: &str, renames: &[(&str, &str)]) -> O
     let (_, collected) = parse_formula_internal(formula, true).ok()?;
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for span in collected.refs {
+        if matches!(span.kind, ColRefKind::ColumnByIndex(_)) {
+            continue;
+        }
         let needle = span.name.trim();
         let Some(&(_, new_title)) = pairs.iter().find(|&&(old, _)| old == needle) else {
             continue;
         };
-        let replacement = match span.kind {
-            ColRefKind::Bracketed | ColRefKind::Ident => {
-                if new_title.contains(']') {
-                    format!("col(\"{}\")", escape_formula_string_literal(new_title))
-                } else {
-                    format!("[{new_title}]")
-                }
-            }
-            ColRefKind::ColumnByName => format!("\"{}\"", escape_formula_string_literal(new_title)),
-        };
+        let replacement = format_col_ref_replacement(span.kind, new_title);
         edits.push((span.start, span.end, replacement));
     }
     splice_formula_edits(formula, edits)
@@ -802,38 +921,85 @@ fn eq_level_text(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() { a.eq_ignore_ascii_case(b) } else { a.to_lowercase() == b.to_lowercase() }
 }
 
-/// Rewrite string literals compared against a recoded categorical column (`col_idx` / `col_title`)
-/// in equality/inequality (`=`, `==`, `!=`, `<>`) or `countif(col, "level")` expressions according
-/// to simultaneous `(from, to)` level mappings.
+/// Rewrite string literals compared against a recoded categorical column (`col_idx`) in
+/// equality/inequality (`=`, `==`, `!=`, `<>`) or `countif(col, "level")` expressions according
+/// to simultaneous exact `(from, to)` level mappings and the distinct `observed_levels_before`
+/// present in that column before recoding.
 ///
-/// Returns `Some(rewritten)` if at least one literal was updated, or `None` if nothing matched or
-/// `formula` could not be parsed.
+/// Resolves variable references with the evaluator's exact lookup rules (covering case-insensitive
+/// names, positional aliases, and `col(...)`). Only rewrites predicates whose matched observed
+/// levels actually changed; when a partial recode splits case variants (e.g. `Placebo` recoded
+/// while `placebo` remains untouched), preserves the predicate for both changed and untouched
+/// labels.
+///
+/// Returns `Some(rewritten)` if at least one expression was updated, or `None` if nothing changed
+/// or `formula` could not be parsed.
 #[must_use]
-pub fn rewrite_formula_recoded_level_literals(formula: &str, col_idx: usize, col_title: &str, mappings: &[(String, String)]) -> Option<String> {
+pub fn rewrite_formula_recoded_level_literals(
+    formula: &str,
+    col_titles: &[String],
+    col_idx: usize,
+    observed_levels_before: &[String],
+    mappings: &[(String, String)],
+) -> Option<String> {
     let pairs: Vec<(&str, &str)> =
         mappings.iter().map(|(from, to)| (from.trim(), to.trim())).filter(|(from, to)| !from.is_empty() && from != to).collect();
     if pairs.is_empty() {
         return None;
     }
-    let trimmed_title = col_title.trim();
+    let title_refs: Vec<&str> = col_titles.iter().map(String::as_str).collect();
     let (_, collected) = parse_formula_internal(formula, true).ok()?;
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for span in collected.levels {
         let var_matches = match &span.var {
-            VarRef::Ident(name) | VarRef::Bracketed(name) | VarRef::ColumnByName(name) => name.trim() == trimmed_title,
+            VarRef::Ident(name) => super::eval::resolve_ident_mv_titles(&title_refs, name) == Some(col_idx),
+            VarRef::Bracketed(name) | VarRef::ColumnByName(name) => super::eval::resolve_mv_titles(&title_refs, name) == Some(col_idx),
             VarRef::ColumnByIndex(idx) => *idx == col_idx,
             VarRef::InfoConstant(_) | VarRef::RowOneBased | VarRef::IndexZeroBased => false,
         };
         if !var_matches {
             continue;
         }
-        let lit_trimmed = span.value.trim();
-        let matched = pairs
-            .iter()
-            .find(|&&(from, _)| span.value == from || lit_trimmed == from)
-            .or_else(|| pairs.iter().find(|&&(from, _)| eq_level_text(&span.value, from) || eq_level_text(lit_trimmed, from)));
-        if let Some(&(_, to_label)) = matched {
-            edits.push((span.start, span.end, format!("\"{}\"", escape_formula_string_literal(to_label))));
+        let mut any_changed = false;
+        let mut targets: Vec<String> = Vec::new();
+        for observed in observed_levels_before {
+            if !eq_level_text(observed, &span.value) {
+                continue;
+            }
+            let mapped = match pairs.iter().find(|&&(from, _)| observed.as_str() == from) {
+                Some(&(_, to_label)) => {
+                    any_changed = true;
+                    to_label.to_string()
+                }
+                None => observed.clone(),
+            };
+            if !targets.iter().any(|existing| eq_level_text(existing, &mapped)) {
+                targets.push(mapped);
+            }
+        }
+        if !any_changed || targets.is_empty() {
+            continue;
+        }
+        if targets.len() == 1 {
+            if let Some(to_label) = targets.first() {
+                edits.push((span.lit_start, span.lit_end, format!("\"{}\"", escape_formula_string_literal(to_label))));
+            }
+        } else if let Some(expr_src) = formula.get(span.expr_start..span.expr_end)
+            && span.lit_start >= span.expr_start
+            && span.lit_end <= span.expr_end
+        {
+            let rel_start = span.lit_start - span.expr_start;
+            let rel_end = span.lit_end - span.expr_start;
+            if let (Some(prefix), Some(suffix)) = (expr_src.get(..rel_start), expr_src.get(rel_end..)) {
+                let parts: Vec<String> =
+                    targets.iter().map(|target| format!("{prefix}\"{}\"{suffix}", escape_formula_string_literal(target))).collect();
+                let joiner = match span.kind {
+                    LevelCompareKind::Eq => " || ",
+                    LevelCompareKind::Ne => " && ",
+                    LevelCompareKind::CountIf => " + ",
+                };
+                edits.push((span.expr_start, span.expr_end, format!("({})", parts.join(joiner))));
+            }
         }
     }
     splice_formula_edits(formula, edits)
@@ -1106,22 +1272,35 @@ impl Parser {
         None
     }
 
-    fn record_level_compare(&mut self, lhs: &Expr, lhs_span: Option<(usize, usize)>, op: BinaryOp, rhs: &Expr, rhs_span: Option<(usize, usize)>) {
+    fn record_level_compare(
+        &mut self,
+        lhs: &Expr,
+        lhs_span: Option<(usize, usize)>,
+        op: BinaryOp,
+        rhs: &Expr,
+        rhs_span: Option<(usize, usize)>,
+        expr_span: Option<(usize, usize)>,
+    ) {
         let Some(spans) = &mut self.level_spans else {
             return;
         };
-        if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+        let kind = match op {
+            BinaryOp::Eq => LevelCompareKind::Eq,
+            BinaryOp::Ne => LevelCompareKind::Ne,
+            _ => return,
+        };
+        let Some((expr_start, expr_end)) = expr_span else {
             return;
-        }
+        };
         match (lhs, rhs) {
             (Expr::Var(var), Expr::Text(val)) => {
-                if let Some((start, end)) = rhs_span {
-                    spans.push(LevelCompareSpan { var: var.clone(), start, end, value: val.clone() });
+                if let Some((lit_start, lit_end)) = rhs_span {
+                    spans.push(LevelCompareSpan { var: var.clone(), lit_start, lit_end, expr_start, expr_end, kind, value: val.clone() });
                 }
             }
             (Expr::Text(val), Expr::Var(var)) => {
-                if let Some((start, end)) = lhs_span {
-                    spans.push(LevelCompareSpan { var: var.clone(), start, end, value: val.clone() });
+                if let Some((lit_start, lit_end)) = lhs_span {
+                    spans.push(LevelCompareSpan { var: var.clone(), lit_start, lit_end, expr_start, expr_end, kind, value: val.clone() });
                 }
             }
             _ => {}
@@ -1140,7 +1319,11 @@ impl Parser {
             let rhs_start = self.cursor;
             let rhs = self.parse_expr(r_bp)?;
             let rhs_span = self.single_text_token_span(rhs_start);
-            self.record_level_compare(&lhs, lhs_span, op, &rhs, rhs_span);
+            let expr_span = match (self.tokens.get(lhs_start), self.tokens.get(self.cursor.saturating_sub(1))) {
+                (Some(first), Some(last)) if self.cursor > lhs_start => Some((first.pos, last.end)),
+                _ => None,
+            };
+            self.record_level_compare(&lhs, lhs_span, op, &rhs, rhs_span, expr_span);
             lhs = Expr::Binary { op, left: Box::new(lhs), right: Box::new(rhs) };
             lhs_span = None;
         }
@@ -1250,6 +1433,7 @@ impl Parser {
         self.advance();
         let mut args = Vec::new();
         let mut first_arg_text_span: Option<(usize, usize)> = None;
+        let mut first_arg_num_span: Option<(usize, usize)> = None;
         let mut second_arg_text_span: Option<(usize, usize)> = None;
         if !matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RParen)) {
             let saved_clause = self.in_clause_expr;
@@ -1260,10 +1444,15 @@ impl Parser {
                         TokenKind::Text(_) => Some((t.pos, t.end)),
                         _ => None,
                     });
+                    let arg_num_span = self.peek().and_then(|t| match t.kind {
+                        TokenKind::Number(_) => Some((t.pos, t.end)),
+                        _ => None,
+                    });
                     let before_cursor = self.cursor;
                     args.push(self.parse_expr(0)?);
                     if args.len() == 1 && self.cursor == before_cursor + 1 {
                         first_arg_text_span = arg_tok_span;
+                        first_arg_num_span = arg_num_span;
                     } else if args.len() == 2 && self.cursor == before_cursor + 1 {
                         second_arg_text_span = arg_tok_span;
                     }
@@ -1301,19 +1490,35 @@ impl Parser {
                         spans.push(ColRefSpan { start: str_start, end: str_end, name: col_name.clone(), kind: ColRefKind::ColumnByName });
                     }
                 }
+                Expr::Var(VarRef::ColumnByIndex(col_idx)) => {
+                    if let Some((num_start, num_end)) = first_arg_num_span {
+                        spans.push(ColRefSpan {
+                            start: num_start,
+                            end: num_end,
+                            name: col_idx.to_string(),
+                            kind: ColRefKind::ColumnByIndex(*col_idx),
+                        });
+                    }
+                }
                 _ => {}
             }
         }
-        if lower_name == "countif"
-            && let Some(level_spans) = &mut self.level_spans
+        let countif_level = if lower_name == "countif"
             && let Expr::Call { args: call_args, .. } = &expr
             && call_args.len() == 2
             && let (Expr::Var(var), Expr::Text(val)) = (&call_args[0], &call_args[1])
             && let Some((str_start, str_end)) = second_arg_text_span
         {
-            level_spans.push(LevelCompareSpan { var: var.clone(), start: str_start, end: str_end, value: val.clone() });
+            Some((var.clone(), str_start, str_end, val.clone()))
+        } else {
+            None
+        };
+        let final_expr = self.parse_call_postfix_clauses(expr)?;
+        if let (Some((var, lit_start, lit_end, value)), Some(level_spans)) = (countif_level, &mut self.level_spans) {
+            let expr_end = self.tokens.get(self.cursor.saturating_sub(1)).map_or(rparen_end, |t| t.end);
+            level_spans.push(LevelCompareSpan { var, lit_start, lit_end, expr_start: pos, expr_end, kind: LevelCompareKind::CountIf, value });
         }
-        self.parse_call_postfix_clauses(expr)
+        Ok(final_expr)
     }
 
     fn peek_ident_eq(&self, kw: &str) -> bool {

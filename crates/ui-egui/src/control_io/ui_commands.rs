@@ -2509,7 +2509,13 @@ fn quick_analysis_preset_for_sheet(ds: &curvebook_doc::DataSheet) -> &'static st
         curvebook_doc::TableKind::Xy => "linear_regression",
         curvebook_doc::TableKind::Column => {
             if ds.archetype.column_count() == 2 {
-                "t_test"
+                let is_paired = matches!(
+                    &ds.archetype,
+                    curvebook_doc::TableArchetype::Column(t)
+                        if t.design_hint == curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures
+                            && t.subcolumn_mode == curvebook_doc::SubcolumnMode::Single
+                );
+                if is_paired { "paired_t" } else { "unpaired_t" }
             } else if ds.archetype.column_count() >= 3 {
                 "one_way_anova"
             } else {

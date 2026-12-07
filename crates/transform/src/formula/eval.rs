@@ -355,6 +355,33 @@ fn lookup_info_value(info_sheet: Option<&InfoSheet>, name: &str) -> Option<Formu
     }
 }
 
+pub(crate) fn resolve_mv_titles(titles: &[&str], name: &str) -> Option<usize> {
+    let needle = name.trim();
+    if let Some(pos) = titles.iter().position(|t| t.trim() == needle) {
+        return Some(pos);
+    }
+    if let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(needle)) {
+        return Some(pos);
+    }
+    (0..titles.len()).find(|&i| default_column_label(i).eq_ignore_ascii_case(needle))
+}
+
+pub(crate) fn resolve_ident_mv_titles(titles: &[&str], name: &str) -> Option<usize> {
+    let needle = name.trim();
+    if !is_math_constant(needle) {
+        return resolve_mv_titles(titles, needle);
+    }
+    if let Some(pos) = titles.iter().position(|t| t.trim() == needle) {
+        return Some(pos);
+    }
+    if !needle.eq_ignore_ascii_case("e")
+        && let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(needle))
+    {
+        return Some(pos);
+    }
+    (0..titles.len()).find(|&i| default_column_label(i) == needle)
+}
+
 pub(crate) fn resolve_mv_column(mv: &MultipleVariablesTable, name: &str) -> Option<usize> {
     let needle = name.trim();
     if let Some(pos) = mv.variables.iter().position(|v| v.title.trim() == needle) {

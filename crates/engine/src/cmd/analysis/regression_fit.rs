@@ -1568,13 +1568,9 @@ pub(super) fn validate_and_canonicalize_select_roles(source_ds: &DataSheet, spec
         return Err(bad_input("cannot specify both `roles.subject` and legacy `subject_column`"));
     }
     let probe_mv = build_select_probe_mv(mv, derived_columns)?;
-    for (role_name, col_ref) in bindings.iter_refs() {
-        let _ = resolve_probe_column_ref(&probe_mv, role_name, col_ref)?;
-    }
-    for (_, col_ref) in bindings.iter_refs_mut() {
-        if let ExtractColumnRef::Index(idx) = col_ref
-            && let Some(var) = probe_mv.variables.get(*idx)
-        {
+    for (role_name, col_ref) in bindings.iter_refs_mut() {
+        let resolved_idx = resolve_probe_column_ref(&probe_mv, role_name, col_ref)?;
+        if let Some(var) = probe_mv.variables.get(resolved_idx) {
             let trimmed = var.title.trim();
             if !trimmed.is_empty() && probe_mv.variables.iter().filter(|v| v.title.trim().eq_ignore_ascii_case(trimmed)).count() == 1 {
                 *col_ref = ExtractColumnRef::Name(trimmed.to_owned());

@@ -2585,3 +2585,349 @@ fn insert_rows_shifts_outbound_live_link_source_and_rejects_mid_range_split() {
     };
     assert_eq!(*range, SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(3, 0, 0)));
 }
+
+#[test]
+fn insert_column_remaps_and_guards_outbound_live_links() {
+    let src = col_sheet("src", "Source", &[("A", &[10.0, 20.0]), ("B", &[100.0, 200.0])]);
+    let dst = col_sheet("dst", "Dest", &[("Linked", &[0.0, 0.0])]);
+    let dst_multi = col_sheet("dst-multi", "DestMulti", &[("C0", &[0.0, 0.0]), ("C1", &[0.0, 0.0])]);
+    let mut session = session_with("CB-198 Outbound Column Links", vec![src, dst, dst_multi]);
+
+    ok_cmd(
+        &mut session,
+        "table.pasteLink",
+        json!({
+            "target_sheet_id": "dst",
+            "source_sheet_id": "src",
+            "source_range": { "start": { "row": 0, "col": 1, "subcol": 0 }, "end": { "row": 1, "col": 1, "subcol": 0 } },
+            "start_row": 0,
+            "start_col": 0,
+            "link_id": "lnk-col-b"
+        }),
+    );
+    ok_cmd(&mut session, "stats.run", json!({ "source_sheet_id": "dst", "sheet_id": "desc", "kind": "descriptive_stats" }));
+    assert!((find_tab_metric(&session, "desc", "Mean").unwrap() - 150.0).abs() < 1e-9);
+
+    // Inserting a column before A moves original B from col 1 to col 2; link must follow and keep mean = 150.
+    ok_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "src", "at_col": 0, "title": "Prepended" }));
+    assert_eq!(rs(&session, "desc").status, ResultStatus::UpToDate);
+    assert!((find_tab_metric(&session, "desc", "Mean").unwrap() - 150.0).abs() < 1e-9);
+    let LinkSource::InternalSheet { range, .. } = &ds(&session, "dst").linked_regions[0].spec.source else {
+        panic!("expected internal sheet link");
+    };
+    assert_eq!(*range, SheetCellRange::new(CellCoord::new(0, 2, 0), CellCoord::new(1, 2, 0)));
+
+    // Frozen destination must reject inserting a column before its linked source range.
+    ok_cmd(&mut session, "sheet.freeze", json!({ "sheet_id": "dst" }));
+    let err_frozen = err_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "src", "at_col": 0, "title": "Blocked" }));
+    assert_eq!(err_frozen.code, ErrorCode::FrozenSheet);
+    ok_cmd(&mut session, "sheet.unfreeze", json!({ "sheet_id": "dst" }));
+
+    // Inserting a column inside the middle of a multi-column linked source range (cols 1..=2 at col 2) is rejected.
+    ok_cmd(
+        &mut session,
+        "table.pasteLink",
+        json!({
+            "target_sheet_id": "dst-multi",
+            "source_sheet_id": "src",
+            "source_range": { "start": { "row": 0, "col": 1, "subcol": 0 }, "end": { "row": 1, "col": 2, "subcol": 0 } },
+            "start_row": 0,
+            "start_col": 0,
+            "link_id": "lnk-multi"
+        }),
+    );
+    let err_split = err_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "src", "at_col": 2, "title": "Split" }));
+    assert_eq!(err_split.code, ErrorCode::BadInput);
+    assert!(err_split.message().contains("lnk-multi"), "got {}", err_split.message());
+}
+
+#[test]
+fn insert_column_remaps_multivariate_graph_channels() {
+    let sheet = mv_sheet(
+        "mv-g",
+        "MV Graph",
+        &[],
+        &[
+            ("V0", None, &num_cells(&[1.0, 2.0])),
+            ("V1", None, &num_cells(&[10.0, 20.0])),
+            ("V2", None, &num_cells(&[100.0, 200.0])),
+            ("Grp", Some(VariableRole::Categorical), &txt_cells(&["A", "B"])),
+            ("Sz", None, &num_cells(&[5.0, 10.0])),
+            ("Lbl", Some(VariableRole::Label), &txt_cells(&["P1", "P2"])),
+        ],
+    );
+    let mut doc = ProjectDocument::new("CB-203 MV Graph Insert Column").unwrap();
+    let mut spec = GraphSpec::default_for_data_sheet(&sheet);
+    spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 1,
+        y_column: 2,
+        color: ColorChannelMapping::Categorical { column: 3, palette: PaletteId::OkabeIto, level_order_override: None },
+        size: SizeChannelMapping::Variable { column: 4, min_radius_pt: 3.0, max_radius_pt: 12.0 },
+        label_column: Some(5),
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    doc.add_data_sheet(sheet).unwrap();
+    doc.add_graph_sheet(GraphSheet {
+        id: SheetId::new("g-mv"),
+        title: String::from("MV Scatter"),
+        initialized: true,
+        spec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    })
+    .unwrap();
+    let mut session = Session::from_document(doc);
+
+    ok_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "mv-g", "at_col": 0, "title": "Blank" }));
+    let mv_enc = gs(&session, "g-mv").spec.multivariate.as_ref().expect("multivariate encoding must survive");
+    assert_eq!(mv_enc.x_column, 2);
+    assert_eq!(mv_enc.y_column, 3);
+    assert_eq!(mv_enc.label_column, Some(6));
+    assert!(matches!(mv_enc.color, ColorChannelMapping::Categorical { column: 4, .. }));
+    assert!(matches!(mv_enc.size, SizeChannelMapping::Variable { column: 5, .. }));
+    let mv = mv_table(&session, "mv-g");
+    assert_eq!(mv.variables[mv_enc.x_column].title, "V1");
+    assert_eq!(mv.variables[mv_enc.y_column].title, "V2");
+    assert_eq!(mv.variables[mv_enc.x_column].cells[0].active_number(), Some(10.0));
+    assert_eq!(mv.variables[mv_enc.y_column].cells[0].active_number(), Some(100.0));
+}
+
+#[test]
+fn insert_rows_outbound_live_link_policy_shared_across_paste_link_and_csv() {
+    // 1. table.paste with mode = insert_rows
+    let src = col_sheet("src", "Source", &[("A", &[100.0, 200.0])]);
+    let dst = col_sheet("dst", "Dest", &[("Linked", &[0.0, 0.0])]);
+    let feed = col_sheet("feed", "Feed", &[("F", &[55.0])]);
+    let mut session = session_with("CB-206 Paste InsertRows", vec![src, dst, feed]);
+    ok_cmd(
+        &mut session,
+        "table.pasteLink",
+        json!({
+            "target_sheet_id": "dst",
+            "source_sheet_id": "src",
+            "source_range": { "start": { "row": 0, "col": 0, "subcol": 0 }, "end": { "row": 1, "col": 0, "subcol": 0 } },
+            "start_row": 0,
+            "start_col": 0,
+            "link_id": "lnk-p"
+        }),
+    );
+    ok_cmd(&mut session, "stats.run", json!({ "source_sheet_id": "dst", "sheet_id": "desc", "kind": "descriptive_stats" }));
+    assert!((find_tab_metric(&session, "desc", "Mean").unwrap() - 150.0).abs() < 1e-9);
+
+    ok_cmd(&mut session, "table.paste", json!({ "sheet_id": "src", "rows": [[99.0]], "start_row": 0, "start_col": 0, "mode": "insert_rows" }));
+    assert_eq!(rs(&session, "desc").status, ResultStatus::UpToDate);
+    assert!((find_tab_metric(&session, "desc", "Mean").unwrap() - 150.0).abs() < 1e-9);
+
+    // Mid-range paste insert_rows (row 2 splits 1..=2) must be rejected cleanly without mutating src.
+    let err_mid =
+        err_cmd(&mut session, "table.paste", json!({ "sheet_id": "src", "rows": [[77.0]], "start_row": 2, "start_col": 0, "mode": "insert_rows" }));
+    assert_eq!(err_mid.code, ErrorCode::BadInput);
+    assert_eq!(ds(&session, "src").archetype.row_count(), 3);
+    assert!((find_tab_metric(&session, "desc", "Mean").unwrap() - 150.0).abs() < 1e-9);
+
+    // 2. table.pasteLink with mode = insert_rows into src shifts outbound link to dst
+    ok_cmd(
+        &mut session,
+        "table.pasteLink",
+        json!({
+            "target_sheet_id": "src",
+            "source_sheet_id": "feed",
+            "source_range": { "start": { "row": 0, "col": 0, "subcol": 0 }, "end": { "row": 0, "col": 0, "subcol": 0 } },
+            "start_row": 0,
+            "start_col": 0,
+            "mode": "insert_rows",
+            "link_id": "lnk-feed"
+        }),
+    );
+    assert!((find_tab_metric(&session, "desc", "Mean").unwrap() - 150.0).abs() < 1e-9);
+
+    // 3. table.importCsv with mode = insert_rows into a fresh src -> dst link
+    let src2 = col_sheet("src2", "Source2", &[("A", &[100.0, 200.0])]);
+    let dst2 = col_sheet("dst2", "Dest2", &[("Linked", &[0.0, 0.0])]);
+    let mut sess_csv = session_with("CB-206 CSV InsertRows", vec![src2, dst2]);
+    ok_cmd(
+        &mut sess_csv,
+        "table.pasteLink",
+        json!({
+            "target_sheet_id": "dst2",
+            "source_sheet_id": "src2",
+            "source_range": { "start": { "row": 0, "col": 0, "subcol": 0 }, "end": { "row": 1, "col": 0, "subcol": 0 } },
+            "start_row": 0,
+            "start_col": 0,
+            "link_id": "lnk-csv"
+        }),
+    );
+    ok_cmd(&mut sess_csv, "stats.run", json!({ "source_sheet_id": "dst2", "sheet_id": "desc2", "kind": "descriptive_stats" }));
+    assert!((find_tab_metric(&sess_csv, "desc2", "Mean").unwrap() - 150.0).abs() < 1e-9);
+    ok_cmd(
+        &mut sess_csv,
+        "table.importCsv",
+        json!({ "sheet_id": "src2", "csv": "99\n", "has_header": false, "start_row": 0, "start_col": 0, "mode": "insert_rows" }),
+    );
+    assert!((find_tab_metric(&sess_csv, "desc2", "Mean").unwrap() - 150.0).abs() < 1e-9);
+    let err_csv_mid = err_cmd(
+        &mut sess_csv,
+        "table.importCsv",
+        json!({ "sheet_id": "src2", "csv": "88\n", "has_header": false, "start_row": 2, "start_col": 0, "mode": "insert_rows" }),
+    );
+    assert_eq!(err_csv_mid.code, ErrorCode::BadInput);
+    assert_eq!(ds(&sess_csv, "src2").archetype.row_count(), 3);
+}
+
+#[test]
+fn extract_and_rearrange_role_persists_canonical_title_and_resists_confusable_variable() {
+    let mv = mv_sheet("mv-role", "Roles", &[], &[("Time", None, &num_cells(&[1.0, 2.0])), ("Y", None, &num_cells(&[10.0, 20.0]))]);
+    let mut session = session_with("CB-208 Extract Role", vec![mv]);
+
+    // Case-insensitive role name "time" must canonicalize to "Time" on persistence.
+    ok_cmd(
+        &mut session,
+        "transform.run",
+        json!({
+            "sheet_id": "ext-xy",
+            "source_sheet_id": "mv-role",
+            "kind": "select_and_transform",
+            "target_archetype": "Xy",
+            "roles": { "x": "time", "response": "Y" }
+        }),
+    );
+    let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(saved_roles), .. }) = &rs(&session, "ext-xy").analysis.kind
+    else {
+        panic!("expected saved SelectAndTransform roles");
+    };
+    assert_eq!(saved_roles.x, Some(ExtractColumnRef::Name(String::from("Time"))));
+
+    let extract_x_vals = |s: &Session| -> Vec<Option<f64>> {
+        let derived = rs(s, "ext-xy").analyzable_data.as_ref().expect("derived XY sheet");
+        let TableArchetype::Xy(xy) = &derived.archetype else { panic!("expected Xy") };
+        xy.x_cells.iter().map(|row| row[0].active_number()).collect()
+    };
+    assert_eq!(extract_x_vals(&session), vec![Some(1.0), Some(2.0)]);
+
+    // Creating a distinct calculated variable named `time` = Time*60 must NOT hijack `roles.x`.
+    ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-role", "title": "time", "formula": "Time*60" }));
+    assert_eq!(rs(&session, "ext-xy").status, ResultStatus::UpToDate);
+    assert_eq!(extract_x_vals(&session), vec![Some(1.0), Some(2.0)]);
+
+    // Inserting a column with an exact colliding title `Time` must be rejected with Conflict.
+    let err_dup = err_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "mv-role", "at_col": 0, "title": "Time" }));
+    assert_eq!(err_dup.code, ErrorCode::Conflict);
+
+    // Even for a legacy/uncanonicalized saved role `roles.x = "time"`, creating a confusable `time` variable is rejected.
+    let mv2 = mv_sheet("mv-legacy", "LegacyRoles", &[], &[("Time", None, &num_cells(&[1.0, 2.0])), ("Y", None, &num_cells(&[10.0, 20.0]))]);
+    let mut sess2 = session_with("CB-208 Legacy Uncanonicalized Role", vec![mv2]);
+    ok_cmd(
+        &mut sess2,
+        "transform.run",
+        json!({
+            "sheet_id": "ext-leg",
+            "source_sheet_id": "mv-legacy",
+            "kind": "select_and_transform",
+            "target_archetype": "Xy",
+            "roles": { "x": "Time", "response": "Y" }
+        }),
+    );
+    let mut legacy_doc = sess2.document().clone();
+    if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(r), .. }) =
+        &mut legacy_doc.result_sheet_mut(&SheetId::new("ext-leg")).unwrap().analysis.kind
+    {
+        r.x = Some(ExtractColumnRef::Name(String::from("time")));
+    }
+    let mut sess2 = Session::from_document(legacy_doc);
+    let err_hijack = err_cmd(&mut sess2, "table.setCalculatedVariable", json!({ "sheet_id": "mv-legacy", "title": "time", "formula": "Time*60" }));
+    assert_eq!(err_hijack.code, ErrorCode::Conflict);
+}
+
+#[test]
+fn insert_column_preserves_calculated_column_positional_aliases_and_guards_collisions() {
+    let mv = mv_sheet(
+        "mv-alias",
+        "Aliases",
+        &[],
+        &[("Alpha", None, &num_cells(&[1.0])), ("Beta", None, &num_cells(&[10.0])), ("Gamma", None, &num_cells(&[100.0]))],
+    );
+    let mut session = session_with("CB-215 Calculated Alias", vec![mv]);
+    ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-alias", "title": "DerivedAlias", "formula": "C*10" }));
+    ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-alias", "title": "DerivedIdx", "formula": "col(2)*10" }));
+    assert_eq!(mv_table(&session, "mv-alias").variables[3].cells[0].active_number(), Some(1000.0));
+    assert_eq!(mv_table(&session, "mv-alias").variables[4].cells[0].active_number(), Some(1000.0));
+
+    // Insert blank column before Beta (at_col = 1): Gamma shifts from col 2 (C) to col 3 (D).
+    ok_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "mv-alias", "at_col": 1, "title": "Inserted" }));
+    let mv_after = mv_table(&session, "mv-alias");
+    assert_eq!(mv_after.variables[4].cells[0].active_number(), Some(1000.0));
+    assert_eq!(mv_after.variables[5].cells[0].active_number(), Some(1000.0));
+
+    // Inserting a column titled `Gamma` before col 3 would shadow title-based references — verify guard works.
+    ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-alias", "title": "ByTitle", "formula": "Gamma*2" }));
+    let err_shadow = err_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "mv-alias", "at_col": 0, "title": "Gamma" }));
+    assert_eq!(err_shadow.code, ErrorCode::Conflict);
+}
+
+#[test]
+fn recode_levels_rewrites_case_insensitive_and_alias_column_refs() {
+    let mv = mv_sheet("mv-rec", "RecodeAlias", &[], &[("Arm", Some(VariableRole::Categorical), &txt_cells(&["Placebo", "Drug"]))]);
+    let mut session = session_with("CB-226 Recode Alias", vec![mv]);
+    for (title, formula) in [
+        ("Exact", "IF([Arm] = \"Placebo\", 1, 0)"),
+        ("ByIdx", "IF(col(0) = \"Placebo\", 1, 0)"),
+        ("Lower", "IF([arm] = \"Placebo\", 1, 0)"),
+        ("Alias", "IF(A = \"Placebo\", 1, 0)"),
+    ] {
+        ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-rec", "title": title, "formula": formula }));
+    }
+    ok_cmd(
+        &mut session,
+        "transform.run",
+        json!({
+            "sheet_id": "st-rec",
+            "source_sheet_id": "mv-rec",
+            "kind": "select_and_transform",
+            "target_archetype": "MultipleVariables",
+            "filter_formula": "A = \"Placebo\"",
+            "derived_columns": [{ "title": "IsPbo", "formula": "IF([arm] = \"Placebo\", 1, 0)" }]
+        }),
+    );
+
+    ok_cmd(&mut session, "table.recodeLevels", json!({ "sheet_id": "mv-rec", "col": 0, "mappings": { "Placebo": "PBO" } }));
+    let mv_after = mv_table(&session, "mv-rec");
+    for col_idx in 1..=4 {
+        let vals: Vec<Option<f64>> = mv_after.variables[col_idx].cells.iter().map(Cell::active_number).collect();
+        assert_eq!(vals, vec![Some(1.0), Some(0.0)], "column {} ({}) changed after recode", col_idx, mv_after.variables[col_idx].title);
+    }
+    let derived = rs(&session, "st-rec").analyzable_data.as_ref().expect("SelectAndTransform output");
+    assert_eq!(derived.archetype.row_count(), 1, "SelectAndTransform filter using alias A must still match 1 row");
+}
+
+#[test]
+fn recode_levels_preserves_unmatched_and_partial_case_variant_predicates() {
+    // 1. Zero-match recode (`PLACEBO` -> `PBO` when data has `Placebo`) must leave formula untouched.
+    let mv1 = mv_sheet("mv-zero", "ZeroMatch", &[], &[("Arm", Some(VariableRole::Categorical), &txt_cells(&["Placebo", "Drug"]))]);
+    let mut s1 = session_with("CB-227 Zero Match", vec![mv1]);
+    ok_cmd(&mut s1, "table.setCalculatedVariable", json!({ "sheet_id": "mv-zero", "title": "Flag", "formula": "IF([Arm] = \"Placebo\", 1, 0)" }));
+    let out = ok_cmd(&mut s1, "table.recodeLevels", json!({ "sheet_id": "mv-zero", "col": 0, "mappings": { "PLACEBO": "PBO" } }));
+    assert_eq!(out.payload["recoded_count"].as_u64(), Some(0));
+    let vals1: Vec<Option<f64>> = mv_table(&s1, "mv-zero").variables[1].cells.iter().map(Cell::active_number).collect();
+    assert_eq!(vals1, vec![Some(1.0), Some(0.0)]);
+
+    // 2. Partial recode of case variants (`Placebo` and `placebo`, recoding only `Placebo` -> `PBO`).
+    let mv2 = mv_sheet("mv-part", "PartialCase", &[], &[("Arm", Some(VariableRole::Categorical), &txt_cells(&["Placebo", "placebo", "Drug"]))]);
+    let mut s2 = session_with("CB-227 Partial Case", vec![mv2]);
+    ok_cmd(&mut s2, "table.setCalculatedVariable", json!({ "sheet_id": "mv-part", "title": "EqFlag", "formula": "IF([Arm] = \"Placebo\", 1, 0)" }));
+    ok_cmd(&mut s2, "table.setCalculatedVariable", json!({ "sheet_id": "mv-part", "title": "NeFlag", "formula": "IF([Arm] != \"Placebo\", 1, 0)" }));
+    ok_cmd(&mut s2, "table.setCalculatedVariable", json!({ "sheet_id": "mv-part", "title": "Cnt", "formula": "countif([Arm], \"Placebo\")" }));
+
+    let out2 = ok_cmd(&mut s2, "table.recodeLevels", json!({ "sheet_id": "mv-part", "col": 0, "mappings": { "Placebo": "PBO" } }));
+    assert_eq!(out2.payload["recoded_count"].as_u64(), Some(1));
+    let mv_after = mv_table(&s2, "mv-part");
+    let eq_vals: Vec<Option<f64>> = mv_after.variables[1].cells.iter().map(Cell::active_number).collect();
+    let ne_vals: Vec<Option<f64>> = mv_after.variables[2].cells.iter().map(Cell::active_number).collect();
+    let cnt_vals: Vec<Option<f64>> = mv_after.variables[3].cells.iter().map(Cell::active_number).collect();
+    assert_eq!(eq_vals, vec![Some(1.0), Some(1.0), Some(0.0)], "partial case recode must preserve untouched lowercase variant in `=`");
+    assert_eq!(ne_vals, vec![Some(0.0), Some(0.0), Some(1.0)], "partial case recode must preserve untouched lowercase variant in `!=`");
+    assert_eq!(cnt_vals, vec![Some(2.0), Some(2.0), Some(2.0)], "partial case recode must preserve untouched lowercase variant in `countif`");
+}

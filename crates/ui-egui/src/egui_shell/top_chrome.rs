@@ -3247,8 +3247,15 @@ fn quick_analysis_shortcuts_for_sheet(ds: &DataSheet) -> Vec<(&'static str, &'st
             vec![("linear_reg", "Linear", "linear_regression", IconId::CurveFit), ("nonlinear", "Fit", "nonlinear", IconId::ScatterCurve)]
         }
         TableKind::Column => {
+            let is_paired = matches!(
+                &ds.archetype,
+                TableArchetype::Column(t)
+                    if t.design_hint == curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures
+                        && t.subcolumn_mode == curvebook_doc::SubcolumnMode::Single
+            );
             if ds.archetype.column_count() == 2 {
-                vec![("descriptive", "Desc", "descriptive_stats", IconId::Histogram), ("t_test", "t-Test", "unpaired_t", IconId::BarChart)]
+                let (t_label, t_preset) = if is_paired { ("Paired t", "paired_t") } else { ("Unpaired t", "unpaired_t") };
+                vec![("descriptive", "Desc", "descriptive_stats", IconId::Histogram), ("t_test", t_label, t_preset, IconId::BarChart)]
             } else if ds.archetype.column_count() >= 3 {
                 vec![("descriptive", "Desc", "descriptive_stats", IconId::Histogram), ("one_way_anova", "ANOVA", "one_way_anova", IconId::BarChart)]
             } else {
@@ -4522,7 +4529,7 @@ fn emit_action_fields(
         }
         return;
     }
-    if widget_id == "toolbar.extract_rearrange" {
+    if matches!(widget_id, "toolbar.extract_rearrange" | "toolbar.transform_run") {
         if let Some(sid) = params.get("sheet_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             intents.push(UiIntent::OpenTransformModal {
                 sheet_id: curvebook_doc::SheetId::new(sid),
