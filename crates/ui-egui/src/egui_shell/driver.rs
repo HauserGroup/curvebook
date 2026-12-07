@@ -2227,21 +2227,22 @@ impl<'a, State> EguiHumanPathDriver<'a, State> {
         if moved {
             self.dispatch_events(vec![Event::PointerMoved(pos)]);
         }
-        // Start + Move delivers the full logical scroll delta in a single frame without egui's
-        // multi-frame discrete-mouse-wheel smoothing tail, then End resets the scroll gesture state.
+        // Start + Move with MouseWheelSource::Wheel delivers the full logical scroll delta in a
+        // single frame without egui's multi-frame discrete-wheel smoothing tail or trackpad
+        // overscroll holding, then End resets the scroll gesture state.
         self.dispatch_events(vec![
             Event::MouseWheel {
                 unit: MouseWheelUnit::Point,
                 delta: Vec2::ZERO,
                 phase: TouchPhase::Start,
-                source: MouseWheelSource::Trackpad,
+                source: MouseWheelSource::Wheel,
                 modifiers: Modifiers::NONE,
             },
             Event::MouseWheel {
                 unit: MouseWheelUnit::Point,
                 delta,
                 phase: TouchPhase::Move,
-                source: MouseWheelSource::Trackpad,
+                source: MouseWheelSource::Wheel,
                 modifiers: Modifiers::NONE,
             },
         ]);
@@ -2250,7 +2251,7 @@ impl<'a, State> EguiHumanPathDriver<'a, State> {
                 unit: MouseWheelUnit::Point,
                 delta: Vec2::ZERO,
                 phase: TouchPhase::End,
-                source: MouseWheelSource::Trackpad,
+                source: MouseWheelSource::Wheel,
                 modifiers: Modifiers::NONE,
             }],
             1.0 / 60.0,
