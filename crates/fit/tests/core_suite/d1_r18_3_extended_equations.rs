@@ -4,7 +4,7 @@
 //! D1 Provenance:
 //! - Independent reference parameter estimates, asymptotic standard errors, and
 //!   residual sums of squares computed by `R 4.5.2 (2025-10-31)` `stats::nls` /
-//!   `stats::lm` via `crates/fit/tests/reference/r18_3_extended_equations.R`
+//!   `stats::lm` via `crates/fit/tests/reference/extended_equations.R`
 //!   (2026-11-23).
 //! - Literature sources: Hill (1910), Gaddum (1937), Hodgkin & Huxley (1952),
 //!   Arunlakshana & Schild (1959), Chadwick & Leenhouts (1973), Black & Leff (1983),

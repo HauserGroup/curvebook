@@ -27,7 +27,7 @@
 #        reverse-KM median follow-up, and ratio of median survival
 #
 # Run under R 4.6.1 (`stats` 4.6.1, `survival` 3.8-6, `nlme` 3.1-169, `MASS`, `cluster`):
-#   /usr/local/bin/Rscript crates/stats/tests/reference/r23_stats_oracles.R
+#   /usr/local/bin/Rscript crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R
 
 if (getRversion() != "4.6.1") {
   stop(sprintf("Expected R 4.6.1, found %s", as.character(getRversion())))
@@ -1655,7 +1655,7 @@ cox_km_out <- list(
 
 payload <- list(
   provenance = list(
-    script = "crates/stats/tests/reference/r23_stats_oracles.R",
+    script = "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R",
     r_version = as.character(getRversion()),
     survival_version = as.character(packageVersion("survival")),
     nlme_version = as.character(packageVersion("nlme")),
@@ -1730,7 +1730,7 @@ source("crates/testkit/reference/oracle_io.R")
 
 .r23_update_case_file <- function(path, payload) {
   cf <- oracle_load_case_file(path)
-  cf$generator <- "crates/stats/tests/reference/r23_stats_oracles.R"
+  cf$generator <- "crates/stats/tests/reference/lognormal_anova_kmeans_oracles.R"
   for (i in seq_along(cf$cases)) {
     c_obj <- cf$cases[[i]]
     if (!identical(c_obj$kind, "tool")) next

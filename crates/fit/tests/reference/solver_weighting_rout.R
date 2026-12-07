@@ -5,7 +5,7 @@
 # `regression` cases untouched.
 #
 # Usage:
-#   Rscript crates/fit/tests/reference/r18_1_solver_weighting_rout.R [path/to/case_file.json]
+#   Rscript crates/fit/tests/reference/solver_weighting_rout.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
 case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/solver_weighting_rout.json"
@@ -134,7 +134,7 @@ cf <- oracle_load_case_file(case_path)
   cf <- oracle_set_expected(cf, cid, w_syx, "wls.Weighted Sy.x")
 }
 
-cf$generator <- "crates/fit/tests/reference/r18_1_solver_weighting_rout.R"
+cf$generator <- "crates/fit/tests/reference/solver_weighting_rout.R"
 cf$notes <- "Solver weighting, ROUT, replicate fit mode, multi-response, and Poisson/WLS GOF oracles regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim."
 cf <- oracle_record_versions(cf)
 oracle_save_case_file(case_path, cf)

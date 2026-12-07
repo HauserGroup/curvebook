@@ -4,7 +4,7 @@
 # Uses bundled base R (`base`, `stats`) only. Preserves the `regression` case verbatim.
 #
 # Usage:
-#   Rscript crates/fit/tests/reference/r18_2_identifiability_compare.R [path/to/case_file.json]
+#   Rscript crates/fit/tests/reference/identifiability_compare.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
 case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/identifiability_compare.json"
@@ -125,7 +125,7 @@ cf <- oracle_load_case_file(case_path)
   cf <- oracle_set_expected(cf, "dual_interpolated_antilog", hi_v, "antilog_hi")
 }
 
-cf$generator <- "crates/fit/tests/reference/r18_2_identifiability_compare.R"
+cf$generator <- "crates/fit/tests/reference/identifiability_compare.R"
 cf$notes <- "Identifiability, model-comparison, parameter-summary, and dual-interpolated antilog oracles regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim."
 cf <- oracle_record_versions(cf)
 oracle_save_case_file(case_path, cf)

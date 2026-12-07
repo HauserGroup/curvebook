@@ -6,7 +6,7 @@
 # Updates all 4 `tool` cases, leaving the 2 `exact` cases untouched.
 #
 # Usage:
-#   Rscript crates/transform/tests/reference/r18_7_spline_lowess.R [path/to/case_file.json]
+#   Rscript crates/transform/tests/reference/spline_lowess.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
 case_path <- if (length(args) >= 1L) args[[1L]] else "crates/transform/tests/oracles/spline_lowess.json"
@@ -99,7 +99,7 @@ cf <- oracle_load_case_file(case_path)
   cf <- oracle_set_expected(cf, cid, lo$y)
 }
 
-cf$generator <- "crates/transform/tests/reference/r18_7_spline_lowess.R"
+cf$generator <- "crates/transform/tests/reference/spline_lowess.R"
 cf$notes <- "Natural cubic spline, Reinsch smoothing spline, and LOWESS oracles regenerated under pinned R 4.6.1 (R28.8), preserving exact analytical cases verbatim."
 cf <- oracle_record_versions(cf)
 oracle_save_case_file(case_path, cf)

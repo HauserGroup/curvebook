@@ -12,11 +12,11 @@
 #      Bessel J/Y/I/K, plus integral cross-checks for hyp1f1, hyp2f1, U)
 #
 # Run under R 4.6.1:
-#   /usr/local/bin/Rscript crates/transform/tests/reference/r23_transform_oracles.R
+#   /usr/local/bin/Rscript crates/transform/tests/reference/formula_and_reduction_r.R
 #
 # Companion Python high-precision verifier (arbitrary-precision Decimal for
 # hyp1f1/hyp2f1/confluent_u and R23.1 formula/window edge cases):
-#   /opt/homebrew/bin/python3 crates/transform/tests/reference/r23_transform_oracles.py
+#   /opt/homebrew/bin/python3 crates/transform/tests/reference/formula_and_reduction.py
 
 if (getRversion() < "4.5.0") {
   stop(sprintf("Expected R >= 4.5.0, found %s", as.character(getRversion())))
@@ -507,7 +507,7 @@ special_functions_out <- list(
 )
 
 payload <- list(
-  generator = "crates/transform/tests/reference/r23_transform_oracles.R",
+  generator = "crates/transform/tests/reference/formula_and_reduction_r.R",
   r_version = as.character(getRversion()),
   row_statistics = row_stats_out,
   fraction_of_total = fraction_of_total_out,

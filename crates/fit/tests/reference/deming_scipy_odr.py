@@ -16,7 +16,7 @@ is also cross-checked against exact centered weighted LAPACK SVD (`fit_deming_sv
 Updates `crates/fit/tests/oracles/deming_scipy_odr.json` in place.
 
 Run with:
-    uv run --script crates/fit/tests/reference/r18_5_deming_scipy_odr.py
+    uv run --script crates/fit/tests/reference/deming_scipy_odr.py
 """
 
 from __future__ import annotations

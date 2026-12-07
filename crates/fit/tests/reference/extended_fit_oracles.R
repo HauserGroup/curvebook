@@ -31,7 +31,7 @@
 #      Poisson) theoretical distribution plotting grids
 #
 # Run under R 4.6.1:
-#   /usr/local/bin/Rscript crates/fit/tests/reference/r23_fit_oracles.R
+#   /usr/local/bin/Rscript crates/fit/tests/reference/extended_fit_oracles.R
 
 if (getRversion() != "4.6.1") {
   stop(sprintf("Expected R 4.6.1, found %s", as.character(getRversion())))
@@ -868,7 +868,7 @@ plot_function_grids_out <- list(
 
 payload <- list(
   provenance = list(
-    script = "crates/fit/tests/reference/r23_fit_oracles.R",
+    script = "crates/fit/tests/reference/extended_fit_oracles.R",
     r_version = as.character(getRversion())
   ),
   relational_constraints = relational_constraints_out,

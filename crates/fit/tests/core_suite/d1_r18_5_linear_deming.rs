@@ -7,7 +7,7 @@
 //!
 //! D1 Provenance:
 //! - Independent reference values verified with `R 4.5.2 (2025-10-31)` via
-//!   `crates/fit/tests/reference/r18_5_linear_deming.R` (2026-11-23).
+//!   `crates/fit/tests/reference/linear_deming.R` (2026-11-23).
 //! - Primary literature: Fieller (1940) *J. R. Stat. Soc. Suppl.* 7:1–64;
 //!   Deming (1943) *Statistical Adjustment of Data*;
 //!   Linnet (1990) *Stat. Med.* 9:1463–1473 & Linnet (1993) *Clin. Chem.* 39:424–432;

@@ -4,7 +4,7 @@
 # Uses bundled base R `stats` only. Preserves the `regression` case verbatim.
 #
 # Usage:
-#   Rscript crates/fit/tests/reference/r18_5_linear_deming.R [path/to/case_file.json]
+#   Rscript crates/fit/tests/reference/linear_deming.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
 case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/linear_and_deming.json"
@@ -127,7 +127,7 @@ cf <- oracle_load_case_file(case_path)
   cf <- oracle_set_expected(cf, "ancova_compare_lines_origin", unname(stats::coef(m_c0)["x"]), "pooled_slope")
 }
 
-cf$generator <- "crates/fit/tests/reference/r18_5_linear_deming.R"
+cf$generator <- "crates/fit/tests/reference/linear_deming.R"
 cf$notes <- "Fixed-point linear, Standard Addition Fieller, and ANCOVA line-comparison oracles regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim."
 cf <- oracle_record_versions(cf)
 oracle_save_case_file(case_path, cf)

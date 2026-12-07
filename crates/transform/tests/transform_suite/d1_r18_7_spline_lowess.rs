@@ -1,7 +1,7 @@
 //! D1 reference oracle tests for R18.7 `FitSplineLowess` (`crates/transform/src/spline.rs`).
 //!
 //! Reference oracles:
-//! - R `4.5.2` (`crates/transform/tests/reference/r18_7_spline_lowess.R`):
+//! - R `4.5.2` (`crates/transform/tests/reference/spline_lowess.R`):
 //!   - `stats::splinefun(..., method = "natural")` (de Boor 1978)
 //!   - `stats::smooth.spline(..., df = ..., all.knots = TRUE)` (Reinsch 1967)
 //!   - `stats::lowess(..., f = 0.5, iter = 3, delta = 0)` (Cleveland 1979)
