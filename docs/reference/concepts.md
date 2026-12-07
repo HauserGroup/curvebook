@@ -109,7 +109,7 @@ Each checkpoint stores an `id`, a display `name`, an optional `note`, a UTC time
   - **APA:** `.123` style; the smallest displayed value is `< .001` (optional asterisks up to `***` when `show_significance_stars` is enabled).
   - **NEJM:** `0.123` style; the smallest displayed value is `< 0.001` (optional asterisks up to `***` when `show_significance_stars` is enabled).
   - **Custom:** `1` to `15` decimal places, with an optional cutoff for switching to scientific notation.
-- **Opt-in significance stars (`show_significance_stars`):** Off by default (`false`). Enabling `show_significance_stars` appends `*`/`ns` summary annotations to *P*-value cells (scaled to the analysis's $\alpha$) and includes the nominal $\alpha$ and star legend in generated methods reports.
+- **Opt-in significance stars (`show_significance_stars`):** Off by default (`false`). Enabling `show_significance_stars` appends `*`/`ns` summary annotations to *P*-value cells (scaled to the analysis's $\alpha$) and includes the nominal $\alpha$ and star legend in generated methods reports. For guidance on reading effect sizes, confidence intervals, exact *P* values, and hover S-values, see [Interpreting P values, confidence intervals, and S-values](interpreting-results.md).
 - **Full-precision math:** Display formatting never rounds the numbers used in calculations. Multiplicity procedures and hypothesis decisions always use the full IEEE-754 probabilities.
 
 ---

@@ -3513,6 +3513,39 @@ fn hougaard_band_note(cell: &ResultCell) -> Option<&'static str> {
     }
 }
 
+fn is_fdr_q_label(label: &str) -> bool {
+    let lower = label.trim().to_ascii_lowercase();
+    lower == "q"
+        || lower.starts_with("q ")
+        || lower.starts_with("q-")
+        || lower.starts_with("q(")
+        || lower.contains("q value")
+        || lower.contains("q-value")
+        || lower.contains("adjusted q")
+        || lower.contains("fdr")
+}
+
+/// Format the Shannon information / surprisal S-value (`s = -log2(p)` bits) for a
+/// [`ResultCell::PValue`] hover tooltip (Greenland 2019; Rafi & Greenland 2020).
+///
+/// Returns `None` for non-`PValue` cells, out-of-range/non-finite probabilities, or FDR *q*-value
+/// columns (a *q*-value is an estimated false discovery rate rather than a tail probability).
+fn pvalue_s_value_note(cell: &ResultCell, col_hdr: &str, row_lbl: &str, locale: &str) -> Option<String> {
+    let ResultCell::PValue { raw, .. } = cell else {
+        return None;
+    };
+    if !raw.is_finite() || *raw < 0.0 || *raw > 1.0 || is_fdr_q_label(col_hdr) || is_fdr_q_label(row_lbl) {
+        return None;
+    }
+    if *raw == 0.0 {
+        return Some(String::from("S = ∞ bits"));
+    }
+    let s = (-raw.log2()).max(0.0);
+    let dec = crate::i18n::LocalePreset::for_locale(locale).decimal_separator;
+    let formatted = if dec == ',' { format!("{s:.1}").replace('.', ",") } else { format!("{s:.1}") };
+    Some(format!("S = {formatted} bits"))
+}
+
 fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCtx<'_>, cell_resp: &mut egui::Response) -> (bool, Option<f32>) {
     let ResultCellPaintCtx { rs, tab, cell, tokens, fmt, cell_rect, visible_clip, r_idx, c_idx } = *ctx;
     if fmt.text.is_empty() {
@@ -3545,6 +3578,7 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     let full_prec = full_precision_detail_for_cell(cell, &fmt.text, tokens.locale);
     let is_hougaard_col = col_hdr.eq_ignore_ascii_case("Hougaard |g1|") || col_hdr.to_ascii_lowercase().contains("hougaard");
     let g1_band = if is_hougaard_col { hougaard_band_note(cell) } else { None };
+    let s_value_note = pvalue_s_value_note(cell, col_hdr, row_lbl, tokens.locale);
     let pane_overflow = is_num
         && (cell_rect.width() > visible_clip.width() + 0.5
             || cell_rect.left() < visible_clip.left() - 0.5
@@ -3573,6 +3607,9 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     }
     if let Some(band) = g1_band {
         summary_parts.push(band.to_owned());
+    }
+    if let Some(s_note) = s_value_note {
+        summary_parts.push(s_note);
     }
     if fmt.is_ambiguous && !summary_parts.iter().any(|s| s.to_ascii_lowercase().contains("ambiguous") || s.to_ascii_lowercase().contains("unstable"))
     {
@@ -5266,5 +5303,25 @@ mod tests {
         let (meta_closed, _) = render_at(&app, &mut rv, 106.0, esc_ev, 2.3);
         assert!(!rv.full_value_reveal_open, "Escape must dismiss full-value reveal");
         assert!(meta_closed.find_by_widget_id("results.cell.full_value_readout").is_none());
+    }
+
+    #[test]
+    fn pvalue_s_value_tooltip_computes_bits_and_skips_fdr_q_values() {
+        let p_cell = |raw: f64| ResultCell::PValue { raw, formatted: format!("{raw:.4}"), stars: String::new() };
+        assert_eq!(pvalue_s_value_note(&p_cell(0.03125), "P value", "Group A vs B", "en").as_deref(), Some("S = 5.0 bits"));
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "Adjusted P", "Group A vs B", "en").as_deref(), Some("S = 4.3 bits"));
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "Adjusted P", "Group A vs B", "de").as_deref(), Some("S = 4,3 bits"));
+        assert_eq!(pvalue_s_value_note(&p_cell(1.0), "P value", "", "en").as_deref(), Some("S = 0.0 bits"));
+        assert_eq!(pvalue_s_value_note(&p_cell(0.0), "P value", "", "en").as_deref(), Some("S = ∞ bits"));
+
+        // FDR q-values are false discovery rates, not tail probabilities under H0 -> no S-value.
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "Adjusted q (BH)", "Row 1", "en"), None);
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "FDR q value", "Row 1", "en"), None);
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "Value", "q-value", "en"), None);
+
+        // Non-PValue and invalid probabilities return None.
+        assert_eq!(pvalue_s_value_note(&ResultCell::Number { value: 0.05, prefix: None, units: None }, "P value", "", "en"), None);
+        assert_eq!(pvalue_s_value_note(&p_cell(f64::NAN), "P value", "", "en"), None);
+        assert_eq!(pvalue_s_value_note(&p_cell(-0.1), "P value", "", "en"), None);
     }
 }
