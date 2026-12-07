@@ -31,14 +31,14 @@ Find the heading that matches what you see. Each entry names the likely cause an
 
 **Fix:**
 
-1. Verify the installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads step by step](#verify-download-steps)).
-2. Click **More info**, then **Run anyway**.
+1. Install the Microsoft-signed package from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ), or
+2. Verify the `.msi` installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads step by step](#verify-download-steps)), then click **More info** and **Run anyway**.
 
 ### Smart App Control blocks the installer {#windows-smart-app-control}
 
-**Cause:** In enforcement mode, Windows 11 Smart App Control blocks unsigned installers and offers no override.
+**Cause:** In enforcement mode, Windows 11 Smart App Control blocks unsigned `.msi` installers and offers no override.
 
-**Fix:** There is no workaround during Beta. Windows Authenticode signing for the `.msi` installers is planned after Beta; Microsoft Store MSIX distribution remains unscheduled.
+**Fix:** Install CurveBook from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ), which Microsoft signs on publication. Authenticode signing for standalone `.msi` installers is planned after Beta.
 
 ### The installer reports a duplicate installer scope {#windows-install-scope}
 
