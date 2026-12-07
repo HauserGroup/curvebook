@@ -125,6 +125,7 @@ pub struct EguiShellViewState {
     pub excluded_cell_counts: ExcludedCellCountCache,
     pub progress_modal: Option<center_stage::ProgressModalState>,
     pub last_shell_layout: Option<ResponsiveShellLayout>,
+    pub active_easter_egg: Option<crate::search_engine::SearchEasterEgg>,
 }
 
 impl Default for EguiShellViewState {
@@ -167,6 +168,7 @@ impl Default for EguiShellViewState {
             excluded_cell_counts: Default::default(),
             progress_modal: None,
             last_shell_layout: None,
+            active_easter_egg: None,
         }
     }
 }

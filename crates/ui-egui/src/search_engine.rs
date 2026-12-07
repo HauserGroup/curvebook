@@ -295,6 +295,41 @@ impl UnifiedSearchKind {
     }
 }
 
+/// Playful AoE2-inspired in-app search easter egg codes (ephemeral UI-only; never mutates project data).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SearchEasterEgg {
+    ConferencePizza,
+    GrantFunding,
+    LogTransformedAxes,
+    DegreesOfFreedom,
+}
+
+impl SearchEasterEgg {
+    /// Match an exact (case-insensitive, trimmed) classic chat code.
+    #[must_use]
+    pub fn from_exact_query(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "cheese steak jimmy's" | "cheese steak jimmys" => Some(Self::ConferencePizza),
+            "robin hood" => Some(Self::GrantFunding),
+            "lumberjack" => Some(Self::LogTransformedAxes),
+            "rock on" => Some(Self::DegreesOfFreedom),
+            _ => None,
+        }
+    }
+
+    /// Toast message displayed when this code is activated.
+    #[must_use]
+    pub const fn toast_message(self) -> &'static str {
+        match self {
+            Self::ConferencePizza => "+1000 conference pizza",
+            Self::GrantFunding => "+1000 grant funding",
+            Self::LogTransformedAxes => "+1000 log-transformed axes",
+            Self::DegreesOfFreedom => "+1000 degrees of freedom",
+        }
+    }
+}
+
 /// Typed dispatch payload executed when the user activates a [`UnifiedSearchItem`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum UnifiedSearchAction {
@@ -303,6 +338,7 @@ pub enum UnifiedSearchAction {
     OpenAnalysis { catalog_id: &'static str },
     OpenEquation { equation_id: String },
     RunCommand { command_id: String, is_ui_command: bool },
+    EasterEgg(SearchEasterEgg),
 }
 
 impl UnifiedSearchAction {
@@ -315,6 +351,7 @@ impl UnifiedSearchAction {
             Self::OpenAnalysis { catalog_id } => format!("analysis:{catalog_id}"),
             Self::OpenEquation { equation_id } => format!("equation:{equation_id}"),
             Self::RunCommand { command_id, is_ui_command } => format!("cmd:{is_ui_command}:{command_id}"),
+            Self::EasterEgg(egg) => format!("easter_egg:{egg:?}"),
         }
     }
 }
@@ -432,6 +469,21 @@ pub fn query_unified(app: &UiApp, raw_query: &str, max_rows: usize, recents: &Se
     let mut results = Vec::new();
     match scope {
         SearchScopeFilter::All => {
+            if let Some(egg) = SearchEasterEgg::from_exact_query(query) {
+                let msg = egg.toast_message();
+                results.push(UnifiedSearchItem {
+                    kind: UnifiedSearchKind::Command,
+                    title: String::from(msg),
+                    subtitle: String::from("Tribute accepted"),
+                    category_badge: String::from("Tribute"),
+                    shortcut: String::new(),
+                    match_spans: Vec::new(),
+                    enabled: true,
+                    score: 20_000,
+                    action: UnifiedSearchAction::EasterEgg(egg),
+                    completion_text: String::from(msg),
+                });
+            }
             index_sheets(app.document(), query, &mut results);
             index_analyses(app.document(), query, &mut results);
             index_equations(app.document(), query, &mut results);
@@ -524,6 +576,7 @@ fn recent_action_is_valid(doc: &ProjectDocument, action: &UnifiedSearchAction) -
         UnifiedSearchAction::ActivateSheet(id) => doc.sheet_section(id).is_some(),
         UnifiedSearchAction::JumpToColumn { sheet_id, col } => doc.data_sheet(sheet_id).is_some_and(|ds| *col < ds.archetype.column_count()),
         UnifiedSearchAction::OpenAnalysis { .. } | UnifiedSearchAction::OpenEquation { .. } | UnifiedSearchAction::RunCommand { .. } => true,
+        UnifiedSearchAction::EasterEgg(_) => false,
     }
 }
 
@@ -534,6 +587,7 @@ fn recent_action_is_enabled(app: &UiApp, action: &UnifiedSearchAction) -> bool {
         UnifiedSearchAction::JumpToColumn { sheet_id, col } => doc.data_sheet(sheet_id).is_some_and(|ds| *col < ds.archetype.column_count()),
         UnifiedSearchAction::OpenAnalysis { catalog_id } => *catalog_id == "transform.simulate" || !doc.data_sheets.is_empty(),
         UnifiedSearchAction::OpenEquation { .. } => !doc.data_sheets.is_empty(),
+        UnifiedSearchAction::EasterEgg(_) => true,
         UnifiedSearchAction::RunCommand { command_id, is_ui_command } => {
             if *is_ui_command {
                 crate::menus::ui_command_enabled_for_doc(doc, command_id)
@@ -1083,5 +1137,29 @@ mod tests {
         // Ensure Lab Notes is not duplicated later in the default list.
         let lab_count = empty_hits.iter().filter(|i| i.action == lab_notes.action).count();
         assert_eq!(lab_count, 1);
+    }
+
+    #[test]
+    fn query_unified_surfaces_exact_aoe_easter_eggs_only_on_exact_match() {
+        let app = make_test_app_with_rich_doc();
+        let recents = SearchRecents::new();
+
+        for (query, expected_egg, expected_msg) in [
+            ("Cheese Steak Jimmy's", SearchEasterEgg::ConferencePizza, "+1000 conference pizza"),
+            ("robin hood", SearchEasterEgg::GrantFunding, "+1000 grant funding"),
+            ("  LUMBERJACK ", SearchEasterEgg::LogTransformedAxes, "+1000 log-transformed axes"),
+            ("rock on", SearchEasterEgg::DegreesOfFreedom, "+1000 degrees of freedom"),
+        ] {
+            let hits = query_unified(&app, query, 10, &recents);
+            assert!(!hits.is_empty(), "expected hit for `{query}`");
+            assert_eq!(hits[0].title, expected_msg);
+            assert_eq!(hits[0].action, UnifiedSearchAction::EasterEgg(expected_egg));
+        }
+
+        // Partial queries must never surface easter egg rows.
+        for partial in ["cheese", "robin", "lumber", "rock"] {
+            let hits = query_unified(&app, partial, 20, &recents);
+            assert!(hits.iter().all(|i| !matches!(i.action, UnifiedSearchAction::EasterEgg(_))), "partial `{partial}` should not match");
+        }
     }
 }

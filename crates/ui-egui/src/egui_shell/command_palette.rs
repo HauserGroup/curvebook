@@ -1195,7 +1195,9 @@ pub(crate) fn resolve_shell_command_route(app: &UiApp, command_id: &str, is_ui_c
 /// or command intent, record it in [`SearchRecents`], and close the Command Palette.
 pub(crate) fn commit_unified_search_item(app: &UiApp, item: &UnifiedSearchItem, intents: &mut PendingUiIntents) {
     intents.push(UiIntent::SetPaletteOpen { open: false });
-    intents.push(UiIntent::RecordSearchRecent(Box::new(item.clone())));
+    if !matches!(item.action, UnifiedSearchAction::EasterEgg(_)) {
+        intents.push(UiIntent::RecordSearchRecent(Box::new(item.clone())));
+    }
     match &item.action {
         UnifiedSearchAction::ActivateSheet(sheet_id) => {
             intents.push(UiIntent::SetLauncherOpen { open: false });
@@ -1212,6 +1214,9 @@ pub(crate) fn commit_unified_search_item(app: &UiApp, item: &UnifiedSearchItem, 
         }
         UnifiedSearchAction::RunCommand { command_id, is_ui_command } => {
             commit_palette_command(app, command_id, *is_ui_command, intents);
+        }
+        UnifiedSearchAction::EasterEgg(egg) => {
+            intents.push(UiIntent::TriggerEasterEgg(*egg));
         }
     }
 }
