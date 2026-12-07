@@ -588,7 +588,37 @@ fn solve_gamma_log_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f6
         return Ok(x_min);
     }
     if !target.is_below_root(f_lo) {
-        return Err(MathError::NotConverged { algorithm: "solve_gamma_log_space", iterations: 0 });
+        // Root lies strictly below `x_min = exp(MIN_LN_X)`: check the smallest positive subnormal
+        // `f64::from_bits(1)` (~4.94e-324). If even that exceeds the target, the true quantile
+        // rounds to 0.0 in IEEE-754 binary64; otherwise bisect the exact subnormal interval.
+        let x_sub = f64::from_bits(1);
+        let (f_sub, _, _) = eval_gamma_objective(a, x_sub, target)?;
+        if f_sub == 0.0 {
+            return Ok(x_sub);
+        }
+        if !target.is_below_root(f_sub) {
+            return Ok(0.0);
+        }
+        let mut lo_bits = 1_u64;
+        let mut hi_bits = x_min.to_bits();
+        while hi_bits.saturating_sub(lo_bits) > 1 {
+            let mid_bits = lo_bits + (hi_bits - lo_bits) / 2;
+            let x_mid = f64::from_bits(mid_bits);
+            let (f_mid, _, _) = eval_gamma_objective(a, x_mid, target)?;
+            if f_mid == 0.0 {
+                return Ok(x_mid);
+            }
+            if target.is_below_root(f_mid) {
+                lo_bits = mid_bits;
+            } else {
+                hi_bits = mid_bits;
+            }
+        }
+        let x_lo_s = f64::from_bits(lo_bits);
+        let x_hi_s = f64::from_bits(hi_bits);
+        let (fl, _, _) = eval_gamma_objective(a, x_lo_s, target)?;
+        let (fh, _, _) = eval_gamma_objective(a, x_hi_s, target)?;
+        return Ok(if fl.abs() <= fh.abs() { x_lo_s } else { x_hi_s });
     }
 
     let mut u = if u_guess.is_finite() && u_guess > u_lo && u_guess < u_hi { u_guess } else { 0.5 * (u_lo + u_hi) };

@@ -1657,3 +1657,32 @@ fn cb146_pvalue_stack_rejects_conflicting_column_and_selected_data_sets() {
     .unwrap();
     assert_eq!(scalar(&ok_s, "TotalDiscoveries") as usize, 2);
 }
+
+#[test]
+fn pvalue_stack_bky_labels_decision_values_and_carries_target_q() {
+    let ds = col_sheet("bky-label", &[("P", &[0.01, 0.04, 0.50])]);
+    let res_02 =
+        run_kind(&ds, AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::TwoStageBky, threshold: 0.02, column: None })).unwrap();
+    let res_05 =
+        run_kind(&ds, AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::TwoStageBky, threshold: 0.05, column: None })).unwrap();
+    let res_bh =
+        run_kind(&ds, AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::BenjaminiHochberg, threshold: 0.05, column: None }))
+            .unwrap();
+
+    // BKY detail table must NOT use threshold-independent "q-value" header and MUST include Target Q.
+    let detail_02 = tab_by_id(&res_02, "pvalue-stack-adjusted");
+    assert!(detail_02.column_headers.iter().all(|h| h != "q-value"), "BKY must not label values as reusable q-value: {:?}", detail_02.column_headers);
+    assert!(detail_02.column_headers.iter().any(|h| h.contains("BKY decision value") && h.contains("0.02")), "{:?}", detail_02.column_headers);
+    let target_q_col = detail_02.column_headers.iter().position(|h| h == "Target Q").expect("Target Q column");
+    assert!(matches!(detail_02.rows[1][target_q_col], ResultCell::Number { value: v, .. } if (v - 0.02).abs() < 1e-15));
+    assert!(detail_02.footnotes.iter().any(|f| f.contains("not threshold-independent")));
+
+    let detail_05 = tab_by_id(&res_05, "pvalue-stack-adjusted");
+    let target_q_col_05 = detail_05.column_headers.iter().position(|h| h == "Target Q").expect("Target Q column");
+    assert!(matches!(detail_05.rows[1][target_q_col_05], ResultCell::Number { value: v, .. } if (v - 0.05).abs() < 1e-15));
+
+    // Threshold-independent BH keeps "q-value" header and does not add Target Q column.
+    let detail_bh = tab_by_id(&res_bh, "pvalue-stack-adjusted");
+    assert!(detail_bh.column_headers.iter().any(|h| h == "q-value"));
+    assert!(detail_bh.column_headers.iter().all(|h| h != "Target Q"));
+}

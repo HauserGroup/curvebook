@@ -53,6 +53,10 @@ pub(in crate::solver) struct CenteredRawPolyModel {
 }
 
 impl CenteredRawPolyModel {
+    pub(in crate::solver) const fn centering(&self) -> (f64, f64) {
+        (self.mu_x, self.s_x)
+    }
+
     fn eval_horner_u(&self, u: f64, params: &[f64]) -> Option<f64> {
         let &last = params.get(self.degree)?;
         if !u.is_finite() || !last.is_finite() {

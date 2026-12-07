@@ -110,6 +110,12 @@ pub(crate) fn mul_div3(a: f64, b: f64, c: f64) -> f64 {
 
 /// Compute `(a * b) / (c * d)` for finite `a, b, c, d > 0.0` without intermediate overflow/underflow.
 fn mul_div4(a: f64, b: f64, c: f64, d: f64) -> f64 {
+    if a == 0.0 || b == 0.0 {
+        return 0.0;
+    }
+    if c == 0.0 || d == 0.0 {
+        return f64::INFINITY;
+    }
     let (ma, ea) = split_pow2(a);
     let (mb, eb) = split_pow2(b);
     let (mc, ec) = split_pow2(c);

@@ -102,15 +102,16 @@ pub(in crate::solver) fn fit_single_or_shared(
     let adj_r_squared = compute_adj_r_squared(r_squared, n_obs, df);
     let rmse = compute_rmse(raw_rss, n_obs);
     let rsd = if df > 0 && !is_robust { (raw_rss / (df as f64)).sqrt() } else { f64::NAN };
+    let any_pre_summarized = datasets.iter().any(|d| d.is_pre_summarized);
     let w_gof = if !is_robust && !is_poisson { compute_weighted_gof(&obs, lm_out.weighted_ss, n_obs, df) } else { Default::default() };
-    let poisson_gof = if is_poisson { compute_poisson_gof(&obs, &lm_out.y_hat, df) } else { None };
+    let poisson_gof = if is_poisson && !any_pre_summarized { compute_poisson_gof(&obs, &lm_out.y_hat, df) } else { None };
 
     let predicted_y_neg_log_weight_sum =
         if !is_robust && !is_poisson && config.uses_predicted_y_weighting() { predicted_y_neg_log_weight_sum(&obs) } else { None };
     let ic = if is_robust {
         None
     } else if is_poisson {
-        poisson_information_criteria(&obs, &lm_out.y_hat, k_free)
+        if !any_pre_summarized { poisson_information_criteria(&obs, &lm_out.y_hat, k_free) } else { None }
     } else if let Some(neg_log_w) = predicted_y_neg_log_weight_sum {
         compute_information_criteria_with_log_weight_penalty(lm_out.weighted_ss, neg_log_w, n_obs, k_free).ok()
     } else {
@@ -142,6 +143,10 @@ pub(in crate::solver) fn fit_single_or_shared(
     let cov = mapped_raw.map_or(unc.cov, |raw| {
         if let Some(ds0) = assembled.ds_results.first_mut() {
             ds0.params = raw.theta;
+            ds0.centered_poly_eval = centered.as_ref().map(|c| {
+                let (mu_x, s_x) = c.ctx.model.centering();
+                (mu_x, s_x, lm_out.theta.clone())
+            });
         }
         raw.cov
     });
@@ -171,7 +176,7 @@ pub(in crate::solver) fn fit_single_or_shared(
         ds0.lack_of_fit = res_diag.lack_of_fit.clone();
         ds0.n_outliers = rout_result.as_ref().map_or(n_outliers_excluded, |r| r.outlier_indices.len().max(n_outliers_excluded));
         ds0.predicted_y_neg_log_weight_sum = predicted_y_neg_log_weight_sum;
-        ds0.poisson_ll = if is_poisson { poisson_log_likelihood_from_obs(&obs, &lm_out.y_hat) } else { None };
+        ds0.poisson_ll = if is_poisson && !any_pre_summarized { poisson_log_likelihood_from_obs(&obs, &lm_out.y_hat) } else { None };
         ds0.adj_r_squared = adj_r_squared;
         ds0.rmse = rmse;
         ds0.weighted_r_squared = w_gof.weighted_r_squared;
@@ -379,9 +384,14 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     )?;
 
     let mut ds_result = assembled.ds_results.into_iter().next().ok_or(FitError::EmptyInput)?;
+    let centered_eval = centered.as_ref().map(|c| {
+        let (mu_x, s_x) = c.ctx.model.centering();
+        (mu_x, s_x, lm_out.theta.clone())
+    });
     let (cov, out_theta, out_hougaard, out_profile_cis) = match mapped_raw {
         Some(raw) => {
             ds_result.params.clone_from(&raw.theta);
+            ds_result.centered_poly_eval = centered_eval;
             (raw.cov, raw.theta, raw.hougaard, raw.profile_cis)
         }
         None => (unc.cov, lm_out.theta, unc.hougaard, unc.profile_cis),
@@ -389,8 +399,11 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     let converged_or_ambig = lm_out.status.is_converged_or_ambiguous();
     let derived = if converged_or_ambig { assembled.derived_scalars.into_iter().next().unwrap_or_default() } else { Vec::new() };
     let is_poisson = config.method == FitMethod::PoissonDeviance;
-    let poisson_ll = if converged_or_ambig && is_poisson { poisson_log_likelihood_from_obs(&ds_obs, &lm_out.y_hat) } else { None };
-    let ds_poisson_gof = if converged_or_ambig && is_poisson { compute_poisson_gof(&ds_obs, &lm_out.y_hat, df_d) } else { None };
+    let ds_pre_summarized = ds.is_pre_summarized;
+    let poisson_ll =
+        if converged_or_ambig && is_poisson && !ds_pre_summarized { poisson_log_likelihood_from_obs(&ds_obs, &lm_out.y_hat) } else { None };
+    let ds_poisson_gof =
+        if converged_or_ambig && is_poisson && !ds_pre_summarized { compute_poisson_gof(&ds_obs, &lm_out.y_hat, df_d) } else { None };
     let ds_w_gof = if converged_or_ambig && !is_robust && !is_poisson {
         compute_weighted_gof(&ds_obs, lm_out.weighted_ss, n_d, df_d)
     } else {
@@ -586,6 +599,7 @@ fn synthesize_failed_dataset_outcome(
         weighted_rmse: None,
         weighted_sy_x: None,
         poisson_gof: None,
+        centered_poly_eval: None,
         sy_x: f64::NAN,
         rsdr: None,
         runs_test: None,

@@ -2514,3 +2514,75 @@ fn cb148_multiple_row_t_tests_distinguishes_skip_reasons_and_warns() {
     let hyp = res.checklist.iter().find(|c| c.assumption == "Multiple row hypothesis testing").expect("checklist item");
     assert_eq!(hyp.status, ChecklistStatus::Warn);
 }
+
+#[test]
+fn bland_altman_percent_difference_positive_scale_invariance() {
+    use curvebook_stats::two_group::bland_altman;
+
+    let a_base = [2.0_f64, 3.0, 5.0];
+    let b_base = [1.0_f64, 2.0, 3.0];
+    let r_base = bland_altman(&a_base, &b_base, true, conf(95.0)).unwrap();
+
+    for &scale in &[1e-307_f64, 1e-150, 1e150, 1e305] {
+        let a_s: Vec<f64> = a_base.iter().map(|&v| v * scale).collect();
+        let b_s: Vec<f64> = b_base.iter().map(|&v| v * scale).collect();
+        let r_s = bland_altman(&a_s, &b_s, true, conf(95.0)).unwrap();
+        assert_close(r_s.bias, r_base.bias, 1e-12, &format!("BA %diff bias scale={scale:.1e}"));
+        assert_close(r_s.sd_bias, r_base.sd_bias, 1e-12, &format!("BA %diff sd scale={scale:.1e}"));
+        assert_close(r_s.loa_lower, r_base.loa_lower, 1e-12, &format!("BA %diff loa_lo scale={scale:.1e}"));
+        assert_close(r_s.loa_upper, r_base.loa_upper, 1e-12, &format!("BA %diff loa_hi scale={scale:.1e}"));
+    }
+}
+
+#[test]
+fn variance_f_test_order_invariance_and_extreme_scale_invariance() {
+    use curvebook_stats::two_group::f_test_variances;
+
+    // CB-242: order invariance with unequal df, matching R var.test exactly.
+    let g1 = [-1.0_f64, 1.0];
+    let g2 = [-2.0_f64, 0.0, 0.0, 0.0, 2.0];
+    let r12 = f_test_variances(&g1, &g2).unwrap();
+    let r21 = f_test_variances(&g2, &g1).unwrap();
+    assert_close(r12.f_statistic, 1.0, 1e-14, "equal variance F=1");
+    assert_close(r12.p_value, 0.747_801_932_600, 1e-9, "R var.test P(g1, g2)");
+    assert_close(r21.p_value, r12.p_value, 1e-14, "order invariance (g2, g1)");
+
+    let g2_shift = [-2.02_f64, 0.0, 0.0, 0.0, 2.02];
+    let rs12 = f_test_variances(&g1, &g2_shift).unwrap();
+    let rs21 = f_test_variances(&g2_shift, &g1).unwrap();
+    assert_close(rs12.p_value, 0.756_345_560_316, 1e-9, "R var.test P(g1, g2_shift)");
+    assert_close(rs21.p_value, rs12.p_value, 1e-14, "order invariance shifted");
+
+    // CB-248: positive rescaling invariance across 1e-200 .. 1e155.
+    let eq_a = [-1.0_f64, 0.0, 1.0];
+    let eq_b = [-1.0_f64, 0.0, 1.0];
+    let base_eq = f_test_variances(&eq_a, &eq_b).unwrap();
+    assert_close(base_eq.f_statistic, 1.0, 1e-14, "base eq F");
+    assert_close(base_eq.p_value, 1.0, 1e-14, "base eq P");
+
+    let un_a = [-2.0_f64, 0.0, 2.0];
+    let un_b = [-1.0_f64, 0.0, 1.0];
+    let base_un = f_test_variances(&un_a, &un_b).unwrap();
+    assert_close(base_un.f_statistic, 4.0, 1e-14, "base 4x F");
+    assert_close(base_un.p_value, 0.4, 1e-12, "base 4x P");
+
+    for &scale in &[1e-200_f64, 1e-154, 1e154, 1e155] {
+        let eq_as: Vec<f64> = eq_a.iter().map(|&v| v * scale).collect();
+        let eq_bs: Vec<f64> = eq_b.iter().map(|&v| v * scale).collect();
+        let r_eq = f_test_variances(&eq_as, &eq_bs).unwrap();
+        assert_close(r_eq.f_statistic, 1.0, 1e-14, &format!("eq F scale={scale:.1e}"));
+        assert_close(r_eq.p_value, 1.0, 1e-14, &format!("eq P scale={scale:.1e}"));
+
+        let un_as: Vec<f64> = un_a.iter().map(|&v| v * scale).collect();
+        let un_bs: Vec<f64> = un_b.iter().map(|&v| v * scale).collect();
+        let r_un = f_test_variances(&un_as, &un_bs).unwrap();
+        assert_close(r_un.f_statistic, 4.0, 1e-12, &format!("4x F scale={scale:.1e}"));
+        assert_close(r_un.p_value, 0.4, 1e-12, &format!("4x P scale={scale:.1e}"));
+    }
+
+    // Genuine zero denominator still yields F = +Inf, P = 0.
+    let zero_g = [5.0_f64, 5.0, 5.0];
+    let r_zero = f_test_variances(&un_a, &zero_g).unwrap();
+    assert!(r_zero.f_statistic.is_infinite());
+    assert_eq!(r_zero.p_value, 0.0);
+}

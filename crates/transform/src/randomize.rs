@@ -353,7 +353,7 @@ fn row_has_active_value(arch: &TableArchetype, row: usize, xy_has_any_y: bool) -
                 return true;
             }
             match t.x_mode {
-                curvebook_doc::XColumnMode::GeneratedSequence { .. } => !xy_has_any_y,
+                curvebook_doc::XColumnMode::GeneratedSequence { .. } => !xy_has_any_y && t.x_value_at(row).is_some(),
                 _ => t.x_cells.get(row).is_some_and(|r| r.iter().any(cell_has_active_value)),
             }
         }

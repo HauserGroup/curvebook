@@ -80,7 +80,7 @@ pub fn bland_altman(
                 return Err(StatsError::InvalidParameter { name: "percent_difference_measurement", value: a.min(b) });
             }
             if (a - b).is_finite() {
-                (100.0 / avg) * (a - b)
+                100.0 * ((a - b) / avg)
             } else {
                 let scale = a.abs().max(b.abs());
                 100.0 * ((a / scale - b / scale) / (avg / scale))

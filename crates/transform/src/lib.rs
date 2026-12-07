@@ -72,7 +72,9 @@ pub use randomize::{
     SimulatedDistribution, SubjectRandomizationConfig, random_sample_rows, random_sample_rows_with_population, randomize_subjects_to_groups,
     sample_row_indices, simulate_distribution_columns,
 };
-pub use simulate::{evaluate_equation, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet};
+pub use simulate::{
+    XySimulationReport, evaluate_equation, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet, simulate_xy_sheet_with_report,
+};
 pub use spline::{
     CubicPiece, FittedCurveModel, SmoothingSplineFit, execute_spline_lowess, fit_akima_subspline, fit_lowess_curve, fit_natural_cubic_spline,
     fit_point_to_point, fit_smoothing_spline, sample_curve,

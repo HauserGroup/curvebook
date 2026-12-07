@@ -111,15 +111,37 @@ pub fn dot(a: &[f64], b: &[f64]) -> Result<f64, MathError> {
 }
 
 #[inline]
-fn pow2_scale_for_max_abs(max_abs: f64) -> (f64, f64) {
+fn pow2_scale_exp_for_max_abs(max_abs: f64) -> (i32, f64, f64) {
     if max_abs == 0.0 || !max_abs.is_finite() || (max_abs > 1e-140 && max_abs < 1e130) {
-        return (1.0, 1.0);
+        return (0, 1.0, 1.0);
     }
     let exp2_shift = (max_abs.log2().floor() as i32).clamp_or_lo(-1000, 1000);
-    (2.0_f64.powi(exp2_shift), 2.0_f64.powi(-exp2_shift))
+    (exp2_shift, 2.0_f64.powi(exp2_shift), 2.0_f64.powi(-exp2_shift))
 }
 
-fn max_deviation_and_scale(values: &[f64], mean: f64, max_abs: f64) -> (f64, f64, bool) {
+#[inline]
+fn pow2_scale_for_max_abs(max_abs: f64) -> (f64, f64) {
+    let (_, scale, inv_scale) = pow2_scale_exp_for_max_abs(max_abs);
+    (scale, inv_scale)
+}
+
+#[inline]
+fn ldexp_pow2(mut val: f64, mut exp: i32) -> f64 {
+    if val == 0.0 || !val.is_finite() || exp == 0 {
+        return val;
+    }
+    while exp > 1000 {
+        val *= 2.0_f64.powi(1000);
+        exp -= 1000;
+    }
+    while exp < -1000 {
+        val *= 2.0_f64.powi(-1000);
+        exp += 1000;
+    }
+    val * 2.0_f64.powi(exp)
+}
+
+fn max_deviation_and_scale_exp(values: &[f64], mean: f64, max_abs: f64) -> (i32, f64, f64, bool) {
     let mut max_dev = 0.0_f64;
     let mut dev_overflow = false;
     for &x in values {
@@ -131,7 +153,12 @@ fn max_deviation_and_scale(values: &[f64], mean: f64, max_abs: f64) -> (f64, f64
         }
     }
     let ref_mag = if dev_overflow { max_abs } else { max_dev };
-    let (scale, inv_scale) = pow2_scale_for_max_abs(ref_mag);
+    let (exp2_shift, scale, inv_scale) = pow2_scale_exp_for_max_abs(ref_mag);
+    (exp2_shift, scale, inv_scale, dev_overflow)
+}
+
+fn max_deviation_and_scale(values: &[f64], mean: f64, max_abs: f64) -> (f64, f64, bool) {
+    let (_, scale, inv_scale, dev_overflow) = max_deviation_and_scale_exp(values, mean, max_abs);
     (scale, inv_scale, dev_overflow)
 }
 
@@ -209,8 +236,11 @@ impl SummaryMoments {
         Ok(Self { count, sum: total, mean, css, scaled_css })
     }
 
+    /// Return `(scale, css_scaled)` where `css = scale^2 * css_scaled` and `scale` is an exact
+    /// power of two, allowing callers to form scale-invariant variance ratios without overflow.
     #[inline]
-    pub(crate) fn scaled_m2(&self) -> (f64, f64) {
+    #[must_use]
+    pub fn scaled_m2(&self) -> (f64, f64) {
         self.scaled_css.unwrap_or((1.0, self.css))
     }
 
@@ -240,10 +270,20 @@ impl SummaryMoments {
 
     /// Standard error of the mean `sample_sd / sqrt(n)`.
     ///
+    /// Computes from the scaled sum of squares and restores units after dividing by `sqrt(n)`
+    /// so extreme-magnitude inputs whose SD overflows `f64::MAX` still yield a finite SEM when
+    /// representable.
+    ///
     /// # Errors
     /// Returns [`MathError::InvalidParameter`] when `count < 2`.
     pub fn sem(&self) -> Result<f64, MathError> {
-        Ok(self.sample_sd()? / (self.count as f64).sqrt())
+        if self.count < 2 {
+            return Err(MathError::InvalidParameter { name: "n", value: self.count as f64 });
+        }
+        let (scale, css_s) = self.scaled_m2();
+        let n_f = self.count as f64;
+        let df_f = (self.count - 1) as f64;
+        Ok(scale * (css_s / (df_f * n_f)).sqrt())
     }
 
     /// Population variance `css / n`.
@@ -293,11 +333,11 @@ pub fn sample_sd(values: &[f64]) -> Result<f64, MathError> {
     SummaryMoments::from_slice(values)?.sample_sd()
 }
 
-fn scaled_cross_sum(x: &[f64], mx_mean: f64, y: &[f64], my_mean: f64) -> (f64, f64, f64) {
+fn scaled_cross_sum(x: &[f64], mx_mean: f64, y: &[f64], my_mean: f64) -> (i32, i32, f64, f64, f64) {
     let max_x = x.iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
     let max_y = y.iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
-    let (sx, inv_sx, ovf_x) = max_deviation_and_scale(x, mx_mean, max_x);
-    let (sy, inv_sy, ovf_y) = max_deviation_and_scale(y, my_mean, max_y);
+    let (ex, sx, inv_sx, ovf_x) = max_deviation_and_scale_exp(x, mx_mean, max_x);
+    let (ey, sy, inv_sy, ovf_y) = max_deviation_and_scale_exp(y, my_mean, max_y);
     let n_f = x.len() as f64;
 
     let mut dx_acc = NeumaierSum::new();
@@ -316,7 +356,7 @@ fn scaled_cross_sum(x: &[f64], mx_mean: f64, y: &[f64], my_mean: f64) -> (f64, f
         }
     }
     let cross_centered = cross_acc.total() - (dx_acc.total() * dy_acc.total()) / n_f;
-    (sx, sy, cross_centered)
+    (ex, ey, sx, sy, cross_centered)
 }
 
 /// Shifted two-pass compensated sample covariance (`n - 1` denominator).
@@ -332,8 +372,8 @@ pub fn covariance(x: &[f64], y: &[f64]) -> Result<f64, MathError> {
     }
     let mx = mean(x)?;
     let my = mean(y)?;
-    let (sx, sy, cross_s) = scaled_cross_sum(x, mx, y, my);
-    Ok(((cross_s / ((x.len() - 1) as f64)) * sx) * sy)
+    let (ex, ey, _, _, cross_s) = scaled_cross_sum(x, mx, y, my);
+    Ok(ldexp_pow2(cross_s / ((x.len() - 1) as f64), ex + ey))
 }
 
 /// Compensated Pearson product-moment correlation coefficient `r` in `[-1, 1]`.
@@ -354,7 +394,7 @@ pub fn pearson_r(x: &[f64], y: &[f64]) -> Result<f64, MathError> {
     if css_x == 0.0 || css_y == 0.0 {
         return Err(MathError::DomainError { name: "variance", value: 0.0 });
     }
-    let (sx, sy, cross_s) = scaled_cross_sum(x, mx.mean, y, my.mean);
+    let (_, _, sx, sy, cross_s) = scaled_cross_sum(x, mx.mean, y, my.mean);
     let scale_ratio = (sx / smx) * (sy / smy);
     let sd_x = css_x.sqrt();
     let sd_y = css_y.sqrt();

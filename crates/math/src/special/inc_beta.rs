@@ -592,7 +592,37 @@ fn solve_beta_log_space(a: f64, b: f64, w_guess: f64, target: BetaTarget) -> Res
         return Ok(t_min);
     }
     if !target.is_below_root(f_lo) {
-        return Err(MathError::NotConverged { algorithm: "solve_beta_log_space", iterations: 0 });
+        // Root lies strictly below `t_min = exp(MIN_LN_X)`: check the smallest positive subnormal
+        // `f64::from_bits(1)` (~4.94e-324). If even that is past the root, `t` underflows to 0.0
+        // (giving `x = 0.0` or `x = 1.0` in binary64); otherwise bisect the exact subnormal range.
+        let t_sub = f64::from_bits(1);
+        let (f_sub, _, _) = eval_beta_w_objective(a, b, t_sub, target)?;
+        if f_sub == 0.0 {
+            return Ok(t_sub);
+        }
+        if !target.is_below_root(f_sub) {
+            return Ok(0.0);
+        }
+        let mut lo_bits = 1_u64;
+        let mut hi_bits = t_min.to_bits();
+        while hi_bits.saturating_sub(lo_bits) > 1 {
+            let mid_bits = lo_bits + (hi_bits - lo_bits) / 2;
+            let t_mid = f64::from_bits(mid_bits);
+            let (f_mid, _, _) = eval_beta_w_objective(a, b, t_mid, target)?;
+            if f_mid == 0.0 {
+                return Ok(t_mid);
+            }
+            if target.is_below_root(f_mid) {
+                lo_bits = mid_bits;
+            } else {
+                hi_bits = mid_bits;
+            }
+        }
+        let t_lo_s = f64::from_bits(lo_bits);
+        let t_hi_s = f64::from_bits(hi_bits);
+        let (fl, _, _) = eval_beta_w_objective(a, b, t_lo_s, target)?;
+        let (fh, _, _) = eval_beta_w_objective(a, b, t_hi_s, target)?;
+        return Ok(if fl.abs() <= fh.abs() { t_lo_s } else { t_hi_s });
     }
 
     let mut w = if w_guess.is_finite() && w_guess > w_lo && w_guess < w_hi { w_guess } else { 0.5 * (w_lo + w_hi) };

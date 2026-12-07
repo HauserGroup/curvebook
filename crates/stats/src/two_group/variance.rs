@@ -10,7 +10,7 @@
 //! - Brown, M. B., & Forsythe, A. B. (1974). Robust tests for the equality of variances.
 //!   *Journal of the American Statistical Association* 69(346):364–367. doi:10.1080/01621459.1974.10482955
 
-use curvebook_math::dist::f_sf;
+use curvebook_math::dist::{f_cdf, f_sf};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use serde::{Deserialize, Serialize};
 
@@ -26,14 +26,29 @@ pub struct VarianceFTestResult {
     pub df_num: f64,
     /// Denominator degrees of freedom `n_min - 1` associated with the smaller sample variance.
     pub df_den: f64,
-    /// Two-sided *F* test *P* value `min(1, 2 * P(F >= f_statistic))` (`0.0` when ratio infinite, `1.0` when variances equal).
+    /// Two-sided *F* test *P* value `min(1, 2 * min(P(F <= f), P(F >= f)))` (`0.0` when ratio infinite, `1.0` when variances equal).
     pub p_value: f64,
+}
+
+/// Evaluate the order-invariant two-sided *F* test *P* value `min(1, 2 * min(CDF(f), SF(f)))`.
+fn f_test_two_sided_p(f_stat: f64, df_n: f64, df_d: f64) -> Result<f64, StatsError> {
+    if f_stat.is_infinite() && f_stat.is_sign_positive() {
+        return Ok(0.0);
+    }
+    if !f_stat.is_finite() || f_stat < 0.0 {
+        return Err(StatsError::InvalidParameter { name: "f_statistic", value: f_stat });
+    }
+    let p_upper = f_sf(f_stat, df_n, df_d)?;
+    let p_lower = f_cdf(f_stat, df_n, df_d)?;
+    Ok((2.0 * p_upper.min(p_lower)).min(1.0))
 }
 
 /// Two-sided *F*-test for equality of variances (`s_max^2 / s_min^2`).
 ///
-/// Variance-ratio test with the larger sample variance in the numerator and the two-sided *p*-value
-/// taken as `min(1, 2 * P(F >= f))` (Zar 2010, ch. 8). Sensitive to non-normality; see
+/// Variance-ratio test with the larger sample variance in the numerator and the order-invariant
+/// two-sided *p*-value `min(1, 2 * min(P(F <= f), P(F >= f)))` (Zar 2010, ch. 8; matches R
+/// `var.test`). Computes the ratio from scaled variance components so common positive rescaling
+/// cancels without intermediate overflow or underflow. Sensitive to non-normality; see
 /// [`levene_variance_test`] for robust alternatives.
 pub fn f_test_variances(a: &[f64], b: &[f64]) -> Result<VarianceFTestResult, StatsError> {
     validate_finite_slice(a)?;
@@ -44,19 +59,40 @@ pub fn f_test_variances(a: &[f64], b: &[f64]) -> Result<VarianceFTestResult, Sta
     if b.len() < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "F-test group B", required: 2, actual: b.len() });
     }
-    let va = SummaryMoments::from_slice(a)?.sample_variance()?;
-    let vb = SummaryMoments::from_slice(b)?.sample_variance()?;
-    if va == 0.0 && vb == 0.0 {
-        return Ok(VarianceFTestResult { f_statistic: 1.0, df_num: (a.len() - 1) as f64, df_den: (b.len() - 1) as f64, p_value: 1.0 });
+    let df_a = (a.len() - 1) as f64;
+    let df_b = (b.len() - 1) as f64;
+    let (sa, css_a) = SummaryMoments::from_slice(a)?.scaled_m2();
+    let (sb, css_b) = SummaryMoments::from_slice(b)?.scaled_m2();
+    let va_s = css_a / df_a;
+    let vb_s = css_b / df_b;
+    if va_s == 0.0 && vb_s == 0.0 {
+        return Ok(VarianceFTestResult { f_statistic: 1.0, df_num: df_a, df_den: df_b, p_value: 1.0 });
     }
-    let (f_stat, df_n, df_d) = if va >= vb {
-        let f = if vb > 0.0 { va / vb } else { f64::INFINITY };
-        (f, (a.len() - 1) as f64, (b.len() - 1) as f64)
+    if vb_s == 0.0 {
+        return Ok(VarianceFTestResult { f_statistic: f64::INFINITY, df_num: df_a, df_den: df_b, p_value: 0.0 });
+    }
+    if va_s == 0.0 {
+        return Ok(VarianceFTestResult { f_statistic: f64::INFINITY, df_num: df_b, df_den: df_a, p_value: 0.0 });
+    }
+    // Both variances are strictly positive: form s_a^2 / s_b^2 using exact power-of-two scales
+    // `sa` and `sb` so common rescaling cancels without squaring huge or tiny values.
+    let sr = sa / sb;
+    let sr_sq = sr * sr;
+    let (f_stat, df_n, df_d) = if sr.is_finite() && sr > 0.0 && sr_sq.is_finite() && sr_sq > 0.0 {
+        let f_ab = (va_s / vb_s) * sr_sq;
+        if f_ab >= 1.0 {
+            (f_ab, df_a, df_b)
+        } else if f_ab > 0.0 {
+            (1.0 / f_ab, df_b, df_a)
+        } else {
+            let ln_ratio = (va_s / vb_s).ln() + 2.0 * (sa.ln() - sb.ln());
+            if ln_ratio >= 0.0 { (ln_ratio.exp(), df_a, df_b) } else { ((-ln_ratio).exp(), df_b, df_a) }
+        }
     } else {
-        let f = if va > 0.0 { vb / va } else { f64::INFINITY };
-        (f, (b.len() - 1) as f64, (a.len() - 1) as f64)
+        let ln_ratio = (va_s / vb_s).ln() + 2.0 * (sa.ln() - sb.ln());
+        if ln_ratio >= 0.0 { (ln_ratio.exp(), df_a, df_b) } else { ((-ln_ratio).exp(), df_b, df_a) }
     };
-    let p_value = if f_stat.is_finite() { (2.0 * f_sf(f_stat, df_n, df_d)?).min(1.0) } else { 0.0 };
+    let p_value = f_test_two_sided_p(f_stat, df_n, df_d)?;
     Ok(VarianceFTestResult { f_statistic: f_stat, df_num: df_n, df_den: df_d, p_value })
 }
 
@@ -84,7 +120,7 @@ pub(super) fn f_test_from_summary(sd_a: f64, n_a: f64, sd_b: f64, n_b: f64) -> R
         };
         (f, df_b, df_a)
     };
-    let p_value = if f_stat.is_finite() { (2.0 * f_sf(f_stat, df_n, df_d)?).min(1.0) } else { 0.0 };
+    let p_value = f_test_two_sided_p(f_stat, df_n, df_d)?;
     Ok(VarianceFTestResult { f_statistic: f_stat, df_num: df_n, df_den: df_d, p_value })
 }
 
