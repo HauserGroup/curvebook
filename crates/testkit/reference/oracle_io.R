@@ -49,7 +49,7 @@
         skip_ws()
         if (chars[[pos]] != ":") stop("Expected ':' in JSON object", call. = FALSE)
         pos <<- pos + 1L
-        obj[[k]] <- parse_val()
+        obj[k] <- list(parse_val())
         skip_ws()
         if (chars[[pos]] == ",") { pos <<- pos + 1L }
         else if (chars[[pos]] == "}") { pos <<- pos + 1L; return(obj) }
@@ -62,7 +62,7 @@
       skip_ws()
       if (pos <= n && chars[[pos]] == "]") { pos <<- pos + 1L; return(arr) }
       repeat {
-        arr[[length(arr) + 1L]] <- parse_val()
+        arr[length(arr) + 1L] <- list(parse_val())
         skip_ws()
         if (chars[[pos]] == ",") { pos <<- pos + 1L }
         else if (chars[[pos]] == "]") { pos <<- pos + 1L; return(arr) }
@@ -193,11 +193,11 @@ oracle_set_expected <- function(cf, case_id, value, assertion_name = NULL) {
   encoded <- oracle_encode_value(value)
   if (is.null(assertion_name)) {
     if ("expected" %in% names(cf$cases[[idx]])) {
-      cf$cases[[idx]]$expected <- encoded
+      cf$cases[[idx]]["expected"] <- list(encoded)
       return(cf)
     }
     if (!is.null(cf$cases[[idx]]$assertions) && length(cf$cases[[idx]]$assertions) == 1L) {
-      cf$cases[[idx]]$assertions[[1L]]$expected <- encoded
+      cf$cases[[idx]]$assertions[[1L]]["expected"] <- list(encoded)
       return(cf)
     }
     stop(sprintf("Case '%s' has multiple assertions; pass assertion_name", case_id), call. = FALSE)
@@ -208,7 +208,7 @@ oracle_set_expected <- function(cf, case_id, value, assertion_name = NULL) {
   }
   for (j in seq_along(assertions)) {
     if (identical(assertions[[j]]$name, assertion_name)) {
-      cf$cases[[idx]]$assertions[[j]]$expected <- encoded
+      cf$cases[[idx]]$assertions[[j]]["expected"] <- list(encoded)
       return(cf)
     }
   }
