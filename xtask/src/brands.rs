@@ -33,7 +33,11 @@ const INTEROP_CORPUS_DEFAULT_DIR: &str = "corpus/third-party-prism";
 const PZFX_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/pzfx/export.rs";
 const PZFX_VENDOR_ROOT_ELEMENT: &str = "GraphPadPrismFile";
 const HOMEPAGE_HTML_PATH: &str = "docs/index.html";
-const HOMEPAGE_ALLOWED_PHRASES: &[&str] = &["Coming from GraphPad Prism", "not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics"];
+const HOMEPAGE_ALLOWED_PHRASES: &[&str] = &[
+    "Coming from GraphPad Prism",
+    "an independent, open-source alternative to GraphPad Prism",
+    "not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics",
+];
 const PRISM_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/prism/export.rs";
 const PRISM_MIN_VERSION_KEY: &str = "minPrismVersion";
 const BINARY_ASSET_EXT: &str =
@@ -1171,7 +1175,7 @@ fn mask_generated_docs_html_tokens(path: &str, line: &str) -> Option<String> {
     changed.then_some(work)
 }
 
-fn mask_homepage_html_phrases(source: &str, line: &str, used: &mut [usize; 2]) -> Option<String> {
+fn mask_homepage_html_phrases(source: &str, line: &str, used: &mut [usize; HOMEPAGE_ALLOWED_PHRASES.len()]) -> Option<String> {
     if norm_rel(source) != HOMEPAGE_HTML_PATH {
         return None;
     }
@@ -1827,7 +1831,7 @@ fn scan_markup_metadata_checked(source: &str, doc: &str, is_html: bool, depth: u
     }
     let (mut out, mut line, mut pos, mut elem_depth, mut text_start) = (Vec::new(), 1usize, 0usize, 0usize, 1usize);
     let (mut raw_close, mut buf, is_gen_docs) = (None::<&'static str>, String::new(), is_html && is_generated_docs_html_path(source));
-    let mut homepage_phrase_used = [0usize; 2];
+    let mut homepage_phrase_used = [0usize; HOMEPAGE_ALLOWED_PHRASES.len()];
     let mut flush = |sl: usize, raw: &str, allow_mask: bool, include_pre: bool, out: &mut Vec<BrandHit>| -> Result<(), String> {
         if raw.trim().is_empty() {
             return Ok(());
