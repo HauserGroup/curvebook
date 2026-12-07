@@ -2227,13 +2227,6 @@ impl BandItemSpec {
         }
     }
 
-    /// Mark this button with the semantic red ink (destructive actions, font colour), the only
-    /// per-button exception to the one-ink-per-group rule (`docs/design-language.md` §2).
-    const fn semantic_red(mut self) -> Self {
-        self.action.ink = ToolbarIconInk::Red;
-        self
-    }
-
     const fn with_active_fill(mut self, active_fill: bool) -> Self {
         self.action.active_fill = active_fill;
         self
@@ -3440,17 +3433,15 @@ fn collect_captioned_groups(
             b.cmd_opt("toolbar.new_sheet.graph", tr(locale, "menu.insert.new_graph"), "ui.graph.create.open", false, json!({}), None),
             b.cmd_opt("toolbar.new_sheet.layout", tr(locale, "menu.insert.new_layout"), "layout.create", true, json!({}), None),
         ]);
-        let del_btn = b
-            .eng_act(
-                "toolbar.sheet_delete",
-                IconId::Trash,
-                "Delete",
-                "sheet.delete",
-                !active_id_str.is_empty(),
-                json!({ "sheet_id": active_id_str }),
-                false,
-            )
-            .semantic_red();
+        let del_btn = b.eng_act(
+            "toolbar.sheet_delete",
+            IconId::Trash,
+            "Delete",
+            "sheet.delete",
+            !active_id_str.is_empty(),
+            json!({ "sheet_id": active_id_str }),
+            false,
+        );
         let freeze_cmd = if active_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
         let freeze_lbl = if active_frozen { "Unfreeze" } else { "Freeze" };
         let freeze_btn = b
@@ -3851,7 +3842,6 @@ fn collect_captioned_groups(
         let underline_btn = b.ui_act("toolbar.text_underline", IconId::TextUnderline, "Underline", "ui.text.toggleUnderline", text_selected, false);
         let color_btn = b
             .ui_act_params("toolbar.text_color", IconId::TextColor, "Color", "", json!({}), text_selected, false, Some(need_text_reason))
-            .semantic_red()
             .with_dropdown(vec![
                 b.cmd_opt("toolbar.text_color.black", "Black (#000000)", "ui.text.setColor", false, json!({ "color": "#000000" }), None),
                 b.cmd_opt("toolbar.text_color.blue", "Blue (#0072B2)", "ui.text.setColor", false, json!({ "color": "#0072B2" }), None),
@@ -3898,9 +3888,7 @@ fn collect_captioned_groups(
             let convert_btn = b.ui_act("toolbar.convert_archetype", IconId::Swap, "Convert", "ui.table.convertArchetype.open", true, false);
             let insert_btn =
                 b.ui_act("toolbar.insert_col_or_rows", IconId::ColumnsPlusRight, "Insert", "ui.table.insertColumnOrRows.open", true, false);
-            let clear_btn = b
-                .ui_act("toolbar.table_clear", IconId::MinusCircle, "Clear Cells", "ui.table.clear", !active_id_str.is_empty(), false)
-                .semantic_red();
+            let clear_btn = b.ui_act("toolbar.table_clear", IconId::MinusCircle, "Clear Cells", "ui.table.clear", !active_id_str.is_empty(), false);
             let simulate_btn = b.ui_act("toolbar.table_simulate", IconId::Dice, "Simulate", "ui.table.simulateDistributions", true, false);
             let decimal_btn = b.ui_act("toolbar.decimal_format", IconId::DecimalZero, "Decimal", "ui.table.decimalFormat.open", true, false);
             let exclude_btn = b.ui_act("toolbar.exclude", IconId::ExcludeCell, "Exclude", "", true, false).with_dropdown(vec![
@@ -3943,9 +3931,7 @@ fn collect_captioned_groups(
                 b.ui_act("toolbar.insert_col_or_rows", IconId::ColumnsPlusRight, "Insert", "ui.table.insertColumnOrRows.open", true, false);
             let decimal_btn = b.ui_act("toolbar.decimal_format", IconId::DecimalZero, "Decimal", "ui.table.decimalFormat.open", true, false);
             let format_points_btn = b.ui_act("toolbar.format_points", IconId::ScatterDots, "Points", "ui.formatPoints.open", true, false);
-            let clear_btn = b
-                .ui_act("toolbar.table_clear", IconId::MinusCircle, "Clear Cells", "ui.table.clear", !active_id_str.is_empty(), false)
-                .semantic_red();
+            let clear_btn = b.ui_act("toolbar.table_clear", IconId::MinusCircle, "Clear Cells", "ui.table.clear", !active_id_str.is_empty(), false);
             let change_group = CaptionedGroupDef {
                 id: CaptionedGroupId::Change,
                 widget_id: "toolbar.group.change",
@@ -4002,8 +3988,7 @@ fn collect_captioned_groups(
                 json!({ "sheet_id": info_id, "name": const_name, "value": Value::Null }),
                 true,
             );
-            let remove_const =
-                b.ui_act("toolbar.info_remove_constant", IconId::MinusCircle, "- Constant", "ui.info.removeConstant", true, false).semantic_red();
+            let remove_const = b.ui_act("toolbar.info_remove_constant", IconId::MinusCircle, "- Constant", "ui.info.removeConstant", true, false);
             let change_group = CaptionedGroupDef {
                 id: CaptionedGroupId::Change,
                 widget_id: "toolbar.group.change",

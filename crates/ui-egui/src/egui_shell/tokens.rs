@@ -171,9 +171,6 @@ pub struct Tokens {
     pub icon_ink_purple: Color32,
     pub icon_ink_orange: Color32,
     pub icon_ink_red: Color32,
-    pub icon_ink_magenta: Color32,
-    pub icon_ink_green: Color32,
-    pub icon_ink_yellow: Color32,
 }
 
 impl Default for Tokens {
@@ -286,9 +283,6 @@ impl Tokens {
             icon_ink_purple: rgba8_to_color32(p.icon_ink_purple),
             icon_ink_orange: rgba8_to_color32(p.icon_ink_orange),
             icon_ink_red: rgba8_to_color32(p.icon_ink_red),
-            icon_ink_magenta: rgba8_to_color32(p.icon_ink_magenta),
-            icon_ink_green: rgba8_to_color32(p.icon_ink_green),
-            icon_ink_yellow: rgba8_to_color32(p.icon_ink_yellow),
         }
     }
 
@@ -307,7 +301,7 @@ impl Tokens {
     }
 
     /// Toggled / pressed fill for ghost buttons in the captioned toolbar band; the glyph itself stays
-    /// unchanged (`docs/design-language.md` V8.7), so this fill must keep every group ink at `>= 3:1`.
+    /// unchanged (`docs/design-language.md` V8.7), so this fill must keep every ink at `>= 3:1`.
     #[must_use]
     pub fn toolbar_active_bg(&self) -> Color32 {
         let strength = match self.mode {
@@ -315,31 +309,6 @@ impl Tokens {
             UiThemeMode::Dark => 0.3,
         };
         self.app_bar.lerp_to_gamma(self.active_bg, strength)
-    }
-
-    /// Flexoki 600-series primary CTA fill for toolbar hero buttons (`Analyze`, `Parameters`, `Export Figure`),
-    /// harmonized with the Flexoki toolbar icon inks (`docs/design-language.md` §2, §8).
-    #[must_use]
-    pub fn toolbar_cta_fill(&self, ink: super::icons::ToolbarIconInk, hovered: bool, pressed: bool) -> Color32 {
-        let light = DerivedUiPalette::for_mode(UiThemeMode::Light);
-        let base = match ink {
-            super::icons::ToolbarIconInk::Purple => light.icon_ink_purple,
-            super::icons::ToolbarIconInk::Orange => light.icon_ink_orange,
-            super::icons::ToolbarIconInk::Cyan => light.icon_ink_cyan,
-            super::icons::ToolbarIconInk::Red => light.icon_ink_red,
-            super::icons::ToolbarIconInk::Magenta => light.icon_ink_magenta,
-            super::icons::ToolbarIconInk::Green => light.icon_ink_green,
-            super::icons::ToolbarIconInk::Yellow => light.icon_ink_yellow,
-            super::icons::ToolbarIconInk::Blue | super::icons::ToolbarIconInk::Neutral => light.icon_ink_blue,
-        };
-        let col = rgba8_to_color32(base);
-        if pressed {
-            col.gamma_multiply(0.80)
-        } else if hovered {
-            col.gamma_multiply(0.90)
-        } else {
-            col
-        }
     }
 
     /// Retrieve active [`Tokens`] cached in `ctx`, defaulting to [`UiThemeMode::Light`].
@@ -717,10 +686,10 @@ mod tests {
                 assert!(ratio >= 3.0, "{mode:?} SC 1.4.11 failed for {name}: {ratio:.2}:1 < 3.0:1");
             }
 
-            // Solid toolbar-band glyphs carry their group's ink at full strength (`docs/design-language.md` §2, §8),
+            // Solid toolbar-band glyphs carry their landmark or neutral ink at full strength (`docs/design-language.md` §2, §8),
             // so every ink must clear SC 1.4.11 on each surface a toolbar button can show: resting, hover, and toggled.
             use super::super::icons::ToolbarIconInk as Ink;
-            let inks = [Ink::Neutral, Ink::Blue, Ink::Cyan, Ink::Purple, Ink::Orange, Ink::Magenta, Ink::Green, Ink::Yellow, Ink::Red];
+            let inks = [Ink::Neutral, Ink::Blue, Ink::Cyan, Ink::Purple, Ink::Orange, Ink::Red];
             let surfaces = [
                 ("surface_backdrop", t.surface_backdrop),
                 ("surface_card", t.surface_card),

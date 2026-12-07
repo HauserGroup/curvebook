@@ -76,9 +76,6 @@ pub enum ToolbarIconInk {
     Cyan,
     Purple,
     Orange,
-    Magenta,
-    Green,
-    Yellow,
     Red,
 }
 
@@ -93,9 +90,6 @@ impl ToolbarIconInk {
             Self::Cyan => tokens.icon_ink_cyan,
             Self::Purple => tokens.icon_ink_purple,
             Self::Orange => tokens.icon_ink_orange,
-            Self::Magenta => tokens.icon_ink_magenta,
-            Self::Green => tokens.icon_ink_green,
-            Self::Yellow => tokens.icon_ink_yellow,
             Self::Red => tokens.icon_ink_red,
         }
     }
@@ -2046,12 +2040,12 @@ mod tests {
             }
         }
 
-        // Disabled glyphs keep their group ink, faded (not greyed); enabled ones paint it at full strength.
+        // Disabled glyphs keep their landmark ink, faded (not greyed); enabled ones paint it at full strength.
         let tokens = Tokens::for_mode(crate::theme::UiThemeMode::Light);
-        let on = IconPalette::toolbar_solid(&tokens, ToolbarIconInk::Yellow, true, false);
-        let off = IconPalette::toolbar_solid(&tokens, ToolbarIconInk::Yellow, false, false);
-        assert_eq!(on.primary, tokens.icon_ink_yellow.to_array());
-        assert_eq!(off.primary, tokens.icon_ink_yellow.gamma_multiply(TOOLBAR_DISABLED_ALPHA).to_array());
+        let on = IconPalette::toolbar_solid(&tokens, ToolbarIconInk::Purple, true, false);
+        let off = IconPalette::toolbar_solid(&tokens, ToolbarIconInk::Purple, false, false);
+        assert_eq!(on.primary, tokens.icon_ink_purple.to_array());
+        assert_eq!(off.primary, tokens.icon_ink_purple.gamma_multiply(TOOLBAR_DISABLED_ALPHA).to_array());
         assert!(on.primary == on.secondary && on.secondary == on.muted, "toolbar palette must be single-colour");
     }
 

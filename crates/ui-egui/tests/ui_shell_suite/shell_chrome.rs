@@ -3579,19 +3579,25 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
         let gtype_rect = settled_widget(&driver, "toolbar.graph_type")?.clipped_rect;
         assert_eq!(export_rect.size(), Vec2::splat(32.0));
         assert_eq!(gtype_rect.size(), export_rect.size());
-        let accent = driver.tokens().toolbar_cta_fill(curvebook_ui_egui::egui_shell::icons::ToolbarIconInk::Blue, false, false);
-        let has_fill_in = |drv: &EguiHumanPathDriver<'_, TopChromeHarnessState>, rect: egui::Rect, want: egui::Color32| -> bool {
-            fn walk(s: &egui::Shape, rect: egui::Rect, want: egui::Color32) -> bool {
+        let has_resting_bg_in = |drv: &EguiHumanPathDriver<'_, TopChromeHarnessState>, rect: egui::Rect| -> bool {
+            fn walk(s: &egui::Shape, rect: egui::Rect) -> bool {
                 match s {
-                    egui::Shape::Rect(r) if r.fill == want && r.rect.intersects(rect) && (r.rect.center() - rect.center()).length() <= 4.0 => true,
-                    egui::Shape::Vec(v) => v.iter().any(|c| walk(c, rect, want)),
+                    egui::Shape::Rect(r)
+                        if r.fill != egui::Color32::TRANSPARENT
+                            && r.rect.intersects(rect)
+                            && (r.rect.center() - rect.center()).length() <= 4.0
+                            && (r.rect.width() - rect.width()).abs() <= 4.0 =>
+                    {
+                        true
+                    }
+                    egui::Shape::Vec(v) => v.iter().any(|c| walk(c, rect)),
                     _ => false,
                 }
             }
-            drv.clipped_shapes().iter().any(|cs| walk(&cs.shape, rect, want))
+            drv.clipped_shapes().iter().any(|cs| walk(&cs.shape, rect))
         };
-        assert!(!has_fill_in(&driver, export_rect, accent), "GraphSheet `toolbar.export_figure` must not paint a resting hero background fill");
-        assert!(!has_fill_in(&driver, gtype_rect, accent), "GraphSheet `toolbar.graph_type` must remain non-primary until R29.13");
+        assert!(!has_resting_bg_in(&driver, export_rect), "GraphSheet `toolbar.export_figure` must not paint a resting hero background fill");
+        assert!(!has_resting_bg_in(&driver, gtype_rect), "GraphSheet `toolbar.graph_type` must remain non-primary until R29.13");
 
         // 5. InfoSheet
         if let Some(info_id) = driver.state().app.document().info_sheets.first().map(|s| s.id.as_str().to_owned()) {
@@ -3607,8 +3613,8 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
         check_ctx(&mut driver, "layout")?;
         let lay_export = settled_widget(&driver, "toolbar.export_figure")?.clipped_rect;
         let lay_comp = settled_widget(&driver, "toolbar.layout_composer")?.clipped_rect;
-        assert!(!has_fill_in(&driver, lay_export, accent), "LayoutSheet `toolbar.export_figure` must not paint a resting hero background fill");
-        assert!(!has_fill_in(&driver, lay_comp, accent), "LayoutSheet `toolbar.layout_composer` must be non-primary");
+        assert!(!has_resting_bg_in(&driver, lay_export), "LayoutSheet `toolbar.export_figure` must not paint a resting hero background fill");
+        assert!(!has_resting_bg_in(&driver, lay_comp), "LayoutSheet `toolbar.layout_composer` must be non-primary");
 
         // 7. Split view
         driver.state_mut().app.split.enabled = true;

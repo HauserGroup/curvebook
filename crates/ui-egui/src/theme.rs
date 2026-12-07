@@ -131,13 +131,6 @@ pub struct DerivedUiPalette {
     pub icon_ink_orange: Rgba8,
     /// Flexoki red duotone ink for Destructive toolbar icons (`red-600` Light / `red-400` Dark / `red-300` HighContrast).
     pub icon_ink_red: Rgba8,
-    /// Flexoki magenta toolbar-group ink (`magenta-600` Light / `magenta-400` Dark / `magenta-300` HighContrast).
-    pub icon_ink_magenta: Rgba8,
-    /// Flexoki green toolbar-group ink (`green-600` Light / `green-400` Dark / `green-300` HighContrast).
-    pub icon_ink_green: Rgba8,
-    /// Flexoki yellow toolbar-group ink (`yellow-700` Light, one step darker than the other 600 inks so it keeps
-    /// `>= 3:1` on hover / `yellow-400` Dark / `yellow-300` HighContrast).
-    pub icon_ink_yellow: Rgba8,
 }
 
 impl DerivedUiPalette {
@@ -249,9 +242,6 @@ impl DerivedUiPalette {
                     icon_ink_purple: Rgba8::rgb(0x5E, 0x40, 0x9D),
                     icon_ink_orange: Rgba8::rgb(0xBC, 0x52, 0x15),
                     icon_ink_red: Rgba8::rgb(0xAF, 0x30, 0x29),
-                    icon_ink_magenta: Rgba8::rgb(0xA0, 0x2F, 0x6F),
-                    icon_ink_green: Rgba8::rgb(0x66, 0x80, 0x0B),
-                    icon_ink_yellow: Rgba8::rgb(0x8E, 0x6B, 0x01),
                 }
             }
             UiThemeMode::Dark => {
@@ -345,9 +335,6 @@ impl DerivedUiPalette {
                     icon_ink_purple: Rgba8::rgb(0x8B, 0x7E, 0xC8),
                     icon_ink_orange: Rgba8::rgb(0xDA, 0x70, 0x2C),
                     icon_ink_red: Rgba8::rgb(0xD1, 0x4D, 0x41),
-                    icon_ink_magenta: Rgba8::rgb(0xCE, 0x5D, 0x97),
-                    icon_ink_green: Rgba8::rgb(0x87, 0x9A, 0x39),
-                    icon_ink_yellow: Rgba8::rgb(0xD0, 0xA2, 0x15),
                 }
             }
             UiThemeMode::HighContrast => {
@@ -434,9 +421,6 @@ impl DerivedUiPalette {
                     icon_ink_purple: Rgba8::rgb(0xA6, 0x99, 0xD0),
                     icon_ink_orange: Rgba8::rgb(0xEC, 0x8B, 0x49),
                     icon_ink_red: Rgba8::rgb(0xE8, 0x70, 0x5F),
-                    icon_ink_magenta: Rgba8::rgb(0xE4, 0x7D, 0xA8),
-                    icon_ink_green: Rgba8::rgb(0xA0, 0xAF, 0x54),
-                    icon_ink_yellow: Rgba8::rgb(0xDF, 0xB4, 0x31),
                 }
             }
         }
