@@ -799,7 +799,7 @@ pub fn render_canvas_view_for_sheet(
         state.last_fit_scale = fit_scale;
     }
     let eff_scale = if state.fit_zoom_active { fit_scale } else { zoom.clamp_or_lo(0.1, 8.0) };
-    if (state.last_effective_scale - eff_scale).abs() > 1e-4 {
+    if !state.synchronous_raster && (state.last_effective_scale - eff_scale).abs() > 1e-4 {
         ui.ctx().request_repaint();
     }
     state.last_effective_scale = eff_scale;
@@ -1127,7 +1127,11 @@ fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: CompositeScen
         state.slot.last_dpi = dpi;
         state.slot.last_filter_slug = filter_slug.clone();
         if let Some(raster) = rendered {
-            let color_img = egui::ColorImage::from_rgba_unmultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba);
+            let color_img = if scene.background.is_none_or(|bg| bg.a == u8::MAX) {
+                egui::ColorImage::from_rgba_premultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba)
+            } else {
+                egui::ColorImage::from_rgba_unmultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba)
+            };
             let tex_id = upload_canvas_texture(ui.ctx(), slot_tag, color_img);
             state.slot.cached_texture = Some(tex_id);
             state.slot.last_raster_failed = false;

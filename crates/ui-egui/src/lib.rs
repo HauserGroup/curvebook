@@ -806,6 +806,44 @@ impl PartialEq for HeadlessEguiCtxSlot {
     }
 }
 
+struct ScreenshotEguiCache {
+    ctx: egui::Context,
+    rasterizer: egui_shell::rasterizer::EguiSoftwareRasterizer,
+    time_sec: f64,
+    last_viewport: (u32, u32, u16, u32),
+}
+
+/// Equality-transparent holder for a reusable offscreen screenshot `egui::Context` and
+/// software rasterizer. Keeps font atlas and icon textures warm across screenshots on the
+/// same [`UiApp`]; cloning produces a fresh empty slot so cloned apps stay isolated.
+pub(crate) struct ScreenshotEguiSlot {
+    inner: std::sync::Arc<curvebook_platform::sync::Mutex<Option<ScreenshotEguiCache>>>,
+}
+
+impl Default for ScreenshotEguiSlot {
+    fn default() -> Self {
+        Self { inner: std::sync::Arc::new(curvebook_platform::sync::Mutex::new(None)) }
+    }
+}
+
+impl Clone for ScreenshotEguiSlot {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for ScreenshotEguiSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ScreenshotEguiSlot").finish()
+    }
+}
+
+impl PartialEq for ScreenshotEguiSlot {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// Single non-fatal warning captured from a file import (`.pzfx`, `.prism`, `.xlsx`, etc.).
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ImportWarningItem {
@@ -1042,6 +1080,7 @@ pub struct UiApp {
     pub(crate) url_opener: UrlOpenerSlot,
     pub(crate) allow_live_os_print_dialog: bool,
     pub(crate) headless_egui: HeadlessEguiCtxSlot,
+    pub(crate) screenshot_egui: ScreenshotEguiSlot,
     pub(crate) batch_undo_log: Option<BatchUndoTracker>,
     pub(crate) mutation_seq: MutationCounter,
     pub(crate) recent_items: RecentItemsPreferences,
@@ -1093,6 +1132,7 @@ impl UiApp {
             url_opener: UrlOpenerSlot::default(),
             allow_live_os_print_dialog: false,
             headless_egui: HeadlessEguiCtxSlot::default(),
+            screenshot_egui: ScreenshotEguiSlot::default(),
             batch_undo_log: None,
             mutation_seq: MutationCounter(0),
             recent_items: RecentItemsPreferences::default(),
@@ -2155,7 +2195,7 @@ impl UiApp {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
-        let (output, meta, stamp) = run_settled_egui_on_ctx(&ctx, self, logical_size_pt, pixels_per_point, rasterizer, build_ui)?;
+        let (output, meta, stamp) = run_settled_egui_on_ctx(&ctx, self, logical_size_pt, pixels_per_point, 0.0, rasterizer, build_ui)?;
         Ok((ctx, output, meta, stamp))
     }
 
@@ -2190,11 +2230,41 @@ impl UiApp {
         }
     }
 
-    fn capture_settled_egui_shell_output(
+    fn with_screenshot_output<T>(
         &mut self,
         target: RenderTargetSpec,
-        rasterizer: &mut egui_shell::rasterizer::EguiSoftwareRasterizer,
-    ) -> Result<(egui::Context, egui::FullOutput, egui_shell::rasterizer::EguiScreenshotRegions, egui::Color32), RenderError> {
+        render_fn: impl FnOnce(
+            &mut egui_shell::rasterizer::EguiSoftwareRasterizer,
+            &egui::Context,
+            &mut egui::FullOutput,
+            egui_shell::rasterizer::EguiScreenshotRegions,
+            egui::Color32,
+        ) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let has_env_fonts = std::env::var_os("CURVEBOOK_FONTS_DIR").is_some_and(|v| !v.is_empty());
+        let viewport_key = (target.width_px, target.height_px, target.dpi, self.ui_scale().to_bits());
+        let cached = if has_env_fonts { None } else { self.screenshot_egui.inner.lock().ok().and_then(|mut g| g.take()) };
+        let (is_warm, viewport_changed, mut cache) = match cached {
+            Some(c) => {
+                let changed = c.last_viewport != viewport_key;
+                (true, changed, c)
+            }
+            None => {
+                let ctx = egui::Context::default();
+                egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+                (
+                    false,
+                    true,
+                    ScreenshotEguiCache {
+                        ctx,
+                        rasterizer: egui_shell::rasterizer::EguiSoftwareRasterizer::new(),
+                        time_sec: 0.0,
+                        last_viewport: viewport_key,
+                    },
+                )
+            }
+        };
+
         let ppp = egui_shell::rasterizer::pixels_per_point_for_dpi(target.dpi);
         #[allow(clippy::cast_precision_loss)]
         let w_pt = (target.width_px.max(1) as f32) / ppp;
@@ -2206,21 +2276,40 @@ impl UiApp {
         self.egui_views.canvas_view.slot.cached_texture = None;
         self.egui_views.center_stage.secondary_canvas_view.synchronous_raster = true;
         self.egui_views.center_stage.secondary_canvas_view.slot.cached_texture = None;
+        let defer_first_pass = !is_warm || viewport_changed;
         let mut pass_idx = 0u32;
-        let run_res = self.run_settled_egui_shell_frame([w_pt, h_pt], ppp, Some(rasterizer), |ui, app_ref, meta, intents| {
-            let mut views = std::mem::take(&mut app_ref.egui_views);
-            let defer = pass_idx == 0;
-            pass_idx = pass_idx.saturating_add(1);
-            views.canvas_view.defer_synchronous_raster = defer;
-            views.center_stage.secondary_canvas_view.defer_synchronous_raster = defer;
-            let rep = egui_shell::inspect_bridge::render_egui_shell_frame(ui, app_ref, &mut views, meta, intents);
-            app_ref.egui_views = views;
-            regions = rep.regions;
-        });
+        let run_res = run_settled_egui_on_ctx(
+            &cache.ctx,
+            self,
+            [w_pt, h_pt],
+            ppp,
+            cache.time_sec,
+            Some(&mut cache.rasterizer),
+            |ui, app_ref, meta, intents| {
+                let mut views = std::mem::take(&mut app_ref.egui_views);
+                let defer = defer_first_pass && pass_idx == 0;
+                pass_idx = pass_idx.saturating_add(1);
+                views.canvas_view.defer_synchronous_raster = defer;
+                views.center_stage.secondary_canvas_view.defer_synchronous_raster = defer;
+                let rep = egui_shell::inspect_bridge::render_egui_shell_frame(ui, app_ref, &mut views, meta, intents);
+                app_ref.egui_views = views;
+                regions = rep.regions;
+            },
+        );
         self.egui_views = saved_views;
-        let (ctx, output, _meta, _stamp) = run_res.map_err(|err| RenderError::InvalidTarget { message: err.to_string() })?;
+        let (mut output, _meta, stamp) = run_res.map_err(|err| RenderError::InvalidTarget { message: err.to_string() })?;
         let tokens = egui_shell::Tokens::from_theme_spec(&self.theme, &self.locale);
-        Ok((ctx, output, regions, tokens.surface_bg))
+        let rendered = render_fn(&mut cache.rasterizer, &cache.ctx, &mut output, regions, tokens.surface_bg)?;
+        if !has_env_fonts {
+            #[allow(clippy::cast_precision_loss)]
+            let delta_t = (stamp.frame_seq.max(1) as f64) * (1.0 / 60.0);
+            cache.time_sec += delta_t;
+            cache.last_viewport = viewport_key;
+            if let Ok(mut guard) = self.screenshot_egui.inner.lock() {
+                *guard = Some(cache);
+            }
+        }
+        Ok(rendered)
     }
 
     /// Render a settled `egui` shell frame into a straight-RGBA [`RasterImage`] cropped to `region`.
@@ -2229,9 +2318,9 @@ impl UiApp {
     /// Returns [`RenderError`] when screenshot dimensions fail validation or the requested crop
     /// region (such as `Dialog` when no modal is open) is unavailable.
     pub fn render_egui_shell_rgba(&mut self, target: RenderTargetSpec, region: inspect::ScreenshotRegionTarget) -> Result<RasterImage, RenderError> {
-        let mut rasterizer = egui_shell::rasterizer::EguiSoftwareRasterizer::new();
-        let (ctx, mut output, regions, clear_color) = self.capture_settled_egui_shell_output(target, &mut rasterizer)?;
-        rasterizer.render_egui_screenshot_rgba(&ctx, &mut output, target, region, regions, clear_color)
+        self.with_screenshot_output(target, |rasterizer, ctx, output, regions, clear_color| {
+            rasterizer.render_egui_screenshot_rgba(ctx, output, target, region, regions, clear_color)
+        })
     }
 
     /// Render a settled `ui.screenshot` PNG through [`egui_shell::rasterizer::EguiSoftwareRasterizer`].
@@ -2244,9 +2333,9 @@ impl UiApp {
         target: RenderTargetSpec,
         region: inspect::ScreenshotRegionTarget,
     ) -> Result<(Vec<u8>, u32, u32), RenderError> {
-        let mut rasterizer = egui_shell::rasterizer::EguiSoftwareRasterizer::new();
-        let (ctx, mut output, regions, clear_color) = self.capture_settled_egui_shell_output(target, &mut rasterizer)?;
-        rasterizer.render_egui_screenshot_png(&ctx, &mut output, target, region, regions, clear_color)
+        self.with_screenshot_output(target, |rasterizer, ctx, output, regions, clear_color| {
+            rasterizer.render_egui_screenshot_png(ctx, output, target, region, regions, clear_color)
+        })
     }
 
     /// Dispatch a HiDPI interactive [`UiInputEvent`] through the interaction controller (`G6`, `M7`).
@@ -2647,7 +2736,7 @@ impl EguiSurfaceScanner {
         #[allow(clippy::cast_possible_truncation)]
         let ppp = metrics.clamped_scale_factor() as f32;
 
-        let Ok((output, meta, _stamp)) = run_settled_egui_on_ctx(&self.ctx, app, [w_pt, h_pt], ppp, None, |ui, app_ref, meta, intents| {
+        let Ok((output, meta, _stamp)) = run_settled_egui_on_ctx(&self.ctx, app, [w_pt, h_pt], ppp, 0.0, None, |ui, app_ref, meta, intents| {
             let mut views = std::mem::take(&mut app_ref.egui_views);
             let _ = egui_shell::inspect_bridge::render_egui_shell_frame(ui, app_ref, &mut views, meta, intents);
             app_ref.egui_views = views;
@@ -2704,6 +2793,7 @@ fn run_settled_egui_on_ctx(
     app: &mut UiApp,
     logical_size_pt: [f32; 2],
     pixels_per_point: f32,
+    base_time_sec: f64,
     mut rasterizer: Option<&mut egui_shell::rasterizer::EguiSoftwareRasterizer>,
     mut build_ui: impl FnMut(&mut egui::Ui, &mut UiApp, &mut egui_shell::FrameInspectMeta, &mut egui_shell::PendingUiIntents),
 ) -> Result<(egui::FullOutput, egui_shell::FrameInspectMeta, egui_shell::GeometryStamp), EngineError> {
@@ -2736,7 +2826,7 @@ fn run_settled_egui_on_ctx(
     for pass in 0..8_u32 {
         let raw_input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w_pt, h_pt))),
-            time: Some(f64::from(pass) * (1.0 / 60.0)),
+            time: Some(base_time_sec + f64::from(pass) * (1.0 / 60.0)),
             viewports: [(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(native_ppp), ..Default::default() })]
                 .into_iter()
                 .collect(),

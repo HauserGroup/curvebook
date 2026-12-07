@@ -812,12 +812,15 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
     }
 }
 
-fn premultiplied_buf_to_straight_rgba(buf: &[[u8; 4]]) -> Vec<u8> {
-    let mut out = vec![0u8; buf.len() * 4];
-    for (dst, &[pr, pg, pb, pa]) in out.as_chunks_mut::<4>().0.iter_mut().zip(buf) {
+fn unpremultiply_rgba_in_place(buf: &mut [[u8; 4]]) {
+    for px in buf {
+        let [pr, pg, pb, pa] = *px;
         if pa == 255 {
-            *dst = [pr, pg, pb, 255];
-        } else if pa > 0 {
+            continue;
+        }
+        if pa == 0 {
+            *px = [0, 0, 0, 0];
+        } else {
             let a = u16::from(pa);
             #[allow(clippy::cast_possible_truncation)]
             let r = ((u16::from(pr) * 255 + a / 2) / a).min(255) as u8;
@@ -825,10 +828,9 @@ fn premultiplied_buf_to_straight_rgba(buf: &[[u8; 4]]) -> Vec<u8> {
             let g = ((u16::from(pg) * 255 + a / 2) / a).min(255) as u8;
             #[allow(clippy::cast_possible_truncation)]
             let b = ((u16::from(pb) * 255 + a / 2) / a).min(255) as u8;
-            *dst = [r, g, b, pa];
+            *px = [r, g, b, pa];
         }
     }
-    out
 }
 
 fn logical_rect_to_pixel_crop(rect_pt: egui::Rect, ppp: f32, img_w: u32, img_h: u32) -> Result<(u32, u32, u32, u32), RenderError> {
@@ -967,37 +969,44 @@ impl EguiSoftwareRasterizer {
         let fb_h_i32 = i32::try_from(target.height_px).map_err(|_| RenderError::InvalidTarget { message: String::from("height overflow") })?;
 
         let total_pixels = fb_w.checked_mul(fb_h).ok_or_else(|| RenderError::InvalidTarget { message: String::from("framebuffer size overflow") })?;
-        let mut buf = vec![clear_color.to_array(); total_pixels];
-
-        for clipped in clipped_primitives {
-            let Some(scissor) = ScissorBoxPx::from_clip_rect(clipped.clip_rect, pixels_per_point, fb_w_i32, fb_h_i32) else {
-                continue;
-            };
-            let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
-                continue;
-            };
-            let texture = self.textures.get(&mesh.texture_id);
-            let ctx = EdgeRasterContext { fb_w, scissor, texture };
-            for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
-                let Some(v0) = mesh.vertices.get(usize::try_from(i0).unwrap_or(usize::MAX)) else {
+        let total_bytes =
+            total_pixels.checked_mul(4).ok_or_else(|| RenderError::InvalidTarget { message: String::from("framebuffer byte size overflow") })?;
+        let mut rgba = vec![0u8; total_bytes];
+        let clear_px = clear_color.to_array();
+        {
+            let buf = rgba.as_chunks_mut::<4>().0;
+            buf.fill(clear_px);
+            for clipped in clipped_primitives {
+                let Some(scissor) = ScissorBoxPx::from_clip_rect(clipped.clip_rect, pixels_per_point, fb_w_i32, fb_h_i32) else {
                     continue;
                 };
-                let Some(v1) = mesh.vertices.get(usize::try_from(i1).unwrap_or(usize::MAX)) else {
+                let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
                     continue;
                 };
-                let Some(v2) = mesh.vertices.get(usize::try_from(i2).unwrap_or(usize::MAX)) else {
-                    continue;
-                };
-                let tri = [
-                    TriangleVertex::from_epaint(v0, pixels_per_point),
-                    TriangleVertex::from_epaint(v1, pixels_per_point),
-                    TriangleVertex::from_epaint(v2, pixels_per_point),
-                ];
-                rasterize_triangle(&mut buf, ctx, tri);
+                let texture = self.textures.get(&mesh.texture_id);
+                let ctx = EdgeRasterContext { fb_w, scissor, texture };
+                for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
+                    let Some(v0) = mesh.vertices.get(usize::try_from(i0).unwrap_or(usize::MAX)) else {
+                        continue;
+                    };
+                    let Some(v1) = mesh.vertices.get(usize::try_from(i1).unwrap_or(usize::MAX)) else {
+                        continue;
+                    };
+                    let Some(v2) = mesh.vertices.get(usize::try_from(i2).unwrap_or(usize::MAX)) else {
+                        continue;
+                    };
+                    let tri = [
+                        TriangleVertex::from_epaint(v0, pixels_per_point),
+                        TriangleVertex::from_epaint(v1, pixels_per_point),
+                        TriangleVertex::from_epaint(v2, pixels_per_point),
+                    ];
+                    rasterize_triangle(buf, ctx, tri);
+                }
+            }
+            if clear_px[3] != 255 {
+                unpremultiply_rgba_in_place(buf);
             }
         }
-
-        let rgba = premultiplied_buf_to_straight_rgba(&buf);
         Ok(RasterImage { width_px: target.width_px, height_px: target.height_px, dpi: target.dpi, rgba })
     }
 
