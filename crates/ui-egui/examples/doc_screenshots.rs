@@ -84,10 +84,9 @@ fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
         } else if lossy == "--workflows-only" {
             workflows_only = true;
         } else if lossy.starts_with('-') {
-            return Err(format!(
-                "unknown flag `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>] [--native-chrome] [--workflows-only])"
-            )
-            .into());
+            return Err(
+                format!("unknown flag `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>] [--native-chrome] [--workflows-only])").into()
+            );
         } else if out_dir.is_none() {
             out_dir = Some(PathBuf::from(arg));
         } else {
@@ -95,12 +94,7 @@ fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
         }
     }
 
-    Ok(CliArgs {
-        out_dir: out_dir.unwrap_or_else(|| PathBuf::from("docs/images")),
-        ui_scale: ui_scale.unwrap_or(1.0),
-        native_chrome,
-        workflows_only,
-    })
+    Ok(CliArgs { out_dir: out_dir.unwrap_or_else(|| PathBuf::from("docs/images")), ui_scale: ui_scale.unwrap_or(1.0), native_chrome, workflows_only })
 }
 
 fn target_for_scale(logical_w_pt: u32, logical_h_pt: u32, ui_scale: f32) -> RenderTargetSpec {
@@ -770,7 +764,9 @@ fn build_tutorial_step_pngs(ui_scale: f32) -> Result<Vec<NamedPng>, Box<dyn Erro
     Ok(out)
 }
 
-fn build_workflow_tutorial_pngs(ui_scale: f32) -> Result<Vec<(String, Vec<u8>)>, Box<dyn Error>> {
+type OwnedNamedPng = (String, Vec<u8>);
+
+fn build_workflow_tutorial_pngs(ui_scale: f32) -> Result<Vec<OwnedNamedPng>, Box<dyn Error>> {
     let mut out = Vec::with_capacity(curvebook_engine::EXAMPLE_PROJECTS.len() * 2);
     for spec in curvebook_engine::EXAMPLE_PROJECTS {
         let session = curvebook_engine::build_example_session(spec.id)?;

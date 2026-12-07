@@ -140,7 +140,10 @@ fn dispatch_ui_open_example(app: &mut UiApp, params: &Value) -> Result<Value, Co
     };
     let mode = match opt_non_empty_str_param(params, &["mode"]).map_err(ControlCallError::from)? {
         Some(raw) => curvebook_engine::ExampleOpenMode::from_wire(raw).ok_or_else(|| {
-            ControlCallError::from(EngineError::with_code(ErrorCode::BadInput, format!("unknown example open mode `{raw}` (use `complete` or `starter`)")))
+            ControlCallError::from(EngineError::with_code(
+                ErrorCode::BadInput,
+                format!("unknown example open mode `{raw}` (use `complete` or `starter`)"),
+            ))
         })?,
         None => curvebook_engine::ExampleOpenMode::CompleteProject,
     };

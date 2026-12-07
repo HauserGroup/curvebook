@@ -10,8 +10,8 @@
 use curvebook_doc::{
     AnalysisKind, ContingencyMethod, ContingencySpec, ErrorBarSpec, FactorialAnovaSpec, GraphicalDataObject, LinearRegressionSpec,
     MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, MultivariatePlotMode, NestedAnalysisSpec, NonlinearFitSpec, OneWayAnovaSpec,
-    OneWayMethod, ReplicateOverlayStyle, ResidualCovariance, RocCiMethod, RocSpec, SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec,
-    TableKind, TwoGroupMethod, TwoGroupSpec, XColumnMode,
+    OneWayMethod, ReplicateOverlayStyle, ResidualCovariance, RocCiMethod, RocSpec, SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec, TableKind,
+    TwoGroupMethod, TwoGroupSpec, XColumnMode,
 };
 use curvebook_palette::Rgba8;
 use serde_json::{Value, json};
@@ -688,9 +688,7 @@ fn seed_two_group_comparison(session: &mut Session) -> Result<(), EngineError> {
 }
 
 fn complete_two_group_comparison(session: &mut Session) -> Result<(), EngineError> {
-    let mut spec = TwoGroupSpec::default();
-    spec.method = TwoGroupMethod::WelchT;
-    spec.compute_effect_sizes = true;
+    let spec = TwoGroupSpec { method: TwoGroupMethod::WelchT, compute_effect_sizes: true, ..TwoGroupSpec::default() };
     session.execute(
         "analysis.run",
         json!({
@@ -748,10 +746,10 @@ fn seed_two_way_anova_interaction(session: &mut Session) -> Result<(), EngineErr
     let mut_g: [[f64; 3]; 3] = [[10.5, 9.9, 10.8], [15.4, 16.8, 14.9], [19.2, 21.0, 20.1]];
 
     let mut edits = Vec::with_capacity(18);
-    for row in 0..3 {
-        for subcol in 0..3 {
-            edits.push(json!({ "row": row, "col": 0, "subcol": subcol, "value": wt[row][subcol] }));
-            edits.push(json!({ "row": row, "col": 1, "subcol": subcol, "value": mut_g[row][subcol] }));
+    for (row, (wt_row, mut_row)) in wt.iter().zip(mut_g.iter()).enumerate() {
+        for (subcol, (&wt_val, &mut_val)) in wt_row.iter().zip(mut_row.iter()).enumerate() {
+            edits.push(json!({ "row": row, "col": 0, "subcol": subcol, "value": wt_val }));
+            edits.push(json!({ "row": row, "col": 1, "subcol": subcol, "value": mut_val }));
         }
     }
     session.execute("table.setCells", json!({ "sheet_id": "data-1", "edits": edits }))?;
@@ -766,9 +764,11 @@ fn seed_two_way_anova_interaction(session: &mut Session) -> Result<(), EngineErr
 }
 
 fn complete_two_way_anova_interaction(session: &mut Session) -> Result<(), EngineError> {
-    let mut spec = FactorialAnovaSpec::default();
-    spec.compute_effect_sizes = true;
-    spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::Sidak, ..MultiplicitySpec::default() };
+    let spec = FactorialAnovaSpec {
+        compute_effect_sizes: true,
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::Sidak, ..MultiplicitySpec::default() },
+        ..FactorialAnovaSpec::default()
+    };
     session.execute(
         "analysis.run",
         json!({
@@ -858,11 +858,13 @@ fn complete_qpcr_tidy_calculated(session: &mut Session) -> Result<(), EngineErro
     session.execute("table.insertColumn", json!({ "sheet_id": "data-1", "title": "FoldChange" }))?;
     session.execute("table.setCalculatedVariable", json!({ "sheet_id": "data-1", "col": 5, "formula": "2 ^ (6.125 - [dCt])" }))?;
 
-    let mut spec = TwoGroupSpec::default();
-    spec.method = TwoGroupMethod::WelchT;
-    spec.compute_effect_sizes = true;
-    spec.mv_group_column = Some(1);
-    spec.mv_response_column = Some(5);
+    let spec = TwoGroupSpec {
+        method: TwoGroupMethod::WelchT,
+        compute_effect_sizes: true,
+        mv_group_column: Some(1),
+        mv_response_column: Some(5),
+        ..TwoGroupSpec::default()
+    };
     session.execute(
         "analysis.run",
         json!({
@@ -937,15 +939,7 @@ fn seed_linear_regression_equation(session: &mut Session) -> Result<(), EngineEr
     )?;
 
     let concs = [0.0, 125.0, 250.0, 500.0, 750.0, 1000.0, 1500.0];
-    let abs_reps: [[f64; 2]; 7] = [
-        [0.048, 0.052],
-        [0.141, 0.149],
-        [0.238, 0.246],
-        [0.425, 0.439],
-        [0.618, 0.630],
-        [0.805, 0.821],
-        [1.184, 1.202],
-    ];
+    let abs_reps: [[f64; 2]; 7] = [[0.048, 0.052], [0.141, 0.149], [0.238, 0.246], [0.425, 0.439], [0.618, 0.630], [0.805, 0.821], [1.184, 1.202]];
     session.execute("table.setXCells", json!({ "sheet_id": "data-1", "values": concs }))?;
     session.execute("table.setTitles", json!({ "sheet_id": "data-1", "titles": ["Absorbance (562 nm)"] }))?;
 
@@ -1167,10 +1161,10 @@ fn seed_nested_t_test(session: &mut Session) -> Result<(), EngineError> {
     let ctrl: [[f64; 3]; 4] = [[10.4, 12.1, 11.2], [10.8, 12.4, 11.0], [10.1, 11.9, 11.5], [10.6, 12.2, 11.3]];
     let trt: [[f64; 3]; 4] = [[15.2, 17.0, 16.1], [15.5, 16.8, 16.4], [14.9, 17.3, 15.9], [15.4, 17.1, 16.2]];
     let mut edits = Vec::with_capacity(24);
-    for row in 0..4 {
-        for subcol in 0..3 {
-            edits.push(json!({ "row": row, "col": 0, "subcol": subcol, "value": ctrl[row][subcol] }));
-            edits.push(json!({ "row": row, "col": 1, "subcol": subcol, "value": trt[row][subcol] }));
+    for (row, (ctrl_row, trt_row)) in ctrl.iter().zip(trt.iter()).enumerate() {
+        for (subcol, (&ctrl_val, &trt_val)) in ctrl_row.iter().zip(trt_row.iter()).enumerate() {
+            edits.push(json!({ "row": row, "col": 0, "subcol": subcol, "value": ctrl_val }));
+            edits.push(json!({ "row": row, "col": 1, "subcol": subcol, "value": trt_val }));
         }
     }
     session.execute("table.setCells", json!({ "sheet_id": "data-1", "edits": edits }))?;
@@ -1244,11 +1238,7 @@ fn seed_publication_figure_layout(session: &mut Session) -> Result<(), EngineErr
         }),
     )?;
     session.execute("table.setTitles", json!({ "sheet_id": "data-2", "titles": ["Vehicle", "Compound A", "Compound B"] }))?;
-    let eff: [[f64; 6]; 3] = [
-        [99.2, 101.5, 97.8, 100.4, 98.6, 102.1],
-        [18.4, 21.2, 19.6, 17.9, 20.5, 19.1],
-        [48.2, 51.6, 46.9, 50.1, 49.4, 47.8],
-    ];
+    let eff: [[f64; 6]; 3] = [[99.2, 101.5, 97.8, 100.4, 98.6, 102.1], [18.4, 21.2, 19.6, 17.9, 20.5, 19.1], [48.2, 51.6, 46.9, 50.1, 49.4, 47.8]];
     let mut edits = Vec::with_capacity(18);
     for (col, vals) in eff.iter().enumerate() {
         for (row, &val) in vals.iter().enumerate() {
@@ -1460,12 +1450,8 @@ mod tests {
         assert_eq!(cr.document().result_sheets.len(), 2);
         let or_val = cr.document().result_sheets[0].scalars.iter().find(|s| s.key == "Odds ratio").map(|s| s.value).expect("OR");
         assert!((or_val - 6.1515).abs() < 0.01, "expected OR ~6.1515, got {or_val}");
-        let auc_val = cr.document().result_sheets[1]
-            .scalars
-            .iter()
-            .find(|s| s.key == "Area under ROC curve (AUC)")
-            .map(|s| s.value)
-            .expect("ROC AUC");
+        let auc_val =
+            cr.document().result_sheets[1].scalars.iter().find(|s| s.key == "Area under ROC curve (AUC)").map(|s| s.value).expect("ROC AUC");
         assert!((auc_val - 0.96).abs() < 0.005, "expected AUC ~0.96, got {auc_val}");
 
         // Nested t-test

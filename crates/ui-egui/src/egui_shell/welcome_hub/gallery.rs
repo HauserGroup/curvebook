@@ -1135,9 +1135,7 @@ fn active_preview_archetype(app: &UiApp, state: &WelcomeHubEguiState) -> Welcome
         WelcomeLeftMode::NewTableArchetype(a) => a,
         WelcomeLeftMode::OpenExample => {
             let idx = state.schema.selected_example_index.min(curvebook_engine::EXAMPLE_PROJECTS.len().saturating_sub(1));
-            curvebook_engine::EXAMPLE_PROJECTS
-                .get(idx)
-                .map_or(state.schema.archetype, |ex| WelcomeArchetypeChoice::from_table_kind(ex.archetype))
+            curvebook_engine::EXAMPLE_PROJECTS.get(idx).map_or(state.schema.archetype, |ex| WelcomeArchetypeChoice::from_table_kind(ex.archetype))
         }
         WelcomeLeftMode::SampleData => {
             let idx = state.schema.selected_sample_index.min(SAMPLE_FIXTURES.len().saturating_sub(1));
