@@ -29,8 +29,8 @@ use curvebook_testkit::oracle::{ActualValue, CaseFile};
 use common::{assert_ci_cell, tab_row, xy_pts, xy_sheet_single};
 
 fn load_linear_r452() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/linear_and_deming_r452.json", include_str!("../oracles/linear_and_deming_r452.json"))
-        .expect("valid linear_and_deming_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/linear_and_deming.json", include_str!("../oracles/linear_and_deming.json"))
+        .expect("valid linear_and_deming.json")
 }
 
 fn load_deming_odr() -> CaseFile {

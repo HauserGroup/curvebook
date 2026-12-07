@@ -28,7 +28,7 @@ fn load_manova_cmh_cif_oracles() -> CaseFile {
 }
 
 fn load_manova_cmh_cif_legacy_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/manova_cmh_cif_legacy_r452.json", include_str!("../oracles/manova_cmh_cif_legacy_r452.json"))
+    CaseFile::from_json_str("crates/stats/tests/oracles/manova_cmh_cif.json", include_str!("../oracles/manova_cmh_cif.json"))
         .expect("valid legacy R 4.5.2 MANOVA/CMH/CIF oracle case file")
 }
 

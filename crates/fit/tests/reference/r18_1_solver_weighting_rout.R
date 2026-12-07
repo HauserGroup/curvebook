@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Independent R 4.6.1 oracle generator for `crates/fit/tests/oracles/solver_weighting_rout_r452.json` (R28.8).
+# Independent R 4.6.1 oracle generator for `crates/fit/tests/oracles/solver_weighting_rout.json` (R28.8).
 #
 # Uses bundled base R `stats` only. Updates all 5 `tool` cases, leaving the 5
 # `regression` cases untouched.
@@ -8,7 +8,7 @@
 #   Rscript crates/fit/tests/reference/r18_1_solver_weighting_rout.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/solver_weighting_rout_r452.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/solver_weighting_rout.json"
 
 source("crates/testkit/reference/oracle_io.R")
 

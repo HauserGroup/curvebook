@@ -15,9 +15,7 @@ use curvebook_testkit::oracle::CaseFile;
 
 #[test]
 fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
-    let oracles =
-        CaseFile::from_json_str("frequency_distribution_legacy_r452.json", include_str!("../oracles/frequency_distribution_legacy_r452.json"))
-            .unwrap();
+    let oracles = CaseFile::from_json_str("frequency_distribution.json", include_str!("../oracles/frequency_distribution.json")).unwrap();
     let x1 = oracles.case("x1_freedman_diaconis_and_explicit").unwrap().input_f64_vec(&oracles.file, "x1").unwrap();
     assert_eq!(nclass_sturges(x1.len()), 6);
 

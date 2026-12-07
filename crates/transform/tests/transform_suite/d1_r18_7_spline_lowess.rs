@@ -19,10 +19,10 @@ use curvebook_transform::{
     sample_curve,
 };
 
-const SPLINE_LOWESS_ORACLES: &str = include_str!("../oracles/spline_lowess_legacy.json");
+const SPLINE_LOWESS_ORACLES: &str = include_str!("../oracles/spline_lowess.json");
 
 fn load_spline_lowess_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/transform/tests/oracles/spline_lowess_legacy.json", SPLINE_LOWESS_ORACLES).unwrap()
+    CaseFile::from_json_str("crates/transform/tests/oracles/spline_lowess.json", SPLINE_LOWESS_ORACLES).unwrap()
 }
 
 #[test]

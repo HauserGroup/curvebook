@@ -24,11 +24,8 @@ fn load_deming_odr() -> CaseFile {
 }
 
 fn load_pharma_r452() -> CaseFile {
-    CaseFile::from_json_str(
-        "crates/fit/tests/oracles/pharma_model_comparison_r452.json",
-        include_str!("../oracles/pharma_model_comparison_r452.json"),
-    )
-    .expect("valid pharma_model_comparison_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/pharma_model_comparison.json", include_str!("../oracles/pharma_model_comparison.json"))
+        .expect("valid pharma_model_comparison.json")
 }
 
 use crate::common::{

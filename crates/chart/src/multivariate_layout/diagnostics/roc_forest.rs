@@ -832,8 +832,8 @@ mod tests {
     #[test]
     fn pooled_fixed_effect_matches_inverse_variance_hand_derivation() {
         let oracles = CaseFile::from_json_str(
-            "crates/chart/tests/oracles/chart_diagnostics_legacy_r452.json",
-            include_str!("../../../tests/oracles/chart_diagnostics_legacy_r452.json"),
+            "crates/chart/tests/oracles/chart_diagnostics.json",
+            include_str!("../../../tests/oracles/chart_diagnostics.json"),
         )
         .expect("load legacy chart oracles");
         let lin_case = oracles.case("forest_pooled_fixed_effect_linear").expect("linear case");

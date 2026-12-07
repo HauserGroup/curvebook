@@ -18,8 +18,8 @@ use curvebook_testkit::oracle::{ActualValue, CaseFile};
 use common::{assert_dsl_compile_err, cfg_fast, dsl_compile, fit_default, fit_with, series_from_pts, series_xy};
 
 fn load_dsl_r452() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/dsl_builtins_r452.json", include_str!("../oracles/dsl_builtins_r452.json"))
-        .expect("valid dsl_builtins_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/dsl_builtins.json", include_str!("../oracles/dsl_builtins.json"))
+        .expect("valid dsl_builtins.json")
 }
 
 fn load_dsl_mpmath() -> CaseFile {

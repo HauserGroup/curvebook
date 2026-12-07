@@ -13,7 +13,7 @@
 Updates:
   - crates/stats/tests/oracles/scipy_statsmodels_oracles.json
   - crates/stats/tests/oracles/reference_python_and_exact_oracles.json (tool cases only; exact cases preserved)
-  - crates/stats/tests/oracles/barnard_pb_mi_legacy_r452.json (tool cases only; regression cases preserved)
+  - crates/stats/tests/oracles/barnard_pb_mi.json (tool cases only; regression cases preserved)
 
 Run via:
     uv run --script crates/stats/tests/reference/scipy_statsmodels_oracles.py
@@ -379,7 +379,7 @@ def update_reference_python_and_exact_oracles() -> None:
 
 
 def update_barnard_pb_mi() -> None:
-    path = ORACLES_DIR / "barnard_pb_mi_legacy_r452.json"
+    path = ORACLES_DIR / "barnard_pb_mi.json"
     cf = oracle_io.load_case_file(path)
     cf["generator"] = GENERATOR_REL
     cf["notes"] = (

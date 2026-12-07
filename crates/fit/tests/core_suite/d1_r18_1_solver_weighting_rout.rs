@@ -30,8 +30,8 @@ use common::{
 };
 
 fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/solver_weighting_rout_r452.json", include_str!("../oracles/solver_weighting_rout_r452.json"))
-        .expect("valid solver_weighting_rout_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/solver_weighting_rout.json", include_str!("../oracles/solver_weighting_rout.json"))
+        .expect("valid solver_weighting_rout.json")
 }
 
 #[test]

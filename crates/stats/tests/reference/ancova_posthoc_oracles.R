@@ -140,9 +140,9 @@ cat(sprintf("Updated %s (%d cases)\n", out_path, length(cf$cases)))
 
 # ============================================================================
 # §4. Unit-Test ANCOVA, Duncan/Holm Multiplicity & Kendall tau-b
-#     (`unit_oracles_legacy_r452.json`)
+#     (`unit_oracles.json`)
 # ============================================================================
-u_path <- "crates/stats/tests/oracles/unit_oracles_legacy_r452.json"
+u_path <- "crates/stats/tests/oracles/unit_oracles.json"
 cf_u <- oracle_load_case_file(u_path)
 cf_u$generator <- "crates/stats/tests/reference/ancova_posthoc_oracles.R"
 cf_u$notes <- "Unit-test ANCOVA, Duncan/Holm multiplicity, and Kendall tau-b oracles regenerated under pinned R 4.6.1 via ancova_posthoc_oracles.R."

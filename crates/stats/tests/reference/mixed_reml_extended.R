@@ -22,7 +22,7 @@ target_path <- if (nzchar(env_path)) {
 } else if (length(args) >= 1L && nzchar(args[[1L]])) {
   args[[1L]]
 } else {
-  "crates/stats/tests/oracles/mixed_reml_legacy_r452.json"
+  "crates/stats/tests/oracles/mixed_reml.json"
 }
 
 cf <- oracle_load_case_file(target_path)

@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Reference oracle generator for `crates/transform/tests/oracles/spline_lowess_legacy.json` (R28.8).
+# Reference oracle generator for `crates/transform/tests/oracles/spline_lowess.json` (R28.8).
 #
 # Uses bundled base R `stats` only (`stats::splinefun`, `stats::smooth.spline`,
 # `stats::predict`, `stats::lowess`, `stats::uniroot`).
@@ -9,7 +9,7 @@
 #   Rscript crates/transform/tests/reference/r18_7_spline_lowess.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/transform/tests/oracles/spline_lowess_legacy.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/transform/tests/oracles/spline_lowess.json"
 
 source("crates/testkit/reference/oracle_io.R")
 

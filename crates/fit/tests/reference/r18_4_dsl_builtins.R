@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Reference oracle generator for `crates/fit/tests/oracles/dsl_builtins_r452.json` (R28.8).
+# Reference oracle generator for `crates/fit/tests/oracles/dsl_builtins.json` (R28.8).
 #
 # Uses bundled base R `stats` only (no external CRAN packages).
 #
@@ -7,7 +7,7 @@
 #   Rscript crates/fit/tests/reference/r18_4_dsl_builtins.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/dsl_builtins_r452.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/dsl_builtins.json"
 
 source("crates/testkit/reference/oracle_io.R")
 

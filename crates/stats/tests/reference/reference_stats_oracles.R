@@ -3,10 +3,10 @@
 # Zero external CRAN dependencies (no `boot`, no `cmprsk`, no `car`, no `emmeans`, no `lme4`).
 #
 # Updates:
-#   - crates/stats/tests/oracles/reference_descriptive_two_group_legacy_r452.json
-#   - crates/stats/tests/oracles/reference_tost_bootstrap_legacy_r452.json
-#   - crates/stats/tests/oracles/reference_anova_posthoc_legacy_r452.json
-#   - crates/stats/tests/oracles/reference_categorical_survival_glm_legacy_r452.json
+#   - crates/stats/tests/oracles/reference_descriptive_two_group.json
+#   - crates/stats/tests/oracles/reference_tost_bootstrap.json
+#   - crates/stats/tests/oracles/reference_anova_posthoc.json
+#   - crates/stats/tests/oracles/reference_categorical_survival_glm.json
 #
 # Run: Rscript crates/stats/tests/reference/reference_stats_oracles.R
 
@@ -308,9 +308,9 @@ kw_exact_p <- function(groups) {
 }
 
 # ============================================================================
-# 1. reference_descriptive_two_group_legacy_r452.json
+# 1. reference_descriptive_two_group.json
 # ============================================================================
-p_desc <- "crates/stats/tests/oracles/reference_descriptive_two_group_legacy_r452.json"
+p_desc <- "crates/stats/tests/oracles/reference_descriptive_two_group.json"
 cf_desc <- oracle_load_case_file(p_desc)
 cf_desc$generator <- GEN_REL
 cf_desc$notes <- "Descriptive statistics, normality/ROUT, one-sample/two-group parametric, and nonparametric (Mann-Whitney, Wilcoxon, KS) reference oracles regenerated under pinned R 4.6.1 via reference_stats_oracles.R."
@@ -600,9 +600,9 @@ oracle_save_case_file(p_desc, cf_desc)
 cat(sprintf("Updated %s (%d cases)\n", p_desc, length(cf_desc$cases)))
 
 # ============================================================================
-# 2. reference_tost_bootstrap_legacy_r452.json
+# 2. reference_tost_bootstrap.json
 # ============================================================================
-p_tost <- "crates/stats/tests/oracles/reference_tost_bootstrap_legacy_r452.json"
+p_tost <- "crates/stats/tests/oracles/reference_tost_bootstrap.json"
 cf_tost <- oracle_load_case_file(p_tost)
 cf_tost$generator <- GEN_REL
 cf_tost$notes <- "TOST equivalence (Welch, Student, standardized, paired, one-sample) and pure-Base-R B=9999 percentile/BCa bootstrap reference oracles regenerated under pinned R 4.6.1 via reference_stats_oracles.R."
@@ -714,9 +714,9 @@ oracle_save_case_file(p_tost, cf_tost)
 cat(sprintf("Updated %s (%d cases)\n", p_tost, length(cf_tost$cases)))
 
 # ============================================================================
-# 3. reference_anova_posthoc_legacy_r452.json
+# 3. reference_anova_posthoc.json
 # ============================================================================
-p_anova <- "crates/stats/tests/oracles/reference_anova_posthoc_legacy_r452.json"
+p_anova <- "crates/stats/tests/oracles/reference_anova_posthoc.json"
 cf_anova <- oracle_load_case_file(p_anova)
 cf_anova$generator <- GEN_REL
 cf_anova$notes <- "One-way/Welch/Brown-Forsythe/RM ANOVA, Kruskal-Wallis/Friedman/Dunn, two-way/three-way Type I & III, RM two-way/REML/nested, Tukey/Dunnett/p.adjust, and control-vs-all/selected-pairs reference oracles regenerated under pinned R 4.6.1 via reference_stats_oracles.R."
@@ -1420,9 +1420,9 @@ oracle_save_case_file(p_anova, cf_anova)
 cat(sprintf("Updated %s (%d cases)\n", p_anova, length(cf_anova$cases)))
 
 # ============================================================================
-# 4. reference_categorical_survival_glm_legacy_r452.json
+# 4. reference_categorical_survival_glm.json
 # ============================================================================
-p_cat <- "crates/stats/tests/oracles/reference_categorical_survival_glm_legacy_r452.json"
+p_cat <- "crates/stats/tests/oracles/reference_categorical_survival_glm.json"
 cf_cat <- oracle_load_case_file(p_cat)
 cf_cat$generator <- GEN_REL
 cf_cat$notes <- "Contingency (Fisher/chi-square/McNemar/Cochran-Armitage/kappa/Wilson/Clopper-Pearson/Baptista-Pike/Koopman), ROC DeLong/Hanley-McNeil, survival (KM/Cox/log-rank/Gehan/RMST), GLM (logistic/Poisson/NB2), multivariate (correlations/PCA/hclust), and REML AR(1)/CS/UN reference oracles regenerated under pinned R 4.6.1 via reference_stats_oracles.R."

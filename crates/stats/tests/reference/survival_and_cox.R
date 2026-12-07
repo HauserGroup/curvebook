@@ -375,9 +375,9 @@ cat(sprintf("Updated %s (%d cases)\n", target_path, length(cf$cases)))
 
 # ============================================================================
 # §8. Brookmeyer-Crowley CIs, Tied Separation Cox, Multi-Status Strata
-#     (`survival_legacy_r452.json`)
+#     (`survival.json`)
 # ============================================================================
-leg_path <- "crates/stats/tests/oracles/survival_legacy_r452.json"
+leg_path <- "crates/stats/tests/oracles/survival.json"
 cf_leg <- oracle_load_case_file(leg_path)
 cf_leg$generator <- "crates/stats/tests/reference/survival_and_cox.R"
 cf_leg$notes <- "Brookmeyer-Crowley median CIs, tied-separation Cox PH, and multi-status stratified log-rank oracles regenerated under pinned R 4.6.1 via survival_and_cox.R."

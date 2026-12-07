@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Reference oracle generator for `crates/math/tests/oracles/math_src_legacy_r452.json` (R28.8).
+# Reference oracle generator for `crates/math/tests/oracles/math_src.json` (R28.8).
 #
 # Uses bundled base R `stats` only (log-space Poisson-beta series with TOMS 708
 # `stats::pbeta(..., log.p = TRUE)` and `stats::dpois(..., log = TRUE)`).
@@ -8,7 +8,7 @@
 #   Rscript crates/math/tests/reference/math_src_noncentral_oracles.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/math/tests/oracles/math_src_legacy_r452.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/math/tests/oracles/math_src.json"
 
 source("crates/testkit/reference/oracle_io.R")
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Independent R 4.6.1 oracle generator for `crates/fit/tests/oracles/linear_and_deming_r452.json` (R28.8).
+# Independent R 4.6.1 oracle generator for `crates/fit/tests/oracles/linear_and_deming.json` (R28.8).
 #
 # Uses bundled base R `stats` only. Preserves the `regression` case verbatim.
 #
@@ -7,7 +7,7 @@
 #   Rscript crates/fit/tests/reference/r18_5_linear_deming.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/linear_and_deming_r452.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/linear_and_deming.json"
 
 source("crates/testkit/reference/oracle_io.R")
 

@@ -1149,7 +1149,7 @@ fn parse_rust_string_lit(raw: &str) -> Option<String> {
 }
 
 fn check_oracle_case_files(root: &Path, violations: &mut Vec<CitationViolation>) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
-    let mut oracle_kinds = BTreeMap::new();
+    let (mut oracle_kinds, mut referenced_generators) = (BTreeMap::new(), BTreeSet::new());
     for &crate_rel in ORACLE_CRATE_DIRS {
         let oracles_dir = root.join(crate_rel).join("tests/oracles");
         if !is_real_dir(&oracles_dir) {
@@ -1170,8 +1170,28 @@ fn check_oracle_case_files(root: &Path, violations: &mut Vec<CitationViolation>)
             if !included.contains(&rel) {
                 push_cit(violations, &rel, 1, format!("orphan oracle case file: no `include_str!` in `{crate_rel}` resolves to `{rel}`"));
             }
-            let kinds = check_oracle_case_file_tools(root, &path, &rel, violations)?;
+            let kinds = check_oracle_case_file_tools(root, &path, &rel, &mut referenced_generators, violations)?;
             oracle_kinds.insert(rel, kinds);
+        }
+    }
+    for &crate_rel in ORACLE_CRATE_DIRS {
+        let ref_dir = root.join(crate_rel).join("tests/reference");
+        if !is_real_dir(&ref_dir) {
+            continue;
+        }
+        for path in read_dir_paths_sorted(&ref_dir)? {
+            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("r") || e.eq_ignore_ascii_case("py")) {
+                continue;
+            }
+            let rel = rel_slash(root, &path)?;
+            if !referenced_generators.contains(&rel) {
+                push_cit(
+                    violations,
+                    &rel,
+                    1,
+                    format!("unreferenced oracle generator script `{rel}`: no `tests/oracles/*.json` declares it as `generator`"),
+                );
+            }
         }
     }
     Ok(oracle_kinds)
@@ -1269,7 +1289,13 @@ fn source_script_path(source: &str) -> Option<&str> {
     (!head.is_empty() && !head.contains(char::is_whitespace) && (head.starts_with("crates/") || head.starts_with("scripts/"))).then_some(head)
 }
 
-fn check_oracle_case_file_tools(root: &Path, path: &Path, rel: &str, violations: &mut Vec<CitationViolation>) -> Result<BTreeSet<String>, String> {
+fn check_oracle_case_file_tools(
+    root: &Path,
+    path: &Path,
+    rel: &str,
+    referenced_generators: &mut BTreeSet<String>,
+    violations: &mut Vec<CitationViolation>,
+) -> Result<BTreeSet<String>, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("{rel}: {e}"))?;
     let val: serde_json::Value = match serde_json::from_str(&raw) {
         Ok(v) => v,
@@ -1283,17 +1309,22 @@ fn check_oracle_case_file_tools(root: &Path, path: &Path, rel: &str, violations:
     };
     let kinds: BTreeSet<String> = cases.iter().filter_map(|c| c.get("kind").and_then(serde_json::Value::as_str).map(str::to_owned)).collect();
     let tool_cases: Vec<&serde_json::Value> = cases.iter().filter(|c| c.get("kind").and_then(serde_json::Value::as_str) == Some("tool")).collect();
-    if tool_cases.is_empty() {
-        return Ok(kinds);
-    }
     match val.get("generator").and_then(serde_json::Value::as_str) {
         Some(gen_s) => {
             let gp = gen_s.trim();
             if gp.is_empty() || !is_repo_regular_file(root, gp) {
                 push_cit(violations, rel, 1, format!("oracle case-file `generator` script `{gp}` does not exist as a regular file"));
+            } else {
+                referenced_generators.insert(gp.to_owned());
             }
         }
-        None => push_cit(violations, rel, 1, "oracle case file with `kind: \"tool\"` cases must declare an existing `generator` script path"),
+        None if !tool_cases.is_empty() => {
+            push_cit(violations, rel, 1, "oracle case file with `kind: \"tool\"` cases must declare an existing `generator` script path");
+        }
+        None => {}
+    }
+    if tool_cases.is_empty() {
+        return Ok(kinds);
     }
     let mut checked = BTreeSet::new();
     for case in tool_cases {
@@ -1478,7 +1509,7 @@ mod tests {
         );
         ws.write(
             "crates/stats/tests/oracles/exact.json",
-            r#"{"cases":[{"id":"c1","kind":"exact","source":"closed form","expected":1.0,"comparator":{"kind":"abs","tol":1e-12}}]}"#,
+            r#"{"generator":"crates/stats/tests/reference/aux.py","cases":[{"id":"c1","kind":"exact","source":"closed form","expected":1.0,"comparator":{"kind":"abs","tol":1e-12}}]}"#,
         );
         ws.write(
             "crates/stats/tests/core_suite/loader.rs",
@@ -1521,6 +1552,7 @@ mod tests {
             r#"{"generator":"crates/fit/tests/reference/missing_gen.R","cases":[{"id":"c1","kind":"tool","source":"crates/fit/tests/reference/missing_src.py §2","expected":1.0,"comparator":{"kind":"exact"}}]}"#,
         );
         ws.write("crates/fit/tests/core_suite/loader.rs", "const B: &str = include_str!(\"../oracles/bad_scripts.json\");\n");
+        ws.write("crates/fit/tests/reference/unreferenced_gen.R", "# unused script\n");
 
         let hits = check_workspace_with_allowlists(ws.path(), NUMERICAL_SRC_DIRS, &[], &cov_allow).unwrap().1;
         assert!(hits.iter().any(|h| h.path == "crates/stats/tests/oracles/legacy.json" && h.detail.contains("generator")), "{hits:?}");
@@ -1529,5 +1561,6 @@ mod tests {
         assert!(hits.iter().any(|h| h.path == "crates/math/tests/oracles/ok.json" && h.detail.contains("orphan")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_gen.R")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_src.py")), "{hits:?}");
+        assert!(hits.iter().any(|h| h.path == "crates/fit/tests/reference/unreferenced_gen.R" && h.detail.contains("unreferenced")), "{hits:?}");
     }
 }

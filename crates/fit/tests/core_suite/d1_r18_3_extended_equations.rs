@@ -29,8 +29,8 @@ use common::{
 };
 
 fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/extended_equations_r452.json", include_str!("../oracles/extended_equations_r452.json"))
-        .expect("valid extended_equations_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/extended_equations.json", include_str!("../oracles/extended_equations.json"))
+        .expect("valid extended_equations.json")
 }
 
 fn oracle_est(oracles: &CaseFile, case_id: &str, param_key: &str) -> f64 {

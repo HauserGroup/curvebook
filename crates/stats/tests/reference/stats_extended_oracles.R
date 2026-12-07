@@ -886,11 +886,11 @@ cat(sprintf("Harmonic t=%.12f p=%.12e | Quadratic t=%.12f p=%.12e\n",
             ht$statistic, ht$p.value, qt_res$statistic, qt_res$p.value))
 
 # ============================================================================
-# Persist all 9 `tool` cases in `extended_stats_legacy_r452.json` via oracle_io.R
+# Persist all 9 `tool` cases in `extended_stats.json` via oracle_io.R
 # (Published and regression cases in the same file are preserved verbatim.)
 # ============================================================================
 source("crates/testkit/reference/oracle_io.R")
-ext_path <- "crates/stats/tests/oracles/extended_stats_legacy_r452.json"
+ext_path <- "crates/stats/tests/oracles/extended_stats.json"
 cf_ext <- oracle_load_case_file(ext_path)
 cf_ext$generator <- "crates/stats/tests/reference/stats_extended_oracles.R"
 cf_ext$notes <- "Extended stats tool oracles regenerated under pinned R 4.6.1 via stats_extended_oracles.R; published and regression cases preserved verbatim."

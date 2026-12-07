@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Reference generator for `crates/fit/tests/oracles/extended_equations_r452.json` (R28.8).
+# Reference generator for `crates/fit/tests/oracles/extended_equations.json` (R28.8).
 #
 # Uses bundled base R `stats` only (no external CRAN packages).
 # Updates all 34 R18.3 built-in equation library cases via `stats::nls` / `stats::lm`.
@@ -8,7 +8,7 @@
 #   Rscript crates/fit/tests/reference/r18_3_extended_equations.R [path/to/case_file.json]
 
 args <- commandArgs(trailingOnly = TRUE)
-case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/extended_equations_r452.json"
+case_path <- if (length(args) >= 1L) args[[1L]] else "crates/fit/tests/oracles/extended_equations.json"
 
 source("crates/testkit/reference/oracle_io.R")
 

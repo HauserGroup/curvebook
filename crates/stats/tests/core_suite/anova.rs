@@ -34,8 +34,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 static LEGACY_R452: LazyLock<CaseFile> = LazyLock::new(|| {
-    CaseFile::from_json_str("crates/stats/tests/oracles/mixed_reml_legacy_r452.json", include_str!("../oracles/mixed_reml_legacy_r452.json"))
-        .expect("valid mixed_reml_legacy_r452.json")
+    CaseFile::from_json_str("crates/stats/tests/oracles/mixed_reml.json", include_str!("../oracles/mixed_reml.json")).expect("valid mixed_reml.json")
 });
 
 static MIXED_REML_AND_ANOVA: LazyLock<CaseFile> = LazyLock::new(|| {

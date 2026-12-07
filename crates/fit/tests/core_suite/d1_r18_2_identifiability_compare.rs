@@ -34,11 +34,8 @@ use common::{
 };
 
 fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str(
-        "crates/fit/tests/oracles/identifiability_compare_r452.json",
-        include_str!("../oracles/identifiability_compare_r452.json"),
-    )
-    .expect("valid identifiability_compare_r452.json")
+    CaseFile::from_json_str("crates/fit/tests/oracles/identifiability_compare.json", include_str!("../oracles/identifiability_compare.json"))
+        .expect("valid identifiability_compare.json")
 }
 
 #[test]
