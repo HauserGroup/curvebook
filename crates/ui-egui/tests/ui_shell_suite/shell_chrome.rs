@@ -3579,7 +3579,7 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
         let gtype_rect = settled_widget(&driver, "toolbar.graph_type")?.clipped_rect;
         assert_eq!(export_rect.size(), Vec2::splat(32.0));
         assert_eq!(gtype_rect.size(), export_rect.size());
-        let accent = driver.tokens().toolbar_cta_fill(curvebook_ui_egui::egui_shell::icons::ToolbarIconInk::Data, false, false);
+        let accent = driver.tokens().toolbar_cta_fill(curvebook_ui_egui::egui_shell::icons::ToolbarIconInk::Blue, false, false);
         let has_fill_in = |drv: &EguiHumanPathDriver<'_, TopChromeHarnessState>, rect: egui::Rect, want: egui::Color32| -> bool {
             fn walk(s: &egui::Shape, rect: egui::Rect, want: egui::Color32) -> bool {
                 match s {
@@ -4049,6 +4049,68 @@ fn r31_3_compact_toolbar_auto_and_preferences_rollback_and_platform_delta() -> T
     Ok(())
 }
 
+/// One solid glyph and one Flexoki ink per captioned group (`docs/design-language.md` §2, §8): only the
+/// semantic red overrides may differ, and the Home and Workspace columns stay neutral.
+fn assert_one_solid_ink_per_group(marks: &[curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark], captions: &[(&str, egui::Rect)], ctx: &str) {
+    use curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark;
+    use curvebook_ui_egui::egui_shell::icons::ToolbarIconInk;
+
+    let glyphs: Vec<_> = marks
+        .iter()
+        .filter_map(|mark| match mark {
+            ToolbarGridMark::Cell { widget_id, rect, glyph: Some((icon, ink)), .. } => Some((widget_id.as_str(), *rect, *icon, *ink)),
+            _ => None,
+        })
+        .collect();
+    let red_override =
+        |id: &str| matches!(id, "toolbar.sheet_delete" | "toolbar.table_clear" | "toolbar.info_remove_constant" | "toolbar.text_color");
+    for (id, _, icon, ink) in &glyphs {
+        assert!(icon.has_toolbar(), "{id} paints {icon:?} without a solid toolbar glyph ({ctx})");
+        assert_eq!(*ink == ToolbarIconInk::Red, red_override(id), "{id} misuses the semantic red ink ({ctx})");
+    }
+    let mut group_inks: Vec<(f32, &str, ToolbarIconInk)> = Vec::new();
+    for (group_id, caption) in captions {
+        let mut inks = glyphs
+            .iter()
+            .filter(|(id, rect, ..)| caption.x_range().contains(rect.center().x) && !red_override(id))
+            .map(|(id, _, _, ink)| (*id, *ink));
+        let Some((first_id, first_ink)) = inks.next() else { continue };
+        for (id, ink) in inks {
+            assert_eq!(ink, first_ink, "{id} and {first_id} in {group_id} use different inks ({ctx})");
+        }
+        if matches!(*group_id, "toolbar.group.home" | "toolbar.group.workspace") {
+            assert_eq!(first_ink, ToolbarIconInk::Neutral, "{group_id} must stay neutral ({ctx})");
+        }
+        group_inks.push((caption.min.x, group_id, first_ink));
+    }
+    assert_neighbouring_group_inks_stay_apart(&mut group_inks, ctx);
+}
+
+/// Colour is the group's landmark, so two coloured groups side by side MUST NOT share an ink or
+/// use a pair that collapses under deuteranopia (CIE76 delta E below 10 for the Flexoki inks after
+/// the Machado, Oliveira & Fernandes (2009) simulation).
+fn assert_neighbouring_group_inks_stay_apart(group_inks: &mut [(f32, &str, curvebook_ui_egui::egui_shell::icons::ToolbarIconInk)], ctx: &str) {
+    use curvebook_ui_egui::egui_shell::icons::ToolbarIconInk as Ink;
+
+    let confusable = |a: Ink, b: Ink| {
+        a == b
+            || [(Ink::Purple, Ink::Blue), (Ink::Orange, Ink::Yellow), (Ink::Green, Ink::Yellow), (Ink::Cyan, Ink::Magenta)]
+                .iter()
+                .any(|&(x, y)| (a, b) == (x, y) || (a, b) == (y, x))
+    };
+    group_inks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in group_inks.windows(2) {
+        let [(_, left, left_ink), (_, right, right_ink)] = pair else { continue };
+        if *left_ink == Ink::Neutral || *right_ink == Ink::Neutral {
+            continue;
+        }
+        assert!(
+            !confusable(*left_ink, *right_ink),
+            "neighbouring groups {left} ({left_ink:?}) and {right} ({right_ink:?}) are not told apart ({ctx})"
+        );
+    }
+}
+
 #[test]
 fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
     use curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark;
@@ -4097,7 +4159,7 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
             let cells: Vec<_> = marks
                 .iter()
                 .filter_map(|mark| match mark {
-                    ToolbarGridMark::Cell { widget_id, rect, icon } => Some((widget_id.as_str(), *rect, *icon)),
+                    ToolbarGridMark::Cell { widget_id, rect, icon, .. } => Some((widget_id.as_str(), *rect, *icon)),
                     _ => None,
                 })
                 .collect();
@@ -4129,6 +4191,7 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
                     assert!(near(rect.left(), left + col * 36.0), "{id} falls between columns: {rect:?}");
                 }
             }
+            assert_one_solid_ink_per_group(marks, &captions, &format!("{sheet_id} {locale} {width}"));
             let split_cells: Vec<_> = marks
                 .iter()
                 .filter_map(|mark| match mark {

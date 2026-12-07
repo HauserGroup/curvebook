@@ -506,6 +506,23 @@ pub enum CaptionedGroupId {
 }
 
 impl CaptionedGroupId {
+    /// The single Flexoki ink every glyph in this group takes (`docs/design-language.md` §2, §8),
+    /// so colour works as navigation; `Red` stays a per-button semantic override.
+    #[must_use]
+    pub const fn ink(self) -> super::icons::ToolbarIconInk {
+        use super::icons::ToolbarIconInk as Ink;
+        match self {
+            Self::File | Self::Import | Self::Export | Self::Print => Ink::Blue,
+            Self::Sheet | Self::Write => Ink::Cyan,
+            Self::Clipboard => Ink::Orange,
+            Self::Analysis => Ink::Purple,
+            Self::Change | Self::Data => Ink::Magenta,
+            Self::Arrange | Self::Interpret => Ink::Green,
+            Self::Draw => Ink::Yellow,
+            Self::Undo | Self::Text | Self::Pane | Self::Help => Ink::Neutral,
+        }
+    }
+
     /// Whole-group collapse priority (`Help -> Pane -> Print -> Text -> Write -> Arrange -> Draw ->
     /// Import -> Sheet -> File -> Export -> Data / Interpret -> Clipboard`).
     ///

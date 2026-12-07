@@ -70,6 +70,11 @@ Follow the existing seams below whenever adding a capability. Every user-facing 
 - **Where:** Asset directory (never `.ttf`/`.otf`/`.woff`/`.woff2`!) + [ASSETS.md](../ASSETS.md) + [ATTRIBUTION.md](../ATTRIBUTION.md)
 - **How:** Verify the asset licence matches [docs/licences.md](licences.md). Add the file (never commit binary font files). Add a metadata row to [ASSETS.md](../ASSETS.md) and third-party credit to [ATTRIBUTION.md](../ATTRIBUTION.md) if applicable. Run `cargo xtask assets` (and `cargo xtask ico` if Windows icon sources changed).
 
+### Toolbar icon
+
+- **Where:** `crates/ui-egui/src/egui_shell/icons.rs` (`define_icon_registry!`, fifth column), `assets/ui/icons/material/` or `assets/ui/icons/<name>_solid.svg`, [ASSETS.md](../ASSETS.md), [ATTRIBUTION.md](../ATTRIBUTION.md)
+- **How:** Copy the unmodified Material Symbols Rounded `<name>-fill.svg` from the pinned `@material-symbols/svg-500` package (or draw an original solid glyph on the 24-unit grid when no Material glyph reads clearly; [design-language.md §8](design-language.md#8-iconography-and-glyphs)), point the icon's toolbar column at it, and add the `ASSETS.md` row (plus an `ATTRIBUTION.md` row for Material files). The toolbar paints it in the group's ink (`CaptionedGroupId::ink`); mark a button `.semantic_red()` only for destructive actions. Squint-test it beside its neighbours, then run the icon registry test and `captioned_toolbar_all_four_views_share_one_rendered_grid`.
+
 ### Writing a workflow test
 
 - **Where:** [`crates/ui-egui/tests/human_wf_suite/human_wf_*.rs`](../crates/ui-egui/tests/human_wf_common/workflow_run.rs), shared clean-room fixtures in [`crates/testkit/src/wf_datasets.rs`](../crates/testkit/src/wf_datasets.rs), and [`docs/gui-workflows.md`](gui-workflows.md) §6.2

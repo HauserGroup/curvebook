@@ -92,6 +92,28 @@ Add the missing backed UI/engine commands required by the 10-menu bar and per-sh
 - [x] Add backed commands and wire UI triggers for per-archetype quick-analysis shortcuts, table/MV editing (`Insert Column/Rows`, `Decimal Format`, `Clear Cells`, `Recode Levels`), Info/Sheet lifecycle (`Remove Constant`, `Reorder Sheets`, `Rename Sheet`), Graph/Layout actions (`Format Axes`, `Go to Source Table`, `Compact Letter Display`, `Link Constant`, `Arrange › Order ▸`, selection `Text` formatting), Family navigation (`Select Family in Navigator`, `Go to Source Data`, `Go to Downstream ▸`), and `Help` manual entry; regenerate `docs/commands.md` and `crates/mcp/src/ui_catalog.rs`.
 - [x] Complete `N1`–`N13` behavioral and round-trip polish: Navigator active-sheet reveal and Family usability, single results-page owner and tab-overflow polish, `Chain Analysis` flow from derived result tabs, same-property Inspector/toolbar/dialog round-trips, explicit `Save as Default` scope, diagnostic banner target accuracy and navigation, and end-to-end import/export and cross-platform footer checks.
 
+### R31.6 Material Symbols toolbar glyphs and one ink per group
+Owner: toolbar · Status: done — branch feature/r31-6-material-toolbar-icons · Was: ribbon icon handoff 2026-12-06 · Depends on: [`R31.3`](#r313-captioned-group-toolbar-band-overflow-and-u10f53-budget-updates) · Gate: none
+
+Replace the captioned toolbar band's Solar Line Duotone icons, which fail the squint test against Flexoki's muted inks, with solid Material Symbols Rounded filled glyphs (Apache-2.0) painted in one Flexoki ink per group, keeping the current `20 pt` / `32 pt` grid. The leading dock, status footer, and navigator stay on their current icons.
+
+**Files:** `crates/ui-egui/src/{theme.rs,egui_shell/{icons,tokens,top_chrome,top_bar_fit,frame_meta}.rs}`, `crates/ui-egui/tests/ui_shell_suite/shell_chrome.rs`, `assets/ui/icons/material/`, `ASSETS.md`, `ATTRIBUTION.md`, `xtask/src/assets.rs`, `docs/{design-language,clean-room,licences,extending}.md`.
+
+- [x] Vendor the pinned `@material-symbols/svg-500` rounded filled subset and draw CurveBook-own solid glyphs for curve fit, survival, pairwise brackets, histogram, and axes.
+- [x] Add the `IconWeight::Toolbar` registry column, `CaptionedGroupId::ink`, magenta / green / yellow inks, `IconPalette::toolbar_solid` (disabled = ink at `35%`), and toolbar hover / toggled fills that keep every ink at `>= 3:1`.
+- [x] Guard the single-slot glyph rule, one-ink-per-group, neighbouring groups that stay apart under deuteranopia, and `3:1` ink contrast in the icon registry, toolbar grid, and SC 1.4.11 tests; amend `design-language.md` V2.2, V8.2, V8.7.
+- [x] Squint-review regenerated light, dark, and high-contrast toolbar renders and refresh the reference screenshots.
+
+### R31.7 Larger toolbar cells and anchor buttons
+Owner: open · Status: todo · Was: ribbon icon handoff 2026-12-06 · Depends on: [`R31.6`](#r316-material-symbols-toolbar-glyphs-and-one-ink-per-group) · Gate: none
+
+Adopt the handoff's `22 pt` glyphs in `36 pt` cells and `60 × 76 pt` labelled anchor buttons for Save, Paste, and Analyze (`D17`), updating the toolbar grid test, the `F5.3` top-chrome budget, and collapse fitting.
+
+### R31.8 Material glyphs for dock, footer, and navigator chrome
+Owner: open · Status: todo · Was: ribbon icon handoff 2026-12-06 · Depends on: [`R31.6`](#r316-material-symbols-toolbar-glyphs-and-one-ink-per-group) · Gate: none
+
+Move the remaining duotone chrome to Material Symbols, then delete `IconPalette::toolbar_duotone`, the duotone registry column, the Solar subset, and the unused Phosphor `*-duotone.svg` files.
+
 ---
 
 ## Current focus — Desktop usability, docs & undo polish

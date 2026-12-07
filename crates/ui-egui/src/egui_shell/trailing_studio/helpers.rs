@@ -350,11 +350,11 @@ pub(super) fn render_collapsed_rail(
             let icon_id = ctx_surface.rail_icon();
             let weight = if active && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
             let ink = match ctx_surface {
-                StudioContextSurface::MultipleVariablesFormula | StudioContextSurface::TableSelection => ToolbarIconInk::Data,
-                StudioContextSurface::MetadataHooks => ToolbarIconInk::Create,
-                StudioContextSurface::ResultsInterpret => ToolbarIconInk::Analysis,
+                StudioContextSurface::MultipleVariablesFormula | StudioContextSurface::TableSelection => ToolbarIconInk::Blue,
+                StudioContextSurface::MetadataHooks => ToolbarIconInk::Cyan,
+                StudioContextSurface::ResultsInterpret => ToolbarIconInk::Purple,
                 StudioContextSurface::GraphInspector | StudioContextSurface::DataPointDrillBack | StudioContextSurface::PageLayoutComposer => {
-                    ToolbarIconInk::Graph
+                    ToolbarIconInk::Orange
                 }
             };
             let palette = IconPalette::toolbar_duotone(tokens, ink, fg, enabled, false);
