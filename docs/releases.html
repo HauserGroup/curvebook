@@ -83,6 +83,11 @@
           <h2 id="beta-2-title">CurveBook Beta v0.1.0-beta.2</h2>
           <p>This second Beta brings a calmer desktop workspace, 10 built-in workflow examples with matching tutorials, modern statistical and plotting methods, and native-reviewed Spanish and Danish translations.</p>
 
+          <h3>Action needed (CLI &amp; MCP automation users)</h3>
+          <ul>
+            <li><strong>Legacy parameter aliases removed:</strong> Live CLI, MCP, and control calls now require canonical parameter names instead of the deprecated aliases that warned in v0.1.0-beta.1. Saved project files, crash-recovery journals, and batch scripts continue to work unchanged.</li>
+          </ul>
+
           <h3>A calmer, faster desktop workspace</h3>
           <ul>
             <li><strong>Redesigned navigation and chrome:</strong> A cleaner menu bar, a captioned toolbar with crisp Material Symbols icons, an optional Compact Toolbar mode, and a structured status bar with live zoom readouts.</li>
@@ -94,7 +99,7 @@
 
           <h3>10 built-in workflow examples &amp; tutorials</h3>
           <ul>
-            <li><strong>Ready-to-open examples:</strong> Open 10 editable lab projects directly from the Welcome Hub, including 4PL dose-response, Kaplan-Meier survival, ANOVA, and linear regression.</li>
+            <li><strong>Ready-to-open examples:</strong> Open 10 editable lab projects directly from the Welcome Hub, including 4PL dose-response, Kaplan–Meier survival, ANOVA, and linear regression.</li>
             <li><strong>Matching walkthroughs:</strong> Every example links to a step-by-step guide on the <a href="tutorials.html">Tutorials</a> page, paired with full-site search across the manual.</li>
           </ul>
 
@@ -106,7 +111,7 @@
             <li><strong>Equivalence testing (TOST):</strong> Two one-sided tests for one-sample, paired, and unpaired comparisons with raw or standardized bounds and plain-language decisions.</li>
             <li><strong>Bayes factors for <em>t</em>-tests:</strong> Default JZS Bayes factors with Cauchy prior presets and robustness curves.</li>
             <li><strong>Bootstrap confidence intervals:</strong> Deterministic percentile and BCa resampling for mean and median differences, Hedges' <em>g</em>, Cliff's delta, and descriptive medians.</li>
-            <li><strong>Counts, rank tests &amp; survival:</strong> Added Negative Binomial (NB2) regression, the Brunner–Munzel unequal-variance rank test with studentized permutation, and restricted mean survival time (RMST) for Kaplan-Meier curves.</li>
+            <li><strong>Counts, rank tests &amp; survival:</strong> Added Negative Binomial (NB2) regression, the Brunner–Munzel unequal-variance rank test with studentized permutation, and restricted mean survival time (RMST) for Kaplan–Meier curves.</li>
             <li><strong>ROC, mixed models &amp; multiplicity:</strong> Added Newcombe score intervals for ROC AUC, AR(1) residual covariance with AIC/BIC comparison in mixed models, and Hochberg and Hommel <em>p</em>-value adjustments.</li>
             <li><strong>More desktop analyses:</strong> Two-way repeated-measures ANOVA sphericity, Row Statistics, and Fraction of Total are now available directly through menus and dialogs.</li>
             <li><strong>Independent verification:</strong> Statistical, fitting, and transform methods were re-verified against pinned independent R and Python reference scripts with expanded null-calibration and invariance checks.</li>
@@ -125,17 +130,12 @@
           <ul>
             <li><strong>Reviewed translations:</strong> Spanish and Danish completed native-speaker scientific review and are no longer marked Draft. Inspector labels are now translated across locales.</li>
             <li><strong>Keyboard accessibility:</strong> Improved keyboard navigation in results tables and the Project Navigator tree, clearer per-window notices, and accessible labels on excluded-cell badges.</li>
-            <li><strong>Easier setup &amp; citation:</strong> Install on macOS with Homebrew, connect AI assistants with one-click <code>.mcpb</code> bundles, and copy a ready-made citation with CurveBook's Zenodo DOI from the streamlined About dialog.</li>
-          </ul>
-
-          <h3>Action needed (CLI &amp; MCP automation users)</h3>
-          <ul>
-            <li><strong>Legacy parameter aliases removed:</strong> Live CLI, MCP, and control calls now require canonical parameter names instead of the deprecated aliases that warned in v0.1.0-beta.1. Saved project files, crash-recovery journals, and batch scripts continue to work unchanged.</li>
+            <li><strong>Easier setup &amp; citation:</strong> Install on macOS with Homebrew or on Windows from the <a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Microsoft Store</a>, connect AI assistants with one-click <code>.mcpb</code> bundles, and copy a ready-made citation with CurveBook's Zenodo DOI from the streamlined About dialog.</li>
           </ul>
 
           <h3>Known issues</h3>
           <ul>
-            <li><strong>Unsigned Windows installers:</strong> Beta Windows <code>.msi</code> installers ship unsigned, so SmartScreen shows an unknown-publisher warning. Verify checksums and build attestations first, or install from the Microsoft Store. See <a href="manual/latest/troubleshooting.html#known-issues">Troubleshooting</a>.</li>
+            <li><strong>Unsigned Windows installers:</strong> Beta Windows <code>.msi</code> installers ship unsigned, so SmartScreen shows an unknown-publisher warning. Verify checksums and build attestations first, or install from the <a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Microsoft Store</a>. See <a href="manual/latest/troubleshooting.html#known-issues">Troubleshooting</a>.</li>
             <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish still carry a Draft label until native scientific review finishes.</li>
             <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
           </ul>

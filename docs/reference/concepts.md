@@ -12,7 +12,7 @@ A CurveBook project holds an entire statistical and graphing study, and the same
 
 A project contains a title, workspace metadata, optional checkpoints, and an ordered set of typed sheets. Every sheet carries a stable non-blank ID (`sheet_id`) so downstream analyses and graphs stay linked even when you edit a sheet's display title.
 
-CurveBook enforces explicit size ceilings both while editing and when validating an archive (currently document schema version `11`): up to 500 sheets, 1,000,000 rows, 1,024 columns, and 512 replicate subcolumns per table, with project-wide budgets of 30,000,000 cells per table and 50,000,000 cells across a project so desktop sessions and exports remain bounded. Exact schema field constraints and archive limits live in [Files, import and export](files.md) and [`document.schema.json`](../schemas/document.schema.json).
+CurveBook enforces explicit size ceilings both while editing and when validating an archive (currently document schema version `10`): up to 500 sheets, 1,000,000 rows, 1,024 columns, and 512 replicate subcolumns per table, with project-wide budgets of 30,000,000 cells per table and 50,000,000 cells across a project so desktop sessions and exports remain bounded. Exact schema field constraints and archive limits live in [Files, import and export](files.md) and [`document.schema.json`](../schemas/document.schema.json).
 
 ---
 

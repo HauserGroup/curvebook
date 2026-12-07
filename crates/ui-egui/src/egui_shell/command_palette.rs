@@ -1503,4 +1503,28 @@ mod unified_search_integration_tests {
         assert!(found_row_sc, "expected command palette row shortcut pill `{expected_row_sc}` in painted shapes");
         Ok(())
     }
+
+    #[test]
+    fn commit_easter_egg_triggers_toast_and_icon_without_recents_or_doc_mutation() {
+        let mut app = UiApp::new();
+        let before_doc = app.document().clone();
+        let recents = SearchRecents::new();
+        let hits = query_unified(&app, "robin hood", 10, &recents);
+        let egg_item = hits.first().expect("robin hood hit");
+
+        let mut intents = PendingUiIntents::new();
+        commit_unified_search_item(&app, egg_item, &mut intents);
+        assert!(!intents.intents().iter().any(|i| matches!(i, UiIntent::RecordSearchRecent(_))), "easter eggs must not be recorded in SearchRecents");
+        assert!(
+            intents.intents().iter().any(|i| matches!(i, UiIntent::TriggerEasterEgg(crate::search_engine::SearchEasterEgg::GrantFunding))),
+            "expected TriggerEasterEgg(GrantFunding)"
+        );
+
+        let batch = intents.commit_all_if_settled(&mut app, false);
+        assert!(batch.results.iter().all(Result::is_ok));
+        assert_eq!(app.egui_views.active_easter_egg, Some(crate::search_engine::SearchEasterEgg::GrantFunding));
+        assert!(app.egui_views.search_recents.items().is_empty());
+        assert_eq!(app.canvas_dialogs.notice.as_ref().map(|n| n.message.as_str()), Some("+1000 grant funding"));
+        assert_eq!(app.document(), &before_doc, "easter egg must never mutate project document");
+    }
 }

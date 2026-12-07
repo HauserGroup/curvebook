@@ -12,6 +12,12 @@
 
 ---
 
+## Action Needed (CLI & MCP Automation Users)
+
+- **Deprecated command parameter aliases removed from live automation** — Live CLI commands, MCP tool calls, and `--control` requests no longer accept the legacy parameter aliases that emitted deprecation warnings in `v0.1.0-beta.1`, and now reject them with a `bad_input` error. Update your scripts, MCP clients, and `--control` integrations before upgrading to use the canonical `snake_case` parameter names listed by `curvebook-cli commands`. Saved `.curvebook` project files, crash-recovery journals, and `curvebook.batch.v1` scripts continue to open and replay without changes. See the [CLI reference](https://curvebook.org/manual/latest/automation/cli.html), [MCP server reference](https://curvebook.org/manual/latest/automation/mcp.html), and [Control protocol and batch reference](https://curvebook.org/manual/latest/automation/control-and-batch.html).
+
+---
+
 ## A Calmer, Faster Desktop Workspace
 
 - **Redesigned shell and visual hierarchy:**
@@ -32,7 +38,7 @@
 ## Learn by Doing: 10 Built-In Workflow Examples & Tutorials
 
 - **Unified Welcome Hub examples:**
-  - Open 10 editable, realistic lab projects — including 4PL dose-response, Kaplan-Meier survival, ANOVA, linear regression, and more — directly from the Welcome Hub to explore or adapt to your own data.
+  - Open 10 editable, realistic lab projects — including 4PL dose-response, Kaplan–Meier survival, ANOVA, linear regression, and more — directly from the Welcome Hub to explore or adapt to your own data.
 - **Matching step-by-step tutorials:**
   - Every example pairs with a dedicated walkthrough on [curvebook.org/tutorials.html](https://curvebook.org/tutorials.html), complete with full-site search so you can jump straight to any method or dialog.
 
@@ -49,7 +55,7 @@
   - **Bayes factors for *t*-tests:** Default JZS Bayes factors (`BF10`, `BF01`, `log10 BF`) with Cauchy prior scale presets and robustness curves.
   - **Bootstrap confidence intervals:** Deterministic percentile and BCa resampling for mean/median differences, Hedges' *g*, Cliff's delta, and descriptive medians.
   - **Overdispersed counts & nonparametric rank tests:** Negative Binomial (NB2) regression and the Brunner–Munzel unequal-variance rank test (with studentized permutation).
-  - **Survival, ROC, mixed models & multiplicity:** Restricted mean survival time (RMST) for Kaplan-Meier curves, Newcombe score confidence intervals for ROC AUC, AR(1) residual covariance with AIC/BIC comparison in REML mixed models, and Hochberg & Hommel *p*-value adjustments.
+  - **Survival, ROC, mixed models & multiplicity:** Restricted mean survival time (RMST) for Kaplan–Meier curves, Newcombe score confidence intervals for ROC AUC, AR(1) residual covariance with AIC/BIC comparison in REML mixed models, and Hochberg & Hommel *p*-value adjustments.
   - **More analyses in the desktop UI:** Two-way repeated-measures ANOVA sphericity options, Row Statistics, and Fraction of Total are now available directly through menus and dialogs.
 - **Independent verification:**
   - Statistical, fitting, and transform routines have been re-verified against pinned independent R and Python reference scripts with expanded null-calibration and invariance checks.
@@ -81,12 +87,6 @@
   - Install and update on macOS via **Homebrew** (`brew install --cask hausergroup/tap/curvebook`) and on Windows via the **Microsoft Store**.
   - Download one-click **`.mcpb` bundles** to connect CurveBook with compatible AI assistants.
   - Streamlined **About / Cite CurveBook** dialog with the project's **Zenodo concept DOI** (`10.5281/zenodo.24687273`).
-
----
-
-## Action Needed (CLI & MCP Automation Users)
-
-- **Deprecated command parameter aliases removed from live automation** — Live CLI commands, MCP tool calls, and `--control` requests no longer accept the legacy parameter aliases that emitted deprecation warnings in `v0.1.0-beta.1`, and now reject them with a `bad_input` error. Update your scripts, MCP clients, and `--control` integrations before upgrading to use the canonical `snake_case` parameter names listed by `curvebook-cli commands`. Saved `.curvebook` project files, crash-recovery journals, and `curvebook.batch.v1` scripts continue to open and replay without changes. See the [CLI reference](https://curvebook.org/manual/latest/automation/cli.html), [MCP server reference](https://curvebook.org/manual/latest/automation/mcp.html), and [Control protocol and batch reference](https://curvebook.org/manual/latest/automation/control-and-batch.html).
 
 ---
 
