@@ -143,7 +143,7 @@ fn write_main_site_header(out: &mut String, assets: &str, home_href: &str, docs_
 fn write_doc_close(out: &mut String, privacy_href: &str, privacy_label: &str, extra_links: &str, commit_sha: Option<&str>) {
     let _ = write!(
         out,
-        "    <footer class=\"site-footer\">\n      <p>{FOOTER_TEXT}</p>\n      <p class=\"footer-links\">\n        <a href=\"{}\">{privacy_label}</a>\n{extra_links}        <a href=\"https://github.com/HauserGroup/curvebook\">Source code and credits <span aria-hidden=\"true\">↗</span></a>\n",
+        "    <footer class=\"site-footer\">\n      <p>Developed in the <a href=\"https://hausergroup.org\">Hauser Group</a> at the University of Copenhagen.</p>\n      <p>{FOOTER_TEXT}</p>\n      <p class=\"footer-links\">\n        <a href=\"{}\">{privacy_label}</a>\n{extra_links}        <a href=\"https://github.com/HauserGroup/curvebook\">Source code and credits <span aria-hidden=\"true\">↗</span></a>\n",
         eh(privacy_href)
     );
     if let Some(sha) = commit_sha {
