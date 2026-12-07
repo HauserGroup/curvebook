@@ -164,7 +164,7 @@ mod export_interop_suite {
         }
         doc.add_data_sheet(DataSheet::new("d-xy", "Dose Kinetics", TableArchetype::Xy(xy))?)?;
 
-        let fit_spec = AnalysisSpec::new("fit-xy", "d-xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("michaelis_menten")))?;
+        let fit_spec = AnalysisSpec::new("fit-xy", "d-xy", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("michaelis_menten"))))?;
         let mut fit_res = ResultSheet::new(fit_spec)?;
         let curve_pts = (1..=200)
             .map(|i| {
@@ -807,7 +807,8 @@ mod pending_fit_export {
         doc.add_data_sheet(ds.clone()).unwrap();
 
         let mut res =
-            ResultSheet::new(AnalysisSpec::new("fit", "d", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear"))).unwrap()).unwrap();
+            ResultSheet::new(AnalysisSpec::new("fit", "d", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear")))).unwrap())
+                .unwrap();
         res.status = if matches!(overlay, Overlay::Pending) { ResultStatus::Dirty } else { ResultStatus::UpToDate };
         let pt = |x, y| CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
         res.fitted_curves.push(FittedCurveOverlay {

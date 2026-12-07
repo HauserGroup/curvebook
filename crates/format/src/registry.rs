@@ -46,10 +46,9 @@ pub struct FormatDescriptor {
 
 /// Typed payload returned by an [`Importer`].
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::large_enum_variant)]
 pub enum ImportPayload {
     Document(ProjectDocument),
-    DataSheet(DataSheet),
+    DataSheet(Box<DataSheet>),
     Report(ImportReport),
 }
 
@@ -66,7 +65,7 @@ impl ImportPayload {
     /// Extract a [`DataSheet`] if this payload represents a single imported sheet.
     pub fn into_data_sheet(self) -> Option<DataSheet> {
         match self {
-            Self::DataSheet(sheet) => Some(sheet),
+            Self::DataSheet(sheet) => Some(*sheet),
             Self::Document(_) | Self::Report(_) => None,
         }
     }
@@ -539,7 +538,7 @@ impl Importer for CsvAdapter {
         let text = decode_delimited_text_bytes(bytes, DESC_CSV.id)?;
         let csv_opts = opts.csv.clone().unwrap_or_else(|| CsvOptions::detect(&text));
         let sheet = import_csv_to_datasheet(opts.sheet_id.clone(), opts.title.clone(), &text, opts.table_kind, opts.subcolumn_mode, &csv_opts)?;
-        Ok(ImportPayload::DataSheet(sheet))
+        Ok(ImportPayload::DataSheet(Box::new(sheet)))
     }
 }
 impl Exporter for CsvAdapter {
@@ -567,7 +566,7 @@ impl Importer for TsvAdapter {
         let text = decode_delimited_text_bytes(bytes, DESC_TSV.id)?;
         let csv_opts = opts.csv.clone().unwrap_or_else(|| CsvOptions::detect_tsv(&text));
         let sheet = import_csv_to_datasheet(opts.sheet_id.clone(), opts.title.clone(), &text, opts.table_kind, opts.subcolumn_mode, &csv_opts)?;
-        Ok(ImportPayload::DataSheet(sheet))
+        Ok(ImportPayload::DataSheet(Box::new(sheet)))
     }
 }
 impl Exporter for TsvAdapter {

@@ -132,17 +132,19 @@ fn summary_mode_support_dispatch_classifies_key_procedures_accurately() {
     }
 
     // Nonlinear regression with ObservedSd weighting refuses non-SD interval modes; ROUT/Cauchy refuses all 8.
-    let nl_obs_sd =
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec { weighting: WeightingScheme::ObservedSd, ..NonlinearFitSpec::new("straight_line") });
+    let nl_obs_sd = AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+        weighting: WeightingScheme::ObservedSd,
+        ..NonlinearFitSpec::new("straight_line")
+    }));
     assert_eq!(
         summary_mode_support(&nl_obs_sd, TableKind::Xy, SubcolumnMode::MeanLowHigh),
         Some(SummaryModeSupport::Refused(SummaryModeRefusalReason::MissingSdForWeighting))
     );
-    let nl_rout = AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+    let nl_rout = AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
         method: FitMethod::LeastSquares,
         outlier_handling: OutlierHandling::Eliminate,
         ..NonlinearFitSpec::new("straight_line")
-    });
+    }));
     assert_eq!(
         summary_mode_support(&nl_rout, TableKind::Xy, SubcolumnMode::MeanSdN),
         Some(SummaryModeSupport::Refused(SummaryModeRefusalReason::RequiresRawReplicates))

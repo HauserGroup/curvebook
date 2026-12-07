@@ -86,7 +86,8 @@ fn test_4pl_fit_graph_overlay_styling_and_all_exports() {
     assert!(!rs(&session, "fit-4pl").fitted_curves.is_empty());
 
     let typed_spec =
-        AnalysisSpec::new("fit-typed", "data-4pl", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).unwrap();
+        AnalysisSpec::new("fit-typed", "data-4pl", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+            .unwrap();
     ok_cmd(&mut session, "analysis.run", json!({ "spec": typed_spec }));
     assert!(session.document().result_sheet(&SheetId::new("fit-typed")).is_some());
 

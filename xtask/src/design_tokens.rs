@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::rust_lex::{RustLexer, blank_comments_and_literals, find_matching_delim, is_ident_byte, mask_cfg_test_items};
 
-pub const MAX_RAW_COLORS: usize = 55;
-pub const MAX_RAW_SIZE_PAIRS: usize = 232;
+pub const MAX_RAW_COLORS: usize = 52;
+pub const MAX_RAW_SIZE_PAIRS: usize = 169;
 
 const UI_SRC_PREFIX: &str = "crates/ui-egui/src/";
 const TOKENS_MOD_REL: &str = "crates/ui-egui/src/egui_shell/tokens.rs";

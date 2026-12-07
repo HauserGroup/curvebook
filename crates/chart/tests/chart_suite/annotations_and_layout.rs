@@ -42,7 +42,8 @@ fn build_sparse_dose_response_4pl() -> Result<(ProjectDocument, GraphSheet), Box
     let ds = DataSheet::new("xy-4pl", "Dose Response", TableArchetype::Xy(xy))?;
     doc.add_data_sheet(ds.clone())?;
 
-    let nl_spec = AnalysisSpec::new("res-4pl", "xy-4pl", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")))?;
+    let nl_spec =
+        AnalysisSpec::new("res-4pl", "xy-4pl", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))?;
     let nl_res = execute_analysis(&nl_spec, &ds, &HookContext::default())?;
     assert_eq!(nl_res.status, ResultStatus::UpToDate);
     doc.add_result_sheet(nl_res)?;
@@ -81,7 +82,7 @@ fn build_dense_four_quadrant_scatter() -> Result<(ProjectDocument, GraphSheet), 
     let ds = DataSheet::new("xy-dense", "Dense Multi-Series", TableArchetype::Xy(xy))?;
     doc.add_data_sheet(ds.clone())?;
 
-    let spec = AnalysisSpec::new("res-dense", "xy-dense", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("straight_line")))?;
+    let spec = AnalysisSpec::new("res-dense", "xy-dense", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line"))))?;
     let mut res = ResultSheet::new(spec)?;
     res.status = ResultStatus::UpToDate;
     for s in 0..2 {
@@ -543,7 +544,7 @@ fn fa_sec09_12_budgets_finite_guards_rounded_rect_and_curve_segments() -> TestRe
     let mut fit_res = ResultSheet::new(AnalysisSpec::new(
         SheetId::new("res-fit"),
         ds.id.clone(),
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear")),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear"))),
     )?)?;
     fit_res.status = ResultStatus::UpToDate;
     fit_res.fitted_curves.push(FittedCurveOverlay {
@@ -655,7 +656,7 @@ fn fa_sec09_06_failed_results_and_strict_template_hooks() -> TestResult {
     let mut failed_fit = ResultSheet::new(AnalysisSpec::new(
         SheetId::new("res-fail"),
         ds.id.clone(),
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear")),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear"))),
     )?)?;
     failed_fit.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("convergence failed") };
     failed_fit.fitted_curves.push(FittedCurveOverlay {

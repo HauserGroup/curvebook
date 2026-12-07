@@ -967,7 +967,8 @@ fn gap_06_m1_doc_export_transparent_bg_policy_and_path_warnings() -> Result<(), 
 
     // 4. Direct-to-disk `doc.export` on a graph with a pending (`Dirty`) regression fit emits `exported: true` + `warnings`.
     let mut doc = app.document().clone();
-    let mut res = ResultSheet::new(AnalysisSpec::new("fit-dirty", "ds-tb", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear")))?)?;
+    let mut res =
+        ResultSheet::new(AnalysisSpec::new("fit-dirty", "ds-tb", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear"))))?)?;
     res.status = ResultStatus::Dirty;
     res.fitted_curves.push(FittedCurveOverlay {
         data_set_index: 0,

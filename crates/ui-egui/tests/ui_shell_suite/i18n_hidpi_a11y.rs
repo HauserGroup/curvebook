@@ -1195,8 +1195,8 @@ fn neg_intent_error_fails_finish_even_after_later_success() -> TestRes {
 
     let (ref_doc, ref_id) = seed_xy_doc("Ref", "ref-xy", "Dose Self Test", "X", &xs, &[("Y", &ys)])?;
     let ref_sheet = ref_doc.data_sheet(&ref_id).unwrap().clone();
-    let kind_val =
-        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+    let kind_val = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+        .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(fit_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-xy", "kind": kind_val })).map(|_| ()).map_err(|e| e.to_string())

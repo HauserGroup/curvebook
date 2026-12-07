@@ -788,7 +788,6 @@ fn r2_s04_08_title_length_validation_across_plate_tidy_and_convert() {
     let raw_over =
         PlateMapTemplate { name: String::from("Valid"), geometry: PlateGeometry::Wells96, x_title: String::from("Conc"), wells: bad_wells };
     assert!(is_too_long(raw_over.validate().unwrap_err()));
-    assert!(is_too_long(PlateMapTemplate::from_cbtemplate_json(&raw_over.to_cbtemplate_json().unwrap()).unwrap_err()));
 
     let ok_tpl = PlateMapTemplate::new("Valid", PlateGeometry::Wells96, "Conc").unwrap();
     assert!(is_too_long(
@@ -912,25 +911,23 @@ fn r2_s04_13_plate_arm_collision_and_template_empty_name_json_guards() {
     let mut raw_tpl = PlateMapTemplate::new("Valid", PlateGeometry::Wells96, "Conc").unwrap();
     raw_tpl.name = String::from("  ");
     assert!(matches!(raw_tpl.validate(), Err(TransformError::InvalidSpec { .. })));
-    assert!(matches!(PlateMapTemplate::from_cbtemplate_json(&raw_tpl.to_cbtemplate_json().unwrap()), Err(TransformError::InvalidSpec { .. })));
 
     let huge_wells = format!(
         "{{\"name\":\"Huge\",\"geometry\":\"Wells96\",\"x_title\":\"X\",\"wells\":[{}]}}",
         std::iter::repeat_n("\"Blank\"", 385).collect::<Vec<_>>().join(",")
     );
-    assert!(PlateMapTemplate::from_cbtemplate_json(&huge_wells).is_err());
-    assert!(matches!(PlateMapTemplate::from_cbtemplate_json(&" ".repeat((4 * 1024 * 1024) + 1)), Err(TransformError::InvalidInput { .. })));
+    assert!(serde_json::from_str::<PlateMapTemplate>(&huge_wells).is_err());
 }
 
 #[test]
-#[allow(deprecated)]
 fn fa_sec03_08_json_parser_linear_on_large_non_ascii_template() {
     let label = "µg_αβγ_".repeat(16);
     let wells = (0..384).map(|i| trt(&format!("{label}{i}"), (i + 1) as f64, i % 4)).collect();
     let tpl = PlateMapTemplate::from_wells("NonASCII Plate", PlateGeometry::Wells384, "Conc (µM)", wells).unwrap();
-    let json = tpl.to_cbtemplate_json().unwrap();
+    let json = serde_json::to_string(&tpl).unwrap();
     assert!(json.len() > 60_000);
-    let parsed = PlateMapTemplate::from_cbtemplate_json(&json).unwrap();
+    let parsed: PlateMapTemplate = serde_json::from_str(&json).unwrap();
+    parsed.validate().unwrap();
     assert_eq!((parsed.wells.len(), &parsed), (384, &tpl));
 }
 

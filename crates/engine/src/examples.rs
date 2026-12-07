@@ -149,7 +149,7 @@ fn build_dose_response_4pl_example() -> Result<Session, EngineError> {
     )?;
 
     // 4. Run 4PL nonlinear regression (`log_inhibitor_vs_response_4pl`) across both compounds.
-    let fit_kind = AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_inhibitor_vs_response_4pl"));
+    let fit_kind = AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_inhibitor_vs_response_4pl")));
     let fit_out = session.execute(
         "analysis.run",
         json!({

@@ -87,7 +87,7 @@ fn build_nonlinear_result(
 ) -> Result<ResultSheet, Box<dyn std::error::Error>> {
     let mut nl = NonlinearFitSpec::new(equation_id);
     nl.custom_dsl = custom_dsl.map(str::to_owned);
-    let spec = AnalysisSpec::new(id, data_id, AnalysisKind::NonlinearRegression(nl))?;
+    let spec = AnalysisSpec::new(id, data_id, AnalysisKind::NonlinearRegression(Box::new(nl)))?;
     let mut res = ResultSheet::new(spec)?;
     res.status = ResultStatus::UpToDate;
     res.scalars = scalars;
@@ -338,10 +338,10 @@ fn upstream_coefficient_and_model_edits_refresh_pdf17_binary_and_streams() -> Te
         ResultScalarEntry { key: "Slope".to_owned(), data_set_index: Some(0), value: -3.75, units: None },
         ResultScalarEntry { key: "YIntercept".to_owned(), data_set_index: Some(0), value: -7.25, units: None },
     ];
-    doc.result_sheets[2].analysis.kind = AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+    doc.result_sheets[2].analysis.kind = AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
         custom_dsl: Some(String::from("Y = Delta * exp(-theta * X) + sqrt(X + 9)")),
         ..NonlinearFitSpec::new("custom")
-    });
+    }));
     doc.result_sheets[2].fitted_curves[0].equation_id = String::from("custom");
     doc.result_sheets[2].scalars = vec![
         ResultScalarEntry { key: "Delta".to_owned(), data_set_index: Some(0), value: 77.5, units: None },

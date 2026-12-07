@@ -87,7 +87,7 @@ fn slice_0_xy_dose_response_replicates_and_4pl_overlay() {
     let mut nl = NonlinearFitSpec::new("agonist_vs_response_4pl");
     nl.confidence_bands = true;
     nl.prediction_bands = true;
-    let fit_spec = AnalysisSpec::new("fit-1", "data-1", AnalysisKind::NonlinearRegression(nl)).unwrap();
+    let fit_spec = AnalysisSpec::new("fit-1", "data-1", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
     let fit_res = curvebook_fit::execute_analysis(&fit_spec, doc.data_sheet(&SheetId::new("data-1")).unwrap(), &HookContext::default()).unwrap();
     assert!(!fit_res.fitted_curves.is_empty());
     doc.add_result_sheet(fit_res).unwrap();
@@ -328,7 +328,8 @@ fn xy_broken_axes_split_curves_and_emit_log_warnings() {
     doc.add_data_sheet(DataSheet::new("d-brk", "Broken", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
     // Add fitted curve overlay spanning both broken segments [1..=10] and [100..=200]
-    let fit_spec = AnalysisSpec::new("fit-brk", "d-brk", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("michaelis_menten"))).unwrap();
+    let fit_spec =
+        AnalysisSpec::new("fit-brk", "d-brk", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("michaelis_menten")))).unwrap();
     let mut fit_res = curvebook_doc::ResultSheet::new(fit_spec).unwrap();
     let pts = (1..=200)
         .map(|i| {
@@ -729,7 +730,8 @@ fn model_equation_box_live_refresh_across_xy_and_column_graphs() {
     doc.add_data_sheet(xy_ds.clone()).unwrap();
 
     let nl_spec =
-        AnalysisSpec::new("res-nl", "ds-xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).unwrap();
+        AnalysisSpec::new("res-nl", "ds-xy", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+            .unwrap();
     let nl_res = execute_analysis(&nl_spec, &xy_ds, &HookContext::default()).unwrap();
     assert_eq!(nl_res.status, ResultStatus::UpToDate);
     doc.add_result_sheet(nl_res).unwrap();
@@ -923,7 +925,7 @@ fn partial_unconverged_xy_graph_omits_bad_curve_tags_legend_summary_and_equation
     }
     let ds = DataSheet::new(SheetId::new("xy-partial"), "PartialXY", TableArchetype::Xy(xy))?;
     let nl_spec = NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("one_phase_decay") };
-    let an_spec = AnalysisSpec::new(SheetId::new("fit-partial"), ds.id.clone(), AnalysisKind::NonlinearRegression(nl_spec))?;
+    let an_spec = AnalysisSpec::new(SheetId::new("fit-partial"), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl_spec)))?;
     let res = execute_analysis(&an_spec, &ds, &HookContext::default())?;
     assert_eq!(res.status, ResultStatus::UpToDate);
     assert!(res.fitted_curves[0].converged && !res.fitted_curves[1].converged && res.fitted_curves[1].points.is_empty());
@@ -1579,7 +1581,7 @@ fn r1_x2_06_fitted_overlay_never_borrows_wrong_dataset_or_failed_result() {
     doc.add_data_sheet(ds.clone()).unwrap();
 
     // Result sheet containing ONLY a fitted curve for data_set_index = 0 (up to date).
-    let fit_spec = AnalysisSpec::new("res-only-0", "d-ov", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear"))).unwrap();
+    let fit_spec = AnalysisSpec::new("res-only-0", "d-ov", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear")))).unwrap();
     let mut res = ResultSheet::new(fit_spec.clone()).unwrap();
     res.status = ResultStatus::UpToDate;
     res.fitted_curves.push(FittedCurveOverlay {

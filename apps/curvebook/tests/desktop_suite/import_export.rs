@@ -741,7 +741,8 @@ fn desktop_native_figure_export_surfaces_pending_regression_warnings() -> Result
     let tmp = TempDirGuard::new("cb-export-warn")?;
     let mut doc = build_xy_doc("xy-1", "Dose Response", &[(0.1, 5.0), (1.0, 15.0), (10.0, 50.0), (100.0, 85.0), (1000.0, 95.0)])?;
     let ds = doc.data_sheet(&SheetId::new("xy-1")).expect("xy-1").clone();
-    let mut res = ResultSheet::new(AnalysisSpec::new("rs-fit", "xy-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear")))?)?;
+    let mut res =
+        ResultSheet::new(AnalysisSpec::new("rs-fit", "xy-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear"))))?)?;
     res.status = ResultStatus::Dirty;
     let pt = |x, y| CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
     res.fitted_curves.push(FittedCurveOverlay {

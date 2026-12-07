@@ -200,7 +200,8 @@ fn qol2_plate_96_ic50_to_xy_blank_subtraction_excluded_and_cbtemplate_roundtrip(
         }
     }
 
-    let reloaded = PlateMapTemplate::from_cbtemplate_json(&tpl.to_cbtemplate_json().unwrap()).unwrap();
+    let reloaded: PlateMapTemplate = serde_json::from_str(&serde_json::to_string(&tpl).unwrap()).unwrap();
+    reloaded.validate().unwrap();
     assert_eq!(reloaded, tpl);
 
     let xy_sheet = map_plate_to_datasheet("IC50 Screen", PlateGeometry::Wells96, &values, &reloaded, TargetArchetypeKind::Xy, true).unwrap();
@@ -434,8 +435,9 @@ fn qol2_cbtemplate_json_float_roundtrip_and_guards() {
     for (idx, &val) in exact_floats.iter().enumerate() {
         tpl.set_well(idx / 12, idx % 12, PlateWellRole::Treatment { group_name: format!("G{idx}"), dilution_x: val, replicate: idx }).unwrap();
     }
-    let json = tpl.to_cbtemplate_json().unwrap();
-    let parsed = PlateMapTemplate::from_cbtemplate_json(&json).unwrap();
+    let json = serde_json::to_string(&tpl).unwrap();
+    let parsed: PlateMapTemplate = serde_json::from_str(&json).unwrap();
+    parsed.validate().unwrap();
     assert_eq!(parsed, tpl);
     for (a, b) in parsed.wells.iter().zip(tpl.wells.iter()) {
         if let (PlateWellRole::Treatment { dilution_x: xa, .. }, PlateWellRole::Treatment { dilution_x: xb, .. }) = (a, b)
@@ -447,12 +449,9 @@ fn qol2_cbtemplate_json_float_roundtrip_and_guards() {
 
     let mut nan_tpl = PlateMapTemplate::new("NaN", PlateGeometry::Wells96, "X").unwrap();
     nan_tpl.wells[0] = PlateWellRole::Treatment { group_name: String::from("Bad"), dilution_x: f64::NAN, replicate: 0 };
-    assert!(matches!(nan_tpl.to_cbtemplate_json(), Err(TransformError::InvalidInput { .. })));
-    assert!(matches!(PlateMapTemplate::from_cbtemplate_json(&format!("{json} {{}}")), Err(TransformError::InvalidInput { .. })));
-    assert!(matches!(
-        PlateMapTemplate::from_cbtemplate_json(&format!("{}{}", "[".repeat(256), "]".repeat(256))),
-        Err(TransformError::InvalidInput { .. })
-    ));
+    assert!(matches!(nan_tpl.validate(), Err(TransformError::InvalidInput { .. })));
+    assert!(serde_json::from_str::<PlateMapTemplate>(&format!("{json} {{}}")).is_err());
+    assert!(serde_json::from_str::<PlateMapTemplate>(&format!("{}{}", "[".repeat(256), "]".repeat(256))).is_err());
 }
 
 #[test]

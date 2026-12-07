@@ -593,10 +593,12 @@ fn derived_scalar_ci_non_log_x_scale_warning_equal_bounds_comparison_and_scale_i
     // receives negative log10(X) predictor values: `execute_analysis` surfaces an actionable
     // `log_agonist_vs_response_4pl` / `log_agonist_vs_response_3pl` hint on domain failure,
     // and `detect_log_x_scale_mismatch_datasets` returns the matching `RawXScaleWarning`.
-    let spec_3pl_rev = AnalysisSpec::new("fit-3pl-rev", "xy-ft7", AnalysisKind::NonlinearRegression(nl_fast("agonist_vs_response_3pl"))).unwrap();
+    let spec_3pl_rev =
+        AnalysisSpec::new("fit-3pl-rev", "xy-ft7", AnalysisKind::NonlinearRegression(Box::new(nl_fast("agonist_vs_response_3pl")))).unwrap();
     let err_3pl_rev = execute_analysis(&spec_3pl_rev, &sheet_dr, &HookContext::default()).unwrap_err();
     assert!(err_3pl_rev.to_string().contains("log_agonist_vs_response_3pl"), "expected log_agonist_vs_response_3pl hint, got {err_3pl_rev}");
-    let spec_4pl_rev = AnalysisSpec::new("fit-4pl-rev", "xy-ft7", AnalysisKind::NonlinearRegression(nl_fast("agonist_vs_response_4pl"))).unwrap();
+    let spec_4pl_rev =
+        AnalysisSpec::new("fit-4pl-rev", "xy-ft7", AnalysisKind::NonlinearRegression(Box::new(nl_fast("agonist_vs_response_4pl")))).unwrap();
     let err_4pl_rev = execute_analysis(&spec_4pl_rev, &sheet_dr, &HookContext::default()).unwrap_err();
     assert!(err_4pl_rev.to_string().contains("log_agonist_vs_response_4pl"), "expected log_agonist_vs_response_4pl hint, got {err_4pl_rev}");
     let ds_neg = [series_xy(0, "NegLog", &xs_dr, &ys_dr)];
@@ -630,7 +632,7 @@ fn derived_scalar_ci_non_log_x_scale_warning_equal_bounds_comparison_and_scale_i
     let long_id = "r".repeat(MAX_SHEET_ID_BYTES - 4);
     let mut nl_long = nl_fast("log_agonist_vs_response_4pl");
     nl_long.summary_parameter = Some("LogEC50".to_owned());
-    let spec_long = AnalysisSpec::new(long_id.as_str(), "xy-ft7", AnalysisKind::NonlinearRegression(nl_long)).unwrap();
+    let spec_long = AnalysisSpec::new(long_id.as_str(), "xy-ft7", AnalysisKind::NonlinearRegression(Box::new(nl_long))).unwrap();
     let rs_long = execute_analysis(&spec_long, &sheet_dr, &HookContext::default()).unwrap();
     let ad = rs_long.analyzable_data.as_ref().expect("FT-21: analyzable_data must succeed for near-max sheet ID");
     assert!(ad.id.as_str().len() <= MAX_SHEET_ID_BYTES);

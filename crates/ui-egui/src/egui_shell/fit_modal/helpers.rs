@@ -464,13 +464,13 @@ mod tests {
         doc.data_sheets.push(DataSheet::new(xy_id.clone(), "Dose", TableArchetype::Xy(xy)).unwrap());
 
         let nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
-        let spec = AnalysisSpec::new("fit-1", xy_id, AnalysisKind::NonlinearRegression(nl.clone())).unwrap();
+        let spec = AnalysisSpec::new("fit-1", xy_id, AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
         assert_eq!(seed_x_domain_bounds(&doc, &spec, &nl), (-9.0, -4.0));
 
         let empty_id = SheetId::try_new("xy-empty").unwrap();
         let empty_xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
         doc.data_sheets.push(DataSheet::new(empty_id.clone(), "Empty", TableArchetype::Xy(empty_xy)).unwrap());
-        let empty_spec = AnalysisSpec::new("fit-empty", empty_id, AnalysisKind::NonlinearRegression(nl.clone())).unwrap();
+        let empty_spec = AnalysisSpec::new("fit-empty", empty_id, AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
         assert_eq!(seed_x_domain_bounds(&doc, &empty_spec, &nl), (0.0, 100.0));
     }
 

@@ -806,7 +806,8 @@ fn render_annotations_supports_model_equation_boxes_with_stacked_fractions() {
     let mut doc = ProjectDocument::default();
     let nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     let mut res =
-        ResultSheet::new(AnalysisSpec::new(SheetId::new("fit-eq"), SheetId::new("d1"), AnalysisKind::NonlinearRegression(nl)).unwrap()).unwrap();
+        ResultSheet::new(AnalysisSpec::new(SheetId::new("fit-eq"), SheetId::new("d1"), AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap())
+            .unwrap();
     res.status = ResultStatus::UpToDate;
     res.scalars = vec![
         ResultScalarEntry { key: String::from("Bottom"), data_set_index: Some(0), value: 5.0, units: None },

@@ -275,7 +275,7 @@ mod tests {
             weighting: WeightingScheme::None,
             ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
         };
-        let mut spec = AnalysisSpec::new("fit-1", "sheet-1", AnalysisKind::NonlinearRegression(nl)).unwrap();
+        let mut spec = AnalysisSpec::new("fit-1", "sheet-1", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
         spec.confidence_level = ConfidenceLevel::DEFAULT_95;
         let out = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
         assert_eq!(out.fitted_curves.len(), 1);

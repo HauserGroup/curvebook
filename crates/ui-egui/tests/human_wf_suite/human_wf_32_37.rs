@@ -645,7 +645,7 @@ B8\tInhibitorB\t1e-3\t0.8";
                     upper_bound: None,
                 },
             ];
-            let k = serde_json::to_value(AnalysisKind::NonlinearRegression(fit)).map_err(|e| e.to_string())?;
+            let k = serde_json::to_value(AnalysisKind::NonlinearRegression(Box::new(fit))).map_err(|e| e.to_string())?;
             sess.execute("analysis.run", json!({ "source_sheet_id": ref_mv_id.as_str(), "kind": k })).map_err(|e| e.to_string())?;
             Ok(())
         })

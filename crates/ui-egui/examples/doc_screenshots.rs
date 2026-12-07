@@ -701,8 +701,9 @@ fn build_tutorial_step_pngs(ui_scale: f32) -> Result<Vec<NamedPng>, Box<dyn Erro
 
     // Run the 4PL fit and auto-attach its curve + 95% confidence band to the linked graph,
     // then exclude the 98.5 outlier at row 3, data set 0, replicate 1.
-    let nl_kind =
-        serde_json::to_value(curvebook_doc::AnalysisKind::NonlinearRegression(curvebook_doc::NonlinearFitSpec::new("log_agonist_vs_response_4pl")))?;
+    let nl_kind = serde_json::to_value(curvebook_doc::AnalysisKind::NonlinearRegression(Box::new(curvebook_doc::NonlinearFitSpec::new(
+        "log_agonist_vs_response_4pl",
+    ))))?;
     app.execute_command(
         "analysis.run",
         json!({

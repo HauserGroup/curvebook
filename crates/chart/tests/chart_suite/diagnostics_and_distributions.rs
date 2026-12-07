@@ -476,7 +476,7 @@ fn theoretical_distribution_continuous_tail_shading_and_discrete_pmf_overlays_re
     for (tag, spec, expected_shaded_polys) in continuous_cases {
         let mut nl = NonlinearFitSpec::new("plot_distribution");
         nl.plot_distribution = Some(spec);
-        let an_spec = AnalysisSpec::new(SheetId::new(format!("res-{tag}")), dummy_ds.id.clone(), AnalysisKind::NonlinearRegression(nl))?;
+        let an_spec = AnalysisSpec::new(SheetId::new(format!("res-{tag}")), dummy_ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl)))?;
         let res = execute_fit_analysis(&an_spec, &dummy_ds, &HookContext::default())?;
         let doc = doc_with_sheets(vec![dummy_ds.clone()], vec![res.clone()])?;
 
@@ -524,7 +524,7 @@ fn theoretical_distribution_continuous_tail_shading_and_discrete_pmf_overlays_re
     ] {
         let mut nl = NonlinearFitSpec::new("plot_distribution");
         nl.plot_distribution = Some(spec.clone());
-        let an_spec = AnalysisSpec::new(SheetId::new(format!("res-{tag}")), dummy_ds.id.clone(), AnalysisKind::NonlinearRegression(nl))?;
+        let an_spec = AnalysisSpec::new(SheetId::new(format!("res-{tag}")), dummy_ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl)))?;
         let res = execute_fit_analysis(&an_spec, &dummy_ds, &HookContext::default())?;
         let doc = doc_with_sheets(vec![dummy_ds.clone()], vec![res.clone()])?;
 
@@ -700,7 +700,7 @@ fn wave3b_edge_cases_empty_single_row_nan_1x1_corr_and_dirty_failed_guards() -> 
         cumulative: false,
         tail_shade: DistributionTailShade::TwoTailed { lower: -1.96, upper: 1.96 },
     });
-    let an_two = AnalysisSpec::new(SheetId::new("res-norm-multi"), seed_ds.id.clone(), AnalysisKind::NonlinearRegression(nl_two))?;
+    let an_two = AnalysisSpec::new(SheetId::new("res-norm-multi"), seed_ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl_two)))?;
     let res_two = execute_fit_analysis(&an_two, &seed_ds, &HookContext::default())?;
     doc_s.add_result_sheet(res_two.clone())?;
 
@@ -905,7 +905,7 @@ fn wave3b_regression_param_corr_missing_diag_and_direct_distribution_legend() ->
         cumulative: false,
         tail_shade: DistributionTailShade::UpperTail { cutoff: 1.645 },
     });
-    let an_r4 = AnalysisSpec::new(SheetId::new("res-r4-norm"), ds_seed.id.clone(), AnalysisKind::NonlinearRegression(nl_r4))?;
+    let an_r4 = AnalysisSpec::new(SheetId::new("res-r4-norm"), ds_seed.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl_r4)))?;
     let res_r4 = execute_fit_analysis(&an_r4, &ds_seed, &HookContext::default())?;
     let mut doc_r4 = ProjectDocument::default();
     doc_r4.add_data_sheet(ds_seed.clone())?;
@@ -1396,7 +1396,7 @@ fn fa_sec09_10_forest_margin_log_floor_and_reciprocal_overlay() -> TestResult {
     let mut fit_res = ResultSheet::new(AnalysisSpec::new(
         SheetId::new("res-rec"),
         xy_ds.id.clone(),
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear")),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear"))),
     )?)?;
     fit_res.status = ResultStatus::UpToDate;
     fit_res.fitted_curves.push(FittedCurveOverlay {

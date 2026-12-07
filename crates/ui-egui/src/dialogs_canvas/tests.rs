@@ -83,8 +83,8 @@ fn constant_hook_picker_emits_engine_compatible_commands_by_target() {
     info.constants.push(InfoConstant::new("Baseline_EC50", ConstantValue::Number(12.5), Some(String::from("nM"))).expect("const"));
     doc.add_info_sheet(info).expect("add info");
 
-    let fit_spec =
-        AnalysisSpec::new("r1", "d1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).expect("fit spec");
+    let fit_spec = AnalysisSpec::new("r1", "d1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+        .expect("fit spec");
     doc.add_result_sheet(ResultSheet::new(fit_spec).expect("fit res")).expect("add fit");
     let gs = GraphSheet::new_uninitialized_for_data("g1", doc.data_sheet(&"d1".into()).expect("d1")).expect("gs");
     doc.add_graph_sheet(gs).expect("add gs");
@@ -407,7 +407,7 @@ mod aud09_remediation_tests {
 
         let mut nl = curvebook_doc::NonlinearFitSpec::new("log_agonist_vs_response_4pl");
         (nl.normality_of_residuals, nl.emit_residuals_tab, nl.homoscedasticity_test) = (false, true, false);
-        ep.open_for_result(&mk_rs("res-nl", "col-mw", AnalysisKind::NonlinearRegression(nl)));
+        ep.open_for_result(&mk_rs("res-nl", "col-mw", AnalysisKind::NonlinearRegression(Box::new(nl))));
         assert!(!ep.diag_qq_plot);
         (ep.diag_qq_plot, ep.diag_residuals_plot, ep.diag_homoscedasticity) = (true, false, true);
         let p = &ep.commit_intent().unwrap().params["kind"]["NonlinearRegression"];
@@ -657,7 +657,7 @@ mod aud09_remediation_tests {
             AnalysisSpec::new(
                 "res-nl-only",
                 "ds-1",
-                AnalysisKind::NonlinearRegression(curvebook_doc::NonlinearFitSpec::new("log_agonist_vs_response_4pl")),
+                AnalysisKind::NonlinearRegression(Box::new(curvebook_doc::NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
             )
             .unwrap(),
         )
@@ -1332,7 +1332,8 @@ mod aud09_remediation_tests {
 
         let mut nl_spec = NonlinearFitSpec::new("straight_line");
         nl_spec.output_significant_digits = Some(3);
-        let mut rs_nl = ResultSheet::new(AnalysisSpec::new("res-nl-1234", "ds-123", AnalysisKind::NonlinearRegression(nl_spec)).unwrap()).unwrap();
+        let mut rs_nl =
+            ResultSheet::new(AnalysisSpec::new("res-nl-1234", "ds-123", AnalysisKind::NonlinearRegression(Box::new(nl_spec))).unwrap()).unwrap();
         rs_nl.status = ResultStatus::UpToDate;
         rs_nl.tabs = vec![ResultTab {
             id: String::from("nonlinear_gof"),

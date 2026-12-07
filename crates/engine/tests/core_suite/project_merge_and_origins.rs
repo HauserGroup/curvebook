@@ -628,7 +628,9 @@ mod merge_id_collision_remapping {
             ),
         ];
         src_doc
-            .add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-2", "data-1", AnalysisKind::NonlinearRegression(nl)).unwrap()).unwrap())
+            .add_result_sheet(
+                ResultSheet::new(AnalysisSpec::new("res-2", "data-1", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap()).unwrap(),
+            )
             .unwrap();
 
         let mut src_graph = GraphSheet::new_uninitialized_for_data("graph-1", &src_doc.data_sheets[0]).unwrap();

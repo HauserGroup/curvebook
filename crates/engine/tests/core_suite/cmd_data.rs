@@ -215,7 +215,7 @@ fn sheet_clone_pipeline_and_duplicate_family_for_fresh_assay_run() {
         lower_bound: None,
         upper_bound: None,
     });
-    let ana = AnalysisSpec::new(SheetId::new("res-base"), SheetId::new("data-base"), AnalysisKind::NonlinearRegression(nl)).expect("ana");
+    let ana = AnalysisSpec::new(SheetId::new("res-base"), SheetId::new("data-base"), AnalysisKind::NonlinearRegression(Box::new(nl))).expect("ana");
     let mut res = ResultSheet::new(ana).expect("res");
     res.scalars.push(ResultScalarEntry { key: String::from("LogEC50"), data_set_index: Some(0), value: -6.0, units: None });
     doc.add_result_sheet(res).expect("add res");

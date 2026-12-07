@@ -122,7 +122,7 @@ pub(super) fn seed_rich_project_app() -> Result<(UiApp, SheetId, SheetId, SheetI
             "res-seed-fit",
             "Seeded Reference Fit",
             "xy-dose",
-            AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("michaelis_menten")),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("michaelis_menten"))),
             |seed_rs| {
                 seed_rs.scalars.push(ResultScalarEntry { key: String::from("Km"), data_set_index: Some(0), value: 12.5, units: None });
                 seed_rs.tabs.push(ResultTab {
@@ -412,7 +412,7 @@ fn seven_tab_nonlinear_fit_and_three_branch_hook_browser() -> BoxRes {
         fit_id.clone(),
         "Dose Curve Fit",
         xy_id,
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
     )?);
     *app.session_mut() = Session::from_document(doc);
     app.sync_views();
@@ -538,7 +538,7 @@ fn all_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_14
         fit_id.clone(),
         "Loc Fit",
         xy_id,
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl")),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
     )?);
     *template_app.session_mut() = Session::from_document(doc);
     template_app.sync_views();
@@ -2573,7 +2573,8 @@ fn b3_r15_gui_16_17_fit_modal_x_domain_seed_initial_scientific_and_bounds_persis
     )?;
     let fit_id = SheetId::try_new("res-nlf").unwrap();
     let mut spec =
-        AnalysisSpec::new("4PL Fit", xy_id, AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).unwrap();
+        AnalysisSpec::new("4PL Fit", xy_id, AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
+            .unwrap();
     spec.id = fit_id.clone();
     doc.result_sheets.push(ResultSheet::new(spec).unwrap());
 
@@ -4012,12 +4013,12 @@ fn cb097_saved_defaults_preserve_columns_and_equations_across_tables() {
     saved_nl_spec.method = FitMethod::RobustCauchy;
     saved_nl_spec.mv_x_columns = vec![0];
     saved_nl_spec.mv_y_column = Some(1);
-    let saved_nl = AnalysisSpec::new("saved-nl", "mv-other", AnalysisKind::NonlinearRegression(saved_nl_spec)).unwrap();
+    let saved_nl = AnalysisSpec::new("saved-nl", "mv-other", AnalysisKind::NonlinearRegression(Box::new(saved_nl_spec))).unwrap();
 
     let mut create_nl_spec = NonlinearFitSpec::new("exponential_one_phase_decay");
     create_nl_spec.mv_x_columns = vec![2];
     create_nl_spec.mv_y_column = Some(3);
-    let create_nl = AnalysisSpec::new("pending-nl", "mv-1", AnalysisKind::NonlinearRegression(create_nl_spec)).unwrap();
+    let create_nl = AnalysisSpec::new("pending-nl", "mv-1", AnalysisKind::NonlinearRegression(Box::new(create_nl_spec))).unwrap();
 
     let mut app_nl = UiApp::from_session(Session::from_document(doc));
     app_nl.egui_views.fit_modal.saved_default_spec = Some(saved_nl);

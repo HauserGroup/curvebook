@@ -158,7 +158,12 @@ fn build_project() -> ProjectDocument {
     doc.add_result_sheet(res).unwrap();
     doc.add_result_sheet(
         ResultSheet::new(
-            AnalysisSpec::new("res-fit", "data-xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).unwrap(),
+            AnalysisSpec::new(
+                "res-fit",
+                "data-xy",
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+            )
+            .unwrap(),
         )
         .unwrap(),
     )

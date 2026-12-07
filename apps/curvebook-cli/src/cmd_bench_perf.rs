@@ -274,7 +274,7 @@ fn bench_96_curve_dose_response() -> Result<(Value, ProjectDocument, ChartScene)
     fit_spec.profile_likelihood_ci = false;
 
     let res_id = SheetId::new("fit_96");
-    let analysis = AnalysisSpec::new(res_id.clone(), ds.id.clone(), AnalysisKind::NonlinearRegression(fit_spec))?;
+    let analysis = AnalysisSpec::new(res_id.clone(), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(fit_spec)))?;
     let res = ResultSheet::new(analysis)?;
 
     let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph_96"), &ds)?;

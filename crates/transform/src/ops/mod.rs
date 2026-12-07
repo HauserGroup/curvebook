@@ -681,7 +681,7 @@ pub(crate) fn validate_parts_of_whole_non_negative(table: &PartsOfWholeTable) ->
     Ok(())
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn remap_swapped_error_notes(notes: &mut [CellExclusionNote], swapped_rows: &[usize], col: usize) {
     if notes.is_empty() || swapped_rows.is_empty() {
         return;
