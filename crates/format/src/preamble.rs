@@ -50,15 +50,17 @@ pub fn try_parse_preamble_kv(line: &str) -> Option<(String, String)> {
         return None;
     }
     let body = trimmed.trim_start_matches('#').trim_start_matches('/').trim();
-    if body.contains("://") {
-        return None;
-    }
     let sep_pos = match (body.find(':'), body.find('=')) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (Some(a), None) => Some(a),
         (None, Some(b)) => Some(b),
         (None, None) => None,
     }?;
+    // Reject bare URLs (`https://example.invalid/study`) whose first `:` is the scheme separator,
+    // while accepting metadata keys whose value is a URL (`Website: https://example.invalid/study`, CB-243).
+    if body.get(sep_pos..).is_some_and(|rest| rest.starts_with("://")) {
+        return None;
+    }
     let key = body.get(..sep_pos)?.trim();
     let val = body.get(sep_pos + 1..)?.trim();
     if key.is_empty() || val.is_empty() || key.len() > 64 {
@@ -153,4 +155,28 @@ pub fn build_preamble_info_sheet(
         info.notes_markdown = preamble.notes_markdown.clone();
     }
     Ok(Some(info))
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::ConstantValue;
+
+    use super::{extract_preamble_info, try_parse_preamble_kv};
+
+    #[test]
+    fn preamble_url_metadata_matches_across_single_and_two_cell_layouts() {
+        // CB-243: metadata key with URL value must produce the same constant in single-cell and two-cell layouts.
+        let single_cell = extract_preamble_info(&[vec![String::from("Website: https://example.invalid/study"), String::new()]], '.');
+        let two_cell = extract_preamble_info(&[vec![String::from("Website:"), String::from("https://example.invalid/study")]], '.');
+        let expected = vec![(String::from("Website"), ConstantValue::Text(String::from("https://example.invalid/study")))];
+        assert_eq!(single_cell.constants, expected);
+        assert_eq!(two_cell.constants, expected);
+        assert!(single_cell.notes_markdown.is_empty());
+
+        // Bare URLs must still go to general notes and not be parsed as key `https`.
+        assert_eq!(try_parse_preamble_kv("https://example.invalid/study"), None);
+        let bare = extract_preamble_info(&[vec![String::from("https://example.invalid/study")]], '.');
+        assert!(bare.constants.is_empty());
+        assert_eq!(bare.notes_markdown, "https://example.invalid/study");
+    }
 }

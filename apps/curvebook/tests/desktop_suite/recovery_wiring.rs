@@ -880,3 +880,43 @@ fn concurrent_open_shows_notice_and_fingerprint_blocks_silent_clobber() -> Resul
     rt_a.close_all_force()?;
     Ok(())
 }
+
+#[test]
+fn damaged_recovery_snapshot_preserves_other_window_in_both_scan_orders() -> Result<(), Box<dyn std::error::Error>> {
+    // CB-257: a damaged snapshot in one expired lease must not abort startup or hide a healthy
+    // checkpoint (with an empty journal) in another expired lease, in either scan order.
+    let viewport = ViewportMetrics::new(1100.0, 720.0, 1.0);
+    for (damaged_name, healthy_name) in [("instance-a-damaged", "instance-b-healthy"), ("instance-z-damaged", "instance-a-healthy")] {
+        let dir = TempDirGuard::new(&format!("cb257-{damaged_name}"))?;
+        let recovery_root = dir.child("recovery-root");
+        let damaged_dir = recovery_root.join(damaged_name);
+        let healthy_dir = recovery_root.join(healthy_name);
+        fs::create_dir_all(&damaged_dir)?;
+        fs::create_dir_all(&healthy_dir)?;
+
+        let old_ms = now_epoch_ms().saturating_sub(600_000);
+        // Seed healthy snapshot with an empty WAL journal and an expired lease.
+        let healthy_doc = crate::common::build_col_doc("s-healthy", "Healthy Recovered", &[("A", &[42.0, 84.0])])?;
+        let healthy_session = Session::from_document(healthy_doc);
+        let (mut healthy_journal, _) = Session::open_dir_journal_lease_only(&healthy_dir, "old-healthy-owner", 30_000, old_ms)?;
+        healthy_session.checkpoint_journal(&mut healthy_journal)?;
+        drop(healthy_journal);
+
+        // Seed damaged snapshot with an expired lease.
+        let (damaged_journal, _) = Session::open_dir_journal_lease_only(&damaged_dir, "old-damaged-owner", 30_000, old_ms)?;
+        fs::write(damaged_dir.join("snapshot.curvebook"), b"not a valid zip archive")?;
+        drop(damaged_journal);
+
+        // Startup recovery scan must succeed, recover the healthy window, preserve the damaged dir,
+        // and surface the recovery failure in `failures`.
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+        let (recovered_ids, failures) = rt.recover_stale_journals_with_failures(viewport, now_epoch_ms());
+        assert_eq!(recovered_ids.len(), 1, "healthy snapshot must be recovered for order ({damaged_name}, {healthy_name})");
+        assert_eq!(failures.len(), 1, "damaged snapshot failure must be surfaced for order ({damaged_name}, {healthy_name})");
+        assert!(damaged_dir.join("snapshot.curvebook").is_file(), "failing recovery directory must be preserved");
+        let rec_doc = rt.window(recovered_ids[0])?.app().document();
+        assert!(rec_doc.data_sheet(&SheetId::new("s-healthy")).is_some(), "recovered window must contain healthy data sheet");
+        rt.close_all_force()?;
+    }
+    Ok(())
+}

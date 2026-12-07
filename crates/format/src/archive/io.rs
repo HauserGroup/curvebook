@@ -219,30 +219,11 @@ pub(super) fn ensure_schema_version_supported(version: u32) -> Result<(), Format
     Ok(())
 }
 
-pub(super) fn inspect_archive_entries_not_newer<'a, I>(entries: I) -> Result<(), FormatError>
-where
-    I: IntoIterator<Item = (&'a str, Option<&'a [u8]>)>,
-{
-    let mut saw_metadata_entry = false;
-    for (entry_path, maybe_bytes) in entries {
-        let Some(entry_bytes) = maybe_bytes else {
-            continue;
-        };
-        saw_metadata_entry = true;
-        let peek: DocumentSchemaPeek = serde_json::from_slice(entry_bytes)
-            .map_err(|err| FormatError::Json(format!("existing archive `{entry_path}` could not be parsed while checking schema version: {err}")))?;
-        if let Some(version) = peek.schema_version.map(clamp_peek_schema_version) {
-            ensure_schema_version_supported(version)?;
-        }
-    }
-    if !saw_metadata_entry {
-        return Err(FormatError::MissingArchiveEntry { path: String::from(MANIFEST_PATH) });
-    }
-    Ok(())
-}
-
 /// Inspect any existing `.curvebook` or `.cbtemplate` archive at `path` and refuse if its
 /// `schema_version` exceeds [`CURRENT_SCHEMA_VERSION`].
+///
+/// Only blocks on a proven newer schema version (`CB-186`): damaged, truncated, or non-ZIP files
+/// at `path` are allowed to be overwritten rather than surfacing a misleading ZIP error.
 pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError> {
     let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES)? else {
         return Ok(());
@@ -251,7 +232,16 @@ pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError>
         return Ok(());
     }
     match ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits()) {
-        Ok(archive) => inspect_archive_entries_not_newer([(MANIFEST_PATH, archive.get(MANIFEST_PATH)), (DOCUMENT_PATH, archive.get(DOCUMENT_PATH))]),
+        Ok(archive) => {
+            for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {
+                if let Some(entry_bytes) = archive.get(entry_path)
+                    && let Some(version) = peek_json_schema_version(entry_bytes)
+                {
+                    ensure_schema_version_supported(version)?;
+                }
+            }
+            Ok(())
+        }
         Err(zip_err) => {
             if let Ok(peeked) = ZipArchive::peek_named_entries_bounded(&bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
                 for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {
@@ -262,7 +252,14 @@ pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError>
                     }
                 }
             }
-            Err(zip_err)
+            // Refuse future compression codecs and ZIP64 archives that could belong to a newer
+            // release (`rv_07`), while allowing genuinely damaged/truncated/non-ZIP files to be
+            // overwritten (`CB-186`).
+            match &zip_err {
+                FormatError::UnsupportedCompression { .. } => Err(zip_err),
+                FormatError::InvalidZip { reason } if reason.contains("ZIP64") => Err(zip_err),
+                _ => Ok(()),
+            }
         }
     }
 }

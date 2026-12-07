@@ -844,4 +844,165 @@ mod arbitrary_dir_path_policy {
             Some(10.0)
         );
     }
+
+    #[test]
+    fn undo_and_batch_rollback_preserve_latest_same_path_fingerprint() {
+        use std::sync::atomic::AtomicBool;
+
+        use curvebook_doc::ErrorCode;
+        use curvebook_engine::{BatchCommandStep, Caller};
+
+        let dir = TempDir::new("cb236-undo-fp");
+        let path = dir.child("study.curvebook");
+
+        let mut s = Session::new();
+        ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 }));
+        ok_cmd(&mut s, "project.save", json!({ "path": path.to_string_lossy() }));
+
+        // 1. Cell-delta undo after save must not trigger false external_modification on next save.
+        let mut s_open = Session::new();
+        ok_cmd(&mut s_open, "project.open", json!({ "path": path.to_string_lossy() }));
+        ok_cmd(&mut s_open, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 20.0 }));
+        ok_cmd(&mut s_open, "project.save", json!({ "path": path.to_string_lossy() }));
+        ok_cmd(&mut s_open, "edit.undo", json!({}));
+        assert!(s_open.is_dirty());
+        ok_cmd(&mut s_open, "project.save", json!({ "path": path.to_string_lossy() }));
+
+        // 2. Snapshot undo (sheet creation) after save must also preserve on-disk fingerprint.
+        ok_cmd(&mut s_open, "sheet.createData", json!({ "sheet_id": "d2", "title": "Extra", "kind": "column", "rows": 1, "cols": 1 }));
+        ok_cmd(&mut s_open, "project.save", json!({ "path": path.to_string_lossy() }));
+        ok_cmd(&mut s_open, "edit.undo", json!({}));
+        ok_cmd(&mut s_open, "project.save", json!({ "path": path.to_string_lossy() }));
+
+        // 3. Atomic batch rollback after an internal save must preserve the persisted fingerprint.
+        let cancel = AtomicBool::new(false);
+        let batch_err = s_open
+            .execute_batch_atomic(
+                &[
+                    BatchCommandStep {
+                        command_id: String::from("table.setCell"),
+                        params: json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 30.0 }),
+                    },
+                    BatchCommandStep { command_id: String::from("project.save"), params: json!({ "path": path.to_string_lossy() }) },
+                    BatchCommandStep {
+                        command_id: String::from("table.setCell"),
+                        params: json!({ "sheet_id": "missing-sheet", "row": 0, "col": 0, "value": 1.0 }),
+                    },
+                ],
+                Caller::Cli,
+                &cancel,
+            )
+            .expect_err("batch must fail on missing sheet");
+        assert!(!batch_err.persisted_filesystem_steps.is_empty());
+        ok_cmd(&mut s_open, "project.save", json!({ "path": path.to_string_lossy() }));
+
+        // 4. Genuine external modification must still be detected after undo.
+        let mut other = Session::new();
+        ok_cmd(&mut other, "project.open", json!({ "path": path.to_string_lossy() }));
+        ok_cmd(&mut other, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 999.0 }));
+        ok_cmd(&mut other, "project.save", json!({ "path": path.to_string_lossy() }));
+
+        let conflict = s_open.execute("project.save", json!({ "path": path.to_string_lossy() })).expect_err("external edit must conflict");
+        assert_eq!(conflict.code, ErrorCode::Conflict);
+        assert_eq!(conflict.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+    }
+
+    #[test]
+    fn unpacked_save_detects_external_edits_to_document_json_and_sheet_csv() {
+        use curvebook_doc::ErrorCode;
+
+        let dir = TempDir::new("cb239-unpacked-fp");
+        let unpacked = dir.child("study.curvebook.d");
+
+        let mut s = Session::new();
+        ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 }));
+        ok_cmd(&mut s, "project.save", json!({ "path": unpacked.to_string_lossy() }));
+
+        // External edit to `document.json` (leaving `manifest.json` untouched) must be detected.
+        let doc_json_path = unpacked.join("document.json");
+        let mut doc_bytes = fs::read(&doc_json_path).unwrap();
+        doc_bytes.push(b'\n');
+        fs::write(&doc_json_path, &doc_bytes).unwrap();
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 2.0 }));
+        let err_doc =
+            s.execute("project.save", json!({ "path": unpacked.to_string_lossy() })).expect_err("external document.json edit must conflict");
+        assert_eq!(err_doc.code, ErrorCode::Conflict);
+        assert_eq!(err_doc.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+        assert_eq!(fs::read(&doc_json_path).unwrap(), doc_bytes, "external document.json bytes must remain intact");
+
+        // Confirm overwrite to resync fingerprint, then mutate a tracked sheet CSV externally.
+        ok_cmd(&mut s, "project.save", json!({ "path": unpacked.to_string_lossy(), "overwrite": true }));
+        let manifest_val: serde_json::Value = serde_json::from_slice(&fs::read(unpacked.join("manifest.json")).unwrap()).unwrap();
+        let rel_csv = manifest_val["sheets"]
+            .as_array()
+            .and_then(|arr| arr.iter().find_map(|s| s.get("csv_path").and_then(|v| v.as_str())))
+            .expect("manifest must declare tracked sheet csv_path");
+        let csv_path = unpacked.join(rel_csv);
+        assert!(csv_path.is_file(), "expected tracked {rel_csv}");
+        let mut csv_bytes = fs::read(&csv_path).unwrap();
+        csv_bytes.extend_from_slice(b"\n");
+        fs::write(&csv_path, &csv_bytes).unwrap();
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 3.0 }));
+        let err_csv = s.execute("project.save", json!({ "path": unpacked.to_string_lossy() })).expect_err("external sheet CSV edit must conflict");
+        assert_eq!(err_csv.code, ErrorCode::Conflict);
+        assert_eq!(err_csv.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+    }
+
+    #[test]
+    fn project_save_refuses_overwriting_template_suffix_or_template_archive() {
+        use curvebook_doc::ErrorCode;
+
+        let dir = TempDir::new("cb256-template-guard");
+        let tpl_path = dir.child("assay.cbtemplate");
+        let disguised_tpl_path = dir.child("disguised.curvebook");
+
+        let mut s = Session::new();
+        ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 314159.0 }));
+        ok_cmd(&mut s, "project.saveTemplate", json!({ "path": tpl_path.to_string_lossy() }));
+        let tpl_bytes_before = fs::read(&tpl_path).unwrap();
+
+        // 1. Saving a project onto a `.cbtemplate` path must be refused and leave the template intact.
+        let err_ext = s.execute("project.save", json!({ "path": tpl_path.to_string_lossy() })).expect_err("project.save onto .cbtemplate must fail");
+        assert_eq!(err_ext.code, ErrorCode::BadInput);
+        assert_eq!(err_ext.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("cross_format_overwrite"));
+        assert_eq!(fs::read(&tpl_path).unwrap(), tpl_bytes_before);
+
+        // 2. Saving a project onto a `.curvebook`-named file whose existing manifest is Template must also be refused.
+        fs::write(&disguised_tpl_path, &tpl_bytes_before).unwrap();
+        let err_kind = s
+            .execute("project.save", json!({ "path": disguised_tpl_path.to_string_lossy() }))
+            .expect_err("project.save over template archive must fail");
+        assert_eq!(err_kind.code, ErrorCode::BadInput);
+        assert_eq!(err_kind.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("cross_format_overwrite"));
+        assert_eq!(fs::read(&disguised_tpl_path).unwrap(), tpl_bytes_before);
+    }
+
+    #[test]
+    fn csv_preview_truncation_preserves_multiline_quoted_records() {
+        use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, SheetId, TableArchetype};
+        use curvebook_engine::services::{build_csv_preview_with_limit, truncate_csv_preview_records};
+
+        // CB-220: record-boundary row cap and byte cap must never split inside a quoted multiline cell.
+        let csv = "A\n\"first\nsecond\"\n\"row2\"\n";
+        let (one_row, trunc1) = truncate_csv_preview_records(csv, 1);
+        assert!(trunc1);
+        assert_eq!(one_row, "A\n\"first\nsecond\"");
+        let (two_rows, trunc2) = truncate_csv_preview_records(csv, 2);
+        assert!(!trunc2);
+        assert_eq!(two_rows, "A\n\"first\nsecond\"\n\"row2\"");
+
+        // Long multiline cell crossing the 64 KiB CSV preview byte budget must stop at a complete record boundary.
+        let long_cell = format!("line1\n{}", "x".repeat(70_000));
+        let mut table = ColumnTable::new(ColumnDesignHint::default(), 1, 2).unwrap();
+        table.data_sets[0].cells[0][0] = Cell::text("short");
+        table.data_sets[0].cells[1][0] = Cell::text(long_cell);
+        let ds = DataSheet::new(SheetId::new("d-long"), "Long", TableArchetype::Column(table)).unwrap();
+        let (preview, truncated) = build_csv_preview_with_limit(&ds, 10).unwrap();
+        assert!(truncated);
+        assert_eq!(preview.chars().filter(|&c| c == '"').count() % 2, 0, "preview must not end inside an open quote");
+        assert!(preview.contains("short"));
+    }
 }

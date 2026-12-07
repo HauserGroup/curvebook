@@ -124,6 +124,9 @@ struct WorkbookManifest {
 enum XlsxDateFormatKind {
     DateOrDateTime,
     TimeOnly,
+    /// Locale-dependent built-in CJK format IDs (`34..=35`, `52..=53`, `55..=56`) that mean
+    /// date in ja-JP/ko-KR and time-of-day in zh-CN/zh-TW; resolved from the numeric value magnitude.
+    LocaleDateOrTime,
 }
 
 #[derive(Debug, Default)]
@@ -420,8 +423,12 @@ fn parse_workbook_manifest(archive: &ZipArchive) -> Result<WorkbookManifest, For
 
 fn classify_builtin_num_fmt(id: u32) -> Option<XlsxDateFormatKind> {
     match id {
-        14..=17 | 22 => Some(XlsxDateFormatKind::DateOrDateTime),
-        18..=21 | 45..=47 => Some(XlsxDateFormatKind::TimeOnly),
+        // Common + locale-specific (CJK & Thai) built-in date/datetime IDs per ECMA-376 / OpenXML NumberingFormat.
+        14..=17 | 22 | 27..=31 | 36 | 50..=51 | 54 | 57..=58 | 71..=75 | 79..=81 => Some(XlsxDateFormatKind::DateOrDateTime),
+        // Common + locale-specific (CJK & Thai) built-in time-only IDs.
+        18..=21 | 32..=33 | 45..=47 | 76..=78 => Some(XlsxDateFormatKind::TimeOnly),
+        // Locale-ambiguous CJK built-in IDs: date in ja-JP/ko-KR, time-of-day in zh-CN/zh-TW.
+        34..=35 | 52..=53 | 55..=56 => Some(XlsxDateFormatKind::LocaleDateOrTime),
         _ => None,
     }
 }
@@ -1238,7 +1245,16 @@ fn commit_cell(
             } else if let Ok(v) = raw.parse::<f64>()
                 && v.is_finite()
             {
-                let date_kind = state.style_idx.and_then(|s| styles.xf_date_kinds.get(s).copied().flatten());
+                let date_kind = state.style_idx.and_then(|s| styles.xf_date_kinds.get(s).copied().flatten()).map(|dk| match dk {
+                    XlsxDateFormatKind::LocaleDateOrTime => {
+                        if v.abs() >= 1.0 {
+                            XlsxDateFormatKind::DateOrDateTime
+                        } else {
+                            XlsxDateFormatKind::TimeOnly
+                        }
+                    }
+                    other => other,
+                });
                 if let Some(dk) = date_kind {
                     if in_range {
                         ws.date_time_cells.push((state.row, state.col, dk));
@@ -2472,5 +2488,77 @@ mod tests {
 </Relationships>"#;
         let traversal_bytes = build_xlsx_zip(&[("xl/workbook.xml", workbook), ("xl/_rels/workbook.xml.rels", traversal_rels)]);
         assert!(matches!(list_xlsx_sheets(&traversal_bytes), Err(FormatError::UnsafePath { .. })));
+    }
+
+    #[test]
+    fn xlsx_1904_localized_builtin_date_style_55_normalizes_consistently() {
+        // CB-217: 1904 workbook with common built-in date style 14, localized CJK date style 55,
+        // and time-only control style 18.
+        let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <workbookPr date1904="1"/>
+  <sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+        let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+        let styles = r#"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <cellXfs count="4">
+    <xf numFmtId="0"/>
+    <xf numFmtId="14" applyNumberFormat="1"/>
+    <xf numFmtId="55" applyNumberFormat="1"/>
+    <xf numFmtId="18" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>"#;
+        let wb_rels_with_styles = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+        let sheet1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>StdDate</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>LocDate55</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>TimeOnly18</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" s="1"><v>43830</v></c>
+      <c r="B2" s="2"><v>43830</v></c>
+      <c r="C2" s="3"><v>0.5</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+        let _ = wb_rels;
+        let bytes = build_xlsx_zip(&[
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", wb_rels_with_styles),
+            ("xl/styles.xml", styles),
+            ("xl/worksheets/sheet1.xml", sheet1),
+        ]);
+        let report = import_xlsx_bytes(&bytes).expect("1904 workbook import");
+        let sheet = report.document.data_sheets.first().expect("sheet");
+        let TableArchetype::Xy(xy) = &sheet.archetype else {
+            panic!("expected Xy table, got {:?}", sheet.archetype);
+        };
+        assert_eq!(xy.x_cells.first().and_then(|r| r.first()), Some(&Cell::number(45292.0)), "style 14 should shift +1462");
+        assert_eq!(
+            xy.data_sets.first().and_then(|d| d.cells.first()).and_then(|r| r.first()),
+            Some(&Cell::number(45292.0)),
+            "style 55 should shift +1462"
+        );
+        assert_eq!(
+            xy.data_sets.get(1).and_then(|d| d.cells.first()).and_then(|r| r.first()),
+            Some(&Cell::number(0.5)),
+            "style 18 time-only must not shift"
+        );
+        assert!(
+            report.warnings.iter().any(|w| w.message.contains("LocDate55") && w.message.contains("StdDate")),
+            "expected date warning mentioning both date columns, got {:?}",
+            report.warnings
+        );
     }
 }

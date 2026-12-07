@@ -18,7 +18,6 @@ use curvebook_format::{
 };
 use curvebook_format::{is_unpacked_project_dir, open_project_unpacked_dir_with_warnings};
 use curvebook_platform::PlatformError;
-use serde_json::Value;
 
 use crate::{EngineError, dag};
 
@@ -527,22 +526,7 @@ fn load_import_report(report: ImportReport, format_tag: &'static str) -> Result<
 }
 
 fn load_project_json(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
-    let raw_value: Value =
-        serde_json::from_slice(bytes).map_err(|err| EngineError::with_code(ErrorCode::CorruptData, format!("invalid project JSON: {err}")))?;
-    if !raw_value.is_object() {
-        return Err(EngineError::with_code(ErrorCode::CorruptData, "invalid project JSON: expected top-level JSON object"));
-    }
-    let doc_version = match raw_value.get("schema_version") {
-        None | Some(Value::Null) => 0,
-        Some(v) => v
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| EngineError::with_code(ErrorCode::CorruptData, format!("invalid project `schema_version`: {v}")))?,
-    };
-    let migrated_value = curvebook_format::archive::migrate_document_json(raw_value, doc_version)?;
-    let mut doc: ProjectDocument = serde_json::from_value(migrated_value)
-        .map_err(|err| EngineError::with_code(ErrorCode::CorruptData, format!("invalid project JSON: {err}")))?;
-    let mut warnings = doc.clear_dangling_selection_ids();
+    let (mut doc, mut warnings) = curvebook_format::archive::open_project_json_bytes_with_warnings(bytes)?;
     warnings.extend(normalize_loaded_document(&mut doc));
     validate_loaded_project_document(&doc)?;
     Ok(LoadedProject { doc, format_tag: "json", warnings })

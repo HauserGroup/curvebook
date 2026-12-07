@@ -150,6 +150,16 @@ pub fn open_project_bytes_with_warnings(bytes: &[u8]) -> Result<(ProjectDocument
     open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Project)).map(|(_, doc, warnings)| (doc, warnings))
 }
 
+/// Parse, migrate, and validate a standalone JSON [`ProjectDocument`] using the same bounded
+/// streaming parser and memory budget as native `.curvebook` archives (`CB-185`).
+pub fn open_project_json_bytes_with_warnings(bytes: &[u8]) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    let limit = usize::try_from(MAX_ARCHIVE_ENTRY_BYTES).unwrap_or(usize::MAX);
+    if bytes.len() > limit {
+        return Err(FormatError::FileTooLarge { path: String::from(DOCUMENT_PATH), actual_bytes: Some(bytes.len() as u64), limit_bytes: limit });
+    }
+    streaming::decode_and_validate_document_inner(bytes, 0, true, curvebook_doc::ValidationMode::Normalize)
+}
+
 /// Load and validate a `.cbtemplate` archive from raw bytes.
 pub fn open_template_bytes(bytes: &[u8]) -> Result<ProjectDocument, FormatError> {
     open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|(_, doc, _)| doc)

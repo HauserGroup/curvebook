@@ -2374,17 +2374,18 @@ impl DesktopHostRuntime {
     ///
     /// Active leases owned by live concurrent instances are never evicted or cross-replayed, and
     /// stale directories concurrently claimed by another launching instance are skipped cleanly (`R30.7`).
-    ///
-    /// # Errors
-    /// Returns an error if recovering any uncontended stale journal fails.
-    pub fn recover_stale_journals(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> Result<Vec<DesktopWindowId>, String> {
+    /// Damaged recovery directories are preserved untouched and reported in the returned failure list
+    /// so they never abort startup or hide other windows' recovered work (`CB-257`).
+    #[must_use]
+    pub fn recover_stale_journals_with_failures(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> (Vec<DesktopWindowId>, Vec<String>) {
         let Some(root) = self.config.recovery_root.clone() else {
-            return Ok(Vec::new());
+            return (Vec::new(), Vec::new());
         };
         let mut open_dirs: Vec<PathBuf> = self.windows.values().filter_map(|win| win.recovery_dir.clone()).collect();
         let candidates = scan_recovery_root(&root, now_epoch_ms).stale_crash_dirs;
 
         let mut recovered_ids = Vec::new();
+        let mut failures = Vec::new();
         for dir in candidates {
             if paths_contain_equivalent(&open_dirs, &dir) {
                 continue;
@@ -2398,7 +2399,38 @@ impl DesktopHostRuntime {
                     // Another concurrent instance claimed this stale journal between scan and open.
                     continue;
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    // Preserve the failing recovery directory and continue scanning remaining
+                    // journals so one damaged snapshot never blocks startup or hides other
+                    // windows' recovered work (CB-257).
+                    failures.push(err);
+                }
+            }
+        }
+        (recovered_ids, failures)
+    }
+
+    /// Scan `config.recovery_root` for stale crashed journals (`win-*`, `instance-*`, or an
+    /// unopened root) and reopen each one into its own recovered desktop window.
+    ///
+    /// Any damaged recovery directories are preserved and surfaced as warnings on the focused (or
+    /// first) window rather than aborting startup (`CB-257`).
+    ///
+    /// # Errors
+    /// Retained as `Result` for API compatibility; damaged recovery directories are reported as
+    /// non-fatal warnings rather than returning `Err`.
+    pub fn recover_stale_journals(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> Result<Vec<DesktopWindowId>, String> {
+        let (recovered_ids, failures) = self.recover_stale_journals_with_failures(viewport, now_epoch_ms);
+        if !failures.is_empty()
+            && let Some(target_id) = self.focused_window_id().or_else(|| self.window_ids().first().copied())
+        {
+            let root_path = self.config.recovery_root.clone().unwrap_or_else(|| PathBuf::from("recovery"));
+            if let Ok(win) = self.window_mut(target_id) {
+                let import_warnings: Vec<curvebook_format::ImportWarning> = failures
+                    .into_iter()
+                    .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::MissingMetadata, "recovery", msg))
+                    .collect();
+                Self::record_loaded_project_import_warnings(win.app_mut(), &root_path, Some("recovery.scan"), &import_warnings);
             }
         }
         Ok(recovered_ids)

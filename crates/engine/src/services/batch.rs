@@ -104,10 +104,14 @@ impl Session {
         let baseline = self.clone();
         let mut outcomes = Vec::with_capacity(steps.len());
         let mut persisted_filesystem_steps: Vec<(usize, String)> = Vec::new();
+        let mut latest_same_path_fp: Option<curvebook_platform::FileFingerprint> = None;
 
         for (idx, step) in steps.iter().enumerate() {
             if cancelled.load(Ordering::Acquire) {
                 *self = baseline;
+                if let Some(fp) = latest_same_path_fp {
+                    self.file_fingerprint = Some(fp);
+                }
                 return Err(Box::new(BatchStepFailure {
                     failed_index: idx,
                     failed_command_id: step.command_id.clone(),
@@ -124,10 +128,19 @@ impl Session {
                     if writes_fs_hint || outcome_has_written_path(&outcome) {
                         persisted_filesystem_steps.push((idx, step.command_id.clone()));
                     }
+                    if let (Some(base_path), Some(cur_path)) = (baseline.file_path.as_deref(), self.file_path.as_deref())
+                        && curvebook_platform::paths_refer_to_same_file(base_path, cur_path)
+                        && let Some(ref cur_fp) = self.file_fingerprint
+                    {
+                        latest_same_path_fp = Some(cur_fp.clone());
+                    }
                     outcomes.push(outcome);
                 }
                 Err(error) => {
                     *self = baseline;
+                    if let Some(fp) = latest_same_path_fp {
+                        self.file_fingerprint = Some(fp);
+                    }
                     return Err(Box::new(BatchStepFailure {
                         failed_index: idx,
                         failed_command_id: step.command_id.clone(),

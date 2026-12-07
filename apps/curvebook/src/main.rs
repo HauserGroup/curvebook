@@ -538,7 +538,18 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
         runtime_guard.get_mut()?.record_startup_import_warnings(initial_win_id, warnings);
     }
     if enable_recovery && !cfg.headless_once {
-        let _ = runtime_guard.get_mut()?.recover_stale_journals(initial_viewport, now_epoch_ms())?;
+        let (_, recovery_failures) = runtime_guard.get_mut()?.recover_stale_journals_with_failures(initial_viewport, now_epoch_ms());
+        if !recovery_failures.is_empty() {
+            for failure in &recovery_failures {
+                eprintln!("curvebook recovery warning: {failure}");
+            }
+            let warnings: Vec<curvebook_format::ImportWarning> = recovery_failures
+                .into_iter()
+                .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::MissingMetadata, "recovery", msg))
+                .collect();
+            let warn_payload = StartupImportWarnings { path: app_paths.recovery_dir.clone(), command_id: Some("recovery.scan"), warnings };
+            runtime_guard.get_mut()?.record_startup_import_warnings(initial_win_id, &warn_payload);
+        }
         if !startup_files.is_empty() {
             let _ = runtime_guard.get_mut()?.focus_window(initial_win_id);
         }
@@ -1307,7 +1318,109 @@ fn load_validated_ttf_font(path: &Path) -> Result<(Vec<u8>, TrueTypeFontInfo), S
     Ok((bytes, info))
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct PreferenceBaseline {
+    locale: String,
+    theme: UiThemeMode,
+    ui_scale: f32,
+    shortcuts: BTreeMap<String, String>,
+    descriptive_default_json: Option<serde_json::Value>,
+    export_figure_default_json: Option<serde_json::Value>,
+    workspace_layout: WorkspaceLayoutPreferences,
+    recent_items: curvebook_ui_egui::RecentItemsPreferences,
+    compact_toolbar: bool,
+}
+
+impl PreferenceBaseline {
+    fn from_app(app: &UiApp) -> Self {
+        let shortcuts = app
+            .shortcuts
+            .export_overrides_json()
+            .ok()
+            .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
+            .unwrap_or_default();
+        Self {
+            locale: normalize_locale(&app.locale).to_owned(),
+            theme: app.theme.mode,
+            ui_scale: app.ui_scale(),
+            shortcuts,
+            descriptive_default_json: app.saved_descriptive_default().and_then(|v| serde_json::to_value(v).ok()),
+            export_figure_default_json: app.saved_export_figure_default().and_then(|v| serde_json::to_value(v).ok()),
+            workspace_layout: app.workspace_layout_preferences(),
+            recent_items: app.recent_items().clone(),
+            compact_toolbar: app.compact_toolbar,
+        }
+    }
+
+    fn default_app() -> Self {
+        Self {
+            locale: String::from("en"),
+            theme: UiThemeMode::default(),
+            ui_scale: DEFAULT_UI_SCALE,
+            shortcuts: BTreeMap::new(),
+            descriptive_default_json: None,
+            export_figure_default_json: None,
+            workspace_layout: WorkspaceLayoutPreferences::default(),
+            recent_items: curvebook_ui_egui::RecentItemsPreferences::default(),
+            compact_toolbar: false,
+        }
+    }
+}
+
+fn preference_baselines() -> &'static curvebook_platform::sync::Mutex<std::collections::HashMap<(usize, PathBuf), PreferenceBaseline>> {
+    static BASELINES: std::sync::OnceLock<curvebook_platform::sync::Mutex<std::collections::HashMap<(usize, PathBuf), PreferenceBaseline>>> =
+        std::sync::OnceLock::new();
+    BASELINES.get_or_init(|| curvebook_platform::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn record_preference_baseline(app: &UiApp, paths: &AppPaths) {
+    let key = (std::ptr::from_ref(app) as usize, paths.preferences_file.clone());
+    if let Ok(mut map) = preference_baselines().lock() {
+        map.insert(key, PreferenceBaseline::from_app(app));
+    }
+}
+
+fn get_preference_baseline(app: &UiApp, paths: &AppPaths) -> PreferenceBaseline {
+    let key = (std::ptr::from_ref(app) as usize, paths.preferences_file.clone());
+    preference_baselines().lock().ok().and_then(|map| map.get(&key).cloned()).unwrap_or_else(PreferenceBaseline::default_app)
+}
+
+fn merge_recent_list(disk: &[String], baseline: &[String], current: &[String]) -> Vec<String> {
+    let mut merged: Vec<String> = Vec::new();
+    // 1. Items newly added or promoted by this instance come first (most recently used).
+    for (cur_idx, item) in current.iter().enumerate() {
+        let base_idx = baseline.iter().position(|b| b == item);
+        let promoted = match base_idx {
+            None => true,
+            Some(bi) => cur_idx < bi,
+        };
+        if promoted && !merged.iter().any(|m| m == item) {
+            merged.push(item.clone());
+        }
+    }
+    // 2. Preserve items written by other instances on disk (skipping any explicitly removed here).
+    for item in disk {
+        let explicitly_removed = baseline.iter().any(|b| b == item) && !current.iter().any(|c| c == item);
+        if !explicitly_removed && !merged.iter().any(|m| m == item) {
+            merged.push(item.clone());
+        }
+    }
+    // 3. Append any remaining items from `current` not yet included.
+    for item in current {
+        if !merged.iter().any(|m| m == item) {
+            merged.push(item.clone());
+        }
+    }
+    merged
+}
+
 fn load_shortcut_preferences(app: &mut UiApp, paths: &AppPaths) -> Result<usize, String> {
+    let loaded = load_shortcut_preferences_inner(app, paths)?;
+    record_preference_baseline(app, paths);
+    Ok(loaded)
+}
+
+fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<usize, String> {
     if paths.preferences_file.is_file() {
         let prefs = load_preferences_file(&paths.preferences_file)
             .map_err(|err| format!("failed to load preferences `{}`: {err}", paths.preferences_file.display()))?;
@@ -1390,34 +1503,51 @@ fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result<(), String
     } else {
         PreferencesFile::default()
     };
+    let baseline = get_preference_baseline(app, paths);
+
     let current_locale = normalize_locale(&app.locale);
-    match prefs.locale.as_deref() {
-        Some(existing) if normalize_locale(existing) == current_locale => {}
-        Some(_) => prefs.locale = Some(current_locale.to_owned()),
-        None if current_locale != "en" => prefs.locale = Some(current_locale.to_owned()),
-        None => {}
+    if current_locale != baseline.locale || (prefs.locale.is_none() && current_locale != "en") {
+        prefs.locale = Some(current_locale.to_owned());
     }
+
     let current_theme = app.theme.mode;
-    match prefs.theme.as_deref() {
-        Some(existing) if curvebook::desktop_host::parse_theme_mode(existing).ok() == Some(current_theme) => {}
-        Some(_) => prefs.theme = Some(theme_mode_pref_str(current_theme).to_owned()),
-        None if current_theme != UiThemeMode::default() => {
-            prefs.theme = Some(theme_mode_pref_str(current_theme).to_owned());
-        }
-        None => {}
+    if current_theme != baseline.theme || (prefs.theme.is_none() && current_theme != UiThemeMode::default()) {
+        prefs.theme = Some(theme_mode_pref_str(current_theme).to_owned());
     }
+
     let raw_shortcuts = app.shortcuts.export_overrides_json()?;
     let shortcuts: BTreeMap<String, String> = serde_json::from_str(&raw_shortcuts).map_err(|err| err.to_string())?;
     prefs.version = CURRENT_PREFERENCES_VERSION;
-    prefs.shortcuts = shortcuts;
-    write_ui_scale_to_preferences_extra(&mut prefs.extra, app.ui_scale());
-    write_descriptive_default_to_preferences_extra(&mut prefs.extra, app.saved_descriptive_default());
-    write_export_figure_default_to_preferences_extra(&mut prefs.extra, app.saved_export_figure_default());
-    write_workspace_layout_to_preferences_extra(&mut prefs.extra, app.workspace_layout_preferences());
-    write_recent_items_to_preferences_extra(&mut prefs.extra, app.recent_items());
-    write_compact_toolbar_to_preferences_extra(&mut prefs.extra, app.compact_toolbar);
+    if shortcuts != baseline.shortcuts {
+        prefs.shortcuts = shortcuts;
+    }
+    if (app.ui_scale() - baseline.ui_scale).abs() > 0.001 || !prefs.extra.contains_key("ui_scale") {
+        write_ui_scale_to_preferences_extra(&mut prefs.extra, app.ui_scale());
+    }
+    let cur_desc = app.saved_descriptive_default().and_then(|v| serde_json::to_value(v).ok());
+    if cur_desc != baseline.descriptive_default_json {
+        write_descriptive_default_to_preferences_extra(&mut prefs.extra, app.saved_descriptive_default());
+    }
+    let cur_export = app.saved_export_figure_default().and_then(|v| serde_json::to_value(v).ok());
+    if cur_export != baseline.export_figure_default_json {
+        write_export_figure_default_to_preferences_extra(&mut prefs.extra, app.saved_export_figure_default());
+    }
+    if app.workspace_layout_preferences() != baseline.workspace_layout {
+        write_workspace_layout_to_preferences_extra(&mut prefs.extra, app.workspace_layout_preferences());
+    }
+    let disk_recent = extract_recent_items_from_preferences_extra(&prefs.extra).ok().flatten().unwrap_or_default();
+    let merged_recent = curvebook_ui_egui::RecentItemsPreferences {
+        files: merge_recent_list(&disk_recent.files, &baseline.recent_items.files, &app.recent_items().files),
+        folders: merge_recent_list(&disk_recent.folders, &baseline.recent_items.folders, &app.recent_items().folders),
+    };
+    write_recent_items_to_preferences_extra(&mut prefs.extra, &merged_recent);
+    if app.compact_toolbar != baseline.compact_toolbar {
+        write_compact_toolbar_to_preferences_extra(&mut prefs.extra, app.compact_toolbar);
+    }
     save_preferences_file(&paths.preferences_file, &prefs)
-        .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))
+        .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))?;
+    record_preference_baseline(app, paths);
+    Ok(())
 }
 
 #[cfg(test)]

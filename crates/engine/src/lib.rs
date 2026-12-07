@@ -876,9 +876,14 @@ impl UndoEntry {
         };
         match inner.payload {
             UndoPayload::Snapshot(prev_doc) => {
+                let same_path = match (file_path.as_deref(), inner.file_path.as_deref()) {
+                    (Some(cur), Some(prev)) => curvebook_platform::paths_refer_to_same_file(cur, prev),
+                    (None, None) => true,
+                    _ => false,
+                };
                 let current_doc = std::mem::replace(doc, prev_doc);
                 let current_path = std::mem::replace(file_path, inner.file_path);
-                let current_fp = std::mem::replace(file_fingerprint, inner.file_fingerprint);
+                let current_fp = if same_path { file_fingerprint.clone() } else { std::mem::replace(file_fingerprint, inner.file_fingerprint) };
                 Ok((Self::from_snapshot(current_doc, current_path, current_fp, current_cp_verified), inner.cp_verified))
             }
             UndoPayload::CellDelta(ref mut delta) => {
@@ -907,8 +912,14 @@ impl UndoEntry {
                     let old_origins = std::mem::replace(&mut ds.plate_well_origins, prev_origins);
                     delta.plate_well_origins = Some(old_origins);
                 }
+                let same_path = match (file_path.as_deref(), inner.file_path.as_deref()) {
+                    (Some(cur), Some(prev)) => curvebook_platform::paths_refer_to_same_file(cur, prev),
+                    (None, None) => true,
+                    _ => false,
+                };
                 let current_path = std::mem::replace(file_path, inner.file_path.take());
-                let current_fp = std::mem::replace(file_fingerprint, inner.file_fingerprint.take());
+                let current_fp =
+                    if same_path { file_fingerprint.clone() } else { std::mem::replace(file_fingerprint, inner.file_fingerprint.take()) };
                 inner.file_path = current_path;
                 inner.file_fingerprint = current_fp;
                 inner.cp_verified = current_cp_verified;

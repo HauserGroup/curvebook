@@ -40,5 +40,5 @@ pub use inspect::{
     MAX_RESULT_PREVIEW_CHECKLIST, MAX_RESULT_PREVIEW_COLS, MAX_RESULT_PREVIEW_FOOTNOTES, MAX_RESULT_PREVIEW_ROWS, MAX_RESULT_PREVIEW_SCALARS,
     MAX_RESULT_PREVIEW_TABS, MAX_RESULT_PREVIEW_TOTAL_CELLS, ProjectInspectSummary, ResultSheetSummary, SheetFocusSummary, build_csv_preview,
     build_csv_preview_with_limit, inspect_document_control_json, inspect_project_summary, inspect_sheet_detail, slice_preview_vec,
-    slice_result_tabs_preview, slice_result_tabs_preview_with_opts,
+    slice_result_tabs_preview, slice_result_tabs_preview_with_opts, truncate_csv_preview_records,
 };
