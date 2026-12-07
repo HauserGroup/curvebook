@@ -871,7 +871,8 @@ main {
   border: 0;
   padding: 0;
   font-size: inherit;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .download-footnote,
 .overview section .download-footnote {
