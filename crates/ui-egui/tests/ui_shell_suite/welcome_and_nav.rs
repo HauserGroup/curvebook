@@ -99,13 +99,43 @@ fn render_welcome_pass(
     Ok((meta, intents))
 }
 
+fn scroll_welcome_clone_pane_to(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> BoxRes {
+    let is_vis = |d: &EguiHumanPathDriver<'_, ShellTestState>| {
+        d.frame_meta().find_by_widget_id(wid).is_some_and(|e| e.clipped_rect.is_positive() && e.clipped_rect.height() >= 8.0)
+    };
+    if is_vis(driver) {
+        return Ok(());
+    }
+    let anchor = driver
+        .frame_meta()
+        .entries
+        .iter()
+        .find(|e| {
+            e.clipped_rect.is_positive()
+                && (e.widget_id.starts_with("welcome.clone.") || e.widget_id == "welcome.input.title" || e.widget_id == "welcome.btn.clone_options")
+        })
+        .map(|e| e.clipped_rect.center())
+        .ok_or_else(|| format!("missing scrollable Welcome Hub clone widget while seeking `{wid}`"))?;
+    for dy in [-140.0_f32, 140.0_f32] {
+        for _ in 0..10 {
+            driver.wheel_at(anchor, egui::Vec2::new(0.0, dy))?;
+            if is_vis(driver) {
+                return Ok(());
+            }
+        }
+    }
+    Err(format!("widget `{wid}` not visible in Welcome Hub clone pane after scrolling").into())
+}
+
 fn open_clone_options(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, reopen_home: bool, source_wid: &str) -> BoxRes {
     if reopen_home {
         driver.click_widget_id("toolbar.home")?;
         driver.click_widget_id("welcome.mode.reuse")?;
         driver.click_widget_id("welcome.mode.clone")?;
     }
+    scroll_welcome_clone_pane_to(driver, source_wid)?;
     driver.click_widget_id(source_wid)?;
+    scroll_welcome_clone_pane_to(driver, "welcome.btn.clone_options")?;
     driver.click_widget_id("welcome.btn.clone_options")?;
     Ok(())
 }

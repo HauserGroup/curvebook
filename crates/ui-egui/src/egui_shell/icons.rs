@@ -1786,10 +1786,10 @@ mod tests {
                 for &ppp in &[1.0_f32, 1.5, 2.0] {
                     let px = (16.0 * ppp).round() as u16;
                     let img = rasterize_icon(id, weight, px, px).unwrap_or_else(|e| panic!("rasterize {id:?} ({weight:?}) at {px}px: {e}"));
-                    assert_eq!(img.size, [usize::from(px), usize::from(px)]);
-                    assert!(img.pixels.iter().any(|p| p.a() > 0), "{id:?} ({weight:?}) at {ppp}x rendered all-transparent");
+                    assert_eq!(img.resolution(), [usize::from(px), usize::from(px)]);
+                    assert!(img.pixels().iter().any(|p| p.a() > 0), "{id:?} ({weight:?}) at {ppp}x rendered all-transparent");
                     // Alpha mask invariant: premultiplied white mask has r == g == b == a.
-                    for p in &img.pixels {
+                    for p in img.pixels() {
                         assert_eq!([p.r(), p.g(), p.b()], [p.a(), p.a(), p.a()], "alpha mask RGB mismatch for {id:?}");
                     }
                 }
@@ -1827,8 +1827,8 @@ mod tests {
         assert!(matches!(parsed.commands[5].path.elements().last(), Some(PathEl::ClosePath)));
 
         let img = rasterize_svg_icon(&parsed, 48, 32).expect("non-square arbitrary viewBox rasterizes");
-        assert_eq!(img.size, [48, 32]);
-        assert!(img.pixels.iter().any(|p| p.a() > 0));
+        assert_eq!(img.resolution(), [48, 32]);
+        assert!(img.pixels().iter().any(|p| p.a() > 0));
     }
 
     #[test]
@@ -1855,7 +1855,7 @@ mod tests {
                 .iter()
                 .filter(|(id, _)| **id != egui::TextureId::Managed(0))
                 .flat_map(|(_, deltas)| deltas.iter())
-                .map(|d| d.image.size())
+                .map(|d| d.image.resolution())
                 .collect();
             out.textures_delta.clear();
             let tex_id = texture_id_for_icon(&ctx, IconId::BarChart, weight, px, px).expect("cached texture");
@@ -1947,8 +1947,8 @@ mod tests {
                     let px = (32.0 * ppp).round() as u16;
                     let img = rasterize_thumbnail(opt.thumbnail, pal, px, px)
                         .unwrap_or_else(|e| panic!("rasterize thumbnail {} ({mode:?}) at {px}px: {e}", spec.name));
-                    assert_eq!(img.size, [usize::from(px), usize::from(px)]);
-                    assert!(img.pixels.iter().any(|p| p.a() > 0), "thumbnail {} rendered all-transparent", spec.name);
+                    assert_eq!(img.resolution(), [usize::from(px), usize::from(px)]);
+                    assert!(img.pixels().iter().any(|p| p.a() > 0), "thumbnail {} rendered all-transparent", spec.name);
                 }
             }
         }
@@ -1972,8 +1972,8 @@ mod tests {
 
         let pal = IconPalette::from_colors(Color32::from_rgb(0, 114, 178), Color32::from_rgb(213, 94, 0), Color32::from_rgb(130, 140, 150));
         let img = rasterize_svg_icon_colored(&parsed, pal, 64, 64).expect("colored rasterization");
-        assert!(img.pixels.iter().any(|p| p.b() > p.r() && p.a() > 200), "expected blue-dominant primary pixel");
-        assert!(img.pixels.iter().any(|p| p.r() > p.b() && p.a() > 200), "expected orange-dominant secondary pixel");
+        assert!(img.pixels().iter().any(|p| p.b() > p.r() && p.a() > 200), "expected blue-dominant primary pixel");
+        assert!(img.pixels().iter().any(|p| p.r() > p.b() && p.a() > 200), "expected orange-dominant secondary pixel");
 
         // Unknown CSS custom property and negative dash lengths are rejected cleanly.
         assert!(parse_svg_icon(r#"<svg viewBox="0 0 10 10"><rect width="5" height="5" fill="var(--unknown)"/></svg>"#).is_err());
@@ -2014,8 +2014,11 @@ mod tests {
             let pal = IconPalette::toolbar_duotone(&tokens, ToolbarIconInk::Red, tokens.icon, true, false);
             let img = rasterize_icon_colored(IconId::Trash, IconWeight::Duotone, pal, 40, 40).expect("rasterize duotone trash");
             // Destructive red duotone fill should produce red-dominant semi-transparent pixels alongside neutral outline pixels.
-            assert!(img.pixels.iter().any(|p| p.a() > 10 && p.a() < 245 && p.r() > p.b() + 6), "expected red-tinted duotone fill pixel in {mode:?}");
-            assert!(img.pixels.iter().any(|p| p.a() > 200), "expected opaque neutral outline pixel in {mode:?}");
+            assert!(
+                img.pixels().iter().any(|p| p.a() > 10 && p.a() < 245 && p.r() > p.b() + 6),
+                "expected red-tinted duotone fill pixel in {mode:?}"
+            );
+            assert!(img.pixels().iter().any(|p| p.a() > 200), "expected opaque neutral outline pixel in {mode:?}");
 
             // Primary CTA collapses secondary ink to `on_accent` white for contrast.
             let cta_pal = IconPalette::toolbar_duotone(&tokens, ToolbarIconInk::Purple, tokens.on_accent, true, true);

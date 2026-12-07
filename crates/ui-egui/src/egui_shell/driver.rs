@@ -167,6 +167,7 @@ fn collect_text_runs_from_shape(clip_rect: Rect, shape: &Shape, out: &mut Vec<Re
             }
         }
         Shape::Noop
+        | Shape::Clear(_)
         | Shape::Circle(_)
         | Shape::Ellipse(_)
         | Shape::LineSegment { .. }

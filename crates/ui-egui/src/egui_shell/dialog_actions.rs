@@ -1387,11 +1387,11 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inspect::{UiTreeSnapshot, UiWidgetNode, inspect_ui_tree};
+    use crate::inspect::{UiTreeSnapshot, UiWidgetNode, inspect_ui_tree_for_metrics};
     use crate::interaction::{UiInputEvent, ViewportMetrics, dispatch_ui_event};
 
     fn inspect_dialog(app: &UiApp) -> UiTreeSnapshot {
-        inspect_ui_tree(app, Some("dialog"), false)
+        inspect_ui_tree_for_metrics(app, ViewportMetrics::new(1280.0, 800.0, 1.0), Some("dialog"), false)
     }
 
     fn dialog_node<'a>(snap: &'a UiTreeSnapshot, wid: &str) -> Option<&'a UiWidgetNode> {
