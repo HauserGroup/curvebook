@@ -403,22 +403,25 @@ fn render_wrapped_status_text(
         lbl = lbl.selectable(true);
     }
     let resp = ui.add(lbl);
-    meta.record_response(
-        ui,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id,
-            role: "text",
-            label: text,
-            command_id: None,
-            value: None,
-            enabled: true,
-            disabled_reason: None,
-            z_layer,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    if resp.rect.intersect(vis_clip).is_positive() {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id,
+                role: "text",
+                label: text,
+                command_id: None,
+                value: None,
+                enabled: true,
+                disabled_reason: None,
+                z_layer,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
 }
 
 fn render_title_field(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, hint: &str) {

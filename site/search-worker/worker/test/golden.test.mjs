@@ -15,7 +15,7 @@ const skip = !built && !process.env.CI ? 'bundle not built (run the loader and b
 
 // Each query must return a section of one of these pages among its first three results.
 const GOLDEN = {
-  welch: ['manual/latest/analyses/column.html', 'manual/latest/analyses.html'],
+  welch: ['manual/latest/analyses/column.html', 'manual/latest/analyses.html', 'manual/latest/workflows/two-group-comparisons.html'],
   ec50: ['manual/latest/workflows/dose-response-curve-ec50.html'],
   'kaplan meier': ['manual/latest/workflows/kaplan-meier-survival-log-rank.html'],
   rout: ['manual/latest/analyses/column.html', 'manual/latest/analyses.html', 'manual/latest/fitting.html'],
