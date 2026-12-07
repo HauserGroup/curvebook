@@ -116,7 +116,7 @@ pub enum ToolbarGridMark {
     Caption { group_id: &'static str, rect: Rect },
     Divider { rect: Rect },
     Split { rect: Rect },
-    Cell { widget_id: String, rect: Rect, icon: Rect },
+    Cell { widget_id: String, rect: Rect, icon: Rect, glyph: Option<(super::icons::IconId, super::icons::ToolbarIconInk)> },
 }
 
 impl Default for FrameInspectMeta {

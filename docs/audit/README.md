@@ -1,22 +1,28 @@
-# CurveBook Audit & Planning Index
+# CurveBook Audit Index
 
 **Consolidated:** 2026-12-04 (integrated Wave 3 remediation swarm on `swarm-integrator-b9292a83` over `main` @ `fbffeede`).
 **Policy:** Fixed, partially fixed, and superseded items are marked inline (`[FIXED]`, `[PARTIAL]`, `[OPEN]`, `[DONE]`, `[SUPERSEDED]`) and **never deleted**, so all evidence, retest notes, and decision history stay intact.
 
 ---
 
-## Documents in this directory
+## Active records
 
-| File | Kind | Baseline | Status (Wave 3 + Pass 5) | Summary |
-| --- | --- | --- | --- | --- |
-| [`2026-12-03-ledger.md`](2026-12-03-ledger.md) | Code & numerical audit | `ee6003f` → `014094d` | **178 Fixed · 0 Partial · 19 Open** (197 total) | Full `CB-001`–`CB-197` ledger: Wave 3 fixes closed `CB-001`–`CB-178` (`25e057f6`, `ca140720`, `6a8562c7`, `87c5382f`); Pass 5 added open `CB-179`–`CB-197` (`014094d`). |
-| [`2026-12-03-docs-site-audit.md`](2026-12-03-docs-site-audit.md) | Docs & website audit | `ee6003f` | **20 Fixed · 0 Partial · 0 Open** (20 total) | `DOC-001`–`DOC-020` all fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`). Site-search appendix superseded by `2026-12-03-site-search-plan.md`. |
-| [`2026-12-03-r10-r27-implementation-plan.md`](2026-12-03-r10-r27-implementation-plan.md) | Implementation plan | `a891e3b` | **Mostly done** (8 done · 6 open) | Roadmap order (`6f4f678`, `60a2492`, `fa63e7f`, `b47b37e`), `R10.60`, and `R27.1`–`R27.8` landed (`4cf1a74`, archived `b587486`). Still open: `R10.56`–`R10.58`, `R10.33`, `R10.13`, `R10.24`. |
-| [`2026-12-03-site-search-plan.md`](2026-12-03-site-search-plan.md) | Architecture plan | `2026-12-03` | **Done / live** | Supersedes the docs-site audit appendix. `search.curvebook.org` Worker + in-memory MiniSearch (`R12.17`–`R12.19`) landed on `main` (`bc4065aa`) and verified live. |
+| Record | Where to follow up |
+| --- | --- |
+| [December 6 code audit](2026-12-06-ledger.md) | Current findings, the December 7 follow-up at `b4124682`, and the [file-by-file inventory](2026-12-06-source-coverage.md). |
+| [Code and numerical audit ledger](2026-12-03-ledger.md) | Evidence and retests for `CB-001`–`CB-197`. The [R30 archive](../history/roadmap/r30.md) records the remediation work. |
+| [R10 and R27 implementation plan](2026-12-03-r10-r27-implementation-plan.md) | Planning context for [desktop usability](../ROADMAP.md#current-focus--desktop-usability-docs--undo-polish) and [1.0 desktop QA](../ROADMAP.md#r1024-windows--linux-desktop-gui-smoke-qa-10-gate). The roadmap tracks current status. |
+
+## Archived records
+
+| Record | Outcome |
+| --- | --- |
+| [Website documentation audit](archive/2026-12-03-docs-site-audit.md) | All 20 findings were fixed in `540e1660`, merged in `51b3a2f0`. The site-search plan superseded the audit appendix. |
+| [Site-search plan](archive/2026-12-03-site-search-plan.md) | [R12.17–R12.19](../history/roadmap/r12.md#r1217-set-up-searchcurvebookorg-on-cloudflare) landed on `main` by `bc4065aa`. |
 
 ---
 
-## Code audit (`CB-001`–`CB-197`) status breakdown
+## Code audit status at Pass 5 (`CB-001`–`CB-197`)
 
 | Status | Total | P1 | P2 | P3 | Findings |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -58,7 +64,7 @@
 | **Fixed** | 20 | 7 | 12 | 1 | `DOC-001`–`DOC-020` fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`; earlier partial `DOC-002` in `7bf2fd5`, `6f4f857`). |
 | **Partially fixed** | 0 | 0 | 0 | 0 | — |
 | **Open** | 0 | 0 | 0 | 0 | — |
-| **Total** | **20** | **7** | **12** | **1** | All 20 findings preserved in [`2026-12-03-docs-site-audit.md`](2026-12-03-docs-site-audit.md). |
+| **Total** | **20** | **7** | **12** | **1** | All 20 findings are recorded in the [archived website audit](archive/2026-12-03-docs-site-audit.md). |
 
 ---
 
@@ -68,6 +74,6 @@
 - **Wave 2 (`2ef7666`)**: Fixed `CB-032` follow-up, `CB-036`–`CB-037`, `CB-040`–`CB-047`, `CB-049`–`CB-060`; partially fixed `CB-038`, `CB-039`, `CB-048`.
 - **Wave 3 remediation swarm (`51b3a2f0`, `25e057f6`, `ca140720`, `6a8562c7`, `87c5382f`, `d69680fd`)**: Fixed `DOC-001`–`DOC-020` (`swarm-docs-audit-54da1a90` @ `540e1660`), completed `CB-038`, `CB-039`, `CB-048`, and fixed `CB-061`–`CB-178` across `charts-render` (`cf4292da`), `engine-links` (`09ba944d`), `stats-fit` (`66174d31`), and `ui-mcp` (`948ac989`).
 - **Schema v10/v11 docs (`7bf2fd5`, `6f4f857`)**: Updated `docs/reference/files.md` (`DOC-002` partial).
-- **R10 / R27 desktop declutter (`6f4f678`, `60a2492`, `fa63e7f`, `b47b37e`, `4cf1a74`, `b587486`)**: Landed and archived `R10.60`–`R10.62` and `R27.1`–`R27.8`. Remaining open items from [`2026-12-03-r10-r27-implementation-plan.md`](2026-12-03-r10-r27-implementation-plan.md) are `R10.56`, `R10.57`, `R10.58`, `R10.33`, `R10.13`, and `R10.24`.
+- **R10 / R27 desktop declutter (`6f4f678`, `60a2492`, `fa63e7f`, `b47b37e`, `4cf1a74`, `b587486`)** landed and archived `R10.60`–`R10.62` and `R27.1`–`R27.8`. [R10.33](../history/roadmap/r10.md#r1033-live-link-import-reshape-persistence--export-figure-polish) landed in `806c47fd`. The roadmap still tracks `R10.56`–`R10.58`, `R10.13`, and `R10.24`.
 - **Site search (`R12.17`–`R12.19`)**: Landed on `main` (`bc4065aa`, archived in [`r12.md`](../history/roadmap/r12.md)) and live at `https://search.curvebook.org/search`.
 - **Desktop look (`R29.1`–`R29.15`)**: Landed on `main` (`17a8b266`, archived in [`r29.md`](../history/roadmap/r29.md)). The [design language](../design-language.md) records the current rules; the [superseded draft](https://github.com/HauserGroup/curvebook/blob/7004ef772c7c789c20a8936ea9b11736a9a6e144/docs/audit/2026-12-04-desktop-look-plan.md) preserves the design rationale.

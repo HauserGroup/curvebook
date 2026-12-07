@@ -1,10 +1,10 @@
 # CurveBook website documentation audit — 2026-12-03
 
-**Status** — Closed (all 20 items fixed on `swarm-docs-audit-54da1a90` @ `540e1660`, merged in `51b3a2f0`; see [`README.md`](README.md)). `20` fixed (`DOC-001`–`DOC-020`), `0` partial, `0` open. The site-search appendix is superseded by [`2026-12-03-site-search-plan.md`](2026-12-03-site-search-plan.md). *(Prior status at `b587486`: 1 partial (`DOC-002`), 19 open; original 2026-12-03 status: Open.)*
+**Status** — Closed (all 20 items fixed on `swarm-docs-audit-54da1a90` @ `540e1660`, merged in `51b3a2f0`; see [`README.md`](../README.md)). `20` fixed (`DOC-001`–`DOC-020`), `0` partial, `0` open. The site-search appendix is superseded by [`2026-12-03-site-search-plan.md`](2026-12-03-site-search-plan.md). *(Prior status at `b587486`: 1 partial (`DOC-002`), 19 open; original 2026-12-03 status: Open.)*
 
 **Baseline** — `main` at `ee6003f`. The live site at <https://curvebook.org/> was deployed from that same commit by the Pages workflow run at 2026-12-03 15:15 UTC. The latest release is `v0.1.0-beta.1` (`9b69691`, 2026-11-30).
 
-**Questions asked** — Is the website documentation current and easy to reach? Is it meaningfully organised? Does it follow [`documentation-design.md`](../documentation-design.md) and the audience-tier rules in [`release/github-pages.md`](../release/github-pages.md)?
+**Questions asked** — Is the website documentation current and easy to reach? Is it meaningfully organised? Does it follow [`documentation-design.md`](../../documentation-design.md) and the audience-tier rules in [`release/github-pages.md`](../../release/github-pages.md)?
 
 **Method**
 - Ran `cargo xtask docs-site --build-manual target/docs-manual --check`. It exited 0 and built 51 pages.
@@ -33,10 +33,10 @@
 
 - `docs-site --check` passes: audience tiers, no roadmap IDs or `.rs` references, Tier 1 readability ceilings, links and fragments.
 - **Live site:** deployed from `ee6003f`. `/ROADMAP.md` and `/reference/concepts.md` return 404 as intended. Canonical links point at `/manual/latest/`.
-- **The tutorial "Your first curve fit"** ([`desktop-gui.md`](../reference/desktop-gui.md)) meets T1–T10. Its cited test pastes the exact page dataset, excludes the 98.5 value and exports the figure.
+- **The tutorial "Your first curve fit"** ([`desktop-gui.md`](../../reference/desktop-gui.md)) meets T1–T10. Its cited test pastes the exact page dataset, excludes the 98.5 value and exports the figure.
 - **Cited tests exist:** every `WorkflowRun` test cited by a page (26 distinct tests in `crates/ui-egui/tests/human_wf_suite/`) exists and starts from `WorkflowRun::start`.
 - **Menu paths:** every bold **Menu › Item** path in `docs/reference/` matches the live menu bar (`manual_menu_paths`).
-- **Automation docs:** [`automation/mcp.md`](../reference/automation/mcp.md) and [`automation/control-and-batch.md`](../reference/automation/control-and-batch.md) match the code on tool names, toolsets, batch and size limits, protocol revisions, prompts and control methods.
+- **Automation docs:** [`automation/mcp.md`](../../reference/automation/mcp.md) and [`automation/control-and-batch.md`](../../reference/automation/control-and-batch.md) match the code on tool names, toolsets, batch and size limits, protocol revisions, prompts and control methods.
 - **W10:** no competitor names in the manual (lowercase `.pzfx`/`.prism` only). The homepage exception is covered in DOC-014.
 
 ## Findings
@@ -47,34 +47,34 @@
 
 Both `/manual/latest/` and the "Published snapshot" `/manual/v0.1/` are byte-identical development builds of `main`. They are 130 commits past `v0.1.0-beta.1`, and every page carries the banner "Development build · main @ ee6003f60a · … May describe features that are not in a release yet". Beta users have no manual that matches the build they installed. The manual versions page also calls v0.1 a published snapshot, which is misleading.
 
-**Fix:** build `/manual/v0.1/` from the release tag and keep `/manual/latest/` for `main`, or make `latest` follow the newest release and publish `main` under a clearly marked development path. Evidence: [`.github/workflows/pages.yml`](../../.github/workflows/pages.yml) builds from the pushed commit only.
+**Fix:** build `/manual/v0.1/` from the release tag and keep `/manual/latest/` for `main`, or make `latest` follow the newest release and publish `main` under a clearly marked development path. Evidence: [`.github/workflows/pages.yml`](../../../.github/workflows/pages.yml) builds from the pushed commit only.
 
 ### DOC-002 · P1 · [FIXED] · The project schema version is given as 9, but the code says 10
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`; prior note: Partially fixed. `files.md` was updated to v10 in `7bf2fd5` and v11 in `6f4f857`. `concepts.md:19` and `troubleshooting.md:254` still say `9` while the code is now at schema version `11`.)
 
-- [`files.md:67`](../reference/files.md#L67): "Current version… | 9" and "Newer versions (`> 9`) are rejected". Also "compact schema-v9 JSON" at [`files.md:27`](../reference/files.md#L27).
-- [`concepts.md:19`](../reference/concepts.md#L19): "Document schema version | 9".
-- [`troubleshooting.md:254`](../reference/troubleshooting.md#L254): "supports project archives up to schema version 9".
-- Code: `CURRENT_SCHEMA_VERSION: u32 = 10` at [`crates/doc/src/error.rs:70`](../../crates/doc/src/error.rs#L70), landed in `ec77630`.
+- [`files.md:67`](../../reference/files.md#L67): "Current version… | 9" and "Newer versions (`> 9`) are rejected". Also "compact schema-v9 JSON" at [`files.md:27`](../../reference/files.md#L27).
+- [`concepts.md:19`](../../reference/concepts.md#L19): "Document schema version | 9".
+- [`troubleshooting.md:254`](../../reference/troubleshooting.md#L254): "supports project archives up to schema version 9".
+- Code: `CURRENT_SCHEMA_VERSION: u32 = 10` at [`crates/doc/src/error.rs:70`](../../../crates/doc/src/error.rs#L70), landed in `ec77630`.
 
 ### DOC-003 · P1 · [FIXED] · The dose-response workflow contradicts itself on ROUT and profile-likelihood intervals
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-[`dose-response-curve-ec50.md:67`](../reference/workflows/dose-response-curve-ec50.md#L67) says profile-likelihood intervals "are not available together with ROUT". Lines [193](../reference/workflows/dose-response-curve-ec50.md#L193) and [199](../reference/workflows/dose-response-curve-ec50.md#L199) then tell the reader to inspect and report the profile-likelihood 95% CI from `fit-4pl-rout`.
+[`dose-response-curve-ec50.md:67`](../../reference/workflows/dose-response-curve-ec50.md#L67) says profile-likelihood intervals "are not available together with ROUT". Lines [193](../../reference/workflows/dose-response-curve-ec50.md#L193) and [199](../../reference/workflows/dose-response-curve-ec50.md#L199) then tell the reader to inspect and report the profile-likelihood 95% CI from `fit-4pl-rout`.
 
 ### DOC-004 · P1 · [FIXED] · `fitting.md` shows a fit method value that the engine rejects
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-The [`fitting.md:57`](../reference/fitting.md#L57) heading reads `method: "rout_outlier_elimination"`, and line 55 repeats that name. As a plain string the engine accepts only `"rout"` or the object form ([`crates/engine/src/cmd/analysis.rs:274`](../../crates/engine/src/cmd/analysis.rs#L274)).
+The [`fitting.md:57`](../../reference/fitting.md#L57) heading reads `method: "rout_outlier_elimination"`, and line 55 repeats that name. As a plain string the engine accepts only `"rout"` or the object form ([`crates/engine/src/cmd/analysis.rs:274`](https://github.com/HauserGroup/curvebook/blob/ee6003f/crates/engine/src/cmd/analysis.rs#L274)).
 
 ### DOC-005 · P1 · [FIXED] · Recently added statistics are missing from the manual
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-These were added under `R26` (`31ccb4e`, `bf2369c`, `bfb0690`, `b60e9e8`, `def45f8`) and are visible in the GUI, but [`analyses.md`](../reference/analyses.md) doesn't mention them:
+These were added under `R26` (`31ccb4e`, `bf2369c`, `bfb0690`, `b60e9e8`, `def45f8`) and are visible in the GUI, but [`analyses.md`](../../reference/analyses.md) doesn't mention them:
 
 - **Negative Binomial (NB2) GLM.** Line 424 still says GLMs come "from three families".
 - **AR(1) REML covariance.** Line 218 lists only `compound_symmetry` and `unstructured`.
@@ -82,19 +82,19 @@ These were added under `R26` (`31ccb4e`, `bf2369c`, `bfb0690`, `b60e9e8`, `def45
 - **Restricted mean survival time (RMST)** in Kaplan–Meier.
 - **Newcombe ROC AUC interval.** Line 410 lists only `de_long` and `hanley_mc_neil`.
 
-The glossary REML entry ([`glossary.md:69`](../reference/glossary.md#L69)) has the same gap.
+The glossary REML entry ([`glossary.md:69`](../../reference/glossary.md#L69)) has the same gap.
 
 ### DOC-006 · P1 · [FIXED] · The `.pzfx` landing page uses export menu labels that no longer exist
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-[`open-pzfx-files.html:141`](../open-pzfx-files.html#L141) says **File › Export › CSV Table…** and **Export All Data Tables…**. The app shows **Data Table (CSV)** and **All Data Tables (CSV)** (`crates/ui-egui/src/menus/menu_bar.rs`, `catalog.tsv`). This contradicts [`convert-pzfx-files-to-csv.md:62`](../reference/workflows/convert-pzfx-files-to-csv.md#L62). `manual_menu_paths` does not scan HTML pages.
+[`open-pzfx-files.html:141`](../../open-pzfx-files.html#L141) says **File › Export › CSV Table…** and **Export All Data Tables…**. The app shows **Data Table (CSV)** and **All Data Tables (CSV)** (`crates/ui-egui/src/menus/menu_bar.rs`, `catalog.tsv`). This contradicts [`convert-pzfx-files-to-csv.md:62`](../../reference/workflows/convert-pzfx-files-to-csv.md#L62). `manual_menu_paths` does not scan HTML pages.
 
 ### DOC-007 · P1 · [FIXED] · `files.md` still describes web storage after the web build was retired
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-[`files.md:83`](../reference/files.md#L83) mentions a "64 MiB JSON cap in web storage". The browser build was retired in `bceb57b`.
+[`files.md:83`](../../reference/files.md#L83) mentions a "64 MiB JSON cap in web storage". The browser build was retired in `bceb57b`.
 
 ### DOC-008 · P2 · [FIXED] · `analyses.md` is hard to navigate and ordered like the code
 
@@ -111,7 +111,7 @@ The glossary REML entry ([`glossary.md:69`](../reference/glossary.md#L69)) has t
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-- The title "Calculators and everyday tools" promises calculators, but the page's own note says standalone calculators "are outside the scope of the Beta release" ([`qol.md:63`](../reference/qol.md#L63)).
+- The title "Calculators and everyday tools" promises calculators, but the page's own note says standalone calculators "are outside the scope of the Beta release" ([`qol.md:63`](https://github.com/HauserGroup/curvebook/blob/ee6003f/docs/reference/qol.md#L63)).
 - It reads like release notes ("now also accept…", "This release also adds", :51).
 - It names an "**Import / Reshape**" dialog that doesn't exist (:30). The app calls it **Plate Map Editor**.
 - Most of its content repeats `tables.md`, `graphs.md`, `analyses.md` and `using-the-app.md`. The file name and `#active-qol` anchor mean nothing to readers.
@@ -122,12 +122,12 @@ The glossary REML entry ([`glossary.md:69`](../reference/glossary.md#L69)) has t
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-- **[`mcp-for-beginners.md`](../mcp-for-beginners.md):** labelled a tutorial but really a setup how-to.
+- **[`mcp-for-beginners.md`](../../mcp-for-beginners.md):** labelled a tutorial but really a setup how-to.
   - It fails T1 (no duration), T3 (three setup routes plus per-client configs), T5, T6, T9 and T10.
   - Line 31 promises manual setup for VS Code, but no page has VS Code instructions.
   - Lines 23 and 27 present an AI-assistant prompt as a reliable setup path, which can't be tested.
-- **[`concepts.md`](../reference/concepts.md):** labelled "explanation", but it calls itself "This technical reference" and is mostly limit tables (:15–29, :99–103).
-- **[`privacy-security.md`](../reference/privacy-security.md):** labelled "explanation", but it contains a numbered how-to, "Verifying downloads step by step" (:54–118). That duplicates [`get-started.md:74`](../reference/get-started.md#L74).
+- **[`concepts.md`](../../reference/concepts.md):** labelled "explanation", but it calls itself "This technical reference" and is mostly limit tables (:15–29, :99–103).
+- **[`privacy-security.md`](../../reference/privacy-security.md):** labelled "explanation", but it contains a numbered how-to, "Verifying downloads step by step" (:54–118). That duplicates [`get-started.md:74`](../../reference/get-started.md#L74).
 - **The six HTML pages:** `index`, `faq`, `open-pzfx-files`, `linux`, `privacy` and `pzfx-format-specification` leave the page type out of their banners. The gate checks only the tier, so it doesn't catch this.
 
 ### DOC-011 · P2 · [FIXED] · Tier assignment is inconsistent
@@ -135,7 +135,7 @@ The glossary REML entry ([`glossary.md:69`](../reference/glossary.md#L69)) has t
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
 - All five workflow pages and `troubleshooting.md` are labelled Tier 2, which exempts them from the readability gate. Yet Tier 1 pages present them to scientists as worked examples.
-- The tier table in [`github-pages.md`](../release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references) doesn't list the workflow pages at all.
+- The tier table in [`github-pages.md`](../../release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references) doesn't list the workflow pages at all.
 - The workflow pages mix how-to steps with 80–130-line JSON batch manifests, command IDs and export catalogue tables.
 
 **Fix:** decide whether workflows are Tier 1 how-tos and move the JSON into the automation reference, or document why they are Tier 2. Then list them in the tier table.
@@ -144,11 +144,11 @@ The glossary REML entry ([`glossary.md:69`](../reference/glossary.md#L69)) has t
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-- [`one-way-anova-tukey-export.md:53,64,66`](../reference/workflows/one-way-anova-tukey-export.md#L53) gives post-hoc names such as "Tukey HSD (all-pairwise equal variance)". The app shows **Tukey HSD**, **Dunnett** and **Dunn** (`catalog.tsv` `stat_params.post_hoc.*`).
-- The Analyze entries in the [`using-the-app.md:115`](../reference/using-the-app.md#L115) capability map are shortened. For example, **Transform** stands in for **Transform Math (Log / Exp / Scale / Lineweaver–Burk)**, and **Normalize** for **Normalize (0% - 100%)**.
-- [`concepts.md:40`](../reference/concepts.md#L40) calls the navigator section "**Analyses**"; the app label is **Results**.
+- [`one-way-anova-tukey-export.md:53,64,66`](../../reference/workflows/one-way-anova-tukey-export.md#L53) gives post-hoc names such as "Tukey HSD (all-pairwise equal variance)". The app shows **Tukey HSD**, **Dunnett** and **Dunn** (`catalog.tsv` `stat_params.post_hoc.*`).
+- The Analyze entries in the [`using-the-app.md:115`](../../reference/using-the-app.md#L115) capability map are shortened. For example, **Transform** stands in for **Transform Math (Log / Exp / Scale / Lineweaver–Burk)**, and **Normalize** for **Normalize (0% - 100%)**.
+- [`concepts.md:40`](../../reference/concepts.md#L40) calls the navigator section "**Analyses**"; the app label is **Results**.
 - `qol.md:30` names an **Import / Reshape** dialog (see DOC-009).
-- [`kaplan-meier-survival-log-rank.md:69`](../reference/workflows/kaplan-meier-survival-log-rank.md#L69) says "Major tick interval"; the app says **Major Tick Interval**. `make-a-publication-figure.md:63` says "TIFF"; the app offers **TIFF (Deflate/LZW/None)**.
+- [`kaplan-meier-survival-log-rank.md:69`](../../reference/workflows/kaplan-meier-survival-log-rank.md#L69) says "Major tick interval"; the app says **Major Tick Interval**. `make-a-publication-figure.md:63` says "TIFF"; the app offers **TIFF (Deflate/LZW/None)**.
 - See also DOC-006 (HTML landing page).
 
 **Fix:** extend `manual_menu_paths`, or a sibling test, to cover the HTML landing pages, Analyze-dialog entries and dialog option labels. Every miss found in this audit was outside its current scope.
@@ -157,20 +157,20 @@ The glossary REML entry ([`glossary.md:69`](../reference/glossary.md#L69)) has t
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-- [`analyses.md:95,117,214`](../reference/analyses.md#L95): "a typed `AnalysisKind` object".
-- [`troubleshooting.md:88`](../reference/troubleshooting.md#L88): `KeepTypographyPt` (a Rust enum variant). Line 101: the `wgpu` / `wgpu/angle` crate features.
-- [`privacy-security.md:15,122,131`](../reference/privacy-security.md#L15) and [`settings.md:57`](../reference/settings.md#L57): `cargo xtask …` commands.
-- [`tables.md:36–45`](../reference/tables.md#L36): subcolumn modes shown as enum names (`RawReplicates(n)`, `MeanSdN`) rather than UI labels.
+- [`analyses.md:95,117,214`](../../reference/analyses.md#L95): "a typed `AnalysisKind` object".
+- [`troubleshooting.md:88`](../../reference/troubleshooting.md#L88): `KeepTypographyPt` (a Rust enum variant). Line 101: the `wgpu` / `wgpu/angle` crate features.
+- [`privacy-security.md:15,122,131`](../../reference/privacy-security.md#L15) and [`settings.md:57`](../../reference/settings.md#L57): `cargo xtask …` commands.
+- [`tables.md:36–45`](../../reference/tables.md#L36): subcolumn modes shown as enum names (`RawReplicates(n)`, `MeanSdN`) rather than UI labels.
 - `using-the-app.md:4,12,39`: HTML comments with test names ship in the page source.
 
 ### DOC-014 · P2 · [FIXED] · The competitor-naming policies disagree with each other
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-[`index.html:115,118,236`](../index.html#L115) names a competitor product and quotes a "$720 per year" price:
+[`index.html:115,118,236`](../../index.html#L115) names a competitor product and quotes a "$720 per year" price:
 
 - `brands.rs:37–40` allowlists all four phrases, so the gate passes.
-- [`clean-room.md:22`](../clean-room.md#L22) sanctions only the migration heading and the footer disclaimer, not the price sentence.
+- [`clean-room.md:22`](../../clean-room.md#L22) sanctions only the migration heading and the footer disclaimer, not the price sentence.
 - W10 in `documentation-design.md` lists no exception.
 - The price is dated (27 November 2026) and will go stale.
 
@@ -180,7 +180,7 @@ The glossary REML entry ([`glossary.md:69`](../reference/glossary.md#L69)) has t
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-[`settings.md:57`](../reference/settings.md#L57) says "Every supported BCP-47 locale" and includes `ar`/`he`, and line 15 gives `"ar"` as an example. Line 74 says the picker shows only LTR/CJK locales and RTL tags fall back to `en`, which matches `BETA_ACTIVE_LOCALES`. Calling locale groups "Tier-1 scientific" and "Tier-2 European" also clashes with the documentation tier names.
+[`settings.md:57`](../../reference/settings.md#L57) says "Every supported BCP-47 locale" and includes `ar`/`he`, and line 15 gives `"ar"` as an example. Line 74 says the picker shows only LTR/CJK locales and RTL tags fall back to `en`, which matches `BETA_ACTIVE_LOCALES`. Calling locale groups "Tier-1 scientific" and "Tier-2 European" also clashes with the documentation tier names.
 
 ### DOC-016 · P2 · [FIXED] · `tables.md` doesn't cover changing a table's subcolumn mode
 
@@ -198,16 +198,16 @@ Core workspace terms used across pages are not defined: sheet family / Family St
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-- The Gatekeeper fix ([`troubleshooting.md:17–20`](../reference/troubleshooting.md#L17)), "verify checksum, move to /Applications", doesn't get past the warning (P8).
+- The Gatekeeper fix ([`troubleshooting.md:17–20`](../../reference/troubleshooting.md#L17)), "verify checksum, move to /Applications", doesn't get past the warning (P8).
 - "Structured error codes" (:221–255) and "Known issues" (:259–269) are reference catalogues inside a how-to page (P2).
 - The heading "Errors after the client connects" (:177) is not a symptom (P6). Fix step 6 (:175, Rust toolchain version) has nothing to do with MCP connections.
-- Line 41 promises a signed Microsoft Store MSIX "after Beta", but [`releasing.md:9`](../release/releasing.md#L9) lists MSIX as deferred.
+- Line 41 promises a signed Microsoft Store MSIX "after Beta", but [`releasing.md:9`](../../release/releasing.md#L9) lists MSIX as deferred.
 
 ### DOC-019 · P2 · [FIXED] · `get-started.md` links to the tutorial under its old description
 
 **Status:** Fixed on `swarm-docs-audit-54da1a90` (`540e1660`, merged in `51b3a2f0`).
 
-[`get-started.md:70,127`](../reference/get-started.md#L70) calls `desktop-gui.md` "the desktop app overview". It is now the tutorial "Your first curve fit".
+[`get-started.md:70,127`](../../reference/get-started.md#L70) calls `desktop-gui.md` "the desktop app overview". It is now the tutorial "Your first curve fit".
 
 ### DOC-020 · P3 · [FIXED] · Polish
 
