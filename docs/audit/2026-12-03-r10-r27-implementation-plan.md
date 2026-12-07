@@ -1,6 +1,8 @@
 # Plan: implement the open R10 and R27 items
 
-**Status:** Mostly completed (`main` @ `b587486`, 2026-12-04; see [`README.md`](README.md)). Roadmap-order edits landed in `6f4f678`, `60a2492`, `fa63e7f`, and `b47b37e`. `R10.60`–`R10.62` and `R27.1`–`R27.8` landed in `4cf1a74` and were archived in `b587486`. Still open: `R10.56`, `R10.57`, `R10.58`, `R10.33`, `R10.13`, and `R10.24`. *(Original status: Draft, revised 2026-12-03, against `main` at `a891e3b`. Assumes the open 2026-12-03 audit findings (CB-xxx) have landed first. Scope: R10 and R27 only.)*
+**Current status.** [R10.33](../history/roadmap/r10.md#r1033-live-link-import-reshape-persistence--export-figure-polish) landed in `806c47fd`. The [roadmap](../ROADMAP.md#current-focus--desktop-usability-docs--undo-polish) still tracks `R10.56`–`R10.58`, `R10.13`, and `R10.24`.
+
+The checklist below records the 2026-12-04 planning snapshot at `b587486`. Roadmap-order edits landed in `6f4f678`, `60a2492`, `fa63e7f`, and `b47b37e`. `R10.60`–`R10.62` and `R27.1`–`R27.8` landed in `4cf1a74` and were archived in `b587486`. The original 2026-12-03 draft used baseline `a891e3b` and assumed the open audit findings would land first. [Audit index](README.md)
 
 `docs/ROADMAP.md` stays the source of truth for each item's checklist. This file only sets the **order**, says **who owns shared code**, and lists the **decisions to make before starting**. Once those are agreed, move them into the roadmap's order table and the item entries. This file can then be deleted.
 

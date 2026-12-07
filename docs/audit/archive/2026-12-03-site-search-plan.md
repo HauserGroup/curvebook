@@ -1,6 +1,8 @@
 # Plan: site search for curvebook.org (revised)
 
-**Status:** Approved 2026-12-03; in progress on feature branches as of 2026-12-04 (`main` @ `b587486`; see [`README.md`](README.md) — `docs/R12.17-site-search-roadmap`, `docs/R12.17-search-setup`, `feature/R12.18-search-worker`, `feature/R12.19-search-form` are not yet merged to `main`). Revised the same day after two coworker reviews and the spike findings below. The roadmap entries R12.17–R12.19 in `docs/ROADMAP.md` (branch `docs/R12.17-site-search-roadmap`, PR #170) are the source of truth. This file records why the design changed. The full working plan is in `~/.claude/plans/cozy-bouncing-bengio.md`.
+**Completed.** R12.17–R12.19 landed on `main` by `bc4065aa` and were verified on 2026-12-04. [Roadmap history](../../history/roadmap/r12.md#r1217-set-up-searchcurvebookorg-on-cloudflare) · [Deployment verification](../../history/release/pages-verification.md#live-website-search-verification-r1217r1219-2026-12-04)
+
+The design was approved on 2026-12-03 after two coworker reviews and the spike findings below. At the `b587486` checkpoint on 2026-12-04, implementation was still on `docs/R12.17-site-search-roadmap`, `docs/R12.17-search-setup`, `feature/R12.18-search-worker`, and `feature/R12.19-search-form`. This record preserves the design decisions. [Audit index](../README.md)
 
 ## Final design
 
