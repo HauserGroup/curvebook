@@ -2689,7 +2689,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 13,
+      "maximum": 10,
       "minimum": 1,
       "type": "integer"
     },

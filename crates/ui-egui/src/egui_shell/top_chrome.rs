@@ -4591,8 +4591,19 @@ fn render_brand_home_grid_column(
             resp.has_focus(),
         );
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
-        let home_pal = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, enabled, false);
-        paint_icon_with_palette_at(ui.painter(), icon_rect.center(), icon_rect.width(), IconId::House, IconWeight::Toolbar, home_pal);
+        if let Some(egg) = app.egui_views.active_easter_egg {
+            let cutout = if launcher_open || resp.is_pointer_button_down_on() {
+                tokens.active_bg
+            } else if resp.hovered() && enabled {
+                tokens.hover_bg
+            } else {
+                tokens.surface_card
+            };
+            paint_easter_egg_home_icon(ui.painter(), icon_rect.center(), icon_rect.width(), egg, enabled, cutout, tokens);
+        } else {
+            let home_pal = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, enabled, false);
+            paint_icon_with_palette_at(ui.painter(), icon_rect.center(), icon_rect.width(), IconId::House, IconWeight::Toolbar, home_pal);
+        }
         #[cfg(any(test, feature = "test-support"))]
         meta.toolbar_grid.push(super::frame_meta::ToolbarGridMark::Cell {
             widget_id: String::from("toolbar.home"),
@@ -4680,8 +4691,19 @@ fn render_brand_home_button(
         tokens.text_primary
     };
     let icon_pt = (tile_h - tokens.metrics.space_xs).clamp_or_lo(ICON_TOOLBAR_PT, 30.0);
-    let brand_pal = IconPalette::brand_duotone(tokens, fg, enabled);
-    paint_icon_with_palette_at(ui.painter(), rect.center(), icon_pt, IconId::CurveBookMark, IconWeight::Duotone, brand_pal);
+    if let Some(egg) = app.egui_views.active_easter_egg {
+        let cutout = if launcher_open || resp.is_pointer_button_down_on() {
+            tokens.active_bg
+        } else if resp.hovered() && enabled {
+            tokens.hover_bg
+        } else {
+            tokens.surface_card
+        };
+        paint_easter_egg_home_icon(ui.painter(), rect.center(), icon_pt, egg, enabled, cutout, tokens);
+    } else {
+        let brand_pal = IconPalette::brand_duotone(tokens, fg, enabled);
+        paint_icon_with_palette_at(ui.painter(), rect.center(), icon_pt, IconId::CurveBookMark, IconWeight::Duotone, brand_pal);
+    }
 
     let ak_label = home_label.to_owned();
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, launcher_open, ak_label.clone()));
@@ -4916,4 +4938,51 @@ fn render_command_palette_icon_button(
             disabled_reason: modal_reason(enabled),
         },
     )
+}
+
+fn paint_easter_egg_home_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    size_pt: f32,
+    egg: crate::search_engine::SearchEasterEgg,
+    enabled: bool,
+    cutout: Color32,
+    tokens: &Tokens,
+) {
+    let dim = |c: Color32| if enabled { c } else { c.gamma_multiply(crate::egui_shell::icons::TOOLBAR_DISABLED_ALPHA) };
+    let r = size_pt * 0.44;
+    let p = |dx: f32, dy: f32| Pos2::new(center.x + dx * r, center.y + dy * r);
+    match egg {
+        crate::search_engine::SearchEasterEgg::ConferencePizza => {
+            let ink = dim(tokens.icon_ink_orange);
+            painter.add(egui::Shape::convex_polygon(vec![p(-0.85, 0.85), p(-0.25, -0.85), p(0.85, 0.25)], ink, Stroke::NONE));
+            painter.line_segment([p(-0.28, -0.88), p(0.88, 0.28)], Stroke::new((size_pt * 0.14).max(2.0), dim(tokens.icon_ink_red)));
+            painter.circle_filled(p(-0.10, -0.05), (r * 0.19).max(1.2), cutout);
+            painter.circle_filled(p(0.25, 0.28), (r * 0.16).max(1.1), cutout);
+            painter.circle_filled(p(-0.36, 0.36), (r * 0.15).max(1.0), cutout);
+        }
+        crate::search_engine::SearchEasterEgg::GrantFunding => {
+            let ink = dim(tokens.icon_ink_orange);
+            painter.circle_filled(center, r * 0.92, ink);
+            painter.circle_stroke(center, r * 0.66, Stroke::new(1.1, cutout));
+            painter.add(egui::Shape::convex_polygon(vec![p(0.0, -0.40), p(0.32, 0.0), p(0.0, 0.40), p(-0.32, 0.0)], cutout, Stroke::NONE));
+        }
+        crate::search_engine::SearchEasterEgg::LogTransformedAxes => {
+            let ink = dim(tokens.icon_ink_cyan);
+            painter.add(egui::Shape::convex_polygon(vec![p(0.0, -0.95), p(0.68, -0.05), p(-0.68, -0.05)], ink, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(vec![p(0.0, -0.45), p(0.85, 0.50), p(-0.85, 0.50)], ink, Stroke::NONE));
+            let trunk = Rect::from_min_max(p(-0.20, 0.48), p(0.20, 0.95));
+            painter.rect_filled(trunk, 1.0, ink);
+        }
+        crate::search_engine::SearchEasterEgg::DegreesOfFreedom => {
+            let ink = dim(tokens.icon_ink_purple);
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(-0.88, 0.55), p(-0.62, -0.42), p(0.05, -0.82), p(0.72, -0.30), p(0.90, 0.55), p(0.32, 0.80), p(-0.45, 0.80)],
+                ink,
+                Stroke::NONE,
+            ));
+            painter.line_segment([p(-0.42, -0.22), p(0.05, -0.52)], Stroke::new(1.2, cutout));
+            painter.line_segment([p(0.05, -0.52), p(0.32, 0.12)], Stroke::new(1.2, cutout));
+        }
+    }
 }

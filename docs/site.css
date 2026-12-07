@@ -682,9 +682,9 @@ main {
   color: var(--muted);
 }
 /* Crop the 1440x900 page-layout screenshot to its white figure page
-   (x 300-1128, y 222-770); every offset is a share of the frame width. */
+   (x 337-1335, y 173-860); every offset is a share of the frame width. */
 .hero-crop {
-  aspect-ratio: 828 / 548;
+  aspect-ratio: 998 / 687;
   overflow: hidden;
   background: var(--paper);
   border: 1px solid var(--border);
@@ -693,10 +693,10 @@ main {
 }
 .hero-crop img {
   display: block;
-  width: 173.91%;
+  width: 144.29%;
   max-width: none;
   height: auto;
-  margin: -26.81% 0 0 -36.23%;
+  margin: -17.33% 0 0 -33.77%;
 }
 
 .switching-section {
@@ -871,7 +871,8 @@ main {
   border: 0;
   padding: 0;
   font-size: inherit;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .download-footnote,
 .overview section .download-footnote {

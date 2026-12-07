@@ -13,9 +13,12 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Status-Beta-D96240?style=flat-square" alt="Status: Beta" />
+  <a href="https://curvebook.org/releases.html"><img src="https://img.shields.io/github/v/release/HauserGroup/curvebook?include_prereleases&style=flat-square&label=Release&color=D96240" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/Runs%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-4B5563?style=flat-square" alt="Runs on macOS, Windows, and Linux" />
+  <a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ"><img src="https://img.shields.io/badge/Microsoft%20Store-Windows-0078D4?style=flat-square&logo=microsoft&logoColor=white" alt="Available on Microsoft Store" /></a>
+  <a href="#download"><img src="https://img.shields.io/badge/Homebrew-macOS%20Cask-FBB040?style=flat-square&logo=homebrew&logoColor=white" alt="Homebrew Cask for macOS" /></a>
   <a href="https://curvebook.org/privacy.html"><img src="https://img.shields.io/badge/Telemetry-Zero-059669?style=flat-square" alt="Zero telemetry" /></a>
+  <img src="https://img.shields.io/badge/Rust-0%25%20unsafe-CE422B?style=flat-square&logo=rust&logoColor=white" alt="Pure Rust with zero unsafe code" />
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-2563EB?style=flat-square" alt="License: MIT or Apache-2.0" /></a>
   <a href="https://github.com/HauserGroup/curvebook/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/HauserGroup/curvebook/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
   <a href="https://doi.org/10.5281/zenodo.24687273"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24687273-1682D4?style=flat-square" alt="DOI: 10.5281/zenodo.24687273" /></a>
@@ -28,6 +31,8 @@
 <p align="center">
   <a href="https://curvebook.org">Website</a> &middot;
   <a href="https://curvebook.org/manual/latest/index.html">User Manual</a> &middot;
+  <a href="https://curvebook.org/tutorials.html">Tutorials</a> &middot;
+  <a href="https://curvebook.org/releases.html">Releases</a> &middot;
   <a href="https://curvebook.org/faq.html">FAQ</a> &middot;
   <a href="https://github.com/HauserGroup/curvebook/issues">Report a problem</a>
 </p>
@@ -87,12 +92,12 @@
 | You want to… | CurveBook gives you |
 |---|---|
 | **Enter and organize data** | Tables built for XY, column, grouped, survival, contingency, nested, and other common lab layouts. Enter replicates or mean ± SD/SEM, exclude outliers with one click, and transform data without touching your raw values. |
-| **Compare groups** | *t*-tests, one-, two-, and three-way ANOVA, ANCOVA, repeated measures and mixed models, nonparametric tests, and multiple-comparison corrections, each with plain-language assumption checks. |
+| **Compare groups** | *t*-tests (with TOST equivalence tests, JZS Bayes factors, and bootstrap CIs), one-, two-, and three-way ANOVA, ANCOVA, repeated measures and mixed models, nonparametric tests (including Brunner–Munzel), and multiple-comparison corrections, each with plain-language assumption checks. |
 | **Fit curves** | Nonlinear regression with a large library of built-in models (dose-response, binding, enzyme kinetics, exponential decay, and more), or type in your own equation. Compare models, share parameters across data sets, and read unknowns off a standard curve. |
-| **Analyze survival and diagnostics** | Kaplan–Meier curves, Cox regression, ROC curves, Bland–Altman plots, and contingency tests. |
-| **Explore larger data sets** | Correlation, linear and logistic regression, PCA, and clustering. |
+| **Analyze survival and diagnostics** | Kaplan–Meier curves (with RMST), Cox regression, ROC curves, Bland–Altman plots, and contingency tests. |
+| **Explore larger data sets** | Correlation, linear, logistic, and negative binomial regression, PCA, and clustering. |
 | **Plan an experiment** | Power and sample-size calculations. |
-| **Make publication figures** | Scatter, bar, box, violin, survival, heatmap, forest, and histogram plots with error bars, significance brackets, and colorblind-safe palettes. Lay out multi-panel figures and copy them straight into your slides. |
+| **Make publication figures** | Scatter, bar, box, violin, bootstrap estimation, omics volcano, survival, heatmap, forest, and histogram plots with error bars, significance brackets, and Crameri / ColorBrewer colorblind-safe palettes. Lay out multi-panel figures and copy them straight into your slides. |
 | **Repeat the same work** | Save a project as a template, rerun it on new data, or run it from the command line. |
 | **Work with an AI assistant** *(optional)* | Connect an AI assistant such as Claude or ChatGPT through MCP, and ask it to build tables, run analyses, and draw graphs. Then open the saved project and check every step yourself. See the [beginner's guide](docs/mcp-for-beginners.md). |
 
@@ -103,6 +108,8 @@ The [User Manual](https://curvebook.org/manual/latest/index.html) lists every an
 ## Download
 
 **The easiest way:** go to **[curvebook.org](https://curvebook.org/#downloads)** and click **Download**.
+
+**On Windows from the Microsoft Store:** install the Microsoft-signed package directly from the **[Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ)** — no SmartScreen warnings.
 
 **On macOS with Homebrew:**
 
@@ -127,7 +134,7 @@ This installs **CurveBook.app** into **Applications** and symlinks `curvebook-cl
 <summary>Checking your download, FreeBSD, and other details</summary>
 
 - **Verify the download:** every release includes `SHA256SUMS.txt` and GitHub build attestations, so you can confirm that the file is genuine and complete. The [install guide](https://curvebook.org/manual/latest/get-started.html#verifying-downloads) walks you through it. We especially recommend this on Windows while the installers are unsigned.
-- **Windows 11 Smart App Control** may block unsigned installers completely. A signed installer is planned.
+- **Windows 11 Smart App Control** may block standalone unsigned `.msi` installers; install from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) instead. Authenticode signing for `.msi` installers is planned after Beta.
 - **Linux FUSE:** if the AppImage does not start, see [Troubleshooting: Linux FUSE](https://curvebook.org/manual/latest/troubleshooting.html#linux-fuse).
 - **FreeBSD:** a command-line-only preview (`…-freebsd-x86_64.tar.gz`) is available for scripting and AI-assistant use. It has no desktop app.
 - **Licences and software inventory:** each release includes third-party licence notices and a software bill of materials (SBOM).
@@ -142,7 +149,7 @@ This installs **CurveBook.app** into **Applications** and symlinks `curvebook-cl
 2. **Analyze.** Click **Analyze…** and choose a test or a curve fit. CurveBook creates a linked results sheet, warns you about assumptions your data may not meet, and draws a matching graph.
 3. **Polish and export.** Style the graph, arrange panels on a page layout if you need a multi-panel figure, then export SVG, PDF, PNG, or TIFF, or copy it into your slides.
 
-The [Get Started guide](https://curvebook.org/manual/latest/get-started.html) covers installation, a guided first project, and how to cite CurveBook. For full worked examples, follow the [Example workflow guides](https://curvebook.org/manual/latest/section-workflows.html) ([converting `.prism` and `.pzfx` files to CSV](https://curvebook.org/manual/latest/workflows/convert-pzfx-files-to-csv.html), [one-way ANOVA with Tukey](https://curvebook.org/manual/latest/workflows/one-way-anova-tukey-export.html), [dose-response EC50 fitting](https://curvebook.org/manual/latest/workflows/dose-response-curve-ec50.html), [Kaplan–Meier survival](https://curvebook.org/manual/latest/workflows/kaplan-meier-survival-log-rank.html), and [making a publication figure](https://curvebook.org/manual/latest/workflows/make-a-publication-figure.html)).
+The [Get Started guide](https://curvebook.org/manual/latest/get-started.html) covers installation, a guided first project, and how to cite CurveBook. For hands-on practice, open any of the built-in Welcome Hub example projects and follow the matching walkthroughs on the [Tutorials page](https://curvebook.org/tutorials.html).
 
 ---
 
@@ -158,9 +165,9 @@ You can export tables as CSV, or as data-only `.pzfx` and `.prism` files. Read m
 
 The core of CurveBook is complete. Data entry, statistics, curve fitting, graphs, layouts, import, and export all work end to end, and every reference workflow is tested automatically through the real desktop interface. Before version 1.0, we still plan to:
 
-- sign the Windows installers and offer a Microsoft Store version;
+- code-sign the standalone Windows `.msi` installers (the Microsoft Store version is already live);
 - finish hands-on testing on Windows and Linux;
-- have native speakers review the translations (non-English languages are marked **[Draft]** in **View › Language**).
+- have native speakers review the remaining translations (English, Spanish, and Danish are reviewed; other languages are marked **[Draft]** in **View › Set UI Locale**).
 
 A browser version is not currently scheduled. The full list of known issues is in the [troubleshooting guide](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 

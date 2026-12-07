@@ -33,6 +33,11 @@ const KEY_PAGES: &[(&str, &str, &str)] = &[
         "Ten step-by-step scientific workflows paired with built-in Welcome screen example projects and starter datasets.",
     ),
     (
+        "Releases",
+        "releases.html",
+        "User-facing release notes, highlights, known issues, and download verification links for each CurveBook Beta release.",
+    ),
+    (
         "CurveBook on Linux",
         "linux.html",
         "Native pure-Rust biostatistics and nonlinear curve fitting AppImage for Linux (x86_64 and aarch64), Wayland/X11, headless CLI, and local MCP.",

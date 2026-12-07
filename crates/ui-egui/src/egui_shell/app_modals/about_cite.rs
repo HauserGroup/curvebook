@@ -35,7 +35,7 @@ pub(crate) fn render_about_modal(
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "menu.help.about");
     let close_lbl = tr(locale, "btn.close");
-    let (inner_w, max_h, _) = modal_bounds(ctx, 380.0);
+    let (inner_w, max_h, _) = modal_bounds(ctx, 420.0);
     let build_sha = option_env!("CURVEBOOK_BUILD_SHA");
     let version_line = format_about_version_line(env!("CARGO_PKG_VERSION"), build_sha);
     let version_short = version_line.trim_start_matches("CurveBook ").to_owned();
@@ -70,54 +70,63 @@ pub(crate) fn render_about_modal(
             }
         });
 
-        ui.add_space(14.0);
+        ui.add_space(10.0);
 
-        // 2. Personal message card.
+        // 2. Personal message card with signature tucked below the bottom-right corner.
         egui::Frame::new()
             .fill(tokens.surface_recessed)
             .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_lg))
-            .inner_margin(egui::Margin::symmetric(14, 12))
+            .inner_margin(egui::Margin::symmetric(12, 9))
             .show(ui, |ui| {
-                let card_inner_w = (inner_w - 28.0).max(120.0);
+                let card_inner_w = (inner_w - 24.0).max(120.0);
                 ui.set_width(card_inner_w);
                 crate::egui_shell::ui_kit::wrapped_prose(
                     ui,
-                    egui::RichText::new("Personal message placeholder").size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary),
+                    egui::RichText::new(
+                        "“Hey, thanks for using CurveBook. I hope you have as much fun using it as I have building it. After all, science should be fun, free, and open. If you find it useful, find a bug, or find yourself missing a feature, then shoot me an email.”",
+                    )
+                    .size(tokens.metrics.font_ui_small_pt)
+                    .italics()
+                    .color(tokens.text_primary),
                 );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
-                    ui.label(egui::RichText::new("— Jakob").small().color(tokens.text_muted));
-                    ui.label(egui::RichText::new("·").small().color(tokens.text_muted));
-                    let mut mail_spec = ui_kit::LinkButtonSpec::new("dialog.about.help_email", "jakob@curvebook.org", ZLayer::ModalDialog);
-                    mail_spec.font_size = tokens.metrics.font_ui_small_pt;
-                    mail_spec.tooltip = Some(ui_kit::TooltipSpec {
-                        title: "Email for help",
-                        shortcut: None,
-                        summary: Some(crate::os_integration::HELP_MAILTO_URL),
-                        disabled_reason: None,
-                    });
-                    mail_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
-                    if ui_kit::link_button(ui, tokens, meta, mail_spec).clicked() {
-                        intents.push(UiIntent::OpenHelpEmail);
-                    }
-                });
             });
 
-        ui.add_space(10.0);
+        ui.add_space(3.0);
+        ui.allocate_ui_with_layout(egui::Vec2::new(inner_w, 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(tokens.metrics.space_xs);
+            ui.label(egui::RichText::new(")").small().color(tokens.text_muted));
+            let mut mail_spec = ui_kit::LinkButtonSpec::new("dialog.about.help_email", "jakob@curvebook.org", ZLayer::ModalDialog);
+            mail_spec.font_size = tokens.metrics.font_ui_small_pt;
+            mail_spec.tooltip = Some(ui_kit::TooltipSpec {
+                title: "Email for help",
+                shortcut: None,
+                summary: Some(crate::os_integration::HELP_MAILTO_URL),
+                disabled_reason: None,
+            });
+            mail_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
+            if ui_kit::link_button(ui, tokens, meta, mail_spec).clicked() {
+                intents.push(UiIntent::OpenHelpEmail);
+            }
+            ui.label(egui::RichText::new("(").small().color(tokens.text_muted));
+            ui.add_space(tokens.metrics.space_xs);
+            ui.label(egui::RichText::new("– Jakob").size(tokens.metrics.font_ui_body_pt).italics().color(tokens.text_strong));
+        });
+
+        ui.add_space(8.0);
 
         // 3. Citation card with Cite CurveBook link directly inside.
         egui::Frame::new()
             .fill(tokens.surface_recessed)
             .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_lg))
-            .inner_margin(egui::Margin::symmetric(14, 12))
+            .inner_margin(egui::Margin::symmetric(12, 9))
             .show(ui, |ui| {
-                let card_inner_w = (inner_w - 28.0).max(120.0);
+                let card_inner_w = (inner_w - 24.0).max(120.0);
                 ui.set_width(card_inner_w);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let citation_ref = CURVEBOOK_CITATION.plain_text_reference(Some(env!("CARGO_PKG_VERSION")));
                 crate::egui_shell::ui_kit::wrapped_prose(ui, egui::RichText::new(&citation_ref).small().color(tokens.text_muted));
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 let cite_label_arrow = format!("{cite_lbl} →");
                 ui.horizontal(|ui| {
                     let mut cite_spec = ui_kit::LinkButtonSpec::new("dialog.about.cite", &cite_label_arrow, ZLayer::ModalDialog);
@@ -135,7 +144,7 @@ pub(crate) fn render_about_modal(
                 });
             });
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         // 4. Footer: License on the left, official GitHub Invertocat + ↗ offsite link on the right.
         ui.horizontal(|ui| {

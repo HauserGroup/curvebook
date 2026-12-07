@@ -476,7 +476,7 @@ fn rejects_svg_policy_corrupt_assets_and_tampered_checksums() {
 
 #[test]
 fn v7_to_v8_migration_and_v7_forward_cap_rejection() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
 
     // 1. Golden v7 project document (no `plate_well_origins`, no `row_match`) upgrades cleanly to current schema.
     let mut baseline_doc = ProjectDocument::new("Legacy v7 Study")?;

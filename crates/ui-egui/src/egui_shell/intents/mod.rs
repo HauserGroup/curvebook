@@ -292,6 +292,7 @@ pub enum UiIntent {
     SetCommandPaletteQuery {
         query: String,
     },
+    TriggerEasterEgg(crate::search_engine::SearchEasterEgg),
     SetHookPickerSearch {
         query: String,
     },

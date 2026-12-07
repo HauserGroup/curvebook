@@ -12,7 +12,7 @@
   </developer>
   <description>
     <p>
-      CurveBook is an open-source desktop and web application for experimental data analysis,
+      CurveBook is an open-source desktop application for experimental data analysis,
       biostatistics, nonlinear curve fitting, and publication-grade scientific graphing. Organize
       structured data tables (XY, Column, Grouped, Contingency, Survival, Parts of Whole, and
       Multiple Variables), run linked statistical and regression pipelines, and export crisp SVG

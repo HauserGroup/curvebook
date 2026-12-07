@@ -31,14 +31,14 @@ Find the heading that matches what you see. Each entry names the likely cause an
 
 **Fix:**
 
-1. Verify the installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads step by step](#verify-download-steps)).
-2. Click **More info**, then **Run anyway**.
+1. Install the Microsoft-signed package from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ), or
+2. Verify the `.msi` installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads step by step](#verify-download-steps)), then click **More info** and **Run anyway**.
 
 ### Smart App Control blocks the installer {#windows-smart-app-control}
 
-**Cause:** In enforcement mode, Windows 11 Smart App Control blocks unsigned installers and offers no override.
+**Cause:** In enforcement mode, Windows 11 Smart App Control blocks unsigned `.msi` installers and offers no override.
 
-**Fix:** There is no workaround during Beta. Windows Authenticode signing for the `.msi` installers is planned after Beta; Microsoft Store MSIX distribution remains unscheduled.
+**Fix:** Install CurveBook from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ), which Microsoft signs on publication. Authenticode signing for standalone `.msi` installers is planned after Beta.
 
 ### The installer reports a duplicate installer scope {#windows-install-scope}
 
@@ -266,14 +266,14 @@ Related behaviour:
 
 ## Error codes and limits {#error-codes}
 
-Every validation, format, policy, solver, and I/O failure reports a stable `snake_case` error code. See the [Tables & Error Codes Registry](registry/tables.html#error-codes) for the full code list, [Control protocol and batch errors](automation/control-and-batch.md#error-codes) for wire payload fields, and [Files, import and export](files.md) for container and version limits (schema version 11 for projects, version 1 for `.cbplate` and `preferences.json`).
+Every validation, format, policy, solver, and I/O failure reports a stable `snake_case` error code. See the [Tables & Error Codes Registry](registry/tables.html#error-codes) for the full code list, [Control protocol and batch errors](automation/control-and-batch.md#error-codes) for wire payload fields, and [Files, import and export](files.md) for container and version limits (schema version 10 for projects, version 1 for `.cbplate` and `preferences.json`).
 
 ---
 
 ## Known issues and Beta scope {#known-issues}
 
 - Supported interfaces and verification: CurveBook supports the native desktop GUI (`curvebook`) alongside `curvebook-cli` and `curvebook-cli mcp`. For Beta, automated desktop interface suites verify workflows that use widgets, menus, dialogs, and the canvas. Recorded manual walkthroughs across operating systems are part of release verification for 1.0. FreeBSD (x86_64) is a Tier 2, CLI-only package with no desktop GUI.
-- Windows packages and signing: Beta does not include 32-bit Windows (x86) builds or portable `.zip` archives. The Windows x64 and ARM64 `.msi` installers are unsigned during Beta. Verify the checksums and build attestations before you click **More info** and **Run anyway** in SmartScreen. In enforcement mode, Windows 11 Smart App Control blocks unsigned installers until Windows Authenticode signing is enabled after Beta (Microsoft Store MSIX distribution remains unscheduled). If you have an Alpha 32-bit copy, uninstall it manually before you install the 64-bit `.msi`.
+- Windows packages and signing: Beta does not include 32-bit Windows (x86) builds or portable `.zip` archives. The Windows x64 and ARM64 `.msi` installers are unsigned during Beta. Verify the checksums and build attestations before you click **More info** and **Run anyway** in SmartScreen. In enforcement mode, Windows 11 Smart App Control blocks unsigned `.msi` installers until Windows Authenticode signing is enabled after Beta; install from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) instead. If you have an Alpha 32-bit copy, uninstall it manually before you install the 64-bit `.msi`.
 - Draft translations: Until native-speaker scientific review is finished, unreviewed non-English Beta interface languages show a `[Draft]` label in **View › Set UI Locale** (English, Spanish, and Danish are human-reviewed). The 12 active Beta draft languages are German (`de`), French (`fr`), Italian (`it`), Dutch (`nl`), Polish (`pl`), Portuguese (`pt-BR`), Russian (`ru`), Turkish (`tr`), Japanese (`ja`), Korean (`ko`), Simplified Chinese (`zh-CN`), and Traditional Chinese (`zh-TW`).
 - Right-to-left interface languages: Full right-to-left mirroring of the desktop layout (for Arabic, Hebrew, Persian, and Urdu) is unscheduled and unlikely. CurveBook hides right-to-left languages in the language picker, and falls back to English if an existing preferences file requests one. Mathematical axes and formulas stay left-to-right.
 - A browser version of CurveBook is unscheduled.

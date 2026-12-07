@@ -40,11 +40,15 @@ The Mac app is signed and checked by Apple, so it opens without warnings.
 
 ### Windows {#install-windows}
 
+The easiest way to install CurveBook on Windows is from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ). Store packages are signed by Microsoft and install without security warnings.
+
+To use the standalone `.msi` installer instead:
+
 1. Double-click the downloaded `.msi` file.
-2. Windows may show a blue box that says *"Windows protected your PC"*. This appears because the Beta installer is not yet signed. Click **More info**, then **Run anyway**.
+2. Windows may show a blue box that says *"Windows protected your PC"*. This appears because the Beta `.msi` installer is not yet signed. Click **More info**, then **Run anyway**.
 3. Follow the installer. Then open **CurveBook** from the Start menu.
 
-If your computer blocks the installer completely, see [Windows security prompts](troubleshooting.md#windows-smartscreen).
+If your computer blocks the `.msi` installer completely, install from the Microsoft Store or see [Windows security prompts](troubleshooting.md#windows-smartscreen).
 
 ### Linux {#install-linux}
 
