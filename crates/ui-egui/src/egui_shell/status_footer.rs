@@ -2841,10 +2841,11 @@ pub fn render_status_footer(
                     if banner_resp.clicked() {
                         intents.push(UiIntent::DismissStatusBanner);
                     }
+                    let copy_payload = banner_tooltip.into_owned();
                     banner_resp.context_menu(|menu| {
                         let copy_msg_lbl = tr(ctx_in.tokens.locale, "status.copy_message");
                         if menu.button(copy_msg_lbl).clicked() {
-                            menu.ctx().copy_text(banner_tooltip.into_owned());
+                            menu.ctx().copy_text(copy_payload.clone());
                             menu.close();
                         }
                         if menu.button(tr(ctx_in.tokens.locale, "results.banner.dismiss")).clicked() {
@@ -2852,6 +2853,33 @@ pub fn render_status_footer(
                             menu.close();
                         }
                     });
+                    if ui.available_width() > right_budget + 32.0 * s {
+                        let copy_tip = tr(ctx_in.tokens.locale, "status.copy_message");
+                        let copy_resp = draw_footer_chip(
+                            ui,
+                            ctx_in.tokens,
+                            FooterChipSpec {
+                                label: "",
+                                icon: Some(IconId::Copy),
+                                a11y_label: Some(copy_tip),
+                                tooltip: copy_tip,
+                                max_w: 26.0,
+                                min_w: 24.0,
+                                monospace: false,
+                                selected: false,
+                                enabled: ctx_in.enabled,
+                                accent_override: Some(ctx_in.tokens.error),
+                                widget_id: "status.banner_notice.copy",
+                                role: "button",
+                                command_id: None,
+                                disabled_reason: None,
+                            },
+                            meta,
+                        );
+                        if copy_resp.clicked() {
+                            ui.ctx().copy_text(copy_payload);
+                        }
+                    }
                 }
 
                 let summary_max_slot = if collapse.truncate_sheet_selector { 260.0 } else { 420.0 } * s;

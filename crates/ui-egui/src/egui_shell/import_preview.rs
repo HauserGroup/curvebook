@@ -1150,6 +1150,31 @@ fn render_callout_box(ui: &mut Ui, meta: &mut FrameInspectMeta, tokens: &Tokens,
             box_ui.set_max_width((body_w - tokens.metrics.space_md).max(200.0));
             let resp = box_ui.add(egui::Label::new(RichText::new(message).small().color(col)).wrap().selectable(true));
             ui_kit::record_modal_text(box_ui, &resp, meta, widget_id, message);
+            if is_error {
+                box_ui.add_space(tokens.metrics.space_xxs);
+                let copy_tip = tr(tokens.locale, "status.copy_message");
+                let copy_resp = ui_kit::icon_button(box_ui, super::icons::IconId::Copy, copy_tip, false, tokens.metrics.min_hit_target_pt);
+                let copy_wid = format!("{widget_id}.copy");
+                meta.record_response(
+                    box_ui,
+                    &copy_resp,
+                    crate::egui_shell::FrameInspectEntryInput {
+                        widget_id: &copy_wid,
+                        role: "button",
+                        label: copy_tip,
+                        command_id: None,
+                        value: None,
+                        enabled: true,
+                        disabled_reason: None,
+                        z_layer: crate::ZLayer::ModalDialog,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+                if copy_resp.clicked() {
+                    box_ui.ctx().copy_text(message.to_owned());
+                }
+            }
         });
 }
 

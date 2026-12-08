@@ -780,10 +780,17 @@ impl<'a> FormCtx<'a> {
         accepted
     }
 
-    /// Render an inline validation alert label and record it with `"alert"` metadata.
+    /// Render an inline validation alert label with a one-click Copy icon button and record it with `"alert"` metadata.
     pub fn inline_field_error(&mut self, widget_id: &str, message: &str) {
+        let copy_tip = crate::i18n::tr(self.tokens.locale, "status.copy_message");
         let resp = self.ui.add(egui::Label::new(egui::RichText::new(message).small().color(self.tokens.error)).wrap().selectable(true));
         self.record_visible(&resp, widget_id, "alert", message, None, None, true, None);
+        let copy_resp = ui_kit::icon_button(self.ui, super::icons::IconId::Copy, copy_tip, false, self.tokens.metrics.min_hit_target_pt);
+        let copy_wid = format!("{widget_id}.copy");
+        self.record_visible(&copy_resp, &copy_wid, "button", copy_tip, None, None, true, None);
+        if copy_resp.clicked() {
+            self.ui.ctx().copy_text(message.to_owned());
+        }
     }
 }
 
