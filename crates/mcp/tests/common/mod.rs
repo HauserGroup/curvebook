@@ -96,7 +96,7 @@ pub fn run_cl_rpc(state: &mut McpServerState, req: &Value) -> Result<Value, Stri
     let input = frame_cl(req)?;
     let mut output = Vec::new();
     serve(&mut Cursor::new(input), &mut output, state).map_err(|err| format!("serve: {err}"))?;
-    let mut replies = decode_cl_frames(&output)?;
+    let mut replies: Vec<Value> = decode_cl_frames(&output)?.into_iter().filter(|frame| frame.get("id").is_some()).collect();
     if replies.len() != 1 {
         return Err(format!("expected 1 response for request {req}, got {}", replies.len()));
     }
@@ -179,7 +179,9 @@ pub fn run_ndjson_batch(state: &mut McpServerState, requests: &[Value]) -> TestR
     let mut output = Vec::new();
     serve(&mut Cursor::new(wire.as_bytes()), &mut output, state).map_err(|err| format!("serve ndjson: {err}"))?;
     let text = String::from_utf8(output).map_err(|err| format!("valid utf8: {err}"))?;
-    text.lines().map(|line| serde_json::from_str(line).map_err(|err| format!("json response: {err}"))).collect()
+    let frames: Vec<Value> =
+        text.lines().map(|line| serde_json::from_str(line).map_err(|err| format!("json response: {err}"))).collect::<Result<_, _>>()?;
+    Ok(frames.into_iter().filter(|frame| frame.get("id").is_some()).collect())
 }
 
 pub fn run_command_steps(state: &mut McpServerState, steps: &[(&str, Value)]) -> TestResult {

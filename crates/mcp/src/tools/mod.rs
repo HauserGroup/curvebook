@@ -165,6 +165,57 @@ impl CancellationRegistry {
 }
 
 type LiveControlHandler = Box<dyn FnMut(&str, Value) -> Result<Value, String> + Send>;
+type NotificationSink = Box<dyn FnMut(Value) + Send>;
+
+/// RFC 5424 syslog severity levels supported by MCP `logging/setLevel` and `notifications/message`.
+///
+/// Ordered from lowest severity (`Debug`) to highest severity (`Emergency`) so `level >= min_level`
+/// filters messages at or above the configured threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpLogLevel {
+    Debug,
+    Info,
+    Notice,
+    Warning,
+    Error,
+    Critical,
+    Alert,
+    Emergency,
+}
+
+impl McpLogLevel {
+    /// Parse an RFC 5424 MCP logging level name (case-insensitive).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "debug" => Some(Self::Debug),
+            "info" => Some(Self::Info),
+            "notice" => Some(Self::Notice),
+            "warning" => Some(Self::Warning),
+            "error" => Some(Self::Error),
+            "critical" => Some(Self::Critical),
+            "alert" => Some(Self::Alert),
+            "emergency" => Some(Self::Emergency),
+            _ => None,
+        }
+    }
+
+    /// Canonical lowercase MCP wire name for this severity level.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Notice => "notice",
+            Self::Warning => "warning",
+            Self::Error => "error",
+            Self::Critical => "critical",
+            Self::Alert => "alert",
+            Self::Emergency => "emergency",
+        }
+    }
+}
 
 /// Stateful execution context shared across requests on an MCP server connection.
 pub struct McpServerState {
@@ -177,6 +228,9 @@ pub struct McpServerState {
     gui_toolset_enabled: bool,
     enabled_toolsets: BTreeSet<CommandGroup>,
     pending_notifications: Vec<Value>,
+    log_level: Option<McpLogLevel>,
+    active_progress_token: Option<Value>,
+    notification_sink: Option<NotificationSink>,
     initialized: bool,
     require_initialize: bool,
     shutting_down: bool,
@@ -196,6 +250,9 @@ impl fmt::Debug for McpServerState {
             .field("gui_toolset_enabled", &self.gui_toolset_enabled)
             .field("enabled_toolsets", &self.enabled_toolsets)
             .field("pending_notifications_len", &self.pending_notifications.len())
+            .field("log_level", &self.log_level)
+            .field("has_active_progress_token", &self.active_progress_token.is_some())
+            .field("has_notification_sink", &self.notification_sink.is_some())
             .field("initialized", &self.initialized)
             .field("require_initialize", &self.require_initialize)
             .field("shutting_down", &self.shutting_down)
@@ -231,6 +288,9 @@ impl McpServerState {
             gui_toolset_enabled: false,
             enabled_toolsets: BTreeSet::new(),
             pending_notifications: Vec::new(),
+            log_level: None,
+            active_progress_token: None,
+            notification_sink: None,
             initialized: false,
             require_initialize: false,
             shutting_down: false,
@@ -493,6 +553,129 @@ impl McpServerState {
         }));
     }
 
+    /// Queue an outgoing JSON-RPC `notifications/resources/list_changed` notification for emission.
+    pub fn queue_resources_list_changed(&mut self) {
+        self.pending_notifications.push(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/list_changed"
+        }));
+    }
+
+    /// Configure the minimum RFC 5424 severity level for outgoing `notifications/message` logs.
+    pub const fn set_log_level(&mut self, level: Option<McpLogLevel>) {
+        self.log_level = level;
+    }
+
+    /// Return the currently configured minimum MCP logging level, if any.
+    #[must_use]
+    pub const fn log_level(&self) -> Option<McpLogLevel> {
+        self.log_level
+    }
+
+    /// Set the active `_meta.progressToken` for the in-flight request, returning the previous token.
+    pub fn set_active_progress_token(&mut self, token: Option<Value>) -> Option<Value> {
+        std::mem::replace(&mut self.active_progress_token, token)
+    }
+
+    /// Borrow the active `_meta.progressToken` for the in-flight request, if any.
+    #[must_use]
+    pub fn active_progress_token(&self) -> Option<&Value> {
+        self.active_progress_token.as_ref()
+    }
+
+    /// Install a live notification sink invoked immediately by [`Self::emit_notification`].
+    pub fn set_notification_sink(&mut self, sink: Box<dyn FnMut(Value) + Send>) {
+        self.notification_sink = Some(sink);
+    }
+
+    /// Remove and return the currently installed live notification sink, if any.
+    pub fn take_notification_sink(&mut self) -> Option<Box<dyn FnMut(Value) + Send>> {
+        self.notification_sink.take()
+    }
+
+    /// Return `true` when a live notification sink is currently installed.
+    #[must_use]
+    pub fn has_notification_sink(&self) -> bool {
+        self.notification_sink.is_some()
+    }
+
+    /// Emit an outgoing JSON-RPC notification immediately through the active sink when installed,
+    /// or buffer it in `pending_notifications` otherwise.
+    pub fn emit_notification(&mut self, notif: Value) {
+        if let Some(sink) = self.notification_sink.as_mut() {
+            sink(notif);
+        } else {
+            self.pending_notifications.push(notif);
+        }
+    }
+
+    /// Emit a `notifications/progress` frame when an active `_meta.progressToken` is set.
+    pub fn emit_progress(&mut self, progress: u64, total: Option<u64>, message: Option<&str>) {
+        let Some(token) = self.active_progress_token.clone() else {
+            return;
+        };
+        let mut params = Map::new();
+        params.insert(String::from("progressToken"), token);
+        params.insert(String::from("progress"), json!(progress));
+        if let Some(total_val) = total {
+            params.insert(String::from("total"), json!(total_val));
+        }
+        if let Some(msg) = message
+            && !msg.is_empty()
+        {
+            params.insert(String::from("message"), Value::String(msg.to_owned()));
+        }
+        self.emit_notification(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": Value::Object(params),
+        }));
+    }
+
+    /// Emit a `notifications/message` log frame when the client has configured a `log_level`
+    /// threshold at or below `level`.
+    pub fn emit_log(&mut self, level: McpLogLevel, logger: &str, data: Value) {
+        let Some(min_level) = self.log_level else {
+            return;
+        };
+        if level < min_level {
+            return;
+        }
+        self.emit_notification(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": {
+                "level": level.as_str(),
+                "logger": logger,
+                "data": data,
+            }
+        }));
+    }
+
+    /// Deterministic snapshot of sheet `(id, title)` pairs in the active headless session, used
+    /// to detect sheet additions, deletions, or renames for `notifications/resources/list_changed`.
+    #[must_use]
+    pub fn sheet_inventory_fingerprint(&self) -> Vec<(String, String)> {
+        let doc = self.session().document();
+        let mut out = Vec::with_capacity(doc.total_sheet_count());
+        for s in &doc.data_sheets {
+            out.push((s.id.as_str().to_owned(), s.title.clone()));
+        }
+        for s in &doc.info_sheets {
+            out.push((s.id.as_str().to_owned(), s.title.clone()));
+        }
+        for s in &doc.result_sheets {
+            out.push((s.id.as_str().to_owned(), s.title().to_owned()));
+        }
+        for s in &doc.graph_sheets {
+            out.push((s.id.as_str().to_owned(), s.title.clone()));
+        }
+        for s in &doc.layout_sheets {
+            out.push((s.id.as_str().to_owned(), s.title.clone()));
+        }
+        out
+    }
+
     /// Drain all queued server-to-client JSON-RPC notifications in FIFO order.
     pub fn take_pending_notifications(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.pending_notifications)
@@ -604,9 +787,13 @@ impl McpServerState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub description: String,
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
+    #[serde(rename = "outputSchema", default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
     pub annotations: ToolAnnotations,
 }
 

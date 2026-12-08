@@ -177,10 +177,12 @@ fn pointer_action_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Sche
 fn def_ui_inspect() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_inspect"),
+        title: Some(String::from("Inspect Live GUI Tree")),
         description: String::from(
             "Inspect the visible CurveBook GUI tree (shell, navigator, menus/toolbars, active modal/wizard with enabled/disabled_reason predicates, visible grid cells, and canvas hit targets).",
         ),
         input_schema: strict_schema::<UiInspectArgs>(),
+        output_schema: None,
         annotations: ToolAnnotations::from_effects(Effects::NONE.with(Effects::IDEMPOTENT)),
     }
 }
@@ -188,10 +190,12 @@ fn def_ui_inspect() -> ToolDefinition {
 fn def_ui_screenshot() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_screenshot"),
+        title: Some(String::from("Capture Live GUI Screenshot")),
         description: String::from(
             "Capture a deterministic PNG screenshot of the live CurveBook UI, returning inline PNG image content alongside pixel/DPI metadata (or atomically writing/overwriting an optional host output path).",
         ),
         input_schema: strict_schema::<UiScreenshotArgs>(),
+        output_schema: None,
         annotations: ToolAnnotations::from_effects(Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT)),
     }
 }
@@ -199,8 +203,10 @@ fn def_ui_screenshot() -> ToolDefinition {
 fn def_ui_pointer_gesture() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_pointer_gesture"),
+        title: Some(String::from("Send GUI Pointer Gesture")),
         description: String::from("Dispatch a visible mouse/trackpad gesture against a widget_id or logical (x, y) viewport coordinates."),
         input_schema: strict_schema::<UiPointerGestureArgs>(),
+        output_schema: None,
         annotations: ToolAnnotations::from_effects(GUI_DISPATCH_WORST_CASE_EFFECTS),
     }
 }
@@ -208,10 +214,12 @@ fn def_ui_pointer_gesture() -> ToolDefinition {
 fn def_ui_type_text() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_type_text"),
+        title: Some(String::from("Type or Paste GUI Text")),
         description: String::from(
             "Type or paste UTF-8 text (including multi-cell TSV blocks with tabs/newlines) into the focused cell/field or specified widget_id.",
         ),
         input_schema: strict_schema::<UiTypeTextArgs>(),
+        output_schema: None,
         annotations: ToolAnnotations::from_effects(GUI_TYPE_TEXT_WORST_CASE_EFFECTS),
     }
 }
@@ -219,8 +227,10 @@ fn def_ui_type_text() -> ToolDefinition {
 fn def_ui_press_key() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_press_key"),
+        title: Some(String::from("Press GUI Key or Shortcut")),
         description: String::from("Press a keyboard key or shortcut (e.g. Enter, Escape, Tab, Delete, Backspace, Cmd/Ctrl+T, Cmd/Ctrl+E)."),
         input_schema: strict_schema::<UiPressKeyArgs>(),
+        output_schema: None,
         annotations: ToolAnnotations::from_effects(GUI_DISPATCH_WORST_CASE_EFFECTS),
     }
 }
@@ -228,8 +238,10 @@ fn def_ui_press_key() -> ToolDefinition {
 fn def_ui_invoke_menu() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_invoke_menu"),
+        title: Some(String::from("Invoke GUI Menu or Toolbar Item")),
         description: String::from("Invoke a visible menu bar, toolbar, or context-menu item by path or command_id (fails if disabled)."),
         input_schema: strict_schema::<UiInvokeMenuArgs>(),
+        output_schema: None,
         annotations: ToolAnnotations::from_effects(GUI_DISPATCH_WORST_CASE_EFFECTS),
     }
 }
@@ -237,8 +249,10 @@ fn def_ui_invoke_menu() -> ToolDefinition {
 fn def_ui_switch_tab() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_switch_tab"),
+        title: Some(String::from("Switch GUI Sheet or Tab")),
         description: String::from("Switch the active sheet, modal/wizard stage, or ResultSheet sub-tab (fails with disabled_reason if grayed out)."),
         input_schema: strict_schema::<UiSwitchTabArgs>(),
+        output_schema: None,
         annotations: ToolAnnotations::from_effects(Effects::MUTATES_DOCUMENT.with(Effects::CHANGES_UI_STATE).with(Effects::IDEMPOTENT)),
     }
 }

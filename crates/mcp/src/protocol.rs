@@ -5,6 +5,7 @@
 
 use curvebook_math::SafeClamp;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::sync::OnceLock;
 
 use curvebook_doc::ErrorCode;
 use serde::{Deserialize, Serialize};
@@ -15,11 +16,11 @@ use crate::errors::{self, StructuredErrorPayload};
 use crate::prompts::{get_prompt, list_prompts};
 use crate::resources::{ResourceContent, ResourceDescriptor};
 use crate::resources::{ResourceError, list_resource_templates, list_resources, read_resource};
-use crate::tools::decode_base64;
-use crate::tools::{McpServerState, ToolCallError, call_tool, list_tools_for_state};
+use crate::tools::{McpLogLevel, McpServerState, ToolCallError, call_tool, decode_base64, encode_base64, list_tools_for_state};
 
-/// MCP protocol revision advertised by this server during `initialize`.
-pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+/// Latest MCP protocol revision advertised by this server during `initialize` when the client
+/// requests an unsupported revision or omits `protocolVersion`.
+pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 
 /// Guidance string advertised to MCP clients during `initialize`.
 pub const SERVER_INSTRUCTIONS: &str = concat!(
@@ -34,8 +35,16 @@ pub const SERVER_INSTRUCTIONS: &str = concat!(
     "/automation/mcp.html",
 );
 
-/// Newer MCP protocol revision accepted when explicitly requested by a client.
-const SUPPORTED_PROTOCOL_VERSIONS: [&str; 2] = ["2024-11-05", "2025-03-26"];
+/// MCP protocol revisions accepted when explicitly requested by a client during `initialize`.
+const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+
+/// Compact 64x64 CurveBook PNG app icon embedded offline for `serverInfo.icons`.
+const SERVER_ICON_PNG_64: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/64x64/apps/org.curvebook.CurveBook.png");
+
+fn server_icon_data_uri() -> &'static str {
+    static ICON_URI: OnceLock<String> = OnceLock::new();
+    ICON_URI.get_or_init(|| format!("data:image/png;base64,{}", encode_base64(SERVER_ICON_PNG_64))).as_str()
+}
 
 /// Maximum JSON-RPC payload size accepted by default (16 MiB).
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
@@ -201,12 +210,7 @@ pub fn serve_concurrent<R: BufRead + Send + 'static, W: Write>(
         match frame_res? {
             NextFrame::Eof => return Ok(()),
             NextFrame::Payload { bytes, mode } => {
-                if let Some(reply_value) = dispatch_payload(&bytes, state) {
-                    write_json_value(writer, &reply_value, mode)?;
-                }
-                for notif in state.take_pending_notifications() {
-                    write_json_value(writer, &notif, mode)?;
-                }
+                dispatch_and_write_payload(&bytes, mode, writer, state)?;
             }
             NextFrame::RecoverableError { id, mode, code, message } => {
                 let resp = JsonRpcResponse::err(id, code, message, None);
@@ -286,12 +290,7 @@ pub fn serve_with_max_bytes<R: BufRead, W: Write>(reader: &mut R, writer: &mut W
             NextFrame::Eof => return Ok(()),
             NextFrame::Payload { bytes, mode } => {
                 last_mode = mode;
-                if let Some(reply_value) = dispatch_payload(&bytes, state) {
-                    write_json_value(writer, &reply_value, mode)?;
-                }
-                for notif in state.take_pending_notifications() {
-                    write_json_value(writer, &notif, mode)?;
-                }
+                dispatch_and_write_payload(&bytes, mode, writer, state)?;
             }
             NextFrame::RecoverableError { id, mode, code, message } => {
                 last_mode = mode;
@@ -305,6 +304,31 @@ pub fn serve_with_max_bytes<R: BufRead, W: Write>(reader: &mut R, writer: &mut W
             }
         }
     }
+}
+
+fn dispatch_and_write_payload<W: Write>(bytes: &[u8], mode: FramingMode, writer: &mut W, state: &mut McpServerState) -> io::Result<()> {
+    let mut streamed_rx = None;
+    if !state.has_notification_sink() {
+        let (notif_tx, notif_rx) = std::sync::mpsc::channel::<Value>();
+        state.set_notification_sink(Box::new(move |notif| {
+            let _ = notif_tx.send(notif);
+        }));
+        streamed_rx = Some(notif_rx);
+    }
+    let reply_value = dispatch_payload(bytes, state);
+    if let Some(notif_rx) = streamed_rx {
+        let _ = state.take_notification_sink();
+        for notif in notif_rx.try_iter() {
+            write_json_value(writer, &notif, mode)?;
+        }
+    }
+    if let Some(reply_value) = reply_value {
+        write_json_value(writer, &reply_value, mode)?;
+    }
+    for notif in state.take_pending_notifications() {
+        write_json_value(writer, &notif, mode)?;
+    }
+    Ok(())
 }
 
 /// Dispatch a single raw JSON-RPC payload slice against `state`, returning `Some(Value)` when a
@@ -438,6 +462,8 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
         "resources/read" => handle_resources_read(id, &params, state),
         "prompts/list" => handle_prompts_list(id, &params),
         "prompts/get" => handle_prompts_get(id, &params),
+        "completions/complete" => handle_completions_complete(id, &params, state),
+        "logging/setLevel" => handle_logging_set_level(id, &params, state),
         _ => JsonRpcResponse::err(id, ERR_METHOD_NOT_FOUND, format!("method not found: {method}"), None),
     };
     let _ = state.set_active_cancel_token(prev_token);
@@ -489,15 +515,27 @@ fn handle_initialize(id: Value, params: &Value, state: &mut McpServerState) -> J
                 },
                 "resources": {
                     "subscribe": false,
-                    "listChanged": false
+                    "listChanged": true
                 },
                 "prompts": {
                     "listChanged": false
-                }
+                },
+                "completions": {},
+                "logging": {}
             },
             "serverInfo": {
                 "name": SERVER_NAME,
-                "version": env!("CARGO_PKG_VERSION")
+                "title": "CurveBook",
+                "version": env!("CARGO_PKG_VERSION"),
+                "description": "Offline biostatistics, curve fitting, ANOVA, survival, .pzfx/.prism import, and publication graphs.",
+                "websiteUrl": "https://curvebook.org",
+                "icons": [
+                    {
+                        "src": server_icon_data_uri(),
+                        "mimeType": "image/png",
+                        "sizes": ["64x64"]
+                    }
+                ]
             },
             "instructions": SERVER_INSTRUCTIONS
         }),
@@ -522,6 +560,55 @@ fn handle_tools_list(id: Value, params: &Value, state: &mut McpServerState) -> J
     JsonRpcResponse::ok(id, json!({ "tools": list_tools_for_state(state) }))
 }
 
+fn handle_completions_complete(id: Value, params: &Value, state: &mut McpServerState) -> JsonRpcResponse {
+    match crate::completions::handle_complete(params, state) {
+        Ok(result) => JsonRpcResponse::ok(id, result),
+        Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+    }
+}
+
+fn handle_logging_set_level(id: Value, params: &Value, state: &mut McpServerState) -> JsonRpcResponse {
+    let Some(map) = params.as_object() else {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "logging/setLevel params must be an object", None);
+    };
+    let Some(raw_level) = map.get("level").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "logging/setLevel requires a non-empty string \"level\"", None);
+    };
+    let Some(level) = McpLogLevel::parse(raw_level) else {
+        return JsonRpcResponse::err(
+            id,
+            ERR_INVALID_PARAMS,
+            format!("unsupported logging level '{raw_level}'; expected one of: debug, info, notice, warning, error, critical, alert, emergency"),
+            None,
+        );
+    };
+    state.set_log_level(Some(level));
+    JsonRpcResponse::ok(id, json!({}))
+}
+
+fn extract_progress_token(map: &Map<String, Value>) -> Result<Option<Value>, &'static str> {
+    let Some(meta) = map.get("_meta") else {
+        return Ok(None);
+    };
+    if meta.is_null() {
+        return Ok(None);
+    }
+    let Some(meta_obj) = meta.as_object() else {
+        return Err("tools/call \"_meta\" must be an object");
+    };
+    let Some(tok) = meta_obj.get("progressToken") else {
+        return Ok(None);
+    };
+    if tok.is_null() {
+        return Ok(None);
+    }
+    match tok {
+        Value::String(s) if !s.is_empty() => Ok(Some(tok.clone())),
+        Value::Number(_) => Ok(Some(tok.clone())),
+        _ => Err("tools/call \"_meta.progressToken\" must be a non-empty string or number"),
+    }
+}
+
 fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> JsonRpcResponse {
     let Some(map) = params.as_object() else {
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tools/call params must be an object", None);
@@ -536,8 +623,23 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
             return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tools/call \"arguments\" must be an object", None);
         }
     };
+    let progress_token = match extract_progress_token(map) {
+        Ok(tok) => tok,
+        Err(msg) => return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, msg, None),
+    };
 
-    match call_tool(state, name, arguments) {
+    let before_sheets = if state.control_port().is_none() { Some(state.sheet_inventory_fingerprint()) } else { None };
+    let prev_progress = state.set_active_progress_token(progress_token);
+    let call_res = call_tool(state, name, arguments);
+    let _ = state.set_active_progress_token(prev_progress);
+    if let Some(before) = before_sheets
+        && state.control_port().is_none()
+        && state.sheet_inventory_fingerprint() != before
+    {
+        state.queue_resources_list_changed();
+    }
+
+    match call_res {
         Ok(result) => match serde_json::to_value(result) {
             Ok(val) => JsonRpcResponse::ok(id, val),
             Err(err) => JsonRpcResponse::err(id, ERR_INTERNAL_ERROR, format!("failed to encode tool result: {err}"), None),
@@ -637,6 +739,7 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
             out.push(ResourceDescriptor {
                 uri: format!("sheet://{id}"),
                 name: title.to_owned(),
+                title: Some(title.to_owned()),
                 description: format!("{title} (DataSheet: {}, {}x{})", json_str(ds, "kind", "data"), json_u64(ds, "rows"), json_u64(ds, "cols")),
                 mime_type: String::from("application/json"),
             });
@@ -649,6 +752,7 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
             out.push(ResourceDescriptor {
                 uri: format!("sheet://{id}"),
                 name: title.to_owned(),
+                title: Some(title.to_owned()),
                 description: format!("{title} (InfoSheet, {} constant(s))", json_u64(info, "constants")),
                 mime_type: String::from("application/json"),
             });
@@ -661,12 +765,14 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
             out.push(ResourceDescriptor {
                 uri: format!("sheet://{id}"),
                 name: title.to_owned(),
+                title: Some(title.to_owned()),
                 description: format!("{title} (ResultSheet, {} tab(s))", json_u64(rs, "tabs")),
                 mime_type: String::from("application/json"),
             });
             out.push(ResourceDescriptor {
                 uri: format!("result://{id}"),
                 name: format!("{title} JSON Export"),
+                title: Some(format!("{title} (Result JSON)")),
                 description: format!("{title} (ResultSheet JSON export)"),
                 mime_type: String::from("application/json"),
             });
@@ -679,8 +785,16 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
             out.push(ResourceDescriptor {
                 uri: format!("sheet://{id}"),
                 name: title.to_owned(),
+                title: Some(title.to_owned()),
                 description: format!("{title} (GraphSheet, {})", json_str(gs, "kind", "Graph")),
                 mime_type: String::from("application/json"),
+            });
+            out.push(ResourceDescriptor {
+                uri: format!("graph://{id}"),
+                name: format!("{title} (Graph)"),
+                title: Some(format!("{title} (Rendered Image)")),
+                description: format!("Rendered graph image for '{id}' (supports ?format=png|svg&dpi=18..600)"),
+                mime_type: String::from("image/png"),
             });
         }
     }
@@ -691,8 +805,16 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
             out.push(ResourceDescriptor {
                 uri: format!("sheet://{id}"),
                 name: title.to_owned(),
+                title: Some(title.to_owned()),
                 description: format!("{title} (LayoutSheet, {} item(s))", json_u64(ls, "items")),
                 mime_type: String::from("application/json"),
+            });
+            out.push(ResourceDescriptor {
+                uri: format!("graph://{id}"),
+                name: format!("{title} (Layout)"),
+                title: Some(format!("{title} (Rendered Image)")),
+                description: format!("Rendered layout image for '{id}' ({} item(s); supports ?format=png|svg&dpi=18..600)", json_u64(ls, "items")),
+                mime_type: String::from("image/png"),
             });
         }
     }
@@ -836,7 +958,7 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
             let view = crate::resources::ResultSheetView::from_exported(&parsed_rs);
             let out = crate::resources::format_result_sheet_as_sheet_resource(trimmed, &view, &deps, &query);
             let text = serde_json::to_string_pretty(&out).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
-            return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text }]);
+            return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text: Some(text), blob: None }]);
         }
         apply_live_resource_query_to_json(&mut val, id_str, &query)?;
         crate::resources::normalize_live_non_analysis_sheet_resource(&mut val, trimmed);
@@ -853,10 +975,16 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
             }
         }
         let text = serde_json::to_string_pretty(&val).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
-        return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text }]);
+        return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text: Some(text), blob: None }]);
     }
     if let Some(result_raw) = trimmed.strip_prefix("result://") {
         let (id_part, query) = crate::resources::split_resource_query(result_raw)?;
+        if query.format.is_some() {
+            return Err(ResourceError::InvalidUri(String::from("`format` query parameter applies only to `graph://` resources")));
+        }
+        if query.dpi.is_some() {
+            return Err(ResourceError::InvalidUri(String::from("`dpi` query parameter applies only to `graph://` resources")));
+        }
         let id_str = id_part.trim();
         if id_str.is_empty() {
             return Err(ResourceError::InvalidUri(String::from("result:// URI requires a non-empty result sheet id")));
@@ -878,16 +1006,56 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
         let raw_text = String::from_utf8(bytes).map_err(|err| ResourceError::Internal(format!("UTF-8 decode failed: {err}")))?;
         let include_curves = query.include_curves.unwrap_or(!query.detail_summary);
         if include_curves && query.tab_id.is_none() && query.max_rows.is_none() {
-            return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text: raw_text }]);
+            return Ok(vec![ResourceContent {
+                uri: trimmed.to_owned(),
+                mime_type: String::from("application/json"),
+                text: Some(raw_text),
+                blob: None,
+            }]);
         }
         let mut parsed: Value =
             serde_json::from_str(&raw_text).map_err(|err| ResourceError::Internal(format!("live result JSON parse failed: {err}")))?;
         apply_live_resource_query_to_json(&mut parsed, id_str, &query)?;
         let filtered_text =
             serde_json::to_string(&parsed).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
-        return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text: filtered_text }]);
+        return Ok(vec![ResourceContent {
+            uri: trimmed.to_owned(),
+            mime_type: String::from("application/json"),
+            text: Some(filtered_text),
+            blob: None,
+        }]);
     }
-    Err(ResourceError::InvalidUri(format!("unsupported resource URI scheme '{trimmed}'; expected sheet://<id> or result://<id>")))
+    if let Some(graph_raw) = trimmed.strip_prefix("graph://") {
+        let (id_part, query) = crate::resources::split_resource_query(graph_raw)?;
+        let id_str = id_part.trim();
+        if id_str.is_empty() {
+            return Err(ResourceError::InvalidUri(String::from("graph:// URI requires a non-empty graph or layout sheet id")));
+        }
+        crate::resources::validate_graph_query(&query)?;
+        let inspect = state.send_live_control("doc.inspect", json!({ "sheet_id": id_str })).map_err(|err| map_live_resource_error(uri, &err))?;
+        let is_graph_or_layout =
+            inspect.get("section").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("graphs") || s.eq_ignore_ascii_case("layouts"));
+        if !is_graph_or_layout {
+            return Err(ResourceError::NotFound(format!("resource not found: {trimmed}")));
+        }
+        let export_params = crate::resources::read_live_graph_resource_params(id_str, &query);
+        let exported = state.send_live_control("doc.export", export_params).map_err(|err| map_live_resource_error(uri, &err))?;
+        let b64 = exported
+            .get("data_base64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ResourceError::Internal(String::from("live doc.export response missing data_base64")))?;
+        return match query.format.unwrap_or(crate::resources::GraphResourceFormat::Png) {
+            crate::resources::GraphResourceFormat::Png => {
+                Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("image/png"), text: None, blob: Some(b64.to_owned()) }])
+            }
+            crate::resources::GraphResourceFormat::Svg => {
+                let bytes = decode_base64(b64).map_err(|err| ResourceError::Internal(format!("invalid base64 in live doc.export: {err}")))?;
+                let svg = String::from_utf8(bytes).map_err(|err| ResourceError::Internal(format!("SVG UTF-8 decode failed: {err}")))?;
+                Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("image/svg+xml"), text: Some(svg), blob: None }])
+            }
+        };
+    }
+    Err(ResourceError::InvalidUri(format!("unsupported resource URI scheme '{trimmed}'; expected sheet://<id>, result://<id>, or graph://<id>")))
 }
 
 fn map_live_resource_error(uri: &str, err: &StructuredErrorPayload) -> ResourceError {
@@ -1742,5 +1910,302 @@ mod tests {
         assert!(replies[4]["result"]["tools"].is_array(), "tools/list succeeds once initialized");
         assert_eq!(replies[5]["result"], json!({}), "shutdown succeeds");
         assert_eq!(replies[6]["error"]["code"], json!(ERR_INVALID_REQUEST), "post-shutdown tools/list must fail");
+    }
+
+    #[test]
+    fn initialize_negotiates_modern_protocol_revisions_and_advertises_server_info() {
+        for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+            let mut state = McpServerState::new();
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": version }
+            });
+            let resp = super::dispatch_json_value(req, &mut state).expect("initialize response");
+            let result = &resp["result"];
+            assert_eq!(result["protocolVersion"], json!(version));
+            assert_eq!(result["serverInfo"]["name"], json!(super::SERVER_NAME));
+            assert_eq!(result["serverInfo"]["title"], json!("CurveBook"));
+            assert_eq!(result["serverInfo"]["websiteUrl"], json!("https://curvebook.org"));
+            assert!(result["serverInfo"]["description"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+
+        // Unsupported or omitted protocolVersion falls back to the latest supported revision.
+        for params in [json!({ "protocolVersion": "1999-01-01" }), json!({})] {
+            let mut state = McpServerState::new();
+            let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": params });
+            let resp = super::dispatch_json_value(req, &mut state).expect("fallback initialize response");
+            let result = &resp["result"];
+            assert_eq!(result["protocolVersion"], json!(super::MCP_PROTOCOL_VERSION));
+            assert_eq!(result["protocolVersion"], json!("2025-11-25"));
+        }
+    }
+
+    #[test]
+    fn initialize_advertises_offline_icons_resources_list_changed_and_logging_capability() {
+        let mut state = McpServerState::new();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-11-25" }
+        });
+        let resp = super::dispatch_json_value(req, &mut state).expect("initialize response");
+        let result = &resp["result"];
+        assert_eq!(result["capabilities"]["resources"]["subscribe"], json!(false));
+        assert_eq!(result["capabilities"]["resources"]["listChanged"], json!(true));
+        assert_eq!(result["capabilities"]["logging"], json!({}));
+
+        let icons = result["serverInfo"]["icons"].as_array().expect("serverInfo.icons array");
+        assert!(!icons.is_empty(), "serverInfo.icons must include at least one offline icon");
+        let icon = &icons[0];
+        assert_eq!(icon["mimeType"], json!("image/png"));
+        assert_eq!(icon["sizes"], json!(["64x64"]));
+        let src = icon["src"].as_str().expect("icon src string");
+        let b64 = src.strip_prefix("data:image/png;base64,").expect("offline PNG data URI");
+        let decoded = crate::tools::decode_base64(b64).expect("valid base64 icon payload");
+        assert!(decoded.starts_with(b"\x89PNG\r\n\x1a\n"), "decoded icon must be a valid PNG");
+    }
+
+    #[test]
+    fn logging_set_level_filters_and_emits_notifications_message() {
+        use crate::tools::McpLogLevel;
+
+        let mut state = McpServerState::new();
+        assert_eq!(state.log_level(), None);
+
+        // Unset log level suppresses notifications/message.
+        state.emit_log(McpLogLevel::Error, "curvebook.test", json!({ "msg": "suppressed" }));
+        assert!(state.pending_notifications().is_empty());
+
+        // Invalid or missing level rejected with ERR_INVALID_PARAMS.
+        for bad_params in [json!({}), json!({ "level": "verbose" }), json!({ "level": 42 })] {
+            let resp =
+                super::dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "logging/setLevel", "params": bad_params }), &mut state)
+                    .expect("error response");
+            assert_eq!(resp["error"]["code"], json!(ERR_INVALID_PARAMS));
+        }
+
+        // All 8 RFC 5424 levels accepted.
+        for lvl in ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"] {
+            let resp = super::dispatch_json_value(
+                json!({ "jsonrpc": "2.0", "id": 2, "method": "logging/setLevel", "params": { "level": lvl } }),
+                &mut state,
+            )
+            .expect("setLevel ok");
+            assert_eq!(resp["result"], json!({}));
+            assert_eq!(state.log_level().map(McpLogLevel::as_str), Some(lvl));
+        }
+
+        // Set threshold to warning: info suppressed, warning and error emitted.
+        let _ = super::dispatch_json_value(
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "logging/setLevel", "params": { "level": "warning" } }),
+            &mut state,
+        );
+        state.emit_log(McpLogLevel::Info, "curvebook.test", json!("skip"));
+        state.emit_log(McpLogLevel::Warning, "curvebook.test", json!("warn-1"));
+        state.emit_log(McpLogLevel::Error, "curvebook.test", json!("err-1"));
+
+        let drained = state.take_pending_notifications();
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0]["method"], json!("notifications/message"));
+        assert_eq!(drained[0]["params"]["level"], json!("warning"));
+        assert_eq!(drained[0]["params"]["logger"], json!("curvebook.test"));
+        assert_eq!(drained[0]["params"]["data"], json!("warn-1"));
+        assert_eq!(drained[1]["params"]["level"], json!("error"));
+
+        // Wire test: open_file with non-numeric CSV cells emits notifications/message before reply.
+        let dir = std::env::temp_dir().join(format!("curvebook-mcp-log-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let csv_path = dir.join("warn_cells.csv");
+        std::fs::write(&csv_path, "X,Y\n1,2.5\n2,N/A\n3,4.0\n").expect("write csv");
+
+        let mut wire_state = McpServerState::with_workdir(&dir).expect("workdir state");
+        let script = format!(
+            "{}\n{}\n",
+            json!({ "jsonrpc": "2.0", "id": 10, "method": "logging/setLevel", "params": { "level": "warning" } }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": { "name": "open_file", "arguments": { "path": "warn_cells.csv" } }
+            }),
+        );
+        let mut out = Vec::new();
+        let serve_res = serve(&mut Cursor::new(script.into_bytes()), &mut out, &mut wire_state);
+        let _ = std::fs::remove_dir_all(&dir);
+        serve_res.expect("serve open_file");
+        let frames: Vec<Value> = String::from_utf8(out).expect("utf8").lines().map(|l| serde_json::from_str(l).expect("json")).collect();
+        // Frame 0: logging/setLevel ok
+        // Frame 1: notifications/message (curvebook.import warning)
+        // Frame 2: tools/call response (id: 11)
+        // Frame 3: notifications/resources/list_changed
+        assert_eq!(frames.len(), 4, "frames: {frames:?}");
+        assert_eq!(frames[0]["id"], json!(10));
+        assert_eq!(frames[1]["method"], json!("notifications/message"));
+        assert_eq!(frames[1]["params"]["level"], json!("warning"));
+        assert_eq!(frames[1]["params"]["logger"], json!("curvebook.import"));
+        assert_eq!(frames[2]["id"], json!(11));
+        assert_eq!(frames[2]["result"]["isError"], json!(false));
+        assert_eq!(frames[3]["method"], json!("notifications/resources/list_changed"));
+    }
+
+    #[test]
+    fn resources_list_changed_emitted_on_sheet_create_and_delete_only() {
+        let mut state = McpServerState::new();
+        let script = format!(
+            "{}\n{}\n{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "doc_inspect", "arguments": {} }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "command_run",
+                    "arguments": {
+                        "command_id": "sheet.createData",
+                        "params": { "sheet_id": "data-1", "title": "Dose Response", "kind": "XY" }
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "command_run",
+                    "arguments": {
+                        "command_id": "sheet.delete",
+                        "params": { "sheet_id": "data-1" }
+                    }
+                }
+            }),
+        );
+
+        let mut out = Vec::new();
+        serve(&mut Cursor::new(script.into_bytes()), &mut out, &mut state).expect("serve");
+        let frames: Vec<Value> = String::from_utf8(out).expect("utf8").lines().map(|l| serde_json::from_str(l).expect("json")).collect();
+        // Frame 0: doc_inspect reply (no list_changed)
+        // Frame 1: table.create reply
+        // Frame 2: notifications/resources/list_changed
+        // Frame 3: sheet.delete reply
+        // Frame 4: notifications/resources/list_changed
+        assert_eq!(frames.len(), 5, "frames: {frames:?}");
+        assert_eq!(frames[0]["id"], json!(1));
+        assert_eq!(frames[1]["id"], json!(2));
+        assert_eq!(frames[1]["result"]["isError"], json!(false));
+        assert_eq!(frames[2]["method"], json!("notifications/resources/list_changed"));
+        assert_eq!(frames[3]["id"], json!(3));
+        assert_eq!(frames[3]["result"]["isError"], json!(false));
+        assert_eq!(frames[4]["method"], json!("notifications/resources/list_changed"));
+    }
+
+    #[test]
+    fn command_batch_streams_progress_notifications_over_newline_and_content_length() {
+        let batch_req = |id: i64, token: Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {
+                    "name": "command_batch",
+                    "arguments": {
+                        "commands": [
+                            { "command_id": "sheet.createData", "params": { "sheet_id": "d-1", "title": "T1", "kind": "XY" } },
+                            { "command_id": "sheet.createData", "params": { "sheet_id": "d-2", "title": "T2", "kind": "Column" } },
+                            { "command_id": "sheet.rename", "params": { "sheet_id": "d-2", "title": "T2 Renamed" } }
+                        ]
+                    },
+                    "_meta": { "progressToken": token }
+                }
+            })
+        };
+
+        // 1. Newline-delimited JSON-RPC framing
+        let mut nl_state = McpServerState::new();
+        let nl_input = format!("{}\n", batch_req(10, json!("batch-tok-1")));
+        let mut nl_out = Vec::new();
+        serve(&mut Cursor::new(nl_input.into_bytes()), &mut nl_out, &mut nl_state).expect("serve nl");
+        let nl_frames: Vec<Value> = String::from_utf8(nl_out).expect("utf8").lines().map(|l| serde_json::from_str(l).expect("json")).collect();
+        assert_eq!(nl_frames.len(), 5, "3 progress + 1 reply + 1 resources/list_changed; got: {nl_frames:?}");
+        for (idx, expected_cmd) in ["sheet.createData", "sheet.createData", "sheet.rename"].into_iter().enumerate() {
+            assert_eq!(nl_frames[idx]["method"], json!("notifications/progress"));
+            assert_eq!(nl_frames[idx]["params"]["progressToken"], json!("batch-tok-1"));
+            assert_eq!(nl_frames[idx]["params"]["progress"], json!((idx + 1) as u64));
+            assert_eq!(nl_frames[idx]["params"]["total"], json!(3));
+            assert_eq!(nl_frames[idx]["params"]["message"], json!(expected_cmd));
+        }
+        assert_eq!(nl_frames[3]["id"], json!(10));
+        assert_eq!(nl_frames[3]["result"]["isError"], json!(false));
+        assert_eq!(nl_frames[4]["method"], json!("notifications/resources/list_changed"));
+
+        // 2. Content-Length framing with numeric progressToken
+        let mut cl_state = McpServerState::new();
+        let cl_body = batch_req(20, json!(42)).to_string();
+        let cl_input = frame_content_length(&cl_body);
+        let mut cl_out = Vec::new();
+        serve(&mut Cursor::new(cl_input), &mut cl_out, &mut cl_state).expect("serve cl");
+        let cl_frames = decode_content_length_frames(&cl_out);
+        assert_eq!(cl_frames.len(), 5, "got: {cl_frames:?}");
+        assert_eq!(cl_frames[0]["method"], json!("notifications/progress"));
+        assert_eq!(cl_frames[0]["params"]["progressToken"], json!(42));
+        assert_eq!(cl_frames[0]["params"]["progress"], json!(1));
+        assert_eq!(cl_frames[1]["params"]["progress"], json!(2));
+        assert_eq!(cl_frames[2]["params"]["progress"], json!(3));
+        assert_eq!(cl_frames[3]["id"], json!(20));
+        assert_eq!(cl_frames[4]["method"], json!("notifications/resources/list_changed"));
+
+        // 3. Direct live sink callback fires mid-flight before dispatch_json_value returns
+        let (tx, rx) = std::sync::mpsc::channel::<Value>();
+        let mut sink_state = McpServerState::new();
+        sink_state.set_notification_sink(Box::new(move |notif| {
+            let _ = tx.send(notif);
+        }));
+        let reply = super::dispatch_json_value(batch_req(30, json!("live-tok")), &mut sink_state).expect("reply");
+        assert_eq!(reply["id"], json!(30));
+        let received: Vec<Value> = rx.try_iter().collect();
+        assert_eq!(received.len(), 3);
+        assert_eq!(received[0]["params"]["progressToken"], json!("live-tok"));
+        assert_eq!(received[2]["params"]["progress"], json!(3));
+        assert!(sink_state.active_progress_token().is_none(), "progress token must be restored after tools/call");
+    }
+
+    #[test]
+    fn completions_complete_capability_and_dispatch() {
+        let mut state = McpServerState::new();
+        let init = super::dispatch_json_value(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "test", "version": "1.0" } }
+            }),
+            &mut state,
+        )
+        .expect("init reply");
+        assert!(init["result"]["capabilities"]["completions"].is_object());
+
+        let resp = super::dispatch_json_value(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "completions/complete",
+                "params": {
+                    "ref": { "type": "ref/prompt", "name": "anova_multiple_comparisons" },
+                    "argument": { "name": "design", "value": "w" }
+                }
+            }),
+            &mut state,
+        )
+        .expect("completions reply");
+        assert_eq!(resp["result"]["completion"]["values"], json!(["welch"]));
+        assert_eq!(resp["result"]["completion"]["total"], json!(1));
+        assert_eq!(resp["result"]["completion"]["hasMore"], json!(false));
     }
 }

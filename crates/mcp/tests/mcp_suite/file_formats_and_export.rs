@@ -920,6 +920,84 @@ fn save_file_and_export_enforce_fingerprints_readonly_and_dirty_preservation_hea
 }
 
 #[test]
+fn export_supports_jpg_transparent_bg_grayscale_and_outline_text_options() -> TestResult {
+    let dir = TempDir::new("mcp-export-parity")?;
+    let mut state = McpServerState::with_workdir(dir.path()).map_err(|e| e.to_string())?;
+    call_ok_json(&mut state, "command_run", json!({ "command_id": "sheet.createData", "params": { "sheet_id": "d1", "rows": 3, "cols": 2 } }))?;
+    call_ok_json(
+        &mut state,
+        "command_run",
+        json!({ "command_id": "table.paste", "params": { "sheet_id": "d1", "start_row": 0, "start_col": 0, "text": "1\t2\n2\t4\n3\t6" } }),
+    )?;
+    call_ok_json(&mut state, "command_run", json!({ "command_id": "graph.create", "params": { "sheet_id": "g1", "data_sheet_id": "d1" } }))?;
+
+    // Inline JPEG export returns image/jpeg content block + metadata.
+    let jpg_inline = call_tool(
+        &mut state,
+        "export",
+        json!({ "format": "jpg", "sheet_id": "g1", "width_px": 240, "height_px": 180, "dpi": 96, "jpeg_quality": 85, "grayscale": true }),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    assert!(!jpg_inline.is_error, "inline jpg failed: {jpg_inline:?}");
+    assert!(
+        jpg_inline.content.iter().any(|b| matches!(b, ContentBlock::Image { mime_type, data } if mime_type == "image/jpeg" && !data.is_empty())),
+        "expected image/jpeg block: {jpg_inline:?}"
+    );
+    assert_eq!(jpg_inline.structured_content.as_ref().and_then(|v| v.get("format")), Some(&json!("jpg")));
+
+    // File JPEG export accepts both .jpg and .jpeg extensions.
+    for name in ["fig.jpg", "fig.jpeg"] {
+        let out = call_ok_json(&mut state, "export", json!({ "format": "jpg", "sheet_id": "g1", "output_path": name, "jpeg_quality": 90 }))?;
+        assert_eq!(out["exported"], json!(true));
+        let bytes = fs::read(dir.child(name)).map_err(|e| e.to_string())?;
+        assert!(bytes.starts_with(&[0xFF, 0xD8, 0xFF]), "{name} must have JPEG SOI header");
+    }
+
+    // Transparent PNG and outlined SVG/PDF succeed.
+    let png_trans = call_tool(&mut state, "export", json!({ "format": "png", "sheet_id": "g1", "transparent_bg": true, "grayscale": true }))
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(!png_trans.is_error, "transparent png failed: {png_trans:?}");
+
+    let svg_out = call_tool(&mut state, "export", json!({ "format": "svg", "sheet_id": "g1", "transparent_bg": true, "svg_outline_text": true }))
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(!svg_out.is_error, "svg_outline_text failed: {svg_out:?}");
+
+    let pdf_out =
+        call_tool(&mut state, "export", json!({ "format": "pdf", "sheet_id": "g1", "pdf_outline_text": true })).map_err(|e| format!("{e:?}"))?;
+    assert!(!pdf_out.is_error, "pdf_outline_text failed: {pdf_out:?}");
+
+    // Reject unsupported combinations (`transparent_bg` on jpg/pdf, `grayscale` on svg, out-of-range `jpeg_quality`).
+    run_tool_cases(
+        &mut state,
+        &[
+            ToolCallCase {
+                label: "transparent_bg_jpg_rejected",
+                tool: "export",
+                args: json!({ "format": "jpg", "sheet_id": "g1", "transparent_bg": true }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "grayscale_svg_rejected",
+                tool: "export",
+                args: json!({ "format": "svg", "sheet_id": "g1", "grayscale": true }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "jpeg_quality_zero_rejected",
+                tool: "export",
+                args: json!({ "format": "jpg", "sheet_id": "g1", "jpeg_quality": 0 }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+        ],
+    )?;
+
+    Ok(())
+}
+
+#[test]
 fn mcp_export_supports_pptx_and_docx_inline_and_to_disk() -> TestResult {
     use curvebook_format::ZipArchive;
 

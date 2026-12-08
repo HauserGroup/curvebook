@@ -536,7 +536,8 @@ fn rv95_resources_read_caps_csv_preview_rows_and_bytes_and_surfaces_export_error
     let mut doc = ProjectDocument::new("RV-95 Preview Caps").unwrap();
     doc.add_data_sheet(DataSheet::new("xy-many-rows", "Many Rows", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
-    let val: Value = serde_json::from_str(&read_resource(&doc, "sheet://xy-many-rows").expect("row-capped")[0].text).unwrap();
+    let val: Value =
+        serde_json::from_str(read_resource(&doc, "sheet://xy-many-rows").expect("row-capped")[0].text.as_deref().expect("text")).unwrap();
     let preview = val["csv_preview"].as_str().unwrap();
     assert_eq!((&val["rows"], &val["csv_preview_truncated"], preview.lines().count()), (&json!(250), &json!(true), 101));
     assert!(!preview.contains("249,498"), "tail rows must not be serialized in preview");
@@ -549,7 +550,8 @@ fn rv95_resources_read_caps_csv_preview_rows_and_bytes_and_surfaces_export_error
         }
     }
     doc.add_data_sheet(DataSheet::new("xy-wide", "Wide Sheet", TableArchetype::Xy(wide_xy)).unwrap()).unwrap();
-    let wide_val: Value = serde_json::from_str(&read_resource(&doc, "sheet://xy-wide").expect("byte-capped")[0].text).unwrap();
+    let wide_val: Value =
+        serde_json::from_str(read_resource(&doc, "sheet://xy-wide").expect("byte-capped")[0].text.as_deref().expect("text")).unwrap();
     assert_eq!(wide_val["csv_preview_truncated"], json!(true));
     assert!(wide_val["csv_preview"].as_str().unwrap().len() <= 65_536);
 
@@ -730,16 +732,18 @@ fn filtered_result_resource_matches_unfiltered_export_fields_and_float_guards() 
     }
     assert!(doc.result_sheet(&curvebook_doc::SheetId::new("res-lin")).unwrap().observation_accounting().is_some());
 
-    let full_json: Value = serde_json::from_str(&read_resource(&doc, "result://res-lin").expect("unfiltered")[0].text).unwrap();
+    let full_json: Value =
+        serde_json::from_str(read_resource(&doc, "result://res-lin").expect("unfiltered")[0].text.as_deref().expect("text")).unwrap();
     assert!(full_json.get("provenance").is_some() && full_json.get("cell_details").is_some() && full_json.get("observation_accounting").is_some());
 
     let eq_json: Value =
-        serde_json::from_str(&read_resource(&doc, "result://res-lin?max_rows=100&include_curves=true").expect("eq")[0].text).unwrap();
+        serde_json::from_str(read_resource(&doc, "result://res-lin?max_rows=100&include_curves=true").expect("eq")[0].text.as_deref().expect("text"))
+            .unwrap();
     assert_eq!(eq_json, full_json, "filtered result JSON must equal unfiltered export_result_sheet_json");
 
     let first_tab = full_json["tabs"].as_array().and_then(|arr| arr.first()).and_then(|t| t["id"].as_str()).expect("first tab id");
     let filt_uri = format!("result://res-lin?tab_id={first_tab}&max_rows=2&include_curves=false");
-    let filt_json: Value = serde_json::from_str(&read_resource(&doc, &filt_uri).expect("filt")[0].text).unwrap();
+    let filt_json: Value = serde_json::from_str(read_resource(&doc, &filt_uri).expect("filt")[0].text.as_deref().expect("text")).unwrap();
     assert_eq!(
         (&filt_json["provenance"], &filt_json["cell_details"], &filt_json["observation_accounting"]),
         (&full_json["provenance"], &full_json["cell_details"], &full_json["observation_accounting"])
@@ -827,4 +831,170 @@ fn mcp_csv_preview_respects_multiline_quoted_record_boundaries() {
     let res_preview = res_json["csv_preview"].as_str().expect("resource csv_preview");
     assert!(res_preview.contains("first\nsecond"), "resource preview must keep full multiline cell: {res_preview:?}");
     assert_eq!(res_preview.chars().filter(|&c| c == '"').count() % 2, 0);
+}
+
+#[test]
+fn core_tools_expose_titles_output_schemas_and_full_parameter_descriptions() {
+    fn assert_all_properties_described(schema: &Value, path: &str) {
+        if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+            for (prop_name, prop_schema) in props {
+                let prop_path = format!("{path}.{prop_name}");
+                let desc = prop_schema.get("description").and_then(Value::as_str).unwrap_or("");
+                assert!(!desc.trim().is_empty(), "missing or empty description on `{prop_path}`");
+                assert_all_properties_described(prop_schema, &prop_path);
+            }
+        }
+        if let Some(items) = schema.get("items") {
+            assert_all_properties_described(items, &format!("{path}[]"));
+        }
+    }
+
+    let mut state = McpServerState::new();
+    let core_reply = rpc_roundtrip(&mut state, 301, "tools/list", json!({})).expect("core tools/list");
+    let core_tools = core_reply["result"]["tools"].as_array().expect("core tools array");
+    assert_eq!(core_tools.len(), 10);
+
+    let mut core_names = BTreeSet::new();
+    for tool in core_tools {
+        let name = tool["name"].as_str().expect("tool name");
+        core_names.insert(name.to_owned());
+        assert!(tool["title"].as_str().is_some_and(|t| !t.trim().is_empty()), "core tool `{name}` must expose non-empty `title`");
+        let output_schema = tool.get("outputSchema").unwrap_or_else(|| panic!("core tool `{name}` missing `outputSchema`"));
+        assert_eq!(output_schema["type"], json!("object"), "core tool `{name}` outputSchema must be an object schema");
+        assert_all_properties_described(&tool["inputSchema"], name);
+    }
+
+    call_ok_json(&mut state, "enable_toolset", json!({ "groups": ["sheet", "gui"] })).expect("enable sheet + gui");
+    let full_reply = rpc_roundtrip(&mut state, 302, "tools/list", json!({})).expect("full tools/list");
+    let all_tools = full_reply["result"]["tools"].as_array().expect("all tools array");
+    assert_eq!(all_tools.len(), 10 + registry().specs_by_group(CommandGroup::Sheet).len() + 7);
+
+    for tool in all_tools {
+        let name = tool["name"].as_str().expect("tool name");
+        assert!(tool["title"].as_str().is_some_and(|t| !t.trim().is_empty()), "tool `{name}` must expose non-empty `title`");
+        if !core_names.contains(name) {
+            assert!(tool.get("outputSchema").is_none(), "non-core tool `{name}` should omit `outputSchema`");
+        }
+    }
+}
+
+#[test]
+fn all_seven_workflow_prompts_list_render_validate_and_cite_valid_commands() {
+    let mut state = McpServerState::new();
+
+    let expected_prompts = [
+        "dose_response_curve_fit",
+        "choose_two_group_test",
+        "publication_figure_checklist",
+        "anova_multiple_comparisons",
+        "survival_kaplan_meier",
+        "microplate_dose_response",
+        "import_and_audit_legacy_file",
+    ];
+
+    let list_reply = rpc_roundtrip(&mut state, 400, "prompts/list", json!({})).expect("prompts/list");
+    let prompts = list_reply["result"]["prompts"].as_array().expect("prompts array");
+    assert_eq!(prompts.len(), expected_prompts.len());
+    let listed_names: Vec<&str> = prompts.iter().filter_map(|p| p["name"].as_str()).collect();
+    assert_eq!(listed_names, expected_prompts);
+    for prompt in prompts {
+        let name = prompt["name"].as_str().expect("prompt name");
+        assert!(prompt["title"].as_str().is_some_and(|t| !t.trim().is_empty()), "prompt `{name}` missing title");
+        assert!(prompt["description"].as_str().is_some_and(|d| !d.trim().is_empty()), "prompt `{name}` missing description");
+    }
+
+    let valid_cases: Vec<(&str, Value, &[&str])> = vec![
+        ("dose_response_curve_fit", json!({ "sheet_id": "xy-1", "response_type": "agonist" }), &["log_agonist_vs_response_4pl", "fit.run"]),
+        ("choose_two_group_test", json!({ "sheet_id": "col-1", "paired": "true", "parametric": "true" }), &["Paired Student's t-test", "stats.run"]),
+        (
+            "publication_figure_checklist",
+            json!({ "graph_sheet_id": "graph-2", "target_format": "jpg" }),
+            &["jpg", "jpeg_quality", "graph.preflightCheck"],
+        ),
+        ("publication_figure_checklist", json!({ "graph_sheet_id": "graph-2", "target_format": "emf" }), &["emf", "EMF", "graph.preflightCheck"]),
+        (
+            "anova_multiple_comparisons",
+            json!({ "sheet_id": "col-anova", "design": "welch", "show_cld": "true" }),
+            &["welch_anova", "stats.run", "graph.setCompactLetterDisplay", "exact"],
+        ),
+        (
+            "anova_multiple_comparisons",
+            json!({ "design": "kruskal_wallis", "show_cld": "false" }),
+            &["kruskal_wallis", "graph.addComparisonBrackets"],
+        ),
+        ("anova_multiple_comparisons", json!({ "design": "two_way" }), &["grp-1", "two_way_anova"]),
+        (
+            "survival_kaplan_meier",
+            json!({ "sheet_id": "surv-2", "compare_test": "log_rank" }),
+            &["kaplan_meier", "gehan_breslow_wilcoxon\":false", "exact P values"],
+        ),
+        (
+            "survival_kaplan_meier",
+            json!({ "sheet_id": "surv-2", "compare_test": "gehan_breslow_wilcoxon" }),
+            &["gehan_breslow_wilcoxon\":true", "Gehan-Breslow-Wilcoxon"],
+        ),
+        (
+            "microplate_dose_response",
+            json!({ "plate_path": "assay96.csv", "response_type": "antagonist" }),
+            &["assay96.csv", "table.importPlateMap", "log_inhibitor_vs_response_4pl", "fit.run"],
+        ),
+        (
+            "import_and_audit_legacy_file",
+            json!({ "path": "archive.prism" }),
+            &["archive.prism", "open_file", "project.recalculate", "result.generateReport", "graph.preflightCheck", "save_file"],
+        ),
+    ];
+
+    let reg = registry();
+    let known_prefixes = [
+        "project.",
+        "sheet.",
+        "table.",
+        "transform.",
+        "stats.",
+        "fit.",
+        "graph.",
+        "layout.",
+        "result.",
+        "analysis.",
+        "analyze.",
+        "edit.",
+        "export.",
+        "info.",
+        "file.",
+    ];
+
+    for (idx, (name, arguments, needles)) in valid_cases.into_iter().enumerate() {
+        let reply = rpc_roundtrip(&mut state, 410 + idx as i64, "prompts/get", json!({ "name": name, "arguments": arguments })).expect("prompts/get");
+        assert!(reply.get("error").is_none(), "unexpected error for `{name}`: {reply}");
+        let txt = reply["result"]["messages"][0]["content"]["text"].as_str().expect("prompt text");
+        for needle in needles {
+            assert!(txt.contains(needle), "prompt `{name}` missing `{needle}` in:\n{txt}");
+        }
+        // Verify every backtick-quoted engine command ID exists in cmd::registry().
+        for segment in txt.split('`').skip(1).step_by(2) {
+            if known_prefixes.iter().any(|p| segment.starts_with(p)) && !segment.contains(' ') {
+                assert!(reg.get(segment).is_some(), "prompt `{name}` cited unknown engine command `{segment}`");
+            }
+        }
+    }
+
+    let invalid_cases = [
+        ("publication_figure_checklist", json!({ "target_format": "bmp" })),
+        ("anova_multiple_comparisons", json!({ "design": "three_way" })),
+        ("anova_multiple_comparisons", json!({ "show_cld": "yes" })),
+        ("anova_multiple_comparisons", json!({ "unexpected": "1" })),
+        ("survival_kaplan_meier", json!({ "compare_test": "cox" })),
+        ("survival_kaplan_meier", json!({ "sheet_id": "   " })),
+        ("microplate_dose_response", json!({ "response_type": "partial" })),
+        ("microplate_dose_response", json!({ "plate_path": 42 })),
+        ("import_and_audit_legacy_file", json!({ "path": "" })),
+        ("import_and_audit_legacy_file", json!({ "extra": "nope" })),
+    ];
+
+    for (idx, (name, arguments)) in invalid_cases.into_iter().enumerate() {
+        let reply =
+            rpc_roundtrip(&mut state, 500 + idx as i64, "prompts/get", json!({ "name": name, "arguments": arguments })).expect("invalid prompts/get");
+        assert_eq!(reply["error"]["code"], json!(ERR_INVALID_PARAMS), "expected invalid params for `{name}` with {arguments}: {reply}");
+    }
 }

@@ -65,7 +65,15 @@ Framing, handshake, and protocol revisions are documented in the [MCP server ref
 
 - **Transport (`crates/mcp/src/protocol.rs`):** Default headless `curvebook-cli mcp` opens no network sockets; loopback TCP (`127.0.0.1`) is used only when `--control-port` or `CURVEBOOK_CONTROL_PORT` is supplied.
 - **Limits:** `MAX_REQUEST_BYTES = 16 MiB` (`MAX_DRAIN_BYTES = 64 MiB`), `MAX_HEADER_LINE_BYTES = 8 KiB`, `MAX_HEADER_COUNT = 32`, and `MAX_BATCH_LEN = 256`.
-- **Handshake & methods:** `initialize` emits `SERVER_INSTRUCTIONS`. Supported methods: `initialize`, `shutdown`, `notifications/initialized`, `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get`. In single-threaded stdio mode, `notifications/cancelled` applies to queued/batched requests (pre-cancelling matching request IDs processed later in a JSON-RPC batch) and exposes cooperative cancellation via the in-process `CancellationRegistry`.
+- **Handshake & methods:** `initialize` emits `SERVER_INSTRUCTIONS`, `serverInfo.icons` (offline embedded 64×64 PNG data URI), and capabilities (`tools.listChanged: true`, `resources.listChanged: true`, `completions: {}`, `logging: {}`). Supported methods: `initialize`, `shutdown`, `notifications/initialized`, `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, `prompts/get`, `completions/complete`, and `logging/setLevel`. Server-initiated notifications: `notifications/tools/list_changed`, `notifications/resources/list_changed`, `notifications/progress`, and `notifications/message`. In single-threaded stdio mode, `notifications/cancelled` applies to queued/batched requests (pre-cancelling matching request IDs processed later in a JSON-RPC batch) and exposes cooperative cancellation via the in-process `CancellationRegistry`.
+
+### Module Overview (`crates/mcp/src/`)
+
+- `protocol.rs`: Stdio JSON-RPC transport (NDJSON & `Content-Length` auto-detection), `initialize` metadata and `serverInfo.icons`, method dispatch (including `completions/complete` and `logging/setLevel`), live notification sink for streaming mid-flight `notifications/progress` and `notifications/message` on the active framing mode, and `notifications/resources/list_changed` emission when headless tool calls modify the sheet inventory.
+- `completions.rs`: `completions/complete` handler for `ref/prompt` arguments (active sheet/graph IDs and prompt enum values) and `ref/resource` URI templates (`sheet://{id}`, `result://{id}`, `graph://{id}`), with case-insensitive prefix filtering capped at 100 values.
+- `resources.rs`: `sheet://`, `result://`, and `graph://` resource descriptors and templates with `title` metadata, text + base64 `blob` `ResourceContent`, and `graph://{id}` rendering (`?format=png` base64 blob default, `?format=svg` text, `?dpi=18..=600` defaulting to `144`).
+- `prompts.rs`: Guided scientific workflow prompts (`dose_response_curve_fit`, `choose_two_group_test`, `publication_figure_checklist`, `anova_multiple_comparisons`, `survival_kaplan_meier`, `microplate_dose_response`, `import_and_audit_legacy_file`) with `title` metadata and strict argument validation.
+- `tools/` (`mod.rs`, `catalog.rs`, `dispatch.rs`, `gui_tools.rs`), `toolsets.rs`, `formats.rs`, `ui_catalog.rs`, `errors.rs`: Core tools with `title` and `outputSchema`, progressive `CommandGroup` and `gui` toolsets, `McpLogLevel` (RFC 5424) and `_meta.progressToken` state on `McpServerState`, and streaming progress/log notifications from `command_batch`, `export`, `render_preview`, and `open_file`.
 
 ## Modes & Reach
 
@@ -73,7 +81,7 @@ The desktop application (`curvebook`) provides the declarative `egui 0.37` deskt
 
 | Mode | Reach |
 |---|---|
-| `curvebook-cli mcp` (default, headless) | Every registered engine command in `cmd::registry()` through `command_run`, `command_batch` (with `atomic: true` snapshot rollback), and per-command toolset tools, plus `doc_inspect`, `open_file`, `save_file`, `render_preview`, `export`, `sheet://` / `result://` resources, and guided prompts. UI-only `ui.*` commands report `"available": false`, `"requires_live_attach": true` in `command_list` and return `ErrorCode::Conflict` if called; the opt-in `gui` tools also return `Conflict` unless `--control-port` is active. |
+| `curvebook-cli mcp` (default, headless) | Every registered engine command in `cmd::registry()` through `command_run`, `command_batch` (with `atomic: true` snapshot rollback), and per-command toolset tools, plus `doc_inspect`, `open_file`, `save_file`, `render_preview`, `export`, `sheet://` / `result://` / `graph://` resources, guided prompts, `completions/complete`, and streaming progress/logging notifications. UI-only `ui.*` commands report `"available": false`, `"requires_live_attach": true` in `command_list` and return `ErrorCode::Conflict` if called; the opt-in `gui` tools also return `Conflict` unless `--control-port` is active. |
 | `curvebook-cli mcp --control-port <port>` | Same toolset surface forwarded over `127.0.0.1:<port>` to a running `curvebook --control <port>` instance (headless by default, or `curvebook --control <port> --window` for a shared visible desktop window), enabling the synced `ui.*` UI commands and the opt-in `gui` tools against the live `UiApp` session. |
 
 ## Status & Current Limitations
@@ -106,11 +114,11 @@ curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--control-toke
 
 ## `gui` Toolset & `GuiSessionHost` (`R8.6`, `R7.3`)
 
-Verified in `crates/mcp/src/{gui_tools.rs, tools.rs, protocol.rs}` and `apps/curvebook-cli/src/main.rs` (see [`gui-workflows.md`](gui-workflows.md)):
+Verified in `crates/mcp/src/{gui_tools.rs, tools/, protocol.rs}` and `apps/curvebook-cli/src/main.rs` (see [`gui-workflows.md`](gui-workflows.md)):
 
 ### 1. Hosts & Live Attachment
 
-- **`GuiSessionHost` (`crates/mcp/src/tools.rs`):** Trait (`call_gui`, plus optional `hosted_session` / `hosted_session_mut` / `sync_after_session_mutation`) implemented outside `crates/mcp` so MCP can drive an embedded `UiApp` without depending on `curvebook-ui-egui`. `McpServerState` routes all `7` `gui` tools either to an attached `GuiSessionHost` (`with_gui_host` / `set_gui_host`) or over loopback TCP via `--control-port <port>` (`with_control_port`, `run_stdio_with_control_port`). Calling a `gui` tool with neither returns `ErrorCode::Conflict`.
+- **`GuiSessionHost` (`crates/mcp/src/tools/gui_tools.rs`, re-exported from `crates/mcp/src/tools/mod.rs`):** Trait (`call_gui`, plus optional `hosted_session` / `hosted_session_mut` / `sync_after_session_mutation`) implemented outside `crates/mcp` so MCP can drive an embedded `UiApp` without depending on `curvebook-ui-egui`. `McpServerState` routes all `7` `gui` tools either to an attached `GuiSessionHost` (`with_gui_host` / `set_gui_host`) or over loopback TCP via `--control-port <port>` (`with_control_port`, `run_stdio_with_control_port`). Calling a `gui` tool with neither returns `ErrorCode::Conflict`.
 - **Live attachment:** Run `curvebook --control <N>` (or `curvebook --control <N> --window` for a visible shared desktop window) and connect with `curvebook-cli mcp --control-port <N>`, then call `enable_toolset` with `{ "group": "gui", "enabled": true }` to expose the `7` `gui` tools alongside the core tools.
 
 ### 2. The 7-Tool `gui` Surface (`GUI_TOOL_NAMES`)

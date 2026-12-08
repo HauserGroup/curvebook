@@ -1480,6 +1480,7 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
     }
 
     let mut outcomes = Vec::with_capacity(items.len());
+    let total = items.len() as u64;
     let cancel = state.current_cancel_token();
 
     for (idx, (command_id, params)) in items.into_iter().enumerate() {
@@ -1490,6 +1491,7 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
         match execute_single_command(state, &command_id, params) {
             Ok(outcome) => {
                 outcomes.push(json!({ "index": idx, "ok": true, "outcome": outcome }));
+                state.emit_progress((idx + 1) as u64, Some(total), Some(command_id.as_str()));
             }
             Err(err) => {
                 return Ok(build_non_atomic_failure_result(idx, command_id, &err, outcomes));
@@ -1525,6 +1527,10 @@ fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String,
 
     match exec_result {
         Ok((outcomes, dirty)) => {
+            let total = steps.len() as u64;
+            for (idx, step) in steps.iter().enumerate() {
+                state.emit_progress((idx + 1) as u64, Some(total), Some(step.command_id.as_str()));
+            }
             let results: Vec<Value> = outcomes
                 .iter()
                 .enumerate()
