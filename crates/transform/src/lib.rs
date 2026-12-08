@@ -45,9 +45,10 @@ pub use curve::{
 };
 pub use error::TransformError;
 pub use formula::{
-    BinaryOp, DependencyTarget, Expr, FormulaContext, FormulaValue, ScalarEnv, TableEvalContext, UnaryOp, VarRef, eval_column_expr, eval_scalar_expr,
-    evaluate_calculated_variables, evaluate_data_sheet_calculated_variables, evaluate_formula_for_sheet, extract_dependencies, parse_formula,
-    unlink_calculated_variable, validate_no_formula_cycle,
+    BinaryOp, DependencyTarget, Expr, FORMULA_CANCEL_CHECK_INTERVAL, FormulaContext, FormulaValue, MAX_FORMULA_ROW_OPS, ScalarEnv, TableEvalContext,
+    UnaryOp, VarRef, estimate_formula_row_ops, eval_column_expr, eval_column_expr_cancellable, eval_scalar_expr, evaluate_calculated_variables,
+    evaluate_calculated_variables_cancellable, evaluate_data_sheet_calculated_variables, evaluate_data_sheet_calculated_variables_cancellable,
+    evaluate_formula_for_sheet, extract_dependencies, parse_formula, unlink_calculated_variable, validate_no_formula_cycle,
 };
 pub use import::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline, detect_link_cycles};
 pub use mv_pivot::{

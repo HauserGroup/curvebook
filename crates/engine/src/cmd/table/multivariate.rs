@@ -7,7 +7,7 @@ use curvebook_doc::{
     SheetCellRange, SheetId, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource,
     validate_project_cells, validate_title,
 };
-use curvebook_transform::{evaluate_data_sheet_calculated_variables, unlink_calculated_variable, validate_no_formula_cycle};
+use curvebook_transform::{evaluate_data_sheet_calculated_variables_cancellable, unlink_calculated_variable, validate_no_formula_cycle};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -499,6 +499,7 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
     }
     let raw_id = p.sheet_id.clone();
     let formula = p.formula.clone();
+    let cancelled = ctx.cancelled;
 
     let (id, col_idx, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let other_cells = doc.total_allocated_cells()?.saturating_sub(doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots()));
@@ -593,7 +594,7 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
         }
         ds.plate_well_origins.retain(|o| o.coord.col != col_idx);
 
-        evaluate_data_sheet_calculated_variables(ds, info_snapshot.as_ref())?;
+        evaluate_data_sheet_calculated_variables_cancellable(ds, info_snapshot.as_ref(), Some(cancelled))?;
         ds.prune_stale_plate_well_origins();
         if !created_new && p.title.is_some() {
             propagate_mv_variable_renames(doc, id, &old_titles);
@@ -658,6 +659,7 @@ pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalcul
         }
     }
 
+    let cancelled = ctx.cancelled;
     let (id, (col_idx, col_title, previous_formula, final_role), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let info_snapshot = doc.data_sheet(id).and_then(|ds| ds.info_sheet_id.as_ref()).and_then(|iid| doc.info_sheet(iid)).cloned();
         let ds = require_unfrozen_data_sheet_mut(doc, id)?;
@@ -671,7 +673,7 @@ pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalcul
         };
         let previous = unlink_calculated_variable(ds, col_idx)?;
         // Re-evaluate any remaining calculated columns that might reference this column.
-        evaluate_data_sheet_calculated_variables(ds, info_snapshot.as_ref())?;
+        evaluate_data_sheet_calculated_variables_cancellable(ds, info_snapshot.as_ref(), Some(cancelled))?;
         let TableArchetype::MultipleVariables(ref mv) = ds.archetype else {
             return Err(bad_input(format!("sheet `{id}` is not a MultipleVariables table")));
         };

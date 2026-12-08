@@ -9,7 +9,9 @@ use curvebook_doc::{
     ResultSheet, ResultStatus, SheetId, TableArchetype, XColumnMode,
 };
 use curvebook_fit::HookContext;
-use curvebook_transform::{TransformContext, TransformError, evaluate_data_sheet_calculated_variables, execute_analysis_transform_cancellable};
+use curvebook_transform::{
+    TransformContext, TransformError, evaluate_data_sheet_calculated_variables_cancellable, execute_analysis_transform_cancellable,
+};
 
 use super::links::{data_sheet_has_stale_cached_links, refresh_data_sheet_links};
 use super::topo::{DependentsMap, topological_order_with_dependents};
@@ -290,9 +292,11 @@ fn evaluate_data_sheet_node(
     let Some(ds_mut) = working.data_sheets.get_mut(ds_idx) else {
         return Ok(refreshed);
     };
-    let eval_cols = evaluate_data_sheet_calculated_variables(ds_mut, info_opt.as_ref()).map_err(|err| {
+    let eval_cols = evaluate_data_sheet_calculated_variables_cancellable(ds_mut, info_opt.as_ref(), cancelled).map_err(|err| {
         let mut engine_err = EngineError::from(err);
-        engine_err.message = format!("calculated variables on sheet `{sheet_id}` failed: {}", engine_err.message);
+        if engine_err.code != ErrorCode::Cancelled {
+            engine_err.message = format!("calculated variables on sheet `{sheet_id}` failed: {}", engine_err.message);
+        }
         engine_err
     })?;
 

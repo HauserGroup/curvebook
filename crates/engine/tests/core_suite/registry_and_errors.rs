@@ -290,6 +290,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         TransformError::MissingHook { description: String::from("c1") },
         TransformError::UnknownEquation { equation_id: String::from("eq") },
         TransformError::InvalidInput { message: String::from("nan") },
+        TransformError::FormulaWorkLimitExceeded { ops: 60_000_000, limit: 50_000_000 },
         TransformError::Cancelled,
     ] {
         let code = match &err {
@@ -307,6 +308,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             | TransformError::InvalidInput { .. } => ErrorCode::BadInput,
             TransformError::EvalError { .. } => ErrorCode::SolverFailed,
             TransformError::MissingHook { .. } | TransformError::UnknownEquation { .. } => ErrorCode::NotFound,
+            TransformError::FormulaWorkLimitExceeded { .. } => ErrorCode::ResourceLimit,
             TransformError::Cancelled => ErrorCode::Cancelled,
         };
         check_mapped(err, code);

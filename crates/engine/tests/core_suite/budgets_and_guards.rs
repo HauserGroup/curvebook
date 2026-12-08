@@ -421,4 +421,55 @@ mod cell_and_payload_budgets {
         assert_eq!(rs_ok.status, ResultStatus::UpToDate);
         Ok(())
     }
+
+    #[test]
+    fn formula_work_budget_and_cancellation_enforced_in_engine() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, TableArchetype};
+        use curvebook_engine::{Caller, dag};
+
+        use super::{assert_err_code, ok_cmd};
+
+        // Build a 10,000-row MultipleVariables sheet; a 3,000-term repeated reference (`A + A + ...`)
+        // estimates ~59.99M row ops (> MAX_FORMULA_ROW_OPS = 50M) and must fail with ResourceLimit.
+        let n = 10_000_usize;
+        let mut mv = MultipleVariablesTable::new(1, n)?;
+        mv.variables[0].title = String::from("A");
+        for (r, cell) in mv.variables[0].cells.iter_mut().enumerate() {
+            *cell = Cell::number((r + 1) as f64);
+        }
+        let ds = DataSheet::new("mv-budget", "MV Budget", TableArchetype::MultipleVariables(mv))?;
+        let mut doc = ProjectDocument::new("Formula Budget Test")?;
+        doc.add_data_sheet(ds)?;
+        let mut session = Session::from_document(doc);
+
+        let oversized_formula = format!("={}", vec!["A"; 3_000].join(" + "));
+        assert_err_code(
+            &mut session,
+            "table.setCalculatedVariable",
+            json!({ "sheet_id": "mv-budget", "title": "Explode", "formula": oversized_formula }),
+            ErrorCode::ResourceLimit,
+        );
+
+        // Cooperative cancellation on `table.setCalculatedVariable` returns `ErrorCode::Cancelled`.
+        let cancelled = AtomicBool::new(true);
+        let err = session
+            .execute_with_caller(
+                "table.setCalculatedVariable",
+                json!({ "sheet_id": "mv-budget", "title": "Doubled", "formula": "=A + A" }),
+                Caller::Cli,
+                &cancelled,
+            )
+            .expect_err("cancelled setCalculatedVariable must fail");
+        assert_eq!(err.code, ErrorCode::Cancelled);
+
+        // Install a valid calculated variable and verify DAG recalculation also honors cancellation.
+        ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-budget", "title": "Doubled", "formula": "=A + A" }));
+        let mut doc_clone = session.document().clone();
+        let recalc_err =
+            dag::recalculate_project_with_report_cancellable(&mut doc_clone, Some(&cancelled)).expect_err("cancelled DAG recalculation must fail");
+        assert_eq!(recalc_err.code, ErrorCode::Cancelled);
+        Ok(())
+    }
 }

@@ -88,6 +88,13 @@ pub enum TransformError {
         /// Explanation of why the input points or payload could not be processed.
         message: String,
     },
+    /// Formula evaluation exceeded the aggregate row-operation work budget.
+    FormulaWorkLimitExceeded {
+        /// Estimated or executed row-level operation count that exceeded the budget.
+        ops: usize,
+        /// Hard maximum allowed row-level operations per formula evaluation.
+        limit: usize,
+    },
     /// Cooperative cancellation requested by the caller before the transform completed.
     Cancelled,
 }
@@ -120,6 +127,9 @@ impl fmt::Display for TransformError {
             Self::MissingHook { description } => write!(f, "missing hooked constant: {description}"),
             Self::UnknownEquation { equation_id } => write!(f, "unknown simulation equation `{equation_id}`"),
             Self::InvalidInput { message } => write!(f, "invalid input: {message}"),
+            Self::FormulaWorkLimitExceeded { ops, limit } => {
+                write!(f, "formula work limit exceeded: {ops} row operations exceed maximum allowed ({limit})")
+            }
             Self::Cancelled => write!(f, "transform operation cancelled by caller"),
         }
     }
