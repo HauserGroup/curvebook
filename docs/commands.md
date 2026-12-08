@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 126
+Registered commands: 128
 
 ## Project & Files (`project`)
 
@@ -957,6 +957,14 @@ Registered commands: 126
 
 ## Vector & Raster Export (`export`)
 
+### `export.docx` — Export Word (.docx)
+
+- **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
+- **Menu:** `File/Export/Word (.docx)...`
+- **Summary:** Export selected figures, native result tables, and/or a statistical methods report to a Word (`.docx`) document.
+- **Beginner note:** Creates a Word document containing selected graphs, layouts, formatted result tables, and an optional methods section.
+- **Parameters:** `dpi` (integer|null), `figure_sheet_ids` (array), `include_methods` (boolean|null), `methods_scope` (string|null), `outline_text` (boolean|null), `path` (string|null), `result_sheet_ids` (array), `title` (string|null), `vector_format` (string|null)
+
 ### `export.jpg` — Export JPG
 
 - **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
@@ -980,6 +988,14 @@ Registered commands: 126
 - **Summary:** Rasterize a graph or layout sheet to a PNG image at the requested pixel dimensions or DPI.
 - **Beginner note:** Renders a graph or layout to a high-DPI PNG image, returning base64 bytes and optionally saving to disk.
 - **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
+
+### `export.pptx` — Export PowerPoint (.pptx)
+
+- **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
+- **Menu:** `File/Export/PowerPoint (.pptx)...`
+- **Summary:** Export one or more graph or layout sheets to a PowerPoint (`.pptx`) presentation with high-resolution vector and PNG fallback graphics.
+- **Beginner note:** Creates a PowerPoint slide deck with one slide per selected graph or layout sheet.
+- **Parameters:** `dpi` (integer|null), `include_titles` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `sheet_ids*` (array), `slide_size` (string|null), `vector_format` (string|null)
 
 ### `export.svg` — Export SVG
 

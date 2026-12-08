@@ -49,6 +49,8 @@ pub const DESKTOP_HOST_ROUTED_COMMANDS: &[&str] = &[
     "graph.exportPng",
     "export.tiff",
     "export.jpg",
+    "export.pptx",
+    "export.docx",
     "graph.exportEmf",
     "layout.exportEmf",
     "table.exportCsv",

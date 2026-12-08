@@ -335,6 +335,8 @@ fn sweep_valid_export_and_project_commands(s: &mut Session, covered: &mut BTreeS
             ("export.png", json!({ "sheet_id": "gr-1", "path": dir.child("g.png"), "width_px": 64, "height_px": 48, "dpi": 72 })),
             ("export.tiff", json!({ "sheet_id": "gr-1", "path": dir.child("g.tiff"), "width_px": 64, "height_px": 48, "dpi": 72 })),
             ("export.jpg", json!({ "sheet_id": "gr-1", "path": dir.child("g.jpg"), "width_px": 64, "height_px": 48, "dpi": 72 })),
+            ("export.pptx", json!({ "sheet_ids": ["gr-1"], "path": dir.child("deck.pptx"), "dpi": 72 })),
+            ("export.docx", json!({ "figure_sheet_ids": ["gr-1"], "path": dir.child("report.docx"), "dpi": 72 })),
             ("graph.exportSvg", json!({ "sheet_id": "gr-col", "path": dir.child("g2.svg") })),
             ("graph.exportPdf", json!({ "sheet_id": "gr-col", "path": dir.child("g2.pdf") })),
             ("graph.exportPng", json!({ "sheet_id": "gr-col", "path": dir.child("g2.png"), "width_px": 64, "height_px": 48, "dpi": 72 })),

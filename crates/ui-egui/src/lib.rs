@@ -1869,12 +1869,14 @@ mod tests {
 
     #[test]
     fn ui_commands_table_covers_parity_surface() {
-        assert_eq!(UI_COMMANDS.len(), 100);
+        assert_eq!(UI_COMMANDS.len(), 102);
         for required in [
             "ui.project.openExample",
             "ui.import.data.open",
             "ui.export.pzfx.open",
             "ui.export.archive.open",
+            "ui.export.pptx.open",
+            "ui.export.docx.open",
             "ui.navigator.toggle",
             "ui.inspector.toggle",
             "ui.inspector.open",

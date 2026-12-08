@@ -114,7 +114,7 @@ const EXPORT_CONVERT_FLAGS: &[CliFlagSpec] = &[
         short: None,
         value_placeholder: Some("<fmt>"),
         default_value: "inferred from `<out>` extension",
-        description: "Explicit target format (`curvebook`, `curvebook.d`, `pzfx`, `.prism`, `svg`, `pdf`, `emf`, `png`, `tiff`, `csv`, `tsv`, `json`; `.pzfx` and `.prism` export data tables and info sheets only).",
+        description: "Explicit target format (`curvebook`, `curvebook.d`, `pzfx`, `.prism`, `svg`, `pdf`, `emf`, `png`, `tiff`, `csv`, `tsv`, `json`, `pptx`, `docx`; `.pzfx` and `.prism` export data tables and info sheets only).",
     },
     CliFlagSpec {
         long: "--experimental",
@@ -308,7 +308,7 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
     CliCommandSpec {
         id: "convert",
         usage_line: "convert <in> <out> [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--json]",
-        summary: "convert archives/unpacked `.curvebook.d` dirs or export tables and figures (curvebook, curvebook.d, svg, pdf, emf, png, tiff, csv, tsv, json)",
+        summary: "convert archives/unpacked `.curvebook.d` dirs or export tables and figures (curvebook, curvebook.d, svg, pdf, emf, png, tiff, csv, tsv, json, pptx, docx)",
         positionals: &[
             CliPositionalSpec { syntax: "<in>", required: true, description: "Input project archive, `.curvebook.d/`, template, or data file." },
             CliPositionalSpec { syntax: "<out>", required: false, description: "Output path (may instead be passed via `--out` / `-o`)." },
@@ -318,7 +318,7 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
     CliCommandSpec {
         id: "export",
         usage_line: "export <in> (<out> | --out <out>) [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--json]",
-        summary: "export a table, graph, layout, or project to svg, pdf, emf, png, tiff, csv, tsv, json, or .curvebook/.curvebook.d",
+        summary: "export a table, graph, layout, or project to svg, pdf, emf, png, tiff, csv, tsv, json, pptx, docx, or .curvebook/.curvebook.d",
         positionals: &[
             CliPositionalSpec { syntax: "<in>", required: true, description: "Input project archive, `.curvebook.d/`, template, or data file." },
             CliPositionalSpec { syntax: "<out>", required: false, description: "Output path (or supply `--out <out>` / `-o <out>`)." },

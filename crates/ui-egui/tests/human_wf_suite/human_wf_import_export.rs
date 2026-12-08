@@ -2389,3 +2389,93 @@ fn desktop_tutorial_dose_response_exclude_export_and_file_save() -> TestRes {
 
     run.finish()
 }
+
+#[test]
+fn desktop_workflow_export_pptx_and_docx_end_to_end() -> TestRes {
+    let mut run = WorkflowRun::start("Office-Export-Pptx-Docx");
+
+    // Stage 1 (Create) & Stage 2 (Enter): Create Column table via Welcome Hub and enter data via GUI.
+    let graphs_before: BTreeSet<SheetId> = run.document().graph_sheets.iter().map(|g| g.id.clone()).collect();
+    let table_id = run.create_table_via_welcome("welcome.arch.column", "Treatment Response", &[])?;
+    let graph_id = run
+        .document()
+        .graph_sheets
+        .iter()
+        .find(|g| !graphs_before.contains(&g.id) && g.spec.primary_source_sheet_id == table_id)
+        .map(|g| g.id.clone())
+        .ok_or("Create Table did not create a linked graph")?;
+
+    run.select_sheet(&table_id)?;
+    let ctrl = ["10.2", "11.4", "9.8", "10.6"];
+    let drug = ["18.5", "19.8", "20.4", "19.1"];
+    for r in 0..4 {
+        run.enter_grid_cell(r, 0, 0, ctrl[r])?;
+        run.enter_grid_cell(r, 1, 0, drug[r])?;
+    }
+
+    // Stage 3 (Configure): Run One-way ANOVA through the GUI.
+    let res_id = run.run_analyze_entry("One-way", "analyze.entry.stats.one_way_anova")?;
+
+    // Stage 4 (Verify): Compare ANOVA scalars against a fresh headless Session oracle (D1).
+    let ref_sheet = run.document().data_sheet(&table_id).cloned().ok_or("missing Treatment Response sheet")?;
+    let anova_kind = serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).map_err(|e| e.to_string())?;
+    let ref_source_id = table_id.as_str().to_owned();
+    run.verify_reference(
+        ReferenceSpec::for_result(res_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": ref_source_id, "kind": anova_kind })).map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .scalar("F", None, 1e-8, 1e-8)
+        .scalar("P value", None, 1e-8, 1e-8),
+    )?;
+
+    // Stage 5 (LiveEdit): Modify one value via GUI and verify live recomputation + graph update.
+    let table_for_edit = table_id.clone();
+    run.live_edit_all(
+        LiveEditTarget::gui(move |wf| {
+            wf.select_sheet(&table_for_edit)?;
+            wf.enter_grid_cell(0, 1, 0, "24.0")
+        }),
+        vec![LiveEditExpectation::scalar_changed(res_id.clone(), "F", None, 0.1), LiveEditExpectation::graph_svg_changed(graph_id.clone())],
+    )?;
+
+    // Export PowerPoint (.pptx) via File > Export > PowerPoint (.pptx)... modal.
+    run.select_sheet(&graph_id)?;
+    run.open_menu_and_click("menu.file", &["menu.file.export"], "menu.ui.export.pptx.open")?;
+    ensure(matches!(run.active_dialog(), ActiveDialog::ExportPptx), format!("expected ExportPptx dialog, got {:?}", run.active_dialog()))?;
+    run.click("export_pptx.size.4x3")?;
+    run.click("export_pptx.vector.svg")?;
+    run.commit_modal_ok()?;
+    {
+        let pptx_out = run.last_engine_outcome("export.pptx").ok_or("Export PowerPoint modal did not emit export.pptx")?;
+        ensure(
+            pptx_out.payload["slide_count"].as_u64() == Some(1)
+                && pptx_out.payload["slide_size"].as_str() == Some("4:3")
+                && pptx_out.payload["vector_format"].as_str() == Some("svg")
+                && pptx_out.payload["byte_len"].as_u64().is_some_and(|n| n > 500)
+                && pptx_out.payload["base64"].as_str().is_some_and(|s| !s.is_empty()),
+            format!("unexpected export.pptx payload: {}", pptx_out.payload),
+        )?;
+    }
+
+    // Export Word (.docx) via File > Export > Word (.docx)... modal.
+    run.open_menu_and_click("menu.file", &["menu.file.export"], "menu.ui.export.docx.open")?;
+    ensure(matches!(run.active_dialog(), ActiveDialog::ExportDocx), format!("expected ExportDocx dialog, got {:?}", run.active_dialog()))?;
+    run.click("export_docx.scope.full")?;
+    run.click("export_docx.vector.png")?;
+    run.commit_modal_ok()?;
+    {
+        let docx_out = run.last_engine_outcome("export.docx").ok_or("Export Word modal did not emit export.docx")?;
+        ensure(
+            docx_out.payload["include_methods"].as_bool() == Some(true)
+                && docx_out.payload["methods_scope"].as_str() == Some("full")
+                && docx_out.payload["vector_format"].as_str() == Some("png")
+                && docx_out.payload["byte_len"].as_u64().is_some_and(|n| n > 500)
+                && docx_out.payload["base64"].as_str().is_some_and(|s| !s.is_empty()),
+            format!("unexpected export.docx payload: {}", docx_out.payload),
+        )?;
+    }
+
+    run.finish()
+}

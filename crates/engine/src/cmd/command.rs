@@ -1867,6 +1867,30 @@ define_engine_commands!(
             effects: EXPORT_EFFECTS,
             enabled: helpers::has_layout_sheet,
         },
+        ExportPptx => {
+            id: "export.pptx",
+            params: export::ExportPptxParams,
+            exec: export::exec_export_pptx,
+            path_access: opt(path),
+            label: "Export PowerPoint (.pptx)",
+            menu_path: "File/Export/PowerPoint (.pptx)...",
+            summary: "Export one or more graph or layout sheets to a PowerPoint (`.pptx`) presentation with high-resolution vector and PNG fallback graphics.",
+            beginner: "Creates a PowerPoint slide deck with one slide per selected graph or layout sheet.",
+            effects: EXPORT_EFFECTS,
+            enabled: helpers::has_exportable_sheet,
+        },
+        ExportDocx => {
+            id: "export.docx",
+            params: export::ExportDocxParams,
+            exec: export::exec_export_docx,
+            path_access: opt(path),
+            label: "Export Word (.docx)",
+            menu_path: "File/Export/Word (.docx)...",
+            summary: "Export selected figures, native result tables, and/or a statistical methods report to a Word (`.docx`) document.",
+            beginner: "Creates a Word document containing selected graphs, layouts, formatted result tables, and an optional methods section.",
+            effects: EXPORT_EFFECTS,
+            enabled: helpers::has_docx_exportable_sheet,
+        },
     }
 );
 

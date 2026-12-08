@@ -173,6 +173,8 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.embeddedTable.format.open"
             | "ui.image.format.open"
             | "ui.export.figure.open"
+            | "ui.export.pptx.open"
+            | "ui.export.docx.open"
             | "ui.export.tableCsv.open"
             | "ui.export.resultsCsv.open"
             | "ui.export.allTablesCsv.open"
@@ -903,6 +905,14 @@ where
             commit_modal_intent(app, &intent.command_id, intent.params, "dialog.exclude_committed")
         }
         ActiveDialog::ExportFigure { sheet_id } => commit_export_figure_dialog(app, &sheet_id),
+        ActiveDialog::ExportPptx => {
+            let params = app.canvas_dialogs.export_pptx.commit_params(app.document());
+            commit_modal_intent(app, "export.pptx", params, "dialog.export_pptx_committed")
+        }
+        ActiveDialog::ExportDocx => {
+            let params = app.canvas_dialogs.export_docx.commit_params(app.document());
+            commit_modal_intent(app, "export.docx", params, "dialog.export_docx_committed")
+        }
         ActiveDialog::ImportReshape => {
             let payload = commit_import(app, ImportCommitMode::Reshape).map_err(|e| e.to_string())?;
             Ok(finish_modal_commit(app, "dialog.import_reshape_committed", Some(String::from("ui.importReshape.commit")), Some(payload)))

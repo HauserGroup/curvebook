@@ -61,6 +61,11 @@ pub(super) fn has_exportable_sheet(session: &Session) -> bool {
 }
 
 #[must_use]
+pub(super) fn has_docx_exportable_sheet(session: &Session) -> bool {
+    has_graph_or_layout(session) || has_result_sheet(session)
+}
+
+#[must_use]
 pub(super) fn has_nested_sheet(session: &Session) -> bool {
     session.document().data_sheets.iter().any(|ds| matches!(ds.archetype, TableArchetype::Nested(_)))
 }

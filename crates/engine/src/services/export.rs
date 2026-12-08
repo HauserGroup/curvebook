@@ -5,11 +5,14 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_chart::{ChartScene, ChartWarning, ScenePrimitive, compile_graph, compile_layout};
-use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, ResultSheet, SheetId};
+use curvebook_doc::{CiBound, DataSheet, ErrorCode, PValueFormat, ProjectDocument, ResultCell, ResultSheet, ResultStatus, SheetId};
 use curvebook_format::{
-    CsvOptions, ImportWarning, PzfxExportWarning, export_datasheet_to_csv, export_result_sheet_json, try_export_result_sheet_tidy_csv_with_warnings,
+    CsvOptions, DocxDocumentInput, DocxExportOptions, DocxItem, DocxTable, DocxTextRun, ImportWarning, OoxmlFigure, OoxmlFigureImage,
+    OoxmlVectorFormat, PptxExportOptions, PptxSlide, PptxSlideSize, PzfxExportWarning, ensure_result_sheet_csv_exportable, export_datasheet_to_csv,
+    export_docx_bytes, export_pptx_bytes, export_result_sheet_json, result_sheet_export_warning, try_export_result_sheet_tidy_csv_with_warnings,
     try_export_result_tab_csv_with_warnings,
 };
+use curvebook_math::{format_exact_float, format_sig_figs_trimmed};
 use curvebook_pdf::{
     MAX_PDF_PAGES, MAX_PDF_TOTAL_PRIMITIVES, PdfColorSpace, PdfExportOptions, PdfVersion, render_pdf, render_pdf_page_refs, render_pdf_pages,
 };
@@ -22,6 +25,7 @@ use curvebook_text::{TrueTypeFontInfo, parse_truetype_font_info};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::methods_report::{ReportBlock, ReportScope, SoftwareAttribution, TextRun, build_methods_report_blocks};
 use crate::{EngineError, ExternalPathPolicy};
 
 /// Minimum supported raster DPI for bounded preview and CLI/MCP exports.
@@ -126,10 +130,14 @@ pub enum DocumentExportFormat {
     Tsv,
     /// JavaScript Object Notation (JSON).
     Json,
+    /// PowerPoint presentation (`.pptx`).
+    Pptx,
+    /// Word document (`.docx`).
+    Docx,
 }
 
 impl DocumentExportFormat {
-    /// Parse a case-insensitive export format token (`svg`, `pdf`, `emf`, `png`, `tiff`, `csv`, `tsv`, `json`).
+    /// Parse a case-insensitive export format token (`svg`, `pdf`, `emf`, `png`, `tiff`, `jpg`, `csv`, `tsv`, `json`, `pptx`, `docx`).
     ///
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::BadInput`] for unsupported format strings.
@@ -144,6 +152,8 @@ impl DocumentExportFormat {
             "csv" => Ok(Self::Csv),
             "tsv" => Ok(Self::Tsv),
             "json" => Ok(Self::Json),
+            "pptx" => Ok(Self::Pptx),
+            "docx" => Ok(Self::Docx),
             other => Err(EngineError::with_code(ErrorCode::BadInput, format!("unsupported export format '{other}'"))
                 .with_details(json!({ "pointer": "/format", "format": other }))),
         }
@@ -162,6 +172,8 @@ impl DocumentExportFormat {
             Self::Csv => "csv",
             Self::Tsv => "tsv",
             Self::Json => "json",
+            Self::Pptx => "pptx",
+            Self::Docx => "docx",
         }
     }
 }
@@ -365,6 +377,56 @@ impl ExportOptionsSpec {
                 },
             ),
             DocumentExportFormat::Json => (default_target, ExportArtifactFormat::Json { pretty: self.pretty }),
+            DocumentExportFormat::Pptx => {
+                let sheet_ids = match self.sheet_id {
+                    Some(id) => vec![id],
+                    None => doc.graph_sheets.iter().map(|g| g.id.clone()).chain(doc.layout_sheets.iter().map(|l| l.id.clone())).collect(),
+                };
+                (
+                    ExportTarget::AutoOrExplicit(None),
+                    ExportArtifactFormat::Pptx(PptxExportRequest {
+                        sheet_ids,
+                        slide_size: PptxSlideSize::Widescreen16x9,
+                        include_titles: true,
+                        vector_format: OoxmlVectorFormat::PngWithSvg,
+                        outline_text: true,
+                        dpi: self.dpi.unwrap_or(DEFAULT_EXPORT_DPI),
+                        title: self.pdf_title,
+                    }),
+                )
+            }
+            DocumentExportFormat::Docx => {
+                let (figure_sheet_ids, result_sheet_ids, include_methods) = if let Some(id) = self.sheet_id {
+                    if doc.graph_sheet(&id).is_some() || doc.layout_sheet(&id).is_some() {
+                        (vec![id], Vec::new(), false)
+                    } else if doc.result_sheet(&id).is_some() {
+                        (Vec::new(), vec![id], true)
+                    } else {
+                        return Err(EngineError::with_code(ErrorCode::NotFound, format!("sheet `{id}` is not a graph, layout, or result sheet"))
+                            .with_details(json!({ "sheet_id": id.as_str() })));
+                    }
+                } else {
+                    let figs: Vec<SheetId> =
+                        doc.graph_sheets.iter().map(|g| g.id.clone()).chain(doc.layout_sheets.iter().map(|l| l.id.clone())).collect();
+                    let results: Vec<SheetId> =
+                        doc.result_sheets.iter().filter(|r| !matches!(r.status, ResultStatus::Failed { .. })).map(|r| r.id.clone()).collect();
+                    let has_results = !results.is_empty();
+                    (figs, results, has_results)
+                };
+                (
+                    ExportTarget::AutoOrExplicit(None),
+                    ExportArtifactFormat::Docx(DocxExportRequest {
+                        figure_sheet_ids,
+                        result_sheet_ids,
+                        include_methods,
+                        methods_scope: ReportScope::Methods,
+                        title: self.pdf_title,
+                        vector_format: OoxmlVectorFormat::PngWithSvg,
+                        outline_text: true,
+                        dpi: self.dpi.unwrap_or(DEFAULT_EXPORT_DPI),
+                    }),
+                )
+            }
         };
         Ok(ExportArtifactRequest { target, format: artifact_format })
     }
@@ -457,6 +519,50 @@ pub enum ExportArtifactFormat {
         /// Pretty-print JSON output when `true`.
         pretty: bool,
     },
+    /// PowerPoint (`.pptx`) presentation export of ordered graph/layout sheets.
+    Pptx(PptxExportRequest),
+    /// Word (`.docx`) document export of figures, result tables, and optional methods report.
+    Docx(DocxExportRequest),
+}
+
+/// Request options for PowerPoint (`.pptx`) export.
+#[derive(Debug, Clone)]
+pub struct PptxExportRequest {
+    /// Ordered graph/layout sheet IDs (one slide per sheet).
+    pub sheet_ids: Vec<SheetId>,
+    /// Presentation slide dimensions (`16:9` or `4:3`).
+    pub slide_size: PptxSlideSize,
+    /// Include each sheet's title above the figure.
+    pub include_titles: bool,
+    /// Embedded vector/raster format (`svg`, `emf`, or `png`).
+    pub vector_format: OoxmlVectorFormat,
+    /// Outline SVG text glyphs into paths for font-independent rendering.
+    pub outline_text: bool,
+    /// Raster DPI for PNG fallback/bitmap rendering (`18..=2400`).
+    pub dpi: u16,
+    /// Optional deck title metadata.
+    pub title: Option<String>,
+}
+
+/// Request options for Word (`.docx`) export.
+#[derive(Debug, Clone)]
+pub struct DocxExportRequest {
+    /// Ordered graph/layout sheet IDs to embed as figures.
+    pub figure_sheet_ids: Vec<SheetId>,
+    /// Ordered result sheet IDs to export as native Word tables.
+    pub result_sheet_ids: Vec<SheetId>,
+    /// Include a statistical methods report section.
+    pub include_methods: bool,
+    /// Scope of the methods report (`Methods` or `FullReport`).
+    pub methods_scope: ReportScope,
+    /// Optional document title heading and metadata.
+    pub title: Option<String>,
+    /// Embedded vector/raster format for figures (`svg`, `emf`, or `png`).
+    pub vector_format: OoxmlVectorFormat,
+    /// Outline SVG text glyphs into paths for font-independent rendering.
+    pub outline_text: bool,
+    /// Raster DPI for PNG fallback/bitmap rendering (`18..=2400`).
+    pub dpi: u16,
 }
 
 /// Request payload for [`export_document_artifact`].
@@ -607,6 +713,71 @@ pub fn parse_tiff_compression(raw: &str) -> Result<TiffCompression, EngineError>
             .with_remediation("Use `none`, `deflate`, or `lzw`.")
             .with_details(json!({ "pointer": "/tiff_compression", "tiff_compression": raw }))),
     }
+}
+
+/// Parse an OOXML vector embedding format token (`svg`, `emf`, or `png`).
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::BadInput`] for unsupported format strings.
+pub fn parse_ooxml_vector_format(raw: Option<&str>) -> Result<OoxmlVectorFormat, EngineError> {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("svg" | "png_with_svg" | "svg_with_png") => Ok(OoxmlVectorFormat::PngWithSvg),
+        Some("emf") => Ok(OoxmlVectorFormat::Emf),
+        Some("png" | "png_only") => Ok(OoxmlVectorFormat::PngOnly),
+        Some(other) => {
+            Err(EngineError::with_code(ErrorCode::BadInput, format!("unsupported vector_format `{other}` (expected `svg`, `emf`, or `png`)"))
+                .with_remediation("Use `svg` (default), `emf`, or `png`.")
+                .with_details(json!({ "pointer": "/vector_format", "vector_format": other })))
+        }
+    }
+}
+
+/// Canonical lowercase string representation of an [`OoxmlVectorFormat`].
+#[must_use]
+pub const fn ooxml_vector_format_str(fmt: OoxmlVectorFormat) -> &'static str {
+    match fmt {
+        OoxmlVectorFormat::PngWithSvg => "svg",
+        OoxmlVectorFormat::Emf => "emf",
+        OoxmlVectorFormat::PngOnly => "png",
+    }
+}
+
+/// Parse a PowerPoint slide aspect ratio token (`16:9` default or `4:3`).
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::BadInput`] for unsupported slide sizes.
+pub fn parse_pptx_slide_size(raw: Option<&str>) -> Result<PptxSlideSize, EngineError> {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("16:9" | "widescreen") => Ok(PptxSlideSize::Widescreen16x9),
+        Some("4:3" | "standard") => Ok(PptxSlideSize::Standard4x3),
+        Some(other) => Err(EngineError::with_code(ErrorCode::BadInput, format!("unsupported slide_size `{other}` (expected `16:9` or `4:3`)"))
+            .with_remediation("Use `16:9` (default) or `4:3`.")
+            .with_details(json!({ "pointer": "/slide_size", "slide_size": other }))),
+    }
+}
+
+/// Canonical string representation of a [`PptxSlideSize`].
+#[must_use]
+pub const fn pptx_slide_size_str(size: PptxSlideSize) -> &'static str {
+    match size {
+        PptxSlideSize::Widescreen16x9 => "16:9",
+        PptxSlideSize::Standard4x3 => "4:3",
+    }
+}
+
+/// Parse an optional methods report scope token (`methods` default or `full`).
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::BadInput`] for unsupported scope strings.
+pub fn parse_docx_methods_scope(raw: Option<&str>) -> Result<ReportScope, EngineError> {
+    let Some(token) = raw else {
+        return Ok(ReportScope::Methods);
+    };
+    ReportScope::from_name(token).ok_or_else(|| {
+        EngineError::with_code(ErrorCode::BadInput, format!("unsupported methods_scope `{token}` (expected `methods` or `full`)"))
+            .with_remediation("Use `methods` (default) or `full`.")
+            .with_details(json!({ "pointer": "/methods_scope", "methods_scope": token }))
+    })
 }
 
 /// Canonical lowercase string representation of a [`TiffCompression`] codec.
@@ -1482,7 +1653,410 @@ fn export_emf_artifact(
     })
 }
 
-/// Export a figure or tabular artifact from `doc` in SVG, PDF, PNG, TIFF, EMF, CSV, or JSON format.
+fn sheet_exists_in_document(doc: &ProjectDocument, id: &SheetId) -> bool {
+    doc.data_sheet(id).is_some()
+        || doc.info_sheet(id).is_some()
+        || doc.result_sheet(id).is_some()
+        || doc.graph_sheet(id).is_some()
+        || doc.layout_sheet(id).is_some()
+}
+
+fn compile_ooxml_visual_sheet(doc: &ProjectDocument, id: &SheetId, pointer: &str) -> Result<(String, ChartScene), EngineError> {
+    if let Some(graph) = doc.graph_sheet(id) {
+        return Ok((graph.title.clone(), compile_visual_scene_for_sheet(doc, id)?));
+    }
+    if let Some(layout) = doc.layout_sheet(id) {
+        return Ok((layout.title.clone(), compile_visual_scene_for_sheet(doc, id)?));
+    }
+    if sheet_exists_in_document(doc, id) {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("sheet `{id}` is not a graph or layout sheet"))
+            .with_remediation("Supply only graph or layout sheet IDs for figure export.")
+            .with_details(json!({ "pointer": pointer, "sheet_id": id.as_str() })));
+    }
+    Err(EngineError::with_code(ErrorCode::NotFound, format!("graph or layout sheet `{id}` not found"))
+        .with_remediation("Inspect available graph and layout sheet IDs before retrying.")
+        .with_details(json!({ "pointer": pointer, "sheet_id": id.as_str() })))
+}
+
+fn render_ooxml_figure(
+    name: String,
+    scene: &ChartScene,
+    vector_format: OoxmlVectorFormat,
+    outline_text: bool,
+    dpi: u16,
+) -> Result<(OoxmlFigure, Vec<ChartWarning>), EngineError> {
+    let mut warnings = scene.warnings.clone();
+    let image = match vector_format {
+        OoxmlVectorFormat::PngWithSvg => {
+            let spec = resolve_strict_raster_target(scene, None, None, Some(dpi))?;
+            let raster = render_scene_with_options(scene, spec, RenderOptions { transparent_bg: false })?;
+            let png_bytes = encode_png(&raster)?;
+            let svg_opts = SvgExportOptions { outline_text, ..SvgExportOptions::default() };
+            let svg_bytes = render_svg(scene, &svg_opts)?.into_bytes();
+            OoxmlFigureImage::PngWithSvg { png_bytes, svg_bytes }
+        }
+        OoxmlVectorFormat::Emf => {
+            let emf_bytes = encode_emf(scene)?;
+            let has_translucent_fill =
+                scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { fill: Some(fill), .. } if fill.color.a > 0 && fill.color.a < 255));
+            if has_translucent_fill {
+                warnings.push(ChartWarning::new(
+                    "emf_translucent_fill_flattened",
+                    "EMF vector export flattens translucent fills against underlying colors; export SVG, PDF, or PNG to preserve alpha transparency",
+                ));
+            }
+            OoxmlFigureImage::Emf { emf_bytes }
+        }
+        OoxmlVectorFormat::PngOnly => {
+            let spec = resolve_strict_raster_target(scene, None, None, Some(dpi))?;
+            let raster = render_scene_with_options(scene, spec, RenderOptions { transparent_bg: false })?;
+            let png_bytes = encode_png(&raster)?;
+            OoxmlFigureImage::PngOnly { png_bytes }
+        }
+    };
+    Ok((OoxmlFigure { name, width_pt: scene.width_pt, height_pt: scene.height_pt, image }, warnings))
+}
+
+fn map_report_runs_to_docx(runs: Vec<TextRun>) -> Vec<DocxTextRun> {
+    runs.into_iter()
+        .map(|run| match run {
+            TextRun::Plain(s) => DocxTextRun::Plain(s),
+            TextRun::Bold(s) => DocxTextRun::Bold(s),
+            TextRun::Code(s) => DocxTextRun::Code(s),
+            TextRun::Math { plain, .. } => DocxTextRun::Plain(plain),
+        })
+        .collect()
+}
+
+fn report_runs_to_plain_string(runs: &[TextRun]) -> String {
+    let mut out = String::new();
+    for run in runs {
+        match run {
+            TextRun::Plain(s) | TextRun::Bold(s) | TextRun::Code(s) => out.push_str(s),
+            TextRun::Math { plain, .. } => out.push_str(plain),
+        }
+    }
+    out
+}
+
+fn append_report_blocks_to_docx(blocks: Vec<ReportBlock>, items: &mut Vec<DocxItem>, skip_tables: bool) {
+    let mut idx = 0;
+    while idx < blocks.len() {
+        let Some(block) = blocks.get(idx) else {
+            break;
+        };
+        if skip_tables && matches!(block, ReportBlock::Table(_)) {
+            idx += 1;
+            continue;
+        }
+        // Avoid leaving an empty "Stored Results Summary" section heading when all its tables were skipped.
+        if skip_tables
+            && let ReportBlock::Section(runs) = block
+            && report_runs_to_plain_string(runs) == "Stored Results Summary"
+        {
+            let has_non_table_body = blocks
+                .iter()
+                .skip(idx + 1)
+                .take_while(|b| !matches!(b, ReportBlock::Section(_) | ReportBlock::Title(_)))
+                .any(|b| !matches!(b, ReportBlock::Table(_)));
+            if !has_non_table_body {
+                idx += 1;
+                continue;
+            }
+        }
+        match block {
+            ReportBlock::Title(runs) => {
+                items.push(DocxItem::Heading { level: 1, text: report_runs_to_plain_string(runs) });
+            }
+            ReportBlock::Section(runs) => {
+                items.push(DocxItem::Heading { level: 2, text: report_runs_to_plain_string(runs) });
+            }
+            ReportBlock::Paragraph(runs) => {
+                items.push(DocxItem::Paragraph { runs: map_report_runs_to_docx(runs.clone()) });
+            }
+            ReportBlock::Bullets(bullets) => {
+                items.push(DocxItem::BulletList { items: bullets.iter().cloned().map(map_report_runs_to_docx).collect() });
+            }
+            ReportBlock::Table(tbl) => {
+                let headers: Vec<String> = tbl.headers.iter().map(|h| report_runs_to_plain_string(h)).collect();
+                let rows: Vec<Vec<String>> = tbl.rows.iter().map(|row| row.iter().map(|cell| report_runs_to_plain_string(cell)).collect()).collect();
+                items.push(DocxItem::ResultTable {
+                    title: report_runs_to_plain_string(&tbl.caption),
+                    tabs: vec![DocxTable { subtitle: None, headers, rows }],
+                });
+                for note in &tbl.footnotes {
+                    let mut note_runs = vec![DocxTextRun::Italic(String::from("Note: "))];
+                    note_runs.extend(map_report_runs_to_docx(note.clone()));
+                    items.push(DocxItem::Paragraph { runs: note_runs });
+                }
+            }
+        }
+        idx += 1;
+    }
+}
+
+fn format_docx_number(value: f64) -> String {
+    if !value.is_finite() {
+        return String::new();
+    }
+    let clean = if value == 0.0 { 0.0 } else { value };
+    if clean.fract() == 0.0 && clean.abs() < 1e12 { format_exact_float(clean) } else { format_sig_figs_trimmed(clean, 4) }
+}
+
+fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat) -> String {
+    match cell {
+        ResultCell::Empty => String::new(),
+        ResultCell::Number { value, prefix, units } => {
+            let pre = prefix.as_deref().unwrap_or("");
+            let suf = units.as_deref().map_or_else(String::new, |u| format!(" {u}"));
+            format!("{pre}{}{suf}", format_docx_number(*value))
+        }
+        ResultCell::Integer(n) => n.to_string(),
+        ResultCell::ConfidenceInterval { lower, upper } => {
+            if matches!(lower, CiBound::Unavailable) && matches!(upper, CiBound::Unavailable) {
+                String::from("Unavailable")
+            } else {
+                let fmt_bound = |bound: &CiBound, is_lower: bool| match bound {
+                    CiBound::Finite(v) => format_docx_number(*v),
+                    CiBound::Open => String::from(if is_lower { "-\u{221e}" } else { "+\u{221e}" }),
+                    CiBound::Unavailable => String::from("Unavailable"),
+                };
+                format!("[{}, {}]", fmt_bound(lower, true), fmt_bound(upper, false))
+            }
+        }
+        ResultCell::PValue { raw, formatted, stars } => {
+            let base = if formatted.trim().is_empty() {
+                if raw.is_finite() { p_format.format_p(*raw) } else { String::new() }
+            } else {
+                formatted.trim().to_owned()
+            };
+            let trimmed_stars = stars.trim();
+            if trimmed_stars.is_empty() {
+                base
+            } else if base.is_empty() {
+                trimmed_stars.to_owned()
+            } else {
+                format!("{base} ({trimmed_stars})")
+            }
+        }
+        ResultCell::Text(s) => s.clone(),
+        ResultCell::Boolean(b) => String::from(if *b { "Yes" } else { "No" }),
+    }
+}
+
+fn result_sheet_to_docx_tabs(sheet: &ResultSheet) -> Vec<DocxTable> {
+    let p_format = sheet.analysis.p_value_format;
+    let multi_tab = sheet.tabs.len() > 1;
+    let mut tables = Vec::with_capacity(sheet.tabs.len());
+    for tab in &sheet.tabs {
+        if tab.column_headers.is_empty() && tab.rows.is_empty() {
+            continue;
+        }
+        let include_row_labels = !tab.row_labels.is_empty();
+        let data_col_count = tab.column_headers.len().max(tab.rows.iter().map(Vec::len).max().unwrap_or(0));
+        let mut headers = Vec::with_capacity(data_col_count + usize::from(include_row_labels));
+        if include_row_labels {
+            headers.push(String::new());
+        }
+        headers.extend(tab.column_headers.iter().cloned());
+
+        let mut rows = Vec::with_capacity(tab.rows.len());
+        for (r_idx, row) in tab.rows.iter().enumerate() {
+            let mut out_row = Vec::with_capacity(data_col_count + usize::from(include_row_labels));
+            if include_row_labels {
+                out_row.push(tab.row_labels.get(r_idx).cloned().unwrap_or_default());
+            }
+            for c_idx in 0..data_col_count {
+                let cell_text = row.get(c_idx).map_or_else(String::new, |c| format_docx_result_cell(c, p_format));
+                out_row.push(cell_text);
+            }
+            rows.push(out_row);
+        }
+
+        let subtitle = if multi_tab && !tab.title.trim().is_empty() { Some(tab.title.clone()) } else { None };
+        tables.push(DocxTable { subtitle, headers, rows });
+    }
+    tables
+}
+
+/// Export ordered graph/layout sheets to a PowerPoint (`.pptx`) presentation.
+///
+/// # Errors
+/// Returns [`EngineError`] on empty selection, missing or non-visual sheets, invalid DPI,
+/// cancellation, or OOXML packaging failure.
+pub fn export_pptx_artifact(
+    doc: &ProjectDocument,
+    req: &PptxExportRequest,
+    cancelled: Option<&AtomicBool>,
+    context: &str,
+) -> Result<ExportedArtifact, EngineError> {
+    if req.sheet_ids.is_empty() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "`sheet_ids` must contain at least one graph or layout sheet ID")
+            .with_remediation("Pass one or more graph or layout sheet IDs in `sheet_ids`.")
+            .with_details(json!({ "pointer": "/sheet_ids" })));
+    }
+    let dpi = validate_dpi(req.dpi)?;
+    let mut slides = Vec::with_capacity(req.sheet_ids.len());
+    let mut warnings = Vec::new();
+    let mut first_dims: Option<(f64, f64)> = None;
+
+    for (idx, sid) in req.sheet_ids.iter().enumerate() {
+        check_cancelled(cancelled, context)?;
+        let ptr = format!("/sheet_ids/{idx}");
+        let (sheet_title, scene) = compile_ooxml_visual_sheet(doc, sid, &ptr)?;
+        if first_dims.is_none() {
+            first_dims = Some((scene.width_pt, scene.height_pt));
+        }
+        let (figure, fig_warnings) = render_ooxml_figure(sheet_title.clone(), &scene, req.vector_format, req.outline_text, dpi)?;
+        warnings.extend(fig_warnings);
+        slides.push(PptxSlide { title: req.include_titles.then_some(sheet_title), figure });
+    }
+
+    let opts = PptxExportOptions {
+        slide_size: req.slide_size,
+        title: req.title.clone().or_else(|| Some(doc.title.clone())),
+        ..PptxExportOptions::default()
+    };
+    let bytes = export_pptx_bytes(&slides, &opts)?;
+    let target_id = if let [only] = req.sheet_ids.as_slice() { only.as_str().to_owned() } else { String::from("multi-slide") };
+    Ok(ExportedArtifact {
+        target_id,
+        bytes,
+        page_count: slides.len(),
+        width_pt: first_dims.map(|(w, _)| w),
+        height_pt: first_dims.map(|(_, h)| h),
+        warnings,
+        raster: None,
+    })
+}
+
+/// Export selected figures, result tables, and/or statistical methods report to a Word (`.docx`) document.
+///
+/// # Errors
+/// Returns [`EngineError`] on empty selection, missing or wrong-kind sheets, failed result sheets,
+/// invalid DPI, cancellation, or OOXML packaging failure.
+pub fn export_docx_artifact(
+    doc: &ProjectDocument,
+    req: &DocxExportRequest,
+    cancelled: Option<&AtomicBool>,
+    context: &str,
+) -> Result<ExportedArtifact, EngineError> {
+    if req.figure_sheet_ids.is_empty() && req.result_sheet_ids.is_empty() && !req.include_methods {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "Word export requires at least one figure, result sheet, or `include_methods: true`",
+        )
+        .with_remediation("Specify `figure_sheet_ids`, `result_sheet_ids`, or set `include_methods: true`.")
+        .with_details(json!({ "pointer": "/figure_sheet_ids" })));
+    }
+    let dpi = validate_dpi(req.dpi)?;
+
+    let methods_target_ids: Vec<SheetId> = if req.include_methods {
+        if !req.result_sheet_ids.is_empty() { req.result_sheet_ids.clone() } else { doc.result_sheets.iter().map(|r| r.id.clone()).collect() }
+    } else {
+        Vec::new()
+    };
+    if req.figure_sheet_ids.is_empty() && req.result_sheet_ids.is_empty() && methods_target_ids.is_empty() {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "Word export selection is empty: no figures or result sheets available for methods report",
+        )
+        .with_remediation("Add a graph, layout, or result sheet before exporting to Word.")
+        .with_details(json!({ "pointer": "/result_sheet_ids" })));
+    }
+
+    let mut items = Vec::new();
+    let mut warnings = Vec::new();
+    let mut first_dims: Option<(f64, f64)> = None;
+    let mut warned_result_ids: Vec<SheetId> = Vec::new();
+
+    for (idx, sid) in req.figure_sheet_ids.iter().enumerate() {
+        check_cancelled(cancelled, context)?;
+        let ptr = format!("/figure_sheet_ids/{idx}");
+        let (sheet_title, scene) = compile_ooxml_visual_sheet(doc, sid, &ptr)?;
+        if first_dims.is_none() {
+            first_dims = Some((scene.width_pt, scene.height_pt));
+        }
+        let (figure, fig_warnings) = render_ooxml_figure(sheet_title.clone(), &scene, req.vector_format, req.outline_text, dpi)?;
+        warnings.extend(fig_warnings);
+        items.push(DocxItem::Figure { caption: Some(sheet_title), figure });
+    }
+
+    for (idx, sid) in req.result_sheet_ids.iter().enumerate() {
+        check_cancelled(cancelled, context)?;
+        let ptr = format!("/result_sheet_ids/{idx}");
+        let rs = match doc.result_sheet(sid) {
+            Some(rs) => rs,
+            None if sheet_exists_in_document(doc, sid) => {
+                return Err(EngineError::with_code(ErrorCode::BadInput, format!("sheet `{sid}` is not a result sheet"))
+                    .with_remediation("Supply only result sheet IDs in `result_sheet_ids`.")
+                    .with_details(json!({ "pointer": ptr, "sheet_id": sid.as_str() })));
+            }
+            None => {
+                return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{sid}` not found"))
+                    .with_remediation("Inspect available result sheet IDs before retrying.")
+                    .with_details(json!({ "pointer": ptr, "sheet_id": sid.as_str() })));
+            }
+        };
+        ensure_result_sheet_csv_exportable(rs)?;
+        if let Some(msg) = result_sheet_export_warning(rs) {
+            warnings.push(ChartWarning::new("imported_result_provenance", msg));
+            warned_result_ids.push(sid.clone());
+        }
+        if matches!(rs.status, ResultStatus::Dirty) {
+            warnings.push(ChartWarning::new(
+                "pending_result_sheet",
+                format!("result sheet `{}` is pending recalculation; exported table may be stale", rs.id),
+            ));
+        }
+        let tabs = result_sheet_to_docx_tabs(rs);
+        items.push(DocxItem::ResultTable { title: rs.title().to_owned(), tabs });
+    }
+
+    if req.include_methods && !methods_target_ids.is_empty() {
+        if req.methods_scope == ReportScope::Methods {
+            items.push(DocxItem::Heading { level: 1, text: String::from("Statistical Methods") });
+        }
+        let multi_methods = methods_target_ids.len() > 1;
+        for sid in &methods_target_ids {
+            check_cancelled(cancelled, context)?;
+            if let Some(rs) = doc.result_sheet(sid) {
+                if !warned_result_ids.contains(sid)
+                    && let Some(msg) = result_sheet_export_warning(rs)
+                {
+                    warnings.push(ChartWarning::new("imported_result_provenance", msg));
+                    warned_result_ids.push(sid.clone());
+                }
+                if req.methods_scope == ReportScope::Methods && multi_methods {
+                    items.push(DocxItem::Heading { level: 2, text: rs.title().to_owned() });
+                }
+            }
+            let blocks = build_methods_report_blocks(doc, sid, req.methods_scope, SoftwareAttribution::running())?;
+            let skip_duplicate_tables = req.methods_scope == ReportScope::FullReport && req.result_sheet_ids.contains(sid);
+            append_report_blocks_to_docx(blocks, &mut items, skip_duplicate_tables);
+        }
+    }
+
+    let doc_input = DocxDocumentInput { title: req.title.clone().or_else(|| Some(doc.title.clone())), items };
+    let bytes = export_docx_bytes(&doc_input, &DocxExportOptions::default())?;
+    let total_targets = req.figure_sheet_ids.len().saturating_add(req.result_sheet_ids.len());
+    let target_id = if total_targets == 1 {
+        req.figure_sheet_ids.first().or_else(|| req.result_sheet_ids.first()).map_or_else(|| String::from("document"), |id| id.as_str().to_owned())
+    } else {
+        String::from("document")
+    };
+    Ok(ExportedArtifact {
+        target_id,
+        bytes,
+        page_count: 1,
+        width_pt: first_dims.map(|(w, _)| w),
+        height_pt: first_dims.map(|(_, h)| h),
+        warnings,
+        raster: None,
+    })
+}
+
+/// Export a figure or tabular artifact from `doc` in SVG, PDF, PNG, TIFF, EMF, CSV, JSON, PPTX, or DOCX format.
 ///
 /// Enforces PDF page and primitive budgets, strict or capped raster limits, cooperative cancellation,
 /// and the failed-result CSV export guard uniformly across engine commands, MCP, control I/O, and CLI.
@@ -1572,6 +2146,8 @@ pub fn export_document_artifact(
             export_csv_artifact(doc, &request.target, options, tab_id.as_deref(), *tab_index, *tidy)
         }
         ExportArtifactFormat::Json { pretty } => export_json_artifact(doc, &request.target, *pretty),
+        ExportArtifactFormat::Pptx(pptx_req) => export_pptx_artifact(doc, pptx_req, cancelled, context),
+        ExportArtifactFormat::Docx(docx_req) => export_docx_artifact(doc, docx_req, cancelled, context),
     }
 }
 

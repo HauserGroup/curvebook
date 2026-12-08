@@ -73,6 +73,8 @@ pub fn command_needs_more_input(command_id: &str) -> bool {
             | "sheet.createData"
             | "table.paste"
             | "ui.export.figure.open"
+            | "ui.export.pptx.open"
+            | "ui.export.docx.open"
             | "ui.export.tableCsv.open"
             | "ui.export.allTablesCsv.open"
             | "ui.export.resultsCsv.open"
@@ -762,6 +764,24 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         params_doc: "{}",
         summary: "Preflight and export data tables, info sheets, and data-sheet floating notes as a .prism file.",
         beginner: "Saves your data tables, info sheets, and data-sheet floating notes to .prism (confirming any dropped analyses, graphs, or layouts first) without changing your open .curvebook project.",
+        rank: ActionRank::Secondary,
+    },
+    UiCommandSpec {
+        id: "ui.export.pptx.open",
+        label: "PowerPoint (.pptx)\u{2026}",
+        shortcut: "",
+        params_doc: "{\"sheet_ids\":\"optional [GraphSheetId|LayoutSheetId]\",\"slide_size\":\"optional 16:9|4:3\",\"vector_format\":\"optional svg|emf|png\"}",
+        summary: "Open the PowerPoint export dialog to save graphs and layouts as slides.",
+        beginner: "Choose graphs or layouts, slide aspect ratio, titles, and vector format to save a .pptx presentation.",
+        rank: ActionRank::Secondary,
+    },
+    UiCommandSpec {
+        id: "ui.export.docx.open",
+        label: "Word (.docx)\u{2026}",
+        shortcut: "",
+        params_doc: "{\"vector_format\":\"optional svg|emf|png\"}",
+        summary: "Open the Word export dialog to save figures, result tables, and a methods report.",
+        beginner: "Choose figures, analysis result tables, and optional methods text to save a .docx manuscript document.",
         rank: ActionRank::Secondary,
     },
     UiCommandSpec {

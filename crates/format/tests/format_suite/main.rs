@@ -11,6 +11,7 @@ mod external_archive_interop;
 mod ingestion_locale_matrix;
 mod interop_and_export;
 mod issue_59_pzfx_decimal_comma;
+mod ooxml_export;
 mod prop_format;
 mod pzfx_and_external_archive_hardening;
 mod pzfx_full_roundtrip;

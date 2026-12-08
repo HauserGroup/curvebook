@@ -1949,7 +1949,7 @@ fn format_inline_export_result(
                 structured_content: Some(meta),
             })
         }
-        "pdf" | "emf" => ToolCallResult::ok_json(&json!({
+        "pdf" | "emf" | "pptx" | "docx" => ToolCallResult::ok_json(&json!({
             "format": format,
             "sheet_id": target_id,
             "encoding": "base64",

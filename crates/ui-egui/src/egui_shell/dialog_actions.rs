@@ -314,6 +314,14 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     }
                     Ok(res)
                 }
+                ActiveDialog::ExportPptx => {
+                    let params = app.canvas_dialogs.export_pptx.commit_params(app.document());
+                    commit_single_intent(app, Some(curvebook_tools::ToolCommandIntent::new("export.pptx", params)), true)
+                }
+                ActiveDialog::ExportDocx => {
+                    let params = app.canvas_dialogs.export_docx.commit_params(app.document());
+                    commit_single_intent(app, Some(curvebook_tools::ToolCommandIntent::new("export.docx", params)), true)
+                }
                 ActiveDialog::ImportReshape => {
                     let payload = crate::import_state::commit_import(app, crate::import_state::ImportCommitMode::Reshape)?;
                     app.canvas_dialogs.close_dialog();

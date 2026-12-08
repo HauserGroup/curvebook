@@ -11,8 +11,8 @@ use super::{app_modals, transform_modals};
 use crate::UiApp;
 use crate::dialogs_canvas::{
     ApplyStyleFromState, BubblePlotInspectorState, ChangeGraphTypeState, CreateGraphDialogState, DoseResponseXScale, DuplicateChoice,
-    EqualizeScalingDialogState, ExportFigureState, FormatEmbeddedTableDialogState, FormatImageDialogState, FormatSelectedPointsState,
-    PageLayoutComposerState, PairwiseComparisonsState, PrintDialogState, VariableRoleFilter,
+    EqualizeScalingDialogState, ExportDocxState, ExportFigureState, ExportPptxState, FormatEmbeddedTableDialogState, FormatImageDialogState,
+    FormatSelectedPointsState, PageLayoutComposerState, PairwiseComparisonsState, PrintDialogState, VariableRoleFilter,
 };
 use crate::dialogs_r9::{InsertModelEquationDialogState, RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState};
 use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, ImportReshapeState};
@@ -432,6 +432,8 @@ pub enum UiIntent {
     UpdatePairwiseState(Box<PairwiseComparisonsState>),
     UpdatePageLayoutState(Box<PageLayoutComposerState>),
     UpdateExportFigureState(Box<ExportFigureState>),
+    UpdateExportPptxState(Box<ExportPptxState>),
+    UpdateExportDocxState(Box<ExportDocxState>),
     SaveExportFigureDefault,
     UpdatePrintDialogState(Box<PrintDialogState>),
     UpdateCreateGraphState(Box<CreateGraphDialogState>),

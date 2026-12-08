@@ -735,3 +735,56 @@ fn r0_36_convert_prints_figure_warning_once() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(stderr.matches("failed_embedded_result_table").count(), 1, "figure warning must print once: {stderr}");
 }
+
+#[test]
+fn cli_convert_and_export_support_pptx_and_docx() {
+    use curvebook_format::ZipArchive;
+
+    let dir = TempDir::new("cli-ooxml").unwrap();
+    let mut doc = ProjectDocument::new("CLI OOXML Study").expect("new doc");
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+    for (i, v) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+        xy.x_cells[i][0] = Cell::number(v);
+        xy.data_sets[0].cells[i][0] = Cell::number(v * 3.0);
+    }
+    let ds = DataSheet::new("data-1", "Data 1", TableArchetype::Xy(xy)).expect("ds");
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-1"), &ds).expect("graph");
+    graph.title = String::from("Kinetic Curve");
+    graph.initialized = true;
+    doc.add_data_sheet(ds).expect("add data");
+    doc.add_graph_sheet(graph).expect("add graph");
+
+    let mut session = curvebook_engine::Session::from_document(doc);
+    session.execute("stats.run", serde_json::json!({ "sheet_id": "res-1", "source_sheet_id": "data-1", "kind": "descriptive" })).expect("stats.run");
+
+    let archive = dir.child("study.curvebook");
+    save_project_file(&archive, session.document()).expect("save archive");
+
+    let out_pptx = dir.child("slides.pptx");
+    let out_docx = dir.child("report.docx");
+    let single_pptx = dir.child("single.pptx");
+
+    let pptx_res = CliHarness::run(&["convert", &archive.display().to_string(), &out_pptx.display().to_string(), "--dpi", "144", "--json"]).unwrap();
+    assert!(pptx_res.status.success(), "pptx stderr: {}", String::from_utf8_lossy(&pptx_res.stderr));
+    let pptx_json: serde_json::Value = serde_json::from_slice(&pptx_res.stdout).expect("pptx json");
+    assert_eq!(pptx_json["format"], "pptx");
+    let pptx_zip = ZipArchive::from_bytes(&std::fs::read(&out_pptx).expect("read pptx")).expect("valid pptx zip");
+    assert!(pptx_zip.get("ppt/presentation.xml").is_some());
+    assert!(pptx_zip.get("ppt/slides/slide1.xml").is_some());
+
+    let docx_res = CliHarness::run(&["convert", &archive.display().to_string(), &out_docx.display().to_string(), "--dpi", "144", "--json"]).unwrap();
+    assert!(docx_res.status.success(), "docx stderr: {}", String::from_utf8_lossy(&docx_res.stderr));
+    let docx_json: serde_json::Value = serde_json::from_slice(&docx_res.stdout).expect("docx json");
+    assert_eq!(docx_json["format"], "docx");
+    let docx_zip = ZipArchive::from_bytes(&std::fs::read(&out_docx).expect("read docx")).expect("valid docx zip");
+    let doc_xml = std::str::from_utf8(docx_zip.get("word/document.xml").expect("document.xml")).expect("utf8");
+    assert!(doc_xml.contains("Kinetic Curve"));
+    assert!(doc_xml.contains("<w:tbl>"));
+    assert!(doc_xml.contains("Statistical Methods"));
+
+    let single_res =
+        CliHarness::run(&["export", &archive.display().to_string(), &single_pptx.display().to_string(), "--sheet", "graph-1", "--dpi", "144"])
+            .unwrap();
+    assert!(single_res.status.success(), "single pptx stderr: {}", String::from_utf8_lossy(&single_res.stderr));
+    assert!(single_pptx.is_file());
+}
