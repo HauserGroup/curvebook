@@ -20,6 +20,7 @@ use curvebook_stats::multiplicity::{
 use curvebook_stats::multivariate::{consensus_optimal_k, pca_analysis, pearson_correlation, spearman_correlation};
 use curvebook_stats::power::{PowerAnalysisRequest, solve_power};
 use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_poisson_regression};
+use curvebook_stats::roc::{RocCiMethod, roc_curve_analysis};
 use curvebook_stats::survival::{CoxSubject, cox_ph_regression};
 use curvebook_stats::two_group::{mann_whitney_u, paired_t_test, unpaired_t_test};
 use curvebook_testkit::assert_approx_eq;
@@ -554,5 +555,122 @@ proptest! {
         )
         .unwrap();
         assert_all_sheet_numbers_finite(&cox_res, "prop_cox_custom_status");
+    }
+
+    #[test]
+    fn prop_roc_delong_matches_quadratic_reference_with_heavy_ties(
+        ctrl_ints in prop::collection::vec(-3_i32..=3_i32, 2..=35),
+        case_ints in prop::collection::vec(-3_i32..=3_i32, 2..=35),
+        use_neg_zero in any::<bool>(),
+    ) {
+        let controls: Vec<f64> = ctrl_ints
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| if use_neg_zero && v == 0 && i % 2 == 0 { -0.0 } else { f64::from(v) * 0.5 })
+            .collect();
+        let cases: Vec<f64> = case_ints
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| if use_neg_zero && v == 0 && i % 2 == 1 { -0.0 } else { f64::from(v) * 0.5 })
+            .collect();
+
+        let res = roc_curve_analysis(&controls, &cases, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).unwrap();
+
+        // O(N^2) reference implementation for operating points, trapezoidal AUC, and DeLong V10/V01.
+        let n0 = controls.len();
+        let n1 = cases.len();
+        let n0f = n0 as f64;
+        let n1f = n1 as f64;
+        let mut thresholds: Vec<f64> = controls.iter().chain(cases.iter()).copied().collect();
+        thresholds.sort_by(f64::total_cmp);
+        thresholds.dedup();
+        thresholds.reverse();
+
+        prop_assert_eq!(res.points.len(), thresholds.len() + 1);
+        for (idx, &t) in thresholds.iter().enumerate() {
+            let pt = &res.points[idx + 1];
+            let tp = cases.iter().filter(|&&x| x >= t).count() as f64;
+            let fp = controls.iter().filter(|&&x| x >= t).count() as f64;
+            let sens = tp / n1f;
+            let spec = (n0f - fp) / n0f;
+            assert_approx_eq(pt.cutoff, t, 0.0, 0.0, "ROC threshold cutoff");
+            assert_approx_eq(pt.sensitivity, sens, 1e-14, 1e-14, "ROC sensitivity");
+            assert_approx_eq(pt.specificity, spec, 1e-14, 1e-14, "ROC specificity");
+        }
+
+        let mut ref_v10 = vec![0.0_f64; n1];
+        let mut ref_v01 = vec![0.0_f64; n0];
+        for (i, &xc) in cases.iter().enumerate() {
+            let mut s = 0.0_f64;
+            for (j, &yk) in controls.iter().enumerate() {
+                let psi = if xc > yk { 1.0 } else if xc == yk { 0.5 } else { 0.0 };
+                s += psi;
+                ref_v01[j] += psi;
+            }
+            ref_v10[i] = s / n0f;
+        }
+        for v in &mut ref_v01 {
+            *v /= n1f;
+        }
+        let ref_auc: f64 = ref_v10.iter().sum::<f64>() / n1f;
+        assert_approx_eq(res.auc, ref_auc, 1e-13, 1e-13, "ROC AUC vs quadratic reference");
+        for (a, b) in res.delong_v10.iter().zip(ref_v10.iter()) {
+            assert_approx_eq(*a, *b, 1e-14, 1e-14, "DeLong V10");
+        }
+        for (a, b) in res.delong_v01.iter().zip(ref_v01.iter()) {
+            assert_approx_eq(*a, *b, 1e-14, 1e-14, "DeLong V01");
+        }
+        let ref_s10 = ref_v10.iter().map(|&v| (v - res.auc).powi(2)).sum::<f64>() / ((n1 - 1) as f64);
+        let ref_s01 = ref_v01.iter().map(|&v| (v - res.auc).powi(2)).sum::<f64>() / ((n0 - 1) as f64);
+        let ref_se = ((ref_s10 / n1f) + (ref_s01 / n0f)).max(0.0).sqrt();
+        assert_approx_eq(res.se, ref_se, 1e-14, 1e-14, "DeLong SE");
+    }
+
+    #[test]
+    fn prop_cox_harrell_c_index_matches_quadratic_reference_with_heavy_ties(
+        times_int in prop::collection::vec(1_u8..=5_u8, 8..=30),
+        events in prop::collection::vec(any::<bool>(), 8..=30),
+        x_int in prop::collection::vec(-2_i8..=2_i8, 8..=30),
+    ) {
+        let n = times_int.len().min(events.len()).min(x_int.len());
+        let subjects: Vec<CoxSubject> = (0..n)
+            .map(|i| CoxSubject { time: f64::from(times_int[i]), event: events[i], x: vec![f64::from(x_int[i])] })
+            .collect();
+        let Ok(fit) = cox_ph_regression(&subjects, &["x".into()], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95) else {
+            return Ok(());
+        };
+        let beta = fit.covariates[0].beta;
+        if !beta.is_finite() {
+            return Ok(());
+        }
+        // Compute O(N^2) Harrell's C-index reference directly on the fitted linear predictor.
+        let lp: Vec<f64> = subjects.iter().map(|s| s.x[0] * beta).collect();
+        let mut ref_conc = 0.0_f64;
+        let mut ref_pairs = 0_usize;
+        for i in 0..n {
+            if !subjects[i].event {
+                continue;
+            }
+            for j in 0..n {
+                if j == i {
+                    continue;
+                }
+                if subjects[j].time > subjects[i].time || (subjects[j].time == subjects[i].time && !subjects[j].event) {
+                    ref_pairs += 1;
+                    let tol = 1e-12 * lp[i].abs().max(lp[j].abs()).max(1.0);
+                    if (lp[i] - lp[j]).abs() <= tol {
+                        ref_conc += 0.5;
+                    } else if lp[i] > lp[j] {
+                        ref_conc += 1.0;
+                    }
+                }
+            }
+        }
+        prop_assert_eq!(fit.comparable_pairs, ref_pairs);
+        match (fit.concordance, ref_pairs > 0) {
+            (Some(c), true) => assert_approx_eq(c, ref_conc / (ref_pairs as f64), 1e-14, 1e-14, "Harrell C-index"),
+            (None, false) => {}
+            _ => prop_assert!(false, "concordance presence mismatch"),
+        }
     }
 }

@@ -242,11 +242,14 @@ macro_rules! define_engine_commands {
 
             /// Decode a JSON wire parameter payload using an already-resolved [`CommandSpec`].
             pub(crate) fn decode_wire_with_spec(spec: &CommandSpec, raw: Value) -> Result<Self, EngineError> {
-                let schema = (spec.input_schema)();
                 match spec.id {
                     $(
                         $(
-                            $id => Ok(Self::$variant(parse_params::<$params>(&schema, raw)?)),
+                            $id => {
+                                static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+                                let schema = SCHEMA.get_or_init(|| (spec.input_schema)());
+                                Ok(Self::$variant(parse_params::<$params>(schema, raw)?))
+                            }
                         )*
                     )*
                     other => Err(EngineError::with_code(ErrorCode::NotFound, format!("unknown engine command `{other}`"))

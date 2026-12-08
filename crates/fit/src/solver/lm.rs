@@ -22,6 +22,17 @@ use crate::solver::inference::obs_y_ss;
 use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, dsl_budget_error, obs_is_sweep_ordered, project_theta};
 use crate::solver::results::SolverConfig;
 
+/// Precompute the per-dataset ascending-X sweep order once per fit when `obs` is not already sorted.
+/// Returns `None` when `obs` is already globally sweep-ordered (zero allocation on the fast path).
+pub(in crate::solver) fn compute_sweep_order(obs: &[ObsRecord]) -> Option<Vec<usize>> {
+    if obs_is_sweep_ordered(obs, None) {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..obs.len()).collect();
+    order.sort_by(|&a, &b| obs[a].ds_local_idx.cmp(&obs[b].ds_local_idx).then_with(|| obs[a].point.x0().total_cmp(&obs[b].point.x0())));
+    Some(order)
+}
+
 pub(in crate::solver) fn eval_predictions_ordered_orig(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
@@ -32,22 +43,24 @@ pub(in crate::solver) fn eval_predictions_ordered_orig(
     y_hat_out: &mut [f64],
 ) -> bool {
     layout.fill_all_params(theta_orig, flat_params);
-    eval_predictions_with_flat_params(model, layout, obs, flat_params, slot_ds, y_hat_out)
+    eval_predictions_with_flat_params(model, layout, obs, flat_params, slot_ds, None, y_hat_out)
 }
 
-pub(in crate::solver) fn eval_predictions_ordered(
+#[allow(clippy::too_many_arguments)]
+fn eval_predictions_ordered_with_sweep(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
     obs: &[ObsRecord],
     u: &[f64],
     flat_params: &mut [f64],
     slot_ds: Option<usize>,
+    sweep_order: Option<&[usize]>,
     y_hat_out: &mut [f64],
 ) -> bool {
     if !layout.fill_all_params_u(u, flat_params) {
         return false;
     }
-    eval_predictions_with_flat_params(model, layout, obs, flat_params, slot_ds, y_hat_out)
+    eval_predictions_with_flat_params(model, layout, obs, flat_params, slot_ds, sweep_order, y_hat_out)
 }
 
 fn eval_predictions_with_flat_params(
@@ -56,9 +69,28 @@ fn eval_predictions_with_flat_params(
     obs: &[ObsRecord],
     flat_params: &[f64],
     slot_ds: Option<usize>,
+    sweep_order: Option<&[usize]>,
     y_hat_out: &mut [f64],
 ) -> bool {
     let p_m = layout.p_model;
+
+    if let Some(order) = sweep_order {
+        for &idx in order {
+            let rec = &obs[idx];
+            if slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
+                let start = rec.ds_local_idx * p_m;
+                let ds_arg = layout.model_ds_index(rec.ds_local_idx);
+                let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
+                    return false;
+                };
+                if !pred.is_finite() {
+                    return false;
+                }
+                y_hat_out[idx] = pred;
+            }
+        }
+        return true;
+    }
 
     if obs_is_sweep_ordered(obs, slot_ds) {
         for (dst, rec) in y_hat_out.iter_mut().zip(obs.iter()) {
@@ -104,9 +136,21 @@ pub(in crate::solver) fn eval_residuals_with_domain(
     theta: &[f64],
     require_positive_mean: bool,
 ) -> Option<(Vec<f64>, Vec<f64>, f64)> {
+    eval_residuals_with_domain_ordered(model, layout, obs, theta, require_positive_mean, None)
+}
+
+/// Evaluate weighted residual vector and predictions using an optional precomputed sweep order.
+pub(in crate::solver) fn eval_residuals_with_domain_ordered(
+    model: &dyn ParametricModel,
+    layout: &ParameterLayout,
+    obs: &[ObsRecord],
+    theta: &[f64],
+    require_positive_mean: bool,
+    sweep_order: Option<&[usize]>,
+) -> Option<(Vec<f64>, Vec<f64>, f64)> {
     let mut flat_params = vec![0.0_f64; layout.n_datasets * layout.p_model];
     let mut y_hat = vec![0.0_f64; obs.len()];
-    if !eval_predictions_ordered(model, layout, obs, theta, &mut flat_params, None, &mut y_hat) {
+    if !eval_predictions_ordered_with_sweep(model, layout, obs, theta, &mut flat_params, None, sweep_order, &mut y_hat) {
         return None;
     }
     if require_positive_mean && y_hat.iter().any(|&pred| !pred.is_finite() || pred <= 0.0) {
@@ -194,7 +238,20 @@ pub(in crate::solver) fn compute_jacobian(
     bounds: &[(Option<f64>, Option<f64>)],
 ) -> Option<DenseMatrix> {
     let all_slots: Vec<usize> = (0..layout.k_free()).collect();
-    compute_jacobian_subset(model, layout, obs, theta, y_hat0, bounds, &all_slots)
+    compute_jacobian_subset_ordered(model, layout, obs, theta, y_hat0, bounds, &all_slots, None)
+}
+
+fn compute_jacobian_ordered(
+    model: &dyn ParametricModel,
+    layout: &ParameterLayout,
+    obs: &[ObsRecord],
+    theta: &[f64],
+    y_hat0: &[f64],
+    bounds: &[(Option<f64>, Option<f64>)],
+    sweep_order: Option<&[usize]>,
+) -> Option<DenseMatrix> {
+    let all_slots: Vec<usize> = (0..layout.k_free()).collect();
+    compute_jacobian_subset_ordered(model, layout, obs, theta, y_hat0, bounds, &all_slots, sweep_order)
 }
 
 fn try_analytical_jacobian_subset(
@@ -263,7 +320,8 @@ fn try_analytical_jacobian_subset(
 /// Compute weighted Jacobian columns strictly for `active_slots` (`N x active_slots.len()`),
 /// never perturbing held-fixed parameters (used by full LM and reduced profile-likelihood LM;
 /// `AUD-03-10`). Falls back to finite differences if analytical `model.grad` yields non-finite entries.
-pub(in crate::solver) fn compute_jacobian_subset(
+#[allow(clippy::too_many_arguments)]
+pub(in crate::solver) fn compute_jacobian_subset_ordered(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
     obs: &[ObsRecord],
@@ -271,6 +329,7 @@ pub(in crate::solver) fn compute_jacobian_subset(
     y_hat0: &[f64],
     bounds: &[(Option<f64>, Option<f64>)],
     active_slots: &[usize],
+    sweep_order: Option<&[usize]>,
 ) -> Option<DenseMatrix> {
     let n = obs.len();
     let k_sub = active_slots.len();
@@ -288,6 +347,9 @@ pub(in crate::solver) fn compute_jacobian_subset(
     if let Some(j_mat) = try_analytical_jacobian_subset(model, layout, obs, theta, active_slots, &slot_to_col) {
         return Some(j_mat);
     }
+
+    let local_order = if sweep_order.is_none() { compute_sweep_order(obs) } else { None };
+    let effective_order = sweep_order.or(local_order.as_deref());
 
     // Scale-aware central difference Jacobian (with bounded one-sided fallback when near domain/box edges).
     let mut j_mat = DenseMatrix::zeros(n, k_sub).ok()?;
@@ -310,11 +372,11 @@ pub(in crate::solver) fn compute_jacobian_subset(
 
         if can_plus {
             work[slot] = xj + h_c;
-            can_plus = eval_predictions_for_slot_into(model, layout, obs, &work, &mut flat_params, fd_slot_ds, &mut yp);
+            can_plus = eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp);
         }
         if can_minus {
             work[slot] = xj - h_c;
-            can_minus = eval_predictions_for_slot_into(model, layout, obs, &work, &mut flat_params, fd_slot_ds, &mut ym);
+            can_minus = eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut ym);
         }
         work[slot] = xj;
 
@@ -342,7 +404,7 @@ pub(in crate::solver) fn compute_jacobian_subset(
                 continue;
             }
             work[slot] = x_try;
-            let ok = eval_predictions_for_slot_into(model, layout, obs, &work, &mut flat_params, fd_slot_ds, &mut yp);
+            let ok = eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp);
             work[slot] = xj;
             if ok {
                 found_sign = Some(sign);
@@ -362,18 +424,6 @@ pub(in crate::solver) fn compute_jacobian_subset(
         }
     }
     Some(j_mat)
-}
-
-pub(in crate::solver) fn eval_predictions_for_slot_into(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
-    theta: &[f64],
-    flat_params: &mut [f64],
-    slot_ds: Option<usize>,
-    out: &mut [f64],
-) -> bool {
-    eval_predictions_ordered(model, layout, obs, theta, flat_params, slot_ds, out)
 }
 
 #[derive(Debug, Clone)]
@@ -437,15 +487,18 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
     let LmRunOptions { max_iters, init_factor, require_positive_mean, strictness } = opts;
     let n = obs.len();
     let k = layout.k_free();
+    let sweep_order = compute_sweep_order(obs);
+    let sweep_ref = sweep_order.as_deref();
     let bounds = layout.u_bounds();
     let mut theta = theta_init.to_vec();
     layout.project_u_feasible(&mut theta);
 
-    let Some((mut w_res, mut y_hat, mut ss_curr)) = eval_residuals_with_domain(model, layout, obs, &theta, require_positive_mean) else {
+    let Some((mut w_res, mut y_hat, mut ss_curr)) = eval_residuals_with_domain_ordered(model, layout, obs, &theta, require_positive_mean, sweep_ref)
+    else {
         if let Some(err) = dsl_budget_error() {
             return Err(err);
         }
-        if require_positive_mean && eval_residuals_with_domain(model, layout, obs, &theta, false).is_some() {
+        if require_positive_mean && eval_residuals_with_domain_ordered(model, layout, obs, &theta, false, sweep_ref).is_some() {
             return Err(FitError::ImpossibleWeights {
                 reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
             });
@@ -486,7 +539,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
     let mut consecutive_small_ss = 0_usize;
 
     while iter < max_iters {
-        j_mat = match compute_jacobian(model, layout, obs, &theta, &y_hat, &bounds) {
+        j_mat = match compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref) {
             Some(jm) => jm,
             None => {
                 if let Some(err) = dsl_budget_error() {
@@ -525,10 +578,14 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
             });
         }
 
+        // Factor J = Q R once per outer iteration; all inner trust-region/lambda trials solve the
+        // reduced (min(n, k) + k) x k damped system (MINPACK lmpar).
+        let factor = LmSubproblemFactor::new(&j_mat, &w_res, &diag)?;
+
         let mut accepted = false;
         let mut lambda = 0.0_f64;
         for _ in 0..40 {
-            let (step, lam_used) = solve_trust_region_subproblem(&j_mat, &w_res, &diag, &theta, delta, lambda, &mut damp_ws)?;
+            let (step, lam_used) = factor.solve(&diag, delta, lambda, &mut damp_ws)?;
             lambda = lam_used;
 
             let ctx = LmStepContext { j_mat: &j_mat, w_res: &w_res, diag: &diag, theta: &theta };
@@ -541,7 +598,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
             let pred_num = quadratic_pred_num(&j_mat, &w_res, &actual_step).max(0.0);
             let pred_red = if ss_curr > 0.0 { pred_num / ss_curr } else { 0.0 };
 
-            let (act_red, trial_eval) = match eval_residuals_with_domain(model, layout, obs, &theta_trial, require_positive_mean) {
+            let (act_red, trial_eval) = match eval_residuals_with_domain_ordered(model, layout, obs, &theta_trial, require_positive_mean, sweep_ref) {
                 Some((r_t, y_t, ss_t)) => {
                     let act = if ss_t < ss_curr { 1.0 - ss_t / ss_curr } else { -1.0 };
                     (act, Some((r_t, y_t, ss_t)))
@@ -592,7 +649,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                 let ftol_hit = act_red.abs() <= ftol && pred_red <= ftol && rho <= 2.0;
                 let xtol_hit = p_norm <= xtol * x_norm;
                 if preset_converged || ftol_hit || xtol_hit {
-                    let j_final = compute_jacobian(model, layout, obs, &theta, &y_hat, &bounds).unwrap_or(j_mat);
+                    let j_final = compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref).unwrap_or(j_mat);
                     let status = if preset_converged {
                         FitStatus::Converged
                     } else if xtol_hit && !ftol_hit {
@@ -624,7 +681,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
         }
     }
 
-    let j_final = compute_jacobian(model, layout, obs, &theta, &y_hat, &bounds).unwrap_or(j_mat);
+    let j_final = compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref).unwrap_or(j_mat);
     let status = if iter >= max_iters { FitStatus::HitMaxIters } else { stalled_lm_status(last_max_g_cos, ss_curr, y_norm, stall_gtol) };
     Ok(LmRunOutput { theta, weighted_res: w_res, y_hat, weighted_ss: ss_curr, j_mat: j_final, status, iterations: iter })
 }
@@ -811,7 +868,8 @@ pub(in crate::solver) struct LmDampWorkspace {
 
 impl LmDampWorkspace {
     pub(in crate::solver) fn new(n: usize, k: usize) -> Result<Self, FitError> {
-        Ok(Self { aug: DenseMatrix::zeros(n + k, k)?, rhs: vec![0.0_f64; n + k], col_scales: vec![1.0_f64; k] })
+        let m = n.min(k);
+        Ok(Self { aug: DenseMatrix::zeros(m + k, k)?, rhs: vec![0.0_f64; m + k], col_scales: vec![1.0_f64; k] })
     }
 }
 
@@ -833,18 +891,184 @@ fn equilibrate_jacobian(j_mat: &DenseMatrix) -> Result<(DenseMatrix, Vec<f64>), 
     Ok((j_eq, scales))
 }
 
+/// Pre-factored QR representation of `J` for a single outer LM iteration.
+///
+/// Factoring `J_eq P = Q R_eq` and projecting `qtf = Q^T r` once per outer iteration reduces
+/// every trust-region / lambda subproblem solve from `(n + k) x k` to `(min(n, k) + k) x k`
+/// (standard MINPACK-1 `lmpar`, Moré, Garbow & Hillstrom 1980).
+pub(in crate::solver) struct LmSubproblemFactor {
+    m: usize,
+    k: usize,
+    rank: usize,
+    r_eq: DenseMatrix,
+    perm: Vec<usize>,
+    col_scales: Vec<f64>,
+    qtf_head: Vec<f64>,
+    p_gn: Option<(Vec<f64>, f64, Option<f64>)>,
+    gnorm: f64,
+}
+
+impl LmSubproblemFactor {
+    pub(in crate::solver) fn new(j_mat: &DenseMatrix, r: &[f64], diag: &[f64]) -> Result<Self, FitError> {
+        let n = j_mat.nrows();
+        let k = j_mat.ncols();
+        let m = n.min(k);
+        let (j_eq, col_scales) = equilibrate_jacobian(j_mat)?;
+        let pqr = qr_col_pivoted(&j_eq)?;
+        let rank = pqr.rank();
+        let r_eq = pqr.r()?;
+        let perm = pqr.permutation().to_vec();
+        let qtf = pqr.apply_qt(r)?;
+        let qtf_head = qtf[..m].to_vec();
+
+        let p_gn = if rank == k && col_scales.iter().all(|&c| c > 0.0 && c.is_finite()) {
+            // Solve R_eq z = qtf_head by back-substitution (matching PivotedQr::solve_basic).
+            let mut z = vec![0.0_f64; k];
+            for i in (0..k).rev() {
+                let diag_r = mat_get(&r_eq, i, i);
+                let mut acc = NeumaierSum::new();
+                acc.add(qtf_head.get(i).copied().unwrap_or(0.0));
+                for (j, &zj) in z.iter().enumerate().take(k).skip(i + 1) {
+                    acc.add(-mat_get(&r_eq, i, j) * zj);
+                }
+                z[i] = acc.total() / diag_r;
+            }
+            let mut p = vec![0.0_f64; k];
+            for (piv_idx, &orig_col) in perm.iter().enumerate() {
+                p[orig_col] = z[piv_idx] / col_scales[orig_col];
+            }
+            if p.iter().all(|v| v.is_finite()) {
+                let p_norm = scaled_l2_norm(diag, &p);
+                let s_norm_sq = more_r_inv_t_norm_sq(&r_eq, diag, &p, p_norm, Some(&perm), Some(&col_scales));
+                Some((p, p_norm, s_norm_sq))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        // Scaled gradient norm ||D^{-1} J^T r||_2 using J^T r = S P R_eq^T qtf_head.
+        let mut grad_scaled_ss = 0.0_f64;
+        for (c, &orig_j) in perm.iter().enumerate().take(k) {
+            let mut g_eq = 0.0_f64;
+            let row_end = m.min(c + 1);
+            for (i, &qi) in qtf_head.iter().enumerate().take(row_end) {
+                g_eq += mat_get(&r_eq, i, c) * qi;
+            }
+            let g_j = col_scales[orig_j] * g_eq;
+            let s = g_j / diag[orig_j];
+            grad_scaled_ss += s * s;
+        }
+        let gnorm = grad_scaled_ss.sqrt();
+
+        Ok(Self { m, k, rank, r_eq, perm, col_scales, qtf_head, p_gn, gnorm })
+    }
+
+    pub(in crate::solver) fn solve(&self, diag: &[f64], delta: f64, lambda_hint: f64, ws: &mut LmDampWorkspace) -> Result<(Vec<f64>, f64), FitError> {
+        let k = self.k;
+        let mut parl = 0.0_f64;
+        let mut gn_norm_for_init = 0.0_f64;
+        if let Some((ref p_gn, p_norm, s_norm_sq_opt)) = self.p_gn {
+            if p_norm <= 1.1 * delta {
+                return Ok((p_gn.clone(), 0.0));
+            }
+            gn_norm_for_init = p_norm;
+            if let Some(s_norm_sq) = s_norm_sq_opt {
+                parl = ((p_norm - delta) / (delta.max(f64::MIN_POSITIVE) * s_norm_sq)).max(0.0);
+            }
+        }
+
+        let gnorm = self.gnorm;
+        if gnorm == 0.0 || !gnorm.is_finite() {
+            return Ok((vec![0.0_f64; k], 0.0));
+        }
+        let raw_paru = gnorm / delta.max(f64::MIN_POSITIVE);
+        let mut paru = if raw_paru.is_finite() { raw_paru.clamp_or_lo(1e-12, 1e150) } else { 1e150 };
+        // When rank-deficient (parl == 0), keep sqrt(lambda) safely above QR rounding noise in nullspace.
+        let lam_floor = if self.rank < k { (1e-10 * paru).max(1e-12).min(paru) } else { (1e-14 * paru).max(1e-24).min(paru) };
+        let mut parl = parl.min(paru);
+        let mut lam = lambda_hint.max(parl).min(paru);
+        if lam < lam_floor {
+            let fallback = if gn_norm_for_init > 0.0 { gnorm / gn_norm_for_init } else { 0.001 * paru };
+            lam = fallback.clamp_or_lo(parl.max(lam_floor), paru);
+        }
+
+        let mut best_p = vec![0.0_f64; k];
+        let mut fp_prev = 0.0_f64;
+        for iter in 0..10 {
+            if lam < lam_floor {
+                lam = (0.001 * paru).max(parl).max(lam_floor).min(paru);
+            }
+            let (p, r_mat) = self.solve_damped_reduced(diag, lam, ws)?;
+            let p_norm = scaled_l2_norm(diag, &p);
+            let fp = p_norm - delta;
+            best_p = p;
+            if fp.abs() <= 0.1 * delta || (parl == 0.0 && fp <= fp_prev && fp_prev < 0.0) || iter == 9 {
+                return Ok((best_p, lam));
+            }
+            let parc = match more_r_inv_t_norm_sq(&r_mat, diag, &best_p, p_norm, None, Some(&ws.col_scales)) {
+                Some(s_norm_sq) => fp / (delta.max(f64::MIN_POSITIVE) * s_norm_sq),
+                None => 0.0,
+            };
+            if fp > 0.0 {
+                parl = parl.max(lam);
+            } else if fp < 0.0 {
+                paru = paru.min(lam);
+            }
+            let next_lam = parl.max(lam + parc).clamp_or_lo(lam_floor.min(paru), paru);
+            if (next_lam - lam).abs() <= 1e-12 * lam.max(1e-30) || (paru - parl) <= 1e-12 * paru.max(1e-30) {
+                return Ok((best_p, next_lam));
+            }
+            lam = next_lam;
+            fp_prev = fp;
+        }
+        Ok((best_p, lam))
+    }
+
+    fn solve_damped_reduced(&self, diag: &[f64], lambda: f64, ws: &mut LmDampWorkspace) -> Result<(Vec<f64>, DenseMatrix), FitError> {
+        let m = self.m;
+        let k = self.k;
+        let sqrt_lam = lambda.sqrt();
+        for (c, &orig_j) in self.perm.iter().enumerate().take(k) {
+            let dj = diag.get(orig_j).copied().unwrap_or(1.0);
+            let cj = self.col_scales[orig_j];
+            let lam_dj = sqrt_lam * dj;
+            let raw_sj = cj.hypot(lam_dj);
+            let sj = if raw_sj > 0.0 && raw_sj.is_finite() { raw_sj } else { 1.0 };
+            ws.col_scales[orig_j] = sj;
+            let r_scale = if raw_sj > 0.0 && raw_sj.is_finite() { cj / sj } else { 0.0 };
+            let d_scale = lam_dj / sj;
+            let row_end = m.min(c + 1);
+            for i in 0..row_end {
+                mat_set(&mut ws.aug, i, orig_j, mat_get(&self.r_eq, i, c) * r_scale);
+            }
+            for i in row_end..m {
+                mat_set(&mut ws.aug, i, orig_j, 0.0);
+            }
+            for i in 0..k {
+                mat_set(&mut ws.aug, m + i, orig_j, if i == orig_j { d_scale } else { 0.0 });
+            }
+        }
+        ws.rhs[..m].copy_from_slice(&self.qtf_head);
+        ws.rhs[m..(m + k)].fill(0.0);
+
+        let qr_res = qr(&ws.aug)?;
+        let mut p = qr_res.solve_basic(&ws.rhs)?;
+        let r_mat = qr_res.r()?;
+        for (pj, &sj) in p.iter_mut().zip(ws.col_scales.iter()) {
+            *pj /= sj;
+        }
+        Ok((p, r_mat))
+    }
+}
+
 /// Solve the Moré trust-region subproblem `(J^T J + lambda D^2) p = J^T r` with `||D p|| <= delta`
-/// via column-equilibrated QR decomposition of `J` and `[J; sqrt(lambda) D]`.
+/// via column-equilibrated QR decomposition of `J` and the reduced `(min(n, k) + k) x k` system
+/// `[R; sqrt(lambda) D] p = [Q^T r; 0]`.
 ///
 /// Follows Moré (1978, *Numerical Analysis*, Lecture Notes in Math. 630) Algorithm 4.1 /
-/// MINPACK-1 `lmpar`:
-/// 1. Equilibrates columns of `J` by Euclidean norm before `qr_col_pivoted` so mixed parameter
-///    units never trigger false rank deficiency (`pqr.rank() < k`).
-/// 2. Accepts the full-rank Gauss–Newton step (`lambda = 0`) whenever `||D p_gn|| <= 1.1 delta`.
-/// 3. Computes exact upper bound `paru = ||D^{-1} J^T r|| / delta` and lower bound `parl` via
-///    `R_eq^T s = P^T ((D^2 p_gn / ||D p_gn||) / col_scale)` when `J` has full column rank (`0` otherwise).
-/// 4. Refines `lambda` using Moré's rational-model Newton update `parc = phi / (delta * ||s||^2)`
-///    where `R_eq^T s = (D^2 p / ||D p||) / col_scale` from the equilibrated QR factor `R_eq` of `[J; sqrt(lambda) D]`.
+/// MINPACK-1 `lmpar`.
 pub(in crate::solver) fn solve_trust_region_subproblem(
     j_mat: &DenseMatrix,
     r: &[f64],
@@ -854,122 +1078,8 @@ pub(in crate::solver) fn solve_trust_region_subproblem(
     lambda_hint: f64,
     ws: &mut LmDampWorkspace,
 ) -> Result<(Vec<f64>, f64), FitError> {
-    let k = j_mat.ncols();
-    let (j_eq, col_scales) = equilibrate_jacobian(j_mat)?;
-    let pqr = qr_col_pivoted(&j_eq)?;
-    let mut parl = 0.0_f64;
-    let mut gn_norm_for_init = 0.0_f64;
-    if pqr.rank() == k
-        && col_scales.iter().all(|&c| c > 0.0 && c.is_finite())
-        && let Ok(mut p_gn) = pqr.solve_basic(r)
-    {
-        for (pj, &cj) in p_gn.iter_mut().zip(col_scales.iter()) {
-            *pj /= cj;
-        }
-        if p_gn.iter().all(|v| v.is_finite()) {
-            let p_norm = scaled_l2_norm(diag, &p_gn);
-            if p_norm <= 1.1 * delta {
-                return Ok((p_gn, 0.0));
-            }
-            gn_norm_for_init = p_norm;
-            if let Ok(r_gn) = pqr.r()
-                && let Some(s_norm_sq) = more_r_inv_t_norm_sq(&r_gn, diag, &p_gn, p_norm, Some(pqr.permutation()), Some(&col_scales))
-            {
-                parl = ((p_norm - delta) / (delta.max(f64::MIN_POSITIVE) * s_norm_sq)).max(0.0);
-            }
-        }
-    }
-
-    // Scaled gradient norm ||D^{-1} J^T r||_2 and upper bracket paru = ||D^{-1} J^T r|| / delta.
-    let mut grad_scaled_ss = 0.0_f64;
-    for (j, &dj) in diag.iter().enumerate().take(k) {
-        let mut g_j = 0.0_f64;
-        for (i, &ri) in r.iter().enumerate() {
-            g_j += mat_get(j_mat, i, j) * ri;
-        }
-        let s = g_j / dj;
-        grad_scaled_ss += s * s;
-    }
-    let gnorm = grad_scaled_ss.sqrt();
-    if gnorm == 0.0 || !gnorm.is_finite() {
-        return Ok((vec![0.0_f64; k], 0.0));
-    }
-    let raw_paru = gnorm / delta.max(f64::MIN_POSITIVE);
-    let mut paru = if raw_paru.is_finite() { raw_paru.clamp_or_lo(1e-12, 1e150) } else { 1e150 };
-    // When rank-deficient (parl == 0), keep sqrt(lambda) safely above QR rounding noise in nullspace.
-    let lam_floor = if pqr.rank() < k { (1e-10 * paru).max(1e-12).min(paru) } else { (1e-14 * paru).max(1e-24).min(paru) };
-    let mut parl = parl.min(paru);
-    let mut lam = lambda_hint.max(parl).min(paru);
-    if lam < lam_floor {
-        let fallback = if gn_norm_for_init > 0.0 { gnorm / gn_norm_for_init } else { 0.001 * paru };
-        lam = fallback.clamp_or_lo(parl.max(lam_floor), paru);
-    }
-
-    let mut best_p = vec![0.0_f64; k];
-    let mut fp_prev = 0.0_f64;
-    for iter in 0..10 {
-        if lam < lam_floor {
-            lam = (0.001 * paru).max(parl).max(lam_floor).min(paru);
-        }
-        let (p, r_mat) = solve_damped_qr_with_r(j_mat, r, diag, lam, ws)?;
-        let p_norm = scaled_l2_norm(diag, &p);
-        let fp = p_norm - delta;
-        best_p = p;
-        if fp.abs() <= 0.1 * delta || (parl == 0.0 && fp <= fp_prev && fp_prev < 0.0) || iter == 9 {
-            return Ok((best_p, lam));
-        }
-        let parc = match more_r_inv_t_norm_sq(&r_mat, diag, &best_p, p_norm, None, Some(&ws.col_scales)) {
-            Some(s_norm_sq) => fp / (delta.max(f64::MIN_POSITIVE) * s_norm_sq),
-            None => 0.0,
-        };
-        if fp > 0.0 {
-            parl = parl.max(lam);
-        } else if fp < 0.0 {
-            paru = paru.min(lam);
-        }
-        let next_lam = parl.max(lam + parc).clamp_or_lo(lam_floor.min(paru), paru);
-        if (next_lam - lam).abs() <= 1e-12 * lam.max(1e-30) || (paru - parl) <= 1e-12 * paru.max(1e-30) {
-            return Ok((best_p, next_lam));
-        }
-        lam = next_lam;
-        fp_prev = fp;
-    }
-    Ok((best_p, lam))
-}
-
-pub(in crate::solver) fn solve_damped_qr_with_r(
-    j_mat: &DenseMatrix,
-    r: &[f64],
-    diag: &[f64],
-    lambda: f64,
-    ws: &mut LmDampWorkspace,
-) -> Result<(Vec<f64>, DenseMatrix), FitError> {
-    let n = j_mat.nrows();
-    let k = j_mat.ncols();
-    let sqrt_lam = lambda.sqrt();
-    for j in 0..k {
-        let dj = diag.get(j).copied().unwrap_or(1.0);
-        let raw_sj = j_mat.col_norm2(j).hypot(sqrt_lam * dj);
-        let sj = if raw_sj > 0.0 && raw_sj.is_finite() { raw_sj } else { 1.0 };
-        ws.col_scales[j] = sj;
-        let inv_sj = 1.0 / sj;
-        for i in 0..n {
-            mat_set(&mut ws.aug, i, j, mat_get(j_mat, i, j) * inv_sj);
-        }
-        for i in 0..k {
-            mat_set(&mut ws.aug, n + i, j, if i == j { sqrt_lam * dj * inv_sj } else { 0.0 });
-        }
-    }
-    ws.rhs[..n].copy_from_slice(r);
-    ws.rhs[n..(n + k)].fill(0.0);
-
-    let qr_res = qr(&ws.aug)?;
-    let mut p = qr_res.solve_basic(&ws.rhs)?;
-    let r_mat = qr_res.r()?;
-    for (pj, &sj) in p.iter_mut().zip(ws.col_scales.iter()) {
-        *pj /= sj;
-    }
-    Ok((p, r_mat))
+    let factor = LmSubproblemFactor::new(j_mat, r, diag)?;
+    factor.solve(diag, delta, lambda_hint, ws)
 }
 
 pub(in crate::solver) fn more_r_inv_t_norm_sq(
@@ -1231,13 +1341,15 @@ pub(in crate::solver) fn nelder_mead_rescue_with_domain(
     require_positive_mean: bool,
 ) -> Option<Vec<f64>> {
     let bounds = layout.u_bounds();
+    let sweep_order = compute_sweep_order(obs);
+    let sweep_ref = sweep_order.as_deref();
     nelder_mead_optimize(layout, seed, max_evals, 0.05, |th| {
         if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
             return f64::INFINITY;
         }
         let mut clamped = th.to_vec();
         project_theta(&mut clamped, &bounds);
-        eval_residuals_with_domain(model, layout, obs, &clamped, require_positive_mean).map_or(f64::INFINITY, |(_, _, ss)| ss)
+        eval_residuals_with_domain_ordered(model, layout, obs, &clamped, require_positive_mean, sweep_ref).map_or(f64::INFINITY, |(_, _, ss)| ss)
     })
 }
 
@@ -1248,6 +1360,8 @@ pub(in crate::solver) fn nelder_mead_poisson_feasibility_rescue(
     seed: &[f64],
 ) -> Option<Vec<f64>> {
     let bounds = layout.u_bounds();
+    let sweep_order = compute_sweep_order(obs);
+    let sweep_ref = sweep_order.as_deref();
     let y_scale = obs.iter().map(|o| o.point.y.abs()).fold(0.0_f64, f64::max).max(1e-6);
     let eps_pos = 1e-4 * y_scale;
     let cand = nelder_mead_optimize(layout, seed, 400, 1.0, |th| {
@@ -1256,7 +1370,7 @@ pub(in crate::solver) fn nelder_mead_poisson_feasibility_rescue(
         }
         let mut clamped = th.to_vec();
         project_theta(&mut clamped, &bounds);
-        match eval_residuals_with_domain(model, layout, obs, &clamped, false) {
+        match eval_residuals_with_domain_ordered(model, layout, obs, &clamped, false, sweep_ref) {
             Some((_, y_hat, ss)) => {
                 let mut penalty = 0.0_f64;
                 let mut all_pos = true;
@@ -1274,7 +1388,7 @@ pub(in crate::solver) fn nelder_mead_poisson_feasibility_rescue(
             None => f64::INFINITY,
         }
     })?;
-    eval_residuals_with_domain(model, layout, obs, &cand, true).map(|_| cand)
+    eval_residuals_with_domain_ordered(model, layout, obs, &cand, true, sweep_ref).map(|_| cand)
 }
 
 /// Multi-factor trust-region LM driver with optional simplex rescue for hard starts.

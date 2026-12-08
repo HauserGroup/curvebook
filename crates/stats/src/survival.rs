@@ -2258,30 +2258,95 @@ fn cox_residuals_and_baseline(
 /// the subject with the shorter time had an event (an event tied in time with a censored subject
 /// counts as shorter); tied linear predictors score 1/2. Pairs of tied event times are excluded.
 /// Returns `(None, 0)` when zero comparable pairs exist.
+///
+/// Computed in `O(N log N)` via a descending-time sweep over a coordinate-compressed Fenwick tree
+/// (binary indexed tree; Fenwick, 1994, *Software: Practice and Experience* 24(3):327–336) with
+/// exact relative tie-tolerance (`1e-12 * max(|lp_i|, |lp_j|, 1.0)`) range queries.
 fn harrell_c_index(ordered: &[(f64, bool, Vec<f64>, usize)], beta: &[f64]) -> (Option<f64>, usize) {
+    let n = ordered.len();
+    if n < 2 {
+        return (None, 0);
+    }
     let lp: Vec<f64> = ordered.iter().map(|s| s.2.iter().zip(beta.iter()).map(|(x, b)| x * b).sum()).collect();
+    if !lp.iter().all(|v| v.is_finite()) {
+        return (None, 0);
+    }
+
+    let mut sorted_lp: Vec<f64> = lp.iter().map(|&v| if v == 0.0 { 0.0 } else { v }).collect();
+    sorted_lp.sort_by(f64::total_cmp);
+    sorted_lp.dedup();
+    let m = sorted_lp.len();
+
+    let mut bit = vec![0_usize; m + 1];
+    let bit_add = |tree: &mut [usize], idx0: usize| {
+        let mut idx = idx0 + 1;
+        while idx < tree.len() {
+            tree[idx] += 1;
+            idx += idx.isolate_lowest_one();
+        }
+    };
+    let bit_prefix = |tree: &[usize], count: usize| -> usize {
+        let mut idx = count;
+        let mut sum = 0_usize;
+        while idx > 0 {
+            sum += tree[idx];
+            idx &= idx - 1;
+        }
+        sum
+    };
+
+    let mut time_order: Vec<usize> = (0..n).collect();
+    time_order.sort_by(|&a, &b| ordered[b].0.total_cmp(&ordered[a].0));
+
     let mut conc = 0.0_f64;
     let mut pairs = 0_usize;
-    for i in 0..ordered.len() {
-        if !ordered[i].1 {
-            continue;
+    let mut active_count = 0_usize;
+    let mut pos = 0_usize;
+
+    while pos < n {
+        let t = ordered[time_order[pos]].0;
+        let group_start = pos;
+        while pos < n && ordered[time_order[pos]].0 == t {
+            pos += 1;
         }
-        for j in 0..ordered.len() {
-            if j == i {
-                continue;
+        let group = &time_order[group_start..pos];
+
+        // 1. Insert censored subjects at time `t` (comparable to events at time `t`).
+        for &idx in group {
+            if !ordered[idx].1 {
+                let v = if lp[idx] == 0.0 { 0.0 } else { lp[idx] };
+                let rank = sorted_lp.partition_point(|&u| u < v);
+                bit_add(&mut bit, rank);
+                active_count += 1;
             }
-            let comparable = ordered[j].0 > ordered[i].0 || (ordered[j].0 == ordered[i].0 && !ordered[j].1);
-            if comparable {
-                pairs += 1;
-                let tie_tol = 1e-12 * lp[i].abs().max(lp[j].abs()).max(1.0);
-                if (lp[i] - lp[j]).abs() <= tie_tol {
-                    conc += 0.5;
-                } else if lp[i] > lp[j] {
-                    conc += 1.0;
+        }
+
+        // 2. Query events at time `t` against all subjects with time > t and censored at time == t.
+        if active_count > 0 {
+            for &idx in group {
+                if ordered[idx].1 {
+                    let x = lp[idx];
+                    let lo = sorted_lp.partition_point(|&y| y < x && (x - y) > 1e-12 * x.abs().max(y.abs()).max(1.0));
+                    let hi = sorted_lp.partition_point(|&y| y <= x || (y - x) <= 1e-12 * x.abs().max(y.abs()).max(1.0));
+                    let strictly_less = bit_prefix(&bit, lo);
+                    let tied = bit_prefix(&bit, hi) - strictly_less;
+                    pairs += active_count;
+                    conc += (strictly_less as f64) + 0.5 * (tied as f64);
                 }
             }
         }
+
+        // 3. Insert events at time `t` for strictly smaller times.
+        for &idx in group {
+            if ordered[idx].1 {
+                let v = if lp[idx] == 0.0 { 0.0 } else { lp[idx] };
+                let rank = sorted_lp.partition_point(|&u| u < v);
+                bit_add(&mut bit, rank);
+                active_count += 1;
+            }
+        }
     }
+
     let c_index = if pairs > 0 { Some(conc / (pairs as f64)) } else { None };
     (c_index, pairs)
 }
@@ -4778,5 +4843,53 @@ mod tests {
         let res_combo = cox_ph_regression(&combo_sep, &["x1".into(), "x2".into()], CoxTieMethod::Exact, ConfidenceLevel::DEFAULT_95).unwrap();
         assert!(!res_combo.converged, "linear-combination separation must report converged=false");
         assert!(res_combo.covariates[0].se.is_nan() && res_combo.covariates[1].se.is_nan());
+    }
+
+    #[test]
+    fn harrell_c_index_bit_matches_quadratic_reference_including_near_ties() {
+        let cases: &[(&[f64], &[bool], &[f64])] = &[
+            // Heavy ties in time and LP, including event/censored ties at the same time.
+            (&[1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0], &[true, true, false, true, false, true, false], &[0.0, 0.0, 1.0, -1.0, 0.0, 2.0, -1.0]),
+            // Near-ties straddling the 1e-12 relative tie tolerance (both negative and positive LPs).
+            (&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[true, true, true, false, true, false], &[-10.0, -10.0 - 5e-12, -10.0 + 2e-11, 0.0, 5e-13, -0.0]),
+            // All tied event times -> zero comparable pairs.
+            (&[5.0, 5.0, 5.0], &[true, true, true], &[1.0, 2.0, 3.0]),
+            // All censored -> zero comparable pairs.
+            (&[1.0, 2.0, 3.0], &[false, false, false], &[1.0, 2.0, 3.0]),
+        ];
+
+        for &(times, events, lps) in cases {
+            let ordered: Vec<(f64, bool, Vec<f64>, usize)> = (0..times.len()).map(|i| (times[i], events[i], vec![lps[i]], i)).collect();
+            let (fast_c, fast_pairs) = super::harrell_c_index(&ordered, &[1.0]);
+
+            let mut ref_conc = 0.0_f64;
+            let mut ref_pairs = 0_usize;
+            for i in 0..times.len() {
+                if !events[i] {
+                    continue;
+                }
+                for j in 0..times.len() {
+                    if j == i {
+                        continue;
+                    }
+                    if times[j] > times[i] || (times[j] == times[i] && !events[j]) {
+                        ref_pairs += 1;
+                        let tol = 1e-12 * lps[i].abs().max(lps[j].abs()).max(1.0);
+                        if (lps[i] - lps[j]).abs() <= tol {
+                            ref_conc += 0.5;
+                        } else if lps[i] > lps[j] {
+                            ref_conc += 1.0;
+                        }
+                    }
+                }
+            }
+            let ref_c = if ref_pairs > 0 { Some(ref_conc / (ref_pairs as f64)) } else { None };
+            assert_eq!(fast_pairs, ref_pairs);
+            match (fast_c, ref_c) {
+                (Some(a), Some(b)) => assert!((a - b).abs() <= 1e-14, "fast={a} vs ref={b}"),
+                (None, None) => {}
+                _ => panic!("presence mismatch: fast={fast_c:?} vs ref={ref_c:?}"),
+            }
+        }
     }
 }

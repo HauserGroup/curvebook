@@ -1123,7 +1123,9 @@ fn is_target_size_exempt_entry(entry: &FrameInspectNodeMeta) -> bool {
 }
 
 fn is_canvas_manipulation_handle(id: &str) -> bool {
-    id.starts_with("canvas.image.handle.") || (id.starts_with("canvas.layout_panel.") && id.contains(".resize_"))
+    id.starts_with("canvas.image.handle.")
+        || id.starts_with("canvas.line.handle.")
+        || (id.starts_with("canvas.layout_panel.") && id.contains(".resize_"))
 }
 
 fn is_canvas_scene_overlay(entry: &FrameInspectNodeMeta) -> bool {

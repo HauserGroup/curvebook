@@ -253,6 +253,7 @@ fn r13_rtl_ar_he_and_hidpi_pixel_to_hit_box_parity() {
                             && !v.widget_id.starts_with("canvas.layout_panel.")
                             && !v.widget_id.starts_with("canvas.graph_ann.")
                             && !v.widget_id.starts_with("canvas.image.handle.")
+                            && !v.widget_id.starts_with("canvas.line.handle.")
                     })
                     .collect();
                 assert!(violations.is_empty(), "{cmd_id} `{locale}` @ {metrics:?}: {violations:?}");

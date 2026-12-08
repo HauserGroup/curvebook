@@ -310,11 +310,17 @@ fn check_explicit_self_cycles(doc: &ProjectDocument) -> Result<(), EngineError> 
     Ok(())
 }
 
+type DependentsMap = BTreeMap<SheetId, Vec<SheetId>>;
+
 /// Compute a deterministic topological evaluation order for all sheets in `doc`.
 ///
 /// # Errors
 /// Returns [`EngineError`] if any link cycle, self-reference, or cross-sheet dependency cycle exists.
 pub fn topological_order(doc: &ProjectDocument) -> Result<Vec<SheetId>, EngineError> {
+    topological_order_with_dependents(doc).map(|(order, _)| order)
+}
+
+fn topological_order_with_dependents(doc: &ProjectDocument) -> Result<(Vec<SheetId>, DependentsMap), EngineError> {
     detect_link_cycles(&doc.data_sheets)
         .map_err(|err| EngineError::with_code(crate::ErrorCode::CycleDetected, format!("link cycle detected: {err}")))?;
     check_explicit_self_cycles(doc)?;
@@ -329,22 +335,18 @@ pub fn topological_order(doc: &ProjectDocument) -> Result<Vec<SheetId>, EngineEr
 
     for id in &nodes {
         let deps = doc.upstream_dependencies(id);
-        let mut unique_existing: BTreeSet<SheetId> = BTreeSet::new();
+        let mut existing_deg = 0usize;
         for dep in deps {
             if &dep == id {
                 return Err(EngineError::with_code(crate::ErrorCode::CycleDetected, format!("self-referential dependency detected on sheet `{id}`")));
             }
             if nodes.contains(&dep) {
-                unique_existing.insert(dep);
+                existing_deg = existing_deg.saturating_add(1);
             }
+            dependents.entry(dep).or_default().push(id.clone());
         }
         if let Some(deg) = in_degree.get_mut(id) {
-            *deg = unique_existing.len();
-        }
-        for dep in unique_existing {
-            if let Some(list) = dependents.get_mut(&dep) {
-                list.push(id.clone());
-            }
+            *deg = existing_deg;
         }
     }
 
@@ -368,8 +370,19 @@ pub fn topological_order(doc: &ProjectDocument) -> Result<Vec<SheetId>, EngineEr
     if order.len() != nodes.len() {
         return Err(EngineError::with_code(crate::ErrorCode::CycleDetected, "cyclic dependency detected across project sheets"));
     }
-    curvebook_format::detect_dependency_cycles(doc)?;
-    Ok(order)
+
+    // Chained ResultSheets with unpinned InfoConstant hooks resolve their InfoSheet by walking
+    // back to the origin DataSheet; keep that edge explicit even if intermediate sheets are frozen.
+    for rs in &doc.result_sheets {
+        if rs.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }))
+            && let Some(src_id) = rs.analysis.source_sheet_id.as_ref()
+            && let Some(origin_info) = walk_origin_info_sheet_id(doc, src_id)
+        {
+            dependents.entry(origin_info.clone()).or_default().push(rs.id.clone());
+        }
+    }
+
+    Ok((order, dependents))
 }
 
 fn push_spec_hook_dep(deps: &mut Vec<SheetId>, hook: &curvebook_doc::HookSource, fallback_info: Option<&SheetId>) {
@@ -604,9 +617,13 @@ fn recalculate_project_scoped(
     cancelled: Option<&AtomicBool>,
 ) -> Result<(RecalcReport, usize), EngineError> {
     check_recalc_cancelled(cancelled)?;
-    let order = topological_order(doc)?;
-    let dirty_closure = dirty_seeds.map(|seeds| compute_dirty_closure(doc, &order, seeds, external_policy));
-    let upstream_edit_closure = dirty_seeds.map(|seeds| compute_seed_closure(doc, &order, seeds));
+    let (order, dependents) = topological_order_with_dependents(doc)?;
+    let has_imported_results = doc
+        .result_sheets
+        .iter()
+        .any(|rs| rs.is_imported() || descriptor_for_kind(&rs.analysis.kind).recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot);
+    let dirty_closure = dirty_seeds.map(|seeds| compute_dirty_closure(doc, &order, &dependents, seeds, external_policy));
+    let upstream_edit_closure = has_imported_results.then(|| dirty_seeds.map(|seeds| compute_seed_closure(doc, &dependents, seeds))).flatten();
     let in_scope = |sheet_id: &SheetId| dirty_closure.as_ref().is_none_or(|dirty| dirty.contains(sheet_id));
 
     // Only dirty unfrozen data sheets with links or calculated variables can mutate data or fail.
@@ -615,8 +632,6 @@ fn recalculate_project_scoped(
     let has_fallible_dirty_ds =
         doc.data_sheets.iter().any(|ds| in_scope(&ds.id) && !ds.frozen && (!ds.linked_regions.is_empty() || data_sheet_has_calculated_variables(ds)));
     let multi_result_cancellable = cancelled.is_some() && doc.result_sheets.iter().filter(|rs| in_scope(&rs.id)).take(2).count() > 1;
-
-    let has_imported_results = doc.result_sheets.iter().any(ResultSheet::is_imported);
 
     if !has_fallible_dirty_ds && !multi_result_cancellable {
         let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
@@ -683,7 +698,7 @@ fn recalculate_project_scoped(
             continue;
         }
         if let Some(ds_idx) = working.data_sheets.iter().position(|s| s.id == sheet_id) {
-            let before_archetype = working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone());
+            let before_archetype = has_imported_results.then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
             let evaluated = evaluate_data_sheet_node(&mut working, ds_idx, &mut report, &mut stale_upstream, external_policy, cancelled);
             match evaluated {
                 Ok(refreshed) => {
@@ -746,32 +761,10 @@ enum RecomputeOutcome {
     Failed,
 }
 
-fn build_dependents_map(doc: &ProjectDocument, order: &[SheetId]) -> BTreeMap<SheetId, Vec<SheetId>> {
-    let mut dependents: BTreeMap<SheetId, Vec<SheetId>> = BTreeMap::new();
-    for id in order {
-        for dep in doc.upstream_dependencies(id) {
-            dependents.entry(dep).or_default().push(id.clone());
-        }
-    }
-
-    // Chained ResultSheets with unpinned InfoConstant hooks resolve their InfoSheet by walking
-    // back to the origin DataSheet; keep that edge explicit even if intermediate sheets are frozen.
-    for rs in &doc.result_sheets {
-        if rs.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }))
-            && let Some(src_id) = rs.analysis.source_sheet_id.as_ref()
-            && let Some(origin_info) = walk_origin_info_sheet_id(doc, src_id)
-        {
-            dependents.entry(origin_info.clone()).or_default().push(rs.id.clone());
-        }
-    }
-    dependents
-}
-
 /// Transitive closure strictly of explicitly edited/deleted `seeds` (excluding unrelated
 /// `ResultStatus::Dirty` sheets) so imported snapshots only flip to `ImportedStale` when an
 /// upstream dependency was actually edited or removed.
-fn compute_seed_closure(doc: &ProjectDocument, order: &[SheetId], seeds: &[SheetId]) -> HashSet<SheetId> {
-    let dependents = build_dependents_map(doc, order);
+fn compute_seed_closure(doc: &ProjectDocument, dependents: &DependentsMap, seeds: &[SheetId]) -> HashSet<SheetId> {
     let mut touched: HashSet<SheetId> = HashSet::new();
     let mut queue: VecDeque<SheetId> = VecDeque::new();
     for seed in seeds {
@@ -797,11 +790,11 @@ fn compute_seed_closure(doc: &ProjectDocument, order: &[SheetId], seeds: &[Sheet
 fn compute_dirty_closure(
     doc: &ProjectDocument,
     order: &[SheetId],
+    dependents: &DependentsMap,
     seeds: &[SheetId],
     external_policy: Option<&ExternalPathPolicy>,
 ) -> HashSet<SheetId> {
     let known: HashSet<&SheetId> = order.iter().collect();
-    let dependents = build_dependents_map(doc, order);
 
     let mut dirty: HashSet<SheetId> = HashSet::new();
     let mut queue: VecDeque<SheetId> = VecDeque::new();
@@ -1602,15 +1595,15 @@ pub(crate) fn check_upstream_result_status(res: &ResultSheet, context_id: &Sheet
     }
 }
 
-pub(crate) fn resolve_source_table(doc: &ProjectDocument, source_id: &SheetId) -> Result<DataSheet, (ErrorCode, String)> {
+pub(crate) fn resolve_source_table<'a>(doc: &'a ProjectDocument, source_id: &SheetId) -> Result<&'a DataSheet, (ErrorCode, String)> {
     if let Some(ds) = doc.data_sheet(source_id) {
-        return Ok(ds.clone());
+        return Ok(ds);
     }
     let Some(res) = doc.result_sheet(source_id) else {
         return Err((ErrorCode::NotFound, format!("source sheet `{source_id}` not found")));
     };
     check_upstream_result_status(res, source_id)?;
-    res.analyzable_data.clone().ok_or_else(|| (ErrorCode::NotFound, format!("upstream result sheet `{source_id}` has no analyzable table")))
+    res.analyzable_data.as_ref().ok_or_else(|| (ErrorCode::NotFound, format!("upstream result sheet `{source_id}` has no analyzable table")))
 }
 
 fn walk_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, start_id: &SheetId) -> Option<&'a SheetId> {
@@ -1709,7 +1702,7 @@ fn recompute_result_sheet(
     cancelled: Option<&AtomicBool>,
 ) -> Result<RecomputeOutcome, EngineError> {
     check_recalc_cancelled(cancelled)?;
-    let Some(existing) = doc.result_sheets.get(res_idx).cloned() else {
+    let Some(existing) = doc.result_sheets.get(res_idx) else {
         return Ok(RecomputeOutcome::Failed);
     };
 
@@ -1730,7 +1723,8 @@ fn recompute_result_sheet(
                 }
             }
         };
-        if should_mark_stale && existing.status != ResultStatus::ImportedStale {
+        let needs_status_update = should_mark_stale && existing.status != ResultStatus::ImportedStale;
+        if needs_status_update {
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                 target.status = ResultStatus::ImportedStale;
             }
@@ -1779,7 +1773,7 @@ fn recompute_result_sheet(
             return Ok(RecomputeOutcome::Unchanged);
         }
         AnalysisRecomputeStrategy::Transform => {
-            let primary_info_id = resolve_origin_info_sheet_id(doc, &source_ds, &existing.analysis);
+            let primary_info_id = resolve_origin_info_sheet_id(doc, source_ds, &existing.analysis);
             if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
                 Err(err)
             } else {
@@ -1795,7 +1789,7 @@ fn recompute_result_sheet(
                     output_id: Some(existing.id.as_str().to_owned()),
                     output_title: Some(existing.title().to_owned()),
                 };
-                match execute_analysis_transform_cancellable(&source_ds, &existing.analysis, &ctx, cancelled) {
+                match execute_analysis_transform_cancellable(source_ds, &existing.analysis, &ctx, cancelled) {
                     Ok(rs) => Ok(rs),
                     Err(TransformError::Cancelled) => return Err(EngineError::from(TransformError::Cancelled)),
                     Err(err) => {
@@ -1806,7 +1800,7 @@ fn recompute_result_sheet(
             }
         }
         AnalysisRecomputeStrategy::Fit => {
-            let primary_info_id = resolve_origin_info_sheet_id(doc, &source_ds, &existing.analysis);
+            let primary_info_id = resolve_origin_info_sheet_id(doc, source_ds, &existing.analysis);
             if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
                 Err(err)
             } else {
@@ -1819,7 +1813,7 @@ fn recompute_result_sheet(
                     primary_info_sheet_id: primary_info_id,
                     visited_sheets: HashSet::new(),
                 };
-                curvebook_fit::execute_analysis(&existing.analysis, &source_ds, &hooks).map_err(|err| {
+                curvebook_fit::execute_analysis(&existing.analysis, source_ds, &hooks).map_err(|err| {
                     let mapped = EngineError::from(err);
                     (mapped.code, mapped.message)
                 })
@@ -1827,7 +1821,7 @@ fn recompute_result_sheet(
         }
         AnalysisRecomputeStrategy::PowerWithInfoHooks => {
             if let AnalysisKind::PowerAnalysis(p_spec) = &existing.analysis.kind {
-                resolve_power_analysis_with_info_hooks(doc, &source_ds, &existing, p_spec)
+                resolve_power_analysis_with_info_hooks(doc, source_ds, existing, p_spec)
             } else {
                 Err((ErrorCode::InternalError, format!("descriptor strategy mismatch: `{}` expected PowerAnalysis", desc.slug)))
             }
@@ -1844,7 +1838,7 @@ fn recompute_result_sheet(
                     ),
                 ))
             } else {
-                match curvebook_stats::run_analysis_cancellable(&source_ds, &existing.analysis, cancelled) {
+                match curvebook_stats::run_analysis_cancellable(source_ds, &existing.analysis, cancelled) {
                     Ok(rs) => Ok(rs),
                     Err(curvebook_stats::CancellableStatsError::Cancelled) => {
                         return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
@@ -1856,13 +1850,11 @@ fn recompute_result_sheet(
                 }
             }
         }
-        AnalysisRecomputeStrategy::MonteCarloEngine => {
-            match crate::monte_carlo::execute_monte_carlo_analysis(doc, &existing, &source_ds, cancelled) {
-                Ok(rs) => Ok(rs),
-                Err(crate::monte_carlo::MonteCarloExecError::Cancelled(err)) => return Err(err),
-                Err(crate::monte_carlo::MonteCarloExecError::Domain(msg)) => Err((ErrorCode::SolverFailed, msg)),
-            }
-        }
+        AnalysisRecomputeStrategy::MonteCarloEngine => match crate::monte_carlo::execute_monte_carlo_analysis(doc, existing, source_ds, cancelled) {
+            Ok(rs) => Ok(rs),
+            Err(crate::monte_carlo::MonteCarloExecError::Cancelled(err)) => return Err(err),
+            Err(crate::monte_carlo::MonteCarloExecError::Domain(msg)) => Err((ErrorCode::SolverFailed, msg)),
+        },
     };
 
     check_recalc_cancelled(cancelled)?;
@@ -1871,15 +1863,7 @@ fn recompute_result_sheet(
             // Preserve `ResultStatus::Failed` emitted by solvers (e.g. unconverged/diverged
             // nonlinear fits) rather than overwriting to `UpToDate` (`AUD-13-04`).
             if let ResultStatus::Failed { code, message } = computed.status {
-                let Some(target) = doc.result_sheets.get_mut(res_idx) else {
-                    return Ok(RecomputeOutcome::Failed);
-                };
-                computed.id = existing.id.clone();
-                computed.analysis = existing.analysis;
-                computed.provenance = existing.provenance;
-                computed.origin = existing.origin;
-                computed.floating_notes = existing.floating_notes;
-                computed.color_tag = existing.color_tag;
+                let message = augment_xy_non_numeric_x_error(source_ds, code, message);
                 computed.scalars.clear();
                 computed.pairwise_comparisons.clear();
                 computed.fitted_curves.clear();
@@ -1888,9 +1872,17 @@ fn recompute_result_sheet(
                 computed.eliminated_outliers.clear();
                 computed.observation_accounting = None;
                 computed.p_value_method = None;
-                let message = augment_xy_non_numeric_x_error(&source_ds, code, message);
                 computed.status = ResultStatus::Failed { code, message: message.clone() };
-                if validate_result_sheet_finite(&computed, &existing.id).is_ok() {
+                let Some(target) = doc.result_sheets.get_mut(res_idx) else {
+                    return Ok(RecomputeOutcome::Failed);
+                };
+                if validate_result_sheet_finite(&computed, &target.id).is_ok() {
+                    std::mem::swap(&mut computed.id, &mut target.id);
+                    std::mem::swap(&mut computed.analysis, &mut target.analysis);
+                    std::mem::swap(&mut computed.provenance, &mut target.provenance);
+                    std::mem::swap(&mut computed.origin, &mut target.origin);
+                    std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
+                    std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
                     *target = computed;
                 } else {
                     clear_failed_result_sheet(target, code, message);
@@ -1903,22 +1895,27 @@ fn recompute_result_sheet(
                 }
                 return Ok(RecomputeOutcome::Failed);
             }
-            if matches!(&existing.analysis.kind, AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::SelectAndTransform {
-                roles: Some(roles), ..
-            }) if !roles.is_empty())
-                && let (Some(before), Some(after)) = (&existing.analyzable_data, &computed.analyzable_data)
-            {
-                crate::cmd::table::convert::remap_pivot_dataset_order(doc, &existing.id, before, after);
+            let is_pivot_select_and_transform = matches!(
+                &existing.analysis.kind,
+                AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::SelectAndTransform { roles: Some(roles), .. })
+                    if !roles.is_empty()
+            );
+            if is_pivot_select_and_transform && computed.analyzable_data.is_some() {
+                let before_and_id =
+                    doc.result_sheets.get_mut(res_idx).and_then(|target| target.analyzable_data.take().map(|before| (target.id.clone(), before)));
+                if let (Some((existing_id, before)), Some(after)) = (before_and_id, &computed.analyzable_data) {
+                    crate::cmd::table::convert::remap_pivot_dataset_order(doc, &existing_id, &before, after);
+                }
             }
             let Some(target) = doc.result_sheets.get_mut(res_idx) else {
                 return Ok(RecomputeOutcome::Failed);
             };
-            computed.id = existing.id;
-            computed.analysis = existing.analysis;
-            computed.provenance = existing.provenance;
-            computed.origin = existing.origin;
-            computed.floating_notes = existing.floating_notes;
-            computed.color_tag = existing.color_tag;
+            std::mem::swap(&mut computed.id, &mut target.id);
+            std::mem::swap(&mut computed.analysis, &mut target.analysis);
+            std::mem::swap(&mut computed.provenance, &mut target.provenance);
+            std::mem::swap(&mut computed.origin, &mut target.origin);
+            std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
+            std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
             if let AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, .. }) = &computed.analysis.kind {
                 let (tie_label, tie_desc) = match tie_method {
                     curvebook_doc::CoxTieMethod::Efron => ("Efron", "Efron approximation"),
@@ -1941,7 +1938,7 @@ fn recompute_result_sheet(
             Ok(RecomputeOutcome::Updated)
         }
         Err((code, message)) => {
-            let message = augment_xy_non_numeric_x_error(&source_ds, code, message);
+            let message = augment_xy_non_numeric_x_error(source_ds, code, message);
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                 clear_failed_result_sheet(target, code, message);
             }
@@ -2404,5 +2401,35 @@ mod tests {
             let rs = doc.result_sheet(&SheetId::new(id)).expect("result sheet present");
             assert_eq!(rs.status, ResultStatus::UpToDate, "{id} should be UpToDate");
         }
+    }
+
+    #[test]
+    fn topological_order_with_dependents_tracks_deleted_upstream_seeds_and_detects_cycles() {
+        use curvebook_doc::DescriptiveSpec;
+
+        let mut doc = ProjectDocument::default();
+        // Result sheet referencing a deleted/missing upstream sheet ID `deleted-ds`.
+        let orphan_spec = AnalysisSpec::new("res-orphan", "deleted-ds", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec");
+        doc.add_result_sheet(ResultSheet::new(orphan_spec).expect("res")).expect("add res");
+
+        let (order, dependents) = topological_order_with_dependents(&doc).expect("acyclic");
+        assert_eq!(order, vec![SheetId::new("res-orphan")]);
+        assert!(
+            dependents.get(&SheetId::new("deleted-ds")).is_some_and(|children| children.contains(&SheetId::new("res-orphan"))),
+            "dependents map must retain edges from deleted upstream IDs for dirty-closure propagation"
+        );
+        let dirty = compute_dirty_closure(&doc, &order, &dependents, &[SheetId::new("deleted-ds")], None);
+        assert!(dirty.contains(&SheetId::new("res-orphan")));
+
+        // Mutual cycle between two result sheets must still be rejected by Kahn's check alone.
+        let mut cyc_doc = ProjectDocument::default();
+        let mut spec_a = AnalysisSpec::new("res-a", "res-b", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec a");
+        spec_a.source_sheet_id = Some(SheetId::new("res-b"));
+        let mut spec_b = AnalysisSpec::new("res-b", "res-a", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec b");
+        spec_b.source_sheet_id = Some(SheetId::new("res-a"));
+        cyc_doc.add_result_sheet(ResultSheet::new(spec_a).expect("ra")).expect("add ra");
+        cyc_doc.add_result_sheet(ResultSheet::new(spec_b).expect("rb")).expect("add rb");
+        let err = topological_order(&cyc_doc).expect_err("mutual cycle must fail");
+        assert_eq!(err.code, ErrorCode::CycleDetected);
     }
 }

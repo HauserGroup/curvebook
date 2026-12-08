@@ -16,10 +16,15 @@ documentation allowlist (`docs/**` excluding `docs/control-protocol.md` and
 `.agents/skills.json`, `site/search-worker/**`, and root prose docs `README.md`,
 `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`, `ROADMAP.md`, `SECURITY.md`). Any
 other path, as well as `workflow_dispatch` runs (or pushes without a reachable
-base commit), executes the full build, all 6 stages (`lint`, `doctests`, and
-`features` in parallel with `build` and `release-performance`; `policy`, `tests`,
-and `performance` consuming `build` artifacts), and emits concise stage and
-release-benchmark summaries to `$GITHUB_STEP_SUMMARY`.
+base commit), executes the full build, all 6 stages (`lint`, `doctests`,
+`features`, and `policy` in parallel with `build`; `tests` and `performance`
+consuming `build` artifacts), and emits concise stage and
+release-benchmark summaries to `$GITHUB_STEP_SUMMARY`. `release-performance`
+runs on every non-docs `push` to `main` and `workflow_dispatch`, and on pull
+requests labeled `perf` or touching performance/manifest/CI files (`Cargo.toml`,
+`Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/ci.yml`,
+`.github/actions/ci-setup/`, or `*perf*` paths); debug `CI / performance` still
+runs on every non-docs pull request using the archived test binaries.
 
 | Stage | Checks |
 |---|---|
@@ -42,9 +47,14 @@ oracle, performance budget, warning policy, or assertion.
 
 The build job creates a nextest archive before running tests and saves its cache
 when that job ends, using a `shared-key` in `.github/actions/ci-setup/action.yml`
-so downstream `checks` stages, `docs-policy`, `pages`, and `search` restore the
-same `Swatinem/rust-cache` entry instead of cold-compiling dependencies per job
-name. The setup action also installs `clang` and `lld` on Linux for faster
+so compiling stages (`lint`, `doctests`, `features`, `policy`), `docs-policy`, `pages`,
+and `search` restore the same `Swatinem/rust-cache` entry instead of
+cold-compiling dependencies per job name. Archive-consuming `checks` jobs
+(`tests (1/4..4/4)`, `performance`) pass `restore-cache: 'false'` so
+they do not concurrently download the multi-GB `ci-build` cache after `build`
+finishes, and every `ci-setup` / `actions/cache/*` step sets a per-step
+`timeout-minutes` ceiling (`10` / `5`) so transient cache-service TCP stalls
+fail fast instead of hitting the 40-minute job limit. The setup action also installs `clang` and `lld` on Linux for faster
 linking. Later test failures therefore do not discard the completed build cache.
 Only the build job writes that shared debug cache (`ci-build`), and the
 parallel `release-performance` job reads and (on `main`) writes a separate
@@ -97,8 +107,9 @@ use Cargo's compile-time executable paths.
 ## Three-platform renders
 
 [`.github/workflows/renders.yml`](../.github/workflows/renders.yml) provides a
-matrix triggered by desktop UI pull requests or manually (`workflow_dispatch`, no inputs,
-pinned `permissions: contents: read`) across `macos-latest`, `windows-latest`, and `ubuntu-latest` for visual review
+matrix triggered manually (`workflow_dispatch`, no inputs, pinned
+`permissions: contents: read`) or on desktop UI pull requests carrying the
+`renders` label across `macos-latest`, `windows-latest`, and `ubuntu-latest` for visual review
 (`R29.15`). Each OS job runs `doc_screenshots` (`crates/ui-egui/examples/doc_screenshots.rs`)
 into `target/renders/scale-1.0` (`--ui-scale 1.0`, `1440 x 900 pt` logical window at
 `96` DPI -> `1440 x 900 px` full-window PNGs) and `target/renders/scale-2.0`

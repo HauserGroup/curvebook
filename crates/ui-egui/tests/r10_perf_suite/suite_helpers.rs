@@ -236,6 +236,7 @@ pub fn r13_modal_parity_violations(report: &curvebook_ui_egui::inspect::ParityRe
                 && !v.widget_id.starts_with("canvas.layout_panel.")
                 && !v.widget_id.starts_with("canvas.graph_ann.")
                 && !v.widget_id.starts_with("canvas.image.handle.")
+                && !v.widget_id.starts_with("canvas.line.handle.")
         })
         .collect()
 }

@@ -4,6 +4,8 @@
 //! - Abramowitz, M. & Stegun, I. A. (eds.) (1964). *Handbook of Mathematical Functions with Formulas, Graphs, and Mathematical Tables*. National Bureau of Standards.
 //! - Olver, F. W. J. et al. (eds.) (2010). *NIST Handbook of Mathematical Functions* (NIST Digital Library of Mathematical Functions, <https://dlmf.nist.gov/>). Cambridge University Press.
 
+use std::cell::RefCell;
+
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{
     chi2_cdf, chi2_isf, chi2_sf, f_isf, f_pdf, f_sf, norm_cdf, norm_pdf, norm_ppf, student_t_pdf, student_t_sf, student_t_two_sided_isf,
@@ -30,9 +32,31 @@ pub(in crate::dsl) struct VmInput<'a> {
     pub(in crate::dsl) ds_idx: usize,
 }
 
+struct VmScratch {
+    locals: Vec<Option<f64>>,
+    stack: Vec<f64>,
+}
+
+thread_local! {
+    static VM_SCRATCH: RefCell<VmScratch> = RefCell::new(VmScratch {
+        locals: Vec::with_capacity(16),
+        stack: Vec::with_capacity(32),
+    });
+}
+
 pub(in crate::dsl) fn eval_bytecode(prog: &CompiledProgram, x: &[f64], y: f64, params: &[f64], ds_idx: usize) -> Option<f64> {
-    let mut locals = vec![None; prog.local_count];
-    eval_bytecode_with_locals(prog, x, y, params, ds_idx, &mut locals)
+    VM_SCRATCH.with(|cell| {
+        if let Ok(mut scratch) = cell.try_borrow_mut() {
+            let scratch = &mut *scratch;
+            scratch.locals.clear();
+            scratch.locals.resize(prog.local_count, None);
+            eval_bytecode_with_bufs(prog, x, y, params, ds_idx, &mut scratch.locals, &mut scratch.stack)
+        } else {
+            let mut locals = vec![None; prog.local_count];
+            let mut stack = Vec::with_capacity(32);
+            eval_bytecode_with_bufs(prog, x, y, params, ds_idx, &mut locals, &mut stack)
+        }
+    })
 }
 
 pub(in crate::dsl) fn eval_bytecode_with_locals(
@@ -43,8 +67,14 @@ pub(in crate::dsl) fn eval_bytecode_with_locals(
     ds_idx: usize,
     locals: &mut [Option<f64>],
 ) -> Option<f64> {
-    let mut stack: Vec<f64> = Vec::with_capacity(32);
-    eval_bytecode_with_bufs(prog, x, y, params, ds_idx, locals, &mut stack)
+    VM_SCRATCH.with(|cell| {
+        if let Ok(mut scratch) = cell.try_borrow_mut() {
+            eval_bytecode_with_bufs(prog, x, y, params, ds_idx, locals, &mut scratch.stack)
+        } else {
+            let mut stack: Vec<f64> = Vec::with_capacity(32);
+            eval_bytecode_with_bufs(prog, x, y, params, ds_idx, locals, &mut stack)
+        }
+    })
 }
 
 pub(in crate::dsl) fn eval_bytecode_with_curve_host(

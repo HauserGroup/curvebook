@@ -200,7 +200,8 @@ fn native_tests(root: &Path, performance: bool) -> Result<(), String> {
     require_nextest()?;
     let archive = optional_env_path("CURVEBOOK_CI_TEST_ARCHIVE")?;
     let partition = if performance { None } else { optional_env_path("CURVEBOOK_CI_TEST_PARTITION")? };
-    let run_docs_site = !performance && partition_runs_docs_site(partition.as_deref())?;
+    let skip_docs_site = std::env::var("CURVEBOOK_CI_SKIP_DOCS_SITE_TESTS").as_deref() == Ok("1");
+    let run_docs_site = !performance && !skip_docs_site && partition_runs_docs_site(partition.as_deref())?;
     run_cargo(root, &test_args_with_partition(root, performance, archive.as_deref(), partition.as_deref()))?;
     if run_docs_site {
         let docs_site_archive = optional_env_path("CURVEBOOK_CI_DOCS_SITE_TEST_ARCHIVE")?;
@@ -326,8 +327,11 @@ mod tests {
     fn workflow_runs_every_hosted_stage() {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let setup = include_str!("../../.github/actions/ci-setup/action.yml");
-        assert!(workflow.contains("stage: [lint, doctests, features]"), "hosted CI must run independent quality stages in parallel with build");
-        for stage in ["policy", "tests", "performance"] {
+        assert!(
+            workflow.contains("stage: [lint, doctests, features, policy]"),
+            "hosted CI must run independent quality stages (including policy) in parallel with build"
+        );
+        for stage in ["tests", "performance"] {
             assert!(workflow.contains(&format!("- stage: {stage}")), "hosted CI build-dependent `checks` matrix must include `- stage: {stage}`");
         }
         for shard in 1..=4 {
