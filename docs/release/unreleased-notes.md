@@ -2,11 +2,11 @@
 
 <!-- Staging file for the next CurveBook GitHub Release. Add user-facing bullets as breaking changes, highlights, improvements, or fixes land, following the writing rules in releasing.md. When publishing a release, roll these notes into the GitHub Release body (replacing `<version>` and deleting any empty sections except Known issues) and clear the rolled-in bullets here. -->
 
-# CurveBook Beta v0.1.0-beta.2
+# CurveBook Beta v0.1.0-beta.3
 
 **Free, open-source software for biostatistics, curve fitting, and scientific graphs. Everything runs locally on your computer — no accounts, no cloud, and zero telemetry.**
 
-`v0.1.0-beta.2` is a major upgrade to both the day-to-day desktop experience and CurveBook's statistical depth. It introduces a calmer, redesigned interface, 10 built-in workflow examples with matching tutorials, a broad suite of modern biostatistics and publication plots, native-reviewed Spanish and Danish translations, and easier ways to install and connect with AI assistants.
+`v0.1.0-beta.3` is a major upgrade to both the day-to-day desktop experience and CurveBook's statistical depth. It introduces a calmer, redesigned interface, 10 built-in workflow examples with matching tutorials, a broad suite of modern biostatistics and publication plots, native-reviewed Spanish and Danish translations, and easier ways to install and connect with AI assistants.
 
 **[Download for your computer at curvebook.org](https://curvebook.org/#downloads)**, or pick an installer from **Assets** below. On macOS, you can also install or upgrade via Homebrew (`brew upgrade --cask hausergroup/tap/curvebook`), and on Windows you can install from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ).
 
@@ -102,14 +102,14 @@
 
 | Your computer | File |
 | --- | --- |
-| Mac (Apple silicon or Intel) | `curvebook-0.1.0-beta.2-macos-universal.dmg` |
-| Windows (most PCs) | `curvebook-0.1.0-beta.2-windows-x64.msi` |
-| Windows on Arm | `curvebook-0.1.0-beta.2-windows-arm64.msi` |
-| Linux (Intel/AMD) | `curvebook-0.1.0-beta.2-linux-x86_64.AppImage` |
-| Linux on Arm | `curvebook-0.1.0-beta.2-linux-aarch64.AppImage` |
-| FreeBSD (command line and MCP only) | `curvebook-0.1.0-beta.2-freebsd-x86_64.tar.gz` |
+| Mac (Apple silicon or Intel) | `curvebook-0.1.0-beta.3-macos-universal.dmg` |
+| Windows (most PCs) | `curvebook-0.1.0-beta.3-windows-x64.msi` |
+| Windows on Arm | `curvebook-0.1.0-beta.3-windows-arm64.msi` |
+| Linux (Intel/AMD) | `curvebook-0.1.0-beta.3-linux-x86_64.AppImage` |
+| Linux on Arm | `curvebook-0.1.0-beta.3-linux-aarch64.AppImage` |
+| FreeBSD (command line and MCP only) | `curvebook-0.1.0-beta.3-freebsd-x86_64.tar.gz` |
 
-Every file is built and published by GitHub Actions with SHA-256 checksums (`SHA256SUMS.txt`), a CycloneDX SBOM (`curvebook-0.1.0-beta.2.cdx.json`), `THIRD-PARTY-LICENSES.html`, and signed GitHub build attestations:
+Every file is built and published by GitHub Actions with SHA-256 checksums (`SHA256SUMS.txt`), a CycloneDX SBOM (`curvebook-0.1.0-beta.3.cdx.json`), `THIRD-PARTY-LICENSES.html`, and signed GitHub build attestations:
 
 ```sh
 # Check the checksum (macOS: use `shasum -a 256 -c` instead)
@@ -119,6 +119,15 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 gh attestation verify <file> --repo HauserGroup/curvebook \
   --signer-workflow HauserGroup/curvebook/.github/workflows/release.yml
 ```
+
+---
+
+## Hotfix Notes (`v0.1.0-beta.3` vs `v0.1.0-beta.2`)
+
+`v0.1.0-beta.3` is a hotfix release on top of `v0.1.0-beta.2` with two targeted startup fixes:
+
+- **Linux (`x86_64`) AppImage compatibility:** Built on Ubuntu 24.04 (`glibc 2.39`) instead of Ubuntu 26.04 (`glibc 2.43`) so the AppImage launches cleanly on Ubuntu 24.04 LTS, Debian 12/13, Fedora, and other mainstream Linux distributions.
+- **macOS & desktop startup recovery:** If an unreadable or newer-schema file is present in the crash-recovery folder, CurveBook now preserves the existing recovery data untouched, starts normally in an isolated recovery directory, and shows a plain-language warning instead of failing to open.
 
 > **Open source, built from scratch, no telemetry.**
 > Dual-licensed under **MIT OR Apache-2.0**. Bug reports, scientific validation, and feedback are welcome at **[github.com/HauserGroup/curvebook/issues](https://github.com/HauserGroup/curvebook/issues)**.
