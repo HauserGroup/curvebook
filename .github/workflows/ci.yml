@@ -150,6 +150,7 @@ jobs:
           cargo build --locked --workspace --bin xtask --example gen_commands --example gen_schemas
           cp target/debug/xtask target/debug/examples/gen_commands target/debug/examples/gen_schemas target/ci-tools/
       - name: Share the exact compiled test binaries
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-tests
@@ -158,6 +159,7 @@ jobs:
           compression-level: 0
           retention-days: 2
       - name: Share prebuilt xtask and generator examples
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xtask-examples
@@ -189,9 +191,10 @@ jobs:
           install-linters: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
           install-deny: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
           install-nextest: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
-          reclaim-disk: ${{ matrix.stage == 'features' && 'true' || 'false' }}
+          reclaim-disk: 'true'
       - name: Check licences, advisories, yanked crates, bans and sources
         if: matrix.stage == 'policy'
+        timeout-minutes: 5
         run: cargo deny check
       - name: Run quality stage
         env:
@@ -248,17 +251,20 @@ jobs:
           install-about: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
           reclaim-disk: 'true'
       - name: Restore the test binaries built for this revision
+        timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-tests
           path: target
       - name: Restore prebuilt xtask and generator examples
+        timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: xtask-examples
           path: target/ci-examples
       - name: Fetch locked dependencies for offline audit tests
         if: matrix.stage == 'tests'
+        timeout-minutes: 5
         run: cargo fetch --locked
       # The corpus is pinned by SHA-256 and byte size in curvebook-testkit, so a restored copy is
       # verified exactly like a fresh download; `--fetch-only` keeps verified files and downloads
@@ -274,6 +280,7 @@ jobs:
           restore-keys: nist-strd-
       - name: Download and verify the full NIST StRD corpus
         if: matrix.stage == 'tests'
+        timeout-minutes: 5
         run: |
           chmod +x target/ci-examples/xtask
           ./target/ci-examples/xtask corpus --fetch-only
@@ -415,6 +422,7 @@ jobs:
         with:
           save-if: 'false'
       - name: Install WiX v5
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $tools = Join-Path $env:RUNNER_TEMP 'curvebook-wix-arm64'

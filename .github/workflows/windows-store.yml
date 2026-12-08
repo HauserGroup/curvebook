@@ -26,6 +26,9 @@ concurrency:
   group: windows-store-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_NET_RETRY: '5'
+
 jobs:
   licenses:
     name: Generate third-party license report
@@ -43,6 +46,7 @@ jobs:
           install-deny: 'true'
           install-about: 'true'
       - name: Generate license notices
+        timeout-minutes: 5
         run: |
           cargo fetch --locked
           cargo deny check licenses

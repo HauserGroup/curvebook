@@ -33,4 +33,5 @@ jobs:
           install-linker: 'false'
           install-deny: 'true'
       - name: Check advisories, bans, licenses and sources
+        timeout-minutes: 5
         run: cargo deny check advisories bans licenses sources
