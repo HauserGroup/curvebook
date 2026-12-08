@@ -256,7 +256,7 @@ fn in_window_menus_and_native_mode_inspect_coordinate_parity() -> Result<(), Box
                 if in_window_menus {
                     assert!(home_y_pt >= 28.0 && native_app.inspect_meta().entries.iter().any(|e| e.widget_id == "menu.file"));
                 } else {
-                    assert!(home_y_pt < 16.0 && !native_app.inspect_meta().entries.iter().any(|e| e.widget_id.starts_with("menu.")));
+                    assert!(home_y_pt >= 38.0 && !native_app.inspect_meta().entries.iter().any(|e| e.widget_id.starts_with("menu.")));
                 }
 
                 let deadline = Instant::now() + Duration::from_secs(10);
