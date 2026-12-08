@@ -16,6 +16,7 @@ crc32fast = { workspace = true }
 flate2 = { workspace = true }
 image = { workspace = true }
 quick-xml = { workspace = true }
+rawzip = { workspace = true }
 curvebook-math = { workspace = true }
 curvebook-palette = { workspace = true }
 curvebook-platform = { workspace = true }
