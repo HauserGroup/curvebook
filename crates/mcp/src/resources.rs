@@ -355,7 +355,6 @@ pub(crate) fn validate_graph_query(query: &ResourceQuery) -> Result<(), Resource
 }
 
 /// Build `doc.export` JSON-RPC parameters for a live-attached `graph://<id>` resource read.
-#[allow(dead_code)] // Wired into live-attach `protocol::read_live_resource` during integration.
 #[must_use]
 pub(crate) fn read_live_graph_resource_params(id_str: &str, query: &ResourceQuery) -> Value {
     match query.format.unwrap_or(GraphResourceFormat::Png) {

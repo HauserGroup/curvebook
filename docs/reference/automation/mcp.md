@@ -24,10 +24,10 @@ An example `initialize` request and its response:
 ```
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true},"resources":{"subscribe":false,"listChanged":true},"prompts":{"listChanged":false},"completions":{},"logging":{}},"serverInfo":{"name":"curvebook","title":"CurveBook","version":"<version>","description":"...","websiteUrl":"https://curvebook.org","icons":[{"src":"data:image/svg+xml;base64,...","mimeType":"image/svg+xml"}]},"instructions":"..."}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true},"resources":{"subscribe":false,"listChanged":true},"prompts":{"listChanged":false},"completions":{},"logging":{}},"serverInfo":{"name":"curvebook","title":"CurveBook","version":"<version>","description":"...","websiteUrl":"https://curvebook.org","icons":[{"src":"<embedded-png-data-uri>","mimeType":"image/png","sizes":["64x64"]}]},"instructions":"..."}}
 ```
 
-`serverInfo.icons` embeds an offline SVG data URI (`image/svg+xml`) with no external network fetches.
+`serverInfo.icons` embeds an offline 64×64 PNG data URI (`image/png`) with no external network fetches.
 
 ## Attachment modes and filesystem policy
 

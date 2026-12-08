@@ -462,6 +462,7 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
         "resources/read" => handle_resources_read(id, &params, state),
         "prompts/list" => handle_prompts_list(id, &params),
         "prompts/get" => handle_prompts_get(id, &params),
+        "completions/complete" => handle_completions_complete(id, &params, state),
         "logging/setLevel" => handle_logging_set_level(id, &params, state),
         _ => JsonRpcResponse::err(id, ERR_METHOD_NOT_FOUND, format!("method not found: {method}"), None),
     };
@@ -519,6 +520,7 @@ fn handle_initialize(id: Value, params: &Value, state: &mut McpServerState) -> J
                 "prompts": {
                     "listChanged": false
                 },
+                "completions": {},
                 "logging": {}
             },
             "serverInfo": {
@@ -556,6 +558,13 @@ fn handle_tools_list(id: Value, params: &Value, state: &mut McpServerState) -> J
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tools/list params must be an object", None);
     }
     JsonRpcResponse::ok(id, json!({ "tools": list_tools_for_state(state) }))
+}
+
+fn handle_completions_complete(id: Value, params: &Value, state: &mut McpServerState) -> JsonRpcResponse {
+    match crate::completions::handle_complete(params, state) {
+        Ok(result) => JsonRpcResponse::ok(id, result),
+        Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+    }
 }
 
 fn handle_logging_set_level(id: Value, params: &Value, state: &mut McpServerState) -> JsonRpcResponse {
@@ -780,6 +789,13 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
                 description: format!("{title} (GraphSheet, {})", json_str(gs, "kind", "Graph")),
                 mime_type: String::from("application/json"),
             });
+            out.push(ResourceDescriptor {
+                uri: format!("graph://{id}"),
+                name: format!("{title} (Graph)"),
+                title: Some(format!("{title} (Rendered Image)")),
+                description: format!("Rendered graph image for '{id}' (supports ?format=png|svg&dpi=18..600)"),
+                mime_type: String::from("image/png"),
+            });
         }
     }
     for ls in json_array(&snap, "layout_sheets") {
@@ -792,6 +808,13 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
                 title: Some(title.to_owned()),
                 description: format!("{title} (LayoutSheet, {} item(s))", json_u64(ls, "items")),
                 mime_type: String::from("application/json"),
+            });
+            out.push(ResourceDescriptor {
+                uri: format!("graph://{id}"),
+                name: format!("{title} (Layout)"),
+                title: Some(format!("{title} (Rendered Image)")),
+                description: format!("Rendered layout image for '{id}' ({} item(s); supports ?format=png|svg&dpi=18..600)", json_u64(ls, "items")),
+                mime_type: String::from("image/png"),
             });
         }
     }
@@ -956,6 +979,12 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
     }
     if let Some(result_raw) = trimmed.strip_prefix("result://") {
         let (id_part, query) = crate::resources::split_resource_query(result_raw)?;
+        if query.format.is_some() {
+            return Err(ResourceError::InvalidUri(String::from("`format` query parameter applies only to `graph://` resources")));
+        }
+        if query.dpi.is_some() {
+            return Err(ResourceError::InvalidUri(String::from("`dpi` query parameter applies only to `graph://` resources")));
+        }
         let id_str = id_part.trim();
         if id_str.is_empty() {
             return Err(ResourceError::InvalidUri(String::from("result:// URI requires a non-empty result sheet id")));
@@ -996,7 +1025,37 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
             blob: None,
         }]);
     }
-    Err(ResourceError::InvalidUri(format!("unsupported resource URI scheme '{trimmed}'; expected sheet://<id> or result://<id>")))
+    if let Some(graph_raw) = trimmed.strip_prefix("graph://") {
+        let (id_part, query) = crate::resources::split_resource_query(graph_raw)?;
+        let id_str = id_part.trim();
+        if id_str.is_empty() {
+            return Err(ResourceError::InvalidUri(String::from("graph:// URI requires a non-empty graph or layout sheet id")));
+        }
+        crate::resources::validate_graph_query(&query)?;
+        let inspect = state.send_live_control("doc.inspect", json!({ "sheet_id": id_str })).map_err(|err| map_live_resource_error(uri, &err))?;
+        let is_graph_or_layout =
+            inspect.get("section").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("graphs") || s.eq_ignore_ascii_case("layouts"));
+        if !is_graph_or_layout {
+            return Err(ResourceError::NotFound(format!("resource not found: {trimmed}")));
+        }
+        let export_params = crate::resources::read_live_graph_resource_params(id_str, &query);
+        let exported = state.send_live_control("doc.export", export_params).map_err(|err| map_live_resource_error(uri, &err))?;
+        let b64 = exported
+            .get("data_base64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ResourceError::Internal(String::from("live doc.export response missing data_base64")))?;
+        return match query.format.unwrap_or(crate::resources::GraphResourceFormat::Png) {
+            crate::resources::GraphResourceFormat::Png => {
+                Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("image/png"), text: None, blob: Some(b64.to_owned()) }])
+            }
+            crate::resources::GraphResourceFormat::Svg => {
+                let bytes = decode_base64(b64).map_err(|err| ResourceError::Internal(format!("invalid base64 in live doc.export: {err}")))?;
+                let svg = String::from_utf8(bytes).map_err(|err| ResourceError::Internal(format!("SVG UTF-8 decode failed: {err}")))?;
+                Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("image/svg+xml"), text: Some(svg), blob: None }])
+            }
+        };
+    }
+    Err(ResourceError::InvalidUri(format!("unsupported resource URI scheme '{trimmed}'; expected sheet://<id>, result://<id>, or graph://<id>")))
 }
 
 fn map_live_resource_error(uri: &str, err: &StructuredErrorPayload) -> ResourceError {
@@ -2115,5 +2174,38 @@ mod tests {
         assert_eq!(received[0]["params"]["progressToken"], json!("live-tok"));
         assert_eq!(received[2]["params"]["progress"], json!(3));
         assert!(sink_state.active_progress_token().is_none(), "progress token must be restored after tools/call");
+    }
+
+    #[test]
+    fn completions_complete_capability_and_dispatch() {
+        let mut state = McpServerState::new();
+        let init = super::dispatch_json_value(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "test", "version": "1.0" } }
+            }),
+            &mut state,
+        )
+        .expect("init reply");
+        assert!(init["result"]["capabilities"]["completions"].is_object());
+
+        let resp = super::dispatch_json_value(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "completions/complete",
+                "params": {
+                    "ref": { "type": "ref/prompt", "name": "anova_multiple_comparisons" },
+                    "argument": { "name": "design", "value": "w" }
+                }
+            }),
+            &mut state,
+        )
+        .expect("completions reply");
+        assert_eq!(resp["result"]["completion"]["values"], json!(["welch"]));
+        assert_eq!(resp["result"]["completion"]["total"], json!(1));
+        assert_eq!(resp["result"]["completion"]["hasMore"], json!(false));
     }
 }
