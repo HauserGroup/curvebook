@@ -68,6 +68,9 @@ fn verify_generated_pages(root: &Path, out_dir: &Path, site: &GeneratedSite) -> 
     check_exclusions(site)?;
     let mut facts = BTreeMap::new();
     for (rel, html) in &site.html_pages {
+        if site.meta.is_release_snapshot && !html.contains("itemtype=\"https://schema.org/BreadcrumbList\"") {
+            return Err(format!("{rel}: published manual page is missing schema.org/BreadcrumbList breadcrumbs"));
+        }
         facts.insert(rel.clone(), audit_single_html(rel, html)?);
     }
     check_unique_titles_and_descriptions(&facts)?;
@@ -766,10 +769,11 @@ pub fn check_root_pages(root: &Path, manual_dir: &Path) -> Result<(), String> {
     let mut audited = BTreeMap::new();
     for rel in pages {
         let full = rel.strip_prefix("manual/").map_or_else(|| docs_dir.join(rel), |m| manual_dir.join(m));
-        audited.insert(
-            rel.to_owned(),
-            audit_single_html(&format!("docs/{rel}"), &std::fs::read_to_string(&full).map_err(|e| format!("read {}: {e}", full.display()))?)?,
-        );
+        let html = std::fs::read_to_string(&full).map_err(|e| format!("read {}: {e}", full.display()))?;
+        if !matches!(rel, "index.html" | "404.html") && !html.contains("itemtype=\"https://schema.org/BreadcrumbList\"") {
+            return Err(format!("docs/{rel}: missing schema.org/BreadcrumbList breadcrumbs"));
+        }
+        audited.insert(rel.to_owned(), audit_single_html(&format!("docs/{rel}"), &html)?);
     }
     check_unique_titles_and_descriptions(&audited)?;
     let mut cache = BTreeMap::new();
@@ -908,6 +912,7 @@ const TIER1_HTML_GUIDES: &[(&str, &str)] = &[
     ("docs/open-pzfx-files.html", "docs/pzfx-format-specification.html or docs/reference/files.md"),
     ("docs/tutorials.html", "manual/latest/workflows/dose-response-curve-ec50.html"),
     ("docs/linux.html", "docs/reference/get-started.md"),
+    ("docs/verification.html", "docs/statistical-methods.html or manual/latest/analyses.html"),
     ("docs/faq.html", "docs/reference/files.md or manual/latest/reference.html"),
 ];
 

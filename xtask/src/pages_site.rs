@@ -16,6 +16,8 @@ pub const LANDING_PAGES: &[&str] = &[
     "open-pzfx-files.html",
     "pzfx-format-specification.html",
     "tutorials.html",
+    "statistical-methods.html",
+    "verification.html",
     "releases.html",
     "linux.html",
     "faq.html",
