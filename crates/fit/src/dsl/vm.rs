@@ -37,24 +37,145 @@ struct VmScratch {
     stack: Vec<f64>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ExplicitFitBudgetState {
+    used_vm_ops: usize,
+    max_vm_ops: usize,
+    exceeded: bool,
+}
+
 thread_local! {
     static VM_SCRATCH: RefCell<VmScratch> = RefCell::new(VmScratch {
         locals: Vec::with_capacity(16),
         stack: Vec::with_capacity(32),
     });
+    static ACTIVE_EXPLICIT_BUDGET: RefCell<Option<ExplicitFitBudgetState>> = const { RefCell::new(None) };
+    static EXPLICIT_BUDGET_CAP_OVERRIDE: RefCell<Option<usize>> = const { RefCell::new(None) };
 }
 
-pub(in crate::dsl) fn eval_bytecode(prog: &CompiledProgram, x: &[f64], y: f64, params: &[f64], ds_idx: usize) -> Option<f64> {
+/// RAII scope bounding total explicit DSL VM operations across a single nonlinear fit execution.
+pub(crate) struct ExplicitFitBudgetGuard {
+    prev: Option<ExplicitFitBudgetState>,
+}
+
+impl Drop for ExplicitFitBudgetGuard {
+    fn drop(&mut self) {
+        let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
+            if let Ok(mut cell) = slot.try_borrow_mut() {
+                *cell = self.prev;
+            }
+        });
+    }
+}
+
+/// RAII test hook capping the per-fit explicit DSL VM budget on the current thread.
+#[doc(hidden)]
+pub struct ExplicitFitBudgetOverrideGuard {
+    prev: Option<usize>,
+}
+
+impl Drop for ExplicitFitBudgetOverrideGuard {
+    fn drop(&mut self) {
+        let _ = EXPLICIT_BUDGET_CAP_OVERRIDE.try_with(|slot| {
+            if let Ok(mut cell) = slot.try_borrow_mut() {
+                *cell = self.prev;
+            }
+        });
+    }
+}
+
+/// Temporarily cap the fit-wide explicit DSL VM budget on the current thread (intended for tests).
+#[doc(hidden)]
+pub fn enter_explicit_fit_budget_override(limit: usize) -> ExplicitFitBudgetOverrideGuard {
+    let mut prev = None;
+    let _ = EXPLICIT_BUDGET_CAP_OVERRIDE.try_with(|slot| {
+        if let Ok(mut cell) = slot.try_borrow_mut() {
+            prev = cell.replace(limit);
+        }
+    });
+    ExplicitFitBudgetOverrideGuard { prev }
+}
+
+pub(crate) fn enter_explicit_fit_budget(limit: usize) -> ExplicitFitBudgetGuard {
+    let mut effective_limit = limit;
+    let _ = EXPLICIT_BUDGET_CAP_OVERRIDE.try_with(|slot| {
+        if let Ok(cell) = slot.try_borrow()
+            && let Some(cap) = *cell
+        {
+            effective_limit = effective_limit.min(cap);
+        }
+    });
+    let mut prev = None;
+    let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
+        if let Ok(mut cell) = slot.try_borrow_mut() {
+            prev = cell.replace(ExplicitFitBudgetState { used_vm_ops: 0, max_vm_ops: effective_limit, exceeded: false });
+        }
+    });
+    ExplicitFitBudgetGuard { prev }
+}
+
+pub(crate) fn explicit_fit_budget_exceeded() -> Option<usize> {
+    let mut out = None;
+    let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
+        if let Ok(cell) = slot.try_borrow()
+            && let Some(state) = *cell
+            && state.exceeded
+        {
+            out = Some(state.max_vm_ops);
+        }
+    });
+    out
+}
+
+pub(in crate::dsl) fn explicit_fit_remaining_budget() -> Option<usize> {
+    let mut out = None;
+    let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
+        if let Ok(cell) = slot.try_borrow()
+            && let Some(state) = *cell
+        {
+            out = Some(if state.exceeded { 0 } else { state.max_vm_ops.saturating_sub(state.used_vm_ops) });
+        }
+    });
+    out
+}
+
+pub(in crate::dsl) fn consume_explicit_fit_vm_ops(ops: usize) -> bool {
+    let mut allowed = true;
+    let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
+        if let Ok(mut cell) = slot.try_borrow_mut()
+            && let Some(state) = cell.as_mut()
+        {
+            let next_vm_ops = state.used_vm_ops.saturating_add(ops);
+            if state.exceeded || next_vm_ops > state.max_vm_ops {
+                state.exceeded = true;
+                allowed = false;
+            } else {
+                state.used_vm_ops = next_vm_ops;
+            }
+        }
+    });
+    allowed
+}
+
+pub(in crate::dsl) fn eval_bytecode_counted(
+    prog: &CompiledProgram,
+    x: &[f64],
+    y: f64,
+    params: &[f64],
+    ds_idx: usize,
+    max_steps: usize,
+) -> (Option<f64>, usize) {
+    let input = VmInput { x, y, params, ds_idx };
     VM_SCRATCH.with(|cell| {
         if let Ok(mut scratch) = cell.try_borrow_mut() {
             let scratch = &mut *scratch;
             scratch.locals.clear();
             scratch.locals.resize(prog.local_count, None);
-            eval_bytecode_with_bufs(prog, x, y, params, ds_idx, &mut scratch.locals, &mut scratch.stack)
+            eval_bytecode_with_budget(prog, &input, &mut scratch.locals, &mut scratch.stack, max_steps)
         } else {
             let mut locals = vec![None; prog.local_count];
             let mut stack = Vec::with_capacity(32);
-            eval_bytecode_with_bufs(prog, x, y, params, ds_idx, &mut locals, &mut stack)
+            eval_bytecode_with_budget(prog, &input, &mut locals, &mut stack, max_steps)
         }
     })
 }

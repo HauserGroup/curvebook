@@ -54,14 +54,14 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
     for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
         work[orig] = v;
     }
-    let (mut w_res, mut y_hat, mut ss_curr) = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref)?;
+    let (mut w_res, mut y_hat, mut ss_curr) = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, None)?;
 
     while iter < max_iters {
         for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
             work[orig] = v;
         }
         // Compute only the active nuisance columns without perturbing held-fixed parameters (`AUD-03-10`).
-        let j_sub = compute_jacobian_subset_ordered(model, layout, obs, work, &y_hat, full_bounds, map_indices, sweep_ref)?;
+        let j_sub = compute_jacobian_subset_ordered(model, layout, obs, work, &y_hat, full_bounds, map_indices, sweep_ref, None)?;
         if ss_curr == 0.0 {
             return Some(ReducedLmState { y_hat, ss_curr, converged: true });
         }
@@ -100,7 +100,7 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
             for (&orig, &v) in map_indices.iter().zip(trial.iter()) {
                 work[orig] = v;
             }
-            let trial_eval = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref);
+            let trial_eval = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, None);
             let act_red = match &trial_eval {
                 Some((_, _, ss_t)) if *ss_t < ss_curr => 1.0 - *ss_t / ss_curr,
                 _ => -1.0,

@@ -369,4 +369,56 @@ mod cell_and_payload_budgets {
         );
         Ok(())
     }
+
+    #[test]
+    fn explicit_dsl_vm_budget_and_cancellation_propagate_through_engine_recalc() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, NonlinearFitSpec, ResultSheet, ResultStatus, SubcolumnMode, TableArchetype, XyTable};
+        use curvebook_engine::dag::recalculate_project_with_report_cancellable;
+        use curvebook_fit::dsl::enter_explicit_fit_budget_override;
+
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 40)?;
+        for r in 0..40 {
+            let x = r as f64 * 0.2;
+            xy.x_cells[r][0] = Cell::number(x);
+            xy.data_sets[0].cells[r][0] = Cell::number(10.0 * (-0.3 * x).exp() + 2.0);
+        }
+        let ds = DataSheet::new("xy-dsl-budget", "DslBudget", TableArchetype::Xy(xy))?;
+        let mut nl = NonlinearFitSpec::new("custom_explicit_budget");
+        nl.custom_dsl = Some(String::from("Y = A * exp(-K * X) + B"));
+        let spec = AnalysisSpec::new("fit-dsl-budget", "xy-dsl-budget", AnalysisKind::NonlinearRegression(Box::new(nl)))?;
+
+        let mut doc = ProjectDocument::new("Explicit DSL Budget Test")?;
+        doc.add_data_sheet(ds)?;
+        doc.add_result_sheet(ResultSheet::new(spec)?)?;
+
+        // 1. Tight fit-wide explicit VM budget maps to ErrorCode::ResourceLimit on the result sheet.
+        let report_limited = {
+            let _cap = enter_explicit_fit_budget_override(400);
+            recalculate_project_with_report_cancellable(&mut doc, None)?
+        };
+        assert_eq!(report_limited.failed_result_sheets.len(), 1);
+        let rs = doc.result_sheets.first().ok_or("missing result sheet")?;
+        assert!(
+            matches!(rs.status, ResultStatus::Failed { code: ErrorCode::ResourceLimit, .. }),
+            "expected ResultStatus::Failed with ErrorCode::ResourceLimit, got {:?}",
+            rs.status
+        );
+
+        // 2. Cooperative cancellation propagates from engine recalculation into curvebook-fit.
+        let cancelled = AtomicBool::new(true);
+        let cancel_err = recalculate_project_with_report_cancellable(&mut doc, Some(&cancelled))
+            .expect_err("recalc with cancelled token must return EngineError::Cancelled");
+        assert_eq!(cancel_err.code, ErrorCode::Cancelled);
+        assert!(cancel_err.retryable);
+
+        // 3. Normal recalculation without cap or cancellation succeeds.
+        let active = AtomicBool::new(false);
+        let report_ok = recalculate_project_with_report_cancellable(&mut doc, Some(&active))?;
+        assert!(report_ok.failed_result_sheets.is_empty());
+        let rs_ok = doc.result_sheets.first().ok_or("missing result sheet")?;
+        assert_eq!(rs_ok.status, ResultStatus::UpToDate);
+        Ok(())
+    }
 }

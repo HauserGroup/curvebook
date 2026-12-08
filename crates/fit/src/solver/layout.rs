@@ -7,6 +7,7 @@
 //! - Nocedal, J. & Wright, S. J. (2006). *Numerical Optimization*, 2nd ed. Springer.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{
     FitMethod, ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp, WeightingScheme, WeightingSource,
@@ -15,7 +16,7 @@ use curvebook_doc::{
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
 
-use crate::dsl::{implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
+use crate::dsl::{explicit_fit_budget_exceeded, implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
 use crate::error::{FitError, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::results::SolverConfig;
@@ -1328,8 +1329,39 @@ pub(in crate::solver) fn implicit_budget_error() -> Option<FitError> {
     })
 }
 
+pub(in crate::solver) fn explicit_budget_error() -> Option<FitError> {
+    explicit_fit_budget_exceeded().map(|limit| FitError::ExplicitVmBudgetExceeded { limit })
+}
+
 pub(in crate::solver) fn dsl_budget_error() -> Option<FitError> {
-    ode_budget_error().or_else(implicit_budget_error)
+    ode_budget_error().or_else(implicit_budget_error).or_else(explicit_budget_error)
+}
+
+#[inline]
+pub(in crate::solver) fn is_cancelled(cancelled: Option<&AtomicBool>) -> bool {
+    cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+#[inline]
+pub(in crate::solver) fn check_fit_abort(cancelled: Option<&AtomicBool>) -> Result<(), FitError> {
+    if is_cancelled(cancelled) {
+        return Err(FitError::Cancelled);
+    }
+    if let Some(err) = dsl_budget_error() {
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[inline]
+pub(in crate::solver) fn is_hard_fit_abort(err: &FitError) -> bool {
+    matches!(
+        err,
+        FitError::Cancelled
+            | FitError::ExplicitVmBudgetExceeded { .. }
+            | FitError::OdeIntegrationFailed { .. }
+            | FitError::ImplicitSolveFailed { .. }
+    )
 }
 
 pub(in crate::solver) fn obs_is_sweep_ordered(obs: &[ObsRecord], slot_ds: Option<usize>) -> bool {

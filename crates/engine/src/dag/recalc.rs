@@ -555,10 +555,14 @@ fn recompute_result_sheet(
                     primary_info_sheet_id: primary_info_id,
                     visited_sheets: HashSet::new(),
                 };
-                curvebook_fit::execute_analysis(&existing.analysis, source_ds, &hooks).map_err(|err| {
-                    let mapped = EngineError::from(err);
-                    (mapped.code, mapped.message)
-                })
+                match curvebook_fit::execute_analysis_cancellable(&existing.analysis, source_ds, &hooks, cancelled) {
+                    Ok(rs) => Ok(rs),
+                    Err(curvebook_fit::FitError::Cancelled) => return Err(EngineError::from(curvebook_fit::FitError::Cancelled)),
+                    Err(err) => {
+                        let mapped = EngineError::from(err);
+                        Err((mapped.code, mapped.message))
+                    }
+                }
             }
         }
         AnalysisRecomputeStrategy::PowerWithInfoHooks => {

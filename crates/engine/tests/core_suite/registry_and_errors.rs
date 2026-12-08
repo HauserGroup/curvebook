@@ -367,6 +367,8 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         FitError::BadInitialValues { reason: String::from("neg") },
         FitError::DslCompileError { message: String::from("tok"), line: 1, column: 3 },
         FitError::DslEvalError { message: String::from("domain") },
+        FitError::ExplicitVmBudgetExceeded { limit: 1_000 },
+        FitError::Cancelled,
         FitError::OdeIntegrationFailed { reason: String::from("stiff") },
         FitError::ImplicitSolveFailed { reason: String::from("bracket") },
         FitError::HookResolutionError { message: String::from("missing") },
@@ -384,6 +386,8 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             | FitError::BadInitialValues { .. }
             | FitError::DslCompileError { .. } => ErrorCode::BadInput,
             FitError::DslEvalError { .. } | FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. } => ErrorCode::SolverFailed,
+            FitError::ExplicitVmBudgetExceeded { .. } => ErrorCode::ResourceLimit,
+            FitError::Cancelled => ErrorCode::Cancelled,
             FitError::Math(e) => expected_math_code(e),
             FitError::Doc(e) => expected_doc_code(e),
         };

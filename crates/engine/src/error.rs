@@ -463,6 +463,13 @@ impl From<FitError> for EngineError {
                 Some("Check parameter bounds to avoid domain errors during evaluation."),
                 false,
             ),
+            FitError::ExplicitVmBudgetExceeded { limit } => (
+                ErrorCode::ResourceLimit,
+                Some(json!({ "limit": limit })),
+                Some("Simplify the custom equation or reduce the number of observations or iterations."),
+                false,
+            ),
+            FitError::Cancelled => return EngineError::with_code(ErrorCode::Cancelled, msg).with_retryable(true),
             FitError::OdeIntegrationFailed { reason } => {
                 (ErrorCode::SolverFailed, Some(json!({ "reason": reason })), Some("Inspect ODE initial values, stiffness, or X domain bounds."), true)
             }
