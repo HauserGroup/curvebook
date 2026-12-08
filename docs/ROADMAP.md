@@ -146,6 +146,15 @@ Owner: open · Status: todo (demoted from **1.0** gate to ongoing community revi
 
 - [ ] Review remaining shipped non-English LTR/CJK `[Draft]` locales in `catalog.tsv` (`de`, `fr`, `it`, `nl`, `pl`, `pt-BR`, `ru`, `tr`, `ja`, `ko`, `zh-CN`, `zh-TW`; `es` signed off 2026-12-02 in PR #147, `da` signed off 2026-12-02) incrementally with native speakers, apply terminology/scientific-register fixes, remove `[Draft]` markers as each locale is signed off, and update [`docs/evidence/localization.md`](evidence/localization.md).
 
+### R30.8 Startup error dialog deduplication and headless display guard
+Owner: open · Status: todo · Was: PR #243 review 2026-12-08 · Depends on: [`R30.7`](history/roadmap/r30.md#r307-second-launch-isolated-recovery-journal-fallback) (done) · Gate: none (post-Beta)
+
+Small desktop startup-error follow-ups from PR `#243` (primary recovery-journal isolation and plain-language startup warnings).
+
+- [ ] **Deduplicate fatal graphics-init dialogs:** `run_native_desktop_with_control` (`apps/curvebook/src/gui_window.rs`) already displays an `rfd::MessageDialog` before returning `Err(diagnostic)` to `main()`, where `apps/curvebook/src/main.rs` pops a second `rfd::MessageDialog` with the same message. Suppress the duplicate dialog when the graphics layer already presented one.
+- [ ] **Add `DISPLAY` / `WAYLAND_DISPLAY` guard on headless Unix:** Mirror `should_show_native_error_dialog` (`gui_window.rs`) in `should_show_native_startup_error_dialog` (`main.rs`) so headless Linux/FreeBSD SSH invocations without `CI=true` print to `stderr` instead of invoking `rfd::MessageDialog` with no display server.
+- [ ] **Decide seeded-session lock isolation UX:** In `open_fresh_journal_for_seeded_session` (`apps/curvebook/src/desktop_host/recovery.rs`), confirm whether logging corrupt-primary-lock isolation to `stderr` is sufficient when opening an explicit file or whether it should also surface a UI warning banner.
+
 ### R26.12 One-click sensitivity comparison ("Does the conclusion hold?")
 Owner: open · Status: todo · Was: post-Beta feature review 2026-12-07 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 1.5–2.5 weeks (ephemeral view) / 3+ weeks (persisted sheet)
 
