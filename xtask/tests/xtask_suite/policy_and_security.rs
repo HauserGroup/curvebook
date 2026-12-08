@@ -407,8 +407,13 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 fn r2_s13_01_release_workflow_pins_license_tools_and_html_includes_full_texts() {
     let root = workspace_root().unwrap();
     let release = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
-    assert!(release.contains("cargo install --locked cargo-deny --version 0.20.2"));
-    assert!(release.contains("cargo install --locked cargo-about --version 0.9.3 --features cli"));
+    let ci_setup = fs::read_to_string(root.join(".github/actions/ci-setup/action.yml")).unwrap();
+    assert!(release.contains("uses: ./.github/actions/ci-setup"));
+    assert!(release.contains("install-deny: 'true'"));
+    assert!(release.contains("install-about: 'true'"));
+    assert!(ci_setup.contains("cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz"));
+    assert!(ci_setup.contains("cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz"));
+    assert!(ci_setup.contains("sha256sum --check"));
     assert!(release.contains("cargo deny check licenses"));
     assert!(release.contains("cargo about generate about.hbs -o licenses/THIRD-PARTY-LICENSES.html"));
     assert!(release.contains("CI: \"true\""));

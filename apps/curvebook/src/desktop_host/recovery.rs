@@ -150,6 +150,18 @@ pub(super) fn is_recovery_lease_contention_message(msg: &str) -> bool {
         || msg.contains("concurrent journal lock contention")
 }
 
+/// Format a user-facing recovery failure warning in plain language while preserving technical details.
+#[must_use]
+pub fn format_recovery_failure_warning(raw_error: &str) -> String {
+    if raw_error.contains("unsupported schema version") {
+        format!(
+            "Previous recovery data was created by a newer version of CurveBook and was left untouched. Started a fresh workspace instead. ({raw_error})"
+        )
+    } else {
+        format!("Previous recovery data could not be opened and was left untouched. Started a fresh workspace instead. ({raw_error})")
+    }
+}
+
 pub(super) fn sync_journal_document_path<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>, file_path: Option<&Path>) {
     let desired = file_path.map(canonicalize_document_path_string);
     if journal.lease().document_path == desired {
@@ -242,13 +254,15 @@ pub fn open_fresh_journal_for_seeded_session(
 ) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>), String> {
     let (candidate_dir_owned, journal, report) = match Session::open_dir_journal_lease_only(candidate_dir, owner_id, ttl_ms, now_epoch_ms) {
         Ok((journal, report)) => (candidate_dir.to_path_buf(), journal, report),
-        Err(err) if is_recovery_lease_contention_message(&err.to_string()) => {
+        Err(err) => {
+            if !is_recovery_lease_contention_message(&err.to_string()) {
+                eprintln!("curvebook recovery warning: failed to open recovery journal in `{}`: {err}", candidate_dir.display());
+            }
             let fresh_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
             let (fresh_journal, fresh_report) = Session::open_dir_journal_lease_only(&fresh_dir, owner_id, ttl_ms, now_epoch_ms)
                 .map_err(|iso_err| format!("failed to open isolated recovery journal in `{}`: {iso_err}", fresh_dir.display()))?;
             (fresh_dir, fresh_journal, fresh_report)
         }
-        Err(err) => return Err(format!("failed to open recovery journal in `{}`: {err}", candidate_dir.display())),
     };
 
     let had_prior_crash = report.recovered_from_stale_lock.is_some() || !report.recovered_commands.is_empty();

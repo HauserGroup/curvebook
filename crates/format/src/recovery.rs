@@ -339,10 +339,25 @@ impl JournalOpRecord {
 /// Compute the deterministic IEEE CRC32 over `(seq, command_json)`.
 pub fn compute_record_crc32(seq: u64, command_json: &serde_json::Value) -> Result<u32, FormatError> {
     let canonical_cmd = serde_json::to_vec(command_json)?;
+    Ok(compute_record_crc32_bytes(seq, &canonical_cmd))
+}
+
+fn compute_record_crc32_bytes(seq: u64, canonical_cmd_bytes: &[u8]) -> u32 {
     let mut hasher = crc32fast::Hasher::new();
     hasher.update(&seq.to_le_bytes());
-    hasher.update(&canonical_cmd);
-    Ok(hasher.finalize())
+    hasher.update(canonical_cmd_bytes);
+    hasher.finalize()
+}
+
+fn encode_journal_op_ndjson_line(seq: u64, command_json: &serde_json::Value) -> Result<String, FormatError> {
+    let canonical_cmd = serde_json::to_string(command_json)?;
+    let crc32 = compute_record_crc32_bytes(seq, canonical_cmd.as_bytes());
+    let mut line = String::with_capacity(canonical_cmd.len().saturating_add(80));
+    let _ = std::fmt::Write::write_fmt(
+        &mut line,
+        format_args!("{{\"format_version\":{CURRENT_JOURNAL_VERSION},\"seq\":{seq},\"crc32\":{crc32},\"command_json\":{canonical_cmd}}}\n"),
+    );
+    Ok(line)
 }
 
 /// Filename of the snapshot coverage metadata sidecar on native backends.
@@ -1629,8 +1644,7 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
     pub fn record_command(&mut self, command_json: serde_json::Value) -> Result<u64, FormatError> {
         self.ensure_lease_ownership("record journal command")?;
         let seq = self.last_seq.checked_add(1).ok_or_else(|| FormatError::Io(String::from("journal sequence number overflow")))?;
-        let record = JournalOpRecord::new(seq, command_json)?;
-        let line = record.to_ndjson_line()?;
+        let line = encode_journal_op_ndjson_line(seq, &command_json)?;
         if line.len() > self.limits.max_line_bytes {
             return Err(FormatError::JournalLimitExceeded {
                 reason: format!(
@@ -2453,5 +2467,20 @@ mod tests {
         assert_eq!(backend.read_snapshot_covered_seq_for(snap).unwrap(), Some(11));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn encode_journal_op_ndjson_line_matches_record_serialization() -> Result<(), FormatError> {
+        let cmd = serde_json::json!({
+            "command_id": "cell.set",
+            "params": { "sheet_id": "s1", "row": 3, "col": 1, "value": "hello \"world\"\nline2" }
+        });
+        let fast = super::encode_journal_op_ndjson_line(42, &cmd)?;
+        let canonical = super::JournalOpRecord::new(42, cmd)?.to_ndjson_line()?;
+        assert_eq!(fast, canonical);
+        let parsed = super::JournalOpRecord::from_json_str(fast.trim_end())?;
+        parsed.verify_crc()?;
+        assert_eq!(parsed.seq, 42);
+        Ok(())
     }
 }

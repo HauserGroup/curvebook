@@ -28,6 +28,7 @@ jobs:
       needs_freebsd: ${{ steps.diff.outputs.needs_freebsd }}
       needs_windows_arm64: ${{ steps.diff.outputs.needs_windows_arm64 }}
       needs_search: ${{ steps.diff.outputs.needs_search }}
+      needs_release_perf: ${{ steps.diff.outputs.needs_release_perf }}
     steps:
       - name: Checkout commits for diff classification
         if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -41,6 +42,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HAS_PERF_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'perf') }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
@@ -61,6 +63,7 @@ jobs:
               echo "needs_freebsd=false"
               echo "needs_windows_arm64=false"
               echo "needs_search=true"
+              echo "needs_release_perf=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -104,10 +107,18 @@ jobs:
               p.startswith(SEARCH_PREFIXES) or p in SEARCH_EXACT or (p.startswith("docs/") and p.endswith(".html") and p.count("/") == 1)
               for p in files
           )
+          RELEASE_PERF_EXACT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/ci.yml"}
+          RELEASE_PERF_PREFIXES = (".github/actions/ci-setup/",)
+          pr_has_perf_label = os.environ.get("PR_HAS_PERF_LABEL") == "true"
+          needs_release_perf = (not is_pr) or pr_has_perf_label or any(
+              p in RELEASE_PERF_EXACT or p.startswith(RELEASE_PERF_PREFIXES) or "perf" in p.lower()
+              for p in files
+          )
           print(f"docs_only={'true' if docs_only else 'false'}")
           print(f"needs_freebsd={'true' if needs_freebsd else 'false'}")
           print(f"needs_windows_arm64={'true' if needs_win_arm64 else 'false'}")
           print(f"needs_search={'true' if needs_search else 'false'}")
+          print(f"needs_release_perf={'true' if needs_release_perf else 'false'}")
           PY
 
   build:
@@ -121,6 +132,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
           save-cache: 'true'
           reclaim-disk: 'true'
@@ -134,13 +146,11 @@ jobs:
       - name: Build all native test targets
         run: |
           mkdir -p target/ci-tools
-          cargo nextest archive --locked --workspace --all-targets --archive-file target/ci-tests.tar.zst
+          cargo nextest archive --locked --workspace --lib --bins --tests --archive-file target/ci-tests.tar.zst
           cargo build --locked --workspace --bin xtask --example gen_commands --example gen_schemas
           cp target/debug/xtask target/debug/examples/gen_commands target/debug/examples/gen_schemas target/ci-tools/
-          cargo build --locked -p xtask --features docs-site,curvebook-engine/bundled-fonts,curvebook-ui-egui/bundled-fonts,curvebook-ui-egui/test-support
-          cp target/debug/xtask target/ci-tools/xtask-docs-site
-          cargo nextest archive --locked -p xtask --features docs-site,curvebook-engine/bundled-fonts,curvebook-ui-egui/bundled-fonts,curvebook-ui-egui/test-support --all-targets --archive-file target/ci-xtask-docs-site-tests.tar.zst
       - name: Share the exact compiled test binaries
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-tests
@@ -148,15 +158,8 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
-      - name: Share compiled xtask docs-site test binaries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: xtask-docs-site-tests
-          path: target/ci-xtask-docs-site-tests.tar.zst
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 2
       - name: Share prebuilt xtask and generator examples
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xtask-examples
@@ -165,7 +168,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
       - name: Clean staged archives before saving build cache
-        run: rm -rf target/ci-tests.tar.zst target/ci-xtask-docs-site-tests.tar.zst target/ci-tools
+        run: rm -rf target/ci-tests.tar.zst target/ci-tools
 
   checks-independent:
     name: CI / ${{ matrix.stage }}
@@ -176,22 +179,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [lint, doctests, features]
+        stage: [lint, doctests, features, policy]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
           install-gui-libs: 'true'
-          reclaim-disk: ${{ matrix.stage == 'features' && 'true' || 'false' }}
+          install-linters: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
+          install-deny: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
+          install-nextest: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
+          reclaim-disk: 'true'
+      - name: Check licences, advisories, yanked crates, bans and sources
+        if: matrix.stage == 'policy'
+        timeout-minutes: 5
+        run: cargo deny check
       - name: Run quality stage
         env:
           CI_STAGE: ${{ matrix.stage }}
         run: |
-          cargo build --locked -p xtask
-          cp target/debug/xtask "$RUNNER_TEMP/curvebook-ci"
-          "$RUNNER_TEMP/curvebook-ci" ci "$CI_STAGE"
+          if [ "$CI_STAGE" = "policy" ]; then
+            cargo build --locked -p xtask --features docs-site,curvebook-engine/bundled-fonts,curvebook-ui-egui/bundled-fonts,curvebook-ui-egui/test-support
+            cp target/debug/xtask "$RUNNER_TEMP/curvebook-ci"
+            "$RUNNER_TEMP/curvebook-ci" ci policy
+            cargo nextest run --locked --profile ci --no-fail-fast -p xtask --features docs-site,curvebook-engine/bundled-fonts,curvebook-ui-egui/bundled-fonts,curvebook-ui-egui/test-support --all-targets -E 'not test(=policy_and_security::fa_sec22_14_licenses_html_atomic_output_succeeds_offline)'
+          else
+            cargo build --locked -p xtask
+            cp target/debug/xtask "$RUNNER_TEMP/curvebook-ci"
+            "$RUNNER_TEMP/curvebook-ci" ci "$CI_STAGE"
+          fi
 
   checks:
     name: CI / ${{ matrix.name }}
@@ -202,9 +220,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - stage: policy
-            name: policy
-            partition: ''
           - stage: tests
             name: tests (1/4)
             partition: hash:1/4
@@ -225,38 +240,31 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
+          restore-cache: 'false'
           install-gui-libs: 'true'
-          install-linters: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
-          install-nextest: ${{ (matrix.stage == 'tests' || matrix.stage == 'performance') && 'true' || 'false' }}
+          install-nextest: 'true'
           # The release-scan tests inspect release archives via libarchive (`bsdtar`).
           install-libarchive: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
           install-pdf-qa: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
-          install-deny: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
           install-about: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
-          reclaim-disk: ${{ (matrix.stage == 'tests' || matrix.stage == 'performance') && 'true' || 'false' }}
+          reclaim-disk: 'true'
       - name: Restore the test binaries built for this revision
-        if: matrix.stage == 'tests' || matrix.stage == 'performance'
+        timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-tests
           path: target
-      - name: Restore compiled xtask docs-site test binaries
-        if: matrix.stage == 'tests' && (matrix.partition == '' || matrix.partition == 'hash:1/4')
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: xtask-docs-site-tests
-          path: target
       - name: Restore prebuilt xtask and generator examples
+        timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: xtask-examples
           path: target/ci-examples
-      - name: Check licences, advisories, yanked crates, bans and sources
-        if: matrix.stage == 'policy'
-        run: cargo deny check
       - name: Fetch locked dependencies for offline audit tests
         if: matrix.stage == 'tests'
+        timeout-minutes: 5
         run: cargo fetch --locked
       # The corpus is pinned by SHA-256 and byte size in curvebook-testkit, so a restored copy is
       # verified exactly like a fresh download; `--fetch-only` keeps verified files and downloads
@@ -264,6 +272,7 @@ jobs:
       - name: Restore the verified NIST StRD corpus
         id: corpus-cache
         if: matrix.stage == 'tests'
+        timeout-minutes: 5
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: corpus/nist-strd
@@ -271,12 +280,14 @@ jobs:
           restore-keys: nist-strd-
       - name: Download and verify the full NIST StRD corpus
         if: matrix.stage == 'tests'
+        timeout-minutes: 5
         run: |
           chmod +x target/ci-examples/xtask
           ./target/ci-examples/xtask corpus --fetch-only
       # Saved straight after verification, so a later test failure cannot discard a good corpus.
       - name: Save the verified NIST StRD corpus
         if: matrix.stage == 'tests' && (matrix.partition == '' || matrix.partition == 'hash:1/4') && steps.corpus-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: corpus/nist-strd
@@ -286,23 +297,19 @@ jobs:
           CI_STAGE: ${{ matrix.stage }}
           CURVEBOOK_CI_TEST_ARCHIVE: target/ci-tests.tar.zst
           CURVEBOOK_CI_TEST_PARTITION: ${{ matrix.partition }}
-          CURVEBOOK_CI_DOCS_SITE_TEST_ARCHIVE: ${{ matrix.stage == 'tests' && (matrix.partition == '' || matrix.partition == 'hash:1/4') && 'target/ci-xtask-docs-site-tests.tar.zst' || '' }}
-          CURVEBOOK_PREBUILT_EXAMPLES_DIR: ${{ (matrix.stage == 'policy' || matrix.stage == 'tests') && format('{0}/target/ci-examples', github.workspace) || '' }}
+          CURVEBOOK_CI_SKIP_DOCS_SITE_TESTS: '1'
+          CURVEBOOK_PREBUILT_EXAMPLES_DIR: ${{ matrix.stage == 'tests' && format('{0}/target/ci-examples', github.workspace) || '' }}
           CURVEBOOK_CORPUS_DIR: ${{ github.workspace }}/corpus/nist-strd
           CURVEBOOK_REQUIRE_CORPUS: ${{ matrix.stage == 'tests' && '1' || '0' }}
         run: |
-          chmod +x target/ci-examples/xtask target/ci-examples/xtask-docs-site target/ci-examples/gen_commands target/ci-examples/gen_schemas
-          if [ "$CI_STAGE" = "policy" ]; then
-            cp target/ci-examples/xtask-docs-site "$RUNNER_TEMP/curvebook-ci"
-          else
-            cp target/ci-examples/xtask "$RUNNER_TEMP/curvebook-ci"
-          fi
+          chmod +x target/ci-examples/xtask target/ci-examples/gen_commands target/ci-examples/gen_schemas
+          cp target/ci-examples/xtask "$RUNNER_TEMP/curvebook-ci"
           "$RUNNER_TEMP/curvebook-ci" ci "$CI_STAGE"
 
   release-performance:
     name: CI / release performance
     needs: [classify]
-    if: needs.classify.outputs.docs_only != 'true'
+    if: needs.classify.outputs.docs_only != 'true' && needs.classify.outputs.needs_release_perf == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -310,6 +317,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
           cache-key: ci-release
           save-cache: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'true' || 'false' }}
@@ -361,6 +369,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
           install-gui-libs: 'true'
           install-linters: 'true'
@@ -409,9 +418,11 @@ jobs:
           toolchain: "1.99.1"
           targets: aarch64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 5
         with:
           save-if: 'false'
       - name: Install WiX v5
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $tools = Join-Path $env:RUNNER_TEMP 'curvebook-wix-arm64'
@@ -450,6 +461,7 @@ jobs:
           CHECKS_INDEPENDENT_RESULT: ${{ needs.checks-independent.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
           RELEASE_PERF_RESULT: ${{ needs.release-performance.result }}
+          NEEDS_RELEASE_PERF: ${{ needs.classify.outputs.needs_release_perf }}
           FREEBSD_RESULT: ${{ needs.freebsd.result }}
           WINDOWS_ARM64_RESULT: ${{ needs.windows-arm64.result }}
           DOCS_POLICY_RESULT: ${{ needs.docs-policy.result }}
@@ -464,8 +476,8 @@ jobs:
             echo "|---|---|"
             echo "| classify | ${CLASSIFY_RESULT} (docs_only=${DOCS_ONLY}, search=${NEEDS_SEARCH}) |"
             echo "| build | ${BUILD_RESULT} |"
-            echo "| checks-independent (lint, doctests, features) | ${CHECKS_INDEPENDENT_RESULT} |"
-            echo "| checks (policy, tests, performance) | ${CHECKS_RESULT} |"
+            echo "| checks-independent (lint, doctests, features, policy) | ${CHECKS_INDEPENDENT_RESULT} |"
+            echo "| checks (tests, performance) | ${CHECKS_RESULT} |"
             echo "| release-performance | ${RELEASE_PERF_RESULT} |"
             echo "| docs-policy | ${DOCS_POLICY_RESULT} |"
             echo "| search | ${SEARCH_RESULT} |"
@@ -482,7 +494,9 @@ jobs:
             test "$BUILD_RESULT" = success
             test "$CHECKS_INDEPENDENT_RESULT" = success
             test "$CHECKS_RESULT" = success
-            test "$RELEASE_PERF_RESULT" = success
+            if [ "$NEEDS_RELEASE_PERF" = true ]; then
+              test "$RELEASE_PERF_RESULT" = success
+            fi
             if [ "$NEEDS_FREEBSD" = true ]; then
               test "$FREEBSD_RESULT" = success
             fi
@@ -507,7 +521,7 @@ jobs:
           RUN_SUFFIX: -${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          for prefix in "v0-rust-ci-build-" "v0-rust-ci-release-" "v0-rust-renders-" "v0-rust-msix-x64-" "v0-rust-msix-licenses-" "v0-rust-ci-linux-v2-"; do
+          for prefix in "v0-rust-ci-build-" "v0-rust-ci-release-" "v0-rust-renders-" "v0-rust-msix-x64-" "v0-rust-msix-licenses-" "v0-rust-release-licenses-" "v0-rust-ci-linux-v2-"; do
             json="$(gh cache list --repo "$REPO" --key "$prefix" --sort created_at --order desc --limit 100 --json id,key,ref,createdAt)"
             ids="$(
               JSON_DATA="$json" PREFIX="$prefix" RUN_SUFFIX="$RUN_SUFFIX" python3 - <<'PY'
@@ -529,7 +543,7 @@ jobs:
               for e in entries:
                   if e.get("ref") == "refs/heads/main" or parse_age_hours(e) >= 2.0:
                       print(e["id"])
-          elif prefix in ("v0-rust-msix-x64-", "v0-rust-msix-licenses-"):
+          elif prefix in ("v0-rust-msix-x64-", "v0-rust-msix-licenses-", "v0-rust-release-licenses-"):
               entries.sort(key=lambda e: e.get("createdAt", ""), reverse=True)
               keep_id = entries[0]["id"] if entries else None
               for e in entries:

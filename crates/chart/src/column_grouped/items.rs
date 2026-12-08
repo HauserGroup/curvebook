@@ -11,9 +11,7 @@
 use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
-use curvebook_doc::{
-    ErrorBarDirection, GraphSpec, GraphicalDataObject, ReplicateOverlayStyle, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod,
-};
+use curvebook_doc::{ErrorBarDirection, GraphicalDataObject, ReplicateOverlayStyle, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod};
 use curvebook_math::{quantile_type6_sorted, sorted_finite};
 use curvebook_palette::{LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::common::quartiles_hinge;
@@ -38,18 +36,18 @@ pub(super) enum BeforeAfterBounds<'a> {
 
 pub(super) fn render_before_after_connectors(
     scene: &mut ChartScene,
-    graph_spec: &GraphSpec,
+    override_idx: &crate::PointOverrideIndex<'_>,
     sheet: &curvebook_doc::DataSheet,
     items: &[CategorySlotItem],
     axes: ConnectorAxes<'_>,
     bounds: &mut Vec<RenderedSlotBound>,
 ) {
-    render_before_after_connectors_oriented(scene, graph_spec, sheet, items, axes, BeforeAfterBounds::Vertical(bounds));
+    render_before_after_connectors_oriented(scene, override_idx, sheet, items, axes, BeforeAfterBounds::Vertical(bounds));
 }
 
 pub(super) fn render_before_after_connectors_oriented(
     scene: &mut ChartScene,
-    graph_spec: &GraphSpec,
+    override_idx: &crate::PointOverrideIndex<'_>,
     sheet: &curvebook_doc::DataSheet,
     items: &[CategorySlotItem],
     axes: ConnectorAxes<'_>,
@@ -123,7 +121,7 @@ pub(super) fn render_before_after_connectors_oriented(
                 continue;
             };
             let resolved = if let Some(series_index) = item.override_series_index {
-                let Some(m) = crate::resolve_overridden_marker_for_cell(graph_spec, series_index, row, Some(subcol), m) else {
+                let Some(m) = override_idx.resolve_marker_for_cell(series_index, row, Some(subcol), m) else {
                     continue;
                 };
                 m
@@ -289,7 +287,7 @@ pub(super) fn render_before_after_connectors_oriented(
 
 pub(super) fn render_single_item_oriented(
     scene: &mut ChartScene,
-    graph_spec: &GraphSpec,
+    override_idx: &crate::PointOverrideIndex<'_>,
     item: &CategorySlotItem,
     cat_axis: &SegmentedAxis,
     val_axis: &SegmentedAxis,
@@ -303,12 +301,12 @@ pub(super) fn render_single_item_oriented(
 
     match &item.gdo {
         GraphicalDataObject::BeforeAfterLines { .. } => None,
-        GraphicalDataObject::BarWithReplicates { .. } => render_bar_item_oriented(scene, graph_spec, item, slot, val_axis, stacks, is_horizontal),
+        GraphicalDataObject::BarWithReplicates { .. } => render_bar_item_oriented(scene, override_idx, item, slot, val_axis, stacks, is_horizontal),
         GraphicalDataObject::AlignedDotPlot { .. } | GraphicalDataObject::ScatterAndLine { .. } => {
-            render_aligned_dot_item_oriented(scene, graph_spec, item, slot, val_axis, is_horizontal)
+            render_aligned_dot_item_oriented(scene, override_idx, item, slot, val_axis, is_horizontal)
         }
-        GraphicalDataObject::BoxAndWhisker { .. } => render_box_whisker_item_oriented(scene, graph_spec, item, slot, val_axis, is_horizontal),
-        GraphicalDataObject::Violin { .. } => render_violin_item_oriented(scene, graph_spec, item, slot, val_axis, is_horizontal),
+        GraphicalDataObject::BoxAndWhisker { .. } => render_box_whisker_item_oriented(scene, override_idx, item, slot, val_axis, is_horizontal),
+        GraphicalDataObject::Violin { .. } => render_violin_item_oriented(scene, override_idx, item, slot, val_axis, is_horizontal),
         GraphicalDataObject::FloatingBar { .. } => render_floating_bar_item_oriented(scene, item, slot, val_axis, is_horizontal),
         GraphicalDataObject::KaplanMeierStep { .. } | GraphicalDataObject::PartsOfWhole { .. } => None,
     }
@@ -316,7 +314,7 @@ pub(super) fn render_single_item_oriented(
 
 fn render_bar_item_oriented(
     scene: &mut ChartScene,
-    graph_spec: &GraphSpec,
+    override_idx: &crate::PointOverrideIndex<'_>,
     item: &CategorySlotItem,
     slot: SlotGeom,
     val_axis: &SegmentedAxis,
@@ -439,7 +437,7 @@ fn render_bar_item_oriented(
             stroke_width_pt: 0.4,
         };
         let ctx = ReplicateDotCtx {
-            spec: graph_spec,
+            override_idx,
             override_series_index: item.override_series_index,
             cx,
             max_half_w: (bar_w_pt * 0.40).max(0.0),
@@ -459,7 +457,7 @@ fn render_bar_item_oriented(
 
 fn render_aligned_dot_item_oriented(
     scene: &mut ChartScene,
-    graph_spec: &GraphSpec,
+    override_idx: &crate::PointOverrideIndex<'_>,
     item: &CategorySlotItem,
     slot: SlotGeom,
     val_axis: &SegmentedAxis,
@@ -481,7 +479,7 @@ fn render_aligned_dot_item_oriented(
         ExtractedKind::PreSummarized { center, source, .. } => vec![RawObs { value: *center, source: source.clone() }],
     };
     let dot_ctx = ReplicateDotCtx {
-        spec: graph_spec,
+        override_idx,
         override_series_index: item.override_series_index,
         cx,
         max_half_w: slot_w_pt * 0.42,
@@ -535,7 +533,7 @@ fn render_aligned_dot_item_oriented(
 }
 
 struct PresumIntervalCfg<'a> {
-    spec: &'a GraphSpec,
+    override_idx: &'a crate::PointOverrideIndex<'a>,
     override_series_index: Option<usize>,
     slot: SlotGeom,
     val_axis: &'a SegmentedAxis,
@@ -600,7 +598,7 @@ fn render_presummarized_summary_interval(
         stroke_width_pt: 0.85,
     };
     let resolved = if let Some(series_index) = cfg.override_series_index {
-        crate::resolve_overridden_marker_for_cell(cfg.spec, series_index, source.row, Some(source.subcol), base_marker)
+        cfg.override_idx.resolve_marker_for_cell(series_index, source.row, Some(source.subcol), base_marker)
     } else {
         Some(base_marker)
     };
@@ -674,7 +672,7 @@ fn oriented_span_rect(cx: f64, is_horizontal: bool, half_cat_w: f64, v0_pt: f64,
 /// Orientation-parameterized box-and-whisker configuration shared across column, grouped, and
 /// multivariate categorical summary renderers.
 pub(crate) struct BoxWhiskerRenderCfg<'a> {
-    pub(crate) spec: &'a GraphSpec,
+    pub(crate) override_idx: &'a crate::PointOverrideIndex<'a>,
     pub(crate) override_series_index: Option<usize>,
     pub(crate) cx: f64,
     pub(crate) box_w: f64,
@@ -690,7 +688,7 @@ pub(crate) struct BoxWhiskerRenderCfg<'a> {
 
 fn render_box_whisker_item_oriented(
     scene: &mut ChartScene,
-    graph_spec: &GraphSpec,
+    override_idx: &crate::PointOverrideIndex<'_>,
     item: &CategorySlotItem,
     slot: SlotGeom,
     val_axis: &SegmentedAxis,
@@ -706,7 +704,7 @@ fn render_box_whisker_item_oriented(
                 scene,
                 &sorted_obs,
                 &BoxWhiskerRenderCfg {
-                    spec: graph_spec,
+                    override_idx,
                     override_series_index: item.override_series_index,
                     cx: slot.cx,
                     box_w: slot.width_pt * 0.72,
@@ -723,7 +721,7 @@ fn render_box_whisker_item_oriented(
         }
         ExtractedKind::PreSummarized { mode, center, lower, upper, source } => {
             let cfg = PresumIntervalCfg {
-                spec: graph_spec,
+                override_idx,
                 override_series_index: item.override_series_index,
                 slot,
                 val_axis,
@@ -836,7 +834,7 @@ pub(crate) fn render_box_whisker_obs(scene: &mut ChartScene, sorted_obs: &[RawOb
     };
     if cfg.show_all_points {
         let dot_ctx = ReplicateDotCtx {
-            spec: cfg.spec,
+            override_idx: cfg.override_idx,
             override_series_index: cfg.override_series_index,
             cx,
             max_half_w: box_w * 0.42,
@@ -853,8 +851,7 @@ pub(crate) fn render_box_whisker_obs(scene: &mut ChartScene, sorted_obs: &[RawOb
         for idx in outlier_indices {
             let obs = &sorted_obs[idx];
             let resolved = if let Some(series_index) = cfg.override_series_index {
-                let Some(m) = crate::resolve_overridden_marker_for_cell(cfg.spec, series_index, obs.source.row, Some(obs.source.subcol), dot_style)
-                else {
+                let Some(m) = cfg.override_idx.resolve_marker_for_cell(series_index, obs.source.row, Some(obs.source.subcol), dot_style) else {
                     continue;
                 };
                 m
@@ -903,7 +900,7 @@ fn percentile_whiskers(sorted: &[f64], p_lo: f64, p_hi: f64) -> (f64, f64, Vec<u
 /// Orientation-parameterized KDE violin configuration shared across column, grouped, and
 /// multivariate categorical summary renderers.
 pub(crate) struct ViolinRenderCfg<'a> {
-    pub(crate) spec: &'a GraphSpec,
+    pub(crate) override_idx: &'a crate::PointOverrideIndex<'a>,
     pub(crate) override_series_index: Option<usize>,
     pub(crate) cx: f64,
     pub(crate) half_max_w: f64,
@@ -915,11 +912,12 @@ pub(crate) struct ViolinRenderCfg<'a> {
     pub(crate) val_axis: &'a SegmentedAxis,
     pub(crate) series_label: &'a str,
     pub(crate) is_horizontal: bool,
+    pub(crate) cached_unclipped_kde: Option<&'a [(f64, f64)]>,
 }
 
 fn render_violin_item_oriented(
     scene: &mut ChartScene,
-    graph_spec: &GraphSpec,
+    override_idx: &crate::PointOverrideIndex<'_>,
     item: &CategorySlotItem,
     slot: SlotGeom,
     val_axis: &SegmentedAxis,
@@ -937,7 +935,7 @@ fn render_violin_item_oriented(
                 scene,
                 &sorted_obs,
                 &ViolinRenderCfg {
-                    spec: graph_spec,
+                    override_idx,
                     override_series_index: item.override_series_index,
                     cx: slot.cx,
                     half_max_w: slot.width_pt * 0.45,
@@ -949,6 +947,7 @@ fn render_violin_item_oriented(
                     val_axis,
                     series_label: &item.match_label,
                     is_horizontal,
+                    cached_unclipped_kde: item.cached_unclipped_kde.as_deref(),
                 },
             )
         }
@@ -962,7 +961,7 @@ fn render_violin_item_oriented(
                 ));
             }
             let cfg = PresumIntervalCfg {
-                spec: graph_spec,
+                override_idx,
                 override_series_index: item.override_series_index,
                 slot,
                 val_axis,
@@ -995,11 +994,10 @@ pub(crate) fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], c
 
     let (q1, median, q3) = quartiles_hinge(&sorted)?;
 
-    let profile = build_kde_profile(&sorted, q1, q3, cfg.clip_to_observed_range, val_axis);
+    let (profile, unclipped_bounds) = build_kde_profile(&sorted, cfg.clip_to_observed_range, val_axis, cfg.cached_unclipped_kde);
     if !cfg.clip_to_observed_range
         && !val_axis.segments.is_empty()
-        && let Some(unclipped) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&sorted, KDE_SAMPLES, false, None)
-        && let (Some(&(kde_lo, _)), Some(&(kde_hi, _))) = (unclipped.points.first(), unclipped.points.last())
+        && let Some((kde_lo, kde_hi)) = unclipped_bounds
     {
         let axis_min = val_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
         let axis_max = val_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
@@ -1027,7 +1025,7 @@ pub(crate) fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], c
     let mut right_pts: Vec<PointPt> = Vec::with_capacity(profile.len());
     let mut left_pts: Vec<PointPt> = Vec::with_capacity(profile.len());
     let mut extent_pt = if is_horizontal { clip.x } else { clip.bottom() };
-    for &(yv, norm_d) in &profile {
+    for &(yv, norm_d) in profile.as_ref() {
         if let Some((_, pv)) = val_axis.map_value(yv) {
             let dx = norm_d * half_max_w;
             right_pts.push(oriented_pt(cx, is_horizontal, dx, pv));
@@ -1077,7 +1075,7 @@ pub(crate) fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], c
         };
         let half_center = cx - 0.52 * half_max_w;
         let dot_ctx = ReplicateDotCtx {
-            spec: cfg.spec,
+            override_idx: cfg.override_idx,
             override_series_index: cfg.override_series_index,
             cx: half_center,
             max_half_w: 0.40 * half_max_w,
@@ -1131,10 +1129,17 @@ pub(crate) fn emit_half_violin_polygon(scene: &mut ChartScene, spec: &HalfViolin
     }
 }
 
-fn build_kde_profile(sorted: &[f64], _q1: f64, _q3: f64, clip_to_observed: bool, y_axis: &SegmentedAxis) -> Vec<(f64, f64)> {
+type KdeProfileWithBounds<'a> = (std::borrow::Cow<'a, [(f64, f64)]>, Option<(f64, f64)>);
+
+fn build_kde_profile<'a>(
+    sorted: &[f64],
+    clip_to_observed: bool,
+    y_axis: &SegmentedAxis,
+    cached_unclipped: Option<&'a [(f64, f64)]>,
+) -> KdeProfileWithBounds<'a> {
     let n = sorted.len();
     if n < 2 {
-        return Vec::new();
+        return (std::borrow::Cow::Owned(Vec::new()), None);
     }
     let min_v = sorted[0];
     let domain_clamp = if !y_axis.segments.is_empty() {
@@ -1145,8 +1150,38 @@ fn build_kde_profile(sorted: &[f64], _q1: f64, _q3: f64, clip_to_observed: bool,
     } else {
         None
     };
+
+    let unclipped_bounds = if !clip_to_observed {
+        if let Some(cached) = cached_unclipped
+            && let (Some(&(kde_lo, _)), Some(&(kde_hi, _))) = (cached.first(), cached.last())
+        {
+            let within_clamp = domain_clamp.is_none_or(|(c_lo, c_hi)| (!c_lo.is_finite() || kde_lo >= c_lo) && (!c_hi.is_finite() || kde_hi <= c_hi));
+            if within_clamp {
+                return (std::borrow::Cow::Borrowed(cached), Some((kde_lo, kde_hi)));
+            }
+            Some((kde_lo, kde_hi))
+        } else if !y_axis.segments.is_empty() {
+            if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(sorted, KDE_SAMPLES, false, None)
+                && let (Some(&(kde_lo, _)), Some(&(kde_hi, _))) = (curve.points.first(), curve.points.last())
+            {
+                let within_clamp =
+                    domain_clamp.is_none_or(|(c_lo, c_hi)| (!c_lo.is_finite() || kde_lo >= c_lo) && (!c_hi.is_finite() || kde_hi <= c_hi));
+                if within_clamp {
+                    return (std::borrow::Cow::Owned(curve.points), Some((kde_lo, kde_hi)));
+                }
+                Some((kde_lo, kde_hi))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(sorted, KDE_SAMPLES, clip_to_observed, domain_clamp) {
-        return curve.points;
+        return (std::borrow::Cow::Owned(curve.points), unclipped_bounds);
     }
     // Fallback band when observations are constant within the clamped domain.
     let max_v = sorted[n - 1];
@@ -1158,9 +1193,10 @@ fn build_kde_profile(sorted: &[f64], _q1: f64, _q3: f64, clip_to_observed: bool,
         hi = hi.min(c_hi);
     }
     if hi <= lo {
-        return Vec::new();
+        return (std::borrow::Cow::Owned(Vec::new()), unclipped_bounds);
     }
-    (0..KDE_SAMPLES).map(|i| (lo + (hi - lo) * ((i as f64) / ((KDE_SAMPLES - 1) as f64)), 0.2)).collect()
+    let fallback = (0..KDE_SAMPLES).map(|i| (lo + (hi - lo) * ((i as f64) / ((KDE_SAMPLES - 1) as f64)), 0.2)).collect();
+    (std::borrow::Cow::Owned(fallback), unclipped_bounds)
 }
 
 fn interpolate_profile_width(profile: &[(f64, f64)], target_y: f64) -> f64 {
@@ -1257,7 +1293,7 @@ pub(crate) fn render_floating_bar_bounds(scene: &mut ChartScene, lo: f64, hi: f6
 }
 
 pub(crate) struct ReplicateDotCtx<'a> {
-    pub(crate) spec: &'a GraphSpec,
+    pub(crate) override_idx: &'a crate::PointOverrideIndex<'a>,
     pub(crate) override_series_index: Option<usize>,
     pub(crate) cx: f64,
     pub(crate) max_half_w: f64,
@@ -1298,7 +1334,7 @@ pub(crate) fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs
     let mut max_dot_r = (ctx.marker.size_pt * 0.5).max(1.2);
     for o in obs {
         let resolved = if let Some(series_index) = ctx.override_series_index {
-            let Some(m) = crate::resolve_overridden_marker_for_cell(ctx.spec, series_index, o.source.row, Some(o.source.subcol), *ctx.marker) else {
+            let Some(m) = ctx.override_idx.resolve_marker_for_cell(series_index, o.source.row, Some(o.source.subcol), *ctx.marker) else {
                 continue;
             };
             m

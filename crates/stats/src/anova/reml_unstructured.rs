@@ -482,19 +482,31 @@ pub(in crate::anova) fn unstructured_eval_state(
     let mut sum_ln_det_v = 0.0_f64;
     let mut xtvx_data = vec![0.0_f64; p_eff * p_eff];
     let mut xtvy = vec![0.0_f64; p_eff];
-    let mut block_cache = Vec::with_capacity(blocks.len());
+    let mut tp_index: std::collections::HashMap<&[usize], usize> = std::collections::HashMap::new();
+    let mut tp_factors: Vec<(f64, DenseMatrix)> = Vec::new();
+    let mut block_cache: Vec<(usize, DenseMatrix)> = Vec::with_capacity(blocks.len());
 
     for block in blocks {
         let m = block.tps.len();
-        let mut v_data = Vec::with_capacity(m * m);
-        for &ti in &block.tps {
-            for &tj in &block.tps {
-                v_data.push(sigma.get(ti, tj).unwrap_or(0.0));
+        let tp_idx = if let Some(&existing) = tp_index.get(block.tps.as_slice()) {
+            existing
+        } else {
+            let mut v_data = Vec::with_capacity(m * m);
+            for &ti in &block.tps {
+                for &tj in &block.tps {
+                    v_data.push(sigma.get(ti, tj).unwrap_or(0.0));
+                }
             }
-        }
-        let chol_v = cholesky(&symmetrize_dense(&DenseMatrix::from_row_major(m, m, v_data)?)?)?;
-        sum_ln_det_v += chol_v.ln_det();
-        let w_c = chol_v.inverse()?;
+            let chol_v = cholesky(&symmetrize_dense(&DenseMatrix::from_row_major(m, m, v_data)?)?)?;
+            let ln_det_v = chol_v.ln_det();
+            let w_c = chol_v.inverse()?;
+            let idx = tp_factors.len();
+            tp_factors.push((ln_det_v, w_c));
+            tp_index.insert(block.tps.as_slice(), idx);
+            idx
+        };
+        let (ln_det_v, ref w_c) = tp_factors[tp_idx];
+        sum_ln_det_v += ln_det_v;
         let w_c_x_c = w_c.matmul(&block.x_c)?;
         let w_c_y_c = w_c.matvec(&block.y_c)?;
         for a in 0..m {
@@ -506,7 +518,7 @@ pub(in crate::anova) fn unstructured_eval_state(
                 }
             }
         }
-        block_cache.push((w_c, w_c_x_c));
+        block_cache.push((tp_idx, w_c_x_c));
     }
     for c1 in 0..p_eff {
         for c2 in 0..c1 {
@@ -524,7 +536,8 @@ pub(in crate::anova) fn unstructured_eval_state(
     let mut s2 = vec![0.0_f64; t_obs * t_obs];
     let mut s3 = vec![0.0_f64; t_obs * t_obs];
 
-    for (block, (w_c, w_c_x_c)) in blocks.iter().zip(block_cache.iter()) {
+    for (block, &(tp_idx, ref w_c_x_c)) in blocks.iter().zip(block_cache.iter()) {
+        let w_c = &tp_factors[tp_idx].1;
         let m = block.tps.len();
         let x_beta = block.x_c.matvec(&beta)?;
         let r_c: Vec<f64> = block.y_c.iter().zip(x_beta.iter()).map(|(&yv, &xb)| yv - xb).collect();

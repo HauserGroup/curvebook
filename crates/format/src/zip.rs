@@ -14,6 +14,7 @@
 
 mod cp437;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 
@@ -324,7 +325,7 @@ impl ZipWriter {
             let crc = crc32fast::hash(raw);
             let uncompressed_len =
                 u32::try_from(raw.len()).map_err(|_| FormatError::ZipBomb { reason: String::from("entry exceeds 4 GiB size limit") })?;
-            let (method, payload) = compress_entry(raw)?;
+            let (method, payload) = compress_entry(name, raw)?;
             let compressed_len =
                 u32::try_from(payload.len()).map_err(|_| FormatError::ZipBomb { reason: String::from("compressed entry exceeds 4 GiB limit") })?;
             let name_bytes = name.as_bytes();
@@ -360,11 +361,26 @@ struct CentralRecord {
     local_offset: u32,
 }
 
-fn compress_entry(raw: &[u8]) -> Result<(u16, Vec<u8>), FormatError> {
+fn is_precompressed_asset_name(name: &str) -> bool {
+    let file_name = name.rsplit_once('/').map_or(name, |(_, file)| file);
+    let Some((_, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    ext.eq_ignore_ascii_case("png")
+        || ext.eq_ignore_ascii_case("jpg")
+        || ext.eq_ignore_ascii_case("jpeg")
+        || ext.eq_ignore_ascii_case("webp")
+        || ext.eq_ignore_ascii_case("gif")
+}
+
+fn compress_entry<'a>(name: &str, raw: &'a [u8]) -> Result<(u16, Cow<'a, [u8]>), FormatError> {
+    if is_precompressed_asset_name(name) {
+        return Ok((METHOD_STORED, Cow::Borrowed(raw)));
+    }
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(raw)?;
     let deflated = encoder.finish()?;
-    if deflated.len() < raw.len() { Ok((METHOD_DEFLATE, deflated)) } else { Ok((METHOD_STORED, raw.to_vec())) }
+    if deflated.len() < raw.len() { Ok((METHOD_DEFLATE, Cow::Owned(deflated))) } else { Ok((METHOD_STORED, Cow::Borrowed(raw))) }
 }
 
 fn write_local_header(out: &mut Vec<u8>, method: u16, crc: u32, compressed_len: u32, uncompressed_len: u32, name_len: u16, name_bytes: &[u8]) {
@@ -516,6 +532,7 @@ impl ZipArchive {
         let mut cursor = eocd.cd_offset;
         let cd_end = eocd.cd_offset.saturating_add(eocd.cd_size);
         let mut out = BTreeMap::new();
+        let mut unsupported_compression: Option<FormatError> = None;
 
         for _ in 0..eocd.total_entries {
             let (raw_cd, record_end) = read_cd_header_record(bytes, cursor, cd_end, eocd.is_zip64)?;
@@ -524,24 +541,43 @@ impl ZipArchive {
             }
             if let Ok(raw_name) = std::str::from_utf8(raw_cd.name_bytes)
                 && let Ok(clean) = sanitize_zip_path(raw_name)
-                && names.contains(&clean.as_str())
-                && raw_cd.uncompressed_size <= max_entry_bytes
             {
-                let cd = ParsedCdEntry {
-                    path: clean.clone(),
-                    is_dir: false,
-                    flags: raw_cd.flags,
-                    method: raw_cd.method,
-                    crc: raw_cd.crc,
-                    compressed_size: raw_cd.compressed_size,
-                    uncompressed_size: raw_cd.uncompressed_size,
-                    local_offset: raw_cd.local_offset,
-                };
-                if let Ok(payload) = read_and_verify_entry(bytes, &cd, max_entry_bytes, max_entry_bytes) {
-                    out.insert(clean, payload);
+                let is_dir = raw_name.ends_with('/');
+                if !is_dir && raw_cd.method != METHOD_STORED && raw_cd.method != METHOD_DEFLATE {
+                    unsupported_compression
+                        .get_or_insert_with(|| FormatError::UnsupportedCompression { entry: clean.clone(), method: raw_cd.method });
                 }
+                if !is_dir && names.contains(&clean.as_str()) && raw_cd.uncompressed_size <= max_entry_bytes {
+                    let cd = ParsedCdEntry {
+                        path: clean.clone(),
+                        is_dir: false,
+                        flags: raw_cd.flags,
+                        method: raw_cd.method,
+                        crc: raw_cd.crc,
+                        compressed_size: raw_cd.compressed_size,
+                        uncompressed_size: raw_cd.uncompressed_size,
+                        local_offset: raw_cd.local_offset,
+                    };
+                    match read_and_verify_entry(bytes, &cd, max_entry_bytes, max_entry_bytes) {
+                        Ok(payload) => {
+                            out.insert(clean, payload);
+                        }
+                        Err(err @ FormatError::UnsupportedCompression { .. }) => {
+                            unsupported_compression.get_or_insert(err);
+                        }
+                        Err(_) => {}
+                    }
+                }
+            } else if !raw_cd.name_bytes.ends_with(b"/") && raw_cd.method != METHOD_STORED && raw_cd.method != METHOD_DEFLATE {
+                unsupported_compression.get_or_insert_with(|| FormatError::UnsupportedCompression {
+                    entry: String::from_utf8_lossy(raw_cd.name_bytes).into_owned(),
+                    method: raw_cd.method,
+                });
             }
             cursor = record_end;
+        }
+        if let Some(err) = unsupported_compression {
+            return Err(err);
         }
         Ok(out)
     }
@@ -1213,4 +1249,37 @@ fn read_u64_le(bytes: &[u8], offset: usize) -> Result<u64, FormatError> {
         return Err(FormatError::InvalidZip { reason: String::from("unexpected EOF reading u64") });
     };
     Ok(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn precompressed_image_entries_use_method_stored() -> Result<(), FormatError> {
+        let compressible = vec![b'A'; 4096];
+        let mut writer = ZipWriter::new();
+        for name in ["assets/a.png", "assets/b.JPG", "assets/c.jpeg", "assets/d.webp", "assets/e.GIF", "manifest.json", "dir.png/data.csv"] {
+            writer.add_file(name, compressible.clone())?;
+        }
+        let archive_bytes = writer.finish()?;
+        let index = ZipIndex::from_bytes(&archive_bytes)?;
+
+        for stored_name in ["assets/a.png", "assets/b.JPG", "assets/c.jpeg", "assets/d.webp", "assets/e.GIF"] {
+            let info = index.entry_info(stored_name).ok_or_else(|| FormatError::InvalidZip { reason: format!("missing {stored_name}") })?;
+            assert_eq!(info.method, METHOD_STORED, "{stored_name} should use METHOD_STORED");
+            assert_eq!(info.compressed_size, info.uncompressed_size);
+        }
+        for deflated_name in ["manifest.json", "dir.png/data.csv"] {
+            let info = index.entry_info(deflated_name).ok_or_else(|| FormatError::InvalidZip { reason: format!("missing {deflated_name}") })?;
+            assert_eq!(info.method, METHOD_DEFLATE, "{deflated_name} should use METHOD_DEFLATE");
+            assert!(info.compressed_size < info.uncompressed_size);
+        }
+
+        let decoded = ZipArchive::from_bytes(&archive_bytes)?;
+        for name in ["assets/a.png", "assets/b.JPG", "assets/c.jpeg", "assets/d.webp", "assets/e.GIF", "manifest.json", "dir.png/data.csv"] {
+            assert_eq!(decoded.get(name), Some(compressible.as_slice()));
+        }
+        Ok(())
+    }
 }

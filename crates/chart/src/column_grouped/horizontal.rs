@@ -106,7 +106,7 @@ pub(super) fn compile_horizontal_column_or_grouped(
         ));
     }
 
-    let (cat_vals, mut val_vals, y2_vals) = collect_domain_values(graph, &items, &tick_positions, &mut scene.warnings);
+    let (cat_vals, mut val_vals, y2_vals) = collect_domain_values(graph, &mut items, &tick_positions, &mut scene.warnings);
     val_vals.extend(y2_vals);
     if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Superimposed) {
         prepare_superimposed_items(&mut items);
@@ -127,14 +127,15 @@ pub(super) fn compile_horizontal_column_or_grouped(
 
     let mut horiz_bounds: Vec<HorizontalSlotBound> = Vec::with_capacity(items.len());
     let connector_axes = ConnectorAxes { x: &y_axis, y: &x_axis, y2: None };
-    render_before_after_connectors_oriented(scene, &graph.spec, primary, &items, connector_axes, BeforeAfterBounds::Horizontal(&mut horiz_bounds));
+    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
+    render_before_after_connectors_oriented(scene, &override_idx, primary, &items, connector_axes, BeforeAfterBounds::Horizontal(&mut horiz_bounds));
 
     let mut stacks = StackAccum::default();
     for item in &mut items {
         if matches!(item.gdo, GraphicalDataObject::BeforeAfterLines { .. }) {
             continue;
         }
-        let right_x = render_single_item_oriented(scene, &graph.spec, item, &y_axis, &x_axis, &mut stacks, true);
+        let right_x = render_single_item_oriented(scene, &override_idx, item, &y_axis, &x_axis, &mut stacks, true);
         if let Some((_, y_pt)) = y_axis.map_value(item.x_pos) {
             horiz_bounds.push(HorizontalSlotBound {
                 group_key: item.group_key,

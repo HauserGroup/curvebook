@@ -61,7 +61,8 @@ impl GridQuickStats {
 
         let mut selected_cells = 0usize;
         let mut excluded = 0usize;
-        let mut values = Vec::new();
+        let estimated_cells = (r1 - r0 + 1).saturating_mul(coords.len()).min(MAX_QUICK_STATS_CELLS_FOR_CLONE_PASS);
+        let mut values = Vec::with_capacity(estimated_cells);
         for r in r0..=r1 {
             for &(c, s) in &coords {
                 selected_cells += 1;
@@ -87,7 +88,7 @@ impl GridQuickStats {
     pub fn from_coords(sheet: &DataSheet, coords: &[GridCellCoord]) -> Self {
         let mut selected_cells = 0usize;
         let mut excluded = 0usize;
-        let mut values = Vec::new();
+        let mut values = Vec::with_capacity(coords.len().min(MAX_QUICK_STATS_CELLS_FOR_CLONE_PASS));
         for &coord in coords {
             selected_cells += 1;
             if let Some(cell) = sheet.cell(CellCoord::from(coord)) {
@@ -137,10 +138,25 @@ impl GridQuickStats {
             (None, None)
         };
 
-        values.sort_by(f64::total_cmp);
-        let median = if n % 2 == 1 { Some(values[n / 2]) } else { Some(0.5 * (values[n / 2 - 1] + values[n / 2])) };
+        let median = compute_median_in_place(values);
 
         Self { selected_cells, n, excluded, sum: Some(sum), mean: Some(mean), sd, sem, median, min: Some(min), max: Some(max) }
+    }
+
+    #[must_use]
+    const fn to_selection_quick_stats(self) -> SelectionQuickStats {
+        SelectionQuickStats {
+            selected_cells: self.selected_cells,
+            numeric_count: self.n,
+            excluded_count: self.excluded,
+            sum: self.sum,
+            mean: self.mean,
+            sd: self.sd,
+            sem: self.sem,
+            median: self.median,
+            min: self.min,
+            max: self.max,
+        }
     }
 
     /// Format a concise status-bar summary (`n`, `excluded`, `mean`, `SD`, `SEM`, `median`, `sum`).
@@ -167,6 +183,23 @@ impl GridQuickStats {
     }
 }
 
+fn compute_median_in_place(values: &mut [f64]) -> Option<f64> {
+    let n = values.len();
+    if n == 0 {
+        return None;
+    }
+    let half = n / 2;
+    let (left, mid_ref, _) = values.select_nth_unstable_by(half, f64::total_cmp);
+    let hi = *mid_ref;
+    if n % 2 == 1 {
+        return Some(hi);
+    }
+    let lo = left.iter().copied().max_by(f64::total_cmp)?;
+    let diff = hi - lo;
+    let mid = if diff.is_finite() { lo + 0.5 * diff } else { 0.5 * lo + 0.5 * hi };
+    mid.is_finite().then_some(mid)
+}
+
 impl GridViewState {
     fn refresh_selection_stats_slice(&mut self, sheet: &DataSheet) {
         let coords = self.all_selected_coords(sheet);
@@ -179,18 +212,7 @@ impl GridViewState {
         if total <= MAX_QUICK_STATS_CELLS_FOR_CLONE_PASS {
             let ext = GridQuickStats::from_coords(sheet, &coords);
             self.extended_stats = Some(ext);
-            self.quick_stats = Some(SelectionQuickStats {
-                selected_cells: ext.selected_cells,
-                numeric_count: ext.n,
-                excluded_count: ext.excluded,
-                sum: ext.sum,
-                mean: ext.mean,
-                sd: ext.sd,
-                sem: ext.sem,
-                median: ext.median,
-                min: ext.min,
-                max: ext.max,
-            });
+            self.quick_stats = Some(ext.to_selection_quick_stats());
         } else {
             self.extended_stats = Some(GridQuickStats { selected_cells: total, ..GridQuickStats::default() });
             self.quick_stats = None;
@@ -214,8 +236,9 @@ impl GridViewState {
         };
         let selected_cells = selection_cell_count(sheet, a, b);
         if selected_cells <= MAX_QUICK_STATS_CELLS_FOR_CLONE_PASS {
-            self.extended_stats = Some(GridQuickStats::from_data_sheet(sheet, a, b));
-            self.quick_stats = Some(SelectionQuickStats::from_data_sheet(sheet, a, b));
+            let ext = GridQuickStats::from_data_sheet(sheet, a, b);
+            self.extended_stats = Some(ext);
+            self.quick_stats = Some(ext.to_selection_quick_stats());
         } else {
             self.extended_stats = Some(GridQuickStats { selected_cells, ..GridQuickStats::default() });
             self.quick_stats = None;

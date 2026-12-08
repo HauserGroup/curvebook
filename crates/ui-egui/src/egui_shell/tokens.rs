@@ -447,11 +447,20 @@ impl Tokens {
 
     /// Install these tokens, visuals, canonical typography sizes, and non-overlapping scrollbar
     /// gutter once per frame on `ctx` without changing `zoom_factor`.
+    ///
+    /// Skips redundant `all_styles_mut` / `to_visuals` rebuilds when the identical token set was
+    /// already applied to `ctx`.
     pub fn apply_theme_to_ctx(&self, ctx: &egui::Context) {
+        let applied_key_id = egui::Id::unique("curvebook.tokens.applied_theme");
+        if ctx.data(|d| d.get_temp::<Self>(applied_key_id)) == Some(*self) {
+            return;
+        }
         let egui_theme = if self.dark { egui::Theme::Dark } else { egui::Theme::Light };
-        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, *self));
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::NULL, *self);
+            d.insert_temp(applied_key_id, *self);
+        });
         ctx.set_theme(egui_theme);
-        ctx.set_visuals(self.to_visuals());
         ctx.all_styles_mut(|style| {
             self.configure_style(style);
         });
@@ -461,7 +470,27 @@ impl Tokens {
     /// and `ui_scale` once per frame on `ctx`.
     pub fn apply_to_ctx(&self, ctx: &egui::Context) {
         self.apply_theme_to_ctx(ctx);
-        ctx.set_zoom_factor(self.ui_scale.clamp_or_lo(0.75, 3.0));
+        let target_zoom = self.ui_scale.clamp_or_lo(0.75, 3.0);
+        if (ctx.zoom_factor() - target_zoom).abs() > f32::EPSILON {
+            ctx.set_zoom_factor(target_zoom);
+        }
+    }
+
+    /// Synchronize both `ctx` and the currently executing [`egui::Ui`] style, skipping redundant
+    /// `all_styles_mut` / `to_visuals` rebuilds when these tokens are already active on `ctx`.
+    pub fn apply_to_ctx_and_ui(&self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let applied_key_id = egui::Id::unique("curvebook.tokens.applied_theme");
+        let changed = ctx.data(|d| d.get_temp::<Self>(applied_key_id)) != Some(*self);
+        if changed {
+            self.apply_theme_to_ctx(ctx);
+            self.apply_to_ui(ui);
+        } else if ui.style().visuals.dark_mode != self.dark {
+            self.apply_to_ui(ui);
+        }
+        let target_zoom = self.ui_scale.clamp_or_lo(0.75, 3.0);
+        if (ctx.zoom_factor() - target_zoom).abs() > f32::EPSILON {
+            ctx.set_zoom_factor(target_zoom);
+        }
     }
 
     /// Foreground color for accent-emphasized text/glyphs painted on [`Self::active_bg`].

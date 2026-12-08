@@ -91,29 +91,6 @@ pub fn apply_point_override(ov: &curvebook_doc::PointStyleOverride, mut base: Ma
     Some(base)
 }
 
-/// Return `true` when the resolved [`curvebook_doc::PointStyleOverride`] for `(series_index, point_index, subcol)` hides the point.
-#[must_use]
-pub(crate) fn is_point_hidden(spec: &GraphSpec, series_index: usize, point_index: usize, subcol: Option<usize>) -> bool {
-    select_point_override(&spec.point_overrides, series_index, point_index, subcol, |ov| ov.subcol).is_some_and(|ov| ov.hidden)
-}
-
-/// Apply any [`curvebook_doc::PointStyleOverride`] for `(series_index, point_index, subcol)` onto `base`.
-///
-/// Returns `None` when the point override hides the point (`hidden == true`).
-#[must_use]
-pub(crate) fn resolve_overridden_marker_for_cell(
-    spec: &GraphSpec,
-    series_index: usize,
-    point_index: usize,
-    subcol: Option<usize>,
-    base: MarkerStyle,
-) -> Option<MarkerStyle> {
-    let Some(ov) = select_point_override(&spec.point_overrides, series_index, point_index, subcol, |ov| ov.subcol) else {
-        return Some(base);
-    };
-    apply_point_override(ov, base)
-}
-
 /// Resolve the canonical `PointStyleOverride::series_index` for `(sheet_id, col)` on `spec`.
 ///
 /// When `spec.series` is non-empty, returns the zero-based slot index of the matching entry in
@@ -122,22 +99,6 @@ pub(crate) fn resolve_overridden_marker_for_cell(
 #[must_use]
 pub(crate) fn override_series_index_for_col(spec: &GraphSpec, sheet_id: &curvebook_doc::SheetId, col: usize) -> Option<usize> {
     if spec.series.is_empty() { Some(col) } else { spec.series.iter().position(|s| s.source_sheet_id == *sheet_id && s.data_set_index == col) }
-}
-
-/// Resolve marker style overrides for a plotted point identified by `(sheet_id, col, row, subcol)`.
-#[must_use]
-pub(crate) fn resolve_overridden_marker_for_col(
-    spec: &GraphSpec,
-    sheet_id: &curvebook_doc::SheetId,
-    col: usize,
-    point_index: usize,
-    subcol: Option<usize>,
-    base: MarkerStyle,
-) -> Option<MarkerStyle> {
-    let Some(series_index) = override_series_index_for_col(spec, sheet_id, col) else {
-        return Some(base);
-    };
-    resolve_overridden_marker_for_cell(spec, series_index, point_index, subcol, base)
 }
 
 /// Pre-indexed `O(1)` lookup table for [`curvebook_doc::PointStyleOverride`] and series bindings,
@@ -195,6 +156,46 @@ impl<'a> PointOverrideIndex<'a> {
         if !self.has_series { Some(col) } else { self.series_by_col.get(&(sheet_id, col)).copied() }
     }
 
+    /// Return `true` when the resolved override for `(series_index, point_index, subcol)` hides the point.
+    #[inline]
+    #[must_use]
+    pub(crate) fn is_point_hidden(&self, series_index: usize, point_index: usize, subcol: Option<usize>) -> bool {
+        if self.empty {
+            return false;
+        }
+        if let Some(sc) = subcol
+            && let Some(ov) = self.overrides.get(&(series_index, point_index, Some(sc)))
+        {
+            return ov.hidden;
+        }
+        self.overrides.get(&(series_index, point_index, None)).is_some_and(|ov| ov.hidden)
+    }
+
+    /// Resolve the effective marker style for `(series_index, point_index, subcol)` in `O(1)` time,
+    /// returning `None` if hidden.
+    #[inline]
+    #[must_use]
+    pub(crate) fn resolve_marker_for_cell(
+        &self,
+        series_index: usize,
+        point_index: usize,
+        subcol: Option<usize>,
+        base: MarkerStyle,
+    ) -> Option<MarkerStyle> {
+        if self.empty {
+            return Some(base);
+        }
+        if let Some(sc) = subcol
+            && let Some(ov) = self.overrides.get(&(series_index, point_index, Some(sc)))
+        {
+            return apply_point_override(ov, base);
+        }
+        if let Some(ov) = self.overrides.get(&(series_index, point_index, None)) {
+            return apply_point_override(ov, base);
+        }
+        Some(base)
+    }
+
     /// Resolve the effective marker style in `O(1)` time, returning `None` if hidden.
     #[inline]
     #[must_use]
@@ -212,15 +213,7 @@ impl<'a> PointOverrideIndex<'a> {
         let Some(series_index) = self.series_index_for_col(sheet_id, col) else {
             return Some(base);
         };
-        if let Some(sc) = subcol
-            && let Some(ov) = self.overrides.get(&(series_index, point_index, Some(sc)))
-        {
-            return apply_point_override(ov, base);
-        }
-        if let Some(ov) = self.overrides.get(&(series_index, point_index, None)) {
-            return apply_point_override(ov, base);
-        }
-        Some(base)
+        self.resolve_marker_for_cell(series_index, point_index, subcol, base)
     }
 }
 

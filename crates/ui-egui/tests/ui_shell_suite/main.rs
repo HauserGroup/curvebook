@@ -20,6 +20,7 @@ mod feedback_github_issue;
 mod form_ctx_parity;
 mod frequency_histogram_ui;
 mod graph_and_app_modals;
+mod graph_annotation_editing;
 mod graph_presets;
 mod grid_interactions;
 mod helpers;

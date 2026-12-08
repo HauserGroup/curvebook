@@ -231,10 +231,10 @@ pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError>
     if bytes.is_empty() {
         return Ok(());
     }
-    match ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits()) {
-        Ok(archive) => {
+    match ZipArchive::peek_named_entries_bounded(&bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
+        Ok(peeked) => {
             for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {
-                if let Some(entry_bytes) = archive.get(entry_path)
+                if let Some(entry_bytes) = peeked.get(entry_path)
                     && let Some(version) = peek_json_schema_version(entry_bytes)
                 {
                     ensure_schema_version_supported(version)?;
@@ -243,15 +243,6 @@ pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError>
             Ok(())
         }
         Err(zip_err) => {
-            if let Ok(peeked) = ZipArchive::peek_named_entries_bounded(&bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
-                for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {
-                    if let Some(entry_bytes) = peeked.get(entry_path)
-                        && let Some(version) = peek_json_schema_version(entry_bytes)
-                    {
-                        ensure_schema_version_supported(version)?;
-                    }
-                }
-            }
             // Refuse future compression codecs and ZIP64 archives that could belong to a newer
             // release (`rv_07`), while allowing genuinely damaged/truncated/non-ZIP files to be
             // overwritten (`CB-186`).

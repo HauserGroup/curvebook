@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as FmtWrite;
 use std::io::Write as IoWrite;
+use std::sync::OnceLock;
 
 use curvebook_chart::{
     ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
@@ -168,12 +169,12 @@ fn render_pdf_page_refs_with_limits(
     validate_box_opt(options.bleed_pt, "bleed_pt")?;
 
     let embedded_ttf = resolve_embedded_truetype(options, max_raw_stream_bytes)?;
-    let embedded_info = embedded_ttf.as_ref().map(|ttf| &ttf.info);
-    let parsed_ttf = embedded_ttf.as_ref().map(|ttf| &ttf.parsed);
+    let embedded_info = embedded_ttf.as_ref().map(EmbeddedTrueTypeSource::info);
+    let parsed_ttf = embedded_ttf.as_ref().map(EmbeddedTrueTypeSource::parsed);
     let raw_stream_limit = if options.compress_streams { max_raw_stream_bytes } else { max_output_bytes };
     let mut cumulative_raw_stream_bytes = 0_usize;
     let mut cumulative_stream_bytes = 0_usize;
-    let mut doc_ttf_compressed: Option<Vec<u8>> = None;
+    let mut doc_ttf_compressed: Option<Cow<'_, [u8]>> = None;
 
     let mut encoded_pages = Vec::with_capacity(pages.len());
     let mut all_gs_both = BTreeSet::new();
@@ -207,7 +208,14 @@ fn render_pdf_page_refs_with_limits(
             && let Some(ttf) = embedded_ttf.as_ref()
         {
             let remaining = max_output_bytes.saturating_sub(cumulative_stream_bytes);
-            let compressed = compress_slice_bounded(ttf.raw_bytes, remaining, "embedded PDF font")?;
+            let compressed: Cow<'_, [u8]> = if let Some(precompressed) = ttf.precompressed() {
+                if precompressed.len() > remaining {
+                    return Err(PdfError::ResourceLimit { message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}") });
+                }
+                Cow::Borrowed(precompressed)
+            } else {
+                Cow::Owned(compress_slice_bounded(ttf.raw_bytes(), remaining, "embedded PDF font")?)
+            };
             cumulative_stream_bytes = cumulative_stream_bytes
                 .checked_add(compressed.len())
                 .ok_or_else(|| PdfError::ResourceLimit { message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}") })?;
@@ -260,6 +268,71 @@ struct EmbeddedTrueTypeFont<'a> {
     ps_name: String,
 }
 
+struct CachedBundledPdfFont {
+    raw_bytes: &'static [u8],
+    parsed: TrueTypeFont<'static>,
+    info: TrueTypeFontInfo,
+    ps_name: String,
+    compressed: Vec<u8>,
+}
+
+enum EmbeddedTrueTypeSource<'a> {
+    Cached(&'static CachedBundledPdfFont),
+    Custom(Box<EmbeddedTrueTypeFont<'a>>),
+}
+
+impl<'a> EmbeddedTrueTypeSource<'a> {
+    fn raw_bytes(&self) -> &[u8] {
+        match self {
+            Self::Cached(c) => c.raw_bytes,
+            Self::Custom(f) => f.raw_bytes,
+        }
+    }
+
+    fn parsed(&self) -> &TrueTypeFont<'_> {
+        match self {
+            Self::Cached(c) => &c.parsed,
+            Self::Custom(f) => &f.parsed,
+        }
+    }
+
+    fn info(&self) -> &TrueTypeFontInfo {
+        match self {
+            Self::Cached(c) => &c.info,
+            Self::Custom(f) => &f.info,
+        }
+    }
+
+    fn ps_name(&self) -> &str {
+        match self {
+            Self::Cached(c) => &c.ps_name,
+            Self::Custom(f) => &f.ps_name,
+        }
+    }
+
+    fn precompressed(&self) -> Option<&'static [u8]> {
+        match self {
+            Self::Cached(c) => Some(c.compressed.as_slice()),
+            Self::Custom(_) => None,
+        }
+    }
+}
+
+fn cached_bundled_pdf_font() -> Option<&'static CachedBundledPdfFont> {
+    static CACHED: OnceLock<Option<CachedBundledPdfFont>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let (raw_bytes, parsed, info) = BUNDLED_FONTS.iter().find_map(|&(_, bytes)| {
+                let entry = parse_embedded_sfnt(bytes)?;
+                entry.2.allows_document_embedding().then_some(entry)
+            })?;
+            let ps_name = sanitize_pdf_font_name(&info.postscript_name, &info.family_name);
+            let compressed = compress_slice_bounded(raw_bytes, MAX_PDF_OUTPUT_BYTES, "embedded PDF font").ok()?;
+            Some(CachedBundledPdfFont { raw_bytes, parsed, info, ps_name, compressed })
+        })
+        .as_ref()
+}
+
 struct ExtGStateIds {
     both: BTreeMap<u8, usize>,
     stroke: BTreeMap<u8, usize>,
@@ -290,17 +363,17 @@ fn parse_embedded_sfnt(bytes: &[u8]) -> Option<(&[u8], TrueTypeFont<'_>, TrueTyp
     Some((bytes, parsed, info))
 }
 
-fn resolve_embedded_truetype(options: &PdfExportOptions, max_raw_bytes: usize) -> Result<Option<EmbeddedTrueTypeFont<'_>>, PdfError> {
-    let candidate = if let Some(bytes) = options.embedded_truetype_font.as_deref() {
+fn resolve_embedded_truetype(options: &PdfExportOptions, max_raw_bytes: usize) -> Result<Option<EmbeddedTrueTypeSource<'_>>, PdfError> {
+    if let Some(bytes) = options.embedded_truetype_font.as_deref() {
         if bytes.len() > max_raw_bytes {
             return Err(PdfError::ResourceLimit {
                 message: format!("embedded PDF TrueType font size {} bytes exceeds maximum {max_raw_bytes} bytes", bytes.len()),
             });
         }
-        let parsed = parse_embedded_sfnt(bytes);
-        if let Some((_, _, ref info)) = parsed
-            && !info.allows_document_embedding()
-        {
+        let Some((raw_bytes, parsed, info)) = parse_embedded_sfnt(bytes) else {
+            return Ok(None);
+        };
+        if !info.allows_document_embedding() {
             return Err(PdfError::InvalidScene {
                 message: format!(
                     "TrueType font '{}' forbids document embedding (OS/2 fsType = 0x{:04X}); use a font that permits embedding or enable outline_text",
@@ -308,19 +381,10 @@ fn resolve_embedded_truetype(options: &PdfExportOptions, max_raw_bytes: usize) -
                 ),
             });
         }
-        parsed
-    } else {
-        BUNDLED_FONTS.iter().find_map(|&(_, bytes)| {
-            let entry = parse_embedded_sfnt(bytes)?;
-            entry.2.allows_document_embedding().then_some(entry)
-        })
-    };
-
-    let Some((raw_bytes, parsed, info)) = candidate else {
-        return Ok(None);
-    };
-    let ps_name = sanitize_pdf_font_name(&info.postscript_name, &info.family_name);
-    Ok(Some(EmbeddedTrueTypeFont { raw_bytes, parsed, info, ps_name }))
+        let ps_name = sanitize_pdf_font_name(&info.postscript_name, &info.family_name);
+        return Ok(Some(EmbeddedTrueTypeSource::Custom(Box::new(EmbeddedTrueTypeFont { raw_bytes, parsed, info, ps_name }))));
+    }
+    Ok(cached_bundled_pdf_font().map(EmbeddedTrueTypeSource::Cached))
 }
 
 #[derive(Default)]
@@ -356,7 +420,7 @@ struct PdfImageRegistry<'a> {
 struct PdfDocResources<'a> {
     all_gs_both: &'a BTreeSet<u8>,
     all_gs_stroke: &'a BTreeSet<u8>,
-    embedded_ttf: Option<(&'a EmbeddedTrueTypeFont<'a>, &'a [u8])>,
+    embedded_ttf: Option<(&'a EmbeddedTrueTypeSource<'a>, &'a [u8])>,
     images: &'a PdfImageRegistry<'a>,
 }
 
@@ -696,52 +760,40 @@ fn assemble_pdf_document(
 fn write_truetype_font_objects(
     pdf: &mut Vec<u8>,
     offsets: &mut [usize],
-    ttf: &EmbeddedTrueTypeFont<'_>,
+    ttf: &EmbeddedTrueTypeSource<'_>,
     compressed_bytes: &[u8],
     font_id: usize,
     desc_id: usize,
     stream_id: usize,
 ) {
+    let info = ttf.info();
+    let ps_name = ttf.ps_name();
     let mut widths = String::with_capacity(224 * 5);
     for idx in 0..224usize {
         if idx > 0 {
             widths.push(' ');
         }
-        let w = ttf.info.widths_1000.get(idx).copied().unwrap_or(556);
+        let w = info.widths_1000.get(idx).copied().unwrap_or(556);
         let _ = write!(widths, "{w}");
     }
     let font_dict = format!(
         "<< /Type /Font /Subtype /TrueType /BaseFont /{} /FirstChar 32 /LastChar 255 /Widths [{}] /FontDescriptor {} 0 R /Encoding /WinAnsiEncoding >>\n",
-        ttf.ps_name, widths, desc_id
+        ps_name, widths, desc_id
     );
     write_pdf_obj(pdf, offsets, font_id, font_dict.as_bytes());
 
-    let flags = if ttf.info.flags == 0 { 32 } else { ttf.info.flags };
-    let [b0, b1, b2, b3] = ttf.info.bbox_1000;
-    let italic_str = if ttf.info.italic_angle.is_finite() && ttf.info.italic_angle.abs() >= 0.05 {
-        format!("{:.2}", ttf.info.italic_angle)
-    } else {
-        String::from("0")
-    };
+    let flags = if info.flags == 0 { 32 } else { info.flags };
+    let [b0, b1, b2, b3] = info.bbox_1000;
+    let italic_str =
+        if info.italic_angle.is_finite() && info.italic_angle.abs() >= 0.05 { format!("{:.2}", info.italic_angle) } else { String::from("0") };
     let desc_dict = format!(
         "<< /Type /FontDescriptor /FontName /{} /Flags {} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile2 {} 0 R >>\n",
-        ttf.ps_name,
-        flags,
-        b0,
-        b1,
-        b2,
-        b3,
-        italic_str,
-        ttf.info.ascender_1000,
-        ttf.info.descender_1000,
-        ttf.info.cap_height_1000,
-        ttf.info.stem_v,
-        stream_id
+        ps_name, flags, b0, b1, b2, b3, italic_str, info.ascender_1000, info.descender_1000, info.cap_height_1000, info.stem_v, stream_id
     );
     write_pdf_obj(pdf, offsets, desc_id, desc_dict.as_bytes());
 
     let mut stream_obj = Vec::with_capacity(compressed_bytes.len() + 128);
-    let header = format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n", compressed_bytes.len(), ttf.raw_bytes.len());
+    let header = format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n", compressed_bytes.len(), ttf.raw_bytes().len());
     stream_obj.extend_from_slice(header.as_bytes());
     stream_obj.extend_from_slice(compressed_bytes);
     stream_obj.extend_from_slice(b"\nendstream\n");
@@ -907,8 +959,9 @@ fn encode_page_stream<'a, 'b>(
     images: &'b mut PdfImageRegistry<'a>,
     budgets: &'b mut PageEncodeBudgets<'b>,
 ) -> Result<(String, PageResourcesUsed), PdfError> {
+    let estimated_buf = scene.primitives.len().saturating_mul(96).max(1024).min(budgets.raw_stream_limit).min(1024 * 1024);
     let mut ctx = StreamCtx {
-        buf: String::with_capacity(1024),
+        buf: String::with_capacity(estimated_buf),
         used: PageResourcesUsed::default(),
         page_h: scene.height_pt,
         color_space: options.color_space,
@@ -1073,7 +1126,8 @@ impl<'a> StreamCtx<'a, '_> {
 
         self.emit_path_alpha(active_fill, active_stroke);
         if let Some(f) = active_fill {
-            let _ = writeln!(self.buf, "{}", format_fill_color(f.color, self.color_space));
+            write_fill_color(&mut self.buf, f.color, self.color_space);
+            self.buf.push('\n');
         }
         if let Some(st) = active_stroke {
             self.emit_stroke_style(st)?;
@@ -1126,7 +1180,8 @@ impl<'a> StreamCtx<'a, '_> {
             LineJoin::Bevel => 2,
         };
         let stroke_w = checked_pdf_scalar(st.width_pt, "stroke width")?;
-        let _ = writeln!(self.buf, "{} {stroke_w:.3} w {} J {} j", format_stroke_color(st.color, self.color_space), cap_code, join_code);
+        write_stroke_color(&mut self.buf, st.color, self.color_space);
+        let _ = writeln!(self.buf, " {stroke_w:.3} w {cap_code} J {join_code} j");
         let mults = st.dash.dash_multipliers();
         if !mults.is_empty() {
             self.buf.push('[');
@@ -1271,7 +1326,8 @@ impl<'a> StreamCtx<'a, '_> {
             self.used.gs_both.insert(state.active_alpha);
             let _ = writeln!(self.buf, "/GSa{:03} gs", state.active_alpha);
         }
-        let _ = writeln!(self.buf, "{}", format_fill_color(color, self.color_space));
+        write_fill_color(&mut self.buf, color, self.color_space);
+        self.buf.push('\n');
         state.active_color = color;
         state.active_font = None;
         state.active_rise = 0.0;
@@ -1375,7 +1431,8 @@ impl<'a> StreamCtx<'a, '_> {
             self.open_selectable_block(state, style.color, style.italic_slant)?;
         } else {
             if style.color != state.active_color {
-                let _ = writeln!(self.buf, "{}", format_fill_color(style.color, self.color_space));
+                write_fill_color(&mut self.buf, style.color, self.color_space);
+                self.buf.push('\n');
                 state.active_color = style.color;
             }
             if style.italic_slant != state.active_italic_slant {
@@ -1390,7 +1447,8 @@ impl<'a> StreamCtx<'a, '_> {
                 state.active_bold_stroke = true;
             }
             if state.active_stroke_color != Some(style.color) {
-                let _ = writeln!(self.buf, "{}", format_stroke_color(style.color, self.color_space));
+                write_stroke_color(&mut self.buf, style.color, self.color_space);
+                self.buf.push('\n');
                 state.active_stroke_color = Some(style.color);
             }
             if (stroke_w - state.active_bold_width).abs() > 1e-4 {
@@ -1509,10 +1567,12 @@ impl<'a> StreamCtx<'a, '_> {
             let _ = writeln!(self.buf, "/GSa{:03} gs", color.a);
         }
         if has_close {
-            let _ = writeln!(self.buf, "{}", format_fill_color(color, self.color_space));
+            write_fill_color(&mut self.buf, color, self.color_space);
+            self.buf.push('\n');
         } else {
             let stroke_w = checked_pdf_scalar((font_size_pt * 0.08).max(0.4), "outlined glyph stroke width")?;
-            let _ = writeln!(self.buf, "{} {stroke_w:.3} w 1 J 1 j", format_stroke_color(color, self.color_space));
+            write_stroke_color(&mut self.buf, color, self.color_space);
+            let _ = writeln!(self.buf, " {stroke_w:.3} w 1 J 1 j");
         }
 
         let mut cur_scene = PointPt::new(0.0, 0.0);
@@ -1604,7 +1664,8 @@ impl<'a> StreamCtx<'a, '_> {
                 self.used.gs_both.insert(ul.color.a);
                 let _ = writeln!(self.buf, "/GSa{:03} gs", ul.color.a);
             }
-            let _ = writeln!(self.buf, "{}", format_fill_color(ul.color, self.color_space));
+            write_fill_color(&mut self.buf, ul.color, self.color_space);
+            self.buf.push('\n');
             let _ = writeln!(self.buf, "{:.3} {:.3} m", p0.x, p0.y);
             let _ = writeln!(self.buf, "{:.3} {:.3} l", p1.x, p1.y);
             let _ = writeln!(self.buf, "{:.3} {:.3} l", p2.x, p2.y);
@@ -2081,38 +2142,47 @@ fn measure_selectable_text_width_pt(
     rich.spans.iter().map(|span| measure_span_width_pt(span, base_font_size_pt, embedded_info, embedded_ttf)).sum()
 }
 
-fn format_fill_color(color: Rgba8, space: PdfColorSpace) -> String {
+fn write_fill_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {
     match space {
         PdfColorSpace::Srgb => {
             let r = norm_zero(f64::from(color.r) / 255.0);
             let g = norm_zero(f64::from(color.g) / 255.0);
             let b = norm_zero(f64::from(color.b) / 255.0);
-            format!("{r:.3} {g:.3} {b:.3} rg")
+            let _ = write!(dst, "{r:.3} {g:.3} {b:.3} rg");
         }
         PdfColorSpace::Grayscale => {
             let r = f64::from(color.r) / 255.0;
             let g = f64::from(color.g) / 255.0;
             let b = f64::from(color.b) / 255.0;
             let luma = norm_zero((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp_or_lo(0.0, 1.0));
-            format!("{luma:.3} g")
+            let _ = write!(dst, "{luma:.3} g");
         }
         PdfColorSpace::Cmyk => {
             let cmyk = color.to_cmyk();
-            format!("{:.3} {:.3} {:.3} {:.3} k", norm_zero(cmyk.c), norm_zero(cmyk.m), norm_zero(cmyk.y), norm_zero(cmyk.k))
+            let _ = write!(dst, "{:.3} {:.3} {:.3} {:.3} k", norm_zero(cmyk.c), norm_zero(cmyk.m), norm_zero(cmyk.y), norm_zero(cmyk.k));
         }
     }
 }
 
-fn format_stroke_color(color: Rgba8, space: PdfColorSpace) -> String {
-    let fill_cmd = format_fill_color(color, space);
-    if let Some(prefix) = fill_cmd.strip_suffix(" rg") {
-        format!("{prefix} RG")
-    } else if let Some(prefix) = fill_cmd.strip_suffix(" g") {
-        format!("{prefix} G")
-    } else if let Some(prefix) = fill_cmd.strip_suffix(" k") {
-        format!("{prefix} K")
-    } else {
-        fill_cmd
+fn write_stroke_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {
+    match space {
+        PdfColorSpace::Srgb => {
+            let r = norm_zero(f64::from(color.r) / 255.0);
+            let g = norm_zero(f64::from(color.g) / 255.0);
+            let b = norm_zero(f64::from(color.b) / 255.0);
+            let _ = write!(dst, "{r:.3} {g:.3} {b:.3} RG");
+        }
+        PdfColorSpace::Grayscale => {
+            let r = f64::from(color.r) / 255.0;
+            let g = f64::from(color.g) / 255.0;
+            let b = f64::from(color.b) / 255.0;
+            let luma = norm_zero((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp_or_lo(0.0, 1.0));
+            let _ = write!(dst, "{luma:.3} G");
+        }
+        PdfColorSpace::Cmyk => {
+            let cmyk = color.to_cmyk();
+            let _ = write!(dst, "{:.3} {:.3} {:.3} {:.3} K", norm_zero(cmyk.c), norm_zero(cmyk.m), norm_zero(cmyk.y), norm_zero(cmyk.k));
+        }
     }
 }
 

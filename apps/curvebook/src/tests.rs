@@ -876,6 +876,66 @@ fn aud_06_12_and_aud_13_01_startup_with_files_checks_lease_without_replaying_wal
 }
 
 #[test]
+fn unreadable_primary_recovery_snapshot_isolates_with_warning_instead_of_aborting_startup() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TestDir::new("unreadable-primary-recovery")?;
+    let paths = super::resolve_app_paths(None, Some(dir.path()))?;
+    std::fs::create_dir_all(&paths.recovery_dir)?;
+
+    // Seed an unreadable snapshot (mirrors a newer-release schema version or damaged archive)
+    // in the primary recovery directory.
+    let sentinel_bytes = b"future-schema-or-damaged-snapshot-bytes";
+    let primary_snapshot = paths.recovery_dir.join("snapshot.curvebook");
+    std::fs::write(&primary_snapshot, sentinel_bytes)?;
+
+    // Launching with no files must still succeed, isolate into a fresh child directory,
+    // preserve the primary snapshot untouched, and surface a `recovery.scan` warning.
+    let mut startup = super::open_startup_session_with_recovery(&[], &paths, true, 700_000)?;
+    assert_ne!(
+        startup.recovery_dir.as_deref(),
+        Some(paths.recovery_dir.as_path()),
+        "unreadable primary recovery dir must fall back to an isolated child directory"
+    );
+    assert_eq!(std::fs::read(&primary_snapshot)?, sentinel_bytes, "primary snapshot must be preserved untouched on disk");
+    let warning = startup.startup_warnings.as_ref().ok_or("expected startup warning for unreadable primary recovery journal")?;
+    assert_eq!(warning.command_id, Some("recovery.scan"));
+    assert_eq!(warning.path, paths.recovery_dir);
+    let first_warning = warning.warnings.first().ok_or("expected at least one recovery warning detail")?;
+    assert!(
+        first_warning.message.contains("Previous recovery data could not be opened and was left untouched."),
+        "expected plain-language recovery warning, got: {}",
+        first_warning.message
+    );
+    let schema_msg = curvebook::desktop_host::format_recovery_failure_warning("unsupported schema version 13 (max supported: 10)");
+    assert!(schema_msg.contains("newer version of CurveBook"));
+    assert!(schema_msg.contains("unsupported schema version 13"));
+
+    // Interactive GUI launches show a native startup error dialog outside CI; headless, control,
+    // help, invalid-flag, and CI runs never block on native dialogs.
+    assert!(super::should_show_native_startup_error_dialog(&[], None, &|_| None));
+    assert!(!super::should_show_native_startup_error_dialog(&[], None, &|k| (k == "CI").then(|| OsString::from("true"))));
+    assert!(!super::should_show_native_startup_error_dialog(&[String::from("--headless-once")], None, &|_| None));
+    assert!(!super::should_show_native_startup_error_dialog(&[String::from("--help")], None, &|_| None));
+    assert!(!super::should_show_native_startup_error_dialog(&[String::from("--unknown-flag")], None, &|_| None));
+    assert!(!super::should_show_native_startup_error_dialog(&[], Some("41234"), &|_| None));
+    if let Some(j) = startup.journal {
+        let _ = startup.session.close_journal_cleanly(j)?;
+    }
+
+    // Launching with an explicit file when `curvebook.lock` is corrupted must also succeed cleanly
+    // instead of failing to open the file.
+    let corrupt_lock = paths.recovery_dir.join("curvebook.lock");
+    std::fs::write(&corrupt_lock, b"{not valid json")?;
+    let startup_csv = dir.join("open_me.csv");
+    std::fs::write(&startup_csv, "A\n1\n2\n")?;
+    let mut seeded = super::open_startup_session_with_recovery(&[startup_csv], &paths, true, 701_000)?;
+    assert!(seeded.recovery_dir.is_some(), "opening a file with a corrupt primary lock must still attach recovery");
+    if let Some(j) = seeded.journal {
+        let _ = seeded.session.close_journal_cleanly(j)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Result<(), Box<dyn std::error::Error>> {
     use curvebook_ui_egui::WorkspaceLayoutPreferences;
 

@@ -64,6 +64,7 @@ struct CategorySlotItem {
     bind_to_right_y2: bool,
     payload: ExtractedKind,
     stack_group: Option<usize>,
+    cached_unclipped_kde: Option<Vec<(f64, f64)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -148,7 +149,7 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
         return Ok(());
     };
 
-    let (x_vals, y_vals, y2_vals) = collect_domain_values(graph, &items, &tick_positions, &mut scene.warnings);
+    let (x_vals, y_vals, y2_vals) = collect_domain_values(graph, &mut items, &tick_positions, &mut scene.warnings);
     if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Superimposed) {
         prepare_superimposed_items(&mut items);
     }
@@ -175,9 +176,10 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     let cat_ticks_opt = if tick_positions.is_empty() { None } else { Some(tick_positions.as_slice()) };
     render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, y2_axis.as_ref(), cat_ticks_opt);
 
+    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let mut bounds: Vec<RenderedSlotBound> = Vec::with_capacity(items.len());
     let connector_axes = ConnectorAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref() };
-    render_before_after_connectors(scene, &graph.spec, primary, &items, connector_axes, &mut bounds);
+    render_before_after_connectors(scene, &override_idx, primary, &items, connector_axes, &mut bounds);
 
     // Track cumulative positive/negative stack heights per row for Stacked arrangement.
     let mut stacks = StackAccum::default();
@@ -187,7 +189,7 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
             continue;
         }
         let target_y = if item.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
-        let top_y = render_single_item_oriented(scene, &graph.spec, item, &x_axis, target_y, &mut stacks, false);
+        let top_y = render_single_item_oriented(scene, &override_idx, item, &x_axis, target_y, &mut stacks, false);
         if let Some((_, x_pt)) = x_axis.map_value(item.x_pos) {
             bounds.push(RenderedSlotBound {
                 group_key: item.group_key,
@@ -463,6 +465,7 @@ fn extract_column_items(
             bind_to_right_y2: style.bind_to_right_y2,
             payload,
             stack_group: None,
+            cached_unclipped_kde: None,
         });
     }
     items
@@ -664,6 +667,7 @@ fn extract_nested_items(
             bind_to_right_y2: style.bind_to_right_y2,
             payload: ExtractedKind::Raw(values),
             stack_group: None,
+            cached_unclipped_kde: None,
         });
     }
     items
@@ -860,12 +864,13 @@ fn push_grouped_cell(
         bind_to_right_y2: style.bind_to_right_y2,
         payload,
         stack_group: slot.stack_group,
+        cached_unclipped_kde: None,
     });
 }
 
 fn collect_domain_values(
     graph: &GraphSheet,
-    items: &[CategorySlotItem],
+    items: &mut [CategorySlotItem],
     tick_positions: &[(f64, String)],
     warnings: &mut Vec<ChartWarning>,
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
@@ -880,7 +885,7 @@ fn collect_domain_values(
     let mut stack_pos: Vec<f64> = Vec::new();
     let mut stack_neg: Vec<f64> = Vec::new();
 
-    for it in items {
+    for it in &mut *items {
         x_vals.push(it.x_pos - 0.6 * it.slot_width_data);
         x_vals.push(it.x_pos + 0.6 * it.slot_width_data);
         let target_y = if it.bind_to_right_y2 { &mut y2_vals } else { &mut y_vals };
@@ -923,6 +928,7 @@ fn collect_domain_values(
                         {
                             target_y.push(kde_hi);
                         }
+                        it.cached_unclipped_kde = Some(curve.points);
                     }
                 }
                 let summary = gdo_summary_measure(&it.gdo);

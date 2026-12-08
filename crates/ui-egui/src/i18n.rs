@@ -34,10 +34,36 @@ pub const EXTRA_SHARD_CATALOGS: &[&[CatalogEntry]] = &[];
 
 include!(concat!(env!("OUT_DIR"), "/i18n_catalog.rs"));
 
+fn canonical_locale_index_fast(locale: &str) -> Option<usize> {
+    match locale {
+        "en" => Some(0),
+        "de" => Some(1),
+        "es" => Some(2),
+        "fr" => Some(3),
+        "ja" => Some(4),
+        "ko" => Some(5),
+        "pt-BR" => Some(6),
+        "zh-CN" => Some(7),
+        "zh-TW" => Some(8),
+        "it" => Some(9),
+        "nl" => Some(10),
+        "pl" => Some(11),
+        "ru" => Some(12),
+        "tr" => Some(13),
+        "da" => Some(14),
+        "ar" => Some(15),
+        "he" => Some(16),
+        _ => None,
+    }
+}
+
 /// Return `true` when `code` identifies a right-to-left (RTL) locale (`ar`, `he`, `fa`, `ur`, and
 /// regional variants such as `ar-EG` or `he-IL`, plus legacy `iw`).
 #[must_use]
 pub fn is_rtl_locale(code: &str) -> bool {
+    if let Some(idx) = canonical_locale_index_fast(code) {
+        return idx == 15 || idx == 16;
+    }
     let trimmed = code.trim();
     if trimmed.is_empty() {
         return false;
@@ -57,9 +83,19 @@ pub const fn mirror_x_for_rtl(x: u32, width: u32, canvas_width: u32, is_rtl: boo
 /// Normalize an arbitrary BCP-47 locale tag to a supported [`LOCALES`] tag, falling back to `"en"`.
 #[must_use]
 pub fn normalize_locale(locale: &str) -> &'static str {
+    if let Some(idx) = canonical_locale_index_fast(locale)
+        && let Some(&canonical) = LOCALES.get(idx)
+    {
+        return canonical;
+    }
     let trimmed = locale.trim();
     if trimmed.is_empty() {
         return "en";
+    }
+    if let Some(idx) = canonical_locale_index_fast(trimmed)
+        && let Some(&canonical) = LOCALES.get(idx)
+    {
+        return canonical;
     }
     let normalized = trimmed.replace('_', "-").to_ascii_lowercase();
     let primary = normalized.split('-').next().unwrap_or("en");
@@ -107,7 +143,13 @@ pub fn normalize_beta_gui_locale(locale: &str) -> &'static str {
 }
 
 fn exact_locale_index(locale: &str) -> Option<usize> {
+    if let Some(idx) = canonical_locale_index_fast(locale) {
+        return Some(idx);
+    }
     let trimmed = locale.trim();
+    if let Some(idx) = canonical_locale_index_fast(trimmed) {
+        return Some(idx);
+    }
     let lower = trimmed.replace('_', "-").to_ascii_lowercase();
     match lower.as_str() {
         "en" => Some(0),
@@ -129,6 +171,13 @@ fn exact_locale_index(locale: &str) -> Option<usize> {
         "he" => Some(16),
         _ => None,
     }
+}
+
+fn normalized_locale_index(locale: &str) -> usize {
+    if let Some(idx) = canonical_locale_index_fast(locale) {
+        return idx;
+    }
+    canonical_locale_index_fast(normalize_locale(locale)).unwrap_or(0)
 }
 
 /// Native autonym display label for a supported locale tag.
@@ -207,32 +256,44 @@ pub fn try_tr_in_slices(slices: &[&[CatalogEntry]], locale: &str, key: &str) -> 
     try_tr_in_entries(slices.iter().flat_map(|slice| slice.iter()), locale, key)
 }
 
+fn try_tr_by_index(idx: usize, key: &str) -> Option<&'static str> {
+    if let Some(text) = lookup_catalog_entry(key).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty()) {
+        return Some(text);
+    }
+    if EXTRA_SHARD_CATALOGS.is_empty() {
+        return None;
+    }
+    EXTRA_SHARD_CATALOGS
+        .iter()
+        .flat_map(|shard| shard.iter())
+        .filter(|entry| entry.key == key)
+        .filter_map(|entry| entry.translations.get(idx).copied())
+        .find(|text| !text.trim().is_empty())
+}
+
 /// Look up a translation strictly for `locale` without falling back to English.
 ///
 /// Returns `None` if `locale` is not a registered code or if `key` is missing/empty in that locale.
 #[must_use]
 pub fn try_tr(locale: &str, key: &str) -> Option<&'static str> {
     let idx = exact_locale_index(locale)?;
-    if let Some(text) = lookup_catalog_entry(key).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty()) {
-        return Some(text);
-    }
-    try_tr_in_slices(EXTRA_SHARD_CATALOGS, locale, key)
+    try_tr_by_index(idx, key)
 }
 
 /// Look up a localized string for `(locale, key)`, normalizing BCP-47 tags and falling back to
 /// `"en"` when the key is missing in `locale`, or `""` when `key` is unknown.
 #[must_use]
 pub fn tr(locale: &str, key: &str) -> &'static str {
-    let canonical = normalize_locale(locale);
-    try_tr(canonical, key).or_else(|| try_tr("en", key)).unwrap_or("")
+    let idx = normalized_locale_index(locale);
+    try_tr_by_index(idx, key).or_else(|| if idx == 0 { None } else { try_tr_by_index(0, key) }).unwrap_or("")
 }
 
 /// Look up a localized string for `(locale, key)`, normalizing BCP-47 tags and falling back to
 /// `"en"`, or returning caller-supplied `fallback` when `key` is not registered or empty.
 #[must_use]
 pub fn tr_or_fallback<'a>(locale: &str, key: &str, fallback: &'a str) -> &'a str {
-    let canonical = normalize_locale(locale);
-    try_tr(canonical, key).or_else(|| try_tr("en", key)).unwrap_or(fallback)
+    let idx = normalized_locale_index(locale);
+    try_tr_by_index(idx, key).or_else(|| if idx == 0 { None } else { try_tr_by_index(0, key) }).unwrap_or(fallback)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -313,13 +374,13 @@ pub fn tr_or<'a>(locale: &str, key: &'a str) -> Cow<'a, str> {
     }
 }
 
-/// Look up the localized command label strictly for `(locale, command_id)` (`cmd.<command_id>`).
-#[must_use]
-pub fn try_tr_command(locale: &str, command_id: &str) -> Option<&'static str> {
-    let idx = exact_locale_index(locale)?;
+fn try_tr_command_by_index(idx: usize, command_id: &str) -> Option<&'static str> {
     if let Some(text) = lookup_command_entry(command_id).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
     {
         return Some(text);
+    }
+    if EXTRA_SHARD_CATALOGS.is_empty() {
+        return None;
     }
     EXTRA_SHARD_CATALOGS
         .iter()
@@ -329,20 +390,24 @@ pub fn try_tr_command(locale: &str, command_id: &str) -> Option<&'static str> {
         .find(|text| !text.trim().is_empty())
 }
 
+/// Look up the localized command label strictly for `(locale, command_id)` (`cmd.<command_id>`).
+#[must_use]
+pub fn try_tr_command(locale: &str, command_id: &str) -> Option<&'static str> {
+    let idx = exact_locale_index(locale)?;
+    try_tr_command_by_index(idx, command_id)
+}
+
 /// Resolve the localized label for `command_id` in `locale`, falling back to `"en"` or `fallback`.
 #[must_use]
 pub fn command_label<'a>(locale: &str, command_id: &str, fallback: &'a str) -> &'a str {
-    let canonical = normalize_locale(locale);
-    try_tr_command(canonical, command_id).or_else(|| try_tr_command("en", command_id)).unwrap_or(fallback)
+    let idx = normalized_locale_index(locale);
+    try_tr_command_by_index(idx, command_id).or_else(|| if idx == 0 { None } else { try_tr_command_by_index(0, command_id) }).unwrap_or(fallback)
 }
 
 /// Translate an English command `label` across [`LOCALES`] using registered `cmd.*` entries.
 #[must_use]
 pub fn translate_command_label(locale: &str, english_label: &'static str) -> &'static str {
-    let canonical = normalize_locale(locale);
-    let Some(idx) = exact_locale_index(canonical) else {
-        return english_label;
-    };
+    let idx = normalized_locale_index(locale);
     let start = CATALOG.partition_point(|entry| entry.key < "cmd.");
     CATALOG[start..]
         .iter()
