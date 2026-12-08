@@ -3304,7 +3304,12 @@ fn render_graph_embedded_objects(
         state.selected_graph_annotation = None;
     }
     if let Some(edit) = state.editing_textbox.as_ref()
-        && (!ov.enabled || edit.sheet_id != gs.id || !matches!(gs.spec.annotations.get(edit.annotation_index), Some(GraphAnnotation::TextBox { .. })))
+        && (!ov.enabled
+            || edit.sheet_id != gs.id
+            || !matches!(
+                gs.spec.annotations.get(edit.annotation_index),
+                Some(GraphAnnotation::TextBox { markdown, .. }) if markdown == &edit.original_markdown
+            ))
     {
         state.editing_textbox = None;
     }
@@ -3499,6 +3504,8 @@ fn render_graph_embedded_objects(
         None => {}
     }
 
+    finalize_clipped_graph_gesture_if_released(ui, gs, scene, state, intents);
+
     if pointer_in_handle || resize_or_rot_active {
         claimed_click = true;
     }
@@ -3583,6 +3590,7 @@ fn render_inline_textbox_editor(
     let y = ann_rect.top().clamp_or_lo(ov.mat_rect.top(), (ov.mat_rect.bottom() - h).max(ov.mat_rect.top()));
     let edit_rect = Rect::from_min_size(pos2(x, y), vec2(w, h)).intersect(ov.mat_rect);
     if !edit_rect.is_positive() {
+        state.editing_textbox = None;
         return false;
     }
 
@@ -3590,6 +3598,12 @@ fn render_inline_textbox_editor(
     ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
 
     let editor_id = Id::unique(("graph_ann_textbox_editor", ov.is_secondary_split, gs.id.as_str(), ann_idx));
+    let was_just_opened = edit.needs_focus;
+    let escape_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    // Consume unmodified Enter before TextEdit::multiline processes it so Enter commits while
+    // Shift+Enter inserts a newline without flattening existing multiline markdown.
+    let enter_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+
     let pad_x = ov.tokens.metrics.space_xs;
     let inner = edit_rect.shrink2(vec2(pad_x, pad_x * 0.5));
     let edit_resp = ui
@@ -3597,7 +3611,7 @@ fn render_inline_textbox_editor(
             ui.set_clip_rect(inner);
             ui.add_sized(
                 inner.size(),
-                super::ui_kit::singleline_text_edit(&mut edit.draft_markdown)
+                egui::TextEdit::multiline(&mut edit.draft_markdown)
                     .id(editor_id)
                     .frame(egui::Frame::NONE)
                     .clip_text(true)
@@ -3627,15 +3641,11 @@ fn render_inline_textbox_editor(
     );
 
     let claimed = edit_resp.clicked() || edit_resp.has_focus();
-    let was_just_opened = edit.needs_focus;
     if edit.needs_focus {
         edit_resp.request_focus();
         edit.needs_focus = false;
         ui.ctx().request_repaint();
     }
-
-    let escape_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let enter_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
 
     if escape_pressed {
         ui.memory_mut(|m| m.surrender_focus(editor_id));
@@ -3651,6 +3661,58 @@ fn render_inline_textbox_editor(
     }
 
     claimed
+}
+
+fn finalize_clipped_graph_gesture_if_released(
+    ui: &egui::Ui,
+    gs: &GraphSheet,
+    scene: &ChartScene,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    if ui.input(|i| i.pointer.primary_down()) || !state.image_gesture.as_ref().is_some_and(|g| !g.is_layout && g.sheet_id == gs.id) {
+        return;
+    }
+    let Some(g) = state.image_gesture.take() else {
+        return;
+    };
+    let Some(ann) = gs.spec.annotations.get(g.target_index) else {
+        return;
+    };
+    match g.kind {
+        ImageGestureKind::MoveLineEndpoint { .. } => {
+            if let Some(([init_s, init_e], [cur_s, cur_e])) = g.initial_line_pts.zip(g.current_line_pts)
+                && (cur_s != init_s || cur_e != init_e)
+            {
+                commit_graph_line_update(gs, g.target_index, cur_s, cur_e, intents);
+            }
+        }
+        ImageGestureKind::Move => {
+            if let Some(([init_s, init_e], [cur_s, cur_e])) = g.initial_line_pts.zip(g.current_line_pts) {
+                if cur_s != init_s || cur_e != init_e {
+                    commit_graph_line_update(gs, g.target_index, cur_s, cur_e, intents);
+                }
+            } else if g.current_bounds_pt != g.initial_bounds_pt
+                && let Some((_, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann)
+            {
+                commit_graph_embedded_move(gs, g.target_index, kind, g.current_bounds_pt, intents);
+            }
+        }
+        ImageGestureKind::ResizeCorner { .. } => {
+            if g.current_bounds_pt != g.initial_bounds_pt {
+                match ann {
+                    GraphAnnotation::EmbeddedImage { .. } => {
+                        commit_graph_embedded_move(gs, g.target_index, EmbeddedAnnKind::Image, g.current_bounds_pt, intents);
+                    }
+                    GraphAnnotation::Shape { .. } => {
+                        commit_graph_embedded_move(gs, g.target_index, EmbeddedAnnKind::Shape, g.current_bounds_pt, intents);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ImageGestureKind::Rotate => {}
+    }
 }
 
 fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnnKind, bounds: DocRectPt, intents: &mut PendingUiIntents) {
