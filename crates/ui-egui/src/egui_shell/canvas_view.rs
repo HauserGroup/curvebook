@@ -397,10 +397,44 @@ pub struct CanvasViewFrameReport {
     pub grid_overlay_shown: bool,
 }
 
+const PLOTTED_POINT_SPATIAL_INDEX_THRESHOLD: usize = 256;
+
+#[derive(Clone)]
+struct PlottedPointSpatialIndex {
+    /// `(center_pt.x, original_index)` sorted by `x` (`f64::total_cmp`), then `original_index`.
+    x_sorted: Vec<(f64, usize)>,
+    /// Maximum finite `radius_pt` across all `plotted_points`.
+    max_radius_pt: f64,
+}
+
+impl PlottedPointSpatialIndex {
+    fn build(points: &[curvebook_chart::PlottedPointMeta]) -> Option<Arc<Self>> {
+        if points.len() <= PLOTTED_POINT_SPATIAL_INDEX_THRESHOLD {
+            return None;
+        }
+        let mut x_sorted = Vec::with_capacity(points.len());
+        let mut max_radius_pt = 0.0_f64;
+        for (idx, meta) in points.iter().enumerate() {
+            if !meta.radius_pt.is_finite() {
+                return None;
+            }
+            if meta.center_pt.x.is_finite() && meta.center_pt.y.is_finite() {
+                x_sorted.push((meta.center_pt.x, idx));
+                if meta.radius_pt > max_radius_pt {
+                    max_radius_pt = meta.radius_pt;
+                }
+            }
+        }
+        x_sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Some(Arc::new(Self { x_sorted, max_radius_pt }))
+    }
+}
+
 #[derive(Clone)]
 struct CachedCompiledScene {
     mutation_seq: u64,
     scene: Arc<ChartScene>,
+    point_index: Option<Arc<PlottedPointSpatialIndex>>,
 }
 
 /// Diagnostic snapshot of the single long-lived async canvas raster worker (`R15-GUI-04`).
@@ -785,7 +819,9 @@ pub fn render_canvas_view_for_sheet(
 
     ui.painter().rect_filled(mat_rect, CornerRadius::ZERO, tokens.canvas_mat);
 
-    let scene = resolve_cached_scene(ui.ctx(), app, target_id, slot_tag);
+    let cached_scene = resolve_cached_scene_entry(ui.ctx(), app, target_id);
+    let scene = cached_scene.as_ref().map(|entry| entry.scene.clone());
+    let point_index = cached_scene.as_ref().and_then(|entry| entry.point_index.as_deref());
     let (scene_w_pt, scene_h_pt) = scene.as_ref().map_or((480.0_f32, 340.0_f32), |s| (s.width_pt.max(60.0) as f32, s.height_pt.max(60.0) as f32));
 
     // Reserve space below paper for KM Number-at-Risk alignment track when Survival graph enables it
@@ -857,7 +893,7 @@ pub fn render_canvas_view_for_sheet(
     {
         render_graph_hud_overlays(
             ui,
-            GraphHudInput { painter: &clipped_painter, app, gs, scene: sc, mat_rect, paper_rect, canvas_resp: &resp, ctx_in: &ctx_in },
+            GraphHudInput { painter: &clipped_painter, app, gs, scene: sc, point_index, mat_rect, paper_rect, canvas_resp: &resp, ctx_in: &ctx_in },
             state,
             meta,
             intents,
@@ -1046,21 +1082,36 @@ fn render_layout_breadcrumb_bar(
     });
 }
 
-pub(super) fn resolve_cached_scene(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId, _slot_tag: &str) -> Option<Arc<ChartScene>> {
+fn resolve_cached_scene_entry(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId) -> Option<CachedCompiledScene> {
     let seq = app.mutation_seq();
     let cache_id = Id::unique(("egui_shell.compiled_scene", sheet_id.as_str()));
     let cached: Option<CachedCompiledScene> = ctx.data(|d| d.get_temp(cache_id));
     if let Some(entry) = cached
         && entry.mutation_seq == seq
     {
-        return Some(entry.scene);
+        return Some(entry);
     }
 
     let compiled = app.session().render_sheet_scene(sheet_id).ok().map(Arc::new)?;
+    let point_index = PlottedPointSpatialIndex::build(&compiled.plotted_points);
+    let entry = CachedCompiledScene { mutation_seq: seq, scene: compiled, point_index };
     ctx.data_mut(|d| {
-        d.insert_temp(cache_id, CachedCompiledScene { mutation_seq: seq, scene: compiled.clone() });
+        d.insert_temp(cache_id, entry.clone());
     });
-    Some(compiled)
+    Some(entry)
+}
+
+pub(super) fn resolve_cached_scene(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId, _slot_tag: &str) -> Option<Arc<ChartScene>> {
+    resolve_cached_scene_entry(ctx, app, sheet_id).map(|entry| entry.scene)
+}
+
+fn raster_to_color_image(scene: &ChartScene, raster: &RasterImage) -> egui::ColorImage {
+    let size = [raster.width_px as usize, raster.height_px as usize];
+    if scene.background.is_none_or(|bg| bg.a == u8::MAX) {
+        egui::ColorImage::from_rgba_premultiplied(size, &raster.rgba)
+    } else {
+        egui::ColorImage::from_rgba_unmultiplied(size, &raster.rgba)
+    }
 }
 
 struct CompositeSceneSpec<'a> {
@@ -1127,11 +1178,7 @@ fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: CompositeScen
         state.slot.last_dpi = dpi;
         state.slot.last_filter_slug = filter_slug.clone();
         if let Some(raster) = rendered {
-            let color_img = if scene.background.is_none_or(|bg| bg.a == u8::MAX) {
-                egui::ColorImage::from_rgba_premultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba)
-            } else {
-                egui::ColorImage::from_rgba_unmultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba)
-            };
+            let color_img = raster_to_color_image(scene, &raster);
             let tex_id = upload_canvas_texture(ui.ctx(), slot_tag, color_img);
             state.slot.cached_texture = Some(tex_id);
             state.slot.last_raster_failed = false;
@@ -1156,7 +1203,7 @@ fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: CompositeScen
                 state.slot.last_dpi = dpi;
                 state.slot.last_filter_slug = filter_slug;
                 if let Some(raster) = maybe_img {
-                    let color_img = egui::ColorImage::from_rgba_unmultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba);
+                    let color_img = raster_to_color_image(scene, &raster);
                     let tex_id = upload_canvas_texture(ui.ctx(), slot_tag, color_img);
                     state.slot.cached_texture = Some(tex_id);
                     state.slot.last_raster_failed = false;
@@ -1290,7 +1337,7 @@ pub(super) fn render_gallery_scene_thumbnail(
             apply_canvas_preview_filter(img, app.preview_filter);
         }
         if let Some(raster) = rendered {
-            let color_img = egui::ColorImage::from_rgba_unmultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba);
+            let color_img = raster_to_color_image(&scene, &raster);
             let tex_id = upload_canvas_texture(ui.ctx(), &tex_slot_tag, color_img);
             ui.ctx().data_mut(|d| {
                 d.insert_temp(meta_id, GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id, failed: false });
@@ -1308,7 +1355,7 @@ pub(super) fn render_gallery_scene_thumbnail(
         match worker.poll_or_submit(slot_key, req_key, &scene, app.preview_filter, ui.ctx()) {
             AsyncRasterPoll::Ready(maybe_img) => {
                 if let Some(raster) = maybe_img {
-                    let color_img = egui::ColorImage::from_rgba_unmultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba);
+                    let color_img = raster_to_color_image(&scene, &raster);
                     let tex_id = upload_canvas_texture(ui.ctx(), &tex_slot_tag, color_img);
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(meta_id, GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id, failed: false });
@@ -1403,6 +1450,7 @@ struct GraphHudInput<'a> {
     app: &'a UiApp,
     gs: &'a GraphSheet,
     scene: &'a ChartScene,
+    point_index: Option<&'a PlottedPointSpatialIndex>,
     mat_rect: Rect,
     paper_rect: Rect,
     canvas_resp: &'a egui::Response,
@@ -1426,7 +1474,7 @@ fn render_graph_hud_overlays(
     intents: &mut PendingUiIntents,
     report: &mut CanvasViewFrameReport,
 ) {
-    let GraphHudInput { painter, app, gs, scene, mat_rect, paper_rect, canvas_resp, ctx_in } = input;
+    let GraphHudInput { painter, app, gs, scene, point_index, mat_rect, paper_rect, canvas_resp, ctx_in } = input;
     let doc = app.document();
     let tokens = ctx_in.tokens;
     let sx = paper_rect.width() / (scene.width_pt.max(1.0) as f32);
@@ -1495,7 +1543,7 @@ fn render_graph_hud_overlays(
             let offset_x = tokens.metrics.space_md;
             let offset_y = tokens.metrics.space_xl;
             floating_tip = Some((pos + vec2(offset_x, -offset_y), String::from("Colorbar"), readout.value_summary));
-        } else if let Some((idx, hit)) = hit_test_point_indexed(scene, scene_pt, 10.0 / f64::from(sx.max(0.25))) {
+        } else if let Some((idx, hit)) = hit_test_point_indexed(scene, point_index, scene_pt, 10.0 / f64::from(sx.max(0.25))) {
             let ds_opt = doc.data_sheet(&hit.source_cell.sheet_id);
             let sheet_title = ds_opt.map_or(hit.source_cell.sheet_id.as_str(), |d| d.title.as_str());
             let row_num = hit.source_cell.row + 1;
@@ -1560,7 +1608,7 @@ fn render_graph_hud_overlays(
         if ctx_in.enabled
             && !ann_claimed_click
             && primary_dbl
-            && let Some(dbl_intent) = resolve_graph_canvas_double_click(scene, gs, scene_pt, sx)
+            && let Some(dbl_intent) = resolve_graph_canvas_double_click(scene, point_index, gs, scene_pt, sx)
         {
             intents.push(dbl_intent);
         }
@@ -1657,8 +1705,49 @@ fn update_canvas_hover_dwell(ui: &egui::Ui, state: &mut CanvasViewEguiState, key
     }
 }
 
-fn hit_test_point_indexed(scene: &ChartScene, pt: PointPt, tol_pt: f64) -> Option<(usize, &curvebook_chart::PlottedPointMeta)> {
-    let mut best: Option<(usize, f64, &curvebook_chart::PlottedPointMeta)> = None;
+fn hit_test_point_indexed<'a>(
+    scene: &'a ChartScene,
+    point_index: Option<&PlottedPointSpatialIndex>,
+    pt: PointPt,
+    tol_pt: f64,
+) -> Option<(usize, &'a curvebook_chart::PlottedPointMeta)> {
+    let mut best: Option<(usize, f64, &'a curvebook_chart::PlottedPointMeta)> = None;
+    if let Some(index) = point_index
+        && pt.x.is_finite()
+        && pt.y.is_finite()
+        && tol_pt.is_finite()
+    {
+        let search_r = index.max_radius_pt.max(tol_pt);
+        if search_r < 0.0 {
+            return None;
+        }
+        let lo_x = pt.x - search_r;
+        let hi_x = pt.x + search_r;
+        let start = index.x_sorted.partition_point(|&(x, _)| x < lo_x);
+        for &(x, idx) in index.x_sorted.get(start..).unwrap_or(&[]) {
+            if x > hi_x {
+                break;
+            }
+            let Some(meta) = scene.plotted_points.get(idx) else {
+                continue;
+            };
+            let max_r = meta.radius_pt.max(tol_pt);
+            let dx = (meta.center_pt.x - pt.x).abs();
+            if dx > max_r {
+                continue;
+            }
+            let dy = (meta.center_pt.y - pt.y).abs();
+            if dy > max_r {
+                continue;
+            }
+            let d2 = dx * dx + dy * dy;
+            if d2 <= max_r * max_r && best.is_none_or(|(bidx, bd2, _)| d2 < bd2 || (d2 == bd2 && idx < bidx)) {
+                best = Some((idx, d2, meta));
+            }
+        }
+        return best.map(|(i, _, m)| (i, m));
+    }
+
     for (idx, meta) in scene.plotted_points.iter().enumerate() {
         let max_r = meta.radius_pt.max(tol_pt);
         let dx = (meta.center_pt.x - pt.x).abs();
@@ -1778,12 +1867,18 @@ fn hit_test_interior_series_primitive(scene: &ChartScene, gs: &GraphSheet, pt: P
     None
 }
 
-fn resolve_graph_canvas_double_click(scene: &ChartScene, gs: &GraphSheet, scene_pt: PointPt, sx: f32) -> Option<UiIntent> {
+fn resolve_graph_canvas_double_click(
+    scene: &ChartScene,
+    point_index: Option<&PlottedPointSpatialIndex>,
+    gs: &GraphSheet,
+    scene_pt: PointPt,
+    sx: f32,
+) -> Option<UiIntent> {
     use crate::egui_shell::trailing_studio::GraphStudioTab;
 
     let inv_scale = 1.0 / f64::from(sx.max(0.25));
     // 1. Direct hit on a plotted data point -> open Graph Inspector to Data tab with that series selected.
-    if let Some((_, hit)) = hit_test_point_indexed(scene, scene_pt, 12.0 * inv_scale) {
+    if let Some((_, hit)) = hit_test_point_indexed(scene, point_index, scene_pt, 12.0 * inv_scale) {
         let series_idx = gs
             .spec
             .series
@@ -4186,6 +4281,7 @@ mod raster_worker_drop_tests {
                             app: &app,
                             gs: &gs,
                             scene: &scene,
+                            point_index: None,
                             mat_rect: paper,
                             paper_rect: paper,
                             canvas_resp: &canvas_resp,
@@ -4260,5 +4356,63 @@ mod raster_worker_drop_tests {
         );
         assert!(!open_press);
         assert!(!t_press.iter().any(|t| t.contains("X=10, Y=42.5")), "canvas tooltip must dismiss on press: {t_press:?}");
+    }
+
+    #[test]
+    fn spatial_index_hit_test_matches_linear_scan_including_ties() {
+        use super::{PlottedPointSpatialIndex, hit_test_point_indexed};
+        use curvebook_chart::{ChartScene, PlottedPointMeta, PointPt};
+        use curvebook_doc::{SheetId, SourceCellId};
+        use curvebook_palette::Rgba8;
+
+        let mut scene = ChartScene::new("g-spatial", "Spatial", 500.0, 400.0, Some(Rgba8::WHITE));
+        // Build 320 points (> PLOTTED_POINT_SPATIAL_INDEX_THRESHOLD) with varying radii and exact ties.
+        for i in 0..320usize {
+            let x = ((i * 37) % 480) as f64 + 10.0;
+            let y = ((i * 53) % 360) as f64 + 20.0;
+            let radius = 2.0 + (i % 7) as f64;
+            scene.plotted_points.push(PlottedPointMeta {
+                source_cell: SourceCellId { sheet_id: SheetId::new("d1"), row: i, col: 0, subcol: 0 },
+                center_pt: PointPt::new(x, y),
+                radius_pt: radius,
+                series_label: String::from("S"),
+                value_summary: String::new(),
+            });
+        }
+        // Add two equidistant points at opposite X offsets to verify earliest-index tie-breaking.
+        scene.plotted_points.push(PlottedPointMeta {
+            source_cell: SourceCellId { sheet_id: SheetId::new("d1"), row: 900, col: 0, subcol: 0 },
+            center_pt: PointPt::new(252.0, 200.0),
+            radius_pt: 5.0,
+            series_label: String::from("TieFirst"),
+            value_summary: String::new(),
+        });
+        scene.plotted_points.push(PlottedPointMeta {
+            source_cell: SourceCellId { sheet_id: SheetId::new("d1"), row: 901, col: 0, subcol: 0 },
+            center_pt: PointPt::new(248.0, 200.0),
+            radius_pt: 5.0,
+            series_label: String::from("TieSecond"),
+            value_summary: String::new(),
+        });
+
+        let index = PlottedPointSpatialIndex::build(&scene.plotted_points);
+        assert!(index.is_some());
+        let index_ref = index.as_deref();
+
+        let probes = [
+            PointPt::new(250.0, 200.0),
+            PointPt::new(10.0, 20.0),
+            PointPt::new(490.0, 380.0),
+            PointPt::new(123.5, 234.5),
+            PointPt::new(-50.0, -50.0),
+            PointPt::new(250.0, 199.0),
+        ];
+        for pt in probes {
+            for tol in [1.0, 6.0, 15.0] {
+                let linear = hit_test_point_indexed(&scene, None, pt, tol).map(|(i, _)| i);
+                let indexed = hit_test_point_indexed(&scene, index_ref, pt, tol).map(|(i, _)| i);
+                assert_eq!(indexed, linear, "mismatch at pt={pt:?} tol={tol}");
+            }
+        }
     }
 }

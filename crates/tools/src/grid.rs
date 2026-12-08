@@ -287,8 +287,11 @@ impl SelectionQuickStats {
 
         let mut selected_cells = 0usize;
         let mut excluded_count = 0usize;
-        let mut values = Vec::new();
         let flat_cols: Vec<(usize, usize)> = (start_flat..=end_flat).filter_map(|fc| GridToolState::flat_col_to_coord(sheet, fc)).collect();
+        let estimated_cells = (end_row - start_row + 1).saturating_mul(flat_cols.len()).min(65_536);
+        let mut values = Vec::with_capacity(estimated_cells);
+        let mut min: Option<f64> = None;
+        let mut max: Option<f64> = None;
 
         for row in start_row..=end_row {
             for &(col, subcol) in &flat_cols {
@@ -303,16 +306,23 @@ impl SelectionQuickStats {
                 if let CellValue::Number(v) = cell.value
                     && v.is_finite()
                 {
+                    min = Some(match min {
+                        Some(cur) if cur.total_cmp(&v).is_le() => cur,
+                        _ => v,
+                    });
+                    max = Some(match max {
+                        Some(cur) if cur.total_cmp(&v).is_ge() => cur,
+                        _ => v,
+                    });
                     values.push(v);
                 }
             }
         }
 
-        Self::from_finite_values(selected_cells, excluded_count, &mut values)
+        Self::from_finite_values(selected_cells, excluded_count, &mut values, min, max)
     }
 
-    fn from_finite_values(selected_cells: usize, excluded_count: usize, values: &mut Vec<f64>) -> Self {
-        values.retain(|v| v.is_finite());
+    fn from_finite_values(selected_cells: usize, excluded_count: usize, values: &mut [f64], min: Option<f64>, max: Option<f64>) -> Self {
         if values.is_empty() {
             return Self {
                 selected_cells,
@@ -338,25 +348,24 @@ impl SelectionQuickStats {
             Err(_) => (None, None, None, None),
         };
 
-        values.sort_by(f64::total_cmp);
-        let min = values.first().copied();
-        let max = values.last().copied();
-        let median = compute_sorted_median(values);
+        let median = compute_median_in_place(values);
 
         Self { selected_cells, numeric_count, excluded_count, sum, mean, sd, sem, median, min, max }
     }
 }
 
-fn compute_sorted_median(sorted: &[f64]) -> Option<f64> {
-    let n = sorted.len();
+fn compute_median_in_place(values: &mut [f64]) -> Option<f64> {
+    let n = values.len();
     if n == 0 {
         return None;
     }
+    let half = n / 2;
+    let (left, mid_ref, _) = values.select_nth_unstable_by(half, f64::total_cmp);
+    let hi = *mid_ref;
     if n % 2 == 1 {
-        return sorted.get(n / 2).copied();
+        return Some(hi);
     }
-    let lo = sorted.get(n / 2 - 1).copied()?;
-    let hi = sorted.get(n / 2).copied()?;
+    let lo = left.iter().copied().max_by(f64::total_cmp)?;
     let diff = hi - lo;
     let mid = if diff.is_finite() { lo + 0.5 * diff } else { 0.5 * lo + 0.5 * hi };
     mid.is_finite().then_some(mid)
