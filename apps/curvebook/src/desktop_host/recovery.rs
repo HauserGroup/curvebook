@@ -241,6 +241,12 @@ pub fn open_dir_with_policy_safe_recovery(
 /// any evicted stale lock lease is restored so `recover_stale_journals` can still reclaim it, and a
 /// fresh isolated directory is allocated under `root` instead.
 ///
+/// When `candidate_dir` cannot be opened due to a corrupt primary lock (rather than active lease
+/// contention), the failure is logged to `stderr` and this seeded session silently isolates into a
+/// fresh directory without surfacing a UI warning banner: the explicitly opened file loaded cleanly
+/// and has an active recovery journal in the isolated directory, whereas unseeded launches without
+/// explicit files surface primary recovery failures via `StartupImportWarnings` (`R30.8`).
+///
 /// # Errors
 /// Returns an error if locking or seeding the recovery snapshot fails.
 pub fn open_fresh_journal_for_seeded_session(

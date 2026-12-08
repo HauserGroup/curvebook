@@ -215,6 +215,8 @@ impl FormatRegistry {
         reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_PNG)));
         reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_TIFF)));
         reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_EMF)));
+        reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_PPTX)));
+        reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_DOCX)));
         reg
     }
 
@@ -366,6 +368,12 @@ const DESC_PNG: FormatDescriptor =
 const DESC_TIFF: FormatDescriptor =
     FormatDescriptor { id: "tiff", label: "Tagged Image File Format", extensions: &["tiff", "tif"], kind: FormatKind::FigureRaster };
 const DESC_EMF: FormatDescriptor = FormatDescriptor { id: "emf", label: "Enhanced Metafile", extensions: &["emf"], kind: FormatKind::FigureVector };
+/// Static format descriptor for PowerPoint `.pptx` presentation exports (`R17.9`).
+pub const DESC_PPTX: FormatDescriptor =
+    FormatDescriptor { id: "pptx", label: "PowerPoint Presentation (.pptx)", extensions: &["pptx"], kind: FormatKind::FigureVector };
+/// Static format descriptor for Word `.docx` document exports (`R17.9`).
+pub const DESC_DOCX: FormatDescriptor =
+    FormatDescriptor { id: "docx", label: "Word Document (.docx)", extensions: &["docx"], kind: FormatKind::FigureVector };
 
 fn ensure_parent_dir_exists(path: &Path) -> Result<(), FormatError> {
     if let Some(parent) = path.parent()

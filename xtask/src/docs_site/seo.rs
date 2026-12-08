@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
 use curvebook_platform::write_atomic;
 
@@ -61,15 +62,69 @@ pub fn build_sitemap_for_manual_pages(root: &Path, snapshot_sub: &str, manual_re
     snap_pages.dedup();
     rel_paths.extend(snap_pages.into_iter().map(|p| format!("manual/{snapshot_sub}/{p}")));
 
+    let (git_dates, head_date, manual_fallback) = git_lastmod_index(root);
+    let guide_sources: BTreeMap<&str, &str> = super::sitemap::MANUAL_GUIDES.iter().map(|g| (g.rel_path, g.repo_path)).collect();
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
     for rel in &rel_paths {
         if !rel.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'-' | b'_')) {
             return Err(format!("docs/{rel}: page path must be plain ASCII (letters, digits, `.`, `/`, `-`, `_`) to appear in the sitemap"));
         }
-        out.push_str(&format!("  <url><loc>{}</loc></url>\n", published_url(rel)));
+        let lastmod = if let Some(manual_rel) = rel.strip_prefix(&format!("manual/{snapshot_sub}/")) {
+            guide_sources.get(manual_rel).and_then(|src| git_dates.get(*src)).or(manual_fallback.as_ref()).or(head_date.as_ref())
+        } else {
+            git_dates.get(&format!("docs/{rel}")).or(head_date.as_ref())
+        };
+        if let Some(date) = lastmod {
+            out.push_str(&format!("  <url><loc>{}</loc><lastmod>{date}</lastmod></url>\n", published_url(rel)));
+        } else {
+            out.push_str(&format!("  <url><loc>{}</loc></url>\n", published_url(rel)));
+        }
     }
     out.push_str("</urlset>\n");
     Ok(out)
+}
+
+fn is_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn parse_git_lastmod_log(raw: &str) -> (BTreeMap<String, String>, Option<String>) {
+    let (mut dates, mut head_date, mut cur_date) = (BTreeMap::new(), None, None);
+    for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(date) = line.strip_prefix("@@") {
+            cur_date = is_iso_date(date).then(|| date.to_owned());
+            if head_date.is_none() {
+                head_date.clone_from(&cur_date);
+            }
+        } else if let Some(ref date) = cur_date {
+            dates.entry(line.to_owned()).or_insert_with(|| date.clone());
+        }
+    }
+    (dates, head_date)
+}
+
+fn git_lastmod_index(root: &Path) -> (BTreeMap<String, String>, Option<String>, Option<String>) {
+    let out = crate::dev_tool_command("git")
+        .current_dir(root)
+        .args(["log", "--format=@@%cs", "--name-only", "--", "docs/", "xtask/src/docs_site/"])
+        .wall_timeout(Duration::from_secs(30))
+        .idle_timeout(Duration::from_secs(10))
+        .run()
+        .ok()
+        .filter(|o| o.success);
+    let Some(out) = out else {
+        return (BTreeMap::new(), None, None);
+    };
+    let (dates, head_date) = parse_git_lastmod_log(&String::from_utf8_lossy(&out.stdout));
+    let manual_fallback =
+        dates.iter().filter(|(k, _)| k.starts_with("docs/reference/") || k.starts_with("xtask/src/docs_site/")).map(|(_, v)| v).max().cloned();
+    (dates, head_date, manual_fallback)
 }
 
 pub fn build_sitemap_with_manual(root: &Path, manual_dir: Option<&Path>) -> Result<String, String> {
@@ -324,5 +379,13 @@ mod tests {
             root.write("docs/privacy.html", &bad);
             assert!(check_search_metadata_with_manual(root.path(), None).is_err());
         }
+
+        let (dates, head) =
+            parse_git_lastmod_log("@@2026-12-08\ndocs/index.html\n\n@@2026-12-01\ndocs/index.html\ndocs/faq.html\n@@not-a-date\ndocs/bad.html\n");
+        assert_eq!(head.as_deref(), Some("2026-12-08"));
+        assert_eq!(dates.get("docs/index.html").map(String::as_str), Some("2026-12-08"));
+        assert_eq!(dates.get("docs/faq.html").map(String::as_str), Some("2026-12-01"));
+        assert!(!dates.contains_key("docs/bad.html"));
+        assert!(is_iso_date("2026-12-08") && !is_iso_date("2026-12-8") && !is_iso_date("2026/12/08"));
     }
 }

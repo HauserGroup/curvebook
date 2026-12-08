@@ -181,8 +181,18 @@ pub fn render_page(spec: &PageSpec<'_>) -> String {
         out.push_str("    <div class=\"manual-layout\">\n");
         render_sidebar(spec, &root, &mut out);
     }
-    out.push_str("    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n");
-    render_breadcrumbs(spec, &root, &mut out);
+    if spec.rel_path.starts_with("workflows/") && spec.rel_path.ends_with(".html") {
+        let _ = writeln!(
+            out,
+            "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\" itemscope itemtype=\"https://schema.org/TechArticle\">\n        <meta itemprop=\"headline\" content=\"{}\">\n        <meta itemprop=\"description\" content=\"{}\">\n        <meta itemprop=\"url\" content=\"{}\">\n        <span itemprop=\"author\" itemscope itemtype=\"https://schema.org/Organization\"><meta itemprop=\"name\" content=\"CurveBook\"></span>",
+            eh(spec.title),
+            eh(spec.description),
+            eh(&canonical),
+        );
+    } else {
+        out.push_str("    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n");
+    }
+    render_breadcrumbs(spec, &root, &assets, &mut out);
     render_article_heading_toc_body(spec, &mut out);
     render_pager(spec, &mut out);
     out.push_str("      </article>\n    </main>\n");
@@ -335,23 +345,42 @@ fn render_sidebar(spec: &PageSpec<'_>, root: &str, out: &mut String) {
     out.push_str("        </nav>\n      </aside>\n");
 }
 
-fn render_breadcrumbs(spec: &PageSpec<'_>, root: &str, out: &mut String) {
-    if matches!(spec.rel_path, "index.html" | "reference.html" | "support.html")
-        || (spec.rel_path.starts_with("section-") && spec.rel_path.ends_with(".html"))
+fn render_breadcrumbs(spec: &PageSpec<'_>, root: &str, assets: &str, out: &mut String) {
+    if !spec.meta.is_release_snapshot
+        && (matches!(spec.rel_path, "index.html" | "reference.html" | "support.html")
+            || (spec.rel_path.starts_with("section-") && spec.rel_path.ends_with(".html")))
     {
         return;
     }
-    let (r, mut pos) = (eh(root), 2usize);
+    let (r, a) = (eh(root), eh(assets));
+    out.push_str("        <nav class=\"breadcrumbs\" aria-label=\"Breadcrumb\" itemscope itemtype=\"https://schema.org/BreadcrumbList\">\n");
+    let mut pos = 1usize;
+    if spec.meta.is_release_snapshot {
+        let _ = writeln!(
+            out,
+            "          <span itemprop=\"itemListElement\" itemscope itemtype=\"https://schema.org/ListItem\"><a itemprop=\"item\" href=\"{a}\"><span itemprop=\"name\">Home</span></a><meta itemprop=\"position\" content=\"{pos}\"></span>"
+        );
+        pos += 1;
+        out.push_str("          <span aria-hidden=\"true\">/</span>\n");
+        if spec.rel_path == "index.html" {
+            let _ = writeln!(
+                out,
+                "          <span itemprop=\"itemListElement\" itemscope itemtype=\"https://schema.org/ListItem\"><span itemprop=\"name\" aria-current=\"page\">Manual</span><meta itemprop=\"position\" content=\"{pos}\"></span>\n        </nav>"
+            );
+            return;
+        }
+    }
     let _ = writeln!(
         out,
-        "        <nav class=\"breadcrumbs\" aria-label=\"Breadcrumb\" itemscope itemtype=\"https://schema.org/BreadcrumbList\">\n          <span itemprop=\"itemListElement\" itemscope itemtype=\"https://schema.org/ListItem\"><a itemprop=\"item\" href=\"{r}index.html\"><span itemprop=\"name\">Manual</span></a><meta itemprop=\"position\" content=\"1\"></span>"
+        "          <span itemprop=\"itemListElement\" itemscope itemtype=\"https://schema.org/ListItem\"><a itemprop=\"item\" href=\"{r}index.html\"><span itemprop=\"name\">Manual</span></a><meta itemprop=\"position\" content=\"{pos}\"></span>"
     );
+    pos += 1;
     if let Some(sec_rel) = spec.section_rel_path
         && sec_rel != spec.rel_path
     {
         let _ = writeln!(
             out,
-            "          <span aria-hidden=\"true\">/</span>\n          <span itemprop=\"itemListElement\" itemscope itemtype=\"https://schema.org/ListItem\"><a itemprop=\"item\" href=\"{r}{}\"><span itemprop=\"name\">{}</span></a><meta itemprop=\"position\" content=\"2\"></span>",
+            "          <span aria-hidden=\"true\">/</span>\n          <span itemprop=\"itemListElement\" itemscope itemtype=\"https://schema.org/ListItem\"><a itemprop=\"item\" href=\"{r}{}\"><span itemprop=\"name\">{}</span></a><meta itemprop=\"position\" content=\"{pos}\"></span>",
             eh(sec_rel),
             eh(spec.section_title)
         );
@@ -456,7 +485,7 @@ pub fn render_manual_versions_index(latest_dir: &str, version_label: &str, avail
     write_main_site_header(&mut out, "../", "../", &target, true);
     let _ = writeln!(
         out,
-        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <h1 id=\"page-title\" tabindex=\"-1\">CurveBook reference manual</h1>\n        <p class=\"lead\">Browse the live development manual for main, or open a published release snapshot.</p>\n        <p class=\"primary-action\"><a class=\"button primary\" href=\"{}\">Open latest manual ({}) <span aria-hidden=\"true\">→</span></a></p>",
+        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <nav class=\"breadcrumbs\" aria-label=\"Breadcrumb\" itemscope itemtype=\"https://schema.org/BreadcrumbList\">\n          <span itemprop=\"itemListElement\" itemscope itemtype=\"https://schema.org/ListItem\"><a itemprop=\"item\" href=\"../\"><span itemprop=\"name\">Home</span></a><meta itemprop=\"position\" content=\"1\"></span>\n          <span aria-hidden=\"true\">/</span>\n          <span itemprop=\"itemListElement\" itemscope itemtype=\"https://schema.org/ListItem\"><span itemprop=\"name\" aria-current=\"page\">Manual versions</span><meta itemprop=\"position\" content=\"2\"></span>\n        </nav>\n        <h1 id=\"page-title\" tabindex=\"-1\">CurveBook reference manual</h1>\n        <p class=\"lead\">Browse the live development manual for main, or open a published release snapshot.</p>\n        <p class=\"primary-action\"><a class=\"button primary\" href=\"{}\">Open latest manual ({}) <span aria-hidden=\"true\">→</span></a></p>",
         eh(&target),
         eh(version_label)
     );
@@ -527,6 +556,9 @@ mod tests {
                 && idx.contains("<link rel=\"canonical\" href=\"https://curvebook.org/manual/\">")
                 && idx.contains("href=\"latest/index.html\"")
                 && idx.contains("href=\"v0.1/index.html\"")
+                && idx.contains("itemtype=\"https://schema.org/BreadcrumbList\"")
+                && idx.contains("href=\"../\"><span itemprop=\"name\">Home</span></a><meta itemprop=\"position\" content=\"1\">")
+                && idx.contains("aria-current=\"page\">Manual versions</span><meta itemprop=\"position\" content=\"2\">")
                 && !idx.contains("og:image")
         );
         assert!(render_not_found_page("/curvebook/\" onclick=\"x/").contains("&quot; onclick=&quot;x"));
@@ -597,7 +629,77 @@ mod tests {
                 && page_c.contains("<a href=\"../../../tutorials.html\">Tutorials</a>")
                 && page_c.contains("<a href=\"../../../releases.html\">Releases</a>")
                 && page_c.contains("href=\"../az-index.html\">A–Z index</a>")
+                && page_c.contains("href=\"../../../\"><span itemprop=\"name\">Home</span></a><meta itemprop=\"position\" content=\"1\">")
+                && page_c.contains("href=\"../index.html\"><span itemprop=\"name\">Manual</span></a><meta itemprop=\"position\" content=\"2\">")
+                && page_c.contains("aria-current=\"page\">C</span><meta itemprop=\"position\" content=\"3\">")
                 && !page_c.contains("header-utility")
+        );
+        let manual_home = render_page(&PageSpec {
+            title: "Manual",
+            description: "Manual",
+            rel_path: "index.html",
+            section_title: "Manual",
+            section_rel_path: None,
+            nav_group: None,
+            active_section_id: None,
+            sidebar_groups: &[],
+            h1: "Manual",
+            toc_headings: &[],
+            body_html: "",
+            body_has_h1: false,
+            prev: None,
+            next: None,
+            meta: &tag_meta,
+        });
+        assert!(
+            manual_home.contains("href=\"../../\"><span itemprop=\"name\">Home</span></a><meta itemprop=\"position\" content=\"1\">")
+                && manual_home.contains("aria-current=\"page\">Manual</span><meta itemprop=\"position\" content=\"2\">")
+        );
+        let section_page = render_page(&PageSpec {
+            title: "Example workflows",
+            description: "Workflows",
+            rel_path: "section-workflows.html",
+            section_title: "Example workflows",
+            section_rel_path: Some("section-workflows.html"),
+            nav_group: Some(NavGroup::GettingStarted),
+            active_section_id: Some("workflows"),
+            sidebar_groups: &[],
+            h1: "Example workflows",
+            toc_headings: &[],
+            body_html: "",
+            body_has_h1: false,
+            prev: None,
+            next: None,
+            meta: &tag_meta,
+        });
+        assert!(
+            section_page.contains("href=\"../../\"><span itemprop=\"name\">Home</span></a><meta itemprop=\"position\" content=\"1\">")
+                && section_page.contains("href=\"index.html\"><span itemprop=\"name\">Manual</span></a><meta itemprop=\"position\" content=\"2\">")
+                && section_page.contains("aria-current=\"page\">Example workflows</span><meta itemprop=\"position\" content=\"3\">")
+                && !section_page.contains("schema.org/TechArticle")
+        );
+        let wf_page = render_page(&PageSpec {
+            title: "Dose-response 4PL",
+            description: "Fit a 4PL curve",
+            rel_path: "workflows/dose-response-curve-ec50.html",
+            section_title: "Example workflows",
+            section_rel_path: Some("section-workflows.html"),
+            nav_group: Some(NavGroup::GettingStarted),
+            active_section_id: Some("workflows"),
+            sidebar_groups: &[],
+            h1: "Dose-response 4PL",
+            toc_headings: &[],
+            body_html: "",
+            body_has_h1: false,
+            prev: None,
+            next: None,
+            meta: &tag_meta,
+        });
+        assert!(
+            wf_page.contains("itemtype=\"https://schema.org/TechArticle\"")
+                && wf_page.contains("<meta itemprop=\"headline\" content=\"Dose-response 4PL\">")
+                && wf_page
+                    .contains("<meta itemprop=\"url\" content=\"https://curvebook.org/manual/latest/workflows/dose-response-curve-ec50.html\">")
         );
     }
 }

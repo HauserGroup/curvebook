@@ -246,6 +246,8 @@ fn build_file_menu(app: &UiApp) -> CuratedMenuSection {
 
     let mut export_children = Vec::new();
     push_action(&mut export_children, app, "ui.export.figure.open", Some("menu.file.export_figure"));
+    push_action(&mut export_children, app, "ui.export.pptx.open", None);
+    push_action(&mut export_children, app, "ui.export.docx.open", None);
     push_action(&mut export_children, app, "ui.canvas.preflight", Some("menu.file.check_before_export"));
     export_children.push(CuratedMenuNode::Separator);
     push_action(&mut export_children, app, "ui.export.tableCsv.open", Some("menu.file.export_data_table_csv"));

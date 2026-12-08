@@ -144,6 +144,31 @@ pub fn generate_methods_report_with_scope(
     generate_methods_report_for_software(doc, result_sheet_id, format, scope, SoftwareAttribution::running())
 }
 
+/// Build the structured [`ReportBlock`] AST for `result_sheet_id` inside `doc` using an explicit
+/// [`SoftwareAttribution`], shared across PlainText, Markdown, LaTeX, and Word (`.docx`) exporters.
+///
+/// # Errors
+/// Returns [`EngineError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
+pub fn build_methods_report_blocks(
+    doc: &ProjectDocument,
+    result_sheet_id: &SheetId,
+    scope: ReportScope,
+    software: SoftwareAttribution<'_>,
+) -> Result<Vec<ReportBlock>, EngineError> {
+    if result_sheet_id.as_str().trim().is_empty() {
+        return Err(EngineError::new("result sheet identifier must not be empty"));
+    }
+    let res = doc
+        .result_sheet(result_sheet_id)
+        .ok_or_else(|| EngineError::with_code(curvebook_doc::ErrorCode::NotFound, format!("result sheet `{result_sheet_id}` not found")))?;
+    let source_ds = res.analysis.source_sheet_id.as_ref().and_then(|sid| resolve_source_data_sheet(doc, sid));
+    let blocks = match scope {
+        ReportScope::Methods => build_manuscript_methods_blocks(doc, res, source_ds, software),
+        ReportScope::FullReport => build_report_blocks(doc, res, source_ds, software),
+    };
+    Ok(blocks)
+}
+
 /// Generate a deterministic, clean-room statistical methods report for `result_sheet_id` inside
 /// `doc` using an explicit [`SoftwareAttribution`] (`R14.7`), keeping formatting independent of
 /// compile-time package versions when callers supply a fixed version.
@@ -157,17 +182,7 @@ pub fn generate_methods_report_for_software(
     scope: ReportScope,
     software: SoftwareAttribution<'_>,
 ) -> Result<String, EngineError> {
-    if result_sheet_id.as_str().trim().is_empty() {
-        return Err(EngineError::new("result sheet identifier must not be empty"));
-    }
-    let res = doc
-        .result_sheet(result_sheet_id)
-        .ok_or_else(|| EngineError::with_code(curvebook_doc::ErrorCode::NotFound, format!("result sheet `{result_sheet_id}` not found")))?;
-    let source_ds = res.analysis.source_sheet_id.as_ref().and_then(|sid| resolve_source_data_sheet(doc, sid));
-    let blocks = match scope {
-        ReportScope::Methods => build_manuscript_methods_blocks(doc, res, source_ds, software),
-        ReportScope::FullReport => build_report_blocks(doc, res, source_ds, software),
-    };
+    let blocks = build_methods_report_blocks(doc, result_sheet_id, scope, software)?;
     Ok(render_blocks(&blocks, format))
 }
 
@@ -179,24 +194,27 @@ fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id: &SheetId) 
 // Intermediate Report AST (single prose source across all 3 output formats)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
-pub(super) enum TextRun {
+/// Inline styled text span within a structured methods report block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextRun {
     Plain(String),
     Bold(String),
     Code(String),
     Math { plain: String, markdown: String, latex: String },
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct TableBlock {
-    caption: Vec<TextRun>,
-    headers: Vec<Vec<TextRun>>,
-    rows: Vec<Vec<Vec<TextRun>>>,
-    footnotes: Vec<Vec<TextRun>>,
+/// Structured table block within a methods report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableBlock {
+    pub caption: Vec<TextRun>,
+    pub headers: Vec<Vec<TextRun>>,
+    pub rows: Vec<Vec<Vec<TextRun>>>,
+    pub footnotes: Vec<Vec<TextRun>>,
 }
 
-#[derive(Debug, Clone)]
-pub(super) enum ReportBlock {
+/// Structured top-level block within a methods report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportBlock {
     Title(Vec<TextRun>),
     Section(Vec<TextRun>),
     Paragraph(Vec<TextRun>),

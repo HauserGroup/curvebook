@@ -16,8 +16,9 @@ use super::helpers::{bad_input, bad_input_ptr, encode_base64, parse_sheet_id};
 use super::params::NonEmptyStrSchema;
 use super::{CommandSpec, Ctx};
 use crate::services::{
-    EmfSheetKind, ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy, compile_visual_scene_for_sheet,
-    export_document_artifact,
+    DEFAULT_EXPORT_DPI, DocxExportRequest, EmfSheetKind, ExportArtifactFormat, ExportArtifactRequest, ExportTarget, PptxExportRequest,
+    RasterSizingPolicy, compile_visual_scene_for_sheet, export_document_artifact, ooxml_vector_format_str, parse_docx_methods_scope,
+    parse_ooxml_vector_format, parse_pptx_slide_size, pptx_slide_size_str,
 };
 use crate::{CommandOutcome, EngineError};
 
@@ -293,6 +294,70 @@ pub struct ExportEmfParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportPptxParams {
+    /// Ordered graph or layout sheet IDs to export (one slide per sheet).
+    #[schemars(with = "Vec<NonEmptyStrSchema>")]
+    pub sheet_ids: Vec<String>,
+    /// Optional output PowerPoint (`.pptx`) file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub path: Option<String>,
+    /// Slide aspect ratio (`16:9` default or `4:3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide_size: Option<String>,
+    /// Include each sheet's title above its slide figure (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_titles: Option<bool>,
+    /// Figure embedding format (`svg` default = PNG + SVG blip, `emf`, or `png`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_format: Option<String>,
+    /// Outline SVG text glyphs into vector paths for font-independent rendering (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_text: Option<bool>,
+    /// Raster resolution in dots per inch for PNG fallback/bitmap embedding (`18..=2400`, default `300`).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u16")]
+    #[schemars(range(min = 18, max = 2400))]
+    pub dpi: Option<u16>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportDocxParams {
+    /// Ordered graph or layout sheet IDs to embed as figures.
+    #[serde(default)]
+    #[schemars(with = "Vec<NonEmptyStrSchema>")]
+    pub figure_sheet_ids: Vec<String>,
+    /// Ordered result sheet IDs to export as native Word tables.
+    #[serde(default)]
+    #[schemars(with = "Vec<NonEmptyStrSchema>")]
+    pub result_sheet_ids: Vec<String>,
+    /// Include statistical methods report section (default `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_methods: Option<bool>,
+    /// Methods report scope (`methods` default or `full`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub methods_scope: Option<String>,
+    /// Optional document title heading and core metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional output Word (`.docx`) file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub path: Option<String>,
+    /// Figure embedding format (`svg` default = PNG + SVG blip, `emf`, or `png`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_format: Option<String>,
+    /// Outline SVG text glyphs into vector paths for font-independent rendering (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_text: Option<bool>,
+    /// Raster resolution in dots per inch for PNG fallback/bitmap embedding (`18..=2400`, default `300`).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u16")]
+    #[schemars(range(min = 18, max = 2400))]
+    pub dpi: Option<u16>,
 }
 
 // ---------------------------------------------------------------------------
@@ -595,6 +660,98 @@ fn exec_emf_with_kind(ctx: &mut Ctx<'_>, command_id: &str, kind: EmfSheetKind, p
     ))
 }
 
+pub(crate) fn exec_export_pptx(ctx: &mut Ctx<'_>, params: ExportPptxParams) -> Result<CommandOutcome, EngineError> {
+    let mut parsed_ids = Vec::with_capacity(params.sheet_ids.len());
+    for raw_id in &params.sheet_ids {
+        parsed_ids.push(parse_sheet_id(raw_id)?);
+    }
+    let slide_size = parse_pptx_slide_size(params.slide_size.as_deref())?;
+    let vector_format = parse_ooxml_vector_format(params.vector_format.as_deref())?;
+    let include_titles = params.include_titles.unwrap_or(true);
+    let outline_text = params.outline_text.unwrap_or(true);
+    let dpi = params.dpi.unwrap_or(DEFAULT_EXPORT_DPI);
+
+    let req = ExportArtifactRequest {
+        target: ExportTarget::AutoOrExplicit(None),
+        format: ExportArtifactFormat::Pptx(PptxExportRequest {
+            sheet_ids: parsed_ids,
+            slide_size,
+            include_titles,
+            vector_format,
+            outline_text,
+            dpi,
+            title: None,
+        }),
+    };
+    let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.pptx")?;
+    artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "pptx")?;
+
+    let mut payload = json!({
+        "sheet_ids": params.sheet_ids,
+        "slide_count": artifact.page_count,
+        "slide_size": pptx_slide_size_str(slide_size),
+        "vector_format": ooxml_vector_format_str(vector_format),
+        "dpi": dpi,
+        "byte_len": artifact.bytes.len(),
+        "path": params.path,
+    });
+    if params.path.is_none()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(String::from("base64"), json!(encode_base64(&artifact.bytes)));
+    }
+    Ok(figure_export_outcome("export.pptx", "exported PowerPoint presentation", payload, &artifact.warnings))
+}
+
+pub(crate) fn exec_export_docx(ctx: &mut Ctx<'_>, params: ExportDocxParams) -> Result<CommandOutcome, EngineError> {
+    let mut figure_ids = Vec::with_capacity(params.figure_sheet_ids.len());
+    for raw_id in &params.figure_sheet_ids {
+        figure_ids.push(parse_sheet_id(raw_id)?);
+    }
+    let mut result_ids = Vec::with_capacity(params.result_sheet_ids.len());
+    for raw_id in &params.result_sheet_ids {
+        result_ids.push(parse_sheet_id(raw_id)?);
+    }
+    let include_methods = params.include_methods.unwrap_or(false);
+    let methods_scope = parse_docx_methods_scope(params.methods_scope.as_deref())?;
+    let vector_format = parse_ooxml_vector_format(params.vector_format.as_deref())?;
+    let outline_text = params.outline_text.unwrap_or(true);
+    let dpi = params.dpi.unwrap_or(DEFAULT_EXPORT_DPI);
+
+    let req = ExportArtifactRequest {
+        target: ExportTarget::AutoOrExplicit(None),
+        format: ExportArtifactFormat::Docx(DocxExportRequest {
+            figure_sheet_ids: figure_ids,
+            result_sheet_ids: result_ids,
+            include_methods,
+            methods_scope,
+            title: params.title.clone(),
+            vector_format,
+            outline_text,
+            dpi,
+        }),
+    };
+    let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.docx")?;
+    artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "docx")?;
+
+    let mut payload = json!({
+        "figure_sheet_ids": params.figure_sheet_ids,
+        "result_sheet_ids": params.result_sheet_ids,
+        "include_methods": include_methods,
+        "methods_scope": methods_scope.as_str(),
+        "vector_format": ooxml_vector_format_str(vector_format),
+        "dpi": dpi,
+        "byte_len": artifact.bytes.len(),
+        "path": params.path,
+    });
+    if params.path.is_none()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(String::from("base64"), json!(encode_base64(&artifact.bytes)));
+    }
+    Ok(figure_export_outcome("export.docx", "exported Word document", payload, &artifact.warnings))
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_doc::{
@@ -625,8 +782,8 @@ mod tests {
     }
 
     #[test]
-    fn registry_contains_all_ten_export_commands_with_effects() {
-        assert_eq!(specs().len(), 10);
+    fn registry_contains_all_export_commands_with_effects() {
+        assert_eq!(specs().len(), 12);
         for spec in specs() {
             assert_eq!(spec.group, CommandGroup::Export);
             assert!(spec.effects.contains(Effects::WRITES_FILESYSTEM));

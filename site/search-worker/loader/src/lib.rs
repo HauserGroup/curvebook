@@ -57,7 +57,8 @@ pub const SHELL_SOURCE: &str = "404.html";
 /// Whether the staged page `rel` (forward slashes) is indexed as full text.
 ///
 /// Skipped: generated registry tables (covered by A–Z entries), the A–Z page itself, section hub
-/// pages and other link lists, and the 404 page.
+/// pages and other link lists, the 404 page, and `compare.html` (which carries scoped comparative
+/// product names excluded from search output per `docs/clean-room.md`).
 pub fn is_indexed_page(rel: &str) -> bool {
     let Some(name) = rel.rsplit('/').next() else { return false };
     if !name.ends_with(".html") {
@@ -68,7 +69,7 @@ pub fn is_indexed_page(rel: &str) -> bool {
             && !name.starts_with("section-")
             && !matches!(name, "index.html" | "az-index.html" | "reference.html" | "support.html");
     }
-    !rel.contains('/') && name != "404.html"
+    !rel.contains('/') && !matches!(name, "404.html" | "compare.html")
 }
 
 fn read(path: &Path) -> Result<String, LoaderError> {

@@ -28,9 +28,24 @@ const KEY_PAGES: &[(&str, &str, &str)] = &[
         "Clean-room empirical specification of .prism (ZIP/JSON/CSV, .dt digests, and proprietary vendor blobs) and .pzfx (XML and legacy PCFF) files observed across 3,719 public Zenodo files.",
     ),
     (
+        "Comparison and migration guide",
+        "compare.html",
+        "Dated, factual comparison covering licensing, operating systems (including native Linux), offline privacy, .pzfx and .prism file interoperability, and common lab workflows.",
+    ),
+    (
         "Tutorials and example datasets",
         "tutorials.html",
         "Ten step-by-step scientific workflows paired with built-in Welcome screen example projects and starter datasets.",
+    ),
+    (
+        "Statistical methods and feature matrix",
+        "statistical-methods.html",
+        "Complete matrix of statistical analyses, nonlinear regression models (4PL, 5PL, EC50, kinetics), publication graphs, file formats, platforms, and offline privacy guarantees.",
+    ),
+    (
+        "Statistical verification and NIST StRD validation",
+        "verification.html",
+        "How CurveBook validates biostatistics and nonlinear regression against NIST StRD certified datasets, independent R reference oracles, and peer-reviewed literature.",
     ),
     (
         "Releases",

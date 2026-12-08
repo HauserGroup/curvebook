@@ -38,6 +38,17 @@ const HOMEPAGE_ALLOWED_PHRASES: &[&str] = &[
     "an independent, open-source alternative to GraphPad Prism",
     "not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics",
 ];
+const COMPARISON_HTML_PATH: &str = "docs/compare.html";
+const COMPARISON_DISCLAIMER_PHRASE: &str = "not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics";
+const COMPARISON_ALLOWED_TEXT_PHRASES: &[(&str, usize)] = &[
+    (COMPARISON_DISCLAIMER_PHRASE, 2),
+    ("CurveBook vs. GraphPad Prism", 2),
+    ("free, open-source alternative to GraphPad Prism", 2),
+    ("Switching from GraphPad Prism", 2),
+    ("GraphPad Prism", 6),
+];
+const COMPARISON_ALLOWED_META_PHRASES: &[(&str, usize)] =
+    &[("CurveBook vs. GraphPad Prism", 1), ("free, open-source, offline alternative to GraphPad Prism", 2)];
 const PRISM_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/prism/export.rs";
 const PRISM_MIN_VERSION_KEY: &str = "minPrismVersion";
 const BINARY_ASSET_EXT: &str =
@@ -1192,6 +1203,33 @@ fn mask_homepage_html_phrases(source: &str, line: &str, used: &mut [usize; HOMEP
     changed.then_some(work)
 }
 
+fn mask_capped_phrases(line: &str, allowed: &[(&str, usize)], used: &mut [usize], marker: &str) -> Option<String> {
+    let (mut work, mut changed) = (line.to_owned(), false);
+    for (idx, &(phrase, cap)) in allowed.iter().enumerate() {
+        while used[idx] < cap {
+            let Some((before, after)) = work.split_once(phrase) else { break };
+            used[idx] += 1;
+            work = format!("{before}{marker}{after}");
+            changed = true;
+        }
+    }
+    changed.then_some(work)
+}
+
+fn mask_comparison_text_phrases(source: &str, line: &str, used: &mut [usize; COMPARISON_ALLOWED_TEXT_PHRASES.len()]) -> Option<String> {
+    if norm_rel(source) != COMPARISON_HTML_PATH {
+        return None;
+    }
+    mask_capped_phrases(line, COMPARISON_ALLOWED_TEXT_PHRASES, used, "comparison_allowed_phrase")
+}
+
+fn mask_comparison_meta_phrases(source: &str, line: &str, used: &mut [usize; COMPARISON_ALLOWED_META_PHRASES.len()]) -> Option<String> {
+    if norm_rel(source) != COMPARISON_HTML_PATH {
+        return None;
+    }
+    mask_capped_phrases(line, COMPARISON_ALLOWED_META_PHRASES, used, "comparison_allowed_meta")
+}
+
 fn scan_text_lines(path: &str, text: &str, allow_packaged: bool, is_md: bool, out: &mut Vec<BrandHit>) {
     let (is_readme, is_gen_docs) = (matches_root_or_packaged(path, allow_packaged, &["README.md"]), !is_md && is_generated_docs_html_path(path));
     let is_dev = is_md && matches!(path, "docs/commands.md" | "docs/development.md" | "docs/extending.md");
@@ -1795,6 +1833,7 @@ fn scan_markup_tag_attrs(
     trimmed: &str,
     is_html: bool,
     is_gen_docs: bool,
+    comparison_meta_used: &mut [usize; COMPARISON_ALLOWED_META_PHRASES.len()],
     out: &mut Vec<BrandHit>,
 ) -> Result<String, String> {
     let MarkupDataUriCtx { path: source, line_no: line, .. } = ctx;
@@ -1806,7 +1845,15 @@ fn scan_markup_tag_attrs(
     if !is_gen_docs {
         check_single_string_with_extra(source, line, raw_name, PrismPolicy::Strict, true, out);
     }
-    for (k, raw_val) in parse_html_tag_attributes(trimmed) {
+    let attrs = parse_html_tag_attributes(trimmed);
+    let is_comparison_seo_meta = is_html
+        && local == "meta"
+        && norm_rel(source) == COMPARISON_HTML_PATH
+        && attrs.iter().any(|(k, v)| {
+            (k.eq_ignore_ascii_case("name") && v.eq_ignore_ascii_case("description"))
+                || (k.eq_ignore_ascii_case("property") && matches!(v.to_ascii_lowercase().as_str(), "og:title" | "og:description"))
+        });
+    for (k, raw_val) in attrs {
         let stripped = inspect_and_strip_data_uris(ctx, &raw_val, true, out)?;
         let val = stripped.as_deref().unwrap_or(raw_val.as_str());
         if !is_html {
@@ -1818,7 +1865,11 @@ fn scan_markup_tag_attrs(
             if !strict && is_gen_docs && al == "id" && val == "format-prism" {
                 continue;
             }
-            let masked = (!strict && is_gen_docs).then(|| mask_generated_docs_html_tokens(source, val)).flatten();
+            let masked = if is_comparison_seo_meta && al == "content" {
+                mask_comparison_meta_phrases(source, val, comparison_meta_used)
+            } else {
+                (!strict && is_gen_docs).then(|| mask_generated_docs_html_tokens(source, val)).flatten()
+            };
             check_single_string_with_extra(source, line, masked.as_deref().unwrap_or(val), PrismPolicy::Strict, true, out);
         }
     }
@@ -1829,44 +1880,50 @@ fn scan_markup_metadata_checked(source: &str, doc: &str, is_html: bool, depth: u
     if depth > MAX_SVG_DATA_URI_DEPTH {
         return Err(format!("cannot scan {source}: nested SVG data:image/ URI depth exceeded (max {MAX_SVG_DATA_URI_DEPTH})"));
     }
-    let (mut out, mut line, mut pos, mut elem_depth, mut text_start) = (Vec::new(), 1usize, 0usize, 0usize, 1usize);
+    let (mut out, mut line, mut pos, mut elem_depth, mut title_depth, mut text_start) = (Vec::new(), 1usize, 0usize, 0usize, 0usize, 1usize);
     let (mut raw_close, mut buf, is_gen_docs) = (None::<&'static str>, String::new(), is_html && is_generated_docs_html_path(source));
     let mut homepage_phrase_used = [0usize; HOMEPAGE_ALLOWED_PHRASES.len()];
-    let mut flush = |sl: usize, raw: &str, allow_mask: bool, include_pre: bool, out: &mut Vec<BrandHit>| -> Result<(), String> {
-        if raw.trim().is_empty() {
-            return Ok(());
-        }
-        let decoded = decode_xml_html_entities(raw);
-        let ctx = MarkupDataUriCtx { path: source, line_no: sl, depth, fail_hard };
-        let stripped = inspect_and_strip_data_uris(ctx, &decoded, false, out)?;
-        let effective = stripped.as_deref().unwrap_or(decoded.as_str());
-        if !is_html {
-            scan_xml_text_fragment(source, sl, effective, include_pre, out);
-            return Ok(());
-        }
-        for (off, l) in effective.lines().enumerate() {
-            let masked = allow_mask
-                .then(|| {
+    let mut comparison_text_used = [0usize; COMPARISON_ALLOWED_TEXT_PHRASES.len()];
+    let mut comparison_meta_used = [0usize; COMPARISON_ALLOWED_META_PHRASES.len()];
+    let mut flush =
+        |sl: usize, raw: &str, allow_mask: bool, allow_comparison_title: bool, include_pre: bool, out: &mut Vec<BrandHit>| -> Result<(), String> {
+            if raw.trim().is_empty() {
+                return Ok(());
+            }
+            let decoded = decode_xml_html_entities(raw);
+            let ctx = MarkupDataUriCtx { path: source, line_no: sl, depth, fail_hard };
+            let stripped = inspect_and_strip_data_uris(ctx, &decoded, false, out)?;
+            let effective = stripped.as_deref().unwrap_or(decoded.as_str());
+            if !is_html {
+                scan_xml_text_fragment(source, sl, effective, include_pre, out);
+                return Ok(());
+            }
+            for (off, l) in effective.lines().enumerate() {
+                let masked = if allow_mask {
                     if is_gen_docs {
                         mask_generated_docs_html_tokens(source, l)
                     } else {
                         mask_homepage_html_phrases(source, l, &mut homepage_phrase_used)
+                            .or_else(|| mask_comparison_text_phrases(source, l, &mut comparison_text_used))
                     }
-                })
-                .flatten();
-            check_single_string_with_extra(source, sl + off, masked.as_deref().unwrap_or(l), PrismPolicy::Strict, include_pre, out);
-        }
-        Ok(())
-    };
+                } else if allow_comparison_title {
+                    mask_comparison_text_phrases(source, l, &mut comparison_text_used)
+                } else {
+                    None
+                };
+                check_single_string_with_extra(source, sl + off, masked.as_deref().unwrap_or(l), PrismPolicy::Strict, include_pre, out);
+            }
+            Ok(())
+        };
     while let Some(rest) = doc.get(pos..).filter(|s| !s.is_empty()) {
         if let Some(tag) = raw_close {
             let cp = find_html_raw_close_tag_start(doc, pos, tag);
-            flush(line, doc.get(pos..cp.unwrap_or(doc.len())).unwrap_or(""), false, true, &mut out)?;
+            flush(line, doc.get(pos..cp.unwrap_or(doc.len())).unwrap_or(""), false, false, true, &mut out)?;
             let end = cp.map_or(doc.len(), |ts| doc.get(ts..).and_then(|s| s.find('>')).map_or(doc.len(), |g| ts + g + 1));
             (line, pos, raw_close) = (line + count_newlines(doc.get(pos..end).unwrap_or("").as_bytes()), end, None);
         } else if let Some(after) = rest.strip_prefix("<!--") {
             let end_rel = find_html_comment_end(after).unwrap_or(after.len());
-            flush(line, after.get(..end_rel).unwrap_or(after).trim_end_matches("-->"), false, true, &mut out)?;
+            flush(line, after.get(..end_rel).unwrap_or(after).trim_end_matches("-->"), false, false, true, &mut out)?;
             let end = pos + 4 + end_rel;
             (line, pos) = (line + count_newlines(doc.get(pos..end).unwrap_or(rest).as_bytes()), end);
         } else if !is_html && let Some(after) = rest.strip_prefix("<![CDATA[") {
@@ -1879,16 +1936,20 @@ fn scan_markup_metadata_checked(source: &str, doc: &str, is_html: bool, depth: u
         } else if rest.starts_with('<')
             && let Some(gt_rel) = find_html_tag_close(rest.get(1..).unwrap_or(""))
         {
-            flush(text_start, &buf, elem_depth == 0, is_html || elem_depth > 0, &mut out)?;
+            flush(text_start, &buf, elem_depth == 0, title_depth > 0 && elem_depth == title_depth, is_html || elem_depth > 0, &mut out)?;
             buf.clear();
             let (tag_end, trimmed) = (pos + gt_rel + 2, rest.get(1..1 + gt_rel).unwrap_or("").trim());
             let (is_close, self_closing) = (trimmed.starts_with('/'), !trimmed.starts_with('/') && trimmed.ends_with('/'));
             let ctx = MarkupDataUriCtx { path: source, line_no: line, depth, fail_hard };
-            let local = scan_markup_tag_attrs(ctx, trimmed, is_html, is_gen_docs, &mut out)?;
+            let local = scan_markup_tag_attrs(ctx, trimmed, is_html, is_gen_docs, &mut comparison_meta_used, &mut out)?;
             if is_html && !is_close && !self_closing && matches!(local.as_str(), "script" | "style") {
                 raw_close = Some(if local == "script" { "script" } else { "style" });
             } else if matches!(local.as_str(), "title" | "desc") || (is_html && local == "metadata") {
-                elem_depth = if is_close { elem_depth.saturating_sub(1) } else { elem_depth + usize::from(!self_closing || is_html) };
+                let delta = usize::from(!self_closing || is_html);
+                elem_depth = if is_close { elem_depth.saturating_sub(1) } else { elem_depth + delta };
+                if is_html && local == "title" {
+                    title_depth = if is_close { title_depth.saturating_sub(1) } else { title_depth + delta };
+                }
             }
             (line, pos) = (line + count_newlines(doc.get(pos..tag_end).unwrap_or("").as_bytes()), tag_end);
         } else {
@@ -1901,7 +1962,14 @@ fn scan_markup_metadata_checked(source: &str, doc: &str, is_html: bool, depth: u
             (line, pos) = (line + count_newlines(chunk.as_bytes()), next_lt);
         }
     }
-    flush(text_start, &buf, elem_depth == 0, is_html || elem_depth > 0, &mut out)?;
+    flush(text_start, &buf, elem_depth == 0, title_depth > 0 && elem_depth == title_depth, is_html || elem_depth > 0, &mut out)?;
+    if is_html
+        && norm_rel(source) == COMPARISON_HTML_PATH
+        && (comparison_text_used.iter().sum::<usize>() > 0 || comparison_meta_used.iter().sum::<usize>() > 0)
+        && comparison_text_used[0] == 0
+    {
+        out.push(BrandHit { path: source.to_owned(), line: 1, brand: "graphpad" });
+    }
     dedup_tail_hits(&mut out, 0);
     Ok(out)
 }
@@ -2708,6 +2776,49 @@ mod tests {
         ] {
             let hits = scan(path, bad_html);
             assert!(!hits.is_empty(), "expected rejection for {path}: {bad_html}");
+        }
+    }
+
+    #[test]
+    fn comparison_page_allowlist_and_disclaimer_guard() {
+        let ok_compare = "\
+            <!doctype html><html><head>\n\
+            <meta name=\"description\" content=\"Factual comparison of CurveBook as a free, open-source, offline alternative to GraphPad Prism.\">\n\
+            <title>CurveBook vs. GraphPad Prism — Free, Open-Source Alternative</title>\n\
+            <meta property=\"og:title\" content=\"CurveBook vs. GraphPad Prism — Free, Open-Source Alternative\">\n\
+            <meta property=\"og:description\" content=\"Factual comparison of CurveBook as a free, open-source, offline alternative to GraphPad Prism.\">\n\
+            </head><body>\n\
+            <main><h1>CurveBook vs. GraphPad Prism</h1><p>CurveBook is a free, open-source alternative to GraphPad Prism.</p>\n\
+            <p>CurveBook is not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics.</p></main>\n\
+            </body></html>\n";
+        assert!(scan("docs/compare.html", ok_compare).is_empty(), "valid compare.html with disclaimer must pass");
+
+        let missing_disclaimer = "\
+            <!doctype html><html><head><title>CurveBook vs. GraphPad Prism</title></head>\n\
+            <body><h1>CurveBook vs. GraphPad Prism</h1></body></html>\n";
+        assert!(!scan("docs/compare.html", missing_disclaimer).is_empty(), "compare.html without disclaimer must fail");
+
+        for (path, bad_html) in [
+            (
+                "docs/compare.html",
+                "<html><body><!-- CurveBook vs. GraphPad Prism --><p>not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics</p></body></html>\n",
+            ),
+            (
+                "docs/compare.html",
+                "<html><body><img alt=\"GraphPad Prism\"><p>not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics</p></body></html>\n",
+            ),
+            (
+                "docs/compare.html",
+                "<html><head><meta name=\"keywords\" content=\"GraphPad Prism\"></head><body><p>not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics</p></body></html>\n",
+            ),
+            (
+                "docs/compare.html",
+                "<html><body><p>GraphPad Prism GraphPad Prism GraphPad Prism GraphPad Prism GraphPad Prism GraphPad Prism GraphPad Prism</p><p>not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics</p></body></html>\n",
+            ),
+            ("docs/faq.html", ok_compare),
+            ("docs/index.html", ok_compare),
+        ] {
+            assert!(!scan(path, bad_html).is_empty(), "expected rejection for {path}: {bad_html}");
         }
     }
 

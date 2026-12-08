@@ -33,12 +33,14 @@ pub use file_dialog_adapter::RfdNativeFileDialogAdapter;
 #[cfg(test)]
 pub(crate) use scale_and_app::configure_native_viewport_builder;
 use scale_and_app::show_native_graphics_error_dialog;
+pub use scale_and_app::{
+    NativeDesktopLaunchError, build_egui_font_definitions, install_desktop_font_definitions, run_native_desktop, run_native_desktop_with_control,
+};
 #[cfg(test)]
 use scale_and_app::{
     app_icon, classify_wgpu_surface_status, format_graphics_init_diagnostic_for_platform, format_graphics_init_error,
     format_graphics_runtime_diagnostic, format_graphics_runtime_diagnostic_for_platform, is_macos_app_bundle_exe,
 };
-pub use scale_and_app::{build_egui_font_definitions, install_desktop_font_definitions, run_native_desktop, run_native_desktop_with_control};
 
 type CleanupHook = Box<dyn FnOnce(&mut DesktopHostRuntime) -> Result<(), String>>;
 

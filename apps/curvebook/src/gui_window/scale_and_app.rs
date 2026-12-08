@@ -113,12 +113,29 @@ impl CurveBookNativeApp {
     }
 }
 
+/// Error returned when launching the native desktop window fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeDesktopLaunchError {
+    /// Human-readable diagnostic suitable for logging or error dialogs.
+    pub message: String,
+    /// `true` when the graphics layer already presented a native error dialog to the user.
+    pub dialog_shown: bool,
+}
+
+impl std::fmt::Display for NativeDesktopLaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NativeDesktopLaunchError {}
+
 /// Launch the interactive native desktop window for a prepared [`DesktopHostRuntime`].
 ///
 /// # Errors
 /// Returns an error if no open window is present or `eframe` window startup fails.
 pub fn run_native_desktop(runtime: DesktopHostRuntime, extra_ttf: Option<Vec<u8>>, on_exit_cleanup: CleanupHook) -> Result<(), String> {
-    run_native_desktop_with_control(runtime, extra_ttf, on_exit_cleanup, None)
+    run_native_desktop_with_control(runtime, extra_ttf, on_exit_cleanup, None).map_err(|err| err.message)
 }
 
 /// Runtime window, macOS Dock, taskbar, and app-switcher icon (`assets/app-icon/`, see its README).
@@ -266,7 +283,7 @@ fn should_show_native_error_dialog() -> bool {
     let has_display = {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
-            std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
+            std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
         }
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         {
@@ -345,16 +362,15 @@ pub fn run_native_desktop_with_control(
     extra_ttf: Option<Vec<u8>>,
     on_exit_cleanup: CleanupHook,
     control: Option<LiveControlChannel>,
-) -> Result<(), String> {
+) -> Result<(), NativeDesktopLaunchError> {
     let interactive_dialogs = control.is_none() && should_show_native_error_dialog();
     if control.is_none() {
         runtime.set_url_opener(std::sync::Arc::new(curvebook_ui_egui::SystemPlatformUrlOpener::live()));
         runtime.set_live_os_print_dialog(true);
     }
-    let primary_window_id = runtime
-        .focused_window_id()
-        .or_else(|| runtime.window_ids().into_iter().next())
-        .ok_or_else(|| String::from("no open window available for interactive desktop launch"))?;
+    let primary_window_id = runtime.focused_window_id().or_else(|| runtime.window_ids().into_iter().next()).ok_or_else(|| {
+        NativeDesktopLaunchError { message: String::from("no open window available for interactive desktop launch"), dialog_shown: false }
+    })?;
     let initial_title = runtime.window(primary_window_id).map(|w| w.window_title()).unwrap_or_else(|_| String::from("CurveBook"));
     let in_window_menus = runtime.window(primary_window_id).is_ok_and(|w| w.in_window_menus());
 
@@ -396,6 +412,6 @@ pub fn run_native_desktop_with_control(
         if interactive_dialogs {
             show_native_graphics_error_dialog("CurveBook Graphics Initialization Error", &diagnostic);
         }
-        diagnostic
+        NativeDesktopLaunchError { message: diagnostic, dialog_shown: interactive_dialogs }
     })
 }

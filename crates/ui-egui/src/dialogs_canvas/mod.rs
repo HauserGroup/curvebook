@@ -45,7 +45,10 @@ pub use graph_overlays::{
     resolve_bracket_target_graphs, resolve_compatible_pairwise_results,
 };
 pub use graph_type::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind};
-pub use layout_export::{CsvExportOptionsState, CsvExportTargetKind, ExportFigureFormat, ExportFigureState, PageLayoutComposerState};
+pub use layout_export::{
+    CsvExportOptionsState, CsvExportTargetKind, DocxMethodsScopeChoice, ExportDocxState, ExportFigureFormat, ExportFigureState, ExportPptxState,
+    OoxmlVectorMode, PageLayoutComposerState, PptxSlideSizeChoice,
+};
 pub use print_dialog::PrintDialogState;
 pub(crate) use results_hooks::data_column_title;
 pub use results_hooks::{
@@ -171,6 +174,10 @@ pub enum ActiveDialog {
     ArchiveExportConfirm {
         preflight: curvebook_format::PzfxExportPreflight,
     },
+    /// Export selected graphs & layouts to a PowerPoint (`.pptx`) presentation (`R17.9`).
+    ExportPptx,
+    /// Export selected figures, result tables, and methods report to a Word (`.docx`) document (`R17.9`).
+    ExportDocx,
 }
 
 /// Editable draft state for the `Checkpoints` modal (`R15-GUI-31`).
@@ -337,6 +344,10 @@ pub struct CanvasDialogState {
     pub apply_style: ApplyStyleFromState,
     pub page_layout: PageLayoutComposerState,
     pub export_figure: ExportFigureState,
+    #[serde(default)]
+    pub export_pptx: ExportPptxState,
+    #[serde(default)]
+    pub export_docx: ExportDocxState,
     pub command_palette: CommandPaletteState,
     #[serde(default)]
     pub convert_archetype: ConvertArchetypeDialogState,
@@ -418,6 +429,8 @@ impl Default for CanvasDialogState {
             apply_style: ApplyStyleFromState::default(),
             page_layout: PageLayoutComposerState::default(),
             export_figure: ExportFigureState::default(),
+            export_pptx: ExportPptxState::default(),
+            export_docx: ExportDocxState::default(),
             command_palette: CommandPaletteState::default(),
             convert_archetype: ConvertArchetypeDialogState::default(),
             exclude_with_reason: ExcludeWithReasonDialogState::default(),
@@ -744,6 +757,26 @@ impl CanvasDialogState {
     pub fn open_export_figure_for_doc(&mut self, doc: &ProjectDocument, sheet_id: &SheetId) {
         self.export_figure.seed_from_sheet(doc, sheet_id);
         self.open_export_figure(sheet_id);
+    }
+
+    /// Open `Export PowerPoint (.pptx)...` seeded from `preferred_ids` or the active/all renderables (`R17.9`).
+    pub fn open_export_pptx_for_doc(&mut self, doc: &ProjectDocument, preferred_ids: &[SheetId]) -> bool {
+        if doc.graph_sheets.is_empty() && doc.layout_sheets.is_empty() {
+            return false;
+        }
+        self.export_pptx.seed_for_doc(doc, preferred_ids);
+        self.active_dialog = ActiveDialog::ExportPptx;
+        true
+    }
+
+    /// Open `Export Word (.docx)...` seeded from all figures and non-failed result sheets (`R17.9`).
+    pub fn open_export_docx_for_doc(&mut self, doc: &ProjectDocument) -> bool {
+        if doc.graph_sheets.is_empty() && doc.layout_sheets.is_empty() && doc.result_sheets.is_empty() {
+            return false;
+        }
+        self.export_docx.seed_for_doc(doc);
+        self.active_dialog = ActiveDialog::ExportDocx;
+        true
     }
 
     /// Open `Analyze...` for `source_sheet_id` (`DataSheet`, analyzable `ResultSheet`, or tabular `ResultSheet`).

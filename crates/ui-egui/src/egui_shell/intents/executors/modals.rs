@@ -171,6 +171,8 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::UpdatePairwiseState(_)
         | UiIntent::UpdatePageLayoutState(_)
         | UiIntent::UpdateExportFigureState(_)
+        | UiIntent::UpdateExportPptxState(_)
+        | UiIntent::UpdateExportDocxState(_)
         | UiIntent::SaveExportFigureDefault
         | UiIntent::UpdatePrintDialogState(_)
         | UiIntent::UpdateCreateGraphState(_)
@@ -476,6 +478,8 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         UiIntent::UpdatePairwiseState(state) => app.canvas_dialogs.pairwise = *state,
         UiIntent::UpdatePageLayoutState(state) => app.canvas_dialogs.page_layout = *state,
         UiIntent::UpdateExportFigureState(state) => app.canvas_dialogs.export_figure = *state,
+        UiIntent::UpdateExportPptxState(state) => app.canvas_dialogs.export_pptx = *state,
+        UiIntent::UpdateExportDocxState(state) => app.canvas_dialogs.export_docx = *state,
         UiIntent::SaveExportFigureDefault => {
             let current = app.canvas_dialogs.export_figure.clone();
             app.set_saved_export_figure_default(Some(current));

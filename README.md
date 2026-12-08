@@ -99,7 +99,7 @@
 | **Plan an experiment** | Power and sample-size calculations. |
 | **Make publication figures** | Scatter, bar, box, violin, bootstrap estimation, omics volcano, survival, heatmap, forest, and histogram plots with error bars, significance brackets, and Crameri / ColorBrewer colorblind-safe palettes. Lay out multi-panel figures and copy them straight into your slides. |
 | **Repeat the same work** | Save a project as a template, rerun it on new data, or run it from the command line. |
-| **Work with an AI assistant** *(optional)* | Connect an AI assistant such as Claude or ChatGPT through the Model Context Protocol (MCP), and ask it to build tables, run analyses, and draw graphs. Then open the saved project and check every step yourself. See the [beginner's guide](docs/mcp-for-beginners.md). |
+| **Work with an AI assistant** *(optional)* | Connect an AI assistant such as Claude or ChatGPT through the Model Context Protocol (MCP), and ask it to build tables, run analyses, and draw graphs. Then open the saved project and check every step yourself. See the [beginner's guide](docs/mcp-for-beginners.md) or browse the MCP server listing on [Glama](https://glama.ai/mcp/servers/@HauserGroup/curvebook). |
 
 The [User Manual](https://curvebook.org/manual/latest/index.html) lists every analysis, model, and graph type.
 

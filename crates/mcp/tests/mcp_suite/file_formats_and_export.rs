@@ -996,3 +996,49 @@ fn export_supports_jpg_transparent_bg_grayscale_and_outline_text_options() -> Te
 
     Ok(())
 }
+
+#[test]
+fn mcp_export_supports_pptx_and_docx_inline_and_to_disk() -> TestResult {
+    use curvebook_format::ZipArchive;
+
+    let dir = TempDir::new_canonical("mcp-ooxml")?;
+    let mut state = McpServerState::with_workdir(&dir.path).map_err(|e| e.to_string())?;
+    run_command_steps(
+        &mut state,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "d1", "title": "Assay", "kind": "xy", "rows": 3, "cols": 1, "auto_graph": true })),
+            ("table.setXCells", json!({ "sheet_id": "d1", "values": [1.0, 2.0, 3.0] })),
+            ("table.setCells", json!({ "sheet_id": "d1", "rows": [[2.0], [4.0], [6.0]] })),
+            ("stats.run", json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "descriptive" })),
+        ],
+    )?;
+
+    let pptx_inline = call_ok_json(&mut state, "export", json!({ "format": "pptx", "dpi": 144 }))?;
+    assert_eq!(pptx_inline["format"], "pptx");
+    let pptx_bytes = curvebook_platform::base64::decode(pptx_inline["data"].as_str().ok_or("pptx base64")?).map_err(|e| e.to_string())?;
+    assert!(ZipArchive::from_bytes(&pptx_bytes).map_err(|e| e.to_string())?.get("ppt/presentation.xml").is_some());
+
+    let docx_inline = call_ok_json(&mut state, "export", json!({ "format": "docx", "dpi": 144 }))?;
+    assert_eq!(docx_inline["format"], "docx");
+    let docx_bytes = curvebook_platform::base64::decode(docx_inline["data"].as_str().ok_or("docx base64")?).map_err(|e| e.to_string())?;
+    let docx_zip = ZipArchive::from_bytes(&docx_bytes).map_err(|e| e.to_string())?;
+    assert!(docx_zip.get("word/document.xml").is_some());
+
+    call_ok_json(&mut state, "export", json!({ "format": "pptx", "output_path": "deck.pptx", "dpi": 144 }))?;
+    call_ok_json(&mut state, "export", json!({ "format": "docx", "output_path": "report.docx", "dpi": 144 }))?;
+    assert!(dir.child("deck.pptx").is_file());
+    assert!(dir.child("report.docx").is_file());
+
+    // Extension mismatch refused cleanly.
+    run_tool_cases(
+        &mut state,
+        &[ToolCallCase {
+            label: "pptx_wrong_ext",
+            tool: "export",
+            args: json!({ "format": "pptx", "output_path": "deck.docx" }),
+            expect: ToolExpect::InvalidParams,
+            check: noop_check,
+        }],
+    )?;
+    Ok(())
+}

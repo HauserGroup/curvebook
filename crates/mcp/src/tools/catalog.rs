@@ -360,7 +360,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
             title: Some(String::from("Export Sheet or Project")),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
             description: String::from(concat!(
-                "Export a sheet or project to svg, pdf, emf, png, tiff, jpg, csv, tsv, json, data-only pzfx, or data-only .prism. Prefer `render_preview` for quick read-only PNG inspection and `save_file` for native `.curvebook`/`.curvebook.d`/`.cbtemplate` projects; use `export` to write figure/data files to disk or produce vector/tabular formats. When `output_path`/`path` is omitted, returns inline content (text for SVG/CSV/TSV/JSON, image block for PNG/JPG, base64 JSON for PDF/EMF/TIFF/.prism, XML JSON for .pzfx). Docs: manual/v",
+                "Export a sheet or project to svg, pdf, emf, png, tiff, jpg, csv, tsv, json, pptx, docx, data-only pzfx, or data-only .prism. Prefer `render_preview` for quick read-only PNG inspection and `save_file` for native `.curvebook`/`.curvebook.d`/`.cbtemplate` projects; use `export` to write figure/data/document files to disk or produce vector/tabular formats. When `output_path`/`path` is omitted, returns inline content (text for SVG/CSV/TSV/JSON, image block for PNG/JPG, base64 JSON for PDF/EMF/TIFF/PPTX/DOCX/.prism, XML JSON for .pzfx). Docs: manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -370,14 +370,14 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 "type": "object",
                 "required": ["format"],
                 "properties": {
-                    "format": { "type": "string", "enum": ["svg", "pdf", "emf", "png", "tiff", "jpg", "csv", "tsv", "json", "pzfx", "prism"], "description": "Target export format." },
+                    "format": { "type": "string", "enum": ["svg", "pdf", "emf", "png", "tiff", "jpg", "csv", "tsv", "json", "pptx", "docx", "pzfx", "prism"], "description": "Target export format." },
                     "sheet_id": { "type": "string", "description": "Optional target sheet ID (defaults to active/first matching sheet, or whole project for `.pzfx`/`.prism` exports and `all_graphs`)." },
                     "output_path": { "type": "string", "description": "Optional destination path (atomically overwrites any existing file; omit to return export payload inline)." },
                     "path": { "type": "string", "description": "Alias for `output_path` (atomically overwrites any existing file)." },
                     "experimental": { "type": "boolean", "description": "Optional legacy flag retained for backwards compatibility (default: false; no longer required for .prism export)." },
                     "width_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Optional raster width in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)." },
                     "height_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Optional raster height in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)." },
-                    "dpi": { "type": "integer", "minimum": 18, "maximum": 2400, "description": "Rasterization resolution in DPI for `png`, `tiff`, or `jpg` (18..=2400, default: 144)." },
+                    "dpi": { "type": "integer", "minimum": 18, "maximum": 2400, "description": "Rasterization resolution in DPI for `png`, `tiff`, `jpg`, `pptx`, or `docx` (18..=2400, default: 144)." },
                     "tiff_compression": { "type": "string", "enum": ["none", "deflate", "lzw"], "description": "Compression codec for `tiff` exports (default: 'lzw')." },
                     "transparent_bg": { "type": "boolean", "description": "Use a transparent canvas background for `svg`, `png`, or `tiff` exports (default: false)." },
                     "grayscale": { "type": "boolean", "description": "Convert raster output (`png`, `tiff`, `jpg`) to grayscale (default: false)." },

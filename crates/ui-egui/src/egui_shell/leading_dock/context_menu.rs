@@ -33,6 +33,7 @@ enum NavCtxAction {
     ChangeGraphType,
     ExportFigure,
     ExportBatchPdf,
+    ExportPptx,
     Print,
     Delete,
 }
@@ -208,6 +209,13 @@ pub(super) fn render_navigator_context_menu(
         ));
         actions.push(Some(if renderable_ids.len() >= 2 { NavCtxAction::ExportBatchPdf } else { NavCtxAction::ExportFigure }));
 
+        if !renderable_ids.is_empty() {
+            entries.push(ActionMenuEntry::Item(
+                ActionMenuItem::menu_item("nav.ctx.export_pptx", tr(locale, "cmd.ui.export.pptx.open")).command_id(Some("ui.export.pptx.open")),
+            ));
+            actions.push(Some(NavCtxAction::ExportPptx));
+        }
+
         entries.push(ActionMenuEntry::Separator);
         actions.push(None);
         entries.push(ActionMenuEntry::Item(
@@ -257,6 +265,10 @@ pub(super) fn render_navigator_context_menu(
                         intents.push(UiIntent::SetGallerySelection { sheet_ids: renderable_ids.clone() });
                         intents.push(UiIntent::OpenExportFigure { sheet_id: first_id.clone(), target_selected: true });
                     }
+                }
+                NavCtxAction::ExportPptx => {
+                    let ids: Vec<&str> = renderable_ids.iter().map(SheetId::as_str).collect();
+                    intents.push_ui("ui.export.pptx.open", json!({ "sheet_ids": ids }));
                 }
                 NavCtxAction::Delete => {
                     if let Some((_, confirm)) = build_delete_confirm_state(doc, &targets, app.mutation_seq(), locale) {
@@ -365,7 +377,7 @@ pub(super) fn render_navigator_context_menu(
                     ui.ctx().request_repaint();
                 }
             }
-            NavCtxAction::CompareSplit | NavCtxAction::ExportBatchPdf => {}
+            NavCtxAction::CompareSplit | NavCtxAction::ExportBatchPdf | NavCtxAction::ExportPptx => {}
         }
         state.context_menu = None;
     } else if out.dismissed {

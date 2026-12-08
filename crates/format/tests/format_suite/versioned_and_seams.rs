@@ -166,7 +166,7 @@ fn format_registry_lookup_and_roundtrips() {
     );
     assert_eq!(
         reg.supported_export_formats().into_iter().map(|d| d.id).collect::<Vec<_>>(),
-        vec!["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "csv", "tsv", "json", "svg", "pdf", "png", "tiff", "emf"]
+        vec!["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "csv", "tsv", "json", "svg", "pdf", "png", "tiff", "emf", "pptx", "docx"]
     );
     assert_eq!(reg.exporter_by_format("prism").unwrap().descriptor().kind, FormatKind::ForeignProject);
 

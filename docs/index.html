@@ -25,7 +25,13 @@
 <body>
   <!-- Audience: Tier 1 Scientist Guide (explanation) — keep landing copy concise and plain; put technical details in manual/latest/*.html. -->
   <a class="skip-link" href="#main">Skip to content</a>
-  <div class="site-shell">
+  <div class="site-shell" itemscope itemtype="https://schema.org/WebSite">
+    <meta itemprop="name" content="CurveBook">
+    <meta itemprop="url" content="https://curvebook.org/">
+    <span itemprop="potentialAction" itemscope itemtype="https://schema.org/SearchAction">
+      <meta itemprop="target" content="https://search.curvebook.org/search?q={search_term_string}">
+      <meta itemprop="query-input" content="required name=search_term_string">
+    </span>
     <header class="site-header">
       <div class="header-inner">
         <a class="wordmark" href="./">
@@ -121,7 +127,7 @@
           <ul class="switching-list">
             <li><strong>Built from scratch for familiar workflows.</strong> CurveBook is an independent, open-source alternative to GraphPad Prism written from scratch around the table-to-analysis-to-figure workflow you already know — enter data, run statistics, fit curves, and export publication-ready graphs that update live. <a href="manual/latest/graphs.html#export-capabilities">See export formats <span aria-hidden="true">→</span></a></li>
             <li><strong>Your <code>.prism</code> and <code>.pzfx</code> files come with you.</strong> Drop existing lab files straight in — offline on macOS, Windows, and Linux. Data tables, replicates, excluded outliers, and saved <code>.prism</code> results open intact, with nothing silently altered. <a href="open-pzfx-files.html">See .pzfx &amp; .prism support <span aria-hidden="true">→</span></a></li>
-            <li><strong>Free and open source — no licence, no subscription.</strong> Skip costly annual lab seats: CurveBook is free forever under an open-source licence, with no licence keys, no subscriptions, and no expiring seats.</li>
+            <li><strong>Free and open source — no licence, no subscription.</strong> Skip costly annual lab seats: CurveBook is free forever under an open-source licence, with no licence keys, no subscriptions, and no expiring seats. <a href="compare.html">Read the full comparison and migration guide <span aria-hidden="true">→</span></a></li>
             <li><strong>Works with Claude and ChatGPT.</strong> Connect your AI assistant once, and it can run your analyses, curve fits, and graphs in CurveBook for you. <a href="manual/latest/mcp-for-beginners.html">MCP setup guide <span aria-hidden="true">→</span></a></li>
           </ul>
         </section>
@@ -222,6 +228,8 @@
       <p id="trademark-disclaimer" class="footer-disclaimer" tabindex="-1">CurveBook is an independent open-source project and is not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics. All trademarks are the property of their respective owners.</p>
       <p class="footer-links">
         <a href="./" aria-current="page">CurveBook home</a>
+        <a href="statistical-methods.html">Statistical methods</a>
+        <a href="verification.html">Verification</a>
         <a href="faq.html">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>

@@ -842,6 +842,8 @@ pub fn evaluate_dialog_button(dialogs: &CanvasDialogState, doc: &ProjectDocument
         | ActiveDialog::ApplyStyleFrom { .. }
         | ActiveDialog::PageLayoutComposer { .. }
         | ActiveDialog::ExportFigure { .. }
+        | ActiveDialog::ExportPptx
+        | ActiveDialog::ExportDocx
         | ActiveDialog::ConvertArchetype { .. }
         | ActiveDialog::ImportReshape
         | ActiveDialog::ImportDataPreview

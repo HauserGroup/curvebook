@@ -16,7 +16,7 @@ use curvebook::desktop_host::{
     allocate_fresh_isolated_journal_dir, dir_has_active_lease, dir_has_unrecovered_crash, format_recovery_failure_warning,
     open_dir_with_policy_safe_recovery, open_document_from_files_with_warnings, open_fresh_journal_for_seeded_session,
 };
-use curvebook::gui_window::{LiveControlChannel, LiveControlPostHook, run_native_desktop_with_control};
+use curvebook::gui_window::{LiveControlChannel, LiveControlPostHook, NativeDesktopLaunchError, run_native_desktop_with_control};
 use curvebook::live_control::{
     LiveControlBridge, LiveControlServerGuard, serve_live_control_io, spawn_live_control_accept_loop_with_reject, write_busy_control_error,
 };
@@ -95,6 +95,32 @@ struct AppPaths {
     recovery_dir: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StartupError {
+    message: String,
+    dialog_already_shown: bool,
+}
+
+impl std::fmt::Display for StartupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for StartupError {}
+
+impl From<String> for StartupError {
+    fn from(message: String) -> Self {
+        Self { message, dialog_already_shown: false }
+    }
+}
+
+impl From<NativeDesktopLaunchError> for StartupError {
+    fn from(err: NativeDesktopLaunchError) -> Self {
+        Self { message: err.message, dialog_already_shown: err.dialog_shown }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let env_port = std::env::var("CURVEBOOK_CONTROL_PORT").ok();
@@ -102,12 +128,14 @@ fn main() -> ExitCode {
     match run_with_process_env(&args, env_port.as_deref(), env_token.as_deref(), |key| std::env::var_os(key)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err}");
-            if should_show_native_startup_error_dialog(&args, env_port.as_deref(), &|key| std::env::var_os(key)) {
+            if !err.dialog_already_shown {
+                eprintln!("error: {}", err.message);
+            }
+            if should_show_native_startup_error_dialog_for_error(&err, &args, env_port.as_deref(), &|key| std::env::var_os(key)) {
                 let _ = rfd::MessageDialog::new()
                     .set_level(rfd::MessageLevel::Error)
                     .set_title("CurveBook Could Not Open")
-                    .set_description(format!("CurveBook encountered a startup error and could not open:\n\n{err}"))
+                    .set_description(format!("CurveBook encountered a startup error and could not open:\n\n{}", err.message))
                     .set_buttons(rfd::MessageButtons::Ok)
                     .show();
             }
@@ -116,8 +144,20 @@ fn main() -> ExitCode {
     }
 }
 
+fn has_native_display_server(env_get: &impl Fn(&str) -> Option<OsString>) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        env_get("DISPLAY").is_some_and(|v| !v.is_empty()) || env_get("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = env_get;
+        true
+    }
+}
+
 fn should_show_native_startup_error_dialog(args: &[String], env_port: Option<&str>, env_get: &impl Fn(&str) -> Option<OsString>) -> bool {
-    if parse_env_truthy(env_get("CI").as_deref()) {
+    if parse_env_truthy(env_get("CI").as_deref()) || !has_native_display_server(env_get) {
         return false;
     }
     match parse_args_with_env_and_backend(args, env_port, None, None) {
@@ -126,9 +166,18 @@ fn should_show_native_startup_error_dialog(args: &[String], env_port: Option<&st
     }
 }
 
+fn should_show_native_startup_error_dialog_for_error(
+    err: &StartupError,
+    args: &[String],
+    env_port: Option<&str>,
+    env_get: &impl Fn(&str) -> Option<OsString>,
+) -> bool {
+    !err.dialog_already_shown && should_show_native_startup_error_dialog(args, env_port, env_get)
+}
+
 #[cfg(test)]
 fn run(args: &[String]) -> Result<(), String> {
-    run_with_process_env(args, None, None, |_| None)
+    run_with_process_env(args, None, None, |_| None).map_err(|err| err.message)
 }
 
 fn run_with_process_env(
@@ -136,7 +185,7 @@ fn run_with_process_env(
     env_port: Option<&str>,
     env_token: Option<&str>,
     env_get: impl Fn(&str) -> Option<OsString>,
-) -> Result<(), String> {
+) -> Result<(), StartupError> {
     let mut stderr = std::io::stderr();
     run_with_process_env_and_stderr(args, env_port, env_token, env_get, &mut stderr)
 }
@@ -147,7 +196,7 @@ fn run_with_process_env_and_stderr(
     env_token: Option<&str>,
     env_get: impl Fn(&str) -> Option<OsString>,
     stderr: &mut dyn Write,
-) -> Result<(), String> {
+) -> Result<(), StartupError> {
     let env_backend_os = env_get("CURVEBOOK_UI_BACKEND");
     let env_backend = match env_backend_os {
         Some(raw) => Some(raw.into_string().map_err(|_| String::from("non-UTF-8 CURVEBOOK_UI_BACKEND environment variable"))?),
@@ -455,7 +504,7 @@ fn persist_window_preferences_best_effort(app: &UiApp, app_paths: &AppPaths, no_
 
 #[cfg(test)]
 fn launch_application(cfg: &LaunchConfig) -> Result<(), String> {
-    launch_application_with_env(cfg, |_| None)
+    launch_application_with_env(cfg, |_| None).map_err(|err| err.message)
 }
 
 fn should_launch_window(cfg: &LaunchConfig) -> bool {
@@ -487,7 +536,7 @@ fn merge_startup_files(cli_files: &[PathBuf], queued_os_files: Vec<PathBuf>) -> 
     (initial, deferred)
 }
 
-fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Option<OsString>) -> Result<(), String> {
+fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Option<OsString>) -> Result<(), StartupError> {
     validate_launch_config(cfg)?;
     let _loaded_fonts = install_fonts();
     let _ = curvebook_ui_egui::bundled_fonts_enabled();
@@ -627,7 +676,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
             None => (None, None),
         };
         let runtime = runtime_guard.take()?;
-        let res = run_native_desktop_with_control(runtime, extra_ttf_bytes, cleanup, live_control);
+        let res = run_native_desktop_with_control(runtime, extra_ttf_bytes, cleanup, live_control).map_err(StartupError::from);
         drop(live_guards);
         return res;
     }
@@ -638,7 +687,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
             let redraw = runtime_guard.get_mut()?.dispatch(DesktopHostEvent::RedrawRequested { window_id: win_id })?;
             let frame = redraw.frame.ok_or_else(|| format!("missing headless frame for window `{win_id}`"))?;
             if frame.rgba_bytes.is_empty() || frame.width_px == 0 || frame.height_px == 0 {
-                return Err(String::from("headless desktop host produced empty RGBA framebuffer"));
+                return Err(StartupError::from(String::from("headless desktop host produced empty RGBA framebuffer")));
             }
             let rt = runtime_guard.get_mut()?;
             let win = rt.window_mut(win_id)?;
@@ -647,7 +696,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
                 .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 800, height_px: 520, dpi: 144 }, ScreenshotRegionTarget::FullWindow)
                 .map_err(|err| format!("headless frame render failed: {err}"))?;
             if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-                return Err(String::from("headless egui rasterizer produced invalid PNG signature"));
+                return Err(StartupError::from(String::from("headless egui rasterizer produced invalid PNG signature")));
             }
         }
     }

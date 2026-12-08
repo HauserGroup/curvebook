@@ -253,6 +253,8 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.project.openExample" => ("menu.file", "File/Open Example"),
         "ui.print.open" => ("menu.file", "File/Print"),
         "ui.export.figure.open" => ("menu.file", "File/Export/Figure"),
+        "ui.export.pptx.open" => ("menu.file", "File/Export/PowerPoint (.pptx)"),
+        "ui.export.docx.open" => ("menu.file", "File/Export/Word (.docx)"),
         "ui.export.tableCsv.open" => ("menu.file", "File/Export/Data Table (CSV)"),
         "ui.export.resultsCsv.open" => ("menu.file", "File/Export/Results (CSV)"),
         "ui.export.allTablesCsv.open" => ("menu.file", "File/Export/All Data Tables (CSV)"),
@@ -416,9 +418,10 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             doc.graph_sheets.iter().any(|g| g.spec.annotations.iter().any(|a| matches!(a, curvebook_doc::GraphAnnotation::EmbeddedImage { .. })))
                 || doc.layout_sheets.iter().any(|l| l.spec.items.iter().any(|it| matches!(it, curvebook_doc::LayoutItem::EmbeddedImage { .. })))
         }
-        "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" | "ui.clipboard.copyForSlides" => {
+        "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" | "ui.export.pptx.open" | "ui.clipboard.copyForSlides" => {
             !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty()
         }
+        "ui.export.docx.open" => !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty() || !doc.result_sheets.is_empty(),
         _ => true,
     }
 }
@@ -547,9 +550,10 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.text.toggleUnderline"
         | "ui.text.setColor"
         | "ui.text.setAlign" => i18n::tr(loc, "tooltip.disabled.need_text_selection"),
-        "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" | "ui.clipboard.copyForSlides" => {
+        "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" | "ui.export.pptx.open" | "ui.clipboard.copyForSlides" => {
             i18n::tr(loc, "nav.disabled_need_graph_or_layout")
         }
+        "ui.export.docx.open" => i18n::tr(loc, "tooltip.disabled.need_graph_layout_or_result"),
         _ => {
             if !doc.data_sheets.is_empty() {
                 i18n::tr(loc, "tooltip.disabled.select_command_sheet")
@@ -685,6 +689,8 @@ mod tests {
             assert!(!file.items.iter().any(|i| i.command_id == removed), "duplicate `{removed}` in File menu");
         }
         for kept in [
+            "ui.export.pptx.open",
+            "ui.export.docx.open",
             "ui.export.tableCsv.open",
             "ui.export.allTablesCsv.open",
             "ui.export.resultsCsv.open",
