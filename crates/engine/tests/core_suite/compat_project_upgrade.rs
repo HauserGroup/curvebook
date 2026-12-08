@@ -628,7 +628,14 @@ mod deprecation_and_migration {
         let mut after_resave = Session::new();
         ok_cmd(&mut after_resave, "project.open", json!({ "path": v10_path.to_string_lossy() }));
 
-        let recalc = ok_cmd(&mut after_resave, "project.recalculate", json!({ "include_external_links": true }));
+        let recalc = ok_cmd(
+            &mut after_resave,
+            "project.recalculate",
+            json!({
+                "include_external_links": true,
+                "authorized_external_paths": [ragged_csv.to_string_lossy(), empty_csv.to_string_lossy()]
+            }),
+        );
         assert!(!recalc.warnings.is_empty(), "expected preservation warning on first migrated refresh");
         assert_eq!(cell_num(&after_resave, "d-rag", 1, 1, 0), Some(999.0));
         assert_eq!(cell_num(&after_resave, "d-rag", 0, 1, 0), Some(20.0));

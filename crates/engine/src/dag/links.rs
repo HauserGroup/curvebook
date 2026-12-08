@@ -11,7 +11,7 @@ use curvebook_format::MAX_CSV_FILE_BYTES;
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
 
 use super::recalc::check_upstream_result_status;
-use super::{LinkRefreshWarning, LinkRefreshWarningKind, RecalcReport, check_recalc_cancelled};
+use super::{ExternalLinkRefreshContext, LinkRefreshWarning, LinkRefreshWarningKind, RecalcReport, check_recalc_cancelled};
 use crate::{EngineError, ExternalPathPolicy};
 
 fn clear_cell_range(target: &mut DataSheet, range: SheetCellRange) {
@@ -335,6 +335,7 @@ enum RefreshSourceResolution<'a> {
     MissingOrStatic,
     UnavailableResult { detail: String },
     UnavailableExternal { path: String },
+    UnauthorizedExternal { path: String },
     UpstreamStale { upstream_id: SheetId },
     Ready(ResolvedRefreshSource<'a>),
 }
@@ -343,7 +344,7 @@ fn resolve_refresh_source<'a>(
     working: &'a ProjectDocument,
     source: &LinkSource,
     stale_upstream: &HashSet<SheetId>,
-    external_policy: Option<&ExternalPathPolicy>,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
 ) -> Result<RefreshSourceResolution<'a>, EngineError> {
     match source {
         LinkSource::Clipboard => Ok(RefreshSourceResolution::MissingOrStatic),
@@ -369,10 +370,10 @@ fn resolve_refresh_source<'a>(
             })
         }
         LinkSource::ExternalDelimitedFile { path, delimiter, decimal_separator } => {
-            let Some(policy) = external_policy else {
+            let Some(ext) = external_links else {
                 return Ok(RefreshSourceResolution::MissingOrStatic);
             };
-            if matches!(policy, ExternalPathPolicy::Unconstrained) && !std::path::Path::new(path).is_absolute() {
+            if matches!(ext.policy, ExternalPathPolicy::Unconstrained) && !std::path::Path::new(path).is_absolute() {
                 return Err(EngineError::with_code(
                     ErrorCode::BadInput,
                     format!(
@@ -381,7 +382,32 @@ fn resolve_refresh_source<'a>(
                 )
                 .with_remediation("Re-link the external file with an explicit path or open inside a `--workdir` session before refreshing."));
             }
-            match policy.read_delimited_text_file_if_exists(path, "linked file", MAX_CSV_FILE_BYTES)? {
+            let resolved = ext.policy.resolve_target_path(path, "linked file")?;
+            let (authorized, display_path, read_path) = match std::fs::canonicalize(&resolved) {
+                Ok(canon) => {
+                    if let ExternalPathPolicy::Workdir(guard) = ext.policy {
+                        let canon_str = canon.to_string_lossy();
+                        let _ = guard.resolve(&canon_str)?;
+                    }
+                    let is_auth = ext.authorized_paths.contains(&canon);
+                    let display = canon.to_string_lossy().into_owned();
+                    (is_auth, display, canon)
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let is_auth = ext.authorized_paths.contains(&resolved);
+                    let display = resolved.to_string_lossy().into_owned();
+                    (is_auth, display, resolved)
+                }
+                Err(_) => {
+                    let display = resolved.to_string_lossy().into_owned();
+                    (false, display, resolved)
+                }
+            };
+            if !authorized {
+                return Ok(RefreshSourceResolution::UnauthorizedExternal { path: display_path });
+            }
+            let read_str = read_path.to_string_lossy();
+            match ext.policy.read_delimited_text_file_if_exists(&read_str, "linked file", MAX_CSV_FILE_BYTES)? {
                 Some(text) => Ok(RefreshSourceResolution::Ready(ResolvedRefreshSource::Delimited {
                     text,
                     delimiter: *delimiter,
@@ -462,12 +488,12 @@ fn refresh_single_region(
     is_legacy_unverified: bool,
     stale_upstream: &HashSet<SheetId>,
     report: &mut RecalcReport,
-    external_policy: Option<&ExternalPathPolicy>,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
 ) -> Result<RefreshRegionOutcome, EngineError> {
     let Some(region) = target.linked_regions.get(reg_idx).cloned() else {
         return Ok(RefreshRegionOutcome::StaticUnchanged);
     };
-    let resolved = match resolve_refresh_source(working, &region.spec.source, stale_upstream, external_policy)? {
+    let resolved = match resolve_refresh_source(working, &region.spec.source, stale_upstream, external_links)? {
         RefreshSourceResolution::MissingOrStatic => return Ok(RefreshRegionOutcome::StaticUnchanged),
         RefreshSourceResolution::UnavailableResult { detail } => {
             clear_linked_region_cells(target, &region);
@@ -498,6 +524,18 @@ fn refresh_single_region(
                 ),
             });
             return Ok(RefreshRegionOutcome::BlockedRetained);
+        }
+        RefreshSourceResolution::UnauthorizedExternal { path } => {
+            report.link_warnings.push(LinkRefreshWarning {
+                target_sheet_id: target.id.clone(),
+                region_id: region.id.clone(),
+                kind: LinkRefreshWarningKind::ExternalSourceUnauthorized,
+                message: format!(
+                    "external link `{path}` for linked region `{}` on `{}` is not authorized in this session; cached cells were retained. Approve this exact path explicitly to refresh it.",
+                    region.id, target.id
+                ),
+            });
+            return Ok(RefreshRegionOutcome::StaticUnchanged);
         }
         RefreshSourceResolution::UpstreamStale { upstream_id } => {
             if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
@@ -638,7 +676,7 @@ pub(super) fn refresh_data_sheet_links(
     ds_idx: usize,
     report: &mut RecalcReport,
     stale_upstream: &HashSet<SheetId>,
-    external_policy: Option<&ExternalPathPolicy>,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<(usize, bool), EngineError> {
     let Some(ds) = working.data_sheets.get(ds_idx) else {
@@ -660,7 +698,7 @@ pub(super) fn refresh_data_sheet_links(
         check_recalc_cancelled(cancelled)?;
         let region_id = target.linked_regions.get(reg_idx).map(|r| r.id.clone());
         let is_legacy = region_id.as_ref().is_some_and(|id| legacy_ids.contains(id));
-        match refresh_single_region(working, &mut target, reg_idx, is_legacy, stale_upstream, report, external_policy)? {
+        match refresh_single_region(working, &mut target, reg_idx, is_legacy, stale_upstream, report, external_links)? {
             RefreshRegionOutcome::Refreshed => {
                 refreshed = refreshed.saturating_add(1);
                 if is_legacy && let Some(rid) = region_id {

@@ -459,7 +459,10 @@ fn mcp_workdir_persists_across_open_file_and_blocks_stored_external_link_recalcu
             ToolCallCase {
                 label: "recalc_ok",
                 tool: "command_run",
-                args: json!({ "command_id": "project.recalculate", "params": { "include_external_links": true } }),
+                args: json!({
+                    "command_id": "project.recalculate",
+                    "params": { "include_external_links": true, "authorized_external_paths": ["nested/allowed.csv"] }
+                }),
                 expect: ToolExpect::Ok,
                 check: noop_check,
             },

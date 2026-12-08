@@ -100,7 +100,7 @@ Registered commands: 128
 - **Menu:** `Analyze/Recalculate All`
 - **Summary:** Refresh live links and recalculate all downstream analyses and graphs.
 - **Beginner note:** Re-evaluates linked regions, calculated variables, statistical analyses, curve fits, and derived tables in dependency order.
-- **Parameters:** `include_external_links` (boolean|null)
+- **Parameters:** `authorized_external_paths` (array|null), `include_external_links` (boolean|null)
 
 ### `project.restoreCheckpoint` — Restore Checkpoint
 

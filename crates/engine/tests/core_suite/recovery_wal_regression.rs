@@ -92,7 +92,11 @@ fn r1_s07_06b_recovery_never_rereads_mutated_or_deleted_external_files() -> Resu
 
     // 2. project.recalculate with live external link, then deleting external plate.csv before crash recovery.
     fs::write(&csv_path, "1,111\n2,222\n3,333\n")?;
-    rec1.execute_and_record(&mut j1, "project.recalculate", json!({ "include_external_links": true }))?;
+    rec1.execute_and_record(
+        &mut j1,
+        "project.recalculate",
+        json!({ "include_external_links": true, "authorized_external_paths": [csv_path.to_string_lossy()] }),
+    )?;
     let expected_recalc = col_values(&rec1, "plate", 1, 3)?;
     assert_eq!(expected_recalc, vec![Some(111.0), Some(222.0), Some(333.0)]);
     fs::remove_file(&csv_path)?;

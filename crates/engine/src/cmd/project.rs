@@ -1,6 +1,7 @@
 //! Project lifecycle, file I/O, template, inspection, recalculation, and checkpoint commands.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -49,16 +50,18 @@ impl RecalcSummary {
     }
 }
 
-/// Refresh internal/external linked regions and run full DAG recalculation under an explicit policy,
-/// returning both the [`RecalcSummary`] and any structured link refresh warnings.
+/// Refresh internal/external linked regions and run full DAG recalculation under an explicit policy
+/// and per-session authorized external-link path set, returning both the [`RecalcSummary`] and any
+/// structured link refresh warnings.
 pub(super) fn recalculate_with_links_under_policy_and_warnings(
     doc: &mut ProjectDocument,
     include_external_links: bool,
     policy: &ExternalPathPolicy,
+    authorized_paths: &BTreeSet<PathBuf>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<(RecalcSummary, Vec<String>), EngineError> {
-    let external_policy = include_external_links.then_some(policy);
-    let (report, refreshed_links) = dag::recalculate_project_with_links_report(doc, external_policy, cancelled)?;
+    let external_links = include_external_links.then_some(dag::ExternalLinkRefreshContext { policy, authorized_paths });
+    let (report, refreshed_links) = dag::recalculate_project_with_links_report(doc, external_links, cancelled)?;
     let link_warnings = report.warning_messages();
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
@@ -68,14 +71,14 @@ pub(super) fn recalculate_with_links_under_policy_and_warnings(
 /// `ResultStatus::Dirty` sheets) and refresh internal links without recomputing unrelated branches,
 /// returning both the [`RecalcSummary`] and any structured link refresh warnings.
 ///
-/// External links are refreshed only when an explicit [`ExternalPathPolicy`] is provided (`AUD-02-18`).
+/// External links are refreshed only when an explicit [`dag::ExternalLinkRefreshContext`] is provided (`AUD-02-18`).
 pub(super) fn recalculate_dirty_with_links_and_warnings(
     doc: &mut ProjectDocument,
     dirty_seeds: &[SheetId],
-    external_policy: Option<&ExternalPathPolicy>,
+    external_links: Option<dag::ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<(RecalcSummary, Vec<String>), EngineError> {
-    let (report, refreshed_links) = dag::recalculate_dirty_with_links_report(doc, dirty_seeds, external_policy, cancelled)?;
+    let (report, refreshed_links) = dag::recalculate_dirty_with_links_report(doc, dirty_seeds, external_links, cancelled)?;
     let link_warnings = report.warning_messages();
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
@@ -84,14 +87,14 @@ pub(super) fn recalculate_dirty_with_links_and_warnings(
 /// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any pending
 /// `ResultStatus::Dirty` sheets) and refresh internal links without recomputing unrelated branches.
 ///
-/// External links are refreshed only when an explicit [`ExternalPathPolicy`] is provided (`AUD-02-18`).
+/// External links are refreshed only when an explicit [`dag::ExternalLinkRefreshContext`] is provided (`AUD-02-18`).
 pub(super) fn recalculate_dirty_with_links(
     doc: &mut ProjectDocument,
     dirty_seeds: &[SheetId],
-    external_policy: Option<&ExternalPathPolicy>,
+    external_links: Option<dag::ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<RecalcSummary, EngineError> {
-    let (summary, _) = recalculate_dirty_with_links_and_warnings(doc, dirty_seeds, external_policy, cancelled)?;
+    let (summary, _) = recalculate_dirty_with_links_and_warnings(doc, dirty_seeds, external_links, cancelled)?;
     Ok(summary)
 }
 
@@ -553,6 +556,7 @@ fn exec_new_project_with_id(ctx: &mut Ctx<'_>, command_id: &str, parsed: NewProj
     let doc = ProjectDocument::new(title)?;
     let result_title = doc.title.clone();
     ctx.session.doc = doc;
+    ctx.session.clear_authorized_external_link_paths();
     ctx.session.set_file_path(None, false);
     Ok(CommandOutcome::mutated(command_id, "created new project", json!({ "title": result_title })))
 }
@@ -593,6 +597,7 @@ pub(crate) fn exec_project_open(ctx: &mut Ctx<'_>, parsed: OpenProjectParams) ->
 
     let opened_from_path = opened_path.is_some();
     ctx.session.doc = loaded;
+    ctx.session.clear_authorized_external_link_paths();
     ctx.session.set_file_path(opened_path, opened_from_path);
     Ok(CommandOutcome::mutated(
         "project.open",
@@ -932,6 +937,7 @@ pub(crate) fn exec_project_instantiate_template(ctx: &mut Ctx<'_>, parsed: Insta
     let (mut instantiated, mut warnings) = instantiate_template_bytes_with_warnings(&bytes, parsed.title.as_deref())?;
     warnings.extend(normalize_loaded_document(&mut instantiated));
     ctx.session.doc = instantiated;
+    ctx.session.clear_authorized_external_link_paths();
     ctx.session.set_file_path(None, false);
     Ok(CommandOutcome::mutated(
         "project.instantiateTemplate",
@@ -962,19 +968,33 @@ pub(crate) fn exec_project_inspect(ctx: &mut Ctx<'_>, parsed: InspectProjectPara
     Ok(CommandOutcome::read_only("project.inspect", "inspected project", summary.to_project_inspect_json()))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecalculateParams {
-    /// Refresh external delimited-file links before recalculating downstream analyses (default true).
+    /// Refresh authorized external delimited-file links before recalculating downstream analyses (default true; unapproved persisted external links remain inert with a warning).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_external_links: Option<bool>,
+    /// Optional exact external delimited-file paths explicitly approved for refresh in the current session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorized_external_paths: Option<Vec<String>>,
 }
 
 pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculateParams) -> Result<CommandOutcome, EngineError> {
+    if let Some(ref paths) = parsed.authorized_external_paths {
+        for raw_path in paths {
+            let _ = ctx.session.authorize_external_link_path(Path::new(raw_path))?;
+        }
+    }
     let include_external = parsed.include_external_links.unwrap_or(true);
     let recalc_policy = ctx.session.path_policy.clone();
-    let (summary, link_warnings) =
-        recalculate_with_links_under_policy_and_warnings(&mut ctx.session.doc, include_external, &recalc_policy, Some(ctx.cancelled))?;
+    let authorized_paths = ctx.session.authorized_external_link_paths.clone();
+    let (summary, link_warnings) = recalculate_with_links_under_policy_and_warnings(
+        &mut ctx.session.doc,
+        include_external,
+        &recalc_policy,
+        &authorized_paths,
+        Some(ctx.cancelled),
+    )?;
     let message = match summary.failure_note() {
         Some(note) => format!("recalculated project{note}"),
         None => String::from("recalculated project"),

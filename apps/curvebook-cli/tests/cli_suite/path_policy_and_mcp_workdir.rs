@@ -94,7 +94,10 @@ fn r1_s12_01_batch_run_and_direct_workdir_reject_stored_external_link_escapes() 
         serde_json::to_vec_pretty(&json!({
             "schema": "curvebook.batch.v1",
             "project": "linked_ok.curvebook",
-            "commands": [{ "cmd": "project.recalculate", "params": { "include_external_links": true } }],
+            "commands": [{
+                "cmd": "project.recalculate",
+                "params": { "include_external_links": true, "authorized_external_paths": ["inside_data.csv"] }
+            }],
             "exports": [{ "format": "csv", "sheet": "d1", "out": "out_ok.csv" }]
         }))
         .expect("json"),
