@@ -158,7 +158,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! cargo cyclonedx --version 2>/dev/null | grep -Fx 'cargo-cyclonedx-cyclonedx 0.5.10'; then
-            cargo +1.99.1 install --locked cargo-cyclonedx --version 0.5.10
+            cargo install --locked cargo-cyclonedx --version 0.5.10
           fi
           cargo deny --version
           cargo about --version
