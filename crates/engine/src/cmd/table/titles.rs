@@ -1,0 +1,850 @@
+//! Data-table row, column/group, subcolumn titles, display decimals, and MV rename propagation.
+
+use std::collections::BTreeSet;
+
+use curvebook_doc::{
+    AnalysisKind, DataSetColumn, DataSheet, ExtractColumnRef, MultipleVariablesTable, NestedGroupColumn, NestedTable, ProjectDocument, SheetId,
+    TableArchetype, TransformAnalysisSpec, VariableSource, default_column_label, validate_rows, validate_title,
+};
+use curvebook_transform::formula::{DependencyTarget, extract_dependencies, parse_formula};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::cells::{mutate_data_sheet_and_recalc, mutate_doc_data_sheet_and_recalc};
+use crate::cmd::Ctx;
+use crate::cmd::helpers::{bad_input, require_unfrozen_data_sheet_mut};
+use crate::{CommandOutcome, EngineError, ErrorCode};
+
+fn set_row_title(arch: &mut TableArchetype, row: usize, title: Option<String>) -> Result<(), EngineError> {
+    let row_count = arch.row_count();
+    let val = title.unwrap_or_default();
+    match arch {
+        TableArchetype::Xy(t) => set_row_title_vec(&mut t.row_titles, row_count, row, val),
+        TableArchetype::Column(t) => set_row_title_vec(&mut t.row_titles, row_count, row, val),
+        TableArchetype::Grouped(t) => set_row_title_vec(&mut t.row_titles, row_count, row, val),
+        TableArchetype::Contingency(t) => set_row_title_vec(&mut t.row_titles, row_count, row, val),
+        TableArchetype::Survival(t) => set_row_title_vec(&mut t.row_titles, row_count, row, val),
+        TableArchetype::PartsOfWhole(t) => set_row_title_vec(&mut t.slice_labels, row_count, row, val),
+        TableArchetype::MultipleVariables(t) => set_row_title_vec(&mut t.row_titles, row_count, row, val),
+        TableArchetype::Nested(t) => set_row_title_vec(&mut t.row_titles, row_count, row, val),
+    }
+}
+
+fn set_row_title_vec(titles: &mut Vec<String>, row_count: usize, row: usize, val: String) -> Result<(), EngineError> {
+    if row >= row_count {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("row {row} out of range (row count {row_count})"))
+            .with_remediation(format!("Choose a row index in 0..{row_count}.")));
+    }
+    let needed = row.checked_add(1).ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "row index overflow"))?;
+    validate_rows(needed)?;
+    validate_title(&val)?;
+    if titles.len() < needed {
+        titles.resize(needed, String::new());
+    }
+    if let Some(slot) = titles.get_mut(row) {
+        *slot = val;
+    }
+    Ok(())
+}
+
+fn validate_row_title_batch(arch: &TableArchetype, start_row: usize, titles: &[Option<String>]) -> Result<(), EngineError> {
+    let row_count = arch.row_count();
+    if !titles.is_empty() {
+        let end_exclusive =
+            start_row.checked_add(titles.len()).ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "row title range overflow"))?;
+        if end_exclusive > row_count {
+            return Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                format!("row title range {start_row}..{end_exclusive} exceeds row count {row_count}"),
+            ));
+        }
+    }
+    for s in titles.iter().flatten() {
+        validate_title(s)?;
+    }
+    Ok(())
+}
+
+fn set_group_title(arch: &mut TableArchetype, col: usize, title: &str) -> Result<(), EngineError> {
+    validate_title(title)?;
+    match arch {
+        TableArchetype::Xy(t) => set_ds_title(&mut t.data_sets, col, title),
+        TableArchetype::Column(t) => set_ds_title(&mut t.data_sets, col, title),
+        TableArchetype::Grouped(t) => set_ds_title(&mut t.data_sets, col, title),
+        TableArchetype::Contingency(t) => set_ds_title(&mut t.data_sets, col, title),
+        TableArchetype::PartsOfWhole(t) => set_ds_title(&mut t.data_sets, col, title),
+        TableArchetype::Survival(t) => set_ds_title(&mut t.cohorts, col, title),
+        TableArchetype::MultipleVariables(t) => {
+            let var = t.variables.get_mut(col).ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("variable {col} out of range")))?;
+            var.title = title.to_owned();
+            Ok(())
+        }
+        TableArchetype::Nested(t) => {
+            let grp = t.groups.get_mut(col).ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("group {col} out of range")))?;
+            grp.title = title.to_owned();
+            Ok(())
+        }
+    }
+}
+
+fn set_ds_title(sets: &mut [DataSetColumn], col: usize, title: &str) -> Result<(), EngineError> {
+    validate_title(title)?;
+    let ds = sets.get_mut(col).ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("column {col} out of range")))?;
+    ds.title = title.to_owned();
+    Ok(())
+}
+
+fn set_nested_subcol_title(nested: &mut NestedTable, col_opt: Option<usize>, subcol: usize, title: &str) -> Result<(), EngineError> {
+    validate_title(title)?;
+    if let Some(col) = col_opt {
+        let grp = nested.groups.get_mut(col).ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("group {col} out of range")))?;
+        assign_nested_group_subcol_title(grp, subcol, title)?;
+    } else {
+        for grp in &mut nested.groups {
+            assign_nested_group_subcol_title(grp, subcol, title)?;
+        }
+    }
+    Ok(())
+}
+
+fn assign_nested_group_subcol_title(grp: &mut NestedGroupColumn, subcol: usize, title: &str) -> Result<(), EngineError> {
+    let width = grp.cells.first().map_or(grp.subcolumn_titles.len(), Vec::len);
+    assign_subcol_title(&mut grp.subcolumn_titles, width, subcol, title)
+}
+
+fn assign_subcol_title(titles: &mut Vec<String>, width: usize, subcol: usize, title: &str) -> Result<(), EngineError> {
+    validate_title(title)?;
+    if subcol >= width {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("subcolumn {subcol} out of range (width {width})")));
+    }
+    if titles.len() < width {
+        titles.resize(width, String::new());
+    }
+    if let Some(slot) = titles.get_mut(subcol) {
+        *slot = title.to_owned();
+    }
+    Ok(())
+}
+
+fn set_x_or_factor_title(
+    arch: &mut TableArchetype,
+    x_title: Option<&str>,
+    row_factor: Option<&str>,
+    col_factor: Option<&str>,
+) -> Result<(), EngineError> {
+    if let Some(xt) = x_title {
+        validate_title(xt)?;
+    }
+    if let Some(rf) = row_factor {
+        validate_title(rf)?;
+    }
+    if let Some(cf) = col_factor {
+        validate_title(cf)?;
+    }
+    if let Some(xt) = x_title {
+        match arch {
+            TableArchetype::Xy(t) => t.x_title = xt.to_owned(),
+            TableArchetype::Survival(t) => t.time_title = xt.to_owned(),
+            _ => return Err(EngineError::with_code(ErrorCode::BadInput, "x_title/time_title applies only to XY or Survival tables")),
+        }
+    }
+    if row_factor.is_some() || col_factor.is_some() {
+        match arch {
+            TableArchetype::Grouped(t) => {
+                if let Some(rf) = row_factor {
+                    t.row_factor_title = rf.to_owned();
+                }
+                if let Some(cf) = col_factor {
+                    t.column_factor_title = cf.to_owned();
+                }
+            }
+            TableArchetype::Contingency(t) => {
+                if let Some(rf) = row_factor {
+                    t.row_factor_title = rf.to_owned();
+                }
+                if let Some(cf) = col_factor {
+                    t.column_factor_title = cf.to_owned();
+                }
+            }
+            _ => return Err(EngineError::with_code(ErrorCode::BadInput, "factor titles apply only to Grouped or Contingency tables")),
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetRowTitlesParams {
+    /// Target data sheet identifier.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Batch of row titles (null clears a title).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titles: Option<Vec<Option<String>>>,
+    /// Starting row for `titles` batch (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_row: Option<usize>,
+    /// Single row index when `titles` is omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
+    /// Single row title (omit or null to clear).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+pub(crate) fn exec_set_row_titles(ctx: &mut Ctx<'_>, p: SetRowTitlesParams) -> Result<CommandOutcome, EngineError> {
+    if let Some(ref title) = p.title {
+        validate_title(title)?;
+    }
+    let (id, updated, recalc) = mutate_data_sheet_and_recalc(ctx, &p.sheet_id, false, |ds| {
+        let mut updated = 0usize;
+        if let Some(titles) = p.titles {
+            let start_row = p.start_row.unwrap_or(0);
+            validate_row_title_batch(&ds.archetype, start_row, &titles)?;
+            for (offset, title) in titles.into_iter().enumerate() {
+                set_row_title(&mut ds.archetype, start_row.saturating_add(offset), title)?;
+                updated = updated.saturating_add(1);
+            }
+        } else {
+            let row = p.row.ok_or_else(|| {
+                bad_input("table.setRowTitles requires `titles` or `row`").with_remediation("Supply a `titles` array or a single `row` index.")
+            })?;
+            set_row_title(&mut ds.archetype, row, p.title)?;
+            updated = 1;
+        }
+        Ok(updated)
+    })?;
+    Ok(recalc.outcome(
+        "table.setRowTitles",
+        "updated row titles",
+        json!({
+            "sheet_id": id.as_str(),
+            "updated_count": updated,
+        }),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// 5 & 6. table.setGroupTitles / table.setTitles
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetTitlesParams {
+    /// Target data sheet identifier.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// X or Survival time axis title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_title: Option<String>,
+    /// Row factor title (Grouped/Contingency).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_factor_title: Option<String>,
+    /// Column factor title (Grouped/Contingency).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_factor_title: Option<String>,
+    /// Batch of dataset/column/group titles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titles: Option<Vec<String>>,
+    /// Starting column index for `titles` batch (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_col: Option<usize>,
+    /// Single dataset/column title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Column index for single `title` update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
+    /// Batch of row titles starting at row 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_titles: Option<Vec<Option<String>>>,
+}
+
+pub(crate) fn exec_set_group_titles(ctx: &mut Ctx<'_>, p: SetTitlesParams) -> Result<CommandOutcome, EngineError> {
+    exec_set_titles_with_id("table.setGroupTitles", ctx, p)
+}
+
+pub(crate) fn exec_set_titles(ctx: &mut Ctx<'_>, p: SetTitlesParams) -> Result<CommandOutcome, EngineError> {
+    exec_set_titles_with_id("table.setTitles", ctx, p)
+}
+
+fn resolve_mv_title_index(titles: &[String], name: &str) -> Option<usize> {
+    let needle = name.trim();
+    if let Some(pos) = titles.iter().position(|t| t.trim() == needle) {
+        return Some(pos);
+    }
+    if let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(needle)) {
+        return Some(pos);
+    }
+    (0..titles.len()).find(|&i| default_column_label(i).eq_ignore_ascii_case(needle))
+}
+
+pub(crate) fn resolve_mv_role_title_index(titles: &[String], name: &str) -> Option<usize> {
+    let needle = name.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let exact: Vec<usize> = titles.iter().enumerate().filter(|(_, t)| t.trim() == needle).map(|(i, _)| i).collect();
+    if let [only] = exact.as_slice() {
+        return Some(*only);
+    }
+    if exact.len() > 1 {
+        return None;
+    }
+    let ci: Vec<usize> = titles.iter().enumerate().filter(|(_, t)| t.trim().eq_ignore_ascii_case(needle)).map(|(i, _)| i).collect();
+    match ci.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
+pub(crate) fn collect_downstream_mv_formulas(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<String> {
+    let mut out = Vec::new();
+    for rs in &doc.result_sheets {
+        if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) = &rs.analysis.kind
+        {
+            if let Some(f) = filter_formula {
+                out.push(f.clone());
+            }
+            for dc in derived_columns {
+                out.push(dc.formula.clone());
+            }
+        }
+    }
+    out
+}
+
+// Match the source column that derived-column assignment would replace.
+pub(super) fn is_derived_extract_role(name: &str, derived_columns: &[curvebook_doc::DerivedColumnFormula], source_titles: &[String]) -> bool {
+    let Some(bound_col) = resolve_mv_role_title_index(source_titles, name) else {
+        return false;
+    };
+    derived_columns.iter().any(|column| {
+        let title = column.title.trim();
+        source_titles
+            .iter()
+            .position(|source| source.trim() == title)
+            .or_else(|| source_titles.iter().position(|source| source.trim().eq_ignore_ascii_case(title)))
+            == Some(bound_col)
+    })
+}
+
+pub(crate) fn collect_downstream_mv_role_names(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<String> {
+    let Some(DataSheet { archetype: TableArchetype::MultipleVariables(mv), .. }) = doc.data_sheet(sheet_id) else {
+        return Vec::new();
+    };
+    let source_titles: Vec<_> = mv.variables.iter().map(|variable| variable.title.clone()).collect();
+    let mut out = Vec::new();
+    for rs in &doc.result_sheets {
+        if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(bindings), derived_columns, .. }) =
+                &rs.analysis.kind
+        {
+            for (_, col_ref) in bindings.iter_refs() {
+                if let ExtractColumnRef::Name(name) = col_ref
+                    && !is_derived_extract_role(name, derived_columns, &source_titles)
+                {
+                    out.push(name.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn validate_mv_title_edits_no_formula_collision(
+    mv: &MultipleVariablesTable,
+    downstream_formulas: &[String],
+    downstream_role_names: &[String],
+    old_titles: &[String],
+    proposed_titles: &[String],
+) -> Result<(), EngineError> {
+    if old_titles == proposed_titles {
+        return Ok(());
+    }
+    let mut formulas: Vec<&str> = mv
+        .variables
+        .iter()
+        .filter_map(|v| match &v.source {
+            VariableSource::Calculated { formula } => Some(formula.as_str()),
+            VariableSource::Entered => None,
+        })
+        .collect();
+    formulas.extend(downstream_formulas.iter().map(String::as_str));
+    if formulas.is_empty() && downstream_role_names.is_empty() {
+        return Ok(());
+    }
+
+    let mut referenced_cols = BTreeSet::new();
+    let mut role_cols = BTreeSet::new();
+    let mut resolved_refs: Vec<(String, usize, bool)> = Vec::new();
+    for formula in formulas {
+        if let Ok(expr) = parse_formula(formula) {
+            for dep in extract_dependencies(&expr) {
+                if let DependencyTarget::ColumnName(name) = dep
+                    && let Some(col_idx) = resolve_mv_title_index(old_titles, &name)
+                {
+                    referenced_cols.insert(col_idx);
+                    resolved_refs.push((name, col_idx, false));
+                }
+            }
+        }
+    }
+    for role_name in downstream_role_names {
+        if let Some(col_idx) = resolve_mv_role_title_index(old_titles, role_name) {
+            referenced_cols.insert(col_idx);
+            role_cols.insert(col_idx);
+            resolved_refs.push((role_name.clone(), col_idx, true));
+        }
+    }
+
+    for &dep_col in &referenced_cols {
+        let Some(old_raw) = old_titles.get(dep_col) else {
+            continue;
+        };
+        let Some(new_raw) = proposed_titles.get(dep_col) else {
+            continue;
+        };
+        let old_trimmed = old_raw.trim();
+        let new_trimmed = new_raw.trim();
+        let usage_kind = if role_cols.contains(&dep_col) { "an active Extract & Rearrange role binding" } else { "a calculated formula" };
+        if !old_trimmed.is_empty() && new_trimmed.is_empty() {
+            return Err(EngineError::with_code(
+                ErrorCode::Conflict,
+                format!("cannot clear title of variable `{old_trimmed}` (column {dep_col}) because it is referenced by {usage_kind}"),
+            )
+            .with_remediation("Provide a non-empty, unique variable title."));
+        }
+        let effective_name = if new_trimmed.is_empty() { default_column_label(dep_col) } else { new_trimmed.to_owned() };
+        for (other_col, other_raw) in proposed_titles.iter().enumerate() {
+            if other_col == dep_col {
+                continue;
+            }
+            let other_trimmed = other_raw.trim();
+            let collides = if other_trimmed.is_empty() {
+                default_column_label(other_col).eq_ignore_ascii_case(&effective_name)
+            } else {
+                other_trimmed.eq_ignore_ascii_case(&effective_name)
+            };
+            if collides {
+                let target_desc = if role_cols.contains(&dep_col) { "role-bound" } else { "formula-referenced" };
+                return Err(EngineError::with_code(
+                    ErrorCode::Conflict,
+                    format!("variable title `{effective_name}` would collide between column {other_col} and {target_desc} column {dep_col}"),
+                )
+                .with_remediation("Choose unique variable titles for columns referenced by calculated formulas or Extract & Rearrange roles."));
+            }
+        }
+    }
+
+    for (ref_name, orig_col, is_role) in resolved_refs {
+        let ref_trimmed = ref_name.trim();
+        let old_trimmed = old_titles.get(orig_col).map_or("", |s| s.trim());
+        let new_trimmed = proposed_titles.get(orig_col).map_or("", |s| s.trim());
+        let matches_old = if is_role {
+            old_trimmed == ref_trimmed
+                || (old_trimmed.eq_ignore_ascii_case(ref_trimmed)
+                    && old_titles.iter().filter(|t| t.trim().eq_ignore_ascii_case(old_trimmed)).count() == 1)
+        } else {
+            old_trimmed == ref_trimmed
+        };
+        let is_rewritten_by_propagate = !old_trimmed.is_empty()
+            && !new_trimmed.is_empty()
+            && matches_old
+            && !old_titles.get(..orig_col).is_some_and(|prevs| prevs.iter().any(|prev| prev.trim() == old_trimmed));
+        let post_rename_token = if is_rewritten_by_propagate { new_trimmed } else { ref_trimmed };
+        let rebounds_to = if is_role {
+            resolve_mv_role_title_index(proposed_titles, post_rename_token)
+        } else {
+            resolve_mv_title_index(proposed_titles, post_rename_token)
+        };
+        if rebounds_to != Some(orig_col) {
+            let ref_kind = if is_role { "an Extract & Rearrange role binding" } else { "a calculated formula" };
+            let msg = match rebounds_to {
+                Some(other_col) => {
+                    format!("variable reference `{ref_trimmed}` in {ref_kind} would silently rebind from column {orig_col} to column {other_col}")
+                }
+                None => format!("variable reference `{ref_trimmed}` in {ref_kind} would no longer resolve to column {orig_col}"),
+            };
+            return Err(EngineError::with_code(ErrorCode::Conflict, msg)
+                .with_remediation("Choose unique variable titles that do not shadow formula or role references."));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, old_titles: &[String]) {
+    let renames: Vec<(String, String)> = {
+        let Some(ds) = doc.data_sheet(sheet_id) else {
+            return;
+        };
+        let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+            return;
+        };
+        let mut pairs = Vec::new();
+        for (idx, old_title) in old_titles.iter().enumerate() {
+            let old_t = old_title.trim();
+            if old_t.is_empty() || old_titles.get(..idx).is_some_and(|prevs| prevs.iter().any(|prev| prev.trim() == old_t)) {
+                continue;
+            }
+            if let Some(var) = mv.variables.get(idx) {
+                let new_t = var.title.trim();
+                if !new_t.is_empty() && old_t != new_t {
+                    pairs.push((old_t.to_owned(), new_t.to_owned()));
+                }
+            }
+        }
+        pairs
+    };
+    if renames.is_empty() {
+        return;
+    }
+    let rename_refs: Vec<(&str, &str)> = renames.iter().map(|(o, n)| (o.as_str(), n.as_str())).collect();
+    if let Some(ds) = doc.data_sheet_mut(sheet_id)
+        && let TableArchetype::MultipleVariables(mv) = &mut ds.archetype
+    {
+        for var in &mut mv.variables {
+            if let VariableSource::Calculated { formula } = &mut var.source
+                && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_column_refs(formula, &rename_refs)
+            {
+                *formula = rewritten;
+            }
+        }
+    }
+    for rs in &mut doc.result_sheets {
+        if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, roles, .. }) =
+                &mut rs.analysis.kind
+        {
+            if let Some(f) = filter_formula.as_mut()
+                && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_column_refs(f, &rename_refs)
+            {
+                *f = rewritten;
+            }
+            for dc in derived_columns.iter_mut() {
+                if let Some(rewritten) = curvebook_transform::formula::rewrite_formula_column_refs(&dc.formula, &rename_refs) {
+                    dc.formula = rewritten;
+                }
+            }
+            if let Some(bindings) = roles.as_mut() {
+                for (_, col_ref) in bindings.iter_refs_mut() {
+                    if let ExtractColumnRef::Name(name) = col_ref
+                        && !is_derived_extract_role(name, derived_columns, old_titles)
+                    {
+                        let needle = name.trim();
+                        if let Some((_, new_t)) = renames.iter().find(|(old_t, _)| old_t == needle).or_else(|| {
+                            renames.iter().find(|(old_t, _)| {
+                                old_t.eq_ignore_ascii_case(needle) && old_titles.iter().filter(|t| t.trim().eq_ignore_ascii_case(old_t)).count() == 1
+                            })
+                        }) {
+                            *name = new_t.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesParams) -> Result<CommandOutcome, EngineError> {
+    if p.titles.is_some() && p.title.is_some() {
+        return Err(bad_input(format!("cannot combine `titles` with single `title` in `{command_id}`"))
+            .with_remediation("Supply either `titles` (with optional `start_col`) or single `title` with `col`, not both.")
+            .with_details(json!({ "pointer": "/titles" })));
+    }
+    if p.title.is_some() && p.col.is_none() {
+        return Err(bad_input("missing required `col` for single `title` update")
+            .with_remediation("Provide `col` (or pass a `titles` array).")
+            .with_details(json!({ "pointer": "/col" })));
+    }
+    if p.x_title.is_none()
+        && p.row_factor_title.is_none()
+        && p.column_factor_title.is_none()
+        && p.titles.as_ref().is_none_or(Vec::is_empty)
+        && p.title.is_none()
+        && p.row_titles.as_ref().is_none_or(Vec::is_empty)
+    {
+        return Err(bad_input(format!(
+            "{command_id} requires at least one title update (`title`/`col`, `titles`, `x_title`, `row_factor_title`, `column_factor_title`, or `row_titles`)"
+        )));
+    }
+    if let Some(ref title) = p.title {
+        validate_title(title)?;
+    }
+    let raw_id = p.sheet_id.clone();
+    let (id, updated, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+        let downstream_formulas = collect_downstream_mv_formulas(doc, id);
+        let downstream_role_names = collect_downstream_mv_role_names(doc, id);
+        let (old_mv_titles, updated): (Option<Vec<String>>, usize) = {
+            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            let old: Option<Vec<String>> = match &ds.archetype {
+                TableArchetype::MultipleVariables(mv) => Some(mv.variables.iter().map(|v| v.title.clone()).collect()),
+                _ => None,
+            };
+            if let Some(xt) = p.x_title.as_deref() {
+                validate_title(xt)?;
+            }
+            if let Some(rf) = p.row_factor_title.as_deref() {
+                validate_title(rf)?;
+            }
+            if let Some(cf) = p.column_factor_title.as_deref() {
+                validate_title(cf)?;
+            }
+            if let Some(titles) = p.titles.as_deref() {
+                for title in titles {
+                    validate_title(title)?;
+                }
+            }
+            if let Some(row_titles) = p.row_titles.as_deref() {
+                validate_row_title_batch(&ds.archetype, 0, row_titles)?;
+            }
+
+            if let TableArchetype::MultipleVariables(mv) = &ds.archetype
+                && let Some(ref old_titles) = old
+                && (p.titles.is_some() || p.title.is_some())
+            {
+                let mut proposed_titles = old_titles.clone();
+                if let Some(ref titles) = p.titles {
+                    let start_col = p.start_col.unwrap_or(0);
+                    for (offset, title) in titles.iter().enumerate() {
+                        let col = start_col.checked_add(offset).ok_or_else(|| bad_input("column index overflow"))?;
+                        let slot = proposed_titles.get_mut(col).ok_or_else(|| bad_input(format!("variable {col} out of range")))?;
+                        *slot = title.clone();
+                    }
+                } else if let Some(ref title) = p.title {
+                    let col = p.col.ok_or_else(|| {
+                        bad_input("missing required `col` for single `title` update").with_remediation("Provide `col` (or pass a `titles` array).")
+                    })?;
+                    let slot = proposed_titles.get_mut(col).ok_or_else(|| bad_input(format!("variable {col} out of range")))?;
+                    *slot = title.clone();
+                }
+                validate_mv_title_edits_no_formula_collision(mv, &downstream_formulas, &downstream_role_names, old_titles, &proposed_titles)?;
+            }
+
+            let mut updated = 0usize;
+            if let Some(xt) = p.x_title.as_deref() {
+                set_x_or_factor_title(&mut ds.archetype, Some(xt), None, None)?;
+                updated = updated.saturating_add(1);
+            }
+            if p.row_factor_title.is_some() || p.column_factor_title.is_some() {
+                set_x_or_factor_title(&mut ds.archetype, None, p.row_factor_title.as_deref(), p.column_factor_title.as_deref())?;
+                updated = updated.saturating_add(1);
+            }
+            if let Some(titles) = p.titles {
+                let start_col = p.start_col.unwrap_or(0);
+                for (offset, title) in titles.iter().enumerate() {
+                    let col = start_col.checked_add(offset).ok_or_else(|| bad_input("column index overflow"))?;
+                    set_group_title(&mut ds.archetype, col, title)?;
+                    updated = updated.saturating_add(1);
+                }
+            } else if let Some(title) = p.title.as_deref() {
+                let col = p.col.ok_or_else(|| {
+                    bad_input("missing required `col` for single `title` update").with_remediation("Provide `col` (or pass a `titles` array).")
+                })?;
+                set_group_title(&mut ds.archetype, col, title)?;
+                updated = updated.saturating_add(1);
+            }
+            if let Some(row_titles) = p.row_titles {
+                for (idx, title) in row_titles.into_iter().enumerate() {
+                    set_row_title(&mut ds.archetype, idx, title)?;
+                    updated = updated.saturating_add(1);
+                }
+            }
+            if updated == 0 {
+                return Err(bad_input(format!("{command_id} applied zero title updates")));
+            }
+            (old, updated)
+        };
+        if let Some(old_titles) = old_mv_titles.as_deref() {
+            propagate_mv_variable_renames(doc, id, old_titles);
+        }
+        Ok(updated)
+    })?;
+    Ok(recalc.outcome(
+        command_id,
+        "updated group titles",
+        json!({
+            "sheet_id": id.as_str(),
+            "updated_count": updated,
+        }),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// 7. table.setSubcolumnTitles
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetSubcolumnTitlesParams {
+    /// Target Nested data sheet identifier.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Optional group index (omit to update all groups).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
+    /// Batch of subcolumn titles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titles: Option<Vec<String>>,
+    /// Starting subcolumn index (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_subcol: Option<usize>,
+    /// Single subcolumn index when `titles` is omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol: Option<usize>,
+    /// Single subcolumn title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+pub(crate) fn exec_set_subcolumn_titles(ctx: &mut Ctx<'_>, p: SetSubcolumnTitlesParams) -> Result<CommandOutcome, EngineError> {
+    if let Some(ref title) = p.title {
+        validate_title(title)?;
+    }
+    if let Some(ref titles) = p.titles {
+        for title in titles {
+            validate_title(title)?;
+        }
+    }
+    let raw_id = p.sheet_id.clone();
+    let (id, updated, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
+        let TableArchetype::Nested(nested) = &mut ds.archetype else {
+            return Err(bad_input(format!("sheet `{}` does not store explicit subcolumn titles (only Nested tables store subcolumn_titles)", ds.id))
+                .with_remediation("Select a Nested data table."));
+        };
+
+        let mut updated = 0usize;
+        if let Some(titles) = p.titles {
+            let start_subcol = p.start_subcol.unwrap_or(0);
+            for (offset, title) in titles.iter().enumerate() {
+                let subcol = start_subcol.checked_add(offset).ok_or_else(|| bad_input("subcolumn index overflow"))?;
+                set_nested_subcol_title(nested, p.col, subcol, title)?;
+                updated = updated.saturating_add(1);
+            }
+        } else {
+            let subcol = p.subcol.ok_or_else(|| bad_input("missing required `subcol`"))?;
+            let title = p.title.as_deref().ok_or_else(|| bad_input("missing required `title`"))?;
+            set_nested_subcol_title(nested, p.col, subcol, title)?;
+            updated = 1;
+        }
+        Ok(updated)
+    })?;
+    Ok(recalc.outcome(
+        "table.setSubcolumnTitles",
+        "updated subcolumn titles",
+        json!({
+            "sheet_id": id.as_str(),
+            "updated_count": updated,
+        }),
+    ))
+}
+
+/// Parameters for `table.setDisplayDecimals`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetDisplayDecimalsParams {
+    /// Target data sheet identifier or title.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based dataset/column index to update, or omit to update all columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
+    /// Fixed decimal places (`0..=15`) for grid/export formatting, or `null` to restore automatic formatting.
+    #[schemars(range(min = 0, max = 15))]
+    #[serde(default)]
+    pub decimals: Option<u8>,
+    /// Whether to update the XY table's X column (`x_display_decimals`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_column: Option<bool>,
+}
+
+fn assign_ds_display_decimals(sets: &mut [curvebook_doc::DataSetColumn], col: Option<usize>, decimals: Option<u8>) -> Result<usize, EngineError> {
+    if let Some(c) = col {
+        let ds = sets.get_mut(c).ok_or_else(|| bad_input(format!("column {c} out of range")))?;
+        ds.display_decimals = decimals;
+        Ok(1)
+    } else {
+        for ds in sets.iter_mut() {
+            ds.display_decimals = decimals;
+        }
+        Ok(sets.len())
+    }
+}
+
+pub(crate) fn exec_set_display_decimals(ctx: &mut Ctx<'_>, p: SetDisplayDecimalsParams) -> Result<CommandOutcome, EngineError> {
+    if let Some(d) = p.decimals
+        && d > curvebook_doc::MAX_DISPLAY_DECIMALS
+    {
+        return Err(bad_input(format!("`decimals` ({d}) must be in 0..={}", curvebook_doc::MAX_DISPLAY_DECIMALS))
+            .with_details(json!({ "pointer": "/decimals" })));
+    }
+    let raw_id = p.sheet_id.clone();
+    let decimals = p.decimals;
+    let col = p.col;
+    let x_column = p.x_column;
+    let (id, updated, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
+        if x_column == Some(true) && !matches!(ds.archetype, TableArchetype::Xy(_)) {
+            return Err(bad_input("`x_column: true` is only supported on XY tables")
+                .with_remediation("Omit `x_column` or select an XY data table.")
+                .with_details(json!({ "pointer": "/x_column" })));
+        }
+        let mut updated = 0_usize;
+        match &mut ds.archetype {
+            TableArchetype::Xy(t) => {
+                if x_column == Some(true) || (col.is_none() && x_column != Some(false)) {
+                    t.x_display_decimals = decimals;
+                    updated = updated.saturating_add(1);
+                }
+                if col.is_some() || x_column != Some(true) {
+                    updated = updated.saturating_add(assign_ds_display_decimals(&mut t.data_sets, col, decimals)?);
+                }
+            }
+            TableArchetype::Column(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::Grouped(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::Contingency(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::PartsOfWhole(t) => {
+                updated = assign_ds_display_decimals(&mut t.data_sets, col, decimals)?;
+            }
+            TableArchetype::Survival(t) => {
+                updated = assign_ds_display_decimals(&mut t.cohorts, col, decimals)?;
+            }
+            TableArchetype::MultipleVariables(t) => {
+                if let Some(c) = col {
+                    let var = t.variables.get_mut(c).ok_or_else(|| bad_input(format!("variable {c} out of range")))?;
+                    var.display_decimals = decimals;
+                    updated = 1;
+                } else {
+                    for var in &mut t.variables {
+                        var.display_decimals = decimals;
+                    }
+                    updated = t.variables.len();
+                }
+            }
+            TableArchetype::Nested(_) => {
+                return Err(bad_input("Nested tables do not store per-column `display_decimals`")
+                    .with_remediation("Select an XY, Column, Grouped, Contingency, Survival, PartsOfWhole, or MultipleVariables table."));
+            }
+        }
+        if updated == 0 {
+            return Err(bad_input("table.setDisplayDecimals applied zero updates"));
+        }
+        Ok(updated)
+    })?;
+    Ok(recalc.outcome(
+        "table.setDisplayDecimals",
+        "updated display decimal places",
+        json!({
+            "sheet_id": id.as_str(),
+            "decimals": decimals,
+            "updated_count": updated,
+        }),
+    ))
+}

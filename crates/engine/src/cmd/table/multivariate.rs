@@ -1,0 +1,699 @@
+//! Multiple-variables table commands: variable roles, level recoding, categorical ordering, and calculated variables.
+
+use std::collections::BTreeMap;
+
+use curvebook_doc::{
+    AnalysisKind, CellCoord, CellValue, DataSheet, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, ProjectDocument, ResultSheet,
+    SheetCellRange, SheetId, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource,
+    validate_project_cells, validate_title,
+};
+use curvebook_transform::{evaluate_data_sheet_calculated_variables, unlink_calculated_variable, validate_no_formula_cycle};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use super::cells::{ensure_mv_columns_editable, mutate_data_sheet_and_recalc, mutate_doc_data_sheet_and_recalc};
+use super::schema::{ColRef, ensure_range_outside_linked_regions};
+use super::structure::validate_mv_insert_column_no_role_conflict;
+use super::titles::{
+    collect_downstream_mv_formulas, collect_downstream_mv_role_names, propagate_mv_variable_renames, validate_mv_title_edits_no_formula_collision,
+};
+use crate::cmd::Ctx;
+use crate::cmd::helpers::{bad_input, ensure_sheet_not_frozen, parse_sheet_id, require_data_sheet, require_unfrozen_data_sheet_mut};
+use crate::{CommandOutcome, EngineError, ErrorCode};
+
+fn resolve_mv_variable_index(mv: &MultipleVariablesTable, col_ref: Option<&ColRef>, fallback_title: Option<&str>) -> Result<usize, EngineError> {
+    match col_ref {
+        Some(ColRef::Index(idx)) => Ok(*idx),
+        Some(ColRef::Title(title)) => {
+            mv.find_variable(title).ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("variable `{title}` not found")))
+        }
+        None => {
+            if let Some(title) = fallback_title {
+                mv.find_variable(title).ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("variable `{title}` not found")))
+            } else {
+                Err(bad_input("missing required `col` variable index or title")
+                    .with_remediation("Identify the variable by zero-based index or title."))
+            }
+        }
+    }
+}
+
+fn require_mv_table_mut<'a>(doc: &'a mut ProjectDocument, id: &SheetId) -> Result<&'a mut MultipleVariablesTable, EngineError> {
+    let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+    ds_mv_table_mut(ds)
+}
+
+fn ds_mv_table_mut(ds: &mut DataSheet) -> Result<&mut MultipleVariablesTable, EngineError> {
+    match &mut ds.archetype {
+        TableArchetype::MultipleVariables(mv) => Ok(mv),
+        _ => Err(bad_input(format!("sheet `{}` is not a MultipleVariables table", ds.id)).with_remediation("Select a MultipleVariables data sheet.")),
+    }
+}
+
+pub(super) fn parse_variable_role(raw: &str) -> Result<VariableRole, EngineError> {
+    let norm: String = raw.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    match norm.as_str() {
+        "continuous" | "numeric" => Ok(VariableRole::Continuous),
+        "categorical" | "category" | "factor" => Ok(VariableRole::Categorical),
+        "label" | "identifier" | "id" | "text" => Ok(VariableRole::Label),
+        "calculated" | "formula" => Ok(VariableRole::Calculated),
+        _ => Err(bad_input(format!("unknown variable role `{raw}`")).with_remediation("Use continuous, categorical, label, calculated, or auto.")),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetVariableRoleParams {
+    /// Target MultipleVariables sheet identifier.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based variable index or column title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<ColRef>,
+    /// Fallback variable column title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Role: continuous, categorical, label, calculated, or auto.
+    #[schemars(length(min = 1))]
+    pub role: String,
+}
+
+pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams) -> Result<CommandOutcome, EngineError> {
+    let raw_id = p.sheet_id.clone();
+    let (id, (col_idx, final_role, role_inferred), recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
+        let col_idx = {
+            let TableArchetype::MultipleVariables(ref mv) = ds.archetype else {
+                return Err(EngineError::with_code(
+                    ErrorCode::Conflict,
+                    format!("sheet `{}` is `{}` rather than MultipleVariables", ds.id.as_str(), ds.kind().label()),
+                ));
+            };
+            let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
+            ensure_mv_columns_editable(ds, std::iter::once(col_idx))?;
+            col_idx
+        };
+        let is_auto = p.role.eq_ignore_ascii_case("auto") || p.role.eq_ignore_ascii_case("inferred");
+        let requested_role = if is_auto {
+            None
+        } else {
+            let parsed_role = parse_variable_role(&p.role)?;
+            if parsed_role == VariableRole::Calculated {
+                return Err(bad_input("cannot assign role `Calculated` directly on an entered variable; use `table.setCalculatedVariable`")
+                    .with_remediation(
+                        "Set a calculated formula via `table.setCalculatedVariable`, or choose `continuous`, `categorical`, `label`, or `auto`.",
+                    ));
+            }
+            Some(parsed_role)
+        };
+        let mv = ds_mv_table_mut(ds)?;
+        let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
+
+        if let Some(role) = requested_role {
+            var.lock_role(role);
+        } else {
+            var.role_inferred = true;
+            var.refresh_inferred_role();
+        }
+        Ok((col_idx, var.role, var.role_inferred))
+    })?;
+    Ok(recalc.outcome(
+        "table.setVariableRole",
+        "updated variable role",
+        json!({
+            "sheet_id": id.as_str(),
+            "column": col_idx,
+            "role": format!("{final_role:?}"),
+            "role_inferred": role_inferred,
+        }),
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecodeEntryInput {
+    /// Existing level text.
+    pub from: String,
+    /// Replacement level text.
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum RecodeMappingsInput {
+    Pairs(Vec<RecodeEntryInput>),
+    Map(BTreeMap<String, String>),
+}
+
+impl RecodeMappingsInput {
+    fn into_pairs(self) -> Vec<(String, String)> {
+        match self {
+            Self::Pairs(items) => items.into_iter().map(|i| (i.from, i.to)).collect(),
+            Self::Map(map) => map.into_iter().collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecodeLevelsParams {
+    /// Target MultipleVariables sheet identifier.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based variable index or column title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<ColRef>,
+    /// Fallback variable column title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Recode mapping: object `{ old: new }` or array of `{ from, to }`.
+    pub mappings: RecodeMappingsInput,
+}
+
+pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Result<CommandOutcome, EngineError> {
+    let raw_id = p.sheet_id.clone();
+    let pairs = p.mappings.into_pairs();
+    let (id, (col_idx, recoded_count, updated_reference_levels, updated_formula_literals), recalc) =
+        mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+            if let Some(ds) = doc.data_sheet(id)
+                && let TableArchetype::MultipleVariables(ref mv) = ds.archetype
+                && let Ok(col_idx) = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())
+            {
+                ensure_mv_columns_editable(ds, std::iter::once(col_idx))?;
+                let rows = ds.archetype.row_count();
+                if rows > 0 {
+                    let col_range = curvebook_doc::SheetCellRange::new(CellCoord::new(0, col_idx, 0), CellCoord::new(rows - 1, col_idx, 0));
+                    ensure_range_outside_linked_regions(ds, col_range, "recode")?;
+                }
+            }
+            let mv = require_mv_table_mut(doc, id)?;
+            let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
+            let col_titles: Vec<String> = mv.variables.iter().map(|v| v.title.clone()).collect();
+            let (observed_levels_before, recoded_count) = {
+                let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
+                let mut observed: Vec<String> = Vec::new();
+                for cell in &var.cells {
+                    let token = match &cell.value {
+                        CellValue::Text(s) => {
+                            let t = s.trim();
+                            (!t.is_empty()).then(|| t.to_string())
+                        }
+                        CellValue::Number(v) if v.is_finite() => Some(v.to_string()),
+                        _ => None,
+                    };
+                    if let Some(tok) = token
+                        && !observed.iter().any(|existing| existing == &tok)
+                    {
+                        observed.push(tok);
+                    }
+                }
+                (observed, var.recode_levels(&pairs))
+            };
+            let mut updated_formula_literals = 0_usize;
+            for var in &mut mv.variables {
+                if let VariableSource::Calculated { formula } = &mut var.source
+                    && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                        formula,
+                        &col_titles,
+                        col_idx,
+                        &observed_levels_before,
+                        &pairs,
+                    )
+                {
+                    *formula = rewritten;
+                    updated_formula_literals += 1;
+                }
+            }
+            for gs in &mut doc.graph_sheets {
+                gs.spec.recode_variable_levels(id, col_idx, &pairs);
+            }
+            for rs in &mut doc.result_sheets {
+                if rs.analysis.source_sheet_id.as_ref() == Some(id)
+                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) =
+                        &mut rs.analysis.kind
+                {
+                    if let Some(f) = filter_formula.as_mut()
+                        && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                            f,
+                            &col_titles,
+                            col_idx,
+                            &observed_levels_before,
+                            &pairs,
+                        )
+                    {
+                        *f = rewritten;
+                        updated_formula_literals += 1;
+                    }
+                    for dc in derived_columns {
+                        if let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                            &dc.formula,
+                            &col_titles,
+                            col_idx,
+                            &observed_levels_before,
+                            &pairs,
+                        ) {
+                            dc.formula = rewritten;
+                            updated_formula_literals += 1;
+                        }
+                    }
+                }
+            }
+            let updated_reference_levels = recode_analysis_reference_levels(&mut doc.result_sheets, id, col_idx, &pairs);
+            Ok((col_idx, recoded_count, updated_reference_levels, updated_formula_literals))
+        })?;
+    Ok(CommandOutcome::mutated(
+        "table.recodeLevels",
+        "recoded variable levels",
+        json!({
+            "sheet_id": id.as_str(),
+            "column": col_idx,
+            "recoded_count": recoded_count,
+            "updated_reference_levels": updated_reference_levels,
+            "updated_formula_literals": updated_formula_literals,
+            "recalculated_sheets": recalc.recalculated_sheets,
+        }),
+    )
+    .with_warnings(recalc.link_warnings))
+}
+
+fn recode_reference_pairs(reference_levels: &mut [(usize, String)], col_idx: usize, mappings: &[(String, String)]) -> usize {
+    let mut updated = 0;
+    for (ref_col, level) in reference_levels.iter_mut() {
+        if *ref_col != col_idx {
+            continue;
+        }
+        for (from, to) in mappings {
+            if (*level == *from || level.trim() == from.trim()) && from != to {
+                let canonical = to.trim();
+                *level = if canonical.is_empty() { to.clone() } else { canonical.to_owned() };
+                updated += 1;
+                break;
+            }
+        }
+    }
+    updated
+}
+
+fn recode_analysis_reference_levels(
+    result_sheets: &mut [ResultSheet],
+    source_sheet_id: &SheetId,
+    col_idx: usize,
+    mappings: &[(String, String)],
+) -> usize {
+    if mappings.is_empty() {
+        return 0;
+    }
+    let mut updated = 0;
+    for rs in result_sheets {
+        if rs.analysis.source_sheet_id.as_ref() != Some(source_sheet_id) {
+            continue;
+        }
+        match &mut rs.analysis.kind {
+            AnalysisKind::GeneralizedLinearModel(spec) => {
+                updated += recode_reference_pairs(&mut spec.reference_levels, col_idx, mappings);
+            }
+            AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { reference_levels, .. }) => {
+                updated += recode_reference_pairs(reference_levels, col_idx, mappings);
+            }
+            _ => {}
+        }
+    }
+    updated
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum OrderParamValue {
+    Explicit(Vec<String>),
+    Kind(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetCategoricalOrderParams {
+    /// Target MultipleVariables sheet identifier.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based variable index or column title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<ColRef>,
+    /// Fallback variable column title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Serialized LevelOrderSpec.
+    #[schemars(with = "Option<Map<String, Value>>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_spec: Option<Value>,
+    /// Explicit category order list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<Vec<String>>,
+    /// Explicit array of levels or order mode (`entry_order`, `alphabetical`, `frequency_descending`, `frequency_ascending`, `explicit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<OrderParamValue>,
+    /// Reverse resulting level ordering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversed: Option<bool>,
+    /// Optional reference category label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_level: Option<String>,
+}
+
+fn parse_level_order_from_params(p: &SetCategoricalOrderParams) -> Result<LevelOrderSpec, EngineError> {
+    if let Some(spec_val) = &p.order_spec {
+        if let Ok(parsed) = serde_json::from_value::<LevelOrderSpec>(spec_val.clone()) {
+            return Ok(parsed);
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct NestedOrderSpec {
+            levels: Option<Vec<String>>,
+            order: Option<OrderParamValue>,
+            reversed: Option<bool>,
+        }
+        let nested: NestedOrderSpec = serde_json::from_value(spec_val.clone()).map_err(|err| bad_input(format!("invalid `order_spec`: {err}")))?;
+        return resolve_level_order_fields(nested.levels.as_deref(), nested.order.as_ref(), nested.reversed.unwrap_or(false));
+    }
+    resolve_level_order_fields(p.levels.as_deref(), p.order.as_ref(), p.reversed.unwrap_or(false))
+}
+
+fn resolve_level_order_fields(levels: Option<&[String]>, order: Option<&OrderParamValue>, reversed: bool) -> Result<LevelOrderSpec, EngineError> {
+    if let Some(arr) = levels {
+        return Ok(LevelOrderSpec { order: LevelOrderKind::Explicit(arr.to_vec()), reversed });
+    }
+    if let Some(OrderParamValue::Explicit(arr)) = order {
+        return Ok(LevelOrderSpec { order: LevelOrderKind::Explicit(arr.clone()), reversed });
+    }
+    let Some(OrderParamValue::Kind(kind_str)) = order else {
+        return Err(bad_input("table.setCategoricalOrder requires `order`, `levels`, or `order_spec`")
+            .with_remediation("Provide an explicit `order` array or an order mode string."));
+    };
+    let norm: String = kind_str.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    let kind = match norm.as_str() {
+        "entryorder" | "entry" => LevelOrderKind::EntryOrder,
+        "alphabetical" | "alpha" => LevelOrderKind::Alphabetical,
+        "frequencydescending" | "freqdesc" => LevelOrderKind::FrequencyDescending,
+        "frequencyascending" | "freqasc" => LevelOrderKind::FrequencyAscending,
+        "explicit" => {
+            return Err(bad_input("explicit categorical order requires `levels` array"));
+        }
+        _ => {
+            return Err(bad_input(format!("unknown level order `{kind_str}`")));
+        }
+    };
+    Ok(LevelOrderSpec { order: kind, reversed })
+}
+
+pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrderParams) -> Result<CommandOutcome, EngineError> {
+    let _ = parse_sheet_id(&p.sheet_id)?;
+    let ref_level = match p.reference_level.as_deref() {
+        Some(raw_ref) => {
+            let trimmed = raw_ref.trim();
+            if trimmed.is_empty() {
+                return Err(bad_input("`reference_level` cannot be empty"));
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    let explicit_spec = if p.order_spec.is_some() || p.levels.is_some() || p.order.is_some() {
+        Some(parse_level_order_from_params(&p)?)
+    } else {
+        if ref_level.is_none() {
+            return Err(bad_input("table.setCategoricalOrder requires `order`, `levels`, `order_spec`, or `reference_level`")
+                .with_remediation("Provide an explicit `order`, `levels`, `order_spec`, or `reference_level`."));
+        }
+        None
+    };
+
+    let raw_id = p.sheet_id.clone();
+    let (id, (col_idx, applied_levels), recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
+        let mv = ds_mv_table_mut(ds)?;
+        let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
+        let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
+
+        let base_spec = match explicit_spec {
+            Some(spec) => spec,
+            None => {
+                let mut spec = var.level_order.clone();
+                if let Some(rev) = p.reversed {
+                    spec.reversed = rev;
+                }
+                spec
+            }
+        };
+        var.level_order = if let Some(ref_lvl) = ref_level {
+            let mut levels: Vec<String> = match base_spec.order {
+                LevelOrderKind::Explicit(mut list) => {
+                    if base_spec.reversed {
+                        list.reverse();
+                    }
+                    for seen in var.ordered_levels_with(&LevelOrderSpec::default()) {
+                        if !list.contains(&seen.level) {
+                            list.push(seen.level);
+                        }
+                    }
+                    list
+                }
+                _ => var.ordered_levels_with(&base_spec).into_iter().map(|s| s.level).collect(),
+            };
+            levels.retain(|lvl| lvl != &ref_lvl);
+            levels.insert(0, ref_lvl);
+            LevelOrderSpec { order: LevelOrderKind::Explicit(levels), reversed: false }
+        } else {
+            base_spec
+        };
+
+        let applied_levels: Vec<String> = var.ordered_levels().into_iter().map(|s| s.level).collect();
+        Ok((col_idx, applied_levels))
+    })?;
+    Ok(recalc.outcome(
+        "table.setCategoricalOrder",
+        "updated categorical level order",
+        json!({
+            "sheet_id": id.as_str(),
+            "column": col_idx,
+            "levels": applied_levels,
+        }),
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetCalculatedVariableParams {
+    /// Target MultipleVariables sheet identifier.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Existing variable index or name (optional when `title` creates or matches a column).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<ColRef>,
+    /// Variable column title (creates a new column if not found and `col` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Formula expression, e.g. `= log10([Dose])` or `log10(ConcRaw)`.
+    pub formula: String,
+}
+
+pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVariableParams) -> Result<CommandOutcome, EngineError> {
+    if let Some(ref title) = p.title {
+        validate_title(title)?;
+    }
+    let raw_id = p.sheet_id.clone();
+    let formula = p.formula.clone();
+
+    let (id, col_idx, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+        let other_cells = doc.total_allocated_cells()?.saturating_sub(doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots()));
+        let info_snapshot = doc.data_sheet(id).and_then(|ds| ds.info_sheet_id.as_ref()).and_then(|iid| doc.info_sheet(iid)).cloned();
+        let (resolved_col_idx, created_new, row_count, cur_slots, old_titles) = {
+            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            let cur_slots = ds.archetype.allocated_cell_slots();
+            let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+                return Err(
+                    bad_input(format!("sheet `{id}` is not a MultipleVariables table")).with_remediation("Select a MultipleVariables data sheet.")
+                );
+            };
+            let old_titles: Vec<String> = mv.variables.iter().map(|v| v.title.clone()).collect();
+            if let Some(ref col_ref) = p.col {
+                (resolve_mv_variable_index(mv, Some(col_ref), None)?, false, mv.row_count(), cur_slots, old_titles)
+            } else if let Some(ref title) = p.title {
+                if let Some(existing) = mv.find_variable(title) {
+                    (existing, false, mv.row_count(), cur_slots, old_titles)
+                } else {
+                    (mv.variables.len(), true, mv.row_count(), cur_slots, old_titles)
+                }
+            } else {
+                return Err(bad_input("table.setCalculatedVariable requires `col` or `title`")
+                    .with_remediation("Specify a target column index or a `title` for the calculated variable."));
+            }
+        };
+        if created_new {
+            if let Some(ref new_title) = p.title {
+                validate_mv_insert_column_no_role_conflict(doc, id, &old_titles, old_titles.len(), new_title)?;
+            }
+        } else if let Some(ref new_title) = p.title
+            && old_titles.get(resolved_col_idx).is_some_and(|old| old != new_title)
+        {
+            let mut proposed_titles = old_titles.clone();
+            if let Some(slot) = proposed_titles.get_mut(resolved_col_idx) {
+                *slot = new_title.clone();
+            }
+            let downstream_formulas = collect_downstream_mv_formulas(doc, id);
+            let downstream_role_names = collect_downstream_mv_role_names(doc, id);
+            if let Some(ds) = doc.data_sheet(id)
+                && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+            {
+                validate_mv_title_edits_no_formula_collision(mv, &downstream_formulas, &downstream_role_names, &old_titles, &proposed_titles)?;
+            }
+        }
+        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+        if !created_new {
+            ensure_range_outside_linked_regions(
+                ds,
+                SheetCellRange::new(CellCoord::new(0, resolved_col_idx, 0), CellCoord::new(row_count.saturating_sub(1), resolved_col_idx, 0)),
+                "convert to calculated variable",
+            )?;
+        } else {
+            validate_project_cells(other_cells, cur_slots.saturating_add(row_count))?;
+        }
+
+        let TableArchetype::MultipleVariables(mv) = &mut ds.archetype else {
+            return Err(bad_input(format!("sheet `{id}` is not a MultipleVariables table")));
+        };
+        let col_idx = if created_new {
+            let title = p.title.as_deref().ok_or_else(|| bad_input("missing `title` for new calculated variable"))?;
+            let col = VariableColumn::new(title, row_count)?;
+            mv.variables.push(col);
+            mv.variables.len().saturating_sub(1)
+        } else {
+            resolved_col_idx
+        };
+
+        if col_idx >= mv.variables.len() {
+            return Err(bad_input(format!("variable column {col_idx} out of range")));
+        }
+        let prev_title = if let Some(title) = &p.title {
+            let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
+            let old = var.title.clone();
+            var.title = title.clone();
+            Some(old)
+        } else {
+            None
+        };
+        if let Err(err) = validate_no_formula_cycle(mv, col_idx, &p.formula) {
+            if created_new {
+                mv.variables.pop();
+            } else if let Some(old) = prev_title
+                && let Some(var) = mv.variables.get_mut(col_idx)
+            {
+                var.title = old;
+            }
+            return Err(err.into());
+        }
+        if let Some(var) = mv.variables.get_mut(col_idx) {
+            var.set_calculated_formula(&p.formula);
+        }
+        ds.plate_well_origins.retain(|o| o.coord.col != col_idx);
+
+        evaluate_data_sheet_calculated_variables(ds, info_snapshot.as_ref())?;
+        ds.prune_stale_plate_well_origins();
+        if !created_new && p.title.is_some() {
+            propagate_mv_variable_renames(doc, id, &old_titles);
+        }
+        Ok(col_idx)
+    })?;
+    Ok(recalc.outcome(
+        "table.setCalculatedVariable",
+        "updated calculated variable",
+        json!({
+            "sheet_id": id.as_str(),
+            "column": col_idx,
+            "formula": formula,
+        }),
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnlinkCalculatedVariableParams {
+    /// Target MultipleVariables sheet identifier.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based variable index or column title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<ColRef>,
+    /// Fallback variable column title when `col` is omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalculatedVariableParams) -> Result<CommandOutcome, EngineError> {
+    let raw_id = p.sheet_id.clone();
+
+    // Validate target sheet, frozen guard, and column index before mutating so an already-entered column is a clean no-op.
+    {
+        let id = parse_sheet_id(&raw_id)?;
+        let ds = require_data_sheet(&ctx.session.doc, &id)?;
+        ensure_sheet_not_frozen(ds)?;
+        let TableArchetype::MultipleVariables(ref mv) = ds.archetype else {
+            return Err(
+                bad_input(format!("sheet `{id}` is not a MultipleVariables table")).with_remediation("Select a MultipleVariables data sheet.")
+            );
+        };
+        let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
+        if let Some(var) = mv.variables.get(col_idx)
+            && !matches!(var.source, VariableSource::Calculated { .. })
+        {
+            return Ok(CommandOutcome::read_only(
+                "table.unlinkCalculatedVariable",
+                "variable was already unlinked (entered)",
+                json!({
+                    "sheet_id": id.as_str(),
+                    "column": col_idx,
+                    "title": var.title,
+                    "unlinked": false,
+                    "previous_formula": Value::Null,
+                    "role": format!("{:?}", var.role),
+                    "recalculated_sheets": 0,
+                }),
+            ));
+        }
+    }
+
+    let (id, (col_idx, col_title, previous_formula, final_role), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+        let info_snapshot = doc.data_sheet(id).and_then(|ds| ds.info_sheet_id.as_ref()).and_then(|iid| doc.info_sheet(iid)).cloned();
+        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+        let col_idx = {
+            let TableArchetype::MultipleVariables(ref mv) = ds.archetype else {
+                return Err(
+                    bad_input(format!("sheet `{id}` is not a MultipleVariables table")).with_remediation("Select a MultipleVariables data sheet.")
+                );
+            };
+            resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?
+        };
+        let previous = unlink_calculated_variable(ds, col_idx)?;
+        // Re-evaluate any remaining calculated columns that might reference this column.
+        evaluate_data_sheet_calculated_variables(ds, info_snapshot.as_ref())?;
+        let TableArchetype::MultipleVariables(ref mv) = ds.archetype else {
+            return Err(bad_input(format!("sheet `{id}` is not a MultipleVariables table")));
+        };
+        let var = mv.variables.get(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
+        Ok((col_idx, var.title.clone(), previous, var.role))
+    })?;
+
+    let msg = if previous_formula.is_some() {
+        "unlinked calculated variable into static entered values"
+    } else {
+        "variable was already unlinked (entered)"
+    };
+    Ok(recalc.outcome(
+        "table.unlinkCalculatedVariable",
+        msg,
+        json!({
+            "sheet_id": id.as_str(),
+            "column": col_idx,
+            "title": col_title,
+            "unlinked": previous_formula.is_some(),
+            "previous_formula": previous_formula,
+            "role": format!("{final_role:?}"),
+        }),
+    ))
+}

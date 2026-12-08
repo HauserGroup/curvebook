@@ -1,0 +1,1073 @@
+//! Embedded graph/layout objects: drag/resize/rotate handles, inline textbox editor, and annotation commit helpers.
+
+use curvebook_chart::ChartScene;
+use curvebook_chart::equation_box::resolve_model_equation_hit_bounds;
+use curvebook_doc::{GraphAnnotation, GraphSheet, RectPt as DocRectPt, SheetId};
+use curvebook_math::SafeClamp;
+use egui::{CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use serde_json::json;
+
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, UiIntent};
+use crate::inspect::ZLayer;
+
+use super::CanvasViewEguiState;
+use super::layout_hud::round_tenth_pt;
+use super::spatial_hover::paint_hover_hud_card;
+use super::state::{
+    CanvasOverlayCtx, ImageGestureKind, ImageTransformGestureState, InlineTextBoxEditState, active_gesture_bounds, active_gesture_line_pts,
+    active_gesture_rotation, doc_rect_to_screen, focused_pane_sheet_and_slot, line_bounds_doc, paint_line_or_arrow_preview, scene_tuple_to_screen,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmbeddedAnnKind {
+    ResultTable,
+    Image,
+    TextBox,
+    Shape,
+    LineOrArrow,
+    ModelEquation,
+}
+
+fn graph_annotation_embedded_bounds(scene: &ChartScene, ann: &GraphAnnotation) -> Option<(DocRectPt, EmbeddedAnnKind, f64, bool)> {
+    match ann {
+        GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } => Some((*bounds_pt, EmbeddedAnnKind::ResultTable, 0.0, false)),
+        GraphAnnotation::EmbeddedImage { bounds_pt, rotation_deg, lock_aspect_ratio, .. } => {
+            Some((*bounds_pt, EmbeddedAnnKind::Image, *rotation_deg, *lock_aspect_ratio))
+        }
+        GraphAnnotation::TextBox { bounds_pt, .. } => {
+            let rect =
+                if bounds_pt.width > 0.0 && bounds_pt.height > 0.0 { *bounds_pt } else { DocRectPt::new(bounds_pt.x, bounds_pt.y, 120.0, 24.0) };
+            Some((rect, EmbeddedAnnKind::TextBox, 0.0, false))
+        }
+        GraphAnnotation::Shape { bounds_pt, .. } => Some((*bounds_pt, EmbeddedAnnKind::Shape, 0.0, false)),
+        GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => {
+            Some((line_bounds_doc(*start_pt, *end_pt), EmbeddedAnnKind::LineOrArrow, 0.0, false))
+        }
+        GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, bordered, .. } => {
+            let rect = match resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered) {
+                Some(r) if r.width > 0.0 && r.height > 0.0 => DocRectPt::new(r.x, r.y, r.width, r.height),
+                _ => DocRectPt::new(
+                    bounds_pt.x,
+                    bounds_pt.y,
+                    if bounds_pt.width > 0.0 { bounds_pt.width } else { 160.0 },
+                    if bounds_pt.height > 0.0 { bounds_pt.height } else { 28.0 },
+                ),
+            };
+            Some((rect, EmbeddedAnnKind::ModelEquation, 0.0, false))
+        }
+    }
+}
+
+enum SelectedGraphHandleTarget {
+    Image { idx: usize, bounds: DocRectPt, rot_deg: f64, lock_aspect: bool },
+    Shape { idx: usize, bounds: DocRectPt },
+    Line { idx: usize, start_pt: (f64, f64), end_pt: (f64, f64) },
+}
+
+fn selected_graph_handle_target(gs: &GraphSheet, selected_idx: Option<usize>) -> Option<SelectedGraphHandleTarget> {
+    let sel_idx = selected_idx?;
+    let ann = gs.spec.annotations.get(sel_idx)?;
+    match ann {
+        GraphAnnotation::EmbeddedImage { bounds_pt, rotation_deg, lock_aspect_ratio, .. } => {
+            Some(SelectedGraphHandleTarget::Image { idx: sel_idx, bounds: *bounds_pt, rot_deg: *rotation_deg, lock_aspect: *lock_aspect_ratio })
+        }
+        GraphAnnotation::Shape { bounds_pt, .. } => Some(SelectedGraphHandleTarget::Shape { idx: sel_idx, bounds: *bounds_pt }),
+        GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => {
+            Some(SelectedGraphHandleTarget::Line { idx: sel_idx, start_pt: *start_pt, end_pt: *end_pt })
+        }
+        _ => None,
+    }
+}
+
+fn pointer_in_selected_graph_handle(
+    ov: &CanvasOverlayCtx<'_>,
+    sheet_id: &SheetId,
+    state: &CanvasViewEguiState,
+    target: Option<&SelectedGraphHandleTarget>,
+    ptr_pos: Option<Pos2>,
+) -> bool {
+    let (Some(target), Some(p)) = (target, ptr_pos) else {
+        return false;
+    };
+    match *target {
+        SelectedGraphHandleTarget::Image { idx, bounds, .. } => {
+            let disp = active_gesture_bounds(state, sheet_id, false, idx, bounds);
+            let sel_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp);
+            image_handle_rects(sel_r, ov.mat_rect).iter().any(|hr| hr.contains(p))
+        }
+        SelectedGraphHandleTarget::Shape { idx, bounds } => {
+            let disp = active_gesture_bounds(state, sheet_id, false, idx, bounds);
+            let sel_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp);
+            shape_corner_handle_rects(sel_r).iter().any(|hr| hr.contains(p))
+        }
+        SelectedGraphHandleTarget::Line { idx, start_pt, end_pt } => {
+            let (disp_s, disp_e) = active_gesture_line_pts(state, sheet_id, idx, start_pt, end_pt);
+            let p_s = scene_tuple_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_s);
+            let p_e = scene_tuple_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_e);
+            line_endpoint_handle_rects(p_s, p_e).iter().any(|hr| hr.contains(p))
+        }
+    }
+}
+
+struct GraphAnnDragInput<'a> {
+    gs: &'a GraphSheet,
+    ann: &'a GraphAnnotation,
+    ann_idx: usize,
+    kind: EmbeddedAnnKind,
+    init_bounds: DocRectPt,
+    r_vis: Rect,
+    suppress_drag: bool,
+}
+
+fn handle_graph_annotation_body_drag(
+    ui: &egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    resp: &egui::Response,
+    input: &GraphAnnDragInput<'_>,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let GraphAnnDragInput { gs, ann, ann_idx, kind, init_bounds, r_vis, suppress_drag } = *input;
+    if !suppress_drag && resp.drag_started_by(egui::PointerButton::Primary) {
+        state.selected_graph_annotation = Some(ann_idx);
+        let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(r_vis.center());
+        let sc = ov.screen_to_scene(ptr);
+        let init_line = if let GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } = ann { Some([*start_pt, *end_pt]) } else { None };
+        state.image_gesture = Some(ImageTransformGestureState {
+            sheet_id: gs.id.clone(),
+            is_layout: false,
+            target_index: ann_idx,
+            kind: ImageGestureKind::Move,
+            start_scene_pt: [sc.x, sc.y],
+            start_screen_pt: [ptr.x, ptr.y],
+            initial_bounds_pt: init_bounds,
+            current_bounds_pt: init_bounds,
+            initial_rotation_deg: 0.0,
+            current_rotation_deg: 0.0,
+            initial_lock_aspect: true,
+            shift_unlocked: false,
+            initial_line_pts: init_line,
+            current_line_pts: init_line,
+        });
+    }
+    if (resp.dragged_by(egui::PointerButton::Primary) || resp.drag_stopped_by(egui::PointerButton::Primary))
+        && let Some(g) = state.image_gesture.as_mut()
+        && !g.is_layout
+        && g.sheet_id == gs.id
+        && g.target_index == ann_idx
+        && g.kind == ImageGestureKind::Move
+        && let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
+    {
+        let sc = ov.screen_to_scene(ptr);
+        let dx = sc.x - g.start_scene_pt[0];
+        let dy = sc.y - g.start_scene_pt[1];
+        if let Some([init_s, init_e]) = g.initial_line_pts {
+            let next_s = (round_tenth_pt(init_s.0 + dx), round_tenth_pt(init_s.1 + dy));
+            let next_e = (round_tenth_pt(init_e.0 + dx), round_tenth_pt(init_e.1 + dy));
+            g.current_line_pts = Some([next_s, next_e]);
+            g.current_bounds_pt = line_bounds_doc(next_s, next_e);
+        } else {
+            g.current_bounds_pt.x = round_tenth_pt(g.initial_bounds_pt.x + dx);
+            g.current_bounds_pt.y = round_tenth_pt(g.initial_bounds_pt.y + dy);
+        }
+    }
+    let finish_move = resp.drag_stopped_by(egui::PointerButton::Primary)
+        && state
+            .image_gesture
+            .as_ref()
+            .is_some_and(|g| !g.is_layout && g.sheet_id == gs.id && g.target_index == ann_idx && g.kind == ImageGestureKind::Move);
+    if finish_move && let Some(g) = state.image_gesture.take() {
+        if kind == EmbeddedAnnKind::LineOrArrow {
+            if let (Some([init_s, init_e]), Some([cur_s, cur_e])) = (g.initial_line_pts, g.current_line_pts)
+                && (cur_s != init_s || cur_e != init_e)
+            {
+                commit_graph_line_update(gs, ann_idx, cur_s, cur_e, intents);
+            }
+        } else if g.current_bounds_pt != g.initial_bounds_pt {
+            commit_graph_embedded_move(gs, ann_idx, kind, g.current_bounds_pt, intents);
+        }
+    }
+}
+
+fn point_to_segment_dist_sq(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_sq();
+    if len_sq <= 1e-6 {
+        return (p - a).length_sq();
+    }
+    let t = ((p - a).dot(ab) / len_sq).clamp_or_lo(0.0, 1.0);
+    let proj = a + ab * t;
+    (p - proj).length_sq()
+}
+
+pub(super) fn render_graph_embedded_objects(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    gs: &GraphSheet,
+    scene: &ChartScene,
+    state: &mut CanvasViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> (bool, bool) {
+    if let Some(sel) = state.selected_graph_annotation
+        && gs.spec.annotations.get(sel).and_then(|a| graph_annotation_embedded_bounds(scene, a)).is_none()
+    {
+        state.selected_graph_annotation = None;
+    }
+    if let Some(edit) = state.editing_textbox.as_ref()
+        && (!ov.enabled
+            || edit.sheet_id != gs.id
+            || !matches!(
+                gs.spec.annotations.get(edit.annotation_index),
+                Some(GraphAnnotation::TextBox { markdown, .. }) if markdown == &edit.original_markdown
+            ))
+    {
+        state.editing_textbox = None;
+    }
+    if let Some(g) = state.image_gesture.as_ref()
+        && !g.is_layout
+    {
+        let compatible = ov.enabled
+            && g.sheet_id == gs.id
+            && gs.spec.annotations.get(g.target_index).is_some_and(|ann| match g.kind {
+                ImageGestureKind::Move => graph_annotation_embedded_bounds(scene, ann).is_some(),
+                ImageGestureKind::ResizeCorner { .. } => {
+                    matches!(ann, GraphAnnotation::EmbeddedImage { .. } | GraphAnnotation::Shape { .. })
+                }
+                ImageGestureKind::Rotate => matches!(ann, GraphAnnotation::EmbeddedImage { .. }),
+                ImageGestureKind::MoveLineEndpoint { .. } => matches!(ann, GraphAnnotation::LineOrArrow { .. }),
+            });
+        if !compatible {
+            state.image_gesture = None;
+        }
+    }
+
+    let handle_target = selected_graph_handle_target(gs, state.selected_graph_annotation);
+    let ptr_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
+    let resize_or_rot_active = state.image_gesture.as_ref().is_some_and(|g| !g.is_layout && g.sheet_id == gs.id && g.kind != ImageGestureKind::Move);
+    let pointer_in_handle = pointer_in_selected_graph_handle(ov, &gs.id, state, handle_target.as_ref(), ptr_pos);
+
+    let mut claimed_click = false;
+    let mut opened_ctx_menu = false;
+    for (ann_idx, ann) in gs.spec.annotations.iter().enumerate() {
+        let Some((init_bounds, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann) else {
+            continue;
+        };
+        let is_editing_this_textbox =
+            kind == EmbeddedAnnKind::TextBox && state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == gs.id && e.annotation_index == ann_idx);
+
+        let (bounds, line_disp, r, r_hit) = if let GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, .. } = ann {
+            let (disp_start, disp_end) = active_gesture_line_pts(state, &gs.id, ann_idx, *start_pt, *end_pt);
+            let disp_bounds = line_bounds_doc(disp_start, disp_end);
+            let raw_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_bounds);
+            (disp_bounds, Some((disp_start, disp_end, *arrowhead)), raw_r, raw_r.expand(8.0))
+        } else {
+            let disp_bounds = active_gesture_bounds(state, &gs.id, false, ann_idx, init_bounds);
+            let raw_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_bounds);
+            (disp_bounds, None, raw_r, raw_r)
+        };
+
+        if is_editing_this_textbox {
+            if render_inline_textbox_editor(ui, ov, InlineTextBoxTarget { gs, ann_idx, ann_rect: r }, state, meta, intents) {
+                claimed_click = true;
+            }
+            continue;
+        }
+
+        let r_vis = r_hit.intersect(ov.mat_rect).intersect(ui.clip_rect()).intersect(meta.viewport_rect);
+        if r_vis.width() < 4.0 || r_vis.height() < 4.0 {
+            continue;
+        }
+        let selected = state.selected_graph_annotation == Some(ann_idx);
+        let has_handles = matches!(kind, EmbeddedAnnKind::Image | EmbeddedAnnKind::Shape | EmbeddedAnnKind::LineOrArrow);
+        let suppress_drag = selected && has_handles && (pointer_in_handle || resize_or_rot_active);
+        let is_dragging_this = state.image_gesture.as_ref().is_some_and(|g| !g.is_layout && g.sheet_id == gs.id && g.target_index == ann_idx);
+        let line_screen = line_disp.map(|(disp_start, disp_end, has_arrowhead)| {
+            let p0 = scene_tuple_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_start);
+            let p1 = scene_tuple_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_end);
+            (p0, p1, has_arrowhead)
+        });
+        let ptr_near_segment = line_screen.is_none_or(|(p0, p1, _)| {
+            const LINE_HIT_TOL_PX: f32 = 8.0;
+            ptr_pos.is_some_and(|p| point_to_segment_dist_sq(p, p0, p1) <= LINE_HIT_TOL_PX * LINE_HIT_TOL_PX)
+        });
+        let sense = if line_screen.is_some() && !is_dragging_this && !ptr_near_segment {
+            Sense::empty()
+        } else if ov.enabled && !suppress_drag {
+            Sense::click_and_drag()
+        } else {
+            Sense::hover()
+        };
+        let resp = ui.interact(r_vis, Id::unique(("graph_ann", ov.is_secondary_split, gs.id.as_str(), ann_idx)), sense);
+        if selected || (resp.hovered() && ptr_near_segment) || is_dragging_this {
+            let active = selected || is_dragging_this;
+            let stroke_col = if active { ov.tokens.accent } else { ov.tokens.focus_ring };
+            if let Some((p0, p1, has_arrowhead)) = line_screen {
+                paint_line_or_arrow_preview(ov.painter, p0, p1, has_arrowhead, Stroke::new(if active { 2.0 } else { 1.5 }, stroke_col));
+            } else {
+                ov.painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(if active { 2.0 } else { 1.0 }, stroke_col), StrokeKind::Inside);
+            }
+        }
+
+        let wid = format!("canvas.graph_ann.{ann_idx}");
+        let lbl = match kind {
+            EmbeddedAnnKind::Image => "Embedded Image",
+            EmbeddedAnnKind::ResultTable => "Embedded Result Table",
+            EmbeddedAnnKind::TextBox => "Text Box",
+            EmbeddedAnnKind::Shape => "Shape",
+            EmbeddedAnnKind::LineOrArrow => "Line or Arrow",
+            EmbeddedAnnKind::ModelEquation => "Model Equation",
+        };
+        let value_json = if let Some((disp_start, disp_end, _)) = line_disp {
+            json!({
+                "selected": selected,
+                "x": bounds.x,
+                "y": bounds.y,
+                "start_pt": [disp_start.0, disp_start.1],
+                "end_pt": [disp_end.0, disp_end.1],
+            })
+        } else {
+            json!({ "selected": selected, "x": bounds.x, "y": bounds.y })
+        };
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: &wid,
+                role: "button",
+                label: lbl,
+                command_id: None,
+                value: Some(value_json),
+                enabled: ov.enabled,
+                disabled_reason: (!ov.enabled).then_some("modal dialog is active"),
+                z_layer: if kind == EmbeddedAnnKind::TextBox { ZLayer::Workspace } else { ZLayer::FloatingOverlay },
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+
+        if !ov.enabled {
+            continue;
+        }
+        if resp.clicked() {
+            state.selected_graph_annotation = Some(ann_idx);
+            claimed_click = true;
+        }
+        if resp.double_clicked() || resp.triple_clicked() {
+            state.selected_graph_annotation = Some(ann_idx);
+            claimed_click = true;
+            handle_graph_annotation_double_click(ui, gs, ann, ann_idx, kind, state, intents);
+        }
+        if resp.secondary_clicked() {
+            let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r_vis.center());
+            let sc_pt = ov.screen_to_scene(anchor);
+            state.selected_graph_annotation = Some(ann_idx);
+            intents.push(UiIntent::OpenInspector);
+            state.graph_context_menu = Some((gs.id.clone(), Some(ann_idx), anchor, [sc_pt.x, sc_pt.y]));
+            opened_ctx_menu = true;
+        }
+        handle_graph_annotation_body_drag(
+            ui,
+            ov,
+            &resp,
+            &GraphAnnDragInput { gs, ann, ann_idx, kind, init_bounds, r_vis, suppress_drag },
+            state,
+            intents,
+        );
+    }
+
+    match handle_target {
+        Some(SelectedGraphHandleTarget::Image { idx, bounds, rot_deg, lock_aspect }) => {
+            render_selected_image_handles(
+                ui,
+                ov,
+                SelectedImageTarget {
+                    sheet_id: &gs.id,
+                    target_idx: idx,
+                    init_bounds: bounds,
+                    commit: RectHandleCommit::Image { is_layout: false, init_rot_deg: rot_deg, lock_aspect },
+                },
+                state,
+                meta,
+                intents,
+            );
+        }
+        Some(SelectedGraphHandleTarget::Shape { idx, bounds }) => {
+            render_selected_image_handles(
+                ui,
+                ov,
+                SelectedImageTarget { sheet_id: &gs.id, target_idx: idx, init_bounds: bounds, commit: RectHandleCommit::GraphShape(gs) },
+                state,
+                meta,
+                intents,
+            );
+        }
+        Some(SelectedGraphHandleTarget::Line { idx, start_pt, end_pt }) => {
+            render_selected_line_handles(
+                ui,
+                ov,
+                SelectedLineTarget { gs, target_idx: idx, init_start: start_pt, init_end: end_pt },
+                state,
+                meta,
+                intents,
+            );
+        }
+        None => {}
+    }
+
+    finalize_clipped_graph_gesture_if_released(ui, gs, scene, state, intents);
+
+    if pointer_in_handle || resize_or_rot_active {
+        claimed_click = true;
+    }
+
+    let (_, focused_is_secondary) = focused_pane_sheet_and_slot(ov.app);
+    let pane_focused =
+        ov.app.nav.active_pane == crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid && ov.is_secondary_split == focused_is_secondary;
+    if ov.enabled
+        && pane_focused
+        && state.editing_textbox.is_none()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && let Some(sel_idx) = state.selected_graph_annotation
+        && sel_idx < gs.spec.annotations.len()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
+    {
+        commit_graph_remove_annotation(gs, sel_idx, state, intents);
+    }
+
+    (claimed_click, opened_ctx_menu)
+}
+
+fn handle_graph_annotation_double_click(
+    ui: &egui::Ui,
+    gs: &GraphSheet,
+    ann: &GraphAnnotation,
+    ann_idx: usize,
+    kind: EmbeddedAnnKind,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    match kind {
+        EmbeddedAnnKind::Image => {
+            intents.push_ui("ui.image.format.open", json!({ "sheet_id": gs.id.as_str(), "annotation_index": ann_idx }));
+        }
+        EmbeddedAnnKind::ResultTable => {
+            intents.push_ui("ui.embeddedTable.format.open", json!({ "sheet_id": gs.id.as_str(), "annotation_index": ann_idx }));
+        }
+        EmbeddedAnnKind::TextBox => {
+            if let GraphAnnotation::TextBox { markdown, .. } = ann {
+                state.image_gesture = None;
+                state.editing_textbox = Some(InlineTextBoxEditState {
+                    sheet_id: gs.id.clone(),
+                    annotation_index: ann_idx,
+                    original_markdown: markdown.clone(),
+                    draft_markdown: markdown.clone(),
+                    needs_focus: true,
+                });
+                ui.ctx().request_repaint();
+            }
+        }
+        EmbeddedAnnKind::ModelEquation => {
+            intents.push_ui("ui.graph.insertModelEquation", json!({ "sheet_id": gs.id.as_str() }));
+        }
+        EmbeddedAnnKind::Shape | EmbeddedAnnKind::LineOrArrow => {}
+    }
+}
+
+pub(super) struct InlineTextBoxTarget<'a> {
+    pub(super) gs: &'a GraphSheet,
+    pub(super) ann_idx: usize,
+    pub(super) ann_rect: Rect,
+}
+
+pub(super) fn render_inline_textbox_editor(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    target: InlineTextBoxTarget<'_>,
+    state: &mut CanvasViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> bool {
+    let InlineTextBoxTarget { gs, ann_idx, ann_rect } = target;
+    let Some(edit) = state.editing_textbox.as_mut() else {
+        return false;
+    };
+    if edit.sheet_id != gs.id || edit.annotation_index != ann_idx {
+        return false;
+    }
+    let w = ann_rect.width().max(120.0).min(ov.mat_rect.width().max(24.0));
+    let h = ann_rect.height().max(24.0).min(ov.mat_rect.height().max(20.0));
+    let x = ann_rect.left().clamp_or_lo(ov.mat_rect.left(), (ov.mat_rect.right() - w).max(ov.mat_rect.left()));
+    let y = ann_rect.top().clamp_or_lo(ov.mat_rect.top(), (ov.mat_rect.bottom() - h).max(ov.mat_rect.top()));
+    let edit_rect = Rect::from_min_size(pos2(x, y), vec2(w, h)).intersect(ov.mat_rect);
+    if !edit_rect.is_positive() {
+        state.editing_textbox = None;
+        return false;
+    }
+
+    ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
+    ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
+
+    let editor_id = Id::unique(("graph_ann_textbox_editor", ov.is_secondary_split, gs.id.as_str(), ann_idx));
+    let was_just_opened = edit.needs_focus;
+    let escape_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    // Consume unmodified Enter before TextEdit::multiline processes it so Enter commits while
+    // Shift+Enter inserts a newline without flattening existing multiline markdown.
+    let enter_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+
+    let pad_x = ov.tokens.metrics.space_xs;
+    let inner = edit_rect.shrink2(vec2(pad_x, pad_x * 0.5));
+    let edit_resp = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.set_clip_rect(inner);
+            ui.add_sized(
+                inner.size(),
+                egui::TextEdit::multiline(&mut edit.draft_markdown)
+                    .id(editor_id)
+                    .frame(egui::Frame::NONE)
+                    .clip_text(true)
+                    .text_color(ov.tokens.text_primary)
+                    .desired_width(inner.width().max(12.0)),
+            )
+        })
+        .inner;
+
+    let editor_wid = format!("canvas.graph_ann.{ann_idx}.editor");
+    edit_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Edit Text Box"));
+    meta.record_response(
+        ui,
+        &edit_resp,
+        FrameInspectEntryInput {
+            widget_id: &editor_wid,
+            role: "textbox",
+            label: "Edit Text Box",
+            command_id: Some("graph.setSpec"),
+            value: Some(json!({ "markdown": edit.draft_markdown })),
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::FloatingOverlay,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+
+    let claimed = edit_resp.clicked() || edit_resp.has_focus();
+    if edit.needs_focus {
+        edit_resp.request_focus();
+        edit.needs_focus = false;
+        ui.ctx().request_repaint();
+    }
+
+    if escape_pressed {
+        ui.memory_mut(|m| m.surrender_focus(editor_id));
+        state.editing_textbox = None;
+        ui.ctx().request_repaint();
+    } else if enter_pressed || (!was_just_opened && edit_resp.lost_focus()) {
+        if let Some(finished) = state.editing_textbox.take()
+            && finished.draft_markdown != finished.original_markdown
+        {
+            commit_graph_textbox_markdown(gs, ann_idx, finished.draft_markdown, intents);
+        }
+        ui.ctx().request_repaint();
+    }
+
+    claimed
+}
+
+fn finalize_clipped_graph_gesture_if_released(
+    ui: &egui::Ui,
+    gs: &GraphSheet,
+    scene: &ChartScene,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    if ui.input(|i| i.pointer.primary_down()) || !state.image_gesture.as_ref().is_some_and(|g| !g.is_layout && g.sheet_id == gs.id) {
+        return;
+    }
+    let Some(g) = state.image_gesture.take() else {
+        return;
+    };
+    let Some(ann) = gs.spec.annotations.get(g.target_index) else {
+        return;
+    };
+    match g.kind {
+        ImageGestureKind::MoveLineEndpoint { .. } => {
+            if let Some(([init_s, init_e], [cur_s, cur_e])) = g.initial_line_pts.zip(g.current_line_pts)
+                && (cur_s != init_s || cur_e != init_e)
+            {
+                commit_graph_line_update(gs, g.target_index, cur_s, cur_e, intents);
+            }
+        }
+        ImageGestureKind::Move => {
+            if let Some(([init_s, init_e], [cur_s, cur_e])) = g.initial_line_pts.zip(g.current_line_pts) {
+                if cur_s != init_s || cur_e != init_e {
+                    commit_graph_line_update(gs, g.target_index, cur_s, cur_e, intents);
+                }
+            } else if g.current_bounds_pt != g.initial_bounds_pt
+                && let Some((_, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann)
+            {
+                commit_graph_embedded_move(gs, g.target_index, kind, g.current_bounds_pt, intents);
+            }
+        }
+        ImageGestureKind::ResizeCorner { .. } => {
+            if g.current_bounds_pt != g.initial_bounds_pt {
+                match ann {
+                    GraphAnnotation::EmbeddedImage { .. } => {
+                        commit_graph_embedded_move(gs, g.target_index, EmbeddedAnnKind::Image, g.current_bounds_pt, intents);
+                    }
+                    GraphAnnotation::Shape { .. } => {
+                        commit_graph_embedded_move(gs, g.target_index, EmbeddedAnnKind::Shape, g.current_bounds_pt, intents);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ImageGestureKind::Rotate => {}
+    }
+}
+
+fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnnKind, bounds: DocRectPt, intents: &mut PendingUiIntents) {
+    if kind == EmbeddedAnnKind::Image {
+        intents.push_engine(
+            "graph.updateImage",
+            json!({
+                "sheet_id": gs.id.as_str(),
+                "annotation_index": ann_idx,
+                "bounds_pt": [bounds.x, bounds.y, bounds.width, bounds.height],
+            }),
+        );
+        return;
+    }
+    let mut updated = gs.spec.annotations.clone();
+    match updated.get_mut(ann_idx) {
+        Some(
+            GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }
+            | GraphAnnotation::TextBox { bounds_pt, .. }
+            | GraphAnnotation::Shape { bounds_pt, .. },
+        ) => {
+            *bounds_pt = bounds;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
+        }
+        Some(GraphAnnotation::ModelEquation { bounds_pt, .. }) => {
+            bounds_pt.x = bounds.x;
+            bounds_pt.y = bounds.y;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn commit_graph_remove_annotation(gs: &GraphSheet, ann_idx: usize, state: &mut CanvasViewEguiState, intents: &mut PendingUiIntents) {
+    if ann_idx >= gs.spec.annotations.len() {
+        return;
+    }
+    let mut next_annots = gs.spec.annotations.clone();
+    next_annots.remove(ann_idx);
+    state.selected_graph_annotation = None;
+    state.image_gesture = None;
+    intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": next_annots } }));
+}
+
+fn commit_graph_line_update(gs: &GraphSheet, ann_idx: usize, next_start: (f64, f64), next_end: (f64, f64), intents: &mut PendingUiIntents) {
+    let mut updated = gs.spec.annotations.clone();
+    if let Some(GraphAnnotation::LineOrArrow { start_pt, end_pt, .. }) = updated.get_mut(ann_idx) {
+        *start_pt = next_start;
+        *end_pt = next_end;
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
+    }
+}
+
+fn commit_graph_textbox_markdown(gs: &GraphSheet, ann_idx: usize, next_markdown: String, intents: &mut PendingUiIntents) {
+    let mut updated = gs.spec.annotations.clone();
+    if let Some(GraphAnnotation::TextBox { markdown, .. }) = updated.get_mut(ann_idx) {
+        *markdown = next_markdown;
+        intents.prepend_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
+    }
+}
+
+pub(super) const CANVAS_HANDLE_SIZE: egui::Vec2 = egui::Vec2::splat(10.0);
+
+fn shape_corner_handle_rects(r: Rect) -> [Rect; 4] {
+    let nw = Rect::from_center_size(r.left_top(), CANVAS_HANDLE_SIZE);
+    let ne = Rect::from_center_size(r.right_top(), CANVAS_HANDLE_SIZE);
+    let sw = Rect::from_center_size(r.left_bottom(), CANVAS_HANDLE_SIZE);
+    let se = Rect::from_center_size(r.right_bottom(), CANVAS_HANDLE_SIZE);
+    [nw, ne, sw, se]
+}
+
+fn line_endpoint_handle_rects(p_start: Pos2, p_end: Pos2) -> [Rect; 2] {
+    [Rect::from_center_size(p_start, CANVAS_HANDLE_SIZE), Rect::from_center_size(p_end, CANVAS_HANDLE_SIZE)]
+}
+
+pub(super) fn image_handle_rects(r: Rect, mat_rect: Rect) -> [Rect; 5] {
+    let [nw, ne, sw, se] = shape_corner_handle_rects(r);
+    let rot_center = pos2(r.center().x, (r.top() - 18.0).max(mat_rect.top() + 8.0));
+    let rot = Rect::from_center_size(rot_center, vec2(10.0, 10.0));
+    [nw, ne, sw, se, rot]
+}
+
+fn shift_modifier_held(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|ev| match ev {
+                egui::Event::PointerButton { modifiers, .. } => Some(modifiers.shift),
+                egui::Event::ModifiersChanged(m) => Some(m.shift),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers.shift)
+    })
+}
+
+fn normalize_deg_180(deg: f64) -> f64 {
+    let mut d = ((deg + 180.0).rem_euclid(360.0)) - 180.0;
+    if d <= -180.0 {
+        d += 360.0;
+    }
+    d
+}
+
+fn pointer_angle_deg(center: Pos2, pos: Pos2) -> f64 {
+    f64::from((pos.y - center.y).atan2(pos.x - center.x)).to_degrees() + 90.0
+}
+
+pub(super) enum RectHandleCommit<'a> {
+    Image { is_layout: bool, init_rot_deg: f64, lock_aspect: bool },
+    GraphShape(&'a GraphSheet),
+}
+
+pub(super) struct SelectedImageTarget<'a> {
+    pub(super) sheet_id: &'a SheetId,
+    pub(super) target_idx: usize,
+    pub(super) init_bounds: DocRectPt,
+    pub(super) commit: RectHandleCommit<'a>,
+}
+
+pub(super) fn render_selected_image_handles(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    target: SelectedImageTarget<'_>,
+    state: &mut CanvasViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SelectedImageTarget { sheet_id, target_idx, init_bounds, commit } = target;
+    if !ov.enabled {
+        return;
+    }
+    let (is_layout, init_rot_deg, lock_aspect) = match commit {
+        RectHandleCommit::Image { is_layout, init_rot_deg, lock_aspect } => (is_layout, init_rot_deg, lock_aspect),
+        RectHandleCommit::GraphShape(_) => (false, 0.0, false),
+    };
+    let disp_bounds = active_gesture_bounds(state, sheet_id, is_layout, target_idx, init_bounds);
+    let disp_rot = active_gesture_rotation(state, sheet_id, is_layout, target_idx, init_rot_deg);
+    let r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_bounds);
+    let clip_all = ov.mat_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
+
+    if state.image_gesture.as_ref().is_some_and(|g| g.sheet_id == *sheet_id && g.is_layout == is_layout && g.target_index == target_idx) {
+        ov.painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
+    }
+
+    let corners = [
+        ("nw", true, true, r.left_top()),
+        ("ne", false, true, r.right_top()),
+        ("sw", true, false, r.left_bottom()),
+        ("se", false, false, r.right_bottom()),
+    ];
+    for (slug, left, top, c_pos) in corners {
+        let h_rect = Rect::from_center_size(c_pos, vec2(10.0, 10.0));
+        let h_vis = h_rect.intersect(clip_all);
+        if h_vis.width() < 4.0 || h_vis.height() < 4.0 {
+            continue;
+        }
+        ov.painter.rect_filled(h_vis, CornerRadius::same(1), ov.tokens.paper_white);
+        ov.painter.rect_stroke(h_vis, CornerRadius::same(1), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
+        let h_resp =
+            ui.interact(h_vis, Id::unique(("img_handle", ov.is_secondary_split, sheet_id.as_str(), is_layout, target_idx, slug)), Sense::drag());
+        let wid = format!("canvas.image.handle.{slug}");
+        meta.record_response(
+            ui,
+            &h_resp,
+            FrameInspectEntryInput {
+                widget_id: &wid,
+                role: "button",
+                label: &format!("Resize Handle {}", slug.to_ascii_uppercase()),
+                command_id: None,
+                value: Some(json!({ "bounds_pt": [disp_bounds.x, disp_bounds.y, disp_bounds.width, disp_bounds.height] })),
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::FloatingOverlay,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+        if h_resp.drag_started_by(egui::PointerButton::Primary) {
+            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(c_pos);
+            let sc = ov.screen_to_scene(ptr);
+            state.image_gesture = Some(ImageTransformGestureState {
+                sheet_id: sheet_id.clone(),
+                is_layout,
+                target_index: target_idx,
+                kind: ImageGestureKind::ResizeCorner { left, top },
+                start_scene_pt: [sc.x, sc.y],
+                start_screen_pt: [ptr.x, ptr.y],
+                initial_bounds_pt: init_bounds,
+                current_bounds_pt: init_bounds,
+                initial_rotation_deg: init_rot_deg,
+                current_rotation_deg: init_rot_deg,
+                initial_lock_aspect: lock_aspect,
+                shift_unlocked: shift_modifier_held(ui),
+                initial_line_pts: None,
+                current_line_pts: None,
+            });
+        }
+        let mut commit_bounds = None;
+        if (h_resp.dragged_by(egui::PointerButton::Primary) || h_resp.drag_stopped_by(egui::PointerButton::Primary))
+            && let Some(g) = state.image_gesture.as_mut()
+            && g.sheet_id == *sheet_id
+            && g.is_layout == is_layout
+            && g.target_index == target_idx
+            && g.kind == (ImageGestureKind::ResizeCorner { left, top })
+        {
+            if let Some(pos) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())) {
+                update_corner_resize_gesture(ui, ov, g, pos, left, top);
+            }
+            if h_resp.drag_stopped_by(egui::PointerButton::Primary) {
+                commit_bounds = Some((g.initial_bounds_pt, g.current_bounds_pt));
+            }
+        }
+        if let Some((orig_b, b)) = commit_bounds {
+            state.image_gesture = None;
+            match commit {
+                RectHandleCommit::Image { is_layout, .. } => {
+                    let cmd = if is_layout { "layout.updateImage" } else { "graph.updateImage" };
+                    let idx_key = if is_layout { "item_index" } else { "annotation_index" };
+                    intents.push_engine(
+                        cmd,
+                        json!({
+                            "sheet_id": sheet_id.as_str(),
+                            idx_key: target_idx,
+                            "bounds_pt": [b.x, b.y, b.width, b.height],
+                        }),
+                    );
+                }
+                RectHandleCommit::GraphShape(gs) => {
+                    if b != orig_b {
+                        commit_graph_embedded_move(gs, target_idx, EmbeddedAnnKind::Shape, b, intents);
+                    }
+                }
+            }
+        }
+    }
+
+    if matches!(commit, RectHandleCommit::GraphShape(_)) {
+        return;
+    }
+
+    // Top-center rotation handle
+    let rot_center = pos2(r.center().x, (r.top() - 18.0).max(ov.mat_rect.top() + 8.0));
+    let rot_rect = Rect::from_center_size(rot_center, vec2(10.0, 10.0));
+    let rot_vis = rot_rect.intersect(clip_all);
+    if rot_vis.width() >= 4.0 && rot_vis.height() >= 4.0 {
+        ov.painter.line_segment([pos2(r.center().x, r.top()), rot_center], Stroke::new(1.25, ov.tokens.accent));
+        ov.painter.circle_filled(rot_center, 5.0, ov.tokens.paper_white);
+        ov.painter.circle_stroke(rot_center, 5.0, Stroke::new(1.5, ov.tokens.accent));
+        let rot_resp =
+            ui.interact(rot_vis, Id::unique(("img_rot_handle", ov.is_secondary_split, sheet_id.as_str(), is_layout, target_idx)), Sense::drag());
+        meta.record_response(
+            ui,
+            &rot_resp,
+            FrameInspectEntryInput {
+                widget_id: "canvas.image.handle.rotate",
+                role: "button",
+                label: "Rotate Handle",
+                command_id: None,
+                value: Some(json!({ "rotation_deg": disp_rot })),
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::FloatingOverlay,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+        if rot_resp.drag_started_by(egui::PointerButton::Primary) {
+            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(rot_center);
+            let sc = ov.screen_to_scene(ptr);
+            state.image_gesture = Some(ImageTransformGestureState {
+                sheet_id: sheet_id.clone(),
+                is_layout,
+                target_index: target_idx,
+                kind: ImageGestureKind::Rotate,
+                start_scene_pt: [sc.x, sc.y],
+                start_screen_pt: [ptr.x, ptr.y],
+                initial_bounds_pt: init_bounds,
+                current_bounds_pt: init_bounds,
+                initial_rotation_deg: init_rot_deg,
+                current_rotation_deg: init_rot_deg,
+                initial_lock_aspect: lock_aspect,
+                shift_unlocked: shift_modifier_held(ui),
+                initial_line_pts: None,
+                current_line_pts: None,
+            });
+        }
+        let mut commit_rot = None;
+        if (rot_resp.dragged_by(egui::PointerButton::Primary) || rot_resp.drag_stopped_by(egui::PointerButton::Primary))
+            && let Some(g) = state.image_gesture.as_mut()
+            && g.sheet_id == *sheet_id
+            && g.is_layout == is_layout
+            && g.target_index == target_idx
+            && g.kind == ImageGestureKind::Rotate
+        {
+            if let Some(pos) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())) {
+                let start_pos = pos2(g.start_screen_pt[0], g.start_screen_pt[1]);
+                let delta = normalize_deg_180(pointer_angle_deg(r.center(), pos) - pointer_angle_deg(r.center(), start_pos));
+                let raw_deg = normalize_deg_180(g.initial_rotation_deg + delta);
+                g.current_rotation_deg = if shift_modifier_held(ui) { (raw_deg / 15.0).round() * 15.0 } else { round_tenth_pt(raw_deg) };
+                paint_hover_hud_card(ov.painter, pos + vec2(12.0, -18.0), &format!("{:.1}°", g.current_rotation_deg), ov.tokens);
+            }
+            if rot_resp.drag_stopped_by(egui::PointerButton::Primary) {
+                commit_rot = Some(g.current_rotation_deg);
+            }
+        }
+        if let Some(next_rot) = commit_rot {
+            state.image_gesture = None;
+            let cmd = if is_layout { "layout.updateImage" } else { "graph.updateImage" };
+            let idx_key = if is_layout { "item_index" } else { "annotation_index" };
+            intents.push_engine(cmd, json!({ "sheet_id": sheet_id.as_str(), idx_key: target_idx, "rotation_deg": next_rot }));
+        }
+    }
+}
+
+pub(super) struct SelectedLineTarget<'a> {
+    pub(super) gs: &'a GraphSheet,
+    pub(super) target_idx: usize,
+    pub(super) init_start: (f64, f64),
+    pub(super) init_end: (f64, f64),
+}
+
+pub(super) fn render_selected_line_handles(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    target: SelectedLineTarget<'_>,
+    state: &mut CanvasViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SelectedLineTarget { gs, target_idx, init_start, init_end } = target;
+    if !ov.enabled {
+        return;
+    }
+    let (disp_start, disp_end) = active_gesture_line_pts(state, &gs.id, target_idx, init_start, init_end);
+    let p_start = scene_tuple_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_start);
+    let p_end = scene_tuple_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_end);
+    let clip_all = ov.mat_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
+
+    let endpoints = [("start", false, p_start, "Line Start Handle"), ("end", true, p_end, "Line End Handle")];
+    for (slug, is_end, c_pos, label) in endpoints {
+        let h_rect = Rect::from_center_size(c_pos, CANVAS_HANDLE_SIZE);
+        let h_vis = h_rect.intersect(clip_all);
+        if h_vis.width() < 4.0 || h_vis.height() < 4.0 {
+            continue;
+        }
+        ov.painter.circle_filled(c_pos, 5.0, ov.tokens.paper_white);
+        ov.painter.circle_stroke(c_pos, 5.0, Stroke::new(1.5, ov.tokens.accent));
+        let h_resp = ui.interact(h_vis, Id::unique(("line_handle", ov.is_secondary_split, gs.id.as_str(), target_idx, slug)), Sense::drag());
+        let wid = format!("canvas.line.handle.{slug}");
+        meta.record_response(
+            ui,
+            &h_resp,
+            FrameInspectEntryInput {
+                widget_id: &wid,
+                role: "button",
+                label,
+                command_id: None,
+                value: Some(json!({ "start_pt": [disp_start.0, disp_start.1], "end_pt": [disp_end.0, disp_end.1] })),
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::FloatingOverlay,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+        if h_resp.drag_started_by(egui::PointerButton::Primary) {
+            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(c_pos);
+            let sc = ov.screen_to_scene(ptr);
+            let init_bounds = line_bounds_doc(init_start, init_end);
+            state.image_gesture = Some(ImageTransformGestureState {
+                sheet_id: gs.id.clone(),
+                is_layout: false,
+                target_index: target_idx,
+                kind: ImageGestureKind::MoveLineEndpoint { is_end },
+                start_scene_pt: [sc.x, sc.y],
+                start_screen_pt: [ptr.x, ptr.y],
+                initial_bounds_pt: init_bounds,
+                current_bounds_pt: init_bounds,
+                initial_rotation_deg: 0.0,
+                current_rotation_deg: 0.0,
+                initial_lock_aspect: false,
+                shift_unlocked: false,
+                initial_line_pts: Some([init_start, init_end]),
+                current_line_pts: Some([init_start, init_end]),
+            });
+        }
+        let mut commit_pts = None;
+        if (h_resp.dragged_by(egui::PointerButton::Primary) || h_resp.drag_stopped_by(egui::PointerButton::Primary))
+            && let Some(g) = state.image_gesture.as_mut()
+            && !g.is_layout
+            && g.sheet_id == gs.id
+            && g.target_index == target_idx
+            && g.kind == (ImageGestureKind::MoveLineEndpoint { is_end })
+        {
+            if let Some(pos) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())) {
+                let sc = ov.screen_to_scene(pos);
+                let dx = sc.x - g.start_scene_pt[0];
+                let dy = sc.y - g.start_scene_pt[1];
+                if let Some([init_s, init_e]) = g.initial_line_pts {
+                    let (next_s, next_e) = if is_end {
+                        (init_s, (round_tenth_pt(init_e.0 + dx), round_tenth_pt(init_e.1 + dy)))
+                    } else {
+                        ((round_tenth_pt(init_s.0 + dx), round_tenth_pt(init_s.1 + dy)), init_e)
+                    };
+                    g.current_line_pts = Some([next_s, next_e]);
+                    g.current_bounds_pt = line_bounds_doc(next_s, next_e);
+                }
+            }
+            if h_resp.drag_stopped_by(egui::PointerButton::Primary) {
+                commit_pts = g.initial_line_pts.zip(g.current_line_pts);
+            }
+        }
+        if let Some(([init_s, init_e], [cur_s, cur_e])) = commit_pts {
+            state.image_gesture = None;
+            if cur_s != init_s || cur_e != init_e {
+                commit_graph_line_update(gs, target_idx, cur_s, cur_e, intents);
+            }
+        }
+    }
+}
+
+fn update_corner_resize_gesture(ui: &egui::Ui, ov: &CanvasOverlayCtx<'_>, g: &mut ImageTransformGestureState, pos: Pos2, left: bool, top: bool) {
+    let sc = ov.screen_to_scene(pos);
+    let init = g.initial_bounds_pt;
+    let dx = sc.x - g.start_scene_pt[0];
+    let dy = sc.y - g.start_scene_pt[1];
+    let raw_w = if left { init.width - dx } else { init.width + dx }.max(12.0);
+    let raw_h = if top { init.height - dy } else { init.height + dy }.max(12.0);
+    let shift_held = shift_modifier_held(ui);
+    g.shift_unlocked = shift_held;
+
+    let (new_w, new_h) = if g.initial_lock_aspect && !shift_held {
+        let aspect = (init.width / init.height.max(1e-6)).max(1e-4);
+        let rel_dw = (raw_w - init.width).abs() / init.width.max(1.0);
+        let rel_dh = (raw_h - init.height).abs() / init.height.max(1.0);
+        if rel_dw >= rel_dh { (raw_w, (raw_w / aspect).max(12.0)) } else { ((raw_h * aspect).max(12.0), raw_h) }
+    } else {
+        (raw_w, raw_h)
+    };
+
+    let anchor_x = init.x + init.width;
+    let anchor_y = init.y + init.height;
+    let new_x = if left { anchor_x - new_w } else { init.x };
+    let new_y = if top { anchor_y - new_h } else { init.y };
+    g.current_bounds_pt = DocRectPt::new(round_tenth_pt(new_x), round_tenth_pt(new_y), round_tenth_pt(new_w), round_tenth_pt(new_h));
+}

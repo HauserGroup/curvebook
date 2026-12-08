@@ -1,0 +1,1002 @@
+//! Results table header, section/data row painting, selection overlays, tooltips, and context menu.
+
+use curvebook_doc::{ResultCell, ResultSheet, ResultTab, SheetId};
+use curvebook_math::SafeClamp;
+use egui::{CornerRadius, FontId, Id, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use serde_json::json;
+
+use crate::UiApp;
+use crate::egui_shell::sheet_find_bar::ResultFindMatchKind;
+use crate::egui_shell::ui_kit::{
+    ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, paint_dashed_rect_stroke, show_domain_tooltip, show_tooltip,
+    show_tooltip_for_control,
+};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use crate::i18n::tr_or_fallback;
+use crate::inspect::ZLayer;
+use crate::tr;
+
+use super::formatting::{
+    FormattedCellDisplay, diagnostic_metric_summary, format_full_precision_scalar, format_result_cell_accessible_label,
+    format_result_cell_semantic_localized, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
+};
+use super::keyboard_nav::handle_result_table_keyboard_nav;
+use super::state::{ResultTabRenderCtx, ResultVisibleRows, ResultsFindHighlight, ResultsViewEguiState};
+use super::table_layout::{ResultPointerInput, ResultTableLayout, compute_or_reuse_table_layout, is_numeric_or_ci_cell};
+
+fn render_result_table_header(
+    ui: &mut egui::Ui,
+    tab: &ResultTab,
+    tokens: &Tokens,
+    enabled: bool,
+    layout: ResultTableLayout<'_>,
+    find_hl: Option<&ResultsFindHighlight>,
+    meta: &mut FrameInspectMeta,
+) {
+    let hdr_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
+    let hdr_vis = hdr_rect.intersect(layout.visible_clip);
+    if hdr_vis.width() < 4.0 || hdr_vis.height() < 4.0 {
+        return;
+    }
+    let hdr_painter = ui.painter().with_clip_rect(hdr_vis);
+    hdr_painter.rect_filled(hdr_vis, CornerRadius::ZERO, tokens.header_bg);
+    hdr_painter.rect_stroke(hdr_rect, CornerRadius::ZERO, Stroke::new(1.0, tokens.divider), StrokeKind::Inside);
+
+    let corner_rect = Rect::from_min_size(hdr_rect.min, vec2(layout.row_stub_w, layout.row_h));
+    let corner_vis = corner_rect.intersect(hdr_vis);
+    if corner_vis.width() >= 4.0 && corner_vis.height() >= 4.0 {
+        let corner_lbl = tr_or_fallback(tokens.locale, "results.row_metric", "Row / Metric");
+        let corner_elided = paint_table_cell_text(
+            ui,
+            corner_rect,
+            corner_lbl,
+            tokens.text_strong,
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
+            egui::Align::LEFT,
+            layout.visible_clip,
+        );
+        let corner_resp = ui.interact(corner_vis, egui::Id::unique(("res_hdr_corner", tab.id.as_str())), Sense::hover());
+        let ak_corner = corner_lbl.to_owned();
+        corner_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ColumnHeader, enabled, ak_corner.clone()));
+        ui.ctx().accesskit_node_builder(corner_resp.id, |node| {
+            node.set_row_index(0);
+            node.set_column_index(0);
+        });
+        meta.record(crate::egui_shell::FrameInspectNodeMeta {
+            egui_id: corner_resp.id,
+            accesskit_id: corner_resp.id.accesskit_id(),
+            widget_id: String::from("result.header.corner"),
+            role: String::from("columnheader"),
+            label: corner_lbl.to_owned(),
+            command_id: None,
+            value: None,
+            enabled,
+            disabled_reason: (!enabled).then(|| String::from("modal dialog is active")),
+            unclipped_rect: corner_rect,
+            clipped_rect: corner_vis,
+            z_layer: ZLayer::Workspace,
+            ellipsized: corner_elided,
+            full_label: corner_elided.then(|| corner_lbl.to_owned()),
+            action_rank: None,
+        });
+        if corner_elided {
+            let _ = show_tooltip(&corner_resp, tokens, TooltipSpec::new(corner_lbl));
+        }
+    }
+
+    for c_idx in layout.col_start..layout.col_end {
+        let col_x = layout.col_x_offsets[c_idx];
+        let col_w = layout.col_widths[c_idx];
+        let cell_rect = Rect::from_min_size(pos2(hdr_rect.left() + col_x, hdr_rect.top()), vec2(col_w, layout.row_h));
+        let cell_vis = cell_rect.intersect(hdr_vis);
+        if cell_vis.width() < 4.0 || cell_vis.height() < 4.0 {
+            continue;
+        }
+        let hdr_active = find_hl.is_some_and(|h| h.active_header == Some(c_idx));
+        let hdr_match = hdr_active || find_hl.is_some_and(|h| h.matching_headers.contains(&c_idx));
+        paint_result_find_overlay(ui, tokens, cell_rect, cell_vis, hdr_match, hdr_active);
+        hdr_painter.line_segment([cell_rect.left_top(), cell_rect.left_bottom()], Stroke::new(1.0, tokens.divider));
+        let h_txt = tab.column_headers.get(c_idx).map_or("", String::as_str);
+        let fallback_col = format!("Col {}", c_idx + 1);
+        let display_h = if h_txt.is_empty() { fallback_col.as_str() } else { h_txt };
+        let h_elided = paint_table_cell_text(
+            ui,
+            cell_rect,
+            display_h,
+            tokens.text_strong,
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
+            egui::Align::RIGHT,
+            layout.visible_clip,
+        );
+        let hdr_resp = ui.interact(cell_vis, egui::Id::unique(("res_hdr", tab.id.as_str(), c_idx)), Sense::hover());
+        let ak_hdr = display_h.to_owned();
+        hdr_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ColumnHeader, enabled, ak_hdr.clone()));
+        ui.ctx().accesskit_node_builder(hdr_resp.id, |node| {
+            node.set_row_index(0);
+            node.set_column_index(c_idx + 1);
+        });
+        meta.record(crate::egui_shell::FrameInspectNodeMeta {
+            egui_id: hdr_resp.id,
+            accesskit_id: hdr_resp.id.accesskit_id(),
+            widget_id: format!("result.header.col.{c_idx}"),
+            role: String::from("columnheader"),
+            label: display_h.to_owned(),
+            command_id: None,
+            value: None,
+            enabled,
+            disabled_reason: (!enabled).then(|| String::from("modal dialog is active")),
+            unclipped_rect: cell_rect,
+            clipped_rect: cell_vis,
+            z_layer: ZLayer::Workspace,
+            ellipsized: h_elided,
+            full_label: h_elided.then(|| display_h.to_owned()),
+            action_rank: None,
+        });
+        let diag_tip = diagnostic_metric_summary(tokens.locale, display_h);
+        if h_elided || diag_tip.is_some() {
+            let spec = TooltipSpec { title: display_h, shortcut: None, summary: diag_tip, disabled_reason: None };
+            let _ = if diag_tip.is_some() {
+                show_domain_tooltip(&hdr_resp, tokens, display_h, h_elided, spec)
+            } else {
+                show_tooltip_for_control(&hdr_resp, tokens, display_h, h_elided, spec)
+            };
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_result_section_row(
+    ui: &mut egui::Ui,
+    ctx: &ResultTabRenderCtx<'_>,
+    vis_row_idx: usize,
+    r_idx: usize,
+    row_lbl: &str,
+    state: &mut ResultsViewEguiState,
+    layout: ResultTableLayout<'_>,
+    meta: &mut FrameInspectMeta,
+) -> String {
+    let ResultTabRenderCtx { rs, tab, tokens, enabled } = *ctx;
+    let sec_key = ResultVisibleRows::section_key(&rs.id, tab, r_idx);
+    let is_collapsed = state.collapsed_sections.contains(&sec_key);
+    let out_key = sec_key.clone();
+
+    let sec_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
+    let sec_vis = sec_rect.intersect(layout.visible_clip);
+    if sec_vis.width() < 12.0 || sec_vis.height() < 4.0 {
+        return out_key;
+    }
+    let sec_painter = ui.painter().with_clip_rect(sec_vis);
+    sec_painter.rect_filled(sec_vis, CornerRadius::ZERO, tokens.panel_bg);
+    let stub_hl = state.active_find_matches.as_ref().filter(|h| h.tab_idx == state.active_tab_for_sheet(&rs.id, rs.tabs.len(), 0));
+    let sec_active = stub_hl.is_some_and(|h| h.active_row_label == Some(r_idx));
+    let sec_match = sec_active || stub_hl.is_some_and(|h| h.matching_row_labels.contains(&r_idx));
+    paint_result_find_overlay(ui, tokens, sec_rect, sec_vis, sec_match, sec_active);
+    sec_painter.rect_stroke(sec_rect, CornerRadius::ZERO, Stroke::new(1.0, tokens.divider), StrokeKind::Inside);
+
+    let chevron = if is_collapsed { "▸" } else { "▾" };
+    let sec_text = format!("{chevron} {row_lbl}");
+    let sec_elided = paint_table_cell_text(
+        ui,
+        sec_rect,
+        &sec_text,
+        tokens.text_strong,
+        FontId::proportional(tokens.metrics.font_ui_body_pt),
+        egui::Align::LEFT,
+        layout.visible_clip,
+    );
+    let sec_resp = ui.interact(sec_vis, egui::Id::unique(("res_sec", &sec_key)), if enabled { Sense::click() } else { Sense::hover() });
+    let sec_ak = sec_text.clone();
+    sec_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, sec_ak.clone()));
+    ui.ctx().accesskit_node_builder(sec_resp.id, |node| {
+        node.set_expanded(!is_collapsed);
+        node.set_row_index(vis_row_idx + 1);
+        node.set_column_index(0);
+    });
+    let sec_wid = format!("result.section.{r_idx}");
+    meta.record_response_with_unclipped(
+        ui,
+        &sec_resp,
+        sec_rect,
+        FrameInspectEntryInput {
+            widget_id: &sec_wid,
+            role: "button",
+            label: &sec_text,
+            command_id: None,
+            value: Some(json!({ "collapsed": is_collapsed })),
+            enabled,
+            disabled_reason: (!enabled).then_some("modal dialog is active"),
+            z_layer: ZLayer::Workspace,
+            ellipsized: sec_elided,
+            full_label: sec_elided.then_some(sec_text.as_str()),
+        },
+    );
+    if sec_resp.clicked() && enabled {
+        if is_collapsed {
+            state.collapsed_sections.remove(&sec_key);
+        } else {
+            state.collapsed_sections.insert(sec_key);
+        }
+    }
+    out_key
+}
+
+#[derive(Clone, Copy)]
+struct ResultCellAddr<'a> {
+    rs_id: &'a SheetId,
+    tab_idx: usize,
+    r_idx: usize,
+    c_idx: usize,
+}
+
+fn update_result_cell_selection_from_pointer(
+    ui: &egui::Ui,
+    cell: ResultCellAddr<'_>,
+    cell_vis: Rect,
+    cell_resp: &egui::Response,
+    ptr: ResultPointerInput,
+    state: &mut ResultsViewEguiState,
+) {
+    let rs_id = cell.rs_id;
+    let active_tab_idx = cell.tab_idx;
+    let r_idx = cell.r_idx;
+    let c_idx = cell.c_idx;
+    if ptr.ptr_pressed && ptr.ptr_pos.is_some_and(|p| cell_vis.contains(p)) {
+        if !ptr.mod_shift_now {
+            state.selection_anchor = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
+        } else if state.selection_anchor.as_ref().is_none_or(|(sid, t, _, _)| sid != rs_id || *t != active_tab_idx) {
+            let same_tab_selected = state.selected_cell.as_ref().filter(|(sid, t, _, _)| sid == rs_id && *t == active_tab_idx).cloned();
+            state.selection_anchor = same_tab_selected.or_else(|| Some((rs_id.clone(), active_tab_idx, r_idx, c_idx)));
+        }
+        state.selected_cell = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
+        state.hovered_row = Some(r_idx);
+        state.dragging_selection = true;
+    } else if state.dragging_selection && ptr.ptr_down && ptr.ptr_pos.is_some_and(|p| cell_vis.contains(p)) {
+        state.selected_cell = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
+        state.hovered_row = Some(r_idx);
+    } else if cell_resp.clicked() {
+        if ptr.mod_shift_now {
+            if state.selection_anchor.as_ref().is_none_or(|(sid, t, _, _)| sid != rs_id || *t != active_tab_idx) {
+                let same_tab_selected = state.selected_cell.as_ref().filter(|(sid, t, _, _)| sid == rs_id && *t == active_tab_idx).cloned();
+                state.selection_anchor = same_tab_selected.or_else(|| Some((rs_id.clone(), active_tab_idx, r_idx, c_idx)));
+            }
+        } else {
+            state.selection_anchor = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
+        }
+        state.selected_cell = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
+        state.hovered_row = Some(r_idx);
+    }
+    if cell_resp.secondary_clicked() {
+        let clicked_inside =
+            state.selected_range(rs_id, active_tab_idx).is_some_and(|(r0, r1, c0, c1)| r_idx >= r0 && r_idx <= r1 && c_idx >= c0 && c_idx <= c1);
+        if !clicked_inside {
+            state.selection_anchor = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
+            state.selected_cell = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
+            state.selection_sync_needed = true;
+        }
+        let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(cell_vis.center());
+        state.context_menu = Some((rs_id.clone(), active_tab_idx, anchor));
+    }
+}
+
+struct ResultDataRowInput<'a> {
+    active_tab_idx: usize,
+    vis_row_idx: usize,
+    r_idx: usize,
+    row_lbl: &'a str,
+    row: &'a [ResultCell],
+    is_survival_summary: bool,
+    ptr: ResultPointerInput,
+    layout: ResultTableLayout<'a>,
+}
+
+fn render_result_data_row(
+    ui: &mut egui::Ui,
+    ctx: &ResultTabRenderCtx<'_>,
+    input: ResultDataRowInput<'_>,
+    state: &mut ResultsViewEguiState,
+    meta: &mut FrameInspectMeta,
+) {
+    let ResultTabRenderCtx { rs, tab, tokens, enabled } = *ctx;
+    let ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, is_survival_summary, ptr, layout } = input;
+    let row_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
+    let row_vis = row_rect.intersect(layout.visible_clip);
+    if row_vis.width() < 4.0 || row_vis.height() < 4.0 {
+        return;
+    }
+    let bg = if r_idx % 2 == 1 { tokens.panel_bg } else { tokens.surface_bg };
+    let row_painter = ui.painter().with_clip_rect(row_vis);
+    row_painter.rect_filled(row_vis, CornerRadius::ZERO, bg);
+    row_painter.line_segment([row_rect.left_bottom(), row_rect.right_bottom()], Stroke::new(1.0, tokens.divider));
+
+    let stub_rect = Rect::from_min_size(row_rect.min, vec2(layout.row_stub_w, layout.row_h));
+    let stub_vis = stub_rect.intersect(row_vis);
+    if stub_vis.width() >= 4.0 {
+        let stub_hl = state.active_find_matches.as_ref().filter(|h| h.tab_idx == active_tab_idx);
+        let stub_active = stub_hl.is_some_and(|h| h.active_row_label == Some(r_idx));
+        let stub_match = stub_active || stub_hl.is_some_and(|h| h.matching_row_labels.contains(&r_idx));
+        paint_result_find_overlay(ui, tokens, stub_rect, stub_vis, stub_match, stub_active);
+        let stub_elided = paint_table_cell_text(
+            ui,
+            stub_rect,
+            row_lbl,
+            tokens.text_primary,
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
+            egui::Align::LEFT,
+            layout.visible_clip,
+        );
+        let stub_resp = ui.interact(stub_vis, egui::Id::unique(("res_stub", rs.id.as_str(), active_tab_idx, r_idx)), Sense::hover());
+        let ak_row_lbl = if row_lbl.trim().is_empty() { format!("Row {}", r_idx + 1) } else { row_lbl.to_owned() };
+        let ak_row_meta = ak_row_lbl.clone();
+        stub_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::RowHeader, enabled, ak_row_lbl.clone()));
+        ui.ctx().accesskit_node_builder(stub_resp.id, |node| {
+            node.set_row_index(vis_row_idx + 1);
+            node.set_column_index(0);
+        });
+        meta.record(crate::egui_shell::FrameInspectNodeMeta {
+            egui_id: stub_resp.id,
+            accesskit_id: stub_resp.id.accesskit_id(),
+            widget_id: format!("result.header.row.{r_idx}"),
+            role: String::from("rowheader"),
+            label: ak_row_meta,
+            command_id: None,
+            value: None,
+            enabled,
+            disabled_reason: (!enabled).then(|| String::from("modal dialog is active")),
+            unclipped_rect: stub_rect,
+            clipped_rect: stub_vis,
+            z_layer: ZLayer::Workspace,
+            ellipsized: stub_elided,
+            full_label: stub_elided.then(|| row_lbl.to_owned()),
+            action_rank: None,
+        });
+        let stub_diag_tip = diagnostic_metric_summary(tokens.locale, row_lbl);
+        if (stub_elided || stub_diag_tip.is_some()) && !row_lbl.is_empty() {
+            let spec = TooltipSpec { title: row_lbl, shortcut: None, summary: stub_diag_tip, disabled_reason: None };
+            let _ = if stub_diag_tip.is_some() {
+                show_domain_tooltip(&stub_resp, tokens, row_lbl, stub_elided, spec)
+            } else {
+                show_tooltip_for_control(&stub_resp, tokens, row_lbl, stub_elided, spec)
+            };
+        }
+    }
+
+    let locale = tokens.locale;
+    for c_idx in layout.col_start..layout.col_end {
+        let col_x = layout.col_x_offsets[c_idx];
+        let col_w = layout.col_widths[c_idx];
+        let cell_rect = Rect::from_min_size(pos2(row_rect.left() + col_x, row_rect.top()), vec2(col_w, layout.row_h));
+        let cell_vis = cell_rect.intersect(row_vis);
+        if cell_vis.width() < 4.0 || cell_vis.height() < 4.0 {
+            continue;
+        }
+        row_painter.line_segment([cell_rect.left_top(), cell_rect.left_bottom()], Stroke::new(1.0, tokens.divider));
+        let cell = row.get(c_idx).unwrap_or(&ResultCell::Empty);
+        let sig_figs = rs.analysis.kind.output_significant_digits();
+        let fmt = format_result_cell_semantic_localized(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs, locale);
+
+        let mut cell_resp = ui.interact(
+            cell_vis,
+            egui::Id::unique(("res_cell", rs.id.as_str(), active_tab_idx, r_idx, c_idx)),
+            if enabled { Sense::click() } else { Sense::hover() },
+        );
+
+        if enabled && state.context_menu.is_none() {
+            update_result_cell_selection_from_pointer(
+                ui,
+                ResultCellAddr { rs_id: &rs.id, tab_idx: active_tab_idx, r_idx, c_idx },
+                cell_vis,
+                &cell_resp,
+                ptr,
+                state,
+            );
+        }
+
+        let selected =
+            state.selected_range(&rs.id, active_tab_idx).is_some_and(|(r0, r1, c0, c1)| r_idx >= r0 && r_idx <= r1 && c_idx >= c0 && c_idx <= c1);
+        let is_focused_cell =
+            state.selected_cell.as_ref().is_some_and(|(sid, t, r, c)| sid == &rs.id && *t == active_tab_idx && *r == r_idx && *c == c_idx);
+        let find_hl = state.active_find_matches.as_ref().filter(|h| h.tab_idx == active_tab_idx);
+        let find_active = find_hl.is_some_and(|h| h.active_match == Some((r_idx, c_idx)));
+        let find_match = find_active || find_hl.is_some_and(|h| h.matching_cells.contains(&(r_idx, c_idx)));
+        paint_result_cell_selection_and_find(
+            ui,
+            tokens,
+            cell_rect,
+            cell_vis,
+            layout.pane_focused,
+            layout.high_contrast,
+            selected,
+            is_focused_cell,
+            find_match,
+            find_active,
+        );
+
+        let cell_ctx = ResultCellPaintCtx { rs, tab, cell, tokens, fmt: &fmt, cell_rect, visible_clip: layout.visible_clip, r_idx, c_idx };
+        let (elided, measured_num_w) = paint_result_cell_text_and_tooltip(ui, &cell_ctx, &mut cell_resp);
+        if let Some(needed_w) = measured_num_w
+            && needed_w > col_w + 0.5
+            && let Some(obs) = state.observed_numeric_widths.as_mut()
+            && let Some(slot) = obs.col_floors.get_mut(c_idx)
+            && needed_w > *slot + 0.5
+        {
+            *slot = needed_w;
+            ui.ctx().request_repaint();
+        }
+        let col_hdr = tab.column_headers.get(c_idx).map_or("", String::as_str);
+        record_result_cell_meta(
+            ui,
+            meta,
+            &cell_resp,
+            cell_rect,
+            cell_vis,
+            col_hdr,
+            row_lbl,
+            &fmt.text,
+            enabled,
+            selected,
+            vis_row_idx,
+            r_idx,
+            c_idx,
+            elided,
+        );
+    }
+}
+
+fn paint_result_find_overlay(ui: &egui::Ui, tokens: &Tokens, cell_rect: Rect, cell_vis: Rect, find_match: bool, find_active: bool) {
+    if !find_match {
+        return;
+    }
+    let cell_painter = ui.painter().with_clip_rect(cell_vis);
+    let tint = tokens.warning.linear_multiply(if find_active { 0.38 } else { 0.22 });
+    cell_painter.rect_filled(cell_vis, CornerRadius::ZERO, tint);
+    if find_active {
+        cell_painter.rect_stroke(cell_rect, CornerRadius::ZERO, Stroke::new(2.0, tokens.accent), StrokeKind::Inside);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_result_cell_selection_and_find(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    cell_rect: Rect,
+    cell_vis: Rect,
+    pane_focused: bool,
+    high_contrast: bool,
+    selected: bool,
+    is_focused_cell: bool,
+    find_match: bool,
+    find_active: bool,
+) {
+    if !selected && !find_match {
+        return;
+    }
+    let cell_painter = ui.painter().with_clip_rect(cell_vis);
+    if selected {
+        let sel_fill = if pane_focused { tokens.active_bg } else { tokens.selection_unemphasized_bg };
+        cell_painter.rect_filled(cell_vis, CornerRadius::ZERO, sel_fill);
+    }
+    paint_result_find_overlay(ui, tokens, cell_rect, cell_vis, find_match, find_active);
+    if !find_active && selected {
+        if pane_focused {
+            let focus_w = if is_focused_cell { 1.5 } else { 1.0 };
+            cell_painter.rect_stroke(cell_rect, CornerRadius::ZERO, Stroke::new(focus_w, tokens.accent), StrokeKind::Inside);
+        } else if high_contrast {
+            paint_dashed_rect_stroke(&cell_painter, cell_rect, Stroke::new(1.0, tokens.border));
+        } else {
+            let stroke_col = if is_focused_cell { tokens.border } else { tokens.divider };
+            cell_painter.rect_stroke(cell_rect, CornerRadius::ZERO, Stroke::new(1.0, stroke_col), StrokeKind::Inside);
+        }
+    }
+}
+
+struct ResultCellPaintCtx<'a> {
+    rs: &'a ResultSheet,
+    tab: &'a ResultTab,
+    cell: &'a ResultCell,
+    tokens: &'a Tokens,
+    fmt: &'a FormattedCellDisplay,
+    cell_rect: Rect,
+    visible_clip: Rect,
+    r_idx: usize,
+    c_idx: usize,
+}
+
+fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCtx<'_>, cell_resp: &mut egui::Response) -> (bool, Option<f32>) {
+    let ResultCellPaintCtx { rs, tab, cell, tokens, fmt, cell_rect, visible_clip, r_idx, c_idx } = *ctx;
+    if fmt.text.is_empty() {
+        return (false, None);
+    }
+    let col = if fmt.is_ambiguous {
+        tokens.role_cat
+    } else if fmt.is_muted {
+        tokens.text_muted
+    } else if fmt.is_significant {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
+    let font = if fmt.is_significant && crate::egui_shell::fonts::has_bold_font(ui.ctx()) {
+        FontId::new(tokens.metrics.font_grid_numeral_pt, egui::FontFamily::Name(crate::egui_shell::fonts::BOLD_FONT_FAMILY.into()))
+    } else {
+        crate::egui_shell::fonts::aligned_numeral_font_id(ui.ctx(), tokens)
+    };
+    let is_num = is_numeric_or_ci_cell(cell);
+    let (elided, measured_num_w) = if is_num {
+        let needed_w = paint_table_cell_text_no_elide(ui, cell_rect, &fmt.text, col, font, egui::Align::RIGHT, visible_clip);
+        (false, Some(needed_w))
+    } else {
+        (paint_table_cell_text(ui, cell_rect, &fmt.text, col, font, egui::Align::RIGHT, visible_clip), None)
+    };
+    let col_hdr = tab.column_headers.get(c_idx).map_or("", String::as_str);
+    let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
+    let cell_detail = rs.cell_detail(&tab.id, r_idx, c_idx);
+    let full_prec = full_precision_detail_for_cell(cell, &fmt.text, tokens.locale);
+    let is_hougaard_col = col_hdr.eq_ignore_ascii_case("Hougaard |g1|") || col_hdr.to_ascii_lowercase().contains("hougaard");
+    let g1_band = if is_hougaard_col { hougaard_band_note(cell) } else { None };
+    let is_fdr_or_bky_cell = is_fdr_or_bky_result_cell(rs, col_hdr, row_lbl, r_idx);
+    let s_value_note = if is_fdr_or_bky_cell { None } else { pvalue_s_value_note(cell, col_hdr, row_lbl, tokens.locale) };
+    let pane_overflow = is_num
+        && (cell_rect.width() > visible_clip.width() + 0.5
+            || cell_rect.left() < visible_clip.left() - 0.5
+            || cell_rect.right() > visible_clip.right() + 0.5);
+
+    let mut summary_parts = Vec::new();
+    if elided || pane_overflow {
+        summary_parts.push(fmt.text.clone());
+    }
+    if let Some(fp) = full_prec
+        && !cell_detail.is_some_and(|d| d.detail.contains(&fp))
+    {
+        summary_parts.push(fp);
+    }
+    if let Some(detail) = cell_detail {
+        if let Some(raw) = detail.raw_value.filter(|v| v.is_finite()) {
+            let raw_s = format_full_precision_scalar(raw);
+            if !raw_s.is_empty() && !detail.detail.contains(&raw_s) && !summary_parts.iter().any(|s| s.contains(&raw_s)) {
+                let lbl = tr_or_fallback(tokens.locale, "results.cell.full_precision", "Full precision");
+                summary_parts.push(format!("{lbl}: {raw_s}"));
+            }
+        }
+        if !detail.detail.trim().is_empty() {
+            summary_parts.push(detail.detail.clone());
+        }
+    }
+    if let Some(band) = g1_band {
+        summary_parts.push(band.to_owned());
+    }
+    if let Some(s_note) = s_value_note {
+        summary_parts.push(s_note);
+    }
+    if fmt.is_ambiguous && !summary_parts.iter().any(|s| s.to_ascii_lowercase().contains("ambiguous") || s.to_ascii_lowercase().contains("unstable"))
+    {
+        summary_parts.push(tr_or_fallback(tokens.locale, "results.banner.ambiguous_summary", "Ambiguous / unbounded estimate").to_owned());
+    }
+
+    if !summary_parts.is_empty() {
+        let context_title = match (col_hdr.trim(), row_lbl.trim()) {
+            ("", "") => fmt.text.clone(),
+            ("", r) => r.to_owned(),
+            (c, "") => c.to_owned(),
+            (c, r) => format!("{c} — {r}"),
+        };
+        let summary_text = summary_parts.join(" • ");
+        let use_title = if (elided || pane_overflow) && summary_parts.len() == 1 { fmt.text.as_str() } else { context_title.as_str() };
+        let use_summary = if (elided || pane_overflow) && summary_parts.len() == 1 { None } else { Some(summary_text.as_str()) };
+        *cell_resp = show_tooltip(cell_resp, tokens, TooltipSpec { title: use_title, shortcut: None, summary: use_summary, disabled_reason: None });
+    }
+    (elided, measured_num_w)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_result_cell_meta(
+    ui: &egui::Ui,
+    meta: &mut FrameInspectMeta,
+    cell_resp: &egui::Response,
+    cell_rect: Rect,
+    cell_vis: Rect,
+    col_hdr: &str,
+    row_lbl: &str,
+    text: &str,
+    enabled: bool,
+    selected: bool,
+    vis_row_idx: usize,
+    r_idx: usize,
+    c_idx: usize,
+    elided: bool,
+) {
+    let ak_cell = format_result_cell_accessible_label(col_hdr, row_lbl, text, r_idx, c_idx);
+    cell_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Cell, enabled, ak_cell.clone()));
+    ui.ctx().accesskit_node_builder(cell_resp.id, |node| {
+        node.set_row_index(vis_row_idx + 1);
+        node.set_column_index(c_idx + 1);
+        node.set_selected(selected);
+    });
+    let cell_wid = format!("result.cell.{r_idx}.{c_idx}");
+    meta.record(crate::egui_shell::FrameInspectNodeMeta {
+        egui_id: cell_resp.id,
+        accesskit_id: cell_resp.id.accesskit_id(),
+        widget_id: cell_wid,
+        role: String::from("gridcell"),
+        label: if text.is_empty() { String::from("Cell") } else { text.to_owned() },
+        command_id: None,
+        value: None,
+        enabled,
+        disabled_reason: (!enabled).then(|| String::from("modal dialog is active")),
+        unclipped_rect: cell_rect,
+        clipped_rect: cell_vis,
+        z_layer: ZLayer::Workspace,
+        ellipsized: elided,
+        full_label: elided.then(|| text.to_owned()),
+        action_rank: None,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_result_tab_table(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    ctx: &ResultTabRenderCtx<'_>,
+    active_tab_idx: usize,
+    is_survival_summary: bool,
+    pane_focused: bool,
+    high_contrast: bool,
+    viewport: Rect,
+    state: &mut ResultsViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> f32 {
+    let ResultTabRenderCtx { rs, tab, tokens, .. } = *ctx;
+    let prev_range = state.selected_range(&rs.id, active_tab_idx);
+    let ptr_down = ui.input(|i| i.pointer.primary_down());
+    let ptr_released = ui.input(|i| i.pointer.primary_released());
+    let ptr = ResultPointerInput {
+        ptr_down,
+        ptr_pressed: ui.input(|i| i.pointer.primary_pressed()),
+        ptr_pos: ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos())),
+        mod_shift_now: ui.input(|i| {
+            i.events
+                .iter()
+                .rev()
+                .find_map(|ev| match ev {
+                    egui::Event::PointerButton { modifiers, .. } => Some(modifiers.shift),
+                    _ => None,
+                })
+                .unwrap_or(i.modifiers.shift)
+        }),
+    };
+    let num_cols = tab.column_headers.len().max(tab.rows.iter().map(Vec::len).max().unwrap_or(0));
+    let row_h = 24.0_f32;
+    let spacing_y = ui.spacing().item_spacing.y;
+    let row_stride = row_h + spacing_y;
+    let body_top_est = (viewport.min.y - row_stride).max(0.0);
+    let vis_row_start = ((body_top_est / row_stride).floor().max(0.0) as usize).min(tab.rows.len());
+    let avail_w = viewport.width().max(ui.available_width()).max(1.0);
+    let table_origin = ui.available_rect_before_wrap().min;
+
+    let (row_stub_w, col_widths, col_x_offsets, total_w, natural_table_width_pt) = compute_or_reuse_table_layout(
+        ui,
+        app,
+        rs,
+        active_tab_idx,
+        tab,
+        is_survival_summary,
+        num_cols,
+        avail_w,
+        vis_row_start,
+        tokens,
+        &mut state.observed_numeric_widths,
+    );
+    state.last_natural_table_width_pt = natural_table_width_pt;
+    state.natural_table_widths.insert((rs.id.clone(), active_tab_idx), natural_table_width_pt);
+
+    if let Some((ref m_sid, m_tab, m_kind, target_col)) = state.pending_scroll_to_match_col
+        && m_sid == &rs.id
+        && m_tab == active_tab_idx
+    {
+        state.pending_scroll_to_match_col = None;
+        let vis_top_screen_y = table_origin.y + viewport.top();
+        if m_kind == ResultFindMatchKind::RowLabel {
+            ui.scroll_to_rect(Rect::from_min_size(pos2(table_origin.x, vis_top_screen_y), vec2(row_stub_w, row_h)), None);
+        } else if target_col < num_cols {
+            let x_left = col_x_offsets[target_col];
+            let col_w = col_widths[target_col];
+            ui.scroll_to_rect(Rect::from_min_size(pos2(table_origin.x + x_left, vis_top_screen_y), vec2(col_w, row_h)), None);
+        }
+    }
+
+    let vis_x_min = viewport.min.x.max(0.0);
+    let vis_x_max = viewport.max.x.max(0.0);
+    let col_start = col_x_offsets[1..=num_cols].partition_point(|&right| right <= vis_x_min);
+    let col_end = col_x_offsets[..num_cols].partition_point(|&left| left < vis_x_max).min(num_cols).max(col_start);
+    let viewport_screen_rect = Rect::from_min_size(table_origin + viewport.min.to_vec2(), viewport.size());
+    let layout = ResultTableLayout {
+        col_start,
+        col_end,
+        row_stub_w,
+        col_widths: &col_widths,
+        col_x_offsets: &col_x_offsets,
+        row_h,
+        total_w,
+        visible_clip: ui.clip_rect().intersect(meta.viewport_rect).intersect(viewport_screen_rect),
+        pane_focused,
+        high_contrast,
+    };
+
+    let visible_rows = ResultVisibleRows::build(&rs.id, tab, &state.collapsed_sections);
+    if ctx.enabled && pane_focused && state.context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
+        let viewport_body_h = (viewport.height() - row_stride).max(row_stride);
+        handle_result_table_keyboard_nav(
+            ui,
+            &rs.id,
+            active_tab_idx,
+            &visible_rows,
+            num_cols,
+            table_origin,
+            row_h,
+            row_stride,
+            viewport_body_h,
+            &col_x_offsets,
+            &col_widths,
+            state,
+        );
+    }
+
+    let hdr_find_hl = state.active_find_matches.as_ref().filter(|h| h.tab_idx == active_tab_idx);
+    render_result_table_header(ui, tab, tokens, ctx.enabled, layout, hdr_find_hl, meta);
+
+    let body_top = (viewport.min.y - row_stride).max(0.0);
+    let body_bot = (viewport.max.y - row_stride).max(0.0);
+    let total_vis = visible_rows.len();
+    let start_d = ((body_top / row_stride).floor().max(0.0) as usize).saturating_sub(1).min(total_vis);
+    let end_d = (((body_bot / row_stride).ceil().max(0.0) as usize) + 1).min(total_vis).max(start_d);
+    if start_d > 0 {
+        #[allow(clippy::cast_precision_loss)]
+        let spacer_h = ((start_d as f32) * row_stride - spacing_y).max(0.0);
+        ui.allocate_space(vec2(layout.total_w, spacer_h));
+    }
+    for (offset, vr) in visible_rows.rows()[start_d..end_d].iter().enumerate() {
+        let vis_row_idx = start_d + offset;
+        let r_idx = vr.raw_row;
+        let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
+        if vr.is_section {
+            let _ = render_result_section_row(ui, ctx, vis_row_idx, r_idx, row_lbl, state, layout, meta);
+        } else {
+            let row = &tab.rows[r_idx];
+            render_result_data_row(
+                ui,
+                ctx,
+                ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, is_survival_summary, ptr, layout },
+                state,
+                meta,
+            );
+        }
+    }
+    let tail = total_vis.saturating_sub(end_d);
+    if tail > 0 {
+        #[allow(clippy::cast_precision_loss)]
+        let spacer_h = ((tail as f32) * row_stride - spacing_y).max(0.0);
+        ui.allocate_space(vec2(layout.total_w, spacer_h));
+    }
+
+    if ptr_released || !ptr_down {
+        state.dragging_selection = false;
+    }
+
+    let next_range = state.selected_range(&rs.id, active_tab_idx);
+    if (next_range != prev_range || state.selection_sync_needed)
+        && let (Some((sid_a, t_a, ra, ca)), Some((sid_f, t_f, rf, cf))) = (&state.selection_anchor, &state.selected_cell)
+        && sid_a == &rs.id
+        && *t_a == active_tab_idx
+        && sid_f == &rs.id
+        && *t_f == active_tab_idx
+    {
+        state.selection_sync_needed = false;
+        intents.push(UiIntent::SyncResultSelection { sheet_id: rs.id.clone(), tab_index: active_tab_idx, anchor: (*ra, *ca), focus: (*rf, *cf) });
+    }
+
+    render_result_context_menu(ui, ctx, active_tab_idx, state, meta, intents);
+    natural_table_width_pt
+}
+
+fn render_result_context_menu(
+    ui: &mut egui::Ui,
+    ctx: &ResultTabRenderCtx<'_>,
+    active_tab_idx: usize,
+    state: &mut ResultsViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let ResultTabRenderCtx { rs, tokens, enabled, .. } = *ctx;
+    if !enabled {
+        state.context_menu = None;
+        return;
+    }
+    let Some((ref menu_sheet, menu_tab, anchor)) = state.context_menu.clone() else {
+        return;
+    };
+    if menu_sheet != &rs.id || menu_tab != active_tab_idx {
+        state.context_menu = None;
+        return;
+    }
+    let copy_sel_lbl = tr(tokens.locale, "r13.result.copy_selection");
+    let copy_all_lbl = tr(tokens.locale, "r13.result.copy_table");
+    let entries = [
+        ActionMenuEntry::Item(ActionMenuItem::menu_item("result.ctx.copy_selection", copy_sel_lbl)),
+        ActionMenuEntry::Item(ActionMenuItem::menu_item("result.ctx.copy_table", copy_all_lbl).command_id(Some("results.copy_table"))),
+    ];
+    let out = action_menu_popup(
+        ui.ctx(),
+        tokens,
+        Some(meta),
+        ActionMenuSpec::context(Id::unique(("result_ctx_menu", rs.id.as_str())), "popup.result.ctx", "Result Actions", anchor),
+        &entries,
+    );
+    match out.clicked_entry {
+        Some(0) => {
+            intents.push(UiIntent::CopyResultTable { sheet_id: rs.id.clone(), force_full: false });
+            state.context_menu = None;
+        }
+        Some(1) => {
+            intents.push(UiIntent::CopyResultTable { sheet_id: rs.id.clone(), force_full: true });
+            state.context_menu = None;
+        }
+        _ if out.dismissed => {
+            state.context_menu = None;
+        }
+        _ => {}
+    }
+}
+
+/// Paint a numeric or confidence-interval cell without elision (`R27.5`), anchoring layout to the
+/// full unclipped `rect` so horizontal scrolling pans smoothly across cells wider than the pane.
+///
+/// Returns the required column width (`text_w + 16.0`) in logical points.
+fn paint_table_cell_text_no_elide(
+    ui: &egui::Ui,
+    rect: Rect,
+    text: &str,
+    color: egui::Color32,
+    font_id: FontId,
+    align: egui::Align,
+    visible_clip: Rect,
+) -> f32 {
+    let pad_x = 6.0;
+    if text.is_empty() {
+        return 0.0;
+    }
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font_id, color));
+    let size = galley.size();
+    let needed_w = size.x + 16.0;
+    let clipped = ui.clip_rect().intersect(visible_clip).intersect(rect);
+    if clipped.width() <= 0.5 || clipped.height() <= 4.0 {
+        return needed_w;
+    }
+    let min_x = rect.left() + pad_x;
+    let max_x = (rect.right() - pad_x - size.x).max(min_x);
+    let x = match align {
+        egui::Align::RIGHT => max_x,
+        egui::Align::Center => (rect.center().x - size.x * 0.5).clamp_or_lo(min_x, max_x),
+        egui::Align::LEFT => min_x,
+    };
+    let y = rect.center().y - size.y * 0.5;
+    ui.painter().with_clip_rect(clipped).galley(pos2(x, y), galley, color);
+    needed_w
+}
+
+/// Render a wrapped, non-clipping full-value readout bar for the focused cell (`R27.5`).
+///
+/// Allows reading a long confidence interval or numeric value completely even inside the
+/// smallest supported horizontal-split Results pane (`~106 pt`) without resizing the pane.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_focused_cell_full_value_readout(
+    ui: &mut egui::Ui,
+    rs: &ResultSheet,
+    tab: &ResultTab,
+    active_tab_idx: usize,
+    is_survival_summary: bool,
+    tokens: &Tokens,
+    state: &ResultsViewEguiState,
+    enabled: bool,
+    meta: &mut FrameInspectMeta,
+) {
+    let Some((_, _, r_idx, c_idx)) = state.selected_cell.as_ref().filter(|(sid, t, _, _)| sid == &rs.id && *t == active_tab_idx) else {
+        return;
+    };
+    let Some(cell) = tab.rows.get(*r_idx).and_then(|row| row.get(*c_idx)) else {
+        return;
+    };
+    let sig_figs = rs.analysis.kind.output_significant_digits();
+    let fmt = format_result_cell_semantic_localized(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs, tokens.locale);
+    if fmt.text.is_empty() {
+        return;
+    }
+    let col_hdr = tab.column_headers.get(*c_idx).map_or("", String::as_str).trim();
+    let row_lbl = tab.row_labels.get(*r_idx).map_or("", String::as_str).trim();
+    let header_line = match (col_hdr, row_lbl) {
+        ("", "") => String::new(),
+        ("", r) => r.to_owned(),
+        (c, "") => c.to_owned(),
+        (c, r) => format!("{c} — {r}"),
+    };
+    let avail_w = (ui.available_width() - 12.0).max(40.0);
+    let resp = egui::Frame::NONE
+        .fill(tokens.surface_recessed)
+        .stroke(Stroke::new(1.0, tokens.divider))
+        .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
+        .inner_margin(egui::Margin::symmetric(6, 4))
+        .show(ui, |ui| {
+            ui.set_max_width(avail_w);
+            if !header_line.is_empty() {
+                let mut hdr_job = egui::text::LayoutJob::single_section(
+                    header_line.clone(),
+                    egui::TextFormat::simple(FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted),
+                );
+                hdr_job.wrap = egui::text::TextWrapping { max_width: avail_w, break_anywhere: true, ..Default::default() };
+                ui.label(hdr_job);
+            }
+            let num_font = crate::egui_shell::fonts::aligned_numeral_font_id(ui.ctx(), tokens);
+            let mut val_job = egui::text::LayoutJob::single_section(fmt.text.clone(), egui::TextFormat::simple(num_font, tokens.text_strong));
+            val_job.wrap = egui::text::TextWrapping { max_width: avail_w, break_anywhere: true, ..Default::default() };
+            ui.add(egui::Label::new(val_job).selectable(true));
+        })
+        .response;
+    let ak_label = fmt.text.clone();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Status, enabled, ak_label.clone()));
+    meta.record_response(
+        ui,
+        &resp,
+        FrameInspectEntryInput {
+            widget_id: "results.cell.full_value_readout",
+            role: "status",
+            label: &fmt.text,
+            command_id: None,
+            value: Some(serde_json::json!(fmt.text)),
+            enabled,
+            disabled_reason: (!enabled).then_some("modal dialog is active"),
+            z_layer: ZLayer::Workspace,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+    ui.add_space(4.0);
+}
+
+fn paint_table_cell_text(
+    ui: &egui::Ui,
+    rect: Rect,
+    text: &str,
+    color: egui::Color32,
+    font_id: FontId,
+    align: egui::Align,
+    visible_clip: Rect,
+) -> bool {
+    let pad_x = 6.0;
+    let clipped = ui.clip_rect().intersect(visible_clip).intersect(rect);
+    if text.is_empty() || clipped.width() <= pad_x * 2.0 + 4.0 || clipped.height() <= 4.0 {
+        return false;
+    }
+    let h_clipped = clipped.left() > rect.left() + 0.5 || clipped.right() < rect.right() - 0.5;
+    let max_w = (clipped.width() - pad_x * 2.0).max(1.0);
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::text::TextFormat { font_id, color, ..Default::default() });
+    job.wrap = egui::text::TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: h_clipped, overflow_character: Some('…') };
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let elided = galley.elided;
+    let size = galley.size();
+    if size.x > clipped.width() - pad_x && !elided {
+        return false;
+    }
+    let min_x = clipped.left() + pad_x;
+    let max_x = (clipped.right() - pad_x - size.x).max(min_x);
+    let x = match align {
+        egui::Align::RIGHT => max_x,
+        egui::Align::Center => (clipped.center().x - size.x * 0.5).clamp_or_lo(min_x, max_x),
+        egui::Align::LEFT => min_x,
+    };
+    let y = rect.center().y - size.y * 0.5;
+    ui.painter().with_clip_rect(clipped).galley(pos2(x, y), galley, color);
+    elided
+}
+
+pub(super) fn ensure_solid_scrollbar_style(ui: &mut egui::Ui, tokens: &Tokens) {
+    crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
+}

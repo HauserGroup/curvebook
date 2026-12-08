@@ -1,0 +1,620 @@
+#![forbid(unsafe_code)]
+
+//! Unit tests for desktop host runtime, clipboard, batch export, and menu routing.
+
+use super::file_ops::{
+    ExportBatchStep, MAX_EXPORT_TABLE_FILENAME_BYTES, export_name_collision_key, is_windows_reserved_device_name, write_staged_export_batch_with_hook,
+};
+use super::*;
+
+#[cfg(test)]
+mod desktop_host_tests {
+    use super::{DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime};
+    use curvebook_doc::{Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, ProjectDocument, SheetId, TableArchetype};
+    use curvebook_engine::Session;
+    use curvebook_ui_egui::interaction::ViewportMetrics;
+    use serde_json::json;
+
+    fn cell_number(ds: &DataSheet, row: usize, col: usize) -> Option<f64> {
+        match ds.cell(CellCoord::new(row, col, 0))?.value {
+            CellValue::Number(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn desktop_host_large_2x5000_copy_and_cut_do_not_truncate_at_4096_cells() -> Result<(), String> {
+        let rows = 5_000usize;
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, rows).map_err(|e| e.to_string())?;
+        for r in 0..rows {
+            col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+            col.data_sets[1].cells[r][0] = Cell::number((10_000 + r + 1) as f64);
+        }
+        let mut doc = ProjectDocument::new("Host Large Clipboard").map_err(|e| e.to_string())?;
+        let ds = DataSheet::new("ds-large", "Large", TableArchetype::Column(col)).map_err(|e| e.to_string())?;
+        doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+        doc.active_sheet_id = Some(SheetId::new("ds-large"));
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+        {
+            let win = rt.window_mut(wid)?;
+            let ds = win.app.document().data_sheet(&SheetId::new("ds-large")).ok_or("missing ds-large")?.clone();
+            win.app.grid.select_single_for_sheet(&ds.id, CellCoord::new(0, 0, 0).into());
+            win.app.grid.extend_shift_range(&ds, CellCoord::new(rows - 1, 1, 0).into());
+        }
+
+        let out = rt.cut_selection(wid)?;
+        assert!(out.handled);
+        let tsv = rt.clipboard_text.as_deref().ok_or("missing host clipboard_text")?;
+        let lines: Vec<&str> = tsv.lines().collect();
+        assert_eq!(lines.len(), rows);
+        assert_eq!(lines.first().copied(), Some("1\t10001"));
+        assert_eq!(lines.last().copied(), Some("5000\t15000"));
+
+        let ds = rt.window(wid)?.app.document().data_sheet(&SheetId::new("ds-large")).ok_or("missing ds-large")?;
+        assert!(ds.cell(CellCoord::new(rows - 1, 1, 0)).is_some_and(Cell::is_empty));
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_host_discontiguous_cut_leaves_unselected_interior_cells_intact() -> Result<(), String> {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 6).map_err(|e| e.to_string())?;
+        for r in 0..6 {
+            for c in 0..3 {
+                col.data_sets[c].cells[r][0] = Cell::number(((r + 1) * 10 + (c + 1)) as f64);
+            }
+        }
+        let mut doc = ProjectDocument::new("Host Discontiguous Cut").map_err(|e| e.to_string())?;
+        let ds = DataSheet::new("ds-1", "Table", TableArchetype::Column(col)).map_err(|e| e.to_string())?;
+        doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+        doc.active_sheet_id = Some(SheetId::new("ds-1"));
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+        {
+            let win = rt.window_mut(wid)?;
+            let ds = win.app.document().data_sheet(&SheetId::new("ds-1")).ok_or("missing ds-1")?.clone();
+            win.app.grid.select_single_for_sheet(&ds.id, CellCoord::new(0, 0, 0).into());
+            win.app.grid.toggle_cmd_selection(&ds, CellCoord::new(4, 2, 0).into());
+        }
+
+        let out = rt.cut_selection(wid)?;
+        assert!(out.handled);
+        let tsv = rt.clipboard_text.as_deref().ok_or("missing host clipboard_text")?;
+        assert!(tsv.contains("11") && tsv.contains("53") && !tsv.contains("22"), "unexpected TSV: {tsv:?}");
+
+        let ds = rt.window(wid)?.app.document().data_sheet(&SheetId::new("ds-1")).ok_or("missing ds-1")?;
+        assert!(ds.cell(CellCoord::new(0, 0, 0)).is_some_and(Cell::is_empty));
+        assert!(ds.cell(CellCoord::new(4, 2, 0)).is_some_and(Cell::is_empty));
+        assert_eq!(cell_number(ds, 1, 1), Some(22.0));
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_host_paste_link_opener_sets_target_sheet_id_without_clobbering_source_sheet_id() -> Result<(), String> {
+        let mut doc = ProjectDocument::new("Host Import Opener").map_err(|e| e.to_string())?;
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).map_err(|e| e.to_string())?;
+        let ds_a = DataSheet::new("ds-a", "A", TableArchetype::Column(col)).map_err(|e| e.to_string())?;
+        let graph = GraphSheet::new_uninitialized_for_data("g-1", &ds_a).map_err(|e| e.to_string())?;
+        doc.add_data_sheet(ds_a).map_err(|e| e.to_string())?;
+        doc.add_graph_sheet(graph).map_err(|e| e.to_string())?;
+        doc.active_sheet_id = Some(SheetId::new("ds-a"));
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+        let _ = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("table.pasteLink") })?;
+        let wiz = &rt.window(wid)?.app.grid.import;
+        assert!(wiz.open && wiz.is_live_link);
+        assert_eq!(wiz.target_sheet_id, Some(SheetId::new("ds-a")));
+        assert_eq!(wiz.source_sheet_id, None, "desktop opener must not overwrite source_sheet_id with target");
+
+        // When a Graph is active, opening Paste Link must leave target_sheet_id = None (never defaulting to source A).
+        rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "g-1" })).map_err(|e| e.to_string())?;
+        let _ = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("table.pasteLink") })?;
+        let wiz2 = &rt.window(wid)?.app.grid.import;
+        assert_eq!(wiz2.target_sheet_id, None, "graph-active opener must not silently target primary source sheet");
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_host_menu_cut_and_result_sheet_copy_work_cleanly() -> Result<(), String> {
+        let mut doc = ProjectDocument::new("Host Cut & Result Copy").map_err(|e| e.to_string())?;
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).map_err(|e| e.to_string())?;
+        col.data_sets[0].cells[0][0] = Cell::number(10.0);
+        col.data_sets[1].cells[0][0] = Cell::number(20.0);
+        col.data_sets[0].cells[1][0] = Cell::number(30.0);
+        col.data_sets[1].cells[1][0] = Cell::number(40.0);
+        let ds = DataSheet::new("ds-1", "Table", TableArchetype::Column(col)).map_err(|e| e.to_string())?;
+        doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+        doc.active_sheet_id = Some(SheetId::new("ds-1"));
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+        rt.window_mut(wid)?.app.grid.select_single_for_sheet(&SheetId::new("ds-1"), CellCoord::new(0, 0, 0).into());
+
+        // `edit.cut` via host menu action copies and clears cell.
+        let cut_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("edit.cut") })?;
+        assert!(cut_out.handled, "edit.cut host menu action should handle DataSheet selection");
+        assert!(rt.clipboard_text.as_deref().is_some_and(|t| t.contains("10")));
+        let ds_after = rt.window(wid)?.app.document().data_sheet(&SheetId::new("ds-1")).ok_or("missing ds-1")?;
+        assert!(ds_after.cell(CellCoord::new(0, 0, 0)).is_some_and(Cell::is_empty));
+
+        // Paste back and run analysis, then test `edit.copy` on ResultSheet.
+        let _ = rt.window_mut(wid)?.app.execute_command("table.setCell", json!({ "sheet_id": "ds-1", "row": 0, "col": 0, "value": 10.0 }));
+        let res = rt
+            .window_mut(wid)?
+            .app
+            .execute_command(
+                "analysis.run",
+                json!({
+                    "source_sheet_id": "ds-1",
+                    "kind": {
+                        "DescriptiveStats": {
+                            "aggregation": "PerSubcolumn",
+                            "custom_upper_percentile": null,
+                            "run_normality_battery": false,
+                            "hypothetical_value": null
+                        }
+                    }
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+        let rs_id = res.payload["sheet_id"].as_str().ok_or("missing result sheet_id")?.to_owned();
+        let _ = rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": rs_id }));
+
+        rt.clipboard_text = None;
+        let copy_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("edit.copy") })?;
+        assert!(copy_out.handled, "edit.copy on ResultSheet should copy active tab TSV");
+        assert!(rt.clipboard_text.as_deref().is_some_and(|t| !t.trim().is_empty()), "expected non-empty ResultSheet TSV");
+        Ok(())
+    }
+
+    #[test]
+    fn gap_07_05_plan_all_tables_export_paths_unicode_length_and_windows_reserved_names() {
+        let dir = std::path::PathBuf::from("nonexistent-plan-dir");
+
+        // 1. Unicode case-folding deduplicates `"Überblick"` and `"überblick"`.
+        let unicode_plan = super::plan_all_tables_export_paths(
+            &dir,
+            vec![(SheetId::new("u1"), String::from("Überblick")), (SheetId::new("u2"), String::from("überblick"))],
+            "csv",
+            false,
+        );
+        let u_names: Vec<String> = unicode_plan.iter().map(|(_, p)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(u_names.len(), 2);
+        assert_ne!(u_names[0].to_lowercase(), u_names[1].to_lowercase(), "Unicode case pairs must not collide: {u_names:?}");
+        assert_eq!(u_names[0], "Überblick.csv");
+        assert_eq!(u_names[1], "überblick-2.csv");
+
+        // 2. 4096-byte ASCII & multi-byte UTF-8 titles are capped safely below 255 bytes on UTF-8 boundaries.
+        let long_ascii = "A".repeat(4096);
+        let long_utf8 = "α".repeat(2048); // 4096 bytes
+        let long_plan = super::plan_all_tables_export_paths(
+            &dir,
+            vec![
+                (SheetId::new("l1"), long_ascii.clone()),
+                (SheetId::new("l2"), long_ascii),
+                (SheetId::new("l3"), long_utf8.clone()),
+                (SheetId::new("l4"), long_utf8),
+            ],
+            "csv",
+            false,
+        );
+        let mut seen_lower = std::collections::HashSet::new();
+        for (_, p) in &long_plan {
+            let fname = p.file_name().unwrap().to_str().expect("valid UTF-8 filename");
+            assert!(fname.len() <= super::MAX_EXPORT_TABLE_FILENAME_BYTES && fname.len() < 255, "filename too long ({} B): {fname}", fname.len());
+            assert!(fname.ends_with(".csv"));
+            assert!(seen_lower.insert(fname.to_lowercase()), "duplicate folded filename: {fname}");
+        }
+
+        // 3. Windows reserved device names (bare or with extension, any case) are guarded.
+        let reserved_inputs = ["CON", "con", "PRN", "AUX", "NUL", "nul.csv", "COM1", "com9.txt", "LPT1", "lpt9.backup"];
+        let reserved_plan = super::plan_all_tables_export_paths(
+            &dir,
+            reserved_inputs.iter().enumerate().map(|(i, t)| (SheetId::new(format!("r{i}")), (*t).to_owned())).collect(),
+            "csv",
+            false,
+        );
+        let mut seen_reserved = std::collections::HashSet::new();
+        for (_, p) in &reserved_plan {
+            let fname = p.file_name().unwrap().to_str().expect("valid UTF-8");
+            assert!(!super::is_windows_reserved_device_name(fname), "planned filename must not be Windows reserved device name: {fname}");
+            assert!(fname.starts_with("table_"), "expected table_ prefix on reserved name, got: {fname}");
+            assert!(seen_reserved.insert(fname.to_lowercase()), "duplicate reserved filename: {fname}");
+        }
+    }
+
+    #[test]
+    fn gap_07_05_staged_batch_export_rolls_back_cleanly_on_mid_batch_error() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("cb-gap0705-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+        let existing = dir.join("TableA.csv");
+        let created = dir.join("TableB.csv");
+        let failing = dir.join("TableC.csv");
+        let orig_bytes = b"precious,original\n1,2\n";
+        std::fs::write(&existing, orig_bytes).map_err(|e| e.to_string())?;
+
+        let entries = vec![
+            (existing.clone(), b"new,a\n9,9\n".to_vec()),
+            (created.clone(), b"new,b\n8,8\n".to_vec()),
+            (failing.clone(), b"new,c\n7,7\n".to_vec()),
+        ];
+        let err = super::write_staged_export_batch_with_hook(&dir, &entries, |step| match step {
+            super::ExportBatchStep::Commit { idx: 2, .. } => Err(String::from("simulated mid-batch I/O error")),
+            _ => Ok(()),
+        })
+        .expect_err("mid-batch error must abort and roll back");
+        assert!(err.contains("simulated mid-batch I/O error"));
+
+        assert_eq!(std::fs::read(&existing).map_err(|e| e.to_string())?, orig_bytes, "earlier replaced file must be restored byte-for-byte");
+        assert!(!created.exists(), "earlier newly created file must be rolled back");
+        assert!(!failing.exists(), "failing target must not exist");
+        // Staged files and backups use platform-generated names, so check the whole folder.
+        let remaining = sorted_dir_names(&dir)?;
+        assert_eq!(remaining, vec![String::from("TableA.csv")], "staging/backup temp files leaked");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    fn sorted_dir_names(dir: &std::path::Path) -> Result<Vec<String>, String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir).map_err(|e| e.to_string())?.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        Ok(names)
+    }
+
+    fn fresh_test_dir(tag: &str) -> Result<std::path::PathBuf, String> {
+        let dir = std::env::temp_dir().join(format!("cb-r036-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Ok(dir)
+    }
+
+    /// `R0.36`: replacing files never moves the original away, so every replaced target exists at
+    /// every step of commit and rollback, and a backup the rollback cannot restore is named in the error.
+    #[test]
+    fn r0_36_batch_export_never_leaves_replaced_target_missing_and_names_leftover_backup() -> Result<(), String> {
+        let dir = fresh_test_dir("export-missing")?;
+        let first = dir.join("First.csv");
+        let second = dir.join("Second.csv");
+        let third = dir.join("Third.csv");
+        std::fs::write(&first, b"first,original\n").map_err(|e| e.to_string())?;
+        std::fs::write(&second, b"second,original\n").map_err(|e| e.to_string())?;
+        let entries =
+            vec![(first.clone(), b"first,new\n".to_vec()), (second.clone(), b"second,new\n".to_vec()), (third.clone(), b"third,new\n".to_vec())];
+
+        let mut missing_seen: Vec<String> = Vec::new();
+        let mut restore_targets: Vec<std::path::PathBuf> = Vec::new();
+        let err = super::write_staged_export_batch_with_hook(&dir, &entries, |step| {
+            for target in [&first, &second] {
+                if !target.exists() {
+                    missing_seen.push(format!("{step:?}: {} missing", target.display()));
+                }
+            }
+            if let super::ExportBatchStep::Restore { backup, .. } = step
+                && !backup.is_file()
+            {
+                missing_seen.push(format!("{step:?}: backup missing"));
+            }
+            match step {
+                super::ExportBatchStep::Commit { idx: 2, .. } => Err(String::from("simulated commit failure")),
+                super::ExportBatchStep::Restore { idx: 0, target, .. } => {
+                    restore_targets.push(target.to_path_buf());
+                    Err(String::from("simulated restore failure"))
+                }
+                super::ExportBatchStep::Restore { target, .. } => {
+                    restore_targets.push(target.to_path_buf());
+                    Ok(())
+                }
+                super::ExportBatchStep::Commit { .. } => Ok(()),
+            }
+        })
+        .expect_err("batch must fail");
+        assert!(missing_seen.is_empty(), "a replaced target went missing mid-batch: {missing_seen:?}");
+        assert_eq!(restore_targets, vec![second.clone(), first.clone()], "rollback restores committed entries in reverse order");
+        assert!(err.contains("simulated commit failure") && err.contains("simulated restore failure"), "{err}");
+
+        // `Second.csv` was restored; `First.csv` still exists (with the new bytes) and its previous
+        // contents survive in a backup file that the error names.
+        assert_eq!(std::fs::read(&second).map_err(|e| e.to_string())?, b"second,original\n");
+        assert_eq!(std::fs::read(&first).map_err(|e| e.to_string())?, b"first,new\n");
+        assert!(!third.exists());
+        let leftovers: Vec<String> = sorted_dir_names(&dir)?.into_iter().filter(|n| n.starts_with('.')).collect();
+        assert_eq!(leftovers.len(), 1, "exactly one backup must remain: {leftovers:?}");
+        let backup = dir.join(leftovers.first().ok_or("no backup left")?);
+        assert!(err.contains(&backup.display().to_string()), "error must name leftover backup `{}`: {err}", backup.display());
+        assert_eq!(std::fs::read(&backup).map_err(|e| e.to_string())?, b"first,original\n");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// `R0.36`: a destination that was free when the batch started but exists at commit time (for
+    /// example because an earlier entry wrote it under a name the disk folds together) is a
+    /// conflict, never an overwrite.
+    #[test]
+    fn r0_36_batch_export_refuses_destination_written_during_the_batch() -> Result<(), String> {
+        let dir = fresh_test_dir("export-appeared")?;
+        let first = dir.join("One.csv");
+        let second = dir.join("Two.csv");
+        let entries = vec![(first.clone(), b"one\n".to_vec()), (second.clone(), b"two\n".to_vec())];
+        let err = super::write_staged_export_batch_with_hook(&dir, &entries, |step| {
+            if let super::ExportBatchStep::Commit { idx: 1, target } = step {
+                std::fs::write(target, b"someone else's data\n").map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+        .expect_err("destination that appeared mid-batch must abort the batch");
+        assert!(err.contains("Two.csv") && err.contains("not overwritten"), "{err}");
+        assert_eq!(std::fs::read(&second).map_err(|e| e.to_string())?, b"someone else's data\n");
+        assert!(!first.exists(), "earlier entry must be rolled back");
+        assert_eq!(sorted_dir_names(&dir)?, vec![String::from("Two.csv")]);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// `R0.36`: NFC and NFD spellings of one title are the same file name on APFS, so the planner
+    /// suffixes the second one and the writer refuses two entries with equivalent names.
+    #[test]
+    fn r0_36_export_names_compare_nfc_and_nfd_as_the_same_file() -> Result<(), String> {
+        let nfc = "Caf\u{e9}";
+        let nfd = "Cafe\u{301}";
+        assert_ne!(nfc, nfd);
+        assert_eq!(super::export_name_collision_key(nfc), super::export_name_collision_key(nfd));
+        assert_eq!(super::export_name_collision_key("CAF\u{c9}"), super::export_name_collision_key(nfd));
+
+        let plan = super::plan_all_tables_export_paths(
+            std::path::Path::new("nonexistent-plan-dir"),
+            vec![(SheetId::new("n1"), String::from(nfc)), (SheetId::new("n2"), String::from(nfd))],
+            "csv",
+            false,
+        );
+        let names: Vec<String> = plan.iter().map(|(_, p)| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        assert_eq!(names, vec![format!("{nfc}.csv"), format!("{nfd}-2.csv")]);
+
+        let dir = fresh_test_dir("export-nfc-nfd")?;
+        let entries = vec![(dir.join(format!("{nfc}.csv")), b"1\n".to_vec()), (dir.join(format!("{nfd}.csv")), b"2\n".to_vec())];
+        let err = super::write_staged_export_batch_with_hook(&dir, &entries, |_| Ok(())).expect_err("equivalent names must be refused");
+        assert!(err.contains("same file name"), "{err}");
+        assert!(sorted_dir_names(&dir)?.is_empty(), "nothing may be written when names collide");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn r20_22_zoom_shortcut_targets_canvas_only_on_graph_or_layout_unless_custom() -> Result<(), String> {
+        let mut doc = ProjectDocument::new("Zoom Routing").map_err(|e| e.to_string())?;
+        let ds = DataSheet::new(
+            "ds-1",
+            "Table",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).map_err(|e| e.to_string())?),
+        )
+        .map_err(|e| e.to_string())?;
+        let graph = GraphSheet::new_uninitialized_for_data("g-1", &ds).map_err(|e| e.to_string())?;
+        doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+        doc.add_graph_sheet(graph).map_err(|e| e.to_string())?;
+        doc.active_sheet_id = Some(SheetId::new("ds-1"));
+
+        let mut app = curvebook_ui_egui::UiApp::from_session(Session::from_document(doc));
+        let cmd_mods = curvebook_ui_egui::KeyModifiers { meta: true, ..Default::default() };
+        assert_eq!(super::match_routed_desktop_shortcut(&app, "=", cmd_mods), None);
+        assert_eq!(super::match_routed_desktop_shortcut(&app, "-", cmd_mods), None);
+
+        app.execute_command("sheet.select", json!({ "sheet_id": "g-1" })).map_err(|e| e.to_string())?;
+        assert_eq!(super::match_routed_desktop_shortcut(&app, "=", cmd_mods).as_deref(), Some("ui.zoom.in"));
+        assert_eq!(super::match_routed_desktop_shortcut(&app, "-", cmd_mods).as_deref(), Some("ui.zoom.out"));
+
+        app.execute_command("sheet.select", json!({ "sheet_id": "ds-1" })).map_err(|e| e.to_string())?;
+        app.shortcuts.set_shortcut("ui.zoom.in", "Alt+=")?;
+        assert_eq!(
+            super::match_routed_desktop_shortcut(&app, "=", curvebook_ui_egui::KeyModifiers { alt: true, ..Default::default() }).as_deref(),
+            Some("ui.zoom.in")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn n13_3_delta_ui_5_sort_rows_and_pzfx_opener_guards() -> Result<(), String> {
+        let mut doc = ProjectDocument::new("Host Guards").map_err(|e| e.to_string())?;
+        let ds = DataSheet::new(
+            "ds-1",
+            "Table",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).map_err(|e| e.to_string())?),
+        )
+        .map_err(|e| e.to_string())?;
+        let graph = GraphSheet::new_uninitialized_for_data("g-1", &ds).map_err(|e| e.to_string())?;
+        doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+        doc.add_graph_sheet(graph).map_err(|e| e.to_string())?;
+        doc.active_sheet_id = Some(SheetId::new("g-1"));
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        rt.set_file_dialog_adapter(std::sync::Arc::new(super::StubNativeFileDialogAdapter::new()));
+        let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+
+        let sort_err = rt
+            .dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("table.sortRows") })
+            .expect_err("table.sortRows must reject non-Data active sheet");
+        assert!(sort_err.contains("Select a Data table first"), "unexpected error: {sort_err}");
+
+        rt.window_mut(wid)?.app.canvas_dialogs.active_dialog =
+            curvebook_ui_egui::dialogs_canvas::ActiveDialog::ExportFigure { sheet_id: SheetId::new("g-1") };
+        let pzfx_err = rt
+            .dispatch_native_file_command(wid, "ui.export.pzfx.open")
+            .expect_err("ui.export.pzfx.open must be blocked when another modal is active");
+        assert!(pzfx_err.contains("Close the active dialog"), "unexpected error: {pzfx_err}");
+        Ok(())
+    }
+
+    #[test]
+    fn r16_24_pin_event_script_deserializes_all_desktop_host_event_variants() -> Result<(), String> {
+        let script_jsonl = [
+            r#"{"WindowOpened":{"initial_file":null,"viewport":{"logical_width":1280.0,"logical_height":800.0,"scale_factor":1.0}}}"#,
+            r#"{"WindowCloseRequested":{"window_id":1,"force":false}}"#,
+            r#"{"WindowFocused":{"window_id":1}}"#,
+            r#"{"Resized":{"window_id":1,"width_px":1024,"height_px":768}}"#,
+            r#"{"ScaleFactorChanged":{"window_id":1,"scale_factor":2.0}}"#,
+            r#"{"FileHovered":{"window_id":1,"paths":["/tmp/sample.csv"]}}"#,
+            r#"{"FileHoverCancelled":{"window_id":1}}"#,
+            r#"{"FileDropped":{"window_id":1,"path":"/tmp/sample.csv"}}"#,
+            r#"{"MenuAction":{"window_id":1,"command_id":"edit.undo"}}"#,
+            r#"{"ClipboardCopy":{"window_id":1}}"#,
+            r#"{"ClipboardPaste":{"window_id":1,"text_override":"1\t2\n"}}"#,
+            r#"{"AnimationTick":{"dt_sec":0.016}}"#,
+            r#"{"RedrawRequested":{"window_id":1}}"#,
+        ];
+
+        let mut parsed = Vec::with_capacity(script_jsonl.len());
+        for line in script_jsonl {
+            let ev: DesktopHostEvent = serde_json::from_str(line).map_err(|e| format!("failed to deserialize `{line}`: {e}"))?;
+            let roundtrip_json = serde_json::to_string(&ev).map_err(|e| e.to_string())?;
+            let roundtrip: DesktopHostEvent = serde_json::from_str(&roundtrip_json).map_err(|e| e.to_string())?;
+            assert_eq!(ev, roundtrip);
+            parsed.push(ev);
+        }
+
+        assert!(parsed.iter().any(|e| matches!(e, DesktopHostEvent::WindowOpened { .. })));
+        assert!(parsed.iter().any(|e| matches!(e, DesktopHostEvent::WindowFocused { .. })));
+        assert!(parsed.iter().any(|e| matches!(e, DesktopHostEvent::AnimationTick { dt_sec } if (*dt_sec - 0.016).abs() < 1e-12)));
+        assert!(parsed.iter().any(|e| matches!(e, DesktopHostEvent::RedrawRequested { .. })));
+
+        // Pin that AnimationTick still dispatches cleanly through DesktopHostRuntime.
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let _wid = rt.open_window(None, ViewportMetrics::new(1024.0, 640.0, 1.0))?;
+        let out = rt.dispatch(DesktopHostEvent::AnimationTick { dt_sec: 0.016 })?;
+        assert_eq!(out.action, "animation.idle");
+        assert!(!out.handled);
+        Ok(())
+    }
+
+    #[test]
+    fn r16_22_desktop_execute_typed_and_journal_matches_wire_bookkeeping() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_engine::EngineCommand;
+        use curvebook_engine::cmd::{project, sheet, table};
+
+        let base = std::env::temp_dir().join(format!("cb-desktop-r16-22-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir_wire = base.join("wire");
+        let dir_typed = base.join("typed");
+        std::fs::create_dir_all(&dir_wire)?;
+        std::fs::create_dir_all(&dir_typed)?;
+        let cfg_wire = DesktopHostConfig { recovery_root: Some(dir_wire.join("recovery")), ..Default::default() };
+        let cfg_typed = DesktopHostConfig { recovery_root: Some(dir_typed.join("recovery")), ..Default::default() };
+
+        let mut rt_wire = DesktopHostRuntime::new(cfg_wire);
+        let mut rt_typed = DesktopHostRuntime::new(cfg_typed);
+        let wid_w = rt_wire.open_window(None, ViewportMetrics::new(1024.0, 640.0, 1.0))?;
+        let wid_t = rt_typed.open_window(None, ViewportMetrics::new(1024.0, 640.0, 1.0))?;
+
+        let win_w = rt_wire.window_mut(wid_w)?;
+        let win_t = rt_typed.window_mut(wid_t)?;
+
+        win_w.execute_and_journal(
+            "sheet.createData",
+            json!({ "sheet_id": "d1", "title": "Parity", "kind": "column", "rows": 3, "cols": 1, "auto_graph": false }),
+        )?;
+        win_t.execute_typed_and_journal(EngineCommand::SheetCreateData(sheet::CreateDataParams {
+            sheet_id: Some(String::from("d1")),
+            title: Some(String::from("Parity")),
+            kind: Some(String::from("column")),
+            rows: Some(3),
+            cols: Some(1),
+            auto_graph: Some(false),
+            ..Default::default()
+        }))?;
+
+        win_w.execute_and_journal("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 12.5 }))?;
+        win_t.execute_typed_and_journal(EngineCommand::TableSetCell(table::SetCellParams {
+            sheet_id: String::from("d1"),
+            coord: table::CoordInput { coord: None, row: Some(0), col: Some(0), subcol: None },
+            cell: table::CellPayloadFields { value: json!(12.5), decimal_separator: None, parse_asterisk_exclusion: None, excluded: None },
+        }))?;
+
+        assert_eq!(win_t.dirty_commands(), win_w.dirty_commands());
+        assert_eq!(win_t.app().mutation_seq(), win_w.app().mutation_seq());
+        assert_eq!(win_t.app().document().total_sheet_count(), win_w.app().document().total_sheet_count());
+        assert_eq!(win_t.app().session().is_dirty(), win_w.app().session().is_dirty());
+
+        let save_w = dir_wire.join("saved.curvebook");
+        let save_t = dir_typed.join("saved.curvebook");
+        win_w.execute_and_journal("project.save", json!({ "path": save_w.to_string_lossy() }))?;
+        win_t.execute_typed_and_journal(EngineCommand::ProjectSave(project::SaveProjectParams {
+            path: Some(save_t.to_string_lossy().into_owned()),
+            ..Default::default()
+        }))?;
+
+        assert!(win_w.dirty_commands().is_empty());
+        assert!(win_t.dirty_commands().is_empty());
+        assert!(!win_w.app().session().is_dirty());
+        assert!(!win_t.app().session().is_dirty());
+        assert_eq!(win_t.app().recent_items().files.len(), win_w.app().recent_items().files.len());
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod sheet_delete_confirm_tests {
+    use curvebook_doc::SheetId;
+    use curvebook_engine::Session;
+    use curvebook_ui_egui::interaction::ViewportMetrics;
+    use serde_json::json;
+
+    use super::{DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime};
+
+    #[test]
+    fn native_menu_sheet_delete_routes_through_confirmation_opener() -> Result<(), String> {
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window_with_session(Session::new(), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+        rt.window_mut(wid)?
+            .app
+            .execute_command(
+                "sheet.createData",
+                json!({ "sheet_id": "ds-1", "title": "Table 1", "kind": "column", "cols": 1, "rows": 2, "auto_family": true }),
+            )
+            .map_err(|e| e.to_string())?;
+        rt.window_mut(wid)?
+            .app
+            .execute_command(
+                "sheet.createData",
+                json!({ "sheet_id": "ds-leaf", "title": "Leaf", "kind": "column", "cols": 1, "rows": 2, "auto_family": false, "auto_graph": false }),
+            )
+            .map_err(|e| e.to_string())?;
+        rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "ds-1" })).map_err(|e| e.to_string())?;
+
+        let route = super::resolve_desktop_command_route(&rt.window(wid)?.app, None, "sheet.delete")?;
+        assert_eq!(
+            route,
+            super::DesktopCommandRoute::UiDialogOpener {
+                kind: super::DesktopDialogOpener::DeleteSheetConfirm,
+                target_sheet_id: Some(String::from("ds-1")),
+                query: None,
+            }
+        );
+
+        // Dispatching native MenuAction for a sheet with dependents opens the confirmation modal without mutating the doc.
+        let outcome = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("sheet.delete") })?;
+        assert!(outcome.handled);
+        assert!(rt.window(wid)?.app.egui_views.leading_dock.delete_confirm.is_some());
+        assert!(rt.window(wid)?.app.document().data_sheet(&SheetId::new("ds-1")).is_some());
+
+        // Clear modal, switch to leaf sheet, and verify leaf deletes directly with cascade: false.
+        rt.window_mut(wid)?.app.egui_views.leading_dock.delete_confirm = None;
+        rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "ds-leaf" })).map_err(|e| e.to_string())?;
+        let leaf_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("sheet.delete") })?;
+        assert!(leaf_out.handled);
+        assert!(rt.window(wid)?.app.egui_views.leading_dock.delete_confirm.is_none());
+        assert!(rt.window(wid)?.app.document().data_sheet(&SheetId::new("ds-leaf")).is_none());
+
+        // With no active sheet (even while ds-1 still exists), native route refuses rather than falling back.
+        let mut no_active_doc = rt.window(wid)?.app.document().clone();
+        no_active_doc.active_sheet_id = None;
+        *rt.window_mut(wid)?.app.session_mut() = Session::from_document(no_active_doc);
+        let err = super::resolve_desktop_command_route(&rt.window(wid)?.app, None, "sheet.delete")
+            .expect_err("sheet.delete must refuse when active_sheet_id is None");
+        assert!(err.contains("no active sheet"), "unexpected error: {err}");
+        Ok(())
+    }
+}

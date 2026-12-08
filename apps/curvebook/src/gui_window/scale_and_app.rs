@@ -1,0 +1,401 @@
+#![forbid(unsafe_code)]
+
+//! Font installation, UI scale adjustment, `eframe::App` trait implementation, wgpu diagnostics,
+//! and native desktop launch entrypoints.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use curvebook_text::TrueTypeFont;
+use eframe::egui;
+
+use super::{CleanupHook, CurveBookNativeApp};
+use crate::desktop_host::{DesktopHostRuntime, DesktopWindowId};
+use crate::live_control::LiveControlChannel;
+
+const MIN_WINDOW_WIDTH_PT: f32 = 640.0;
+const MIN_WINDOW_HEIGHT_PT: f32 = 420.0;
+const DEFAULT_WINDOW_WIDTH_PT: f32 = 1280.0;
+const DEFAULT_WINDOW_HEIGHT_PT: f32 = 800.0;
+
+/// Build `egui` font definitions using `curvebook_ui_egui::egui_shell::fonts`, optionally prepending an extra CLI TTF override.
+#[must_use]
+pub fn build_egui_font_definitions(extra_ttf: Option<&[u8]>) -> egui::FontDefinitions {
+    let mut defs = curvebook_ui_egui::egui_shell::fonts::build_egui_font_definitions().definitions;
+    if let Some(bytes) = extra_ttf
+        && TrueTypeFont::parse(bytes).is_some()
+    {
+        let key = String::from("cli-ttf-override");
+        let mut font_data = egui::FontData::from_owned(bytes.to_vec());
+        font_data.tweak = curvebook_ui_egui::egui_shell::fonts::primary_face_tweaks(bytes, 0).0;
+        defs.font_data.insert(key.clone(), Arc::new(font_data));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            defs.families.entry(family).or_default().insert(0, key.clone());
+        }
+    }
+    defs
+}
+
+/// Build and install CurveBook's desktop font definitions (including `BOLD_FONT_FAMILY` and
+/// `ALIGNED_NUMERAL_FONT_FAMILY` metadata) into `ctx`.
+pub fn install_desktop_font_definitions(ctx: &egui::Context, extra_ttf: Option<&[u8]>) {
+    let fonts = build_egui_font_definitions(extra_ttf);
+    curvebook_ui_egui::egui_shell::fonts::install_font_definitions(ctx, fonts);
+    ctx.all_styles_mut(|style| {
+        style.visuals.text_options.font_hinting = curvebook_ui_egui::egui_shell::Tokens::platform_font_hinting_for(cfg!(target_os = "macos"));
+    });
+}
+
+impl Drop for CurveBookNativeApp {
+    fn drop(&mut self) {
+        self.drain_pending_control_on_exit();
+    }
+}
+
+impl eframe::App for CurveBookNativeApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.drain_synthetic_events_into(raw_input);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.step_logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        {
+            let win_id = self.active_window_id();
+            let in_window_menus = self.runtime.window(win_id).is_ok_and(|w| w.in_window_menus());
+            if !in_window_menus {
+                let top_strip_h = curvebook_ui_egui::egui_shell::LayoutMetrics::CANONICAL.top_strip_h;
+                frame.set_traffic_lights_position(ui.ctx(), egui::Rangef::new(0.0, top_strip_h), 14.0);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = frame;
+        self.step_ui(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.finish_exit();
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum UiScaleAdjust {
+    In,
+    Out,
+    Reset,
+}
+
+impl CurveBookNativeApp {
+    pub(super) fn apply_ui_scale_adjustment(&mut self, ctx: &egui::Context, window_id: DesktopWindowId, adjust: UiScaleAdjust) {
+        let mut applied_scale = None;
+        let changed = if let Ok(win) = self.runtime.window_mut(window_id) {
+            let prev = win.app().ui_scale();
+            let next = match adjust {
+                UiScaleAdjust::In => win.app_mut().zoom_ui_scale_in(),
+                UiScaleAdjust::Out => win.app_mut().zoom_ui_scale_out(),
+                UiScaleAdjust::Reset => win.app_mut().reset_ui_scale(),
+            };
+            applied_scale = Some(next);
+            (next - prev).abs() > 0.001
+        } else {
+            false
+        };
+        if let Some(next_scale) = applied_scale {
+            ctx.set_zoom_factor(next_scale);
+        }
+        if changed {
+            self.runtime.notify_preferences_changed(window_id);
+        }
+        ctx.request_repaint();
+    }
+}
+
+/// Launch the interactive native desktop window for a prepared [`DesktopHostRuntime`].
+///
+/// # Errors
+/// Returns an error if no open window is present or `eframe` window startup fails.
+pub fn run_native_desktop(runtime: DesktopHostRuntime, extra_ttf: Option<Vec<u8>>, on_exit_cleanup: CleanupHook) -> Result<(), String> {
+    run_native_desktop_with_control(runtime, extra_ttf, on_exit_cleanup, None)
+}
+
+/// Runtime window, macOS Dock, taskbar, and app-switcher icon (`assets/app-icon/`, see its README).
+///
+/// macOS uses `curvebook-macos-512.png` (which carries Apple's icon-grid inset); other platforms
+/// use the full-bleed 256 px hicolor PNG.
+pub(super) fn app_icon() -> egui::IconData {
+    #[cfg(target_os = "macos")]
+    let png: &[u8] = include_bytes!("../../../../assets/app-icon/curvebook-macos-512.png");
+    #[cfg(not(target_os = "macos"))]
+    let png: &[u8] = include_bytes!("../../../../assets/app-icon/hicolor/256x256/apps/org.curvebook.CurveBook.png");
+    eframe::icon_data::from_png_bytes(png).unwrap_or_default()
+}
+
+/// Detect whether `exe_path` is running from inside a packaged macOS `.app` bundle whose
+/// `Contents/Resources/curvebook.icns` is already active via `CFBundleIconFile`.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn is_macos_app_bundle_exe(exe_path: &std::path::Path) -> bool {
+    let Some(macos_dir) = exe_path.parent() else {
+        return false;
+    };
+    if macos_dir.file_name().and_then(std::ffi::OsStr::to_str) != Some("MacOS") {
+        return false;
+    }
+    let Some(contents_dir) = macos_dir.parent() else {
+        return false;
+    };
+    if contents_dir.file_name().and_then(std::ffi::OsStr::to_str) != Some("Contents") {
+        return false;
+    }
+    let Some(bundle_dir) = contents_dir.parent() else {
+        return false;
+    };
+    bundle_dir.extension().and_then(std::ffi::OsStr::to_str) == Some("app") && contents_dir.join("Resources").join("curvebook.icns").is_file()
+}
+
+/// Select the `ViewportBuilder::with_icon` payload for native desktop launch.
+///
+/// Inside a packaged macOS `.app` bundle, passing [`egui::IconData::default`] instructs `eframe`
+/// not to override the bundle's native `curvebook.icns` (whereas omitting `.with_icon` would fall
+/// back to egui's default icon). Unbundled launches (`cargo run` / bare binary) and non-macOS
+/// platforms use [`app_icon`].
+fn viewport_icon_for_launch() -> egui::IconData {
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe().ok().is_some_and(|exe| is_macos_app_bundle_exe(&exe)) {
+        return egui::IconData::default();
+    }
+    app_icon()
+}
+
+const GRAPHICS_TROUBLESHOOTING_HINT: &str =
+    "See docs/reference/troubleshooting.md#gpu-graphics for GPU/Metal driver compatibility and fallback guidance.";
+
+pub(super) fn format_graphics_init_diagnostic_for_platform(is_macos: bool, stage: &str, detail: &str) -> String {
+    let backend_step = if is_macos {
+        "- On macOS, CurveBook compiles wgpu with Metal only (`WGPU_BACKEND=metal`; OpenGL is unavailable on macOS builds). Try `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` if a legacy or virtualized GPU adapter is rejected."
+    } else {
+        "- Try launching with an explicit backend override: WGPU_BACKEND=vulkan, WGPU_BACKEND=dx12 (Windows), or WGPU_BACKEND=gl (Linux/Windows), or WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1."
+    };
+    format!(
+        "CurveBook could not initialize GPU graphics ({stage}): {detail}\n\
+         Cause: Your system's GPU or graphics driver (such as older macOS / non-native Metal, virtualized GPUs, or incomplete Vulkan/DirectX 12 drivers) may not support the required wgpu features.\n\
+         Next steps:\n\
+         - Update your OS and GPU drivers (on macOS, ensure native Metal GPU support is available).\n\
+         {backend_step}\n\
+         - For CPU-only statistical analysis and SVG/PDF/PNG/TIFF figure export without a GPU, use `curvebook-cli` or `curvebook-cli mcp` (`curvebook --headless-once` renders a single discarded 800x520 smoke frame and exits).\n\
+         {GRAPHICS_TROUBLESHOOTING_HINT}"
+    )
+}
+
+fn format_graphics_init_diagnostic(stage: &str, detail: &str) -> String {
+    format_graphics_init_diagnostic_for_platform(cfg!(target_os = "macos"), stage, detail)
+}
+
+pub(super) fn format_graphics_runtime_diagnostic_for_platform(is_macos: bool, event: &str, detail: &str) -> String {
+    let recovery_step = if is_macos {
+        "If the window becomes unresponsive, relaunch with WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1 (macOS builds use Metal only), or use `curvebook-cli` for CPU-only analysis and export."
+    } else {
+        "If the window becomes unresponsive, relaunch with WGPU_BACKEND=vulkan/dx12/gl or WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1, or use `curvebook-cli` for CPU-only analysis and export."
+    };
+    format!(
+        "CurveBook graphics runtime warning ({event}): {detail}\n\
+         This can occur on older macOS / non-native Metal GPUs, virtualized displays, or after a GPU driver reset.\n\
+         {recovery_step}\n\
+         {GRAPHICS_TROUBLESHOOTING_HINT}"
+    )
+}
+
+pub(super) fn format_graphics_runtime_diagnostic(event: &str, detail: &str) -> String {
+    format_graphics_runtime_diagnostic_for_platform(cfg!(target_os = "macos"), event, detail)
+}
+
+pub(super) fn format_graphics_init_error(err: &eframe::Error) -> String {
+    match err {
+        eframe::Error::Wgpu(wgpu_err) => {
+            let stage = match wgpu_err {
+                eframe::egui_wgpu::WgpuError::RequestAdapterError(_) => "GPU adapter selection failed",
+                eframe::egui_wgpu::WgpuError::CustomNativeAdapterSelectionError(_) => "custom GPU adapter selection failed",
+                eframe::egui_wgpu::WgpuError::NoSurfaceFormatsAvailable => "no compatible GPU surface format found",
+                eframe::egui_wgpu::WgpuError::RequestDeviceError(_) => "GPU device creation failed",
+                eframe::egui_wgpu::WgpuError::CreateSurfaceError(_) => "GPU surface creation failed",
+                eframe::egui_wgpu::WgpuError::HandleError(_) => "native window handle unavailable for GPU surface",
+            };
+            format_graphics_init_diagnostic(stage, &wgpu_err.to_string())
+        }
+        eframe::Error::Winit(os_err) => format_graphics_init_diagnostic("native window creation failed", &os_err.to_string()),
+        eframe::Error::WinitEventLoop(loop_err) => format_graphics_init_diagnostic("window event loop initialization failed", &loop_err.to_string()),
+        eframe::Error::AppCreation(app_err) => format!("failed to start CurveBook desktop session: {app_err}"),
+    }
+}
+
+pub(super) fn classify_wgpu_surface_status(
+    status: &eframe::egui_wgpu::wgpu::CurrentSurfaceTexture,
+) -> (eframe::egui_wgpu::SurfaceErrorAction, Option<&'static str>) {
+    use eframe::egui_wgpu::{SurfaceErrorAction, wgpu::CurrentSurfaceTexture};
+    match status {
+        CurrentSurfaceTexture::Outdated => (SurfaceErrorAction::Reconfigure, None),
+        CurrentSurfaceTexture::Occluded => (SurfaceErrorAction::SkipFrame, None),
+        CurrentSurfaceTexture::Lost => (SurfaceErrorAction::RecreateSurface, Some("GPU surface lost; attempting to recreate rendering surface")),
+        CurrentSurfaceTexture::Timeout => (SurfaceErrorAction::SkipFrame, Some("GPU surface frame acquisition timed out")),
+        CurrentSurfaceTexture::Validation => (SurfaceErrorAction::SkipFrame, Some("GPU surface validation error while acquiring frame")),
+        CurrentSurfaceTexture::Success(_) | CurrentSurfaceTexture::Suboptimal(_) => (SurfaceErrorAction::SkipFrame, None),
+    }
+}
+
+fn build_wgpu_configuration() -> eframe::egui_wgpu::WgpuConfiguration {
+    let logged_surface_diagnostic = Arc::new(AtomicBool::new(false));
+    eframe::egui_wgpu::WgpuConfiguration {
+        on_surface_status: Arc::new(move |status| {
+            let (action, detail) = classify_wgpu_surface_status(status);
+            if let Some(reason) = detail {
+                if !logged_surface_diagnostic.swap(true, Ordering::AcqRel) {
+                    eprintln!("{}", format_graphics_runtime_diagnostic("surface error", reason));
+                } else {
+                    eprintln!("curvebook graphics warning: {reason}");
+                }
+            }
+            action
+        }),
+        ..eframe::egui_wgpu::WgpuConfiguration::default()
+    }
+}
+
+fn should_show_native_error_dialog() -> bool {
+    let has_display = {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        {
+            true
+        }
+    };
+    has_display && std::env::var_os("CI").is_none()
+}
+
+pub(super) fn show_native_graphics_error_dialog(title: &str, message: &str) {
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(title)
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
+fn install_wgpu_device_error_handlers(
+    render_state: &eframe::egui_wgpu::RenderState,
+    egui_ctx: egui::Context,
+    pending_device_lost: Arc<curvebook_platform::sync::Mutex<Option<String>>>,
+) {
+    let device_lost_reported = Arc::new(AtomicBool::new(false));
+    render_state.device.set_device_lost_callback(move |reason, message| {
+        if reason == eframe::egui_wgpu::wgpu::DeviceLostReason::Destroyed {
+            return;
+        }
+        let detail = if message.trim().is_empty() { format!("{reason:?}") } else { format!("{reason:?}: {message}") };
+        let diagnostic = format_graphics_runtime_diagnostic("GPU device lost", &detail);
+        eprintln!("{diagnostic}");
+        // Never invoke AppKit/OS dialogs from a background wgpu/Metal callback thread; queue onto the main UI thread instead.
+        if !device_lost_reported.swap(true, Ordering::AcqRel) {
+            if let Ok(mut slot) = pending_device_lost.lock() {
+                *slot = Some(diagnostic);
+            }
+            egui_ctx.request_repaint();
+        }
+    });
+
+    let uncaptured_error_reported = Arc::new(AtomicBool::new(false));
+    render_state.device.on_uncaptured_error(Arc::new(move |err| {
+        if !uncaptured_error_reported.swap(true, Ordering::AcqRel) {
+            eprintln!("{}", format_graphics_runtime_diagnostic("uncaptured GPU error", &err.to_string()));
+        } else {
+            eprintln!("curvebook graphics warning (uncaptured GPU error): {err}");
+        }
+    }));
+}
+
+pub(crate) fn configure_native_viewport_builder(
+    builder: egui::ViewportBuilder,
+    initial_title: String,
+    is_macos: bool,
+    in_window_menus: bool,
+) -> egui::ViewportBuilder {
+    let mut vp = builder
+        .with_app_id("org.curvebook.CurveBook")
+        .with_icon(viewport_icon_for_launch())
+        .with_inner_size([DEFAULT_WINDOW_WIDTH_PT, DEFAULT_WINDOW_HEIGHT_PT])
+        .with_min_inner_size([MIN_WINDOW_WIDTH_PT, MIN_WINDOW_HEIGHT_PT])
+        .with_title(initial_title);
+    if is_macos && !in_window_menus {
+        vp = vp.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    }
+    vp
+}
+
+/// Launch the interactive native desktop window while optionally attaching a [`LiveControlChannel`]
+/// so external `--control` automation and human window input share the same live `UiApp` session.
+///
+/// # Errors
+/// Returns an error if no open window is present or `eframe` window startup fails.
+pub fn run_native_desktop_with_control(
+    mut runtime: DesktopHostRuntime,
+    extra_ttf: Option<Vec<u8>>,
+    on_exit_cleanup: CleanupHook,
+    control: Option<LiveControlChannel>,
+) -> Result<(), String> {
+    let interactive_dialogs = control.is_none() && should_show_native_error_dialog();
+    if control.is_none() {
+        runtime.set_url_opener(std::sync::Arc::new(curvebook_ui_egui::SystemPlatformUrlOpener::live()));
+        runtime.set_live_os_print_dialog(true);
+    }
+    let primary_window_id = runtime
+        .focused_window_id()
+        .or_else(|| runtime.window_ids().into_iter().next())
+        .ok_or_else(|| String::from("no open window available for interactive desktop launch"))?;
+    let initial_title = runtime.window(primary_window_id).map(|w| w.window_title()).unwrap_or_else(|_| String::from("CurveBook"));
+    let in_window_menus = runtime.window(primary_window_id).is_ok_and(|w| w.in_window_menus());
+
+    let native_options = eframe::NativeOptions {
+        viewport: configure_native_viewport_builder(egui::ViewportBuilder::default(), initial_title, cfg!(target_os = "macos"), in_window_menus),
+        wgpu_options: build_wgpu_configuration(),
+        ..Default::default()
+    };
+
+    let font_bytes = extra_ttf;
+    eframe::run_native(
+        "CurveBook",
+        native_options,
+        Box::new(move |cc| {
+            let pending_device_lost = Arc::new(curvebook_platform::sync::Mutex::new(None));
+            if let Some(ref render_state) = cc.wgpu_render_state {
+                install_wgpu_device_error_handlers(render_state, cc.egui_ctx.clone(), Arc::clone(&pending_device_lost));
+            }
+            install_desktop_font_definitions(&cc.egui_ctx, font_bytes.as_deref());
+            let mut app = CurveBookNativeApp::new(runtime, primary_window_id, Some(on_exit_cleanup))
+                .with_device_lost_slot(pending_device_lost, interactive_dialogs);
+            crate::mac_menu::install_os_open_file_repaint_ctx(cc.egui_ctx.clone());
+            #[cfg(target_os = "macos")]
+            {
+                app.attach_macos_menus_on_windowed_startup();
+                crate::mac_menu::install_egui_repaint_event_handler(cc.egui_ctx.clone());
+            }
+            if let Some(ctrl) = control {
+                let _ = ctrl.egui_ctx_cell.set(cc.egui_ctx.clone());
+                cc.egui_ctx.request_repaint();
+                app = app.with_live_control(ctrl);
+            }
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|err| {
+        let diagnostic = format_graphics_init_error(&err);
+        eprintln!("{diagnostic}");
+        if interactive_dialogs {
+            show_native_graphics_error_dialog("CurveBook Graphics Initialization Error", &diagnostic);
+        }
+        diagnostic
+    })
+}

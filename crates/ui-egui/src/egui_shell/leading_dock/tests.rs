@@ -1,0 +1,259 @@
+use super::*;
+use crate::egui_shell::tokens::{Tokens, color32_to_rgba8};
+use crate::theme::UiThemeMode;
+use curvebook_doc::ProjectDocument;
+
+#[test]
+fn r10_36_vector_icons_emit_distinct_snapped_shapes_and_sc1411_contrast() {
+    for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
+        let tokens = Tokens::for_mode(mode);
+        let min_icon_cr = color32_to_rgba8(tokens.icon).contrast_ratio(color32_to_rgba8(tokens.surface_bg));
+        assert!(min_icon_cr >= 3.0, "{mode:?} icon contrast {min_icon_cr:.2} < 3.0");
+        let sel_icon_cr = color32_to_rgba8(tokens.selected_accent_text()).contrast_ratio(color32_to_rgba8(tokens.active_bg));
+        assert!(sel_icon_cr >= 3.0, "{mode:?} selected icon contrast {sel_icon_cr:.2} < 3.0");
+    }
+
+    let sections = [SheetSection::Data, SheetSection::Info, SheetSection::Analyses, SheetSection::Graphs, SheetSection::Layouts];
+    let mut section_icons = BTreeSet::new();
+    for section in sections {
+        assert!(section_icons.insert(sheet_section_icon(section)), "duplicate IconId for {section:?}");
+    }
+    assert_eq!(section_icons.len(), 5);
+
+    for ppp in [1.0_f32, 1.5_f32] {
+        let mut textures = BTreeSet::new();
+        for icon in [
+            sheet_section_icon(SheetSection::Data),
+            sheet_section_icon(SheetSection::Info),
+            sheet_section_icon(SheetSection::Analyses),
+            sheet_section_icon(SheetSection::Graphs),
+            sheet_section_icon(SheetSection::Layouts),
+            IconId::GitFork,
+            IconId::SquaresFour,
+        ] {
+            for weight in [IconWeight::Regular, IconWeight::Fill] {
+                let single_ctx = egui::Context::default();
+                single_ctx.set_pixels_per_point(ppp);
+                let mut out = single_ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let rect = Rect::from_min_size(Pos2::new(4.3, 4.3), Vec2::splat(ICON_INLINE_PT));
+                    crate::egui_shell::icons::paint_icon(
+                        ui.painter(),
+                        rect,
+                        icon,
+                        weight,
+                        Tokens::for_mode(UiThemeMode::Dark).selected_accent_text(),
+                    );
+                });
+                out.textures_delta.clear();
+                assert!(!out.shapes.is_empty(), "{icon:?} ({weight:?}) emitted no mesh at {ppp}x");
+                if weight == IconWeight::Regular {
+                    textures.insert(icon);
+                }
+            }
+        }
+        assert_eq!(textures.len(), 7);
+    }
+}
+
+#[test]
+fn r20_21_navigator_family_multi_source_tooltips_and_actionable_disabled_reasons() {
+    use curvebook_doc::{DataSheet, GraphSheet, SubcolumnMode, TableArchetype, XyTable};
+
+    let mut doc = ProjectDocument::new("MultiSrc").expect("doc");
+    let ds1 = DataSheet::new(SheetId::new("ds-alpha"), "Dose Curve A", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4).expect("xy1")))
+        .expect("ds1");
+    let ds2 = DataSheet::new(SheetId::new("ds-beta"), "Dose Curve B", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4).expect("xy2")))
+        .expect("ds2");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-multi"), &ds1).expect("gs");
+    gs.title = String::from("Combined Dose Graph");
+    let mut extra_series = gs.spec.series[0].clone();
+    extra_series.source_sheet_id = ds2.id.clone();
+    extra_series.legend_label = Some(String::from("Series B"));
+    gs.spec.series.push(extra_series);
+    doc.data_sheets.push(ds1);
+    doc.data_sheets.push(ds2);
+    doc.graph_sheets.push(gs.clone());
+    doc.active_sheet_id = Some(gs.id.clone());
+
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.execute_command("sheet.select", json!({ "sheet_id": "g-multi" })).expect("select");
+    app.family_open = true;
+    app.sync_views();
+    let tokens = Tokens::default();
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+
+    let mut state = LeadingDockEguiState::default();
+
+    fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
+        for cs in shapes {
+            collect_rec(&cs.shape, out);
+        }
+    }
+    fn collect_rec(s: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match s {
+            egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::epaint::Shape::Vec(v) => {
+                for c in v {
+                    collect_rec(c, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let run_pass = |st: &mut LeadingDockEguiState,
+                    events: Vec<egui::Event>,
+                    time: f64,
+                    enabled: bool,
+                    rail: bool|
+     -> (Vec<String>, FrameInspectMeta, Rect, Rect) {
+        let mut n_rect = Rect::NOTHING;
+        let mut f_rect = Rect::NOTHING;
+        let mut meta = FrameInspectMeta::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                meta.begin_pass(ui.ctx());
+                let mut intents = PendingUiIntents::new();
+                let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
+                    viewport_w_pt: 1280.0,
+                    viewport_h_pt: 720.0,
+                    empty_workspace: false,
+                    navigator_open: true,
+                    inspector_open: true,
+                    family_open: true,
+                    leading_user_collapsed: rail,
+                    trailing_user_collapsed: false,
+                    leading_width_override_pt: None,
+                    trailing_width_override_pt: None,
+                    host_draws_menu_bar: false,
+                    is_rtl: false,
+                });
+                let _ = render_leading_dock(
+                    ui,
+                    &app,
+                    st,
+                    LeadingDockContext { tokens: &tokens, layout, enabled, focused: true },
+                    &mut meta,
+                    &mut intents,
+                );
+                if let Some(n) = meta.find_by_widget_id("nav.sheet.g-multi") {
+                    n_rect = n.clipped_rect;
+                }
+                if let Some(f) = meta.find_by_widget_id("family.node.g-multi") {
+                    f_rect = f.clipped_rect;
+                }
+            },
+        );
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        collect_shape_texts(&out.shapes, &mut texts);
+        (texts, meta, n_rect, f_rect)
+    };
+
+    // Collapsed rail with modal active (`enabled=false`) must expose actionable disabled reasons, never "unavailable" / "modal active".
+    let (_, rail_meta, _, _) = run_pass(&mut state, Vec::new(), 0.0, false, true);
+    for entry in &rail_meta.entries {
+        if let Some(reason) = entry.disabled_reason.as_deref() {
+            assert!(reason != "unavailable" && reason != "modal active", "generic disabled reason `{reason}` found on {}", entry.widget_id);
+        }
+    }
+
+    // Expanded dock: hover Navigator multi-source graph row & Family node (right side `2 sources` badge area).
+    let (_, _, nav_row_rect, fam_row_rect) = run_pass(&mut state, Vec::new(), 0.5, true, false);
+    assert!(nav_row_rect.is_positive(), "nav.sheet.g-multi rect missing: {nav_row_rect:?}");
+    assert!(fam_row_rect.is_positive(), "family.node.g-multi rect missing: {fam_row_rect:?}");
+    let _ = run_pass(&mut state, vec![egui::Event::PointerMoved(nav_row_rect.center())], 1.0, true, false);
+    let _ = run_pass(&mut state, Vec::new(), 1.50, true, false);
+    let (nav_tips, _, _, _) = run_pass(&mut state, Vec::new(), 1.55, true, false);
+    assert!(
+        nav_tips.iter().any(|t| t.contains("Dose Curve A") && t.contains("Dose Curve B")),
+        "Navigator multi-source tooltip missing upstream tables: {nav_tips:?}"
+    );
+
+    let badge_pt = Pos2::new(fam_row_rect.right() - 12.0, fam_row_rect.center().y);
+    let _ = run_pass(&mut state, vec![egui::Event::PointerMoved(badge_pt)], 2.0, true, false);
+    let _ = run_pass(&mut state, Vec::new(), 2.50, true, false);
+    let (fam_tips, _, _, _) = run_pass(&mut state, Vec::new(), 2.55, true, false);
+    assert!(
+        fam_tips.iter().any(|t| t.contains("Dose Curve A") && t.contains("Dose Curve B")),
+        "Family multi-source badge tooltip missing upstream tables: {fam_tips:?}"
+    );
+}
+
+#[test]
+fn r29_7_navigator_group_headers_render_as_section_larger_than_small() {
+    use curvebook_doc::{DataSheet, SubcolumnMode, TableArchetype, XyTable};
+
+    let mut doc = ProjectDocument::new("Headers").expect("doc");
+    let ds = DataSheet::new(SheetId::new("ds-1"), "Data 1", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy"))).expect("ds");
+    doc.active_sheet_id = Some(ds.id.clone());
+    doc.data_sheets.push(ds);
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.sync_views();
+
+    let tokens = Tokens::default();
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let mut state = LeadingDockEguiState::default();
+
+    let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))), ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        let mut meta = FrameInspectMeta::new();
+        meta.begin_pass(ui.ctx());
+        let mut intents = PendingUiIntents::new();
+        let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
+            viewport_w_pt: 1280.0,
+            viewport_h_pt: 720.0,
+            empty_workspace: false,
+            navigator_open: true,
+            inspector_open: true,
+            family_open: true,
+            leading_user_collapsed: false,
+            trailing_user_collapsed: false,
+            leading_width_override_pt: None,
+            trailing_width_override_pt: None,
+            host_draws_menu_bar: false,
+            is_rtl: false,
+        });
+        let _ = render_leading_dock(
+            ui,
+            &app,
+            &mut state,
+            LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true },
+            &mut meta,
+            &mut intents,
+        );
+    });
+    out.textures_delta.clear();
+
+    fn find_galley_font_size(shape: &egui::Shape, needle: &str) -> Option<(f32, egui::FontFamily)> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with(needle) => {
+                t.galley.job.sections.first().map(|s| (s.format.font_id.size, s.format.font_id.family.clone()))
+            }
+            egui::Shape::Vec(v) => v.iter().find_map(|s| find_galley_font_size(s, needle)),
+            _ => None,
+        }
+    }
+
+    let (hdr_size, _hdr_fam) = out
+        .shapes
+        .iter()
+        .find_map(|cs| find_galley_font_size(&cs.shape, "Data Tables"))
+        .expect("expected Data Tables Navigator group header Text shape");
+    assert!(
+        hdr_size > tokens.metrics.font_ui_small_pt && hdr_size >= tokens.metrics.font_ui_body_pt,
+        "Navigator group header must be Section (>= body {} pt > small {} pt), got {hdr_size}",
+        tokens.metrics.font_ui_body_pt,
+        tokens.metrics.font_ui_small_pt
+    );
+}

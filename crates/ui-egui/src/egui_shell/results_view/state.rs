@@ -1,0 +1,394 @@
+//! State, layout cache, and visible-row models for the results viewer.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use curvebook_doc::{PValueFormat, ResultCell, ResultSheet, ResultTab, ResultTabKind, SheetId};
+use egui::{Pos2, Rect};
+
+use crate::egui_shell::Tokens;
+use crate::egui_shell::sheet_find_bar::ResultFindMatchKind;
+
+/// Semantic classification of a [`ResultTab`] per `gui-layout-spec.md` §8.10.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResultTabCategory {
+    InferentialReport,
+    PlotReadyMatrix,
+}
+
+impl ResultTabCategory {
+    /// Classify `kind` into an inferential narrative/summary report vs a plot-ready derived matrix.
+    #[must_use]
+    pub const fn for_kind(kind: ResultTabKind) -> Self {
+        match kind {
+            ResultTabKind::Residuals
+            | ResultTabKind::CurveCoordinates
+            | ResultTabKind::InterpolatedUnknowns
+            | ResultTabKind::NumberAtRisk
+            | ResultTabKind::CovarianceMatrix
+            | ResultTabKind::NormalQq
+            | ResultTabKind::BaselineSurvival
+            | ResultTabKind::LogMinusLog => Self::PlotReadyMatrix,
+            ResultTabKind::MainSummary
+            | ResultTabKind::AnovaTable
+            | ResultTabKind::MultipleComparisons
+            | ResultTabKind::ParametersAndConfidenceIntervals
+            | ResultTabKind::ModelComparison
+            | ResultTabKind::DescriptiveSummary
+            | ResultTabKind::Diagnostics => Self::InferentialReport,
+        }
+    }
+
+    /// Classify a concrete [`ResultTab`] using both its [`ResultTabKind`] and producer tab semantics
+    /// (for example PCA component loadings, which are a plot-ready matrix per `gui-layout-spec.md`).
+    #[must_use]
+    pub fn for_tab(tab: &curvebook_doc::ResultTab) -> Self {
+        if tab.id == "pca-loadings" {
+            return Self::PlotReadyMatrix;
+        }
+        Self::for_kind(tab.kind)
+    }
+
+    /// Concise badge label surfaced on the tab sub-header.
+    #[must_use]
+    pub const fn badge_label(self) -> &'static str {
+        match self {
+            Self::InferentialReport => "Inferential Report",
+            Self::PlotReadyMatrix => "Plot-Ready Matrix",
+        }
+    }
+}
+
+/// Optional find-in-sheet highlight overlay painted on matching cells in the active `ResultSheet` tab (`R15`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResultsFindHighlight {
+    pub tab_idx: usize,
+    pub active_header: Option<usize>,
+    pub matching_headers: BTreeSet<usize>,
+    pub active_row_label: Option<usize>,
+    pub matching_row_labels: BTreeSet<usize>,
+    pub active_match: Option<(usize, usize)>,
+    pub matching_cells: BTreeSet<(usize, usize)>,
+}
+
+/// Cached null-model comparison readout for `R20.6`'s `Compare vs. Horizontal Line` banner action.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HorizontalLineReadout {
+    pub sheet_id: SheetId,
+    pub mutation_seq: u64,
+    pub title: String,
+    pub overall_summary: String,
+    pub detail_lines: Vec<String>,
+    pub error_message: Option<String>,
+}
+
+/// Cached CI-first per-column geometry for [`render_result_tab_table`].
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct CachedResultTableLayout {
+    pub sheet_id: SheetId,
+    pub tab_idx: usize,
+    pub mutation_seq: u64,
+    pub row_count: usize,
+    pub col_count: usize,
+    pub avail_w_q: i32,
+    pub vis_bucket: usize,
+    pub font_size_q: i32,
+    pub p_fmt: PValueFormat,
+    pub sig_figs: Option<u8>,
+    pub locale: String,
+    pub row_stub_w: f32,
+    pub col_widths: Vec<f32>,
+    pub col_x_offsets: Vec<f32>,
+    pub total_w: f32,
+    pub natural_table_width_pt: f32,
+}
+
+/// High-water observed numeric/CI column widths for a specific `(sheet, tab, formatting)` tuple (`R27.5`).
+///
+/// Cleared automatically whenever mutation sequence, locale, p-value format, significant figures,
+/// or numeral font size changes so columns shrink back when formatting becomes narrower.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObservedNumericColWidths {
+    pub sheet_id: SheetId,
+    pub tab_idx: usize,
+    pub mutation_seq: u64,
+    pub row_count: usize,
+    pub col_count: usize,
+    pub font_size_q: i32,
+    pub p_fmt: PValueFormat,
+    pub sig_figs: Option<u8>,
+    pub locale: String,
+    pub col_floors: Vec<f32>,
+}
+
+/// Persistent `egui_shell` state for the multi-tab `ResultSheet` viewer (`R15.3`, `R13.4`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResultsViewEguiState {
+    pub scroll_offset_y: f32,
+    pub scroll_offset_x: f32,
+    pub hovered_row: Option<usize>,
+    pub selection_anchor: Option<(SheetId, usize, usize, usize)>,
+    pub selected_cell: Option<(SheetId, usize, usize, usize)>,
+    pub dragging_selection: bool,
+    pub context_menu: Option<(SheetId, usize, Pos2)>,
+    pub collapsed_sections: BTreeSet<String>,
+    pub tab_strip_scroll_x: f32,
+    pub tab_overflow_open: bool,
+    pub active_find_matches: Option<ResultsFindHighlight>,
+    pub pending_scroll_to_match: Option<(SheetId, usize, ResultFindMatchKind, usize, usize)>,
+    /// Per-sheet active tab index so split-pane secondary `ResultSheet` views switch tabs independently.
+    pub per_sheet_active_tab: BTreeMap<SheetId, usize>,
+    /// Last `(sheet_id, tab_index)` observed from `app.canvas_dialogs.result_view.active_tab_index` on the primary sheet.
+    pub last_synced_primary_tab: Option<(SheetId, usize)>,
+    /// Set when programmatic selection changes (e.g. Find navigation) must be mirrored via `SyncResultSelection`.
+    pub selection_sync_needed: bool,
+    /// Latest natural table content width (`row_stub + sum(natural_col_widths)`) for `R20.13` split auto-sizing.
+    pub last_natural_table_width_pt: f32,
+    /// Per-(sheet, tab) natural table content widths in logical points.
+    pub natural_table_widths: BTreeMap<(SheetId, usize), f32>,
+    /// Sheet whose `Compare vs. Horizontal Line` null-model comparison readout popover is open.
+    pub compare_horizontal_open_sheet: Option<SheetId>,
+    /// Cached null-model comparison summary & per-dataset diagnostics.
+    pub compare_horizontal_cached: Option<HorizontalLineReadout>,
+    /// Sheet whose standalone nonlinear banner `Why?` popover is open.
+    pub standalone_banner_why_open: Option<SheetId>,
+    /// Sheets dismissed while running standalone `render_results_view_for_sheet`.
+    pub standalone_dismissed_banners: BTreeSet<SheetId>,
+    /// Sheet whose multi-source `View source data` chooser popup is open (`R10.41`).
+    pub source_picker_open_sheet: Option<SheetId>,
+    /// Sheet whose multi-graph `View graph` chooser popup is open (`R10.41`).
+    pub graph_picker_open_sheet: Option<SheetId>,
+    /// Sheet whose multi-graph `Add Brackets to Graph` chooser popup is open (`R10.51`).
+    pub brackets_picker_open_sheet: Option<SheetId>,
+    /// Deferred horizontal match scroll target until column x-offsets are resolved.
+    #[doc(hidden)]
+    pub pending_scroll_to_match_col: Option<(SheetId, usize, ResultFindMatchKind, usize)>,
+    /// Keyboard-accessible full-value readout bar open for the focused cell (`R27.5`).
+    pub full_value_reveal_open: bool,
+    /// High-water observed numeric/CI column widths from scrolled-into-view rows (`R27.5`).
+    #[doc(hidden)]
+    pub observed_numeric_widths: Option<ObservedNumericColWidths>,
+}
+
+impl ResultsViewEguiState {
+    /// Resolve the active tab index for `sheet_id` using per-sheet state when present.
+    #[must_use]
+    pub fn active_tab_for_sheet(&self, sheet_id: &SheetId, tab_count: usize, fallback_tab_index: usize) -> usize {
+        if tab_count == 0 {
+            return 0;
+        }
+        self.per_sheet_active_tab.get(sheet_id).copied().unwrap_or(fallback_tab_index).min(tab_count - 1)
+    }
+
+    /// Cached natural table width (`row_stub + sum(natural_col_widths)`) in logical points when available.
+    #[must_use]
+    pub fn natural_table_width_for_sheet(&self, sheet_id: &SheetId, tab_idx: usize) -> Option<f32> {
+        self.natural_table_widths.get(&(sheet_id.clone(), tab_idx)).copied()
+    }
+
+    /// Request scrolling the results table to `(tab_idx, kind, row_idx, col_idx)` and selecting data cells.
+    pub fn scroll_to_match(&mut self, sheet_id: SheetId, tab_idx: usize, kind: ResultFindMatchKind, row_idx: usize, col_idx: usize) {
+        self.per_sheet_active_tab.insert(sheet_id.clone(), tab_idx);
+        if kind == ResultFindMatchKind::DataCell {
+            self.selection_anchor = Some((sheet_id.clone(), tab_idx, row_idx, col_idx));
+            self.selected_cell = Some((sheet_id.clone(), tab_idx, row_idx, col_idx));
+            self.selection_sync_needed = true;
+        }
+        self.pending_scroll_to_match = Some((sheet_id.clone(), tab_idx, kind, row_idx, col_idx));
+        self.pending_scroll_to_match_col = Some((sheet_id, tab_idx, kind, col_idx));
+    }
+
+    /// Active rectangular selection `(min_row, max_row, min_col, max_col)` when bound to `(sheet_id, tab_idx)`.
+    #[must_use]
+    pub fn selected_range(&self, sheet_id: &SheetId, tab_idx: usize) -> Option<(usize, usize, usize, usize)> {
+        let (sid_f, t_f, rf, cf) = self.selected_cell.as_ref()?;
+        if sid_f != sheet_id || *t_f != tab_idx {
+            return None;
+        }
+        let (ra, ca) = self
+            .selection_anchor
+            .as_ref()
+            .filter(|(sid_a, t_a, _, _)| sid_a == sheet_id && *t_a == tab_idx)
+            .map_or((*rf, *cf), |(_, _, ra, ca)| (*ra, *ca));
+        Some((ra.min(*rf), ra.max(*rf), ca.min(*cf), ca.max(*cf)))
+    }
+}
+
+/// Per-frame region & active-tab report returned by [`super::render_results_view`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResultsViewFrameReport {
+    pub header_rect_pt: Option<Rect>,
+    pub body_rect_pt: Option<Rect>,
+    pub scrollbar_rect_pt: Option<Rect>,
+    pub active_tab_index: usize,
+    pub active_tab_category: Option<ResultTabCategory>,
+    pub has_ambiguity_callout: bool,
+    pub natural_table_width_pt: f32,
+}
+
+/// One visible row in a [`ResultTab`] after collapsed-section filtering (`R10.56`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisibleResultRow {
+    /// Raw index into `tab.rows` and `tab.row_labels`.
+    pub raw_row: usize,
+    /// `true` when this row is a collapsible section header (non-empty label and all empty cells).
+    pub is_section: bool,
+}
+
+/// Unified visible-row mapping for a [`ResultTab`] honouring `collapsed_sections` (`R10.56`).
+///
+/// Serves as the single source of truth for table rendering, Find scrolling, keyboard navigation,
+/// AccessKit row indices, and visible-row range copy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResultVisibleRows {
+    rows: Vec<VisibleResultRow>,
+}
+
+impl ResultVisibleRows {
+    /// Return `true` if `raw_row` is a collapsible section header (non-empty row label and all empty cells).
+    #[must_use]
+    pub fn is_section_row(tab: &ResultTab, raw_row: usize) -> bool {
+        let Some(cells) = tab.rows.get(raw_row) else {
+            return false;
+        };
+        let lbl = tab.row_labels.get(raw_row).map_or("", String::as_str);
+        !lbl.is_empty() && cells.iter().all(|c| matches!(c, ResultCell::Empty))
+    }
+
+    /// Canonical collapse-state key for a section header at `raw_row`.
+    #[must_use]
+    pub fn section_key(sheet_id: &SheetId, tab: &ResultTab, raw_row: usize) -> String {
+        format!("{}:{}:{raw_row}", sheet_id.as_str(), tab.id)
+    }
+
+    /// Build the ordered visible-row mapping for `(sheet_id, tab)` honouring `collapsed_sections`.
+    #[must_use]
+    pub fn build(sheet_id: &SheetId, tab: &ResultTab, collapsed_sections: &BTreeSet<String>) -> Self {
+        let mut rows = Vec::with_capacity(tab.rows.len());
+        let mut current_collapsed = false;
+        for raw_row in 0..tab.rows.len() {
+            if Self::is_section_row(tab, raw_row) {
+                current_collapsed = !collapsed_sections.is_empty() && collapsed_sections.contains(&Self::section_key(sheet_id, tab, raw_row));
+                rows.push(VisibleResultRow { raw_row, is_section: true });
+            } else if !current_collapsed {
+                rows.push(VisibleResultRow { raw_row, is_section: false });
+            }
+        }
+        Self { rows }
+    }
+
+    /// Expand the section containing `target_row` (if collapsed) and return the updated visible-row mapping.
+    pub fn expand_for_raw_row(sheet_id: &SheetId, tab: &ResultTab, target_row: usize, collapsed_sections: &mut BTreeSet<String>) -> Self {
+        if !collapsed_sections.is_empty() && !tab.rows.is_empty() {
+            let upper = target_row.min(tab.rows.len().saturating_sub(1));
+            for r in (0..=upper).rev() {
+                if Self::is_section_row(tab, r) {
+                    collapsed_sections.remove(&Self::section_key(sheet_id, tab, r));
+                    break;
+                }
+            }
+        }
+        Self::build(sheet_id, tab, collapsed_sections)
+    }
+
+    /// Ordered slice of visible rows.
+    #[must_use]
+    pub fn rows(&self) -> &[VisibleResultRow] {
+        &self.rows
+    }
+
+    /// Number of visible rows (including visible section headers).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// `true` when there are no visible rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Look up the visible row at `vis_idx`.
+    #[must_use]
+    pub fn get(&self, vis_idx: usize) -> Option<VisibleResultRow> {
+        self.rows.get(vis_idx).copied()
+    }
+
+    /// Map a raw `tab.rows` index to its visible row index, or `None` if hidden inside a collapsed section.
+    #[must_use]
+    pub fn visible_index_of_raw(&self, raw_row: usize) -> Option<usize> {
+        self.rows.binary_search_by_key(&raw_row, |r| r.raw_row).ok()
+    }
+
+    /// First visible non-section data row as `(vis_idx, raw_row)`.
+    #[must_use]
+    pub fn first_data_row(&self) -> Option<(usize, usize)> {
+        self.rows.iter().enumerate().find(|(_, r)| !r.is_section).map(|(vis, r)| (vis, r.raw_row))
+    }
+
+    /// Last visible non-section data row as `(vis_idx, raw_row)`.
+    #[must_use]
+    pub fn last_data_row(&self) -> Option<(usize, usize)> {
+        self.rows.iter().enumerate().rev().find(|(_, r)| !r.is_section).map(|(vis, r)| (vis, r.raw_row))
+    }
+
+    /// Resolve the nearest visible data row for `raw_row` (returning itself if visible and non-section).
+    #[must_use]
+    pub fn nearest_data_row_for_raw(&self, raw_row: usize) -> Option<(usize, usize)> {
+        let pos = self.rows.partition_point(|r| r.raw_row < raw_row);
+        if let Some(r) = self.rows.get(pos)
+            && !r.is_section
+        {
+            return Some((pos, r.raw_row));
+        }
+        self.nearest_data_row_from_vis(pos.min(self.rows.len().saturating_sub(1)), true)
+    }
+
+    /// Nearest visible data row starting at `vis_idx`, preferring `prefer_forward` direction first.
+    #[must_use]
+    pub fn nearest_data_row_from_vis(&self, vis_idx: usize, prefer_forward: bool) -> Option<(usize, usize)> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let clamped = vis_idx.min(self.rows.len() - 1);
+        if !self.rows[clamped].is_section {
+            return Some((clamped, self.rows[clamped].raw_row));
+        }
+        if prefer_forward {
+            if let Some(found) = self.rows[clamped..].iter().enumerate().find(|(_, r)| !r.is_section).map(|(off, r)| (clamped + off, r.raw_row)) {
+                return Some(found);
+            }
+            self.rows[..clamped].iter().enumerate().rev().find(|(_, r)| !r.is_section).map(|(i, r)| (i, r.raw_row))
+        } else {
+            if let Some(found) = self.rows[..=clamped].iter().enumerate().rev().find(|(_, r)| !r.is_section).map(|(i, r)| (i, r.raw_row)) {
+                return Some(found);
+            }
+            self.rows[clamped..].iter().enumerate().find(|(_, r)| !r.is_section).map(|(off, r)| (clamped + off, r.raw_row))
+        }
+    }
+
+    /// Next visible data row strictly after `from_vis`, or `None` if already at the last data row.
+    #[must_use]
+    pub fn next_data_row(&self, from_vis: usize) -> Option<(usize, usize)> {
+        let start = from_vis.saturating_add(1);
+        if start >= self.rows.len() {
+            return None;
+        }
+        self.rows[start..].iter().enumerate().find(|(_, r)| !r.is_section).map(|(off, r)| (start + off, r.raw_row))
+    }
+
+    /// Previous visible data row strictly before `from_vis`, or `None` if already at the first data row.
+    #[must_use]
+    pub fn prev_data_row(&self, from_vis: usize) -> Option<(usize, usize)> {
+        let end = from_vis.min(self.rows.len());
+        self.rows[..end].iter().enumerate().rev().find(|(_, r)| !r.is_section).map(|(i, r)| (i, r.raw_row))
+    }
+}
+
+pub(super) struct ResultTabRenderCtx<'a> {
+    pub(super) rs: &'a ResultSheet,
+    pub(super) tab: &'a ResultTab,
+    pub(super) tokens: &'a Tokens,
+    pub(super) enabled: bool,
+}

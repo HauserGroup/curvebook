@@ -1,0 +1,709 @@
+//! Sheet duplication and family/pipeline cloning commands (`sheet.duplicate`, `sheet.duplicateFamily`, `sheet.clonePipeline`).
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use curvebook_doc::{
+    CloneDataSheetOptions, DataSheet, ErrorCode, GraphAnnotation, GraphSheet, LayoutItem, ProjectDocument, ResultSheet, ResultStatus, SheetId,
+    SheetSection, extract_template_hooks, validate_project_cells, validate_sheet_cells, validate_title,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::create_delete::{document_used_cells, next_unique_id_with_reserved, next_unique_sheet_id_hyphen, projected_cloned_sheet_cells};
+use crate::cmd::Ctx;
+use crate::cmd::helpers::{
+    bad_input, link_data_sheet_to_info, parse_sheet_id, remap_analysis_hooks, remap_graph_spec_references, remap_layout_spec_references,
+    sheet_id_exists,
+};
+use crate::cmd::project::recalculate_dirty_with_links;
+use crate::{CommandOutcome, EngineError};
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DuplicateSheetParams {
+    /// Source sheet ID to duplicate.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Optional explicit ID for the duplicated sheet.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_sheet_id: Option<String>,
+    /// Optional title override for the duplicate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Preserve or set frozen flag on duplicated DataSheet (defaults to false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<bool>,
+}
+
+pub(super) fn allocate_new_sheet_id(doc: &ProjectDocument, explicit: Option<&str>, fallback_prefix: &str) -> Result<SheetId, EngineError> {
+    match explicit {
+        Some(raw) => {
+            let sid = parse_sheet_id(raw)?;
+            if sheet_id_exists(doc, &sid) {
+                return Err(EngineError::with_code(ErrorCode::AlreadyExists, format!("sheet `{}` already exists", sid.as_str())));
+            }
+            Ok(sid)
+        }
+        None => next_unique_sheet_id_hyphen(doc, fallback_prefix),
+    }
+}
+
+pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetParams) -> Result<CommandOutcome, EngineError> {
+    let id = parse_sheet_id(&parsed.sheet_id)?;
+    let section = ctx
+        .session
+        .doc
+        .sheet_section(&id)
+        .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found", id.as_str())))?;
+
+    let new_id = allocate_new_sheet_id(&ctx.session.doc, parsed.new_sheet_id.as_deref(), &format!("{}-copy", id.as_str()))?;
+    if let Some(ref title) = parsed.title {
+        validate_title(title)?;
+    }
+
+    match section {
+        SheetSection::Data => {
+            let existing_cells = document_used_cells(&ctx.session.doc);
+            let src = ctx
+                .session
+                .doc
+                .data_sheet(&id)
+                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", id.as_str())))?;
+            let needed = src.archetype.allocated_cell_slots();
+            validate_sheet_cells(needed)?;
+            validate_project_cells(existing_cells, needed)?;
+            let mut copy = src.clone();
+            copy.id = new_id.clone();
+            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            validate_title(&title)?;
+            copy.title = title;
+            copy.frozen = parsed.frozen.unwrap_or(false);
+            let linked_info = copy.info_sheet_id.clone();
+            ctx.session.doc.add_data_sheet(copy)?;
+            if let Some(ref iid) = linked_info {
+                link_data_sheet_to_info(&mut ctx.session.doc, iid, &new_id);
+            }
+            let _ = recalculate_dirty_with_links(&mut ctx.session.doc, std::slice::from_ref(&new_id), None, Some(ctx.cancelled))?;
+        }
+        SheetSection::Info => {
+            let mut copy = ctx
+                .session
+                .doc
+                .info_sheet(&id)
+                .cloned()
+                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("info sheet `{}` not found", id.as_str())))?;
+            copy.id = new_id.clone();
+            copy.linked_data_sheets.clear();
+            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            validate_title(&title)?;
+            copy.title = title;
+            ctx.session.doc.add_info_sheet(copy)?;
+        }
+        SheetSection::Analyses => {
+            let mut copy = ctx
+                .session
+                .doc
+                .result_sheet(&id)
+                .cloned()
+                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", id.as_str())))?;
+            copy.id = new_id.clone();
+            copy.analysis.id = new_id.clone();
+            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.analysis.effective_title()));
+            validate_title(&title)?;
+            copy.analysis.custom_title = Some(title);
+            if let Some(ref mut ad) = copy.analyzable_data {
+                ad.id = new_id.clone();
+            }
+            ctx.session.doc.add_result_sheet(copy)?;
+        }
+        SheetSection::Graphs => {
+            let mut copy = ctx
+                .session
+                .doc
+                .graph_sheet(&id)
+                .cloned()
+                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("graph sheet `{}` not found", id.as_str())))?;
+            copy.id = new_id.clone();
+            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            validate_title(&title)?;
+            copy.title = title;
+            ctx.session.doc.add_graph_sheet(copy)?;
+        }
+        SheetSection::Layouts => {
+            let mut copy = ctx
+                .session
+                .doc
+                .layout_sheet(&id)
+                .cloned()
+                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("layout sheet `{}` not found", id.as_str())))?;
+            copy.id = new_id.clone();
+            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            validate_title(&title)?;
+            copy.title = title;
+            ctx.session.doc.add_layout_sheet(copy)?;
+        }
+    }
+
+    ctx.session.doc.select_in_navigator(&new_id)?;
+    Ok(CommandOutcome::mutated(
+        "sheet.duplicate",
+        "duplicated sheet",
+        json!({
+            "source_sheet_id": id.as_str(),
+            "sheet_id": new_id.as_str(),
+            "section": format!("{section:?}"),
+        }),
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DuplicateFamilyParams {
+    /// Root sheet ID whose family should be duplicated.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// ID prefix for duplicated sheets.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Clear Y data and reset results when true (defaults to false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_data: Option<bool>,
+    /// Optional explicit ID for duplicated DataSheet.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_sheet_id: Option<String>,
+    /// Optional title override for duplicated DataSheet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClonePipelineParams {
+    /// Source root DataSheet (or family member) ID to clone.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Optional explicit ID for the cloned DataSheet.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_sheet_id: Option<String>,
+    /// Optional ID prefix for cloned sheets.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Optional title for cloned DataSheet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Convenience flag overriding keep_x_values / clear_y_values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_data: Option<bool>,
+    /// Preserve X values when cloning (defaults to true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_x_values: Option<bool>,
+    /// Clear Y values when cloning pipeline (defaults to true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_y_values: Option<bool>,
+    /// Clear dataset column titles (defaults to false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_column_titles: Option<bool>,
+    /// Clear row titles (defaults to false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_row_titles: Option<bool>,
+    /// Optional new replicate subcolumn count.
+    #[schemars(range(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_replicates: Option<usize>,
+    /// Clone downstream ResultSheets (defaults to true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_analyses: Option<bool>,
+    /// Clone downstream GraphSheets (defaults to true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_graphs: Option<bool>,
+    /// Clone downstream LayoutSheets (defaults to true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_layouts: Option<bool>,
+    /// Skip immediate recalculation and leave cloned ResultSheets stale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_results: Option<bool>,
+}
+
+struct FamilyCloneOptions<'a> {
+    command_id: &'a str,
+    raw_sheet_id: &'a str,
+    new_sheet_id: Option<&'a str>,
+    prefix: Option<&'a str>,
+    title: Option<&'a str>,
+    suffix_label: &'a str,
+    keep_x_values: bool,
+    clear_y_values: bool,
+    clear_column_titles: bool,
+    clear_row_titles: bool,
+    override_replicates: Option<usize>,
+    clone_analyses: bool,
+    clone_graphs: bool,
+    clone_layouts: bool,
+    clear_results: bool,
+}
+
+fn resolve_family_root_data_id(doc: &ProjectDocument, raw_id: &SheetId) -> Result<SheetId, EngineError> {
+    let mut active = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    resolve_family_root_data_id_with_visited(doc, raw_id, &mut active, &mut visited)
+}
+
+fn resolve_family_root_data_id_with_visited(
+    doc: &ProjectDocument,
+    raw_id: &SheetId,
+    active: &mut BTreeSet<SheetId>,
+    visited: &mut BTreeSet<SheetId>,
+) -> Result<SheetId, EngineError> {
+    if !active.insert(raw_id.clone()) {
+        return Err(EngineError::with_code(ErrorCode::CycleDetected, format!("circular sheet reference detected at `{}`", raw_id.as_str())));
+    }
+    if !visited.insert(raw_id.clone()) {
+        active.remove(raw_id);
+        return Err(bad_input(format!("sheet `{}` cannot trace back to a data sheet", raw_id.as_str())));
+    }
+
+    let outcome = resolve_family_root_data_id_inner(doc, raw_id, active, visited);
+    active.remove(raw_id);
+    outcome
+}
+
+fn resolve_family_root_data_id_inner(
+    doc: &ProjectDocument,
+    raw_id: &SheetId,
+    active: &mut BTreeSet<SheetId>,
+    visited: &mut BTreeSet<SheetId>,
+) -> Result<SheetId, EngineError> {
+    let section =
+        doc.sheet_section(raw_id).ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found", raw_id.as_str())))?;
+
+    match section {
+        SheetSection::Data => Ok(raw_id.clone()),
+        SheetSection::Info => doc
+            .data_sheets
+            .iter()
+            .find(|ds| ds.info_sheet_id.as_ref() == Some(raw_id))
+            .map(|ds| ds.id.clone())
+            .ok_or_else(|| bad_input(format!("info sheet `{}` has no owning data sheet", raw_id.as_str()))),
+        SheetSection::Analyses => {
+            let Some(rs) = doc.result_sheet(raw_id) else {
+                return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", raw_id.as_str())));
+            };
+            let Some(up) = rs.analysis.source_sheet_id.as_ref() else {
+                return Err(bad_input(format!("result sheet `{}` is unlinked and cannot trace back to a data sheet", raw_id.as_str())));
+            };
+            if doc.data_sheet(up).is_some() {
+                return Ok(up.clone());
+            }
+            if doc.sheet_section(up).is_none() {
+                return Err(bad_input(format!("result sheet `{}` cannot trace back to a data sheet", raw_id.as_str())));
+            }
+            resolve_family_root_data_id_with_visited(doc, up, active, visited)
+        }
+        SheetSection::Graphs => {
+            let gs = doc
+                .graph_sheet(raw_id)
+                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("graph sheet `{}` not found", raw_id.as_str())))?;
+            let primary = &gs.spec.primary_source_sheet_id;
+            if doc.data_sheet(primary).is_some() {
+                return Ok(primary.clone());
+            }
+            resolve_family_root_data_id_with_visited(doc, primary, active, visited)
+        }
+        SheetSection::Layouts => {
+            let ls = doc
+                .layout_sheet(raw_id)
+                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("layout sheet `{}` not found", raw_id.as_str())))?;
+            let mut cycle_err: Option<EngineError> = None;
+            for item in &ls.spec.items {
+                let target_id = match item {
+                    LayoutItem::LiveTable { source_sheet_id, .. } => {
+                        if doc.data_sheet(source_sheet_id).is_some() {
+                            return Ok(source_sheet_id.clone());
+                        }
+                        source_sheet_id
+                    }
+                    LayoutItem::LiveGraph { graph_sheet_id, .. } => graph_sheet_id,
+                    LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => continue,
+                };
+                match resolve_family_root_data_id_with_visited(doc, target_id, active, visited) {
+                    Ok(found) => return Ok(found),
+                    Err(err) if err.code == ErrorCode::CycleDetected => {
+                        if cycle_err.is_none() {
+                            cycle_err = Some(err);
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            Err(cycle_err.unwrap_or_else(|| bad_input(format!("layout `{}` has no data sheet family", raw_id.as_str()))))
+        }
+    }
+}
+
+fn clone_family_into_doc(
+    doc: &mut ProjectDocument,
+    req: &FamilyCloneOptions<'_>,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<CommandOutcome, EngineError> {
+    let raw_id = parse_sheet_id(req.raw_sheet_id)?;
+    let root_data_id = resolve_family_root_data_id(doc, &raw_id)?;
+    let existing_cells = document_used_cells(doc);
+    let src_ds = {
+        let src_ref = doc
+            .data_sheet(&root_data_id)
+            .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", root_data_id.as_str())))?;
+        let projected_cells = projected_cloned_sheet_cells(&src_ref.archetype, req.override_replicates)?;
+        validate_project_cells(existing_cells, projected_cells)?;
+        src_ref.clone()
+    };
+
+    let mut reserved: HashSet<String> = HashSet::new();
+    let id_prefix = req.prefix.unwrap_or(root_data_id.as_str());
+    let new_data_id = match req.new_sheet_id {
+        Some(raw_new) => {
+            let sid = parse_sheet_id(raw_new)?;
+            if sheet_id_exists(doc, &sid) {
+                return Err(EngineError::with_code(ErrorCode::AlreadyExists, format!("sheet `{}` already exists", sid.as_str())));
+            }
+            sid
+        }
+        None => next_unique_id_with_reserved(doc, id_prefix, &reserved)?,
+    };
+    reserved.insert(new_data_id.as_str().to_owned());
+
+    let new_title = req.title.map_or_else(|| format!("{} ({})", src_ds.title, req.suffix_label), str::to_owned);
+    let clone_opts = CloneDataSheetOptions {
+        title: new_title.clone(),
+        keep_x_values: req.keep_x_values,
+        clear_y_values: req.clear_y_values,
+        clear_column_titles: req.clear_column_titles,
+        clear_row_titles: req.clear_row_titles,
+        override_replicates: req.override_replicates,
+    };
+    let mut cloned_ds = src_ds.clone_structure(new_data_id.clone(), &clone_opts)?;
+
+    let mut id_map: HashMap<SheetId, SheetId> = HashMap::new();
+    id_map.insert(root_data_id.clone(), new_data_id.clone());
+
+    let new_info_id = clone_paired_info(doc, &src_ds, &mut cloned_ds, &mut reserved, id_prefix, req.prefix.is_some())?;
+    if let (Some(old_info), Some(new_info)) = (&src_ds.info_sheet_id, &new_info_id) {
+        id_map.insert(old_info.clone(), new_info.clone());
+    }
+    doc.add_data_sheet(cloned_ds)?;
+
+    let result_ids = if req.clone_analyses {
+        clone_downstream_results(doc, &mut id_map, &mut reserved, id_prefix, req.clear_results, req.suffix_label)?
+    } else {
+        Vec::new()
+    };
+    let graph_ids =
+        if req.clone_graphs { clone_downstream_graphs(doc, &mut id_map, &mut reserved, id_prefix, req.suffix_label)? } else { Vec::new() };
+    let layout_ids = if req.clone_layouts { clone_downstream_layouts(doc, &id_map, &mut reserved, id_prefix, req.suffix_label)? } else { Vec::new() };
+
+    if !req.clear_results {
+        let dirty_seeds: Vec<SheetId> = id_map.values().cloned().collect();
+        let _ = recalculate_dirty_with_links(doc, &dirty_seeds, None, Some(cancelled))?;
+    }
+    doc.select_in_navigator(&new_data_id)?;
+
+    Ok(CommandOutcome::mutated(
+        req.command_id,
+        "cloned sheet pipeline",
+        json!({
+            "source_sheet_id": root_data_id.as_str(),
+            "sheet_id": new_data_id.as_str(),
+            "title": new_title,
+            "info_sheet_id": new_info_id.as_ref().map(SheetId::as_str),
+            "result_sheet_ids": result_ids,
+            "graph_sheet_ids": graph_ids,
+            "layout_sheet_ids": layout_ids,
+        }),
+    ))
+}
+
+fn clone_paired_info(
+    doc: &mut ProjectDocument,
+    src_ds: &DataSheet,
+    cloned_ds: &mut DataSheet,
+    reserved: &mut HashSet<String>,
+    id_prefix: &str,
+    has_custom_prefix: bool,
+) -> Result<Option<SheetId>, EngineError> {
+    let Some(ref src_info_id) = src_ds.info_sheet_id else {
+        cloned_ds.info_sheet_id = None;
+        return Ok(None);
+    };
+    let Some(mut cloned_info) = doc.info_sheet(src_info_id).cloned() else {
+        cloned_ds.info_sheet_id = None;
+        return Ok(None);
+    };
+    let candidate = if has_custom_prefix { format!("{id_prefix}-info") } else { format!("info-{}", cloned_ds.id.as_str()) };
+    let new_info_id = next_unique_id_with_reserved(doc, &candidate, reserved)?;
+    reserved.insert(new_info_id.as_str().to_owned());
+    cloned_info.id = new_info_id.clone();
+    cloned_info.origin = None;
+    cloned_info.linked_data_sheets = vec![cloned_ds.id.clone()];
+    let info_title = format!("{} Info", cloned_ds.title);
+    validate_title(&info_title)?;
+    cloned_info.title = info_title;
+    let info_remap = HashMap::from([(src_info_id.clone(), new_info_id.clone())]);
+    crate::cmd::helpers::remap_inline_hook_tokens(&mut cloned_info.notes_markdown, &info_remap);
+    for note in &mut cloned_info.floating_notes {
+        crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, &info_remap);
+    }
+    doc.add_info_sheet(cloned_info)?;
+    cloned_ds.info_sheet_id = Some(new_info_id.clone());
+    Ok(Some(new_info_id))
+}
+
+fn clone_downstream_results(
+    doc: &mut ProjectDocument,
+    id_map: &mut HashMap<SheetId, SheetId>,
+    reserved: &mut HashSet<String>,
+    id_prefix: &str,
+    clear_results: bool,
+    suffix_label: &str,
+) -> Result<Vec<String>, EngineError> {
+    let mut created = Vec::new();
+    let original_results = doc.result_sheets.clone();
+    loop {
+        let mut progress = false;
+        for rs in &original_results {
+            if rs.is_imported() || id_map.contains_key(&rs.id) || !rs.analysis.source_sheet_id.as_ref().is_some_and(|src| id_map.contains_key(src)) {
+                continue;
+            }
+            let new_res_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-res"), reserved)?;
+            reserved.insert(new_res_id.as_str().to_owned());
+            let new_rs = remap_result_sheet(rs.clone(), new_res_id.clone(), id_map, clear_results, suffix_label)?;
+            id_map.insert(rs.id.clone(), new_res_id.clone());
+            created.push(new_res_id.as_str().to_owned());
+            doc.add_result_sheet(new_rs)?;
+            progress = true;
+        }
+        if !progress {
+            break;
+        }
+    }
+    for created_id_str in &created {
+        let created_id = SheetId::new(created_id_str.as_str());
+        if let Some(rs) = doc.result_sheets.iter_mut().find(|r| r.id == created_id) {
+            remap_analysis_hooks(&mut rs.analysis, id_map);
+        }
+    }
+    Ok(created)
+}
+
+fn remap_result_sheet(
+    mut res: ResultSheet,
+    new_id: SheetId,
+    id_map: &HashMap<SheetId, SheetId>,
+    clear_results: bool,
+    suffix_label: &str,
+) -> Result<ResultSheet, EngineError> {
+    let orig_title = res.title().to_owned();
+    res.id = new_id.clone();
+    res.analysis.id = new_id;
+    res.origin = None;
+    if let Some(ref mut src) = res.analysis.source_sheet_id
+        && let Some(mapped) = id_map.get(src)
+    {
+        *src = mapped.clone();
+    }
+    let next_title = if let Some(custom) = res.analysis.custom_title.take() {
+        format!("{custom} ({suffix_label})")
+    } else {
+        format!("{orig_title} ({suffix_label})")
+    };
+    validate_title(&next_title)?;
+    res.analysis.custom_title = Some(next_title);
+    remap_analysis_hooks(&mut res.analysis, id_map);
+    for outlier in &mut res.eliminated_outliers {
+        if let Some(mapped) = id_map.get(&outlier.sheet_id) {
+            outlier.sheet_id = mapped.clone();
+        }
+    }
+    if clear_results {
+        res.status = ResultStatus::Dirty;
+        res.analyzable_data = None;
+        res.tabs.clear();
+        res.scalars.clear();
+        res.pairwise_comparisons.clear();
+        res.fitted_curves.clear();
+        res.eliminated_outliers.clear();
+        res.checklist.clear();
+        res.cell_details.clear();
+        res.observation_accounting = None;
+        res.p_value_method = None;
+    } else if let Some(analyzable) = &mut res.analyzable_data {
+        analyzable.id = res.id.clone();
+    }
+    Ok(res)
+}
+
+fn text_hooks_any_sheet(text: &str, id_map: &HashMap<SheetId, SheetId>) -> bool {
+    if extract_template_hooks(text).iter().any(|hook| hook.upstream_sheet_id().is_some_and(|id| id_map.contains_key(id))) {
+        return true;
+    }
+    let mut rest = text;
+    while let Some((_, after_open)) = rest.split_once("{{") {
+        let Some((inner, tail)) = after_open.split_once("}}") else {
+            break;
+        };
+        let parts: Vec<&str> = inner.trim().split(':').map(str::trim).collect();
+        if let ["scalar", sheet, rest_parts @ ..] = parts.as_slice()
+            && !sheet.is_empty()
+            && !rest_parts.is_empty()
+            && id_map.contains_key(&SheetId::new(*sheet))
+        {
+            return true;
+        }
+        rest = tail;
+    }
+    false
+}
+
+fn graph_references_family(gs: &GraphSheet, id_map: &HashMap<SheetId, SheetId>) -> bool {
+    let spec = &gs.spec;
+    id_map.contains_key(&spec.primary_source_sheet_id)
+        || spec.series.iter().any(|s| {
+            id_map.contains_key(&s.source_sheet_id)
+                || s.regression_overlay.as_ref().is_some_and(|ov| id_map.contains_key(&ov.result_sheet_id))
+                || s.legend_label.as_deref().is_some_and(|lbl| text_hooks_any_sheet(lbl, id_map))
+        })
+        || spec.compact_letter_display.as_ref().is_some_and(|cld| id_map.contains_key(&cld.result_sheet_id))
+        || spec.comparisons.iter().any(|cmp| id_map.contains_key(&cmp.result_sheet_id))
+        || spec.annotations.iter().any(|ann| match ann {
+            GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } | GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
+                id_map.contains_key(result_sheet_id)
+            }
+            GraphAnnotation::TextBox { markdown, .. } => text_hooks_any_sheet(markdown, id_map),
+            GraphAnnotation::LineOrArrow { .. } | GraphAnnotation::Shape { .. } | GraphAnnotation::EmbeddedImage { .. } => false,
+        })
+        || spec.inline_hooks().iter().any(|hook| hook.upstream_sheet_id().is_some_and(|id| id_map.contains_key(id)))
+        || text_hooks_any_sheet(&spec.title, id_map)
+        || text_hooks_any_sheet(&spec.x_axis.title, id_map)
+        || text_hooks_any_sheet(&spec.y_axis.title, id_map)
+        || spec.y2_axis.as_ref().is_some_and(|y2| text_hooks_any_sheet(&y2.title, id_map))
+}
+
+fn clone_downstream_graphs(
+    doc: &mut ProjectDocument,
+    id_map: &mut HashMap<SheetId, SheetId>,
+    reserved: &mut HashSet<String>,
+    id_prefix: &str,
+    suffix_label: &str,
+) -> Result<Vec<String>, EngineError> {
+    let mut created = Vec::new();
+    let original_graphs = doc.graph_sheets.clone();
+    for gs in &original_graphs {
+        if !graph_references_family(gs, id_map) {
+            continue;
+        }
+        let new_graph_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-graph"), reserved)?;
+        reserved.insert(new_graph_id.as_str().to_owned());
+        let mut cloned = gs.clone();
+        cloned.id = new_graph_id.clone();
+        cloned.origin = None;
+        let next_title = format!("{} ({suffix_label})", gs.title);
+        validate_title(&next_title)?;
+        cloned.title = next_title;
+        remap_graph_spec_references(&mut cloned.spec, id_map);
+        for note in &mut cloned.floating_notes {
+            crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+        }
+        id_map.insert(gs.id.clone(), new_graph_id.clone());
+        created.push(new_graph_id.as_str().to_owned());
+        doc.add_graph_sheet(cloned)?;
+    }
+    Ok(created)
+}
+
+fn clone_downstream_layouts(
+    doc: &mut ProjectDocument,
+    id_map: &HashMap<SheetId, SheetId>,
+    reserved: &mut HashSet<String>,
+    id_prefix: &str,
+    suffix_label: &str,
+) -> Result<Vec<String>, EngineError> {
+    let mut created = Vec::new();
+    let original_layouts = doc.layout_sheets.clone();
+    for ls in &original_layouts {
+        let references_items = ls.spec.items.iter().any(|item| match item {
+            LayoutItem::LiveGraph { graph_sheet_id, .. } => id_map.contains_key(graph_sheet_id),
+            LayoutItem::LiveTable { source_sheet_id, .. } => id_map.contains_key(source_sheet_id),
+            LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => false,
+        });
+        let references_hooks = ls.spec.inline_hooks().iter().any(|hook| hook.upstream_sheet_id().is_some_and(|id| id_map.contains_key(id)));
+        if !references_items && !references_hooks {
+            continue;
+        }
+        let new_layout_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-layout"), reserved)?;
+        reserved.insert(new_layout_id.as_str().to_owned());
+        let mut cloned = ls.clone();
+        cloned.id = new_layout_id.clone();
+        cloned.origin = None;
+        let next_title = format!("{} ({suffix_label})", ls.title);
+        validate_title(&next_title)?;
+        cloned.title = next_title;
+        remap_layout_spec_references(&mut cloned.spec, id_map);
+        for note in &mut cloned.floating_notes {
+            crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+        }
+        created.push(new_layout_id.as_str().to_owned());
+        doc.add_layout_sheet(cloned)?;
+    }
+    Ok(created)
+}
+
+pub(crate) fn exec_sheet_duplicate_family(ctx: &mut Ctx<'_>, parsed: DuplicateFamilyParams) -> Result<CommandOutcome, EngineError> {
+    let clear_data = parsed.clear_data.unwrap_or(false);
+    let req = FamilyCloneOptions {
+        command_id: "sheet.duplicateFamily",
+        raw_sheet_id: &parsed.sheet_id,
+        new_sheet_id: parsed.new_sheet_id.as_deref(),
+        prefix: parsed.prefix.as_deref(),
+        title: parsed.title.as_deref(),
+        suffix_label: "Copy",
+        keep_x_values: !clear_data,
+        clear_y_values: clear_data,
+        clear_column_titles: false,
+        clear_row_titles: false,
+        override_replicates: None,
+        clone_analyses: true,
+        clone_graphs: true,
+        clone_layouts: true,
+        clear_results: clear_data,
+    };
+    clone_family_into_doc(&mut ctx.session.doc, &req, ctx.cancelled)
+}
+
+pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipelineParams) -> Result<CommandOutcome, EngineError> {
+    let (keep_x, clear_y) = match parsed.clear_data {
+        Some(clear_all) => (!clear_all, clear_all),
+        None => (parsed.keep_x_values.unwrap_or(true), parsed.clear_y_values.unwrap_or(true)),
+    };
+    let req = FamilyCloneOptions {
+        command_id: "sheet.clonePipeline",
+        raw_sheet_id: &parsed.sheet_id,
+        new_sheet_id: parsed.new_sheet_id.as_deref(),
+        prefix: parsed.prefix.as_deref(),
+        title: parsed.title.as_deref(),
+        suffix_label: "Clone",
+        keep_x_values: keep_x,
+        clear_y_values: clear_y,
+        clear_column_titles: parsed.clear_column_titles.unwrap_or(false),
+        clear_row_titles: parsed.clear_row_titles.unwrap_or(false),
+        override_replicates: parsed.override_replicates,
+        clone_analyses: parsed.clone_analyses.unwrap_or(true),
+        clone_graphs: parsed.clone_graphs.unwrap_or(true),
+        clone_layouts: parsed.clone_layouts.unwrap_or(true),
+        clear_results: parsed.clear_results.unwrap_or(clear_y),
+    };
+    clone_family_into_doc(&mut ctx.session.doc, &req, ctx.cancelled)
+}

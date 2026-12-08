@@ -1,0 +1,463 @@
+#![forbid(unsafe_code)]
+
+//! Native OS file dialog adapter, file-command routing, save/conflict resolution, and file drag-and-drop.
+
+use std::path::PathBuf;
+
+use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent};
+use curvebook_ui_egui::{NoticeKey, NoticeSeverity, notice_key_for_command};
+use eframe::egui;
+
+use super::{CurveBookNativeApp, PendingPostSaveAction};
+use crate::desktop_host::{
+    DesktopHostEvent, DesktopWindowId, NativeFileDialogAdapter, NativeFileDialogKind, NativeFileDialogRequest,
+    menu_action_triggers_native_file_dialog,
+};
+
+/// Production OS file-dialog backend powered by [`rfd::FileDialog`].
+#[derive(Debug, Default)]
+pub struct RfdNativeFileDialogAdapter;
+
+impl NativeFileDialogAdapter for RfdNativeFileDialogAdapter {
+    fn pick(&self, request: &NativeFileDialogRequest) -> Result<Option<PathBuf>, String> {
+        let mut dialog = rfd::FileDialog::new();
+        if !request.extensions.is_empty() && request.kind != NativeFileDialogKind::PickFolder {
+            let ext_refs: Vec<&str> = request.extensions.iter().map(String::as_str).collect();
+            dialog = dialog.add_filter(&request.filter_label, &ext_refs);
+        }
+        if let Some(ref dir) = request.initial_directory {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(ref name) = request.default_file_name
+            && request.kind == NativeFileDialogKind::SaveFile
+        {
+            dialog = dialog.set_file_name(name);
+        }
+        Ok(match request.kind {
+            NativeFileDialogKind::OpenFile => dialog.pick_file(),
+            NativeFileDialogKind::PickFolder => dialog.pick_folder(),
+            NativeFileDialogKind::SaveFile => dialog.save_file(),
+        })
+    }
+}
+
+fn has_non_null_field(params: &serde_json::Value, key: &str) -> bool {
+    params.get(key).is_some_and(|v| !v.is_null())
+}
+
+pub(crate) fn should_bypass_native_file_picker(command_id: &str, params: &serde_json::Value) -> bool {
+    match command_id {
+        "project.merge" => has_non_null_field(params, "bytes_base64"),
+        "project.exportPzfx" | "project.exportPrism" => has_non_null_field(params, "path") || has_non_null_field(params, "return_bytes"),
+        "project.instantiateTemplate" => {
+            has_non_null_field(params, "bytes_base64") || (has_non_null_field(params, "path") && !has_non_null_field(params, "new_window"))
+        }
+        "graph.insertImage" | "layout.insertImage" => {
+            has_non_null_field(params, "path") || has_non_null_field(params, "bytes_base64") || has_non_null_field(params, "asset_id")
+        }
+        "table.importCsv" => has_non_null_field(params, "path") || has_non_null_field(params, "csv"),
+        "table.importXlsx" => {
+            (has_non_null_field(params, "path") && !has_non_null_field(params, "merge") && !has_non_null_field(params, "new_window"))
+                || has_non_null_field(params, "bytes_base64")
+                || has_non_null_field(params, "bytes")
+        }
+        "table.importPrism" | "table.importPzfx" => {
+            (has_non_null_field(params, "path") && !has_non_null_field(params, "merge") && !has_non_null_field(params, "new_window"))
+                || has_non_null_field(params, "bytes_base64")
+                || has_non_null_field(params, "xml")
+        }
+        "export.svg"
+        | "file.export_svg"
+        | "graph.exportSvg"
+        | "export.pdf"
+        | "file.export_pdf"
+        | "graph.exportPdf"
+        | "export.png"
+        | "file.export_png"
+        | "graph.exportPng"
+        | "export.tiff"
+        | "export.jpg"
+        | "graph.exportEmf"
+        | "layout.exportEmf"
+        | "table.exportCsv"
+        | "analysis.exportJson"
+        | "analysis.exportCsv"
+        | "result.generateReport"
+        | "project.saveTemplate" => has_non_null_field(params, "path"),
+        _ => false,
+    }
+}
+
+impl CurveBookNativeApp {
+    pub(super) fn apply_egui_unsaved_close_action(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        action: curvebook_ui_egui::egui_shell::app_modals::UnsavedCloseAction,
+        prompt_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
+    ) {
+        use curvebook_ui_egui::egui_shell::app_modals::{UnsavedChangesPromptContext, UnsavedCloseAction};
+        if matches!(
+            prompt_context,
+            Some(
+                UnsavedChangesPromptContext::ImportDataOpenAsNewProject
+                    | UnsavedChangesPromptContext::NewProject
+                    | UnsavedChangesPromptContext::OpenExample { .. }
+            )
+        ) {
+            if action == UnsavedCloseAction::Save {
+                match self.handle_native_save(window_id, false) {
+                    Ok(()) => {
+                        self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("project.save")));
+                        let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(false);
+                        let conflict_open =
+                            self.runtime.window(window_id).is_ok_and(|w| w.app().egui_views.app_modals.write_conflict_prompt.is_some());
+                        if conflict_open {
+                            if let Some(prompt_ctx) = prompt_context {
+                                self.pending_post_save_action = Some((window_id, PendingPostSaveAction::UnsavedPrompt(prompt_ctx)));
+                            }
+                        } else if !still_dirty {
+                            self.resume_unsaved_prompt_context(window_id, prompt_context);
+                        }
+                    }
+                    Err(err) => {
+                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("project.save"))));
+                    }
+                }
+            }
+            return;
+        }
+        match action {
+            UnsavedCloseAction::Save => match self.handle_native_save(window_id, false) {
+                Ok(()) => {
+                    self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("project.save")));
+                    let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(false);
+                    let conflict_open = self.runtime.window(window_id).is_ok_and(|w| w.app().egui_views.app_modals.write_conflict_prompt.is_some());
+                    if conflict_open {
+                        let quit = self.quit_in_progress;
+                        self.pending_post_save_action = Some((window_id, PendingPostSaveAction::CloseWindow { quit_in_progress: quit }));
+                    } else if still_dirty {
+                        self.quit_in_progress = false;
+                    } else {
+                        self.resume_window_close_after_save(Some(ctx), window_id);
+                    }
+                }
+                Err(err) => {
+                    self.quit_in_progress = false;
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("project.save"))));
+                }
+            },
+            UnsavedCloseAction::DontSave => match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: true }) {
+                Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
+                Err(err) => {
+                    self.quit_in_progress = false;
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
+                }
+            },
+            UnsavedCloseAction::Cancel => {
+                self.close_dialog_open = false;
+                self.quit_in_progress = false;
+            }
+        }
+    }
+
+    pub(super) fn try_handle_native_file_command_with_params(
+        &mut self,
+        window_id: DesktopWindowId,
+        command_id: &str,
+        params: &serde_json::Value,
+    ) -> Option<Result<bool, String>> {
+        if !menu_action_triggers_native_file_dialog(command_id) {
+            return None;
+        }
+        let outcome = match self.runtime.dispatch_native_file_command_with_params(window_id, command_id, params) {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => return None,
+            Err(err) => return Some(Err(err)),
+        };
+        if outcome.opened_window_id.is_some() || self.active_window_id() != window_id {
+            self.on_active_window_switched();
+        }
+        let completed = !outcome.action.starts_with("native_file_dialog.cancelled:");
+        let target_window = outcome.opened_window_id.or(outcome.window_id).unwrap_or(window_id);
+        if completed {
+            let cmd_key = notice_key_for_command(command_id);
+            if let Some(summary) = outcome.command_result.as_ref().and_then(|res| res.get("status_summary")).and_then(serde_json::Value::as_str) {
+                let has_warnings = outcome
+                    .command_result
+                    .as_ref()
+                    .and_then(|res| res.get("warnings_count"))
+                    .and_then(serde_json::Value::as_u64)
+                    .is_some_and(|n| n > 0)
+                    || outcome
+                        .command_result
+                        .as_ref()
+                        .and_then(|res| res.get("warnings"))
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|w| !w.is_empty());
+                let severity = if has_warnings { NoticeSeverity::Warning } else { NoticeSeverity::Info };
+                let already_published = self
+                    .window_notice(target_window)
+                    .is_some_and(|n| n.severity == severity && n.message == summary && n.key.as_ref() == Some(&cmd_key));
+                if !already_published {
+                    self.set_window_notice(target_window, severity, summary.to_owned(), None, Some(cmd_key));
+                }
+            } else if let Some(warnings) = outcome.command_result.as_ref().and_then(|res| res.get("warnings")).and_then(serde_json::Value::as_array) {
+                let warning_lines: Vec<String> = warnings.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+                if let Some(warn_banner) = curvebook_ui_egui::format_figure_export_warnings_banner(&warning_lines) {
+                    let already_published = self
+                        .window_notice(target_window)
+                        .is_some_and(|n| n.severity == NoticeSeverity::Warning && n.message == warn_banner && n.key == Some(NoticeKey::FigureExport));
+                    if !already_published {
+                        self.set_window_notice(target_window, NoticeSeverity::Warning, warn_banner, None, Some(NoticeKey::FigureExport));
+                    }
+                } else {
+                    self.clear_window_notice_if_key(target_window, &cmd_key);
+                }
+            } else {
+                self.clear_window_notice_if_key(target_window, &cmd_key);
+            }
+        }
+        Some(Ok(completed))
+    }
+
+    pub(super) fn resume_unsaved_prompt_context(
+        &mut self,
+        window_id: DesktopWindowId,
+        prompt_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
+    ) {
+        use curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext;
+
+        if let Ok(win) = self.runtime.window_mut(window_id) {
+            let mut commit = PendingUiIntents::default();
+            match prompt_context {
+                Some(UnsavedChangesPromptContext::NewProject) => {
+                    commit.push_engine("project.new", serde_json::json!({}));
+                }
+                Some(UnsavedChangesPromptContext::OpenExample { id: example_id, mode }) => {
+                    commit.push(UiIntent::UiCommand {
+                        command_id: String::from("ui.project.openExample"),
+                        params: serde_json::json!({
+                            "example_id": example_id.slug(),
+                            "mode": mode.as_wire(),
+                            "force": true,
+                        }),
+                    });
+                }
+                _ => {
+                    commit.push(UiIntent::CommitImportDataPreview);
+                }
+            }
+            if let Err(err) = win.commit_ui_intent_batch(&mut commit) {
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::RecoveryJournal));
+            }
+        }
+    }
+
+    pub(super) fn resume_window_close_after_save(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) {
+        match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: false }) {
+            Ok(outcome) => self.apply_close_outcome(ctx, &outcome),
+            Err(err) => {
+                self.quit_in_progress = false;
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
+            }
+        }
+    }
+
+    pub(super) fn clear_pending_post_save_action_for(&mut self, window_id: DesktopWindowId) {
+        if self.pending_post_save_action.as_ref().is_some_and(|(wid, _)| *wid == window_id) {
+            self.pending_post_save_action = None;
+        }
+    }
+
+    pub(super) fn apply_egui_write_conflict_action(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        window_id: DesktopWindowId,
+        action: curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction,
+        prompt: curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt,
+    ) {
+        use curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction;
+
+        match action {
+            WriteConflictAction::Cancel => {
+                self.clear_pending_post_save_action_for(window_id);
+                self.quit_in_progress = false;
+            }
+            WriteConflictAction::SaveAs => match self.handle_native_save(window_id, true) {
+                Ok(()) => self.maybe_resume_pending_post_save_action(ctx, window_id),
+                Err(err) => {
+                    self.clear_pending_post_save_action_for(window_id);
+                    self.quit_in_progress = false;
+                    self.set_window_status_banner(window_id, err);
+                }
+            },
+            WriteConflictAction::Overwrite => match self.runtime.dispatch_native_save_overwrite(window_id, PathBuf::from(&prompt.path)) {
+                Ok(_) => self.maybe_resume_pending_post_save_action(ctx, window_id),
+                Err(err) => {
+                    self.clear_pending_post_save_action_for(window_id);
+                    self.quit_in_progress = false;
+                    self.set_window_status_banner(window_id, err);
+                }
+            },
+        }
+    }
+
+    pub(super) fn maybe_resume_pending_post_save_action(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) {
+        let conflict_open = self.runtime.window(window_id).is_ok_and(|w| w.app().egui_views.app_modals.write_conflict_prompt.is_some());
+        if conflict_open {
+            // Save As hit another write conflict; keep the pending action until resolved or cancelled.
+            return;
+        }
+        let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(true);
+        let pending = if self.pending_post_save_action.as_ref().is_some_and(|(wid, _)| *wid == window_id) {
+            self.pending_post_save_action.take().map(|(_, action)| action)
+        } else {
+            None
+        };
+        if still_dirty {
+            self.quit_in_progress = false;
+            return;
+        }
+        match pending {
+            Some(PendingPostSaveAction::CloseWindow { quit_in_progress }) => {
+                self.quit_in_progress = self.quit_in_progress || quit_in_progress;
+                self.resume_window_close_after_save(ctx, window_id);
+            }
+            Some(PendingPostSaveAction::UnsavedPrompt(prompt_ctx)) => {
+                self.resume_unsaved_prompt_context(window_id, Some(prompt_ctx));
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn handle_native_save(&mut self, window_id: DesktopWindowId, force_dialog: bool) -> Result<(), String> {
+        let cmd = if force_dialog { "file.save_as" } else { "project.save" };
+        let _ = self.runtime.dispatch_native_file_command(window_id, cmd)?;
+        Ok(())
+    }
+
+    pub(super) fn dispatch_file_dnd(
+        &mut self,
+        window_id: DesktopWindowId,
+        hovered: &[egui::HoveredFile],
+        dropped: &[egui::DroppedFileHandle],
+    ) -> bool {
+        let mut acted = false;
+        let modal_open_before = self.window_has_blocking_modal(window_id);
+        let hovered_paths: Vec<PathBuf> = hovered.iter().filter_map(|f| f.path.clone()).collect();
+        if !hovered.is_empty() && !modal_open_before {
+            self.hovered_paths_active = true;
+            let _ = self.runtime.dispatch(DesktopHostEvent::FileHovered { window_id, paths: hovered_paths });
+            acted = true;
+        } else if self.hovered_paths_active {
+            self.hovered_paths_active = false;
+            let _ = self.runtime.dispatch(DesktopHostEvent::FileHoverCancelled { window_id });
+            acted = true;
+        }
+
+        if dropped.is_empty() {
+            return acted;
+        }
+        self.hovered_paths_active = false;
+        let _ = self.runtime.dispatch(DesktopHostEvent::FileHoverCancelled { window_id });
+        if modal_open_before {
+            self.set_window_notice(
+                window_id,
+                NoticeSeverity::Error,
+                String::from("Cannot drop files while a dialog is open. Close or finish the current dialog first."),
+                None,
+                Some(NoticeKey::Operation(String::from("file.drop"))),
+            );
+            return true;
+        }
+
+        acted = true;
+        // Track the active drop target across a multi-file batch so dropping a project + CSV
+        // routes follow-up files into the newly opened project window, join all errors rather than
+        // overwriting earlier failures (`AUD-06-13`), and stop immediately if an earlier drop opens
+        // a modal prompt so subsequent files are never imported behind an active modal (`GAP-07-04`).
+        let mut target_window_id = window_id;
+        let mut drop_errors: Vec<String> = Vec::new();
+        for (idx, file) in dropped.iter().enumerate() {
+            if idx > 0 && self.window_has_blocking_modal(target_window_id) {
+                let skipped: Vec<String> = dropped
+                    .get(idx..)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|f| f.path().file_name().and_then(|n| n.to_str()).map_or_else(|| f.path().display().to_string(), str::to_owned))
+                    .collect();
+                drop_errors.push(format!(
+                    "Skipped {} while an import dialog is open; finish the dialog before dropping additional files.",
+                    skipped.join(", ")
+                ));
+                break;
+            }
+            if let Err(err) = self.flush_pending_studio_edit(target_window_id) {
+                if !drop_errors.is_empty() {
+                    drop_errors.push(err);
+                }
+                break;
+            }
+            match self.runtime.dispatch(DesktopHostEvent::FileDropped { window_id: target_window_id, path: file.path().to_path_buf() }) {
+                Ok(outcome) => {
+                    if let Some(opened_id) = outcome.opened_window_id {
+                        target_window_id = opened_id;
+                        self.on_active_window_switched();
+                    }
+                }
+                Err(err) => {
+                    drop_errors.push(err);
+                }
+            }
+        }
+        if !drop_errors.is_empty() {
+            self.set_window_notice(
+                target_window_id,
+                NoticeSeverity::Error,
+                drop_errors.join("; "),
+                None,
+                Some(NoticeKey::Operation(String::from("file.drop"))),
+            );
+        } else {
+            self.clear_window_notice_if_key(target_window_id, &NoticeKey::Operation(String::from("file.drop")));
+        }
+        acted
+    }
+
+    pub(super) fn render_dnd_hover_overlay(&self, ui: &egui::Ui) {
+        if !self.hovered_paths_active || self.window_has_blocking_modal(self.active_window_id()) {
+            return;
+        }
+        let ctx = ui.ctx();
+        let rect = ctx.content_rect();
+        let hovered_names: Vec<String> = self
+            .runtime
+            .window(self.active_window_id())
+            .map(|w| w.hovered_files().iter().filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let detail = if hovered_names.is_empty() {
+            String::from("Drop .curvebook, .cbtemplate, .pzfx, .prism, .xlsx, .csv, or .tsv files to open or import")
+        } else {
+            format!("Drop to open or import: {}", hovered_names.join(", "))
+        };
+        egui::Area::new(egui::Id::unique("desktop.dnd_hover_overlay")).order(egui::Order::Foreground).interactable(false).fixed_pos(rect.min).show(
+            ctx,
+            |area_ui| {
+                area_ui.set_min_size(rect.size());
+                let painter = area_ui.painter();
+                painter.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(15, 23, 42, 110));
+                let card_rect = rect.shrink2(egui::vec2((rect.width() * 0.15).min(80.0), (rect.height() * 0.25).min(100.0)));
+                painter.rect_filled(card_rect, 12.0, egui::Color32::from_rgba_unmultiplied(248, 250, 252, 240));
+                painter.rect_stroke(card_rect, 12.0, egui::Stroke::new(2.0, egui::Color32::from_rgb(37, 99, 235)), egui::StrokeKind::Inside);
+                painter.text(
+                    card_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    detail,
+                    egui::FontId::proportional(15.0),
+                    egui::Color32::from_rgb(15, 23, 42),
+                );
+            },
+        );
+    }
+}

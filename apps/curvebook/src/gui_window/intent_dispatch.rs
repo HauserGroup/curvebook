@@ -1,0 +1,679 @@
+#![forbid(unsafe_code)]
+
+//! UI intent commitment, menu command dispatch, clipboard routing, and keyboard event handling.
+
+use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent};
+use curvebook_ui_egui::interaction::KeyModifiers;
+use curvebook_ui_egui::{NoticeKey, NoticeSeverity, is_desktop_host_routed_command, notice_key_for_command};
+use eframe::egui;
+
+use super::CurveBookNativeApp;
+use super::file_dialog_adapter::should_bypass_native_file_picker;
+use super::scale_and_app::UiScaleAdjust;
+use crate::desktop_host::{
+    DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, match_routed_desktop_shortcut, menu_action_triggers_native_file_dialog,
+};
+
+struct RemainingUiIntentOutcome {
+    committed: bool,
+    unsaved_action: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedCloseAction>,
+    unsaved_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
+    write_conflict_action:
+        Option<(curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction, curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt)>,
+}
+
+impl CurveBookNativeApp {
+    fn dispatch_spreadsheet_import_requests(&mut self, window_id: DesktopWindowId, requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>) {
+        for req in requests {
+            if let Err(err) = self.runtime.handle_spreadsheet_import_request(window_id, req) {
+                self.set_window_status_banner(window_id, err);
+            }
+        }
+    }
+
+    fn dispatch_host_clipboard_intents(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        host_copy: bool,
+        host_cut: bool,
+        host_paste: bool,
+    ) {
+        if host_copy {
+            self.dispatch_clipboard_copy(ctx, window_id);
+        }
+        if host_cut {
+            self.dispatch_clipboard_cut(ctx, window_id);
+        }
+        if host_paste {
+            match self.runtime.dispatch(DesktopHostEvent::ClipboardPaste { window_id, text_override: None }) {
+                Ok(_) => self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("clipboard"))),
+                Err(err) => {
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("clipboard"))))
+                }
+            }
+        }
+    }
+
+    pub(super) fn flush_pending_studio_edit(&mut self, window_id: DesktopWindowId) -> Result<(), String> {
+        self.flush_studio_edits_at(window_id, None, false)
+    }
+
+    pub(super) fn flush_studio_edits_at(&mut self, window_id: DesktopWindowId, now_secs: Option<f64>, queued_only: bool) -> Result<(), String> {
+        let mut flushed_any = false;
+        let flush_res: Result<(), (String, Option<String>)> = {
+            let Ok(win) = self.runtime.window_mut(window_id) else {
+                return Ok(());
+            };
+            let mut result = Ok(());
+            for _ in 0..64 {
+                let has_pending = if queued_only {
+                    win.app().egui_views.trailing_studio.has_queued_pending_edits(win.app().document())
+                } else {
+                    win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document())
+                };
+                if !has_pending {
+                    break;
+                }
+                let pending = {
+                    let doc = win.app().document().clone();
+                    if queued_only {
+                        win.app_mut().egui_views.trailing_studio.take_next_queued_buffered_command(&doc)
+                    } else {
+                        win.app_mut().egui_views.trailing_studio.take_pending_buffered_command(&doc)
+                    }
+                };
+                let Some((cmd_id, params)) = pending else {
+                    break;
+                };
+                match win.execute_and_journal_engine(cmd_id, params) {
+                    Ok(_) => {
+                        flushed_any = true;
+                        win.app_mut().egui_views.trailing_studio.acknowledge_flushed_edits();
+                    }
+                    Err(err) => {
+                        win.app_mut().egui_views.trailing_studio.restore_failed_flush(now_secs);
+                        result = Err((err.to_string(), err.remediation));
+                        break;
+                    }
+                }
+            }
+            result
+        };
+        if let Err((message, remediation)) = flush_res {
+            let key = if message.contains("recovery journal") || message.contains("recovery lease") {
+                NoticeKey::RecoveryJournal
+            } else {
+                NoticeKey::Operation(String::from("studio.flush"))
+            };
+            self.set_window_notice(window_id, NoticeSeverity::Error, message.clone(), remediation, Some(key));
+            return Err(message);
+        }
+        if flushed_any {
+            self.clear_window_notice_if_key(window_id, &NoticeKey::RecoveryJournal);
+            self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("studio.flush")));
+        }
+        Ok(())
+    }
+
+    fn commit_remaining_ui_intents(
+        &mut self,
+        window_id: DesktopWindowId,
+        mut remaining_intents: PendingUiIntents,
+        now_secs: f64,
+    ) -> RemainingUiIntentOutcome {
+        if remaining_intents.is_empty() {
+            return RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None };
+        }
+        let Ok(win) = self.runtime.window_mut(window_id) else {
+            return RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None };
+        };
+        match win.commit_ui_intent_batch(&mut remaining_intents) {
+            Ok(batch) => {
+                win.app_mut().egui_views.trailing_studio.acknowledge_flushed_edits();
+                if self.pending_live_action.is_some() {
+                    self.pending_live_outcomes.extend(batch.outcomes().iter().cloned());
+                    if self.pending_live_error.is_none()
+                        && let Some(err) = batch.first_error()
+                    {
+                        self.pending_live_error = Some(err.clone());
+                    }
+                }
+                let batch_had_error = batch.first_error().is_some();
+                let unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
+                let unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
+                let write_conflict_action = win.app_mut().egui_views.app_modals.pending_write_conflict_action.take();
+                if !batch_had_error {
+                    // `commit_ui_intent_batch` already published any new notice (errors, export summaries,
+                    // warnings, analysis failures) directly onto this window's `UiApp`. Only clear a prior
+                    // recovery-journal failure once a journaled commit succeeds; never re-publish unchanged
+                    // notices so Copied state and AccessKit event IDs remain stable (`R10.58`).
+                    self.clear_window_notice_if_key(window_id, &NoticeKey::RecoveryJournal);
+                }
+                RemainingUiIntentOutcome { committed: true, unsaved_action, unsaved_context, write_conflict_action }
+            }
+            Err(journal_err) => {
+                win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
+                if self.pending_live_action.is_some() && self.pending_live_error.is_none() {
+                    self.pending_live_error = Some(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, journal_err.clone()));
+                }
+                self.set_window_notice(window_id, NoticeSeverity::Error, journal_err, None, Some(NoticeKey::RecoveryJournal));
+                RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None }
+            }
+        }
+    }
+
+    pub(super) fn commit_pending_intents(&mut self, ctx: &egui::Context, window_id: DesktopWindowId, will_discard: bool) -> bool {
+        if self.pending_intents.is_empty() || will_discard {
+            // Preserve pass-0 intents across discarded layout passes (`R15-GUI-05`) until settled.
+            return false;
+        }
+        let now_secs = ctx.input(|i| i.time);
+        let staged_this_frame =
+            self.runtime.window_mut(window_id).ok().is_some_and(|win| win.app_mut().egui_views.trailing_studio.take_staged_this_frame());
+        if self.flush_studio_edits_at(window_id, Some(now_secs), staged_this_frame).is_err() {
+            if let Ok(win) = self.runtime.window_mut(window_id) {
+                win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
+            }
+            self.pending_intents = PendingUiIntents::default();
+            return true;
+        }
+        let raw_intents = std::mem::take(&mut self.pending_intents);
+
+        let mut remaining_intents = PendingUiIntents::default();
+        let mut host_commands: Vec<(String, serde_json::Value)> = Vec::new();
+        let mut spreadsheet_import_requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest> = Vec::new();
+        let mut close_modals_after_host_commands = false;
+        let mut host_copy = false;
+        let mut host_cut = false;
+        let mut host_paste = false;
+        let active_is_result = self.runtime.window(window_id).ok().is_some_and(|w| {
+            let doc = w.app().document();
+            doc.active_sheet_id.as_ref().is_some_and(|id| doc.result_sheet(id).is_some())
+        });
+        for intent in raw_intents.intents().iter().cloned() {
+            match &intent {
+                UiIntent::RequestSpreadsheetImport(req) => {
+                    spreadsheet_import_requests.push(req.clone());
+                }
+                UiIntent::Exec(cmd)
+                    if is_desktop_host_routed_command(cmd.command_id())
+                        && cmd.to_wire_json().ok().is_some_and(|p| !should_bypass_native_file_picker(cmd.command_id(), &p)) =>
+                {
+                    if let Ok(params) = cmd.to_wire_json() {
+                        host_commands.push((cmd.command_id().to_owned(), params));
+                    }
+                }
+                UiIntent::Exec(cmd)
+                    if matches!(
+                        cmd.as_ref(),
+                        curvebook_engine::EngineCommand::GraphInsertImage(p)
+                            if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
+                    ) || matches!(
+                        cmd.as_ref(),
+                        curvebook_engine::EngineCommand::LayoutInsertImage(p)
+                            if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
+                    ) =>
+                {
+                    if let Ok(params) = cmd.to_wire_json() {
+                        host_commands.push((cmd.command_id().to_owned(), params));
+                    }
+                }
+                UiIntent::UiCommand { command_id, params } | UiIntent::EngineCommand { command_id, params }
+                    if is_desktop_host_routed_command(command_id) && !should_bypass_native_file_picker(command_id, params) =>
+                {
+                    host_commands.push((command_id.clone(), params.clone()));
+                }
+                UiIntent::EngineCommand { command_id, params }
+                    if (command_id == "graph.insertImage" || command_id == "layout.insertImage")
+                        && params.get("path").is_none()
+                        && params.get("bytes_base64").is_none()
+                        && params.get("asset_id").is_none() =>
+                {
+                    host_commands.push((command_id.clone(), params.clone()));
+                }
+                UiIntent::CloseAllModals if !host_commands.is_empty() => {
+                    // Defer modal dismissal until after host-routed commands finish cleanly
+                    // (`AUD-10-22` ExportFigure / CsvExportOptions error & cancel preservation).
+                    close_modals_after_host_commands = true;
+                }
+                UiIntent::OpenProjectFile { initial_directory } => {
+                    let params = match initial_directory {
+                        Some(dir) if !dir.trim().is_empty() => serde_json::json!({ "directory": dir }),
+                        _ => serde_json::json!({}),
+                    };
+                    host_commands.push((String::from("project.open"), params));
+                }
+                UiIntent::WorkspaceCopy { .. } if !active_is_result => {
+                    host_copy = true;
+                }
+                UiIntent::GridCopySelection => {
+                    host_copy = true;
+                }
+                UiIntent::GridCutSelection => {
+                    host_cut = true;
+                }
+                UiIntent::GridPasteFromClipboard { .. } => {
+                    host_paste = true;
+                }
+                _ => remaining_intents.push(intent),
+            }
+        }
+
+        let prev_prefs = self.runtime.window(window_id).ok().map(|w| {
+            (
+                crate::desktop_host::capture_desktop_pref_fingerprint(w.app()),
+                w.app().saved_descriptive_default().cloned(),
+                w.app().saved_export_figure_default().cloned(),
+            )
+        });
+        let RemainingUiIntentOutcome { committed: intent_committed, unsaved_action, unsaved_context, write_conflict_action } =
+            self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs);
+        self.flush_changed_window_preferences(ctx, window_id, prev_prefs, intent_committed);
+        if let Some(action) = unsaved_action {
+            self.apply_egui_unsaved_close_action(ctx, window_id, action, unsaved_context);
+        }
+        if let Some((action, prompt)) = write_conflict_action {
+            self.apply_egui_write_conflict_action(Some(ctx), window_id, action, prompt);
+        }
+        self.dispatch_spreadsheet_import_requests(window_id, spreadsheet_import_requests);
+        self.dispatch_host_clipboard_intents(ctx, window_id, host_copy, host_cut, host_paste);
+        let dialog_before_host = if close_modals_after_host_commands {
+            self.runtime.window(window_id).ok().map(|w| w.app().canvas_dialogs.active_dialog.clone())
+        } else {
+            None
+        };
+        let mut all_host_cmds_completed = true;
+        for (cmd_id, params) in host_commands {
+            if !self.execute_menu_command_with_params(Some(ctx), window_id, &cmd_id, &params) {
+                all_host_cmds_completed = false;
+            }
+        }
+        if close_modals_after_host_commands
+            && all_host_cmds_completed
+            && let Ok(win) = self.runtime.window_mut(window_id)
+            && dialog_before_host.as_ref().is_none_or(|before| win.app().canvas_dialogs.active_dialog == *before)
+        {
+            let mut close_intents = PendingUiIntents::default();
+            close_intents.push(UiIntent::CloseAllModals);
+            let _ = close_intents.commit_all_if_settled(win.app_mut(), false);
+        }
+        true
+    }
+
+    fn flush_changed_window_preferences(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        prev_prefs: Option<(
+            crate::desktop_host::DesktopPrefFingerprint,
+            Option<curvebook_doc::DescriptiveSpec>,
+            Option<curvebook_ui_egui::dialogs_canvas::ExportFigureState>,
+        )>,
+        intent_committed: bool,
+    ) {
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        let mut notify_now = false;
+        if intent_committed && let (Some((prev_fp, prev_desc, prev_export)), Ok(win)) = (prev_prefs, self.runtime.window(window_id)) {
+            let cur_fp = crate::desktop_host::capture_desktop_pref_fingerprint(win.app());
+            let other_changed = cur_fp.host.locale != prev_fp.host.locale
+                || cur_fp.host.theme_mode != prev_fp.host.theme_mode
+                || cur_fp.host.ui_scale_bits != prev_fp.host.ui_scale_bits
+                || cur_fp.host.shortcuts_json != prev_fp.host.shortcuts_json
+                || cur_fp.host.recent_items != prev_fp.host.recent_items
+                || cur_fp.compact_toolbar != prev_fp.compact_toolbar
+                || win.app().saved_descriptive_default() != prev_desc.as_ref()
+                || win.app().saved_export_figure_default() != prev_export.as_ref();
+            let workspace_changed = cur_fp.host.workspace_layout != prev_fp.host.workspace_layout;
+            if workspace_changed && pointer_down && !other_changed {
+                self.pending_workspace_layout_persist = true;
+            } else if other_changed || workspace_changed {
+                self.pending_workspace_layout_persist = false;
+                notify_now = true;
+            }
+        }
+        if self.pending_workspace_layout_persist && !pointer_down {
+            self.pending_workspace_layout_persist = false;
+            notify_now = true;
+        }
+        if notify_now {
+            self.runtime.notify_preferences_changed(window_id);
+        }
+    }
+
+    /// Dispatch a desktop host or UI menu command for the currently active window inside a live frame.
+    pub fn trigger_menu_action(&mut self, ctx: &egui::Context, command_id: &str) {
+        let win_id = self.active_window_id();
+        self.execute_menu_command(Some(ctx), win_id, command_id);
+    }
+
+    pub(super) fn execute_menu_command(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId, command_id: &str) {
+        let _ = self.execute_menu_command_with_params(ctx, window_id, command_id, &serde_json::json!({}));
+    }
+
+    pub(super) fn execute_menu_command_with_params(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        window_id: DesktopWindowId,
+        command_id: &str,
+        params: &serde_json::Value,
+    ) -> bool {
+        if command_id == "edit.copy"
+            && let Some(ctx_ref) = ctx
+            && (ctx_ref.text_edit_focused() || curvebook_ui_egui::egui_shell::has_label_text_selection(ctx_ref))
+        {
+            self.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
+            ctx_ref.request_repaint();
+            return true;
+        }
+        if self.flush_pending_studio_edit(window_id).is_err() {
+            return false;
+        }
+        if command_id == "app.preferences" {
+            if let Ok(win) = self.runtime.window_mut(window_id) {
+                let shortcuts = win.app().shortcuts.clone();
+                win.app_mut().egui_views.app_modals.open_preferences(&shortcuts, None);
+            }
+            return true;
+        }
+        if let Some(native_result) = self.try_handle_native_file_command_with_params(window_id, command_id, params) {
+            match native_result {
+                Ok(completed) => {
+                    return completed;
+                }
+                Err(err) => {
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(notice_key_for_command(command_id)));
+                    return false;
+                }
+            }
+        }
+        if matches!(command_id, "app.quit" | "file.quit") {
+            for win_id in self.runtime.window_ids() {
+                if self.flush_pending_studio_edit(win_id).is_err() {
+                    return false;
+                }
+            }
+            self.quit_in_progress = true;
+        } else if matches!(command_id, "window.close" | "file.close") {
+            self.quit_in_progress = false;
+        }
+        match self.runtime.dispatch(DesktopHostEvent::MenuAction { window_id, command_id: command_id.to_string() }) {
+            Ok(outcome) => {
+                if outcome.close_disposition.is_some() {
+                    self.apply_close_outcome(ctx, &outcome);
+                } else if outcome.opened_window_id.is_some() {
+                    self.quit_in_progress = false;
+                    self.on_active_window_switched();
+                }
+                if outcome.command_id.as_deref().is_some_and(|c| matches!(c, "edit.copy" | "edit.cut")) {
+                    self.apply_clipboard_outcome_status(window_id, &outcome);
+                    if let Some(ctx_ref) = ctx {
+                        self.maybe_sync_plain_text_fallback(ctx_ref, &outcome);
+                    }
+                } else if outcome.handled {
+                    self.clear_window_notice_if_key(window_id, &notice_key_for_command(command_id));
+                }
+                true
+            }
+            Err(err) => {
+                self.quit_in_progress = false;
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(notice_key_for_command(command_id)));
+                false
+            }
+        }
+    }
+
+    pub(super) fn dispatch_egui_events(&mut self, ctx: &egui::Context, window_id: DesktopWindowId, events: &[egui::Event]) -> bool {
+        let popup_open = self.menu_popup_was_open || egui::Popup::is_any_open(ctx);
+        let mut acted = false;
+
+        for event in events {
+            if let egui::Event::Key { key, pressed, modifiers, .. } = event {
+                let is_menu_nav_key = matches!(
+                    key,
+                    egui::Key::ArrowLeft
+                        | egui::Key::ArrowRight
+                        | egui::Key::ArrowUp
+                        | egui::Key::ArrowDown
+                        | egui::Key::Enter
+                        | egui::Key::Space
+                        | egui::Key::Escape
+                        | egui::Key::Tab
+                );
+                if popup_open && is_menu_nav_key {
+                    continue;
+                }
+                acted |= self.dispatch_key_event(ctx, window_id, *key, *pressed, *modifiers);
+            }
+        }
+        acted
+    }
+
+    fn apply_clipboard_outcome_status(&mut self, window_id: DesktopWindowId, outcome: &DesktopEventOutcome) {
+        let os_status = outcome.command_result.as_ref().and_then(|v| v.get("os_clipboard"));
+        let key = NoticeKey::Operation(String::from("clipboard"));
+        if let Some(err) = os_status.and_then(|s| s.get("error")).and_then(serde_json::Value::as_str) {
+            self.set_window_notice(window_id, NoticeSeverity::Error, format!("OS clipboard error: {err}"), None, Some(key));
+        } else if os_status.and_then(|s| s.get("available")).and_then(serde_json::Value::as_bool) == Some(false)
+            && let Some(detail) = os_status.and_then(|s| s.get("detail")).and_then(serde_json::Value::as_str)
+        {
+            self.set_window_notice(window_id, NoticeSeverity::Warning, format!("OS clipboard unavailable: {detail}"), None, Some(key));
+        } else {
+            self.clear_window_notice_if_key(window_id, &key);
+        }
+    }
+
+    pub(super) fn maybe_sync_plain_text_fallback(&self, ctx: &egui::Context, outcome: &DesktopEventOutcome) {
+        let win_id = outcome.window_id.unwrap_or_else(|| self.active_window_id());
+        if self.runtime.config().human_path_only || self.runtime.window(win_id).is_ok_and(|w| w.app().is_human_path_only()) {
+            return;
+        }
+        let os_available =
+            outcome.command_result.as_ref().and_then(|v| v.get("os_clipboard")).and_then(|s| s.get("available")).and_then(serde_json::Value::as_bool)
+                == Some(true);
+        // Never overwrite multi-flavor ClipboardBundle flavors on the OS pasteboard with `ctx.copy_text`,
+        // and avoid redundant `ctx.copy_text` clobbering whenever OS write succeeded cleanly.
+        if !os_available
+            && self.runtime.clipboard_bundle().is_none()
+            && let Some(copied) = self.runtime.clipboard_text()
+        {
+            ctx.copy_text(copied.to_owned());
+        }
+    }
+
+    fn dispatch_clipboard_copy(&mut self, ctx: &egui::Context, window_id: DesktopWindowId) {
+        match self.runtime.dispatch(DesktopHostEvent::ClipboardCopy { window_id }) {
+            Ok(outcome) => {
+                self.apply_clipboard_outcome_status(window_id, &outcome);
+                self.maybe_sync_plain_text_fallback(ctx, &outcome);
+            }
+            Err(err) => {
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("clipboard"))));
+            }
+        }
+    }
+
+    fn dispatch_clipboard_cut(&mut self, ctx: &egui::Context, window_id: DesktopWindowId) {
+        match self.runtime.cut_selection(window_id) {
+            Ok(outcome) => {
+                self.apply_clipboard_outcome_status(window_id, &outcome);
+                self.maybe_sync_plain_text_fallback(ctx, &outcome);
+            }
+            Err(err) => {
+                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("clipboard"))));
+            }
+        }
+    }
+
+    fn dispatch_key_event(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        key: egui::Key,
+        pressed: bool,
+        modifiers: egui::Modifiers,
+    ) -> bool {
+        if !pressed || ctx.text_edit_focused() {
+            return false;
+        }
+        let Some(key_name) = egui_key_to_name(key) else {
+            return false;
+        };
+        let (dialog_inactive, inline_active, shortcut_cmd, should_fit_sheet_on_cmd_zero) =
+            self.runtime.window(window_id).ok().map_or((false, false, None, false), |w| {
+                let app = w.app();
+                let dialog_ok = !self.close_dialog_open && !app.has_open_modal() && !app.nav.welcome.open;
+                if !dialog_ok {
+                    return (false, app.inline_editor.active, None, false);
+                }
+                let cmd = match_routed_desktop_shortcut(app, &key_name, to_key_modifiers(modifiers));
+                let fit_sheet = if cmd.as_deref() == Some("ui.zoom.fitSheet")
+                    && (modifiers.command || modifiers.mac_cmd || modifiers.ctrl)
+                    && !modifiers.shift
+                    && !modifiers.alt
+                    && key == egui::Key::Num0
+                {
+                    let doc = app.document();
+                    let canvas_moved = (app.canvas_dialogs.canvas.zoom - 1.0).abs() > 0.001
+                        || app.canvas_dialogs.canvas.pan_pt.x.abs() > 0.001
+                        || app.canvas_dialogs.canvas.pan_pt.y.abs() > 0.001;
+                    let ui_zoomed = (app.ui_scale() - 1.0).abs() > 0.001;
+                    doc.total_sheet_count() > 0 && (canvas_moved || !ui_zoomed)
+                } else {
+                    true
+                };
+                (true, app.inline_editor.active, cmd, fit_sheet)
+            });
+        if !dialog_inactive || inline_active {
+            return false;
+        }
+
+        let primary_cmd = modifiers.command || modifiers.mac_cmd || modifiers.ctrl;
+        let is_cmd_zero_reset = primary_cmd && !modifiers.alt && !modifiers.shift && key == egui::Key::Num0;
+
+        // 1. Consult customizable `app.shortcuts` BEFORE hardcoded fallbacks (supporting F-keys and Alt bindings too).
+        if let Some(cmd) = shortcut_cmd {
+            if cmd == "edit.copy" && curvebook_ui_egui::egui_shell::has_label_text_selection(ctx) {
+                return false;
+            }
+            if cmd == "ui.zoom.fitSheet" && is_cmd_zero_reset && !should_fit_sheet_on_cmd_zero {
+                self.apply_ui_scale_adjustment(ctx, window_id, UiScaleAdjust::Reset);
+                return true;
+            }
+            let already_queued_edit_params = cmd == "ui.editParams.open"
+                && self.pending_intents.intents().iter().any(|intent| {
+                    matches!(intent, curvebook_ui_egui::egui_shell::UiIntent::UiCommand { command_id, .. } if command_id == "ui.editParams.open")
+                });
+            if !already_queued_edit_params
+                && (menu_action_triggers_native_file_dialog(&cmd)
+                    || matches!(
+                        cmd.as_str(),
+                        "window.close"
+                            | "file.close"
+                            | "app.quit"
+                            | "file.quit"
+                            | "window.new"
+                            | "file.newWindow"
+                            | "app.preferences"
+                            | "ui.editParams.open"
+                            | "ui.analyze.open"
+                            | "ui.print.open"
+                            | "ui.changeGraphType.open"
+                            | "ui.zoom.fitSheet"
+                    ))
+            {
+                self.execute_menu_command(Some(ctx), window_id, &cmd);
+                return true;
+            }
+            if cmd != "ui.editParams.open" {
+                self.execute_menu_command(Some(ctx), window_id, &cmd);
+                return true;
+            }
+        }
+
+        // 2. Hardcoded fallbacks when `app.shortcuts` did not claim this combination.
+        if primary_cmd && !modifiers.alt {
+            if key == egui::Key::Plus || key == egui::Key::Equals {
+                self.apply_ui_scale_adjustment(ctx, window_id, UiScaleAdjust::In);
+                return true;
+            }
+            if key == egui::Key::Minus {
+                self.apply_ui_scale_adjustment(ctx, window_id, UiScaleAdjust::Out);
+                return true;
+            }
+            if key == egui::Key::Num0 && !modifiers.shift {
+                self.apply_ui_scale_adjustment(ctx, window_id, UiScaleAdjust::Reset);
+                return true;
+            }
+            if key == egui::Key::O && !modifiers.shift {
+                self.execute_menu_command(Some(ctx), window_id, "project.open");
+                return true;
+            }
+            if key == egui::Key::S {
+                let cmd = if modifiers.shift { "project.saveAs" } else { "project.save" };
+                self.execute_menu_command(Some(ctx), window_id, cmd);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn to_key_modifiers(modifiers: egui::Modifiers) -> KeyModifiers {
+    KeyModifiers {
+        shift: modifiers.shift,
+        ctrl: modifiers.ctrl,
+        alt: modifiers.alt,
+        meta: modifiers.mac_cmd || (modifiers.command && !modifiers.ctrl),
+    }
+}
+
+fn egui_key_to_name(key: egui::Key) -> Option<String> {
+    let literal = match key {
+        egui::Key::Enter => "Enter",
+        egui::Key::Escape => "Escape",
+        egui::Key::Backspace => "Backspace",
+        egui::Key::Delete => "Delete",
+        egui::Key::Tab => "Tab",
+        egui::Key::ArrowLeft => "ArrowLeft",
+        egui::Key::ArrowRight => "ArrowRight",
+        egui::Key::ArrowUp => "ArrowUp",
+        egui::Key::ArrowDown => "ArrowDown",
+        egui::Key::Home => "Home",
+        egui::Key::End => "End",
+        egui::Key::PageUp => "PageUp",
+        egui::Key::PageDown => "PageDown",
+        egui::Key::Space => " ",
+        egui::Key::F1 => "F1",
+        egui::Key::F2 => "F2",
+        egui::Key::F3 => "F3",
+        egui::Key::F4 => "F4",
+        egui::Key::F5 => "F5",
+        egui::Key::F6 => "F6",
+        egui::Key::F7 => "F7",
+        egui::Key::F8 => "F8",
+        egui::Key::F9 => "F9",
+        egui::Key::F10 => "F10",
+        egui::Key::F11 => "F11",
+        egui::Key::F12 => "F12",
+        egui::Key::Plus => "+",
+        egui::Key::Minus => "-",
+        egui::Key::Period => ".",
+        egui::Key::Comma => ",",
+        egui::Key::Slash => "/",
+        egui::Key::Backslash => "\\",
+        egui::Key::Equals => "=",
+        egui::Key::Num0 => "0",
+        egui::Key::Num1 => "1",
+        egui::Key::Num2 => "2",
+        egui::Key::Num3 => "3",
+        egui::Key::Num4 => "4",
+        egui::Key::Num5 => "5",
+        egui::Key::Num6 => "6",
+        egui::Key::Num7 => "7",
+        egui::Key::Num8 => "8",
+        egui::Key::Num9 => "9",
+        _ => return Some(key.symbol_or_name().to_owned()),
+    };
+    Some(String::from(literal))
+}
