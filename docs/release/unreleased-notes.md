@@ -6,16 +6,7 @@
 
 **Free, open-source software for biostatistics, curve fitting, and scientific graphs. Everything runs locally on your computer — no accounts, no cloud, and zero telemetry.**
 
-`v0.1.0-beta.3` is a hotfix release on top of `v0.1.0-beta.2` that fixes two startup issues (Linux `x86_64` AppImage `glibc` compatibility and unreadable crash-recovery folders on launch) while carrying forward the full Beta 2 upgrade below.
-
-## Hotfix Fixes (since `v0.1.0-beta.2`)
-
-- **Linux (`x86_64`) AppImage compatibility:** Built on Ubuntu 24.04 (`glibc 2.39`) instead of Ubuntu 26.04 (`glibc 2.43`) so the AppImage launches cleanly on Ubuntu 24.04 LTS, Debian 12/13, Fedora, and other mainstream Linux distributions.
-- **macOS & desktop startup recovery:** If an unreadable or newer-schema file is present in the crash-recovery folder, CurveBook now preserves the existing recovery data untouched, starts normally in an isolated recovery directory, and shows a plain-language warning instead of failing to open.
-
----
-
-`v0.1.0-beta.2` introduced a major upgrade to both the day-to-day desktop experience and CurveBook's statistical depth — a calmer, redesigned interface, 10 built-in workflow examples with matching tutorials, a broad suite of modern biostatistics and publication plots, native-reviewed Spanish and Danish translations, and easier ways to install and connect with AI assistants.
+`v0.1.0-beta.3` is a major upgrade to both the day-to-day desktop experience and CurveBook's statistical depth. It introduces a calmer, redesigned interface, 10 built-in workflow examples with matching tutorials, a broad suite of modern biostatistics and publication plots, native-reviewed Spanish and Danish translations, and easier ways to install and connect with AI assistants.
 
 **[Download for your computer at curvebook.org](https://curvebook.org/#downloads)**, or pick an installer from **Assets** below. On macOS, you can also install or upgrade via Homebrew (`brew upgrade --cask hausergroup/tap/curvebook`), and on Windows you can install from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ).
 
@@ -128,6 +119,15 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 gh attestation verify <file> --repo HauserGroup/curvebook \
   --signer-workflow HauserGroup/curvebook/.github/workflows/release.yml
 ```
+
+---
+
+## Hotfix Notes (`v0.1.0-beta.3` vs `v0.1.0-beta.2`)
+
+`v0.1.0-beta.3` is a hotfix release on top of `v0.1.0-beta.2` with two targeted startup fixes:
+
+- **Linux (`x86_64`) AppImage compatibility:** Built on Ubuntu 24.04 (`glibc 2.39`) instead of Ubuntu 26.04 (`glibc 2.43`) so the AppImage launches cleanly on Ubuntu 24.04 LTS, Debian 12/13, Fedora, and other mainstream Linux distributions.
+- **macOS & desktop startup recovery:** If an unreadable or newer-schema file is present in the crash-recovery folder, CurveBook now preserves the existing recovery data untouched, starts normally in an isolated recovery directory, and shows a plain-language warning instead of failing to open.
 
 > **Open source, built from scratch, no telemetry.**
 > Dual-licensed under **MIT OR Apache-2.0**. Bug reports, scientific validation, and feedback are welcome at **[github.com/HauserGroup/curvebook/issues](https://github.com/HauserGroup/curvebook/issues)**.
