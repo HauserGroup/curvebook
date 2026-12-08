@@ -450,7 +450,7 @@ pub fn lag1_autocorrelation(values: &[f64]) -> Result<f64, MathError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NeumaierSum, SummaryMoments, covariance, dot, lag1_autocorrelation, pearson_r, sample_sd, sum};
+    use super::{NeumaierSum, SummaryMoments, covariance, dot, lag1_autocorrelation, pearson_r, sample_sd, sum, sum_iter};
 
     #[test]
     fn neumaier_beats_cancellation() {
@@ -564,5 +564,71 @@ mod tests {
             assert!((mc.sem().unwrap() - exp_sem).abs() <= 1e-12 * exp_sem, "scale={c:e}: sem mismatch");
             assert!((mc.population_sd() - exp_pop_sd).abs() <= 1e-12 * exp_pop_sd, "scale={c:e}: population_sd mismatch");
         }
+    }
+
+    #[test]
+    fn neumaier_extend_iter_count_and_sum_iter() {
+        let mut acc = NeumaierSum::new();
+        assert_eq!(acc.count(), 0);
+        acc.add(1.0);
+        assert_eq!(acc.count(), 1);
+        acc.extend_iter([1e100, 1.0, -1e100]);
+        assert_eq!(acc.count(), 4);
+        assert_eq!(acc.total(), 2.0);
+        assert_eq!(sum_iter([1.0, 1e100, 1.0, -1e100]), 2.0);
+        assert_eq!(sum_iter(std::iter::empty()), 0.0);
+    }
+
+    #[test]
+    fn extreme_magnitude_dev_overflow_and_ldexp_scaling() {
+        // `x - mean` overflows f64::MAX for x[0] = -1e308, mean = 1e308 / 3.0 -> exercises dev_overflow path.
+        // Analytic values for [-a, a, a]: sample_sd = sqrt(4/3) * a, r_1 = -1/6, pearson_r(x, x) = 1.
+        let a = 1e308_f64;
+        let x = [-a, a, a];
+        let m = SummaryMoments::from_slice(&x).unwrap();
+        let expected_sd = (4.0_f64 / 3.0).sqrt() * a;
+        assert!((m.sample_sd().unwrap() - expected_sd).abs() <= 1e-14 * expected_sd);
+        assert!((lag1_autocorrelation(&x).unwrap() - (-1.0 / 6.0)).abs() <= 1e-14);
+        assert!((pearson_r(&x, &x).unwrap() - 1.0).abs() <= 1e-14);
+        let neg_x = [a, -a, -a];
+        assert!((pearson_r(&x, &neg_x).unwrap() - (-1.0)).abs() <= 1e-14);
+
+        // Combined scale exponents |ex + ey| > 1000 exercise multi-step ldexp_pow2 loops without overflow/underflow.
+        let hi = [1e152_f64, 2e152, 3e152];
+        let cov_hi = covariance(&hi, &hi).unwrap();
+        assert!((cov_hi - 1e304).abs() <= 1e-13 * 1e304, "cov_hi = {cov_hi:e}");
+        let lo = [1e-152_f64, 2e-152, 3e-152];
+        let cov_lo = covariance(&lo, &lo).unwrap();
+        assert!((cov_lo - 1e-304).abs() <= 1e-13 * 1e-304, "cov_lo = {cov_lo:e}");
+    }
+
+    #[test]
+    fn scaled_variances_and_small_sample_boundaries() {
+        // Explicit scaled sample_variance / population_variance paths (scale != 1.0).
+        let hi = SummaryMoments::from_slice(&[1e150_f64, 2e150, 3e150]).unwrap();
+        assert!((hi.sample_variance().unwrap() - 1e300).abs() <= 1e-13 * 1e300);
+        assert!((hi.population_variance() - (2.0 / 3.0) * 1e300).abs() <= 1e-13 * 1e300);
+
+        let lo = SummaryMoments::from_slice(&[1e-150_f64, 2e-150, 3e-150]).unwrap();
+        assert!((lo.sample_variance().unwrap() - 1e-300).abs() <= 1e-13 * 1e-300);
+        assert!((lo.population_variance() - (2.0 / 3.0) * 1e-300).abs() <= 1e-13 * 1e-300);
+
+        // n < 2 boundaries for sample_variance and lag1_autocorrelation; n == 2 exact check.
+        assert!(SummaryMoments::from_slice(&[5.0]).unwrap().sample_variance().is_err());
+        assert!(lag1_autocorrelation(&[]).is_err());
+        assert!(lag1_autocorrelation(&[5.0]).is_err());
+        assert!((lag1_autocorrelation(&[1.0, 2.0]).unwrap() - (-0.5)).abs() <= 1e-15);
+    }
+
+    #[test]
+    fn two_pass_mean_residual_correction_on_stiff_series() {
+        // Non-dyadic mean (1e12 + 1/3) produces a nonzero first-pass mean rounding residual,
+        // exercising the second-pass centering corrections in SummaryMoments, covariance, and lag1_autocorrelation.
+        let base = 1e12_f64;
+        let x = [base, base, base + 1.0];
+        let m = SummaryMoments::from_slice(&x).unwrap();
+        assert!((m.sample_variance().unwrap() - (1.0 / 3.0)).abs() <= 1e-12);
+        assert!((covariance(&x, &x).unwrap() - (1.0 / 3.0)).abs() <= 1e-12);
+        assert!((lag1_autocorrelation(&x).unwrap() - (-1.0 / 6.0)).abs() <= 1e-12);
     }
 }
