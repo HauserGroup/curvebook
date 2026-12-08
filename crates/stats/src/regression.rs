@@ -3378,9 +3378,9 @@ pub fn run_passing_bablok_analysis(sheet: &DataSheet, spec: &AnalysisSpec, pb_sp
         if res.linearity_passed { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
         Some(format!("H = {:.3}, z_H = {:.3}, P = {:.4}", res.cusum_h, res.cusum_statistic, res.cusum_p_value)),
         if res.linearity_passed {
-            "CUSUM test shows no significant deviation from linearity between the two methods."
+            "CUSUM test shows weak evidence against linearity between the two methods; a large P value does not prove linearity, so inspect the scatter and residual plots visually."
         } else {
-            "Significant deviation from linearity detected by CUSUM; Passing-Bablok linear parameters may misrepresent nonlinear bias."
+            "CUSUM test suggests a departure from linearity between the two methods; inspect the scatter and residual plots because Passing-Bablok linear parameters may misrepresent nonlinear bias."
         },
     ));
     out.checklist.push(checklist_item(
@@ -4600,9 +4600,9 @@ fn populate_negbin_glm_sheet(
             if sig { ChecklistStatus::Pass } else { ChecklistStatus::Info },
             Some(format!("theta = {:.3} (SE {:.3}), LRT = {:.3}, P = {p_lrt_fmt}", res.theta, res.se_theta, res.lrt_vs_poisson_chi2)),
             if sig {
-                "Significant overdispersion relative to Poisson (0.5*chi2_0 + 0.5*chi2_1 boundary LRT; NB2 dispersion parameter theta is warranted)."
+                "Boundary LRT (0.5*chi2_0 + 0.5*chi2_1) suggests overdispersion relative to Poisson; inspect dispersion diagnostics and residuals, as the NB2 dispersion parameter theta appears warranted."
             } else {
-                "Overdispersion parameter theta estimated, though the Poisson-vs-NB2 boundary LRT does not reach significance at alpha."
+                "Overdispersion parameter theta estimated, with weak evidence of overdispersion relative to Poisson on the boundary LRT; a large P value does not prove equidispersion, so inspect Pearson residuals and dispersion diagnostics."
             },
         )
     });
@@ -4655,9 +4655,9 @@ fn residual_normality_checklist_item(residuals: &[f64], alpha: f64) -> curvebook
             if res.passed { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
             Some(format!("{} = {:.4}, P = {:.4}", res.test_name, res.statistic, res.p_value)),
             if res.passed {
-                "Residual distribution shows no significant departure from Gaussian normality; small-sample t and F approximations hold under normal errors."
+                "Normality test shows weak evidence against Gaussian residuals; a large P value does not prove normality, so inspect the Normal Q-Q plot and residual distribution."
             } else {
-                "Residual distribution departs from Gaussian normality (P < alpha); small-sample t-intervals and F-tests rely on asymptotic normality."
+                "Normality test suggests residuals depart from Gaussian normality; inspect the Normal Q-Q plot and note that small-sample t-intervals and F-tests rely on approximate normality."
             },
         ),
         Err(StatsError::ZeroVariance { .. }) => checklist_item(

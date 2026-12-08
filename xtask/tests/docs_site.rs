@@ -308,7 +308,10 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
             "using-the-app",
             "# Using the app\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Shortcuts](registry/shortcuts.html).\n",
         ),
-        ("concepts", "# Concepts\n\n<!-- Audience: Tier 2 Technical Reference (explanation) -->\n\nSee [Tables](tables.md).\n"),
+        (
+            "concepts",
+            "# Concepts\n\n<!-- Audience: Tier 2 Technical Reference (explanation) -->\n\nSee [Tables](tables.md).\n\n## Number formatting and *P*-value conventions {#number-and-pvalue-formatting}\n\nExact P values.\n",
+        ),
         (
             "tables",
             "# Tables\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Files](files.md).\n\n## Archetypes {#table-archetypes}\n\nXY.\n",

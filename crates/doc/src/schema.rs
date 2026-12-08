@@ -856,6 +856,7 @@ fn analysis_spec_schema() -> SchemaNode {
             ("custom_title", nullable_schema(title_string_schema())),
             ("confidence_level", number_schema().with_minimum_f64(0.01).with_maximum_f64(99.99)),
             ("p_value_format", p_value_format),
+            ("show_significance_stars", bool_schema()),
             ("kind", kind_schema),
         ],
         &["id", "source_sheet_id", "selected_data_sets", "auto_title", "custom_title", "confidence_level", "p_value_format", "kind"],

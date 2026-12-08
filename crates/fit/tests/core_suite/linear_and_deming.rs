@@ -5,7 +5,9 @@
 use crate::common::exec_lin;
 use crate::common::exec_lin_res;
 use crate::common::find_tab;
+use crate::common::nl_fast;
 use crate::common::xy_pts;
+use crate::common::xy_sheet;
 use crate::common::xy_sheet_single;
 use curvebook_doc::AnalysisKind;
 use curvebook_doc::AnalysisSpec;
@@ -18,12 +20,19 @@ use curvebook_doc::SheetId;
 use curvebook_doc::SubcolumnMode;
 use curvebook_doc::TableArchetype;
 use curvebook_doc::XyTable;
+use curvebook_fit::diagnostics::anderson_darling_test_at_alpha;
 use curvebook_fit::diagnostics::compute_information_criteria;
+use curvebook_fit::diagnostics::dagostino_pearson_test_at_alpha;
+use curvebook_fit::diagnostics::lilliefors_ks_test_at_alpha;
+use curvebook_fit::diagnostics::replicates_lack_of_fit_at_alpha;
+use curvebook_fit::diagnostics::runs_test_at_alpha;
+use curvebook_fit::diagnostics::shapiro_wilk_test_at_alpha;
 use curvebook_fit::error::FitError;
 use curvebook_fit::linear::DemingOptions;
 use curvebook_fit::linear::InverseIntervalSet;
 use curvebook_fit::linear::SimpleLinearOptions;
 use curvebook_fit::linear::compare_linear_lines;
+use curvebook_fit::linear::compare_linear_lines_at_alpha;
 use curvebook_fit::linear::deming_regression;
 use curvebook_fit::linear::interpolate_x_from_y;
 use curvebook_fit::linear::simple_linear_regression;
@@ -83,7 +92,10 @@ fn fa_sec07_15_linear_and_ic_contracts_match_docstrings() {
     let cmp = compare_linear_lines(&[&line_a, &line_b], false).unwrap();
     assert!(cmp.slopes_significantly_different);
     assert!(
-        cmp.f_intercepts.is_none() && cmp.df_intercepts.is_none() && cmp.p_intercepts.is_none() && cmp.intercepts_significantly_different.is_none()
+        cmp.f_intercepts.is_some_and(f64::is_finite)
+            && cmp.df_intercepts == Some((1, 5))
+            && cmp.p_intercepts.is_some_and(|p| p.is_finite() && (0.0..=1.0).contains(&p))
+            && cmp.intercepts_significantly_different.is_some()
     );
 
     for bad_ss in [-1.0, f64::NAN, f64::INFINITY] {
@@ -492,4 +504,157 @@ fn restricted_linear_fit_counts_replicates_and_validates_bounds() {
         opts.plot_x_range = Some(range);
         assert!(matches!(simple_linear_regression(&points, &opts), Err(FitError::InvalidParameter { name: "plot_x_range", .. })));
     }
+}
+
+#[test]
+fn ancova_computes_intercepts_when_slopes_differ_and_respects_alpha_and_stars() {
+    // Two lines with moderate slope difference (e orthogonal to 1 and x) so F = 7.467 on (1, 8) => p_slopes ≈ 0.0257 in (0.01, 0.05).
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let e = [0.5, -1.0, 0.5, 0.5, -1.0, 0.5];
+    let y_a: [f64; 6] = std::array::from_fn(|i| 2.0 * xs[i] + e[i]);
+    let y_b: [f64; 6] = std::array::from_fn(|i| 2.8 * xs[i] + 2.0 + e[i]);
+    let line_a = xy_pts(&xs, &y_a);
+    let line_b = xy_pts(&xs, &y_b);
+
+    let cmp_95 = compare_linear_lines_at_alpha(&[&line_a, &line_b], false, 0.05).unwrap();
+    let cmp_99 = compare_linear_lines_at_alpha(&[&line_a, &line_b], false, 0.01).unwrap();
+    assert!(cmp_95.p_slopes > 0.01 && cmp_95.p_slopes < 0.05, "expected 0.01 < p_slopes < 0.05, got {}", cmp_95.p_slopes);
+    assert!(cmp_95.slopes_significantly_different);
+    assert!(!cmp_99.slopes_significantly_different);
+    // Equal-intercepts ANCOVA is always computed when !force_through_origin, even when p_slopes < 0.05.
+    assert!(cmp_95.f_intercepts.is_some_and(f64::is_finite));
+    assert!(cmp_95.p_intercepts.is_some_and(|p| p.is_finite() && (0.0..=1.0).contains(&p)));
+    assert_eq!(cmp_95.f_intercepts, cmp_99.f_intercepts);
+    assert_eq!(cmp_95.p_intercepts, cmp_99.p_intercepts);
+    assert_eq!(cmp_95.intercepts_significantly_different, Some(cmp_95.p_intercepts.unwrap() < 0.05));
+    assert_eq!(cmp_99.intercepts_significantly_different, Some(cmp_99.p_intercepts.unwrap() < 0.01));
+
+    for bad_alpha in [f64::NAN, f64::INFINITY, 0.0, -0.05, 1.0, 1.5] {
+        assert!(matches!(
+            compare_linear_lines_at_alpha(&[&line_a, &line_b], false, bad_alpha),
+            Err(FitError::InvalidParameter { name: "alpha", .. })
+        ));
+    }
+
+    // Build a 2-dataset XY table and verify execute_analysis ANCOVA tab headers, rows, footnote, and stars.
+    let sheet = xy_sheet("xy-ancova-opt-stars", "ANCOVA", &xs, &[("Line A", &y_a), ("Line B", &y_b)]);
+
+    let run = |conf_pct: f64, show_stars: bool| {
+        let mut spec = AnalysisSpec::new("ancova-res", sheet.id.clone(), AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+        spec.confidence_level = ConfidenceLevel::new(conf_pct).unwrap();
+        spec.show_significance_stars = show_stars;
+        execute_analysis(&spec, &sheet, &HookContext::default()).unwrap()
+    };
+
+    // Default: show_significance_stars == false -> no "Significantly different?" column, empty stars, caution footnote at 95% CI.
+    let rs_95_default = run(95.0, false);
+    assert!(!rs_95_default.analysis.show_significance_stars);
+    let cmp_tab = find_tab(&rs_95_default, "linear_comparison");
+    assert_eq!(cmp_tab.column_headers, vec!["F", "DFn, DFd", "P value"]);
+    assert_eq!(cmp_tab.row_labels, vec!["Are slopes equal?", "Are intercepts equal?"]);
+    assert!(
+        cmp_tab.footnotes.iter().any(|f| f.contains("interpret the equal-intercepts comparison with caution")),
+        "expected parallel-lines caution footnote when p_slopes < alpha"
+    );
+    for tab in [&rs_95_default.tabs[0], cmp_tab] {
+        for row in &tab.rows {
+            for cell in row {
+                if let ResultCell::PValue { stars, .. } = cell {
+                    assert!(stars.is_empty(), "stars must be empty when show_significance_stars is false, got {stars:?}");
+                }
+            }
+        }
+    }
+
+    // Opt-in stars at 95% CI: "Significantly different?" column present and slope row gets "*" (p in (0.01, 0.05)).
+    let rs_95_stars = run(95.0, true);
+    let cmp_tab_95_stars = find_tab(&rs_95_stars, "linear_comparison");
+    assert_eq!(cmp_tab_95_stars.column_headers, vec!["F", "DFn, DFd", "P value", "Significantly different?"]);
+    assert_eq!(cmp_tab_95_stars.rows[0][3], ResultCell::Boolean(true));
+    let ResultCell::PValue { stars: slope_stars_95, .. } = &cmp_tab_95_stars.rows[0][2] else {
+        panic!("expected PValue cell for slopes");
+    };
+    assert_eq!(slope_stars_95, "*");
+
+    // At 99% CI (alpha = 0.01): p_slopes > 0.01 -> no caution footnote, boolean is false, and opt-in stars is "ns".
+    let rs_99_stars = run(99.0, true);
+    let cmp_tab_99_stars = find_tab(&rs_99_stars, "linear_comparison");
+    assert!(!cmp_tab_99_stars.footnotes.iter().any(|f| f.contains("interpret the equal-intercepts comparison with caution")));
+    assert_eq!(cmp_tab_99_stars.rows[0][3], ResultCell::Boolean(false));
+    let ResultCell::PValue { stars: slope_stars_99, .. } = &cmp_tab_99_stars.rows[0][2] else {
+        panic!("expected PValue cell for slopes");
+    };
+    assert_eq!(slope_stars_99, "ns");
+}
+
+#[test]
+fn diagnostics_and_nonlinear_pvalues_respect_alpha_and_show_significance_stars() {
+    // 1. Direct *_at_alpha diagnostic helpers flip their boolean verdict across p_value without changing statistic/p_value.
+    let runs_res = [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0, 1.0, -1.0];
+    let r_tight = runs_test_at_alpha(&runs_res, 0.001);
+    let r_loose = runs_test_at_alpha(&runs_res, 0.999);
+    assert_eq!(r_tight.p_too_few_runs, r_loose.p_too_few_runs);
+    assert!(!r_tight.deviates_significantly && r_loose.deviates_significantly);
+
+    let lof_pts = vec![
+        DataPoint::xy(1.0, 1.0),
+        DataPoint::xy(1.0, 1.5),
+        DataPoint::xy(2.0, 3.0),
+        DataPoint::xy(2.0, 3.4),
+        DataPoint::xy(3.0, 8.0),
+        DataPoint::xy(3.0, 8.5),
+    ];
+    let lof_base = replicates_lack_of_fit_at_alpha(&lof_pts, 4.0, 4, 0.05).unwrap();
+    let lof_tight = replicates_lack_of_fit_at_alpha(&lof_pts, 4.0, 4, lof_base.p_value * 0.5).unwrap();
+    let lof_loose = replicates_lack_of_fit_at_alpha(&lof_pts, 4.0, 4, (lof_base.p_value + 1.0) * 0.5).unwrap();
+    assert!(!lof_tight.significant_lack_of_fit && lof_loose.significant_lack_of_fit);
+
+    let skewed = [-1.2, -0.9, -0.7, -0.5, -0.4, -0.2, -0.1, 0.0, 0.2, 0.6, 1.4, 3.8];
+    for (name, tight, loose) in [
+        ("sw", shapiro_wilk_test_at_alpha(&skewed, 1e-6).unwrap(), shapiro_wilk_test_at_alpha(&skewed, 0.999).unwrap()),
+        ("dp", dagostino_pearson_test_at_alpha(&skewed, 1e-6).unwrap(), dagostino_pearson_test_at_alpha(&skewed, 0.999).unwrap()),
+        ("ad", anderson_darling_test_at_alpha(&skewed, 1e-6).unwrap(), anderson_darling_test_at_alpha(&skewed, 0.999).unwrap()),
+        ("ks", lilliefors_ks_test_at_alpha(&skewed, 1e-6).unwrap(), lilliefors_ks_test_at_alpha(&skewed, 0.999).unwrap()),
+    ] {
+        assert_eq!(tight.p_value, loose.p_value, "{name}");
+        assert!(tight.passed && !loose.passed, "{name} should flip passed across p={}", tight.p_value);
+    }
+
+    // 2. End-to-end nonlinear execute_analysis respects show_significance_stars (empty by default, populated when enabled).
+    let xs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0];
+    let ys = [1.0, 2.1, 3.0, 3.9, 5.2, 5.8, 7.1, 7.9, 9.2, 9.8, 11.1, 12.0];
+    let sheet = xy_sheet_single("xy-nl-stars", "NL Stars", "Y", &xs, &ys);
+    let nl_spec = nl_fast("straight_line");
+
+    let mut spec_default = AnalysisSpec::new("nl-default", sheet.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl_spec.clone()))).unwrap();
+    spec_default.confidence_level = ConfidenceLevel::DEFAULT_95;
+    let rs_default = execute_analysis(&spec_default, &sheet, &HookContext::default()).unwrap();
+    let gof_default = find_tab(&rs_default, "nonlinear_gof");
+    let mut saw_pvalue = false;
+    for row in &gof_default.rows {
+        for cell in row {
+            if let ResultCell::PValue { stars, .. } = cell {
+                saw_pvalue = true;
+                assert!(stars.is_empty(), "default nonlinear PValue cell must have empty stars, got {stars:?}");
+            }
+        }
+    }
+    assert!(saw_pvalue, "expected at least one PValue cell in nonlinear_gof tab");
+
+    let mut spec_stars = AnalysisSpec::new("nl-stars", sheet.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl_spec))).unwrap();
+    spec_stars.confidence_level = ConfidenceLevel::DEFAULT_95;
+    spec_stars.show_significance_stars = true;
+    let rs_stars = execute_analysis(&spec_stars, &sheet, &HookContext::default()).unwrap();
+    let gof_stars = find_tab(&rs_stars, "nonlinear_gof");
+    let mut saw_nonempty_stars = false;
+    for row in &gof_stars.rows {
+        for cell in row {
+            if let ResultCell::PValue { stars, .. } = cell
+                && !stars.is_empty()
+            {
+                saw_nonempty_stars = true;
+            }
+        }
+    }
+    assert!(saw_nonempty_stars, "expected populated stars in nonlinear_gof when show_significance_stars is true");
 }

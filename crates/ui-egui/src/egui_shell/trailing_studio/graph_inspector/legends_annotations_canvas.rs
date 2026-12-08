@@ -288,15 +288,6 @@ pub(super) fn render_annotations_tab(
     if (!ctx_in.enabled || compat_results.len() <= 1) && state.graph_inspector.auto_brackets_picker_open.as_ref() == Some(&gs.id) {
         state.graph_inspector.auto_brackets_picker_open = None;
     }
-    if let Some((prompt_gs_id, prompt_rs_id)) = state.graph_inspector.auto_brackets_no_sig_prompt.as_ref() {
-        let still_valid = ctx_in.enabled
-            && prompt_gs_id == &gs.id
-            && compat_results.contains(prompt_rs_id)
-            && doc.result_sheet(prompt_rs_id).is_some_and(|rs| !rs.pairwise_comparisons.iter().any(|c| c.significant));
-        if !still_valid {
-            state.graph_inspector.auto_brackets_no_sig_prompt = None;
-        }
-    }
 
     ui.add_space(gap);
     let picker_open = state.graph_inspector.auto_brackets_picker_open.as_ref() == Some(&gs.id);
@@ -325,15 +316,9 @@ pub(super) fn render_annotations_tab(
         if compat_results.len() == 1 {
             state.graph_inspector.auto_brackets_picker_open = None;
             if let Some(rs) = doc.result_sheet(&compat_results[0]) {
-                if rs.pairwise_comparisons.iter().any(|c| c.significant) {
-                    state.graph_inspector.auto_brackets_no_sig_prompt = None;
-                    intents.push(build_auto_add_brackets_intent(gs, rs, true));
-                } else {
-                    state.graph_inspector.auto_brackets_no_sig_prompt = Some((gs.id.clone(), rs.id.clone()));
-                }
+                intents.push(build_auto_add_brackets_intent(gs, rs, false));
             }
         } else if compat_results.len() > 1 {
-            state.graph_inspector.auto_brackets_no_sig_prompt = None;
             state.graph_inspector.auto_brackets_picker_open = (!picker_open).then(|| gs.id.clone());
         }
     }
@@ -372,41 +357,10 @@ pub(super) fn render_annotations_tab(
         {
             state.graph_inspector.auto_brackets_picker_open = None;
             if let Some(rs) = doc.result_sheet(res_id) {
-                if rs.pairwise_comparisons.iter().any(|c| c.significant) {
-                    state.graph_inspector.auto_brackets_no_sig_prompt = None;
-                    intents.push(build_auto_add_brackets_intent(gs, rs, true));
-                } else {
-                    state.graph_inspector.auto_brackets_no_sig_prompt = Some((gs.id.clone(), rs.id.clone()));
-                }
+                intents.push(build_auto_add_brackets_intent(gs, rs, false));
             }
         } else if out.dismissed {
             state.graph_inspector.auto_brackets_picker_open = None;
-        }
-    }
-
-    if let Some((_, prompt_rs_id)) = state.graph_inspector.auto_brackets_no_sig_prompt.clone()
-        && let Some(rs) = doc.result_sheet(&prompt_rs_id)
-    {
-        ui.add_space(gap);
-        widgets::dim_name(ui, tr(locale, "inspector.graph.pairwise_no_significant"));
-        if studio_full_button(
-            ui,
-            tokens,
-            meta,
-            &StudioButtonSpec {
-                label: tr(locale, "inspector.graph.pairwise_show_all_ns"),
-                tooltip: tr(locale, "inspector.graph.pairwise_no_significant"),
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                primary: false,
-                widget_id: "inspector.graph.auto_add_brackets.show_all_ns",
-                command_id: Some("graph.addComparisonBrackets"),
-                disabled_reason: None,
-            },
-        ) {
-            state.graph_inspector.auto_brackets_no_sig_prompt = None;
-            intents.push(build_auto_add_brackets_intent(gs, rs, false));
         }
     }
 

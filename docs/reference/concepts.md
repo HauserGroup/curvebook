@@ -12,7 +12,7 @@ A CurveBook project holds an entire statistical and graphing study, and the same
 
 A project contains a title, workspace metadata, optional checkpoints, and an ordered set of typed sheets. Every sheet carries a stable non-blank ID (`sheet_id`) so downstream analyses and graphs stay linked even when you edit a sheet's display title.
 
-CurveBook enforces explicit size ceilings both while editing and when validating an archive (currently document schema version `10`): up to 500 sheets, 1,000,000 rows, 1,024 columns, and 512 replicate subcolumns per table, with project-wide budgets of 30,000,000 cells per table and 50,000,000 cells across a project so desktop sessions and exports remain bounded. Exact schema field constraints and archive limits live in [Files, import and export](files.md) and [`document.schema.json`](../schemas/document.schema.json).
+CurveBook enforces explicit size ceilings both while editing and when validating an archive (currently document schema version `11`): up to 500 sheets, 1,000,000 rows, 1,024 columns, and 512 replicate subcolumns per table, with project-wide budgets of 30,000,000 cells per table and 50,000,000 cells across a project so desktop sessions and exports remain bounded. Exact schema field constraints and archive limits live in [Files, import and export](files.md) and [`document.schema.json`](../schemas/document.schema.json).
 
 ---
 
@@ -104,11 +104,12 @@ Each checkpoint stores an `id`, a display `name`, an optional `note`, a UTC time
 ## Number formatting and *P*-value conventions {#number-and-pvalue-formatting}
 
 - **Data and tick formatting:** Tables and graphs keep the stored IEEE-754 double-precision values separate from how they are displayed. Locale settings control the decimal separator (`.` or `,`) and thousands grouping. Numeric axis ticks can use decimal, power-of-ten superscript, scientific E, antilog, engineering SI, or categorical labels, and none of these round the stored values.
-- ***P*-value display:** You choose one of four formatting modes for each analysis:
-  - **Four decimals** (default): the smallest displayed value is `< 0.0001`, with significance asterisks up to `****`.
-  - **APA:** `.123` style; the smallest displayed value is `< .001`, with asterisks up to `***`.
-  - **NEJM:** `0.123` style; the smallest displayed value is `< 0.001`, with asterisks up to `***`.
+- ***P*-value display:** CurveBook reports exact *P* values without significance asterisks or bold highlighting by default (`show_significance_stars: false`). You choose one of four numeric formatting modes for each analysis:
+  - **Four decimals** (default): the smallest displayed value is `< 0.0001` (optional asterisks up to `****` when `show_significance_stars` is enabled).
+  - **APA:** `.123` style; the smallest displayed value is `< .001` (optional asterisks up to `***` when `show_significance_stars` is enabled).
+  - **NEJM:** `0.123` style; the smallest displayed value is `< 0.001` (optional asterisks up to `***` when `show_significance_stars` is enabled).
   - **Custom:** `1` to `15` decimal places, with an optional cutoff for switching to scientific notation.
+- **Opt-in significance stars (`show_significance_stars`):** Off by default (`false`). Enabling `show_significance_stars` appends `*`/`ns` summary annotations to *P*-value cells (scaled to the analysis's $\alpha$) and includes the nominal $\alpha$ and star legend in generated methods reports. For guidance on reading effect sizes, confidence intervals, exact *P* values, and hover S-values, see [Interpreting P values, confidence intervals, and S-values](interpreting-results.md).
 - **Full-precision math:** Display formatting never rounds the numbers used in calculations. Multiplicity procedures and hypothesis decisions always use the full IEEE-754 probabilities.
 
 ---
@@ -122,5 +123,6 @@ Every results sheet stores the complete analysis specification that produced it:
 - `selected_data_sets` (an empty list selects all compatible columns).
 - `confidence_level` (a continuous percentage in `(0, 100)`, 95% by default).
 - `p_value_format`.
+- `show_significance_stars` (`false` by default).
 
 These settings are saved inside `.curvebook` archives, `.curvebook.d/` directories, and `.cbtemplate` templates. Re-running an analysis (`analysis.run`), updating its options (`analysis.updateParams`), or pointing it at new data (`analysis.retargetData`) reproduces every choice exactly. See the [Command Reference](../commands.md), [Automation: MCP](automation/mcp.md), and [Automation: CLI](automation/cli.md) for the parameter schemas used in scripts and automation.

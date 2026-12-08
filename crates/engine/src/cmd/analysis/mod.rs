@@ -173,6 +173,8 @@ pub struct RunAnalysisParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p_value_format: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_significance_stars: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_graph: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph_sheet_id: Option<String>,
@@ -205,6 +207,9 @@ pub struct AnalysisUpdateParams {
     /// P-value format override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p_value_format: Option<Value>,
+    /// Opt-in significance stars (`*`/`ns`) on P-value cells and methods-report alpha/star legend (default `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_significance_stars: Option<bool>,
     /// Optional field patch object merged into current analysis kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Map<String, Value>>")]
@@ -266,26 +271,29 @@ pub(crate) fn exec_analysis_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) ->
     exec_analysis_with_domain(ctx, "analysis.run", parsed, AnalysisDomain::Any)
 }
 
-fn insert_common_metadata_into_map(
-    map: &mut Map<String, Value>,
-    title_key: &str,
-    confidence_key: &str,
-    title: Option<&Option<String>>,
+struct CommonAnalysisMetadata<'a> {
+    title: Option<&'a Option<String>>,
     confidence_percent: Option<f64>,
-    selected_data_sets: Option<&[Value]>,
-    p_value_format: Option<&Value>,
-) {
-    if let Some(t_opt) = title {
+    selected_data_sets: Option<&'a [Value]>,
+    p_value_format: Option<&'a Value>,
+    show_significance_stars: Option<bool>,
+}
+
+fn insert_common_metadata_into_map(map: &mut Map<String, Value>, title_key: &str, confidence_key: &str, meta: CommonAnalysisMetadata<'_>) {
+    if let Some(t_opt) = meta.title {
         map.insert(String::from(title_key), t_opt.as_ref().map_or(Value::Null, |t| Value::String(t.clone())));
     }
-    if let Some(c) = confidence_percent {
+    if let Some(c) = meta.confidence_percent {
         map.insert(String::from(confidence_key), json!(c));
     }
-    if let Some(sel) = selected_data_sets {
+    if let Some(sel) = meta.selected_data_sets {
         map.insert(String::from("selected_data_sets"), Value::Array(sel.to_vec()));
     }
-    if let Some(pv) = p_value_format {
+    if let Some(pv) = meta.p_value_format {
         map.insert(String::from("p_value_format"), pv.clone());
+    }
+    if let Some(show) = meta.show_significance_stars {
+        map.insert(String::from("show_significance_stars"), Value::Bool(show));
     }
 }
 
@@ -310,10 +318,13 @@ fn params_to_combined_value(parsed: &RunAnalysisParams) -> Value {
         &mut map,
         "title",
         "confidence_percent",
-        parsed.title.as_ref(),
-        parsed.confidence_percent,
-        parsed.selected_data_sets.as_deref(),
-        parsed.p_value_format.as_ref(),
+        CommonAnalysisMetadata {
+            title: parsed.title.as_ref(),
+            confidence_percent: parsed.confidence_percent,
+            selected_data_sets: parsed.selected_data_sets.as_deref(),
+            p_value_format: parsed.p_value_format.as_ref(),
+            show_significance_stars: parsed.show_significance_stars,
+        },
     );
     Value::Object(map)
 }
@@ -595,6 +606,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         parsed.confidence_percent,
         parsed.selected_data_sets.as_deref(),
         parsed.p_value_format.as_ref(),
+        parsed.show_significance_stars,
     )?;
 
     let cleaned_patch_map = extract_clean_patch_map(&mut updated, parsed.params.as_ref())?;
@@ -704,10 +716,13 @@ fn update_params_to_value(parsed: &AnalysisUpdateParams) -> Value {
         &mut map,
         "title",
         "confidence_percent",
-        parsed.title.as_ref(),
-        parsed.confidence_percent,
-        parsed.selected_data_sets.as_deref(),
-        parsed.p_value_format.as_ref(),
+        CommonAnalysisMetadata {
+            title: parsed.title.as_ref(),
+            confidence_percent: parsed.confidence_percent,
+            selected_data_sets: parsed.selected_data_sets.as_deref(),
+            p_value_format: parsed.p_value_format.as_ref(),
+            show_significance_stars: parsed.show_significance_stars,
+        },
     );
     Value::Object(map)
 }
@@ -928,6 +943,7 @@ fn try_raw_analysis_spec(
             parsed.confidence_percent,
             parsed.selected_data_sets.as_deref(),
             parsed.p_value_format.as_ref(),
+            parsed.show_significance_stars,
         )?;
         let table_kind = require_analyzable_data_sheet(doc, &spec_src)?.kind();
         validate_domain_and_compat(&spec.kind, domain, table_kind)?;
@@ -946,10 +962,13 @@ fn try_raw_analysis_spec(
             &mut obj,
             "custom_title",
             "confidence_level",
-            parsed.title.as_ref(),
-            parsed.confidence_percent,
-            parsed.selected_data_sets.as_deref(),
-            parsed.p_value_format.as_ref(),
+            CommonAnalysisMetadata {
+                title: parsed.title.as_ref(),
+                confidence_percent: parsed.confidence_percent,
+                selected_data_sets: parsed.selected_data_sets.as_deref(),
+                p_value_format: parsed.p_value_format.as_ref(),
+                show_significance_stars: parsed.show_significance_stars,
+            },
         );
         let spec: AnalysisSpec = deserialize_strict(&Value::Object(obj), "")?;
         if !spec.kind.descriptor().user_creatable {
@@ -997,6 +1016,7 @@ fn build_analysis_spec(
             parsed.confidence_percent,
             parsed.selected_data_sets.as_deref(),
             parsed.p_value_format.as_ref(),
+            parsed.show_significance_stars,
         )?;
         sync_multiplicity_and_confidence(&mut spec, parsed.confidence_percent.is_some(), has_explicit_alpha_param(combined))?;
         spec
@@ -1145,6 +1165,7 @@ fn reject_extra_keys_without_creation(parsed: &RunAnalysisParams) -> Result<(), 
         || parsed.confidence_percent.is_some()
         || parsed.selected_data_sets.is_some()
         || parsed.p_value_format.is_some()
+        || parsed.show_significance_stars.is_some()
         || parsed.create_graph.is_some()
         || parsed.graph_sheet_id.is_some()
     {
@@ -1171,12 +1192,12 @@ fn extract_clean_patch_map(spec: &mut AnalysisSpec, params_val: Option<&Value>) 
             .as_f64()
             .filter(|v| v.is_finite())
             .ok_or_else(|| bad_input("`confidence_percent` must be a finite percentage in (1.0, 99.99]"))?;
-        apply_metadata_updates(spec, None, Some(pct), None, None)?;
+        apply_metadata_updates(spec, None, Some(pct), None, None, None)?;
     }
     if let Some(title_val) = cleaned.remove("title") {
         match title_val {
-            Value::Null => apply_metadata_updates(spec, Some(None), None, None, None)?,
-            Value::String(ref s) => apply_metadata_updates(spec, Some(Some(s.as_str())), None, None, None)?,
+            Value::Null => apply_metadata_updates(spec, Some(None), None, None, None, None)?,
+            Value::String(ref s) => apply_metadata_updates(spec, Some(Some(s.as_str())), None, None, None, None)?,
             _ => return Err(bad_input("`title` must be a string or null")),
         }
     }
@@ -1184,10 +1205,14 @@ fn extract_clean_patch_map(spec: &mut AnalysisSpec, params_val: Option<&Value>) 
         let Value::Array(arr) = sel_val else {
             return Err(bad_input("`selected_data_sets` must be an array of dataset indices"));
         };
-        apply_metadata_updates(spec, None, None, Some(&arr), None)?;
+        apply_metadata_updates(spec, None, None, Some(&arr), None, None)?;
     }
     if let Some(pv_val) = cleaned.remove("p_value_format") {
-        apply_metadata_updates(spec, None, None, None, Some(&pv_val))?;
+        apply_metadata_updates(spec, None, None, None, Some(&pv_val), None)?;
+    }
+    if let Some(stars_val) = cleaned.remove("show_significance_stars") {
+        let show = stars_val.as_bool().ok_or_else(|| bad_input("`show_significance_stars` must be a boolean"))?;
+        apply_metadata_updates(spec, None, None, None, None, Some(show))?;
     }
     Ok(Some(cleaned))
 }
@@ -1349,6 +1374,7 @@ fn apply_metadata_updates(
     confidence_percent: Option<f64>,
     selected_data_sets: Option<&[Value]>,
     p_value_format: Option<&Value>,
+    show_significance_stars: Option<bool>,
 ) -> Result<(), EngineError> {
     if let Some(title_opt) = title {
         match title_opt {
@@ -1372,6 +1398,9 @@ fn apply_metadata_updates(
     }
     if let Some(pv_val) = p_value_format {
         spec.p_value_format = parse_p_value_format(pv_val)?;
+    }
+    if let Some(show) = show_significance_stars {
+        spec.show_significance_stars = show;
     }
     Ok(())
 }

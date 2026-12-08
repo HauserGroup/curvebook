@@ -302,7 +302,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(graph: &GraphSheet, doc: &
     let (classes, n_up, n_down, n_ns) = classify_volcano_points(&pts, fc_cuts_opt, p_thresh, volc.p_threshold.is_none() && !has_user_y_thresholds);
     let up_lbl = if volc.show_hit_counts { format!("Up ({n_up})") } else { String::from("Up") };
     let down_lbl = if volc.show_hit_counts { format!("Down ({n_down})") } else { String::from("Down") };
-    let ns_lbl = if volc.show_hit_counts { format!("NS ({n_ns})") } else { String::from("NS") };
+    let ns_lbl = if volc.show_hit_counts { format!("Below threshold ({n_ns})") } else { String::from("Below threshold") };
     let legend_box_width_pt =
         crate::scales::auto_legend_box_width_pt(&frame_graph.spec.legend, [up_lbl.as_str(), down_lbl.as_str(), ns_lbl.as_str()], doc, None);
 

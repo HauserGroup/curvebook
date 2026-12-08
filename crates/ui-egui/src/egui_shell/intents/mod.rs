@@ -83,6 +83,7 @@ pub enum StatParamsIntent {
     ToggleEffectSizes,
     SetPValueFormat { slug: String },
     StepPValueDigits { delta: i32 },
+    SetShowSignificanceStars { show: bool },
     StepTwoGroupHypothetical { delta: f64 },
     CycleContingencyCi { which: ContingencyCiTarget },
     ToggleCorrAllPairs,

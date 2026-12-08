@@ -19,6 +19,7 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 7, apply: migrate_v7_to_v8 },
     VersionStep { from_version: 8, apply: migrate_v8_to_v9 },
     VersionStep { from_version: 9, apply: migrate_v9_to_v10 },
+    VersionStep { from_version: 10, apply: migrate_v10_to_v11 },
 ];
 
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -71,6 +72,29 @@ result_sheet_migration_step!(
     migrate_v5_to_v6 => 6,
     migrate_v6_to_v7 => 7,
 );
+
+fn migrate_v10_to_v11(value: &mut serde_json::Value) -> Result<(), FormatError> {
+    migrate_result_sheet_step(value, 11);
+    if let Some(result_sheets) = value.get_mut("result_sheets").and_then(serde_json::Value::as_array_mut) {
+        for res in result_sheets {
+            if let Some(analysis) = res.get_mut("analysis").and_then(serde_json::Value::as_object_mut) {
+                analysis.entry(String::from("show_significance_stars")).or_insert(serde_json::Value::Bool(true));
+            }
+        }
+    }
+    if let Some(graph_sheets) = value.get_mut("graph_sheets").and_then(serde_json::Value::as_array_mut) {
+        for gs in graph_sheets {
+            if let Some(comparisons) = gs.get_mut("spec").and_then(|s| s.get_mut("comparisons")).and_then(serde_json::Value::as_array_mut) {
+                for cmp in comparisons {
+                    if let Some(cmp_obj) = cmp.as_object_mut() {
+                        cmp_obj.entry(String::from("label_mode")).or_insert_with(|| serde_json::Value::String(String::from("SummaryStars")));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 fn migrate_v9_to_v10(value: &mut serde_json::Value) -> Result<(), FormatError> {
     migrate_result_sheet_step(value, 10);

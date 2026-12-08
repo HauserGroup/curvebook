@@ -2,9 +2,9 @@
 //! sphericity, effect-size, and boundary regression tests.
 
 use crate::common::{
-    assert_close, cell_bool, cell_ci_finite, cell_num, cell_p, cell_p_stars, col_sheet, col_sheet_hint, col_sheet_opts, contingency_sheet,
-    group_input, group_input_slice, grouped_sheet, grouped_sheet_fill, mv_cells_sheet, nested_sheet, nested_table, presum_col_sheet, run_kind,
-    run_kind_conf, run_kind_sel, scalar, spec_for, tab_by_id,
+    assert_close, cell_ci_finite, cell_num, cell_p, cell_p_stars, col_sheet, col_sheet_hint, col_sheet_opts, contingency_sheet, group_input,
+    group_input_slice, grouped_sheet, grouped_sheet_fill, mv_cells_sheet, nested_sheet, nested_table, presum_col_sheet, run_kind, run_kind_conf,
+    run_kind_conf_stars, run_kind_sel, scalar, spec_for, tab_by_id,
 };
 use curvebook_doc::{
     AnalysisKind, Cell, CellValue, ChecklistStatus, ColumnDesignHint, ColumnTable, ContingencySpec, DataSheet, FactorialAnovaSpec, GroupedTable,
@@ -738,7 +738,7 @@ fn assert_unbalanced_ls_means_and_split_plot() {
             ("diff", cell_num(&ta.rows[0][0]).into()),
             ("se", cell_num(&ta.rows[0][1]).into()),
             ("df", cell_num(&ta.rows[0][3]).into()),
-            ("significant", cell_bool(&ta.rows[0][7]).into()),
+            ("significant", rt.pairwise_comparisons[0].significant.into()),
         ],
     );
     let rgh = run_kind(
@@ -910,8 +910,8 @@ fn assert_cb084_one_way_fwer_unified_alpha() -> DataSheet {
         assert!((c99.1 - c99.0) > (c1.1 - c1.0) + 1e-4);
         assert_eq!(r95a.pairwise_comparisons[0].significant, r95b.pairwise_comparisons[0].significant);
 
-        // At 90% confidence, every row's Raw P stars, Adjusted P stars, Significant flag, and CI-excludes-zero agree.
-        let r90 = run_kind_conf(&sh65, mk(0.05), 90.0).unwrap();
+        // At 90% confidence with show_significance_stars enabled, every row's Raw P stars, Adjusted P stars, Significant flag, and CI-excludes-zero agree.
+        let r90 = run_kind_conf_stars(&sh65, mk(0.05), 90.0).unwrap();
         let tab90 = tab_by_id(&r90, "multiple-comparisons");
         let ci_col = tab90.column_headers.iter().position(|h| h.contains("CI")).unwrap();
         for (row_idx, row) in tab90.rows.iter().enumerate() {
@@ -949,7 +949,7 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
             ("D", &[14.0, 19.0, 10.0, 15.0, 9.5, 16.5]),
         ],
     );
-    let r_ex1 = run_kind_conf(
+    let r_ex1 = run_kind_conf_stars(
         &cb084_ex1,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
@@ -967,7 +967,7 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
     assert!(ex1_hi < 0.0 && ex1_lo < ex1_hi);
 
     // FDR threshold Q stays independent of confidence level.
-    let fdr_q01 = run_kind_conf(
+    let fdr_q01 = run_kind_conf_stars(
         &sh65,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, threshold: 0.001, ..MultiplicitySpec::default() },

@@ -748,30 +748,30 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
         return Err(format!("expected result.add_brackets_to_graph to select {graph_id}, got {:?}", run.document().active_sheet_id));
     }
 
-    let expected_sig_pairs: BTreeSet<(usize, usize)> = {
+    let expected_all_pairs: BTreeSet<(usize, usize)> = {
         let rs = run.document().result_sheet(&res_id).ok_or_else(|| String::from("missing Tukey ResultSheet"))?;
-        rs.pairwise_comparisons.iter().filter(|c| c.significant).map(|c| (c.group_a.min(c.group_b), c.group_a.max(c.group_b))).collect()
+        rs.pairwise_comparisons.iter().map(|c| (c.group_a.min(c.group_b), c.group_a.max(c.group_b))).collect()
     };
-    if expected_sig_pairs.is_empty() {
-        return Err(String::from("expected at least one significant Tukey pairwise comparison in WF-10"));
+    if expected_all_pairs.is_empty() {
+        return Err(String::from("expected at least one Tukey pairwise comparison in WF-10"));
     }
 
     let verify_brackets_and_svg = |doc: &ProjectDocument, stage: &str| -> Result<(), String> {
         let gs = doc.graph_sheet(&graph_id).ok_or_else(|| format!("{stage}: missing GraphSheet"))?;
         let actual_pairs: BTreeSet<(usize, usize)> =
             gs.spec.comparisons.iter().map(|b| (b.group_a.min(b.group_b), b.group_a.max(b.group_b))).collect();
-        if actual_pairs != expected_sig_pairs || gs.spec.comparisons.len() != expected_sig_pairs.len() {
+        if actual_pairs != expected_all_pairs || gs.spec.comparisons.len() != expected_all_pairs.len() {
             return Err(format!(
-                "{stage}: expected brackets {expected_sig_pairs:?} (len {}), got {actual_pairs:?} (len {})",
-                expected_sig_pairs.len(),
+                "{stage}: expected brackets {expected_all_pairs:?} (len {}), got {actual_pairs:?} (len {})",
+                expected_all_pairs.len(),
                 gs.spec.comparisons.len()
             ));
         }
         let scene = curvebook_chart::compile_graph(gs, doc).map_err(|e| format!("{stage}: compile_graph failed: {e}"))?;
         let svg =
             curvebook_svg::render_svg(&scene, &curvebook_svg::SvgExportOptions::default()).map_err(|e| format!("{stage}: render_svg failed: {e}"))?;
-        if !svg.contains('*') {
-            return Err(format!("{stage}: expected rendered SVG to contain significance star labels"));
+        if !svg.contains("P ") {
+            return Err(format!("{stage}: expected rendered SVG to contain numeric P-value bracket labels"));
         }
         let group_names = ["Vehicle", "Low", "Mid", "High"];
         let mut group_x = [0.0_f64; 4];
@@ -790,18 +790,18 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
         if !found.iter().all(|&ok| ok) {
             return Err(format!("{stage}: missing group axis labels in compiled scene: {found:?}"));
         }
-        for &(ga, gb) in &expected_sig_pairs {
+        for &(ga, gb) in &expected_all_pairs {
             let x_lo = group_x[ga].min(group_x[gb]);
             let x_hi = group_x[ga].max(group_x[gb]);
             let mid_x = 0.5 * (x_lo + x_hi);
-            let has_star_at_mid = scene.primitives.iter().any(|prim| {
+            let has_label_at_mid = scene.primitives.iter().any(|prim| {
                 matches!(
                     prim,
                     curvebook_chart::ScenePrimitive::Text(t)
-                        if t.rich.plain_text().contains('*') && (t.anchor_pt.x - mid_x).abs() <= 1.5
+                        if t.rich.plain_text().starts_with("P ") && (t.anchor_pt.x - mid_x).abs() <= 1.5
                 )
             });
-            if !has_star_at_mid {
+            if !has_label_at_mid {
                 return Err(format!(
                     "{stage}: missing rendered SVG bracket label centered between group {ga} (x={x_lo:.1}) and group {gb} (x={x_hi:.1})"
                 ));

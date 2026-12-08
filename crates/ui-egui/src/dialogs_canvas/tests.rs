@@ -581,9 +581,9 @@ mod aud09_remediation_tests {
 
         let mut doc = ProjectDocument::new("Overlays").unwrap();
         let mut pw =
-            PairwiseComparisonsState { bracket_style: curvebook_doc::BracketStyle::CurlyBrace, hide_non_significant: false, ..Default::default() };
+            PairwiseComparisonsState { bracket_style: curvebook_doc::BracketStyle::CurlyBrace, hide_non_significant: true, ..Default::default() };
         pw.sync_from_graph(&gs, &doc);
-        assert!(pw.bracket_style == curvebook_doc::BracketStyle::Square && pw.hide_non_significant);
+        assert!(pw.bracket_style == curvebook_doc::BracketStyle::Square && !pw.hide_non_significant);
 
         let mut rs_derived = mk_rs("res-mv", "missing-src", default_analysis_kind_for_id("transform.math").unwrap());
         rs_derived.analyzable_data = Some(

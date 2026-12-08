@@ -15,7 +15,7 @@
 use curvebook_math::SafeClamp;
 use std::collections::{HashMap, HashSet};
 
-use curvebook_doc::result_builder::{KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, num_cell, opt_num_cell, p_cell, text_cell};
+use curvebook_doc::result_builder::{KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_opt_stars, text_cell};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveSamplePoint, DataSheet,
     DemingErrorSpec, ErrorCode, FitFlagRules, FittedCurveOverlay, IdentifiabilityMode, LinearRegressionSpec, NonlinearFitSpec, ObservationAccounting,
@@ -31,7 +31,7 @@ use crate::dsl::CompiledDslModel;
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::{ParametricModel, get_builtin_model};
 use crate::linear::{
-    DemingOptions, InverseIntervalSet, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines, deming_regression, fit_linear_points,
+    DemingOptions, InverseIntervalSet, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines_at_alpha, deming_regression, fit_linear_points,
     linear_grid, prepare_linear_points, resolve_linear_grid_bounds,
 };
 use crate::solver::{
@@ -127,6 +127,8 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     let ExtractedFitData { mut datasets, mut accounting, ignored_non_numeric, .. } =
         extract_fit_data(sheet, &spec.selected_data_sets, &[], &[], &[], lin_spec.interpolate_unknowns)?;
     let p_fmt = spec.p_value_format;
+    let alpha = spec.confidence_level.alpha();
+    let show_stars = spec.show_significance_stars;
     let mut excluded = vec![0; datasets.len()];
     let x_filter = lin_spec.x_range_filter.filter(|(min, max)| min.is_some() || max.is_some());
     if let Some(bounds) = x_filter {
@@ -251,8 +253,8 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
         .row("R squared", fits.iter().map(|(_, _, f)| num_cell(f.r_squared)))
         .row("Sy.x", fits.iter().map(|(_, _, f)| num_cell(f.sy_x)))
         .row("F", fits.iter().map(|(_, _, f)| num_cell(f.f_stat)))
-        .row("P value", fits.iter().map(|(_, _, f)| p_cell(f.p_value, p_fmt)))
-        .row("Runs test P value", fits.iter().map(|(_, _, f)| p_cell(f.runs_test.p_too_few_runs, p_fmt)))
+        .row("P value", fits.iter().map(|(_, _, f)| p_cell_opt_stars(f.p_value, p_fmt, alpha, show_stars)))
+        .row("Runs test P value", fits.iter().map(|(_, _, f)| p_cell_opt_stars(f.runs_test.p_too_few_runs, p_fmt, alpha, show_stars)))
         .row("X-intercept", fits.iter().map(|(_, _, f)| opt_num_cell(f.x_intercept)))
         .row(
             format!("{conf_pct}% CI X-intercept"),
@@ -280,26 +282,36 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     if datasets.len() >= 2 && lin_spec.fixed_point.is_none_or(|pt| pt == (0.0, 0.0)) {
         let grouped_slices: Vec<&[crate::types::DataPoint]> = datasets.iter().map(|d| d.points.as_slice()).collect();
         let origin_only = lin_spec.effective_fixed_point() == Some((0.0, 0.0));
-        if let Ok(cmp) = compare_linear_lines(&grouped_slices, origin_only) {
+        if let Ok(cmp) = compare_linear_lines_at_alpha(&grouped_slices, origin_only, alpha) {
+            let mut headers = vec!["F", "DFn, DFd", "P value"];
+            if show_stars {
+                headers.push("Significantly different?");
+            }
+            let mut slope_cells = vec![
+                num_cell(cmp.f_slopes),
+                text_cell(format!("{}, {}", cmp.df_slopes.0, cmp.df_slopes.1)),
+                p_cell_opt_stars(cmp.p_slopes, p_fmt, alpha, show_stars),
+            ];
+            if show_stars {
+                slope_cells.push(bool_cell(cmp.slopes_significantly_different));
+            }
             let mut tab = TabBuilder::new("linear_comparison", "Comparison of Lines (ANCOVA)", ResultTabKind::ModelComparison)
-                .headers(["F", "DFn, DFd", "P value", "Significantly different?"])
-                .row(
-                    "Are slopes equal?",
-                    [
-                        num_cell(cmp.f_slopes),
-                        text_cell(format!("{}, {}", cmp.df_slopes.0, cmp.df_slopes.1)),
-                        p_cell(cmp.p_slopes, p_fmt),
-                        bool_cell(cmp.slopes_significantly_different),
-                    ],
-                )
+                .headers(headers)
+                .row("Are slopes equal?", slope_cells)
                 .footnote(format!("Pooled slope = {:.6}", cmp.pooled_slope));
             if let (Some(fi), Some(dfi), Some(pi), Some(sig_i)) =
                 (cmp.f_intercepts, cmp.df_intercepts, cmp.p_intercepts, cmp.intercepts_significantly_different)
             {
-                tab.push_row(
-                    "Are intercepts equal?",
-                    [num_cell(fi), text_cell(format!("{}, {}", dfi.0, dfi.1)), p_cell(pi, p_fmt), bool_cell(sig_i)],
-                );
+                let mut int_cells = vec![num_cell(fi), text_cell(format!("{}, {}", dfi.0, dfi.1)), p_cell_opt_stars(pi, p_fmt, alpha, show_stars)];
+                if show_stars {
+                    int_cells.push(bool_cell(sig_i));
+                }
+                tab.push_row("Are intercepts equal?", int_cells);
+                if cmp.p_slopes < alpha {
+                    tab.push_footnote(
+                        "Slope P value is small; interpret the equal-intercepts comparison with caution because it assumes parallel lines.",
+                    );
+                }
             }
             result.tabs.push(tab.build());
         }
@@ -1520,6 +1532,8 @@ fn append_independent_nonlinear_gof_tab(
             }),
         );
     }
+    let alpha = result.analysis.confidence_level.alpha();
+    let show_stars = result.analysis.show_significance_stars;
     if fit.datasets.iter().any(|ds| ds.is_converged_or_ambiguous() && ds.runs_test.is_some()) {
         gof.push_row(
             "Runs test P value",
@@ -1527,7 +1541,7 @@ fn append_independent_nonlinear_gof_tab(
                 if !ds.is_converged_or_ambiguous() {
                     ResultCell::Empty
                 } else {
-                    ds.runs_test.as_ref().map_or(ResultCell::Empty, |r| p_cell(r.p_too_few_runs, p_fmt))
+                    ds.runs_test.as_ref().map_or(ResultCell::Empty, |r| p_cell_opt_stars(r.p_too_few_runs, p_fmt, alpha, show_stars))
                 }
             }),
         );
@@ -1552,7 +1566,7 @@ fn append_independent_nonlinear_gof_tab(
                     .into_iter()
                     .flatten()
                     .find(|norm| norm.test_name == test_name)
-                    .map_or(ResultCell::Empty, |norm| p_cell(norm.p_value, p_fmt))
+                    .map_or(ResultCell::Empty, |norm| p_cell_opt_stars(norm.p_value, p_fmt, alpha, show_stars))
             }),
         );
     }
@@ -1574,7 +1588,7 @@ fn append_independent_nonlinear_gof_tab(
                 if !ds.is_converged_or_ambiguous() {
                     ResultCell::Empty
                 } else {
-                    ds.homoscedasticity.as_ref().map_or(ResultCell::Empty, |h| p_cell(h.p_value, p_fmt))
+                    ds.homoscedasticity.as_ref().map_or(ResultCell::Empty, |h| p_cell_opt_stars(h.p_value, p_fmt, alpha, show_stars))
                 }
             }),
         );
@@ -1699,21 +1713,24 @@ fn append_nonlinear_gof_tab(
             .push_num("Poisson Pearson Chi-square", pg.pearson_chi2)
             .push_num("Poisson Dispersion (phi)", pg.dispersion);
     }
+    let alpha = result.analysis.confidence_level.alpha();
+    let show_stars = result.analysis.show_significance_stars;
     if let Some(r) = &fit.runs_test {
-        gof.push_cell("Runs test P value", p_cell(r.p_too_few_runs, p_fmt));
+        gof.push_cell("Runs test P value", p_cell_opt_stars(r.p_too_few_runs, p_fmt, alpha, show_stars));
     }
     if fit.datasets.len() > 1 {
         for ds in &fit.datasets {
             if let Some(ds_runs) = &ds.runs_test {
-                gof.push_cell(format!("Runs test ({}) P value", ds.label), p_cell(ds_runs.p_too_few_runs, p_fmt));
+                gof.push_cell(format!("Runs test ({}) P value", ds.label), p_cell_opt_stars(ds_runs.p_too_few_runs, p_fmt, alpha, show_stars));
             }
         }
     }
     for norm in [&fit.normality, &fit.normality_anderson_darling, &fit.normality_lilliefors_ks].into_iter().flatten() {
-        gof.push_cell(format!("Normality ({}) P value", norm.test_name), p_cell(norm.p_value, p_fmt));
+        gof.push_cell(format!("Normality ({}) P value", norm.test_name), p_cell_opt_stars(norm.p_value, p_fmt, alpha, show_stars));
     }
     if let Some(homo) = &fit.homoscedasticity {
-        gof.push_num("Homoscedasticity (Spearman rho)", homo.spearman_rho).push_cell("Homoscedasticity P value", p_cell(homo.p_value, p_fmt));
+        gof.push_num("Homoscedasticity (Spearman rho)", homo.spearman_rho)
+            .push_cell("Homoscedasticity P value", p_cell_opt_stars(homo.p_value, p_fmt, alpha, show_stars));
     }
     if fit.n_outliers_excluded > 0 {
         gof.push_count("ROUT outliers excluded", fit.n_outliers_excluded);
@@ -2589,6 +2606,8 @@ fn append_comparison_tab(
     outcome: &ModelComparisonOutcome,
     p_fmt: PValueFormat,
 ) {
+    let alpha = result.analysis.confidence_level.alpha();
+    let show_stars = result.analysis.show_significance_stars;
     let swapped_note = || {
         format!(
             "Primary fit ({model_a_label}) has fewer residual degrees of freedom ({}) than {model_b_label} ({}); the simpler model serves as the null hypothesis and the primary model serves as the alternative.",
@@ -2611,7 +2630,7 @@ fn append_comparison_tab(
             .text("Null hypothesis model", null_lbl)
             .text("Alternative model", complex_lbl)
             .text("F (DFn, DFd)", format!("{:.4} ({}, {})", f.f_stat, f.df_num, f.df_den))
-            .cell("P value", p_cell(f.p_value, p_fmt))
+            .cell("P value", p_cell_opt_stars(f.p_value, p_fmt, alpha, show_stars))
             .text("Preferred model", preferred_label(null_lbl, complex_lbl, f.preferred_complex_model));
             if swapped {
                 kv.push_footnote(swapped_note());
@@ -2638,7 +2657,7 @@ fn append_comparison_tab(
                     .text("Alternative model", complex_lbl)
                     .num("LR statistic D = 2*(ln L_alt - ln L_null)", lrt.lr_statistic)
                     .count("DF (diff)", lrt.df_diff)
-                    .cell("P value", p_cell(lrt.p_value, p_fmt))
+                    .cell("P value", p_cell_opt_stars(lrt.p_value, p_fmt, alpha, show_stars))
                     .text("Preferred model", preferred_label(null_lbl, complex_lbl, lrt.preferred_complex_model));
             if swapped {
                 kv.push_footnote(swapped_note());

@@ -1204,10 +1204,10 @@ pub enum BracketStyle {
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum BracketLabelMode {
     /// Display asterisk significance tiers (`"*"`, `"**"`, `"***"`, `"****"`, or `"ns"`) formatted via the upstream analysis's [`crate::PValueFormat`].
-    #[default]
     #[serde(alias = "stars", alias = "summary_stars", alias = "stars_only")]
     SummaryStars,
     /// Display exact formatted numeric `p = ...` (or `q = ...` when [`crate::PairwiseComparisonRecord::is_fdr_q`] is `true`).
+    #[default]
     #[serde(alias = "numeric", alias = "p_value", alias = "p_only", alias = "stars_and_p")]
     NumericPOrQ,
     /// Display an explicit caller-supplied text string.

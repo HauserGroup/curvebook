@@ -1883,6 +1883,12 @@ fn recompute_result_sheet(
                     std::mem::swap(&mut computed.origin, &mut target.origin);
                     std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
                     std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
+                    if !computed.analysis.show_significance_stars
+                        && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_))
+                        && !computed.is_imported()
+                    {
+                        clear_pvalue_stars(&mut computed);
+                    }
                     *target = computed;
                 } else {
                     clear_failed_result_sheet(target, code, message);
@@ -1916,6 +1922,12 @@ fn recompute_result_sheet(
             std::mem::swap(&mut computed.origin, &mut target.origin);
             std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
             std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
+            if !computed.analysis.show_significance_stars
+                && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_))
+                && !computed.is_imported()
+            {
+                clear_pvalue_stars(&mut computed);
+            }
             if let AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, .. }) = &computed.analysis.kind {
                 let (tie_label, tie_desc) = match tie_method {
                     curvebook_doc::CoxTieMethod::Efron => ("Efron", "Efron approximation"),
@@ -1943,6 +1955,18 @@ fn recompute_result_sheet(
                 clear_failed_result_sheet(target, code, message);
             }
             Ok(RecomputeOutcome::Failed)
+        }
+    }
+}
+
+fn clear_pvalue_stars(result: &mut ResultSheet) {
+    for tab in &mut result.tabs {
+        for row in &mut tab.rows {
+            for cell in row {
+                if let ResultCell::PValue { stars, .. } = cell {
+                    stars.clear();
+                }
+            }
         }
     }
 }

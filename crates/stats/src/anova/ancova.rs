@@ -42,7 +42,7 @@ use crate::common::{
     push_scalar, record_omitted_row_reason, resolve_selected_indices, sanitize_result_sheet_floats, t_crit_two_sided,
 };
 use crate::error::StatsError;
-use crate::multiplicity::{PairwiseComparisonDetail, build_multiplicity_tab};
+use crate::multiplicity::{PairwiseComparisonDetail, build_multiplicity_tab_with_options};
 
 /// Structured complete-case observations for general one-way ANCOVA (`k >= 2` groups, `q >= 1` covariates).
 #[derive(Debug, Clone)]
@@ -1077,9 +1077,9 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
             if parallel_ok { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
             Some(format!("F({:.0}, {:.0}) = {:.4}, P = {:.4}", hom.df_interaction, hom.df_residual_full, hom.f_statistic, hom.p_value)),
             if parallel_ok {
-                "No significant group-by-covariate interaction was detected; the parallel-slopes ANCOVA model is supported."
+                "Group-by-covariate interaction test shows weak evidence against parallel slopes at this sample size; a large P value does not prove equal slopes, so inspect group regression lines visually."
             } else {
-                "Significant group-by-covariate interaction detected; group differences vary with covariate level, so interpret adjusted means with caution."
+                "Group-by-covariate interaction test suggests slopes may differ across groups; inspect per-group regression lines and interpret covariate-adjusted means with caution."
             },
         ));
     } else if let Some(ref reason) = res.homogeneity_unavailable_reason {
@@ -1093,8 +1093,13 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
 
     // 5. Covariate-adjusted pairwise comparisons tab.
     if !res.pairwise_comparisons.is_empty() {
-        let mut mc_tab =
-            build_multiplicity_tab(&res.pairwise_comparisons, "Covariate-adjusted pairwise comparisons (EMMs)", p_fmt, spec.confidence_level);
+        let mut mc_tab = build_multiplicity_tab_with_options(
+            &res.pairwise_comparisons,
+            "Covariate-adjusted pairwise comparisons (EMMs)",
+            p_fmt,
+            spec.confidence_level,
+            spec.show_significance_stars,
+        );
         mc_tab.id = String::from("ancova-posthoc");
         if let Some(ref note) = res.pairwise_note {
             mc_tab.footnotes.push(note.clone());
@@ -1166,9 +1171,9 @@ fn build_ancova_residual_normality_checklist(residuals: &[f64], alpha: f64) -> c
             if sw.passed { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
             Some(format!("Shapiro-Wilk W = {:.4}, P = {:.4}", sw.statistic, sw.p_value)),
             if sw.passed {
-                "ANCOVA residuals do not depart significantly from Gaussian normality."
+                "Shapiro-Wilk test shows weak evidence against Gaussian normality of ANCOVA residuals; a large P value does not prove normality, so inspect the Normal Q-Q plot."
             } else {
-                "ANCOVA residuals depart significantly from Gaussian normality (P < alpha); inspect the Normal Q-Q plot."
+                "Shapiro-Wilk test suggests ANCOVA residuals depart from Gaussian normality; inspect the Normal Q-Q plot and residual distribution."
             },
         ),
         Err(StatsError::ZeroVariance { .. }) => checklist_item(

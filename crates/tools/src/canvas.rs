@@ -418,7 +418,7 @@ impl CanvasToolState {
                 group_a,
                 group_b,
                 style: BracketStyle::Square,
-                label_mode: BracketLabelMode::SummaryStars,
+                label_mode: BracketLabelMode::NumericPOrQ,
                 hide_if_non_significant: false,
                 stroke_width_pt: 1.0,
                 font_size_pt: 9.0,

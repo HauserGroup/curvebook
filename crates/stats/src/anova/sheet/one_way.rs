@@ -2424,9 +2424,9 @@ pub(in crate::anova) fn append_group_normality_checklist(checklist: &mut Vec<Che
             if violated { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
             Some(format!("min Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
             if violated {
-                "At least one group departs significantly from Gaussian normality; inspect group distributions and Normal Q-Q diagnostics."
+                "Shapiro-Wilk test suggests at least one group departs from Gaussian normality; inspect group distributions and Normal Q-Q plots."
             } else {
-                "Group distributions do not depart significantly from Gaussian normality."
+                "Shapiro-Wilk test shows weak evidence against Gaussian normality across groups; a large P value does not prove normality, so inspect group distributions and Normal Q-Q plots."
             },
         ));
     }
@@ -2443,16 +2443,25 @@ pub(in crate::anova) fn append_one_way_checklist(
     if res.variance_tests.available && res.variance_tests.brown_forsythe_p.is_finite() {
         let equal_var_ok = res.variance_tests.brown_forsythe_p >= alpha;
         let (var_status, var_explanation) = if equal_var_ok {
-            (ChecklistStatus::Pass, String::from("Group variances do not differ significantly; ordinary pooled-variance ANOVA is appropriate."))
+            (
+                ChecklistStatus::Pass,
+                String::from(
+                    "Brown-Forsythe test shows weak evidence of unequal group variances; a large P value does not prove equal variances, so inspect group spread plots before assuming homoscedasticity.",
+                ),
+            )
         } else if is_welch {
             (
                 ChecklistStatus::Info,
-                format!("Variances appear unequal (P < {alpha:.2}); Brown-Forsythe & Welch ANOVA does not assume equal variances."),
+                format!(
+                    "Brown-Forsythe test suggests unequal group variances (P < {alpha:.2}); Brown-Forsythe & Welch ANOVA does not assume equal variances."
+                ),
             )
         } else {
             (
                 ChecklistStatus::Warn,
-                format!("Variances appear unequal (Brown-Forsythe P < {alpha:.2}), violating the pooled equal-variance assumption."),
+                format!(
+                    "Brown-Forsythe test suggests unequal group variances (P < {alpha:.2}); inspect group spread plots because ordinary pooled-variance ANOVA assumes equal variances."
+                ),
             )
         };
         out.checklist.push(checklist_item(

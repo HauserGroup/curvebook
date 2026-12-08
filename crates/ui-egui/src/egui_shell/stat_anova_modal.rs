@@ -384,6 +384,7 @@ pub fn render_one_way_anova_modal(
                                         result_sheet_id,
                                         locale,
                                         spec_p_fmt: spec.p_value_format,
+                                        spec_show_stars: spec.show_significance_stars,
                                         conf_pct: spec.confidence_level.percent(),
                                     },
                                     state,
@@ -738,6 +739,7 @@ struct TabRenderCtx<'a> {
     result_sheet_id: &'a SheetId,
     locale: &'a str,
     spec_p_fmt: PValueFormat,
+    spec_show_stars: bool,
     conf_pct: f64,
 }
 
@@ -1354,6 +1356,11 @@ fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut 
     let step = form.stepper_row(StepperRowSpec::new("edit.pvalue.digits", "Custom P-Value Decimal Digits", &digits_txt).with_enablement(r9_en));
     if step != 0 {
         intents.push(UiIntent::StatParams(super::StatParamsIntent::StepPValueDigits { delta: i32::from(step) }));
+    }
+
+    form.ui.add_space(4.0);
+    if form.modal_checkbox("edit.pval.show_stars", "Show significance stars (* / ns)", rc.spec_show_stars, &ControlEnablement::enabled()) {
+        intents.push(UiIntent::StatParams(super::StatParamsIntent::SetShowSignificanceStars { show: !rc.spec_show_stars }));
     }
 }
 

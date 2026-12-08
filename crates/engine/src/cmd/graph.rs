@@ -535,7 +535,7 @@ pub struct GraphAddComparisonBracketsParams {
     /// Bracket shape (`square`, `half_tick`, `flat_line`, `curly`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
-    /// Label format (`stars`, `numeric`, or custom string).
+    /// Label format (`numeric` default, `stars`, or custom string).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_mode: Option<Value>,
     /// Hide bracket automatically if P exceeds alpha.
@@ -4317,7 +4317,7 @@ pub(crate) fn exec_graph_update_image(ctx: &mut Ctx<'_>, params: GraphUpdateImag
 
 fn parse_bracket_label_mode(val: Option<&Value>) -> Result<BracketLabelMode, EngineError> {
     let Some(v) = val else {
-        return Ok(BracketLabelMode::SummaryStars);
+        return Ok(BracketLabelMode::NumericPOrQ);
     };
     if let Ok(mode) = parse_serde_enum::<BracketLabelMode>(v, "`label_mode`") {
         return Ok(mode);

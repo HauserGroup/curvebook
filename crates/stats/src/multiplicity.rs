@@ -1737,13 +1737,28 @@ fn compare_dunn_ranks_at_alpha(
 
 /// Convert pairwise details into a [`curvebook_doc::ResultTab`] and attach
 /// [`PairwiseComparisonRecord`] entries (emitting an informational note if `m == 1`).
+///
+/// Omits the dichotomous `"Significant"` column and P-value summary stars by default; use
+/// [`build_multiplicity_tab_with_options`] when the caller has opted into significance stars.
 pub fn build_multiplicity_tab(
     details: &[PairwiseComparisonDetail],
     title: &str,
     p_fmt: curvebook_doc::PValueFormat,
     confidence: curvebook_math::ConfidenceLevel,
 ) -> ResultTab {
-    let headers = vec![
+    build_multiplicity_tab_with_options(details, title, p_fmt, confidence, false)
+}
+
+/// Convert pairwise details into a [`curvebook_doc::ResultTab`], gating the dichotomous
+/// `"Significant"` column and P-value summary stars on `show_significance_stars`.
+pub fn build_multiplicity_tab_with_options(
+    details: &[PairwiseComparisonDetail],
+    title: &str,
+    p_fmt: curvebook_doc::PValueFormat,
+    confidence: curvebook_math::ConfidenceLevel,
+    show_significance_stars: bool,
+) -> ResultTab {
+    let mut headers = vec![
         String::from("Mean Diff."),
         String::from("SE of Diff."),
         String::from("Statistic"),
@@ -1751,8 +1766,10 @@ pub fn build_multiplicity_tab(
         String::from("Raw P"),
         String::from("Adjusted P / q"),
         format!("{}% CI of Diff.", confidence.percent()),
-        String::from("Significant"),
     ];
+    if show_significance_stars {
+        headers.push(String::from("Significant"));
+    }
     let mut row_labels = Vec::with_capacity(details.len());
     let mut rows = Vec::with_capacity(details.len());
     for d in details {
@@ -1762,24 +1779,37 @@ pub fn build_multiplicity_tab(
             None => ResultCell::Empty,
         };
         let sig_alpha = d.significance_alpha.filter(|a| a.is_finite() && *a > 0.0 && *a < 1.0).unwrap_or(confidence.alpha());
+        let mut raw_cell = crate::common::p_cell_at_alpha(d.raw_p, p_fmt, sig_alpha);
         let mut adj_cell = crate::common::p_cell_at_alpha(d.adjusted_p_or_q, p_fmt, sig_alpha);
-        if let ResultCell::PValue { stars, .. } = &mut adj_cell {
-            if !d.significant {
-                *stars = String::from("ns");
-            } else if stars == "ns" {
-                *stars = String::from("*");
+        if show_significance_stars {
+            if let ResultCell::PValue { stars, .. } = &mut adj_cell {
+                if !d.significant {
+                    *stars = String::from("ns");
+                } else if stars == "ns" {
+                    *stars = String::from("*");
+                }
+            }
+        } else {
+            if let ResultCell::PValue { stars, .. } = &mut raw_cell {
+                stars.clear();
+            }
+            if let ResultCell::PValue { stars, .. } = &mut adj_cell {
+                stars.clear();
             }
         }
-        rows.push(vec![
+        let mut row = vec![
             crate::common::num_cell(d.mean_diff),
             crate::common::num_cell(d.se_diff),
             crate::common::num_cell(d.statistic),
             crate::common::num_cell(d.df),
-            crate::common::p_cell_at_alpha(d.raw_p, p_fmt, sig_alpha),
+            raw_cell,
             adj_cell,
             ci_cell_val,
-            ResultCell::Boolean(d.significant),
-        ]);
+        ];
+        if show_significance_stars {
+            row.push(ResultCell::Boolean(d.significant));
+        }
+        rows.push(row);
     }
     let mut tab =
         crate::common::build_tab("multiple-comparisons", title, curvebook_doc::ResultTabKind::MultipleComparisons, headers, row_labels, rows);

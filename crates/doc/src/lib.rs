@@ -132,7 +132,7 @@ pub use result::{
 };
 pub use result_builder::{
     KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, finite_ci_cell, int_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha,
-    text_cell,
+    p_cell_opt_stars, text_cell,
 };
 pub use schema::{
     AdditionalProperties, DRAFT_2020_12_SCHEMA_URI, JsonSchema, PROJECT_DOCUMENT_SCHEMA_ID, SchemaLiteral, SchemaNode, SchemaObject, SchemaType,

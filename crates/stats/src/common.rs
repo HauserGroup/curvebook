@@ -542,9 +542,26 @@ pub fn append_listwise_filtered_checklist_and_footnote(sheet: &mut ResultSheet, 
     }
 }
 
+/// Clear `ResultCell::PValue.stars` across all tabs when `show_significance_stars` is `false`.
+pub fn apply_significance_star_policy(sheet: &mut ResultSheet, show_significance_stars: bool) {
+    if show_significance_stars {
+        return;
+    }
+    for tab in &mut sheet.tabs {
+        for row in &mut tab.rows {
+            for cell in row {
+                if let ResultCell::PValue { stars, .. } = cell {
+                    stars.clear();
+                }
+            }
+        }
+    }
+}
+
 /// Defense-in-depth sanitizer ensuring a produced `ResultSheet` never emits non-finite floats
 /// into scalars, tabs, pairwise records, or curve overlays (`R1-X2-09`).
 pub fn sanitize_result_sheet_floats(sheet: &mut ResultSheet) -> Result<(), StatsError> {
+    apply_significance_star_policy(sheet, sheet.analysis.show_significance_stars);
     sheet.scalars.retain(|s| s.value.is_finite());
     for tab in &mut sheet.tabs {
         for row in &mut tab.rows {

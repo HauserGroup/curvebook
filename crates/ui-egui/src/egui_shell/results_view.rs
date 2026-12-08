@@ -214,8 +214,6 @@ pub struct ResultsViewEguiState {
     pub graph_picker_open_sheet: Option<SheetId>,
     /// Sheet whose multi-graph `Add Brackets to Graph` chooser popup is open (`R10.51`).
     pub brackets_picker_open_sheet: Option<SheetId>,
-    /// `(result_sheet_id, target_graph_id)` awaiting explicit `Show all pairs (ns)` opt-in (`R10.51`).
-    pub brackets_no_sig_prompt: Option<(SheetId, SheetId)>,
     /// Deferred horizontal match scroll target until column x-offsets are resolved.
     #[doc(hidden)]
     pub pending_scroll_to_match_col: Option<(SheetId, usize, ResultFindMatchKind, usize)>,
@@ -1454,14 +1452,6 @@ fn clear_stale_result_link_popups(
     if (!enabled || bracket_targets.len() <= 1) && state.brackets_picker_open_sheet.as_ref() == Some(&rs.id) {
         state.brackets_picker_open_sheet = None;
     }
-    if let Some((prompt_rs_id, prompt_gs_id)) = state.brackets_no_sig_prompt.as_ref()
-        && prompt_rs_id == &rs.id
-    {
-        let still_valid = enabled && bracket_targets.contains(prompt_gs_id) && !rs.pairwise_comparisons.iter().any(|c| c.significant);
-        if !still_valid {
-            state.brackets_no_sig_prompt = None;
-        }
-    }
 }
 
 fn handle_result_brackets_click(
@@ -1478,17 +1468,11 @@ fn handle_result_brackets_click(
     if bracket_targets.len() == 1 {
         state.brackets_picker_open_sheet = None;
         let target_gs_id = &bracket_targets[0];
-        if rs.pairwise_comparisons.iter().any(|c| c.significant) {
-            state.brackets_no_sig_prompt = None;
-            if let Some(gs) = doc.graph_sheet(target_gs_id) {
-                intents.push(build_auto_add_brackets_intent(gs, rs, true));
-                intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
-            }
-        } else {
-            state.brackets_no_sig_prompt = Some((rs.id.clone(), target_gs_id.clone()));
+        if let Some(gs) = doc.graph_sheet(target_gs_id) {
+            intents.push(build_auto_add_brackets_intent(gs, rs, false));
+            intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
         }
     } else {
-        state.brackets_no_sig_prompt = None;
         state.brackets_picker_open_sheet = (!brackets_open).then(|| rs.id.clone());
     }
 }
@@ -1894,13 +1878,6 @@ fn render_result_links_and_tab_bar(
     {
         render_result_brackets_chooser_popup(ui.ctx(), doc, rs, &bracket_targets, anchor, tokens, locale, brackets_lbl, state, meta, intents);
     }
-
-    if enabled
-        && let Some((prompt_rs_id, target_gs_id)) = state.brackets_no_sig_prompt.clone()
-        && prompt_rs_id == rs.id
-    {
-        render_result_brackets_no_sig_bar(ui, doc, rs, &target_gs_id, bar_h, pad_h, &body_font, tokens, locale, enabled, state, meta, intents);
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1947,69 +1924,13 @@ fn render_result_brackets_chooser_popup(
         && let Some(target_gs_id) = bracket_targets.get(hit)
     {
         state.brackets_picker_open_sheet = None;
-        if rs.pairwise_comparisons.iter().any(|c| c.significant) {
-            state.brackets_no_sig_prompt = None;
-            if let Some(gs) = doc.graph_sheet(target_gs_id) {
-                intents.push(build_auto_add_brackets_intent(gs, rs, true));
-                intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
-            }
-        } else {
-            state.brackets_no_sig_prompt = Some((rs.id.clone(), target_gs_id.clone()));
+        if let Some(gs) = doc.graph_sheet(target_gs_id) {
+            intents.push(build_auto_add_brackets_intent(gs, rs, false));
+            intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
         }
     } else if out.dismissed {
         state.brackets_picker_open_sheet = None;
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_result_brackets_no_sig_bar(
-    ui: &mut egui::Ui,
-    doc: &curvebook_doc::ProjectDocument,
-    rs: &ResultSheet,
-    target_gs_id: &SheetId,
-    bar_h: f32,
-    pad_h: f32,
-    body_font: &FontId,
-    tokens: &Tokens,
-    locale: &str,
-    enabled: bool,
-    state: &mut ResultsViewEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let m = tokens.metrics;
-    let prompt_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), bar_h)).1;
-    ui.painter().rect_filled(prompt_rect, CornerRadius::ZERO, tokens.header_bg);
-    ui.painter().line_segment(
-        [pos2(prompt_rect.left(), prompt_rect.bottom()), pos2(prompt_rect.right(), prompt_rect.bottom())],
-        Stroke::new(m.stroke_thin_pt, tokens.divider),
-    );
-    let prompt_inner =
-        Rect::from_min_max(pos2(prompt_rect.left() + pad_h, prompt_rect.top()), pos2(prompt_rect.right() - pad_h, prompt_rect.bottom()));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(prompt_inner).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-        ui.set_clip_rect(prompt_inner);
-        ui.spacing_mut().item_spacing.x = m.space_sm;
-        let msg = tr(locale, "inspector.graph.pairwise_no_significant");
-        ui.label(RichText::new(msg).font(body_font.clone()).color(tokens.text_muted));
-        let (_, clicked) = ghost_action_button(
-            ui,
-            tokens,
-            meta,
-            "result.add_brackets_to_graph.show_all_ns",
-            tr(locale, "inspector.graph.pairwise_show_all_ns"),
-            Some("graph.addComparisonBrackets"),
-            false,
-            enabled,
-            ZLayer::Workspace,
-        );
-        if clicked {
-            state.brackets_no_sig_prompt = None;
-            if let Some(gs) = doc.graph_sheet(target_gs_id) {
-                intents.push(build_auto_add_brackets_intent(gs, rs, false));
-                intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
-            }
-        }
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3592,6 +3513,39 @@ fn hougaard_band_note(cell: &ResultCell) -> Option<&'static str> {
     }
 }
 
+fn is_fdr_q_label(label: &str) -> bool {
+    let lower = label.trim().to_ascii_lowercase();
+    lower == "q"
+        || lower.starts_with("q ")
+        || lower.starts_with("q-")
+        || lower.starts_with("q(")
+        || lower.contains("q value")
+        || lower.contains("q-value")
+        || lower.contains("adjusted q")
+        || lower.contains("fdr")
+}
+
+/// Format the Shannon information / surprisal S-value (`s = -log2(p)` bits) for a
+/// [`ResultCell::PValue`] hover tooltip (Greenland 2019; Rafi & Greenland 2020).
+///
+/// Returns `None` for non-`PValue` cells, out-of-range/non-finite probabilities, or FDR *q*-value
+/// columns (a *q*-value is an estimated false discovery rate rather than a tail probability).
+fn pvalue_s_value_note(cell: &ResultCell, col_hdr: &str, row_lbl: &str, locale: &str) -> Option<String> {
+    let ResultCell::PValue { raw, .. } = cell else {
+        return None;
+    };
+    if !raw.is_finite() || *raw < 0.0 || *raw > 1.0 || is_fdr_q_label(col_hdr) || is_fdr_q_label(row_lbl) {
+        return None;
+    }
+    if *raw == 0.0 {
+        return Some(String::from("S = ∞ bits"));
+    }
+    let s = (-raw.log2()).max(0.0);
+    let dec = crate::i18n::LocalePreset::for_locale(locale).decimal_separator;
+    let formatted = if dec == ',' { format!("{s:.1}").replace('.', ",") } else { format!("{s:.1}") };
+    Some(format!("S = {formatted} bits"))
+}
+
 fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCtx<'_>, cell_resp: &mut egui::Response) -> (bool, Option<f32>) {
     let ResultCellPaintCtx { rs, tab, cell, tokens, fmt, cell_rect, visible_clip, r_idx, c_idx } = *ctx;
     if fmt.text.is_empty() {
@@ -3624,6 +3578,10 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     let full_prec = full_precision_detail_for_cell(cell, &fmt.text, tokens.locale);
     let is_hougaard_col = col_hdr.eq_ignore_ascii_case("Hougaard |g1|") || col_hdr.to_ascii_lowercase().contains("hougaard");
     let g1_band = if is_hougaard_col { hougaard_band_note(cell) } else { None };
+    let is_fdr_adjusted_col = col_hdr.to_ascii_lowercase().contains("p / q")
+        && (rs.pairwise_comparisons.get(r_idx).is_some_and(|c| c.is_fdr_q)
+            || (!rs.pairwise_comparisons.is_empty() && rs.pairwise_comparisons.iter().all(|c| c.is_fdr_q)));
+    let s_value_note = if is_fdr_adjusted_col { None } else { pvalue_s_value_note(cell, col_hdr, row_lbl, tokens.locale) };
     let pane_overflow = is_num
         && (cell_rect.width() > visible_clip.width() + 0.5
             || cell_rect.left() < visible_clip.left() - 0.5
@@ -3652,6 +3610,9 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     }
     if let Some(band) = g1_band {
         summary_parts.push(band.to_owned());
+    }
+    if let Some(s_note) = s_value_note {
+        summary_parts.push(s_note);
     }
     if fmt.is_ambiguous && !summary_parts.iter().any(|s| s.to_ascii_lowercase().contains("ambiguous") || s.to_ascii_lowercase().contains("unstable"))
     {
@@ -5345,5 +5306,25 @@ mod tests {
         let (meta_closed, _) = render_at(&app, &mut rv, 106.0, esc_ev, 2.3);
         assert!(!rv.full_value_reveal_open, "Escape must dismiss full-value reveal");
         assert!(meta_closed.find_by_widget_id("results.cell.full_value_readout").is_none());
+    }
+
+    #[test]
+    fn pvalue_s_value_tooltip_computes_bits_and_skips_fdr_q_values() {
+        let p_cell = |raw: f64| ResultCell::PValue { raw, formatted: format!("{raw:.4}"), stars: String::new() };
+        assert_eq!(pvalue_s_value_note(&p_cell(0.03125), "P value", "Group A vs B", "en").as_deref(), Some("S = 5.0 bits"));
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "Adjusted P", "Group A vs B", "en").as_deref(), Some("S = 4.3 bits"));
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "Adjusted P", "Group A vs B", "de").as_deref(), Some("S = 4,3 bits"));
+        assert_eq!(pvalue_s_value_note(&p_cell(1.0), "P value", "", "en").as_deref(), Some("S = 0.0 bits"));
+        assert_eq!(pvalue_s_value_note(&p_cell(0.0), "P value", "", "en").as_deref(), Some("S = ∞ bits"));
+
+        // FDR q-values are false discovery rates, not tail probabilities under H0 -> no S-value.
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "Adjusted q (BH)", "Row 1", "en"), None);
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "FDR q value", "Row 1", "en"), None);
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "Value", "q-value", "en"), None);
+
+        // Non-PValue and invalid probabilities return None.
+        assert_eq!(pvalue_s_value_note(&ResultCell::Number { value: 0.05, prefix: None, units: None }, "P value", "", "en"), None);
+        assert_eq!(pvalue_s_value_note(&p_cell(f64::NAN), "P value", "", "en"), None);
+        assert_eq!(pvalue_s_value_note(&p_cell(-0.1), "P value", "", "en"), None);
     }
 }

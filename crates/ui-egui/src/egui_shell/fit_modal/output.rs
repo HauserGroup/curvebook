@@ -182,6 +182,15 @@ pub(super) fn render_fit_output_tab(
     } else if step > 0 {
         intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: 1 }));
     }
+    form.ui.add_space(4.0);
+    if form.modal_checkbox(
+        "fit.out.pval.show_stars",
+        "Show significance stars (* / ns)",
+        spec.show_significance_stars,
+        &crate::ControlEnablement::enabled(),
+    ) {
+        intents.push(UiIntent::StatParams(StatParamsIntent::SetShowSignificanceStars { show: !spec.show_significance_stars }));
+    }
 }
 
 fn render_fit_identifiability_and_flags_controls(

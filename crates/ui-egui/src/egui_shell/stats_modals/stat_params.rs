@@ -1184,6 +1184,11 @@ fn render_stat_options_tab(
         intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: i32::from(step) }));
     }
 
+    form.ui.add_space(4.0);
+    if form.modal_checkbox("edit.pval.show_stars", "Show significance stars (* / ns)", spec.show_significance_stars, &ControlEnablement::enabled()) {
+        intents.push(UiIntent::StatParams(StatParamsIntent::SetShowSignificanceStars { show: !spec.show_significance_stars }));
+    }
+
     if let AnalysisKind::DescriptiveStats(d) = &spec.kind {
         let locale = form.tokens.locale;
         form.ui.add_space(6.0);

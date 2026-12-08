@@ -336,9 +336,22 @@ pub fn format_axis_tick_with_format(value: f64, _scale: AxisScale, tick_format: 
     }
 }
 
-/// Format a raw `p`-value probability into a publication string (optionally with `P = ` prefix and stars).
+/// Format a raw `p`-value probability into a publication string (optionally with `P = ` prefix and stars at `alpha = 0.05`).
 #[must_use]
 pub fn format_pvalue_label(p: f64, format: PValueFormat, include_prefix: bool, include_stars: bool, policy: &LocaleNumberPolicy) -> String {
+    format_pvalue_label_at_alpha(p, format, include_prefix, include_stars, policy, 0.05)
+}
+
+/// Format a raw `p`-value probability into a publication string (optionally with `P = ` prefix and stars evaluated against `alpha`).
+#[must_use]
+pub fn format_pvalue_label_at_alpha(
+    p: f64,
+    format: PValueFormat,
+    include_prefix: bool,
+    include_stars: bool,
+    policy: &LocaleNumberPolicy,
+    alpha: f64,
+) -> String {
     let raw = if p.is_finite() && (0.0..=1.0).contains(&p) {
         let clean_p = if p == 0.0 { 0.0 } else { p };
         format.format_p(clean_p)
@@ -360,7 +373,7 @@ pub fn format_pvalue_label(p: f64, format: PValueFormat, include_prefix: bool, i
     }
 
     if include_stars && p.is_finite() && (0.0..=1.0).contains(&p) {
-        let stars = format.stars(p);
+        let stars = format.stars_at_alpha(p, alpha);
         out.push(' ');
         out.push_str(stars);
     }

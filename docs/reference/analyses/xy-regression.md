@@ -21,7 +21,7 @@ Simple linear regression fits the ordinary least-squares line $Y = \beta_0 + \be
   - `x_range_filter`: an optional inclusive `[x_min, x_max]` filter on the predictor. Related plot settings are `plot_x_min`, `plot_x_max`, and `plot_segments` (default `100`, maximum `10,000`).
 - **Reported outputs:**
   - **Summary:** slope and intercept with their SEs and `conf%` *t*-based CIs, $X$-intercept with its exact Fieller confidence set (no SE), $1/\text{slope}$ (point estimate only), $R^2$, Pearson $r$, $S_{y.x}$, $\text{RSS}$, $F$, *P*, a Wald–Wolfowitz runs test along $X$, and a lack-of-fit *F* test based on replicates.
-  - **Model Comparison:** ANCOVA tests of equal slopes and of equal elevations across datasets (the equal-elevations test is omitted when the equal-slopes test is significant at $P < 0.05$).
+  - **Model Comparison:** ANCOVA tests of equal slopes and of equal elevations across datasets (the equal-elevations test is always computed; when the equal-slopes $P$ value is small, a caveat notes that comparing elevations assumes parallel lines).
   - **Interpolated Unknowns:** `Interpolated X` and `Interpolated Y` predictions, and the curve bands.
 - **Diagnostic checks:** The checklist notes the error-variance ratio ($\lambda$) assumed by Deming regression, nonlinearity detected by the runs test, the replicate lack-of-fit result, and points excluded by the range filter.
 - **Edge cases and limits:**

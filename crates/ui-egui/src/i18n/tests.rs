@@ -36,6 +36,8 @@ fn locale_normalization_and_presets_work_without_panics() {
     assert!(!de.is_rtl());
     assert_eq!(de.format_axis_tick(12.34, AxisScale::Linear), "12,34");
     assert_eq!(de.format_pvalue(0.0023, PValueFormat::FourDecimal, true, true), "P = 0,0023 **");
+    assert_eq!(de.format_pvalue_at_alpha(0.03, PValueFormat::FourDecimal, true, true, 0.01), "P = 0,0300 ns");
+    assert_eq!(de.format_pvalue_at_alpha(0.03, PValueFormat::FourDecimal, true, false, 0.01), "P = 0,0300");
 
     let ar = LocalePreset::for_locale("ar-EG");
     assert_eq!(ar.locale, "ar");

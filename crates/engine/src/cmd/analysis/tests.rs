@@ -293,3 +293,53 @@ fn all_descriptor_shorthands_resolve_and_validate_domain_and_table_compat() {
     assert_eq!(eq_kind.id(), AnalysisKindId::NonlinearRegression);
     assert!(eq_kind.descriptor().accepts_equation_id_shorthand);
 }
+
+#[test]
+fn show_significance_stars_defaults_false_and_toggles_via_commands() {
+    use curvebook_doc::ResultCell;
+
+    let collect_stars = |session: &Session, id: &str| -> Vec<String> {
+        session
+            .document()
+            .result_sheet(&SheetId::new(id))
+            .expect("result sheet")
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.rows.iter())
+            .flatten()
+            .filter_map(|cell| match cell {
+                ResultCell::PValue { stars, .. } => Some(stars.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mut session = session_with_col_data();
+    // 1. Default via `stats.run` -> `show_significance_stars == false` and all P-value stars empty.
+    session.execute("stats.run", json!({ "source_sheet_id": "col1", "sheet_id": "t_default", "kind": "unpaired_t" })).expect("default unpaired_t");
+    assert!(!session.document().result_sheet(&SheetId::new("t_default")).expect("t_default").analysis.show_significance_stars);
+    let default_stars = collect_stars(&session, "t_default");
+    assert!(!default_stars.is_empty(), "expected at least one PValue cell");
+    assert!(default_stars.iter().all(String::is_empty), "default PValue stars must be empty, got {default_stars:?}");
+
+    // 2. Opt-in via `analysis.run` -> `show_significance_stars == true` and non-empty stars.
+    session
+        .execute("analysis.run", json!({ "source_sheet_id": "col1", "sheet_id": "t_stars", "kind": "unpaired_t", "show_significance_stars": true }))
+        .expect("opt-in unpaired_t");
+    assert!(session.document().result_sheet(&SheetId::new("t_stars")).expect("t_stars").analysis.show_significance_stars);
+    let opt_in_stars = collect_stars(&session, "t_stars");
+    assert!(opt_in_stars.iter().any(|s| !s.is_empty()), "opt-in PValue stars must be populated, got {opt_in_stars:?}");
+
+    // 3. Toggle on via `analysis.updateParams` (top-level), then toggle off via nested `params`.
+    session
+        .execute("analysis.updateParams", json!({ "sheet_id": "t_default", "show_significance_stars": true }))
+        .expect("enable stars via updateParams");
+    assert!(session.document().result_sheet(&SheetId::new("t_default")).expect("t_default").analysis.show_significance_stars);
+    assert!(collect_stars(&session, "t_default").iter().any(|s| !s.is_empty()));
+
+    session
+        .execute("analysis.updateParams", json!({ "sheet_id": "t_default", "params": { "show_significance_stars": false } }))
+        .expect("disable stars via updateParams params");
+    assert!(!session.document().result_sheet(&SheetId::new("t_default")).expect("t_default").analysis.show_significance_stars);
+    assert!(collect_stars(&session, "t_default").iter().all(String::is_empty));
+}

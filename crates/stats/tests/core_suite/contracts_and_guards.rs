@@ -4,20 +4,22 @@
 use crate::common::{
     assert_all_sheet_numbers_finite, assert_bad_selections, assert_close, assert_diagnostics_only, assert_p_stars_ns, cell_num, cell_p_stars,
     col_sheet, col_sheet_cells, contingency_sheet, group_input, grouped_sheet_fill, has_ignored_text_warn, has_listwise_info, mv_cells_sheet,
-    mv_num_sheet, nested_sheet, parts_sheet, presum_col_sheet, row_cell, run_kind, run_kind_conf, run_kind_sel, scalar, scalar_ds, survival_sheet,
-    tab_by_id, xy_multi_sheet,
+    mv_num_sheet, nested_sheet, parts_sheet, presum_col_sheet, row_cell, run_kind, run_kind_conf, run_kind_conf_stars, run_kind_sel, run_kind_stars,
+    scalar, scalar_ds, survival_sheet, tab_by_id, xy_multi_sheet,
 };
 use curvebook_doc::{
-    AnalysisKind, BlandAltmanSpec, Cell, ClusterDistance, ClusterLinkage, ColumnDesignHint, ColumnTable, ContingencyMethod, ContingencySpec,
-    CoxTieMethod, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GlmFamily, GlmSpec, KappaWeighting, MultipleRowTestsSpec, MultiplicityMethod,
-    MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, OutlierSpec, PValueFormat, PValueStackMethod,
-    PValueStackSpec, PassingBablokSpec, ResultCell, RocCiMethod, RocSpec, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod,
-    TwoGroupSpec, VariableRole,
+    AnalysisKind, BlandAltmanSpec, Cell, ChecklistStatus, ClusterDistance, ClusterLinkage, ColumnDesignHint, ColumnTable, ContingencyMethod,
+    ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GlmFamily, GlmSpec, KappaWeighting, LeveneTestSpec,
+    MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, OutlierSpec,
+    PValueFormat, PValueStackMethod, PValueStackSpec, PassingBablokSpec, ResultCell, RocCiMethod, RocSpec, SubcolumnMode, SurvivalAnalysisSpec,
+    TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_stats::StatsError;
 use curvebook_stats::common::{p_cell_at_alpha, resolve_selected_indices, try_resolve_selected_indices};
-use curvebook_stats::multiplicity::{MultiplicityProcedure, build_multiplicity_tab, compare_groups_with_procedure};
+use curvebook_stats::multiplicity::{
+    MultiplicityProcedure, build_multiplicity_tab, build_multiplicity_tab_with_options, compare_groups_with_procedure,
+};
 use curvebook_stats::two_group::unpaired_t_test;
 
 #[test]
@@ -394,6 +396,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
     }
 
     // 2. Two-group, Descriptive one-sample, MultipleRow, PValueStack, Multiplicity tab, Contingency, PartsOfWhole, ROC.
+    // Default show_significance_stars = false emits empty stars; opt-in show_significance_stars = true emits alpha-aware stars.
     let (a, b) = ([1.0, 2.0, 3.0, 4.0, 5.0], [3.5, 4.5, 5.5, 6.5, 7.5]);
     let sh_tg = col_sheet("tg82", &[("A", &a), ("B", &b)]);
     assert_eq!(
@@ -403,11 +406,20 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
             0
         ))
         .1,
+        ""
+    );
+    assert_eq!(
+        cell_p_stars(row_cell(
+            tab_by_id(&run_kind_conf_stars(&sh_tg, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()), 95.0).unwrap(), "two-group"),
+            "P value",
+            0
+        ))
+        .1,
         "*"
     );
     assert_p_stars_ns(
         row_cell(
-            tab_by_id(&run_kind_conf(&sh_tg, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()), 99.0).unwrap(), "two-group"),
+            tab_by_id(&run_kind_conf_stars(&sh_tg, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()), 99.0).unwrap(), "two-group"),
             "P value",
             0,
         ),
@@ -415,7 +427,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
     );
 
     let sh_1s = col_sheet("1s82", &[("X", &a)]);
-    let r_1s = run_kind_conf(
+    let r_1s = run_kind_conf_stars(
         &sh_1s,
         AnalysisKind::DescriptiveStats(DescriptiveSpec { run_normality_battery: false, hypothetical_value: Some(1.0), ..Default::default() }),
         99.0,
@@ -424,7 +436,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
     assert_p_stars_ns(row_cell(tab_by_id(&r_1s, "one-sample"), "One-sample t P", 0), "Descriptive 1s 99%");
 
     let g_mr = grouped_sheet_fill("mr82", 2, 1, 5, |c, _, s| Some(if c == 0 { a[s] } else { b[s] }));
-    let r_mr = run_kind_conf(
+    let r_mr = run_kind_conf_stars(
         &g_mr,
         AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
             multiplicity: MultiplicitySpec {
@@ -442,7 +454,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
     assert_eq!(cell_p_stars(row_cell(tab_by_id(&r_mr, "multiple-row-comparisons"), "Row 1", 5)).1, "*");
     assert_eq!(cell_p_stars(row_cell(tab_by_id(&r_mr, "multiple-row-comparisons"), "Row 1", 6)).1, "ns");
 
-    let r_ps = run_kind(
+    let r_ps = run_kind_stars(
         &col_sheet("ps82", &[("P", &[0.03, 0.002, 0.50])]),
         AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::Bonferroni, threshold: 0.01, column: None }),
     )
@@ -460,8 +472,15 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
         false,
     )
     .unwrap();
-    assert_eq!(cell_p_stars(&build_multiplicity_tab(&details, "MC", PValueFormat::FourDecimal, ConfidenceLevel::PERCENT_99).rows[0][5]).1, "ns");
-    assert_eq!(cell_p_stars(&build_multiplicity_tab(&details, "MC", PValueFormat::FourDecimal, ConfidenceLevel::DEFAULT_95).rows[0][5]).1, "ns");
+    assert_eq!(cell_p_stars(&build_multiplicity_tab(&details, "MC", PValueFormat::FourDecimal, ConfidenceLevel::DEFAULT_95).rows[0][5]).1, "");
+    assert_eq!(
+        cell_p_stars(&build_multiplicity_tab_with_options(&details, "MC", PValueFormat::FourDecimal, ConfidenceLevel::PERCENT_99, true).rows[0][5]).1,
+        "ns"
+    );
+    assert_eq!(
+        cell_p_stars(&build_multiplicity_tab_with_options(&details, "MC", PValueFormat::FourDecimal, ConfidenceLevel::DEFAULT_95, true).rows[0][5]).1,
+        "ns"
+    );
 
     let r_ct = run_kind_conf(
         &contingency_sheet("ct82", &[&[11, 4], &[5, 10]]),
@@ -846,4 +865,130 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
         assert_diagnostics_only(&res, name);
         assert_all_sheet_numbers_finite(&res, name);
     }
+}
+
+#[test]
+fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
+    // 1. Levene: default omits "Significantly different variances..." row and stars; opt-in includes both.
+    let sh_lev = col_sheet("lev-gate", &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("B", &[1.0, 10.0, 20.0, 30.0, 40.0])]);
+    let lev_kind = AnalysisKind::LeveneTest(LeveneTestSpec::default());
+    let lev_default = run_kind(&sh_lev, lev_kind.clone()).unwrap();
+    let lev_tab_def = tab_by_id(&lev_default, "levene-summary");
+    assert!(!lev_tab_def.row_labels.iter().any(|l| l.starts_with("Significantly different variances")));
+    assert_eq!(cell_p_stars(row_cell(lev_tab_def, "P value", 0)).1, "");
+    let lev_stars = run_kind_stars(&sh_lev, lev_kind).unwrap();
+    let lev_tab_st = tab_by_id(&lev_stars, "levene-summary");
+    assert!(lev_tab_st.row_labels.iter().any(|l| l.starts_with("Significantly different variances")));
+    assert!(!cell_p_stars(row_cell(lev_tab_st, "P value", 0)).1.is_empty());
+
+    // 2. One-way ANOVA multiplicity table: default omits "Significant" column and stars; opt-in includes both.
+    let sh_ow = col_sheet("ow-gate", &[("A", &[1.0, 2.0, 3.0, 4.0]), ("B", &[6.0, 7.0, 8.0, 9.0]), ("C", &[12.0, 13.0, 14.0, 15.0])]);
+    let ow_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..MultiplicitySpec::default() },
+        ..Default::default()
+    });
+    let ow_default = run_kind(&sh_ow, ow_kind.clone()).unwrap();
+    let ow_mc_def = tab_by_id(&ow_default, "multiple-comparisons");
+    assert!(!ow_mc_def.column_headers.iter().any(|h| h == "Significant"));
+    assert_eq!(ow_mc_def.column_headers.len(), 7);
+    assert_eq!(cell_p_stars(&ow_mc_def.rows[0][4]).1, "");
+    assert_eq!(cell_p_stars(&ow_mc_def.rows[0][5]).1, "");
+    assert_diagnostics_only(&ow_default, "OneWayGate");
+    for item in &ow_default.checklist {
+        assert!(!item.explanation.to_ascii_lowercase().contains("satisfied"), "dichotomous prose in {:?}", item.explanation);
+    }
+    let ow_stars = run_kind_stars(&sh_ow, ow_kind).unwrap();
+    let ow_mc_st = tab_by_id(&ow_stars, "multiple-comparisons");
+    assert_eq!(ow_mc_st.column_headers.last().map(String::as_str), Some("Significant"));
+    assert_eq!(ow_mc_st.column_headers.len(), 8);
+    assert!(!cell_p_stars(&ow_mc_st.rows[0][5]).1.is_empty());
+
+    // 3. Survival KM pairwise table: default omits "Significant" column; opt-in includes it.
+    let sh_km = survival_sheet(
+        "km-gate",
+        &[
+            ("A", &[(1.0, true), (2.0, true), (3.0, true), (4.0, true), (5.0, true)]),
+            ("B", &[(6.0, true), (7.0, true), (8.0, true), (9.0, true), (10.0, true)]),
+            ("C", &[(11.0, true), (12.0, true), (13.0, true), (14.0, true), (15.0, true)]),
+        ],
+    );
+    let km_kind = AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: true,
+        gehan_breslow_wilcoxon: false,
+        trend_test: false,
+        ratio_median_ci: false,
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..MultiplicitySpec::default() },
+        compute_rmst: false,
+        rmst_horizon: None,
+        mv_time_column: None,
+        mv_status_column: None,
+        mv_status_columns: Vec::new(),
+        mv_group_column: None,
+        mv_group_columns: Vec::new(),
+        asymmetrical_greenwood_ci: false,
+        event_code: None,
+        censored_code: None,
+        treat_other_as: Default::default(),
+    });
+    let km_def = run_kind(&sh_km, km_kind.clone()).unwrap();
+    let km_pw_def = tab_by_id(&km_def, "survival-pairwise");
+    assert!(!km_pw_def.column_headers.iter().any(|h| h == "Significant"));
+    assert_eq!(km_pw_def.column_headers.len(), 5);
+    assert_eq!(cell_p_stars(&km_pw_def.rows[0][1]).1, "");
+    let km_st = run_kind_stars(&sh_km, km_kind).unwrap();
+    let km_pw_st = tab_by_id(&km_st, "survival-pairwise");
+    assert_eq!(km_pw_st.column_headers.last().map(String::as_str), Some("Significant"));
+    assert_eq!(km_pw_st.column_headers.len(), 6);
+
+    // 4. Threshold-screening analyses (PValueStack and MultipleRowTTests) keep their discovery/Significant columns by default.
+    let ps_def = run_kind(
+        &col_sheet("ps-gate", &[("P", &[0.001, 0.50])]),
+        AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::Bonferroni, threshold: 0.05, column: None }),
+    )
+    .unwrap();
+    assert!(tab_by_id(&ps_def, "pvalue-stack-summary").row_labels.iter().any(|l| l.contains("Discoveries")));
+    assert_eq!(cell_p_stars(&tab_by_id(&ps_def, "pvalue-stack-adjusted").rows[0][4]).1, "");
+
+    let g_mr = grouped_sheet_fill("mr-gate", 2, 1, 5, |c, _, s| Some(if c == 0 { (s + 1) as f64 } else { (s + 4) as f64 }));
+    let mr_def = run_kind(&g_mr, AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).unwrap();
+    assert!(tab_by_id(&mr_def, "multiple-row-comparisons").column_headers.iter().any(|h| h == "Significant"));
+
+    // 5. Cox PH Schoenfeld checklist respects spec.confidence_level.alpha() and uses non-dichotomous diagnostic prose.
+    // Crossing-hazard cohort (X=1 has early events + long-term survivors; X=0 has steady mid-range events)
+    // produces a Schoenfeld P value between 0.01 and 0.05, so 99% CI (alpha=0.01) => Pass while 95% CI (alpha=0.05) => Warn.
+    let cox_sh = mv_num_sheet(
+        "cox-ph-alpha",
+        &[
+            ("Time", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0, 22.0, 24.0]),
+            ("Status", &[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            ("X", &[1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+        ],
+    );
+    let cox_kind = AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+        time_column: 0,
+        status_column: 1,
+        predictor_columns: vec![2],
+        reference_levels: vec![],
+        tie_method: CoxTieMethod::Efron,
+        formula: None,
+        covariate_profiles: Vec::new(),
+        nested_comparison: None,
+        emit_cox_snell_residuals: false,
+        ci_method: Default::default(),
+        event_code: None,
+        censored_code: None,
+        treat_other_as: Default::default(),
+    });
+    let cox_95 = run_kind_conf(&cox_sh, cox_kind.clone(), 95.0).unwrap();
+    let p_schoen = scalar(&cox_95, "Global Schoenfeld P");
+    assert!(p_schoen.is_finite() && p_schoen > 0.01 && p_schoen < 0.05, "expected Schoenfeld P in (0.01, 0.05), got {p_schoen}");
+    let cox_99 = run_kind_conf(&cox_sh, cox_kind, 99.0).unwrap();
+    let ph_pass = cox_99.checklist.iter().find(|c| c.assumption.contains("Schoenfeld")).unwrap();
+    let ph_warn = cox_95.checklist.iter().find(|c| c.assumption.contains("Schoenfeld")).unwrap();
+    assert_eq!(ph_pass.status, ChecklistStatus::Pass);
+    assert!(ph_pass.explanation.contains("weak evidence against proportional hazards"));
+    assert!(!ph_pass.explanation.contains("satisfied"));
+    assert_eq!(ph_warn.status, ChecklistStatus::Warn);
+    assert!(ph_warn.explanation.contains("time-varying hazard ratios"));
+    assert!(!ph_warn.explanation.contains("P < 0.05"));
 }

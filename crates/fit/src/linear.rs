@@ -37,7 +37,7 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{f_sf, student_t_two_sided_isf};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
-use crate::diagnostics::{LackOfFitResult, RunsTestResult, replicates_lack_of_fit, runs_test};
+use crate::diagnostics::{LackOfFitResult, RunsTestResult, replicates_lack_of_fit_at_alpha, runs_test_at_alpha};
 use crate::error::FitError;
 use crate::types::{DataPoint, validated_replicate_moments};
 
@@ -357,17 +357,17 @@ pub struct LinearComparisonResult {
     pub df_slopes: (usize, usize),
     /// Upper-tail *F* *P* value testing parallel lines ($H_0: b_1 = \dots = b_k$).
     pub p_slopes: f64,
-    /// True when `p_slopes < 0.05` (slopes differ significantly so elevation/intercept comparison is omitted).
+    /// True when `p_slopes < alpha` (slopes differ at the configured significance level).
     pub slopes_significantly_different: bool,
     /// Common pooled within-group slope $\sum S_{xy, i} / \sum S_{xx, i}$ under the equal-slopes model.
     pub pooled_slope: f64,
-    /// ANCOVA *F*-statistic testing equality of line elevations/intercepts assuming equal slopes (`None` when `slopes_significantly_different`).
+    /// ANCOVA *F*-statistic testing equality of line elevations/intercepts assuming equal slopes (`None` when forced through the origin).
     pub f_intercepts: Option<f64>,
-    /// Numerator and denominator degrees of freedom `(k - 1, sum(n_i) - k - 1)` for the elevation test (`None` when slopes differ).
+    /// Numerator and denominator degrees of freedom `(k - 1, sum(n_i) - k - 1)` for the elevation test (`None` when forced through the origin).
     pub df_intercepts: Option<(usize, usize)>,
-    /// Upper-tail *F* *P* value testing equal elevations under common slope (`None` when slopes differ).
+    /// Upper-tail *F* *P* value testing equal elevations under common slope (`None` when forced through the origin).
     pub p_intercepts: Option<f64>,
-    /// True when `p_intercepts < 0.05` under parallel lines (`None` when slopes differ significantly).
+    /// True when `p_intercepts < alpha` under parallel lines (`None` when forced through the origin).
     pub intercepts_significantly_different: Option<bool>,
 }
 
@@ -630,8 +630,9 @@ pub(crate) fn fit_linear_points(
     let mut ordered_pairs: Vec<(f64, f64)> = fit.series.xs.iter().copied().zip(fit.raw_res.iter().copied()).collect();
     ordered_pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
     let sorted_res: Vec<f64> = ordered_pairs.into_iter().map(|(_, res)| res).collect();
-    let runs = runs_test(&sorted_res);
-    let lack_of_fit = replicates_lack_of_fit(points, fit.rss, fit.df_res);
+    let alpha = opts.confidence_level.alpha();
+    let runs = runs_test_at_alpha(&sorted_res, alpha);
+    let lack_of_fit = replicates_lack_of_fit_at_alpha(points, fit.rss, fit.df_res, alpha);
 
     let inv_ctx = InverseQuadraticContext::from_fit(&fit, t_crit, is_constrained);
     let (x_intercept, x_intercept_ci) = match fixed_point {
@@ -1150,6 +1151,22 @@ fn interpolate_y_list(unknown_xs: &[f64], ctx: &InverseQuadraticContext) -> Vec<
 /// # Errors
 /// Returns [`FitError::InsufficientData`] if fewer than 2 datasets or too few points exist.
 pub fn compare_linear_lines(datasets: &[&[DataPoint]], force_through_origin: bool) -> Result<LinearComparisonResult, FitError> {
+    compare_linear_lines_at_alpha(datasets, force_through_origin, 0.05)
+}
+
+/// Compare slopes and intercepts of `k >= 2` linear regression datasets via ANCOVA at significance
+/// level `alpha` (Zar 2010, Ch. 18; Motulsky & Christopoulos 2004, Ch. 18).
+///
+/// Always computes the equal-intercepts ANCOVA test when `!force_through_origin` (even when
+/// `p_slopes < alpha`), so callers can report both tests alongside a parallel-lines caution.
+///
+/// # Errors
+/// Returns [`FitError::InsufficientData`] if fewer than 2 datasets or too few points exist,
+/// or [`FitError::InvalidParameter`] if `alpha` is outside `(0, 1)` or moments are degenerate.
+pub fn compare_linear_lines_at_alpha(datasets: &[&[DataPoint]], force_through_origin: bool, alpha: f64) -> Result<LinearComparisonResult, FitError> {
+    if !alpha.is_finite() || alpha <= 0.0 || alpha >= 1.0 {
+        return Err(FitError::InvalidParameter { name: "alpha", reason: format!("alpha must lie in (0, 1), got {alpha}") });
+    }
     let k = datasets.len();
     if k < 2 {
         return Err(FitError::InsufficientData { required: 2, actual: k });
@@ -1247,9 +1264,9 @@ pub fn compare_linear_lines(datasets: &[&[DataPoint]], force_through_origin: boo
         0.0
     };
     let p_slopes = if f_slopes.is_infinite() { 0.0 } else { f_sf(f_slopes, df_num_s as f64, df_den_s as f64)? };
-    let slopes_diff = p_slopes < 0.05;
+    let slopes_diff = p_slopes < alpha;
 
-    if force_through_origin || slopes_diff {
+    if force_through_origin {
         return Ok(LinearComparisonResult {
             dataset_count: k,
             f_slopes,
@@ -1297,7 +1314,7 @@ pub fn compare_linear_lines(datasets: &[&[DataPoint]], force_through_origin: boo
         f_intercepts: Some(f_int),
         df_intercepts: Some((df_num_s, df_den_i)),
         p_intercepts: Some(p_int),
-        intercepts_significantly_different: Some(p_int < 0.05),
+        intercepts_significantly_different: Some(p_int < alpha),
     })
 }
 

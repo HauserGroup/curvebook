@@ -107,10 +107,10 @@ fn volcano_labels_p_zero_ceiling_hit_counts_and_xy_row_titles() {
         }
     }
 
-    // Hit counts summary must match 8 Up / 8 Down / 24 NS.
+    // Hit counts summary must match 8 Up / 8 Down / 24 Below threshold.
     assert!(texts.iter().any(|t| t.rich.plain_text().contains("Up (8)")));
     assert!(texts.iter().any(|t| t.rich.plain_text().contains("Down (8)")));
-    assert!(texts.iter().any(|t| t.rich.plain_text().contains("NS (24)")));
+    assert!(texts.iter().any(|t| t.rich.plain_text().contains("Below threshold (24)")));
     // FDR q Y-axis title detected cleanly from data set title.
     assert!(texts.iter().any(|t| t.rich.plain_text().contains("-log10(q)")));
 

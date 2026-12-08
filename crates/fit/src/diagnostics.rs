@@ -170,7 +170,7 @@ pub struct RunsTestResult {
     pub p_too_few_runs: f64,
     /// Two-sided probability of observing a run count at least as extreme as `runs` relative to `expected_runs` (exact for $n \le 200$, or exact discrete convolution up to `400` total non-zero signs across curves of size $\le 200$, and continuity-corrected normal approximation for larger samples).
     pub p_two_sided: f64,
-    /// True when `p_too_few_runs < 0.05` (standard 5% non-randomness clustering threshold).
+    /// True when `p_too_few_runs < alpha` (non-randomness clustering threshold).
     pub deviates_significantly: bool,
 }
 
@@ -190,7 +190,7 @@ pub struct LackOfFitResult {
     pub f_stat: f64,
     /// Upper-tail *F*-distribution *P* value testing adequacy of the functional form (`1.0` if `f_stat <= 0`).
     pub p_value: f64,
-    /// True when `p_value < 0.05`, indicating statistically significant lack of fit.
+    /// True when `p_value < alpha`, indicating statistically significant lack of fit.
     pub significant_lack_of_fit: bool,
 }
 
@@ -203,7 +203,7 @@ pub struct NormalityTestResult {
     pub statistic: f64,
     /// Two-sided / upper-tail *P* value against normality; values below alpha reject Gaussian residuals.
     pub p_value: f64,
-    /// True when `p_value >= 0.05` (residuals are consistent with normality at the 5% level).
+    /// True when `p_value >= alpha` (residuals are consistent with normality at the configured level).
     pub passed: bool,
 }
 
@@ -1240,9 +1240,17 @@ pub fn compare_models_aicc(ss_a: f64, p_free_a: usize, ss_b: f64, p_free_b: usiz
 /// with mean `1 + 2 n1 n2 / n`, variance `2 n1 n2 (2 n1 n2 - n) / (n^2 (n - 1))`, and a 0.5
 /// continuity correction. Zero residuals are dropped. Use in curve fitting follows
 /// Motulsky & Christopoulos (2004); `deviates_significantly` uses the one-sided "too few runs"
-/// p-value at a fixed `0.05`.
+/// p-value at a fixed `0.05` (use [`runs_test_at_alpha`] to specify `alpha`).
 #[must_use]
 pub fn runs_test(residuals: &[f64]) -> RunsTestResult {
+    runs_test_at_alpha(residuals, 0.05)
+}
+
+/// Wald–Wolfowitz runs test on ordered residuals at significance level `alpha`.
+///
+/// See [`runs_test`] for references and exact/asymptotic distribution details.
+#[must_use]
+pub fn runs_test_at_alpha(residuals: &[f64], alpha: f64) -> RunsTestResult {
     let signs: Vec<bool> = residuals.iter().filter(|&&r| r.is_finite() && r != 0.0).map(|&r| r > 0.0).collect();
     let n_above = signs.iter().filter(|&&s| s).count();
     let n_below = signs.len() - n_above;
@@ -1297,7 +1305,7 @@ pub fn runs_test(residuals: &[f64]) -> RunsTestResult {
         expected_runs: expected,
         p_too_few_runs: p_too_few,
         p_two_sided,
-        deviates_significantly: p_too_few < 0.05,
+        deviates_significantly: p_too_few < alpha,
     }
 }
 
@@ -1309,12 +1317,14 @@ pub fn runs_test(residuals: &[f64]) -> RunsTestResult {
 /// signs, the null PMF is obtained by exact discrete convolution of the per-curve runs
 /// distributions; otherwise it uses the continuity-corrected normal approximation from the sum
 /// of exact stratum expectations and variances.
-pub(crate) fn combine_runs_tests(per_dataset: &[RunsTestResult]) -> Option<RunsTestResult> {
+pub(crate) fn combine_runs_tests(per_dataset: &[RunsTestResult], alpha: f64) -> Option<RunsTestResult> {
     if per_dataset.is_empty() {
         return None;
     }
     if per_dataset.len() == 1 {
-        return Some(per_dataset[0].clone());
+        let mut single = per_dataset[0].clone();
+        single.deviates_significantly = single.p_too_few_runs < alpha;
+        return Some(single);
     }
 
     let total_runs: usize = per_dataset.iter().map(|t| t.runs).sum();
@@ -1368,7 +1378,7 @@ pub(crate) fn combine_runs_tests(per_dataset: &[RunsTestResult]) -> Option<RunsT
         expected_runs: expected_total,
         p_too_few_runs: p_too_few,
         p_two_sided,
-        deviates_significantly: p_too_few < 0.05,
+        deviates_significantly: p_too_few < alpha,
     })
 }
 
@@ -1511,6 +1521,14 @@ fn group_pure_error_ss(rows: &[ReplicateRow]) -> Option<f64> {
 /// on the same unweighted scale (weighted / Poisson fits use weighted deviance/SS partitions).
 #[must_use]
 pub fn replicates_lack_of_fit(points: &[DataPoint], ss_res: f64, df_res: usize) -> Option<LackOfFitResult> {
+    replicates_lack_of_fit_at_alpha(points, ss_res, df_res, 0.05)
+}
+
+/// Replicates test for lack of fit at significance level `alpha`.
+///
+/// See [`replicates_lack_of_fit`] for references and pure-error / lack-of-fit partition details.
+#[must_use]
+pub fn replicates_lack_of_fit_at_alpha(points: &[DataPoint], ss_res: f64, df_res: usize, alpha: f64) -> Option<LackOfFitResult> {
     if points.is_empty() || df_res == 0 || !ss_res.is_finite() || ss_res < 0.0 {
         return None;
     }
@@ -1558,7 +1576,7 @@ pub fn replicates_lack_of_fit(points: &[DataPoint], ss_res: f64, df_res: usize) 
         df_lack_of_fit,
         f_stat,
         p_value,
-        significant_lack_of_fit: p_value < 0.05,
+        significant_lack_of_fit: p_value < alpha,
     })
 }
 
@@ -1570,8 +1588,21 @@ pub fn replicates_lack_of_fit(points: &[DataPoint], ss_res: f64, df_res: usize) 
 /// Royston's normalising transformations for `4 <= n <= 5000`.
 #[must_use]
 pub fn shapiro_wilk_test(values: &[f64]) -> Option<NormalityTestResult> {
+    shapiro_wilk_test_at_alpha(values, 0.05)
+}
+
+/// Shapiro–Wilk normality test at significance level `alpha` (`3 <= n <= 5000`).
+///
+/// See [`shapiro_wilk_test`] for references and algorithm details.
+#[must_use]
+pub fn shapiro_wilk_test_at_alpha(values: &[f64], alpha: f64) -> Option<NormalityTestResult> {
     let res = shapiro_wilk(values).ok()?;
-    Some(NormalityTestResult { test_name: String::from("Shapiro-Wilk"), statistic: res.statistic, p_value: res.p_value, passed: res.p_value >= 0.05 })
+    Some(NormalityTestResult {
+        test_name: String::from("Shapiro-Wilk"),
+        statistic: res.statistic,
+        p_value: res.p_value,
+        passed: res.p_value >= alpha,
+    })
 }
 
 /// D'Agostino–Pearson $K^2$ omnibus normality test (`n >= 8`).
@@ -1583,12 +1614,20 @@ pub fn shapiro_wilk_test(values: &[f64]) -> Option<NormalityTestResult> {
 /// Reference: D'Agostino, R. B. (1970). Transformation to normality of the null distribution of g1. *Biometrika* 57(3), 679–681.
 #[must_use]
 pub fn dagostino_pearson_test(values: &[f64]) -> Option<NormalityTestResult> {
+    dagostino_pearson_test_at_alpha(values, 0.05)
+}
+
+/// D'Agostino–Pearson $K^2$ omnibus normality test at significance level `alpha` (`n >= 8`).
+///
+/// See [`dagostino_pearson_test`] for references and algorithm details.
+#[must_use]
+pub fn dagostino_pearson_test_at_alpha(values: &[f64], alpha: f64) -> Option<NormalityTestResult> {
     let res = dagostino_pearson(values).ok()?;
     Some(NormalityTestResult {
         test_name: String::from("D'Agostino-Pearson K2"),
         statistic: res.statistic,
         p_value: res.p_value,
-        passed: res.p_value >= 0.05,
+        passed: res.p_value >= alpha,
     })
 }
 
@@ -1600,13 +1639,21 @@ pub fn dagostino_pearson_test(values: &[f64]) -> Option<NormalityTestResult> {
 /// tabulated in D'Agostino & Stephens (1986).
 #[must_use]
 pub fn anderson_darling_test(values: &[f64]) -> Option<NormalityTestResult> {
+    anderson_darling_test_at_alpha(values, 0.05)
+}
+
+/// Anderson–Darling normality test at significance level `alpha` (`n >= 8`).
+///
+/// See [`anderson_darling_test`] for references and algorithm details.
+#[must_use]
+pub fn anderson_darling_test_at_alpha(values: &[f64], alpha: f64) -> Option<NormalityTestResult> {
     let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     let res = anderson_darling(&finite).ok()?;
     Some(NormalityTestResult {
         test_name: String::from("Anderson-Darling A2*"),
         statistic: res.statistic,
         p_value: res.p_value,
-        passed: res.p_value >= 0.05,
+        passed: res.p_value >= alpha,
     })
 }
 
@@ -1618,6 +1665,14 @@ pub fn anderson_darling_test(values: &[f64]) -> Option<NormalityTestResult> {
 /// verified against Dallal & Wilkinson 1986 Table 1 and hold-out simulations including `n > 100`).
 #[must_use]
 pub fn lilliefors_ks_test(values: &[f64]) -> Option<NormalityTestResult> {
+    lilliefors_ks_test_at_alpha(values, 0.05)
+}
+
+/// Lilliefors-adjusted Kolmogorov–Smirnov normality test at significance level `alpha` (`n >= 5`).
+///
+/// See [`lilliefors_ks_test`] for references and algorithm details.
+#[must_use]
+pub fn lilliefors_ks_test_at_alpha(values: &[f64], alpha: f64) -> Option<NormalityTestResult> {
     let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     let n = sorted.len();
     if n < 5 {
@@ -1627,7 +1682,7 @@ pub fn lilliefors_ks_test(values: &[f64]) -> Option<NormalityTestResult> {
     let d_max = lilliefors_d_from_sorted(&sorted).ok()?;
     let p_value = lilliefors_p_value(d_max, n).ok()?;
 
-    Some(NormalityTestResult { test_name: String::from("Kolmogorov-Smirnov (Lilliefors)"), statistic: d_max, p_value, passed: p_value >= 0.05 })
+    Some(NormalityTestResult { test_name: String::from("Kolmogorov-Smirnov (Lilliefors)"), statistic: d_max, p_value, passed: p_value >= alpha })
 }
 
 /// Homoscedasticity check via Spearman rank correlation between `|residual|` and predicted `Y`.

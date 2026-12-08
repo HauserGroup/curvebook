@@ -342,6 +342,13 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
         "docs/reference/analyses.md",
     ),
     guide(
+        "interpreting-results.html",
+        "Interpreting P values, confidence intervals, and S-values",
+        "Why CurveBook avoids a default P < 0.05 cutoff, how to read effect sizes and compatibility intervals, and how S-values work.",
+        "analyses",
+        "docs/reference/interpreting-results.md",
+    ),
+    guide(
         "analyses/transforms.html",
         "Data transforms & simulations",
         "Math transforms, normalization, baseline subtraction, transposition, pruning, row statistics, fractions of total, and Monte Carlo simulation.",

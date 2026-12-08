@@ -18,8 +18,8 @@ use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::{
     AiccComparisonResult, CovarianceDiagnostics, HomoscedasticityResult, InformationCriteria, LackOfFitResult, NormalityTestResult,
-    RoutDetectionResult, RunsTestResult, anderson_darling_test, combine_runs_tests, dagostino_pearson_test, homoscedasticity_spearman_test,
-    lilliefors_ks_test, rout_detect_outliers_core, shapiro_wilk_test,
+    RoutDetectionResult, RunsTestResult, anderson_darling_test_at_alpha, combine_runs_tests, dagostino_pearson_test_at_alpha,
+    homoscedasticity_spearman_test, lilliefors_ks_test_at_alpha, rout_detect_outliers_core, shapiro_wilk_test_at_alpha,
 };
 use crate::error::FitError;
 use crate::solver::irls::compute_unscaled_cov;
@@ -445,7 +445,13 @@ pub(in crate::solver) fn group_pure_error_deviance_poisson(obs: &[ObsRecord], id
 
 /// Observation-consistent replicates lack-of-fit test honoring replicate summary moments
 /// (`sqrt(n)`, `(n-1)*sd^2`), WLS weights (`1/Y^2`, `1/SD^2`, etc.), and Poisson deviance.
-pub(in crate::solver) fn replicates_lack_of_fit_obs(obs: &[ObsRecord], weighted_ss: f64, df: usize, method: FitMethod) -> Option<LackOfFitResult> {
+pub(in crate::solver) fn replicates_lack_of_fit_obs(
+    obs: &[ObsRecord],
+    weighted_ss: f64,
+    df: usize,
+    method: FitMethod,
+    alpha: f64,
+) -> Option<LackOfFitResult> {
     if obs.is_empty() || !weighted_ss.is_finite() || weighted_ss < 0.0 || df == 0 {
         return None;
     }
@@ -490,7 +496,7 @@ pub(in crate::solver) fn replicates_lack_of_fit_obs(obs: &[ObsRecord], weighted_
     }
     let f_stat = ms_lof / ms_pe;
     let p_value = f_sf(f_stat, df_lack_of_fit as f64, df_pure_error as f64).ok()?;
-    Some(LackOfFitResult { ss_pure_error, df_pure_error, ss_lack_of_fit, df_lack_of_fit, f_stat, p_value, significant_lack_of_fit: p_value < 0.05 })
+    Some(LackOfFitResult { ss_pure_error, df_pure_error, ss_lack_of_fit, df_lack_of_fit, f_stat, p_value, significant_lack_of_fit: p_value < alpha })
 }
 
 /// ROUT outlier detection per Motulsky & Brown (2006, *BMC Bioinformatics* 7:123): computes RSDR
@@ -527,15 +533,16 @@ pub(in crate::solver) fn compute_residual_diagnostics(
     df: usize,
     config: &SolverConfig,
 ) -> ResidualDiagnosticsBundle {
+    let alpha = config.confidence.alpha();
     let runs_res = if config.compute_runs_test {
         let per_ds_runs: Vec<RunsTestResult> = ds_results.iter().filter_map(|d| d.runs_test.clone()).collect();
-        combine_runs_tests(&per_ds_runs)
+        combine_runs_tests(&per_ds_runs, alpha)
     } else {
         None
     };
 
     let lof_res = if config.compute_lack_of_fit && config.method != FitMethod::RobustCauchy {
-        replicates_lack_of_fit_obs(obs, weighted_ss, df, config.method)
+        replicates_lack_of_fit_obs(obs, weighted_ss, df, config.method, alpha)
     } else {
         None
     };
@@ -552,16 +559,15 @@ pub(in crate::solver) fn compute_residual_diagnostics(
 
     let (norm_main, norm_ad, norm_ks) = if config.compute_normality {
         (
-            shapiro_wilk_test(&diag_residuals).or_else(|| dagostino_pearson_test(&diag_residuals)),
-            anderson_darling_test(&diag_residuals),
-            lilliefors_ks_test(&diag_residuals),
+            shapiro_wilk_test_at_alpha(&diag_residuals, alpha).or_else(|| dagostino_pearson_test_at_alpha(&diag_residuals, alpha)),
+            anderson_darling_test_at_alpha(&diag_residuals, alpha),
+            lilliefors_ks_test_at_alpha(&diag_residuals, alpha),
         )
     } else {
         (None, None, None)
     };
 
-    let homo_res =
-        if config.compute_homoscedasticity { homoscedasticity_spearman_test(y_hat_all, &diag_residuals, config.confidence.alpha()) } else { None };
+    let homo_res = if config.compute_homoscedasticity { homoscedasticity_spearman_test(y_hat_all, &diag_residuals, alpha) } else { None };
 
     ResidualDiagnosticsBundle {
         runs_test: runs_res,

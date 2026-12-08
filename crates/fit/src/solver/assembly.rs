@@ -8,7 +8,7 @@ use curvebook_doc::{CiBound, FitMethod};
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
 
-use crate::diagnostics::{CovarianceDiagnostics, compute_rsdr, runs_test};
+use crate::diagnostics::{CovarianceDiagnostics, compute_rsdr, runs_test_at_alpha};
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::curves::{CurveOverlayContext, build_curve_overlay, interpolate_x_from_y, interpolate_y_from_x, inverse_targets};
@@ -592,7 +592,7 @@ pub(in crate::solver) fn assemble_dataset_results(
         let ds_runs_test = if cfg.solver.compute_runs_test {
             ds_x_res.sort_by(|a, b| a.0.total_cmp(&b.0));
             let ordered_ds_res: Vec<f64> = ds_x_res.into_iter().map(|(_, r)| r).collect();
-            Some(runs_test(&ordered_ds_res))
+            Some(runs_test_at_alpha(&ordered_ds_res, cfg.solver.confidence.alpha()))
         } else {
             None
         };

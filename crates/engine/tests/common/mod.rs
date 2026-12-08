@@ -205,6 +205,7 @@ pub fn run_spec(session: &mut Session, spec: AnalysisSpec) -> CommandOutcome {
             confidence_percent: None,
             selected_data_sets: None,
             p_value_format: None,
+            show_significance_stars: None,
             create_graph: None,
             graph_sheet_id: None,
             allow_failed: None,
