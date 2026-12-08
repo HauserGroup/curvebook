@@ -584,6 +584,8 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         assert!(release_yml.contains(&needle), "missing schedule guard for `{secret}` in release.yml");
     }
     for required in [
+        "runner: ubuntu-24.04",
+        "runner: ubuntu-24.04-arm",
         "arch: [x64, arm64]",
         "targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc",
         "APPLE_CERTIFICATE",
@@ -611,6 +613,11 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
     ] {
         assert!(release_yml.contains(required), "release.yml missing `{required}`");
     }
+    let apprun_test = fs::read_to_string(root.join("packaging/linux/apprun-test.sh")).unwrap();
+    assert!(apprun_test.contains("CURVEBOOK_MAX_GLIBC"), "apprun-test.sh must enforce the Linux GLIBC ceiling");
+    let mcpb_tpl: serde_json::Value = serde_json::from_str(&fs::read_to_string(root.join("packaging/mcpb/server.json.in")).unwrap()).unwrap();
+    let mcpb_desc = mcpb_tpl.get("description").and_then(serde_json::Value::as_str).unwrap_or("");
+    assert!(!mcpb_desc.is_empty() && mcpb_desc.len() <= 100, "MCP Registry description must be 1..=100 chars (got {})", mcpb_desc.len());
     assert!(!fs::read_to_string(root.join("Cargo.toml")).unwrap().contains("cargo-cyclonedx"));
     assert!(!fs::read_to_string(root.join("Cargo.lock")).unwrap().contains("name = \"cargo-cyclonedx\""));
 }

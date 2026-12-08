@@ -78,6 +78,11 @@ def main() -> int:
         raise SystemExit(f"error: missing .mcpb digest(s) in {args.checksums}: {', '.join(missing)}")
 
     parsed = json.loads(rendered)
+    description = parsed.get("description", "")
+    if not isinstance(description, str) or not (1 <= len(description) <= 100):
+        raise SystemExit(
+            f"error: server.json description length must be 1..=100 chars for MCP Registry (got {len(description) if isinstance(description, str) else type(description).__name__})"
+        )
     for pkg in parsed.get("packages", []):
         sha = pkg.get("fileSha256", "")
         if not HEX64_RE.fullmatch(sha):

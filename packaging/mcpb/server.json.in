@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "@NAMESPACE@",
   "title": "CurveBook",
-  "description": "Offline biostatistics, nonlinear curve fitting (4PL/5PL, dose-response, EC50, enzyme kinetics), ANOVA, survival analysis, .pzfx/.prism import, and publication-grade graphing.",
+  "description": "Offline biostatistics, curve fitting, ANOVA, survival, .pzfx/.prism import, and publication graphs.",
   "repository": {
     "url": "https://github.com/HauserGroup/curvebook",
     "source": "github"
