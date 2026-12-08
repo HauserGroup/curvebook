@@ -10,8 +10,7 @@ use curvebook_format::registry::{ExportOptions, ExportSource, FormatKind, Format
 use serde_json::{Map, Value, json};
 
 use crate::cmd_convert::{
-    ExportFormat, ExportRequest, detect_export_format_from_path, export_from_document, is_unpacked_project_path, load_project_from_path,
-    run_guarded_cli,
+    ExportFormat, ExportRequest, detect_export_format_from_path, is_unpacked_project_path, load_project_from_path, run_guarded_cli,
 };
 use crate::error::CliError;
 use crate::sandbox::{PathResolver, WorkdirGuard};
@@ -140,9 +139,7 @@ pub fn run_direct_command_with_cancel(spec: &CommandSpec, args: &[String], cance
         None => Session::new(),
     };
 
-    if let Some(dir) = parsed.workdir.as_deref() {
-        session.set_path_policy(ExternalPathPolicy::workdir(Path::new(dir))?);
-    }
+    session.set_path_policy(resolver.to_engine_policy());
 
     let outcome = session.execute_with_caller(spec.id, parsed.params, Caller::Cli, cancelled)?;
     let warnings = outcome.warnings;
@@ -669,7 +666,13 @@ fn resolve_and_validate_out_target(resolver: &PathResolver, raw_out: &str) -> Re
 }
 
 fn persist_session_output(session: &Session, out_path: &Path, format: Option<ExportFormat>) -> Result<(), CliError> {
+    let out_str = out_path.to_string_lossy();
     if is_unpacked_project_path(out_path) || format == Some(ExportFormat::CurveBookDir) {
+        if let ExternalPathPolicy::Workdir(guard) = session.path_policy() {
+            let dir = guard.create_dir_all_and_open(&out_str).map_err(CliError::from)?;
+            curvebook_format::save_project_unpacked_dir_in(session.document(), &dir)?;
+            return Ok(());
+        }
         let reg = FormatRegistry::default_registry();
         let exporter = reg
             .exporter_by_format("curvebook.d")
@@ -683,23 +686,37 @@ fn persist_session_output(session: &Session, out_path: &Path, format: Option<Exp
         && exporter.descriptor().id != "curvebook.d"
         && matches!(exporter.descriptor().kind, FormatKind::Archive | FormatKind::Template | FormatKind::DelimitedText | FormatKind::ResultTable)
     {
-        exporter.export_path(ExportSource::Document(session.document()), out_path, &ExportOptions { pretty: true, ..ExportOptions::default() })?;
+        let opts = ExportOptions { pretty: true, ..ExportOptions::default() };
+        if session.path_policy().is_constrained() {
+            let bytes = exporter.export_bytes(ExportSource::Document(session.document()), &opts)?;
+            let kind = match exporter.descriptor().id {
+                "curvebook" => curvebook_engine::WriteTargetKind::ProjectArchive,
+                "cbtemplate" => curvebook_engine::WriteTargetKind::TemplateArchive,
+                other => curvebook_engine::WriteTargetKind::Export(other),
+            };
+            let _ = session.path_policy().write_guarded_bytes(&out_str, &bytes, kind, &curvebook_engine::WriteGuardContext::default())?;
+        } else {
+            exporter.export_path(ExportSource::Document(session.document()), out_path, &opts)?;
+        }
         return Ok(());
     }
 
     let fmt = format.ok_or_else(|| CliError::Usage(format!("unsupported output format for `{}`", out_path.display())))?;
-    export_from_document(&ExportRequest {
-        doc: session.document(),
-        out_path,
-        format: fmt,
-        sheet: None,
-        dpi: None,
-        pretty: true,
-        tab_index: None,
-        pdf_version: curvebook_pdf::PdfVersion::default(),
-        embedded_truetype_font: None,
-        experimental: false,
-    })?;
+    crate::cmd_convert::export_from_document_with_policy(
+        &ExportRequest {
+            doc: session.document(),
+            out_path,
+            format: fmt,
+            sheet: None,
+            dpi: None,
+            pretty: true,
+            tab_index: None,
+            pdf_version: curvebook_pdf::PdfVersion::default(),
+            embedded_truetype_font: None,
+            experimental: false,
+        },
+        session.path_policy(),
+    )?;
     Ok(())
 }
 

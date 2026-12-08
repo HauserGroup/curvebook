@@ -3,10 +3,13 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use crate::PlatformError;
+use crate::confined_fs::{ConfinedDir, validate_relative_subpath};
+use crate::fs::{AtomicWriteGuard, FileFingerprint};
 
 /// JSON parameter keys interpreted as filesystem paths inside engine commands.
 ///
@@ -51,27 +54,42 @@ pub const PATH_PARAM_KEYS: &[&str] = &[
     "fontPath",
 ];
 
-/// Canonicalized `--workdir` guard rejecting parent traversal (`..`), outside paths, and symlink escapes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Canonicalized `--workdir` guard retaining an open OS directory capability handle
+/// ([`ConfinedDir`]) and rejecting parent traversal (`..`), outside paths, and symlink escapes
+/// (including concurrent ancestor symlink replacement races).
+#[derive(Debug, Clone)]
 pub struct WorkdirGuard {
     canonical_root: PathBuf,
+    root_dir: Arc<ConfinedDir>,
 }
 
+impl PartialEq for WorkdirGuard {
+    fn eq(&self, other: &Self) -> bool {
+        self.canonical_root == other.canonical_root
+    }
+}
+
+impl Eq for WorkdirGuard {}
+
 impl WorkdirGuard {
-    /// Validate and canonicalize `workdir`.
+    /// Validate, canonicalize, and open an anchored directory handle to `workdir`.
     ///
     /// # Errors
     /// Returns [`PlatformError::InvalidPath`] if `workdir` is inaccessible or not a directory, or
-    /// [`PlatformError::Io`] if canonicalization fails.
+    /// [`PlatformError::Io`] if canonicalization or opening the directory handle fails.
     pub fn new(workdir: &Path) -> Result<Self, PlatformError> {
-        let meta = fs::metadata(workdir)
-            .map_err(|err| PlatformError::InvalidPath { reason: format!("workdir `{}` is inaccessible: {err}", workdir.display()) })?;
-        if !meta.is_dir() {
-            return Err(PlatformError::InvalidPath { reason: format!("workdir `{}` must be a directory", workdir.display()) });
-        }
-        let canonical_root = fs::canonicalize(workdir)
-            .map_err(|err| PlatformError::Io { context: format!("canonicalize workdir `{}`", workdir.display()), message: err.to_string() })?;
-        Ok(Self { canonical_root })
+        let root_dir = ConfinedDir::open_ambient(workdir).map_err(|err| match err {
+            PlatformError::InvalidPath { .. } => {
+                if fs::metadata(workdir).is_ok() {
+                    PlatformError::InvalidPath { reason: format!("workdir `{}` must be a directory", workdir.display()) }
+                } else {
+                    PlatformError::InvalidPath { reason: format!("workdir `{}` is inaccessible", workdir.display()) }
+                }
+            }
+            other => other,
+        })?;
+        let canonical_root = root_dir.display_root().to_path_buf();
+        Ok(Self { canonical_root, root_dir: Arc::new(root_dir) })
     }
 
     /// Borrow the canonical root directory guarded by this instance.
@@ -80,7 +98,47 @@ impl WorkdirGuard {
         &self.canonical_root
     }
 
+    /// Borrow the anchored OS directory capability handle for [`Self::canonical_root`].
+    #[must_use]
+    pub fn root_dir(&self) -> &ConfinedDir {
+        &self.root_dir
+    }
+
+    /// Convert `raw_path` into a normalized path relative to [`Self::canonical_root`] without
+    /// relying on ambient pathname resolution for relative or canonical-prefix inputs.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::InvalidPath`] for blank or NUL-containing paths, or
+    /// [`PlatformError::PathEscape`] if `raw_path` contains `..` or lies outside [`Self::canonical_root`].
+    pub fn relative_path(&self, raw_path: &str) -> Result<PathBuf, PlatformError> {
+        self.relative_path_inner(raw_path, false)
+    }
+
+    fn relative_path_inner(&self, raw_path: &str, allow_root: bool) -> Result<PathBuf, PlatformError> {
+        validate_raw_path(raw_path)?;
+        let candidate = Path::new(raw_path);
+        reject_parent_components(candidate, raw_path, &self.canonical_root)?;
+
+        if candidate.is_relative() {
+            return validate_relative_subpath(candidate, &self.canonical_root, allow_root);
+        }
+
+        if let Ok(stripped) = candidate.strip_prefix(&self.canonical_root) {
+            return validate_relative_subpath(stripped, &self.canonical_root, allow_root);
+        }
+
+        let resolved = resolve_preserving_nonexistent_tail(candidate, raw_path, &self.canonical_root)?;
+        let Ok(stripped) = resolved.strip_prefix(&self.canonical_root) else {
+            return Err(PlatformError::PathEscape { path: raw_path.to_owned(), workdir: self.canonical_root.display().to_string() });
+        };
+        validate_relative_subpath(stripped, &self.canonical_root, allow_root)
+    }
+
     /// Resolve and verify that `raw_path` stays strictly inside [`Self::canonical_root`].
+    ///
+    /// Note: callers performing filesystem I/O should prefer the anchored methods on [`WorkdirGuard`]
+    /// ([`Self::read_regular_file_bytes`], [`Self::write_atomic_guarded`], [`Self::open_dir`], etc.)
+    /// rather than passing the returned [`PathBuf`] to ambient `std::fs` APIs.
     ///
     /// # Errors
     /// Returns [`PlatformError::InvalidPath`] if `raw_path` is empty or contains NUL bytes, or
@@ -98,19 +156,125 @@ impl WorkdirGuard {
         Ok(resolved)
     }
 
-    /// Resolve `raw_path` inside [`Self::canonical_root`] and verify it names an existing regular file.
-    ///
-    /// Inspects file metadata without opening the target, rejecting directories, FIFOs, sockets, and
-    /// device nodes cleanly before any read begins.
+    /// Resolve `raw_path` inside [`Self::canonical_root`] and verify via the anchored root handle
+    /// that it names an existing regular file.
     ///
     /// # Errors
     /// Returns [`PlatformError::InvalidPath`] for blank paths, NUL bytes, or non-regular files,
     /// [`PlatformError::PathEscape`] if `raw_path` traverses or symlinks outside the workdir, or
     /// [`PlatformError::Io`] if metadata inspection fails.
     pub fn resolve_existing_file(&self, raw_path: &str) -> Result<PathBuf, PlatformError> {
-        let resolved = self.resolve(raw_path)?;
-        ensure_regular_file(&resolved)?;
-        Ok(resolved)
+        self.ensure_regular_file(raw_path)?;
+        self.resolve(raw_path)
+    }
+
+    /// Verify via the anchored root handle that `raw_path` names an existing regular file strictly
+    /// beneath [`Self::canonical_root`].
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`], or [`PlatformError::Io`].
+    pub fn ensure_regular_file(&self, raw_path: &str) -> Result<(), PlatformError> {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.ensure_regular_file(&rel)
+    }
+
+    /// Return `Ok(true)` if `raw_path` resolves to an existing directory strictly beneath the
+    /// anchored workdir handle.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::InvalidPath`] or [`PlatformError::PathEscape`].
+    pub fn is_dir(&self, raw_path: &str) -> Result<bool, PlatformError> {
+        let rel = self.relative_path_inner(raw_path, true)?;
+        self.root_dir.is_dir(&rel)
+    }
+
+    /// Open an existing directory strictly beneath the anchored workdir handle.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::InvalidPath`], [`PlatformError::PathEscape`], or [`PlatformError::Io`].
+    pub fn open_dir(&self, raw_path: &str) -> Result<ConfinedDir, PlatformError> {
+        let rel = self.relative_path_inner(raw_path, true)?;
+        self.root_dir.open_dir(&rel)
+    }
+
+    /// Create missing directory components if needed and open `raw_path` strictly beneath the
+    /// anchored workdir handle.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::InvalidPath`], [`PlatformError::PathEscape`], or [`PlatformError::Io`].
+    pub fn create_dir_all_and_open(&self, raw_path: &str) -> Result<ConfinedDir, PlatformError> {
+        let rel = self.relative_path_inner(raw_path, true)?;
+        self.root_dir.create_dir_all_and_open(&rel)
+    }
+
+    /// Read all bytes from an existing regular file strictly beneath the anchored workdir handle.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::FileTooLarge`], or [`PlatformError::Io`].
+    pub fn read_regular_file_bytes(&self, raw_path: &str, max_bytes: usize) -> Result<Vec<u8>, PlatformError> {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.read_regular_file_bytes(&rel, max_bytes)
+    }
+
+    /// Read all bytes from a regular file strictly beneath the anchored workdir handle if it exists.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::FileTooLarge`], or [`PlatformError::Io`].
+    pub fn read_regular_file_bytes_if_exists(&self, raw_path: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.read_regular_file_bytes_if_exists(&rel, max_bytes)
+    }
+
+    /// Read valid UTF-8 text from an existing regular file strictly beneath the anchored workdir handle.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::FileTooLarge`], or [`PlatformError::Io`].
+    pub fn read_regular_file_utf8(&self, raw_path: &str, max_bytes: usize) -> Result<String, PlatformError> {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.read_regular_file_utf8(&rel, max_bytes)
+    }
+
+    /// Capture a [`FileFingerprint`] strictly beneath the anchored workdir handle.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`], or [`PlatformError::Io`].
+    pub fn capture_file_fingerprint(&self, raw_path: &str) -> Result<Option<FileFingerprint>, PlatformError> {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.capture_file_fingerprint(&rel)
+    }
+
+    /// Atomically write `bytes` to `raw_path` strictly beneath the anchored workdir handle,
+    /// creating missing parent directories relative to the root handle and enforcing `guard`.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+    pub fn write_atomic_guarded(&self, raw_path: &str, bytes: &[u8], guard: &AtomicWriteGuard) -> Result<FileFingerprint, PlatformError> {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.write_atomic_guarded(&rel, bytes, guard)
+    }
+
+    /// Atomically write `bytes` to `raw_path` strictly beneath the anchored workdir handle,
+    /// invoking `before_rename` after staging and before the anchored rename.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+    pub fn write_atomic_guarded_with_hook<F>(
+        &self,
+        raw_path: &str,
+        bytes: &[u8],
+        guard: &AtomicWriteGuard,
+        before_rename: F,
+    ) -> Result<FileFingerprint, PlatformError>
+    where
+        F: FnOnce(&Path) -> Result<(), std::io::Error>,
+    {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.write_atomic_guarded_with_hook(&rel, bytes, guard, before_rename)
     }
 }
 
@@ -152,6 +316,23 @@ impl PathResolver {
                 validate_raw_path(raw_path)?;
                 let path = Path::new(raw_path);
                 if path.is_absolute() { Ok(path.to_path_buf()) } else { Ok(base_dir.join(path)) }
+            }
+        }
+    }
+
+    /// Read all bytes from a regular file according to the active containment policy.
+    ///
+    /// When [`Self::Sandboxed`], reads strictly through the anchored [`WorkdirGuard`] directory
+    /// handle without ambient pathname re-resolution.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError`] on path-policy violations, non-regular files, size caps, or I/O errors.
+    pub fn read_regular_file_bytes(&self, raw_path: &str, max_bytes: usize) -> Result<Vec<u8>, PlatformError> {
+        match self {
+            Self::Sandboxed(guard) => guard.read_regular_file_bytes(raw_path, max_bytes),
+            Self::Unconstrained { .. } => {
+                let resolved = self.resolve(raw_path)?;
+                crate::fs::read_regular_file_bytes(&resolved, max_bytes)
             }
         }
     }

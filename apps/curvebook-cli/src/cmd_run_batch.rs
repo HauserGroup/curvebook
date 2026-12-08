@@ -16,8 +16,8 @@ use curvebook_platform::PlatformError;
 use serde_json::{Map, Value, json};
 
 use crate::cmd_convert::{
-    ExportFormat, ExportRequest, MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path, export_from_document, load_project_from_path,
-    load_validated_ttf_font, parse_export_format, parse_pdf_version,
+    ExportFormat, ExportRequest, MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path, load_project_from_path, parse_export_format,
+    parse_pdf_version,
 };
 use crate::error::CliError;
 use crate::sandbox::{PathResolver, WorkdirGuard};
@@ -134,15 +134,13 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
             push_unique_warning(&mut all_warnings, w.clone());
         }
 
-        let (mut session, base_warnings) = open_manifest_base_session(&manifest)?;
+        let (mut session, base_warnings) = open_manifest_base_session(&manifest, &resolver)?;
         for w in base_warnings {
             eprintln!("warning: {w}");
             push_unique_warning(&mut all_warnings, w);
         }
-        if let Some(dir) = parsed.workdir.as_deref() {
-            session.set_path_policy(ExternalPathPolicy::workdir(Path::new(dir))?);
-        }
-        let input_warnings = load_manifest_inputs(&mut session, &manifest.inputs)?;
+        session.set_path_policy(resolver.to_engine_policy());
+        let input_warnings = load_manifest_inputs(&mut session, &manifest.inputs, &resolver)?;
         for w in input_warnings {
             eprintln!("warning: {w}");
             push_unique_warning(&mut all_warnings, w);
@@ -156,19 +154,29 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
 
         let mut export_summaries = Vec::with_capacity(manifest.exports.len());
         for exp in &manifest.exports {
-            let ttf_font_bytes = exp.ttf_font_path.as_deref().map(load_validated_ttf_font).transpose()?;
-            let summary = export_from_document(&ExportRequest {
-                doc: session.document(),
-                out_path: &exp.out_path,
-                format: exp.format,
-                sheet: exp.sheet.as_deref(),
-                dpi: exp.dpi,
-                pretty: exp.pretty,
-                tab_index: exp.tab_index,
-                pdf_version: exp.pdf_version,
-                embedded_truetype_font: ttf_font_bytes.as_deref(),
-                experimental: exp.experimental,
-            })?;
+            let ttf_font_bytes = exp
+                .ttf_font_path
+                .as_deref()
+                .map(|font_path| {
+                    let raw = font_path.to_string_lossy();
+                    curvebook_engine::services::load_validated_ttf_font(session.path_policy(), &raw).map_err(CliError::from)
+                })
+                .transpose()?;
+            let summary = crate::cmd_convert::export_from_document_with_policy(
+                &ExportRequest {
+                    doc: session.document(),
+                    out_path: &exp.out_path,
+                    format: exp.format,
+                    sheet: exp.sheet.as_deref(),
+                    dpi: exp.dpi,
+                    pretty: exp.pretty,
+                    tab_index: exp.tab_index,
+                    pdf_version: exp.pdf_version,
+                    embedded_truetype_font: ttf_font_bytes.as_deref(),
+                    experimental: exp.experimental,
+                },
+                session.path_policy(),
+            )?;
             if !parsed.json {
                 for w in &summary.warnings {
                     eprintln!("warning: {w}");
@@ -552,30 +560,37 @@ fn parse_export_ttf_font(idx: usize, val: Option<&Value>, resolver: &PathResolve
     }
 }
 
-fn open_manifest_base_session(manifest: &ParsedManifest) -> Result<(Session, Vec<String>), CliError> {
+fn open_manifest_base_session(manifest: &ParsedManifest, resolver: &PathResolver) -> Result<(Session, Vec<String>), CliError> {
     if let Some(tpl_path) = &manifest.template_path {
-        let bytes = curvebook_platform::fs::read_regular_file_bytes(tpl_path, MAX_ARCHIVE_FILE_BYTES).map_err(|err| match err {
-            PlatformError::FileTooLarge { .. } => CliError::from(err),
-            other => CliError::Runtime(format!("failed to read template `{}`: {other}", tpl_path.display())),
-        })?;
+        let bytes = resolver.read_regular_file_bytes(tpl_path, MAX_ARCHIVE_FILE_BYTES, "template")?;
         let doc = instantiate_template_bytes(&bytes, None)?;
         return Ok((Session::from_document(doc), Vec::new()));
     }
     if let Some(proj_path) = &manifest.project_path {
+        if let PathResolver::Sandboxed(guard) = resolver {
+            let raw = proj_path.to_string_lossy();
+            let is_unpacked = curvebook_engine::services::is_unpacked_project_path(proj_path)
+                || guard.inner().open_dir(&raw).ok().is_some_and(|d| curvebook_format::is_unpacked_project_dir_in(&d));
+            if is_unpacked {
+                let dir = guard.inner().open_dir(&raw).map_err(CliError::from)?;
+                let (doc, warnings) = curvebook_format::open_project_unpacked_dir_in_with_warnings(&dir)?;
+                return Ok((Session::from_document(doc), warnings));
+            }
+            let bytes = resolver.read_regular_file_bytes(proj_path, MAX_ARCHIVE_FILE_BYTES, "project")?;
+            let (doc, warnings) = curvebook_format::open_project_bytes_with_warnings(&bytes)?;
+            return Ok((Session::from_document(doc), warnings));
+        }
         let (loaded, _bytes) = load_project_from_path(proj_path, false)?;
         return Ok((Session::from_document(loaded.doc), loaded.warnings));
     }
     Ok((Session::new(), Vec::new()))
 }
 
-fn load_manifest_inputs(session: &mut Session, inputs: &[BatchInputSpec]) -> Result<Vec<String>, CliError> {
+fn load_manifest_inputs(session: &mut Session, inputs: &[BatchInputSpec], resolver: &PathResolver) -> Result<Vec<String>, CliError> {
     let cancelled = AtomicBool::new(false);
     let mut warnings = Vec::new();
     for (idx, input) in inputs.iter().enumerate() {
-        let raw_bytes = curvebook_platform::fs::read_regular_file_bytes(&input.csv_path, MAX_CSV_FILE_BYTES).map_err(|err| match err {
-            PlatformError::FileTooLarge { .. } => CliError::from(err),
-            other => CliError::Runtime(format!("failed to read input `{}`: {other}", input.csv_path.display())),
-        })?;
+        let raw_bytes = resolver.read_regular_file_bytes(&input.csv_path, MAX_CSV_FILE_BYTES, "input")?;
         let csv_text = curvebook_format::decode_delimited_text_bytes(&raw_bytes, &input.csv_path.display().to_string())?;
 
         let matched_sheet_id = resolve_existing_data_sheet_id(session.document(), input.sheet.as_deref());
@@ -853,7 +868,7 @@ mod tests {
             "exports": []
         });
         let manifest = parse_batch_manifest(&manifest_json.to_string(), &resolver).unwrap();
-        let (mut session, _) = super::open_manifest_base_session(&manifest).unwrap();
+        let (mut session, _) = super::open_manifest_base_session(&manifest, &resolver).unwrap();
         session.set_path_policy(curvebook_engine::ExternalPathPolicy::workdir(&dir).unwrap());
         let executed = super::execute_commands(&mut session, &manifest.commands).unwrap();
         assert_eq!(executed.results.len(), 2);

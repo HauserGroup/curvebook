@@ -1006,3 +1006,141 @@ mod arbitrary_dir_path_policy {
         assert!(preview.contains("short"));
     }
 }
+
+mod workdir_ancestor_symlink_swap_containment {
+    use std::fs;
+    use std::path::Path;
+
+    use crate::common::TempDir;
+    use curvebook_doc::{ErrorCode, ProjectDocument};
+    use curvebook_engine::{ExternalPathPolicy, Session};
+    use curvebook_format::{save_project_file, save_project_unpacked_dir};
+    use serde_json::json;
+
+    #[cfg(unix)]
+    fn plant_dir_symlink(target: &Path, link: &Path) -> std::io::Result<bool> {
+        std::os::unix::fs::symlink(target, link)?;
+        Ok(true)
+    }
+
+    #[cfg(windows)]
+    fn plant_dir_symlink(target: &Path, link: &Path) -> std::io::Result<bool> {
+        match std::os::windows::fs::symlink_dir(target, link) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    #[test]
+    fn ancestor_swap_blocks_packed_and_unpacked_open_save_imports_and_exports() {
+        let root = TempDir::try_new("engine-ancestor-swap").expect("temp root");
+        let workdir = root.child("workdir");
+        let outside = root.child("outside");
+        fs::create_dir_all(workdir.join("sub")).expect("mkdir workdir/sub");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+
+        // Seed inside & outside packed projects, unpacked projects, CSVs, and export targets.
+        let inside_doc = ProjectDocument::new("Inside Project").expect("inside doc");
+        let outside_doc = ProjectDocument::new("OUTSIDE_SECRET_PROJECT").expect("outside doc");
+        save_project_file(&workdir.join("sub/proj.curvebook"), &inside_doc).expect("save inside packed");
+        save_project_file(&outside.join("proj.curvebook"), &outside_doc).expect("save outside packed");
+        save_project_unpacked_dir(&inside_doc, &workdir.join("sub/proj.curvebook.d")).expect("save inside unpacked");
+        save_project_unpacked_dir(&outside_doc, &outside.join("proj.curvebook.d")).expect("save outside unpacked");
+
+        fs::write(workdir.join("sub/data.csv"), "X,Y\n1,2\n").expect("write inside csv");
+        fs::write(outside.join("data.csv"), "SECRET_COL,VAL\n999,888\n").expect("write outside csv");
+        fs::write(outside.join("out.csv"), "OUTSIDE_EXPORT_ORIG\n").expect("write outside export");
+
+        let outside_packed_before = fs::read(outside.join("proj.curvebook")).expect("read outside packed");
+        let outside_unpacked_manifest_before = fs::read(outside.join("proj.curvebook.d/manifest.json")).expect("read outside unpacked");
+
+        // Build a session with Workdir policy and pre-resolve paths (simulating prior validation/sanitization).
+        let policy = ExternalPathPolicy::workdir(&workdir).expect("workdir policy");
+        let guard = policy.workdir_guard().expect("workdir guard").clone();
+        let resolved_packed = guard.resolve("sub/proj.curvebook").expect("resolve packed");
+        let resolved_unpacked = guard.resolve("sub/proj.curvebook.d").expect("resolve unpacked");
+        let resolved_csv = guard.resolve("sub/data.csv").expect("resolve csv");
+        let resolved_export_existing = guard.resolve("sub/out.csv").expect("resolve existing export");
+        let resolved_export_tail = guard.resolve("sub/nested/new_export.csv").expect("resolve nonexistent export tail");
+        let resolved_packed_tail = guard.resolve("sub/nested/new.curvebook").expect("resolve nonexistent packed tail");
+        let resolved_unpacked_tail = guard.resolve("sub/nested/new.curvebook.d").expect("resolve nonexistent unpacked tail");
+
+        let mut session = Session::new().with_path_policy(policy);
+        session
+            .execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "XY", "cols": 2, "rows": 2 }))
+            .expect("create data sheet");
+        session
+            .execute(
+                "table.setCells",
+                json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 2.0 }] }),
+            )
+            .expect("set cells");
+
+        // Swap `workdir/sub` -> symlink to `outside` AFTER resolution and BEFORE engine I/O.
+        fs::rename(workdir.join("sub"), workdir.join("sub_orig")).expect("rename sub");
+        if !plant_dir_symlink(&outside, &workdir.join("sub")).expect("plant dir symlink") {
+            return;
+        }
+
+        // 1. Packed project open must fail closed without loading OUTSIDE_SECRET_PROJECT.
+        let err_open_packed = session
+            .execute("project.open", json!({ "path": resolved_packed.to_string_lossy() }))
+            .expect_err("packed open after ancestor swap must fail");
+        assert_eq!(err_open_packed.code, ErrorCode::PathEscape, "got {err_open_packed:?}");
+        assert_ne!(session.document().title, "OUTSIDE_SECRET_PROJECT");
+
+        // 2. Unpacked project open must fail closed without loading OUTSIDE_SECRET_PROJECT.
+        let err_open_unpacked = session
+            .execute("project.open", json!({ "path": resolved_unpacked.to_string_lossy(), "unpacked": true }))
+            .expect_err("unpacked open after ancestor swap must fail");
+        assert_eq!(err_open_unpacked.code, ErrorCode::PathEscape, "got {err_open_unpacked:?}");
+        assert_ne!(session.document().title, "OUTSIDE_SECRET_PROJECT");
+
+        // 3. CSV import must fail closed without disclosing outside sentinel.
+        let err_import = session
+            .execute("table.importCsv", json!({ "path": resolved_csv.to_string_lossy(), "sheet_id": "imp1" }))
+            .expect_err("csv import after ancestor swap must fail");
+        assert_eq!(err_import.code, ErrorCode::PathEscape, "got {err_import:?}");
+        assert!(!err_import.to_string().contains("SECRET_COL"));
+
+        // 4. Packed project save (existing & nonexistent tail) must fail closed without writing outside.
+        let err_save_packed = session
+            .execute("project.save", json!({ "path": resolved_packed.to_string_lossy() }))
+            .expect_err("packed save existing after swap must fail");
+        assert_eq!(err_save_packed.code, ErrorCode::PathEscape, "got {err_save_packed:?}");
+        assert_eq!(fs::read(outside.join("proj.curvebook")).expect("read outside packed"), outside_packed_before);
+
+        let err_save_packed_tail = session
+            .execute("project.save", json!({ "path": resolved_packed_tail.to_string_lossy() }))
+            .expect_err("packed save tail after swap must fail");
+        assert_eq!(err_save_packed_tail.code, ErrorCode::PathEscape, "got {err_save_packed_tail:?}");
+        assert!(!outside.join("nested").exists());
+
+        // 5. Unpacked project save (existing & nonexistent tail) must fail closed without writing outside.
+        let err_save_unpacked = session
+            .execute("project.save", json!({ "path": resolved_unpacked.to_string_lossy(), "unpacked": true }))
+            .expect_err("unpacked save existing after swap must fail");
+        assert_eq!(err_save_unpacked.code, ErrorCode::PathEscape, "got {err_save_unpacked:?}");
+        assert_eq!(fs::read(outside.join("proj.curvebook.d/manifest.json")).expect("read outside unpacked"), outside_unpacked_manifest_before);
+
+        let err_save_unpacked_tail = session
+            .execute("project.save", json!({ "path": resolved_unpacked_tail.to_string_lossy(), "unpacked": true }))
+            .expect_err("unpacked save tail after swap must fail");
+        assert_eq!(err_save_unpacked_tail.code, ErrorCode::PathEscape, "got {err_save_unpacked_tail:?}");
+        assert!(!outside.join("nested").exists());
+
+        // 6. Export (existing & nonexistent tail) must fail closed without writing outside.
+        let err_export_existing = session
+            .execute("table.exportCsv", json!({ "sheet_id": "d1", "path": resolved_export_existing.to_string_lossy() }))
+            .expect_err("export existing after swap must fail");
+        assert_eq!(err_export_existing.code, ErrorCode::PathEscape, "got {err_export_existing:?}");
+        assert_eq!(fs::read_to_string(outside.join("out.csv")).expect("read outside export"), "OUTSIDE_EXPORT_ORIG\n");
+
+        let err_export_tail = session
+            .execute("table.exportCsv", json!({ "sheet_id": "d1", "path": resolved_export_tail.to_string_lossy() }))
+            .expect_err("export tail after swap must fail");
+        assert_eq!(err_export_tail.code, ErrorCode::PathEscape, "got {err_export_tail:?}");
+        assert!(!outside.join("nested").exists());
+    }
+}

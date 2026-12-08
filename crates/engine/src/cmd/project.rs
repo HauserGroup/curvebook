@@ -11,9 +11,8 @@ use curvebook_doc::{
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{
     ArchiveKind, MAX_ARCHIVE_FILE_BYTES, export_prism_bytes, export_pzfx_bytes, instantiate_template_bytes_with_warnings, migrate_document_json,
-    open_archive_bytes_with_warnings, open_project_bytes_with_warnings, open_project_file_with_warnings, open_project_unpacked_dir_with_warnings,
-    sanitize_circular_hooks, save_project_bytes, save_project_unpacked_dir, save_template_bytes, strip_project_data_for_template,
-    validate_project_document,
+    open_archive_bytes_with_warnings, open_project_bytes_with_warnings, sanitize_circular_hooks, save_project_bytes, save_template_bytes,
+    strip_project_data_for_template, validate_project_document,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -578,9 +577,7 @@ pub(crate) fn exec_project_open(ctx: &mut Ctx<'_>, parsed: OpenProjectParams) ->
         if path.trim().is_empty() {
             return Err(bad_input("project.open `path` must not be empty"));
         }
-        let (resolved, use_unpacked) = ctx.session.path_policy.resolve_project_open_target(path, explicit_unpacked)?;
-        let (doc, warnings) =
-            if use_unpacked { open_project_unpacked_dir_with_warnings(&resolved)? } else { open_project_file_with_warnings(&resolved)? };
+        let (doc, warnings, use_unpacked, resolved) = ctx.session.path_policy.open_project_via_policy(path, explicit_unpacked)?;
         (doc, warnings, use_unpacked, Some(resolved))
     } else if explicit_unpacked {
         return Err(bad_input("project.open with `unpacked: true` requires `path`")
@@ -650,15 +647,7 @@ pub(crate) fn exec_project_merge(ctx: &mut Ctx<'_>, parsed: MergeProjectParams) 
         if path.trim().is_empty() {
             return Err(bad_input_ptr("/path", "project.merge `path` must not be empty"));
         }
-        let (resolved, use_unpacked) = ctx.session.path_policy.resolve_project_open_target(path, explicit_unpacked)?;
-        if use_unpacked {
-            let (doc, warnings) = open_project_unpacked_dir_with_warnings(&resolved)?;
-            (doc, "curvebook.d", "inline.curvebook.d", true, warnings)
-        } else {
-            let bytes = ctx.session.path_policy.read_binary_file(path, "project file", MAX_ARCHIVE_FILE_BYTES)?;
-            let (doc, fmt, fallback, warnings) = load_merge_archive_bytes(&bytes)?;
-            (doc, fmt, fallback, false, warnings)
-        }
+        ctx.session.path_policy.open_merge_via_policy(path, explicit_unpacked)?
     } else if explicit_unpacked {
         return Err(bad_input("project.merge with `unpacked: true` requires `path`")
             .with_remediation("Provide a directory path in `path` when merging an unpacked project."));
@@ -760,19 +749,10 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
         if path.trim().is_empty() {
             return Err(bad_input("project.save `path` must not be empty"));
         }
-        let (resolved, use_unpacked) = ctx.session.path_policy.resolve_project_save_target(path, explicit_unpacked)?;
         let guard = ctx.session.write_guard_context(allow_overwrite);
-        if use_unpacked {
-            ctx.session.path_policy.guard_unpacked_project_write(&resolved, path, &guard)?;
-            save_project_unpacked_dir(&ctx.session.doc, &resolved)?;
-            let fp = crate::capture_project_fingerprint(&resolved, true);
-            let bytes = if return_bytes { save_project_bytes(&ctx.session.doc)? } else { Vec::new() };
-            (true, bytes, Some(resolved), fp)
-        } else {
-            let bytes = save_project_bytes(&ctx.session.doc)?;
-            let fp = ctx.session.path_policy.write_guarded_bytes(path, &bytes, crate::WriteTargetKind::ProjectArchive, &guard)?;
-            (false, bytes, Some(resolved), Some(fp))
-        }
+        let (use_unpacked, bytes, resolved, fp) =
+            ctx.session.path_policy.save_project_via_policy(&ctx.session.doc, path, explicit_unpacked, return_bytes, &guard)?;
+        (use_unpacked, bytes, Some(resolved), fp)
     } else {
         let bytes = save_project_bytes(&ctx.session.doc)?;
         (false, bytes, None, None)

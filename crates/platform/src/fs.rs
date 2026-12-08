@@ -14,9 +14,9 @@ use crate::PlatformError;
 use crate::sha256::{Sha256, sha256_bytes};
 use crate::sync::{Mutex, MutexGuard};
 
-static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
+pub(crate) static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const MAX_TEMP_CREATE_ATTEMPTS: usize = 32;
+pub(crate) const MAX_TEMP_CREATE_ATTEMPTS: usize = 32;
 
 const MAX_SYMLINK_HOPS: usize = 40;
 
@@ -29,9 +29,9 @@ pub const DEFAULT_STALE_TEMP_MAX_AGE: Duration = Duration::from_secs(300);
 /// long-lived process (so a liveness probe would keep the orphan forever).
 pub const STALE_TEMP_HARD_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-const MAX_AUTO_SWEEP_DIR_ENTRIES: usize = 1024;
+pub(crate) const MAX_AUTO_SWEEP_DIR_ENTRIES: usize = 1024;
 
-const FINGERPRINT_CHUNK_BYTES: usize = 64 * 1024;
+pub(crate) const FINGERPRINT_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Platform file identity (device + inode on Unix).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -148,12 +148,12 @@ impl AtomicWriteGuard {
 }
 
 #[cfg(unix)]
-fn file_identity_from_meta(meta: &Metadata) -> Option<FileIdentity> {
+pub(crate) fn file_identity_from_meta(meta: &Metadata) -> Option<FileIdentity> {
     Some(FileIdentity { dev: meta.dev(), ino: meta.ino() })
 }
 
 #[cfg(not(unix))]
-const fn file_identity_from_meta(_meta: &Metadata) -> Option<FileIdentity> {
+pub(crate) const fn file_identity_from_meta(_meta: &Metadata) -> Option<FileIdentity> {
     None
 }
 
@@ -364,7 +364,7 @@ where
     Ok(FileFingerprint::from_metadata_and_bytes(&post_meta, bytes))
 }
 
-struct TargetWriteLockGuard {
+pub(crate) struct TargetWriteLockGuard {
     _in_process: MutexGuard<'static, ()>,
     _os_lock: Option<File>,
 }
@@ -385,7 +385,7 @@ fn hex_digest_lower(digest: &[u8; 32]) -> String {
     out
 }
 
-fn acquire_target_write_lock(resolved_target: &Path) -> Option<TargetWriteLockGuard> {
+pub(crate) fn acquire_target_write_lock(resolved_target: &Path) -> Option<TargetWriteLockGuard> {
     static LOCK_TABLE: OnceLock<Mutex<HashMap<[u8; 32], &'static Mutex<()>>>> = OnceLock::new();
     let key = target_write_lock_key(resolved_target);
     let table = LOCK_TABLE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -583,7 +583,7 @@ fn validate_target_path(path: &Path) -> Result<&Path, PlatformError> {
     Ok(resolve_parent_dir(path))
 }
 
-fn sanitize_sibling_stem(target: &Path) -> String {
+pub(crate) fn sanitize_sibling_stem(target: &Path) -> String {
     let sanitized: String = target
         .file_name()
         .map(|name| {
@@ -656,7 +656,7 @@ pub fn sweep_stale_temp_files(dir: &Path, max_age: Duration) -> Result<usize, Pl
     sweep_stale_temp_files_inner(dir, None, max_age, usize::MAX)
 }
 
-fn parse_sibling_temp_name(file_name: &str) -> Option<(&str, &str, u32, u64)> {
+pub(crate) fn parse_sibling_temp_name(file_name: &str) -> Option<(&str, &str, u32, u64)> {
     let rest = file_name.strip_prefix('.')?;
     let (before_seq, seq_str) = rest.rsplit_once('.')?;
     let (before_pid, pid_str) = before_seq.rsplit_once('.')?;
@@ -673,7 +673,7 @@ fn parse_sibling_temp_name(file_name: &str) -> Option<(&str, &str, u32, u64)> {
 }
 
 #[cfg(unix)]
-fn is_pid_alive(pid: u32) -> Option<bool> {
+pub(crate) fn is_pid_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() {
         return Some(true);
     }
@@ -715,7 +715,7 @@ fn is_pid_alive(pid: u32) -> Option<bool> {
 }
 
 #[cfg(not(unix))]
-fn is_pid_alive(pid: u32) -> Option<bool> {
+pub(crate) fn is_pid_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() { Some(true) } else { None }
 }
 
@@ -847,7 +847,7 @@ pub fn read_regular_file_utf8(path: &Path, max_bytes: usize) -> Result<String, P
 /// Target-exact `O_NONBLOCK` flag for safe `OpenOptionsExt::custom_flags` without `unsafe` or
 /// extra crate dependencies.
 #[cfg(unix)]
-const fn unix_o_nonblock() -> Option<i32> {
+pub(crate) const fn unix_o_nonblock() -> Option<i32> {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
     {
         Some(0x0004)
@@ -952,7 +952,7 @@ fn read_regular_file_inner(path: &Path, max_bytes: usize, allow_missing: bool) -
     Ok(Some(bytes))
 }
 
-fn validate_regular_file_meta(path: &Path, meta: &Metadata, max_bytes: usize) -> Result<(), PlatformError> {
+pub(crate) fn validate_regular_file_meta(path: &Path, meta: &Metadata, max_bytes: usize) -> Result<(), PlatformError> {
     if !meta.file_type().is_file() {
         return Err(PlatformError::InvalidPath { reason: format!("path `{}` must be a regular file", path.display()) });
     }
@@ -982,7 +982,7 @@ pub fn sync_dir(dir: &Path) -> Result<(), PlatformError> {
     check_dir_sync_result(dir, handle.sync_all())
 }
 
-fn check_dir_sync_result(dir: &Path, result: std::io::Result<()>) -> Result<(), PlatformError> {
+pub(crate) fn check_dir_sync_result(dir: &Path, result: std::io::Result<()>) -> Result<(), PlatformError> {
     match result {
         Ok(()) => Ok(()),
         Err(err) if is_ignorable_dir_sync_error(&err) => Ok(()),

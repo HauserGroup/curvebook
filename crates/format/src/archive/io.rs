@@ -10,6 +10,7 @@ use curvebook_doc::{
     CURRENT_SCHEMA_VERSION, DataSheet, GraphSheet, ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, NamedCheckpoint, ProjectDocument,
     ResultSheet, SheetId, SheetSection, TableArchetype, ValidationMode,
 };
+use curvebook_platform::ConfinedDir;
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 
@@ -50,15 +51,15 @@ impl ArchiveOpenOptions {
 
 pub(super) enum ArchiveSource<'a> {
     Zip(&'a ZipArchive),
-    UnpackedDir { canon_snap: &'a Path, limits: ZipLimits, remaining_budget: u64 },
+    UnpackedDir { snap_dir: &'a ConfinedDir, limits: ZipLimits, remaining_budget: u64 },
 }
 
 impl<'a> ArchiveSource<'a> {
     fn read_entry(&mut self, path: &str) -> Result<Cow<'a, [u8]>, FormatError> {
         match self {
             Self::Zip(archive) => archive.get(path).map(Cow::Borrowed).ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
-            Self::UnpackedDir { canon_snap, limits, remaining_budget } => {
-                read_contained_file(canon_snap, path, limits.max_entry_uncompressed_bytes, remaining_budget).map(Cow::Owned)
+            Self::UnpackedDir { snap_dir, limits, remaining_budget } => {
+                read_contained_file(snap_dir, path, limits.max_entry_uncompressed_bytes, remaining_budget).map(Cow::Owned)
             }
         }
     }
@@ -199,11 +200,6 @@ pub(crate) fn platform_read_regular_file(path: &Path, max_bytes: usize) -> Resul
     Ok(curvebook_platform::fs::read_regular_file_bytes(path, max_bytes)?)
 }
 
-pub(super) fn platform_sync_dir(dir: &Path) -> Result<(), FormatError> {
-    curvebook_platform::fs::sync_dir(dir)?;
-    Ok(())
-}
-
 pub(crate) fn clamp_peek_schema_version(raw: u64) -> u32 {
     u32::try_from(raw).unwrap_or(u32::MAX)
 }
@@ -219,19 +215,16 @@ pub(super) fn ensure_schema_version_supported(version: u32) -> Result<(), Format
     Ok(())
 }
 
-/// Inspect any existing `.curvebook` or `.cbtemplate` archive at `path` and refuse if its
+/// Inspect raw bytes of an existing `.curvebook` or `.cbtemplate` archive and refuse if its
 /// `schema_version` exceeds [`CURRENT_SCHEMA_VERSION`].
 ///
 /// Only blocks on a proven newer schema version (`CB-186`): damaged, truncated, or non-ZIP files
-/// at `path` are allowed to be overwritten rather than surfacing a misleading ZIP error.
-pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError> {
-    let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES)? else {
-        return Ok(());
-    };
+/// are allowed to be overwritten rather than surfacing a misleading ZIP error.
+pub fn ensure_existing_archive_not_newer_bytes(bytes: &[u8]) -> Result<(), FormatError> {
     if bytes.is_empty() {
         return Ok(());
     }
-    match ZipArchive::peek_named_entries_bounded(&bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
+    match ZipArchive::peek_named_entries_bounded(bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
         Ok(peeked) => {
             for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {
                 if let Some(entry_bytes) = peeked.get(entry_path)
@@ -253,6 +246,18 @@ pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError>
             }
         }
     }
+}
+
+/// Inspect any existing `.curvebook` or `.cbtemplate` archive at `path` and refuse if its
+/// `schema_version` exceeds [`CURRENT_SCHEMA_VERSION`].
+///
+/// Only blocks on a proven newer schema version (`CB-186`): damaged, truncated, or non-ZIP files
+/// at `path` are allowed to be overwritten rather than surfacing a misleading ZIP error.
+pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError> {
+    let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES)? else {
+        return Ok(());
+    };
+    ensure_existing_archive_not_newer_bytes(&bytes)
 }
 
 fn slice_is_empty<T>(slice: &[T]) -> bool {

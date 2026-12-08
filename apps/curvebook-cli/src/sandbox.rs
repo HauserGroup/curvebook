@@ -29,6 +29,12 @@ impl WorkdirGuard {
     pub fn resolve(&self, raw_path: &str) -> Result<PathBuf, CliError> {
         self.0.resolve(raw_path).map_err(|err| map_guard_error(err, true))
     }
+
+    /// Borrow the underlying platform [`PlatformWorkdirGuard`] retaining the anchored directory handle.
+    #[must_use]
+    pub fn inner(&self) -> &PlatformWorkdirGuard {
+        &self.0
+    }
 }
 
 /// Strategy for resolving file paths in `run`, `batch`, and direct command invocations.
@@ -56,6 +62,34 @@ impl PathResolver {
         match self {
             Self::Sandboxed(guard) => guard.resolve(raw_path),
             Self::Unconstrained { .. } => self.as_platform().resolve(raw_path).map_err(|err| map_guard_error(err, false)),
+        }
+    }
+
+    /// Convert this CLI resolver into a matching [`curvebook_engine::ExternalPathPolicy`],
+    /// retaining the anchored directory handle when sandboxed.
+    #[must_use]
+    pub fn to_engine_policy(&self) -> curvebook_engine::ExternalPathPolicy {
+        match self {
+            Self::Sandboxed(guard) => curvebook_engine::ExternalPathPolicy::from_guard(guard.inner().clone()),
+            Self::Unconstrained { .. } => curvebook_engine::ExternalPathPolicy::Unconstrained,
+        }
+    }
+
+    /// Read a regular file bounded by `max_bytes`, using the anchored workdir handle when sandboxed.
+    pub fn read_regular_file_bytes(&self, path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, CliError> {
+        match self {
+            Self::Sandboxed(guard) => {
+                let raw = path.to_string_lossy();
+                guard.inner().read_regular_file_bytes(&raw, max_bytes).map_err(|err| match err {
+                    PlatformError::PathEscape { .. } => CliError::PathEscape(err.to_string()),
+                    PlatformError::FileTooLarge { .. } => CliError::from(err),
+                    other => CliError::Runtime(format!("failed to read {label} `{}`: {other}", path.display())),
+                })
+            }
+            Self::Unconstrained { .. } => curvebook_platform::fs::read_regular_file_bytes(path, max_bytes).map_err(|err| match err {
+                PlatformError::FileTooLarge { .. } => CliError::from(err),
+                other => CliError::Runtime(format!("failed to read {label} `{}`: {other}", path.display())),
+            }),
         }
     }
 

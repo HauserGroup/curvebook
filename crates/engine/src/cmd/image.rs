@@ -87,26 +87,19 @@ fn map_format_ingest_error(err: FormatError, pointer: &str) -> EngineError {
     EngineError::with_code(code, err.to_string()).with_details(json!({ "pointer": pointer }))
 }
 
-fn read_image_file_bytes(raw_path: &str) -> Result<Vec<u8>, EngineError> {
-    curvebook_platform::fs::read_regular_file_bytes(std::path::Path::new(raw_path), MAX_IMAGE_ASSET_BYTES).map_err(|err| {
-        let code = match err {
-            curvebook_platform::PlatformError::FileTooLarge { .. } => ErrorCode::ResourceLimit,
-            curvebook_platform::PlatformError::PathEscape { .. } | curvebook_platform::PlatformError::InvalidPath { .. } => ErrorCode::BadInput,
-            curvebook_platform::PlatformError::ReadOnlyTarget { .. } | curvebook_platform::PlatformError::ModifiedExternally { .. } => {
-                ErrorCode::Conflict
-            }
-            curvebook_platform::PlatformError::ProgramNotFound { .. }
-            | curvebook_platform::PlatformError::TimedOut { .. }
-            | curvebook_platform::PlatformError::OutputLimitExceeded { .. }
-            | curvebook_platform::PlatformError::Io { .. } => ErrorCode::IoError,
-        };
-        EngineError::with_code(code, err.to_string()).with_details(json!({ "pointer": "/path" }))
+fn read_image_file_bytes(policy: &crate::ExternalPathPolicy, raw_path: &str) -> Result<Vec<u8>, EngineError> {
+    policy.read_binary_file(raw_path, "image file", MAX_IMAGE_ASSET_BYTES).map_err(|mut err| {
+        if err.details.is_none() {
+            err = err.with_details(json!({ "pointer": "/path" }));
+        }
+        err
     })
 }
 
 /// Resolve and ingest an image from exactly one of `path`, `bytes_base64`, or `asset_id`.
 pub(super) fn resolve_image_source(
     doc: &mut ProjectDocument,
+    policy: &crate::ExternalPathPolicy,
     path: Option<&str>,
     bytes_base64: Option<&str>,
     asset_id: Option<&str>,
@@ -131,7 +124,7 @@ pub(super) fn resolve_image_source(
         (decode_base64_capped(b64, MAX_IMAGE_ASSET_BYTES, "/bytes_base64")?, "/bytes_base64")
     } else if let Some(raw_path) = path {
         reject_uri_scheme(raw_path)?;
-        (read_image_file_bytes(raw_path)?, "/path")
+        (read_image_file_bytes(policy, raw_path)?, "/path")
     } else {
         return Err(bad_input("missing image source"));
     };

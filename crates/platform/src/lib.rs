@@ -7,6 +7,7 @@
 
 pub mod a11y;
 pub mod base64;
+pub mod confined_fs;
 pub mod control_auth;
 pub mod fs;
 pub mod path_guard;
@@ -18,6 +19,7 @@ use std::fmt;
 
 pub use a11y::{MacosTitlebarDoubleClickAction, REDUCED_MOTION_ENV, macos_titlebar_double_click_action, os_reduced_motion};
 pub use base64::Base64Error;
+pub use confined_fs::{ConfinedDir, ConfinedEntryMeta, ConfinedPermissions, StagedConfinedSibling};
 pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
 pub use fs::{
     AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, open_regular_file_readonly, paths_refer_to_same_file,

@@ -21,16 +21,17 @@ use curvebook_doc::{
 use crate::error::FormatError;
 use crate::zip::{ZipLimits, sanitize_zip_path};
 
-pub use io::ensure_existing_archive_not_newer;
 pub(crate) use io::{clamp_peek_schema_version, platform_read_regular_file, validate_archive_save_limits};
+pub use io::{ensure_existing_archive_not_newer, ensure_existing_archive_not_newer_bytes};
 pub use migration::migrate_document_json;
 pub(crate) use streaming::{
     BoundedJsonOutcome, StreamedDocumentOutcome, count_legacy_waffle_layouts_in_json, finalize_and_migrate_streamed_document,
     parse_bounded_json_outcome, parse_streamed_document_outcome,
 };
 pub use unpacked::{
-    ensure_existing_unpacked_dir_not_newer, is_unpacked_project_dir, open_project_unpacked_dir, open_project_unpacked_dir_with_warnings,
-    save_project_unpacked_dir,
+    ensure_existing_unpacked_dir_not_newer, ensure_existing_unpacked_dir_not_newer_in, is_unpacked_project_dir, is_unpacked_project_dir_in,
+    open_project_unpacked_dir, open_project_unpacked_dir_in, open_project_unpacked_dir_in_with_warnings, open_project_unpacked_dir_with_warnings,
+    save_project_unpacked_dir, save_project_unpacked_dir_in, save_project_unpacked_dir_in_with_hook,
 };
 pub use validation::{detect_dependency_cycles, sanitize_circular_hooks, validate_project_document, validate_project_document_skip_checkpoints};
 pub(crate) use validation::{validate_data_sheet_floats, validate_project_document_with_mode};

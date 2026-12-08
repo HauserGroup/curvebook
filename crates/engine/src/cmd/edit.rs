@@ -309,6 +309,7 @@ pub struct EditPasteImageParams {
 
 pub(crate) fn exec_edit_paste_image(ctx: &mut Ctx<'_>, params: EditPasteImageParams) -> Result<CommandOutcome, EngineError> {
     let target_id = parse_sheet_id(&params.target_sheet_id)?;
+    let policy = &ctx.session.path_policy;
     let doc = &mut ctx.session.doc;
     let section = doc.sheet_section(&target_id).ok_or_else(|| {
         EngineError::with_code(ErrorCode::NotFound, format!("target graph or layout sheet `{target_id}` not found"))
@@ -321,6 +322,7 @@ pub(crate) fn exec_edit_paste_image(ctx: &mut Ctx<'_>, params: EditPasteImagePar
             }
             insert_image_on_graph(
                 doc,
+                policy,
                 &target_id,
                 GraphImageInsertArgs {
                     command_id: "edit.pasteImage",
@@ -337,6 +339,7 @@ pub(crate) fn exec_edit_paste_image(ctx: &mut Ctx<'_>, params: EditPasteImagePar
         }
         SheetSection::Layouts => insert_image_on_layout(
             doc,
+            policy,
             &target_id,
             LayoutImageInsertArgs {
                 command_id: "edit.pasteImage",
