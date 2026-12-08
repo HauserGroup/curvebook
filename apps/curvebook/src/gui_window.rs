@@ -942,8 +942,7 @@ impl CurveBookNativeApp {
 
         if let Ok(win) = self.runtime.window(initial_window_id) {
             let tokens = Tokens::from_theme_spec(&win.app().theme, &win.app().locale);
-            tokens.apply_to_ctx(&ctx);
-            tokens.apply_to_ui(ui);
+            tokens.apply_to_ctx_and_ui(&ctx, ui);
         }
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
 
@@ -977,14 +976,14 @@ impl CurveBookNativeApp {
             .ok()
             .map(|w| (w.app().egui_views.column_grid.scroll_offset_pt, w.app().egui_views.center_stage.secondary_column_grid.scroll_offset_pt));
         let mut next_intents = PendingUiIntents::default();
-        let mut next_meta = FrameInspectMeta::default();
+        self.inspect_meta.clear();
         let report = if let Ok(win) = self.runtime.window_mut(input_window_id) {
             let mut views = std::mem::take(&mut win.app_mut().egui_views);
             let rep = inspect_bridge::render_egui_shell_frame_with_host(
                 ui,
                 win.app(),
                 &mut views,
-                &mut next_meta,
+                &mut self.inspect_meta,
                 &mut next_intents,
                 self.close_dialog_open,
             );
@@ -999,7 +998,6 @@ impl CurveBookNativeApp {
             .ok()
             .map(|w| (w.app().egui_views.column_grid.scroll_offset_pt, w.app().egui_views.center_stage.secondary_column_grid.scroll_offset_pt));
         let scroll_active_this_frame = frame_had_scroll_input || (prev_grid_scroll.is_some() && post_grid_scroll != prev_grid_scroll);
-        self.inspect_meta = next_meta;
         self.last_regions = report.regions;
         self.pending_intents.merge_pass(next_intents);
         self.menu_popup_was_open |= report.menu_popup_open;

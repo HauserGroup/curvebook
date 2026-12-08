@@ -841,7 +841,6 @@ impl UndoEntry {
         delta: SingleCellDelta,
         file_path: Option<PathBuf>,
         file_fingerprint: Option<FileFingerprint>,
-        cell_slots: usize,
         checkpoint_bytes: usize,
         cp_verified: bool,
     ) -> Self {
@@ -849,7 +848,7 @@ impl UndoEntry {
             payload: UndoPayload::CellDelta(delta),
             file_path,
             file_fingerprint,
-            cell_slots,
+            cell_slots: 1,
             checkpoint_bytes,
             cp_verified,
         }))
@@ -1932,7 +1931,6 @@ impl Session {
             let prep = guard::run_guarded(spec.id, || cmd::table::prepare_fast_set_cell_typed(&self.doc, set_cell_params))?;
             if let Some(fast) = prep {
                 let outcome = cmd::table::fast_set_cell_outcome(&fast.sheet_id, fast.coord);
-                let cell_slots = document_allocated_cell_slots(&self.doc);
                 let checkpoint_bytes = document_checkpoint_bytes(&self.doc);
                 let before_dirty = self.dirty;
                 let ds = self
@@ -1997,7 +1995,6 @@ impl Session {
                     delta,
                     self.file_path.clone(),
                     self.file_fingerprint.clone(),
-                    cell_slots,
                     checkpoint_bytes,
                     true,
                 ));
@@ -2288,5 +2285,40 @@ mod tests {
         assert!(ds_redone.exclusion_notes.is_empty());
         assert_eq!(ds_redone.plate_well_origin(CellCoord::new(0, 0, 0)), None, "redo must re-clear plate well origin");
         assert_eq!(ds_redone.cell(CellCoord::new(0, 0, 0)), Some(&Cell { value: CellValue::Text(String::from("Control")), excluded: false }));
+    }
+
+    #[test]
+    fn fast_set_cell_delta_charges_single_cell_slot_budget_and_cached_decode_validates_consistently() {
+        use crate::EngineCommand;
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
+
+        let col = ColumnTable::new(ColumnDesignHint::default(), 10, 200).expect("column table");
+        let ds = DataSheet::new(SheetId::from("col-budget"), "Budget", TableArchetype::Column(col)).expect("col sheet");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add col");
+        let mut session = Session::from_document(doc);
+
+        // First edit primes `baseline_verified` with a full Snapshot entry (2000 cell slots).
+        session.execute("table.setCell", json!({ "sheet_id": "col-budget", "row": 0, "col": 0, "value": 1.0 })).expect("first edit");
+        assert_eq!(session.undo_stack.len(), 1);
+        assert!(session.undo_stack[0].cell_slots() >= 2000);
+
+        // Subsequent single-cell edits use `SingleCellDelta` and charge `cell_slots == 1`.
+        for row in 1..6 {
+            session.execute("table.setCell", json!({ "sheet_id": "col-budget", "row": row, "col": 0, "value": row as f64 })).expect("delta edit");
+        }
+        assert_eq!(session.undo_stack.len(), 6);
+        for entry in session.undo_stack.iter().skip(1) {
+            assert_eq!(entry.cell_slots(), 1, "SingleCellDelta must charge 1 cell slot, not full document size");
+        }
+
+        // Cached schema decoding must consistently accept valid payloads and reject invalid payloads across calls.
+        let valid1 = EngineCommand::decode_wire("table.setCell", json!({ "sheet_id": "col-budget", "row": 0, "col": 0, "value": 42.0 }));
+        let valid2 = EngineCommand::decode_wire("table.setCell", json!({ "sheet_id": "col-budget", "row": 1, "col": 0, "value": 43.0 }));
+        assert!(valid1.is_ok() && valid2.is_ok());
+        let invalid1 = EngineCommand::decode_wire("table.setCell", json!({ "sheet_id": "col-budget", "unknown_field": true }));
+        let invalid2 = EngineCommand::decode_wire("table.setCell", json!({ "sheet_id": "col-budget", "unknown_field": true }));
+        assert_eq!(invalid1.expect_err("invalid1").code, ErrorCode::BadInput);
+        assert_eq!(invalid2.expect_err("invalid2").code, ErrorCode::BadInput);
     }
 }

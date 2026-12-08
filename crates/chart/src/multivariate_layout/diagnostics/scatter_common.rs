@@ -75,14 +75,13 @@ pub(super) struct DiagScatterStyle<'a> {
 
 pub(super) fn emit_overridden_diag_point(
     scene: &mut ChartScene,
-    spec: &GraphSpec,
+    override_idx: &crate::PointOverrideIndex<'_>,
     pt: &DiagPoint,
     center_pt: PointPt,
     base_marker: MarkerStyle,
     value_summary: String,
 ) -> bool {
-    let Some(marker) =
-        crate::resolve_overridden_marker_for_col(spec, &pt.source.sheet_id, pt.source.col, pt.source.row, Some(pt.source.subcol), base_marker)
+    let Some(marker) = override_idx.resolve_marker_for_col(&pt.source.sheet_id, pt.source.col, pt.source.row, Some(pt.source.subcol), base_marker)
     else {
         return false;
     };
@@ -105,10 +104,11 @@ pub(super) fn emit_diag_scatter_points(
     y_axis: &SegmentedAxis,
     style: &DiagScatterStyle<'_>,
 ) {
+    let override_idx = crate::PointOverrideIndex::new(spec);
     for pt in pts {
         if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.x), y_axis.map_value(pt.y)) {
             let summary = format!("{}={}, {}={}", style.x_summary_label, format_point_value(pt.x), style.y_summary_label, format_point_value(pt.y));
-            emit_overridden_diag_point(scene, spec, pt, PointPt::new(px, py), style.base_marker, summary);
+            emit_overridden_diag_point(scene, &override_idx, pt, PointPt::new(px, py), style.base_marker, summary);
         }
     }
 }

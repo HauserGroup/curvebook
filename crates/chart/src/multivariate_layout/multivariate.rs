@@ -219,6 +219,7 @@ fn compile_bubble_scatter(
 
     draw_hulls_and_ellipses(scene, &grouped_screen, enc, cat_palette, r);
 
+    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     for &(px, py, pt) in &mapped_points {
         let is_unassigned = is_cat_color && pt.color_cat_idx.is_none();
         let fill = if is_unassigned {
@@ -243,8 +244,7 @@ fn compile_bubble_scatter(
             (s, MarkerFillMode::Filled, Rgba8::rgba(fill.r, fill.g, fill.b, 210), Rgba8::rgba(25, 25, 25, 210), 0.75)
         };
         let base_marker = MarkerStyle { shape, fill_mode, size_pt: radius * 2.0, fill_color, stroke_color, stroke_width_pt };
-        let Some(marker) =
-            crate::resolve_overridden_marker_for_col(&graph.spec, &graph.spec.primary_source_sheet_id, enc.y_column, pt.row, Some(0), base_marker)
+        let Some(marker) = override_idx.resolve_marker_for_col(&graph.spec.primary_source_sheet_id, enc.y_column, pt.row, Some(0), base_marker)
         else {
             continue;
         };
@@ -493,10 +493,11 @@ struct CatSlotComputed {
     sorted_obs: Vec<RawObs>,
     center_opt: Option<f64>,
     err_bounds: Option<(f64, f64)>,
+    cached_unclipped_kde: Option<Vec<(f64, f64)>>,
 }
 
 struct CatSlotDraw<'a> {
-    graph: &'a GraphSheet,
+    override_idx: &'a crate::PointOverrideIndex<'a>,
     override_series_index: Option<usize>,
     level_label: &'a str,
     gdo: &'a GraphicalDataObject,
@@ -559,7 +560,7 @@ fn emit_cat_slot_dots(
     marker: &MarkerStyle,
 ) {
     let ctx = ReplicateDotCtx {
-        spec: &draw.graph.spec,
+        override_idx: draw.override_idx,
         override_series_index: draw.override_series_index,
         cx: draw.cx,
         max_half_w,
@@ -615,7 +616,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                 scene,
                 &slot.sorted_obs,
                 &BoxWhiskerRenderCfg {
-                    spec: &draw.graph.spec,
+                    override_idx: draw.override_idx,
                     override_series_index: draw.override_series_index,
                     cx,
                     box_w,
@@ -638,7 +639,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                 scene,
                 &slot.sorted_obs,
                 &ViolinRenderCfg {
-                    spec: &draw.graph.spec,
+                    override_idx: draw.override_idx,
                     override_series_index: draw.override_series_index,
                     cx,
                     half_max_w: box_w * 0.45,
@@ -650,6 +651,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                     val_axis: y_axis,
                     series_label: draw.level_label,
                     is_horizontal: false,
+                    cached_unclipped_kde: slot.cached_unclipped_kde.as_deref(),
                 },
             );
             if let Some(max_v) = max_obs_val {
@@ -774,7 +776,7 @@ fn build_categorical_slots(
         } else {
             None
         };
-        slots.push(CatSlotComputed { sorted_obs: obs, center_opt, err_bounds });
+        slots.push(CatSlotComputed { sorted_obs: obs, center_opt, err_bounds, cached_unclipped_kde: None });
     }
     (slots, data_lo, data_hi)
 }
@@ -841,9 +843,9 @@ fn compile_categorical_summary(
     let y_scale = graph.spec.y_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
     let is_log_y = is_log_like(y_scale);
     let summary_for_center = gdo_summary_measure(gdo).or_else(|| y_error_bars.map(|_| SummaryMeasure::Mean));
-    let (slots, mut data_lo, mut data_hi) = build_categorical_slots(groups, summary_for_center, y_error_bars, is_log_y, &mut scene.warnings);
+    let (mut slots, mut data_lo, mut data_hi) = build_categorical_slots(groups, summary_for_center, y_error_bars, is_log_y, &mut scene.warnings);
     if matches!(gdo, GraphicalDataObject::Violin { clip_to_observed_range: false, .. }) {
-        for slot in &slots {
+        for slot in &mut slots {
             let raw_vals: Vec<f64> = slot.sorted_obs.iter().map(|o| o.value).collect();
             if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&raw_vals, crate::column_grouped::KDE_SAMPLES, false, None) {
                 if let Some(&(kde_lo, _)) = curve.points.first()
@@ -856,6 +858,7 @@ fn compile_categorical_summary(
                 {
                     data_hi = data_hi.max(kde_hi);
                 }
+                slot.cached_unclipped_kde = Some(curve.points);
             }
         }
     }
@@ -896,6 +899,7 @@ fn compile_categorical_summary(
 
     let r = scene.plot_rect_pt;
     let y_zero = y_axis.map_value(0.0).map_or(r.bottom(), |(_, py)| crate::clamp_f64_safe(py, r.y, r.bottom()));
+    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let mut line_centers = Vec::new();
     let mut slot_bounds = Vec::with_capacity(slots.len());
     for (idx, slot) in slots.iter().enumerate() {
@@ -922,7 +926,18 @@ fn compile_categorical_summary(
         let top_data_val = draw_categorical_summary_slot(
             scene,
             slot,
-            &CatSlotDraw { graph, override_series_index, level_label: &levels[idx], gdo, y_error_bars, color, cx, box_w, y_zero, y_axis: &y_axis },
+            &CatSlotDraw {
+                override_idx: &override_idx,
+                override_series_index,
+                level_label: &levels[idx],
+                gdo,
+                y_error_bars,
+                color,
+                cx,
+                box_w,
+                y_zero,
+                y_axis: &y_axis,
+            },
         );
         let top_y_pt = y_axis.map_value(top_data_val).map_or(r.y, |(_, py)| crate::clamp_f64_safe(py, r.y, r.bottom()));
         slot_bounds.push(crate::column_grouped::RenderedSlotBound {

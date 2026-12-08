@@ -1,7 +1,7 @@
 //! Provenance-tracked `LinkedDataRegion` live links, four-stage `ImportLinkSpec` pipeline, and
 //! [`DataSheet`] (with `frozen: bool` mutation guards) (`docs/implementation/data-tables-and-transforms.md` §1.4 & §6).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use curvebook_palette::Rgba8;
 
@@ -568,6 +568,59 @@ impl DataSheet {
         Ok(())
     }
 
+    /// Mutate multiple data cells in one batch (enforces freeze state and bounds; refreshes inferred
+    /// roles on touched `MultipleVariables` columns and prunes cleared `exclusion_notes` /
+    /// `plate_well_origins` once for the batch instead of per cell).
+    pub fn set_cells_batch(&mut self, edits: impl IntoIterator<Item = (CellCoord, Cell)>) -> Result<usize, DocError> {
+        self.ensure_mutable()?;
+        let edits: Vec<(CellCoord, Cell)> = edits.into_iter().collect();
+        for (coord, _) in &edits {
+            if self.archetype.data_cell(*coord).is_none() {
+                return Err(DocError::CellOutOfBounds { row: coord.row, col: coord.col, subcol: coord.subcol });
+            }
+        }
+        let has_exclusion_notes = !self.exclusion_notes.is_empty();
+        let has_plate_origins = !self.plate_well_origins.is_empty();
+        let mut cleared_exclusion_coords: HashSet<CellCoord> = HashSet::new();
+        let mut changed_origin_coords: HashSet<CellCoord> = HashSet::new();
+        let mut touched_mv_cols = match &self.archetype {
+            TableArchetype::MultipleVariables(mv) => vec![false; mv.variables.len()],
+            _ => Vec::new(),
+        };
+        let mut count = 0usize;
+        for (coord, cell) in edits {
+            let Some(slot) = self.archetype.data_cell_mut(coord) else {
+                return Err(DocError::CellOutOfBounds { row: coord.row, col: coord.col, subcol: coord.subcol });
+            };
+            let value_changed = slot.value != cell.value;
+            *slot = cell;
+            if has_exclusion_notes && !slot.excluded {
+                cleared_exclusion_coords.insert(coord);
+            }
+            if has_plate_origins && value_changed {
+                changed_origin_coords.insert(coord);
+            }
+            if let Some(flag) = touched_mv_cols.get_mut(coord.col) {
+                *flag = true;
+            }
+            count = count.saturating_add(1);
+        }
+        if !cleared_exclusion_coords.is_empty() {
+            self.exclusion_notes.retain(|entry| !cleared_exclusion_coords.contains(&entry.coord));
+        }
+        if !changed_origin_coords.is_empty() {
+            self.plate_well_origins.retain(|entry| !changed_origin_coords.contains(&entry.coord));
+        }
+        if let TableArchetype::MultipleVariables(mv) = &mut self.archetype {
+            for (col_idx, touched) in touched_mv_cols.into_iter().enumerate() {
+                if touched && let Some(var) = mv.variables.get_mut(col_idx) {
+                    var.refresh_inferred_role();
+                }
+            }
+        }
+        Ok(count)
+    }
+
     /// Non-destructively set or clear the exclusion mask at `coord` (`table.excludeCells`).
     /// Clearing an exclusion also clears any attached [`CellExclusionNote`].
     pub fn set_excluded(&mut self, coord: CellCoord, excluded: bool) -> Result<(), DocError> {
@@ -1083,4 +1136,89 @@ fn reset_data_sets(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod batch_and_metadata_tests {
+    use super::*;
+    use crate::archetypes::{MultipleVariablesTable, VariableRole};
+
+    #[test]
+    fn set_cells_batch_and_binary_search_metadata_match_single_cell_semantics() {
+        let mut mv = MultipleVariablesTable::new(2, 4).expect("mv table");
+        for var in &mut mv.variables {
+            var.role = VariableRole::Continuous;
+            var.role_inferred = true;
+            for (r, slot) in var.cells.iter_mut().enumerate() {
+                *slot = Cell::number((r + 1) as f64);
+            }
+        }
+        let mut ds = DataSheet::new("mv-batch", "MV Batch", TableArchetype::MultipleVariables(mv)).expect("ds");
+        ds.set_excluded_with_reason(CellCoord::new(2, 0, 0), "outlier", "r2", "unix:2").expect("note r2");
+        ds.set_excluded_with_reason(CellCoord::new(0, 0, 0), "outlier", "r0", "unix:1").expect("note r0");
+        ds.set_excluded_with_reason(CellCoord::new(2, 0, 0), "outlier", "r2-updated", "unix:3").expect("update r2");
+        assert_eq!(ds.exclusion_notes.len(), 2);
+        assert_eq!(ds.exclusion_note(CellCoord::new(0, 0, 0)).map(|n| n.note.as_str()), Some("r0"));
+        assert_eq!(ds.exclusion_note(CellCoord::new(2, 0, 0)).map(|n| n.note.as_str()), Some("r2-updated"));
+        assert_eq!(ds.exclusion_note(CellCoord::new(1, 0, 0)), None);
+
+        ds.plate_well_origins = vec![
+            PlateCellOrigin { coord: CellCoord::new(0, 0, 0), well: String::from("A01") },
+            PlateCellOrigin { coord: CellCoord::new(1, 0, 0), well: String::from("B01") },
+            PlateCellOrigin { coord: CellCoord::new(3, 1, 0), well: String::from("D02") },
+        ];
+        assert_eq!(ds.plate_well_origin(CellCoord::new(0, 0, 0)), Some("A01"));
+        assert_eq!(ds.plate_well_origin(CellCoord::new(1, 0, 0)), Some("B01"));
+        assert_eq!(ds.plate_well_origin(CellCoord::new(2, 0, 0)), None);
+
+        let count = ds
+            .set_cells_batch(vec![
+                // Unexclude (0,0,0) with changed text value -> clears exclusion note, clears plate origin, flips col 0 role to Categorical
+                (CellCoord::new(0, 0, 0), Cell::text("GroupA")),
+                // Write same value to (1,0,0) -> preserves plate origin B01
+                (CellCoord::new(1, 0, 0), Cell::number(2.0)),
+                // Write new numeric value to (3,1,0) -> clears plate origin D02, keeps col 1 Continuous
+                (CellCoord::new(3, 1, 0), Cell::number(99.0)),
+            ])
+            .expect("batch");
+        assert_eq!(count, 3);
+        assert_eq!(ds.exclusion_note(CellCoord::new(0, 0, 0)), None);
+        assert_eq!(ds.exclusion_note(CellCoord::new(2, 0, 0)).map(|n| n.note.as_str()), Some("r2-updated"));
+        assert_eq!(ds.plate_well_origin(CellCoord::new(0, 0, 0)), None);
+        assert_eq!(ds.plate_well_origin(CellCoord::new(1, 0, 0)), Some("B01"));
+        assert_eq!(ds.plate_well_origin(CellCoord::new(3, 1, 0)), None);
+        if let TableArchetype::MultipleVariables(t) = &ds.archetype {
+            assert_eq!(t.variables[0].role, VariableRole::Categorical);
+            assert_eq!(t.variables[1].role, VariableRole::Continuous);
+        }
+
+        // Unsorted pub Vec metadata (e.g. direct caller mutation or JSON deserialization) must still resolve.
+        ds.plate_well_origins = vec![
+            PlateCellOrigin { coord: CellCoord::new(3, 1, 0), well: String::from("D02") },
+            PlateCellOrigin { coord: CellCoord::new(0, 0, 0), well: String::from("A01") },
+            PlateCellOrigin { coord: CellCoord::new(2, 0, 0), well: String::from("H12") },
+        ];
+        assert_eq!(ds.plate_well_origin(CellCoord::new(2, 0, 0)), Some("H12"));
+        assert_eq!(ds.plate_well_origin(CellCoord::new(0, 0, 0)), Some("A01"));
+        assert_eq!(ds.plate_well_origin(CellCoord::new(3, 1, 0)), Some("D02"));
+
+        ds.exclusion_notes = vec![
+            CellExclusionNote {
+                coord: CellCoord::new(3, 0, 0),
+                reason_tag: String::from("outlier"),
+                note: String::from("r3"),
+                timestamp_utc: String::from("unix:4"),
+            },
+            CellExclusionNote {
+                coord: CellCoord::new(1, 0, 0),
+                reason_tag: String::from("outlier"),
+                note: String::from("r1"),
+                timestamp_utc: String::from("unix:5"),
+            },
+        ];
+        assert_eq!(ds.exclusion_note(CellCoord::new(1, 0, 0)).map(|n| n.note.as_str()), Some("r1"));
+        assert_eq!(ds.exclusion_note(CellCoord::new(3, 0, 0)).map(|n| n.note.as_str()), Some("r3"));
+        ds.set_excluded_with_reason(CellCoord::new(1, 0, 0), "outlier", "r1-updated", "unix:6").expect("update unsorted");
+        assert_eq!(ds.exclusion_note(CellCoord::new(1, 0, 0)).map(|n| n.note.as_str()), Some("r1-updated"));
+    }
 }

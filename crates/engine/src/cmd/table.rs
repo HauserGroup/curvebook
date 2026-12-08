@@ -994,10 +994,7 @@ pub(crate) fn exec_set_cells(ctx: &mut Ctx<'_>, p: SetCellsParams) -> Result<Com
     let (id, edited_count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, true, |ds| {
         ensure_mv_columns_editable(ds, edits.iter().map(|(c, _)| c.col))?;
         ensure_coords_outside_linked_regions(ds, edits.iter().map(|(c, _)| *c), "edit")?;
-        for (coord, cell) in &edits {
-            ds.set_cell(*coord, cell.clone())?;
-        }
-        Ok(edits.len())
+        Ok(ds.set_cells_batch(edits)?)
     })?;
     Ok(recalc.outcome(
         "table.setCells",

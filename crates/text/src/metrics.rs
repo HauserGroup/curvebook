@@ -571,6 +571,25 @@ const fn is_wide_cjk(ch: char) -> bool {
     )
 }
 
+/// Cached, pre-validated SFNT scalar metadata for constructing [`TrueTypeFont`] without
+/// re-scanning the table directory or re-validating `head`/`hhea`/`maxp`/`hmtx`/`cmap`.
+#[derive(Clone, Copy)]
+pub(crate) struct TrueTypeFaceHeader {
+    units_per_em: u16,
+    x_min: i16,
+    y_min: i16,
+    x_max: i16,
+    y_max: i16,
+    mac_style: MacStyle,
+    index_to_loc_format: i16,
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+    num_glyphs: u16,
+    cmap_subtables: CmapSubtables,
+    has_glyf_outlines: bool,
+}
+
 /// Safe, zero-allocation SFNT/TrueType font metric & glyph slice reader backed by `read-fonts`.
 #[derive(Clone)]
 pub struct TrueTypeFont<'a> {
@@ -668,12 +687,6 @@ impl<'a> TrueTypeFont<'a> {
         Self::parse_at(bytes, 0).map_or_else(Vec::new, |font| vec![(0, font)])
     }
 
-    pub(crate) fn parse_ttc_index(bytes: &'a [u8], face_index: u32) -> Option<Self> {
-        let collection = CollectionRef::new(bytes).ok()?;
-        let font = collection.get(face_index).ok()?;
-        Self::from_font_ref(font).ok()
-    }
-
     pub(crate) fn from_font_ref(font: FontRef<'a>) -> Result<Self, crate::TextError> {
         validate_sfnt_directory(&font)?;
         let head = font.head().map_err(map_read_error)?;
@@ -716,6 +729,43 @@ impl<'a> TrueTypeFont<'a> {
             cmap_subtables,
             has_glyf_outlines,
         })
+    }
+
+    pub(crate) const fn header(&self) -> TrueTypeFaceHeader {
+        TrueTypeFaceHeader {
+            units_per_em: self.units_per_em,
+            x_min: self.x_min,
+            y_min: self.y_min,
+            x_max: self.x_max,
+            y_max: self.y_max,
+            mac_style: self.mac_style,
+            index_to_loc_format: self.index_to_loc_format,
+            ascent: self.ascent,
+            descent: self.descent,
+            line_gap: self.line_gap,
+            num_glyphs: self.num_glyphs,
+            cmap_subtables: self.cmap_subtables,
+            has_glyf_outlines: self.has_glyf_outlines,
+        }
+    }
+
+    pub(crate) const fn from_font_ref_with_header(font: FontRef<'a>, header: TrueTypeFaceHeader) -> Self {
+        Self {
+            font,
+            units_per_em: header.units_per_em,
+            x_min: header.x_min,
+            y_min: header.y_min,
+            x_max: header.x_max,
+            y_max: header.y_max,
+            mac_style: header.mac_style,
+            index_to_loc_format: header.index_to_loc_format,
+            ascent: header.ascent,
+            descent: header.descent,
+            line_gap: header.line_gap,
+            num_glyphs: header.num_glyphs,
+            cmap_subtables: header.cmap_subtables,
+            has_glyf_outlines: header.has_glyf_outlines,
+        }
     }
 
     pub(crate) const fn font_ref(&self) -> &FontRef<'a> {
@@ -777,12 +827,50 @@ impl<'a> TrueTypeFont<'a> {
         hmtx.advance(GlyphId::from(glyph_id))
     }
 
+    /// Compute normalized `em` advance width for an already-resolved `glyph_id`.
+    #[must_use]
+    pub fn advance_em_for_gid(&self, glyph_id: u16) -> Option<f64> {
+        let adv = self.glyph_advance_units(glyph_id)?;
+        Some(f64::from(adv) / f64::from(self.units_per_em))
+    }
+
     /// Compute normalized `em` advance width for Unicode `ch` when mapped in `cmap`.
     #[must_use]
     pub fn advance_em(&self, ch: char) -> Option<f64> {
         let gid = self.glyph_id(ch)?;
-        let adv = self.glyph_advance_units(gid)?;
-        Some(f64::from(adv) / f64::from(self.units_per_em))
+        self.advance_em_for_gid(gid)
+    }
+
+    /// Build a 128-entry ASCII `(glyph_id, advance_em)` lookup table in a single `cmap` + `hmtx` pass.
+    pub(crate) fn build_ascii_lut(&self) -> Box<[Option<(u16, f64)>; 128]> {
+        let mut lut = Box::new([None; 128]);
+        let Ok(cmap) = self.font.cmap() else {
+            return lut;
+        };
+        let Some(rec) = cmap.encoding_records().get(self.cmap_subtables.primary_idx) else {
+            return lut;
+        };
+        let Ok(sub) = rec.subtable(cmap.offset_data()) else {
+            return lut;
+        };
+        let Ok(hmtx) = self.font.hmtx() else {
+            return lut;
+        };
+        let upem = f64::from(self.units_per_em);
+        for (code, slot) in lut.iter_mut().enumerate() {
+            let Ok(cp) = u32::try_from(code) else {
+                continue;
+            };
+            if let Some(gid_raw) = sub.map_codepoint(cp)
+                && let Ok(gid) = u16::try_from(gid_raw.to_u32())
+                && gid != 0
+                && gid < self.num_glyphs
+                && let Some(adv) = hmtx.advance(GlyphId::from(gid))
+            {
+                *slot = Some((gid, f64::from(adv) / upem));
+            }
+        }
+        lut
     }
 
     /// Return the raw `glyf` table slice for `glyph_id` (empty slice for empty glyphs like space).
@@ -882,43 +970,76 @@ impl<'a> TrueTypeFont<'a> {
     }
 }
 
+struct BundledFontTable {
+    fonts: Vec<TrueTypeFont<'static>>,
+    selected: [Option<usize>; 4],
+}
+
+const fn bundled_style_slot(weight: SpanWeight, slope: SpanSlope) -> usize {
+    let w = match weight {
+        SpanWeight::Regular => 0,
+        SpanWeight::Bold => 1,
+    };
+    let s = match slope {
+        SpanSlope::Upright => 0,
+        SpanSlope::Italic => 1,
+    };
+    w * 2 + s
+}
+
+fn init_bundled_font_table() -> BundledFontTable {
+    let mut fonts = Vec::with_capacity(BUNDLED_FONTS.len());
+    let mut flags = Vec::with_capacity(BUNDLED_FONTS.len());
+    for &(name, bytes) in BUNDLED_FONTS {
+        if let Some(font) = TrueTypeFont::parse(bytes) {
+            let lower = name.to_ascii_lowercase();
+            let is_bold = lower.contains("bold");
+            let is_italic = lower.contains("italic") || lower.contains("oblique");
+            let is_sans = !lower.contains("mono") && !lower.contains("serif");
+            let is_regular = lower.contains("regular");
+            fonts.push(font);
+            flags.push((is_bold, is_italic, is_sans, is_regular));
+        }
+    }
+
+    let mut selected = [None; 4];
+    for weight in [SpanWeight::Regular, SpanWeight::Bold] {
+        for slope in [SpanSlope::Upright, SpanSlope::Italic] {
+            let want_bold = weight == SpanWeight::Bold;
+            let want_italic = slope == SpanSlope::Italic;
+            let mut best: Option<(i32, usize)> = None;
+            for (idx, &(is_bold, is_italic, is_sans, is_regular)) in flags.iter().enumerate() {
+                let mut score = 0i32;
+                if is_bold == want_bold {
+                    score += 4;
+                }
+                if is_italic == want_italic {
+                    score += 4;
+                }
+                if is_sans {
+                    score += 2;
+                }
+                if is_regular && !want_bold && !want_italic {
+                    score += 1;
+                }
+                if best.is_none_or(|(b_score, _)| score > b_score) {
+                    best = Some((score, idx));
+                }
+            }
+            if let Some(slot) = selected.get_mut(bundled_style_slot(weight, slope)) {
+                *slot = best.map(|(_, idx)| idx);
+            }
+        }
+    }
+    BundledFontTable { fonts, selected }
+}
+
 #[must_use]
 pub(crate) fn select_bundled_font(weight: SpanWeight, slope: SpanSlope) -> Option<&'static TrueTypeFont<'static>> {
-    static PARSED: OnceLock<Vec<(&'static str, TrueTypeFont<'static>)>> = OnceLock::new();
-    let fonts =
-        PARSED.get_or_init(|| BUNDLED_FONTS.iter().filter_map(|&(name, bytes)| TrueTypeFont::parse(bytes).map(|font| (name, font))).collect());
-    if fonts.is_empty() {
-        return None;
-    }
-
-    let want_bold = weight == SpanWeight::Bold;
-    let want_italic = slope == SpanSlope::Italic;
-    let mut best: Option<(i32, &'static TrueTypeFont<'static>)> = None;
-
-    for (name, font) in fonts {
-        let lower = name.to_ascii_lowercase();
-        let is_bold = lower.contains("bold");
-        let is_italic = lower.contains("italic") || lower.contains("oblique");
-        let is_sans = !lower.contains("mono") && !lower.contains("serif");
-        let mut score = 0i32;
-        if is_bold == want_bold {
-            score += 4;
-        }
-        if is_italic == want_italic {
-            score += 4;
-        }
-        if is_sans {
-            score += 2;
-        }
-        if lower.contains("regular") && !want_bold && !want_italic {
-            score += 1;
-        }
-        if best.is_none_or(|(b_score, _)| score > b_score) {
-            best = Some((score, font));
-        }
-    }
-
-    best.map(|(_, font)| font)
+    static TABLE: OnceLock<BundledFontTable> = OnceLock::new();
+    let table = TABLE.get_or_init(init_bundled_font_table);
+    let idx = (*table.selected.get(bundled_style_slot(weight, slope))?)?;
+    table.fonts.get(idx)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

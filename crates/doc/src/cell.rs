@@ -166,6 +166,11 @@ pub fn parse_import_number(raw: &str, decimal_separator: char, thousands_separat
         return None;
     }
 
+    let allow_dot = decimal_separator == '.';
+    if trimmed.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'e' | b'E') || (allow_dot && b == b'.')) {
+        return trimmed.parse::<f64>().ok().filter(|n| n.is_finite());
+    }
+
     let (neg, body) = split_numeric_sign(trimmed)?;
     if body.is_empty() {
         return None;
@@ -779,5 +784,41 @@ impl SummarizedPoint {
             return Err(SummaryPointError::NegativeSpread { spread });
         }
         Ok(Some(Self { mean, sd, n, ss_within, df_within }))
+    }
+}
+
+#[cfg(test)]
+mod parse_import_number_tests {
+    use super::parse_import_number;
+
+    #[test]
+    fn ascii_fast_path_matches_locale_and_edge_cases() {
+        // Plain ASCII numbers under dot-decimal mode
+        assert_eq!(parse_import_number("42", '.', None), Some(42.0));
+        assert_eq!(parse_import_number("  -3.125  ", '.', Some(',')), Some(-3.125));
+        assert_eq!(parse_import_number("+0.5", '.', None), Some(0.5));
+        assert_eq!(parse_import_number(".5", '.', None), Some(0.5));
+        assert_eq!(parse_import_number("5.", '.', None), Some(5.0));
+        assert_eq!(parse_import_number("1.25e-3", '.', None), Some(1.25e-3));
+        assert_eq!(parse_import_number("2E+4", '.', None), Some(2.0e4));
+        assert!(parse_import_number("-0.0", '.', None).is_some_and(|v| v == 0.0 && v.is_sign_negative()));
+
+        // Non-finite / malformed tokens must still return None
+        assert_eq!(parse_import_number("1e1000", '.', None), None);
+        assert_eq!(parse_import_number("inf", '.', None), None);
+        assert_eq!(parse_import_number("NaN", '.', None), None);
+        assert_eq!(parse_import_number(".", '.', None), None);
+        assert_eq!(parse_import_number("1.2.3", '.', None), None);
+        assert_eq!(parse_import_number("1e", '.', None), None);
+        assert_eq!(parse_import_number("", '.', None), None);
+
+        // Comma-decimal mode: integers fast-path, dot-grouped thousands fall through to slow path
+        assert_eq!(parse_import_number("-1200", ',', Some('.')), Some(-1200.0));
+        assert_eq!(parse_import_number("1.234", ',', Some('.')), Some(1234.0));
+        assert_eq!(parse_import_number("1.234,5", ',', Some('.')), Some(1234.5));
+
+        // Slow path: Unicode minus & thousands grouping
+        assert_eq!(parse_import_number("\u{2212}1,234.5", '.', Some(',')), Some(-1234.5));
+        assert_eq!(parse_import_number("- 42.5", '.', None), Some(-42.5));
     }
 }

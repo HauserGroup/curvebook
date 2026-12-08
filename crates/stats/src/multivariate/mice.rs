@@ -325,21 +325,67 @@ fn impute_column_pmm(
     let y_hat_mis = predict_rows(&x_mis, &beta_star);
 
     let donors_k = if n_obs <= 3 { n_obs } else { (n_obs / 2).clamp_or_lo(2, 5) };
-    let mut distances: Vec<(usize, f64)> = Vec::with_capacity(n_obs);
+    // Sort observed predictions once before the missing-row loop, then locate the k nearest
+    // donors (plus boundary ties) in O(log n_obs + k) via partition_point + two-pointer expansion.
+    let mut obs_sorted: Vec<(f64, usize)> = y_hat_obs.iter().enumerate().map(|(o, &v)| (v, o)).collect();
+    obs_sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut pool: Vec<(usize, f64)> = Vec::with_capacity(donors_k + 8);
 
     for (m_pos, &r_mis) in mis_rows.iter().enumerate() {
         let target_pred = y_hat_mis[m_pos];
-        distances.clear();
-        for (o_pos, &obs_pred) in y_hat_obs.iter().enumerate() {
-            distances.push((o_pos, (obs_pred - target_pred).abs()));
+        let pos = obs_sorted.partition_point(|&(v, _)| v < target_pred);
+        let mut left = pos;
+        let mut right = pos;
+        pool.clear();
+
+        while pool.len() < donors_k && (left > 0 || right < n_obs) {
+            let take_left = match (left > 0, right < n_obs) {
+                (true, true) => {
+                    let dl = (obs_sorted[left - 1].0 - target_pred).abs();
+                    let dr = (obs_sorted[right].0 - target_pred).abs();
+                    dl.total_cmp(&dr).is_le()
+                }
+                (true, false) => true,
+                (false, true) => false,
+                (false, false) => break,
+            };
+            if take_left {
+                left -= 1;
+                let (v, o) = obs_sorted[left];
+                pool.push((o, (v - target_pred).abs()));
+            } else {
+                let (v, o) = obs_sorted[right];
+                right += 1;
+                pool.push((o, (v - target_pred).abs()));
+            }
         }
-        distances.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
         // Break boundary ties fairly so discrete predictors draw across the tied donor pool.
-        let cutoff = distances[donors_k - 1].1 + 1.0e-12 * target_pred.abs().max(1.0);
-        let pool_len = distances.iter().take_while(|(_, d)| *d <= cutoff).count().max(donors_k);
-        let pick = rng.gen_index(pool_len).unwrap_or(0);
-        rows[r_mis][target_col] = y_obs[distances[pick].0];
+        let cutoff = pool[donors_k - 1].1 + 1.0e-12 * target_pred.abs().max(1.0);
+        while left > 0 {
+            let (v, o) = obs_sorted[left - 1];
+            let d = (v - target_pred).abs();
+            if d <= cutoff {
+                left -= 1;
+                pool.push((o, d));
+            } else {
+                break;
+            }
+        }
+        while right < n_obs {
+            let (v, o) = obs_sorted[right];
+            let d = (v - target_pred).abs();
+            if d <= cutoff {
+                right += 1;
+                pool.push((o, d));
+            } else {
+                break;
+            }
+        }
+        pool.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+        let pick = rng.gen_index(pool.len()).unwrap_or(0);
+        rows[r_mis][target_col] = y_obs[pool[pick].0];
     }
     Ok(())
 }

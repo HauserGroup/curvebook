@@ -567,15 +567,11 @@ fn emit_group_observations(scene: &mut ChartScene, graph: &GraphSheet, group: &E
     let dot_r = 2.4_f64;
     let offsets = if style.paired { vec![0.0_f64; mapped.len()] } else { compute_beeswarm_x_offsets(&mapped, dot_r * 2.15, style.max_half_w) };
     let base_marker = diag_circle_marker(style.color.with_alpha(205), dot_r * 2.0, 0.45);
+    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     for ((_, py, obs), dx) in mapped.into_iter().zip(offsets) {
-        let Some(marker) = crate::resolve_overridden_marker_for_col(
-            &graph.spec,
-            &obs.source.sheet_id,
-            obs.source.col,
-            obs.source.row,
-            Some(obs.source.subcol),
-            base_marker,
-        ) else {
+        let Some(marker) =
+            override_idx.resolve_marker_for_col(&obs.source.sheet_id, obs.source.col, obs.source.row, Some(obs.source.subcol), base_marker)
+        else {
             continue;
         };
         let center_pt = PointPt::new(style.cx + dx, py);
@@ -596,11 +592,22 @@ fn compute_beeswarm_x_offsets(mapped: &[(usize, f64, &ObsPoint)], min_sep_pt: f6
     order.sort_by(|&a, &b| mapped[a].1.total_cmp(&mapped[b].1).then_with(|| a.cmp(&b)));
     let mut offsets = vec![0.0_f64; n];
     let mut placed: Vec<(f64, f64)> = Vec::with_capacity(n);
+    let mut active_start = 0_usize;
     let step = (min_sep_pt * 0.65).max(1.5);
     let sep2 = min_sep_pt * min_sep_pt;
 
     for idx in order {
         let py = mapped[idx].1;
+        if min_sep_pt > 0.0 {
+            while let Some(&(_, oy)) = placed.get(active_start) {
+                if py - oy >= min_sep_pt {
+                    active_start += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        let active_placed = placed.get(active_start..).unwrap_or(&[]);
         let mut chosen = 0.0_f64;
         let mut ring = 0_usize;
         loop {
@@ -617,7 +624,7 @@ fn compute_beeswarm_x_offsets(mapped: &[(usize, f64, &ObsPoint)], min_sep_pt: f6
             let count = if ring == 0 { 1 } else { 2 };
             let mut found = false;
             for &cand in &candidates[..count] {
-                let collides = placed.iter().any(|&(ox, oy)| {
+                let collides = active_placed.iter().any(|&(ox, oy)| {
                     let dx = cand - ox;
                     let dy = py - oy;
                     dx * dx + dy * dy < sep2
@@ -1591,15 +1598,11 @@ fn emit_cumming_raw_group(scene: &mut ChartScene, slot: &CummingRawGroupSlot<'_>
     let dot_r = 2.2_f64;
     let offsets = if slot.paired { vec![0.0_f64; mapped.len()] } else { compute_beeswarm_x_offsets(&mapped, dot_r * 2.1, slot.slot_half_span) };
     let base_marker = diag_circle_marker(slot.group.color.with_alpha(205), dot_r * 2.0, 0.4);
+    let override_idx = crate::PointOverrideIndex::new(&slot.graph.spec);
     for ((_, pv, obs), off) in mapped.into_iter().zip(offsets) {
-        let Some(marker) = crate::resolve_overridden_marker_for_col(
-            &slot.graph.spec,
-            &obs.source.sheet_id,
-            obs.source.col,
-            obs.source.row,
-            Some(obs.source.subcol),
-            base_marker,
-        ) else {
+        let Some(marker) =
+            override_idx.resolve_marker_for_col(&obs.source.sheet_id, obs.source.col, obs.source.row, Some(obs.source.subcol), base_marker)
+        else {
             continue;
         };
         let center_pt = if slot.is_horizontal { PointPt::new(pv, slot.center_coord + off) } else { PointPt::new(slot.center_coord + off, pv) };
