@@ -1,0 +1,999 @@
+//! Scoped topological recalculation of data sheets and analytical result sheets.
+
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::AtomicBool;
+
+use curvebook_doc::analysis::{AnalysisRecomputeStrategy, descriptor_for_kind};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, Cell, CellValue, CiBound, DataSetColumn, DataSheet, ErrorCode, HookSource, LinkSource, ProjectDocument, ResultCell,
+    ResultSheet, ResultStatus, SheetId, TableArchetype, XColumnMode,
+};
+use curvebook_fit::HookContext;
+use curvebook_transform::{TransformContext, TransformError, evaluate_data_sheet_calculated_variables, execute_analysis_transform_cancellable};
+
+use super::links::{data_sheet_has_stale_cached_links, refresh_data_sheet_links};
+use super::topo::{DependentsMap, topological_order_with_dependents};
+use super::{RecalcReport, check_recalc_cancelled, data_sheet_has_calculated_variables};
+use crate::{EngineError, ExternalPathPolicy};
+
+pub(super) fn recalculate_project_scoped(
+    doc: &mut ProjectDocument,
+    external_policy: Option<&ExternalPathPolicy>,
+    dirty_seeds: Option<&[SheetId]>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(RecalcReport, usize), EngineError> {
+    check_recalc_cancelled(cancelled)?;
+    let (order, dependents) = topological_order_with_dependents(doc)?;
+    let has_imported_results = doc
+        .result_sheets
+        .iter()
+        .any(|rs| rs.is_imported() || descriptor_for_kind(&rs.analysis.kind).recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot);
+    let dirty_closure = dirty_seeds.map(|seeds| compute_dirty_closure(doc, &order, &dependents, seeds, external_policy));
+    let upstream_edit_closure = has_imported_results.then(|| dirty_seeds.map(|seeds| compute_seed_closure(doc, &dependents, seeds))).flatten();
+    let in_scope = |sheet_id: &SheetId| dirty_closure.as_ref().is_none_or(|dirty| dirty.contains(sheet_id));
+
+    // Only dirty unfrozen data sheets with links or calculated variables can mutate data or fail.
+    // Also stage a lightweight working clone when cancellation could abort mid-pass across multiple
+    // in-scope result sheets so direct DAG callers observe atomic rollback on cancellation.
+    let has_fallible_dirty_ds =
+        doc.data_sheets.iter().any(|ds| in_scope(&ds.id) && !ds.frozen && (!ds.linked_regions.is_empty() || data_sheet_has_calculated_variables(ds)));
+    let multi_result_cancellable = cancelled.is_some() && doc.result_sheets.iter().filter(|rs| in_scope(&rs.id)).take(2).count() > 1;
+
+    if !has_fallible_dirty_ds && !multi_result_cancellable {
+        let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
+        let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
+        let mut stale_upstream: HashSet<SheetId> =
+            doc.data_sheets.iter().filter(|ds| data_sheet_has_stale_cached_links(ds)).map(|ds| ds.id.clone()).collect();
+        for sheet_id in order {
+            check_recalc_cancelled(cancelled)?;
+            if !in_scope(&sheet_id) {
+                continue;
+            }
+            if let Some(ds) = doc.data_sheet(&sheet_id) {
+                if ds.frozen {
+                    report.skipped_frozen_sheets.push(sheet_id);
+                }
+            } else if let Some(res_idx) = doc.result_sheets.iter().position(|s| s.id == sheet_id) {
+                let before_rs = has_imported_results.then(|| doc.result_sheets.get(res_idx).cloned()).flatten();
+                match recompute_result_sheet(doc, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled)? {
+                    RecomputeOutcome::Updated => {
+                        let changed = before_rs.as_ref().is_some_and(|prev| doc.result_sheets.get(res_idx) != Some(prev));
+                        if changed {
+                            mutated_upstream.insert(sheet_id.clone());
+                        }
+                        report.updated_result_sheets.push(sheet_id);
+                    }
+                    RecomputeOutcome::Unchanged => {}
+                    RecomputeOutcome::Stale => {
+                        stale_upstream.insert(sheet_id);
+                    }
+                    RecomputeOutcome::Failed => {
+                        let changed = before_rs.as_ref().is_some_and(|prev| doc.result_sheets.get(res_idx) != Some(prev));
+                        if changed {
+                            mutated_upstream.insert(sheet_id.clone());
+                        }
+                        report.failed_result_sheets.push(sheet_id);
+                    }
+                }
+            } else if doc.graph_sheets.iter().any(|g| g.id == sheet_id) {
+                report.preserved_graph_sheets.push(sheet_id);
+            }
+        }
+        crate::cmd::helpers::prune_out_of_bounds_point_overrides(doc);
+        return Ok((report, 0));
+    }
+
+    let saved_checkpoints = std::mem::take(&mut doc.checkpoints);
+    let saved_assets = std::mem::take(&mut doc.image_assets);
+    let mut working = doc.clone();
+    let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
+    let mut refreshed_links = 0usize;
+    let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
+    let mut stale_upstream: HashSet<SheetId> = HashSet::new();
+
+    for sheet_id in order {
+        if let Err(err) = check_recalc_cancelled(cancelled) {
+            doc.checkpoints = saved_checkpoints;
+            doc.image_assets = saved_assets;
+            return Err(err);
+        }
+        if !in_scope(&sheet_id) {
+            if working.data_sheet(&sheet_id).is_some_and(data_sheet_has_stale_cached_links) {
+                stale_upstream.insert(sheet_id);
+            }
+            continue;
+        }
+        if let Some(ds_idx) = working.data_sheets.iter().position(|s| s.id == sheet_id) {
+            let before_archetype = has_imported_results.then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
+            let evaluated = evaluate_data_sheet_node(&mut working, ds_idx, &mut report, &mut stale_upstream, external_policy, cancelled);
+            match evaluated {
+                Ok(refreshed) => {
+                    refreshed_links = refreshed_links.saturating_add(refreshed);
+                    let changed = working.data_sheets.get(ds_idx).zip(before_archetype.as_ref()).is_some_and(|(ds, prev)| ds.archetype != *prev);
+                    if changed {
+                        mutated_upstream.insert(sheet_id);
+                    }
+                }
+                Err(err) => {
+                    doc.checkpoints = saved_checkpoints;
+                    doc.image_assets = saved_assets;
+                    return Err(err);
+                }
+            }
+        } else if let Some(res_idx) = working.result_sheets.iter().position(|s| s.id == sheet_id) {
+            let before_rs = has_imported_results.then(|| working.result_sheets.get(res_idx).cloned()).flatten();
+            match recompute_result_sheet(&mut working, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled) {
+                Ok(RecomputeOutcome::Updated) => {
+                    let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
+                    if changed {
+                        mutated_upstream.insert(sheet_id.clone());
+                    }
+                    report.updated_result_sheets.push(sheet_id);
+                }
+                Ok(RecomputeOutcome::Unchanged) => {}
+                Ok(RecomputeOutcome::Stale) => {
+                    stale_upstream.insert(sheet_id);
+                }
+                Ok(RecomputeOutcome::Failed) => {
+                    let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
+                    if changed {
+                        mutated_upstream.insert(sheet_id.clone());
+                    }
+                    report.failed_result_sheets.push(sheet_id);
+                }
+                Err(err) => {
+                    doc.checkpoints = saved_checkpoints;
+                    doc.image_assets = saved_assets;
+                    return Err(err);
+                }
+            }
+        } else if working.graph_sheets.iter().any(|g| g.id == sheet_id) {
+            report.preserved_graph_sheets.push(sheet_id);
+        }
+    }
+
+    working.checkpoints = saved_checkpoints;
+    working.image_assets = saved_assets;
+    *doc = working;
+    crate::cmd::helpers::prune_out_of_bounds_point_overrides(doc);
+    Ok((report, refreshed_links))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecomputeOutcome {
+    Updated,
+    Unchanged,
+    Stale,
+    Failed,
+}
+
+/// Transitive closure strictly of explicitly edited/deleted `seeds` (excluding unrelated
+/// `ResultStatus::Dirty` sheets) so imported snapshots only flip to `ImportedStale` when an
+/// upstream dependency was actually edited or removed.
+fn compute_seed_closure(doc: &ProjectDocument, dependents: &DependentsMap, seeds: &[SheetId]) -> HashSet<SheetId> {
+    let mut touched: HashSet<SheetId> = HashSet::new();
+    let mut queue: VecDeque<SheetId> = VecDeque::new();
+    for seed in seeds {
+        if touched.insert(seed.clone()) {
+            queue.push_back(seed.clone());
+        }
+    }
+    while let Some(curr) = queue.pop_front() {
+        if doc.data_sheet(&curr).is_some_and(|ds| ds.frozen) {
+            continue;
+        }
+        if let Some(children) = dependents.get(&curr) {
+            for child in children {
+                if touched.insert(child.clone()) {
+                    queue.push_back(child.clone());
+                }
+            }
+        }
+    }
+    touched
+}
+
+pub(super) fn compute_dirty_closure(
+    doc: &ProjectDocument,
+    order: &[SheetId],
+    dependents: &DependentsMap,
+    seeds: &[SheetId],
+    external_policy: Option<&ExternalPathPolicy>,
+) -> HashSet<SheetId> {
+    let known: HashSet<&SheetId> = order.iter().collect();
+
+    let mut dirty: HashSet<SheetId> = HashSet::new();
+    let mut queue: VecDeque<SheetId> = VecDeque::new();
+    let mut enqueue = |id: &SheetId| {
+        if known.contains(id) && dirty.insert(id.clone()) {
+            queue.push_back(id.clone());
+        }
+    };
+
+    for seed in seeds {
+        if known.contains(seed) {
+            enqueue(seed);
+        } else if let Some(children) = dependents.get(seed) {
+            for child in children {
+                enqueue(child);
+            }
+        }
+    }
+    for rs in &doc.result_sheets {
+        if matches!(rs.status, ResultStatus::Dirty)
+            || (matches!(rs.status, ResultStatus::Imported) && rs.analysis.source_sheet_id.as_ref().is_some_and(|src| !known.contains(src)))
+        {
+            enqueue(&rs.id);
+        }
+    }
+    if external_policy.is_some() {
+        for ds in &doc.data_sheets {
+            if !ds.frozen && ds.linked_regions.iter().any(|r| matches!(r.spec.source, LinkSource::ExternalDelimitedFile { .. })) {
+                enqueue(&ds.id);
+            }
+        }
+    }
+
+    while let Some(curr) = queue.pop_front() {
+        // Frozen DataSheets are skipped by evaluation so their stored values remain unchanged;
+        // do not propagate stale invalidation past a frozen table (direct upstream edges still reach dependents).
+        if doc.data_sheet(&curr).is_some_and(|ds| ds.frozen) {
+            continue;
+        }
+        if let Some(children) = dependents.get(&curr) {
+            for child in children {
+                if dirty.insert(child.clone()) {
+                    queue.push_back(child.clone());
+                }
+            }
+        }
+    }
+
+    dirty
+}
+
+fn evaluate_data_sheet_node(
+    working: &mut ProjectDocument,
+    ds_idx: usize,
+    report: &mut RecalcReport,
+    stale_upstream: &mut HashSet<SheetId>,
+    external_policy: Option<&ExternalPathPolicy>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<usize, EngineError> {
+    check_recalc_cancelled(cancelled)?;
+    let Some(ds) = working.data_sheets.get(ds_idx) else {
+        return Ok(0);
+    };
+    let sheet_id = ds.id.clone();
+    if ds.frozen {
+        if data_sheet_has_stale_cached_links(ds) {
+            stale_upstream.insert(sheet_id.clone());
+        }
+        report.skipped_frozen_sheets.push(sheet_id);
+        return Ok(0);
+    }
+    if ds.linked_regions.is_empty() && !data_sheet_has_calculated_variables(ds) {
+        return Ok(0);
+    }
+
+    let before_active = crate::cmd::helpers::snapshot_active_series_lengths(working, &sheet_id);
+    let info_sheet_id = ds.info_sheet_id.clone();
+    let (refreshed, retained_stale) = refresh_data_sheet_links(working, ds_idx, report, stale_upstream, external_policy, cancelled)?;
+    if retained_stale {
+        stale_upstream.insert(sheet_id.clone());
+    }
+    check_recalc_cancelled(cancelled)?;
+
+    // Resolve Info constants strictly from this sheet's bound `info_sheet_id` (never fall back to `info_sheets.first()`).
+    let info_opt = info_sheet_id.as_ref().and_then(|id| working.info_sheet(id)).cloned();
+
+    let Some(ds_mut) = working.data_sheets.get_mut(ds_idx) else {
+        return Ok(refreshed);
+    };
+    let eval_cols = evaluate_data_sheet_calculated_variables(ds_mut, info_opt.as_ref()).map_err(|err| {
+        let mut engine_err = EngineError::from(err);
+        engine_err.message = format!("calculated variables on sheet `{sheet_id}` failed: {}", engine_err.message);
+        engine_err
+    })?;
+
+    if refreshed > 0 || !eval_cols.is_empty() {
+        crate::cmd::helpers::prune_shortened_series_overrides(working, &sheet_id, &before_active);
+        report.updated_data_sheets.push(sheet_id);
+    }
+    Ok(refreshed)
+}
+
+pub(crate) fn clear_failed_result_sheet(target: &mut ResultSheet, code: ErrorCode, message: String) {
+    target.analyzable_data = None;
+    target.tabs.clear();
+    target.scalars.clear();
+    target.pairwise_comparisons.clear();
+    target.fitted_curves.clear();
+    target.bootstrap_distributions.clear();
+    target.eliminated_outliers.clear();
+    target.checklist.clear();
+    target.cell_details.clear();
+    target.observation_accounting = None;
+    target.p_value_method = None;
+    // Preserve user-authored annotations (`floating_notes`, `color_tag`) across transient recomputation failures.
+    target.status = ResultStatus::Failed { code, message };
+}
+
+pub(crate) fn check_upstream_result_status(res: &ResultSheet, context_id: &SheetId) -> Result<(), (ErrorCode, String)> {
+    if res.is_imported() {
+        return Err((
+            ErrorCode::BadInput,
+            format!("upstream result sheet `{context_id}` is an imported snapshot and cannot supply computed inputs or hooks"),
+        ));
+    }
+    match &res.status {
+        ResultStatus::UpToDate => Ok(()),
+        ResultStatus::Failed { message, .. } => Err((ErrorCode::BadInput, format!("upstream result sheet `{context_id}` failed: {message}"))),
+        ResultStatus::Dirty => Err((ErrorCode::BadInput, format!("upstream result sheet `{context_id}` is not up to date"))),
+        ResultStatus::Imported | ResultStatus::ImportedStale => Err((
+            ErrorCode::BadInput,
+            format!("upstream result sheet `{context_id}` is an imported snapshot and cannot supply computed inputs or hooks"),
+        )),
+    }
+}
+
+pub(crate) fn resolve_source_table<'a>(doc: &'a ProjectDocument, source_id: &SheetId) -> Result<&'a DataSheet, (ErrorCode, String)> {
+    if let Some(ds) = doc.data_sheet(source_id) {
+        return Ok(ds);
+    }
+    let Some(res) = doc.result_sheet(source_id) else {
+        return Err((ErrorCode::NotFound, format!("source sheet `{source_id}` not found")));
+    };
+    check_upstream_result_status(res, source_id)?;
+    res.analyzable_data.as_ref().ok_or_else(|| (ErrorCode::NotFound, format!("upstream result sheet `{source_id}` has no analyzable table")))
+}
+
+pub(super) fn walk_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, start_id: &SheetId) -> Option<&'a SheetId> {
+    let mut cursor = start_id;
+    let mut seen: HashSet<&SheetId> = HashSet::new();
+    while seen.insert(cursor) {
+        if let Some(ds) = doc.data_sheet(cursor) {
+            if let Some(ref id) = ds.info_sheet_id
+                && doc.info_sheet(id).is_some()
+            {
+                return Some(id);
+            }
+            break;
+        }
+        if let Some(res) = doc.result_sheet(cursor) {
+            let Some(next) = res.analysis.source_sheet_id.as_ref() else {
+                break;
+            };
+            cursor = next;
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+/// Find the Info sheet inherited by an analysis, including sources produced by another result.
+pub fn resolve_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, source_ds: &'a DataSheet, analysis: &AnalysisSpec) -> Option<&'a SheetId> {
+    if let Some(ref id) = source_ds.info_sheet_id
+        && doc.info_sheet(id).is_some()
+    {
+        return Some(id);
+    }
+
+    // Walk back through chained ResultSheets if `source_ds` came from `analyzable_data`.
+    analysis.source_sheet_id.as_ref().and_then(|src| walk_origin_info_sheet_id(doc, src))
+}
+
+pub(crate) fn validate_info_constant_hooks(
+    doc: &ProjectDocument,
+    analysis: &AnalysisSpec,
+    primary_info_id: Option<&SheetId>,
+) -> Result<(), (ErrorCode, String)> {
+    for hook in analysis.kind.hooked_sources() {
+        if let HookSource::InfoConstant { info_sheet_id, constant_name } = hook {
+            let target_id = info_sheet_id.as_ref().or(primary_info_id);
+            match target_id {
+                None => {
+                    return Err((
+                        ErrorCode::BadInput,
+                        format!(
+                            "info constant hook `{constant_name}` requires a bound Info sheet on source sheet `{}`",
+                            analysis.source_sheet_id.as_ref().map_or("<none>", SheetId::as_str)
+                        ),
+                    ));
+                }
+                Some(iid) if doc.info_sheet(iid).is_none() => {
+                    return Err((ErrorCode::NotFound, format!("referenced Info sheet `{iid}` for constant `{constant_name}` was not found")));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recompute a single result sheet by [`SheetId`] in place (used by the L5 Monte Carlo engine).
+pub(crate) fn recompute_result_sheet_by_id(doc: &mut ProjectDocument, id: &SheetId, cancelled: Option<&AtomicBool>) -> Result<bool, EngineError> {
+    let Some(res_idx) = doc.result_sheets.iter().position(|rs| rs.id == *id) else {
+        return Ok(false);
+    };
+    let empty = HashSet::new();
+    recompute_result_sheet(doc, res_idx, None, &empty, &empty, cancelled).map(|outcome| matches!(outcome, RecomputeOutcome::Updated))
+}
+
+fn analysis_uses_stale_upstream(analysis: &AnalysisSpec, stale_upstream: &HashSet<SheetId>) -> bool {
+    if stale_upstream.is_empty() {
+        return false;
+    }
+    if analysis.source_sheet_id.as_ref().is_some_and(|id| stale_upstream.contains(id)) {
+        return true;
+    }
+    analysis.kind.hooked_sources().into_iter().any(|hook| match hook {
+        HookSource::ResultScalar { result_sheet_id, .. } => stale_upstream.contains(&result_sheet_id),
+        HookSource::InfoConstant { info_sheet_id: Some(iid), .. } => stale_upstream.contains(&iid),
+        HookSource::InfoConstant { info_sheet_id: None, .. } | HookSource::ColumnTitleValue { .. } => false,
+    })
+}
+
+fn recompute_result_sheet(
+    doc: &mut ProjectDocument,
+    res_idx: usize,
+    upstream_edit_closure: Option<&HashSet<SheetId>>,
+    mutated_upstream: &HashSet<SheetId>,
+    stale_upstream: &HashSet<SheetId>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<RecomputeOutcome, EngineError> {
+    check_recalc_cancelled(cancelled)?;
+    let Some(existing) = doc.result_sheets.get(res_idx) else {
+        return Ok(RecomputeOutcome::Failed);
+    };
+
+    // Handle preserved imported snapshots BEFORE resolving any upstream source table so deleted or
+    // edited sources transition cleanly to `ImportedStale` without wiping tabs or becoming `Failed`.
+    let desc = descriptor_for_kind(&existing.analysis.kind);
+    if desc.recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot || existing.is_imported() {
+        let should_mark_stale = match existing.analysis.source_sheet_id.as_ref() {
+            None => false,
+            Some(src_id) => {
+                let source_exists = doc.data_sheet(src_id).is_some() || doc.result_sheet(src_id).is_some();
+                if !source_exists || stale_upstream.contains(src_id) {
+                    true
+                } else {
+                    let edited_by_seed = upstream_edit_closure.is_some_and(|closure| closure.contains(src_id));
+                    let mutated_in_pass = mutated_upstream.contains(src_id);
+                    edited_by_seed || mutated_in_pass
+                }
+            }
+        };
+        let needs_status_update = should_mark_stale && existing.status != ResultStatus::ImportedStale;
+        if needs_status_update {
+            if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+                target.status = ResultStatus::ImportedStale;
+            }
+            return Ok(RecomputeOutcome::Updated);
+        }
+        return Ok(RecomputeOutcome::Unchanged);
+    }
+
+    if analysis_uses_stale_upstream(&existing.analysis, stale_upstream) {
+        if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+            target.status = ResultStatus::Dirty;
+        }
+        return Ok(RecomputeOutcome::Stale);
+    }
+
+    let Some(source_id) = existing.analysis.source_sheet_id.as_ref() else {
+        if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+            clear_failed_result_sheet(target, ErrorCode::BadInput, String::from("analysis is missing required source_sheet_id"));
+        }
+        return Ok(RecomputeOutcome::Failed);
+    };
+    let source_ds = match resolve_source_table(doc, source_id) {
+        Ok(ds) => ds,
+        Err((code, message)) => {
+            if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+                clear_failed_result_sheet(target, code, message);
+            }
+            return Ok(RecomputeOutcome::Failed);
+        }
+    };
+    for hook in existing.analysis.kind.hooked_sources() {
+        if let HookSource::ResultScalar { result_sheet_id, .. } = hook
+            && let Some(res) = doc.result_sheet(&result_sheet_id)
+            && let Err((code, message)) = check_upstream_result_status(res, &result_sheet_id)
+        {
+            if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+                clear_failed_result_sheet(target, code, message);
+            }
+            return Ok(RecomputeOutcome::Failed);
+        }
+    }
+
+    check_recalc_cancelled(cancelled)?;
+    let output: Result<ResultSheet, (ErrorCode, String)> = match desc.recompute_strategy {
+        AnalysisRecomputeStrategy::PreserveSnapshot => {
+            return Ok(RecomputeOutcome::Unchanged);
+        }
+        AnalysisRecomputeStrategy::Transform => {
+            let primary_info_id = resolve_origin_info_sheet_id(doc, source_ds, &existing.analysis);
+            if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
+                Err(err)
+            } else {
+                let info_opt = primary_info_id.and_then(|id| doc.info_sheet(id));
+                let has_explicit_info_hook =
+                    existing.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: Some(_), .. }));
+                let ctx = TransformContext {
+                    info_sheet: info_opt,
+                    info_sheets: if primary_info_id.is_some() || has_explicit_info_hook { &doc.info_sheets } else { &[] },
+                    result_sheets: &doc.result_sheets,
+                    data_sheets: &doc.data_sheets,
+                    selected_data_sets: existing.analysis.selected_data_sets.clone(),
+                    output_id: Some(existing.id.as_str().to_owned()),
+                    output_title: Some(existing.title().to_owned()),
+                };
+                match execute_analysis_transform_cancellable(source_ds, &existing.analysis, &ctx, cancelled) {
+                    Ok(rs) => Ok(rs),
+                    Err(TransformError::Cancelled) => return Err(EngineError::from(TransformError::Cancelled)),
+                    Err(err) => {
+                        let mapped = EngineError::from(err);
+                        Err((mapped.code, mapped.message))
+                    }
+                }
+            }
+        }
+        AnalysisRecomputeStrategy::Fit => {
+            let primary_info_id = resolve_origin_info_sheet_id(doc, source_ds, &existing.analysis);
+            if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
+                Err(err)
+            } else {
+                let has_explicit_info_hook =
+                    existing.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: Some(_), .. }));
+                let hooks = HookContext {
+                    info_sheets: if primary_info_id.is_some() || has_explicit_info_hook { &doc.info_sheets } else { &[] },
+                    result_sheets: &doc.result_sheets,
+                    data_sheets: &doc.data_sheets,
+                    primary_info_sheet_id: primary_info_id,
+                    visited_sheets: HashSet::new(),
+                };
+                curvebook_fit::execute_analysis(&existing.analysis, source_ds, &hooks).map_err(|err| {
+                    let mapped = EngineError::from(err);
+                    (mapped.code, mapped.message)
+                })
+            }
+        }
+        AnalysisRecomputeStrategy::PowerWithInfoHooks => {
+            if let AnalysisKind::PowerAnalysis(p_spec) = &existing.analysis.kind {
+                resolve_power_analysis_with_info_hooks(doc, source_ds, existing, p_spec)
+            } else {
+                Err((ErrorCode::InternalError, format!("descriptor strategy mismatch: `{}` expected PowerAnalysis", desc.slug)))
+            }
+        }
+        AnalysisRecomputeStrategy::Stats => {
+            if !existing.analysis.kind.is_compatible_with(source_ds.kind()) {
+                Err((
+                    ErrorCode::BadInput,
+                    format!(
+                        "analysis `{}` is incompatible with {} table `{}`",
+                        existing.analysis.effective_title(),
+                        source_ds.kind().label(),
+                        source_ds.id
+                    ),
+                ))
+            } else {
+                match curvebook_stats::run_analysis_cancellable(source_ds, &existing.analysis, cancelled) {
+                    Ok(rs) => Ok(rs),
+                    Err(curvebook_stats::CancellableStatsError::Cancelled) => {
+                        return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
+                    }
+                    Err(curvebook_stats::CancellableStatsError::Stats(err)) => {
+                        let mapped = EngineError::from(err);
+                        Err((mapped.code, mapped.message))
+                    }
+                }
+            }
+        }
+        AnalysisRecomputeStrategy::MonteCarloEngine => match crate::monte_carlo::execute_monte_carlo_analysis(doc, existing, source_ds, cancelled) {
+            Ok(rs) => Ok(rs),
+            Err(crate::monte_carlo::MonteCarloExecError::Cancelled(err)) => return Err(err),
+            Err(crate::monte_carlo::MonteCarloExecError::Domain(msg)) => Err((ErrorCode::SolverFailed, msg)),
+        },
+    };
+
+    check_recalc_cancelled(cancelled)?;
+    match output {
+        Ok(mut computed) => {
+            // Preserve `ResultStatus::Failed` emitted by solvers (e.g. unconverged/diverged
+            // nonlinear fits) rather than overwriting to `UpToDate` (`AUD-13-04`).
+            if let ResultStatus::Failed { code, message } = computed.status {
+                let message = augment_xy_non_numeric_x_error(source_ds, code, message);
+                computed.scalars.clear();
+                computed.pairwise_comparisons.clear();
+                computed.fitted_curves.clear();
+                computed.bootstrap_distributions.clear();
+                computed.analyzable_data = None;
+                computed.eliminated_outliers.clear();
+                computed.observation_accounting = None;
+                computed.p_value_method = None;
+                computed.status = ResultStatus::Failed { code, message: message.clone() };
+                let Some(target) = doc.result_sheets.get_mut(res_idx) else {
+                    return Ok(RecomputeOutcome::Failed);
+                };
+                if validate_result_sheet_finite(&computed, &target.id).is_ok() {
+                    std::mem::swap(&mut computed.id, &mut target.id);
+                    std::mem::swap(&mut computed.analysis, &mut target.analysis);
+                    std::mem::swap(&mut computed.provenance, &mut target.provenance);
+                    std::mem::swap(&mut computed.origin, &mut target.origin);
+                    std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
+                    std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
+                    if !computed.analysis.show_significance_stars
+                        && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_))
+                        && !computed.is_imported()
+                    {
+                        clear_pvalue_stars(&mut computed);
+                    }
+                    *target = computed;
+                } else {
+                    clear_failed_result_sheet(target, code, message);
+                }
+                return Ok(RecomputeOutcome::Failed);
+            }
+            if let Err(reason) = validate_result_sheet_finite(&computed, &existing.id) {
+                if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+                    clear_failed_result_sheet(target, ErrorCode::SolverFailed, reason);
+                }
+                return Ok(RecomputeOutcome::Failed);
+            }
+            let is_pivot_select_and_transform = matches!(
+                &existing.analysis.kind,
+                AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::SelectAndTransform { roles: Some(roles), .. })
+                    if !roles.is_empty()
+            );
+            if is_pivot_select_and_transform && computed.analyzable_data.is_some() {
+                let before_and_id =
+                    doc.result_sheets.get_mut(res_idx).and_then(|target| target.analyzable_data.take().map(|before| (target.id.clone(), before)));
+                if let (Some((existing_id, before)), Some(after)) = (before_and_id, &computed.analyzable_data) {
+                    crate::cmd::table::convert::remap_pivot_dataset_order(doc, &existing_id, &before, after);
+                }
+            }
+            let Some(target) = doc.result_sheets.get_mut(res_idx) else {
+                return Ok(RecomputeOutcome::Failed);
+            };
+            std::mem::swap(&mut computed.id, &mut target.id);
+            std::mem::swap(&mut computed.analysis, &mut target.analysis);
+            std::mem::swap(&mut computed.provenance, &mut target.provenance);
+            std::mem::swap(&mut computed.origin, &mut target.origin);
+            std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
+            std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
+            if !computed.analysis.show_significance_stars
+                && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_))
+                && !computed.is_imported()
+            {
+                clear_pvalue_stars(&mut computed);
+            }
+            if let AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, .. }) = &computed.analysis.kind {
+                let (tie_label, tie_desc) = match tie_method {
+                    curvebook_doc::CoxTieMethod::Efron => ("Efron", "Efron approximation"),
+                    curvebook_doc::CoxTieMethod::Breslow => ("Breslow", "Breslow approximation"),
+                    curvebook_doc::CoxTieMethod::Exact => ("Exact", "Exact discrete conditional partial likelihood"),
+                };
+                if let Some(tab) = computed.tabs.iter_mut().find(|t| t.id == "cox-ph") {
+                    tab.footnotes.push(format!("Tie handling method: {tie_label}."));
+                }
+                computed.checklist.push(curvebook_doc::ChecklistItem {
+                    assumption: String::from("Cox tie handling"),
+                    status: curvebook_doc::ChecklistStatus::Info,
+                    diagnostic_metric: Some(format!("tie_method = {tie_label}")),
+                    explanation: format!("Partial likelihood ties handled via {tie_desc}."),
+                    remediation: None,
+                });
+            }
+            computed.status = ResultStatus::UpToDate;
+            *target = computed;
+            Ok(RecomputeOutcome::Updated)
+        }
+        Err((code, message)) => {
+            let message = augment_xy_non_numeric_x_error(source_ds, code, message);
+            if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+                clear_failed_result_sheet(target, code, message);
+            }
+            Ok(RecomputeOutcome::Failed)
+        }
+    }
+}
+
+fn clear_pvalue_stars(result: &mut ResultSheet) {
+    for tab in &mut result.tabs {
+        for row in &mut tab.rows {
+            for cell in row {
+                if let ResultCell::PValue { stars, .. } = cell {
+                    stars.clear();
+                }
+            }
+        }
+    }
+}
+
+fn count_non_numeric_xy_x_cells(ds: &DataSheet) -> usize {
+    let TableArchetype::Xy(xy) = &ds.archetype else {
+        return 0;
+    };
+    xy.x_cells
+        .iter()
+        .filter(|row| {
+            row.iter().any(|cell| {
+                !cell.excluded
+                    && match &cell.value {
+                        curvebook_doc::CellValue::Text(s) => !s.trim().is_empty(),
+                        _ => false,
+                    }
+            })
+        })
+        .count()
+}
+
+fn augment_xy_non_numeric_x_error(ds: &DataSheet, code: ErrorCode, message: String) -> String {
+    if !matches!(ds.archetype, TableArchetype::Xy(_)) || message.contains("X must be numeric") {
+        return message;
+    }
+    let non_numeric_x = count_non_numeric_xy_x_cells(ds);
+    if non_numeric_x == 0 {
+        return message;
+    }
+    if code == ErrorCode::InsufficientData
+        || message.contains("requires at least")
+        || message.contains("zero active")
+        || message.contains("fewer than")
+    {
+        format!("{message} ({non_numeric_x} non-numeric X cell(s) ignored; X must be numeric)")
+    } else {
+        message
+    }
+}
+
+fn lookup_power_info_constant_f64<'a>(info: &curvebook_doc::InfoSheet, names: &[&'a str]) -> Result<Option<(&'a str, f64)>, String> {
+    for &name in names {
+        let Some(entry) = info.get_constant(name) else {
+            continue;
+        };
+        match &entry.value {
+            curvebook_doc::ConstantValue::Empty => return Ok(None),
+            curvebook_doc::ConstantValue::Number(v) => {
+                if v.is_finite() {
+                    return Ok(Some((name, *v)));
+                }
+                return Err(format!("hooked Info constant `{name}` must be a finite number (got {v})"));
+            }
+            curvebook_doc::ConstantValue::Text(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Ok(None);
+                }
+                let parsed = trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| format!("hooked Info constant `{name}` (`{s}`) is not a finite number"))?;
+                return Ok(Some((name, parsed)));
+            }
+            curvebook_doc::ConstantValue::Date(s) => {
+                return Err(format!("hooked Info constant `{name}` has date value `{s}`, expected a finite number"));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn resolve_power_analysis_with_info_hooks(
+    doc: &ProjectDocument,
+    source_ds: &DataSheet,
+    existing: &ResultSheet,
+    base: &curvebook_doc::PowerAnalysisSpec,
+) -> Result<ResultSheet, (ErrorCode, String)> {
+    let mut patched = base.clone();
+    let info_opt = match base.info_sheet_id.as_ref() {
+        Some(id) => Some(doc.info_sheet(id).ok_or_else(|| (ErrorCode::NotFound, format!("referenced Info sheet `{id}` not found")))?),
+        None => None,
+    };
+    if let Some(info) = info_opt {
+        if let Some((name, alpha)) = lookup_power_info_constant_f64(info, &["Alpha", "alpha"]).map_err(|msg| (ErrorCode::BadInput, msg))? {
+            if !(alpha > 0.0 && alpha < 1.0) {
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({alpha}) must lie strictly in (0, 1)")));
+            }
+            patched.alpha = alpha;
+        }
+        if patched.solve_target != curvebook_doc::PowerSolveTarget::Power
+            && let Some((name, target_power)) =
+                lookup_power_info_constant_f64(info, &["Target Power", "target_power", "Target power"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+        {
+            if !(target_power > 0.0 && target_power < 1.0) {
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({target_power}) must lie strictly in (0, 1)")));
+            }
+            patched.target_power = Some(target_power);
+        }
+        if patched.solve_target != curvebook_doc::PowerSolveTarget::DetectableEffect
+            && let Some((_, eff)) =
+                lookup_power_info_constant_f64(info, &["Effect Size", "effect_size", "Effect size"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+        {
+            let matches_rich_baseline = match &base.effect {
+                curvebook_doc::PowerEffectSpec::Standardized(_) | curvebook_doc::PowerEffectSpec::Unspecified => false,
+                _ => curvebook_stats::power::solve_power(&curvebook_stats::power::power_request_from_doc_spec(base))
+                    .ok()
+                    .is_some_and(|r| (eff - r.effect_size).abs() <= 1e-12 * r.effect_size.abs().max(1.0)),
+            };
+            if !matches_rich_baseline {
+                patched.effect = curvebook_doc::PowerEffectSpec::Standardized(eff);
+            }
+        }
+        if patched.solve_target != curvebook_doc::PowerSolveTarget::SampleSize {
+            if let Some((name, n1)) =
+                lookup_power_info_constant_f64(info, &["N per group", "sample_size", "n1"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+            {
+                if n1 <= 0.0 {
+                    return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({n1}) must be strictly positive")));
+                }
+                if base.sample_size.is_none_or(|prev| (n1 - prev).abs() > 1e-12 * prev.abs().max(1.0)) {
+                    patched.sample_size = Some(n1);
+                }
+            }
+            if let Some((name, n2)) =
+                lookup_power_info_constant_f64(info, &["N group 2", "sample_size_group2", "n2"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+            {
+                if n2 <= 0.0 {
+                    return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({n2}) must be strictly positive")));
+                }
+                if base.sample_size_group2.is_none_or(|prev| (n2 - prev).abs() > 1e-12 * prev.abs().max(1.0)) {
+                    patched.sample_size_group2 = Some(n2);
+                }
+            }
+            if let Some((name, events)) =
+                lookup_power_info_constant_f64(info, &["Target Events", "target_events", "Events"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+            {
+                if events <= 0.0 {
+                    return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({events}) must be strictly positive")));
+                }
+                patched.target_events = Some(events);
+            }
+        }
+        if let Some((name, p1)) =
+            lookup_power_info_constant_f64(info, &["Event Prob Group 1", "event_prob_group1"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+        {
+            if !(p1 > 0.0 && p1 <= 1.0) {
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({p1}) must lie in (0, 1]")));
+            }
+            patched.event_prob_group1 = Some(p1);
+        }
+        if let Some((name, p2)) =
+            lookup_power_info_constant_f64(info, &["Event Prob Group 2", "event_prob_group2"]).map_err(|msg| (ErrorCode::BadInput, msg))?
+        {
+            if !(p2 > 0.0 && p2 <= 1.0) {
+                return Err((ErrorCode::BadInput, format!("hooked Info constant `{name}` ({p2}) must lie in (0, 1]")));
+            }
+            patched.event_prob_group2 = Some(p2);
+        }
+    }
+    let mut patched_spec = existing.analysis.clone();
+    patched_spec.kind = AnalysisKind::PowerAnalysis(patched);
+    curvebook_stats::run_analysis(source_ds, &patched_spec).map_err(|err| {
+        let mapped = EngineError::from(err);
+        (mapped.code, mapped.message)
+    })
+}
+
+pub(super) fn validate_result_sheet_finite(res: &ResultSheet, sheet_id: &SheetId) -> Result<(), String> {
+    for (idx, scalar) in res.scalars.iter().enumerate() {
+        if !scalar.value.is_finite() {
+            return Err(format!("result sheet `{sheet_id}` produced non-finite value in scalar `{}` (index {idx}): {}", scalar.key, scalar.value));
+        }
+    }
+    for (tab_idx, tab) in res.tabs.iter().enumerate() {
+        for (r, row) in tab.rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                if !result_cell_is_finite(cell) {
+                    return Err(format!("result sheet `{sheet_id}` produced non-finite value at tab[{tab_idx}].rows[{r}][{c}]"));
+                }
+            }
+        }
+    }
+    for (idx, cmp) in res.pairwise_comparisons.iter().enumerate() {
+        if cmp.estimate_diff.is_some_and(|v| !v.is_finite()) || !cmp.raw_p_or_q.is_finite() {
+            return Err(format!("result sheet `{sheet_id}` produced non-finite value at pairwise_comparisons[{idx}]"));
+        }
+    }
+    for (c_idx, curve) in res.fitted_curves.iter().enumerate() {
+        for (p_idx, pt) in curve.points.iter().enumerate() {
+            if [Some(pt.x), Some(pt.y), pt.ci_lower, pt.ci_upper, pt.pred_lower, pt.pred_upper].into_iter().flatten().any(|v| !v.is_finite()) {
+                return Err(format!("result sheet `{sheet_id}` produced non-finite value at fitted_curves[{c_idx}].points[{p_idx}]"));
+            }
+        }
+    }
+    for (idx, detail) in res.cell_details.iter().enumerate() {
+        if detail.raw_value.is_some_and(|v| !v.is_finite()) {
+            return Err(format!("result sheet `{sheet_id}` produced non-finite value at cell_details[{idx}]"));
+        }
+    }
+    if let Some(ref data) = res.analyzable_data
+        && let Some(loc) = first_non_finite_data_location(data)
+    {
+        return Err(format!("result sheet `{sheet_id}` produced non-finite value in analyzable_data.{loc}"));
+    }
+    Ok(())
+}
+
+fn result_cell_is_finite(cell: &ResultCell) -> bool {
+    match cell {
+        ResultCell::Number { value, .. } => value.is_finite(),
+        ResultCell::PValue { raw, .. } => raw.is_finite(),
+        ResultCell::ConfidenceInterval { lower, upper } => ci_bound_is_finite(*lower) && ci_bound_is_finite(*upper),
+        ResultCell::Empty | ResultCell::Integer(_) | ResultCell::Text(_) | ResultCell::Boolean(_) => true,
+    }
+}
+
+const fn ci_bound_is_finite(bound: CiBound) -> bool {
+    match bound {
+        CiBound::Finite(v) => v.is_finite(),
+        CiBound::Open | CiBound::Unavailable => true,
+    }
+}
+
+fn first_non_finite_data_location(data: &DataSheet) -> Option<String> {
+    match &data.archetype {
+        TableArchetype::Xy(t) => {
+            if let XColumnMode::GeneratedSequence { start, step, .. } = t.x_mode
+                && (!start.is_finite() || !step.is_finite())
+            {
+                return Some(String::from("x_mode"));
+            }
+            first_non_finite_rows(&t.x_cells, "x_cells").or_else(|| first_non_finite_columns(&t.data_sets, "data_sets"))
+        }
+        TableArchetype::Column(t) => first_non_finite_columns(&t.data_sets, "data_sets"),
+        TableArchetype::Grouped(t) => first_non_finite_columns(&t.data_sets, "data_sets"),
+        TableArchetype::Contingency(t) => first_non_finite_columns(&t.data_sets, "data_sets"),
+        TableArchetype::PartsOfWhole(t) => first_non_finite_columns(&t.data_sets, "data_sets"),
+        TableArchetype::Survival(t) => first_non_finite_1d(&t.times, "times").or_else(|| first_non_finite_columns(&t.cohorts, "cohorts")),
+        TableArchetype::MultipleVariables(t) => {
+            for (v_idx, var) in t.variables.iter().enumerate() {
+                if let Some(loc) = first_non_finite_1d(&var.cells, &format!("variables[{v_idx}]")) {
+                    return Some(loc);
+                }
+            }
+            None
+        }
+        TableArchetype::Nested(t) => {
+            for (g_idx, grp) in t.groups.iter().enumerate() {
+                if let Some(loc) = first_non_finite_rows(&grp.cells, &format!("groups[{g_idx}]")) {
+                    return Some(loc);
+                }
+            }
+            None
+        }
+    }
+}
+
+fn first_non_finite_columns(cols: &[DataSetColumn], prefix: &str) -> Option<String> {
+    for (c_idx, col) in cols.iter().enumerate() {
+        if let Some(loc) = first_non_finite_rows(&col.cells, &format!("{prefix}[{c_idx}]")) {
+            return Some(loc);
+        }
+    }
+    None
+}
+
+fn first_non_finite_rows(rows: &[Vec<Cell>], prefix: &str) -> Option<String> {
+    for (r_idx, row) in rows.iter().enumerate() {
+        for (s_idx, cell) in row.iter().enumerate() {
+            if matches!(cell.value, CellValue::Number(v) if !v.is_finite()) {
+                return Some(format!("{prefix}[{r_idx}][{s_idx}]"));
+            }
+        }
+    }
+    None
+}
+
+fn first_non_finite_1d(cells: &[Cell], prefix: &str) -> Option<String> {
+    for (r_idx, cell) in cells.iter().enumerate() {
+        if matches!(cell.value, CellValue::Number(v) if !v.is_finite()) {
+            return Some(format!("{prefix}[{r_idx}]"));
+        }
+    }
+    None
+}

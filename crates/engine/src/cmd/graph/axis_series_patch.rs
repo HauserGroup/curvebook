@@ -1,0 +1,750 @@
+//! Axis, series, marker, connecting-line, error-bar, and multivariate encoding patchers.
+
+use curvebook_doc::{
+    AxisSegment, AxisSpec, ColorChannelMapping, ConnectingLineStyle, ErrorBarSpec, ErrorCode, GraphAxisScale, GraphSpec, GraphicalDataObject,
+    LevelOrderSpec, LineConnectionKind, MultivariateGraphEncoding, MultivariatePlotMode, ReplicateLineMode, SeriesSpec, SizeChannelMapping,
+    SurvivalDisplayMetric,
+};
+use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerStyle, PaletteId, Rgba8};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::annotation_patch::{
+    apply_alpha_to_gdo, parse_additional_ticks, parse_alpha_byte, parse_axis_scale, parse_axis_threshold, parse_line_dash_style,
+    parse_marker_fill_mode, parse_marker_shape, parse_tick_format,
+};
+use super::helpers::{okabe_swatch, parse_rgba8};
+use crate::EngineError;
+use crate::cmd::analysis::de_present_opt;
+use crate::cmd::graph_presets::default_gdo_for_kind;
+use crate::cmd::helpers::{bad_input, de_some, deserialize_patch, parse_serde_enum, parse_sheet_id};
+use crate::cmd::params::{deserialize_strict, parse_finite_f64};
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SegmentPatch {
+    #[serde(default, deserialize_with = "de_some")]
+    scale: Option<Value>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    min: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    max: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_some")]
+    length_share: Option<f64>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    major_tick_interval: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_some")]
+    minor_ticks_per_interval: Option<u8>,
+    #[serde(default, deserialize_with = "de_some")]
+    auto_log_minor_ticks: Option<bool>,
+}
+
+impl SegmentPatch {
+    const fn any_present(&self) -> bool {
+        self.scale.is_some()
+            || self.min.is_some()
+            || self.max.is_some()
+            || self.length_share.is_some()
+            || self.major_tick_interval.is_some()
+            || self.minor_ticks_per_interval.is_some()
+            || self.auto_log_minor_ticks.is_some()
+    }
+
+    fn apply(&self, seg: &mut AxisSegment) -> Result<(), EngineError> {
+        if let Some(ref s) = self.scale {
+            seg.scale = parse_axis_scale(s)?;
+        }
+        apply_opt!(
+            self.min => seg.min,
+            self.max => seg.max,
+            self.length_share => seg.length_share,
+            self.major_tick_interval => seg.major_tick_interval,
+            self.minor_ticks_per_interval => seg.minor_ticks_per_interval,
+        );
+        if let Some(auto) = self.auto_log_minor_ticks {
+            seg.auto_log_minor_ticks = auto;
+        } else if self.minor_ticks_per_interval == Some(0) && seg.scale == GraphAxisScale::Log10 {
+            // Explicit `minor_ticks_per_interval: 0` on Log10 without `auto_log_minor_ticks` turns
+            // automatic 2..9 decade minor ticks off (`R0.36`).
+            seg.auto_log_minor_ticks = false;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AxisPatch {
+    #[serde(default, deserialize_with = "de_some")]
+    title: Option<String>,
+    #[serde(default, deserialize_with = "de_some")]
+    gap_width_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    break_ornament: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    stroke_width_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    tick_angle_deg: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    tick_format: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    tick_direction: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    show_tick_labels: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    segments: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    thresholds: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    additional_ticks: Option<Value>,
+    #[serde(flatten)]
+    segment: SegmentPatch,
+}
+
+pub(super) fn apply_axis_updates(axis: &mut AxisSpec, val: &Value) -> Result<(), EngineError> {
+    let patch: AxisPatch = deserialize_patch(val, "axis patch")?;
+    if let Some(ref orn) = patch.break_ornament {
+        axis.break_ornament = parse_serde_enum(orn, "`break_ornament`")?;
+    }
+    if let Some(ref tf) = patch.tick_format {
+        axis.tick_format = parse_tick_format(tf)?;
+    }
+    if let Some(ref td) = patch.tick_direction {
+        axis.tick_direction = parse_serde_enum(td, "`tick_direction`")?;
+    }
+    apply_opt!(
+        patch.title => axis.title,
+        patch.gap_width_pt => axis.gap_width_pt,
+        patch.stroke_width_pt => axis.stroke_width_pt,
+        patch.tick_angle_deg => axis.tick_angle_deg,
+        patch.show_tick_labels => axis.show_tick_labels,
+    );
+    if let Some(ref raw_segs) = patch.segments {
+        if patch.segment.any_present() {
+            return Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                "cannot combine `segments` with top-level segment fields (`scale`, `min`, `max`, `length_share`, `major_tick_interval`, `minor_ticks_per_interval`)",
+            )
+            .with_details(json!({ "pointer": "/segments" })));
+        }
+        let segs_val = raw_segs.as_array().ok_or_else(|| {
+            EngineError::with_code(ErrorCode::BadInput, "axis `segments` must be an array").with_details(json!({ "pointer": "/segments" }))
+        })?;
+        if !(1..=3).contains(&segs_val.len()) {
+            return Err(EngineError::with_code(ErrorCode::BadInput, "axis `segments` must contain 1 to 3 segments")
+                .with_details(json!({ "pointer": "/segments" })));
+        }
+        let mut parsed = Vec::with_capacity(segs_val.len());
+        for (idx, s) in segs_val.iter().enumerate() {
+            let seg_patch: SegmentPatch = deserialize_patch(s, "axis segment")?;
+            let mut seg = axis.segments.get(idx).cloned().unwrap_or_default();
+            seg_patch.apply(&mut seg)?;
+            parsed.push(seg);
+        }
+        axis.segments = parsed;
+    } else if let Some(first_seg) = axis.segments.first_mut() {
+        patch.segment.apply(first_seg)?;
+    }
+    if let Some(ref raw_thresh) = patch.thresholds {
+        let thresh_val = raw_thresh.as_array().ok_or_else(|| {
+            EngineError::with_code(ErrorCode::BadInput, "axis `thresholds` must be an array").with_details(json!({ "pointer": "/thresholds" }))
+        })?;
+        axis.thresholds = thresh_val.iter().map(parse_axis_threshold).collect::<Result<Vec<_>, _>>()?;
+    }
+    if let Some(ref add_val) = patch.additional_ticks {
+        axis.additional_ticks = parse_additional_ticks(add_val)?;
+    }
+    axis.validate()?;
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeriesOffsetPatch {
+    #[serde(default, deserialize_with = "de_some")]
+    x_data: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    x_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    y_pt: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SeriesPatch {
+    #[serde(default)]
+    series_index: Option<Value>,
+    #[serde(default)]
+    data_set_index: Option<usize>,
+    #[serde(default, deserialize_with = "de_some")]
+    source_sheet_id: Option<String>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    regression_overlay: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    legend_label: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_some")]
+    bind_to_right_y2: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    gdo: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    color: Option<Value>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    marker: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    connecting_line: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    y_error_bars: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    x_error_bars: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_some")]
+    offset: Option<SeriesOffsetPatch>,
+    #[serde(default, deserialize_with = "de_some")]
+    offset_x_data: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    offset_x_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    offset_y_pt: Option<f64>,
+    // Accept `bar_width_override_pt` so serialized `curvebook_doc::SeriesSpec` objects round-trip through `graph.setSeries`.
+    #[serde(default, alias = "bar_width_override_pt", deserialize_with = "de_present_opt")]
+    bar_width_pt: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_some")]
+    show_raw_data: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    border_width_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    replicate_lines: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    display_metric: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    staircase: Option<bool>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    error_display: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_some")]
+    show_greenwood_ci: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    show_censored_ticks: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    ci_dashed: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    alpha: Option<Value>,
+}
+
+pub(super) fn parse_series_patch(val: &Value, allow_slot_keys: bool) -> Result<SeriesPatch, EngineError> {
+    let patch: SeriesPatch = deserialize_patch(val, "series patch")?;
+    if !allow_slot_keys && (patch.series_index.is_some() || patch.data_set_index.is_some()) {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "unknown slot index field in top-level series patch"));
+    }
+    Ok(patch)
+}
+
+pub(super) fn apply_single_series_patch(series: &mut SeriesSpec, val: &Value, allow_slot_keys: bool) -> Result<(), EngineError> {
+    let patch = parse_series_patch(val, allow_slot_keys)?;
+    apply_parsed_series_patch(series, &patch)
+}
+
+pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, patch: &SeriesPatch) -> Result<(), EngineError> {
+    if let Some(ref src) = patch.source_sheet_id {
+        series.source_sheet_id = parse_sheet_id(src)?;
+    }
+    apply_opt!(
+        patch.data_set_index => series.data_set_index,
+        patch.bind_to_right_y2 => series.bind_to_right_y2,
+    );
+    if let Some(ref overlay_opt) = patch.regression_overlay {
+        series.regression_overlay = match overlay_opt {
+            None => None,
+            Some(v) => Some(deserialize_strict(v, "/regression_overlay").map_err(|err| bad_input(format!("invalid `regression_overlay`: {err}")))?),
+        };
+    }
+    if let Some(ref label_opt) = patch.legend_label {
+        series.legend_label = label_opt.clone();
+    }
+    if let Some(ref gdo_val) = patch.gdo {
+        series.gdo = deserialize_strict(gdo_val, "/gdo").map_err(|err| {
+            let msg = err.to_string();
+            let detail = msg.strip_prefix("invalid command parameters: ").unwrap_or(&msg);
+            EngineError::with_code(ErrorCode::BadInput, format!("invalid `gdo`: {detail}"))
+        })?;
+    }
+    if let Some(ref color_val) = patch.color {
+        recolor_gdo(&mut series.gdo, parse_rgba8(color_val)?);
+    }
+    if let Some(ref m_opt) = patch.marker {
+        apply_marker_to_gdo(&mut series.gdo, m_opt.as_ref().unwrap_or(&Value::Null))?;
+    }
+    if let Some(ref l_opt) = patch.connecting_line {
+        apply_line_to_gdo(&mut series.gdo, l_opt.as_ref().unwrap_or(&Value::Null))?;
+    }
+    if let Some(ref eb_opt) = patch.y_error_bars {
+        series.y_error_bars = patch_error_bars(series.y_error_bars, eb_opt.as_ref().unwrap_or(&Value::Null))?;
+    }
+    if let Some(ref xeb_opt) = patch.x_error_bars {
+        series.x_error_bars = patch_error_bars(series.x_error_bars, xeb_opt.as_ref().unwrap_or(&Value::Null))?;
+    }
+    apply_extended_series_fields(series, patch)
+}
+
+fn apply_extended_series_fields(series: &mut SeriesSpec, patch: &SeriesPatch) -> Result<(), EngineError> {
+    if let Some(ref off) = patch.offset {
+        apply_opt!(off.x_data => series.offset.x_data, off.x_pt => series.offset.x_pt, off.y_pt => series.offset.y_pt);
+    }
+    apply_opt!(
+        patch.offset_x_data => series.offset.x_data,
+        patch.offset_x_pt => series.offset.x_pt,
+        patch.offset_y_pt => series.offset.y_pt,
+        patch.show_raw_data => series.show_raw_data,
+    );
+    if let Some(bw_opt) = patch.bar_width_pt {
+        if let Some(w) = bw_opt
+            && w <= 0.0
+        {
+            return Err(bad_input("`bar_width_pt` must be > 0.0"));
+        }
+        series.bar_width_override_pt = bw_opt;
+    }
+    if let Some(w) = patch.border_width_pt {
+        if w < 0.0 {
+            return Err(bad_input("`border_width_pt` must be >= 0.0"));
+        }
+        if let GraphicalDataObject::BarWithReplicates { border_width_pt, .. } | GraphicalDataObject::FloatingBar { border_width_pt, .. } =
+            &mut series.gdo
+        {
+            *border_width_pt = w;
+        }
+    }
+    if let Some(ref rl_val) = patch.replicate_lines {
+        let mode: ReplicateLineMode = parse_serde_enum(rl_val, "`replicate_lines`")?;
+        if let GraphicalDataObject::ScatterAndLine { replicate_lines, .. } = &mut series.gdo {
+            *replicate_lines = mode;
+        }
+    }
+    let parsed_dm: Option<SurvivalDisplayMetric> = patch.display_metric.as_ref().map(|v| parse_serde_enum(v, "KM `display_metric`")).transpose()?;
+    let parsed_err = patch
+        .error_display
+        .as_ref()
+        .map(|opt| match opt {
+            None => Ok(None),
+            Some(v) if v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("none")) => Ok(None),
+            Some(v) => parse_serde_enum(v, "error bar `metric`").map(Some),
+        })
+        .transpose()?;
+
+    if let GraphicalDataObject::KaplanMeierStep {
+        show_censored_ticks, show_greenwood_ci, ci_dashed, display_metric, staircase, error_display, ..
+    } = &mut series.gdo
+    {
+        apply_opt!(
+            parsed_dm => *display_metric,
+            patch.staircase => *staircase,
+            parsed_err => *error_display,
+            patch.show_greenwood_ci => *show_greenwood_ci,
+            patch.show_censored_ticks => *show_censored_ticks,
+            patch.ci_dashed => *ci_dashed,
+        );
+    }
+    if let Some(ref alpha_val) = patch.alpha {
+        apply_alpha_to_gdo(&mut series.gdo, parse_alpha_byte(alpha_val)?);
+    }
+    Ok(())
+}
+
+fn recolor_gdo(gdo: &mut GraphicalDataObject, color: Rgba8) {
+    match gdo {
+        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
+            if let Some(m) = marker {
+                m.fill_color = color;
+                m.stroke_color = color;
+            }
+            if let Some(l) = line {
+                l.color = color;
+            }
+        }
+        GraphicalDataObject::BarWithReplicates { fill_color, .. }
+        | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
+        | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::FloatingBar { fill_color, .. } => *fill_color = color,
+        GraphicalDataObject::AlignedDotPlot { marker, .. } => {
+            marker.fill_color = color;
+            marker.stroke_color = color;
+        }
+        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
+            *line_color = color;
+            if let Some(m) = marker {
+                m.fill_color = color;
+                m.stroke_color = color;
+            }
+        }
+        GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color = color,
+        GraphicalDataObject::PartsOfWhole { .. } => {}
+    }
+}
+
+fn apply_marker_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), EngineError> {
+    if val.is_null() {
+        if let GraphicalDataObject::ScatterAndLine { marker, .. } | GraphicalDataObject::BeforeAfterLines { marker, .. } = gdo {
+            *marker = None;
+        }
+        return Ok(());
+    }
+    match gdo {
+        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
+            let mut style = marker.unwrap_or_else(|| {
+                let base = line.map_or(Rgba8::BLACK, |l| l.color);
+                MarkerStyle { fill_color: base, stroke_color: base, ..MarkerStyle::default() }
+            });
+            apply_marker_patch(&mut style, val)?;
+            *marker = Some(style);
+        }
+        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
+            let mut style = marker.unwrap_or_else(|| MarkerStyle { fill_color: *line_color, stroke_color: *line_color, ..MarkerStyle::default() });
+            apply_marker_patch(&mut style, val)?;
+            *marker = Some(style);
+        }
+        GraphicalDataObject::AlignedDotPlot { marker, .. } => apply_marker_patch(marker, val)?,
+        _ => {
+            let mut dummy = MarkerStyle::default();
+            apply_marker_patch(&mut dummy, val)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectingLinePatch {
+    #[serde(default, deserialize_with = "de_some")]
+    kind: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    dash_style: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    stroke_width_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    color: Option<Value>,
+}
+
+fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), EngineError> {
+    if val.is_null() {
+        if let GraphicalDataObject::ScatterAndLine { line, .. } = gdo {
+            *line = None;
+        }
+        return Ok(());
+    }
+    let patch: ConnectingLinePatch = deserialize_patch(val, "`connecting_line`")?;
+    let mut is_none_kind = false;
+    let mut parsed_kind: Option<LineConnectionKind> = None;
+    if let Some(ref k) = patch.kind {
+        if k.as_str().is_some_and(|s| s.eq_ignore_ascii_case("none")) {
+            is_none_kind = true;
+        } else {
+            parsed_kind = Some(parse_serde_enum(k, "connecting line `kind`")?);
+        }
+    }
+    let parsed_dash = patch.dash_style.as_ref().map(parse_line_dash_style).transpose()?;
+    let parsed_color = patch.color.as_ref().map(parse_rgba8).transpose()?;
+
+    if let GraphicalDataObject::ScatterAndLine { marker, line, .. } = gdo {
+        if is_none_kind {
+            *line = None;
+            return Ok(());
+        }
+        let mut style = line.unwrap_or_else(|| ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            dash_style: LineDashStyle::Solid,
+            stroke_width_pt: 1.5,
+            color: marker.map_or(Rgba8::BLACK, |m| m.fill_color),
+        });
+        if let Some(k) = parsed_kind {
+            style.kind = k;
+        }
+        if let Some(d) = parsed_dash {
+            style.dash_style = d;
+        }
+        if let Some(w) = patch.stroke_width_pt {
+            style.stroke_width_pt = w;
+        }
+        if let Some(c) = parsed_color {
+            style.color = c;
+        }
+        *line = Some(style);
+    } else if let GraphicalDataObject::BeforeAfterLines { line_color, stroke_width_pt, .. } = gdo
+        && !is_none_kind
+    {
+        if let Some(c) = parsed_color {
+            *line_color = c;
+        }
+        if let Some(w) = patch.stroke_width_pt {
+            *stroke_width_pt = w;
+        }
+    } else if let GraphicalDataObject::KaplanMeierStep { line_color, stroke_width_pt, .. } = gdo
+        && !is_none_kind
+    {
+        if let Some(c) = parsed_color {
+            *line_color = c;
+        }
+        if let Some(w) = patch.stroke_width_pt {
+            *stroke_width_pt = w;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkerPatch {
+    #[serde(default, deserialize_with = "de_some")]
+    shape: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    fill_mode: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    size_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    fill_color: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    stroke_color: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    stroke_width_pt: Option<f64>,
+}
+
+fn apply_marker_patch(marker: &mut MarkerStyle, val: &Value) -> Result<(), EngineError> {
+    let patch: MarkerPatch = deserialize_patch(val, "`marker`")?;
+    if let Some(ref shape) = patch.shape {
+        marker.shape = parse_marker_shape(shape)?;
+    }
+    if let Some(ref fill_mode) = patch.fill_mode {
+        marker.fill_mode = parse_marker_fill_mode(fill_mode)?;
+    }
+    if let Some(ref fc) = patch.fill_color {
+        marker.fill_color = parse_rgba8(fc)?;
+    }
+    if let Some(ref sc) = patch.stroke_color {
+        marker.stroke_color = parse_rgba8(sc)?;
+    }
+    apply_opt!(patch.size_pt => marker.size_pt, patch.stroke_width_pt => marker.stroke_width_pt);
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ErrorBarPatch {
+    #[serde(default, deserialize_with = "de_some")]
+    metric: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    direction: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    dash_style: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    stroke_width_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    cap_width_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    color: Option<Option<Value>>,
+}
+
+fn patch_error_bars(current: Option<ErrorBarSpec>, val: &Value) -> Result<Option<ErrorBarSpec>, EngineError> {
+    if val.is_null() {
+        return Ok(None);
+    }
+    let patch: ErrorBarPatch = deserialize_patch(val, "`error_bars`")?;
+    let mut clear_bars = false;
+    let mut eb = current.unwrap_or_default();
+    if let Some(ref m) = patch.metric {
+        if m.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("none")) {
+            clear_bars = true;
+        } else {
+            eb.metric = parse_serde_enum(m, "error bar `metric`")?;
+        }
+    }
+    if let Some(ref d) = patch.direction {
+        eb.direction = parse_serde_enum(d, "error bar `direction`")?;
+    }
+    if let Some(ref dash) = patch.dash_style {
+        eb.dash_style = parse_line_dash_style(dash)?;
+    }
+    apply_opt!(patch.stroke_width_pt => eb.stroke_width_pt, patch.cap_width_pt => eb.cap_width_pt);
+    if let Some(ref c_opt) = patch.color {
+        eb.color = c_opt.as_ref().map(parse_rgba8).transpose()?;
+    }
+    if clear_bars { Ok(None) } else { Ok(Some(eb)) }
+}
+
+pub(super) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> SeriesSpec {
+    SeriesSpec {
+        source_sheet_id: spec.primary_source_sheet_id.clone(),
+        data_set_index,
+        legend_label: None,
+        bind_to_right_y2: false,
+        gdo: default_gdo_for_kind(spec.kind, spec.palette.color_at(data_set_index)),
+        y_error_bars: None,
+        x_error_bars: None,
+        regression_overlay: None,
+        offset: curvebook_doc::SeriesOffsetSpec::default(),
+        bar_width_override_pt: None,
+        show_raw_data: true,
+    }
+}
+
+pub(super) fn resolve_series_target_index(
+    spec: &GraphSpec,
+    series_index: Option<usize>,
+    data_set_index: Option<usize>,
+    source_sheet_id: Option<&curvebook_doc::SheetId>,
+) -> Result<usize, EngineError> {
+    if let Some(idx) = series_index {
+        if idx >= spec.series.len() {
+            return Err(EngineError::with_code(ErrorCode::BadInput, format!("`series_index` {idx} out of bounds ({} series)", spec.series.len()))
+                .with_details(json!({ "pointer": "/series_index" })));
+        }
+        return Ok(idx);
+    }
+    if let Some(ds_idx) = data_set_index {
+        return spec
+            .series
+            .iter()
+            .position(|s| s.data_set_index == ds_idx && source_sheet_id.is_none_or(|src| s.source_sheet_id == *src))
+            .ok_or_else(|| match source_sheet_id {
+                Some(src) => EngineError::with_code(ErrorCode::NotFound, format!("no series bound to source `{src}` and `data_set_index` {ds_idx}")),
+                None => EngineError::with_code(ErrorCode::NotFound, format!("no series bound to `data_set_index` {ds_idx}")),
+            });
+    }
+    if spec.series.is_empty() {
+        return Err(EngineError::with_code(ErrorCode::Conflict, "graph has no series configured"));
+    }
+    if let Some(src) = source_sheet_id
+        && let Some(idx) = spec.series.iter().position(|s| s.source_sheet_id == *src)
+    {
+        return Ok(idx);
+    }
+    Ok(0)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MultivariateEncodingPatch {
+    #[serde(default, deserialize_with = "de_some")]
+    plot_mode: Option<MultivariatePlotMode>,
+    #[serde(default, deserialize_with = "de_some")]
+    x_column: Option<usize>,
+    #[serde(default, deserialize_with = "de_some")]
+    y_column: Option<usize>,
+    #[serde(default, deserialize_with = "de_some")]
+    color: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    size: Option<Value>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    label_column: Option<Option<usize>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    x_level_order_override: Option<Option<LevelOrderSpec>>,
+    #[serde(default, deserialize_with = "de_some")]
+    show_convex_hulls: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    show_confidence_ellipses: Option<bool>,
+}
+
+pub(super) fn parse_multivariate_encoding(
+    val: &Value,
+    current: Option<&MultivariateGraphEncoding>,
+) -> Result<MultivariateGraphEncoding, EngineError> {
+    if let Ok(full) = deserialize_strict::<MultivariateGraphEncoding>(val, "/multivariate") {
+        return Ok(full);
+    }
+    let patch: MultivariateEncodingPatch = deserialize_patch(val, "`multivariate`")?;
+    let mut base = current.cloned().unwrap_or(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Constant(okabe_swatch(0)),
+        size: SizeChannelMapping::Constant { radius_pt: 5.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    apply_opt!(
+        patch.plot_mode => base.plot_mode,
+        patch.x_column => base.x_column,
+        patch.y_column => base.y_column,
+        patch.label_column => base.label_column,
+        patch.x_level_order_override => base.x_level_order_override,
+        patch.show_convex_hulls => base.show_convex_hulls,
+        patch.show_confidence_ellipses => base.show_confidence_ellipses,
+    );
+    if let Some(ref color_v) = patch.color {
+        base.color = parse_color_channel(color_v)?;
+    }
+    if let Some(ref size_v) = patch.size {
+        base.size = parse_size_channel(size_v)?;
+    }
+    Ok(base)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ColorChannelShorthand {
+    column: usize,
+    #[serde(default)]
+    categorical: bool,
+}
+
+fn parse_color_channel(val: &Value) -> Result<ColorChannelMapping, EngineError> {
+    if let Ok(typed) = deserialize_strict::<ColorChannelMapping>(val, "/multivariate/color") {
+        return Ok(typed);
+    }
+    if let Some(col) = val.as_u64() {
+        let column = usize::try_from(col).map_err(|_| EngineError::with_code(ErrorCode::BadInput, "`multivariate.color` column out of range"))?;
+        return Ok(ColorChannelMapping::Continuous {
+            column,
+            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+            domain_clamp: None,
+        });
+    }
+    if val.as_object().is_some_and(|o| o.contains_key("column") || o.contains_key("categorical")) {
+        let short: ColorChannelShorthand = deserialize_patch(val, "`multivariate.color`")?;
+        if short.categorical {
+            return Ok(ColorChannelMapping::Categorical { column: short.column, palette: PaletteId::OkabeIto, level_order_override: None });
+        }
+        return Ok(ColorChannelMapping::Continuous {
+            column: short.column,
+            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+            domain_clamp: None,
+        });
+    }
+    Ok(ColorChannelMapping::Constant(parse_rgba8(val)?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SizeChannelVariableShorthand {
+    column: usize,
+    #[serde(default, deserialize_with = "de_some")]
+    min_radius_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    max_radius_pt: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SizeChannelConstShorthand {
+    radius_pt: f64,
+}
+
+fn parse_size_channel(val: &Value) -> Result<SizeChannelMapping, EngineError> {
+    if let Ok(typed) = deserialize_strict::<SizeChannelMapping>(val, "/multivariate/size") {
+        return Ok(typed);
+    }
+    if let Some(obj) = val.as_object() {
+        if obj.contains_key("column") {
+            let v: SizeChannelVariableShorthand = deserialize_patch(val, "`multivariate.size`")?;
+            return Ok(SizeChannelMapping::Variable {
+                column: v.column,
+                min_radius_pt: v.min_radius_pt.unwrap_or(3.0),
+                max_radius_pt: v.max_radius_pt.unwrap_or(14.0),
+            });
+        }
+        let c: SizeChannelConstShorthand = deserialize_patch(val, "`multivariate.size`")?;
+        return Ok(SizeChannelMapping::Constant { radius_pt: c.radius_pt });
+    }
+    if val.is_number() {
+        return Ok(SizeChannelMapping::Constant { radius_pt: parse_finite_f64(val, "`multivariate.size`")? });
+    }
+    Err(EngineError::with_code(ErrorCode::BadInput, "invalid multivariate `size` mapping"))
+}
