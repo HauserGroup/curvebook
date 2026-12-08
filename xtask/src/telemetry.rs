@@ -1783,4 +1783,108 @@ mod tests {
         assert!(main_non_alpha.status.success(), "{}", String::from_utf8_lossy(&main_non_alpha.stderr));
         assert_eq!(String::from_utf8_lossy(&main_non_alpha.stdout), format!("allow_signing=true\nallow_publish=true\napproved_sha={main_sha}\n"));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn draft_release_binding_rejects_commit_mismatch_and_peels_annotated_and_lightweight_tags() {
+        use std::process::Command;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let script = root.join("packaging/verify-draft-binding.sh");
+        assert!(script.is_file(), "missing {}", script.display());
+
+        let repo = TestDir::new("draft-binding-gate");
+        let git = |args: &[&str]| -> String {
+            let out = Command::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "CurveBook Test")
+                .env("GIT_AUTHOR_EMAIL", "test@curvebook.invalid")
+                .env("GIT_COMMITTER_NAME", "CurveBook Test")
+                .env("GIT_COMMITTER_EMAIL", "test@curvebook.invalid")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+
+        git(&["init", "-b", "main"]);
+        repo.write("README.md", "commit A\n");
+        git(&["add", "README.md"]);
+        git(&["commit", "-m", "commit A"]);
+        let sha_a = git(&["rev-parse", "HEAD"]);
+
+        repo.write("README.md", "commit B\n");
+        git(&["add", "README.md"]);
+        git(&["commit", "-m", "commit B"]);
+        let sha_b = git(&["rev-parse", "HEAD"]);
+        assert_ne!(sha_a, sha_b);
+
+        let run_gate = |envs: &[(&str, &str)]| {
+            let mut cmd = Command::new("bash");
+            cmd.arg(&script).current_dir(repo.path());
+            for k in ["RELEASE_TAG", "EXPECTED_SHA", "DRAFT_EXISTS", "DRAFT_IS_DRAFT", "DRAFT_TARGET_COMMITISH"] {
+                cmd.env_remove(k);
+            }
+            for &(k, v) in envs {
+                cmd.env(k, v);
+            }
+            cmd.output().unwrap()
+        };
+
+        // 0. Fresh pre-tag draft succeeds when no draft or tag exists yet.
+        let fresh = run_gate(&[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_a), ("DRAFT_EXISTS", "false")]);
+        assert!(fresh.status.success(), "{}", String::from_utf8_lossy(&fresh.stderr));
+
+        // 1. Existing draft v0.1.0 at commit A + rerun from commit B -> fails closed.
+        let draft_mismatch = run_gate(&[
+            ("RELEASE_TAG", "v0.1.0"),
+            ("EXPECTED_SHA", &sha_b),
+            ("DRAFT_EXISTS", "true"),
+            ("DRAFT_IS_DRAFT", "true"),
+            ("DRAFT_TARGET_COMMITISH", &sha_a),
+        ]);
+        assert!(!draft_mismatch.status.success(), "mismatched draft targetCommitish must fail");
+        assert!(String::from_utf8_lossy(&draft_mismatch.stderr).contains("targetCommitish"), "{}", String::from_utf8_lossy(&draft_mismatch.stderr));
+
+        // 2. Existing draft v0.1.0 at commit A + rerun from commit A -> succeeds.
+        let draft_match = run_gate(&[
+            ("RELEASE_TAG", "v0.1.0"),
+            ("EXPECTED_SHA", &sha_a),
+            ("DRAFT_EXISTS", "true"),
+            ("DRAFT_IS_DRAFT", "true"),
+            ("DRAFT_TARGET_COMMITISH", &sha_a),
+        ]);
+        assert!(draft_match.status.success(), "{}", String::from_utf8_lossy(&draft_match.stderr));
+
+        // 3. Lightweight tag v0.1.0 at commit A: rerun from B fails; rerun from A succeeds.
+        git(&["tag", "v0.1.0", &sha_a]);
+        let lw_mismatch = run_gate(&[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_b), ("DRAFT_EXISTS", "false")]);
+        assert!(!lw_mismatch.status.success(), "lightweight tag mismatch must fail");
+        assert!(String::from_utf8_lossy(&lw_mismatch.stderr).contains("peels to"), "{}", String::from_utf8_lossy(&lw_mismatch.stderr));
+        let lw_match = run_gate(&[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_a), ("DRAFT_EXISTS", "false")]);
+        assert!(lw_match.status.success(), "{}", String::from_utf8_lossy(&lw_match.stderr));
+        git(&["tag", "-d", "v0.1.0"]);
+
+        // 4. Annotated tag v0.1.0 at commit A (tag object SHA != commit A): peeled ^{commit} == A.
+        git(&["tag", "-a", "v0.1.0", "-m", "annotated release v0.1.0", &sha_a]);
+        let tag_obj_sha = git(&["rev-parse", "refs/tags/v0.1.0"]);
+        assert_ne!(tag_obj_sha, sha_a, "annotated tag object SHA must differ from commit SHA");
+        let ann_match = run_gate(&[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_a), ("DRAFT_EXISTS", "false")]);
+        assert!(ann_match.status.success(), "{}", String::from_utf8_lossy(&ann_match.stderr));
+        let ann_mismatch = run_gate(&[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_b), ("DRAFT_EXISTS", "false")]);
+        assert!(!ann_mismatch.status.success(), "annotated tag mismatch must fail");
+        assert!(String::from_utf8_lossy(&ann_mismatch.stderr).contains("peels to"), "{}", String::from_utf8_lossy(&ann_mismatch.stderr));
+
+        // 5. Already-published release (DRAFT_IS_DRAFT=false) -> fails closed even when commit matches.
+        let published = run_gate(&[
+            ("RELEASE_TAG", "v0.1.0"),
+            ("EXPECTED_SHA", &sha_a),
+            ("DRAFT_EXISTS", "true"),
+            ("DRAFT_IS_DRAFT", "false"),
+            ("DRAFT_TARGET_COMMITISH", &sha_a),
+        ]);
+        assert!(!published.status.success(), "already-published release must fail even when commit matches");
+        assert!(String::from_utf8_lossy(&published.stderr).contains("already-published"), "{}", String::from_utf8_lossy(&published.stderr));
+    }
 }
