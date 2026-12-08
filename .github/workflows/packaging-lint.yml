@@ -5,9 +5,9 @@ name: Packaging lint
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/**", "packaging/**", "assets/app-icon/**"]
+    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "assets/app-icon/**"]
   pull_request:
-    paths: [".github/workflows/**", "packaging/**", "assets/app-icon/**"]
+    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "assets/app-icon/**"]
   workflow_dispatch:
 
 permissions:

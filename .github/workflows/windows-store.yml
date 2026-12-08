@@ -72,6 +72,7 @@ jobs:
           toolchain: "1.99.1"
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 5
         with:
           key: msix-x64
           cache-on-failure: true

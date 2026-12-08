@@ -73,6 +73,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
           install-gui-libs: 'false'
       - name: Resolve latest release tag
