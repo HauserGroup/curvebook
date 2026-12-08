@@ -42,6 +42,7 @@ p { margin: 0 0 1rem; }
 h1, h2, h3, h4 { color: var(--title); line-height: 1.25; letter-spacing: -.015em; text-wrap: balance; }
 h1, h2 { font-family: var(--font-serif); }
 h1 { margin: 0; font-size: clamp(2rem, 3.3vw, 2.75rem); line-height: 1.12; letter-spacing: -.022em; }
+h1 em { font-style: italic; font-weight: inherit; }
 h2 { margin: 2rem 0 .75rem; font-size: clamp(1.38rem, 2.1vw, 1.72rem); letter-spacing: -.018em; }
 h3 { margin: 1.4rem 0 .5rem; font-size: clamp(1.08rem, 1.4vw, 1.22rem); }
 h4 { margin: 1.1rem 0 .4rem; font-size: 1rem; }
@@ -710,6 +711,41 @@ main {
 .home-canvas .button {
   border-radius: 3px;
 }
+/* Millimeter graph-paper stage & print crop-marks around FIG. 01 */
+.figure-plate-stage {
+  position: relative;
+  min-width: 0;
+  padding: 1.15rem;
+  background-color: rgba(36, 55, 82, .025);
+  background-image:
+    linear-gradient(to right, rgba(36, 55, 82, .07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(36, 55, 82, .07) 1px, transparent 1px),
+    linear-gradient(to right, rgba(36, 55, 82, .03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(36, 55, 82, .03) 1px, transparent 1px);
+  background-size: 40px 40px, 40px 40px, 8px 8px, 8px 8px;
+  border: 1px solid var(--border);
+}
+.figure-plate-stage::before,
+.figure-plate-stage::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  pointer-events: none;
+}
+.figure-plate-stage::before {
+  background:
+    linear-gradient(var(--ink), var(--ink)) 0 0 / 10px 1.5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) 0 0 / 1.5px 10px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) 100% 0 / 10px 1.5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) 100% 0 / 1.5px 10px no-repeat;
+}
+.figure-plate-stage::after {
+  background:
+    linear-gradient(var(--ink), var(--ink)) 0 100% / 10px 1.5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) 0 100% / 1.5px 10px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) 100% 100% / 10px 1.5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) 100% 100% / 1.5px 10px no-repeat;
+}
 .figure-plate {
   margin: 0;
   min-width: 0;
@@ -743,7 +779,7 @@ main {
 .home-section {
   margin-top: 0;
   padding: 2.25rem 0 2.5rem;
-  border-top: 2px solid var(--ink);
+  border-top: 1px solid var(--border);
   scroll-margin-top: 1.5rem;
 }
 .home-section.downloads {
@@ -1752,6 +1788,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .spec-grid { gap: 1px; }
   .compare-preview tbody th { white-space: normal; }
   .home-section { padding: 1.65rem 0 1.85rem; }
+  .figure-plate-stage { padding: .75rem; }
   .platform-grid { grid-column: auto; }
   .download-actions { gap: .65rem 1rem; }
   .download-actions .download-links a {
@@ -1788,6 +1825,11 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
 }
 
 @media (forced-colors: active) {
+  .figure-plate,
+  .figure-plate-stage,
+  .compare-preview,
+  .spec-grid,
+  .spec-cell,
   .overview,
   .downloads,
   .button,
@@ -1853,6 +1895,11 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .pager { display: none; }
   .manual-layout { display: block; padding: 0; }
   main { padding: .75rem 0; }
+  .figure-plate,
+  .figure-plate-stage,
+  .compare-preview,
+  .spec-grid,
+  .spec-cell,
   .overview,
   .downloads,
   .switching-panel,
@@ -1873,6 +1920,10 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .overview > .downloads { border: 0; border-top: 1px solid #525963; }
   .doc-body img { max-width: 100%; border: 1px solid #525963; }
   .hero-crop { box-shadow: none; border: 1px solid #525963; }
+  .figure-plate { box-shadow: none; border: 1px solid #525963; }
+  .figure-plate-stage { background: none; border: 0; padding: 0; }
+  .figure-plate-stage::before,
+  .figure-plate-stage::after { display: none; }
   a { color: #000000; text-decoration: underline; }
   .wordmark,
   .section-card h2 a,
