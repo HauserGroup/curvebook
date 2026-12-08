@@ -760,6 +760,15 @@ fn check_workflow_security(root: &Path, violations: &mut Vec<TelemetryViolation>
 }
 
 #[derive(Default)]
+struct JobSecurity {
+    line: usize,
+    environment: Option<String>,
+    has_write_permission: bool,
+    secret_refs: Vec<(usize, String)>,
+    if_expr: Option<String>,
+}
+
+#[derive(Default)]
 struct WorkflowState {
     in_jobs: bool,
     job_indent: Option<usize>,
@@ -769,9 +778,143 @@ struct WorkflowState {
     flow_step_brace_depth: usize,
     top_perm_indent: Option<usize>,
     job_perm_indent: Option<usize>,
+    job_env_indent: Option<usize>,
+    job_if_block: Option<(usize, String)>,
     saw_top_permissions: bool,
     top_has_contents_read: bool,
     run_block: Option<(usize, Vec<(usize, String)>)>,
+    jobs: Vec<(String, JobSecurity)>,
+}
+
+fn current_job_mut(st: &mut WorkflowState) -> Option<&mut JobSecurity> {
+    let name = st.current_job.as_deref()?;
+    st.jobs.iter_mut().rev().find(|(k, _)| k == name).map(|(_, j)| j)
+}
+
+fn flush_job_if_block(st: &mut WorkflowState) {
+    if let Some((_, expr)) = st.job_if_block.take()
+        && let Some(job) = current_job_mut(st)
+    {
+        job.if_expr = Some(expr);
+    }
+}
+
+fn collect_job_secret_refs(line_no: usize, line: &str, st: &mut WorkflowState) {
+    if st.current_job.is_none() || !line.contains("secrets.") {
+        return;
+    }
+    let mut found = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel_off) = line.get(pos..).and_then(|s| s.find("${{")) {
+        let expr_start = pos + rel_off + 3;
+        let rest = line.get(expr_start..).unwrap_or("");
+        let (expr, next_pos) = rest.find("}}").map_or((rest, line.len()), |e| (rest.get(..e).unwrap_or(rest), expr_start + e + 2));
+        let bytes = expr.as_bytes();
+        let mut p = 0usize;
+        while let Some(r) = expr.get(p..).and_then(|s| s.find("secrets.")) {
+            let hit = p + r;
+            if hit == 0 || !is_ident_byte(bytes[hit - 1]) {
+                let name_start = hit + "secrets.".len();
+                let mut name_end = name_start;
+                while bytes.get(name_end).is_some_and(|b| is_ident_byte(*b)) {
+                    name_end += 1;
+                }
+                if name_end > name_start {
+                    let name = expr.get(name_start..name_end).unwrap_or("");
+                    if !name.eq_ignore_ascii_case("GITHUB_TOKEN") {
+                        found.push((line_no, name.to_owned()));
+                    }
+                }
+            }
+            p = hit + 1;
+        }
+        pos = next_pos;
+    }
+    if !found.is_empty()
+        && let Some(job) = current_job_mut(st)
+    {
+        job.secret_refs.extend(found);
+    }
+}
+
+fn handle_job_security_metadata(indent: usize, trimmed: &str, st: &mut WorkflowState) {
+    if st.current_job.is_none() || st.steps_indent.is_some() || st.job_perm_indent.is_some() {
+        return;
+    }
+    if st.job_env_indent.is_some_and(|e| indent > e) {
+        if let Some(("name", rhs)) = split_yaml_key(trimmed)
+            && !rhs.is_empty()
+            && let Some(job) = current_job_mut(st)
+        {
+            job.environment = Some(unquote_scalar(rhs).to_owned());
+        }
+        return;
+    }
+    if !st.job_indent.is_some_and(|j| indent > j) || trimmed.starts_with('-') {
+        return;
+    }
+    let Some((key, rhs)) = split_yaml_key(trimmed) else { return };
+    if key == "environment" {
+        if rhs.is_empty() {
+            st.job_env_indent = Some(indent);
+        } else if let Some(inner) = rhs.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            for item in inner.split(',') {
+                if let Some(("name", val)) = split_yaml_key(item.trim())
+                    && !val.is_empty()
+                    && let Some(job) = current_job_mut(st)
+                {
+                    job.environment = Some(unquote_scalar(val).to_owned());
+                }
+            }
+        } else if let Some(job) = current_job_mut(st) {
+            job.environment = Some(unquote_scalar(rhs).to_owned());
+        }
+    } else if key == "if" {
+        let trimmed_rhs = rhs.trim();
+        if trimmed_rhs.is_empty() || trimmed_rhs.strip_prefix(['|', '>']).is_some_and(|r| r.chars().all(|c| matches!(c, '-' | '+' | '0'..='9'))) {
+            st.job_if_block = Some((indent, String::new()));
+        } else if let Some(job) = current_job_mut(st) {
+            job.if_expr = Some(unquote_scalar(trimmed_rhs).to_owned());
+        }
+    }
+}
+
+fn check_release_workflow_authority(rel: &str, st: &WorkflowState, violations: &mut Vec<TelemetryViolation>) {
+    if rel != ".github/workflows/release.yml" {
+        return;
+    }
+    for (job_name, job) in &st.jobs {
+        if !job.has_write_permission && job.secret_refs.is_empty() {
+            continue;
+        }
+        if job.environment.as_deref() != Some("release") {
+            let found_env = job.environment.as_deref().unwrap_or("<none>");
+            push_v(
+                violations,
+                4,
+                rel,
+                job.line,
+                format!(
+                    "release workflow job `{job_name}` uses secrets or write permissions and must declare `environment: release` (found `{found_env}`)"
+                ),
+            );
+        }
+        let has_approved_ref_guard = job
+            .if_expr
+            .as_deref()
+            .is_some_and(|expr| expr.contains("allow_signing") || expr.contains("allow_publish") || expr.contains("refs/heads/main"));
+        if !has_approved_ref_guard {
+            push_v(
+                violations,
+                4,
+                rel,
+                job.line,
+                format!(
+                    "release workflow job `{job_name}` uses secrets or write permissions without an approved-ref `if:` guard (`allow_signing`, `allow_publish`, or `refs/heads/main`)"
+                ),
+            );
+        }
+    }
 }
 
 fn split_yaml_key(trimmed: &str) -> Option<(&str, &str)> {
@@ -953,9 +1096,23 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
         if let Some((key_col, ref mut lines)) = st.run_block {
             if raw.trim().is_empty() || leading_spaces(raw) > key_col {
                 lines.push((line_no, raw.to_owned()));
+                collect_job_secret_refs(line_no, raw, &mut st);
                 continue;
             }
             flush_run_block(rel, &mut st, violations);
+        }
+        if let Some((if_col, ref mut expr)) = st.job_if_block {
+            if raw.trim().is_empty() || leading_spaces(raw) > if_col {
+                let part = strip_hash_comment(raw, true).trim();
+                if !part.is_empty() {
+                    if !expr.is_empty() {
+                        expr.push(' ');
+                    }
+                    expr.push_str(part);
+                }
+                continue;
+            }
+            flush_job_if_block(&mut st);
         }
         let code = strip_hash_comment(raw, true);
         let trimmed = code.trim();
@@ -968,6 +1125,9 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
         }
         if st.job_perm_indent.is_some_and(|p| indent <= p) {
             st.job_perm_indent = None;
+        }
+        if st.job_env_indent.is_some_and(|e| indent <= e) {
+            st.job_env_indent = None;
         }
         if st.steps_indent.is_some_and(|s| {
             st.flow_steps_bracket_depth == 0 && st.flow_step_brace_depth == 0 && (indent < s || (indent == s && !trimmed.starts_with('-')))
@@ -986,12 +1146,15 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
                 && rhs.is_empty()
                 && !k.contains(char::is_whitespace)
             {
-                (st.current_job, st.steps_indent) = (Some(k.to_owned()), None);
+                (st.current_job, st.steps_indent, st.job_env_indent) = (Some(k.to_owned()), None, None);
+                st.jobs.push((k.to_owned(), JobSecurity { line: line_no, ..JobSecurity::default() }));
             }
         }
         if !trimmed.starts_with('-') && split_yaml_key(trimmed).is_some_and(|(k, _)| k == "steps") {
             st.steps_indent = Some(indent);
         }
+        handle_job_security_metadata(indent, trimmed, &mut st);
+        collect_job_secret_refs(line_no, code, &mut st);
         if handle_permissions_line(rel, line_no, indent, trimmed, &mut st, violations) {
             continue;
         }
@@ -1002,6 +1165,8 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
         check_run_directive(rel, line_no, indent, code, &mut st, violations);
     }
     flush_run_block(rel, &mut st, violations);
+    flush_job_if_block(&mut st);
+    check_release_workflow_authority(rel, &st, violations);
     if require_permissions && (!st.saw_top_permissions || !st.top_has_contents_read) {
         push_v(violations, 4, rel, 1, "workflow must declare top-level `permissions:` containing `contents: read`");
     }
@@ -1021,6 +1186,9 @@ fn handle_permissions_line(
             st.top_has_contents_read = true;
         }
         if level == "write" {
+            if !is_top && let Some(job_sec) = current_job_mut(st) {
+                job_sec.has_write_permission = true;
+            }
             let job = st.current_job.as_deref();
             let ok = !is_top
                 && ((rel == ".github/workflows/release.yml" && job == Some("publish") && matches!(scope, "contents" | "id-token" | "attestations"))
@@ -1282,7 +1450,10 @@ mod tests {
             }
         }
         let ok_dir = clean_fixture("narrow-write");
-        ok_dir.write(".github/workflows/release.yml", "name: R\npermissions:\n  contents: read\njobs:\n  publish:\n    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n    steps:\n      - run: echo ok\n");
+        ok_dir.write(
+            ".github/workflows/release.yml",
+            "name: R\npermissions:\n  contents: read\njobs:\n  publish:\n    if: needs.git-sources.outputs.allow_publish == 'true'\n    environment: release\n    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n    steps:\n      - run: echo ok\n",
+        );
         ok_dir.write(".github/workflows/pages.yml", "name: P\npermissions:\n  contents: read\njobs:\n  deploy:\n    permissions: { pages: write, id-token: write }\n    steps:\n      - run: echo ok\n");
         assert!(run_checks(ok_dir.path()).unwrap().1.is_empty());
         run(ok_dir.path(), &[]).unwrap();
@@ -1355,5 +1526,261 @@ mod tests {
             ),
         );
         assert!(run_checks(ok_flow.path()).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn release_workflow_authority_requires_release_env_and_ref_guard() {
+        for (label, body, needles) in [
+            (
+                "secret-no-env",
+                concat!(
+                    "name: Release\npermissions:\n  contents: read\njobs:\n",
+                    "  macos-sign:\n",
+                    "    if: needs.git-sources.outputs.allow_signing == 'true'\n",
+                    "    runs-on: macos-latest\n",
+                    "    steps:\n",
+                    "      - env:\n",
+                    "          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}\n",
+                    "        run: echo sign\n",
+                ),
+                &["macos-sign", "environment: release"][..],
+            ),
+            (
+                "secret-wrong-env",
+                concat!(
+                    "name: Release\npermissions:\n  contents: read\njobs:\n",
+                    "  macos-sign:\n",
+                    "    if: needs.git-sources.outputs.allow_signing == 'true'\n",
+                    "    environment: staging\n",
+                    "    runs-on: macos-latest\n",
+                    "    steps:\n",
+                    "      - env:\n",
+                    "          APPLE_ID: ${{ secrets.APPLE_ID }}\n",
+                    "        run: echo sign\n",
+                ),
+                &["macos-sign", "environment: release", "staging"][..],
+            ),
+            (
+                "write-no-env",
+                concat!(
+                    "name: Release\npermissions:\n  contents: read\njobs:\n",
+                    "  publish:\n",
+                    "    if: needs.git-sources.outputs.allow_publish == 'true'\n",
+                    "    permissions:\n",
+                    "      contents: write\n",
+                    "    runs-on: ubuntu-latest\n",
+                    "    steps:\n",
+                    "      - run: echo publish\n",
+                ),
+                &["publish", "environment: release"][..],
+            ),
+            (
+                "secret-no-ref-guard",
+                concat!(
+                    "name: Release\npermissions:\n  contents: read\njobs:\n",
+                    "  macos-sign:\n",
+                    "    if: github.event_name != 'schedule'\n",
+                    "    environment: release\n",
+                    "    runs-on: macos-latest\n",
+                    "    steps:\n",
+                    "      - env:\n",
+                    "          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}\n",
+                    "        run: echo sign\n",
+                ),
+                &["macos-sign", "approved-ref `if:` guard"][..],
+            ),
+        ] {
+            let fx = clean_fixture(&format!("rel-auth-{label}"));
+            fx.write(".github/workflows/release.yml", body);
+            let (_, hits) = run_checks(fx.path()).unwrap();
+            for &needle in needles {
+                assert!(hits.iter().any(|v| v.check == 4 && v.detail.contains(needle)), "{label}: missing `{needle}` in {hits:?}");
+            }
+        }
+
+        let ok = clean_fixture("rel-auth-ok");
+        ok.write(
+            ".github/workflows/release.yml",
+            concat!(
+                "name: Release\npermissions:\n  contents: read\njobs:\n",
+                "  macos:\n",
+                "    runs-on: macos-latest\n",
+                "    steps:\n",
+                "      - run: echo build-only\n",
+                "  macos-sign:\n",
+                "    if: >-\n",
+                "      needs.git-sources.outputs.allow_signing == 'true' &&\n",
+                "      (github.ref_type == 'tag' || github.ref == 'refs/heads/main')\n",
+                "    environment:\n",
+                "      name: release\n",
+                "    runs-on: macos-latest\n",
+                "    steps:\n",
+                "      - env:\n",
+                "          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}\n",
+                "        run: echo sign\n",
+                "  publish:\n",
+                "    if: needs.git-sources.outputs.allow_publish == 'true'\n",
+                "    environment: { name: release }\n",
+                "    permissions:\n",
+                "      contents: write\n",
+                "      id-token: write\n",
+                "      attestations: write\n",
+                "    runs-on: ubuntu-latest\n",
+                "    steps:\n",
+                "      - run: echo publish\n",
+            ),
+        );
+        let (_, hits) = run_checks(ok.path()).unwrap();
+        assert!(hits.is_empty(), "expected clean release authority fixture, got {hits:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_ref_gate_rejects_unapproved_branch_and_off_main_tag() {
+        use std::process::Command;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let script = root.join("packaging/verify-release-ref.sh");
+        assert!(script.is_file(), "missing {}", script.display());
+
+        let repo = TestDir::new("rel-ref-gate");
+        let git = |args: &[&str]| -> String {
+            let out = Command::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "CurveBook Test")
+                .env("GIT_AUTHOR_EMAIL", "test@curvebook.invalid")
+                .env("GIT_COMMITTER_NAME", "CurveBook Test")
+                .env("GIT_COMMITTER_EMAIL", "test@curvebook.invalid")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+
+        git(&["init", "-b", "main"]);
+        repo.write("README.md", "main commit\n");
+        git(&["add", "README.md"]);
+        git(&["commit", "-m", "main commit"]);
+        let main_sha = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", &main_sha]);
+        git(&["tag", "-a", "v0.1.0-beta.1", "-m", "beta 1", &main_sha]);
+
+        // Create an unapproved side branch commit not reachable from origin/main.
+        git(&["checkout", "-b", "feature/unapproved"]);
+        repo.write("README.md", "unapproved branch commit\n");
+        git(&["add", "README.md"]);
+        git(&["commit", "-m", "unapproved branch commit"]);
+        let side_sha = git(&["rev-parse", "HEAD"]);
+        git(&["tag", "v0.1.0-rc.1", &side_sha]);
+        git(&["tag", "-a", "v0.1.0-rc.2", "-m", "off-main annotated", &side_sha]);
+
+        let run_gate = |envs: &[(&str, &str)]| {
+            let mut cmd = Command::new("bash");
+            cmd.arg(&script).current_dir(repo.path());
+            for k in ["GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_REF_TYPE", "GITHUB_REF_NAME", "GITHUB_SHA", "ALPHA_RELEASE", "RELEASE_PROTECTED_REF"]
+            {
+                cmd.env_remove(k);
+            }
+            for &(k, v) in envs {
+                cmd.env(k, v);
+            }
+            cmd.output().unwrap()
+        };
+
+        // 1. Non-alpha workflow_dispatch from an unapproved branch must be rejected before secret materialization.
+        let unapproved_non_alpha = run_gate(&[
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_REF", "refs/heads/feature/unapproved"),
+            ("GITHUB_REF_TYPE", "branch"),
+            ("GITHUB_REF_NAME", "feature/unapproved"),
+            ("GITHUB_SHA", &side_sha),
+            ("ALPHA_RELEASE", "false"),
+        ]);
+        assert!(!unapproved_non_alpha.status.success(), "non-alpha dispatch off main must fail");
+        assert!(unapproved_non_alpha.stdout.is_empty(), "failed gate must not emit outputs");
+        assert!(
+            String::from_utf8_lossy(&unapproved_non_alpha.stderr).contains("refs/heads/main"),
+            "{}",
+            String::from_utf8_lossy(&unapproved_non_alpha.stderr)
+        );
+
+        // Arbitrary-branch Alpha dispatch stays credential-free (no signing, no publish).
+        let unapproved_alpha = run_gate(&[
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_REF", "refs/heads/feature/unapproved"),
+            ("GITHUB_REF_TYPE", "branch"),
+            ("GITHUB_REF_NAME", "feature/unapproved"),
+            ("GITHUB_SHA", &side_sha),
+            ("ALPHA_RELEASE", "true"),
+        ]);
+        assert!(unapproved_alpha.status.success(), "{}", String::from_utf8_lossy(&unapproved_alpha.stderr));
+        assert_eq!(String::from_utf8_lossy(&unapproved_alpha.stdout), "allow_signing=false\nallow_publish=false\napproved_sha=\n");
+
+        // 2. v* tags (both lightweight and annotated) whose peeled commit is outside protected main must fail.
+        for tag in ["v0.1.0-rc.1", "v0.1.0-rc.2"] {
+            let off_main_tag = run_gate(&[
+                ("GITHUB_EVENT_NAME", "push"),
+                ("GITHUB_REF", &format!("refs/tags/{tag}")),
+                ("GITHUB_REF_TYPE", "tag"),
+                ("GITHUB_REF_NAME", tag),
+                ("GITHUB_SHA", &side_sha),
+            ]);
+            assert!(!off_main_tag.status.success(), "off-main tag {tag} must fail");
+            assert!(
+                String::from_utf8_lossy(&off_main_tag.stderr).contains("not reachable from protected ref"),
+                "{}",
+                String::from_utf8_lossy(&off_main_tag.stderr)
+            );
+        }
+
+        // Tag whose peeled commit disagrees with GITHUB_SHA must fail.
+        let mismatched_sha = run_gate(&[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/tags/v0.1.0-beta.1"),
+            ("GITHUB_REF_TYPE", "tag"),
+            ("GITHUB_REF_NAME", "v0.1.0-beta.1"),
+            ("GITHUB_SHA", &side_sha),
+        ]);
+        assert!(!mismatched_sha.status.success(), "mismatched tag SHA must fail");
+        assert!(
+            String::from_utf8_lossy(&mismatched_sha.stderr).contains("disagrees with GITHUB_SHA"),
+            "{}",
+            String::from_utf8_lossy(&mismatched_sha.stderr)
+        );
+
+        // Valid annotated v* tag on protected main succeeds and authorizes signing + publish.
+        let ok_tag = run_gate(&[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/tags/v0.1.0-beta.1"),
+            ("GITHUB_REF_TYPE", "tag"),
+            ("GITHUB_REF_NAME", "v0.1.0-beta.1"),
+            ("GITHUB_SHA", &main_sha),
+        ]);
+        assert!(ok_tag.status.success(), "{}", String::from_utf8_lossy(&ok_tag.stderr));
+        assert_eq!(String::from_utf8_lossy(&ok_tag.stdout), format!("allow_signing=true\nallow_publish=true\napproved_sha={main_sha}\n"));
+
+        // Approved main workflow_dispatch (Alpha vs non-Alpha) authorizes expected authority.
+        let main_alpha = run_gate(&[
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_REF_TYPE", "branch"),
+            ("GITHUB_REF_NAME", "main"),
+            ("GITHUB_SHA", &main_sha),
+            ("ALPHA_RELEASE", "true"),
+        ]);
+        assert!(main_alpha.status.success(), "{}", String::from_utf8_lossy(&main_alpha.stderr));
+        assert_eq!(String::from_utf8_lossy(&main_alpha.stdout), format!("allow_signing=false\nallow_publish=true\napproved_sha={main_sha}\n"));
+
+        let main_non_alpha = run_gate(&[
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_REF_TYPE", "branch"),
+            ("GITHUB_REF_NAME", "main"),
+            ("GITHUB_SHA", &main_sha),
+            ("ALPHA_RELEASE", "false"),
+        ]);
+        assert!(main_non_alpha.status.success(), "{}", String::from_utf8_lossy(&main_non_alpha.stderr));
+        assert_eq!(String::from_utf8_lossy(&main_non_alpha.stdout), format!("allow_signing=true\nallow_publish=true\napproved_sha={main_sha}\n"));
     }
 }
