@@ -393,6 +393,8 @@ fn is_command_read_only_depth(command_id: &str, params: Option<&Value>, depth: u
             | "graph.exportPng"
             | "export.tiff"
             | "export.jpg"
+            | "export.pptx"
+            | "export.docx"
             | "project.exportPzfx"
             | "project.exportPrism"
             | "doc.export"
@@ -428,6 +430,8 @@ fn is_command_read_only_depth(command_id: &str, params: Option<&Value>, depth: u
             | "graph.exportPng"
             | "export.tiff"
             | "export.jpg"
+            | "export.pptx"
+            | "export.docx"
     ) {
         return !has_path;
     }
@@ -1723,6 +1727,19 @@ fn resolve_analysis_export_graph_layout_info_route(
                 || format!("no graph or layout sheet available for `{engine_id}`"),
                 engine_id,
             );
+        }
+        "export.pptx" => {
+            let id = resolve_renderable_sheet_id(doc).ok_or_else(|| String::from("no graph or layout sheet available for `export.pptx`"))?;
+            HostCommandRoute::engine("export.pptx", json!({ "sheet_ids": [id.as_str()] }))
+        }
+        "export.docx" => {
+            if let Some(id) = resolve_renderable_sheet_id(doc) {
+                HostCommandRoute::engine("export.docx", json!({ "figure_sheet_ids": [id.as_str()] }))
+            } else if let Some(id) = resolve_result_sheet_id(doc) {
+                HostCommandRoute::engine("export.docx", json!({ "result_sheet_ids": [id.as_str()] }))
+            } else {
+                return Err(String::from("no graph, layout, or result sheet available for `export.docx`"));
+            }
         }
         "graph.exportSvg" | "graph.exportPdf" | "graph.exportPng" | "graph.exportEmf" => {
             return required_sheet_engine_route(resolve_graph_sheet_id(doc), || format!("no graph sheet available for `{base_cmd}`"), base_cmd);
