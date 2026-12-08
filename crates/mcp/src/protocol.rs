@@ -18,8 +18,9 @@ use crate::resources::{ResourceError, list_resource_templates, list_resources, r
 use crate::tools::decode_base64;
 use crate::tools::{McpServerState, ToolCallError, call_tool, list_tools_for_state};
 
-/// MCP protocol revision advertised by this server during `initialize`.
-pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+/// Latest MCP protocol revision advertised by this server during `initialize` when the client
+/// requests an unsupported revision or omits `protocolVersion`.
+pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 
 /// Guidance string advertised to MCP clients during `initialize`.
 pub const SERVER_INSTRUCTIONS: &str = concat!(
@@ -34,8 +35,8 @@ pub const SERVER_INSTRUCTIONS: &str = concat!(
     "/automation/mcp.html",
 );
 
-/// Newer MCP protocol revision accepted when explicitly requested by a client.
-const SUPPORTED_PROTOCOL_VERSIONS: [&str; 2] = ["2024-11-05", "2025-03-26"];
+/// MCP protocol revisions accepted when explicitly requested by a client during `initialize`.
+const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
 /// Maximum JSON-RPC payload size accepted by default (16 MiB).
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
@@ -497,7 +498,10 @@ fn handle_initialize(id: Value, params: &Value, state: &mut McpServerState) -> J
             },
             "serverInfo": {
                 "name": SERVER_NAME,
-                "version": env!("CARGO_PKG_VERSION")
+                "title": "CurveBook",
+                "version": env!("CARGO_PKG_VERSION"),
+                "description": "Offline biostatistics, curve fitting, ANOVA, survival, .pzfx/.prism import, and publication graphs.",
+                "websiteUrl": "https://curvebook.org"
             },
             "instructions": SERVER_INSTRUCTIONS
         }),
@@ -1742,5 +1746,35 @@ mod tests {
         assert!(replies[4]["result"]["tools"].is_array(), "tools/list succeeds once initialized");
         assert_eq!(replies[5]["result"], json!({}), "shutdown succeeds");
         assert_eq!(replies[6]["error"]["code"], json!(ERR_INVALID_REQUEST), "post-shutdown tools/list must fail");
+    }
+
+    #[test]
+    fn initialize_negotiates_modern_protocol_revisions_and_advertises_server_info() {
+        for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+            let mut state = McpServerState::new();
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": version }
+            });
+            let resp = super::dispatch_json_value(req, &mut state).expect("initialize response");
+            let result = &resp["result"];
+            assert_eq!(result["protocolVersion"], json!(version));
+            assert_eq!(result["serverInfo"]["name"], json!(super::SERVER_NAME));
+            assert_eq!(result["serverInfo"]["title"], json!("CurveBook"));
+            assert_eq!(result["serverInfo"]["websiteUrl"], json!("https://curvebook.org"));
+            assert!(result["serverInfo"]["description"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+
+        // Unsupported or omitted protocolVersion falls back to the latest supported revision.
+        for params in [json!({ "protocolVersion": "1999-01-01" }), json!({})] {
+            let mut state = McpServerState::new();
+            let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": params });
+            let resp = super::dispatch_json_value(req, &mut state).expect("fallback initialize response");
+            let result = &resp["result"];
+            assert_eq!(result["protocolVersion"], json!(super::MCP_PROTOCOL_VERSION));
+            assert_eq!(result["protocolVersion"], json!("2025-11-25"));
+        }
     }
 }

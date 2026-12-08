@@ -13,18 +13,18 @@ For client setup snippets and checks, see [Using CurveBook with your AI assistan
 - NDJSON framing: One compact UTF-8 JSON object per line, ending with `\n`.
 - Content-Length framing: A `Content-Length: <n>\r\n\r\n` header, followed by `<n>` bytes of UTF-8 JSON.
 
-The server detects the framing mode of each incoming request automatically. A message larger than 16 MiB returns JSON-RPC error `-32600` (invalid request); the reader then discards up to 64 MiB of input to find the next message boundary. A batch request array must contain 1 to 256 elements, and an empty or larger batch also returns `-32600`. The client and server agree on protocol revision `2024-11-05` or `2025-03-26` during `initialize`.
+The server detects the framing mode of each incoming request automatically. A message larger than 16 MiB returns JSON-RPC error `-32600` (invalid request); the reader then discards up to 64 MiB of input to find the next message boundary. A batch request array must contain 1 to 256 elements, and an empty or larger batch also returns `-32600`. The client and server agree on protocol revision `2024-11-05`, `2025-03-26`, `2025-06-18`, or `2025-11-25` during `initialize` (falling back to `2025-11-25` for unknown revisions).
 
 The server supports these JSON-RPC methods: `initialize`, `shutdown`, `ping`, `notifications/initialized`, `notifications/cancelled`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get`. After `shutdown`, further operational requests return `-32600`. In stdio mode, which is single-threaded, `notifications/cancelled` cancels requests that are queued later in the same batch and signals operations that are already running in the process.
 
 An example `initialize` request and its response:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"client","version":"1.0.0"}}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"client","version":"1.0.0"}}}
 ```
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{"listChanged":true},"resources":{"subscribe":false,"listChanged":false},"prompts":{"listChanged":false}},"serverInfo":{"name":"curvebook","version":"<version>"},"instructions":"..."}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true},"resources":{"subscribe":false,"listChanged":false},"prompts":{"listChanged":false}},"serverInfo":{"name":"curvebook","title":"CurveBook","version":"<version>","description":"...","websiteUrl":"https://curvebook.org"},"instructions":"..."}}
 ```
 
 ## Attachment modes and filesystem policy
@@ -63,7 +63,7 @@ An example `tools/call` request for `doc_inspect` and its response:
 ```
 
 ```json
-{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":9,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":9,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
+{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":10,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":10,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
 ```
 
 In `--control-port` live-attach mode, `doc_inspect` without a `sheet_id` returns `mode: "live_attach"`, `control_port`, a `snapshot` of the live desktop, and the project summary fields. This response ignores `include_cells`. With a `sheet_id`, `doc_inspect` returns the details of that sheet, including optional `include_cells` previews, together with `mode` and `control_port`.
@@ -74,7 +74,7 @@ The [MCP Tools & Surface Registry](../registry/mcp-tools.html) lists the exact s
 
 - `open_file` opens or imports `.curvebook`, `.curvebook.d`, `.cbtemplate`, `.pzfx files`, `.prism files`, `.xlsx`, `.csv`, and `.tsv`. By default it replaces the open project. Pass `append: true` to merge the incoming sheets into the open project instead; this is the same merge as **File › Merge Project…**.
 - `save_file` writes `.curvebook`, `.curvebook.d`, or `.cbtemplate`. It can also write a data-only `.pzfx` file (`format: "pzfx"`, which requires `path`), or a data-only `.prism` file (which requires `path`). Writing a `.pzfx` or `.prism` file does not change the project's own file path or its unsaved-changes state.
-- `export` writes a sheet or the whole project as `svg`, `pdf`, `emf`, `png`, `tiff`, `csv`, `tsv`, or `json`, either to disk or inline in the response. It offers the same data-only `.pzfx` and `.prism` options as `save_file`.
+- `export` writes a sheet or the whole project as `svg`, `pdf`, `emf`, `png`, `tiff`, `jpg`, `csv`, `tsv`, or `json`, either to disk or inline in the response. It offers the same data-only `.pzfx` and `.prism` options as `save_file`.
 
 A `.pzfx` or `.prism` export contains only data tables and info sheets (plus data-sheet floating notes for `.prism`); analyses, graphs, and layouts stay in the `.curvebook` project. `.pzfx` export follows the structure of real `.pzfx files`, but it has not been tested in other applications.
 

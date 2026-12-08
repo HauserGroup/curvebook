@@ -216,7 +216,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
             name: String::from("export"),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
             description: String::from(concat!(
-                "Export a sheet or project to svg, pdf, emf, png, tiff, csv, tsv, json, data-only pzfx (written to match the .pzfx structure of real files; not tested in other applications), or data-only .prism (data tables, info sheets, and data-sheet floating notes) to disk or inline. Docs: manual/v",
+                "Export a sheet or project to svg, pdf, emf, png, tiff, jpg, csv, tsv, json, data-only pzfx (written to match the .pzfx structure of real files; not tested in other applications), or data-only .prism (data tables, info sheets, and data-sheet floating notes) to disk or inline. Docs: manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -226,7 +226,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 "type": "object",
                 "required": ["format"],
                 "properties": {
-                    "format": { "type": "string", "enum": ["svg", "pdf", "emf", "png", "tiff", "csv", "tsv", "json", "pzfx", "prism"] },
+                    "format": { "type": "string", "enum": ["svg", "pdf", "emf", "png", "tiff", "jpg", "csv", "tsv", "json", "pzfx", "prism"] },
                     "sheet_id": { "type": "string" },
                     "output_path": { "type": "string", "description": "Optional destination path (atomically overwrites any existing file)." },
                     "path": { "type": "string", "description": "Alias for output_path (atomically overwrites any existing file)." },
@@ -235,11 +235,16 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                     "height_px": { "type": "integer", "minimum": 1, "maximum": 8192 },
                     "dpi": { "type": "integer", "minimum": 18, "maximum": 2400 },
                     "tiff_compression": { "type": "string", "enum": ["none", "deflate", "lzw"] },
+                    "transparent_bg": { "type": "boolean", "description": "Use a transparent canvas background for svg, png, or tiff exports (default: false)." },
+                    "grayscale": { "type": "boolean", "description": "Convert raster output (png, tiff, jpg) to grayscale (default: false)." },
+                    "jpeg_quality": { "type": "integer", "minimum": 1, "maximum": 100, "description": "JPEG quality (1..=100, default: 92) when format is 'jpg'." },
                     "pdf_color_space": { "type": "string", "enum": ["srgb", "cmyk", "grayscale"] },
                     "pdf_version": { "type": "string", "enum": ["1.4", "1.7"], "description": "PDF specification version for PDF export (default: \"1.7\")." },
+                    "pdf_outline_text": { "type": "boolean", "description": "Convert PDF text spans into vector glyph outline paths (default: false)." },
                     "ttf_font": { "type": "string", "description": "Optional path to a TrueType (.ttf) font file for PDF embedding." },
                     "all_graphs": { "type": "boolean" },
                     "svg_precision": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "svg_outline_text": { "type": "boolean", "description": "Convert SVG text spans into vector glyph outline paths (default: false)." },
                     "pretty": { "type": "boolean" },
                     "tidy": {
                         "type": "boolean",

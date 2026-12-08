@@ -369,9 +369,11 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
     spec.svg_precision = opt_u16_bounded_param(params, "svg_precision", 1, 8)?
         .map(|p| u8::try_from(p).map_err(|_| ControlCallError::from("svg_precision out of range")))
         .transpose()?;
+    spec.svg_outline_text = opt_bool_param(params, &["svg_outline_text"])?.unwrap_or(false);
     spec.pdf_color_space =
         opt_non_empty_str_param(params, &["pdf_color_space", "color_space"])?.map(parse_pdf_color_space).transpose()?.unwrap_or(PdfColorSpace::Srgb);
     spec.pdf_version = opt_non_empty_str_param(params, &["pdf_version"])?.map(parse_pdf_version).transpose()?.unwrap_or(PdfVersion::Pdf17);
+    spec.pdf_outline_text = opt_bool_param(params, &["pdf_outline_text"])?.unwrap_or(false);
     spec.all_graphs = opt_bool_param(params, &["all_graphs", "all"])?.unwrap_or(false);
     spec.dpi = Some(parse_dpi(params.get("dpi"), DEFAULT_PREVIEW_DPI)?);
     spec.width_px = opt_u32_bounded_param(params, "width_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
@@ -392,6 +394,20 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
         .into());
     }
     spec.transparent_bg = transparent_bg;
+    let grayscale = opt_bool_param(params, &["grayscale"])?.unwrap_or(false);
+    if grayscale && !matches!(format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg) {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("`grayscale: true` is not supported for `{}` exports; only `png`, `tiff`, and `jpg` support raster grayscale", format.as_str()),
+        )
+        .with_details(json!({ "pointer": "/grayscale", "format": format.as_str() }))
+        .with_remediation("Omit `grayscale`, pass `grayscale: false`, or export as `png`, `tiff`, or `jpg`.")
+        .into());
+    }
+    spec.grayscale = grayscale;
+    spec.jpeg_quality = opt_u16_bounded_param(params, "jpeg_quality", 1, 100)?
+        .map(|q| u8::try_from(q).map_err(|_| ControlCallError::from("jpeg_quality out of range")))
+        .transpose()?;
     spec.embedded_ttf_font = if format == DocumentExportFormat::Pdf {
         opt_ttf_font.map(|raw| load_validated_ttf_font(app.session().path_policy(), raw)).transpose()?
     } else {

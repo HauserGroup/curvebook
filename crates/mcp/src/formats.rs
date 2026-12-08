@@ -1086,6 +1086,7 @@ fn extension_matches_format(path: &Path, format_id: &str) -> bool {
     };
     match norm_fmt.as_str() {
         "tiff" => matches!(ext.as_str(), "tiff" | "tif"),
+        "jpg" => matches!(ext.as_str(), "jpg" | "jpeg"),
         "csv" => matches!(ext.as_str(), "csv" | "txt"),
         "tsv" => matches!(ext.as_str(), "tsv" | "txt"),
         other => ext == other,
@@ -1684,11 +1685,16 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
             "height_px",
             "dpi",
             "tiff_compression",
+            "transparent_bg",
+            "grayscale",
+            "jpeg_quality",
             "pdf_color_space",
             "pdf_version",
+            "pdf_outline_text",
             "ttf_font",
             "all_graphs",
             "svg_precision",
+            "svg_outline_text",
             "pretty",
             "tidy",
             "tab_id",
@@ -1748,14 +1754,19 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
             "tab_id": spec.tab_id,
             "csv_delimiter": spec.csv_options.as_ref().map(|c| c.delimiter.to_string()),
             "svg_precision": spec.svg_precision,
+            "svg_outline_text": spec.svg_outline_text,
             "pdf_color_space": pdf_color_space_str(spec.pdf_color_space),
             "pdf_version": pdf_version_str(spec.pdf_version),
+            "pdf_outline_text": spec.pdf_outline_text,
             "ttf_font": resolved_ttf_font.as_ref().map(|p| p.display().to_string()),
             "all_graphs": spec.all_graphs,
             "dpi": spec.dpi.unwrap_or(DEFAULT_PREVIEW_DPI),
             "width_px": spec.width_px,
             "height_px": spec.height_px,
             "tiff_compression": tiff_compression_str(spec.tiff_compression),
+            "transparent_bg": spec.transparent_bg,
+            "grayscale": spec.grayscale,
+            "jpeg_quality": spec.jpeg_quality,
         });
         if let Some(dest) = resolved_path.as_ref()
             && let Some(obj) = live_params.as_object_mut()
@@ -1932,10 +1943,11 @@ fn format_inline_export_result(
             let structured = serde_json::from_str::<Value>(&text).ok();
             Ok(ToolCallResult { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: structured })
         }
-        "png" => {
+        "png" | "jpg" => {
             let raster = raster_meta.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi: DEFAULT_PREVIEW_DPI });
+            let mime_type = if format == "jpg" { "image/jpeg" } else { "image/png" };
             let meta = json!({
-                "format": "png",
+                "format": format,
                 "sheet_id": target_id,
                 "width_px": raster.width_px,
                 "height_px": raster.height_px,
@@ -1944,7 +1956,7 @@ fn format_inline_export_result(
             });
             let text = serde_json::to_string_pretty(&meta).unwrap_or_default();
             Ok(ToolCallResult {
-                content: vec![ContentBlock::Image { data: encode_base64(bytes), mime_type: String::from("image/png") }, ContentBlock::Text { text }],
+                content: vec![ContentBlock::Image { data: encode_base64(bytes), mime_type: String::from(mime_type) }, ContentBlock::Text { text }],
                 is_error: false,
                 structured_content: Some(meta),
             })
@@ -1995,6 +2007,7 @@ fn parse_mcp_export_spec(
         Some(p) => Some(u8::try_from(p).map_err(|_| ToolCallError::InvalidParams(String::from("svg_precision out of bounds")))?),
         None => None,
     };
+    spec.svg_outline_text = optional_bool(args, "svg_outline_text")?.unwrap_or(false);
     spec.pdf_color_space = match optional_non_empty_str(args, "pdf_color_space")? {
         Some(raw) => parse_pdf_color_space(&raw).map_err(invalid_params_from_engine)?,
         None => PdfColorSpace::Srgb,
@@ -2003,6 +2016,7 @@ fn parse_mcp_export_spec(
         Some(raw) => parse_pdf_version(&raw).map_err(invalid_params_from_engine)?,
         None => PdfVersion::Pdf17,
     };
+    spec.pdf_outline_text = optional_bool(args, "pdf_outline_text")?.unwrap_or(false);
     let ttf_font = optional_non_empty_str(args, "ttf_font")?;
     spec.all_graphs = optional_bool(args, "all_graphs")?.unwrap_or(false);
     spec.dpi = Some(parse_dpi(args.get("dpi"), DEFAULT_PREVIEW_DPI).map_err(invalid_params_from_engine)?);
@@ -2011,6 +2025,26 @@ fn parse_mcp_export_spec(
     spec.tiff_compression = match optional_non_empty_str(args, "tiff_compression")? {
         Some(raw) => parse_tiff_compression(&raw).map_err(invalid_params_from_engine)?,
         None => TiffCompression::Lzw,
+    };
+    let transparent_bg = optional_bool(args, "transparent_bg")?.unwrap_or(false);
+    if transparent_bg && !matches!(format, DocumentExportFormat::Svg | DocumentExportFormat::Png | DocumentExportFormat::Tiff) {
+        return Err(ToolCallError::InvalidParams(format!(
+            "`transparent_bg: true` is not supported for `{}` exports; only `svg`, `png`, and `tiff` support transparent canvas backgrounds",
+            format.as_str()
+        )));
+    }
+    spec.transparent_bg = transparent_bg;
+    let grayscale = optional_bool(args, "grayscale")?.unwrap_or(false);
+    if grayscale && !matches!(format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg) {
+        return Err(ToolCallError::InvalidParams(format!(
+            "`grayscale: true` is not supported for `{}` exports; only `png`, `tiff`, and `jpg` support raster grayscale",
+            format.as_str()
+        )));
+    }
+    spec.grayscale = grayscale;
+    spec.jpeg_quality = match optional_u32_bounded(args, "jpeg_quality", 1, 100)? {
+        Some(q) => Some(u8::try_from(q).map_err(|_| ToolCallError::InvalidParams(String::from("jpeg_quality out of bounds")))?),
+        None => None,
     };
     Ok((spec, ttf_font))
 }

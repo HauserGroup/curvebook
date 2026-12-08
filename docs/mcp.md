@@ -106,11 +106,11 @@ curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--control-toke
 
 ## `gui` Toolset & `GuiSessionHost` (`R8.6`, `R7.3`)
 
-Verified in `crates/mcp/src/{gui_tools.rs, tools.rs, protocol.rs}` and `apps/curvebook-cli/src/main.rs` (see [`gui-workflows.md`](gui-workflows.md)):
+Verified in `crates/mcp/src/{gui_tools.rs, tools/, protocol.rs}` and `apps/curvebook-cli/src/main.rs` (see [`gui-workflows.md`](gui-workflows.md)):
 
 ### 1. Hosts & Live Attachment
 
-- **`GuiSessionHost` (`crates/mcp/src/tools.rs`):** Trait (`call_gui`, plus optional `hosted_session` / `hosted_session_mut` / `sync_after_session_mutation`) implemented outside `crates/mcp` so MCP can drive an embedded `UiApp` without depending on `curvebook-ui-egui`. `McpServerState` routes all `7` `gui` tools either to an attached `GuiSessionHost` (`with_gui_host` / `set_gui_host`) or over loopback TCP via `--control-port <port>` (`with_control_port`, `run_stdio_with_control_port`). Calling a `gui` tool with neither returns `ErrorCode::Conflict`.
+- **`GuiSessionHost` (`crates/mcp/src/tools/gui_tools.rs`, re-exported from `crates/mcp/src/tools/mod.rs`):** Trait (`call_gui`, plus optional `hosted_session` / `hosted_session_mut` / `sync_after_session_mutation`) implemented outside `crates/mcp` so MCP can drive an embedded `UiApp` without depending on `curvebook-ui-egui`. `McpServerState` routes all `7` `gui` tools either to an attached `GuiSessionHost` (`with_gui_host` / `set_gui_host`) or over loopback TCP via `--control-port <port>` (`with_control_port`, `run_stdio_with_control_port`). Calling a `gui` tool with neither returns `ErrorCode::Conflict`.
 - **Live attachment:** Run `curvebook --control <N>` (or `curvebook --control <N> --window` for a visible shared desktop window) and connect with `curvebook-cli mcp --control-port <N>`, then call `enable_toolset` with `{ "group": "gui", "enabled": true }` to expose the `7` `gui` tools alongside the core tools.
 
 ### 2. The 7-Tool `gui` Surface (`GUI_TOOL_NAMES`)
