@@ -128,7 +128,7 @@ fn cli_flags_env_backend_double_dash_and_new_instance() -> Result<(), Box<dyn st
         let err =
             super::run_with_process_env(&sv(&["--control", "9126"]), None, None, |k| (k == "CURVEBOOK_CONTROL_TOKEN").then(|| non_utf8.clone()))
                 .expect_err("non-UTF-8 token must fail");
-        assert!(err.contains("CURVEBOOK_CONTROL_TOKEN"));
+        assert!(err.message.contains("CURVEBOOK_CONTROL_TOKEN"));
     }
 
     // `--` option terminator allows `-`-prefixed paths while bare `-data.csv` fails.
@@ -483,7 +483,7 @@ fn r1_s11_02_launch_failure_releases_acquired_recovery_lock() -> Result<(), Box<
         ..LaunchConfig::default()
     };
     let err = super::launch_application_with_env(&failing_cfg, |_| None).expect_err("missing --event-script should fail launch");
-    assert!(err.contains("--event-script"));
+    assert!(err.message.contains("--event-script"));
     assert!(!recovery_dir.join(curvebook_format::LOCKFILE_NAME).exists(), "failed launch must release curvebook.lock");
 
     let ok_cfg = LaunchConfig { headless_once: true, portable_dir: Some(dir.path().to_path_buf()), ..LaunchConfig::default() };
@@ -909,26 +909,63 @@ fn unreadable_primary_recovery_snapshot_isolates_with_warning_instead_of_abortin
     assert!(schema_msg.contains("newer version of CurveBook"));
     assert!(schema_msg.contains("unsupported schema version 13"));
 
-    // Interactive GUI launches show a native startup error dialog outside CI; headless, control,
-    // help, invalid-flag, and CI runs never block on native dialogs.
-    assert!(super::should_show_native_startup_error_dialog(&[], None, &|_| None));
-    assert!(!super::should_show_native_startup_error_dialog(&[], None, &|k| (k == "CI").then(|| OsString::from("true"))));
-    assert!(!super::should_show_native_startup_error_dialog(&[String::from("--headless-once")], None, &|_| None));
-    assert!(!super::should_show_native_startup_error_dialog(&[String::from("--help")], None, &|_| None));
-    assert!(!super::should_show_native_startup_error_dialog(&[String::from("--unknown-flag")], None, &|_| None));
-    assert!(!super::should_show_native_startup_error_dialog(&[], Some("41234"), &|_| None));
+    // Interactive GUI launches show a native startup error dialog outside CI when a display server
+    // is available; headless Unix shells without DISPLAY/WAYLAND_DISPLAY, --headless-once, control,
+    // help, invalid-flag, CI runs, and errors already shown by the graphics layer never pop a dialog.
+    let display_env = |k: &str| (k == "DISPLAY").then(|| OsString::from(":0"));
+    let wayland_env = |k: &str| (k == "WAYLAND_DISPLAY").then(|| OsString::from("wayland-0"));
+    let empty_display_env = |k: &str| (k == "DISPLAY" || k == "WAYLAND_DISPLAY").then(OsString::new);
+    assert!(super::should_show_native_startup_error_dialog(&[], None, &display_env));
+    assert!(super::should_show_native_startup_error_dialog(&[], None, &wayland_env));
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        assert!(!super::should_show_native_startup_error_dialog(&[], None, &|_| None));
+        assert!(!super::should_show_native_startup_error_dialog(&[], None, &empty_display_env));
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = empty_display_env;
+        assert!(super::should_show_native_startup_error_dialog(&[], None, &|_| None));
+    }
+    assert!(!super::should_show_native_startup_error_dialog(&[], None, &|k| match k {
+        "CI" => Some(OsString::from("true")),
+        "DISPLAY" => Some(OsString::from(":0")),
+        _ => None,
+    },));
+    assert!(!super::should_show_native_startup_error_dialog(&[String::from("--headless-once")], None, &display_env));
+    assert!(!super::should_show_native_startup_error_dialog(&[String::from("--help")], None, &display_env));
+    assert!(!super::should_show_native_startup_error_dialog(&[String::from("--unknown-flag")], None, &display_env));
+    assert!(!super::should_show_native_startup_error_dialog(&[], Some("41234"), &display_env));
+
+    let graphics_err = super::StartupError::from(curvebook::gui_window::NativeDesktopLaunchError {
+        message: String::from("graphics init failed"),
+        dialog_shown: true,
+    });
+    assert!(
+        !super::should_show_native_startup_error_dialog_for_error(&graphics_err, &[], None, &display_env),
+        "must not pop a second startup dialog when the graphics layer already displayed one"
+    );
+    let unreported_err = super::StartupError::from(curvebook::gui_window::NativeDesktopLaunchError {
+        message: String::from("no open window available"),
+        dialog_shown: false,
+    });
+    assert!(super::should_show_native_startup_error_dialog_for_error(&unreported_err, &[], None, &display_env));
     if let Some(j) = startup.journal {
         let _ = startup.session.close_journal_cleanly(j)?;
     }
 
     // Launching with an explicit file when `curvebook.lock` is corrupted must also succeed cleanly
-    // instead of failing to open the file.
+    // instead of failing to open the file, isolating the journal without a spurious UI banner.
     let corrupt_lock = paths.recovery_dir.join("curvebook.lock");
     std::fs::write(&corrupt_lock, b"{not valid json")?;
     let startup_csv = dir.join("open_me.csv");
     std::fs::write(&startup_csv, "A\n1\n2\n")?;
     let mut seeded = super::open_startup_session_with_recovery(&[startup_csv], &paths, true, 701_000)?;
     assert!(seeded.recovery_dir.is_some(), "opening a file with a corrupt primary lock must still attach recovery");
+    assert!(
+        seeded.startup_warnings.is_none(),
+        "seeded file open should log corrupt primary lock isolation to stderr without a spurious UI warning banner"
+    );
     if let Some(j) = seeded.journal {
         let _ = seeded.session.close_journal_cleanly(j)?;
     }
