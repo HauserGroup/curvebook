@@ -31,7 +31,7 @@ fn r73_stdio_initialize_ping_ndjson_and_content_length() -> Result<(), String> {
             &init["capabilities"]["resources"]["listChanged"],
             &init["capabilities"]["prompts"]["listChanged"]
         ),
-        (&json!("curvebook"), &json!(true), &json!(false), &json!(false))
+        (&json!("curvebook"), &json!(true), &json!(true), &json!(false))
     );
     let instr = init["instructions"].as_str().ok_or("missing initialize instructions")?;
     assert!(instr.contains("doc_inspect") && instr.contains("list_toolsets") && instr.contains("enable_toolset"));
