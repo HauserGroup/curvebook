@@ -28,7 +28,7 @@ use curvebook_doc::{
 use curvebook_palette::{MarkerShape, Rgba8};
 
 use crate::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
-use crate::error::{FormatError, ImportWarning, ImportWarningKind};
+use crate::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
 use crate::image_asset::ingest_image_asset;
 use crate::prism::analyses::ExternalDataSetPositions;
 use crate::prism::schema::{
@@ -49,7 +49,7 @@ pub(crate) struct GraphImportContext<'a> {
     pub(crate) data_set_positions: &'a ExternalDataSetPositions,
     pub(crate) uid_to_sheet_id: &'a mut BTreeMap<String, SheetId>,
     pub(crate) used_ids: &'a mut HashSet<String>,
-    pub(crate) warnings: &'a mut Vec<ImportWarning>,
+    pub(crate) warnings: &'a mut BoundedImportWarnings,
 }
 
 /// Inspect all listed `.prism` graphs, rebuilding basic editable graphs from resolvable
@@ -87,21 +87,25 @@ pub(crate) fn import_external_graphs(
                         }
                         BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
                         BoundedJsonOutcome::SyntaxOrType(err) => {
-                            ctx.warnings.push(ImportWarning::new(
-                                ImportWarningKind::MissingMetadata,
-                                sheet_path,
-                                format!("could not parse graph sheet JSON for `{graph_uid}`: {err}"),
-                            ));
+                            ctx.warnings.push_with(|| {
+                                ImportWarning::new(
+                                    ImportWarningKind::MissingMetadata,
+                                    sheet_path,
+                                    format!("could not parse graph sheet JSON for `{graph_uid}`: {err}"),
+                                )
+                            });
                         }
                     }
                 }
             }
             IdLookup::Ambiguous(candidates) => {
-                ctx.warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    graph_uid.clone(),
-                    format!("ambiguous graph sheet.json paths for `{graph_uid}` ({} candidates); skipping metadata", candidates.len()),
-                ));
+                ctx.warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        graph_uid.clone(),
+                        format!("ambiguous graph sheet.json paths for `{graph_uid}` ({} candidates); skipping metadata", candidates.len()),
+                    )
+                });
             }
             IdLookup::Missing => {}
         }
@@ -137,8 +141,8 @@ pub(crate) fn import_external_graphs(
         if let Some((primary_sheet_id, _)) = resolved.bindings.first()
             && let Some(primary_ds) = doc.data_sheet(primary_sheet_id)
         {
-            let sheet_id = allocate_valid_unique_sheet_id(Some(graph_uid), "graph", idx + 1, ctx.used_ids, ctx.warnings);
-            let clamped_title = clamp_title(&title, sheet_id.as_str(), ctx.warnings);
+            let sheet_id = ctx.warnings.with_scratch(|buf| allocate_valid_unique_sheet_id(Some(graph_uid), "graph", idx + 1, ctx.used_ids, buf));
+            let clamped_title = ctx.warnings.with_scratch(|buf| clamp_title(&title, sheet_id.as_str(), buf));
             let mut spec = build_rebuilt_graph_spec(primary_ds, &resolved.bindings, &clamped_title);
             import_graph_floating_notes(
                 zip_index,
@@ -159,58 +163,66 @@ pub(crate) fn import_external_graphs(
                     match doc.add_graph_sheet(sheet) {
                         Ok(()) => {
                             ctx.uid_to_sheet_id.insert(graph_uid.clone(), sheet_id);
-                            let mut detail_parts: Vec<String> = Vec::new();
-                            if resolved.unresolved > 0 {
-                                detail_parts.push(format!("{} unresolved/non-table input dataset(s) omitted", resolved.unresolved));
-                            }
-                            if resolved.incompatible > 0 {
-                                detail_parts.push(format!("{} incompatible-archetype input dataset(s) omitted", resolved.incompatible));
-                            }
-                            if resolved.capped > 0 {
-                                detail_parts.push(format!("{} input dataset(s) exceeded per-graph series cap", resolved.capped));
-                            }
-                            let detail_suffix = if detail_parts.is_empty() { String::new() } else { format!(" ({})", detail_parts.join("; ")) };
-                            ctx.warnings.push(ImportWarning::new(
-                                ImportWarningKind::UnsupportedGraphOrLayout,
-                                format!("graphs/{graph_uid}"),
-                                format!("graph `{clamped_title}` (`{graph_uid}`) {REBUILT_GRAPH_WARNING_LABEL}{detail_suffix}; {preview_note}"),
-                            ));
+                            ctx.warnings.push_with(|| {
+                                let mut detail_parts: Vec<String> = Vec::new();
+                                if resolved.unresolved > 0 {
+                                    detail_parts.push(format!("{} unresolved/non-table input dataset(s) omitted", resolved.unresolved));
+                                }
+                                if resolved.incompatible > 0 {
+                                    detail_parts.push(format!("{} incompatible-archetype input dataset(s) omitted", resolved.incompatible));
+                                }
+                                if resolved.capped > 0 {
+                                    detail_parts.push(format!("{} input dataset(s) exceeded per-graph series cap", resolved.capped));
+                                }
+                                let detail_suffix = if detail_parts.is_empty() { String::new() } else { format!(" ({})", detail_parts.join("; ")) };
+                                ImportWarning::new(
+                                    ImportWarningKind::UnsupportedGraphOrLayout,
+                                    format!("graphs/{graph_uid}"),
+                                    format!("graph `{clamped_title}` (`{graph_uid}`) {REBUILT_GRAPH_WARNING_LABEL}{detail_suffix}; {preview_note}"),
+                                )
+                            });
                         }
                         Err(err) => {
-                            ctx.warnings.push(ImportWarning::new(
-                                ImportWarningKind::UnsupportedGraphOrLayout,
-                                format!("graphs/{graph_uid}"),
-                                format!(
-                                    "graph `{clamped_title}` (`{graph_uid}`) uses an {bin_note} and could not be rebuilt ({err}); {preview_note}"
-                                ),
-                            ));
+                            ctx.warnings.push_with(|| {
+                                ImportWarning::new(
+                                    ImportWarningKind::UnsupportedGraphOrLayout,
+                                    format!("graphs/{graph_uid}"),
+                                    format!(
+                                        "graph `{clamped_title}` (`{graph_uid}`) uses an {bin_note} and could not be rebuilt ({err}); {preview_note}"
+                                    ),
+                                )
+                            });
                         }
                     }
                 }
                 Err(err) => {
-                    ctx.warnings.push(ImportWarning::new(
-                        ImportWarningKind::UnsupportedGraphOrLayout,
-                        format!("graphs/{graph_uid}"),
-                        format!("graph `{clamped_title}` (`{graph_uid}`) uses an {bin_note} and could not be rebuilt ({err}); {preview_note}"),
-                    ));
+                    ctx.warnings.push_with(|| {
+                        ImportWarning::new(
+                            ImportWarningKind::UnsupportedGraphOrLayout,
+                            format!("graphs/{graph_uid}"),
+                            format!("graph `{clamped_title}` (`{graph_uid}`) uses an {bin_note} and could not be rebuilt ({err}); {preview_note}"),
+                        )
+                    });
                 }
             }
             continue;
         }
 
-        let fallback_reason = if input_dataset_uids.is_empty() {
-            format!("uses an {bin_note} with no input data sets and could not be rebuilt")
-        } else {
-            format!(
-                "uses an {bin_note} whose {} input data set(s) did not resolve to imported data tables and could not be rebuilt",
-                input_dataset_uids.len()
+        ctx.warnings.push_with(|| {
+            let fallback_reason = if input_dataset_uids.is_empty() {
+                format!("uses an {bin_note} with no input data sets and could not be rebuilt")
+            } else {
+                format!(
+                    "uses an {bin_note} whose {} input data set(s) did not resolve to imported data tables and could not be rebuilt",
+                    input_dataset_uids.len()
+                )
+            };
+            ImportWarning::new(
+                ImportWarningKind::UnsupportedGraphOrLayout,
+                format!("graphs/{graph_uid}"),
+                format!("graph `{title}` (`{graph_uid}`) {fallback_reason}; {preview_note}"),
             )
-        };
-        ctx.warnings.push(ImportWarning::new(
-            ImportWarningKind::UnsupportedGraphOrLayout,
-            format!("graphs/{graph_uid}"),
-            format!("graph `{title}` (`{graph_uid}`) {fallback_reason}; {preview_note}"),
-        ));
+        });
     }
     Ok(())
 }
@@ -381,7 +393,7 @@ fn import_graph_floating_notes(
     note_uids: &[String],
     canvas_size_pt: SizePt,
     annotations: &mut Vec<GraphAnnotation>,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<(), FormatError> {
     let mut seen_notes: HashSet<&str> = HashSet::new();
     for note_uid in note_uids {
@@ -389,30 +401,39 @@ fn import_graph_floating_notes(
             continue;
         }
         if annotations.len() >= MAX_GRAPH_ANNOTATIONS {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                format!("graphs/{graph_uid}"),
-                format!("graph `{graph_uid}` has more than {MAX_GRAPH_ANNOTATIONS} floating notes; remaining notes were omitted"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    format!("graphs/{graph_uid}"),
+                    format!("graph `{graph_uid}` has more than {MAX_GRAPH_ANNOTATIONS} floating notes; remaining notes were omitted"),
+                )
+            });
             break;
         }
 
         let note_path = match id_index.find_graph_floating_note_json(graph_uid, note_uid) {
             IdLookup::Found(p) => p,
             IdLookup::Missing => {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    format!("graphs/{graph_uid}/floating_notes/{note_uid}"),
-                    format!("floating note `{note_uid}` referenced by graph `{graph_uid}` was not found in archive"),
-                ));
+                warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        format!("graphs/{graph_uid}/floating_notes/{note_uid}"),
+                        format!("floating note `{note_uid}` referenced by graph `{graph_uid}` was not found in archive"),
+                    )
+                });
                 continue;
             }
             IdLookup::Ambiguous(candidates) => {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    format!("graphs/{graph_uid}/floating_notes/{note_uid}"),
-                    format!("ambiguous floating note paths for `{note_uid}` on graph `{graph_uid}` ({} candidates); skipping note", candidates.len()),
-                ));
+                warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        format!("graphs/{graph_uid}/floating_notes/{note_uid}"),
+                        format!(
+                            "ambiguous floating note paths for `{note_uid}` on graph `{graph_uid}` ({} candidates); skipping note",
+                            candidates.len()
+                        ),
+                    )
+                });
                 continue;
             }
         };
@@ -424,11 +445,13 @@ fn import_graph_floating_notes(
             BoundedJsonOutcome::Value(v) => v,
             BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
             BoundedJsonOutcome::SyntaxOrType(err) => {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    note_path,
-                    format!("could not parse floating note JSON `{note_uid}` on graph `{graph_uid}`: {err}"),
-                ));
+                warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        note_path,
+                        format!("could not parse floating note JSON `{note_uid}` on graph `{graph_uid}`: {err}"),
+                    )
+                });
                 continue;
             }
         };
@@ -501,7 +524,7 @@ pub(crate) fn try_ingest_zip_raster(
     zip_index: &mut ZipIndex<'_>,
     entry_path: &str,
     doc: &mut ProjectDocument,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<Option<String>, FormatError> {
     let Some(bytes) = zip_index.read_entry(entry_path)? else {
         return Ok(None);
@@ -509,22 +532,26 @@ pub(crate) fn try_ingest_zip_raster(
     let asset = match ingest_image_asset(&bytes) {
         Ok(a) => a,
         Err(err) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::UnsupportedChunk,
-                entry_path,
-                format!("skipped invalid raster preview/media `{entry_path}`: {err}"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::UnsupportedChunk,
+                    entry_path,
+                    format!("skipped invalid raster preview/media `{entry_path}`: {err}"),
+                )
+            });
             return Ok(None);
         }
     };
     match doc.upsert_image_asset(asset) {
         Ok(id) => Ok(Some(id)),
         Err(err) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::UnsupportedChunk,
-                entry_path,
-                format!("could not store raster preview/media `{entry_path}` in project asset table: {err}"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::UnsupportedChunk,
+                    entry_path,
+                    format!("could not store raster preview/media `{entry_path}` in project asset table: {err}"),
+                )
+            });
             Ok(None)
         }
     }

@@ -17,7 +17,7 @@ use curvebook_doc::{
 
 use crate::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
 use crate::csv::{CsvOptions, parse_delimited_records};
-use crate::error::{FormatError, ImportWarning, ImportWarningKind};
+use crate::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
 use crate::prism::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, IdLookup, parse_archive_color, parse_rich_text_value,
 };
@@ -3016,7 +3016,7 @@ pub(crate) struct AnalysisImportContext<'a> {
     pub data_set_positions: &'a ExternalDataSetPositions,
     pub uid_to_sheet_id: &'a mut BTreeMap<String, SheetId>,
     pub used_ids: &'a mut HashSet<String>,
-    pub warnings: &'a mut Vec<ImportWarning>,
+    pub warnings: &'a mut BoundedImportWarnings,
     pub promoted_analyses: &'a mut Vec<PromotedAnalysisRef>,
 }
 
@@ -3037,7 +3037,7 @@ fn build_promoted_live_analysis(
     zip_index: &mut ZipIndex<'_>,
     id_index: &ArchiveIdIndex,
     req: LivePromotionRequest<'_>,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<(ResultSheet, PromotedAnalysisRef), FormatError> {
     let mut spec = AnalysisSpec::new(req.sid.clone(), req.src_id.clone(), req.kind.clone())?;
     if let Some(cl) = req.confidence_level {
@@ -3054,8 +3054,8 @@ fn build_promoted_live_analysis(
     let fallback_scalars = results_val.as_ref().map(extract_cached_scalars).unwrap_or_default();
     let (abs_tol, rel_tol) =
         find_analysis_mapping(req.analysis_class).map(|row| (row.absolute_tolerance, row.relative_tolerance)).unwrap_or((1e-9, 1e-6));
-    let original_kind_label =
-        clamp_title(if req.analysis_class.is_empty() { "External analysis" } else { req.analysis_class }, req.sid.as_str(), warnings);
+    let original_kind_label = warnings
+        .with_scratch(|buf| clamp_title(if req.analysis_class.is_empty() { "External analysis" } else { req.analysis_class }, req.sid.as_str(), buf));
 
     let promoted = PromotedAnalysisRef {
         sheet_id: rs.id.clone(),
@@ -3127,8 +3127,8 @@ pub(crate) fn import_external_analyses(
             tr.blocking_options.push(reason);
         }
 
-        let sid = allocate_valid_unique_sheet_id(Some(analysis_uid), "result", idx + 1, ctx.used_ids, ctx.warnings);
-        let clamped_title = clamp_title(&raw_title, sid.as_str(), ctx.warnings);
+        let sid = ctx.warnings.with_scratch(|buf| allocate_valid_unique_sheet_id(Some(analysis_uid), "result", idx + 1, ctx.used_ids, buf));
+        let clamped_title = ctx.warnings.with_scratch(|buf| clamp_title(&raw_title, sid.as_str(), buf));
 
         let can_run_live =
             translation.as_ref().is_some_and(|tr| tr.verification == AnalysisVerificationStatus::CorpusVerified && tr.blocking_options.is_empty())
@@ -3161,8 +3161,10 @@ pub(crate) fn import_external_analyses(
             rs
         } else {
             let reason = build_snapshot_reason(analysis_class, translation.as_ref());
-            let clamped_kind = clamp_title(if analysis_class.is_empty() { "External analysis" } else { analysis_class }, sid.as_str(), ctx.warnings);
-            let clamped_reason = clamp_title(&reason, sid.as_str(), ctx.warnings);
+            let clamped_kind = ctx
+                .warnings
+                .with_scratch(|buf| clamp_title(if analysis_class.is_empty() { "External analysis" } else { analysis_class }, sid.as_str(), buf));
+            let clamped_reason = ctx.warnings.with_scratch(|buf| clamp_title(&reason, sid.as_str(), buf));
             let mut spec = AnalysisSpec::new_imported_snapshot(sid.clone(), source_sheet_id, clamped_kind.clone())?;
             if clamped_title != clamped_kind {
                 spec.set_custom_title(Some(clamped_title.clone()))?;
@@ -3174,11 +3176,13 @@ pub(crate) fn import_external_analyses(
             if let Some(results_val) = load_analysis_json(zip_index, ctx.id_index, analysis_uid, "results.json", ctx.warnings)? {
                 rs.scalars = extract_cached_scalars(&results_val);
             }
-            ctx.warnings.push(ImportWarning::new(
-                ImportWarningKind::UnsupportedAnalysis,
-                format!("analyses/{analysis_uid}"),
-                format!("analysis `{clamped_title}` (`{analysis_class}`) imported as read-only snapshot: {reason}"),
-            ));
+            ctx.warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::UnsupportedAnalysis,
+                    format!("analyses/{analysis_uid}"),
+                    format!("analysis `{clamped_title}` (`{analysis_class}`) imported as read-only snapshot: {reason}"),
+                )
+            });
             rs
         };
 
@@ -3288,26 +3292,30 @@ fn load_analysis_json(
     id_index: &ArchiveIdIndex,
     analysis_uid: &str,
     filename: &str,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<Option<serde_json::Value>, FormatError> {
     let path = match id_index.find_analysis_entry(analysis_uid, filename) {
         IdLookup::Found(p) => p,
         IdLookup::Missing => {
             if filename == "sheet.json" {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    format!("analyses/{analysis_uid}"),
-                    format!("missing analysis `{filename}` for `{analysis_uid}`; skipping analysis"),
-                ));
+                warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        format!("analyses/{analysis_uid}"),
+                        format!("missing analysis `{filename}` for `{analysis_uid}`; skipping analysis"),
+                    )
+                });
             }
             return Ok(None);
         }
         IdLookup::Ambiguous(candidates) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                format!("analyses/{analysis_uid}"),
-                format!("ambiguous `{filename}` paths for `{analysis_uid}` ({} candidates); skipping", candidates.len()),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    format!("analyses/{analysis_uid}"),
+                    format!("ambiguous `{filename}` paths for `{analysis_uid}` ({} candidates); skipping", candidates.len()),
+                )
+            });
             return Ok(None);
         }
     };
@@ -3318,11 +3326,13 @@ fn load_analysis_json(
         BoundedJsonOutcome::Value(v) => Ok(Some(v)),
         BoundedJsonOutcome::BudgetExceeded(err) => Err(err),
         BoundedJsonOutcome::SyntaxOrType(err) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                path,
-                format!("could not parse analysis `{filename}` for `{analysis_uid}`: {err}"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    path,
+                    format!("could not parse analysis `{filename}` for `{analysis_uid}`: {err}"),
+                )
+            });
             Ok(None)
         }
     }
@@ -3337,7 +3347,7 @@ fn import_result_tabs_3hop(
     id_index: &ArchiveIdIndex,
     analysis_uid: &str,
     sheet_obj: &JsonMap,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<Vec<ResultTab>, FormatError> {
     let mut ordered_rs: Vec<(String, Option<String>)> = Vec::new();
     let mut seen_rs = HashSet::new();
@@ -3380,17 +3390,19 @@ fn load_single_result_tab(
     rs_uid: &str,
     fallback_title: Option<&str>,
     tab_idx: usize,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<Option<ResultTab>, FormatError> {
     let rs_path = match id_index.find_analysis_result_sheet_json(analysis_uid, rs_uid) {
         IdLookup::Found(p) => p,
         IdLookup::Missing => return Ok(None),
         IdLookup::Ambiguous(candidates) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                format!("analyses/{analysis_uid}/result_sheets/{rs_uid}"),
-                format!("ambiguous result sheet `{rs_uid}` ({} candidates); skipping tab", candidates.len()),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    format!("analyses/{analysis_uid}/result_sheets/{rs_uid}"),
+                    format!("ambiguous result sheet `{rs_uid}` ({} candidates); skipping tab", candidates.len()),
+                )
+            });
             return Ok(None);
         }
     };
@@ -3471,7 +3483,7 @@ fn load_single_result_tab(
     }
 
     let tab_id = format!("imported-tab-{}", tab_idx + 1);
-    let clamped_title = clamp_title(&tab_title, &tab_id, warnings);
+    let clamped_title = warnings.with_scratch(|buf| clamp_title(&tab_title, &tab_id, buf));
     Ok(Some(ResultTab {
         id: tab_id,
         title: clamped_title,
@@ -3969,7 +3981,7 @@ mod tests {
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
             ..OneWayAnovaSpec::default()
         });
-        let mut warnings = Vec::new();
+        let mut warnings = BoundedImportWarnings::new();
         let (rs, promoted) = build_promoted_live_analysis(
             &mut zip_index,
             &id_index,
@@ -3989,7 +4001,8 @@ mod tests {
         )
         .unwrap();
 
-        assert!(warnings.is_empty());
+        assert_eq!(warnings.retained_len(), 0);
+        assert_eq!(warnings.suppressed_count(), 0);
         assert_eq!(rs.status, ResultStatus::Dirty);
         assert_eq!(rs.provenance, ResultProvenance::Computed);
         assert_eq!(rs.analysis.selected_data_sets, vec![0, 2]);

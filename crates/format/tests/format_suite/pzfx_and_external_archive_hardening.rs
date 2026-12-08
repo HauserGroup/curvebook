@@ -19,8 +19,9 @@ use curvebook_doc::{
     content_addressed_asset_id,
 };
 use curvebook_format::{
-    CsvOptions, FormatError, ImportWarning, ImportWarningKind, XmlLimits, export_datasheet_to_csv, import_csv_to_datasheet, import_prism_bytes,
-    import_pzfx_str, ingest_image_asset, parse_xml, parse_xml_with_limits, validate_project_document,
+    CsvOptions, FormatError, ImportWarning, ImportWarningKind, MAX_EXTERNAL_INDEX_SHEET_ATTRS, MAX_EXTERNAL_INDEX_SHEET_REFS, MAX_IMPORT_WARNINGS,
+    XmlLimits, export_datasheet_to_csv, import_csv_to_datasheet, import_prism_bytes, import_pzfx_str, ingest_image_asset, parse_xml,
+    parse_xml_with_limits, validate_project_document,
 };
 use serde_json::{Value, json};
 
@@ -736,4 +737,122 @@ fn r1_s06_11_xml_counts_text_cdata_attributes_and_rejects_duplicate_attrs() {
 
     distinct_attrs.push_str("/>");
     assert!(parse_xml(&distinct_attrs).is_ok(), "25 distinct attributes should parse cleanly");
+}
+
+#[test]
+fn external_archive_index_rejects_sheet_refs_above_cap_before_warning_allocation() {
+    let missing_ids: Vec<String> = (0..=MAX_EXTERNAL_INDEX_SHEET_REFS).map(|i| format!("missing-data-{i}")).collect();
+    let doc_json = json!({
+        "title": "Oversized Data Sheet Index",
+        "formatVersion": "1.0",
+        "sheets": {
+            "data": missing_ids,
+            "info": [],
+            "analyses": [],
+            "graphs": [],
+            "layouts": []
+        }
+    });
+    let zip = build_zip_entries(&[("document.json", doc_json.to_string().as_bytes())]);
+    let err = import_prism_bytes(&zip).expect_err("oversized external index must be rejected");
+    assert!(
+        matches!(err, FormatError::ZipBomb { ref reason } if reason.contains("sheet references")),
+        "expected FormatError::ZipBomb for oversized external sheet refs, got {err:?}"
+    );
+}
+
+#[test]
+fn external_archive_index_enforces_aggregate_cap_across_mixed_folders_repeated_ids_and_attrs() {
+    // 1. Mixed folder arrays summing to MAX_EXTERNAL_INDEX_SHEET_REFS + 1.
+    let per_folder = MAX_EXTERNAL_INDEX_SHEET_REFS / 5;
+    let remainder = MAX_EXTERNAL_INDEX_SHEET_REFS - per_folder * 5 + 1;
+    let mixed_doc = json!({
+        "title": "Mixed Folder Overshoot",
+        "sheets": {
+            "data": (0..per_folder).map(|i| format!("d-{i}")).collect::<Vec<_>>(),
+            "info": (0..per_folder).map(|i| format!("i-{i}")).collect::<Vec<_>>(),
+            "analyses": (0..per_folder).map(|i| format!("a-{i}")).collect::<Vec<_>>(),
+            "graphs": (0..per_folder).map(|i| format!("g-{i}")).collect::<Vec<_>>(),
+            "layouts": (0..(per_folder + remainder)).map(|i| format!("l-{i}")).collect::<Vec<_>>()
+        }
+    });
+    let mixed_zip = build_zip_entries(&[("document.json", mixed_doc.to_string().as_bytes())]);
+    let mixed_err = import_prism_bytes(&mixed_zip).expect_err("mixed-folder overshoot must be rejected");
+    assert!(
+        matches!(mixed_err, FormatError::ZipBomb { ref reason } if reason.contains("sheet references")),
+        "expected ZipBomb for mixed-folder overshoot, got {mixed_err:?}"
+    );
+
+    // 2. Repeated identical IDs exceeding MAX_EXTERNAL_INDEX_SHEET_REFS.
+    let repeated_ids = vec!["dup-sheet-id"; MAX_EXTERNAL_INDEX_SHEET_REFS + 1];
+    let repeated_doc = json!({
+        "title": "Repeated ID Overshoot",
+        "sheets": {
+            "data": repeated_ids
+        }
+    });
+    let repeated_zip = build_zip_entries(&[("document.json", repeated_doc.to_string().as_bytes())]);
+    let repeated_err = import_prism_bytes(&repeated_zip).expect_err("repeated-ID overshoot must be rejected");
+    assert!(
+        matches!(repeated_err, FormatError::ZipBomb { ref reason } if reason.contains("sheet references")),
+        "expected ZipBomb for repeated-ID overshoot, got {repeated_err:?}"
+    );
+
+    // 3. `sheetAttributesMap` exceeding MAX_EXTERNAL_INDEX_SHEET_ATTRS.
+    let mut attrs = serde_json::Map::with_capacity(MAX_EXTERNAL_INDEX_SHEET_ATTRS + 1);
+    for i in 0..=MAX_EXTERNAL_INDEX_SHEET_ATTRS {
+        attrs.insert(format!("sheet-{i}"), json!({ "title": "T" }));
+    }
+    let attrs_doc = json!({
+        "title": "Oversized Sheet Attributes",
+        "sheets": { "data": [] },
+        "sheetAttributesMap": Value::Object(attrs)
+    });
+    let attrs_zip = build_zip_entries(&[("document.json", attrs_doc.to_string().as_bytes())]);
+    let attrs_err = import_prism_bytes(&attrs_zip).expect_err("oversized sheetAttributesMap must be rejected");
+    assert!(
+        matches!(attrs_err, FormatError::ZipBomb { ref reason } if reason.contains("sheetAttributesMap")),
+        "expected ZipBomb for oversized sheetAttributesMap, got {attrs_err:?}"
+    );
+}
+
+#[test]
+fn external_archive_index_bounds_import_warnings_and_emits_single_suppression_summary() {
+    let total_missing = 300usize;
+    assert!(total_missing > MAX_IMPORT_WARNINGS);
+    assert!(total_missing <= MAX_EXTERNAL_INDEX_SHEET_REFS);
+
+    let missing_ids: Vec<String> = (0..total_missing).map(|i| format!("missing-sheet-{i}")).collect();
+    let doc_json = json!({
+        "title": "Bounded Warning Archive",
+        "formatVersion": "1.0",
+        "sheets": {
+            "data": missing_ids,
+            "info": [],
+            "analyses": [],
+            "graphs": [],
+            "layouts": []
+        }
+    });
+    let zip = build_zip_entries(&[("document.json", doc_json.to_string().as_bytes())]);
+    let report = import_prism_bytes(&zip).expect("archive below ref cap should import with bounded warnings");
+    assert_eq!(report.warnings.len(), MAX_IMPORT_WARNINGS + 1);
+
+    let expected_suppressed = total_missing - MAX_IMPORT_WARNINGS;
+    let summary_warnings: Vec<&ImportWarning> = report.warnings.iter().filter(|w| w.source == "import" && w.message.contains("suppressed")).collect();
+    assert_eq!(summary_warnings.len(), 1, "must emit exactly one suppression summary warning");
+
+    let last = report.warnings.last().expect("final suppression summary warning");
+    assert_eq!(last.kind, ImportWarningKind::MissingMetadata);
+    assert_eq!(last.source, "import");
+    assert!(
+        last.message.contains(&format!("suppressed {expected_suppressed} additional import warning(s)")),
+        "unexpected suppression summary: {}",
+        last.message
+    );
+    assert!(
+        last.message.contains(&format!("{MAX_IMPORT_WARNINGS}-warning retention limit")),
+        "summary should cite retention limit: {}",
+        last.message
+    );
 }

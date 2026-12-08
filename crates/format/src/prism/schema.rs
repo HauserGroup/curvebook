@@ -391,6 +391,13 @@ pub(crate) fn has_ext_ci(path: &str, ext_with_dot: &str) -> bool {
         && path.get(path.len().saturating_sub(ext_with_dot.len())..).is_some_and(|tail| tail.eq_ignore_ascii_case(ext_with_dot))
 }
 
+/// Maximum aggregate sheet references across `sheets.{data,info,analyses,graphs,layouts}`
+/// in an external ID-indexed `.prism` `document.json` (4x `MAX_SHEETS_PER_PROJECT`).
+pub const MAX_EXTERNAL_INDEX_SHEET_REFS: usize = 2_000;
+
+/// Maximum entries permitted in `sheetAttributesMap` in an external `.prism` `document.json`.
+pub const MAX_EXTERNAL_INDEX_SHEET_ATTRS: usize = MAX_EXTERNAL_INDEX_SHEET_REFS;
+
 /// Parsed per-sheet attribute overrides from `document.json` `sheetAttributesMap`.
 #[derive(Debug, Clone, Default)]
 pub struct SheetAttrEntry {
@@ -414,6 +421,42 @@ pub struct ExternalDocumentIndex {
 }
 
 impl ExternalDocumentIndex {
+    /// Extract structured folder lists, sheet attributes, and selection state from `document.json`,
+    /// rejecting indices whose aggregate sheet references exceed [`MAX_EXTERNAL_INDEX_SHEET_REFS`]
+    /// or whose `sheetAttributesMap` exceeds [`MAX_EXTERNAL_INDEX_SHEET_ATTRS`] before cloning
+    /// any IDs or populating maps.
+    pub fn from_json_bounded(val: &serde_json::Value) -> Result<Self, crate::error::FormatError> {
+        let Some(obj) = val.as_object() else {
+            return Ok(Self::default());
+        };
+        if let Some(sheets) = obj.get("sheets").and_then(serde_json::Value::as_object) {
+            let mut total_refs: usize = 0;
+            for key in ["data", "info", "analyses", "graphs", "layouts"] {
+                if let Some(arr) = sheets.get(key).and_then(serde_json::Value::as_array) {
+                    total_refs = total_refs.saturating_add(arr.len());
+                }
+            }
+            if total_refs > MAX_EXTERNAL_INDEX_SHEET_REFS {
+                return Err(crate::error::FormatError::ZipBomb {
+                    reason: format!(
+                        "external `.prism` document index lists {total_refs} sheet references, exceeding limit {MAX_EXTERNAL_INDEX_SHEET_REFS}"
+                    ),
+                });
+            }
+        }
+        if let Some(map) = obj.get("sheetAttributesMap").and_then(serde_json::Value::as_object)
+            && map.len() > MAX_EXTERNAL_INDEX_SHEET_ATTRS
+        {
+            return Err(crate::error::FormatError::ZipBomb {
+                reason: format!(
+                    "external `.prism` document index lists {} `sheetAttributesMap` entries, exceeding limit {MAX_EXTERNAL_INDEX_SHEET_ATTRS}",
+                    map.len()
+                ),
+            });
+        }
+        Ok(Self::from_json(val))
+    }
+
     /// Extract structured folder lists, sheet attributes, and selection state from `document.json`.
     #[must_use]
     pub fn from_json(val: &serde_json::Value) -> Self {

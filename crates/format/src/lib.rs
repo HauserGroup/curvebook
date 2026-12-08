@@ -44,7 +44,7 @@ pub use csv::{
     format_csv_field, import_csv_sheets_with_filter, import_csv_to_datasheet, import_csv_to_datasheet_with_x_mode, parse_cell_token,
     parse_delimited_records, write_delimited_records,
 };
-pub use error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
+pub use error::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind, MAX_IMPORT_WARNINGS, cap_import_warnings};
 pub use export::{
     ResultSheetExportJson, ensure_result_sheet_csv_exportable, export_result_sheet_json, export_result_sheet_tidy_csv,
     export_result_sheet_tidy_csv_for_analysis, export_result_sheet_tidy_csv_with_neutralization, export_result_tab_csv,
@@ -67,14 +67,15 @@ pub use prism::{
     ANALYSIS_MAPPINGS, AnalysisDesignKey, AnalysisMappingRow, AnalysisVerificationStatus, ArchiveExportOptions, ArchiveExportReport,
     CACHED_PAIRWISE_LINKS, CACHED_SCALAR_LINKS, CachedAnalysisReference, CachedBound, CachedPairwiseLink, CachedPairwiseRef, CachedResultDiagnostic,
     CachedScalarDiff, CachedScalarLink, CachedScalarRef, CachedTransformTable, CorpusDesignEvidence, CrosswalkComparison, DesignTail,
-    ExternalDataSetPositions, ImportedAnalysisFallback, MIN_VERIFIED_DESIGN_AGREEMENT_DEN, MIN_VERIFIED_DESIGN_AGREEMENT_NUM,
-    MIN_VERIFIED_DESIGN_ANALYSES, MIN_VERIFIED_DESIGN_SOURCES, PromotedAnalysisRef, REBUILT_GRAPH_WARNING_LABEL, TranslatedAnalysis,
-    VERIFIED_ANALYSIS_DESIGNS, VerifiedAnalysisDesign, cached_values_for_link, check_control_in_selection, check_source_sheet_option_compatibility,
-    compare_recomputed_against_cached_results, compare_recomputed_against_reference, compare_recomputed_transform_against_cached_table,
-    count_analyzable_finite_cells, export_prism_bytes, export_prism_bytes_experimental, export_prism_bytes_with_options, extract_analysis_design_key,
-    extract_cached_analysis_reference, extract_cached_analysis_reference_with_params, find_analysis_mapping, find_verified_analysis_design,
-    import_prism_bytes, import_prism_bytes_with_limits, load_cached_transform_table, preflight_archive_export, primary_input_data_sheet_uid,
-    resolve_selected_data_sets, translate_analysis_parameters,
+    ExternalDataSetPositions, ImportedAnalysisFallback, MAX_EXTERNAL_INDEX_SHEET_ATTRS, MAX_EXTERNAL_INDEX_SHEET_REFS,
+    MIN_VERIFIED_DESIGN_AGREEMENT_DEN, MIN_VERIFIED_DESIGN_AGREEMENT_NUM, MIN_VERIFIED_DESIGN_ANALYSES, MIN_VERIFIED_DESIGN_SOURCES,
+    PromotedAnalysisRef, REBUILT_GRAPH_WARNING_LABEL, TranslatedAnalysis, VERIFIED_ANALYSIS_DESIGNS, VerifiedAnalysisDesign, cached_values_for_link,
+    check_control_in_selection, check_source_sheet_option_compatibility, compare_recomputed_against_cached_results,
+    compare_recomputed_against_reference, compare_recomputed_transform_against_cached_table, count_analyzable_finite_cells, export_prism_bytes,
+    export_prism_bytes_experimental, export_prism_bytes_with_options, extract_analysis_design_key, extract_cached_analysis_reference,
+    extract_cached_analysis_reference_with_params, find_analysis_mapping, find_verified_analysis_design, import_prism_bytes,
+    import_prism_bytes_with_limits, load_cached_transform_table, preflight_archive_export, primary_input_data_sheet_uid, resolve_selected_data_sets,
+    translate_analysis_parameters,
 };
 pub use pzfx::export_pzfx_file;
 pub use pzfx::{

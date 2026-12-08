@@ -171,6 +171,149 @@ impl ImportWarning {
     }
 }
 
+/// Maximum number of individual [`ImportWarning`] entries retained per import before
+/// collapsing further warnings into a single suppression summary entry.
+pub const MAX_IMPORT_WARNINGS: usize = 128;
+
+fn format_suppressed_warnings_message(suppressed: usize, limit: usize) -> String {
+    format!("suppressed {suppressed} additional import warning(s) after reaching the {limit}-warning retention limit")
+}
+
+fn is_suppression_summary_warning(warning: &ImportWarning) -> bool {
+    warning.kind == ImportWarningKind::MissingMetadata
+        && warning.source == "import"
+        && warning.message.starts_with("suppressed ")
+        && warning.message.contains("additional import warning(s) after reaching the")
+}
+
+/// Bounded collector for [`ImportWarning`] entries that stops allocating once
+/// [`MAX_IMPORT_WARNINGS`] entries are retained and emits at most one suppression
+/// summary warning on finalization.
+#[derive(Debug, Clone)]
+pub struct BoundedImportWarnings {
+    retained: Vec<ImportWarning>,
+    suppressed: usize,
+    max_retained: usize,
+}
+
+impl Default for BoundedImportWarnings {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BoundedImportWarnings {
+    /// Create a new collector using the default [`MAX_IMPORT_WARNINGS`] ceiling.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_limit(MAX_IMPORT_WARNINGS)
+    }
+
+    /// Create a new collector with an explicit maximum retained warning count.
+    #[must_use]
+    pub fn with_limit(max_retained: usize) -> Self {
+        Self { retained: Vec::new(), suppressed: 0, max_retained }
+    }
+
+    /// Wrap an existing warning vector, folding any excess entries into the suppressed count.
+    #[must_use]
+    pub fn from_vec(mut warnings: Vec<ImportWarning>) -> Self {
+        let mut collector = Self::new();
+        if warnings.len() > collector.max_retained {
+            collector.suppressed = warnings.len().saturating_sub(collector.max_retained);
+            warnings.truncate(collector.max_retained);
+        }
+        collector.retained = warnings;
+        collector
+    }
+
+    /// Number of individual warnings currently retained (excluding any final suppression summary).
+    #[must_use]
+    pub fn retained_len(&self) -> usize {
+        self.retained.len()
+    }
+
+    /// Number of additional warnings suppressed after reaching the retention limit.
+    #[must_use]
+    pub fn suppressed_count(&self) -> usize {
+        self.suppressed
+    }
+
+    /// Whether the retention limit has been reached.
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.retained.len() >= self.max_retained
+    }
+
+    /// Push a warning if under the retention cap, otherwise increment the suppressed count.
+    pub fn push(&mut self, warning: ImportWarning) {
+        if self.retained.len() < self.max_retained {
+            self.retained.push(warning);
+        } else {
+            self.suppressed = self.suppressed.saturating_add(1);
+        }
+    }
+
+    /// Lazily construct and push a warning only when under the retention cap.
+    ///
+    /// Once the cap is reached, `build` is never invoked, avoiding formatted-string allocations.
+    pub fn push_with(&mut self, build: impl FnOnce() -> ImportWarning) {
+        if self.retained.len() < self.max_retained {
+            self.retained.push(build());
+        } else {
+            self.suppressed = self.suppressed.saturating_add(1);
+        }
+    }
+
+    /// Absorb warnings produced by a helper taking `&mut Vec<ImportWarning>` into this collector.
+    pub fn absorb_vec(&mut self, warnings: Vec<ImportWarning>) {
+        for warning in warnings {
+            self.push(warning);
+        }
+    }
+
+    /// Run a helper that appends to a `&mut Vec<ImportWarning>` and absorb any emitted warnings
+    /// into this bounded collector.
+    pub fn with_scratch<T>(&mut self, f: impl FnOnce(&mut Vec<ImportWarning>) -> T) -> T {
+        let mut scratch = Vec::new();
+        let out = f(&mut scratch);
+        self.absorb_vec(scratch);
+        out
+    }
+
+    /// Finalize into a `Vec<ImportWarning>`, appending at most one suppression summary entry
+    /// if any warnings were suppressed.
+    #[must_use]
+    pub fn into_vec(mut self) -> Vec<ImportWarning> {
+        if self.suppressed > 0 {
+            self.retained.push(ImportWarning::new(
+                ImportWarningKind::MissingMetadata,
+                "import",
+                format_suppressed_warnings_message(self.suppressed, self.max_retained),
+            ));
+        }
+        self.retained
+    }
+}
+
+/// Cap a warning vector in place to at most [`MAX_IMPORT_WARNINGS`] individual warnings plus
+/// at most one suppression summary entry.
+pub fn cap_import_warnings(warnings: &mut Vec<ImportWarning>) {
+    if warnings.len() <= MAX_IMPORT_WARNINGS {
+        return;
+    }
+    if warnings.len() == MAX_IMPORT_WARNINGS.saturating_add(1) && warnings.last().is_some_and(is_suppression_summary_warning) {
+        return;
+    }
+    let suppressed = warnings.len().saturating_sub(MAX_IMPORT_WARNINGS);
+    warnings.truncate(MAX_IMPORT_WARNINGS);
+    warnings.push(ImportWarning::new(
+        ImportWarningKind::MissingMetadata,
+        "import",
+        format_suppressed_warnings_message(suppressed, MAX_IMPORT_WARNINGS),
+    ));
+}
+
 /// Result of importing an external project container (`.pzfx`, `.prism`, or `.xlsx`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportReport {
@@ -184,8 +327,20 @@ pub struct ImportReport {
 impl ImportReport {
     /// Construct an [`ImportReport`] with no promoted live `.prism` analyses.
     #[must_use]
-    pub fn new(document: ProjectDocument, warnings: Vec<ImportWarning>) -> Self {
+    pub fn new(document: ProjectDocument, mut warnings: Vec<ImportWarning>) -> Self {
+        cap_import_warnings(&mut warnings);
         Self { document, warnings, promoted_analyses: Vec::new() }
+    }
+
+    /// Construct an [`ImportReport`] with promoted live `.prism` analyses and bounded warnings.
+    #[must_use]
+    pub fn with_promoted_analyses(
+        document: ProjectDocument,
+        mut warnings: Vec<ImportWarning>,
+        promoted_analyses: Vec<crate::prism::PromotedAnalysisRef>,
+    ) -> Self {
+        cap_import_warnings(&mut warnings);
+        Self { document, warnings, promoted_analyses }
     }
 }
 
@@ -194,7 +349,9 @@ mod tests {
     use std::error::Error as _;
     use std::path::Path;
 
-    use super::FormatError;
+    use curvebook_doc::ProjectDocument;
+
+    use super::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind, MAX_IMPORT_WARNINGS, cap_import_warnings};
 
     #[test]
     fn format_error_preserves_source_and_contextual_messages() {
@@ -210,5 +367,46 @@ mod tests {
         let json_err = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
         let with_target = FormatError::json_context("manifest.json", &json_err);
         assert!(with_target.to_string().contains("manifest.json"));
+    }
+
+    #[test]
+    fn bounded_import_warnings_skips_closure_allocations_after_cap_and_summarizes_once() {
+        let mut collector = BoundedImportWarnings::new();
+        let mut built_count = 0usize;
+        for i in 0..(MAX_IMPORT_WARNINGS + 42) {
+            collector.push_with(|| {
+                built_count += 1;
+                ImportWarning::new(ImportWarningKind::MissingMetadata, format!("sheet-{i}"), format!("missing {i}"))
+            });
+        }
+        assert_eq!(built_count, MAX_IMPORT_WARNINGS);
+        assert_eq!(collector.retained_len(), MAX_IMPORT_WARNINGS);
+        assert_eq!(collector.suppressed_count(), 42);
+        assert!(collector.is_full());
+
+        let finalized = collector.into_vec();
+        assert_eq!(finalized.len(), MAX_IMPORT_WARNINGS + 1);
+        let summary = finalized.last().expect("summary warning");
+        assert_eq!(summary.kind, ImportWarningKind::MissingMetadata);
+        assert_eq!(summary.source, "import");
+        assert!(summary.message.contains("suppressed 42 additional import warning(s)"));
+        assert!(summary.message.contains(&format!("{MAX_IMPORT_WARNINGS}-warning retention limit")));
+
+        // Calling `cap_import_warnings` or `ImportReport::new` on an already-finalized vector is idempotent.
+        let mut idempotent = finalized.clone();
+        cap_import_warnings(&mut idempotent);
+        assert_eq!(idempotent, finalized);
+
+        let doc = ProjectDocument::new("Bounded Warnings").expect("valid doc");
+        let report = ImportReport::new(doc.clone(), finalized.clone());
+        assert_eq!(report.warnings, finalized);
+
+        // Unbounded vectors passed directly into `ImportReport::new` are also capped in place.
+        let raw: Vec<ImportWarning> =
+            (0..(MAX_IMPORT_WARNINGS + 17)).map(|i| ImportWarning::new(ImportWarningKind::IgnoredSection, "src", format!("w-{i}"))).collect();
+        let capped_report = ImportReport::new(doc, raw);
+        assert_eq!(capped_report.warnings.len(), MAX_IMPORT_WARNINGS + 1);
+        let cap_summary = capped_report.warnings.last().expect("summary");
+        assert!(cap_summary.message.contains("suppressed 17 additional import warning(s)"));
     }
 }
