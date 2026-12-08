@@ -349,12 +349,12 @@ fn build_mcp_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> Reg
         let anchor = format!("mcp-prompt-{}", p.name);
         expected.mcp_prompts.push(anchor.clone());
         push_az(az, p.name.clone(), "MCP Prompt", format!("registry/mcp-tools.html#{anchor}"));
-        let _ = writeln!(
-            body,
-            "<div class=\"entry-card\" id=\"{anchor}\" tabindex=\"-1\">\n  <h4><code>{}</code></h4>\n  <p>{}</p>",
-            eh(&p.name),
-            eh(&p.description)
-        );
+        let heading_html = match p.title.as_deref().filter(|t| !t.trim().is_empty()) {
+            Some(title) => format!("<code>{}</code> — {}", eh(&p.name), eh(title)),
+            None => format!("<code>{}</code>", eh(&p.name)),
+        };
+        let _ =
+            writeln!(body, "<div class=\"entry-card\" id=\"{anchor}\" tabindex=\"-1\">\n  <h4>{heading_html}</h4>\n  <p>{}</p>", eh(&p.description));
         if !p.arguments.is_empty() {
             body.push_str("  <ul>\n");
             for a in &p.arguments {
@@ -393,10 +393,20 @@ fn render_mcp_tool_card(tool: &ToolDefinition, az_category: &str, az: &mut Vec<A
         serde_json::json!([{"type": "text", "text": "{...}"}])
     };
     let resp = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"content": content, "isError": false, "structuredContent": {}}});
+    let heading_html = match tool.title.as_deref().filter(|t| !t.trim().is_empty()) {
+        Some(title) => format!("<code>{}</code> — {}", eh(&tool.name), eh(title)),
+        None => format!("<code>{}</code>", eh(&tool.name)),
+    };
+    let output_schema_html = match tool.output_schema.as_ref() {
+        Some(schema) => format!(
+            "\n  <p><strong>Output schema:</strong></p>\n  <pre><code class=\"language-json\">{}</code></pre>",
+            eh(&serde_json::to_string_pretty(schema).unwrap_or_else(|_| String::from("{}")))
+        ),
+        None => String::new(),
+    };
     let _ = writeln!(
         body,
-        "<div class=\"entry-card\" id=\"{anchor}\" tabindex=\"-1\">\n  <h4><code>{}</code></h4>\n  <p>{}</p>\n  <div class=\"badge-row\">\n    <span class=\"badge\">readOnlyHint: {}</span>\n    <span class=\"badge\">destructiveHint: {}</span>\n    <span class=\"badge\">idempotentHint: {}</span>\n    <span class=\"badge\">openWorldHint: {}</span>\n  </div>\n  <p><strong>Input schema:</strong></p>\n  <pre><code class=\"language-json\">{}</code></pre>\n  <p><strong>Single-call request / response syntax:</strong></p>\n  <pre><code class=\"language-json\">{}</code></pre>\n  <pre><code class=\"language-json\">{}</code></pre>\n</div>",
-        eh(&tool.name),
+        "<div class=\"entry-card\" id=\"{anchor}\" tabindex=\"-1\">\n  <h4>{heading_html}</h4>\n  <p>{}</p>\n  <div class=\"badge-row\">\n    <span class=\"badge\">readOnlyHint: {}</span>\n    <span class=\"badge\">destructiveHint: {}</span>\n    <span class=\"badge\">idempotentHint: {}</span>\n    <span class=\"badge\">openWorldHint: {}</span>\n  </div>\n  <p><strong>Input schema:</strong></p>\n  <pre><code class=\"language-json\">{}</code></pre>{output_schema_html}\n  <p><strong>Single-call request / response syntax:</strong></p>\n  <pre><code class=\"language-json\">{}</code></pre>\n  <pre><code class=\"language-json\">{}</code></pre>\n</div>",
         eh(&tool.description),
         ann.read_only_hint,
         ann.destructive_hint,

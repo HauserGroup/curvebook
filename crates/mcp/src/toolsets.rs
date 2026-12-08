@@ -167,8 +167,10 @@ pub fn command_spec_to_tool_definition(spec: &'static CommandSpec) -> ToolDefini
     };
     ToolDefinition {
         name: command_id_to_mcp_tool_name(spec.id),
+        title: Some(spec.label.to_owned()),
         description,
         input_schema: compact_json_schema((spec.input_schema)()),
+        output_schema: None,
         annotations: ToolAnnotations::from_effects(spec.effects),
     }
 }

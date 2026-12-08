@@ -422,7 +422,7 @@ fn actionable_error_hints_and_messy_csv_open_warnings() -> TestResult {
             },
         }],
     )?;
-    assert_eq!(list_prompts().len(), 3);
+    assert_eq!(list_prompts().len(), 7);
     Ok(())
 }
 
