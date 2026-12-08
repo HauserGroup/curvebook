@@ -42,7 +42,6 @@ p { margin: 0 0 1rem; }
 h1, h2, h3, h4 { color: var(--title); line-height: 1.25; letter-spacing: -.015em; text-wrap: balance; }
 h1, h2 { font-family: var(--font-serif); }
 h1 { margin: 0; font-size: clamp(2rem, 3.3vw, 2.75rem); line-height: 1.12; letter-spacing: -.022em; }
-h1 em { font-style: italic; font-weight: inherit; }
 h2 { margin: 2rem 0 .75rem; font-size: clamp(1.38rem, 2.1vw, 1.72rem); letter-spacing: -.018em; }
 h3 { margin: 1.4rem 0 .5rem; font-size: clamp(1.08rem, 1.4vw, 1.22rem); }
 h4 { margin: 1.1rem 0 .4rem; font-size: 1rem; }
