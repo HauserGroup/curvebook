@@ -206,7 +206,7 @@ h4 code {
   color: var(--ink);
   background: var(--paper);
   border: 1px solid var(--border-strong);
-  border-radius: 4px;
+  border-radius: 3px;
 }
 .site-search input[type="search"] { width: 12rem; }
 .site-search input[type="search"]:focus-visible,
@@ -224,7 +224,7 @@ h4 code {
   color: var(--title);
   background: var(--surface-subtle);
   border: 1px solid var(--border-strong);
-  border-radius: 4px;
+  border-radius: 3px;
   cursor: pointer;
 }
 .site-search button:hover,
@@ -340,10 +340,11 @@ main {
 }
 .sidebar-group-title {
   margin: 0 0 .35rem;
-  font-size: .75rem;
+  font-family: var(--font-mono);
+  font-size: .72rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: .06em;
+  letter-spacing: .07em;
   color: var(--muted);
 }
 .sidebar-group-title a {
@@ -408,18 +409,20 @@ main {
 .overview {
   padding: 2rem 2.25rem;
   background: var(--paper);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
   min-width: 0;
 }
 
 .eyebrow {
   margin: 0 0 .55rem;
-  font-size: .8125rem;
+  font-family: var(--font-mono);
+  font-size: .75rem;
   text-transform: uppercase;
-  letter-spacing: .06em;
+  letter-spacing: .07em;
   color: var(--muted);
-  font-weight: 700;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .eyebrow + h2 { margin-top: 0; }
 .lead {
@@ -453,12 +456,16 @@ main {
   display: inline-flex;
   align-items: center;
   padding: .05rem .55rem;
-  font-size: .84rem;
+  font-family: var(--font-mono);
+  font-size: .74rem;
   font-weight: 600;
+  letter-spacing: .05em;
+  text-transform: uppercase;
   color: var(--muted);
   background: transparent;
   border: 0;
   border-left: 1px solid var(--border-strong);
+  font-variant-numeric: tabular-nums;
 }
 
 .action-row {
@@ -478,7 +485,7 @@ main {
   max-width: 100%;
   padding: .6rem 1.2rem;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: 3px;
   font-size: .92rem;
   font-weight: 700;
   text-decoration: none;
@@ -1069,22 +1076,23 @@ main {
 .badge-beta {
   display: inline-block;
   margin-left: .4rem;
-  padding: .1rem .5rem;
+  padding: .12rem .45rem;
   vertical-align: middle;
-  font-size: .75rem;
+  font-family: var(--font-mono);
+  font-size: .72rem;
   font-weight: 700;
-  letter-spacing: .04em;
+  letter-spacing: .05em;
   text-transform: uppercase;
   color: var(--accent);
   border: 1px solid var(--accent);
-  border-radius: 999px;
+  border-radius: 2px;
 }
 
 .downloads {
   margin-top: 1.5rem;
   background: var(--paper);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
   overflow: hidden;
   scroll-margin-top: 1.5rem;
 }
@@ -1102,10 +1110,11 @@ main {
   padding: .6rem 2.25rem;
   background: var(--surface-subtle);
   border-bottom: 1px solid var(--border);
-  font-size: .8125rem;
+  font-family: var(--font-mono);
+  font-size: .75rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: .06em;
+  letter-spacing: .07em;
   color: var(--muted);
 }
 .download-content {
@@ -1237,7 +1246,8 @@ main {
   align-items: center;
   gap: .25rem .45rem;
   margin-bottom: 1rem;
-  font-size: .84rem;
+  font-family: var(--font-mono);
+  font-size: .78rem;
   color: var(--muted);
 }
 .breadcrumbs a {
@@ -1358,14 +1368,14 @@ main {
   max-width: 100%;
   height: auto;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 2px;
 }
 .doc-figure {
   margin: 1.25rem 0 1.5rem;
   padding: .65rem;
   background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
   max-width: 100%;
 }
 .doc-figure figcaption {
@@ -1417,8 +1427,8 @@ main {
   max-width: 100%;
   overflow-x: auto;
   margin: 0 0 1.25rem;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
   background: var(--paper);
 }
 .doc-body table {
@@ -1447,6 +1457,12 @@ main {
   font-weight: 700;
   border-bottom: 1px solid var(--border-strong);
 }
+.doc-body thead th {
+  font-family: var(--font-mono);
+  font-size: .75rem;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
 .doc-body tbody tr:nth-child(even) td { background: var(--surface-subtle); }
 
 /* In-page table of contents */
@@ -1455,15 +1471,16 @@ main {
   padding: .85rem 1.05rem;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 2px;
   max-width: 66ch;
 }
 .toc-title {
   margin: 0 0 .45rem;
-  font-size: .78rem;
+  font-family: var(--font-mono);
+  font-size: .74rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: .06em;
+  letter-spacing: .07em;
   color: var(--muted);
 }
 details.toc summary.toc-title {
@@ -1497,7 +1514,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   background: var(--surface-subtle);
   border: 1px solid var(--border);
   border-left: 3px solid var(--title);
-  border-radius: 4px;
+  border-radius: 2px;
   max-width: 66ch;
 }
 .callout p:last-child,
@@ -1506,10 +1523,11 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
 .callout ol:last-child { margin-bottom: 0; }
 .callout-title {
   margin: 0 0 .35rem;
-  font-size: .78rem;
+  font-family: var(--font-mono);
+  font-size: .74rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: .06em;
+  letter-spacing: .07em;
   color: var(--title);
 }
 .callout-note { border-left-color: var(--title); }
@@ -1537,7 +1555,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   padding: 1rem 1.15rem;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 2px;
   display: flex;
   flex-direction: column;
   gap: .35rem;
@@ -1592,7 +1610,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   background: var(--paper);
   border: 1px solid var(--border);
   border-left: 3px solid var(--title);
-  border-radius: 4px;
+  border-radius: 2px;
   scroll-margin-top: 1.5rem;
   min-width: 0;
 }
@@ -1607,13 +1625,14 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
 .badge {
   display: inline-block;
   padding: .1rem .45rem;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: .78rem;
+  font-size: .74rem;
   font-weight: 600;
   background: var(--surface-subtle);
   color: var(--muted);
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: 2px;
 }
 .section-card .badge { background: var(--paper); }
 
