@@ -194,6 +194,9 @@
           },
           "type": "array"
         },
+        "show_significance_stars": {
+          "type": "boolean"
+        },
         "source_sheet_id": {
           "anyOf": [
             {
@@ -2689,7 +2692,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 10,
+      "maximum": 11,
       "minimum": 1,
       "type": "integer"
     },

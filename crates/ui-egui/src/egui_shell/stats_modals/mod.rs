@@ -319,7 +319,10 @@ pub(crate) fn saved_default_matches_spec(doc: &curvebook_doc::ProjectDocument, s
         return false;
     }
     let applied = apply_saved_default_to_create_spec(doc, spec, saved);
-    applied.kind == spec.kind && applied.confidence_level == spec.confidence_level && applied.p_value_format == spec.p_value_format
+    applied.kind == spec.kind
+        && applied.confidence_level == spec.confidence_level
+        && applied.p_value_format == spec.p_value_format
+        && applied.show_significance_stars == spec.show_significance_stars
 }
 
 /// Persistent transient UI state for `stats_modals` dialogs.

@@ -3578,7 +3578,10 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     let full_prec = full_precision_detail_for_cell(cell, &fmt.text, tokens.locale);
     let is_hougaard_col = col_hdr.eq_ignore_ascii_case("Hougaard |g1|") || col_hdr.to_ascii_lowercase().contains("hougaard");
     let g1_band = if is_hougaard_col { hougaard_band_note(cell) } else { None };
-    let s_value_note = pvalue_s_value_note(cell, col_hdr, row_lbl, tokens.locale);
+    let is_fdr_adjusted_col = col_hdr.to_ascii_lowercase().contains("p / q")
+        && (rs.pairwise_comparisons.get(r_idx).is_some_and(|c| c.is_fdr_q)
+            || (!rs.pairwise_comparisons.is_empty() && rs.pairwise_comparisons.iter().all(|c| c.is_fdr_q)));
+    let s_value_note = if is_fdr_adjusted_col { None } else { pvalue_s_value_note(cell, col_hdr, row_lbl, tokens.locale) };
     let pane_overflow = is_num
         && (cell_rect.width() > visible_clip.width() + 0.5
             || cell_rect.left() < visible_clip.left() - 0.5

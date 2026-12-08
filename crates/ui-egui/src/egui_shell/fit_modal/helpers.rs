@@ -164,7 +164,10 @@ pub(super) fn sync_fit_modal_state(
         }
     } else {
         state.method_saved_as_default = state.saved_default_spec.as_ref().is_some_and(|saved| {
-            saved.kind == spec.kind && saved.confidence_level == spec.confidence_level && saved.p_value_format == spec.p_value_format
+            saved.kind == spec.kind
+                && saved.confidence_level == spec.confidence_level
+                && saved.p_value_format == spec.p_value_format
+                && saved.show_significance_stars == spec.show_significance_stars
         });
     }
 }
