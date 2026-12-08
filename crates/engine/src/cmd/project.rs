@@ -19,9 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::cmd::helpers::{
-    bad_input, bad_input_ptr, decode_base64_capped, encode_base64, parse_sheet_id, prune_out_of_bounds_point_overrides, sync_info_linked_data_sheets,
-};
+use crate::cmd::helpers::{bad_input, bad_input_ptr, decode_base64_capped, encode_base64, parse_sheet_id, sync_info_linked_data_sheets};
 use crate::cmd::{CommandSpec, Ctx};
 use crate::services::{
     ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE,
@@ -63,7 +61,6 @@ pub(super) fn recalculate_with_links_under_policy_and_warnings(
     let external_policy = include_external_links.then_some(policy);
     let (report, refreshed_links) = dag::recalculate_project_with_links_report(doc, external_policy, cancelled)?;
     let link_warnings = report.warning_messages();
-    prune_out_of_bounds_point_overrides(doc);
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
 }
@@ -81,7 +78,6 @@ pub(super) fn recalculate_dirty_with_links_and_warnings(
 ) -> Result<(RecalcSummary, Vec<String>), EngineError> {
     let (report, refreshed_links) = dag::recalculate_dirty_with_links_report(doc, dirty_seeds, external_policy, cancelled)?;
     let link_warnings = report.warning_messages();
-    prune_out_of_bounds_point_overrides(doc);
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
 }
