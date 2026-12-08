@@ -1,0 +1,704 @@
+#![forbid(unsafe_code)]
+
+//! Per-window desktop session state, control-frame dispatch, recovery checkpointing, and frame rendering.
+
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use curvebook_engine::{CommandOutcome, Session};
+use curvebook_format::{CrashRecoveryJournal, JournalBackend, JournalRecoveryWarning};
+use curvebook_ui_egui::control_io::host_routing::is_read_only_control_method;
+use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent, UiIntentBatchResult};
+use curvebook_ui_egui::interaction::ViewportMetrics;
+use curvebook_ui_egui::{ControlAuth, ControlPostRequestContext, UiApp, normalize_beta_gui_locale, serve_control_stream_with_quit_and_hook};
+use serde_json::Value;
+
+use super::recovery::{
+    BoxedJournalBackend, abort_journal_lease_best_effort, maybe_renew_journal_lease_periodically, renew_journal_lease_on_command,
+    sync_journal_document_path,
+};
+use super::types::{
+    BASE_LOGICAL_DPI, ControlFrameKind, DesktopFrameOutput, DesktopHostConfig, DesktopMenuChromeState, DesktopWindowId, IN_WINDOW_MENU_BAR_HEIGHT_PT,
+    LiveControlFrameOutput, MenuChromeMode, PendingAllTablesExport, build_control_reauth_line, build_menu_sections, classify_control_frame,
+    parse_theme_mode,
+};
+
+fn is_readonly_control_method(method: &str) -> bool {
+    is_read_only_control_method(method) || method == "app.quit"
+}
+
+fn checkpoint_session_into_journal(
+    session: &Session,
+    journal: &mut CrashRecoveryJournal<BoxedJournalBackend>,
+    recovery_warnings: &mut Vec<JournalRecoveryWarning>,
+    context: &str,
+) -> Result<(), String> {
+    let snapshot_bytes = curvebook_format::save_project_bytes(session.document()).map_err(|err| format!("failed to {context}: {err}"))?;
+    let outcome = journal.checkpoint(&snapshot_bytes).map_err(|err| format!("failed to {context}: {err}"))?;
+    if !outcome.warnings.is_empty() {
+        for warning in &outcome.warnings {
+            eprintln!("curvebook recovery checkpoint warning: {}", warning.message);
+        }
+        recovery_warnings.extend(outcome.warnings);
+    }
+    Ok(())
+}
+
+fn apply_control_journal_steps(
+    app: &UiApp,
+    recovery_journal: &mut Option<CrashRecoveryJournal<BoxedJournalBackend>>,
+    dirty_commands: &mut Vec<String>,
+    recovery_warnings: &mut Vec<JournalRecoveryWarning>,
+    ctx: &ControlPostRequestContext<'_>,
+) -> Result<(), String> {
+    if let Some(journal) = recovery_journal.as_mut() {
+        renew_journal_lease_on_command(journal)?;
+    }
+
+    let mut next_dirty_commands = dirty_commands.clone();
+    let mut recorded_any_step = false;
+    let mut requires_final_checkpoint = false;
+    let mut mutating_step_count = 0usize;
+    if !ctx.rolled_back {
+        for step in ctx.steps {
+            if step.mutated {
+                recorded_any_step = true;
+                mutating_step_count += 1;
+                next_dirty_commands.push(step.command_id.clone());
+                if Session::command_requires_wal_checkpoint(&step.command_id) || step.command_id.starts_with("ui.") {
+                    requires_final_checkpoint = true;
+                }
+            } else if step.command_id == "project.save" && extract_project_save_path(&step.params).is_some() {
+                recorded_any_step = true;
+                if !app.session().is_dirty() {
+                    next_dirty_commands.clear();
+                }
+                requires_final_checkpoint = true;
+            }
+        }
+        if mutating_step_count > 1 {
+            // Persist multi-step control batches atomically via one snapshot checkpoint so a
+            // failure mid-batch can never leave partial WAL lines behind after rollback (`R17.11`).
+            requires_final_checkpoint = true;
+        }
+
+        if !is_readonly_control_method(ctx.method) {
+            let recorded_mutating_steps = u64::try_from(mutating_step_count).unwrap_or(u64::MAX);
+            let seq_delta = app.mutation_seq().wrapping_sub(ctx.prev_mutation_seq);
+            let now_dirty = app.session().is_dirty();
+            let stack_changed = app.session().undo_depth() != ctx.prev_undo_depth || app.session().redo_depth() != ctx.prev_redo_depth;
+            let became_dirty = !ctx.prev_dirty && now_dirty;
+            let unrecorded_mutation = seq_delta > recorded_mutating_steps || (!recorded_any_step && (seq_delta > 0 || stack_changed || became_dirty));
+            if unrecorded_mutation {
+                recorded_any_step = true;
+                requires_final_checkpoint = true;
+                if now_dirty {
+                    next_dirty_commands.push(ctx.method.to_owned());
+                }
+            }
+        }
+
+        if !app.session().is_dirty() {
+            next_dirty_commands.clear();
+        }
+    }
+
+    if recorded_any_step && let Some(journal) = recovery_journal.as_mut() {
+        if requires_final_checkpoint {
+            // A batch containing any checkpoint-requiring step (`edit.undo`, `edit.redo`,
+            // `READS_FILESYSTEM`, `project.save`, a UI command, multi-step batch, or an unrecorded
+            // mutation) must snapshot the final post-batch state ONCE without also appending
+            // subsequent steps that would double-replay or partially persist on crash recovery.
+            checkpoint_session_into_journal(app.session(), journal, recovery_warnings, &format!("checkpoint control WAL batch `{}`", ctx.method))?;
+        } else {
+            for step in ctx.steps {
+                if step.mutated {
+                    app.session()
+                        .record_outcome_to_journal(journal, &step.command_id, &step.params, true)
+                        .map_err(|err| format!("failed to record control WAL entry `{}`: {err}", step.command_id))?;
+                }
+            }
+        }
+    }
+    *dirty_commands = next_dirty_commands;
+    Ok(())
+}
+
+pub(super) fn is_auth_handshake_line(trimmed: &str) -> bool {
+    serde_json::from_str::<Value>(trimmed)
+        .ok()
+        .and_then(|val| {
+            val.as_object().and_then(|obj| obj.get("method").or_else(|| obj.get("op"))).and_then(Value::as_str).map(|m| m.trim() == "auth")
+        })
+        .unwrap_or(false)
+}
+
+fn strip_first_control_response_line(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let Some(nl_pos) = bytes.iter().position(|&b| b == b'\n') else {
+        return Err(String::from("missing reauth response delimiter"));
+    };
+    Ok(bytes.get(nl_pos + 1..).unwrap_or_default().to_vec())
+}
+
+fn parse_auth_response_ok(response_bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(response_bytes).ok().and_then(|val| val.get("ok").and_then(Value::as_bool)).unwrap_or(false)
+}
+
+fn extract_project_save_path(params: &Value) -> Option<PathBuf> {
+    const PATH_KEYS: &[&str] = &[
+        "path",
+        "file_path",
+        "filePath",
+        "output_path",
+        "outputPath",
+        "destination_path",
+        "destinationPath",
+        "unpacked_dir",
+        "unpackedDir",
+        "dir",
+        "directory",
+    ];
+    PATH_KEYS.iter().find_map(|k| params.get(*k)).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
+}
+
+fn frame_has_valid_per_request_token(raw_bytes: &[u8], auth: &ControlAuth) -> bool {
+    let Ok(text) = std::str::from_utf8(raw_bytes) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(text.trim()) else {
+        return false;
+    };
+    val.as_object().and_then(|obj| obj.get("token")).and_then(Value::as_str).is_some_and(|tok| auth.verify(tok))
+}
+
+fn dispatch_live_control_frame_with_hook<F>(
+    win: &mut DesktopWindowSession,
+    raw_bytes: &[u8],
+    auth: &ControlAuth,
+    conn_authenticated: bool,
+    on_post_request: &mut F,
+) -> Result<LiveControlFrameOutput, String>
+where
+    F: FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>,
+{
+    let kind = classify_control_frame(raw_bytes);
+    if kind == ControlFrameKind::Empty {
+        return Ok(LiveControlFrameOutput { response_bytes: Vec::new(), quit: false, close_connection: false, auth_succeeded: None });
+    }
+
+    let prepended_reauth = conn_authenticated && kind == ControlFrameKind::Command;
+    let reauth_line = if prepended_reauth { Some(build_control_reauth_line(auth)?) } else { None };
+    let mut out_bytes = Vec::new();
+    let mut last_saved_path: Option<PathBuf> = None;
+    let mut clean_after_save = false;
+    let mut journal_hook_ok = true;
+    let quit = win
+        .with_control_journal_hook(|app, journal_hook| {
+            let mut combined_hook = |app_ref: &UiApp, ctx: &ControlPostRequestContext<'_>| -> Result<(), String> {
+                if let Err(err) = journal_hook(app_ref, ctx) {
+                    journal_hook_ok = false;
+                    return Err(err);
+                }
+                if !ctx.rolled_back {
+                    for step in ctx.steps {
+                        if step.command_id == "project.save" {
+                            // Only record a saved path / clean transition when `project.save`
+                            // actually wrote to a file destination (recorded from `outcome.payload["path"]`).
+                            // Pathless `return_bytes: true` saves must leave dirty file-backed state intact.
+                            if let Some(path) = extract_project_save_path(&step.params) {
+                                last_saved_path = Some(path);
+                                clean_after_save = true;
+                            }
+                        } else if step.mutated {
+                            clean_after_save = false;
+                        }
+                    }
+                    let recorded_mutating_steps = u64::try_from(ctx.steps.iter().filter(|s| s.mutated).count()).unwrap_or(u64::MAX);
+                    if app_ref.mutation_seq().wrapping_sub(ctx.prev_mutation_seq) > recorded_mutating_steps {
+                        clean_after_save = false;
+                    }
+                }
+                on_post_request(app_ref, ctx)
+            };
+            if let Some(ref prefix) = reauth_line {
+                let mut reader = BufReader::new(Cursor::new(prefix.as_bytes()).chain(Cursor::new(raw_bytes)));
+                serve_control_stream_with_quit_and_hook(app, &mut reader, &mut out_bytes, auth, &mut combined_hook)
+            } else {
+                let mut reader = BufReader::new(Cursor::new(raw_bytes));
+                serve_control_stream_with_quit_and_hook(app, &mut reader, &mut out_bytes, auth, &mut combined_hook)
+            }
+        })
+        .map_err(|err| format!("control dispatch I/O error: {err}"))?;
+    if journal_hook_ok && let Some(saved_path) = last_saved_path {
+        let final_path = win.app().session().file_path().map(Path::to_path_buf).unwrap_or(saved_path);
+        win.app_mut().session_mut().set_file_path(Some(final_path), clean_after_save);
+        if clean_after_save {
+            win.dirty_commands.clear();
+            win.recovered_unsaved_checkpoint = false;
+            win.checkpoint_recovery_journal()?;
+        }
+    }
+    win.app_mut().sync_views();
+
+    let response_bytes = if prepended_reauth { strip_first_control_response_line(&out_bytes)? } else { out_bytes };
+    let auth_succeeded = if kind == ControlFrameKind::Auth {
+        Some(parse_auth_response_ok(&response_bytes))
+    } else if kind == ControlFrameKind::Command && !conn_authenticated && frame_has_valid_per_request_token(raw_bytes, auth) {
+        Some(true)
+    } else {
+        None
+    };
+    let close_connection = quit || kind == ControlFrameKind::Http;
+    Ok(LiveControlFrameOutput { response_bytes, quit, close_connection, auth_succeeded })
+}
+
+pub(super) fn configure_app_overrides(app: &mut UiApp, cfg: &DesktopHostConfig) -> Result<(), String> {
+    if let Some(locale) = cfg.locale_override.as_deref() {
+        let _ = app.set_locale(normalize_beta_gui_locale(locale));
+    }
+    if let Some(theme_raw) = cfg.theme_override.as_deref() {
+        let mode = parse_theme_mode(theme_raw)?;
+        app.set_theme_mode(mode);
+    }
+    app.session_mut().set_path_policy(cfg.path_policy.clone());
+    app.set_human_path_only(cfg.human_path_only);
+    if let Some(adapter) = cfg.clipboard_adapter.as_ref() {
+        app.set_clipboard_adapter(Arc::clone(adapter));
+    }
+    app.sync_views();
+    Ok(())
+}
+
+/// Per-window desktop UI + engine + HiDPI viewport + WAL recovery state.
+#[derive(Debug)]
+pub struct DesktopWindowSession {
+    pub(super) id: DesktopWindowId,
+    pub(super) app: UiApp,
+    pub(super) viewport: ViewportMetrics,
+    pub(super) focused: bool,
+    pub(super) in_window_menus: bool,
+    pub(super) active_menu_key: Option<String>,
+    pub(super) chrome_dispatched_actions: Vec<String>,
+    pub(super) dirty_commands: Vec<String>,
+    pub(super) recovery_dir: Option<PathBuf>,
+    pub(super) recovery_journal: Option<CrashRecoveryJournal<BoxedJournalBackend>>,
+    pub(super) recovered_from_crash: bool,
+    pub(super) recovered_unsaved_checkpoint: bool,
+    pub(super) recovery_warnings: Vec<JournalRecoveryWarning>,
+    pub(super) concurrent_open_notice: Option<String>,
+    pub(super) concurrent_open_remediation: Option<String>,
+    pub(super) hovered_files: Vec<PathBuf>,
+    pub(super) last_frame: Option<DesktopFrameOutput>,
+    /// Export All Data Tables batch waiting for the user to decide what to do about files that
+    /// already exist in the chosen folder. The folder is held here, never taken from UI params.
+    pub(super) pending_all_tables_export: Option<PendingAllTablesExport>,
+}
+
+impl DesktopWindowSession {
+    /// Window identifier.
+    #[must_use]
+    pub const fn id(&self) -> DesktopWindowId {
+        self.id
+    }
+
+    /// Borrow the underlying UI application state for this window.
+    #[must_use]
+    pub const fn app(&self) -> &UiApp {
+        &self.app
+    }
+
+    /// Mutably borrow the underlying UI application state for this window.
+    pub fn app_mut(&mut self) -> &mut UiApp {
+        &mut self.app
+    }
+
+    /// Current HiDPI logical + physical viewport metrics for this window.
+    #[must_use]
+    pub const fn viewport(&self) -> ViewportMetrics {
+        self.viewport
+    }
+
+    /// Whether this window currently holds focus in [`super::DesktopHostRuntime`].
+    #[must_use]
+    pub const fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Whether this window has unsaved edits that should trigger [`super::CloseDisposition::PromptUnsaved`].
+    #[must_use]
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.app.session().is_dirty() || !self.dirty_commands.is_empty() || self.recovered_unsaved_checkpoint
+    }
+
+    /// Recorded mutating command IDs since the window was created or last saved/loaded cleanly.
+    #[must_use]
+    pub fn dirty_commands(&self) -> &[String] {
+        &self.dirty_commands
+    }
+
+    /// Isolated crash-recovery journal directory bound to this window, if active.
+    #[must_use]
+    pub fn recovery_dir(&self) -> Option<&Path> {
+        self.recovery_dir.as_deref()
+    }
+
+    /// Whether opening this window recovered a stale lock, WAL commands, or damaged entries from a previous crash.
+    #[must_use]
+    pub const fn recovered_from_crash(&self) -> bool {
+        self.recovered_from_crash
+    }
+
+    /// Whether an active crash-recovery journal is attached to this window.
+    #[must_use]
+    pub const fn has_recovery_journal(&self) -> bool {
+        self.recovery_journal.is_some()
+    }
+
+    /// Replace this window's attached crash-recovery journal with a custom [`JournalBackend`]
+    /// (for example an injectable failing backend in integration tests; `R17.11`).
+    pub fn attach_recovery_journal<B: JournalBackend + Send + 'static>(&mut self, journal: CrashRecoveryJournal<B>) {
+        if let Some(prev) = self.recovery_journal.take() {
+            abort_journal_lease_best_effort(prev);
+        }
+        self.recovery_journal = Some(journal.map_backend(BoxedJournalBackend::new));
+    }
+
+    /// Structured WAL recovery warnings recorded when opening this window, if any.
+    #[must_use]
+    pub fn recovery_warnings(&self) -> &[JournalRecoveryWarning] {
+        &self.recovery_warnings
+    }
+
+    /// Concurrent-instance notice shown when this window opened a project already open in another
+    /// active CurveBook instance (`R30.7`), if any.
+    #[must_use]
+    pub fn concurrent_open_notice(&self) -> Option<&str> {
+        self.concurrent_open_notice.as_deref()
+    }
+
+    /// Actionable remediation paired with [`Self::concurrent_open_notice`], if any (`R30.7`).
+    #[must_use]
+    pub fn concurrent_open_remediation(&self) -> Option<&str> {
+        self.concurrent_open_remediation.as_deref()
+    }
+
+    pub(super) fn sync_journal_document_path(&mut self) {
+        let file_path = self.app.session().file_path().map(Path::to_path_buf);
+        if let Some(journal) = &mut self.recovery_journal {
+            sync_journal_document_path(journal, file_path.as_deref());
+        }
+    }
+
+    /// Paths currently hovering over this window between `FileHovered` and `FileDropped`/`FileHoverCancelled`.
+    #[must_use]
+    pub fn hovered_files(&self) -> &[PathBuf] {
+        &self.hovered_files
+    }
+
+    /// Last rendered software `egui` frame, if [`super::DesktopHostEvent::RedrawRequested`] has run.
+    #[must_use]
+    pub fn last_frame(&self) -> Option<&DesktopFrameOutput> {
+        self.last_frame.as_ref()
+    }
+
+    /// Native window title combining document filename/untitled status, dirty marker, and `CurveBook` brand.
+    #[must_use]
+    pub fn window_title(&self) -> String {
+        let base = self
+            .app
+            .session()
+            .file_path()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Untitled");
+        let dirty_marker = if self.has_unsaved_changes() { " *" } else { "" };
+        format!("{base}{dirty_marker} — CurveBook")
+    }
+
+    /// Whether menu bars are drawn inside the window chrome rather than in a global native bar.
+    #[must_use]
+    pub const fn in_window_menus(&self) -> bool {
+        self.in_window_menus
+    }
+
+    /// Current menu chrome configuration (`InWindowMenuBar` vs `NativeMenuBar`) and localized sections.
+    #[must_use]
+    pub fn chrome_state(&self) -> DesktopMenuChromeState {
+        let mode = if self.in_window_menus { MenuChromeMode::InWindowMenuBar } else { MenuChromeMode::NativeMenuBar };
+        DesktopMenuChromeState {
+            mode,
+            in_window_menus: self.in_window_menus,
+            menu_bar_visible: mode.is_in_window(),
+            menu_bar_height_pt: if mode.is_in_window() { IN_WINDOW_MENU_BAR_HEIGHT_PT } else { 0.0 },
+            active_menu_key: self.active_menu_key.clone(),
+            locale: self.app.locale.clone(),
+            sections: build_menu_sections(&self.app),
+            dispatched_actions: self.chrome_dispatched_actions.clone(),
+        }
+    }
+
+    /// Execute an engine command against this window, persisting to the crash-recovery WAL journal
+    /// atomically via [`UiApp::execute_command_with_journal`] so failed journal writes roll back
+    /// the document, undo/redo history, `mutation_seq`, recent files, and `dirty_commands` (`R17.11`).
+    ///
+    /// # Errors
+    /// Returns an error if lease renewal, command execution, or WAL journaling fails.
+    pub fn execute_and_journal(&mut self, command_id: &str, params: Value) -> Result<CommandOutcome, String> {
+        self.execute_and_journal_engine(command_id, params).map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn execute_and_journal_engine(&mut self, command_id: &str, params: Value) -> Result<CommandOutcome, curvebook_engine::EngineError> {
+        if let Some(journal) = &mut self.recovery_journal {
+            renew_journal_lease_on_command(journal)
+                .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))?;
+        }
+        let outcome = self.app.execute_command_with_journal(self.recovery_journal.as_mut(), command_id, params)?;
+        self.finish_desktop_command_bookkeeping(command_id, outcome)
+            .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))
+    }
+
+    /// Execute a typed [`curvebook_engine::EngineCommand`] through
+    /// [`UiApp::execute_typed_with_journal`] so failed journal writes roll back the document,
+    /// undo/redo history, `mutation_seq`, recent files, and `dirty_commands` (`R17.11`).
+    ///
+    /// # Errors
+    /// Returns an error if lease renewal, command serialization, execution, or WAL journaling fails.
+    pub fn execute_typed_and_journal(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, String> {
+        self.execute_typed_and_journal_engine(cmd).map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn execute_typed_and_journal_engine(
+        &mut self,
+        cmd: curvebook_engine::EngineCommand,
+    ) -> Result<CommandOutcome, curvebook_engine::EngineError> {
+        if let Some(journal) = &mut self.recovery_journal {
+            renew_journal_lease_on_command(journal)
+                .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))?;
+        }
+        let command_id = cmd.command_id();
+        let outcome = self.app.execute_typed_with_journal(self.recovery_journal.as_mut(), cmd)?;
+        self.finish_desktop_command_bookkeeping(command_id, outcome)
+            .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))
+    }
+
+    fn finish_desktop_command_bookkeeping(&mut self, command_id: &str, outcome: CommandOutcome) -> Result<CommandOutcome, String> {
+        if outcome.mutated {
+            if self.app.session().is_dirty() {
+                self.dirty_commands.push(command_id.to_owned());
+            } else {
+                self.dirty_commands.clear();
+                self.recovered_unsaved_checkpoint = false;
+            }
+        } else if command_id == "project.save"
+            && let Some(saved_path) = outcome.payload.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
+        {
+            if self.app.session().file_path().is_none() {
+                self.app.session_mut().set_file_path(Some(saved_path), true);
+            }
+            if !self.app.session().is_dirty() {
+                self.checkpoint_recovery_journal()?;
+                self.dirty_commands.clear();
+                self.recovered_unsaved_checkpoint = false;
+            }
+        }
+        self.sync_journal_document_path();
+        self.app.sync_views();
+        Ok(outcome)
+    }
+
+    /// Run a transport-supplied control server closure against this window's [`UiApp`] while
+    /// recording every mutating engine/UI step into this window's crash-recovery journal before
+    /// responding.
+    pub fn with_control_journal_hook<T>(
+        &mut self,
+        runner: impl FnOnce(&mut UiApp, &mut dyn FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>) -> T,
+    ) -> T {
+        let app = &mut self.app;
+        let recovery_journal = &mut self.recovery_journal;
+        let dirty_commands = &mut self.dirty_commands;
+        let recovery_warnings = &mut self.recovery_warnings;
+        let mut on_post_request = |app_ref: &UiApp, hook_ctx: &ControlPostRequestContext<'_>| {
+            apply_control_journal_steps(app_ref, recovery_journal, dirty_commands, recovery_warnings, hook_ctx)
+        };
+        runner(app, &mut on_post_request)
+    }
+
+    /// Serve authenticated stream control requests (`BufRead`/`Write`) while recording every
+    /// mutating engine/UI step into this window's crash-recovery journal before responding.
+    ///
+    /// # Errors
+    /// Propagates underlying stream I/O errors or oversized control-line rejections.
+    pub fn serve_control_stream_with_quit<R: BufRead, W: Write>(
+        &mut self,
+        reader: &mut R,
+        writer: &mut W,
+        auth: &ControlAuth,
+    ) -> std::io::Result<bool> {
+        self.with_control_journal_hook(|app, on_post_request| serve_control_stream_with_quit_and_hook(app, reader, writer, auth, on_post_request))
+    }
+
+    /// Dispatch one raw JSON-lines control frame against this window while invoking both WAL
+    /// journaling and `on_post_request`, preserving `conn_authenticated` session state cleanly.
+    ///
+    /// # Errors
+    /// Returns an error if serializing auth framing fails, running the control handler hits an
+    /// unrecoverable stream I/O failure, or extracting the response line fails.
+    pub fn dispatch_live_control_frame_with_hook<F>(
+        &mut self,
+        raw_bytes: &[u8],
+        auth: &ControlAuth,
+        conn_authenticated: bool,
+        mut on_post_request: F,
+    ) -> Result<LiveControlFrameOutput, String>
+    where
+        F: FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>,
+    {
+        dispatch_live_control_frame_with_hook(self, raw_bytes, auth, conn_authenticated, &mut on_post_request)
+    }
+
+    /// Persist a full `.curvebook` recovery snapshot and truncate replayed WAL entries.
+    ///
+    /// # Errors
+    /// Returns an error if writing or publishing the snapshot fails before recovery recognizes it.
+    pub fn checkpoint_recovery_journal(&mut self) -> Result<(), String> {
+        let file_path = self.app.session().file_path().map(Path::to_path_buf);
+        let session = self.app.session();
+        if let Some(journal) = &mut self.recovery_journal {
+            renew_journal_lease_on_command(journal)?;
+            checkpoint_session_into_journal(session, journal, &mut self.recovery_warnings, "checkpoint recovery journal")?;
+            sync_journal_document_path(journal, file_path.as_deref());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_ui_intent_batch(&mut self, intents: &mut PendingUiIntents) -> Result<UiIntentBatchResult, String> {
+        let app_snap = self.recovery_journal.is_some().then(|| self.app.snapshot_for_rollback());
+        let prev_dirty_commands = self.dirty_commands.clone();
+        let prev_undo = self.app.session().undo_depth();
+        let prev_redo = self.app.session().redo_depth();
+        let prev_dirty = self.app.session().is_dirty();
+        let prev_mutation_seq = self.app.mutation_seq();
+        let fallback_command_hint = intents.intents().iter().find_map(|intent| match intent {
+            UiIntent::Exec(cmd) => Some(cmd.command_id().to_owned()),
+            UiIntent::EngineCommand { command_id, .. } | UiIntent::UiCommand { command_id, .. } => Some(command_id.clone()),
+            _ => None,
+        });
+        let batch = intents.commit_all_if_settled(&mut self.app, false);
+        let command_hint = batch.first_succeeded_command_id().map(str::to_owned).or(fallback_command_hint);
+        if let Err(err) = self.record_ui_mutation_checkpoint(command_hint.as_deref(), prev_undo, prev_redo, prev_dirty, prev_mutation_seq) {
+            if let Some(snap) = app_snap {
+                self.app.restore_rollback_snapshot(snap);
+            }
+            self.dirty_commands = prev_dirty_commands;
+            return Err(err);
+        }
+        self.sync_journal_document_path();
+        Ok(batch)
+    }
+
+    pub(crate) fn run_direct_live_mutation<T>(
+        &mut self,
+        method: &str,
+        f: impl FnOnce(&mut UiApp) -> Result<T, curvebook_engine::EngineError>,
+    ) -> Result<T, curvebook_engine::EngineError> {
+        let app_snap = self.recovery_journal.is_some().then(|| self.app.snapshot_for_rollback());
+        let prev_dirty_commands = self.dirty_commands.clone();
+        let prev_undo = self.app.session().undo_depth();
+        let prev_redo = self.app.session().redo_depth();
+        let prev_dirty = self.app.session().is_dirty();
+        let prev_mutation_seq = self.app.mutation_seq();
+        let out = f(&mut self.app)?;
+        self.app.sync_views();
+        if let Err(err) = self.record_ui_mutation_checkpoint(Some(method), prev_undo, prev_redo, prev_dirty, prev_mutation_seq) {
+            if let Some(snap) = app_snap {
+                self.app.restore_rollback_snapshot(snap);
+            }
+            self.dirty_commands = prev_dirty_commands;
+            return Err(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, err));
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn record_ui_mutation_checkpoint(
+        &mut self,
+        command_id: Option<&str>,
+        prev_undo: usize,
+        prev_redo: usize,
+        prev_dirty: bool,
+        prev_mutation_seq: u64,
+    ) -> Result<(), String> {
+        if let Some(journal) = &mut self.recovery_journal {
+            maybe_renew_journal_lease_periodically(journal);
+            if journal.has_pending_journal_cleanup() {
+                let _ = journal.retry_pending_cleanup();
+            }
+        }
+        let now_dirty = self.app.session().is_dirty();
+        let mutated = self.app.mutation_seq() != prev_mutation_seq;
+        let stack_changed = self.app.session().undo_depth() != prev_undo || self.app.session().redo_depth() != prev_redo;
+        let became_dirty = !prev_dirty && now_dirty;
+        if mutated || stack_changed || became_dirty {
+            self.checkpoint_recovery_journal()?;
+            if now_dirty {
+                let label = command_id.unwrap_or("ui.edit").to_owned();
+                self.dirty_commands.push(label);
+            } else {
+                self.dirty_commands.clear();
+                self.recovered_unsaved_checkpoint = false;
+            }
+        } else if !now_dirty && (prev_dirty || !self.dirty_commands.is_empty()) {
+            if prev_dirty || command_id == Some("project.save") {
+                self.checkpoint_recovery_journal()?;
+            }
+            self.dirty_commands.clear();
+            self.recovered_unsaved_checkpoint = false;
+        }
+        Ok(())
+    }
+
+    /// Render a single RGBA frame matching `self.viewport` (`physical_width = logical * scale_factor`).
+    ///
+    /// # Errors
+    /// Returns an error if the software `egui` rasterizer fails.
+    pub fn render_frame(&mut self) -> Result<DesktopFrameOutput, String> {
+        if let Some(journal) = &mut self.recovery_journal {
+            maybe_renew_journal_lease_periodically(journal);
+            if journal.has_pending_journal_cleanup() {
+                let _ = journal.retry_pending_cleanup();
+            }
+        }
+        let started = Instant::now();
+        let target = self.viewport.to_render_target_spec(BASE_LOGICAL_DPI);
+        let raster = self
+            .app
+            .render_egui_shell_rgba(target, curvebook_ui_egui::ScreenshotRegionTarget::FullWindow)
+            .map_err(|err| format!("egui rasterize failed: {err}"))?;
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        #[allow(clippy::cast_possible_truncation)]
+        let scale_factor = self.viewport.clamped_scale_factor() as f32;
+
+        let output = DesktopFrameOutput {
+            window_id: self.id,
+            width_px: raster.width_px,
+            height_px: raster.height_px,
+            scale_factor,
+            rgba_bytes: Arc::from(raster.rgba),
+            frame_ms: elapsed_ms,
+            window_title: self.window_title(),
+        };
+        self.last_frame = Some(output.clone());
+        Ok(output)
+    }
+
+    pub(super) fn close_journal_cleanly(&mut self) -> Result<(), String> {
+        if let Some(journal) = self.recovery_journal.take() {
+            let _backend =
+                self.app.session_mut().close_journal_cleanly(journal).map_err(|err| format!("failed to close recovery journal cleanly: {err}"))?;
+        }
+        Ok(())
+    }
+}
