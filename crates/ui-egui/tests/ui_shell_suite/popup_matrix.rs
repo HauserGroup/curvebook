@@ -278,8 +278,11 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
 
         // 9. Navigator sheet context menu (`popup.nav.ctx`) on wide viewports (below navigator breakpoint, leading dock auto-collapses).
         if w >= 1000.0 {
-            if drv.frame_meta().find_by_widget_id("nav.sheet.ds-xy").is_none() {
+            if drv.frame_meta().find_by_widget_id("nav.rail.expand").is_some() {
                 drv.click_widget_id("nav.rail.expand").unwrap_or_else(|e| panic!("[{cfg_name}] expand navigator: {e}"));
+            }
+            if drv.frame_meta().find_by_widget_id("nav.sheet.ds-xy").is_none() {
+                select_sheet_and_settle(&mut drv, "ds-xy").unwrap();
             }
             let nav_pos = widget_center(&drv, "nav.sheet.ds-xy").unwrap_or_else(|e| panic!("[{cfg_name}] missing `nav.sheet.ds-xy`: {e}"));
             drv.click_at_button(nav_pos, PointerButton::Secondary, KeyModifiers::default()).unwrap();
