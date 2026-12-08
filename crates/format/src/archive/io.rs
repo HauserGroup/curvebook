@@ -1,7 +1,6 @@
 //! ZIP archive read/write, platform I/O helpers, schema-version peek guards,
 //! deterministic serialization, and compression/size limits.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -16,7 +15,7 @@ use flate2::write::DeflateEncoder;
 
 use crate::csv::{CsvOptions, export_datasheet_to_csv};
 use crate::error::FormatError;
-use crate::zip::{ZipArchive, ZipLimits, ZipWriter};
+use crate::zip::{ZipArchive, ZipFileIndex, ZipIndex, ZipLimits, ZipWriter};
 
 use super::streaming::{DocumentSchemaPeek, hydrate_archive_image_assets, parse_and_migrate_document_with_mode};
 use super::unpacked::read_contained_file;
@@ -50,17 +49,27 @@ impl ArchiveOpenOptions {
 }
 
 pub(super) enum ArchiveSource<'a> {
-    Zip(&'a ZipArchive),
+    ZipSlice(ZipIndex<'a>),
+    ZipFile(ZipFileIndex),
     UnpackedDir { snap_dir: &'a ConfinedDir, limits: ZipLimits, remaining_budget: u64 },
 }
 
-impl<'a> ArchiveSource<'a> {
-    fn read_entry(&mut self, path: &str) -> Result<Cow<'a, [u8]>, FormatError> {
+impl ArchiveSource<'_> {
+    fn read_entry(&mut self, path: &str) -> Result<Vec<u8>, FormatError> {
         match self {
-            Self::Zip(archive) => archive.get(path).map(Cow::Borrowed).ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
+            Self::ZipSlice(index) => index.read_entry(path)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
+            Self::ZipFile(index) => index.read_entry(path)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
             Self::UnpackedDir { snap_dir, limits, remaining_budget } => {
-                read_contained_file(snap_dir, path, limits.max_entry_uncompressed_bytes, remaining_budget).map(Cow::Owned)
+                read_contained_file(snap_dir, path, limits.max_entry_uncompressed_bytes, remaining_budget)
             }
+        }
+    }
+
+    fn verify_unread_entries_streaming(&mut self) -> Result<(), FormatError> {
+        match self {
+            Self::ZipSlice(index) => index.verify_unread_entries_streaming(),
+            Self::ZipFile(index) => index.verify_unread_entries_streaming(),
+            Self::UnpackedDir { .. } => Ok(()),
         }
     }
 }
@@ -88,25 +97,38 @@ pub(super) fn open_from_source(
     collect_entries: bool,
 ) -> Result<LoadedArchive, FormatError> {
     let mut bytes_read = 0_usize;
-    let manifest_bytes = source.read_entry(MANIFEST_PATH)?;
+    let manifest_bytes = match source.read_entry(MANIFEST_PATH) {
+        Ok(bytes) => bytes,
+        Err(err @ FormatError::MissingArchiveEntry { .. }) => {
+            source.verify_unread_entries_streaming()?;
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
     bytes_read = bytes_read.saturating_add(manifest_bytes.len());
-    let manifest_text = std::str::from_utf8(&manifest_bytes)
-        .map_err(|err| FormatError::InvalidZip { reason: format!("entry `{MANIFEST_PATH}` is not valid UTF-8: {err}") })?;
-    let manifest = parse_and_validate_manifest(manifest_text)?;
+    let manifest = {
+        let manifest_text = std::str::from_utf8(&manifest_bytes)
+            .map_err(|err| FormatError::InvalidZip { reason: format!("entry `{MANIFEST_PATH}` is not valid UTF-8: {err}") })?;
+        parse_and_validate_manifest(manifest_text)?
+    };
     if let Some(expected) = expected_kind
         && manifest.kind != expected
     {
         return Err(FormatError::InvalidArchiveKind { expected: expected.as_str(), found: manifest.kind.as_str() });
     }
 
+    let mut entries = Vec::new();
+    if collect_entries {
+        entries.push((String::from(MANIFEST_PATH), manifest_bytes));
+    } else {
+        drop(manifest_bytes);
+    }
+
     let doc_bytes = source.read_entry(DOCUMENT_PATH)?;
     bytes_read = bytes_read.saturating_add(doc_bytes.len());
     verify_entry_crc(DOCUMENT_PATH, &doc_bytes, manifest.document_crc32)?;
-
-    let mut entries = Vec::new();
     if collect_entries {
-        entries.push((String::from(MANIFEST_PATH), manifest_bytes.into_owned()));
-        entries.push((String::from(DOCUMENT_PATH), doc_bytes.as_ref().to_vec()));
+        entries.push((String::from(DOCUMENT_PATH), doc_bytes.clone()));
     }
 
     let mut seen_paths = HashSet::new();
@@ -138,7 +160,7 @@ pub(super) fn open_from_source(
             verify_entry_crc(csv_path, &csv_bytes, expected_crc)?;
         }
         if collect_entries {
-            entries.push((csv_path.clone(), csv_bytes.into_owned()));
+            entries.push((csv_path.clone(), csv_bytes));
         }
     }
 
@@ -153,14 +175,16 @@ pub(super) fn open_from_source(
             });
         }
         verify_entry_crc(&entry.path, &asset_bytes, entry.crc32)?;
-        let owned = asset_bytes.into_owned();
         if collect_entries {
-            entries.push((entry.path.clone(), owned.clone()));
+            entries.push((entry.path.clone(), asset_bytes.clone()));
         }
-        hydrated_assets.insert(entry.asset_id.clone(), (entry.media_type, owned));
+        hydrated_assets.insert(entry.asset_id.clone(), (entry.media_type, asset_bytes));
     }
 
+    source.verify_unread_entries_streaming()?;
+
     let (mut doc, mut warnings) = parse_and_migrate_document_with_mode(&doc_bytes, manifest.schema_version, ValidationMode::Normalize)?;
+    drop(doc_bytes);
     hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
     validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut warnings)?;
     Ok(LoadedArchive { manifest, entries, doc, warnings, bytes_read })
@@ -175,8 +199,8 @@ pub(super) fn open_archive_bytes_with_options(
     {
         return Err(FormatError::FileTooLarge { path: String::from(".curvebook"), actual_bytes: Some(bytes.len() as u64), limit_bytes: max_bytes });
     }
-    let archive = ZipArchive::from_bytes_with_limits(bytes, opts.limits)?;
-    let loaded = open_from_source(&mut ArchiveSource::Zip(&archive), opts.expected_kind, None, false)?;
+    let index = ZipIndex::from_bytes_strict_budget(bytes, opts.limits)?;
+    let loaded = open_from_source(&mut ArchiveSource::ZipSlice(index), opts.expected_kind, None, false)?;
     Ok((loaded.manifest.kind, loaded.doc, loaded.warnings))
 }
 
@@ -184,8 +208,10 @@ pub(super) fn open_archive_file_with_options(
     path: &Path,
     opts: ArchiveOpenOptions,
 ) -> Result<(ArchiveKind, ProjectDocument, Vec<String>), FormatError> {
-    let bytes = platform_read_regular_file(path, MAX_ARCHIVE_FILE_BYTES)?;
-    open_archive_bytes_with_options(&bytes, opts)
+    let max_file_bytes = opts.max_file_bytes.unwrap_or(MAX_ARCHIVE_FILE_BYTES);
+    let index = ZipFileIndex::open_path(path, opts.limits, max_file_bytes)?;
+    let loaded = open_from_source(&mut ArchiveSource::ZipFile(index), opts.expected_kind, None, false)?;
+    Ok((loaded.manifest.kind, loaded.doc, loaded.warnings))
 }
 
 pub(super) fn save_archive_file(path: &Path, doc: &ProjectDocument, kind: ArchiveKind) -> Result<(), FormatError> {

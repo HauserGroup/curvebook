@@ -819,6 +819,29 @@ pub fn open_regular_file_readonly(path: &Path) -> Result<File, PlatformError> {
     Ok(file)
 }
 
+/// Open an existing regular file for reading while enforcing a hard `max_bytes` cap without
+/// buffering the file contents into memory.
+///
+/// Inspects file metadata before opening, opens with `O_NONBLOCK` on Unix so a concurrent TOCTOU
+/// swap to a FIFO cannot block `open(2)`, re-validates the open descriptor's metadata (`fstat`),
+/// and returns `(file, byte_len)`.
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] when `path` is empty or does not refer to a regular
+/// file, [`PlatformError::FileTooLarge`] when the file size exceeds `max_bytes`, or
+/// [`PlatformError::Io`] on OS inspection or open failure.
+pub fn open_regular_file_bounded(path: &Path, max_bytes: usize) -> Result<(File, u64), PlatformError> {
+    if path.as_os_str().is_empty() {
+        return Err(PlatformError::InvalidPath { reason: String::from("file path must not be empty") });
+    }
+    let pre_meta = std::fs::metadata(path).map_err(|err| io_err(&format!("inspect file `{}`", path.display()), &err))?;
+    validate_regular_file_meta(path, &pre_meta, max_bytes)?;
+    let Some((file, fd_meta)) = open_nonblocking_regular_file(path, max_bytes, false)? else {
+        return Err(PlatformError::Io { context: format!("inspect file `{}`", path.display()), message: String::from("file not found") });
+    };
+    Ok((file, fd_meta.len()))
+}
+
 /// Read all bytes from `path` if it exists, enforcing regular-file and `max_bytes` checks.
 ///
 /// Returns `Ok(None)` when `path` does not exist. Non-regular files (directories, FIFOs,
