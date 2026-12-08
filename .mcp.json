@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "curvebook": {
+      "command": "curvebook-cli",
+      "args": ["mcp"]
+    }
+  }
+}
