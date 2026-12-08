@@ -83,13 +83,32 @@ string_slice = "deny"
 needless_range_loop = "allow"
 
 # Workspace crates keep line tables, so panics and backtraces name file and line; dependencies
-# carry no debug info. Full debug info would make the dev target dir several times larger.
+# carry no debug info. Non-numerical workspace crates (especially the 170k-LOC UI crate) use
+# opt-level = 0 for faster dev/CI builds while numerical and rendering crates keep opt-level = 1.
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
 
-[profile.dev]
+[profile.dev.package.curvebook-math]
 opt-level = 1
+
+[profile.dev.package.curvebook-stats]
+opt-level = 1
+
+[profile.dev.package.curvebook-fit]
+opt-level = 1
+
+[profile.dev.package.curvebook-transform]
+opt-level = 1
+
+[profile.dev.package.curvebook-chart]
+opt-level = 1
+
+[profile.dev.package.curvebook-render]
+opt-level = 1
+
+[profile.dev]
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.release]
