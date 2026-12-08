@@ -92,7 +92,7 @@ Search volumes above are unmeasured. Check them in a keyword tool or Search Cons
 | An offline and data-protection page aimed at clinical and regulated labs | Ready | Builds on [`privacy.html`](../privacy.html): no network access, no telemetry, files never leave the machine |
 | A verification page: how results are checked against NIST StRD and other published references | Done | [`verification.html`](../verification.html) covers NIST StRD benchmarks, independent R oracles, edge-case testing, and reproducible offline runs |
 | A neutral feature & statistical methods matrix | Done | [`statistical-methods.html`](../statistical-methods.html) covers platforms, formats, analysis families, 4PL/5PL/EC50 curve fitting, exports, and offline/GDPR privacy without naming commercial applications |
-| A comparison page against the commercial application | Decision | Needs a scoped `brands` exemption and a legal review. See below |
+| A comparison page against the commercial application | Done | [`compare.html`](../compare.html) with neutral URL slug, dated factual matrix, top and footer non-affiliation disclaimers, EU/US comparative-advertising &amp; nominative-fair-use notice, and a tightly scoped `xtask/src/brands.rs` / `docs/clean-room.md` allowlist |
 | A terminology map for people switching from the commercial application | Decision | Same exemption. Must be written from public knowledge and CurveBook's own format parser, never from that product's documentation (clean-room rules) |
 
 ### Analysis tasks (largest volume, slowest to win)

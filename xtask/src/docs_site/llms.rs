@@ -28,6 +28,11 @@ const KEY_PAGES: &[(&str, &str, &str)] = &[
         "Clean-room empirical specification of .prism (ZIP/JSON/CSV, .dt digests, and proprietary vendor blobs) and .pzfx (XML and legacy PCFF) files observed across 3,719 public Zenodo files.",
     ),
     (
+        "Comparison and migration guide",
+        "compare.html",
+        "Dated, factual comparison covering licensing, operating systems (including native Linux), offline privacy, .pzfx and .prism file interoperability, and common lab workflows.",
+    ),
+    (
         "Tutorials and example datasets",
         "tutorials.html",
         "Ten step-by-step scientific workflows paired with built-in Welcome screen example projects and starter datasets.",
