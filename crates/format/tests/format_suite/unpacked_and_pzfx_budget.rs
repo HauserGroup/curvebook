@@ -493,7 +493,10 @@ fn open_project_json_enforces_archive_memory_budget() {
     // CB-185: standalone .json projects must enforce the same bounded streaming/DOM budget as archives.
     // 1. Current schema with a huge hostile numeric array inside `data_sheets`.
     let mut hostile_current = String::with_capacity(4 * 1024 * 1024);
-    hostile_current.push_str(r#"{"schema_version":13,"title":"Hostile","data_sheets":[0"#);
+    let _ = std::fmt::Write::write_fmt(
+        &mut hostile_current,
+        format_args!(r#"{{"schema_version":{},"title":"Hostile","data_sheets":[0"#, curvebook_doc::CURRENT_SCHEMA_VERSION),
+    );
     for _ in 0..1_500_000_usize {
         hostile_current.push_str(",0");
     }

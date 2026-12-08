@@ -113,6 +113,10 @@ fn build_archive(root: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn test_args(root: &Path, performance: bool, archive: Option<&str>) -> Vec<String> {
+    test_args_with_partition(root, performance, archive, None)
+}
+
+pub(crate) fn test_args_with_partition(root: &Path, performance: bool, archive: Option<&str>, partition: Option<&str>) -> Vec<String> {
     let mut args = vec!["nextest", "run", "--profile", "ci", "--no-fail-fast"].into_iter().map(String::from).collect::<Vec<_>>();
     if let Some(path) = archive {
         args.extend([String::from("--archive-file"), path.to_owned(), String::from("--workspace-remap"), root.to_string_lossy().into_owned()]);
@@ -125,8 +129,35 @@ pub(crate) fn test_args(root: &Path, performance: bool, archive: Option<&str>) -
     args.extend([String::from("-E"), filter]);
     if performance {
         args.extend([String::from("--test-threads"), String::from("1")]);
+    } else if let Some(part) = partition {
+        args.extend([String::from("--partition"), part.to_owned()]);
     }
     args
+}
+
+pub(crate) fn validate_test_partition(spec: &str) -> Result<usize, String> {
+    let Some((kind, frac)) = spec.split_once(':') else {
+        return Err(format!("invalid CURVEBOOK_CI_TEST_PARTITION `{spec}`: expected `hash:<i>/<n>` or `count:<i>/<n>`"));
+    };
+    if !matches!(kind, "hash" | "count") {
+        return Err(format!("invalid CURVEBOOK_CI_TEST_PARTITION `{spec}`: partition kind must be `hash` or `count`"));
+    }
+    let Some((idx_raw, total_raw)) = frac.split_once('/') else {
+        return Err(format!("invalid CURVEBOOK_CI_TEST_PARTITION `{spec}`: expected `<i>/<n>`"));
+    };
+    let idx: usize = idx_raw.parse().map_err(|_| format!("invalid CURVEBOOK_CI_TEST_PARTITION `{spec}`: bad shard index `{idx_raw}`"))?;
+    let total: usize = total_raw.parse().map_err(|_| format!("invalid CURVEBOOK_CI_TEST_PARTITION `{spec}`: bad shard total `{total_raw}`"))?;
+    if idx == 0 || total == 0 || idx > total {
+        return Err(format!("invalid CURVEBOOK_CI_TEST_PARTITION `{spec}`: shard index {idx} must be in 1..={total}"));
+    }
+    Ok(idx)
+}
+
+pub(crate) fn partition_runs_docs_site(partition: Option<&str>) -> Result<bool, String> {
+    match partition {
+        None => Ok(true),
+        Some(spec) => Ok(validate_test_partition(spec)? == 1),
+    }
 }
 
 pub(crate) const DOCS_SITE_CLIPPY_ARGS: &[&str] =
@@ -168,8 +199,10 @@ fn optional_env_path(key: &str) -> Result<Option<String>, String> {
 fn native_tests(root: &Path, performance: bool) -> Result<(), String> {
     require_nextest()?;
     let archive = optional_env_path("CURVEBOOK_CI_TEST_ARCHIVE")?;
-    run_cargo(root, &test_args(root, performance, archive.as_deref()))?;
-    if !performance {
+    let partition = if performance { None } else { optional_env_path("CURVEBOOK_CI_TEST_PARTITION")? };
+    let run_docs_site = !performance && partition_runs_docs_site(partition.as_deref())?;
+    run_cargo(root, &test_args_with_partition(root, performance, archive.as_deref(), partition.as_deref()))?;
+    if run_docs_site {
         let docs_site_archive = optional_env_path("CURVEBOOK_CI_DOCS_SITE_TEST_ARCHIVE")?;
         run_cargo(root, &docs_site_test_args_for(root, true, docs_site_archive.as_deref()))?;
     }
@@ -274,14 +307,42 @@ mod tests {
     }
 
     #[test]
+    fn test_partition_flags_and_docs_site_gating() {
+        let sharded = super::test_args_with_partition(Path::new("."), false, Some("target/ci-tests.tar.zst"), Some("hash:2/4"));
+        assert!(sharded.windows(2).any(|pair| pair == ["--partition", "hash:2/4"]));
+        let perf = super::test_args_with_partition(Path::new("."), true, Some("target/ci-tests.tar.zst"), Some("hash:2/4"));
+        assert!(!perf.iter().any(|arg| arg == "--partition"), "serial performance stage must not partition");
+        assert!(super::partition_runs_docs_site(None).unwrap());
+        assert!(super::partition_runs_docs_site(Some("hash:1/4")).unwrap());
+        assert!(!super::partition_runs_docs_site(Some("hash:2/4")).unwrap());
+        assert!(super::partition_runs_docs_site(Some("count:1/3")).unwrap());
+        assert!(!super::partition_runs_docs_site(Some("count:3/3")).unwrap());
+        for bad in ["hash:0/4", "hash:5/4", "bad:1/4", "hash:1", "hash:a/4"] {
+            assert!(super::partition_runs_docs_site(Some(bad)).is_err(), "expected `{bad}` to be rejected");
+        }
+    }
+
+    #[test]
     fn workflow_runs_every_hosted_stage() {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let setup = include_str!("../../.github/actions/ci-setup/action.yml");
         assert!(workflow.contains("stage: [lint, doctests, features]"), "hosted CI must run independent quality stages in parallel with build");
-        assert!(workflow.contains("stage: [policy, tests, performance]"), "hosted CI must run build-dependent quality stages");
+        for stage in ["policy", "tests", "performance"] {
+            assert!(workflow.contains(&format!("- stage: {stage}")), "hosted CI build-dependent `checks` matrix must include `- stage: {stage}`");
+        }
+        for shard in 1..=4 {
+            assert!(
+                workflow.contains(&format!("partition: hash:{shard}/4")),
+                "hosted CI `tests` matrix must include contiguous shard `hash:{shard}/4`"
+            );
+        }
+        assert!(workflow.contains("CURVEBOOK_CI_TEST_PARTITION:"), "hosted CI must forward matrix.partition via env");
         for stage in HOSTED_STAGES {
             assert!(
-                workflow.contains(&format!("[{stage},")) || workflow.contains(&format!(", {stage},")) || workflow.contains(&format!(", {stage}]")),
+                workflow.contains(&format!("[{stage},"))
+                    || workflow.contains(&format!(", {stage},"))
+                    || workflow.contains(&format!(", {stage}]"))
+                    || workflow.contains(&format!("- stage: {stage}")),
                 "hosted CI missing stage `{stage}`"
             );
         }

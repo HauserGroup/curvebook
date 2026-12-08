@@ -957,8 +957,11 @@ fn discover_host_font_blobs() -> Vec<SharedFontBlob> {
         }
     }
 
+    let curated_found = !blobs.is_empty();
     // Also traverse standard OS font directories cleanly (bounded, zero memmap) so fonts
     // installed in distro-specific paths or user font directories are always discoverable.
+    // Once curated primary faces are loaded, skip unrelated serif/display/TeX files so cold
+    // startup avoids unnecessary disk reads across large system font trees.
     let mut dir_candidates = Vec::new();
     for dir in os_font_directories() {
         if dir_candidates.len() >= MAX_OS_FONT_FILES * 2 {
@@ -971,7 +974,7 @@ fn discover_host_font_blobs() -> Vec<SharedFontBlob> {
         if blobs.len() >= MAX_OS_FONT_FILES {
             break;
         }
-        if is_skipped_huge_bitmap_font(&path) || seen_paths.contains(&path) {
+        if is_skipped_huge_bitmap_font(&path) || seen_paths.contains(&path) || (curated_found && !is_relevant_host_font_filename(&path)) {
             continue;
         }
         if let Some(blob) = read_font_blob(&path) {
@@ -1093,6 +1096,65 @@ fn is_skipped_huge_bitmap_font(path: &Path) -> bool {
     };
     let lower = name.to_ascii_lowercase();
     lower.contains("emoji") || lower.contains("lastresort")
+}
+
+fn is_relevant_host_font_filename(path: &Path) -> bool {
+    const RELEVANT_TOKENS: &[&str] = &[
+        "sans",
+        "mono",
+        "inter",
+        "dejavu",
+        "liberation",
+        "noto",
+        "ubuntu",
+        "roboto",
+        "cantarell",
+        "segoe",
+        "arial",
+        "helvetica",
+        "sfns",
+        "sfpro",
+        "sfarabic",
+        "sfcompact",
+        "menlo",
+        "consola",
+        "courier",
+        "symbol",
+        "stix",
+        "cambria",
+        "hiragino",
+        "pingfang",
+        "heiti",
+        "gothic",
+        "mincho",
+        "meiryo",
+        "malgun",
+        "msyh",
+        "yahei",
+        "simhei",
+        "simsun",
+        "geeza",
+        "damascus",
+        "tahoma",
+        "arabic",
+        "hebrew",
+        "cjk",
+        "han",
+        "apple",
+        "lucida",
+        "fira",
+        "source",
+        "ibm",
+        "plex",
+        "jetbrains",
+        "hack",
+        "cascadia",
+    ];
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    RELEVANT_TOKENS.iter().any(|tok| lower.contains(tok))
 }
 
 fn read_font_blob(path: &Path) -> Option<SharedFontBlob> {
