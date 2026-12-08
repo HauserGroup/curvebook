@@ -894,11 +894,17 @@ impl DesktopWindowSession {
     /// # Errors
     /// Returns an error if lease renewal, command execution, or WAL journaling fails.
     pub fn execute_and_journal(&mut self, command_id: &str, params: Value) -> Result<CommandOutcome, String> {
+        self.execute_and_journal_engine(command_id, params).map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn execute_and_journal_engine(&mut self, command_id: &str, params: Value) -> Result<CommandOutcome, curvebook_engine::EngineError> {
         if let Some(journal) = &mut self.recovery_journal {
-            renew_journal_lease_on_command(journal)?;
+            renew_journal_lease_on_command(journal)
+                .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))?;
         }
-        let outcome = self.app.execute_command_with_journal(self.recovery_journal.as_mut(), command_id, params).map_err(|err| err.to_string())?;
+        let outcome = self.app.execute_command_with_journal(self.recovery_journal.as_mut(), command_id, params)?;
         self.finish_desktop_command_bookkeeping(command_id, outcome)
+            .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))
     }
 
     /// Execute a typed [`curvebook_engine::EngineCommand`] through
@@ -1646,7 +1652,7 @@ impl DesktopHostRuntime {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
                         let export_params = Self::build_native_export_params(spec.command, &target_sheet_id, &path, &path_str, params);
-                        let export_outcome = self.window_mut(window_id)?.execute_and_journal(spec.command, export_params)?;
+                        let mut export_outcome = self.window_mut(window_id)?.execute_and_journal(spec.command, export_params)?;
                         if self.window(window_id)?.app().canvas_dialogs.export_figure.open_folder_after_export
                             && matches!(
                                 spec.command,
@@ -1661,8 +1667,11 @@ impl DesktopHostRuntime {
                                     | "graph.exportEmf"
                                     | "layout.exportEmf"
                             )
+                            && let Err(err) = curvebook_platform::reveal_in_file_manager(&path)
                         {
-                            let _ = curvebook_platform::reveal_in_file_manager(&path);
+                            export_outcome
+                                .warnings
+                                .push(format!("Exported `{}` successfully, but could not reveal it in the file manager: {err}", path.display()));
                         }
                         Self::completed_file_dialog_outcome_with_warnings(window_id, spec.command, &path, &export_outcome.warnings)
                     }

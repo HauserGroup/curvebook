@@ -137,6 +137,12 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, S
             ));
         }
         let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        if ext.is_empty() {
+            return Err(format!(
+                "file `{}` has no file extension; expected .curvebook, .curvebook.d, .cbtemplate, .prism, .pzfx, .xlsx, .csv, or .tsv",
+                path.display()
+            ));
+        }
         return Err(format!(
             "unsupported file extension `.{ext}` for `{}`; expected .curvebook, .curvebook.d, .cbtemplate, .prism, .pzfx, .xlsx, .csv, or .tsv",
             path.display()
@@ -191,7 +197,7 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, S
             Ok(LoadedPathPayload::DelimitedTable { importer_id: desc.id, title: file_stem_title(path), is_tsv })
         }
         FormatKind::ResultTable | FormatKind::FigureVector | FormatKind::FigureRaster => {
-            Err(format!("format `{}` cannot be opened directly as a startup workspace document", desc.id))
+            Err(format!("format `{}` cannot be opened directly as a CurveBook project", desc.id))
         }
     }
 }
@@ -993,5 +999,22 @@ impl InterchangeExportKind {
             Self::Pzfx => matches!(dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::PzfxExportConfirm { .. }),
             Self::Archive => matches!(dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ArchiveExportConfirm { .. }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::classify_and_load_path;
+
+    #[test]
+    fn extensionless_file_reports_clear_missing_extension_message() {
+        let err = match classify_and_load_path(Path::new("/tmp/readme_without_extension")) {
+            Ok(_) => panic!("expected extensionless path to fail"),
+            Err(err) => err,
+        };
+        assert!(err.contains("has no file extension"), "unexpected error: {err}");
+        assert!(!err.contains("`.`"), "must not format empty extension as `.`: {err}");
     }
 }

@@ -311,7 +311,7 @@ pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<Archive
             ensure_schema_version_supported(version)?;
         }
     }
-    let manifest: ArchiveManifest = serde_json::from_str(manifest_text)?;
+    let manifest: ArchiveManifest = serde_json::from_str(manifest_text).map_err(|err| FormatError::json_context(MANIFEST_PATH, &err))?;
     reject_legacy_archive_magic(&manifest.format)?;
     if manifest.format != FORMAT_MAGIC {
         return Err(FormatError::UnsupportedFormat { reason: format!("unexpected archive format `{}`", manifest.format) });

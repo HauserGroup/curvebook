@@ -260,17 +260,30 @@ impl From<FormatError> for EngineError {
             FormatError::Io(detail) => {
                 (ErrorCode::IoError, Some(json!({ "io_error": detail })), Some("Verify file path permissions and disk availability."), true)
             }
-            FormatError::Json(detail) => (ErrorCode::CorruptData, Some(json!({ "json_error": detail })), None, false),
-            FormatError::InvalidZip { reason } => (ErrorCode::CorruptData, Some(json!({ "reason": reason })), None, false),
+            FormatError::Json(detail) => (
+                ErrorCode::CorruptData,
+                Some(json!({ "json_error": detail })),
+                Some("Verify the file is valid JSON and not truncated, or restore from a backup."),
+                false,
+            ),
+            FormatError::InvalidZip { reason } => (
+                ErrorCode::CorruptData,
+                Some(json!({ "reason": reason })),
+                Some("Verify the file is an intact `.curvebook`/`.cbtemplate` ZIP archive, or restore from a backup."),
+                false,
+            ),
             FormatError::CorruptCrc { entry, expected, actual } => (
                 ErrorCode::CorruptData,
                 Some(json!({ "entry": entry, "expected": expected, "actual": actual })),
                 Some("Restore from backup or checkpoint; archive CRC verification failed."),
                 false,
             ),
-            FormatError::UnsupportedCompression { entry, method } => {
-                (ErrorCode::UnsupportedFormat, Some(json!({ "entry": entry, "method": method })), None, false)
-            }
+            FormatError::UnsupportedCompression { entry, method } => (
+                ErrorCode::UnsupportedFormat,
+                Some(json!({ "entry": entry, "method": method })),
+                Some("Re-save the archive using standard Store or Deflate compression, or upgrade CurveBook."),
+                false,
+            ),
             FormatError::ZipBomb { reason } => {
                 (ErrorCode::ResourceLimit, Some(json!({ "reason": reason })), Some("Archive exceeds decompression safety limits."), false)
             }
@@ -284,7 +297,12 @@ impl From<FormatError> for EngineError {
                 (ErrorCode::PathEscape, Some(json!({ "path": path })), Some("Ensure all archive or file paths stay inside the allowed root."), false)
             }
             FormatError::DuplicateEntry { path } => (ErrorCode::AlreadyExists, Some(json!({ "path": path })), None, false),
-            FormatError::MissingArchiveEntry { path } => (ErrorCode::CorruptData, Some(json!({ "path": path })), None, false),
+            FormatError::MissingArchiveEntry { path } => (
+                ErrorCode::CorruptData,
+                Some(json!({ "path": path })),
+                Some("The archive is incomplete or corrupt; restore from a backup or checkpoint."),
+                false,
+            ),
             FormatError::UnsupportedSchemaVersion { version, max_supported } => (
                 ErrorCode::UnsupportedVersion,
                 Some(json!({ "version": version, "max_supported": max_supported })),
@@ -304,7 +322,12 @@ impl From<FormatError> for EngineError {
                 Some("Verify delimiter, quoting, and decimal separator settings."),
                 false,
             ),
-            FormatError::XmlParse { offset, reason } => (ErrorCode::CorruptData, Some(json!({ "offset": offset, "reason": reason })), None, false),
+            FormatError::XmlParse { offset, reason } => (
+                ErrorCode::CorruptData,
+                Some(json!({ "offset": offset, "reason": reason })),
+                Some("Verify the XML file is well-formed and not truncated."),
+                false,
+            ),
             FormatError::XmlDepthExceeded { depth, max } => (ErrorCode::ResourceLimit, Some(json!({ "depth": depth, "max": max })), None, false),
             FormatError::UnsupportedFormat { reason } => (ErrorCode::UnsupportedFormat, Some(json!({ "reason": reason })), None, false),
             FormatError::InvalidPipeline { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
@@ -2109,10 +2132,17 @@ impl Session {
 
     /// Re-evaluate all upstream-to-downstream dependencies in topological order, returning the full report.
     pub fn recalculate_all_with_report(&mut self) -> Result<dag::RecalcReport, EngineError> {
-        guard::run_guarded("project.recalculate", || {
+        let before_doc = self.doc.clone();
+        match guard::run_guarded("project.recalculate", || {
             let (report, _) = dag::recalculate_project_sanitized_with_report(&mut self.doc)?;
             Ok(report)
-        })
+        }) {
+            Ok(report) => Ok(report),
+            Err(err) => {
+                self.doc = before_doc;
+                Err(err)
+            }
+        }
     }
 
     /// Re-evaluate all upstream-to-downstream dependencies in topological order.
@@ -2320,5 +2350,22 @@ mod tests {
         let invalid2 = EngineCommand::decode_wire("table.setCell", json!({ "sheet_id": "col-budget", "unknown_field": true }));
         assert_eq!(invalid1.expect_err("invalid1").code, ErrorCode::BadInput);
         assert_eq!(invalid2.expect_err("invalid2").code, ErrorCode::BadInput);
+    }
+
+    #[test]
+    fn format_error_mappings_carry_actionable_remediations() {
+        use curvebook_format::FormatError;
+
+        let cases = [
+            FormatError::Json(String::from("manifest.json: EOF")),
+            FormatError::InvalidZip { reason: String::from("truncated central directory") },
+            FormatError::UnsupportedCompression { entry: String::from("document.json"), method: 93 },
+            FormatError::MissingArchiveEntry { path: String::from("manifest.json") },
+            FormatError::XmlParse { offset: 12, reason: String::from("unclosed tag") },
+        ];
+        for err in cases {
+            let mapped = EngineError::from(err);
+            assert!(mapped.remediation.as_deref().is_some_and(|r| !r.is_empty()), "expected remediation for {mapped:?}");
+        }
     }
 }

@@ -140,9 +140,14 @@ fn resolve_roc_auc_scalar(res: &ResultSheet, curve_ds_idx: usize, single_roc_cur
         .map(|s| s.value)
 }
 
-fn compute_roc_from_samples(controls: &[f64], cases: &[f64]) -> Option<(Vec<(f64, f64)>, f64)> {
-    let res = roc_curve_analysis(controls, cases, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).ok()?;
-    Some((res.points.into_iter().map(|p| (p.one_minus_specificity, p.sensitivity)).collect(), res.auc))
+fn compute_roc_from_samples(controls: &[f64], cases: &[f64], warnings: &mut Vec<ChartWarning>) -> Option<(Vec<(f64, f64)>, f64)> {
+    match roc_curve_analysis(controls, cases, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95) {
+        Ok(res) => Some((res.points.into_iter().map(|p| (p.one_minus_specificity, p.sensitivity)).collect(), res.auc)),
+        Err(err) => {
+            warnings.push(ChartWarning::new("roc_computation_failed", format!("ROC curve computation skipped: {err}")));
+            None
+        }
+    }
 }
 
 fn extract_roc_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<(Vec<(f64, f64)>, f64)> {
@@ -188,7 +193,7 @@ fn extract_roc_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Ve
         TableArchetype::Column(col) if col.data_sets.len() >= 2 => {
             let controls: Vec<f64> = col.data_sets.first()?.cells.iter().filter_map(|s| s.first().and_then(|c| c.active_number())).collect();
             let cases: Vec<f64> = col.data_sets.get(1)?.cells.iter().filter_map(|s| s.first().and_then(|c| c.active_number())).collect();
-            compute_roc_from_samples(&controls, &cases)
+            compute_roc_from_samples(&controls, &cases, warnings)
         }
         TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 2 => {
             let xi = graph.spec.multivariate.as_ref().map_or(0, |m| m.x_column);
@@ -210,13 +215,13 @@ fn extract_roc_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Ve
                         }
                     }
                     if !controls.is_empty() && !cases.is_empty() {
-                        return compute_roc_from_samples(&controls, &cases);
+                        return compute_roc_from_samples(&controls, &cases, warnings);
                     }
                 }
             }
             let controls: Vec<f64> = c0.cells.iter().filter_map(|c| c.active_number()).collect();
             let cases: Vec<f64> = c1.cells.iter().filter_map(|c| c.active_number()).collect();
-            compute_roc_from_samples(&controls, &cases)
+            compute_roc_from_samples(&controls, &cases, warnings)
         }
         TableArchetype::Xy(xy) => {
             let mut pts: Vec<(f64, f64)> = xy.active_xy_pairs(ds_idx).into_iter().filter(|(x, y)| x.is_finite() && y.is_finite()).collect();

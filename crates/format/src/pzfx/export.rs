@@ -932,7 +932,7 @@ pub fn export_pzfx_file(path: &Path, doc: &ProjectDocument) -> Result<PzfxExport
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
     }
     curvebook_platform::fs::write_atomic(path, &report.bytes)?;
     Ok(report)

@@ -1091,7 +1091,13 @@ fn execute_grid_clipboard_copy(app: &mut UiApp, cut: bool) -> Result<UiIntentOut
         (plan, clear_reqs, ds.frozen)
     };
     app.interaction.last_clipboard_text = Some(plan.tsv.clone());
-    let _ = app.write_clipboard_text(&plan.tsv);
+    if let Err(err) = app.write_clipboard_text(&plan.tsv) {
+        let detail =
+            if cut { format!("OS clipboard cut failed ({err}); cells were not cleared.") } else { format!("OS clipboard copy failed ({err}).") };
+        return Err(
+            EngineError::with_code(ErrorCode::IoError, detail).with_remediation("Retry the clipboard operation or check OS clipboard permissions.")
+        );
+    }
     if cut && !frozen && !clear_reqs.is_empty() {
         let last_outcome = app.execute_atomic_group(|a| {
             let mut out = None;

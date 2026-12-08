@@ -645,7 +645,14 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
         selected_rows: (sel.is_some() || has_hidden_rows).then_some(copied_rows),
         selected_cols: sel.map(|(_, _, c0, c1)| (c0..=c1).collect()),
     });
-    let _ = app.write_clipboard_text(&tsv);
+    if let Err(err) = app.write_clipboard_text(&tsv) {
+        app.canvas_dialogs.publish_notice(
+            crate::dialogs_canvas::NoticeSeverity::Warning,
+            format!("Copied table in-app, but writing to OS clipboard failed: {err}"),
+            Some(String::from("Retry copying or check OS clipboard permissions.")),
+            Some(crate::dialogs_canvas::NoticeKey::Operation(String::from("clipboard"))),
+        );
+    }
 
     crate::interaction::UiEventOutcome {
         handled: true,
