@@ -1,23 +1,28 @@
 //! Linear, logistic, and Poisson GLM, Passing-Bablok regression, collinearity/separation guards,
 //! and XY trapezoidal AUC tests.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::common::{
     assert_close, assert_close as assert_approx, assert_diagnostics_only, cell_num, cell_p, cell_p as cell_p_val, mv_cells_sheet, mv_num_sheet,
     mv_opt_sheet, run_kind, run_kind_sel, scalar, scalar_ds as scalar_value, scalar_opt, tab_by_id, xy_multi_sheet, xy_rep_sheet, xy_sheet,
 };
 use crate::survival::cox_kind;
 use curvebook_doc::{
-    AnalysisKind, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, CoxTieMethod, DataSheet, DescriptiveSpec, GlmFamily, GlmSpec,
+    AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, CoxTieMethod, DataSheet, DescriptiveSpec, GlmFamily, GlmSpec,
     MultivariateSpec, PassingBablokSpec, ResultCell, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
-use curvebook_stats::StatsError;
 use curvebook_stats::glm_ext::{compute_negbin_diagnostics, profile_ci_negbin};
 use curvebook_stats::regression::{
-    multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression, passing_bablok_regression,
+    PASSING_BABLOK_CANCEL_CHECK_INTERVAL, PASSING_BABLOK_MAX_N, PASSING_BABLOK_MAX_PAIRS, PASSING_BABLOK_MAX_SLOPE_BYTES, multiple_linear_regression,
+    multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression, passing_bablok_regression,
+    passing_bablok_regression_cancellable,
 };
+use curvebook_stats::{CancellableStatsError, StatsError, run_analysis_cancellable};
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::CaseFile;
 
@@ -901,4 +906,138 @@ fn d1_oracle_negbin_diagnostics_and_profile_ci_match_r_4_6_1() {
             ("dfbetas", diag.dfbetas.into()),
         ],
     );
+}
+
+#[test]
+fn passing_bablok_rejects_over_budget_sample_size_before_allocation() {
+    assert_eq!(PASSING_BABLOK_MAX_SLOPE_BYTES, 32 * 1024 * 1024);
+    assert_eq!(PASSING_BABLOK_MAX_PAIRS, PASSING_BABLOK_MAX_SLOPE_BYTES / std::mem::size_of::<f64>());
+    const {
+        assert!(PASSING_BABLOK_MAX_N * (PASSING_BABLOK_MAX_N - 1) / 2 <= PASSING_BABLOK_MAX_PAIRS);
+        assert!((PASSING_BABLOK_MAX_N + 1) * PASSING_BABLOK_MAX_N / 2 > PASSING_BABLOK_MAX_PAIRS);
+    }
+    assert_eq!(PASSING_BABLOK_CANCEL_CHECK_INTERVAL, 4_096);
+
+    let over_n = PASSING_BABLOK_MAX_N + 1;
+    let xs: Vec<f64> = (0..over_n).map(|i| i as f64).collect();
+    let ys: Vec<f64> = (0..over_n).map(|i| 1.5 + 1.1 * (i as f64)).collect();
+
+    let err = passing_bablok_regression(&xs, &ys, ConfidenceLevel::DEFAULT_95).unwrap_err();
+    assert_eq!(err, StatsError::InvalidParameter { name: "passing_bablok_max_n", value: over_n as f64 });
+
+    let err_c = passing_bablok_regression_cancellable(&xs, &ys, ConfidenceLevel::DEFAULT_95, None).unwrap_err();
+    assert_eq!(err_c, CancellableStatsError::Stats(StatsError::InvalidParameter { name: "passing_bablok_max_n", value: over_n as f64 }));
+
+    let sheet = xy_sheet("pb-over-budget", &xs, &ys);
+    let spec = AnalysisSpec::new(
+        SheetId::new("pb-over-budget-spec"),
+        sheet.id.clone(),
+        AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 1 }),
+    )
+    .unwrap();
+    let err_sheet = run_analysis_cancellable(&sheet, &spec, None).unwrap_err();
+    assert_eq!(err_sheet, CancellableStatsError::Stats(StatsError::InvalidParameter { name: "passing_bablok_max_n", value: over_n as f64 }));
+}
+
+#[test]
+fn passing_bablok_modular_indexing_matches_rotated_reference_with_k_offset() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    // Construct datasets with substantial k_offset > 0 (many pairwise slopes < -1),
+    // covering both odd and even valid_slopes counts and vertical (+inf) pairs.
+    let datasets: [(&str, Vec<f64>, Vec<f64>); 3] = [
+        ("negative-odd", vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], vec![20.0, 17.2, 13.5, 11.8, 7.1, 4.9, 1.0]),
+        ("negative-even-with-vertical", vec![1.0, 2.0, 2.0, 3.5, 5.0, 6.5, 8.0, 9.0], vec![18.0, 14.0, 22.0, 10.5, 7.2, 3.1, -1.5, -4.0]),
+        (
+            "large-k-offset-200",
+            (0..200).map(|i| (i as f64) * 0.5).collect(),
+            (0..200).map(|i| 500.0 - 2.3 * ((i as f64) * 0.5) + ((i % 7) as f64 - 3.0) * 1.7).collect(),
+        ),
+    ];
+
+    for (label, xs, ys) in datasets {
+        let res = passing_bablok_regression(&xs, &ys, conf).unwrap();
+        assert!(res.k_offset > 0, "{label}: expected k_offset > 0 to exercise modular wraparound");
+
+        // Independent reference that explicitly constructs the rotated angular vector.
+        let n = xs.len();
+        let mut slopes = Vec::new();
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let dx = xs[j] - xs[i];
+                let dy = ys[j] - ys[i];
+                if dx == 0.0 {
+                    if dy != 0.0 {
+                        slopes.push(f64::INFINITY);
+                    }
+                    continue;
+                }
+                let s = dy / dx;
+                if (s + 1.0).abs() > 1e-12 {
+                    slopes.push(s);
+                }
+            }
+        }
+        slopes.sort_by(f64::total_cmp);
+        let k_ref = slopes.iter().take_while(|&&s| s < -1.0).count();
+        let n_ref = slopes.len();
+        let mut angular = Vec::with_capacity(n_ref);
+        angular.extend_from_slice(&slopes[k_ref..]);
+        angular.extend_from_slice(&slopes[..k_ref]);
+        let slope_ref = if n_ref % 2 == 1 { angular[n_ref / 2] } else { 0.5 * (angular[n_ref / 2 - 1] + angular[n_ref / 2]) };
+
+        assert_eq!(res.valid_slopes, n_ref, "{label}: valid_slopes mismatch");
+        assert_eq!(res.k_offset, k_ref, "{label}: k_offset mismatch");
+        assert_eq!(res.slope.to_bits(), slope_ref.to_bits(), "{label}: slope must be bit-identical");
+    }
+}
+
+#[test]
+fn passing_bablok_cooperative_cancellation_and_uncancelled_parity() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // 1. Uncancelled parity on a small dataset with k_offset > 0.
+    let xs_small = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let ys_small = [12.0, 10.1, 8.5, 6.0, 4.2, 1.8, 0.5, -2.0];
+    let uncancelled = AtomicBool::new(false);
+    let direct = passing_bablok_regression(&xs_small, &ys_small, conf).unwrap();
+    let via_cancel = passing_bablok_regression_cancellable(&xs_small, &ys_small, conf, Some(&uncancelled)).unwrap();
+    assert_eq!(direct.valid_slopes, via_cancel.valid_slopes);
+    assert_eq!(direct.k_offset, via_cancel.k_offset);
+    assert_eq!(direct.slope.to_bits(), via_cancel.slope.to_bits());
+    assert_eq!(direct.intercept.to_bits(), via_cancel.intercept.to_bits());
+    assert_eq!(direct.slope_ci.0.to_bits(), via_cancel.slope_ci.0.to_bits());
+    assert_eq!(direct.slope_ci.1.to_bits(), via_cancel.slope_ci.1.to_bits());
+
+    let sheet_small = xy_sheet("pb-cancel-small", &xs_small, &ys_small);
+    let spec_small = AnalysisSpec::new(
+        SheetId::new("pb-cancel-small-spec"),
+        sheet_small.id.clone(),
+        AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 1 }),
+    )
+    .unwrap();
+    let rs_uncancelled = run_analysis_cancellable(&sheet_small, &spec_small, Some(&uncancelled)).unwrap();
+    assert_close(scalar(&rs_uncancelled, "Slope"), direct.slope, 1e-12, "uncancelled sheet slope");
+    assert_close(scalar(&rs_uncancelled, "Intercept"), direct.intercept, 1e-12, "uncancelled sheet intercept");
+
+    // 2. Pre-cancelled returns Cancelled immediately on both direct and dispatch entry points.
+    let pre_cancelled = AtomicBool::new(true);
+    assert_eq!(passing_bablok_regression_cancellable(&xs_small, &ys_small, conf, Some(&pre_cancelled)), Err(CancellableStatsError::Cancelled));
+    assert_eq!(run_analysis_cancellable(&sheet_small, &spec_small, Some(&pre_cancelled)), Err(CancellableStatsError::Cancelled));
+
+    // 3. Mid-run cancellation on a large within-budget dataset stops promptly without completing full sort.
+    let n_large = PASSING_BABLOK_MAX_N;
+    let xs_large: Vec<f64> = (0..n_large).map(|i| i as f64).collect();
+    let ys_large: Vec<f64> = (0..n_large).map(|i| 2.0 + 1.25 * (i as f64) + ((i % 5) as f64) * 0.1).collect();
+    let flag = Arc::new(AtomicBool::new(false));
+    let flag_setter = Arc::clone(&flag);
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let barrier_setter = Arc::clone(&barrier);
+    let handle = std::thread::spawn(move || {
+        barrier_setter.wait();
+        flag_setter.store(true, Ordering::Relaxed);
+    });
+    barrier.wait();
+    let mid_res = passing_bablok_regression_cancellable(&xs_large, &ys_large, conf, Some(&flag));
+    handle.join().unwrap();
+    assert_eq!(mid_res, Err(CancellableStatsError::Cancelled));
 }

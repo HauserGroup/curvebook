@@ -12,8 +12,10 @@
 //!
 //! Reference: Press, W. H., Teukolsky, S. A., Vetterling, W. T. & Flannery, B. P. (2007). *Numerical Recipes: The Art of Scientific Computing*, 3rd ed. Cambridge University Press.
 
-use curvebook_math::SafeClamp;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use curvebook_math::SafeClamp;
 
 use curvebook_doc::result_builder::{KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_opt_stars, text_cell};
 use curvebook_doc::{
@@ -36,7 +38,8 @@ use crate::linear::{
 };
 use crate::solver::{
     FittedDatasetResult, FittedParameterSummary, HorizontalLineComparisonReport, InterpolatedUnknown, ModelComparisonOutcome, NonlinearFitResult,
-    SolverConfig, compare_models_question, compare_vs_horizontal_line, evaluate_fit_flags, fit_nonlinear, ordered_nested_roles,
+    SolverConfig, compare_models_question, compare_vs_horizontal_line, evaluate_fit_flags, fit_nonlinear, fit_nonlinear_cancellable,
+    ordered_nested_roles,
 };
 use crate::types::{
     DataPoint, DatasetSeries, ExtractedFitData, HookContext, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data,
@@ -67,9 +70,22 @@ fn format_percent_label(pct: f64) -> String {
 /// Execute either a [`AnalysisKind::LinearRegression`] or [`AnalysisKind::NonlinearRegression`]
 /// [`AnalysisSpec`] against a [`DataSheet`] and return a populated [`ResultSheet`].
 pub fn execute_analysis(spec: &AnalysisSpec, sheet: &DataSheet, hooks: &HookContext) -> Result<ResultSheet, FitError> {
+    execute_analysis_cancellable(spec, sheet, hooks, None)
+}
+
+/// Execute a linear or nonlinear regression [`AnalysisSpec`] with cooperative cancellation.
+pub fn execute_analysis_cancellable(
+    spec: &AnalysisSpec,
+    sheet: &DataSheet,
+    hooks: &HookContext,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, FitError> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(FitError::Cancelled);
+    }
     match &spec.kind {
         AnalysisKind::LinearRegression(lin) => execute_linear_analysis(spec, lin, sheet),
-        AnalysisKind::NonlinearRegression(nl) => execute_nonlinear_analysis(spec, nl, sheet, hooks),
+        AnalysisKind::NonlinearRegression(nl) => execute_nonlinear_analysis_cancellable(spec, nl, sheet, hooks, cancelled),
         other => Err(FitError::InvalidParameter {
             name: "analysis.kind",
             reason: format!("Unsupported analysis kind `{}` for curvebook-fit", other.derive_auto_title()),
@@ -595,6 +611,20 @@ pub fn execute_nonlinear_analysis(
     sheet: &DataSheet,
     hooks: &HookContext,
 ) -> Result<ResultSheet, FitError> {
+    execute_nonlinear_analysis_cancellable(spec, nl_spec, sheet, hooks, None)
+}
+
+/// Execute nonlinear regression with cooperative cancellation and emit a complete [`ResultSheet`].
+pub fn execute_nonlinear_analysis_cancellable(
+    spec: &AnalysisSpec,
+    nl_spec: &NonlinearFitSpec,
+    sheet: &DataSheet,
+    hooks: &HookContext,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, FitError> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(FitError::Cancelled);
+    }
     let mut result = ResultSheet::new(spec.clone())?;
     if let Some(dist_spec) = &nl_spec.plot_distribution {
         let plot = evaluate_theoretical_distribution(dist_spec, hooks, nl_spec.plot_x_min, nl_spec.plot_x_max, 256)?;
@@ -604,7 +634,7 @@ pub fn execute_nonlinear_analysis(
     let PreparedNonlinearFit { datasets, mv_y_col_map, accounting, ignored_non_numeric, model, config } =
         prepare_nonlinear_fit(spec, nl_spec, sheet)?;
 
-    let fit = match fit_nonlinear(model.as_ref(), &datasets, hooks, &config) {
+    let fit = match fit_nonlinear_cancellable(model.as_ref(), &datasets, hooks, &config, cancelled) {
         Ok(fit) => fit,
         Err(FitError::BadInitialValues { reason }) if nl_spec.custom_dsl.is_none() && !nl_spec.plot_function_only => {
             if let Some(warn) = detect_log_x_scale_mismatch_datasets(&nl_spec.equation_id, &datasets) {

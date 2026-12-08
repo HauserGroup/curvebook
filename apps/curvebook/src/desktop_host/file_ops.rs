@@ -295,6 +295,7 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
         session
             .execute_typed(curvebook_engine::EngineCommand::ProjectRecalculate(curvebook_engine::cmd::project::RecalculateParams {
                 include_external_links: Some(false),
+                authorized_external_paths: None,
             }))
             .map_err(|err| format!("failed to recalculate merged startup project: {err}"))?;
     }

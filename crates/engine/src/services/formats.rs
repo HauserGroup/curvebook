@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -16,7 +18,7 @@ use curvebook_format::{
     compare_recomputed_against_reference, import_prism_bytes, import_pzfx_bytes, import_xlsx_bytes, is_binary_pzf_bytes,
     open_archive_bytes_with_warnings,
 };
-use curvebook_format::{is_unpacked_project_dir, open_project_unpacked_dir_with_warnings};
+use curvebook_format::{is_unpacked_project_dir, open_project_unpacked_dir_with_warnings_and_bytes};
 use curvebook_platform::PlatformError;
 
 use crate::{EngineError, dag};
@@ -48,26 +50,87 @@ pub fn is_unpacked_project_path(path: &Path) -> bool {
     has_unpacked_dir_suffix(path) || is_unpacked_project_dir(path)
 }
 
-/// Compute total file byte size inside an unpacked directory tree.
+/// Maximum directory nesting depth traversed by [`dir_size_bytes`].
+pub const MAX_DIR_SIZE_DEPTH: usize = 16;
+
+/// Maximum total directory entries inspected by [`dir_size_bytes`].
+pub const MAX_DIR_SIZE_ENTRIES: usize = 10_000;
+
+/// Compute total regular-file byte size inside a directory tree without following symlinks.
+///
+/// Enforces [`MAX_DIR_SIZE_DEPTH`] and [`MAX_DIR_SIZE_ENTRIES`], skips symbolic links without
+/// statting or descending into their targets, and tracks visited directories to break cycles or
+/// repeated aliases.
 ///
 /// # Errors
-/// Returns [`EngineError`] with [`ErrorCode::IoError`] if directory traversal or metadata lookup fails.
+/// Returns [`EngineError`] with:
+/// - [`ErrorCode::BadInput`] if `root` is a symbolic link or not a directory,
+/// - [`ErrorCode::ResourceLimit`] if traversal exceeds [`MAX_DIR_SIZE_DEPTH`] or
+///   [`MAX_DIR_SIZE_ENTRIES`], or
+/// - [`ErrorCode::IoError`] if directory traversal or metadata lookup fails.
 pub fn dir_size_bytes(root: &Path) -> Result<usize, EngineError> {
+    let root_meta = fs::symlink_metadata(root)
+        .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed to stat `{}`: {err}", root.display())).with_retryable(true))?;
+    if root_meta.file_type().is_symlink() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`{}` must not be a symbolic link", root.display())));
+    }
+    if !root_meta.is_dir() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`{}` is not a directory", root.display())));
+    }
+    let canon_root = fs::canonicalize(root)
+        .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed to resolve `{}`: {err}", root.display())).with_retryable(true))?;
+
     let mut total = 0_u64;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut visited_entries = 0_usize;
+    let mut stack = vec![(canon_root.clone(), 0_usize)];
+    let mut visited_paths = HashSet::new();
+    visited_paths.insert(canon_root.clone());
+    #[cfg(unix)]
+    let mut visited_inodes = HashSet::new();
+    #[cfg(unix)]
+    visited_inodes.insert((root_meta.dev(), root_meta.ino()));
+
+    while let Some((dir, depth)) = stack.pop() {
         let entries = fs::read_dir(&dir)
             .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed to read `{}`: {err}", dir.display())).with_retryable(true))?;
         for entry in entries {
             let entry = entry.map_err(|err| {
                 EngineError::with_code(ErrorCode::IoError, format!("failed to inspect `{}`: {err}", dir.display())).with_retryable(true)
             })?;
-            let meta = entry.metadata().map_err(|err| {
-                EngineError::with_code(ErrorCode::IoError, format!("failed to stat `{}`: {err}", entry.path().display())).with_retryable(true)
+            visited_entries = visited_entries.saturating_add(1);
+            if visited_entries > MAX_DIR_SIZE_ENTRIES {
+                return Err(EngineError::with_code(
+                    ErrorCode::ResourceLimit,
+                    format!("directory `{}` exceeds maximum entry limit ({MAX_DIR_SIZE_ENTRIES})", root.display()),
+                ));
+            }
+            let entry_path = entry.path();
+            let meta = fs::symlink_metadata(&entry_path).map_err(|err| {
+                EngineError::with_code(ErrorCode::IoError, format!("failed to stat `{}`: {err}", entry_path.display())).with_retryable(true)
             })?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
             if meta.is_dir() {
-                stack.push(entry.path());
-            } else {
+                let next_depth = depth.saturating_add(1);
+                if next_depth > MAX_DIR_SIZE_DEPTH {
+                    return Err(EngineError::with_code(
+                        ErrorCode::ResourceLimit,
+                        format!("directory `{}` exceeds maximum traversal depth ({MAX_DIR_SIZE_DEPTH})", root.display()),
+                    ));
+                }
+                #[cfg(unix)]
+                if !visited_inodes.insert((meta.dev(), meta.ino())) {
+                    continue;
+                }
+                let canon_child = fs::canonicalize(&entry_path).map_err(|err| {
+                    EngineError::with_code(ErrorCode::IoError, format!("failed to resolve `{}`: {err}", entry_path.display())).with_retryable(true)
+                })?;
+                if !canon_child.starts_with(&canon_root) || !visited_paths.insert(canon_child.clone()) {
+                    continue;
+                }
+                stack.push((canon_child, next_depth));
+            } else if meta.is_file() {
                 total = total.saturating_add(meta.len());
             }
         }
@@ -233,9 +296,8 @@ pub fn load_project_from_path_with_xlsx_options(
     xlsx_options: Option<&XlsxImportOptions>,
 ) -> Result<(LoadedProject, usize), EngineError> {
     if is_unpacked_project_path(path) {
-        let (mut doc, mut warnings) = open_project_unpacked_dir_with_warnings(path)?;
+        let (mut doc, mut warnings, total_bytes) = open_project_unpacked_dir_with_warnings_and_bytes(path)?;
         warnings.extend(normalize_loaded_document(&mut doc));
-        let total_bytes = dir_size_bytes(path)?;
         return Ok((LoadedProject { doc, format_tag: "curvebook.d", warnings }, total_bytes));
     }
     let limit = FormatRegistry::default_registry().importer_for_path(path).map_or(MAX_ARCHIVE_FILE_BYTES, |importer| importer.max_input_bytes());

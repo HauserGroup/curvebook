@@ -94,7 +94,10 @@ fn r1_s12_01_batch_run_and_direct_workdir_reject_stored_external_link_escapes() 
         serde_json::to_vec_pretty(&json!({
             "schema": "curvebook.batch.v1",
             "project": "linked_ok.curvebook",
-            "commands": [{ "cmd": "project.recalculate", "params": { "include_external_links": true } }],
+            "commands": [{
+                "cmd": "project.recalculate",
+                "params": { "include_external_links": true, "authorized_external_paths": ["inside_data.csv"] }
+            }],
             "exports": [{ "format": "csv", "sheet": "d1", "out": "out_ok.csv" }]
         }))
         .expect("json"),
@@ -322,5 +325,68 @@ fn relative_external_link_binds_origin_across_working_directories() -> Result<()
         .or_else(|| res_json["scalars"]["Mean"].as_f64())
         .ok_or_else(|| format!("missing Mean in exported result: {res_json}"))?;
     assert!((mean - 20.0).abs() < 1e-9, "expected dir1 mean 20.0, got {mean} (payload: {res_json})");
+    Ok(())
+}
+
+#[test]
+fn run_and_batch_stdin_and_source_workdir_containment() -> Result<(), Box<dyn std::error::Error>> {
+    let dirs = TempDirPair::new("source-workdir-stdin");
+    let outside_script = dirs.outside.join("outside.ndjson");
+    fs::write(&outside_script, format!("{}\n", json!({ "cmd": "project.save", "params": { "path": "leaked.curvebook" } })))?;
+    let outside_manifest = dirs.outside.join("outside_manifest.json");
+    fs::write(
+        &outside_manifest,
+        serde_json::to_vec_pretty(&json!({
+            "schema": "curvebook.batch.v1",
+            "commands": [{ "cmd": "project.inspect" }],
+            "exports": []
+        }))?,
+    )?;
+
+    let wd_str = dirs.workdir.display().to_string();
+    let out_script_str = outside_script.display().to_string();
+    let out_manifest_str = outside_manifest.display().to_string();
+    let stdin_script = format!("{}\n", json!({ "cmd": "project.inspect" }));
+    let stdin_manifest = serde_json::to_string(&json!({
+        "schema": "curvebook.batch.v1",
+        "commands": [{ "cmd": "project.inspect" }],
+        "exports": []
+    }))?;
+
+    run_cli_cases(&[
+        CliCase {
+            label: "run_outside_abs",
+            args: &["run", &out_script_str, "--workdir", &wd_str, "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 2, code: "path_escape", category: "policy" },
+            stdout_contains: &[],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "batch_outside_abs",
+            args: &["batch", &out_manifest_str, "--workdir", &wd_str, "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 2, code: "path_escape", category: "policy" },
+            stdout_contains: &[],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "run_stdin_under_workdir",
+            args: &["run", "-", "--workdir", &wd_str, "--json"],
+            stdin: Some(stdin_script.as_bytes()),
+            expect: CliExpect::Ok,
+            stdout_contains: &["\"commands_executed\": 1"],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "batch_stdin_under_workdir",
+            args: &["batch", "-", "--workdir", &wd_str, "--json"],
+            stdin: Some(stdin_manifest.as_bytes()),
+            expect: CliExpect::Ok,
+            stdout_contains: &["\"commands_executed\": 1"],
+            stderr_contains: &[],
+        },
+    ])?;
+    assert!(!dirs.workdir.join("leaked.curvebook").exists());
     Ok(())
 }

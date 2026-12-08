@@ -43,5 +43,6 @@ pub use export::{
 pub use graphs::REBUILT_GRAPH_WARNING_LABEL;
 pub use import::{MAX_PROJECT_CELLS, import_prism_bytes, import_prism_bytes_with_limits};
 pub use schema::{
-    ArchiveIdIndex, ExternalDocumentDialect, IdLookup, parse_archive_color, parse_rich_text_value, parse_row_index_ranges, parse_strict_iso8601_date,
+    ArchiveIdIndex, ExternalDocumentDialect, IdLookup, MAX_EXTERNAL_INDEX_SHEET_ATTRS, MAX_EXTERNAL_INDEX_SHEET_REFS, parse_archive_color,
+    parse_rich_text_value, parse_row_index_ranges, parse_strict_iso8601_date,
 };

@@ -800,3 +800,138 @@ fn rv69_implicit_root_finder_rejects_poles_and_finds_true_roots() {
     }
     assert!((dsl_compile("1 / (Y - 0.5) + 1 = 0").eval(&[1.0], &[], 0).unwrap() - (-0.5)).abs() < 1e-11);
 }
+
+#[test]
+fn explicit_dsl_fit_wide_vm_budget_exceeded_across_individually_valid_calls() {
+    use curvebook_fit::dsl::enter_explicit_fit_budget_override;
+
+    let model = dsl_compile("Y = A * exp(-K * X) + B * sin(C * X) + D");
+    // A single evaluation succeeds well below per-call MAX_VM_STEPS.
+    assert!(model.eval(&[1.0], &[10.0, 0.3, 1.5, 0.8, 2.0], 0).is_some());
+
+    let xs: Vec<f64> = (0..40).map(|i| i as f64 * 0.2).collect();
+    let ys: Vec<f64> = xs.iter().map(|&x| 10.0 * (-0.3 * x).exp() + 1.5 * (0.8 * x).sin() + 2.0).collect();
+    let ds = series_xy(0, "ExplicitBudget", &xs, &ys);
+    let cfg =
+        SolverConfig { use_simplex_warm_start: false, compute_profile_ci: false, compute_hougaard: false, max_iters: 50, ..SolverConfig::default() };
+
+    let err = {
+        let _cap = enter_explicit_fit_budget_override(500);
+        fit_nonlinear(&model, std::slice::from_ref(&ds), &HookContext::default(), &cfg)
+            .expect_err("fit-wide explicit VM budget should fail deterministically")
+    };
+    assert_eq!(err, FitError::ExplicitVmBudgetExceeded { limit: 500 });
+
+    // Once the override guard is dropped, the exact same fit succeeds under the default budget.
+    let ok = fit_nonlinear(&model, &[ds], &HookContext::default(), &cfg).expect("default budget should allow normal explicit DSL fit");
+    assert_eq!(ok.status, FitStatus::Converged);
+}
+
+#[test]
+fn explicit_dsl_jacobian_and_trial_sweeps_deduct_from_fit_wide_budget() {
+    use curvebook_fit::dsl::enter_explicit_fit_budget_override;
+
+    let model = dsl_compile("Y = A * exp(-K * X) + B");
+    let xs: Vec<f64> = (0..12).map(|i| i as f64 * 0.5).collect();
+    let ys: Vec<f64> = xs.iter().map(|&x| 50.0 * (-0.4 * x).exp() + 5.0).collect();
+    let ds = series_xy(0, "JacobianAndTrial", &xs, &ys);
+    let cfg = SolverConfig {
+        parameter_rules: vec![
+            rule_local_bounds("A", Some(20.0), None, None),
+            rule_local_bounds("K", Some(0.1), None, None),
+            rule_local_bounds("B", Some(1.0), None, None),
+        ],
+        use_simplex_warm_start: false,
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        max_iters: 100,
+        ..SolverConfig::default()
+    };
+
+    // Budget enough for initial residual sweep (~12 * 13 = ~156 ops) so initial eval passes,
+    // but insufficient for the finite-difference Jacobian (2 * 3 * 12 = 72 evals).
+    let jac_err = {
+        let _cap = enter_explicit_fit_budget_override(400);
+        fit_nonlinear(&model, std::slice::from_ref(&ds), &HookContext::default(), &cfg)
+            .expect_err("Jacobian sweep must deduct from fit-wide explicit VM budget")
+    };
+    assert_eq!(jac_err, FitError::ExplicitVmBudgetExceeded { limit: 400 });
+
+    // Budget enough for initial residual + first Jacobian (~1,100 ops), but exhausted during
+    // LM trial-step sweeps / subsequent iterations — must return ExplicitVmBudgetExceeded rather
+    // than treating budget exhaustion as a rejected trial step.
+    let trial_err = {
+        let _cap = enter_explicit_fit_budget_override(1_400);
+        fit_nonlinear(&model, &[ds], &HookContext::default(), &cfg).expect_err("trial sweeps must deduct from fit-wide explicit VM budget")
+    };
+    assert_eq!(trial_err, FitError::ExplicitVmBudgetExceeded { limit: 1_400 });
+}
+
+#[test]
+fn nonlinear_fit_cancellable_aborts_promptly_during_sweep_and_jacobian() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, DataSheet, NonlinearFitSpec, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_fit::{EquationCategory, execute_analysis_cancellable, fit_nonlinear_cancellable};
+
+    struct CancelAfterNEvals {
+        inner: CompiledDslModel,
+        evals: AtomicUsize,
+        cancel_at: usize,
+        cancelled: AtomicBool,
+    }
+
+    impl ParametricModel for CancelAfterNEvals {
+        fn id(&self) -> &str {
+            self.inner.id()
+        }
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn category(&self) -> EquationCategory {
+            self.inner.category()
+        }
+        fn param_names(&self) -> &[String] {
+            self.inner.param_names()
+        }
+        fn eval(&self, x: &[f64], params: &[f64], dataset_index: usize) -> Option<f64> {
+            let n = self.evals.fetch_add(1, Ordering::Relaxed) + 1;
+            if n >= self.cancel_at {
+                self.cancelled.store(true, Ordering::Relaxed);
+            }
+            self.inner.eval(x, params, dataset_index)
+        }
+        fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
+            self.inner.initial_guess(points)
+        }
+    }
+
+    let inner = dsl_compile("Y = A * exp(-K * X) + B");
+    let xs: Vec<f64> = (0..1_200).map(|i| i as f64 * 0.01).collect();
+    let ys: Vec<f64> = xs.iter().map(|&x| 10.0 * (-0.3 * x).exp() + 2.0).collect();
+    let ds = series_xy(0, "CancelSweep", &xs, &ys);
+    let cfg =
+        SolverConfig { use_simplex_warm_start: false, compute_profile_ci: false, compute_hougaard: false, max_iters: 500, ..SolverConfig::default() };
+
+    // 1. Mid-sweep cancellation aborts within a bounded observation stride (every 256 observations).
+    let wrapper = CancelAfterNEvals { inner: inner.clone(), evals: AtomicUsize::new(0), cancel_at: 300, cancelled: AtomicBool::new(false) };
+    let res = fit_nonlinear_cancellable(&wrapper, std::slice::from_ref(&ds), &HookContext::default(), &cfg, Some(&wrapper.cancelled));
+    assert_eq!(res.expect_err("mid-sweep cancellation must return Cancelled"), FitError::Cancelled);
+    let total_evals = wrapper.evals.load(Ordering::Relaxed);
+    assert!(total_evals < 600, "expected cancellation to abort within one 256-observation stride after eval 300, got {total_evals} evals");
+
+    // 2. Pre-cancelled execute_analysis_cancellable returns FitError::Cancelled immediately.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+    for r in 0..6 {
+        xy.x_cells[r][0] = Cell::number(r as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number(10.0 * (-0.3 * r as f64).exp() + 2.0);
+    }
+    let sheet = DataSheet::new("ds-cancel", "CancelXY", TableArchetype::Xy(xy)).unwrap();
+    let mut nl = NonlinearFitSpec::new("custom_cancel");
+    nl.custom_dsl = Some(String::from("Y = A * exp(-K * X) + B"));
+    let spec = AnalysisSpec::new("fit-cancel", "ds-cancel", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+    let pre_cancelled = AtomicBool::new(true);
+    let err = execute_analysis_cancellable(&spec, &sheet, &HookContext::default(), Some(&pre_cancelled))
+        .expect_err("pre-cancelled analysis must return Cancelled");
+    assert_eq!(err, FitError::Cancelled);
+}

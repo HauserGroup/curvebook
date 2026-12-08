@@ -20,7 +20,7 @@ use crate::archive::{
     validate_archive_save_limits, validate_project_document_with_mode,
 };
 use crate::csv::{CsvOptions, import_csv_to_datasheet_with_budget, parse_cell_token, parse_delimited_records};
-use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
+use crate::error::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind};
 use crate::image_asset::validate_image_asset_parts;
 use crate::prism::analyses::{AnalysisImportContext, ExternalDataSetPositions, import_external_analyses};
 use crate::prism::graphs::{GraphImportContext, import_external_graphs};
@@ -248,13 +248,14 @@ fn route_document_json(zip_index: &mut ZipIndex<'_>, root_prefix: &str, warnings
 fn import_external_indexed_archive(
     zip_index: &mut ZipIndex<'_>,
     doc_val: &serde_json::Value,
-    mut warnings: Vec<ImportWarning>,
+    warnings: Vec<ImportWarning>,
 ) -> Result<ImportReport, FormatError> {
+    let doc_index = ExternalDocumentIndex::from_json_bounded(doc_val)?;
     let id_index = ArchiveIdIndex::from_zip_index(zip_index);
-    let doc_index = ExternalDocumentIndex::from_json(doc_val);
+    let mut warnings = BoundedImportWarnings::from_vec(warnings);
 
     let raw_proj_title = doc_index.title.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| String::from("Imported Project"));
-    let proj_title = clamp_title(&raw_proj_title, "project", &mut warnings);
+    let proj_title = warnings.with_scratch(|buf| clamp_title(&raw_proj_title, "project", buf));
     let mut doc = ProjectDocument::new(proj_title)?;
     let mut used_ids: HashSet<String> = HashSet::new();
     let mut used_cells: usize = 0;
@@ -350,9 +351,9 @@ fn import_external_indexed_archive(
 
     // 6. Report unread/opaque entries (e.g. `.dt`, `.bin`, `.cache`, `misc/*`) via `ZipIndex`
     // without decompressing them.
-    report_unread_opaque_entries(zip_index, &mut warnings);
+    warnings.with_scratch(|buf| report_unread_opaque_entries(zip_index, buf));
 
-    let remap = sanitize_invalid_document_sheet_ids(&mut doc, &mut warnings);
+    let remap = warnings.with_scratch(|buf| sanitize_invalid_document_sheet_ids(&mut doc, buf));
     if !remap.is_empty() {
         for pref in &mut promoted_analyses {
             if let Some(new_id) = remap.get(&pref.sheet_id) {
@@ -363,9 +364,9 @@ fn import_external_indexed_archive(
     let mut doc_warnings = Vec::new();
     validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut doc_warnings)?;
     for msg in doc_warnings {
-        warnings.push(ImportWarning::new(ImportWarningKind::TruncatedMetadata, ".prism", msg));
+        warnings.push_with(|| ImportWarning::new(ImportWarningKind::TruncatedMetadata, ".prism", msg));
     }
-    Ok(ImportReport { document: doc, warnings, promoted_analyses })
+    Ok(ImportReport::with_promoted_analyses(doc, warnings.into_vec(), promoted_analyses))
 }
 
 fn report_unread_opaque_entries(zip_index: &ZipIndex<'_>, warnings: &mut Vec<ImportWarning>) {
@@ -423,24 +424,28 @@ fn import_external_data_sheet(
     used_ids: &mut HashSet<String>,
     used_cells: &mut usize,
     remaining_attr_ranges: &mut usize,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<Option<(DataSheet, Vec<String>)>, FormatError> {
     let sheet_path = match id_index.find_data_sheet_json(sheet_uid) {
         IdLookup::Found(p) => p,
         IdLookup::Missing => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                sheet_uid,
-                format!("data sheet `{sheet_uid}` has no matching `sheet.json`; skipping table"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    sheet_uid,
+                    format!("data sheet `{sheet_uid}` has no matching `sheet.json`; skipping table"),
+                )
+            });
             return Ok(None);
         }
         IdLookup::Ambiguous(candidates) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                sheet_uid,
-                format!("ambiguous `sheet.json` paths for data sheet `{sheet_uid}` ({} candidates); skipping table", candidates.len()),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    sheet_uid,
+                    format!("ambiguous `sheet.json` paths for data sheet `{sheet_uid}` ({} candidates); skipping table", candidates.len()),
+                )
+            });
             return Ok(None);
         }
     };
@@ -452,11 +457,13 @@ fn import_external_data_sheet(
         BoundedJsonOutcome::Value(v) => v,
         BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
         BoundedJsonOutcome::SyntaxOrType(err) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                sheet_path,
-                format!("could not parse data `sheet.json` for `{sheet_uid}`: {err}"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    sheet_path,
+                    format!("could not parse data `sheet.json` for `{sheet_uid}`: {err}"),
+                )
+            });
             return Ok(None);
         }
     };
@@ -468,30 +475,36 @@ fn import_external_data_sheet(
     }
 
     let Some(table_uid) = sheet_meta.table.uid.as_deref().filter(|s| !s.trim().is_empty()) else {
-        warnings.push(ImportWarning::new(
-            ImportWarningKind::MissingMetadata,
-            sheet_uid,
-            format!("data sheet `{sheet_uid}` is missing `table.uid`; skipping table"),
-        ));
+        warnings.push_with(|| {
+            ImportWarning::new(
+                ImportWarningKind::MissingMetadata,
+                sheet_uid,
+                format!("data sheet `{sheet_uid}` is missing `table.uid`; skipping table"),
+            )
+        });
         return Ok(None);
     };
 
     let csv_path = match id_index.find_table_csv(table_uid) {
         IdLookup::Found(p) => p,
         IdLookup::Missing => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                table_uid,
-                format!("data table `{table_uid}` for sheet `{sheet_uid}` has no matching `data.csv`; skipping table"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    table_uid,
+                    format!("data table `{table_uid}` for sheet `{sheet_uid}` has no matching `data.csv`; skipping table"),
+                )
+            });
             return Ok(None);
         }
         IdLookup::Ambiguous(candidates) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                table_uid,
-                format!("ambiguous `data.csv` paths for table `{table_uid}` ({} candidates); skipping table", candidates.len()),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    table_uid,
+                    format!("ambiguous `data.csv` paths for table `{table_uid}` ({} candidates); skipping table", candidates.len()),
+                )
+            });
             return Ok(None);
         }
     };
@@ -523,7 +536,7 @@ fn import_external_data_sheet(
         None => None,
     };
 
-    let Some(plan) = resolve_external_table_plan(&sheet_meta, &y_sets, sheet_uid, warnings) else {
+    let Some(plan) = warnings.with_scratch(|buf| resolve_external_table_plan(&sheet_meta, &y_sets, sheet_uid, buf)) else {
         return Ok(None);
     };
 
@@ -548,7 +561,7 @@ fn import_external_data_sheet(
         return Err(FormatError::Doc(curvebook_doc::DocError::TooManySubcolumns { count: y_subs, max: MAX_SUBCOLUMNS }));
     }
 
-    let (x_csv_cols, x_mode) = resolve_x_layout(&sheet_meta, x_set.as_ref(), sheet_uid, warnings);
+    let (x_csv_cols, x_mode) = warnings.with_scratch(|buf| resolve_x_layout(&sheet_meta, x_set.as_ref(), sheet_uid, buf));
     let projected_cells = estimate_external_sheet_cells(plan.kind, row_count, x_mode.subcolumn_count(), ds_count, y_subs).ok_or_else(|| {
         FormatError::InvalidPipeline { reason: format!("sheet `{sheet_uid}` cell allocation overflows project budget cap ({MAX_PROJECT_CELLS})") }
     })?;
@@ -570,25 +583,27 @@ fn import_external_data_sheet(
         .or_else(|| sheet_meta.title.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("Table {}", idx + 1));
-    let sid = allocate_valid_unique_sheet_id(Some(sheet_uid), "data", idx + 1, used_ids, warnings);
-    let title = clamp_title(&raw_title, sid.as_str(), warnings);
+    let sid = warnings.with_scratch(|buf| allocate_valid_unique_sheet_id(Some(sheet_uid), "data", idx + 1, used_ids, buf));
+    let title = warnings.with_scratch(|buf| clamp_title(&raw_title, sid.as_str(), buf));
 
-    let archetype = build_external_archetype(
-        &ExternalBuildInput {
-            sheet_meta: &sheet_meta,
-            plan: &plan,
-            records: &records,
-            csv_opts: &csv_opts,
-            x_csv_cols,
-            x_mode,
-            row_titles_set: row_titles_set.as_ref(),
-            x_set: x_set.as_ref(),
-            y_sets: &y_sets,
-            subcol_titles: subcol_titles.as_ref(),
-            sheet_uid,
-        },
-        warnings,
-    )?;
+    let archetype = warnings.with_scratch(|buf| {
+        build_external_archetype(
+            &ExternalBuildInput {
+                sheet_meta: &sheet_meta,
+                plan: &plan,
+                records: &records,
+                csv_opts: &csv_opts,
+                x_csv_cols,
+                x_mode,
+                row_titles_set: row_titles_set.as_ref(),
+                x_set: x_set.as_ref(),
+                y_sets: &y_sets,
+                subcol_titles: subcol_titles.as_ref(),
+                sheet_uid,
+            },
+            buf,
+        )
+    })?;
 
     let mut ds = DataSheet::new(sid, title, archetype)?;
     ds.frozen = attr.is_some_and(|a| a.is_frozen);
@@ -605,14 +620,16 @@ fn import_data_floating_notes(
     id_index: &ArchiveIdIndex,
     sheet_path: &str,
     note_refs: &[Value],
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<Vec<FloatingNote>, FormatError> {
     if note_refs.len() > MAX_FLOATING_NOTES_PER_SHEET {
-        warnings.push(ImportWarning::new(
-            ImportWarningKind::IgnoredSection,
-            sheet_path,
-            format!("reading the first {MAX_FLOATING_NOTES_PER_SHEET} of {} floating note references", note_refs.len()),
-        ));
+        warnings.push_with(|| {
+            ImportWarning::new(
+                ImportWarningKind::IgnoredSection,
+                sheet_path,
+                format!("reading the first {MAX_FLOATING_NOTES_PER_SHEET} of {} floating note references", note_refs.len()),
+            )
+        });
     }
 
     let mut notes = Vec::new();
@@ -624,11 +641,13 @@ fn import_data_floating_notes(
         let path = match id_index.find_data_floating_note_json(sheet_path, uid) {
             IdLookup::Found(path) => path,
             IdLookup::Missing | IdLookup::Ambiguous(_) => {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    sheet_path,
-                    format!("could not resolve a unique data-sheet floating note for `{uid}`"),
-                ));
+                warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        sheet_path,
+                        format!("could not resolve a unique data-sheet floating note for `{uid}`"),
+                    )
+                });
                 continue;
             }
         };
@@ -639,12 +658,12 @@ fn import_data_floating_notes(
             BoundedJsonOutcome::Value(value) => value,
             BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
             BoundedJsonOutcome::SyntaxOrType(err) => {
-                warnings.push(ImportWarning::new(ImportWarningKind::MissingMetadata, path, format!("could not parse floating note: {err}")));
+                warnings.push_with(|| ImportWarning::new(ImportWarningKind::MissingMetadata, path, format!("could not parse floating note: {err}")));
                 continue;
             }
         };
         let Some(text) = value.get("text") else {
-            warnings.push(ImportWarning::new(ImportWarningKind::MissingMetadata, path, "floating note is missing text"));
+            warnings.push_with(|| ImportWarning::new(ImportWarningKind::MissingMetadata, path, "floating note is missing text"));
             continue;
         };
         let (body, _) = parse_rich_text_value(text);
@@ -663,7 +682,9 @@ fn import_data_floating_notes(
         note.minimized = value.get("isCollapsed").and_then(Value::as_bool).unwrap_or(false);
         match note.validate() {
             Ok(()) => notes.push(note),
-            Err(err) => warnings.push(ImportWarning::new(ImportWarningKind::IgnoredSection, path, format!("skipped invalid floating note: {err}"))),
+            Err(err) => {
+                warnings.push_with(|| ImportWarning::new(ImportWarningKind::IgnoredSection, path, format!("skipped invalid floating note: {err}")));
+            }
         }
     }
     Ok(notes)
@@ -675,27 +696,31 @@ fn load_required_dataset(
     set_uid: &str,
     sheet_uid: &str,
     remaining_attr_ranges: &mut usize,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<Option<ExternalDataSetJson>, FormatError> {
     let path = match id_index.find_dataset_json(set_uid) {
         IdLookup::Found(p) => p,
         IdLookup::Missing => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                set_uid,
-                format!("dataset `{set_uid}` referenced by sheet `{sheet_uid}` was not found; skipping table"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    set_uid,
+                    format!("dataset `{set_uid}` referenced by sheet `{sheet_uid}` was not found; skipping table"),
+                )
+            });
             return Ok(None);
         }
         IdLookup::Ambiguous(candidates) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                set_uid,
-                format!(
-                    "ambiguous dataset paths for `{set_uid}` referenced by sheet `{sheet_uid}` ({} candidates); skipping table",
-                    candidates.len()
-                ),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    set_uid,
+                    format!(
+                        "ambiguous dataset paths for `{set_uid}` referenced by sheet `{sheet_uid}` ({} candidates); skipping table",
+                        candidates.len()
+                    ),
+                )
+            });
             return Ok(None);
         }
     };
@@ -706,11 +731,13 @@ fn load_required_dataset(
         BoundedJsonOutcome::Value(val) => ExternalDataSetJson::from_json_bounded(&val, remaining_attr_ranges),
         BoundedJsonOutcome::BudgetExceeded(err) => Err(err),
         BoundedJsonOutcome::SyntaxOrType(err) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                path,
-                format!("could not parse dataset `{set_uid}` for sheet `{sheet_uid}`: {err}"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    path,
+                    format!("could not parse dataset `{set_uid}` for sheet `{sheet_uid}`: {err}"),
+                )
+            });
             Ok(None)
         }
     }
@@ -721,24 +748,28 @@ fn load_optional_subcol_titles(
     id_index: &ArchiveIdIndex,
     set_uid: &str,
     sheet_uid: &str,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<Option<ExternalSubColumnTitlesJson>, FormatError> {
     let path = match id_index.find_dataset_json(set_uid) {
         IdLookup::Found(p) => p,
         IdLookup::Missing => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                set_uid,
-                format!("subcolumn titles dataset `{set_uid}` referenced by sheet `{sheet_uid}` was not found"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    set_uid,
+                    format!("subcolumn titles dataset `{set_uid}` referenced by sheet `{sheet_uid}` was not found"),
+                )
+            });
             return Ok(None);
         }
         IdLookup::Ambiguous(candidates) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                set_uid,
-                format!("ambiguous subcolumn titles dataset `{set_uid}` ({} candidates); ignoring", candidates.len()),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    set_uid,
+                    format!("ambiguous subcolumn titles dataset `{set_uid}` ({} candidates); ignoring", candidates.len()),
+                )
+            });
             return Ok(None);
         }
     };
@@ -749,11 +780,9 @@ fn load_optional_subcol_titles(
         BoundedJsonOutcome::Value(val) => Ok(ExternalSubColumnTitlesJson::from_json(&val)),
         BoundedJsonOutcome::BudgetExceeded(err) => Err(err),
         BoundedJsonOutcome::SyntaxOrType(err) => {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                path,
-                format!("could not parse subcolumn titles `{set_uid}`: {err}"),
-            ));
+            warnings.push_with(|| {
+                ImportWarning::new(ImportWarningKind::MissingMetadata, path, format!("could not parse subcolumn titles `{set_uid}`: {err}"))
+            });
             Ok(None)
         }
     }
@@ -1298,25 +1327,29 @@ fn import_external_info_sheets(
     uid_to_sheet_id: &mut BTreeMap<String, SheetId>,
     doc: &mut ProjectDocument,
     used_ids: &mut HashSet<String>,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<(), FormatError> {
     for (idx, info_uid) in doc_index.info_sheet_ids.iter().enumerate() {
         let path = match id_index.find_info_sheet_json(info_uid) {
             IdLookup::Found(p) => p,
             IdLookup::Missing => {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    info_uid,
-                    format!("info sheet `{info_uid}` has no matching `sheet.json`; skipping"),
-                ));
+                warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        info_uid,
+                        format!("info sheet `{info_uid}` has no matching `sheet.json`; skipping"),
+                    )
+                });
                 continue;
             }
             IdLookup::Ambiguous(candidates) => {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    info_uid,
-                    format!("ambiguous info `sheet.json` for `{info_uid}` ({} candidates); skipping", candidates.len()),
-                ));
+                warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        info_uid,
+                        format!("ambiguous info `sheet.json` for `{info_uid}` ({} candidates); skipping", candidates.len()),
+                    )
+                });
                 continue;
             }
         };
@@ -1327,11 +1360,9 @@ fn import_external_info_sheets(
             BoundedJsonOutcome::Value(v) => v,
             BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
             BoundedJsonOutcome::SyntaxOrType(err) => {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    path,
-                    format!("could not parse info sheet `{info_uid}`: {err}"),
-                ));
+                warnings.push_with(|| {
+                    ImportWarning::new(ImportWarningKind::MissingMetadata, path, format!("could not parse info sheet `{info_uid}`: {err}"))
+                });
                 continue;
             }
         };
@@ -1342,8 +1373,8 @@ fn import_external_info_sheets(
         let attr = doc_index.sheet_attrs.get(info_uid);
         let raw_title =
             attr.and_then(|a| a.title.clone()).or(info_meta.title).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("Info {}", idx + 1));
-        let sid = allocate_valid_unique_sheet_id(Some(info_uid), "info", idx + 1, used_ids, warnings);
-        let title = clamp_title(&raw_title, sid.as_str(), warnings);
+        let sid = warnings.with_scratch(|buf| allocate_valid_unique_sheet_id(Some(info_uid), "info", idx + 1, used_ids, buf));
+        let title = warnings.with_scratch(|buf| clamp_title(&raw_title, sid.as_str(), buf));
 
         let mut sheet = InfoSheet::new_preseeded(sid.clone(), title)?;
         sheet.constants.clear();
@@ -1359,7 +1390,7 @@ fn import_external_info_sheets(
         }
 
         for (raw_name, raw_val) in info_meta.constants {
-            let cname = clamp_title(&raw_name, sid.as_str(), warnings);
+            let cname = warnings.with_scratch(|buf| clamp_title(&raw_name, sid.as_str(), buf));
             let cval = parse_info_string_value(&raw_val);
             sheet.constants.push(InfoConstant::new(cname, cval, None)?);
         }

@@ -12,13 +12,13 @@ use curvebook_doc::{
 };
 use curvebook_format::{
     ANALYSIS_MAPPINGS, AnalysisDesignKey, AnalysisVerificationStatus, ArchiveExportOptions, CACHED_PAIRWISE_LINKS, CACHED_SCALAR_LINKS, CachedBound,
-    CorpusDesignEvidence, DesignTail, ExternalDataSetPositions, FormatError, ImportWarningKind, MIN_VERIFIED_DESIGN_AGREEMENT_DEN,
-    MIN_VERIFIED_DESIGN_AGREEMENT_NUM, MIN_VERIFIED_DESIGN_ANALYSES, MIN_VERIFIED_DESIGN_SOURCES, VERIFIED_ANALYSIS_DESIGNS, ZipArchive,
-    cached_values_for_link, check_control_in_selection, check_source_sheet_option_compatibility, compare_recomputed_against_cached_results,
-    compare_recomputed_against_reference, compare_recomputed_transform_against_cached_table, count_analyzable_finite_cells,
-    export_prism_bytes_experimental, export_prism_bytes_with_options, extract_analysis_design_key, extract_cached_analysis_reference,
-    find_analysis_mapping, find_verified_analysis_design, import_prism_bytes, load_cached_transform_table, resolve_selected_data_sets,
-    translate_analysis_parameters, try_export_result_sheet_tidy_csv,
+    CorpusDesignEvidence, DesignTail, ExternalDataSetPositions, FormatError, ImportWarningKind, MAX_IMPORT_WARNINGS,
+    MIN_VERIFIED_DESIGN_AGREEMENT_DEN, MIN_VERIFIED_DESIGN_AGREEMENT_NUM, MIN_VERIFIED_DESIGN_ANALYSES, MIN_VERIFIED_DESIGN_SOURCES,
+    VERIFIED_ANALYSIS_DESIGNS, ZipArchive, cached_values_for_link, check_control_in_selection, check_source_sheet_option_compatibility,
+    compare_recomputed_against_cached_results, compare_recomputed_against_reference, compare_recomputed_transform_against_cached_table,
+    count_analyzable_finite_cells, export_prism_bytes_experimental, export_prism_bytes_with_options, extract_analysis_design_key,
+    extract_cached_analysis_reference, find_analysis_mapping, find_verified_analysis_design, import_prism_bytes, load_cached_transform_table,
+    resolve_selected_data_sets, translate_analysis_parameters, try_export_result_sheet_tidy_csv,
 };
 use curvebook_palette::Rgba8;
 use serde_json::json;
@@ -2211,11 +2211,35 @@ fn issue_81_respects_max_annotations_and_max_sheets_caps_non_fatally() {
     let cap_rep = import_prism_bytes(&b_cap.build()).unwrap();
     assert_eq!(cap_rep.document.total_sheet_count(), MAX_SHEETS_PER_PROJECT);
     assert_eq!(cap_rep.document.graph_sheets.len(), MAX_SHEETS_PER_PROJECT - 1);
-    let count_warns = |needle: &str| {
-        cap_rep.warnings.iter().filter(|w| w.kind == ImportWarningKind::UnsupportedGraphOrLayout && w.message.contains(needle)).count()
+    let count_warns = |warnings: &[curvebook_format::ImportWarning], needle: &str| {
+        warnings.iter().filter(|w| w.kind == ImportWarningKind::UnsupportedGraphOrLayout && w.message.contains(needle)).count()
     };
-    assert_eq!(count_warns(REBUILT_GRAPH_WARNING_LABEL), MAX_SHEETS_PER_PROJECT - 1);
-    assert_eq!(count_warns("could not be rebuilt"), 3);
+    assert_eq!(count_warns(&cap_rep.warnings, REBUILT_GRAPH_WARNING_LABEL), MAX_IMPORT_WARNINGS);
+    assert_eq!(cap_rep.warnings.len(), MAX_IMPORT_WARNINGS + 1);
+    let expected_suppressed = graph_total - MAX_IMPORT_WARNINGS;
+    assert!(
+        cap_rep.warnings.last().is_some_and(|w| {
+            w.kind == ImportWarningKind::MissingMetadata
+                && w.source == "import"
+                && w.message.contains(&format!("suppressed {expected_suppressed} additional import warning(s)"))
+        }),
+        "expected suppression summary for {expected_suppressed} warnings, got {:?}",
+        cap_rep.warnings.last()
+    );
+
+    // 3. When sheet capacity is filled by zero-warning data sheets, all 3 overflow graphs emit explicit
+    // "could not be rebuilt" warnings without hitting the warning retention cap.
+    let mut b_data_cap = ExternalArchiveZipBuilder::new("Data Cap Graphs").dataset("ds-1", "Arm", &["real"]);
+    for i in 0..MAX_SHEETS_PER_PROJECT {
+        b_data_cap = b_data_cap.column_sheet(&format!("s-{i:04}"), &format!("t-{i:04}"), "y_single", &["ds-1"], "3.0\n4.0\n");
+    }
+    for i in 0..3 {
+        b_data_cap = b_data_cap.graph_with_inputs(&format!("g-over-{i}"), &format!("Overflow {i}"), &["ds-1"], None);
+    }
+    let data_cap_rep = import_prism_bytes(&b_data_cap.build()).unwrap();
+    assert_eq!(data_cap_rep.document.total_sheet_count(), MAX_SHEETS_PER_PROJECT);
+    assert_eq!(data_cap_rep.document.graph_sheets.len(), 0);
+    assert_eq!(count_warns(&data_cap_rep.warnings, "could not be rebuilt"), 3);
 }
 
 #[test]

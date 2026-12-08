@@ -703,3 +703,196 @@ fn cb076_cb077_cb134_formula_lazy_if_lag_default_case_insensitive_rank_and_type6
     assert_formula_rows(&probe, None, "iqr(V, 7)", &[(0, Num(3.25))], 1e-12);
     assert_formula_rows(&probe, None, "quantile(V, 0.25, 7)", &[(0, Num(0.0))], 1e-12);
 }
+
+#[test]
+fn formula_work_budget_rejects_repeated_ref_before_column_materialization() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use curvebook_transform::{FormulaContext, MAX_FORMULA_ROW_OPS, TransformError, estimate_formula_row_ops, eval_column_expr, parse_formula};
+
+    struct CountingLargeContext {
+        rows: usize,
+        col_calls: AtomicUsize,
+    }
+
+    impl FormulaContext for CountingLargeContext {
+        fn row_count(&self) -> usize {
+            self.rows
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            name.eq_ignore_ascii_case("A").then_some(0)
+        }
+
+        fn column_count(&self) -> usize {
+            1
+        }
+
+        fn column_values(&self, _col_idx: usize) -> Option<Vec<FormulaValue>> {
+            self.col_calls.fetch_add(1, Ordering::Relaxed);
+            Some(vec![FormulaValue::Number(1.0); self.rows])
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    // 4,000 repeated references (`A + A + ...`) against 1,000,000 rows => ~7.999B estimated ops.
+    let repeated = vec!["A"; 4_000].join(" + ");
+    let expr = parse_formula(&repeated).unwrap();
+    let rows = 1_000_000;
+    let estimated = estimate_formula_row_ops(&expr, rows);
+    assert!(estimated > MAX_FORMULA_ROW_OPS, "estimated={estimated}, limit={MAX_FORMULA_ROW_OPS}");
+
+    let ctx = CountingLargeContext { rows, col_calls: AtomicUsize::new(0) };
+    let err = eval_column_expr(&expr, &ctx).expect_err("oversized repeated-ref formula must be rejected before allocation");
+    assert_eq!(err, TransformError::FormulaWorkLimitExceeded { ops: estimated, limit: MAX_FORMULA_ROW_OPS });
+    assert_eq!(ctx.col_calls.load(Ordering::Relaxed), 0, "column_values must not be called when static work budget fails");
+}
+
+#[test]
+fn formula_repeated_references_materialize_source_columns_at_most_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use curvebook_transform::{FormulaContext, eval_column_expr, parse_formula};
+
+    struct CountingTableContext {
+        cols: Vec<Vec<FormulaValue>>,
+        calls: Vec<AtomicUsize>,
+    }
+
+    impl CountingTableContext {
+        fn new(cols: Vec<Vec<FormulaValue>>) -> Self {
+            let calls = (0..cols.len()).map(|_| AtomicUsize::new(0)).collect();
+            Self { cols, calls }
+        }
+
+        fn call_count(&self, idx: usize) -> usize {
+            self.calls[idx].load(Ordering::Relaxed)
+        }
+    }
+
+    impl FormulaContext for CountingTableContext {
+        fn row_count(&self) -> usize {
+            self.cols.first().map_or(0, Vec::len)
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            if name.eq_ignore_ascii_case("A") {
+                Some(0)
+            } else if name.eq_ignore_ascii_case("B") {
+                Some(1)
+            } else {
+                None
+            }
+        }
+
+        fn column_count(&self) -> usize {
+            self.cols.len()
+        }
+
+        fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+            self.calls.get(col_idx)?.fetch_add(1, Ordering::Relaxed);
+            self.cols.get(col_idx).cloned()
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    let a_vals = vec![FormulaValue::Number(1.5), FormulaValue::Number(-2.0), FormulaValue::Number(4.0), FormulaValue::Missing];
+    let b_vals = vec![FormulaValue::Number(10.0), FormulaValue::Number(3.0), FormulaValue::Number(0.5), FormulaValue::Number(7.0)];
+
+    // Repeated single-column reference: A + A + A + A + A
+    let ctx1 = CountingTableContext::new(vec![a_vals.clone(), b_vals.clone()]);
+    let expr1 = parse_formula("A + A + A + A + A").unwrap();
+    let out1 = eval_column_expr(&expr1, &ctx1).unwrap();
+    assert_eq!(out1, vec![FormulaValue::Number(7.5), FormulaValue::Number(-10.0), FormulaValue::Number(20.0), FormulaValue::Missing]);
+    assert_eq!(ctx1.call_count(0), 1, "column A must be materialized exactly once");
+    assert_eq!(ctx1.call_count(1), 0, "unreferenced column B must not be materialized");
+
+    // Mixed repeated references across binary, unary, and call nodes: A + B + A * B + (-A) + abs(B)
+    let ctx2 = CountingTableContext::new(vec![a_vals, b_vals]);
+    let expr2 = parse_formula("A + B + A * B + (-A) + abs(B)").unwrap();
+    let out2 = eval_column_expr(&expr2, &ctx2).unwrap();
+    // Simplifies to 2*B + A*B when A and B are finite (since B > 0), Missing when A is Missing.
+    assert_eq!(out2, vec![FormulaValue::Number(35.0), FormulaValue::Number(0.0), FormulaValue::Number(3.0), FormulaValue::Missing]);
+    assert_eq!(ctx2.call_count(0), 1, "column A must be materialized exactly once across mixed expressions");
+    assert_eq!(ctx2.call_count(1), 1, "column B must be materialized exactly once across mixed expressions");
+}
+
+#[test]
+fn formula_cancellable_eval_polls_cancellation_inside_row_loops() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use curvebook_transform::{
+        FORMULA_CANCEL_CHECK_INTERVAL, FormulaContext, TransformError, eval_column_expr_cancellable,
+        evaluate_data_sheet_calculated_variables_cancellable, parse_formula,
+    };
+
+    // 1. Pre-cancelled flag rejects immediately without reading any columns.
+    struct CancelOnReadContext<'a> {
+        rows: usize,
+        cancel_after_read: bool,
+        cancelled: &'a AtomicBool,
+        reads: AtomicUsize,
+    }
+
+    impl FormulaContext for CancelOnReadContext<'_> {
+        fn row_count(&self) -> usize {
+            self.rows
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            name.eq_ignore_ascii_case("A").then_some(0)
+        }
+
+        fn column_count(&self) -> usize {
+            1
+        }
+
+        fn column_values(&self, _col_idx: usize) -> Option<Vec<FormulaValue>> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            if self.cancel_after_read {
+                self.cancelled.store(true, Ordering::Relaxed);
+            }
+            Some(vec![FormulaValue::Number(2.0); self.rows])
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    let expr = parse_formula("sin(A) + A * 3.0 + (-A)").unwrap();
+    let pre_cancelled = AtomicBool::new(true);
+    let ctx_pre = CancelOnReadContext {
+        rows: FORMULA_CANCEL_CHECK_INTERVAL * 4,
+        cancel_after_read: false,
+        cancelled: &pre_cancelled,
+        reads: AtomicUsize::new(0),
+    };
+    assert_eq!(eval_column_expr_cancellable(&expr, &ctx_pre, Some(&pre_cancelled)), Err(TransformError::Cancelled));
+    assert_eq!(ctx_pre.reads.load(Ordering::Relaxed), 0);
+
+    // 2. Cancellation triggered mid-evaluation (after column read, before/inside row loops) aborts promptly.
+    let mid_cancelled = AtomicBool::new(false);
+    let ctx_mid = CancelOnReadContext {
+        rows: FORMULA_CANCEL_CHECK_INTERVAL * 4,
+        cancel_after_read: true,
+        cancelled: &mid_cancelled,
+        reads: AtomicUsize::new(0),
+    };
+    assert_eq!(eval_column_expr_cancellable(&expr, &ctx_mid, Some(&mid_cancelled)), Err(TransformError::Cancelled));
+    assert_eq!(ctx_mid.reads.load(Ordering::Relaxed), 1);
+
+    // 3. DataSheet-level cancellable DAG helper honors cancellation without mutating cells.
+    let mut sheet = mv_sheet("mv-cancel", &[("A", &[num(1.0), num(2.0), num(3.0)]), ("B", &[num(99.0), num(99.0), num(99.0)])]);
+    if let TableArchetype::MultipleVariables(mv) = &mut sheet.archetype {
+        mv.variables[1].set_calculated_formula("=A * 10");
+    }
+    assert_eq!(evaluate_data_sheet_calculated_variables_cancellable(&mut sheet, None, Some(&pre_cancelled)), Err(TransformError::Cancelled));
+    assert_eq!(as_mv(&sheet).variables[1].cells[0].active_number(), Some(99.0), "cancelled evaluation must leave cells untouched");
+}

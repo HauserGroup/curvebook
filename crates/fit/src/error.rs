@@ -142,6 +142,13 @@ pub enum FitError {
         /// Description of the runtime VM failure (step-budget, stack, or domain error).
         message: String,
     },
+    /// Fit-wide explicit custom-equation DSL bytecode VM operation budget was exceeded.
+    ExplicitVmBudgetExceeded {
+        /// Maximum explicit DSL VM operations permitted for this fit.
+        limit: usize,
+    },
+    /// Regression fit was cancelled cooperatively by the caller.
+    Cancelled,
     /// Adaptive RK45 ODE integration failed to reach observation times within tolerances/budget.
     OdeIntegrationFailed {
         /// Failure cause from the RK45 ODE solver (e.g. stiffness, step underflow, non-finite derivative).
@@ -195,6 +202,10 @@ impl fmt::Display for FitError {
                 write!(f, "equation compile error at line {line}, column {column}: {message}")
             }
             Self::DslEvalError { message } => write!(f, "equation evaluation error: {message}"),
+            Self::ExplicitVmBudgetExceeded { limit } => {
+                write!(f, "explicit custom equation VM operation budget exceeded ({limit} VM ops per fit)")
+            }
+            Self::Cancelled => f.write_str("regression analysis cancelled by caller"),
             Self::OdeIntegrationFailed { reason } => write!(f, "ODE integration failed: {reason}"),
             Self::ImplicitSolveFailed { reason } => write!(f, "implicit equation solve failed: {reason}"),
             Self::HookResolutionError { message } => write!(f, "hook resolution failed: {message}"),

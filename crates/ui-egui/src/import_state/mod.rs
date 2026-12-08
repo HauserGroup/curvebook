@@ -1590,16 +1590,17 @@ pub(crate) fn read_file_bytes_with_policy(
     if raw_path.contains('\0') {
         return Err(format!("{kind_label} path contains an invalid NUL byte"));
     }
-    let resolved = match policy {
-        ExternalPathPolicy::Unconstrained => std::path::PathBuf::from(raw_path),
-        ExternalPathPolicy::RejectExternal => {
-            return Err(format!("external filesystem reads are disabled by path policy for `{raw_path}`"));
-        }
-        ExternalPathPolicy::Workdir(guard) => {
-            guard.resolve(raw_path).map_err(|err| format!("{kind_label} `{raw_path}` blocked by workdir policy: {err}"))?
-        }
-    };
-    curvebook_platform::fs::read_regular_file_bytes(&resolved, max_bytes).map_err(|err| format!("failed to read {kind_label} `{raw_path}`: {err}"))
+    match policy {
+        ExternalPathPolicy::Unconstrained => curvebook_platform::fs::read_regular_file_bytes(std::path::Path::new(raw_path), max_bytes)
+            .map_err(|err| format!("failed to read {kind_label} `{raw_path}`: {err}")),
+        ExternalPathPolicy::RejectExternal => Err(format!("external filesystem reads are disabled by path policy for `{raw_path}`")),
+        ExternalPathPolicy::Workdir(guard) => guard.read_regular_file_bytes(raw_path, max_bytes).map_err(|err| match err {
+            curvebook_platform::PlatformError::PathEscape { .. } => {
+                format!("{kind_label} `{raw_path}` blocked by workdir policy: {err}")
+            }
+            other => format!("failed to read {kind_label} `{raw_path}`: {other}"),
+        }),
+    }
 }
 
 fn parse_plate_cell_opt(raw: &str, preset: &LocalePreset) -> Option<f64> {

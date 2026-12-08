@@ -5,6 +5,8 @@
 //! - Seber, G. A. F. & Wild, C. J. (1989). *Nonlinear Regression*. Wiley.
 //! - Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
 
+use std::sync::atomic::AtomicBool;
+
 use curvebook_doc::{CiBound, FitMethod, IdentifiabilityMode, OutlierHandling, ReplicateFitMode, WeightingScheme};
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, student_t_two_sided_isf};
@@ -15,7 +17,10 @@ use crate::diagnostics::{
     CovarianceDiagnostics, RoutDetectionResult, compute_covariance_diagnostics, compute_deviance_profile_likelihood_cis_checked,
     compute_hougaard_skewness_into, compute_poisson_covariance_diagnostics, compute_profile_likelihood_cis_checked,
 };
-use crate::dsl::{DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_implicit_fit_budget, enter_ode_fit_budget};
+use crate::dsl::{
+    DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_explicit_fit_budget,
+    enter_implicit_fit_budget, enter_ode_fit_budget,
+};
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::curves::{CurveOverlayContext, build_curve_overlay};
@@ -28,8 +33,8 @@ use crate::solver::inference::{
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, dsl_budget_error, obs_replicate_count, uses_replicate_summary_moments,
-    uses_shared_global,
+    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, check_fit_abort, is_hard_fit_abort, obs_replicate_count,
+    uses_replicate_summary_moments, uses_shared_global,
 };
 use crate::solver::lm::{LmRunOutput, eval_predictions_into, solve_with_warm_start};
 use crate::solver::profile::{solve_profile_subproblem, solve_profile_subproblem_poisson};
@@ -52,13 +57,27 @@ pub fn fit_nonlinear(
     hooks: &HookContext,
     config: &SolverConfig,
 ) -> Result<NonlinearFitResult, FitError> {
+    fit_nonlinear_cancellable(model, datasets, hooks, config, None)
+}
+
+/// Execute nonlinear regression with cooperative cancellation and fit-wide DSL VM/ODE resource budgets.
+pub fn fit_nonlinear_cancellable(
+    model: &dyn ParametricModel,
+    datasets: &[DatasetSeries],
+    hooks: &HookContext,
+    config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
+) -> Result<NonlinearFitResult, FitError> {
+    check_fit_abort(cancelled)?;
     if datasets.is_empty() {
         return Err(FitError::EmptyInput);
     }
-    let _ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT.saturating_mul(datasets.len().clamp_or_lo(1, 4)));
-    let _implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT.saturating_mul(datasets.len().clamp_or_lo(1, 4)));
+    let scale = datasets.len().clamp_or_lo(1, 4);
+    let _ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT.saturating_mul(scale));
+    let _implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT.saturating_mul(scale));
+    let _explicit_budget = enter_explicit_fit_budget(DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT.saturating_mul(scale));
     if config.plot_function_only {
-        return fit_plot_function_only(model, datasets, hooks, config);
+        return fit_plot_function_only(model, datasets, hooks, config, cancelled);
     }
 
     let outlier_handling = config.effective_outlier_handling();
@@ -107,7 +126,7 @@ pub fn fit_nonlinear(
 
     let layout = ParameterLayout::build_with_constraints(model, active_datasets, hooks, &config.parameter_rules, &config.relational_constraints)?;
     if active_datasets.len() > 1 && !uses_shared_global(&config.parameter_rules) && !layout.free_slots.iter().any(|s| s.is_shared) {
-        return fit_independent_datasets(model, active_datasets, hooks, config, layout);
+        return fit_independent_datasets(model, active_datasets, hooks, config, layout, cancelled);
     }
     let k_free = layout.k_free();
     let use_rep_moments = uses_replicate_summary_moments(config);
@@ -118,7 +137,7 @@ pub fn fit_nonlinear(
         return Err(FitError::InsufficientData { required: min_required, actual: n_total_obs });
     }
 
-    fit_single_or_shared(model, active_datasets, config, layout, obs)
+    fit_single_or_shared(model, active_datasets, config, layout, obs, cancelled)
 }
 
 pub(in crate::solver) fn fit_plot_function_only(
@@ -126,7 +145,9 @@ pub(in crate::solver) fn fit_plot_function_only(
     datasets: &[DatasetSeries],
     hooks: &HookContext,
     config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<NonlinearFitResult, FitError> {
+    check_fit_abort(cancelled)?;
     let layout = ParameterLayout::build_with_constraints(model, datasets, hooks, &config.parameter_rules, &config.relational_constraints)?;
     let k_free = layout.k_free();
     let theta: Vec<f64> = layout.u_to_theta(&layout.u_init());
@@ -173,21 +194,21 @@ pub(in crate::solver) fn fit_plot_function_only(
     let mut y_vals_all = Vec::new();
 
     for (ds_local_idx, ds) in datasets.iter().enumerate() {
+        check_fit_abort(cancelled)?;
         let ds_params = layout.expand_params(&theta, ds_local_idx);
         let eval_ds_idx = layout.model_ds_index(ds_local_idx);
         derived_scalars.push(model.derived_transforms_for_dataset(&ds_params, eval_ds_idx));
-        if let Some(err) = dsl_budget_error() {
-            return Err(err);
-        }
+        check_fit_abort(cancelled)?;
         let mut ds_yh = Vec::with_capacity(ds.points.len());
         let mut ds_res = Vec::with_capacity(ds.points.len());
         let mut ds_y_vals = Vec::with_capacity(ds.points.len());
         let mut ds_rss = NeumaierSum::new();
-        for pt in &ds.points {
+        for (pt_idx, pt) in ds.points.iter().enumerate() {
+            if (pt_idx & 255) == 0 {
+                check_fit_abort(cancelled)?;
+            }
             let Some(yh) = model.eval(&pt.x, &ds_params, eval_ds_idx) else {
-                if let Some(err) = dsl_budget_error() {
-                    return Err(err);
-                }
+                check_fit_abort(cancelled)?;
                 continue;
             };
             if yh.is_finite() && pt.y.is_finite() {
@@ -377,15 +398,17 @@ pub(in crate::solver) fn solve_lm_by_method(
     obs: &mut Vec<ObsRecord>,
     init_theta: &[f64],
     config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<(LmRunOutput, Option<RoutDetectionResult>, usize), FitError> {
+    check_fit_abort(cancelled)?;
     let k_free = layout.k_free();
     let outlier_handling = config.effective_outlier_handling();
     if outlier_handling != OutlierHandling::None {
         let fdr_q_percent = config.effective_rout_q_percent();
         let cauchy_out = if config.uses_predicted_y_weighting() {
-            fit_cauchy_predicted_y_irls(model, layout, obs, init_theta, config)?
+            fit_cauchy_predicted_y_irls(model, layout, obs, init_theta, config, cancelled)?
         } else {
-            fit_cauchy_irls(model, layout, obs, init_theta, config)?
+            fit_cauchy_irls(model, layout, obs, init_theta, config, cancelled)?
         };
         if matches!(cauchy_out.status, FitStatus::ImpossibleWeights | FitStatus::Diverged | FitStatus::BadInitialValues) {
             return Ok((cauchy_out, None, 0));
@@ -410,23 +433,27 @@ pub(in crate::solver) fn solve_lm_by_method(
             0
         };
         let mut ols = if config.uses_predicted_y_weighting() {
-            fit_predicted_y_irls(model, layout, obs, &cauchy_out.theta, config)?
+            fit_predicted_y_irls(model, layout, obs, &cauchy_out.theta, config, cancelled)?
         } else {
-            solve_with_warm_start(model, layout, obs, &cauchy_out.theta, config)?
+            solve_with_warm_start(model, layout, obs, &cauchy_out.theta, config, cancelled)?
         };
         if ols.status != FitStatus::ImpossibleWeights {
             let mut alt_obs = obs.clone();
             let alt_res = if config.uses_predicted_y_weighting() {
-                fit_predicted_y_irls(model, layout, &mut alt_obs, init_theta, config)
+                fit_predicted_y_irls(model, layout, &mut alt_obs, init_theta, config, cancelled)
             } else {
-                solve_with_warm_start(model, layout, &alt_obs, init_theta, config)
+                solve_with_warm_start(model, layout, &alt_obs, init_theta, config, cancelled)
             };
-            if let Ok(alt) = alt_res
-                && ((alt.status == FitStatus::Converged && ols.status != FitStatus::Converged)
-                    || (alt.status == FitStatus::Converged && alt.weighted_ss < ols.weighted_ss * (1.0 - 1e-12)))
-            {
-                *obs = alt_obs;
-                ols = alt;
+            match alt_res {
+                Ok(alt)
+                    if (alt.status == FitStatus::Converged && ols.status != FitStatus::Converged)
+                        || (alt.status == FitStatus::Converged && alt.weighted_ss < ols.weighted_ss * (1.0 - 1e-12)) =>
+                {
+                    *obs = alt_obs;
+                    ols = alt;
+                }
+                Err(err) if is_hard_fit_abort(&err) => return Err(err),
+                _ => {}
             }
         }
         return Ok((ols, Some(rout), excluded));
@@ -435,26 +462,26 @@ pub(in crate::solver) fn solve_lm_by_method(
     match config.method {
         FitMethod::LeastSquares => {
             let out = if config.uses_predicted_y_weighting() {
-                fit_predicted_y_irls(model, layout, obs, init_theta, config)?
+                fit_predicted_y_irls(model, layout, obs, init_theta, config, cancelled)?
             } else {
-                solve_with_warm_start(model, layout, obs, init_theta, config)?
+                solve_with_warm_start(model, layout, obs, init_theta, config, cancelled)?
             };
             Ok((out, None, 0))
         }
-        FitMethod::PoissonDeviance => Ok((fit_poisson_irls(model, layout, obs, init_theta, config)?, None, 0)),
+        FitMethod::PoissonDeviance => Ok((fit_poisson_irls(model, layout, obs, init_theta, config, cancelled)?, None, 0)),
         FitMethod::RobustCauchy => {
             let out = if config.uses_predicted_y_weighting() {
-                fit_cauchy_predicted_y_irls(model, layout, obs, init_theta, config)?
+                fit_cauchy_predicted_y_irls(model, layout, obs, init_theta, config, cancelled)?
             } else {
-                fit_cauchy_irls(model, layout, obs, init_theta, config)?
+                fit_cauchy_irls(model, layout, obs, init_theta, config, cancelled)?
             };
             Ok((out, None, 0))
         }
         FitMethod::RoutOutlierElimination { .. } => {
             let out = if config.uses_predicted_y_weighting() {
-                fit_predicted_y_irls(model, layout, obs, init_theta, config)?
+                fit_predicted_y_irls(model, layout, obs, init_theta, config, cancelled)?
             } else {
-                solve_with_warm_start(model, layout, obs, init_theta, config)?
+                solve_with_warm_start(model, layout, obs, init_theta, config, cancelled)?
             };
             Ok((out, None, 0))
         }

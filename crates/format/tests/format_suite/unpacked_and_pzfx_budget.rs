@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::fs;
 
-use crate::common::{TempDirGuard, build_zip_entries, pzfx_tables, sample_checkpoint_project, sample_column_project};
+use crate::common::{
+    RawZipEntry, TempDirGuard, build_raw_zip, build_zip_entries, encode_rgba_png, pzfx_tables, sample_checkpoint_project, sample_column_project,
+};
 use curvebook_doc::{Cell, CellCoord, TableArchetype};
 use curvebook_format::prism::MAX_PROJECT_CELLS;
 use curvebook_format::pzfx::MAX_IMPORT_CELLS;
@@ -515,4 +517,203 @@ fn open_project_json_enforces_archive_memory_budget() {
     hostile_legacy.push_str("]}");
     let err_legacy = curvebook_format::archive::open_project_json_bytes_with_warnings(hostile_legacy.as_bytes()).unwrap_err();
     assert!(matches!(err_legacy, FormatError::Json(_)), "hostile legacy JSON must fail within JsonDomBudget, got {err_legacy:?}");
+}
+
+/// Build a spec-compliant PNG of approximately `target_bytes` by inserting a valid CRC-32 `tEXt`
+/// ancillary chunk before `IEND` of a 1x1 RGBA PNG.
+fn build_large_valid_png(target_bytes: usize, tag: u8) -> Vec<u8> {
+    let base = encode_rgba_png(1, 1);
+    assert!(base.len() >= 12);
+    let iend_offset = base.len() - 12;
+    let payload_len = target_bytes.saturating_sub(base.len() + 12 + 4);
+    let mut chunk_data = Vec::with_capacity(4 + payload_len);
+    chunk_data.extend_from_slice(b"pad\0");
+    let fill = b'A'.wrapping_add(tag % 26);
+    chunk_data.resize(4 + payload_len, fill);
+
+    let mut crc_hasher = crc32fast::Hasher::new();
+    crc_hasher.update(b"tEXt");
+    crc_hasher.update(&chunk_data);
+    let crc = crc_hasher.finalize();
+
+    let mut out = Vec::with_capacity(base.len() + 12 + chunk_data.len());
+    out.extend_from_slice(&base[..iend_offset]);
+    out.extend_from_slice(&(chunk_data.len() as u32).to_be_bytes());
+    out.extend_from_slice(b"tEXt");
+    out.extend_from_slice(&chunk_data);
+    out.extend_from_slice(&crc.to_be_bytes());
+    out.extend_from_slice(&base[iend_offset..]);
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn read_proc_self_status_kib(key: &str) -> Option<u64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix(key) {
+            let num = rest.split_whitespace().next()?;
+            return num.parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+#[test]
+fn native_archive_open_bytes_and_file_do_not_duplicate_large_image_assets() {
+    const ASSET_COUNT: usize = 4;
+    const PER_ASSET_BYTES: usize = 16 * 1024 * 1024;
+    const TOTAL_ASSET_BYTES: u64 = (ASSET_COUNT * PER_ASSET_BYTES) as u64;
+    // Both `open_project_bytes` (above the caller-owned input slice) and `open_project_file`
+    // (total open peak with no compressed-file buffer retained in RAM) must hold only a single
+    // copy of the decoded image assets (< 1.5x total payload, well below the old 2x-3x peak).
+    const MAX_ALLOWED_PEAK_DELTA_BYTES: u64 = TOTAL_ASSET_BYTES * 3 / 2;
+
+    if let Ok(mode) = std::env::var("CURVEBOOK_ZIPMEM_CHILD_MODE") {
+        let archive_path = std::env::var("CURVEBOOK_ZIPMEM_ARCHIVE_PATH").expect("archive path env");
+        match mode.as_str() {
+            "bytes" => {
+                let archive_bytes = fs::read(&archive_path).expect("read archive fixture");
+                #[cfg(target_os = "linux")]
+                let rss_before_kib = read_proc_self_status_kib("VmRSS:").expect("VmRSS");
+
+                let doc = open_project_bytes(&archive_bytes).expect("open_project_bytes");
+                assert_eq!(doc.image_assets.len(), ASSET_COUNT);
+                let total_loaded: u64 = doc.image_assets.iter().map(|a| a.bytes.len() as u64).sum();
+                assert!(total_loaded >= TOTAL_ASSET_BYTES - 4096);
+
+                #[cfg(target_os = "linux")]
+                {
+                    let hwm_after_kib = read_proc_self_status_kib("VmHWM:").expect("VmHWM");
+                    let delta_bytes = hwm_after_kib.saturating_sub(rss_before_kib) * 1024;
+                    assert!(
+                        delta_bytes < MAX_ALLOWED_PEAK_DELTA_BYTES,
+                        "open_project_bytes peak RSS delta {delta_bytes} bytes exceeded single-ownership bound {MAX_ALLOWED_PEAK_DELTA_BYTES} bytes (rss_before={rss_before_kib} KiB, hwm_after={hwm_after_kib} KiB)"
+                    );
+                }
+                drop(doc);
+                drop(archive_bytes);
+            }
+            "file" => {
+                #[cfg(target_os = "linux")]
+                let rss_before_kib = read_proc_self_status_kib("VmRSS:").expect("VmRSS");
+
+                let doc = open_project_file(std::path::Path::new(&archive_path)).expect("open_project_file");
+                assert_eq!(doc.image_assets.len(), ASSET_COUNT);
+                let total_loaded: u64 = doc.image_assets.iter().map(|a| a.bytes.len() as u64).sum();
+                assert!(total_loaded >= TOTAL_ASSET_BYTES - 4096);
+
+                #[cfg(target_os = "linux")]
+                {
+                    let hwm_after_kib = read_proc_self_status_kib("VmHWM:").expect("VmHWM");
+                    let delta_bytes = hwm_after_kib.saturating_sub(rss_before_kib) * 1024;
+                    assert!(
+                        delta_bytes < MAX_ALLOWED_PEAK_DELTA_BYTES,
+                        "open_project_file peak RSS delta {delta_bytes} bytes exceeded single-ownership bound {MAX_ALLOWED_PEAK_DELTA_BYTES} bytes (rss_before={rss_before_kib} KiB, hwm_after={hwm_after_kib} KiB)"
+                    );
+                }
+                drop(doc);
+            }
+            other => panic!("unexpected child mode `{other}`"),
+        }
+        return;
+    }
+
+    let mut doc = sample_column_project("Large Image Assets");
+    for idx in 0..ASSET_COUNT {
+        let png = build_large_valid_png(PER_ASSET_BYTES, idx as u8);
+        let asset = curvebook_format::ingest_image_asset(&png).expect("valid large PNG asset");
+        doc.image_assets.push(asset);
+    }
+
+    let root = TempDirGuard::new("zipmem-single-ownership").unwrap();
+    let archive_path = root.child("large_assets.curvebook");
+    save_project_file(&archive_path, &doc).expect("save 64 MiB asset archive");
+    drop(doc);
+
+    let exe = std::env::current_exe().expect("current test executable");
+    for mode in ["bytes", "file"] {
+        let out = std::process::Command::new(&exe)
+            .args(["--exact", "unpacked_and_pzfx_budget::native_archive_open_bytes_and_file_do_not_duplicate_large_image_assets", "--nocapture"])
+            .env("CURVEBOOK_ZIPMEM_CHILD_MODE", mode)
+            .env("CURVEBOOK_ZIPMEM_ARCHIVE_PATH", &archive_path)
+            .output()
+            .expect("spawn isolated RSS measurement child");
+        assert!(
+            out.status.success(),
+            "isolated `{mode}` memory probe failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn native_archive_open_bytes_and_file_reject_over_256mib_budget_before_hydration() {
+    let doc = sample_column_project("Budget Guard");
+    let doc_bytes = serde_json::to_vec(&doc).unwrap();
+    let manifest_bytes = serde_json::to_vec(&json!({
+        "format": "curvebook-archive",
+        "schema_version": curvebook_doc::CURRENT_SCHEMA_VERSION,
+        "kind": "Project",
+        "title": doc.title,
+        "document_crc32": crc32fast::hash(&doc_bytes),
+        "sheets": [],
+        "assets": []
+    }))
+    .unwrap();
+
+    let root = TempDirGuard::new("zipmem-budget-256mib").unwrap();
+
+    // 1. Central directory declares 5 * 60 MiB = 300 MiB > 256 MiB (`MAX_ARCHIVE_UNCOMPRESSED_BYTES`).
+    //    Both byte-slice and file opens must reject up front in the central directory with `ZipBomb`.
+    let declared_over_entries = vec![
+        RawZipEntry::stored(b"manifest.json", &manifest_bytes),
+        RawZipEntry::stored(b"document.json", &doc_bytes),
+        RawZipEntry { declared_uncompressed: Some(60 * 1024 * 1024), ..RawZipEntry::stored(b"extra/a.bin", b"a") },
+        RawZipEntry { declared_uncompressed: Some(60 * 1024 * 1024), ..RawZipEntry::stored(b"extra/b.bin", b"b") },
+        RawZipEntry { declared_uncompressed: Some(60 * 1024 * 1024), ..RawZipEntry::stored(b"extra/c.bin", b"c") },
+        RawZipEntry { declared_uncompressed: Some(60 * 1024 * 1024), ..RawZipEntry::stored(b"extra/d.bin", b"d") },
+        RawZipEntry { declared_uncompressed: Some(60 * 1024 * 1024), ..RawZipEntry::stored(b"extra/e.bin", b"e") },
+    ];
+    let declared_zip = build_raw_zip(&declared_over_entries, b"");
+    let declared_path = root.child("declared_over_256mib.curvebook");
+    fs::write(&declared_path, &declared_zip).unwrap();
+
+    assert!(
+        matches!(open_project_bytes(&declared_zip), Err(FormatError::ZipBomb { .. })),
+        "open_project_bytes must reject central-directory declared > 256 MiB"
+    );
+    assert!(
+        matches!(open_project_file(&declared_path), Err(FormatError::ZipBomb { .. })),
+        "open_project_file must reject central-directory declared > 256 MiB"
+    );
+
+    // 2. Cumulative actual decompressed stream > 256 MiB with a spoofed header on the 5th entry:
+    //    `z1..z4` honestly declare 54 MiB each (216 MiB <= 256 MiB), and `z5` spoofs 1024 bytes in
+    //    the central directory while decompressing to 54 MiB (exceeding the remaining ~40 MiB of
+    //    the 256 MiB cumulative budget mid-stream). Both byte-slice and file opens must reject
+    //    with `FormatError::ZipBomb` via O(1)-memory streaming verification.
+    let chunk_54mib = vec![0_u8; 54 * 1024 * 1024];
+    let lying_stream_entries = vec![
+        RawZipEntry::stored(b"manifest.json", &manifest_bytes),
+        RawZipEntry::stored(b"document.json", &doc_bytes),
+        RawZipEntry::deflated(b"extra/z1.bin", &chunk_54mib),
+        RawZipEntry::deflated(b"extra/z2.bin", &chunk_54mib),
+        RawZipEntry::deflated(b"extra/z3.bin", &chunk_54mib),
+        RawZipEntry::deflated(b"extra/z4.bin", &chunk_54mib),
+        RawZipEntry { declared_uncompressed: Some(1024), ..RawZipEntry::deflated(b"extra/z5.bin", &chunk_54mib) },
+    ];
+    let lying_zip = build_raw_zip(&lying_stream_entries, b"");
+    drop(chunk_54mib);
+    let lying_path = root.child("lying_stream_over_256mib.curvebook");
+    fs::write(&lying_path, &lying_zip).unwrap();
+
+    assert!(
+        matches!(open_project_bytes(&lying_zip), Err(FormatError::ZipBomb { .. })),
+        "open_project_bytes must reject spoofed deflate stream > 256 MiB"
+    );
+    assert!(
+        matches!(open_project_file(&lying_path), Err(FormatError::ZipBomb { .. })),
+        "open_project_file must reject spoofed deflate stream > 256 MiB"
+    );
 }

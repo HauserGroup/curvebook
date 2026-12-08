@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 use curvebook_doc::{CropInsetsPt, LayoutItem, LayoutSheet, LayoutSpec, ProjectDocument, RectPt, SheetId};
 
 use crate::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
-use crate::error::{FormatError, ImportWarning, ImportWarningKind};
+use crate::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
 use crate::prism::graphs::{is_supported_raster_format, try_ingest_zip_raster};
 use crate::prism::schema::{
     ArchiveIdIndex, ExternalDocumentIndex, IdLookup, extract_media_representations, parse_archive_color, parse_rich_text_value,
@@ -29,7 +29,7 @@ pub(crate) fn import_external_layouts(
     doc: &mut ProjectDocument,
     uid_to_sheet_id: &mut BTreeMap<String, SheetId>,
     used_ids: &mut HashSet<String>,
-    warnings: &mut Vec<ImportWarning>,
+    warnings: &mut BoundedImportWarnings,
 ) -> Result<(), FormatError> {
     for (idx, layout_uid) in doc_index.layout_sheet_ids.iter().enumerate() {
         let attr = doc_index.sheet_attrs.get(layout_uid);
@@ -54,21 +54,25 @@ pub(crate) fn import_external_layouts(
                         }
                         BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
                         BoundedJsonOutcome::SyntaxOrType(err) => {
-                            warnings.push(ImportWarning::new(
-                                ImportWarningKind::MissingMetadata,
-                                sheet_path,
-                                format!("could not parse layout sheet JSON for `{layout_uid}`: {err}"),
-                            ));
+                            warnings.push_with(|| {
+                                ImportWarning::new(
+                                    ImportWarningKind::MissingMetadata,
+                                    sheet_path,
+                                    format!("could not parse layout sheet JSON for `{layout_uid}`: {err}"),
+                                )
+                            });
                         }
                     }
                 }
             }
             IdLookup::Ambiguous(candidates) => {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    layout_uid.clone(),
-                    format!("ambiguous layout sheet.json paths for `{layout_uid}` ({} candidates); skipping metadata", candidates.len()),
-                ));
+                warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        layout_uid.clone(),
+                        format!("ambiguous layout sheet.json paths for `{layout_uid}` ({} candidates); skipping metadata", candidates.len()),
+                    )
+                });
             }
             IdLookup::Missing => {}
         }
@@ -95,8 +99,8 @@ pub(crate) fn import_external_layouts(
         }
 
         if let Some(ref preview_id) = primary_preview_asset {
-            let sid = allocate_valid_unique_sheet_id(Some(layout_uid), "layout", idx + 1, used_ids, warnings);
-            let clamped = clamp_title(&title, sid.as_str(), warnings);
+            let sid = warnings.with_scratch(|buf| allocate_valid_unique_sheet_id(Some(layout_uid), "layout", idx + 1, used_ids, buf));
+            let clamped = warnings.with_scratch(|buf| clamp_title(&title, sid.as_str(), buf));
             let mut spec = LayoutSpec::default();
             let (w_pt, h_pt) = preview_bounds_pt(doc, preview_id);
             let item = LayoutItem::EmbeddedImage {
@@ -117,28 +121,32 @@ pub(crate) fn import_external_layouts(
                         uid_to_sheet_id.insert(layout_uid.clone(), sid);
                     }
                     Err(err) => {
-                        warnings.push(ImportWarning::new(
-                            ImportWarningKind::UnsupportedGraphOrLayout,
-                            format!("layouts/{layout_uid}"),
-                            format!("could not attach preview layout sheet for `{title}` (`{layout_uid}`): {err}"),
-                        ));
+                        warnings.push_with(|| {
+                            ImportWarning::new(
+                                ImportWarningKind::UnsupportedGraphOrLayout,
+                                format!("layouts/{layout_uid}"),
+                                format!("could not attach preview layout sheet for `{title}` (`{layout_uid}`): {err}"),
+                            )
+                        });
                     }
                 }
             }
         }
 
         let has_opaque_bin = matches!(id_index.find_layout_entry(layout_uid, "data.bin"), IdLookup::Found(_));
-        let preview_note = if ingested_assets.is_empty() {
-            String::from("no raster preview image was present")
-        } else {
-            format!("ingested {} raster preview/media asset(s): {}", ingested_assets.len(), ingested_assets.join(", "))
-        };
-        let bin_note = if has_opaque_bin { "opaque binary layout definition (`data.bin`)" } else { "external layout definition" };
-        warnings.push(ImportWarning::new(
-            ImportWarningKind::UnsupportedGraphOrLayout,
-            format!("layouts/{layout_uid}"),
-            format!("layout `{title}` (`{layout_uid}`) uses an {bin_note} that cannot be translated natively; {preview_note}"),
-        ));
+        warnings.push_with(|| {
+            let preview_note = if ingested_assets.is_empty() {
+                String::from("no raster preview image was present")
+            } else {
+                format!("ingested {} raster preview/media asset(s): {}", ingested_assets.len(), ingested_assets.join(", "))
+            };
+            let bin_note = if has_opaque_bin { "opaque binary layout definition (`data.bin`)" } else { "external layout definition" };
+            ImportWarning::new(
+                ImportWarningKind::UnsupportedGraphOrLayout,
+                format!("layouts/{layout_uid}"),
+                format!("layout `{title}` (`{layout_uid}`) uses an {bin_note} that cannot be translated natively; {preview_note}"),
+            )
+        });
     }
     Ok(())
 }

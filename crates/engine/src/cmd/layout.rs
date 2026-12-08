@@ -1221,6 +1221,7 @@ pub(super) fn unique_layout_panel_id(items: &[LayoutItem], requested: Option<&st
 
 pub(super) fn insert_image_on_layout(
     doc: &mut curvebook_doc::ProjectDocument,
+    policy: &crate::ExternalPathPolicy,
     layout_id: &curvebook_doc::SheetId,
     args: LayoutImageInsertArgs<'_>,
 ) -> Result<CommandOutcome, EngineError> {
@@ -1231,7 +1232,7 @@ pub(super) fn insert_image_on_layout(
         }
         layout.spec.page_size_pt()
     };
-    let resolved = super::image::resolve_image_source(doc, args.path, args.bytes_base64, args.asset_id)?;
+    let resolved = super::image::resolve_image_source(doc, policy, args.path, args.bytes_base64, args.asset_id)?;
     let bounds_pt = super::image::parse_image_insert_bounds(args.bounds_pt, resolved.pixel_size, page_pt.width, page_pt.height)?;
     let rotation_deg = super::image::parse_rotation_deg(args.rotation_deg, 0.0)?;
     let lock_aspect_ratio = args.lock_aspect_ratio.unwrap_or(true);
@@ -1275,6 +1276,7 @@ pub(crate) fn exec_layout_insert_image(ctx: &mut Ctx<'_>, params: LayoutInsertIm
     let layout_id = parse_sheet_id(&params.sheet_id)?;
     insert_image_on_layout(
         &mut ctx.session.doc,
+        &ctx.session.path_policy,
         &layout_id,
         LayoutImageInsertArgs {
             command_id: "layout.insertImage",

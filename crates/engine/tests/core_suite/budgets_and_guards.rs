@@ -369,4 +369,107 @@ mod cell_and_payload_budgets {
         );
         Ok(())
     }
+
+    #[test]
+    fn explicit_dsl_vm_budget_and_cancellation_propagate_through_engine_recalc() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, NonlinearFitSpec, ResultSheet, ResultStatus, SubcolumnMode, TableArchetype, XyTable};
+        use curvebook_engine::dag::recalculate_project_with_report_cancellable;
+        use curvebook_fit::dsl::enter_explicit_fit_budget_override;
+
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 40)?;
+        for r in 0..40 {
+            let x = r as f64 * 0.2;
+            xy.x_cells[r][0] = Cell::number(x);
+            xy.data_sets[0].cells[r][0] = Cell::number(10.0 * (-0.3 * x).exp() + 2.0);
+        }
+        let ds = DataSheet::new("xy-dsl-budget", "DslBudget", TableArchetype::Xy(xy))?;
+        let mut nl = NonlinearFitSpec::new("custom_explicit_budget");
+        nl.custom_dsl = Some(String::from("Y = A * exp(-K * X) + B"));
+        let spec = AnalysisSpec::new("fit-dsl-budget", "xy-dsl-budget", AnalysisKind::NonlinearRegression(Box::new(nl)))?;
+
+        let mut doc = ProjectDocument::new("Explicit DSL Budget Test")?;
+        doc.add_data_sheet(ds)?;
+        doc.add_result_sheet(ResultSheet::new(spec)?)?;
+
+        // 1. Tight fit-wide explicit VM budget maps to ErrorCode::ResourceLimit on the result sheet.
+        let report_limited = {
+            let _cap = enter_explicit_fit_budget_override(400);
+            recalculate_project_with_report_cancellable(&mut doc, None)?
+        };
+        assert_eq!(report_limited.failed_result_sheets.len(), 1);
+        let rs = doc.result_sheets.first().ok_or("missing result sheet")?;
+        assert!(
+            matches!(rs.status, ResultStatus::Failed { code: ErrorCode::ResourceLimit, .. }),
+            "expected ResultStatus::Failed with ErrorCode::ResourceLimit, got {:?}",
+            rs.status
+        );
+
+        // 2. Cooperative cancellation propagates from engine recalculation into curvebook-fit.
+        let cancelled = AtomicBool::new(true);
+        let cancel_err = recalculate_project_with_report_cancellable(&mut doc, Some(&cancelled))
+            .expect_err("recalc with cancelled token must return EngineError::Cancelled");
+        assert_eq!(cancel_err.code, ErrorCode::Cancelled);
+        assert!(cancel_err.retryable);
+
+        // 3. Normal recalculation without cap or cancellation succeeds.
+        let active = AtomicBool::new(false);
+        let report_ok = recalculate_project_with_report_cancellable(&mut doc, Some(&active))?;
+        assert!(report_ok.failed_result_sheets.is_empty());
+        let rs_ok = doc.result_sheets.first().ok_or("missing result sheet")?;
+        assert_eq!(rs_ok.status, ResultStatus::UpToDate);
+        Ok(())
+    }
+
+    #[test]
+    fn formula_work_budget_and_cancellation_enforced_in_engine() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, TableArchetype};
+        use curvebook_engine::{Caller, dag};
+
+        use super::{assert_err_code, ok_cmd};
+
+        // Build a 10,000-row MultipleVariables sheet; a 3,000-term repeated reference (`A + A + ...`)
+        // estimates ~59.99M row ops (> MAX_FORMULA_ROW_OPS = 50M) and must fail with ResourceLimit.
+        let n = 10_000_usize;
+        let mut mv = MultipleVariablesTable::new(1, n)?;
+        mv.variables[0].title = String::from("A");
+        for (r, cell) in mv.variables[0].cells.iter_mut().enumerate() {
+            *cell = Cell::number((r + 1) as f64);
+        }
+        let ds = DataSheet::new("mv-budget", "MV Budget", TableArchetype::MultipleVariables(mv))?;
+        let mut doc = ProjectDocument::new("Formula Budget Test")?;
+        doc.add_data_sheet(ds)?;
+        let mut session = Session::from_document(doc);
+
+        let oversized_formula = format!("={}", vec!["A"; 3_000].join(" + "));
+        assert_err_code(
+            &mut session,
+            "table.setCalculatedVariable",
+            json!({ "sheet_id": "mv-budget", "title": "Explode", "formula": oversized_formula }),
+            ErrorCode::ResourceLimit,
+        );
+
+        // Cooperative cancellation on `table.setCalculatedVariable` returns `ErrorCode::Cancelled`.
+        let cancelled = AtomicBool::new(true);
+        let err = session
+            .execute_with_caller(
+                "table.setCalculatedVariable",
+                json!({ "sheet_id": "mv-budget", "title": "Doubled", "formula": "=A + A" }),
+                Caller::Cli,
+                &cancelled,
+            )
+            .expect_err("cancelled setCalculatedVariable must fail");
+        assert_eq!(err.code, ErrorCode::Cancelled);
+
+        // Install a valid calculated variable and verify DAG recalculation also honors cancellation.
+        ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-budget", "title": "Doubled", "formula": "=A + A" }));
+        let mut doc_clone = session.document().clone();
+        let recalc_err =
+            dag::recalculate_project_with_report_cancellable(&mut doc_clone, Some(&cancelled)).expect_err("cancelled DAG recalculation must fail");
+        assert_eq!(recalc_err.code, ErrorCode::Cancelled);
+        Ok(())
+    }
 }

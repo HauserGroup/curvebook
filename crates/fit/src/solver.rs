@@ -77,7 +77,7 @@ pub use comparison::{
     ModelComparisonQuestionResult, SynchronizedComparisonRequest, compare_models, compare_models_checked, compare_models_question,
     compare_models_synchronized, compare_vs_horizontal_line, ordered_nested_roles,
 };
-pub use fit::fit_nonlinear;
+pub use fit::{fit_nonlinear, fit_nonlinear_cancellable};
 pub use identifiability::{
     FitFlagOutcome, GreedyHessianReduction, assemble_objective_hessian, evaluate_fit_flags, greedy_hessian_reduction, hessian_condition_number,
     hessian_kappa_threshold, is_fit_well_defined,

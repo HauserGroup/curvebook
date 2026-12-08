@@ -10,16 +10,20 @@
 //! - Nelder, J. A. & Mead, R. (1965). A simplex method for function minimization. *The Computer Journal* 7(4), 308–313.
 //! - Lagarias, J. C., Reeds, J. A., Wright, M. H. & Wright, P. E. (1998). Convergence properties of the Nelder–Mead simplex method in low dimensions. *SIAM Journal on Optimization* 9(1), 112–147.
 
+use std::sync::atomic::AtomicBool;
+
 use curvebook_doc::{ConvergenceStrictness, FitMethod};
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, qr, qr_col_pivoted};
 use curvebook_math::sum::NeumaierSum;
 
-use crate::dsl::{implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
+use crate::dsl::explicit_fit_budget_exceeded;
 use crate::error::{FitError, FitStatus};
 use crate::library::ParametricModel;
 use crate::solver::inference::obs_y_ss;
-use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, dsl_budget_error, obs_is_sweep_ordered, project_theta};
+use crate::solver::layout::{
+    ObsRecord, ParamBinding, ParameterLayout, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort, obs_is_sweep_ordered, project_theta,
+};
 use crate::solver::results::SolverConfig;
 
 /// Precompute the per-dataset ascending-X sweep order once per fit when `obs` is not already sorted.
@@ -43,7 +47,7 @@ pub(in crate::solver) fn eval_predictions_ordered_orig(
     y_hat_out: &mut [f64],
 ) -> bool {
     layout.fill_all_params(theta_orig, flat_params);
-    eval_predictions_with_flat_params(model, layout, obs, flat_params, slot_ds, None, y_hat_out)
+    eval_predictions_with_flat_params(model, layout, obs, flat_params, slot_ds, None, y_hat_out, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -56,13 +60,18 @@ fn eval_predictions_ordered_with_sweep(
     slot_ds: Option<usize>,
     sweep_order: Option<&[usize]>,
     y_hat_out: &mut [f64],
+    cancelled: Option<&AtomicBool>,
 ) -> bool {
+    if is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some() {
+        return false;
+    }
     if !layout.fill_all_params_u(u, flat_params) {
         return false;
     }
-    eval_predictions_with_flat_params(model, layout, obs, flat_params, slot_ds, sweep_order, y_hat_out)
+    eval_predictions_with_flat_params(model, layout, obs, flat_params, slot_ds, sweep_order, y_hat_out, cancelled)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_predictions_with_flat_params(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
@@ -71,13 +80,22 @@ fn eval_predictions_with_flat_params(
     slot_ds: Option<usize>,
     sweep_order: Option<&[usize]>,
     y_hat_out: &mut [f64],
+    cancelled: Option<&AtomicBool>,
 ) -> bool {
+    if is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some() {
+        return false;
+    }
     let p_m = layout.p_model;
 
     if let Some(order) = sweep_order {
+        let mut eval_count = 0_usize;
         for &idx in order {
             let rec = &obs[idx];
             if slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
+                if (eval_count & 255) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
+                    return false;
+                }
+                eval_count += 1;
                 let start = rec.ds_local_idx * p_m;
                 let ds_arg = layout.model_ds_index(rec.ds_local_idx);
                 let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
@@ -93,8 +111,13 @@ fn eval_predictions_with_flat_params(
     }
 
     if obs_is_sweep_ordered(obs, slot_ds) {
+        let mut eval_count = 0_usize;
         for (dst, rec) in y_hat_out.iter_mut().zip(obs.iter()) {
             if slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
+                if (eval_count & 255) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
+                    return false;
+                }
+                eval_count += 1;
                 let start = rec.ds_local_idx * p_m;
                 let ds_arg = layout.model_ds_index(rec.ds_local_idx);
                 let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
@@ -113,7 +136,10 @@ fn eval_predictions_with_flat_params(
     // integration trajectories across points while writing back into original observation indices.
     let mut order: Vec<usize> = obs.iter().enumerate().filter(|(_, rec)| slot_ds.is_none_or(|d| d == rec.ds_local_idx)).map(|(i, _)| i).collect();
     order.sort_by(|&a, &b| obs[a].ds_local_idx.cmp(&obs[b].ds_local_idx).then_with(|| obs[a].point.x0().total_cmp(&obs[b].point.x0())));
-    for idx in order {
+    for (eval_count, idx) in order.into_iter().enumerate() {
+        if (eval_count & 255) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
+            return false;
+        }
         let rec = &obs[idx];
         let start = rec.ds_local_idx * p_m;
         let ds_arg = layout.model_ds_index(rec.ds_local_idx);
@@ -136,7 +162,7 @@ pub(in crate::solver) fn eval_residuals_with_domain(
     theta: &[f64],
     require_positive_mean: bool,
 ) -> Option<(Vec<f64>, Vec<f64>, f64)> {
-    eval_residuals_with_domain_ordered(model, layout, obs, theta, require_positive_mean, None)
+    eval_residuals_with_domain_ordered(model, layout, obs, theta, require_positive_mean, None, None)
 }
 
 /// Evaluate weighted residual vector and predictions using an optional precomputed sweep order.
@@ -147,10 +173,11 @@ pub(in crate::solver) fn eval_residuals_with_domain_ordered(
     theta: &[f64],
     require_positive_mean: bool,
     sweep_order: Option<&[usize]>,
+    cancelled: Option<&AtomicBool>,
 ) -> Option<(Vec<f64>, Vec<f64>, f64)> {
     let mut flat_params = vec![0.0_f64; layout.n_datasets * layout.p_model];
     let mut y_hat = vec![0.0_f64; obs.len()];
-    if !eval_predictions_ordered_with_sweep(model, layout, obs, theta, &mut flat_params, None, sweep_order, &mut y_hat) {
+    if !eval_predictions_ordered_with_sweep(model, layout, obs, theta, &mut flat_params, None, sweep_order, &mut y_hat, cancelled) {
         return None;
     }
     if require_positive_mean && y_hat.iter().any(|&pred| !pred.is_finite() || pred <= 0.0) {
@@ -238,9 +265,10 @@ pub(in crate::solver) fn compute_jacobian(
     bounds: &[(Option<f64>, Option<f64>)],
 ) -> Option<DenseMatrix> {
     let all_slots: Vec<usize> = (0..layout.k_free()).collect();
-    compute_jacobian_subset_ordered(model, layout, obs, theta, y_hat0, bounds, &all_slots, None)
+    compute_jacobian_subset_ordered(model, layout, obs, theta, y_hat0, bounds, &all_slots, None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_jacobian_ordered(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
@@ -249,9 +277,10 @@ fn compute_jacobian_ordered(
     y_hat0: &[f64],
     bounds: &[(Option<f64>, Option<f64>)],
     sweep_order: Option<&[usize]>,
+    cancelled: Option<&AtomicBool>,
 ) -> Option<DenseMatrix> {
     let all_slots: Vec<usize> = (0..layout.k_free()).collect();
-    compute_jacobian_subset_ordered(model, layout, obs, theta, y_hat0, bounds, &all_slots, sweep_order)
+    compute_jacobian_subset_ordered(model, layout, obs, theta, y_hat0, bounds, &all_slots, sweep_order, cancelled)
 }
 
 fn try_analytical_jacobian_subset(
@@ -261,6 +290,7 @@ fn try_analytical_jacobian_subset(
     theta: &[f64],
     active_slots: &[usize],
     slot_to_col: &[Option<usize>],
+    cancelled: Option<&AtomicBool>,
 ) -> Option<DenseMatrix> {
     let n = obs.len();
     let k_sub = active_slots.len();
@@ -275,6 +305,9 @@ fn try_analytical_jacobian_subset(
     let mut g_orig_k = vec![0.0_f64; k_free];
     let mut g_u_k = vec![0.0_f64; k_free];
     for (i, rec) in obs.iter().enumerate() {
+        if (i & 255) == 0 && is_cancelled(cancelled) {
+            return None;
+        }
         grad_buf.fill(0.0);
         let start = rec.ds_local_idx * p_m;
         let ds_arg = layout.model_ds_index(rec.ds_local_idx);
@@ -330,7 +363,11 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
     bounds: &[(Option<f64>, Option<f64>)],
     active_slots: &[usize],
     sweep_order: Option<&[usize]>,
+    cancelled: Option<&AtomicBool>,
 ) -> Option<DenseMatrix> {
+    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+        return None;
+    }
     let n = obs.len();
     let k_sub = active_slots.len();
     if k_sub == 0 {
@@ -344,8 +381,11 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
         }
     }
 
-    if let Some(j_mat) = try_analytical_jacobian_subset(model, layout, obs, theta, active_slots, &slot_to_col) {
+    if let Some(j_mat) = try_analytical_jacobian_subset(model, layout, obs, theta, active_slots, &slot_to_col, cancelled) {
         return Some(j_mat);
+    }
+    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+        return None;
     }
 
     let local_order = if sweep_order.is_none() { compute_sweep_order(obs) } else { None };
@@ -361,6 +401,9 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
     let mut ym = vec![0.0_f64; n];
 
     for (col, &slot) in active_slots.iter().enumerate() {
+        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+            return None;
+        }
         let info = &layout.free_slots[slot];
         let fd_slot_ds = if layout.has_relational { None } else { info.ds_local_idx };
         let xj = theta[slot];
@@ -372,11 +415,19 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
 
         if can_plus {
             work[slot] = xj + h_c;
-            can_plus = eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp);
+            can_plus =
+                eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp, cancelled);
+            if !can_plus && (is_cancelled(cancelled) || dsl_budget_error().is_some()) {
+                return None;
+            }
         }
         if can_minus {
             work[slot] = xj - h_c;
-            can_minus = eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut ym);
+            can_minus =
+                eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut ym, cancelled);
+            if !can_minus && (is_cancelled(cancelled) || dsl_budget_error().is_some()) {
+                return None;
+            }
         }
         work[slot] = xj;
 
@@ -399,16 +450,23 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
         let signs = if (!can_plus && can_minus) || ub.is_some_and(|u| xj + h_f > u) { [-1.0_f64, 1.0_f64] } else { [1.0_f64, -1.0_f64] };
         let mut found_sign = None;
         for &sign in &signs {
+            if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+                return None;
+            }
             let x_try = xj + sign * h_f;
             if h_f <= 0.0 || lb.is_some_and(|l| x_try < l) || ub.is_some_and(|u| x_try > u) {
                 continue;
             }
             work[slot] = x_try;
-            let ok = eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp);
+            let ok =
+                eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp, cancelled);
             work[slot] = xj;
             if ok {
                 found_sign = Some(sign);
                 break;
+            }
+            if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+                return None;
             }
         }
         let sign = found_sign?;
@@ -452,13 +510,15 @@ pub(in crate::solver) struct LmRunOutput {
 /// and box constraints are handled by projecting each trial point onto the bounds (not part of
 /// Moré's unconstrained algorithm), with the predicted reduction evaluated on the projected step.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::solver) struct LmRunOptions {
+pub(in crate::solver) struct LmRunOptions<'a> {
     pub(in crate::solver) max_iters: usize,
     pub(in crate::solver) init_factor: f64,
     pub(in crate::solver) require_positive_mean: bool,
     pub(in crate::solver) strictness: ConvergenceStrictness,
+    pub(in crate::solver) cancelled: Option<&'a AtomicBool>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::solver) fn run_trust_region_lm_with_domain(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
@@ -467,13 +527,14 @@ pub(in crate::solver) fn run_trust_region_lm_with_domain(
     max_iters: usize,
     init_factor: f64,
     require_positive_mean: bool,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
     run_trust_region_lm_with_options(
         model,
         layout,
         obs,
         theta_init,
-        LmRunOptions { max_iters, init_factor, require_positive_mean, strictness: ConvergenceStrictness::Default },
+        LmRunOptions { max_iters, init_factor, require_positive_mean, strictness: ConvergenceStrictness::Default, cancelled },
     )
 }
 
@@ -482,9 +543,10 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
     layout: &ParameterLayout,
     obs: &[ObsRecord],
     theta_init: &[f64],
-    opts: LmRunOptions,
+    opts: LmRunOptions<'_>,
 ) -> Result<LmRunOutput, FitError> {
-    let LmRunOptions { max_iters, init_factor, require_positive_mean, strictness } = opts;
+    let LmRunOptions { max_iters, init_factor, require_positive_mean, strictness, cancelled } = opts;
+    check_fit_abort(cancelled)?;
     let n = obs.len();
     let k = layout.k_free();
     let sweep_order = compute_sweep_order(obs);
@@ -493,16 +555,16 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
     let mut theta = theta_init.to_vec();
     layout.project_u_feasible(&mut theta);
 
-    let Some((mut w_res, mut y_hat, mut ss_curr)) = eval_residuals_with_domain_ordered(model, layout, obs, &theta, require_positive_mean, sweep_ref)
+    let Some((mut w_res, mut y_hat, mut ss_curr)) =
+        eval_residuals_with_domain_ordered(model, layout, obs, &theta, require_positive_mean, sweep_ref, cancelled)
     else {
-        if let Some(err) = dsl_budget_error() {
-            return Err(err);
-        }
-        if require_positive_mean && eval_residuals_with_domain_ordered(model, layout, obs, &theta, false, sweep_ref).is_some() {
+        check_fit_abort(cancelled)?;
+        if require_positive_mean && eval_residuals_with_domain_ordered(model, layout, obs, &theta, false, sweep_ref, cancelled).is_some() {
             return Err(FitError::ImpossibleWeights {
                 reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
             });
         }
+        check_fit_abort(cancelled)?;
         return Err(FitError::BadInitialValues { reason: "Initial parameters evaluate outside model domain".to_owned() });
     };
 
@@ -539,12 +601,11 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
     let mut consecutive_small_ss = 0_usize;
 
     while iter < max_iters {
-        j_mat = match compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref) {
+        check_fit_abort(cancelled)?;
+        j_mat = match compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref, cancelled) {
             Some(jm) => jm,
             None => {
-                if let Some(err) = dsl_budget_error() {
-                    return Err(err);
-                }
+                check_fit_abort(cancelled)?;
                 return Err(FitError::BadInitialValues { reason: "Jacobian evaluation returned non-finite values".to_owned() });
             }
         };
@@ -585,6 +646,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
         let mut accepted = false;
         let mut lambda = 0.0_f64;
         for _ in 0..40 {
+            check_fit_abort(cancelled)?;
             let (step, lam_used) = factor.solve(&diag, delta, lambda, &mut damp_ws)?;
             lambda = lam_used;
 
@@ -598,18 +660,17 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
             let pred_num = quadratic_pred_num(&j_mat, &w_res, &actual_step).max(0.0);
             let pred_red = if ss_curr > 0.0 { pred_num / ss_curr } else { 0.0 };
 
-            let (act_red, trial_eval) = match eval_residuals_with_domain_ordered(model, layout, obs, &theta_trial, require_positive_mean, sweep_ref) {
-                Some((r_t, y_t, ss_t)) => {
-                    let act = if ss_t < ss_curr { 1.0 - ss_t / ss_curr } else { -1.0 };
-                    (act, Some((r_t, y_t, ss_t)))
-                }
-                None => {
-                    if let Some(err) = dsl_budget_error() {
-                        return Err(err);
+            let (act_red, trial_eval) =
+                match eval_residuals_with_domain_ordered(model, layout, obs, &theta_trial, require_positive_mean, sweep_ref, cancelled) {
+                    Some((r_t, y_t, ss_t)) => {
+                        let act = if ss_t < ss_curr { 1.0 - ss_t / ss_curr } else { -1.0 };
+                        (act, Some((r_t, y_t, ss_t)))
                     }
-                    (-1.0, None)
-                }
-            };
+                    None => {
+                        check_fit_abort(cancelled)?;
+                        (-1.0, None)
+                    }
+                };
 
             let rho = if pred_red > 0.0 && trial_eval.is_some() {
                 act_red / pred_red
@@ -649,7 +710,13 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                 let ftol_hit = act_red.abs() <= ftol && pred_red <= ftol && rho <= 2.0;
                 let xtol_hit = p_norm <= xtol * x_norm;
                 if preset_converged || ftol_hit || xtol_hit {
-                    let j_final = compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref).unwrap_or(j_mat);
+                    let j_final = match compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref, cancelled) {
+                        Some(jm) => jm,
+                        None => {
+                            check_fit_abort(cancelled)?;
+                            j_mat
+                        }
+                    };
                     let status = if preset_converged {
                         FitStatus::Converged
                     } else if xtol_hit && !ftol_hit {
@@ -681,7 +748,13 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
         }
     }
 
-    let j_final = compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref).unwrap_or(j_mat);
+    let j_final = match compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref, cancelled) {
+        Some(jm) => jm,
+        None => {
+            check_fit_abort(cancelled)?;
+            j_mat
+        }
+    };
     let status = if iter >= max_iters { FitStatus::HitMaxIters } else { stalled_lm_status(last_max_g_cos, ss_curr, y_norm, stall_gtol) };
     Ok(LmRunOutput { theta, weighted_res: w_res, y_hat, weighted_ss: ss_curr, j_mat: j_final, status, iterations: iter })
 }
@@ -1196,8 +1269,9 @@ pub(in crate::solver) fn run_trust_region_lm(
     theta_init: &[f64],
     max_iters: usize,
     init_factor: f64,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
-    run_trust_region_lm_with_domain(model, layout, obs, theta_init, max_iters, init_factor, false)
+    run_trust_region_lm_with_domain(model, layout, obs, theta_init, max_iters, init_factor, false, cancelled)
 }
 
 /// Nelder–Mead simplex warm-start / local rescue for difficult starts or non-finite initial points.
@@ -1212,11 +1286,15 @@ pub(in crate::solver) fn nelder_mead_optimize<F>(
     seed: &[f64],
     max_evals: usize,
     zero_step: f64,
+    cancelled: Option<&AtomicBool>,
     mut eval_obj: F,
 ) -> Option<Vec<f64>>
 where
     F: FnMut(&[f64]) -> f64,
 {
+    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+        return None;
+    }
     let k = layout.k_free();
     if k == 0 {
         return Some(Vec::new());
@@ -1227,7 +1305,7 @@ where
     let mut v0 = seed.to_vec();
     project_theta(&mut v0, &bounds);
     let f0 = eval_obj(&v0);
-    if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
         return None;
     }
     simplex.push((v0.clone(), f0));
@@ -1248,7 +1326,7 @@ where
             vj[j] = 0.5 * (l + u);
         }
         let fj = eval_obj(&vj);
-        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
             return None;
         }
         simplex.push((vj, fj));
@@ -1256,7 +1334,7 @@ where
 
     let mut evals = k + 1;
     while evals < max_evals {
-        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
             return None;
         }
         simplex.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -1304,6 +1382,9 @@ where
             } else {
                 let best = simplex[0].0.clone();
                 for vert in simplex.iter_mut().take(k + 1).skip(1) {
+                    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+                        return None;
+                    }
                     for (vj, &b) in vert.0.iter_mut().zip(best.iter()) {
                         *vj = b + 0.5 * (*vj - b);
                     }
@@ -1315,6 +1396,9 @@ where
         }
     }
 
+    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+        return None;
+    }
     simplex.sort_by(|a, b| a.1.total_cmp(&b.1));
     if simplex[0].1.is_finite() {
         let mut best = simplex[0].0.clone();
@@ -1339,17 +1423,19 @@ pub(in crate::solver) fn nelder_mead_rescue_with_domain(
     seed: &[f64],
     max_evals: usize,
     require_positive_mean: bool,
+    cancelled: Option<&AtomicBool>,
 ) -> Option<Vec<f64>> {
     let bounds = layout.u_bounds();
     let sweep_order = compute_sweep_order(obs);
     let sweep_ref = sweep_order.as_deref();
-    nelder_mead_optimize(layout, seed, max_evals, 0.05, |th| {
-        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+    nelder_mead_optimize(layout, seed, max_evals, 0.05, cancelled, |th| {
+        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
             return f64::INFINITY;
         }
         let mut clamped = th.to_vec();
         project_theta(&mut clamped, &bounds);
-        eval_residuals_with_domain_ordered(model, layout, obs, &clamped, require_positive_mean, sweep_ref).map_or(f64::INFINITY, |(_, _, ss)| ss)
+        eval_residuals_with_domain_ordered(model, layout, obs, &clamped, require_positive_mean, sweep_ref, cancelled)
+            .map_or(f64::INFINITY, |(_, _, ss)| ss)
     })
 }
 
@@ -1358,19 +1444,20 @@ pub(in crate::solver) fn nelder_mead_poisson_feasibility_rescue(
     layout: &ParameterLayout,
     obs: &[ObsRecord],
     seed: &[f64],
+    cancelled: Option<&AtomicBool>,
 ) -> Option<Vec<f64>> {
     let bounds = layout.u_bounds();
     let sweep_order = compute_sweep_order(obs);
     let sweep_ref = sweep_order.as_deref();
     let y_scale = obs.iter().map(|o| o.point.y.abs()).fold(0.0_f64, f64::max).max(1e-6);
     let eps_pos = 1e-4 * y_scale;
-    let cand = nelder_mead_optimize(layout, seed, 400, 1.0, |th| {
-        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+    let cand = nelder_mead_optimize(layout, seed, 400, 1.0, cancelled, |th| {
+        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
             return f64::INFINITY;
         }
         let mut clamped = th.to_vec();
         project_theta(&mut clamped, &bounds);
-        match eval_residuals_with_domain_ordered(model, layout, obs, &clamped, false, sweep_ref) {
+        match eval_residuals_with_domain_ordered(model, layout, obs, &clamped, false, sweep_ref, cancelled) {
             Some((_, y_hat, ss)) => {
                 let mut penalty = 0.0_f64;
                 let mut all_pos = true;
@@ -1388,7 +1475,7 @@ pub(in crate::solver) fn nelder_mead_poisson_feasibility_rescue(
             None => f64::INFINITY,
         }
     })?;
-    eval_residuals_with_domain_ordered(model, layout, obs, &cand, true, sweep_ref).map(|_| cand)
+    eval_residuals_with_domain_ordered(model, layout, obs, &cand, true, sweep_ref, cancelled).map(|_| cand)
 }
 
 /// Multi-factor trust-region LM driver with optional simplex rescue for hard starts.
@@ -1398,8 +1485,9 @@ pub(in crate::solver) fn solve_with_warm_start(
     obs: &[ObsRecord],
     theta_init: &[f64],
     config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
-    solve_with_warm_start_with_domain(model, layout, obs, theta_init, config, config.method == FitMethod::PoissonDeviance)
+    solve_with_warm_start_with_domain(model, layout, obs, theta_init, config, config.method == FitMethod::PoissonDeviance, cancelled)
 }
 
 pub(in crate::solver) fn solve_with_warm_start_with_domain(
@@ -1409,28 +1497,29 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
     theta_init: &[f64],
     config: &SolverConfig,
     require_positive_mean: bool,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
+    check_fit_abort(cancelled)?;
     let mut start = theta_init.to_vec();
-    if eval_residuals_with_domain(model, layout, obs, &start, require_positive_mean).is_none() {
-        if let Some(err) = dsl_budget_error() {
-            return Err(err);
-        }
+    if eval_residuals_with_domain_ordered(model, layout, obs, &start, require_positive_mean, None, cancelled).is_none() {
+        check_fit_abort(cancelled)?;
         if config.use_simplex_warm_start
-            && let Some(rescued) = nelder_mead_rescue_with_domain(model, layout, obs, &start, 240, require_positive_mean)
+            && let Some(rescued) = nelder_mead_rescue_with_domain(model, layout, obs, &start, 240, require_positive_mean, cancelled)
         {
             start = rescued;
-        } else if let Some(err) = dsl_budget_error() {
-            return Err(err);
-        } else if require_positive_mean && eval_residuals_with_domain(model, layout, obs, &start, false).is_some() {
-            if !config.use_simplex_warm_start && layout.k_free() > 0 {
-                return Err(FitError::BadInitialValues {
-                    reason: "Starting parameters produce non-positive Poisson fitted means (mu <= 0)".to_owned(),
+        } else {
+            check_fit_abort(cancelled)?;
+            if require_positive_mean && eval_residuals_with_domain_ordered(model, layout, obs, &start, false, None, cancelled).is_some() {
+                if !config.use_simplex_warm_start && layout.k_free() > 0 {
+                    return Err(FitError::BadInitialValues {
+                        reason: "Starting parameters produce non-positive Poisson fitted means (mu <= 0)".to_owned(),
+                    });
+                }
+                return Err(FitError::ImpossibleWeights {
+                    reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
                 });
             }
-            return Err(FitError::ImpossibleWeights {
-                reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
-            });
-        } else {
+            check_fit_abort(cancelled)?;
             return Err(FitError::BadInitialValues { reason: "Starting parameters evaluate outside model domain".to_owned() });
         }
     }
@@ -1440,6 +1529,7 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
         init_factor,
         require_positive_mean,
         strictness: config.convergence_strictness,
+        cancelled,
     };
     let mut best = run_trust_region_lm_with_options(model, layout, obs, &start, make_opts(100.0))?;
     // If primary run hit max iters or suspiciously poor gradient / flat plateau, try smaller step
@@ -1452,10 +1542,10 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
             {
                 best = alt1;
             }
-            Err(err @ (FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. })) => return Err(err),
+            Err(err) if is_hard_fit_abort(&err) => return Err(err),
             _ => {}
         }
-        if let Some(nm) = nelder_mead_rescue_with_domain(model, layout, obs, &best.theta, 400, require_positive_mean) {
+        if let Some(nm) = nelder_mead_rescue_with_domain(model, layout, obs, &best.theta, 400, require_positive_mean, cancelled) {
             match run_trust_region_lm_with_options(model, layout, obs, &nm, make_opts(1.0)) {
                 Ok(alt2)
                     if alt2.weighted_ss < best.weighted_ss
@@ -1463,14 +1553,14 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
                 {
                     best = alt2;
                 }
-                Err(err @ (FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. })) => return Err(err),
+                Err(err) if is_hard_fit_abort(&err) => return Err(err),
                 _ => {}
             }
-        } else if let Some(err) = dsl_budget_error() {
-            return Err(err);
+        } else {
+            check_fit_abort(cancelled)?;
         }
         if best.weighted_ss > 1e-2 * obs_y_ss(obs) || best.status != FitStatus::Converged {
-            if let Some(nm_start) = nelder_mead_rescue_with_domain(model, layout, obs, &start, 600, require_positive_mean) {
+            if let Some(nm_start) = nelder_mead_rescue_with_domain(model, layout, obs, &start, 600, require_positive_mean, cancelled) {
                 match run_trust_region_lm_with_options(model, layout, obs, &nm_start, make_opts(0.5)) {
                     Ok(alt3)
                         if alt3.weighted_ss < best.weighted_ss
@@ -1480,11 +1570,11 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
                     {
                         best = alt3;
                     }
-                    Err(err @ (FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. })) => return Err(err),
+                    Err(err) if is_hard_fit_abort(&err) => return Err(err),
                     _ => {}
                 }
-            } else if let Some(err) = dsl_budget_error() {
-                return Err(err);
+            } else {
+                check_fit_abort(cancelled)?;
             }
         }
     }

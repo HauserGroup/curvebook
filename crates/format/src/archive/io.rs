@@ -1,7 +1,6 @@
 //! ZIP archive read/write, platform I/O helpers, schema-version peek guards,
 //! deterministic serialization, and compression/size limits.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -10,12 +9,13 @@ use curvebook_doc::{
     CURRENT_SCHEMA_VERSION, DataSheet, GraphSheet, ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, NamedCheckpoint, ProjectDocument,
     ResultSheet, SheetId, SheetSection, TableArchetype, ValidationMode,
 };
+use curvebook_platform::ConfinedDir;
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 
 use crate::csv::{CsvOptions, export_datasheet_to_csv};
 use crate::error::FormatError;
-use crate::zip::{ZipArchive, ZipLimits, ZipWriter};
+use crate::zip::{ZipArchive, ZipFileIndex, ZipIndex, ZipLimits, ZipWriter};
 
 use super::streaming::{DocumentSchemaPeek, hydrate_archive_image_assets, parse_and_migrate_document_with_mode};
 use super::unpacked::read_contained_file;
@@ -49,17 +49,27 @@ impl ArchiveOpenOptions {
 }
 
 pub(super) enum ArchiveSource<'a> {
-    Zip(&'a ZipArchive),
-    UnpackedDir { canon_snap: &'a Path, limits: ZipLimits, remaining_budget: u64 },
+    ZipSlice(ZipIndex<'a>),
+    ZipFile(ZipFileIndex),
+    UnpackedDir { snap_dir: &'a ConfinedDir, limits: ZipLimits, remaining_budget: u64 },
 }
 
-impl<'a> ArchiveSource<'a> {
-    fn read_entry(&mut self, path: &str) -> Result<Cow<'a, [u8]>, FormatError> {
+impl ArchiveSource<'_> {
+    fn read_entry(&mut self, path: &str) -> Result<Vec<u8>, FormatError> {
         match self {
-            Self::Zip(archive) => archive.get(path).map(Cow::Borrowed).ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
-            Self::UnpackedDir { canon_snap, limits, remaining_budget } => {
-                read_contained_file(canon_snap, path, limits.max_entry_uncompressed_bytes, remaining_budget).map(Cow::Owned)
+            Self::ZipSlice(index) => index.read_entry(path)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
+            Self::ZipFile(index) => index.read_entry(path)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
+            Self::UnpackedDir { snap_dir, limits, remaining_budget } => {
+                read_contained_file(snap_dir, path, limits.max_entry_uncompressed_bytes, remaining_budget)
             }
+        }
+    }
+
+    fn verify_unread_entries_streaming(&mut self) -> Result<(), FormatError> {
+        match self {
+            Self::ZipSlice(index) => index.verify_unread_entries_streaming(),
+            Self::ZipFile(index) => index.verify_unread_entries_streaming(),
+            Self::UnpackedDir { .. } => Ok(()),
         }
     }
 }
@@ -69,6 +79,7 @@ pub(super) struct LoadedArchive {
     pub(super) entries: Vec<(String, Vec<u8>)>,
     pub(super) doc: ProjectDocument,
     pub(super) warnings: Vec<String>,
+    pub(super) bytes_read: usize,
 }
 
 pub(super) fn verify_entry_crc(entry: &str, bytes: &[u8], expected: u32) -> Result<(), FormatError> {
@@ -85,23 +96,39 @@ pub(super) fn open_from_source(
     unpacked_max_entries: Option<usize>,
     collect_entries: bool,
 ) -> Result<LoadedArchive, FormatError> {
-    let manifest_bytes = source.read_entry(MANIFEST_PATH)?;
-    let manifest_text = std::str::from_utf8(&manifest_bytes)
-        .map_err(|err| FormatError::InvalidZip { reason: format!("entry `{MANIFEST_PATH}` is not valid UTF-8: {err}") })?;
-    let manifest = parse_and_validate_manifest(manifest_text)?;
+    let mut bytes_read = 0_usize;
+    let manifest_bytes = match source.read_entry(MANIFEST_PATH) {
+        Ok(bytes) => bytes,
+        Err(err @ FormatError::MissingArchiveEntry { .. }) => {
+            source.verify_unread_entries_streaming()?;
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
+    bytes_read = bytes_read.saturating_add(manifest_bytes.len());
+    let manifest = {
+        let manifest_text = std::str::from_utf8(&manifest_bytes)
+            .map_err(|err| FormatError::InvalidZip { reason: format!("entry `{MANIFEST_PATH}` is not valid UTF-8: {err}") })?;
+        parse_and_validate_manifest(manifest_text)?
+    };
     if let Some(expected) = expected_kind
         && manifest.kind != expected
     {
         return Err(FormatError::InvalidArchiveKind { expected: expected.as_str(), found: manifest.kind.as_str() });
     }
 
-    let doc_bytes = source.read_entry(DOCUMENT_PATH)?;
-    verify_entry_crc(DOCUMENT_PATH, &doc_bytes, manifest.document_crc32)?;
-
     let mut entries = Vec::new();
     if collect_entries {
-        entries.push((String::from(MANIFEST_PATH), manifest_bytes.into_owned()));
-        entries.push((String::from(DOCUMENT_PATH), doc_bytes.as_ref().to_vec()));
+        entries.push((String::from(MANIFEST_PATH), manifest_bytes));
+    } else {
+        drop(manifest_bytes);
+    }
+
+    let doc_bytes = source.read_entry(DOCUMENT_PATH)?;
+    bytes_read = bytes_read.saturating_add(doc_bytes.len());
+    verify_entry_crc(DOCUMENT_PATH, &doc_bytes, manifest.document_crc32)?;
+    if collect_entries {
+        entries.push((String::from(DOCUMENT_PATH), doc_bytes.clone()));
     }
 
     let mut seen_paths = HashSet::new();
@@ -128,11 +155,12 @@ pub(super) fn open_from_source(
         }
         check_unpacked_entry(csv_path)?;
         let csv_bytes = source.read_entry(csv_path)?;
+        bytes_read = bytes_read.saturating_add(csv_bytes.len());
         if let Some(expected_crc) = entry.crc32 {
             verify_entry_crc(csv_path, &csv_bytes, expected_crc)?;
         }
         if collect_entries {
-            entries.push((csv_path.clone(), csv_bytes.into_owned()));
+            entries.push((csv_path.clone(), csv_bytes));
         }
     }
 
@@ -140,23 +168,26 @@ pub(super) fn open_from_source(
     for entry in &manifest.assets {
         check_unpacked_entry(&entry.path)?;
         let asset_bytes = source.read_entry(&entry.path)?;
+        bytes_read = bytes_read.saturating_add(asset_bytes.len());
         if asset_bytes.len() as u64 != entry.byte_len {
             return Err(FormatError::ZipBomb {
                 reason: format!("asset `{}` byte length {} disagrees with manifest {}", entry.path, asset_bytes.len(), entry.byte_len),
             });
         }
         verify_entry_crc(&entry.path, &asset_bytes, entry.crc32)?;
-        let owned = asset_bytes.into_owned();
         if collect_entries {
-            entries.push((entry.path.clone(), owned.clone()));
+            entries.push((entry.path.clone(), asset_bytes.clone()));
         }
-        hydrated_assets.insert(entry.asset_id.clone(), (entry.media_type, owned));
+        hydrated_assets.insert(entry.asset_id.clone(), (entry.media_type, asset_bytes));
     }
 
+    source.verify_unread_entries_streaming()?;
+
     let (mut doc, mut warnings) = parse_and_migrate_document_with_mode(&doc_bytes, manifest.schema_version, ValidationMode::Normalize)?;
+    drop(doc_bytes);
     hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
     validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut warnings)?;
-    Ok(LoadedArchive { manifest, entries, doc, warnings })
+    Ok(LoadedArchive { manifest, entries, doc, warnings, bytes_read })
 }
 
 pub(super) fn open_archive_bytes_with_options(
@@ -168,8 +199,8 @@ pub(super) fn open_archive_bytes_with_options(
     {
         return Err(FormatError::FileTooLarge { path: String::from(".curvebook"), actual_bytes: Some(bytes.len() as u64), limit_bytes: max_bytes });
     }
-    let archive = ZipArchive::from_bytes_with_limits(bytes, opts.limits)?;
-    let loaded = open_from_source(&mut ArchiveSource::Zip(&archive), opts.expected_kind, None, false)?;
+    let index = ZipIndex::from_bytes_strict_budget(bytes, opts.limits)?;
+    let loaded = open_from_source(&mut ArchiveSource::ZipSlice(index), opts.expected_kind, None, false)?;
     Ok((loaded.manifest.kind, loaded.doc, loaded.warnings))
 }
 
@@ -177,8 +208,10 @@ pub(super) fn open_archive_file_with_options(
     path: &Path,
     opts: ArchiveOpenOptions,
 ) -> Result<(ArchiveKind, ProjectDocument, Vec<String>), FormatError> {
-    let bytes = platform_read_regular_file(path, MAX_ARCHIVE_FILE_BYTES)?;
-    open_archive_bytes_with_options(&bytes, opts)
+    let max_file_bytes = opts.max_file_bytes.unwrap_or(MAX_ARCHIVE_FILE_BYTES);
+    let index = ZipFileIndex::open_path(path, opts.limits, max_file_bytes)?;
+    let loaded = open_from_source(&mut ArchiveSource::ZipFile(index), opts.expected_kind, None, false)?;
+    Ok((loaded.manifest.kind, loaded.doc, loaded.warnings))
 }
 
 pub(super) fn save_archive_file(path: &Path, doc: &ProjectDocument, kind: ArchiveKind) -> Result<(), FormatError> {
@@ -199,11 +232,6 @@ pub(crate) fn platform_read_regular_file(path: &Path, max_bytes: usize) -> Resul
     Ok(curvebook_platform::fs::read_regular_file_bytes(path, max_bytes)?)
 }
 
-pub(super) fn platform_sync_dir(dir: &Path) -> Result<(), FormatError> {
-    curvebook_platform::fs::sync_dir(dir)?;
-    Ok(())
-}
-
 pub(crate) fn clamp_peek_schema_version(raw: u64) -> u32 {
     u32::try_from(raw).unwrap_or(u32::MAX)
 }
@@ -219,19 +247,16 @@ pub(super) fn ensure_schema_version_supported(version: u32) -> Result<(), Format
     Ok(())
 }
 
-/// Inspect any existing `.curvebook` or `.cbtemplate` archive at `path` and refuse if its
+/// Inspect raw bytes of an existing `.curvebook` or `.cbtemplate` archive and refuse if its
 /// `schema_version` exceeds [`CURRENT_SCHEMA_VERSION`].
 ///
 /// Only blocks on a proven newer schema version (`CB-186`): damaged, truncated, or non-ZIP files
-/// at `path` are allowed to be overwritten rather than surfacing a misleading ZIP error.
-pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError> {
-    let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES)? else {
-        return Ok(());
-    };
+/// are allowed to be overwritten rather than surfacing a misleading ZIP error.
+pub fn ensure_existing_archive_not_newer_bytes(bytes: &[u8]) -> Result<(), FormatError> {
     if bytes.is_empty() {
         return Ok(());
     }
-    match ZipArchive::peek_named_entries_bounded(&bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
+    match ZipArchive::peek_named_entries_bounded(bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
         Ok(peeked) => {
             for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {
                 if let Some(entry_bytes) = peeked.get(entry_path)
@@ -253,6 +278,18 @@ pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError>
             }
         }
     }
+}
+
+/// Inspect any existing `.curvebook` or `.cbtemplate` archive at `path` and refuse if its
+/// `schema_version` exceeds [`CURRENT_SCHEMA_VERSION`].
+///
+/// Only blocks on a proven newer schema version (`CB-186`): damaged, truncated, or non-ZIP files
+/// at `path` are allowed to be overwritten rather than surfacing a misleading ZIP error.
+pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError> {
+    let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES)? else {
+        return Ok(());
+    };
+    ensure_existing_archive_not_newer_bytes(&bytes)
 }
 
 fn slice_is_empty<T>(slice: &[T]) -> bool {

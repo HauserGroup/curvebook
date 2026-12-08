@@ -596,7 +596,14 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "APPLE_TEAM_ID",
         "./packaging/macos/package.sh --arch universal --require-signing",
         "./packaging/macos/verify.sh --arch universal --require-notarized",
-        "needs: [linux, macos, windows, freebsd]",
+        "./packaging/verify-release-ref.sh",
+        "./packaging/verify-draft-binding.sh",
+        "macos-sign:",
+        "windows-sign:",
+        "environment: release",
+        "name: macos-unsigned-binaries",
+        "name: windows-unsigned-${{ matrix.arch }}",
+        "needs: [git-sources, linux, macos, macos-sign, windows, windows-sign, freebsd]",
         "name: scan-report-linux-${{ matrix.arch }}",
         "name: scan-report-macos-universal",
         "name: scan-report-windows-${{ matrix.arch }}",
@@ -620,6 +627,19 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
     assert!(!mcpb_desc.is_empty() && mcpb_desc.len() <= 100, "MCP Registry description must be 1..=100 chars (got {})", mcpb_desc.len());
     assert!(!fs::read_to_string(root.join("Cargo.toml")).unwrap().contains("cargo-cyclonedx"));
     assert!(!fs::read_to_string(root.join("Cargo.lock")).unwrap().contains("name = \"cargo-cyclonedx\""));
+
+    let attest_pos = release_yml.find("actions/attest-build-provenance@").expect("release.yml must invoke actions/attest-build-provenance");
+    let upload_pos = release_yml.find("gh release upload").expect("release.yml must invoke gh release upload");
+    let binding_positions: Vec<usize> = release_yml.match_indices("./packaging/verify-draft-binding.sh").map(|(idx, _)| idx).collect();
+    assert!(
+        binding_positions.iter().any(|&pos| pos < attest_pos),
+        "release.yml must invoke ./packaging/verify-draft-binding.sh before actions/attest-build-provenance"
+    );
+    assert!(
+        binding_positions.iter().any(|&pos| pos > attest_pos && pos < upload_pos),
+        "release.yml must re-run ./packaging/verify-draft-binding.sh between attestation and gh release upload"
+    );
+    assert!(release_yml.contains("--target \"$EXPECTED_SHA\""), "gh release create must bind new draft releases to --target \"$EXPECTED_SHA\"");
 }
 
 #[cfg(unix)]

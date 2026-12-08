@@ -28,7 +28,7 @@ pub use services::{BatchCommandStep, BatchStepFailure, UserEquationEntry, UserEq
 mod undo;
 pub use undo::{CommandOutcome, MAX_UNDO_CELL_BUDGET, MAX_UNDO_CHECKPOINT_BYTES_BUDGET, MAX_UNDO_ENTRIES};
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -121,6 +121,7 @@ pub struct Session {
     file_fingerprint: Option<FileFingerprint>,
     dirty: bool,
     path_policy: ExternalPathPolicy,
+    authorized_external_link_paths: BTreeSet<PathBuf>,
     undo_stack: VecDeque<UndoEntry>,
     redo_stack: Vec<UndoEntry>,
     mutation_epoch: u64,
@@ -135,6 +136,7 @@ impl PartialEq for Session {
             && self.file_path == other.file_path
             && self.dirty == other.dirty
             && self.path_policy == other.path_policy
+            && self.authorized_external_link_paths == other.authorized_external_link_paths
             && self.undo_stack == other.undo_stack
             && self.redo_stack == other.redo_stack
     }
@@ -587,6 +589,7 @@ impl Session {
             file_fingerprint: None,
             dirty: false,
             path_policy: ExternalPathPolicy::Unconstrained,
+            authorized_external_link_paths: BTreeSet::new(),
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
             mutation_epoch: 0,
@@ -612,6 +615,42 @@ impl Session {
     pub fn with_path_policy(mut self, policy: ExternalPathPolicy) -> Self {
         self.path_policy = policy;
         self
+    }
+
+    /// Authorize one exact canonical external delimited-file path for live-link refreshes in this
+    /// in-memory session.
+    ///
+    /// Grants live strictly on [`Session`] (never persisted inside [`ProjectDocument`]) and are
+    /// cleared whenever a new document is opened or created. Approving one path authorizes only
+    /// that exact canonical path; symlinks resolving elsewhere or substituted paths remain inert.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] if `path` violates the active [`ExternalPathPolicy`], is empty,
+    /// contains NUL bytes, is non-UTF-8, or cannot be canonicalized on disk.
+    pub fn authorize_external_link_path(&mut self, path: &Path) -> Result<PathBuf, EngineError> {
+        let raw = path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "external link authorization path must be valid UTF-8"))?;
+        let resolved = self.path_policy.resolve_target_path(raw, "external link")?;
+        let canon = std::fs::canonicalize(&resolved).map_err(|err| {
+            EngineError::with_code(ErrorCode::IoError, format!("failed canonicalizing authorized external link path `{raw}`: {err}"))
+                .with_remediation("Verify the external file exists and is accessible before authorizing it.")
+        })?;
+        if let ExternalPathPolicy::Workdir(ref guard) = self.path_policy {
+            let canon_str = canon.to_string_lossy();
+            let _ = guard.resolve(&canon_str)?;
+        }
+        self.authorized_external_link_paths.insert(canon.clone());
+        Ok(canon)
+    }
+
+    /// Borrow the set of canonical external-link file paths currently authorized in this session.
+    #[must_use]
+    pub fn authorized_external_link_paths(&self) -> &BTreeSet<PathBuf> {
+        &self.authorized_external_link_paths
+    }
+
+    /// Revoke all in-memory external-link path authorization grants on this session.
+    pub fn clear_authorized_external_link_paths(&mut self) {
+        self.authorized_external_link_paths.clear();
     }
 
     /// Validate a host filesystem write destination against this session's [`ExternalPathPolicy`]
@@ -969,12 +1008,14 @@ impl Session {
         let before = self.doc.clone();
         let before_path = self.file_path.clone();
         let before_dirty = self.dirty;
+        let before_authorized = self.authorized_external_link_paths.clone();
         match invoke_spec_run(self, spec, params, caller, cancelled) {
             Ok(res) => Ok(res),
             Err(err) => {
                 self.doc = before;
                 self.file_path = before_path;
                 self.dirty = before_dirty;
+                self.authorized_external_link_paths = before_authorized;
                 Err(err)
             }
         }
@@ -1175,6 +1216,7 @@ impl Session {
         let before_path = self.file_path.clone();
         let before_fingerprint = self.file_fingerprint.clone();
         let before_dirty = self.dirty;
+        let before_authorized = self.authorized_external_link_paths.clone();
         let outcome = invoke_typed_command(self, command, caller, cancelled);
 
         match outcome {
@@ -1184,6 +1226,7 @@ impl Session {
                     self.file_path = before_path;
                     self.file_fingerprint = before_fingerprint;
                     self.dirty = before_dirty;
+                    self.authorized_external_link_paths = before_authorized;
                     return Err(EngineError::with_code(ErrorCode::Cancelled, format!("command `{}` cancelled", spec.id))
                         .with_retryable(true)
                         .with_details(json!({ "command_id": spec.id })));
@@ -1200,11 +1243,15 @@ impl Session {
                         self.file_path = before_path;
                         self.file_fingerprint = before_fingerprint;
                         self.dirty = before_dirty;
+                        self.authorized_external_link_paths = before_authorized;
                         return Err(err.into());
                     }
                     if clears_file_path_on_mutate {
                         self.file_path = None;
                         self.file_fingerprint = None;
+                    }
+                    if clears_file_path_on_mutate || opens_project_path {
+                        self.authorized_external_link_paths.clear();
                     }
                     self.dirty = !opens_project_path;
                     if let Err(hook_err) = after_commit(self, &res) {
@@ -1212,6 +1259,7 @@ impl Session {
                         self.file_path = before_path;
                         self.file_fingerprint = before_fingerprint;
                         self.dirty = before_dirty;
+                        self.authorized_external_link_paths = before_authorized;
                         return Err(hook_err);
                     }
                     self.baseline_verified = true;
@@ -1232,6 +1280,7 @@ impl Session {
                 self.file_path = before_path;
                 self.file_fingerprint = before_fingerprint;
                 self.dirty = before_dirty;
+                self.authorized_external_link_paths = before_authorized;
                 Err(err)
             }
         }

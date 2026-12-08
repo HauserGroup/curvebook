@@ -1170,11 +1170,12 @@ pub(crate) struct GraphImageInsertArgs<'a> {
 
 pub(crate) fn insert_image_on_graph(
     doc: &mut ProjectDocument,
+    policy: &crate::ExternalPathPolicy,
     graph_id: &curvebook_doc::SheetId,
     args: GraphImageInsertArgs<'_>,
 ) -> Result<CommandOutcome, EngineError> {
     let canvas_size = require_graph_sheet(doc, graph_id)?.spec.canvas_size_pt;
-    let resolved = crate::cmd::image::resolve_image_source(doc, args.path, args.bytes_base64, args.asset_id)?;
+    let resolved = crate::cmd::image::resolve_image_source(doc, policy, args.path, args.bytes_base64, args.asset_id)?;
     let bounds_pt = crate::cmd::image::parse_image_insert_bounds(args.bounds_pt, resolved.pixel_size, canvas_size.width, canvas_size.height)?;
     let rotation_deg = crate::cmd::image::parse_rotation_deg(args.rotation_deg, 0.0)?;
     let lock_aspect_ratio = args.lock_aspect_ratio.unwrap_or(true);
@@ -1211,6 +1212,7 @@ pub(crate) fn exec_graph_insert_image(ctx: &mut Ctx<'_>, params: GraphInsertImag
     let graph_id = parse_sheet_id(&params.sheet_id)?;
     insert_image_on_graph(
         &mut ctx.session.doc,
+        &ctx.session.path_policy,
         &graph_id,
         GraphImageInsertArgs {
             command_id: "graph.insertImage",

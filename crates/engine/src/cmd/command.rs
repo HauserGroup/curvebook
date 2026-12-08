@@ -26,6 +26,17 @@ impl CommandPathAccess for table::PasteLinkParams {
     }
 }
 
+impl CommandPathAccess for project::RecalculateParams {
+    fn enforce_path_policy(&mut self, policy: &ExternalPathPolicy, _doc: &ProjectDocument) -> Result<(), EngineError> {
+        if let Some(paths) = self.authorized_external_paths.as_mut() {
+            for p in paths.iter_mut() {
+                policy.enforce_path_string("authorized_external_paths", p)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn kind_is_frequency_distribution(kind: Option<&Value>, spec: Option<&Value>) -> bool {
     let check = |val: &Value| -> bool {
         if let Some(raw) = val.as_str() {
@@ -445,7 +456,7 @@ define_engine_commands!(
             id: "project.recalculate",
             params: project::RecalculateParams,
             exec: project::exec_project_recalculate,
-            path_access: none,
+            path_access: custom,
             label: "Recalculate All",
             menu_path: "Analyze/Recalculate All",
             summary: "Refresh live links and recalculate all downstream analyses and graphs.",

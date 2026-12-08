@@ -4,13 +4,18 @@
 //! - Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
 //! - Seber, G. A. F. & Wild, C. J. (1989). *Nonlinear Regression*. Wiley.
 
+use std::sync::atomic::AtomicBool;
+
 use curvebook_doc::{CiBound, FitMethod, FittedCurveOverlay, IdentifiabilityMode, OutlierHandling, ParameterRule, ParameterScope};
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::{
     CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_information_criteria_with_log_weight_penalty, compute_rsdr,
 };
-use crate::dsl::{DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_implicit_fit_budget, enter_ode_fit_budget};
+use crate::dsl::{
+    DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_explicit_fit_budget,
+    enter_implicit_fit_budget, enter_ode_fit_budget,
+};
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::assembly::{DatasetAssemblyConfig, assemble_dataset_results, build_fitted_parameter_summaries};
@@ -24,8 +29,8 @@ use crate::solver::inference::{
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, collect_column_title_values, obs_replicate_count, obs_ss_within,
-    rules_for_dataset, uses_replicate_summary_moments,
+    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, check_fit_abort, collect_column_title_values, obs_replicate_count,
+    obs_ss_within, rules_for_dataset, uses_replicate_summary_moments,
 };
 use crate::solver::lm::solve_with_warm_start;
 use crate::solver::results::{FittedDatasetResult, InferenceAvailability, InterpolatedUnknown, NonlinearFitResult, SolverConfig};
@@ -37,6 +42,7 @@ pub(in crate::solver) fn fit_single_or_shared(
     config: &SolverConfig,
     layout: ParameterLayout,
     mut obs: Vec<ObsRecord>,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<NonlinearFitResult, FitError> {
     let k_free = layout.k_free();
     let use_rep_moments = uses_replicate_summary_moments(config);
@@ -44,7 +50,7 @@ pub(in crate::solver) fn fit_single_or_shared(
     let active_model: &dyn ParametricModel = centered.as_ref().map_or(model, |c| &c.ctx.model);
     let active_layout: &ParameterLayout = centered.as_ref().map_or(&layout, |c| &c.c_layout);
     let init_u: Vec<f64> = active_layout.u_init();
-    let (mut lm_out, rout_result, n_outliers_excluded) = solve_lm_by_method(active_model, active_layout, &mut obs, &init_u, config)?;
+    let (mut lm_out, rout_result, n_outliers_excluded) = solve_lm_by_method(active_model, active_layout, &mut obs, &init_u, config, cancelled)?;
     let rel_bound_hits = active_layout.relational_bound_hits(&lm_out.theta);
     if active_layout.has_relational {
         let theta_orig = active_layout.u_to_theta(&lm_out.theta);
@@ -278,7 +284,9 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     config: &SolverConfig,
     seed_override: Option<&[f64]>,
     column_titles: Option<&[f64]>,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<SingleDatasetOutcome, FitError> {
+    check_fit_abort(cancelled)?;
     let ds_slice = std::slice::from_ref(ds);
     let ds_layout =
         ParameterLayout::build_with_ordinal_offset(model, ds_slice, hooks, ds_rules, &config.relational_constraints, column_titles, ds_ordinal_idx)?;
@@ -298,17 +306,17 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     let mut lm_out = match config.method {
         FitMethod::LeastSquares | FitMethod::RoutOutlierElimination { .. } => {
             if config.uses_predicted_y_weighting() {
-                fit_predicted_y_irls(active_model, active_layout, &mut ds_obs, &init_u, config)?
+                fit_predicted_y_irls(active_model, active_layout, &mut ds_obs, &init_u, config, cancelled)?
             } else {
-                solve_with_warm_start(active_model, active_layout, &ds_obs, &init_u, config)?
+                solve_with_warm_start(active_model, active_layout, &ds_obs, &init_u, config, cancelled)?
             }
         }
-        FitMethod::PoissonDeviance => fit_poisson_irls(active_model, active_layout, &ds_obs, &init_u, config)?,
+        FitMethod::PoissonDeviance => fit_poisson_irls(active_model, active_layout, &ds_obs, &init_u, config, cancelled)?,
         FitMethod::RobustCauchy => {
             if config.uses_predicted_y_weighting() {
-                fit_cauchy_predicted_y_irls(active_model, active_layout, &mut ds_obs, &init_u, config)?
+                fit_cauchy_predicted_y_irls(active_model, active_layout, &mut ds_obs, &init_u, config, cancelled)?
             } else {
-                fit_cauchy_irls(active_model, active_layout, &ds_obs, &init_u, config)?
+                fit_cauchy_irls(active_model, active_layout, &ds_obs, &init_u, config, cancelled)?
             }
         }
     };
@@ -485,6 +493,8 @@ fn classify_recoverable_dataset_error(err: &FitError) -> Option<(FitStatus, Stri
         | FitError::RequiresRawReplicates
         | FitError::UnsupportedSubcolumnMode { .. }
         | FitError::DslCompileError { .. }
+        | FitError::ExplicitVmBudgetExceeded { .. }
+        | FitError::Cancelled
         | FitError::HookResolutionError { .. }
         | FitError::Doc(_) => None,
     }
@@ -659,7 +669,9 @@ fn solve_independent_batch(
     hooks: &HookContext,
     config: &SolverConfig,
     all_column_titles: &[f64],
+    cancelled: Option<&AtomicBool>,
 ) -> Result<IndependentSolveBatch, FitError> {
+    check_fit_abort(cancelled)?;
     let outlier_handling = config.effective_outlier_handling();
     let mut first_hard_err: Option<FitError> = None;
     let mut any_non_hard = false;
@@ -673,10 +685,12 @@ fn solve_independent_batch(
             all_column_titles,
             config.effective_rout_q_percent(),
             outlier_handling == OutlierHandling::Eliminate,
+            cancelled,
         )?;
         let mut active = Vec::with_capacity(datasets.len());
         let mut built = Vec::with_capacity(datasets.len());
         for (d_idx, (ds, slot)) in datasets.iter().zip(pre.slots).enumerate() {
+            check_fit_abort(cancelled)?;
             match slot {
                 RoutSlotOutcome::Failed { outcome, hard_error } => {
                     if let Some(err) = hard_error {
@@ -691,6 +705,7 @@ fn solve_independent_batch(
                     let ds_rules = rules_for_dataset(&config.parameter_rules, cleaned.data_set_index);
                     let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
                     let _ds_implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT);
+                    let _ds_explicit_budget = enter_explicit_fit_budget(DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT);
                     let mut sub = match solve_single_dataset_unit(
                         model,
                         &cleaned,
@@ -700,6 +715,7 @@ fn solve_independent_batch(
                         config,
                         Some(seed.as_slice()),
                         Some(all_column_titles),
+                        cancelled,
                     ) {
                         Ok(sub) => {
                             any_non_hard = true;
@@ -732,10 +748,12 @@ fn solve_independent_batch(
 
     let mut built = Vec::with_capacity(datasets.len());
     for (d_idx, ds) in datasets.iter().enumerate() {
+        check_fit_abort(cancelled)?;
         let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
         let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
         let _ds_implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT);
-        let sub = match solve_single_dataset_unit(model, ds, d_idx, hooks, &ds_rules, config, None, Some(all_column_titles)) {
+        let _ds_explicit_budget = enter_explicit_fit_budget(DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT);
+        let sub = match solve_single_dataset_unit(model, ds, d_idx, hooks, &ds_rules, config, None, Some(all_column_titles), cancelled) {
             Ok(sub) => {
                 any_non_hard = true;
                 sub
@@ -830,11 +848,12 @@ pub(in crate::solver) fn fit_independent_datasets(
     hooks: &HookContext,
     config: &SolverConfig,
     global_layout: ParameterLayout,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<NonlinearFitResult, FitError> {
     let k_free = global_layout.k_free();
     let all_column_titles = collect_column_title_values(datasets);
     let IndependentSolveBatch { active_datasets: active_datasets_owned, sub_fits, rout_result, n_outliers_excluded } =
-        solve_independent_batch(model, datasets, hooks, config, &all_column_titles)?;
+        solve_independent_batch(model, datasets, hooks, config, &all_column_titles, cancelled)?;
 
     let active_datasets = active_datasets_owned.as_deref().unwrap_or(datasets);
     let any_converged = sub_fits.iter().any(|s| s.status.is_converged_or_ambiguous());
@@ -1185,6 +1204,7 @@ struct IndependentRoutPrefilter {
     excluded: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_independent_rout_prefilter(
     model: &dyn ParametricModel,
     datasets: &[DatasetSeries],
@@ -1193,6 +1213,7 @@ fn run_independent_rout_prefilter(
     column_titles: &[f64],
     fdr_q_percent: f64,
     eliminate_outliers: bool,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<IndependentRoutPrefilter, FitError> {
     let mut cauchy_cfg = config.clone();
     cauchy_cfg.method = FitMethod::RobustCauchy;
@@ -1212,12 +1233,14 @@ fn run_independent_rout_prefilter(
     let mut any_ready = false;
 
     for (d_idx, ds) in datasets.iter().enumerate() {
+        check_fit_abort(cancelled)?;
         let ds_len = ds.points.len();
         let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
         let stage1 = {
             let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
             let _ds_implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT);
-            solve_single_dataset_unit(model, ds, d_idx, hooks, &ds_rules, &cauchy_cfg, None, Some(column_titles))
+            let _ds_explicit_budget = enter_explicit_fit_budget(DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT);
+            solve_single_dataset_unit(model, ds, d_idx, hooks, &ds_rules, &cauchy_cfg, None, Some(column_titles), cancelled)
         };
         let sub = match stage1 {
             Ok(sub) => sub,

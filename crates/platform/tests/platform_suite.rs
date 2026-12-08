@@ -222,3 +222,154 @@ fn write_atomic_guarded_detects_external_modification_and_updates_fingerprint() 
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+fn create_dir_symlink(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<bool> {
+    std::os::unix::fs::symlink(target, link)?;
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn create_dir_symlink(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<bool> {
+    match std::os::windows::fs::symlink_dir(target, link) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(unix)]
+fn create_file_symlink(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<bool> {
+    std::os::unix::fs::symlink(target, link)?;
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn create_file_symlink(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<bool> {
+    match std::os::windows::fs::symlink_file(target, link) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+#[test]
+fn workdir_guard_blocks_ancestor_symlink_swap_between_resolve_and_read() {
+    use curvebook_platform::WorkdirGuard;
+
+    let root = fresh_test_dir("workdir-read-race").expect("create temp root");
+    let workdir = root.join("workdir");
+    let outside = root.join("outside");
+    fs::create_dir_all(workdir.join("sub")).expect("mkdir workdir/sub");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    fs::write(workdir.join("sub/data.csv"), b"x,y\n1,2\n").expect("write inside file");
+    let outside_sentinel = outside.join("data.csv");
+    fs::write(&outside_sentinel, b"OUTSIDE_SENTINEL_SECRET").expect("write outside sentinel");
+
+    let guard = WorkdirGuard::new(&workdir).expect("create WorkdirGuard");
+    let resolved = guard.resolve("sub/data.csv").expect("initial resolve succeeds");
+    let resolved_str = resolved.to_string_lossy().into_owned();
+
+    // Swap allowed ancestor `workdir/sub` -> symlink pointing outside the workdir.
+    fs::rename(workdir.join("sub"), workdir.join("sub_orig")).expect("rename sub");
+    if !create_dir_symlink(&outside, &workdir.join("sub")).expect("create dir symlink") {
+        let _ = fs::remove_dir_all(&root);
+        return;
+    }
+
+    for candidate in ["sub/data.csv", resolved_str.as_str()] {
+        let err = guard.read_regular_file_bytes(candidate, 4096).expect_err("read after ancestor swap must fail closed");
+        assert!(matches!(err, PlatformError::PathEscape { .. }), "expected PathEscape for `{candidate}`, got {err:?}");
+        assert!(!err.to_string().contains("OUTSIDE_SENTINEL_SECRET"));
+
+        let err_opt = guard.read_regular_file_bytes_if_exists(candidate, 4096).expect_err("read_if_exists after swap must fail closed");
+        assert!(matches!(err_opt, PlatformError::PathEscape { .. }), "expected PathEscape for `{candidate}`, got {err_opt:?}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn workdir_guard_blocks_ancestor_swap_before_temp_creation_and_before_rename() {
+    use curvebook_platform::{AtomicWriteGuard, WorkdirGuard};
+
+    let root = fresh_test_dir("workdir-write-race").expect("create temp root");
+    let workdir = root.join("workdir");
+    let outside = root.join("outside");
+    fs::create_dir_all(workdir.join("sub")).expect("mkdir workdir/sub");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    fs::write(workdir.join("sub/existing.txt"), b"INSIDE_ORIG").expect("write inside target");
+    let outside_existing = outside.join("existing.txt");
+    fs::write(&outside_existing, b"OUTSIDE_ORIG").expect("write outside target");
+
+    let guard = WorkdirGuard::new(&workdir).expect("create WorkdirGuard");
+
+    // 1. Swap ancestor BEFORE temp creation (both existing target and nonexistent nested tail).
+    let resolved_existing = guard.resolve("sub/existing.txt").expect("resolve existing");
+    let resolved_new_tail = guard.resolve("sub/nested/brand_new.txt").expect("resolve nonexistent tail");
+
+    fs::rename(workdir.join("sub"), workdir.join("sub_orig")).expect("move sub");
+    if !create_dir_symlink(&outside, &workdir.join("sub")).expect("plant escaping dir symlink") {
+        let _ = fs::remove_dir_all(&root);
+        return;
+    }
+
+    let err_existing = guard
+        .write_atomic_guarded(&resolved_existing.to_string_lossy(), b"ATTACK_EXISTING", &AtomicWriteGuard::default())
+        .expect_err("write to existing target after ancestor swap must fail");
+    assert!(matches!(err_existing, PlatformError::PathEscape { .. }), "got {err_existing:?}");
+    assert_eq!(fs::read(&outside_existing).expect("read outside"), b"OUTSIDE_ORIG");
+
+    let err_tail = guard
+        .write_atomic_guarded(&resolved_new_tail.to_string_lossy(), b"ATTACK_NEW_TAIL", &AtomicWriteGuard::default())
+        .expect_err("write to nonexistent tail after ancestor swap must fail");
+    assert!(matches!(err_tail, PlatformError::PathEscape { .. }), "got {err_tail:?}");
+    assert!(!outside.join("nested").exists(), "must not create directories outside workdir");
+
+    // Restore real `workdir/sub` for pre-rename hook tests.
+    #[cfg(unix)]
+    fs::remove_file(workdir.join("sub")).expect("remove dir symlink");
+    #[cfg(windows)]
+    fs::remove_dir(workdir.join("sub")).expect("remove dir symlink");
+    fs::rename(workdir.join("sub_orig"), workdir.join("sub")).expect("restore sub");
+
+    // 2. Swap ancestor AFTER temp creation, right BEFORE rename.
+    // Anchored `parent_dir` handle commits strictly inside the original verified directory inode
+    // (`sub_moved`), never writing to `outside/existing.txt`.
+    let wd_for_hook = workdir.clone();
+    let out_for_hook = outside.clone();
+    let _ = guard
+        .write_atomic_guarded_with_hook("sub/existing.txt", b"ANCHORED_COMMIT", &AtomicWriteGuard::default(), move |_staged| {
+            fs::rename(wd_for_hook.join("sub"), wd_for_hook.join("sub_moved"))?;
+            let _ = create_dir_symlink(&out_for_hook, &wd_for_hook.join("sub"))?;
+            Ok(())
+        })
+        .expect("anchored rename completes inside original verified directory inode");
+    assert_eq!(fs::read(&outside_existing).expect("outside untouched"), b"OUTSIDE_ORIG");
+    assert_eq!(fs::read(workdir.join("sub_moved/existing.txt")).expect("original dir updated"), b"ANCHORED_COMMIT");
+    let outside_entries: Vec<String> =
+        fs::read_dir(&outside).expect("list outside").map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(outside_entries, vec![String::from("existing.txt")], "no staged temp files may appear outside workdir");
+
+    // Restore real `workdir/sub` for leaf-symlink swap test.
+    #[cfg(unix)]
+    fs::remove_file(workdir.join("sub")).expect("remove dir symlink");
+    #[cfg(windows)]
+    fs::remove_dir(workdir.join("sub")).expect("remove dir symlink");
+    fs::rename(workdir.join("sub_moved"), workdir.join("sub")).expect("restore sub");
+
+    // 3. Swap leaf target itself to an outside symlink right BEFORE rename.
+    let wd_for_leaf = workdir.clone();
+    let out_file_for_leaf = outside_existing.clone();
+    let leaf_res = guard.write_atomic_guarded_with_hook("sub/existing.txt", b"LEAF_RACE", &AtomicWriteGuard::default(), move |_staged| {
+        fs::remove_file(wd_for_leaf.join("sub/existing.txt"))?;
+        let _ = create_file_symlink(&out_file_for_leaf, &wd_for_leaf.join("sub/existing.txt"))?;
+        Ok(())
+    });
+    assert!(matches!(leaf_res, Err(PlatformError::PathEscape { .. })), "leaf symlink swap before rename must fail closed, got {leaf_res:?}");
+    assert_eq!(fs::read(&outside_existing).expect("outside still untouched"), b"OUTSIDE_ORIG");
+
+    let _ = fs::remove_dir_all(&root);
+}

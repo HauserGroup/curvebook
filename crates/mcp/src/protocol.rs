@@ -4,8 +4,10 @@
 //! enforcing strict size caps and zero-panic error reporting on malformed or adversarial inputs.
 
 use curvebook_math::SafeClamp;
+use curvebook_platform::sync::Mutex;
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, mpsc};
 
 use curvebook_doc::ErrorCode;
 use serde::{Deserialize, Serialize};
@@ -49,6 +51,12 @@ fn server_icon_data_uri() -> &'static str {
 /// Maximum JSON-RPC payload size accepted by default (16 MiB).
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum pending frames buffered between the MCP stdio reader and dispatcher.
+pub const MAX_QUEUED_FRAMES: usize = 64;
+
+/// Maximum aggregate payload bytes buffered between the MCP stdio reader and dispatcher (32 MiB).
+pub const MAX_QUEUED_BYTES: usize = 32 * 1024 * 1024;
+
 /// Maximum oversized frame bytes safely drained before closing the transport (64 MiB).
 pub const MAX_DRAIN_BYTES: usize = 64 * 1024 * 1024;
 
@@ -82,6 +90,9 @@ pub const ERR_INVALID_PARAMS: i64 = -32602;
 
 /// JSON-RPC 2.0 Internal error code.
 pub const ERR_INTERNAL_ERROR: i64 = -32603;
+
+/// JSON-RPC server-busy error code returned when the bounded stdio queue is full.
+pub const ERR_SERVER_BUSY: i64 = -32000;
 
 /// MCP Resource not found error code.
 pub const ERR_RESOURCE_NOT_FOUND: i64 = -32002;
@@ -158,25 +169,291 @@ pub fn run_stdio_with_state(state: &mut McpServerState) -> io::Result<()> {
     serve_concurrent(reader, &mut writer, state, MAX_REQUEST_BYTES)
 }
 
+enum QueuedFrame {
+    Payload { bytes: Vec<u8>, mode: FramingMode },
+    RecoverableError { id: Value, mode: FramingMode, code: i64, message: String },
+}
+
+enum TerminalEvent {
+    Eof,
+    FatalError { id: Value, mode: FramingMode, code: i64, message: String },
+    IoError(io::Error),
+}
+
+enum PoppedItem {
+    OverloadError { id: Value, mode: FramingMode },
+    Frame(QueuedFrame),
+    Terminal(TerminalEvent),
+}
+
+#[derive(Default)]
+struct QueueState {
+    frames: VecDeque<QueuedFrame>,
+    queued_bytes: usize,
+    overload_errors: VecDeque<(Value, FramingMode)>,
+    terminal: Option<TerminalEvent>,
+    peak_frames: usize,
+    peak_bytes: usize,
+    closed: bool,
+    reader_done: bool,
+}
+
+struct BoundedFrameQueue {
+    inner: Mutex<QueueState>,
+    wake_tx: mpsc::SyncSender<()>,
+    max_frames: usize,
+    max_bytes: usize,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct QueueSnapshot {
+    queued_frames: usize,
+    queued_bytes: usize,
+    overload_errors: usize,
+    peak_frames: usize,
+    peak_bytes: usize,
+    closed: bool,
+}
+
+impl BoundedFrameQueue {
+    fn new(max_frames: usize, max_bytes: usize) -> (Self, mpsc::Receiver<()>) {
+        let (wake_tx, wake_rx) = mpsc::sync_channel::<()>(1);
+        (Self { inner: Mutex::named("mcp.stdio_frame_queue", QueueState::default()), wake_tx, max_frames, max_bytes }, wake_rx)
+    }
+
+    fn notify_consumer(&self) {
+        let _ = self.wake_tx.try_send(());
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner.lock().map_or(true, |state| state.closed)
+    }
+
+    fn try_push_payload(&self, bytes: Vec<u8>, mode: FramingMode) -> bool {
+        let frame_len = bytes.len();
+        {
+            let Ok(mut state) = self.inner.lock() else {
+                return false;
+            };
+            if state.closed {
+                return false;
+            }
+            if state.frames.len() < self.max_frames && state.queued_bytes.saturating_add(frame_len) <= self.max_bytes {
+                state.queued_bytes = state.queued_bytes.saturating_add(frame_len);
+                state.frames.push_back(QueuedFrame::Payload { bytes, mode });
+                state.peak_frames = state.peak_frames.max(state.frames.len());
+                state.peak_bytes = state.peak_bytes.max(state.queued_bytes);
+                drop(state);
+                self.notify_consumer();
+                return true;
+            }
+        }
+
+        // Queue is full: sniff best-effort JSON-RPC id, drop payload immediately to release
+        // memory, and continue reading stdin so cancellation frames are never stalled.
+        let id = sniff_payload_id(&bytes);
+        drop(bytes);
+        if !id.is_null() {
+            let Ok(mut state) = self.inner.lock() else {
+                return false;
+            };
+            if state.closed {
+                return false;
+            }
+            if state.overload_errors.len() < MAX_QUEUED_FRAMES {
+                state.overload_errors.push_back((id, mode));
+                drop(state);
+                self.notify_consumer();
+            }
+        }
+        true
+    }
+
+    fn try_push_recoverable_error(&self, id: Value, mode: FramingMode, code: i64, message: String) -> bool {
+        let notify = {
+            let Ok(mut state) = self.inner.lock() else {
+                return false;
+            };
+            if state.closed {
+                return false;
+            }
+            if state.frames.len() < self.max_frames {
+                state.frames.push_back(QueuedFrame::RecoverableError { id, mode, code, message });
+                state.peak_frames = state.peak_frames.max(state.frames.len());
+                true
+            } else if !id.is_null() && state.overload_errors.len() < MAX_QUEUED_FRAMES {
+                state.overload_errors.push_back((id, mode));
+                true
+            } else {
+                false
+            }
+        };
+        if notify {
+            self.notify_consumer();
+        }
+        true
+    }
+
+    fn push_terminal(&self, event: TerminalEvent) {
+        let notify = {
+            let Ok(mut state) = self.inner.lock() else {
+                return;
+            };
+            if !state.closed && state.terminal.is_none() {
+                state.terminal = Some(event);
+                true
+            } else {
+                false
+            }
+        };
+        if notify {
+            self.notify_consumer();
+        }
+    }
+
+    fn mark_reader_done(&self) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.reader_done = true;
+        }
+        self.notify_consumer();
+    }
+
+    fn close_and_clear(&self) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.closed = true;
+            state.frames.clear();
+            state.overload_errors.clear();
+            state.terminal = None;
+            state.queued_bytes = 0;
+        }
+        self.notify_consumer();
+    }
+
+    fn pop_next(&self, wake_rx: &mpsc::Receiver<()>) -> Option<PoppedItem> {
+        loop {
+            {
+                let Ok(mut state) = self.inner.lock() else {
+                    return None;
+                };
+                if state.closed {
+                    return None;
+                }
+                if let Some((id, mode)) = state.overload_errors.pop_front() {
+                    return Some(PoppedItem::OverloadError { id, mode });
+                }
+                if let Some(frame) = state.frames.pop_front() {
+                    if let QueuedFrame::Payload { ref bytes, .. } = frame {
+                        state.queued_bytes = state.queued_bytes.saturating_sub(bytes.len());
+                    }
+                    return Some(PoppedItem::Frame(frame));
+                }
+                if let Some(terminal) = state.terminal.take() {
+                    return Some(PoppedItem::Terminal(terminal));
+                }
+                if state.reader_done {
+                    return None;
+                }
+            }
+            if wake_rx.recv().is_err() {
+                return None;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn snapshot(&self) -> QueueSnapshot {
+        match self.inner.lock() {
+            Ok(state) => QueueSnapshot {
+                queued_frames: state.frames.len(),
+                queued_bytes: state.queued_bytes,
+                overload_errors: state.overload_errors.len(),
+                peak_frames: state.peak_frames,
+                peak_bytes: state.peak_bytes,
+                closed: state.closed,
+            },
+            Err(_) => QueueSnapshot { queued_frames: 0, queued_bytes: 0, overload_errors: 0, peak_frames: 0, peak_bytes: 0, closed: true },
+        }
+    }
+}
+
+struct QueueConsumerGuard<'a>(&'a BoundedFrameQueue);
+
+impl Drop for QueueConsumerGuard<'_> {
+    fn drop(&mut self) {
+        self.0.close_and_clear();
+    }
+}
+
+struct QueueReaderGuard<'a>(&'a BoundedFrameQueue);
+
+impl Drop for QueueReaderGuard<'_> {
+    fn drop(&mut self) {
+        self.0.mark_reader_done();
+    }
+}
+
+fn sniff_payload_id(bytes: &[u8]) -> Value {
+    let prefix = bytes.get(..ID_SNIFF_BYTES).unwrap_or(bytes);
+    extract_jsonrpc_id_prefix(prefix)
+}
+
 /// Serve MCP JSON-RPC 2.0 requests using a dedicated reader thread so `notifications/cancelled`
 /// frames arriving while a compute call is in flight immediately signal the active request's
 /// cooperative `AtomicBool` cancel flag (`AUD-13-22`).
+///
+/// Pending frames between the reader thread and dispatcher are bounded by [`MAX_QUEUED_FRAMES`]
+/// and [`MAX_QUEUED_BYTES`].
 pub fn serve_concurrent<R: BufRead + Send + 'static, W: Write>(
-    mut reader: R,
+    reader: R,
     writer: &mut W,
     state: &mut McpServerState,
     max_bytes: usize,
 ) -> io::Result<()> {
-    let effective_max = max_bytes.clamp_or_lo(1, MAX_REQUEST_BYTES);
-    let cancel_registry = state.cancellation_registry();
-    let (tx, rx) = std::sync::mpsc::channel::<io::Result<NextFrame>>();
+    serve_concurrent_with_limits(reader, writer, state, max_bytes, MAX_QUEUED_FRAMES, MAX_QUEUED_BYTES)
+}
 
-    let _reader_thread = std::thread::Builder::new().name(String::from("mcp-stdio-reader")).spawn(move || {
+/// Serve MCP JSON-RPC 2.0 requests concurrently with explicit per-frame byte, queued frame count,
+/// and aggregate queued byte limits clamped to `1..=MAX_REQUEST_BYTES`, `1..=MAX_QUEUED_FRAMES`,
+/// and `1..=MAX_QUEUED_BYTES`.
+pub fn serve_concurrent_with_limits<R: BufRead + Send + 'static, W: Write>(
+    reader: R,
+    writer: &mut W,
+    state: &mut McpServerState,
+    max_bytes: usize,
+    max_queued_frames: usize,
+    max_queued_bytes: usize,
+) -> io::Result<()> {
+    let (serve_res, _queue, _reader_thread) = serve_concurrent_inner(reader, writer, state, max_bytes, max_queued_frames, max_queued_bytes)?;
+    serve_res
+}
+
+fn serve_concurrent_inner<R: BufRead + Send + 'static, W: Write>(
+    mut reader: R,
+    writer: &mut W,
+    state: &mut McpServerState,
+    max_bytes: usize,
+    max_queued_frames: usize,
+    max_queued_bytes: usize,
+) -> io::Result<(io::Result<()>, Arc<BoundedFrameQueue>, std::thread::JoinHandle<()>)> {
+    let effective_max = max_bytes.clamp_or_lo(1, MAX_REQUEST_BYTES);
+    let effective_max_frames = max_queued_frames.clamp_or_lo(1, MAX_QUEUED_FRAMES);
+    let effective_max_bytes = max_queued_bytes.clamp_or_lo(1, MAX_QUEUED_BYTES);
+    let cancel_registry = state.cancellation_registry();
+    let (queue, wake_rx) = BoundedFrameQueue::new(effective_max_frames, effective_max_bytes);
+    let queue = Arc::new(queue);
+    let reader_queue = Arc::clone(&queue);
+
+    let reader_thread = std::thread::Builder::new().name(String::from("mcp-stdio-reader")).spawn(move || {
+        let _reader_guard = QueueReaderGuard(&reader_queue);
         let mut last_mode = FramingMode::Newline;
         loop {
+            if reader_queue.is_closed() {
+                break;
+            }
             match read_next_frame(&mut reader, effective_max, last_mode) {
                 Ok(NextFrame::Eof) => {
-                    let _ = tx.send(Ok(NextFrame::Eof));
+                    reader_queue.push_terminal(TerminalEvent::Eof);
                     break;
                 }
                 Ok(NextFrame::Payload { bytes, mode }) => {
@@ -184,46 +461,56 @@ pub fn serve_concurrent<R: BufRead + Send + 'static, W: Write>(
                     if intercept_cancellation_frame(&bytes, &cancel_registry) {
                         continue;
                     }
-                    if tx.send(Ok(NextFrame::Payload { bytes, mode })).is_err() {
+                    if !reader_queue.try_push_payload(bytes, mode) {
                         break;
                     }
                 }
-                Ok(frame @ NextFrame::RecoverableError { mode, .. }) => {
+                Ok(NextFrame::RecoverableError { id, mode, code, message }) => {
                     last_mode = mode;
-                    if tx.send(Ok(frame)).is_err() {
+                    if !reader_queue.try_push_recoverable_error(id, mode, code, message) {
                         break;
                     }
                 }
-                Ok(frame @ NextFrame::FatalError { .. }) => {
-                    let _ = tx.send(Ok(frame));
+                Ok(NextFrame::FatalError { id, mode, code, message }) => {
+                    reader_queue.push_terminal(TerminalEvent::FatalError { id, mode, code, message });
                     break;
                 }
                 Err(err) => {
-                    let _ = tx.send(Err(err));
+                    reader_queue.push_terminal(TerminalEvent::IoError(err));
                     break;
                 }
             }
         }
     })?;
 
-    while let Ok(frame_res) = rx.recv() {
-        match frame_res? {
-            NextFrame::Eof => return Ok(()),
-            NextFrame::Payload { bytes, mode } => {
-                dispatch_and_write_payload(&bytes, mode, writer, state)?;
-            }
-            NextFrame::RecoverableError { id, mode, code, message } => {
-                let resp = JsonRpcResponse::err(id, code, message, None);
-                write_response(writer, &resp, mode)?;
-            }
-            NextFrame::FatalError { id, mode, code, message } => {
-                let resp = JsonRpcResponse::err(id, code, message, None);
-                write_response(writer, &resp, mode)?;
-                return Ok(());
+    let serve_result = (|| -> io::Result<()> {
+        let _consumer_guard = QueueConsumerGuard(&queue);
+        while let Some(item) = queue.pop_next(&wake_rx) {
+            match item {
+                PoppedItem::OverloadError { id, mode } => {
+                    let resp = JsonRpcResponse::err(id, ERR_SERVER_BUSY, "server busy: pending request queue limit exceeded", None);
+                    write_response(writer, &resp, mode)?;
+                }
+                PoppedItem::Frame(QueuedFrame::Payload { bytes, mode }) => {
+                    dispatch_and_write_payload(&bytes, mode, writer, state)?;
+                }
+                PoppedItem::Frame(QueuedFrame::RecoverableError { id, mode, code, message }) => {
+                    let resp = JsonRpcResponse::err(id, code, message, None);
+                    write_response(writer, &resp, mode)?;
+                }
+                PoppedItem::Terminal(TerminalEvent::Eof) => return Ok(()),
+                PoppedItem::Terminal(TerminalEvent::FatalError { id, mode, code, message }) => {
+                    let resp = JsonRpcResponse::err(id, code, message, None);
+                    write_response(writer, &resp, mode)?;
+                    return Ok(());
+                }
+                PoppedItem::Terminal(TerminalEvent::IoError(err)) => return Err(err),
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })();
+
+    Ok((serve_result, queue, reader_thread))
 }
 
 fn intercept_cancellation_frame(bytes: &[u8], cancel_registry: &crate::tools::CancellationRegistry) -> bool {
@@ -2207,5 +2494,398 @@ mod tests {
         assert_eq!(resp["result"]["completion"]["values"], json!(["welch"]));
         assert_eq!(resp["result"]["completion"]["total"], json!(1));
         assert_eq!(resp["result"]["completion"]["hasMore"], json!(false));
+    }
+
+    struct ChannelReader {
+        rx: std::sync::mpsc::Receiver<Vec<u8>>,
+        buf: std::collections::VecDeque<u8>,
+        chunks_pulled: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ChannelReader {
+        fn new(rx: std::sync::mpsc::Receiver<Vec<u8>>, chunks_pulled: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+            Self { rx, buf: std::collections::VecDeque::new(), chunks_pulled }
+        }
+    }
+
+    impl std::io::Read for ChannelReader {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            while self.buf.is_empty() {
+                match self.rx.recv() {
+                    Ok(chunk) if !chunk.is_empty() => {
+                        self.buf.extend(chunk);
+                        self.chunks_pulled.fetch_add(1, std::sync::atomic::Ordering::Release);
+                    }
+                    Ok(_) => continue,
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = out.len().min(self.buf.len());
+            if let Some(dst_slice) = out.get_mut(..n) {
+                for dst in dst_slice {
+                    *dst = self.buf.pop_front().unwrap_or(0);
+                }
+            }
+            Ok(n)
+        }
+    }
+
+    struct GateGuiHost {
+        started: Option<std::sync::mpsc::Sender<()>>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl crate::tools::GuiSessionHost for GateGuiHost {
+        fn call_gui(&mut self, _method: &str, _params: Value) -> Result<Value, curvebook_engine::EngineError> {
+            if let Some(tx) = self.started.take() {
+                let _ = tx.send(());
+            }
+            let _ = self.release.recv_timeout(std::time::Duration::from_secs(5));
+            Ok(json!({ "ok": true }))
+        }
+    }
+
+    fn wait_for_atomic_at_least(counter: &std::sync::atomic::AtomicUsize, target: usize, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if counter.load(std::sync::atomic::Ordering::Acquire) >= target {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        counter.load(std::sync::atomic::Ordering::Acquire) >= target
+    }
+
+    #[test]
+    fn serve_concurrent_bounds_frame_count_and_bytes_under_flood() {
+        use std::io::BufReader;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // 1. Frame-count bound: max_queued_frames = 4, generous byte limit.
+        {
+            let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>();
+            let (started_tx, started_rx) = mpsc::channel::<()>();
+            let (release_tx, release_rx) = mpsc::channel::<()>();
+            let chunks_pulled = Arc::new(AtomicUsize::new(0));
+            let chunks_for_sender = Arc::clone(&chunks_pulled);
+
+            let mut state = McpServerState::with_gui_host(Box::new(GateGuiHost { started: Some(started_tx), release: release_rx }));
+            let sender = std::thread::spawn(move || {
+                let active_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "ui_inspect", "arguments": {} } });
+                let _ = in_tx.send(format!("{active_req}\n").into_bytes());
+                assert!(started_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "active request did not start");
+
+                // Flood 20 valid frames while request 1 is blocked.
+                for id in 2..=21 {
+                    let ping = json!({ "jsonrpc": "2.0", "id": id, "method": "ping" });
+                    let _ = in_tx.send(format!("{ping}\n").into_bytes());
+                }
+                // Wait until the reader thread has pulled all 21 chunks (1 active + 20 flooded).
+                assert!(wait_for_atomic_at_least(&chunks_for_sender, 21, Duration::from_secs(5)), "reader did not drain flooded chunks");
+                // Send one more frame so we know the 21st chunk was fully parsed and enqueued/dropped.
+                let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 22, "method": "ping" })).into_bytes());
+                assert!(wait_for_atomic_at_least(&chunks_for_sender, 22, Duration::from_secs(5)));
+                std::thread::sleep(Duration::from_millis(10));
+
+                let _ = release_tx.send(());
+                drop(in_tx);
+            });
+
+            let mut output = Vec::new();
+            let (serve_res, queue, reader_handle) = super::serve_concurrent_inner(
+                BufReader::new(ChannelReader::new(in_rx, chunks_pulled)),
+                &mut output,
+                &mut state,
+                super::MAX_REQUEST_BYTES,
+                4,
+                64 * 1024,
+            )
+            .expect("spawn reader");
+            serve_res.expect("serve frame-cap flood");
+            sender.join().expect("sender thread");
+            reader_handle.join().expect("reader thread clean exit");
+
+            let snap = queue.snapshot();
+            assert!(snap.peak_frames <= 4, "peak queued frames {} exceeded cap 4", snap.peak_frames);
+            assert_eq!(snap.peak_frames, 4, "expected queue to reach frame cap 4 under flood");
+            assert!(snap.peak_bytes <= 64 * 1024, "peak queued bytes {} exceeded cap", snap.peak_bytes);
+            assert_eq!(snap.queued_frames, 0, "queued_frames must be 0 after completion");
+            assert_eq!(snap.queued_bytes, 0, "queued_bytes must be 0 after completion");
+            assert!(snap.closed);
+
+            let replies: Vec<Value> =
+                String::from_utf8(output).expect("utf8").lines().map(|l| serde_json::from_str(l).expect("json reply")).collect();
+            let busy_count = replies.iter().filter(|r| r["error"]["code"] == json!(super::ERR_SERVER_BUSY)).count();
+            let ok_count = replies.iter().filter(|r| r.get("result").is_some()).count();
+            assert!(busy_count >= 16, "expected >= 16 ERR_SERVER_BUSY replies, got {busy_count}");
+            assert!(ok_count >= 1, "expected active request and queued pings to succeed, got {ok_count}");
+            assert_eq!(replies.len(), 22, "every request id 1..=22 must receive either ok or server-busy");
+        }
+
+        // 2. Byte bound: max_queued_frames = 64, tight byte cap = 512 bytes.
+        {
+            let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>();
+            let (started_tx, started_rx) = mpsc::channel::<()>();
+            let (release_tx, release_rx) = mpsc::channel::<()>();
+            let chunks_pulled = Arc::new(AtomicUsize::new(0));
+            let chunks_for_sender = Arc::clone(&chunks_pulled);
+
+            let mut state = McpServerState::with_gui_host(Box::new(GateGuiHost { started: Some(started_tx), release: release_rx }));
+            let sender = std::thread::spawn(move || {
+                let active_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "ui_inspect", "arguments": {} } });
+                let _ = in_tx.send(format!("{active_req}\n").into_bytes());
+                assert!(started_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "active request did not start");
+
+                let pad = "p".repeat(160);
+                for id in 2..=11 {
+                    let ping = json!({ "jsonrpc": "2.0", "id": id, "method": "ping", "params": { "pad": pad } });
+                    let _ = in_tx.send(format!("{ping}\n").into_bytes());
+                }
+                assert!(wait_for_atomic_at_least(&chunks_for_sender, 11, Duration::from_secs(5)));
+                std::thread::sleep(Duration::from_millis(10));
+
+                let _ = release_tx.send(());
+                drop(in_tx);
+            });
+
+            let mut output = Vec::new();
+            let (serve_res, queue, reader_handle) = super::serve_concurrent_inner(
+                BufReader::new(ChannelReader::new(in_rx, Arc::clone(&chunks_pulled))),
+                &mut output,
+                &mut state,
+                super::MAX_REQUEST_BYTES,
+                64,
+                512,
+            )
+            .expect("spawn reader");
+            serve_res.expect("serve byte-cap flood");
+            sender.join().expect("sender thread");
+            reader_handle.join().expect("reader thread clean exit");
+
+            let snap = queue.snapshot();
+            assert!(snap.peak_frames <= 64);
+            assert!(snap.peak_bytes <= 512, "peak queued bytes {} exceeded cap 512", snap.peak_bytes);
+            assert!(snap.peak_bytes > 0, "expected at least one payload buffered before hitting byte cap");
+            assert_eq!(snap.queued_frames, 0);
+            assert_eq!(snap.queued_bytes, 0);
+            assert!(snap.closed);
+
+            let replies: Vec<Value> =
+                String::from_utf8(output).expect("utf8").lines().map(|l| serde_json::from_str(l).expect("json reply")).collect();
+            let busy_count = replies.iter().filter(|r| r["error"]["code"] == json!(super::ERR_SERVER_BUSY)).count();
+            assert!(busy_count >= 7, "expected >= 7 ERR_SERVER_BUSY replies under 512-byte cap, got {busy_count}");
+            assert_eq!(replies.len(), 11);
+            assert_eq!(chunks_pulled.load(Ordering::Acquire), 11);
+        }
+    }
+
+    #[test]
+    fn serve_concurrent_delivers_cancellation_when_data_queue_is_full() {
+        use std::io::BufReader;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        struct CancelWaitHost {
+            reg_slot: Arc<curvebook_platform::sync::Mutex<Option<crate::tools::CancellationRegistry>>>,
+            started: Option<mpsc::Sender<()>>,
+            observed: Arc<AtomicBool>,
+        }
+
+        impl crate::tools::GuiSessionHost for CancelWaitHost {
+            fn call_gui(&mut self, _method: &str, _params: Value) -> Result<Value, curvebook_engine::EngineError> {
+                if let Some(tx) = self.started.take() {
+                    let _ = tx.send(());
+                }
+                let reg = self
+                    .reg_slot
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .ok_or_else(|| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::InternalError, "missing reg"))?;
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    if reg.is_cancelled(&json!(42)) {
+                        self.observed.store(true, Ordering::Release);
+                        return Err(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::Cancelled, "cancelled in flight"));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(json!({ "timed_out": true }))
+            }
+        }
+
+        let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let reg_slot = Arc::new(curvebook_platform::sync::Mutex::named("test.mcp_reg_slot", None));
+        let observed = Arc::new(AtomicBool::new(false));
+        let chunks_pulled = Arc::new(AtomicUsize::new(0));
+        let chunks_for_sender = Arc::clone(&chunks_pulled);
+
+        let mut state = McpServerState::with_gui_host(Box::new(CancelWaitHost {
+            reg_slot: Arc::clone(&reg_slot),
+            started: Some(started_tx),
+            observed: Arc::clone(&observed),
+        }));
+        if let Ok(mut guard) = reg_slot.lock() {
+            *guard = Some(state.cancellation_registry());
+        }
+
+        let sender = std::thread::spawn(move || {
+            let active = json!({ "jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": { "name": "ui_inspect", "arguments": {} } });
+            let _ = in_tx.send(format!("{active}\n").into_bytes());
+            assert!(started_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "active request did not start");
+
+            // Completely fill and overflow max_queued_frames = 2 with 10 ping requests.
+            for id in 100..=109 {
+                let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })).into_bytes());
+            }
+            assert!(wait_for_atomic_at_least(&chunks_for_sender, 11, Duration::from_secs(5)));
+            std::thread::sleep(Duration::from_millis(10));
+
+            // Now send cancellation while the data queue is completely full.
+            let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 42 } });
+            let _ = in_tx.send(format!("{cancel}\n").into_bytes());
+            assert!(wait_for_atomic_at_least(&chunks_for_sender, 12, Duration::from_secs(5)));
+            drop(in_tx);
+        });
+
+        let mut output = Vec::new();
+        let (serve_res, queue, reader_handle) = super::serve_concurrent_inner(
+            BufReader::new(ChannelReader::new(in_rx, chunks_pulled)),
+            &mut output,
+            &mut state,
+            super::MAX_REQUEST_BYTES,
+            2,
+            4096,
+        )
+        .expect("spawn reader");
+        serve_res.expect("serve cancellation under full queue");
+        sender.join().expect("sender thread");
+        reader_handle.join().expect("reader thread clean exit");
+
+        assert!(observed.load(Ordering::Acquire), "cancellation flag must be triggered promptly even while data queue is full");
+        let snap = queue.snapshot();
+        assert!(snap.peak_frames <= 2, "peak_frames {} exceeded 2", snap.peak_frames);
+        assert_eq!(snap.queued_frames, 0);
+        assert_eq!(snap.queued_bytes, 0);
+        assert!(snap.closed);
+
+        let replies: Vec<Value> = String::from_utf8(output).expect("utf8").lines().map(|l| serde_json::from_str(l).expect("json reply")).collect();
+        let active_reply = replies.iter().find(|r| r["id"] == json!(42)).expect("reply for active request 42");
+        assert_eq!(active_reply["result"]["isError"], json!(true));
+        assert_eq!(active_reply["result"]["structuredContent"]["code"], json!("cancelled"));
+        let busy_count = replies.iter().filter(|r| r["error"]["code"] == json!(super::ERR_SERVER_BUSY)).count();
+        assert!(busy_count >= 8, "expected >= 8 ERR_SERVER_BUSY replies, got {busy_count}");
+    }
+
+    #[test]
+    fn serve_concurrent_releases_capacity_and_exits_reader_on_dispatch_error_eof_and_broken_pipe() {
+        use std::io::{self, BufReader, Write};
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // 1. Dispatch errors + clean EOF release all capacity and exit reader cleanly.
+        {
+            let script = concat!(
+                "{not valid json}\n",
+                "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}\n",
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"unknown_method\"}\n",
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"missing_tool\"}}\n",
+                "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n",
+            );
+            let mut output = Vec::new();
+            let mut state = McpServerState::new();
+            let (serve_res, queue, reader_handle) =
+                super::serve_concurrent_inner(Cursor::new(script.as_bytes().to_vec()), &mut output, &mut state, super::MAX_REQUEST_BYTES, 4, 4096)
+                    .expect("spawn reader");
+            serve_res.expect("dispatch errors + EOF must return Ok");
+            reader_handle.join().expect("reader thread clean exit on EOF");
+
+            let snap = queue.snapshot();
+            assert_eq!(snap.queued_frames, 0);
+            assert_eq!(snap.queued_bytes, 0);
+            assert_eq!(snap.overload_errors, 0);
+            assert!(snap.closed);
+
+            let replies: Vec<Value> = String::from_utf8(output).expect("utf8").lines().map(|l| serde_json::from_str(l).expect("json")).collect();
+            assert_eq!(replies.len(), 5);
+            assert_eq!(replies[0]["error"]["code"], json!(ERR_PARSE_ERROR));
+            assert_eq!(replies[1]["error"]["code"], json!(ERR_INVALID_REQUEST));
+            assert_eq!(replies[2]["error"]["code"], json!(ERR_METHOD_NOT_FOUND));
+            assert_eq!(replies[3]["error"]["code"], json!(ERR_INVALID_PARAMS));
+            assert_eq!(replies[4]["id"], json!(4));
+            assert_eq!(replies[4]["result"], json!({}));
+        }
+
+        // 2. Failing Write (BrokenPipe) immediately clears buffered frames/bytes via RAII guard and exits reader cleanly.
+        {
+            struct BrokenPipeWriter;
+            impl Write for BrokenPipeWriter {
+                fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                    Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+                }
+                fn flush(&mut self) -> io::Result<()> {
+                    Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+                }
+            }
+
+            let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>();
+            let (started_tx, started_rx) = mpsc::channel::<()>();
+            let (release_tx, release_rx) = mpsc::channel::<()>();
+            let chunks_pulled = Arc::new(AtomicUsize::new(0));
+            let chunks_for_sender = Arc::clone(&chunks_pulled);
+
+            let mut state = McpServerState::with_gui_host(Box::new(GateGuiHost { started: Some(started_tx), release: release_rx }));
+            let sender = std::thread::spawn(move || {
+                let active = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "ui_inspect", "arguments": {} } });
+                let _ = in_tx.send(format!("{active}\n").into_bytes());
+                assert!(started_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "active request did not start");
+
+                // Buffer 4 frames + 2 overload frames while request 1 is active.
+                for id in 2..=7 {
+                    let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })).into_bytes());
+                }
+                assert!(wait_for_atomic_at_least(&chunks_for_sender, 7, Duration::from_secs(5)));
+                std::thread::sleep(Duration::from_millis(10));
+
+                // Release request 1 so consumer tries to write its reply and hits BrokenPipe.
+                let _ = release_tx.send(());
+                // Keep channel open briefly then send one trailing frame so reader observes `closed == true` and exits.
+                std::thread::sleep(Duration::from_millis(30));
+                let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 99, "method": "ping" })).into_bytes());
+                drop(in_tx);
+            });
+
+            let mut writer = BrokenPipeWriter;
+            let (serve_res, queue, reader_handle) = super::serve_concurrent_inner(
+                BufReader::new(ChannelReader::new(in_rx, chunks_pulled)),
+                &mut writer,
+                &mut state,
+                super::MAX_REQUEST_BYTES,
+                4,
+                4096,
+            )
+            .expect("spawn reader");
+
+            let err = serve_res.expect_err("BrokenPipe writer must propagate io::Error");
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+
+            // Immediately on return from serve_concurrent_inner, RAII guard must have cleared all buffered state.
+            let snap = queue.snapshot();
+            assert!(snap.closed, "queue must be marked closed on writer failure");
+            assert_eq!(snap.queued_frames, 0, "queued_frames must be cleared on writer failure");
+            assert_eq!(snap.queued_bytes, 0, "queued_bytes must be cleared on writer failure");
+            assert_eq!(snap.overload_errors, 0, "overload_errors must be cleared on writer failure");
+
+            sender.join().expect("sender thread");
+            reader_handle.join().expect("reader thread must exit cleanly after BrokenPipe");
+        }
     }
 }

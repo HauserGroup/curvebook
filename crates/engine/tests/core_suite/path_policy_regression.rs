@@ -81,10 +81,21 @@ fn workdir_policy_blocks_stored_external_link_escapes_during_recalculate() {
             .expect("recalculate with include_external_links=false should succeed");
     }
 
-    // Valid relative path inside workdir succeeds and updates cells.
+    // Valid relative path inside workdir stays inert until explicitly authorized, then updates cells.
     let ok_doc = build_doc_with_external_link("nested/allowed.csv");
     let mut ok_session = Session::from_document(ok_doc).with_path_policy(policy);
-    ok_session.execute("project.recalculate", json!({ "include_external_links": true })).expect("allowed inside link");
+    let unauth_recalc = ok_session
+        .execute("project.recalculate", json!({ "include_external_links": true }))
+        .expect("unapproved inside link should remain inert with warning");
+    assert_eq!(unauth_recalc.payload["refreshed_links"], json!(0));
+    assert!(!unauth_recalc.warnings.is_empty(), "expected warning for unapproved external link");
+    let still_cached =
+        ok_session.document().data_sheet(&SheetId::new("col-1")).expect("col-1").archetype.data_cell(CellCoord::new(0, 0, 0)).map(|c| &c.value);
+    assert_eq!(still_cached, Some(&CellValue::Number(42.0)));
+
+    ok_session
+        .execute("project.recalculate", json!({ "include_external_links": true, "authorized_external_paths": ["nested/allowed.csv"] }))
+        .expect("authorized inside link");
     let updated =
         ok_session.document().data_sheet(&SheetId::new("col-1")).expect("col-1").archetype.data_cell(CellCoord::new(0, 0, 0)).map(|c| &c.value);
     assert_eq!(updated, Some(&CellValue::Number(11.5)));
@@ -510,8 +521,10 @@ mod fifo_and_oversized_file_guards {
                 owned_cells: None,
             });
         }
+        let fifo_auth = fifo_str.clone();
         let res = run_with_timeout(timeout, move || {
             let mut s = Session::from_document(doc).with_path_policy(ExternalPathPolicy::Unconstrained);
+            let _ = s.authorize_external_link_path(Path::new(&fifo_auth));
             s.execute("project.recalculate", json!({ "include_external_links": true }))
         });
         let err = match res {
@@ -600,6 +613,7 @@ mod fifo_and_oversized_file_guards {
             });
         }
         let mut s = Session::from_document(doc).with_path_policy(ExternalPathPolicy::Unconstrained);
+        s.authorize_external_link_path(&big_csv)?;
         let err = match s.execute("project.recalculate", json!({ "include_external_links": true })) {
             Ok(_) => return Err("recalculate on oversized external link should have failed".into()),
             Err(err) => err,
@@ -1004,5 +1018,503 @@ mod arbitrary_dir_path_policy {
         assert!(truncated);
         assert_eq!(preview.chars().filter(|&c| c == '"').count() % 2, 0, "preview must not end inside an open quote");
         assert!(preview.contains("short"));
+    }
+}
+
+mod workdir_ancestor_symlink_swap_containment {
+    use std::fs;
+    use std::path::Path;
+
+    use crate::common::TempDir;
+    use curvebook_doc::{ErrorCode, ProjectDocument};
+    use curvebook_engine::{ExternalPathPolicy, Session};
+    use curvebook_format::{save_project_file, save_project_unpacked_dir};
+    use serde_json::json;
+
+    #[cfg(unix)]
+    fn plant_dir_symlink(target: &Path, link: &Path) -> std::io::Result<bool> {
+        std::os::unix::fs::symlink(target, link)?;
+        Ok(true)
+    }
+
+    #[cfg(windows)]
+    fn plant_dir_symlink(target: &Path, link: &Path) -> std::io::Result<bool> {
+        match std::os::windows::fs::symlink_dir(target, link) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    #[test]
+    fn ancestor_swap_blocks_packed_and_unpacked_open_save_imports_and_exports() {
+        let root = TempDir::try_new("engine-ancestor-swap").expect("temp root");
+        let workdir = root.child("workdir");
+        let outside = root.child("outside");
+        fs::create_dir_all(workdir.join("sub")).expect("mkdir workdir/sub");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+
+        // Seed inside & outside packed projects, unpacked projects, CSVs, and export targets.
+        let inside_doc = ProjectDocument::new("Inside Project").expect("inside doc");
+        let outside_doc = ProjectDocument::new("OUTSIDE_SECRET_PROJECT").expect("outside doc");
+        save_project_file(&workdir.join("sub/proj.curvebook"), &inside_doc).expect("save inside packed");
+        save_project_file(&outside.join("proj.curvebook"), &outside_doc).expect("save outside packed");
+        save_project_unpacked_dir(&inside_doc, &workdir.join("sub/proj.curvebook.d")).expect("save inside unpacked");
+        save_project_unpacked_dir(&outside_doc, &outside.join("proj.curvebook.d")).expect("save outside unpacked");
+
+        fs::write(workdir.join("sub/data.csv"), "X,Y\n1,2\n").expect("write inside csv");
+        fs::write(outside.join("data.csv"), "SECRET_COL,VAL\n999,888\n").expect("write outside csv");
+        fs::write(outside.join("out.csv"), "OUTSIDE_EXPORT_ORIG\n").expect("write outside export");
+
+        let outside_packed_before = fs::read(outside.join("proj.curvebook")).expect("read outside packed");
+        let outside_unpacked_manifest_before = fs::read(outside.join("proj.curvebook.d/manifest.json")).expect("read outside unpacked");
+
+        // Build a session with Workdir policy and pre-resolve paths (simulating prior validation/sanitization).
+        let policy = ExternalPathPolicy::workdir(&workdir).expect("workdir policy");
+        let guard = policy.workdir_guard().expect("workdir guard").clone();
+        let resolved_packed = guard.resolve("sub/proj.curvebook").expect("resolve packed");
+        let resolved_unpacked = guard.resolve("sub/proj.curvebook.d").expect("resolve unpacked");
+        let resolved_csv = guard.resolve("sub/data.csv").expect("resolve csv");
+        let resolved_export_existing = guard.resolve("sub/out.csv").expect("resolve existing export");
+        let resolved_export_tail = guard.resolve("sub/nested/new_export.csv").expect("resolve nonexistent export tail");
+        let resolved_packed_tail = guard.resolve("sub/nested/new.curvebook").expect("resolve nonexistent packed tail");
+        let resolved_unpacked_tail = guard.resolve("sub/nested/new.curvebook.d").expect("resolve nonexistent unpacked tail");
+
+        let mut session = Session::new().with_path_policy(policy);
+        session
+            .execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "XY", "cols": 2, "rows": 2 }))
+            .expect("create data sheet");
+        session
+            .execute(
+                "table.setCells",
+                json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 2.0 }] }),
+            )
+            .expect("set cells");
+
+        // Swap `workdir/sub` -> symlink to `outside` AFTER resolution and BEFORE engine I/O.
+        fs::rename(workdir.join("sub"), workdir.join("sub_orig")).expect("rename sub");
+        if !plant_dir_symlink(&outside, &workdir.join("sub")).expect("plant dir symlink") {
+            return;
+        }
+
+        // 1. Packed project open must fail closed without loading OUTSIDE_SECRET_PROJECT.
+        let err_open_packed = session
+            .execute("project.open", json!({ "path": resolved_packed.to_string_lossy() }))
+            .expect_err("packed open after ancestor swap must fail");
+        assert_eq!(err_open_packed.code, ErrorCode::PathEscape, "got {err_open_packed:?}");
+        assert_ne!(session.document().title, "OUTSIDE_SECRET_PROJECT");
+
+        // 2. Unpacked project open must fail closed without loading OUTSIDE_SECRET_PROJECT.
+        let err_open_unpacked = session
+            .execute("project.open", json!({ "path": resolved_unpacked.to_string_lossy(), "unpacked": true }))
+            .expect_err("unpacked open after ancestor swap must fail");
+        assert_eq!(err_open_unpacked.code, ErrorCode::PathEscape, "got {err_open_unpacked:?}");
+        assert_ne!(session.document().title, "OUTSIDE_SECRET_PROJECT");
+
+        // 3. CSV import must fail closed without disclosing outside sentinel.
+        let err_import = session
+            .execute("table.importCsv", json!({ "path": resolved_csv.to_string_lossy(), "sheet_id": "imp1" }))
+            .expect_err("csv import after ancestor swap must fail");
+        assert_eq!(err_import.code, ErrorCode::PathEscape, "got {err_import:?}");
+        assert!(!err_import.to_string().contains("SECRET_COL"));
+
+        // 4. Packed project save (existing & nonexistent tail) must fail closed without writing outside.
+        let err_save_packed = session
+            .execute("project.save", json!({ "path": resolved_packed.to_string_lossy() }))
+            .expect_err("packed save existing after swap must fail");
+        assert_eq!(err_save_packed.code, ErrorCode::PathEscape, "got {err_save_packed:?}");
+        assert_eq!(fs::read(outside.join("proj.curvebook")).expect("read outside packed"), outside_packed_before);
+
+        let err_save_packed_tail = session
+            .execute("project.save", json!({ "path": resolved_packed_tail.to_string_lossy() }))
+            .expect_err("packed save tail after swap must fail");
+        assert_eq!(err_save_packed_tail.code, ErrorCode::PathEscape, "got {err_save_packed_tail:?}");
+        assert!(!outside.join("nested").exists());
+
+        // 5. Unpacked project save (existing & nonexistent tail) must fail closed without writing outside.
+        let err_save_unpacked = session
+            .execute("project.save", json!({ "path": resolved_unpacked.to_string_lossy(), "unpacked": true }))
+            .expect_err("unpacked save existing after swap must fail");
+        assert_eq!(err_save_unpacked.code, ErrorCode::PathEscape, "got {err_save_unpacked:?}");
+        assert_eq!(fs::read(outside.join("proj.curvebook.d/manifest.json")).expect("read outside unpacked"), outside_unpacked_manifest_before);
+
+        let err_save_unpacked_tail = session
+            .execute("project.save", json!({ "path": resolved_unpacked_tail.to_string_lossy(), "unpacked": true }))
+            .expect_err("unpacked save tail after swap must fail");
+        assert_eq!(err_save_unpacked_tail.code, ErrorCode::PathEscape, "got {err_save_unpacked_tail:?}");
+        assert!(!outside.join("nested").exists());
+
+        // 6. Export (existing & nonexistent tail) must fail closed without writing outside.
+        let err_export_existing = session
+            .execute("table.exportCsv", json!({ "sheet_id": "d1", "path": resolved_export_existing.to_string_lossy() }))
+            .expect_err("export existing after swap must fail");
+        assert_eq!(err_export_existing.code, ErrorCode::PathEscape, "got {err_export_existing:?}");
+        assert_eq!(fs::read_to_string(outside.join("out.csv")).expect("read outside export"), "OUTSIDE_EXPORT_ORIG\n");
+
+        let err_export_tail = session
+            .execute("table.exportCsv", json!({ "sheet_id": "d1", "path": resolved_export_tail.to_string_lossy() }))
+            .expect_err("export tail after swap must fail");
+        assert_eq!(err_export_tail.code, ErrorCode::PathEscape, "got {err_export_tail:?}");
+        assert!(!outside.join("nested").exists());
+    }
+}
+
+mod persisted_external_link_authorization {
+    use std::fs;
+
+    use curvebook_doc::{
+        CellCoord, CellValue, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, ProjectDocument, SheetCellRange,
+        SheetId,
+    };
+    use curvebook_engine::Session;
+    use curvebook_format::save_project_file;
+    use serde_json::json;
+
+    use crate::common::{TempDir, ok_cmd};
+
+    fn make_linked_project(links: &[(&str, &str, &str, f64)]) -> ProjectDocument {
+        let mut builder = Session::from_document(ProjectDocument::new("Linked Project").expect("doc"));
+        for &(sheet_id, _region_id, _path, cached_val) in links {
+            ok_cmd(&mut builder, "sheet.createData", json!({ "sheet_id": sheet_id, "title": sheet_id, "kind": "Column", "rows": 3, "cols": 1 }));
+            ok_cmd(&mut builder, "table.setCell", json!({ "sheet_id": sheet_id, "row": 0, "col": 0, "value": cached_val }));
+        }
+        let mut doc = builder.document().clone();
+        for &(sheet_id, region_id, path, _cached_val) in links {
+            let ds = doc.data_sheet_mut(&SheetId::new(sheet_id)).expect("sheet");
+            ds.linked_regions.push(LinkedDataRegion {
+                id: region_id.to_owned(),
+                spec: ImportLinkSpec {
+                    source: LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter: ',', decimal_separator: '.' },
+                    filter: ImportFilterSpec::default(),
+                    placement: ImportPlacementSpec::default(),
+                },
+                target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+                provenance_summary: format!("external link to {path}"),
+                owned_cells: None,
+            });
+        }
+        doc
+    }
+
+    #[test]
+    fn persisted_external_links_remain_inert_on_open_and_merge_until_authorized() {
+        let dir = TempDir::new("ext-link-inert-open-merge");
+        let secret_csv = dir.child("victim_secret.csv");
+        fs::write(&secret_csv, "VICTIM_SECRET_SENTINEL_A\n999.0\n").expect("write secret csv");
+        let secret_canon = fs::canonicalize(&secret_csv).expect("canon secret").to_string_lossy().into_owned();
+
+        let archive = dir.child("hostile.curvebook");
+        let doc = make_linked_project(&[("col-1", "ext-1", &secret_canon, 42.0)]);
+        save_project_file(&archive, &doc).expect("save hostile archive");
+
+        // 1. Opening a hostile archive starts with zero external-link grants; default recalculate stays inert.
+        let mut opened = Session::new();
+        ok_cmd(&mut opened, "project.open", json!({ "path": archive.to_string_lossy() }));
+        assert!(opened.authorized_external_link_paths().is_empty(), "opened archive must have zero pre-existing grants");
+
+        let recalc = ok_cmd(&mut opened, "project.recalculate", json!({}));
+        assert_eq!(recalc.payload["refreshed_links"], json!(0));
+        assert!(
+            recalc.warnings.iter().any(|w| w.contains(&secret_canon) && w.contains("not authorized")),
+            "expected warning naming exact unapproved path `{secret_canon}`, got {:?}",
+            recalc.warnings
+        );
+        let cell = opened.document().data_sheet(&SheetId::new("col-1")).expect("col-1").cell(CellCoord::new(0, 0, 0)).map(|c| &c.value);
+        assert_eq!(cell, Some(&CellValue::Number(42.0)), "cached cell must remain intact");
+
+        // Direct recalculate_all also keeps unauthorized external links inert.
+        opened.recalculate_all().expect("recalculate_all");
+        let cell_after_all = opened.document().data_sheet(&SheetId::new("col-1")).expect("col-1").cell(CellCoord::new(0, 0, 0)).map(|c| &c.value);
+        assert_eq!(cell_after_all, Some(&CellValue::Number(42.0)));
+
+        // 2. Merging a hostile archive into an existing session also keeps merged external links inert.
+        let mut host = Session::new();
+        ok_cmd(&mut host, "sheet.createData", json!({ "sheet_id": "host-1", "title": "Host", "kind": "Column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut host, "project.merge", json!({ "path": archive.to_string_lossy() }));
+        assert!(host.authorized_external_link_paths().is_empty(), "project.merge must not grant paths from merged archive");
+
+        let merge_recalc = ok_cmd(&mut host, "project.recalculate", json!({}));
+        assert_eq!(merge_recalc.payload["refreshed_links"], json!(0));
+        assert!(
+            merge_recalc.warnings.iter().any(|w| w.contains(&secret_canon) && w.contains("not authorized")),
+            "expected warning for merged unapproved link `{secret_canon}`, got {:?}",
+            merge_recalc.warnings
+        );
+        let merged_cell = host.document().data_sheet(&SheetId::new("col-1")).expect("merged col-1").cell(CellCoord::new(0, 0, 0)).map(|c| &c.value);
+        assert_eq!(merged_cell, Some(&CellValue::Number(42.0)));
+    }
+
+    #[test]
+    fn approving_one_canonical_path_refreshes_only_that_path_and_rejects_substitutions_and_symlinks() {
+        let dir = TempDir::new("ext-link-single-grant");
+        let approved_csv = dir.child("approved.csv");
+        let other_csv = dir.child("other_secret.csv");
+        fs::write(&approved_csv, "101.5\n202.5\n").expect("write approved");
+        fs::write(&other_csv, "OTHER_SECRET_SENTINEL\n777.0\n").expect("write other");
+
+        let approved_canon = fs::canonicalize(&approved_csv).expect("canon approved").to_string_lossy().into_owned();
+        let other_canon = fs::canonicalize(&other_csv).expect("canon other").to_string_lossy().into_owned();
+
+        #[cfg(unix)]
+        let symlink_to_other = {
+            let p = dir.child("alias_other.csv");
+            std::os::unix::fs::symlink(&other_csv, &p).expect("symlink to other");
+            p.to_string_lossy().into_owned()
+        };
+
+        let mut links: Vec<(&str, &str, &str, f64)> =
+            vec![("s-approved", "l-approved", &approved_canon, 10.0), ("s-other", "l-other", &other_canon, 20.0)];
+        #[cfg(unix)]
+        links.push(("s-symlink", "l-symlink", &symlink_to_other, 30.0));
+
+        let archive = dir.child("multi.curvebook");
+        save_project_file(&archive, &make_linked_project(&links)).expect("save multi archive");
+
+        let mut session = Session::new();
+        ok_cmd(&mut session, "project.open", json!({ "path": archive.to_string_lossy() }));
+
+        // Explicitly approve ONLY `approved_csv`.
+        let recalc = ok_cmd(&mut session, "project.recalculate", json!({ "authorized_external_paths": [approved_canon] }));
+        assert_eq!(recalc.payload["refreshed_links"], json!(1), "only the one approved link may refresh");
+        assert_eq!(
+            session.document().data_sheet(&SheetId::new("s-approved")).expect("s-approved").cell(CellCoord::new(0, 0, 0)).map(|c| &c.value),
+            Some(&CellValue::Number(101.5))
+        );
+        assert_eq!(
+            session.document().data_sheet(&SheetId::new("s-other")).expect("s-other").cell(CellCoord::new(0, 0, 0)).map(|c| &c.value),
+            Some(&CellValue::Number(20.0)),
+            "unapproved sibling path must remain inert"
+        );
+        assert!(
+            recalc.warnings.iter().any(|w| w.contains(&other_canon) && w.contains("not authorized")),
+            "expected warning naming unapproved canonical path `{other_canon}`, got {:?}",
+            recalc.warnings
+        );
+
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                session.document().data_sheet(&SheetId::new("s-symlink")).expect("s-symlink").cell(CellCoord::new(0, 0, 0)).map(|c| &c.value),
+                Some(&CellValue::Number(30.0)),
+                "symlink pointing to unapproved file must remain inert"
+            );
+
+            // Now swap the previously approved file on disk with a symlink pointing to `other_csv`.
+            fs::remove_file(&approved_csv).expect("remove approved");
+            std::os::unix::fs::symlink(&other_csv, &approved_csv).expect("swap approved with symlink to other");
+
+            let swap_recalc = ok_cmd(&mut session, "project.recalculate", json!({}));
+            assert_eq!(swap_recalc.payload["refreshed_links"], json!(0), "symlink swap to another target must be rejected");
+            assert_eq!(
+                session.document().data_sheet(&SheetId::new("s-approved")).expect("s-approved").cell(CellCoord::new(0, 0, 0)).map(|c| &c.value),
+                Some(&CellValue::Number(101.5)),
+                "symlink swap must not overwrite cells with target file"
+            );
+            assert!(
+                swap_recalc.warnings.iter().any(|w| w.contains(&other_canon) && w.contains("not authorized")),
+                "expected warning naming swapped target `{other_canon}`, got {:?}",
+                swap_recalc.warnings
+            );
+        }
+
+        // In-session link creation authorizes that path in the current session, but reopening clears grants.
+        let live_csv = dir.child("live.csv");
+        fs::write(&live_csv, "55.0\n").expect("write live");
+        let mut live_sess = Session::new();
+        ok_cmd(&mut live_sess, "sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "Column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut live_sess, "table.pasteLink", json!({ "target_sheet_id": "d1", "source_path": live_csv.to_string_lossy() }));
+        fs::write(&live_csv, "66.0\n").expect("update live");
+        let live_recalc = ok_cmd(&mut live_sess, "project.recalculate", json!({}));
+        assert_eq!(live_recalc.payload["refreshed_links"], json!(1));
+        assert_eq!(
+            live_sess.document().data_sheet(&SheetId::new("d1")).expect("d1").cell(CellCoord::new(0, 0, 0)).map(|c| &c.value),
+            Some(&CellValue::Number(66.0))
+        );
+
+        let saved_live = dir.child("live_saved.curvebook");
+        ok_cmd(&mut live_sess, "project.save", json!({ "path": saved_live.to_string_lossy() }));
+        fs::write(&live_csv, "77.0\n").expect("update live after save");
+        let mut reopened_live = Session::new();
+        ok_cmd(&mut reopened_live, "project.open", json!({ "path": saved_live.to_string_lossy() }));
+        assert!(reopened_live.authorized_external_link_paths().is_empty());
+        let reopened_recalc = ok_cmd(&mut reopened_live, "project.recalculate", json!({}));
+        assert_eq!(reopened_recalc.payload["refreshed_links"], json!(0));
+        assert_eq!(
+            reopened_live.document().data_sheet(&SheetId::new("d1")).expect("d1").cell(CellCoord::new(0, 0, 0)).map(|c| &c.value),
+            Some(&CellValue::Number(66.0))
+        );
+    }
+
+    #[test]
+    fn denied_external_link_refresh_cannot_exfiltrate_sentinel_via_inspect_csv_or_save() {
+        let dir = TempDir::new("ext-link-no-exfil");
+        let sentinel = "EXFIL_SENTINEL_DO_NOT_LEAK_948271";
+        let secret_csv = dir.child("secret_exfil.csv");
+        fs::write(&secret_csv, format!("{sentinel},12345\n")).expect("write secret");
+        let secret_canon = fs::canonicalize(&secret_csv).expect("canon secret").to_string_lossy().into_owned();
+
+        let archive = dir.child("exfil.curvebook");
+        save_project_file(&archive, &make_linked_project(&[("col-1", "ext-exfil", &secret_canon, 42.0)])).expect("save exfil archive");
+
+        let mut session = Session::new();
+        ok_cmd(&mut session, "project.open", json!({ "path": archive.to_string_lossy() }));
+
+        let recalc = ok_cmd(&mut session, "project.recalculate", json!({}));
+        assert_eq!(recalc.payload["refreshed_links"], json!(0));
+        assert!(recalc.warnings.iter().any(|w| w.contains(&secret_canon)));
+
+        // 1. project.inspect and inspect_sheet_detail (including cells & csv_preview) must not contain the sentinel.
+        let project_inspected = ok_cmd(&mut session, "project.inspect", json!({ "sheet_id": "col-1" }));
+        let project_inspect_str = project_inspected.payload.to_string();
+        assert!(!project_inspect_str.contains(sentinel), "project.inspect leaked external sentinel: {project_inspect_str}");
+        let sheet_detail =
+            curvebook_engine::services::inspect_sheet_detail(session.document(), &SheetId::new("col-1"), true).expect("inspect_sheet_detail");
+        let csv_preview = sheet_detail["csv_preview"].as_str().expect("csv_preview");
+        assert!(!csv_preview.contains(sentinel), "csv_preview leaked external sentinel: {csv_preview}");
+        assert!(!sheet_detail.to_string().contains(sentinel), "inspect_sheet_detail leaked external sentinel");
+
+        // 2. table.exportCsv must not contain the sentinel.
+        let csv_out_path = dir.child("exported.csv");
+        let exported = ok_cmd(&mut session, "table.exportCsv", json!({ "sheet_id": "col-1", "path": csv_out_path.to_string_lossy() }));
+        let exported_payload = exported.payload.to_string();
+        assert!(!exported_payload.contains(sentinel), "table.exportCsv payload leaked external sentinel");
+        let csv_file_text = fs::read_to_string(&csv_out_path).expect("read exported csv");
+        assert!(!csv_file_text.contains(sentinel), "exported CSV file leaked external sentinel: {csv_file_text}");
+
+        // 3. project.save (`bytes_base64` and saved archive bytes) must not contain the sentinel.
+        let saved = ok_cmd(&mut session, "project.save", json!({ "return_bytes": true }));
+        let b64 = saved.payload["bytes_base64"].as_str().expect("bytes_base64");
+        assert!(!b64.contains(sentinel), "project.save base64 leaked external sentinel");
+        let saved_path = dir.child("resaved.curvebook");
+        ok_cmd(&mut session, "project.save", json!({ "path": saved_path.to_string_lossy() }));
+        let raw_archive_bytes = fs::read(&saved_path).expect("read resaved archive");
+        let reopened_doc = curvebook_format::open_project_bytes(&raw_archive_bytes).expect("reopen resaved archive");
+        let reopened_json = serde_json::to_string(&reopened_doc).expect("serialize reopened doc");
+        assert!(!reopened_json.contains(sentinel), "saved archive leaked external sentinel: {reopened_json}");
+    }
+}
+
+mod unpacked_dir_size_accounting_bounds {
+    use std::fs::{self, File};
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use curvebook_doc::ErrorCode;
+    use curvebook_engine::Session;
+    use curvebook_engine::services::{MAX_DIR_SIZE_DEPTH, MAX_DIR_SIZE_ENTRIES, dir_size_bytes, load_project_from_path};
+    use serde_json::json;
+
+    use crate::common::{TempDir, ok_cmd};
+
+    fn create_valid_unpacked_project(dir: &TempDir, name: &str) -> (PathBuf, usize) {
+        let unpacked = dir.child(name);
+        let mut s = Session::new();
+        ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 }));
+        ok_cmd(&mut s, "project.save", json!({ "path": unpacked.to_string_lossy() }));
+
+        let (loaded, baseline_bytes) = load_project_from_path(&unpacked, false).expect("baseline unpacked load");
+        assert_eq!(loaded.format_tag, "curvebook.d");
+        assert_eq!(dir_size_bytes(&unpacked).expect("baseline dir_size_bytes"), baseline_bytes);
+        (unpacked, baseline_bytes)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpacked_open_and_dir_size_ignore_unrelated_symlinks_to_external_dirs() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("unpacked-symlink-ignore");
+        let external = TempDir::new("unpacked-symlink-external");
+        let (unpacked, baseline_bytes) = create_valid_unpacked_project(&dir, "study.curvebook.d");
+
+        // Populate external directory with large files and a nested subdirectory.
+        let ext_nested = external.child("nested");
+        fs::create_dir_all(&ext_nested).unwrap();
+        let big_file = ext_nested.join("huge.bin");
+        let f = File::create(&big_file).unwrap();
+        f.set_len(16 * 1024 * 1024).unwrap();
+
+        // Add an unrelated directory symlink, file symlink, and dangling symlink inside `.curvebook.d`.
+        symlink(&external.path, unpacked.join("unrelated_dir_link")).unwrap();
+        symlink(&big_file, unpacked.join("unrelated_file_link")).unwrap();
+        symlink(external.child("does_not_exist"), unpacked.join("dangling_link")).unwrap();
+
+        let (loaded, open_bytes) = load_project_from_path(&unpacked, false).expect("open must ignore unrelated symlinks");
+        assert_eq!(loaded.format_tag, "curvebook.d");
+        assert_eq!(open_bytes, baseline_bytes, "open byte accounting must exclude symlink targets");
+
+        let walked_bytes = dir_size_bytes(&unpacked).expect("dir_size_bytes must skip symlinks without statting targets");
+        assert_eq!(walked_bytes, baseline_bytes, "dir_size_bytes must not include symlink target bytes");
+
+        // Root itself must not be a symlink or regular file.
+        let root_link = dir.child("root_alias.curvebook.d");
+        symlink(&unpacked, &root_link).unwrap();
+        assert_eq!(dir_size_bytes(&root_link).expect_err("symlinked root rejected").code, ErrorCode::BadInput);
+        assert_eq!(dir_size_bytes(&big_file).expect_err("non-directory root rejected").code, ErrorCode::BadInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpacked_open_and_dir_size_terminate_promptly_on_symlink_cycles_and_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("unpacked-symlink-cycle");
+        let (unpacked, baseline_bytes) = create_valid_unpacked_project(&dir, "cyclic.curvebook.d");
+
+        // Create self-referential cycle, parent cycle inside a subdirectory, and repeated alias to `sheets`.
+        symlink(&unpacked, unpacked.join("self_loop")).unwrap();
+        let sub = unpacked.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        symlink(&unpacked, sub.join("parent_loop")).unwrap();
+        symlink(unpacked.join("sheets"), unpacked.join("sheets_alias")).unwrap();
+
+        let unpacked_clone = unpacked.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let open_res = load_project_from_path(&unpacked_clone, false).map(|(_, b)| b);
+            let dir_res = dir_size_bytes(&unpacked_clone);
+            let _ = tx.send((open_res, dir_res));
+        });
+        let (open_res, dir_res) = rx.recv_timeout(Duration::from_secs(5)).expect("must terminate promptly without looping");
+        assert_eq!(open_res.expect("open must succeed despite symlink cycles"), baseline_bytes);
+        assert_eq!(dir_res.expect("dir_size_bytes must terminate promptly on cycles"), baseline_bytes);
+    }
+
+    #[test]
+    fn unpacked_open_ignores_oversized_unrelated_subtree_while_dir_size_enforces_limits() {
+        // 1. Deeply nested unrelated subtree (> MAX_DIR_SIZE_DEPTH).
+        let deep_dir = TempDir::new("unpacked-deep-subtree");
+        let (deep_unpacked, deep_baseline) = create_valid_unpacked_project(&deep_dir, "deep.curvebook.d");
+        let mut cursor = deep_unpacked.join("untracked_deep");
+        for level in 0..=MAX_DIR_SIZE_DEPTH {
+            cursor = cursor.join(format!("lvl_{level}"));
+        }
+        fs::create_dir_all(&cursor).unwrap();
+        fs::write(cursor.join("leaf.bin"), b"deep-payload").unwrap();
+
+        let (loaded_deep, open_deep_bytes) = load_project_from_path(&deep_unpacked, false).expect("open must not walk deep untracked subtree");
+        assert_eq!(loaded_deep.format_tag, "curvebook.d");
+        assert_eq!(open_deep_bytes, deep_baseline);
+
+        let depth_err = dir_size_bytes(&deep_unpacked).expect_err("dir_size_bytes must enforce MAX_DIR_SIZE_DEPTH");
+        assert_eq!(depth_err.code, ErrorCode::ResourceLimit);
+
+        // 2. High-entry-count unrelated subtree (> MAX_DIR_SIZE_ENTRIES).
+        let wide_dir = TempDir::new("unpacked-wide-subtree");
+        let (wide_unpacked, wide_baseline) = create_valid_unpacked_project(&wide_dir, "wide.curvebook.d");
+        let wide_sub = wide_unpacked.join("untracked_wide");
+        fs::create_dir_all(&wide_sub).unwrap();
+        for idx in 0..=MAX_DIR_SIZE_ENTRIES {
+            File::create(wide_sub.join(format!("f_{idx}"))).unwrap();
+        }
+
+        let (loaded_wide, open_wide_bytes) = load_project_from_path(&wide_unpacked, false).expect("open must not walk wide untracked subtree");
+        assert_eq!(loaded_wide.format_tag, "curvebook.d");
+        assert_eq!(open_wide_bytes, wide_baseline);
+
+        let entries_err = dir_size_bytes(&wide_unpacked).expect_err("dir_size_bytes must enforce MAX_DIR_SIZE_ENTRIES");
+        assert_eq!(entries_err.code, ErrorCode::ResourceLimit);
     }
 }

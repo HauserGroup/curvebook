@@ -476,6 +476,9 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
             "failed_result_sheets": failed_json,
         }),
     );
+    if let LinkSource::ExternalDelimitedFile { ref path, .. } = spec.source {
+        let _ = ctx.session.authorize_external_link_path(std::path::Path::new(path))?;
+    }
     outcome.warnings = link_warnings;
     Ok(outcome)
 }
@@ -1108,6 +1111,12 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
         obj.insert(String::from("info_sheet_id"), json!(info_id.as_str()));
     }
     let mut outcome = CommandOutcome::mutated("table.importCsv", message, payload);
+    if targets_existing
+        && p.link.unwrap_or(false)
+        && let Some(ref path) = p.path
+    {
+        let _ = ctx.session.authorize_external_link_path(std::path::Path::new(path))?;
+    }
     outcome.warnings = import_warnings;
     Ok(outcome)
 }

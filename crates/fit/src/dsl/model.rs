@@ -26,7 +26,8 @@ use crate::dsl::statements::{
     parse_section_header, parse_statement, parse_statement_with_locs, resolve_equation_branches, strip_comment,
 };
 use crate::dsl::vm::{
-    CurveTransformHost, VmInput, eval_bytecode, eval_bytecode_with_budget, eval_bytecode_with_curve_host, eval_bytecode_with_locals,
+    CurveTransformHost, VmInput, consume_explicit_fit_vm_ops, eval_bytecode_counted, eval_bytecode_with_budget, eval_bytecode_with_curve_host,
+    eval_bytecode_with_locals, explicit_fit_budget_exceeded, explicit_fit_remaining_budget,
 };
 use crate::error::FitError;
 use crate::library::ParametricModel;
@@ -722,13 +723,21 @@ impl CompiledDslModel {
         }
         match self.kind {
             DslEquationKind::Explicit => {
+                if explicit_fit_budget_exceeded().is_some() {
+                    return (None, max_steps.saturating_add(1));
+                }
                 let Some(prog) = self.select_program(ds_idx) else {
                     return (None, 1);
                 };
+                let step_cap = max_steps.min(explicit_fit_remaining_budget().unwrap_or(max_steps));
                 let mut locals = vec![None; prog.local_count];
                 let mut stack = Vec::with_capacity(32);
-                let (val, ops) = eval_bytecode_with_budget(prog, &VmInput { x, y: 0.0, params, ds_idx }, &mut locals, &mut stack, max_steps);
-                (val, ops.max(1))
+                let (val, ops) = eval_bytecode_with_budget(prog, &VmInput { x, y: 0.0, params, ds_idx }, &mut locals, &mut stack, step_cap);
+                let charged = ops.max(1);
+                if !consume_explicit_fit_vm_ops(charged) {
+                    return (None, max_steps.saturating_add(1));
+                }
+                (val, charged)
             }
             DslEquationKind::Implicit => {
                 let (val, ops) = self.eval_implicit_budgeted(x, params, ds_idx, max_steps);
@@ -757,7 +766,11 @@ impl CompiledDslModel {
         let used = std::cell::Cell::new(0_usize);
         let exhausted = std::cell::Cell::new(false);
         let g = |x: f64| -> f64 {
-            if exhausted.get() || ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+            if exhausted.get()
+                || ode_fit_budget_exceeded().is_some()
+                || implicit_fit_budget_exceeded().is_some()
+                || explicit_fit_budget_exceeded().is_some()
+            {
                 exhausted.set(true);
                 return f64::NAN;
             }
@@ -869,14 +882,14 @@ struct DslCurveHost<'a> {
 
 impl CurveTransformHost for DslCurveHost<'_> {
     fn eval_curve_y(&mut self, x: f64, max_steps: usize) -> (Option<f64>, usize) {
-        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() || explicit_fit_budget_exceeded().is_some() {
             return (None, max_steps.saturating_add(1));
         }
         self.model.eval_with_step_budget(&[x], self.params, self.ds_idx, max_steps)
     }
 
     fn solve_curve_x(&mut self, y_target: f64, max_steps: usize) -> (Option<f64>, usize) {
-        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() || explicit_fit_budget_exceeded().is_some() {
             return (None, max_steps.saturating_add(1));
         }
         self.inversions_used = self.inversions_used.saturating_add(1);
@@ -960,8 +973,16 @@ impl ParametricModel for CompiledDslModel {
     fn eval(&self, x: &[f64], params: &[f64], dataset_index: usize) -> Option<f64> {
         match self.kind {
             DslEquationKind::Explicit => {
+                if explicit_fit_budget_exceeded().is_some() {
+                    return None;
+                }
                 let prog = self.select_program(dataset_index)?;
-                eval_bytecode(prog, x, 0.0, params, dataset_index)
+                let step_cap = MAX_VM_STEPS.min(explicit_fit_remaining_budget().unwrap_or(MAX_VM_STEPS));
+                let (val, steps_used) = eval_bytecode_counted(prog, x, 0.0, params, dataset_index, step_cap);
+                if !consume_explicit_fit_vm_ops(steps_used.max(1)) {
+                    return None;
+                }
+                val
             }
             DslEquationKind::Implicit => self.eval_implicit(x, params, dataset_index),
             DslEquationKind::OdeFirstOrder => {

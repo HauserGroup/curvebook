@@ -3,11 +3,12 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{DataSheet, InfoSheet, MultipleVariablesTable, TableArchetype, VariableRole, VariableSource, default_column_label};
 
 use crate::error::TransformError;
-use crate::formula::eval::{MultipleVariablesContext, eval_column_expr, is_builtin_constant, resolve_mv_column};
+use crate::formula::eval::{MultipleVariablesContext, eval_column_expr_cancellable, is_builtin_constant, resolve_mv_column};
 use crate::formula::parser::{Expr, FrameBound, VarRef, parse_formula};
 
 /// Referenced dependency target extracted statically from a formula AST.
@@ -115,18 +116,38 @@ pub fn validate_no_formula_cycle(mv: &MultipleVariablesTable, target_col: usize,
 /// Rejects self-references and multi-column dependency cycles with [`TransformError::CircularDependency`].
 /// Returns the evaluated column indices in topological execution order.
 pub fn evaluate_calculated_variables(table: &mut MultipleVariablesTable, info_sheet: Option<&InfoSheet>) -> Result<Vec<usize>, TransformError> {
+    evaluate_calculated_variables_cancellable(table, info_sheet, None)
+}
+
+/// Evaluate all `VariableSource::Calculated` columns in `table` in deterministic topological order,
+/// polling `cancelled` cooperatively between columns and inside formula row loops.
+///
+/// Rejects self-references and multi-column dependency cycles with [`TransformError::CircularDependency`],
+/// oversized work budgets with [`TransformError::FormulaWorkLimitExceeded`], and cooperative cancellation
+/// requests with [`TransformError::Cancelled`].
+pub fn evaluate_calculated_variables_cancellable(
+    table: &mut MultipleVariablesTable,
+    info_sheet: Option<&InfoSheet>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Vec<usize>, TransformError> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(TransformError::Cancelled);
+    }
     let (order, expr_by_col) = plan_calculated_variables(table, None)?;
     if order.is_empty() {
         return Ok(Vec::new());
     }
 
     for &col_idx in &order {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(TransformError::Cancelled);
+        }
         let Some(expr) = expr_by_col.get(col_idx).and_then(Option::as_ref) else {
             continue;
         };
         let evaluated = {
             let ctx = MultipleVariablesContext { table, info_sheet };
-            eval_column_expr(expr, &ctx)?
+            eval_column_expr_cancellable(expr, &ctx, cancelled)?
         };
         if let Some(var) = table.variables.get_mut(col_idx) {
             let prev_excluded: Vec<bool> = var.cells.iter().map(|c| c.excluded).collect();
@@ -185,9 +206,22 @@ fn plan_calculated_variables(
 
 /// Evaluate calculated variables on a [`DataSheet`] if its archetype is `MultipleVariables`.
 pub fn evaluate_data_sheet_calculated_variables(sheet: &mut DataSheet, info_sheet: Option<&InfoSheet>) -> Result<Vec<usize>, TransformError> {
+    evaluate_data_sheet_calculated_variables_cancellable(sheet, info_sheet, None)
+}
+
+/// Evaluate calculated variables on a [`DataSheet`] if its archetype is `MultipleVariables`,
+/// polling `cancelled` cooperatively during evaluation.
+pub fn evaluate_data_sheet_calculated_variables_cancellable(
+    sheet: &mut DataSheet,
+    info_sheet: Option<&InfoSheet>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Vec<usize>, TransformError> {
     sheet.ensure_mutable()?;
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(TransformError::Cancelled);
+    }
     match &mut sheet.archetype {
-        TableArchetype::MultipleVariables(mv) => evaluate_calculated_variables(mv, info_sheet),
+        TableArchetype::MultipleVariables(mv) => evaluate_calculated_variables_cancellable(mv, info_sheet, cancelled),
         _ => Ok(Vec::new()),
     }
 }

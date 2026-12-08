@@ -9,16 +9,18 @@ use curvebook_doc::{
     ResultSheet, ResultStatus, SheetId, TableArchetype, XColumnMode,
 };
 use curvebook_fit::HookContext;
-use curvebook_transform::{TransformContext, TransformError, evaluate_data_sheet_calculated_variables, execute_analysis_transform_cancellable};
+use curvebook_transform::{
+    TransformContext, TransformError, evaluate_data_sheet_calculated_variables_cancellable, execute_analysis_transform_cancellable,
+};
 
 use super::links::{data_sheet_has_stale_cached_links, refresh_data_sheet_links};
 use super::topo::{DependentsMap, topological_order_with_dependents};
-use super::{RecalcReport, check_recalc_cancelled, data_sheet_has_calculated_variables};
-use crate::{EngineError, ExternalPathPolicy};
+use super::{ExternalLinkRefreshContext, RecalcReport, check_recalc_cancelled, data_sheet_has_calculated_variables};
+use crate::EngineError;
 
 pub(super) fn recalculate_project_scoped(
     doc: &mut ProjectDocument,
-    external_policy: Option<&ExternalPathPolicy>,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
     dirty_seeds: Option<&[SheetId]>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<(RecalcReport, usize), EngineError> {
@@ -28,7 +30,7 @@ pub(super) fn recalculate_project_scoped(
         .result_sheets
         .iter()
         .any(|rs| rs.is_imported() || descriptor_for_kind(&rs.analysis.kind).recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot);
-    let dirty_closure = dirty_seeds.map(|seeds| compute_dirty_closure(doc, &order, &dependents, seeds, external_policy));
+    let dirty_closure = dirty_seeds.map(|seeds| compute_dirty_closure(doc, &order, &dependents, seeds, external_links));
     let upstream_edit_closure = has_imported_results.then(|| dirty_seeds.map(|seeds| compute_seed_closure(doc, &dependents, seeds))).flatten();
     let in_scope = |sheet_id: &SheetId| dirty_closure.as_ref().is_none_or(|dirty| dirty.contains(sheet_id));
 
@@ -105,7 +107,7 @@ pub(super) fn recalculate_project_scoped(
         }
         if let Some(ds_idx) = working.data_sheets.iter().position(|s| s.id == sheet_id) {
             let before_archetype = has_imported_results.then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
-            let evaluated = evaluate_data_sheet_node(&mut working, ds_idx, &mut report, &mut stale_upstream, external_policy, cancelled);
+            let evaluated = evaluate_data_sheet_node(&mut working, ds_idx, &mut report, &mut stale_upstream, external_links, cancelled);
             match evaluated {
                 Ok(refreshed) => {
                     refreshed_links = refreshed_links.saturating_add(refreshed);
@@ -198,7 +200,7 @@ pub(super) fn compute_dirty_closure(
     order: &[SheetId],
     dependents: &DependentsMap,
     seeds: &[SheetId],
-    external_policy: Option<&ExternalPathPolicy>,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
 ) -> HashSet<SheetId> {
     let known: HashSet<&SheetId> = order.iter().collect();
 
@@ -226,7 +228,7 @@ pub(super) fn compute_dirty_closure(
             enqueue(&rs.id);
         }
     }
-    if external_policy.is_some() {
+    if external_links.is_some() {
         for ds in &doc.data_sheets {
             if !ds.frozen && ds.linked_regions.iter().any(|r| matches!(r.spec.source, LinkSource::ExternalDelimitedFile { .. })) {
                 enqueue(&ds.id);
@@ -257,7 +259,7 @@ fn evaluate_data_sheet_node(
     ds_idx: usize,
     report: &mut RecalcReport,
     stale_upstream: &mut HashSet<SheetId>,
-    external_policy: Option<&ExternalPathPolicy>,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<usize, EngineError> {
     check_recalc_cancelled(cancelled)?;
@@ -278,7 +280,7 @@ fn evaluate_data_sheet_node(
 
     let before_active = crate::cmd::helpers::snapshot_active_series_lengths(working, &sheet_id);
     let info_sheet_id = ds.info_sheet_id.clone();
-    let (refreshed, retained_stale) = refresh_data_sheet_links(working, ds_idx, report, stale_upstream, external_policy, cancelled)?;
+    let (refreshed, retained_stale) = refresh_data_sheet_links(working, ds_idx, report, stale_upstream, external_links, cancelled)?;
     if retained_stale {
         stale_upstream.insert(sheet_id.clone());
     }
@@ -290,9 +292,11 @@ fn evaluate_data_sheet_node(
     let Some(ds_mut) = working.data_sheets.get_mut(ds_idx) else {
         return Ok(refreshed);
     };
-    let eval_cols = evaluate_data_sheet_calculated_variables(ds_mut, info_opt.as_ref()).map_err(|err| {
+    let eval_cols = evaluate_data_sheet_calculated_variables_cancellable(ds_mut, info_opt.as_ref(), cancelled).map_err(|err| {
         let mut engine_err = EngineError::from(err);
-        engine_err.message = format!("calculated variables on sheet `{sheet_id}` failed: {}", engine_err.message);
+        if engine_err.code != ErrorCode::Cancelled {
+            engine_err.message = format!("calculated variables on sheet `{sheet_id}` failed: {}", engine_err.message);
+        }
         engine_err
     })?;
 
@@ -555,10 +559,14 @@ fn recompute_result_sheet(
                     primary_info_sheet_id: primary_info_id,
                     visited_sheets: HashSet::new(),
                 };
-                curvebook_fit::execute_analysis(&existing.analysis, source_ds, &hooks).map_err(|err| {
-                    let mapped = EngineError::from(err);
-                    (mapped.code, mapped.message)
-                })
+                match curvebook_fit::execute_analysis_cancellable(&existing.analysis, source_ds, &hooks, cancelled) {
+                    Ok(rs) => Ok(rs),
+                    Err(curvebook_fit::FitError::Cancelled) => return Err(EngineError::from(curvebook_fit::FitError::Cancelled)),
+                    Err(err) => {
+                        let mapped = EngineError::from(err);
+                        Err((mapped.code, mapped.message))
+                    }
+                }
             }
         }
         AnalysisRecomputeStrategy::PowerWithInfoHooks => {

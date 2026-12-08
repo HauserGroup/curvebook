@@ -6,6 +6,8 @@ mod recalc;
 mod tests;
 mod topo;
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, ResultStatus, SheetId, TableArchetype};
@@ -30,6 +32,9 @@ pub enum LinkRefreshWarningKind {
     UpstreamResultUnavailable,
     /// External delimited source file is missing; prior cached cells were preserved so independent branches can continue.
     ExternalSourceUnavailable,
+    /// External delimited source file has not been explicitly authorized in the current session;
+    /// prior cached cells were preserved so persisted links stay inert until approved.
+    ExternalSourceUnauthorized,
     /// Upstream linked sheet retained stale/conflicted/unavailable cached cells, so this dependent link retained prior values.
     UpstreamLinkStale,
     /// Migrated pre-v10 linked region had no recorded footprint; non-empty cells outside the refreshed link were preserved.
@@ -232,34 +237,42 @@ pub fn recalculate_dirty_with_report_cancellable(
     Ok(report)
 }
 
-/// Recalculate the full project DAG, optionally refreshing external delimited file links under `external_policy`,
-/// and return the [`RecalcReport`] alongside the number of linked regions refreshed.
+/// Active [`ExternalPathPolicy`] and per-session canonical path grants governing external
+/// delimited-file link refreshes during DAG recalculation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExternalLinkRefreshContext<'a> {
+    pub policy: &'a ExternalPathPolicy,
+    pub authorized_paths: &'a BTreeSet<PathBuf>,
+}
+
+/// Recalculate the full project DAG, optionally refreshing authorized external delimited file links
+/// under `external_links`, and return the [`RecalcReport`] alongside the number of linked regions refreshed.
 ///
 /// # Errors
-/// Returns [`EngineError`] on cyclic dependencies, cancellation, unreadable/blocked external links,
+/// Returns [`EngineError`] on cyclic dependencies, cancellation, policy-blocked external links,
 /// or failing linked refreshes / calculated variables; `doc` remains unmodified on error.
 pub(crate) fn recalculate_project_with_links_report(
     doc: &mut ProjectDocument,
-    external_policy: Option<&ExternalPathPolicy>,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<(RecalcReport, usize), EngineError> {
-    recalculate_project_scoped(doc, external_policy, None, cancelled)
+    recalculate_project_scoped(doc, external_links, None, cancelled)
 }
 
 /// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any [`ResultStatus::Dirty`]
-/// sheets and external-link sheets when `external_policy` is `Some`), optionally refreshing external
-/// delimited file links under `external_policy`.
+/// sheets and external-link sheets when `external_links` is `Some`), optionally refreshing authorized
+/// external delimited file links under `external_links`.
 ///
 /// # Errors
-/// Returns [`EngineError`] on cyclic dependencies, cancellation, unreadable/blocked external links,
+/// Returns [`EngineError`] on cyclic dependencies, cancellation, policy-blocked external links,
 /// or failing linked refreshes / calculated variables; `doc` remains unmodified on error.
 pub(crate) fn recalculate_dirty_with_links_report(
     doc: &mut ProjectDocument,
     dirty_seeds: &[SheetId],
-    external_policy: Option<&ExternalPathPolicy>,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<(RecalcReport, usize), EngineError> {
-    recalculate_project_scoped(doc, external_policy, Some(dirty_seeds), cancelled)
+    recalculate_project_scoped(doc, external_links, Some(dirty_seeds), cancelled)
 }
 
 pub(crate) fn data_sheet_has_calculated_variables(ds: &DataSheet) -> bool {

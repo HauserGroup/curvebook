@@ -353,6 +353,11 @@ impl From<TransformError> for EngineError {
             }
             TransformError::UnknownEquation { equation_id } => (ErrorCode::NotFound, Some(json!({ "equation_id": equation_id })), None),
             TransformError::InvalidInput { message } => (ErrorCode::BadInput, Some(json!({ "reason": message })), None),
+            TransformError::FormulaWorkLimitExceeded { ops, limit } => (
+                ErrorCode::ResourceLimit,
+                Some(json!({ "ops": ops, "limit": limit })),
+                Some("Simplify the calculated-column formula or reduce the number of rows."),
+            ),
             TransformError::Cancelled => return EngineError::with_code(ErrorCode::Cancelled, msg).with_retryable(true),
         };
         build_mapped_error(code, msg, details, remediation, false)
@@ -463,6 +468,13 @@ impl From<FitError> for EngineError {
                 Some("Check parameter bounds to avoid domain errors during evaluation."),
                 false,
             ),
+            FitError::ExplicitVmBudgetExceeded { limit } => (
+                ErrorCode::ResourceLimit,
+                Some(json!({ "limit": limit })),
+                Some("Simplify the custom equation or reduce the number of observations or iterations."),
+                false,
+            ),
+            FitError::Cancelled => return EngineError::with_code(ErrorCode::Cancelled, msg).with_retryable(true),
             FitError::OdeIntegrationFailed { reason } => {
                 (ErrorCode::SolverFailed, Some(json!({ "reason": reason })), Some("Inspect ODE initial values, stiffness, or X domain bounds."), true)
             }

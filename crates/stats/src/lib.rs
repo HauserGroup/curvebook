@@ -188,7 +188,7 @@ pub fn run_analysis_cancellable(
         AnalysisKind::TwoGroupComparison(t) => two_group::run_two_group_analysis_cancellable(sheet, spec, t, cancelled),
         AnalysisKind::BlandAltman(ba) => two_group::run_bland_altman_analysis(sheet, spec, ba).map_err(CancellableStatsError::from),
         AnalysisKind::MultipleRowTTests(mr) => two_group::run_multiple_row_t_tests_analysis(sheet, spec, mr).map_err(CancellableStatsError::from),
-        AnalysisKind::PassingBablok(pb) => regression::run_passing_bablok_analysis(sheet, spec, pb).map_err(CancellableStatsError::from),
+        AnalysisKind::PassingBablok(pb) => regression::run_passing_bablok_analysis_cancellable(sheet, spec, pb, cancelled),
         AnalysisKind::OneWayAnova(a) => anova::run_one_way_anova(sheet, spec, a).map_err(CancellableStatsError::from),
         AnalysisKind::FactorialAnova(f) => anova::run_factorial_anova(sheet, spec, f).map_err(CancellableStatsError::from),
         AnalysisKind::NestedComparison(n) => anova::run_nested_analysis(sheet, spec, n).map_err(CancellableStatsError::from),

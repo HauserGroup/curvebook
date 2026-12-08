@@ -613,3 +613,96 @@ fn schema_v10_extract_role_bindings_roundtrip_v9_migration_and_v11_refusal() {
         Err(crate::error::FormatError::UnsupportedSchemaVersion { version: 12, max_supported: 11 })
     ));
 }
+
+#[test]
+fn unpacked_anchored_tx_resists_ancestor_symlink_swap_mid_commit_and_on_open() {
+    use curvebook_platform::{PlatformError, WorkdirGuard};
+
+    let root = std::env::temp_dir().join(format!("cb-unpacked-ancestor-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let workdir = root.join("workdir");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(workdir.join("sub")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    // Seed an outside decoy unpacked project.
+    let mut decoy = ProjectDocument::new("OUTSIDE_DECOY_SENTINEL").unwrap();
+    decoy.add_data_sheet(test_col_sheet("decoy-a", "Decoy", 99.0)).unwrap();
+    let outside_proj = outside.join("proj.curvebook.d");
+    save_project_unpacked_dir(&decoy, &outside_proj).unwrap();
+    let decoy_manifest_before = std::fs::read(outside_proj.join("manifest.json")).unwrap();
+
+    let guard = WorkdirGuard::new(&workdir).unwrap();
+    let mut doc_v1 = ProjectDocument::new("Inside V1").unwrap();
+    doc_v1.add_data_sheet(test_col_sheet("sheet-a", "A", 1.0)).unwrap();
+
+    // Save v1 into `workdir/sub/proj.curvebook.d` anchored to `WorkdirGuard`.
+    let anchored_dir = guard.create_dir_all_and_open("sub/proj.curvebook.d").unwrap();
+    super::save_project_unpacked_dir_in(&doc_v1, &anchored_dir).unwrap();
+
+    // Save v2 while swapping `workdir/sub` -> symlink to `outside` mid-commit (right before manifest.json rename).
+    let mut doc_v2 = doc_v1.clone();
+    doc_v2.title = String::from("Inside V2");
+    let wd_hook = workdir.clone();
+    let out_hook = outside.clone();
+    let mut swapped = false;
+    super::save_project_unpacked_dir_in_with_hook(&doc_v2, &anchored_dir, |rel| {
+        if rel == MANIFEST_PATH && !swapped {
+            swapped = true;
+            std::fs::rename(wd_hook.join("sub"), wd_hook.join("sub_moved"))?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&out_hook, wd_hook.join("sub"))?;
+            #[cfg(windows)]
+            if let Err(err) = std::os::windows::fs::symlink_dir(&out_hook, wd_hook.join("sub"))
+                && err.kind() != std::io::ErrorKind::PermissionDenied
+            {
+                return Err(err);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    // Outside decoy project must remain completely untouched.
+    assert_eq!(std::fs::read(outside_proj.join("manifest.json")).unwrap(), decoy_manifest_before);
+    // Original moved inside directory received the v2 commit.
+    let inside_reopened = open_project_unpacked_dir(&workdir.join("sub_moved/proj.curvebook.d")).unwrap();
+    assert_eq!(inside_reopened.title, "Inside V2");
+
+    // Subsequent open through WorkdirGuard via the now-swapped `sub/proj.curvebook.d` must fail closed.
+    if workdir.join("sub").exists() {
+        let open_err = guard.open_dir("sub/proj.curvebook.d").expect_err("open through swapped ancestor must fail closed");
+        assert!(matches!(open_err, PlatformError::PathEscape { .. }), "expected PathEscape, got {open_err:?}");
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn open_project_unpacked_dir_with_warnings_and_bytes_counts_only_manifest_entries() {
+    use super::open_project_unpacked_dir_with_warnings_and_bytes;
+
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-bytes-count-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut doc = ProjectDocument::new("Tracked Bytes").unwrap();
+    doc.add_data_sheet(test_col_sheet("sheet-a", "A", 12.5)).unwrap();
+    save_project_unpacked_dir(&doc, &dir).unwrap();
+
+    let expected_bytes = std::fs::metadata(dir.join(MANIFEST_PATH)).unwrap().len()
+        + std::fs::metadata(dir.join(DOCUMENT_PATH)).unwrap().len()
+        + std::fs::metadata(dir.join("sheets/sheet-a.csv")).unwrap().len();
+
+    let (reopened, warnings, bytes_read) = open_project_unpacked_dir_with_warnings_and_bytes(&dir).unwrap();
+    assert_eq!(reopened, doc);
+    assert!(warnings.is_empty());
+    assert_eq!(bytes_read as u64, expected_bytes);
+
+    // Untracked files inside the directory must not affect the verified byte total.
+    std::fs::write(dir.join("untracked_notes.bin"), vec![0xAB_u8; 4096]).unwrap();
+    let (reopened2, _, bytes_read2) = open_project_unpacked_dir_with_warnings_and_bytes(&dir).unwrap();
+    assert_eq!(reopened2, doc);
+    assert_eq!(bytes_read2 as u64, expected_bytes);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

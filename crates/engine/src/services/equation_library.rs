@@ -250,7 +250,30 @@ impl UserEquationLibrary {
     /// invalid JSON, or unsupported version.
     pub fn load_store(&self) -> Result<UserEquationStoreFile, EngineError> {
         let path = self.resolve_store_path()?;
-        let Some(bytes) = read_store_bytes_no_symlink(&path)? else {
+        let bytes_opt = match &self.path_policy {
+            ExternalPathPolicy::Workdir(guard) => {
+                let raw =
+                    path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
+                let rel = guard.relative_path(raw)?;
+                if let Some(meta) = guard.root_dir().symlink_metadata_if_exists(&rel)?
+                    && meta.is_symlink
+                {
+                    return Err(EngineError::with_code(
+                        ErrorCode::PathEscape,
+                        format!("user equation library store `{}` must not be a symbolic link", path.display()),
+                    ));
+                }
+                guard.read_regular_file_bytes_if_exists(raw, MAX_USER_EQUATION_LIBRARY_BYTES)?
+            }
+            ExternalPathPolicy::Unconstrained => read_store_bytes_no_symlink(&path)?,
+            ExternalPathPolicy::RejectExternal => {
+                return Err(EngineError::with_code(
+                    ErrorCode::PathEscape,
+                    "external filesystem access to the user equation library is disabled by session path policy",
+                ));
+            }
+        };
+        let Some(bytes) = bytes_opt else {
             return Ok(UserEquationStoreFile::default());
         };
         let mut store: UserEquationStoreFile = serde_json::from_slice(&bytes).map_err(|err| {
@@ -287,13 +310,37 @@ impl UserEquationLibrary {
             .with_remediation("Remove unused user equations or shorten equation DSL/descriptions before saving."));
         }
         let path = self.resolve_store_path()?;
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed creating config dir `{}`: {err}", parent.display())))?;
+        match &self.path_policy {
+            ExternalPathPolicy::Workdir(guard) => {
+                let raw =
+                    path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
+                let rel = guard.relative_path(raw)?;
+                if let Some(meta) = guard.root_dir().symlink_metadata_if_exists(&rel)?
+                    && meta.is_symlink
+                {
+                    return Err(EngineError::with_code(
+                        ErrorCode::PathEscape,
+                        format!("user equation library store `{}` must not be a symbolic link", path.display()),
+                    ));
+                }
+                let _ = guard.write_atomic_guarded(raw, &bytes, &curvebook_platform::AtomicWriteGuard::default())?;
+                Ok(())
+            }
+            ExternalPathPolicy::Unconstrained => {
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(parent).map_err(|err| {
+                        EngineError::with_code(ErrorCode::IoError, format!("failed creating config dir `{}`: {err}", parent.display()))
+                    })?;
+                }
+                let path = self.resolve_store_path()?;
+                write_atomic(&path, &bytes)?;
+                Ok(())
+            }
+            ExternalPathPolicy::RejectExternal => Err(EngineError::with_code(
+                ErrorCode::PathEscape,
+                "external filesystem access to the user equation library is disabled by session path policy",
+            )),
         }
-        let path = self.resolve_store_path()?;
-        write_atomic(&path, &bytes)?;
-        Ok(())
     }
 
     /// List all saved user equations in deterministic `id` order.

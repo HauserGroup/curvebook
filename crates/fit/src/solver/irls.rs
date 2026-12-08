@@ -8,6 +8,8 @@
 //! - Holland, P. W. & Welsch, R. E. (1977). Robust regression using iteratively reweighted least-squares. *Communications in Statistics – Theory and Methods* 6(9), 813–827.
 //! - Motulsky, H. J. & Brown, R. E. (2006). Detecting outliers when fitting data with nonlinear regression – a new method based on robust nonlinear regression and the false discovery rate. *BMC Bioinformatics* 7, 123.
 
+use std::sync::atomic::AtomicBool;
+
 use curvebook_doc::{ConvergenceStrictness, WeightingScheme};
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, qr_col_pivoted};
@@ -15,15 +17,16 @@ use curvebook_math::special::deviance_bd0;
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::compute_rsdr;
-use crate::dsl::{implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
 use crate::error::{FitError, FitStatus};
 use crate::library::ParametricModel;
 use crate::solver::layout::{
-    ObsRecord, ParameterLayout, apply_predicted_y_weights, dsl_budget_error, obs_ss_within, project_theta, reset_observations_unweighted,
+    ObsRecord, ParameterLayout, apply_predicted_y_weights, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort, obs_ss_within,
+    project_theta, reset_observations_unweighted,
 };
 use crate::solver::lm::{
-    LmRunOptions, LmRunOutput, compute_jacobian, eval_residuals_with_domain, nelder_mead_optimize, nelder_mead_poisson_feasibility_rescue,
-    run_trust_region_lm, run_trust_region_lm_with_domain, run_trust_region_lm_with_options, solve_with_warm_start, solve_with_warm_start_with_domain,
+    LmRunOptions, LmRunOutput, compute_jacobian, eval_residuals_with_domain, eval_residuals_with_domain_ordered, nelder_mead_optimize,
+    nelder_mead_poisson_feasibility_rescue, run_trust_region_lm, run_trust_region_lm_with_domain, run_trust_region_lm_with_options,
+    solve_with_warm_start, solve_with_warm_start_with_domain,
 };
 use crate::solver::results::SolverConfig;
 
@@ -61,7 +64,9 @@ pub(in crate::solver) fn fit_poisson_irls(
     obs: &[ObsRecord],
     init_theta: &[f64],
     config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
+    check_fit_abort(cancelled)?;
     if config.weighting != WeightingScheme::None || obs.iter().any(|rec| rec.point.explicit_weight.is_some()) {
         return Err(FitError::InvalidParameter {
             name: "weighting",
@@ -75,46 +80,56 @@ pub(in crate::solver) fn fit_poisson_irls(
     }
     let mut theta = init_theta.to_vec();
     let mut work_obs = obs.to_vec();
-    let mut last_out = if eval_residuals_with_domain(model, layout, &work_obs, &theta, true).is_some() {
-        solve_with_warm_start_with_domain(model, layout, &work_obs, &theta, config, true)?
-    } else if layout.k_free() == 0 {
-        return Err(FitError::ImpossibleWeights {
-            reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
-        });
-    } else if !config.use_simplex_warm_start {
-        if eval_residuals_with_domain(model, layout, &work_obs, &theta, false).is_some() {
-            return Err(FitError::BadInitialValues {
-                reason: "Starting parameters produce non-positive Poisson predicted means (mu <= 0)".to_owned(),
-            });
-        }
-        return Err(FitError::BadInitialValues { reason: "Starting parameters evaluate outside model domain".to_owned() });
+    let mut last_out = if eval_residuals_with_domain_ordered(model, layout, &work_obs, &theta, true, None, cancelled).is_some() {
+        solve_with_warm_start_with_domain(model, layout, &work_obs, &theta, config, true, cancelled)?
     } else {
-        // When initial parameters give mu <= 0, rescue via unconstrained LS pre-fit and/or a
-        // feasibility-barrier Nelder-Mead search inside parameter bounds before rejecting as impossible.
-        let mut ls_cand = None;
-        if eval_residuals_with_domain(model, layout, &work_obs, &theta, false).is_some() {
-            match solve_with_warm_start_with_domain(model, layout, &work_obs, &theta, config, false) {
-                Ok(out) => ls_cand = Some(out),
-                Err(err @ (FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. })) => return Err(err),
-                Err(_) => {}
+        check_fit_abort(cancelled)?;
+        if layout.k_free() == 0 {
+            return Err(FitError::ImpossibleWeights {
+                reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
+            });
+        } else if !config.use_simplex_warm_start {
+            if eval_residuals_with_domain_ordered(model, layout, &work_obs, &theta, false, None, cancelled).is_some() {
+                return Err(FitError::BadInitialValues {
+                    reason: "Starting parameters produce non-positive Poisson predicted means (mu <= 0)".to_owned(),
+                });
             }
-        }
-        let ls_outcome = ls_cand
-            .map(|out| if eval_residuals_with_domain(model, layout, &work_obs, &out.theta, true).is_some() { Ok(out) } else { Err(out.theta) });
-        match ls_outcome {
-            Some(Ok(feasible_ls)) => feasible_ls,
-            other => {
-                let ls_seed = other.as_ref().and_then(|res| res.as_ref().err().map(Vec::as_slice));
-                let feasible = nelder_mead_poisson_feasibility_rescue(model, layout, &work_obs, &theta)
-                    .or_else(|| ls_seed.and_then(|s| nelder_mead_poisson_feasibility_rescue(model, layout, &work_obs, s)));
-                if let Some(start_pos) = feasible {
-                    solve_with_warm_start_with_domain(model, layout, &work_obs, &start_pos, config, true)?
-                } else if let Some(err) = dsl_budget_error() {
-                    return Err(err);
+            check_fit_abort(cancelled)?;
+            return Err(FitError::BadInitialValues { reason: "Starting parameters evaluate outside model domain".to_owned() });
+        } else {
+            // When initial parameters give mu <= 0, rescue via unconstrained LS pre-fit and/or a
+            // feasibility-barrier Nelder-Mead search inside parameter bounds before rejecting as impossible.
+            let mut ls_cand = None;
+            if eval_residuals_with_domain_ordered(model, layout, &work_obs, &theta, false, None, cancelled).is_some() {
+                match solve_with_warm_start_with_domain(model, layout, &work_obs, &theta, config, false, cancelled) {
+                    Ok(out) => ls_cand = Some(out),
+                    Err(err) if is_hard_fit_abort(&err) => return Err(err),
+                    Err(_) => {}
+                }
+            }
+            check_fit_abort(cancelled)?;
+            let ls_outcome = ls_cand.map(|out| {
+                if eval_residuals_with_domain_ordered(model, layout, &work_obs, &out.theta, true, None, cancelled).is_some() {
+                    Ok(out)
                 } else {
-                    return Err(FitError::ImpossibleWeights {
-                        reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
-                    });
+                    Err(out.theta)
+                }
+            });
+            check_fit_abort(cancelled)?;
+            match ls_outcome {
+                Some(Ok(feasible_ls)) => feasible_ls,
+                other => {
+                    let ls_seed = other.as_ref().and_then(|res| res.as_ref().err().map(Vec::as_slice));
+                    let feasible = nelder_mead_poisson_feasibility_rescue(model, layout, &work_obs, &theta, cancelled)
+                        .or_else(|| ls_seed.and_then(|s| nelder_mead_poisson_feasibility_rescue(model, layout, &work_obs, s, cancelled)));
+                    if let Some(start_pos) = feasible {
+                        solve_with_warm_start_with_domain(model, layout, &work_obs, &start_pos, config, true, cancelled)?
+                    } else {
+                        check_fit_abort(cancelled)?;
+                        return Err(FitError::ImpossibleWeights {
+                            reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
+                        });
+                    }
                 }
             }
         }
@@ -130,9 +145,10 @@ pub(in crate::solver) fn fit_poisson_irls(
     if k_free > 0 {
         let max_passes = config.max_iters.clamp_or_lo(1, 60);
         for _ in 0..max_passes {
+            check_fit_abort(cancelled)?;
             theta = last_out.theta.clone();
             assign_poisson_irls_weights(&mut work_obs, &last_out.y_hat)?;
-            let next = run_trust_region_lm_with_domain(model, layout, &work_obs, &theta, config.max_iters, 10.0, true)?;
+            let next = run_trust_region_lm_with_domain(model, layout, &work_obs, &theta, config.max_iters, 10.0, true, cancelled)?;
             total_iters = total_iters.saturating_add(next.iterations);
             let y_scale = work_obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(1e-12);
 
@@ -328,6 +344,7 @@ pub(in crate::solver) fn run_cauchy_irls_loop(
     mut last_out: LmRunOutput,
     config: &SolverConfig,
     w_y_scale: f64,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
     let k_free = layout.k_free();
     if k_free == 0 {
@@ -338,6 +355,7 @@ pub(in crate::solver) fn run_cauchy_irls_loop(
     let mut outer_converged = false;
     let max_passes = config.max_iters.clamp_or_lo(1, 60);
     for _ in 0..max_passes {
+        check_fit_abort(cancelled)?;
         let prev_theta = last_out.theta.clone();
         let abs_res: Vec<f64> = obs.iter().zip(last_out.y_hat.iter()).map(|(o, yh)| ((o.point.y - yh) * o.sqrt_weight).abs()).collect();
         let rsdr = compute_rsdr(&abs_res, k_free).max(1e-12 * w_y_scale);
@@ -346,7 +364,7 @@ pub(in crate::solver) fn run_cauchy_irls_loop(
             let cauchy_w = 1.0 / (1.0 + z * z);
             rec.sqrt_weight = obs[i].sqrt_weight * cauchy_w.sqrt();
         }
-        let next = run_trust_region_lm(model, layout, &work_obs, &prev_theta, config.max_iters, 10.0)?;
+        let next = run_trust_region_lm(model, layout, &work_obs, &prev_theta, config.max_iters, 10.0, cancelled)?;
         total_iters = total_iters.saturating_add(next.iterations);
         let max_step = irls_theta_step(&prev_theta, &next.theta, &next.j_mat, w_y_scale);
         last_out = next;
@@ -371,39 +389,48 @@ pub(in crate::solver) fn fit_cauchy_irls(
     obs: &[ObsRecord],
     init_theta: &[f64],
     config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
+    check_fit_abort(cancelled)?;
     let k_free = layout.k_free();
     let w_y_scale = obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
-    let ols_seed = solve_with_warm_start(model, layout, obs, init_theta, config)?;
-    let mut best = run_cauchy_irls_loop(model, layout, obs, ols_seed, config, w_y_scale)?;
+    let ols_seed = solve_with_warm_start(model, layout, obs, init_theta, config, cancelled)?;
+    let mut best = run_cauchy_irls_loop(model, layout, obs, ols_seed, config, w_y_scale, cancelled)?;
 
     // If L2 OLS warm start chased an outlier into an unrepresentative steep step, also launch
     // Cauchy IRLS directly from a Lorentzian-merit simplex search seeded at `init_theta`.
     if k_free > 0 && config.use_simplex_warm_start {
         let bounds = layout.u_bounds();
-        let nm_seed = nelder_mead_optimize(layout, init_theta, 500, 0.05, |th| {
-            if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+        let nm_seed = nelder_mead_optimize(layout, init_theta, 500, 0.05, cancelled, |th| {
+            if is_cancelled(cancelled) || dsl_budget_error().is_some() {
                 return f64::INFINITY;
             }
             let mut clamped = th.to_vec();
             project_theta(&mut clamped, &bounds);
-            eval_residuals_with_domain(model, layout, obs, &clamped, false)
+            eval_residuals_with_domain_ordered(model, layout, obs, &clamped, false, None, cancelled)
                 .map_or(f64::INFINITY, |(_, y_hat, _)| cauchy_marginal_nll(obs, &y_hat, k_free, w_y_scale))
         });
+        check_fit_abort(cancelled)?;
         if let Some(seed_th) = nm_seed
-            && let Some((w_res, y_hat, ss)) = eval_residuals_with_domain(model, layout, obs, &seed_th, false)
+            && let Some((w_res, y_hat, ss)) = eval_residuals_with_domain_ordered(model, layout, obs, &seed_th, false, None, cancelled)
             && let Ok(j_mat) = DenseMatrix::zeros(obs.len(), k_free)
         {
             let seed_out =
                 LmRunOutput { theta: seed_th, weighted_res: w_res, y_hat, weighted_ss: ss, j_mat, status: FitStatus::Converged, iterations: 0 };
-            if let Ok(alt) = run_cauchy_irls_loop(model, layout, obs, seed_out, config, w_y_scale) {
-                let best_nll = cauchy_marginal_nll(obs, &best.y_hat, k_free, w_y_scale);
-                let alt_nll = cauchy_marginal_nll(obs, &alt.y_hat, k_free, w_y_scale);
-                let prefer_alt_status = alt.status == FitStatus::Converged && best.status != FitStatus::Converged && alt_nll <= best_nll + 1e-6;
-                if alt_nll + 1e-6 < best_nll || prefer_alt_status {
-                    best = alt;
+            match run_cauchy_irls_loop(model, layout, obs, seed_out, config, w_y_scale, cancelled) {
+                Ok(alt) => {
+                    let best_nll = cauchy_marginal_nll(obs, &best.y_hat, k_free, w_y_scale);
+                    let alt_nll = cauchy_marginal_nll(obs, &alt.y_hat, k_free, w_y_scale);
+                    let prefer_alt_status = alt.status == FitStatus::Converged && best.status != FitStatus::Converged && alt_nll <= best_nll + 1e-6;
+                    if alt_nll + 1e-6 < best_nll || prefer_alt_status {
+                        best = alt;
+                    }
                 }
+                Err(err) if is_hard_fit_abort(&err) => return Err(err),
+                Err(_) => {}
             }
+        } else {
+            check_fit_abort(cancelled)?;
         }
     }
     Ok(best)
@@ -421,9 +448,11 @@ pub(in crate::solver) fn fit_cauchy_predicted_y_irls(
     obs: &mut [ObsRecord],
     init_theta: &[f64],
     config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
+    check_fit_abort(cancelled)?;
     reset_observations_unweighted(obs)?;
-    let mut last_out = fit_cauchy_irls(model, layout, obs, init_theta, config)?;
+    let mut last_out = fit_cauchy_irls(model, layout, obs, init_theta, config, cancelled)?;
     if matches!(last_out.status, FitStatus::Diverged | FitStatus::BadInitialValues) {
         return Ok(last_out);
     }
@@ -441,9 +470,11 @@ pub(in crate::solver) fn fit_cauchy_predicted_y_irls(
     let mut outer_converged = false;
     let max_passes = config.max_iters.clamp_or_lo(1, 25);
     for _ in 0..max_passes {
+        check_fit_abort(cancelled)?;
         let prev_theta = last_out.theta.clone();
         let w_y_scale = obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
-        let Some((w_res, y_hat, ss)) = eval_residuals_with_domain(model, layout, obs, &prev_theta, false) else {
+        let Some((w_res, y_hat, ss)) = eval_residuals_with_domain_ordered(model, layout, obs, &prev_theta, false, None, cancelled) else {
+            check_fit_abort(cancelled)?;
             last_out.iterations = total_iters;
             last_out.status = FitStatus::ImpossibleWeights;
             return Ok(last_out);
@@ -457,7 +488,7 @@ pub(in crate::solver) fn fit_cauchy_predicted_y_irls(
             status: FitStatus::Converged,
             iterations: 0,
         };
-        let next = run_cauchy_irls_loop(model, layout, obs, seed_out, config, w_y_scale)?;
+        let next = run_cauchy_irls_loop(model, layout, obs, seed_out, config, w_y_scale, cancelled)?;
         total_iters = total_iters.saturating_add(next.iterations);
         if !apply_predicted_y_weights(obs, &next.y_hat, config.weighting) {
             let mut failed = next;
@@ -500,9 +531,11 @@ pub(in crate::solver) fn fit_predicted_y_irls(
     obs: &mut [ObsRecord],
     init_theta: &[f64],
     config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
+    check_fit_abort(cancelled)?;
     reset_observations_unweighted(obs)?;
-    let mut last_out = solve_with_warm_start(model, layout, obs, init_theta, config)?;
+    let mut last_out = solve_with_warm_start(model, layout, obs, init_theta, config, cancelled)?;
     if matches!(last_out.status, FitStatus::Diverged | FitStatus::BadInitialValues) {
         return Ok(last_out);
     }
@@ -511,11 +544,12 @@ pub(in crate::solver) fn fit_predicted_y_irls(
         return Ok(last_out);
     }
     let bounds = layout.u_bounds();
-    if let Some((w_res, y_hat, ss_no_within)) = eval_residuals_with_domain(model, layout, obs, &last_out.theta, false) {
+    if let Some((w_res, y_hat, ss_no_within)) = eval_residuals_with_domain_ordered(model, layout, obs, &last_out.theta, false, None, cancelled) {
         last_out.weighted_res = w_res;
         last_out.y_hat = y_hat;
         last_out.weighted_ss = ss_no_within;
     } else {
+        check_fit_abort(cancelled)?;
         last_out.status = FitStatus::ImpossibleWeights;
         return Ok(last_out);
     }
@@ -535,13 +569,20 @@ pub(in crate::solver) fn fit_predicted_y_irls(
     let max_passes = config.max_iters.clamp_or_lo(1, 50);
 
     for _ in 0..max_passes {
+        check_fit_abort(cancelled)?;
         let prev_theta = last_out.theta.clone();
         let next = run_trust_region_lm_with_options(
             model,
             layout,
             obs,
             &prev_theta,
-            LmRunOptions { max_iters: config.max_iters, init_factor: 10.0, require_positive_mean: false, strictness: config.convergence_strictness },
+            LmRunOptions {
+                max_iters: config.max_iters,
+                init_factor: 10.0,
+                require_positive_mean: false,
+                strictness: config.convergence_strictness,
+                cancelled,
+            },
         )?;
         total_iters = total_iters.saturating_add(next.iterations);
         if !apply_predicted_y_weights(obs, &next.y_hat, config.weighting) {
@@ -553,11 +594,12 @@ pub(in crate::solver) fn fit_predicted_y_irls(
         let w_y_scale = obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
         let max_step = irls_theta_step(&prev_theta, &next.theta, &next.j_mat, w_y_scale);
         last_out = next;
-        if let Some((w_res, y_hat, ss_no_within)) = eval_residuals_with_domain(model, layout, obs, &last_out.theta, false) {
+        if let Some((w_res, y_hat, ss_no_within)) = eval_residuals_with_domain_ordered(model, layout, obs, &last_out.theta, false, None, cancelled) {
             last_out.weighted_res = w_res;
             last_out.y_hat = y_hat;
             last_out.weighted_ss = ss_no_within;
         } else {
+            check_fit_abort(cancelled)?;
             last_out.iterations = total_iters;
             last_out.status = FitStatus::ImpossibleWeights;
             return Ok(last_out);

@@ -765,7 +765,10 @@ const TOP_LEVEL_COMMAND_ALIASES: &[CommandAliasEntry] = &[
             ("projectTitle", "title"),
         ],
     ),
-    cmd_aliases(&["project.recalculate"], &[("includeExternalLinks", "include_external_links")]),
+    cmd_aliases(
+        &["project.recalculate"],
+        &[("includeExternalLinks", "include_external_links"), ("authorizedExternalPaths", "authorized_external_paths")],
+    ),
     cmd_aliases(
         &["project.createCheckpoint"],
         &[

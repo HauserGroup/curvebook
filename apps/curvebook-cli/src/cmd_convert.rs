@@ -1,6 +1,5 @@
 //! Document loading helpers and `curvebook-cli convert <in> <out>` implementation.
 
-use std::fs;
 use std::path::Path;
 
 use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus, SheetId};
@@ -401,23 +400,41 @@ pub fn load_project_from_path_with_xlsx_options(
 
 /// Write an exported sheet or whole document to `req.out_path` using atomic writes and [`FormatRegistry`].
 pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSummary, CliError> {
+    export_from_document_with_policy(req, &ExternalPathPolicy::Unconstrained)
+}
+
+/// Write an exported sheet or whole document to `req.out_path` enforcing `policy`.
+pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &ExternalPathPolicy) -> Result<ExportOutcomeSummary, CliError> {
     run_guarded_cli("cli.export_from_document", || {
         if let Some(dpi) = req.dpi {
             let _ = services::validate_dpi(dpi).map_err(|err| CliError::Usage(err.message().to_owned()))?;
         }
 
         if matches!(req.format, ExportFormat::CurveBook | ExportFormat::CurveBookDir) {
-            let registry = FormatRegistry::default_registry();
-            let exporter = registry
-                .exporter_by_format(req.format.as_str())
-                .ok_or_else(|| CliError::Runtime(format!("missing `{}` exporter in FormatRegistry", req.format.as_str())))?;
-            exporter.export_path(ExportSource::Document(req.doc), req.out_path, &ExportOptions::default())?;
+            let out_str = req.out_path.to_string_lossy();
             let bytes_written = if req.format == ExportFormat::CurveBookDir {
-                dir_size_bytes(req.out_path)?
+                match policy {
+                    ExternalPathPolicy::Workdir(guard) => {
+                        let dir = guard.create_dir_all_and_open(&out_str).map_err(CliError::from)?;
+                        curvebook_format::save_project_unpacked_dir_in(req.doc, &dir)?;
+                        dir.dir_size_bytes().map_err(CliError::from)?
+                    }
+                    ExternalPathPolicy::RejectExternal => {
+                        return Err(CliError::PathEscape(format!("external filesystem path `{out_str}` is disabled by path policy")));
+                    }
+                    ExternalPathPolicy::Unconstrained => {
+                        let registry = FormatRegistry::default_registry();
+                        let exporter = registry
+                            .exporter_by_format(req.format.as_str())
+                            .ok_or_else(|| CliError::Runtime(format!("missing `{}` exporter in FormatRegistry", req.format.as_str())))?;
+                        exporter.export_path(ExportSource::Document(req.doc), req.out_path, &ExportOptions::default())?;
+                        dir_size_bytes(req.out_path)?
+                    }
+                }
             } else {
-                let meta = fs::metadata(req.out_path)
-                    .map_err(|err| CliError::Runtime(format!("failed to stat exported archive `{}`: {err}", req.out_path.display())))?;
-                usize::try_from(meta.len()).unwrap_or(usize::MAX)
+                let bytes = curvebook_format::save_project_bytes(req.doc)?;
+                let _ = policy.write_guarded_bytes(&out_str, &bytes, WriteTargetKind::ProjectArchive, &WriteGuardContext::default())?;
+                bytes.len()
             };
             return Ok(ExportOutcomeSummary {
                 out_path: req.out_path.to_string_lossy().into_owned(),
@@ -441,12 +458,7 @@ pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSumm
                 (report.bytes, warns)
             };
             let out_str = req.out_path.to_string_lossy();
-            let _ = ExternalPathPolicy::Unconstrained.write_guarded_bytes(
-                &out_str,
-                &bytes,
-                WriteTargetKind::Export(req.format.as_str()),
-                &WriteGuardContext::default(),
-            )?;
+            let _ = policy.write_guarded_bytes(&out_str, &bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
             return Ok(ExportOutcomeSummary {
                 out_path: req.out_path.to_string_lossy().into_owned(),
                 format: req.format.as_str(),
@@ -461,12 +473,7 @@ pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSumm
         let artifact = export_document_artifact(req.doc, &artifact_req, None, "cli.export_from_document")?;
 
         let out_str = req.out_path.to_string_lossy();
-        let _ = ExternalPathPolicy::Unconstrained.write_guarded_bytes(
-            &out_str,
-            &artifact.bytes,
-            WriteTargetKind::Export(req.format.as_str()),
-            &WriteGuardContext::default(),
-        )?;
+        let _ = policy.write_guarded_bytes(&out_str, &artifact.bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
 
         let mut warnings: Vec<String> = artifact.warnings.iter().map(|w| format!("{}: {}", w.code, w.message)).collect();
         if matches!(req.format, ExportFormat::Csv | ExportFormat::Tsv | ExportFormat::Json) {
