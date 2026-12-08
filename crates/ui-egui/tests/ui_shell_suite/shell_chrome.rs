@@ -340,14 +340,10 @@ fn r20_18_and_r20_9_logo_home_button_and_icon_only_undo_redo_tooltips() -> TestR
         let home = settled_widget(&driver, "toolbar.home")?.clone();
         assert_eq!(home.label, "Start");
         assert!(home.clipped_rect.width() >= 32.0 && home.clipped_rect.height() >= 24.0);
-        if host_menu {
-            assert!((home.clipped_rect.top() - 0.0).abs() <= 10.0);
-        } else {
-            let brand = settled_widget(&driver, "toolbar.brand_mark")?.clone();
-            let redo = settled_widget(&driver, "toolbar.redo")?.clone();
-            assert!(brand.clipped_rect.bottom() <= home.clipped_rect.top() + 1.0);
-            assert!((home.clipped_rect.top() - redo.clipped_rect.top()).abs() <= 2.0);
-        }
+        let brand = settled_widget(&driver, "toolbar.brand_mark")?.clone();
+        let redo = settled_widget(&driver, "toolbar.redo")?.clone();
+        assert!(brand.clipped_rect.bottom() <= home.clipped_rect.top() + 1.0);
+        assert!((home.clipped_rect.top() - redo.clipped_rect.top()).abs() <= 2.0);
         driver.hover_widget_id("toolbar.home")?;
         assert!(driver.visible_tooltip_texts().iter().any(|t| t == "Start"));
         for (wid, key, sc) in [("toolbar.undo", "toolbar.undo", undo_sc), ("toolbar.redo", "toolbar.redo", redo_sc)] {
@@ -3510,44 +3506,21 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
             let t2 = rep.tier2_rect_pt.ok_or("missing tier2_rect_pt")?;
             let t1 = rep.tier1_rect_pt.ok_or("missing tier1_rect_pt")?;
             recorded_t2_heights.push((label.to_owned(), t2.height()));
-            if host_menu {
-                let wid = "toolbar.home";
+            let _ = t1;
+            for wid in [
+                "toolbar.brand_mark",
+                "toolbar.home",
+                "toolbar.new",
+                "toolbar.undo",
+                "toolbar.redo",
+                "toolbar.command_palette",
+                "toolbar.pane_navigator",
+                "toolbar.pane_inspector",
+                "toolbar.split",
+                "toolbar.pane_family",
+            ] {
                 let r = settled_widget(drv, wid)?.clipped_rect;
-                assert!(
-                    r.top() >= t1.top() - 0.5 && r.bottom() <= t1.bottom() + 0.5,
-                    "{label}: macOS top-strip anchor `{wid}` {r:?} outside tier1 {t1:?}"
-                );
-                for wid in [
-                    "toolbar.new",
-                    "toolbar.undo",
-                    "toolbar.redo",
-                    "toolbar.pane_navigator",
-                    "toolbar.pane_inspector",
-                    "toolbar.split",
-                    "toolbar.pane_family",
-                    "toolbar.command_palette",
-                ] {
-                    let r = settled_widget(drv, wid)?.clipped_rect;
-                    assert!(
-                        r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5,
-                        "{label}: captioned-band control `{wid}` {r:?} outside tier2 {t2:?}"
-                    );
-                }
-            } else {
-                for wid in [
-                    "toolbar.home",
-                    "toolbar.new",
-                    "toolbar.undo",
-                    "toolbar.redo",
-                    "toolbar.command_palette",
-                    "toolbar.pane_navigator",
-                    "toolbar.pane_inspector",
-                    "toolbar.split",
-                    "toolbar.pane_family",
-                ] {
-                    let r = settled_widget(drv, wid)?.clipped_rect;
-                    assert!(r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5, "{label}: anchor `{wid}` {r:?} outside tier2 {t2:?}");
-                }
+                assert!(r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5, "{label}: anchor `{wid}` {r:?} outside tier2 {t2:?}");
             }
             for e in &drv.frame_meta().entries {
                 if e.widget_id.starts_with("toolbar.") {
@@ -3700,17 +3673,16 @@ fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_
     assert!((t1.height() - 38.0).abs() <= 0.1 && (t2.height() - 106.0).abs() <= 0.1);
     assert!(!driver.frame_meta().entries.iter().any(|e| e.widget_id.starts_with("menu.")));
 
-    // Leading logo clears the 78 pt traffic-light inset; New/Undo/Redo/Pane/Search live in the Tier-2 captioned band (`V3.7`).
+    // Home (`toolbar.brand_mark` + `toolbar.home`), New, Undo, Redo, Pane, and Search all live in the Tier-2 captioned band (`V3.7`).
+    let brand_btn = settled_widget(&driver, "toolbar.brand_mark")?.clipped_rect;
     let home = settled_widget(&driver, "toolbar.home")?.clipped_rect;
     let new_btn = settled_widget(&driver, "toolbar.new")?.clipped_rect;
     let undo_btn = settled_widget(&driver, "toolbar.undo")?.clipped_rect;
     let redo_btn = settled_widget(&driver, "toolbar.redo")?.clipped_rect;
     let search_btn = settled_widget(&driver, "toolbar.command_palette")?.clipped_rect;
     let split_btn = settled_widget(&driver, "toolbar.split")?.clipped_rect;
-    assert!(home.left() >= LayoutMetrics::CANONICAL.macos_traffic_lights_inset_w - 0.5, "home={home:?} must clear traffic lights");
-    assert!(home.top() >= t1.top() - 0.5 && home.bottom() <= t1.bottom() + 0.5, "strip anchor {home:?} outside 38pt strip {t1:?}");
     assert!(!has_widget(&driver, "toolbar.search_input"), "inline search bar must be removed from macOS top strip");
-    for r in [new_btn, undo_btn, redo_btn, split_btn, search_btn] {
+    for r in [brand_btn, home, new_btn, undo_btn, redo_btn, split_btn, search_btn] {
         assert!(r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5, "band action {r:?} outside band {t2:?}");
     }
 
@@ -3787,12 +3759,38 @@ fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_
         t
     };
 
-    let _ = run_strip_frame(&fs_ctx, &mut fs_app, true, false, step_t(0.05), Vec::new());
-    let out_fs = run_strip_frame(&fs_ctx, &mut fs_app, true, false, step_t(0.05), Vec::new());
+    // A long title clamps to the leading edge of the title zone: windowed clears traffic lights, fullscreen drops the inset.
+    let mut fs_title_app = UiApp::new();
+    fs_title_app.host_draws_menu_bar = true;
+    fs_title_app.session_mut().set_file_path(
+        Some(std::path::PathBuf::from(format!(
+            "VeryLongExperimentProjectTitleForMacosFullscreenTrafficLightInsetVerification_{}.curvebook",
+            "ReplicateCohortAnalysis_".repeat(12)
+        ))),
+        true,
+    );
+    let _ = run_strip_frame(&fs_ctx, &mut fs_title_app, false, false, step_t(0.05), Vec::new());
+    let out_win = run_strip_frame(&fs_ctx, &mut fs_title_app, false, false, step_t(0.05), Vec::new());
+    let ak_win = out_win.platform_output.accesskit_update.as_ref().ok_or("missing windowed AccessKit update")?;
+    let title_win_bounds = ak_win
+        .nodes
+        .iter()
+        .find_map(|(_, n)| (n.role() == egui::accesskit::Role::TitleBar).then(|| n.bounds()).flatten())
+        .ok_or("missing TitleBar node in windowed mode")?;
+    assert!(
+        title_win_bounds.x0 >= f64::from(LayoutMetrics::CANONICAL.macos_traffic_lights_inset_w) - 0.5,
+        "windowed title must clear traffic-light inset, got x0={}",
+        title_win_bounds.x0
+    );
+    let _ = run_strip_frame(&fs_ctx, &mut fs_title_app, true, false, step_t(0.05), Vec::new());
+    let out_fs = run_strip_frame(&fs_ctx, &mut fs_title_app, true, false, step_t(0.05), Vec::new());
     let ak_fs = out_fs.platform_output.accesskit_update.as_ref().ok_or("missing fullscreen AccessKit update")?;
-    let home_fs_bounds =
-        ak_fs.nodes.iter().find_map(|(_, n)| (n.label() == Some("Home")).then(|| n.bounds()).flatten()).ok_or("missing Home node in fullscreen")?;
-    assert!(home_fs_bounds.x0 < 24.0, "fullscreen must drop traffic-light inset, got x0={}", home_fs_bounds.x0);
+    let title_fs_bounds = ak_fs
+        .nodes
+        .iter()
+        .find_map(|(_, n)| (n.role() == egui::accesskit::Role::TitleBar).then(|| n.bounds()).flatten())
+        .ok_or("missing TitleBar node in fullscreen")?;
+    assert!(title_fs_bounds.x0 < 24.0, "fullscreen must drop traffic-light inset, got x0={}", title_fs_bounds.x0);
 
     // Drag empty strip area (x=420, y=18) -> ViewportCommand::StartDrag.
     let drag_pt = egui::pos2(420.0, 18.0);
@@ -4038,15 +4036,17 @@ fn r31_3_compact_toolbar_auto_and_preferences_rollback_and_platform_delta() -> T
         assert!(driver.state().app.compact_toolbar, "Cancel must roll back compact_toolbar changes");
     }
 
-    // 3. macOS vs Windows/Linux placement of Search and Pane/Split (both in Tier-2 band; Home in 38 pt strip on macOS).
+    // 3. macOS vs Windows/Linux placement of Home, Search, and Pane/Split (all in Tier-2 band on every platform).
     {
         let mut mac_app = app.clone();
         mac_app.host_draws_menu_bar = true;
         let mac_drv = make_shell_driver(mac_app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        let mac_brand = settled_widget(&mac_drv, "toolbar.brand_mark")?.clipped_rect;
         let mac_home = settled_widget(&mac_drv, "toolbar.home")?.clipped_rect;
         let mac_search = settled_widget(&mac_drv, "toolbar.command_palette")?.clipped_rect;
         let mac_split = settled_widget(&mac_drv, "toolbar.split")?.clipped_rect;
-        assert!(mac_home.bottom() <= 38.5, "macOS Home must stay in 38 pt top strip: {mac_home:?}");
+        assert!(mac_brand.top() >= 38.0, "macOS Home brand mark must sit inside Tier-2 toolbar band: {mac_brand:?}");
+        assert!(mac_home.top() >= 38.0, "macOS Home button must sit inside Tier-2 toolbar band: {mac_home:?}");
         assert!(mac_search.top() >= 38.0, "macOS Search icon must sit inside Tier-2 toolbar band: {mac_search:?}");
         assert!(mac_split.top() >= 38.0, "macOS Split must sit inside Tier-2 Pane group: {mac_split:?}");
 

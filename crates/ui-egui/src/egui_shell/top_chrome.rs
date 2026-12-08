@@ -464,7 +464,7 @@ pub fn render_top_chrome(
                 state.active_in_window_menu = None;
                 let tier1_resp = ui.allocate_ui(Vec2::new(ui.available_width(), tier1_h), |ui| {
                     ui.set_min_size(Vec2::new(ui.available_width(), tier1_h));
-                    render_macos_top_strip(ui, bar_input, state, meta, intents);
+                    render_macos_top_strip(ui, bar_input, state, meta);
                 });
                 report.tier1_rect_pt = Some(tier1_resp.response.rect);
                 paint_bar_bottom_divider(ui, tier1_resp.response.rect, tokens);
@@ -2143,49 +2143,26 @@ fn render_macos_top_strip_title(
     }
 }
 
-fn render_macos_top_strip(
-    ui: &mut egui::Ui,
-    input: Tier1BarInput<'_>,
-    state: &mut TopChromeEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let Tier1BarInput { app, ctx_in, enabled } = input;
+fn render_macos_top_strip(ui: &mut egui::Ui, input: Tier1BarInput<'_>, state: &TopChromeEguiState, meta: &mut FrameInspectMeta) {
+    let Tier1BarInput { app: _, ctx_in, enabled } = input;
     let tokens = ctx_in.tokens;
     let m = tokens.metrics;
     let strip_rect = ui.available_rect_before_wrap();
-    let control_h = m.min_toolbar_target_pt;
     let side_pad = m.space_md;
-    let gap = m.space_xs;
     let traffic_inset =
         if ctx_in.is_fullscreen { 0.0 } else { state.traffic_light_inset_override_pt.unwrap_or(m.macos_traffic_lights_inset_w).max(0.0) };
-    let leading_x = strip_rect.left() + if traffic_inset > 0.0 { traffic_inset } else { side_pad };
-
-    // V3.7: Merged macOS top strip carries traffic lights, Logo/Home, and centered title + dirty dot.
-    // `New`, `Undo`, `Redo`, `Pane`, and `Search` live in the Tier-2 captioned toolbar band.
-    let leading_w = crate::egui_shell::brand::TOOLBAR_MARK_SIZE.x + m.space_md;
-    let middle_left = (leading_x + leading_w + gap).min(strip_rect.right() - side_pad);
+    let middle_left = (strip_rect.left() + if traffic_inset > 0.0 { traffic_inset } else { side_pad }).min(strip_rect.right() - side_pad);
     let middle_right = (strip_rect.right() - side_pad).max(middle_left);
     let middle_rect = Rect::from_min_max(Pos2::new(middle_left, strip_rect.top()), Pos2::new(middle_right, strip_rect.bottom()));
 
+    // V3.7: Merged macOS top strip carries traffic lights and centered title + dirty dot.
+    // `Home`, `New`, `Undo`, `Redo`, `Pane`, and `Search` live in the Tier-2 captioned toolbar band.
     if traffic_inset > 0.0 {
         let inset_rect =
             Rect::from_min_max(strip_rect.min, Pos2::new((strip_rect.left() + traffic_inset).min(strip_rect.right()), strip_rect.bottom()));
         handle_top_strip_drag_zone(ui, inset_rect, "egui_shell.top_strip.inset_drag", state, enabled, ctx_in.is_maximized);
     }
     handle_top_strip_drag_zone(ui, middle_rect, "egui_shell.top_strip.drag", state, enabled, ctx_in.is_maximized);
-
-    let control_top = (strip_rect.center().y - control_h * 0.5).round();
-    let leading_rect = Rect::from_min_size(Pos2::new(leading_x, control_top), Vec2::new(leading_w, control_h));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(leading_rect), |ui| {
-        ui.horizontal_centered(|ui| {
-            let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, control_h, meta);
-            if home_resp.clicked() && enabled {
-                state.close_all_popups();
-                intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
-            }
-        });
-    });
 
     render_macos_top_strip_title(ui, tokens, meta, middle_rect, strip_rect.center().x, ctx_in.project_title, ctx_in.dirty);
 }
@@ -2884,7 +2861,6 @@ fn render_captioned_toolbar(
     let sep_w = m.space_lg;
     let cell = m.toolbar_cell_pt();
     let compact_mode = ctx_in.layout.compact_toolbar;
-    let include_leading_home = !ctx_in.host_draws_menu_bar;
     let include_trailing_utility = true;
     let band_h = if compact_mode { cell } else { m.toolbar_caption_pt() + (cell + gap) * 2.0 };
     let utilities_title = tr(&app.locale, "menu.help");
@@ -2935,28 +2911,26 @@ fn render_captioned_toolbar(
 
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        if include_leading_home {
-            if compact_mode {
-                let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, cell, meta);
-                if home_resp.clicked() && enabled {
+        if compact_mode {
+            let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, cell, meta);
+            if home_resp.clicked() && enabled {
+                state.close_all_popups();
+                intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
+            }
+            paint_toolbar_divider(ui, tokens, band_h);
+        } else {
+            match render_brand_home_grid_column(ui, app, tokens, ctx_in.launcher_open, enabled, meta) {
+                BrandHomeGridAction::OpenAbout if enabled => {
+                    state.close_all_popups();
+                    intents.push_ui("app.about", json!({}));
+                }
+                BrandHomeGridAction::ToggleLauncher if enabled => {
                     state.close_all_popups();
                     intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
                 }
-                paint_toolbar_divider(ui, tokens, band_h);
-            } else {
-                match render_brand_home_grid_column(ui, app, tokens, ctx_in.launcher_open, enabled, meta) {
-                    BrandHomeGridAction::OpenAbout if enabled => {
-                        state.close_all_popups();
-                        intents.push_ui("app.about", json!({}));
-                    }
-                    BrandHomeGridAction::ToggleLauncher if enabled => {
-                        state.close_all_popups();
-                        intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
-                    }
-                    _ => {}
-                }
-                paint_band_divider(ui, tokens, band_h, meta);
+                _ => {}
             }
+            paint_band_divider(ui, tokens, band_h, meta);
         }
 
         let avail_width_pt = ui.available_width().max(cell);
