@@ -11,8 +11,9 @@ use crate::solver::inference::obs_y_ss;
 use crate::solver::irls::{assign_poisson_irls_weights, poisson_deviance};
 use crate::solver::layout::{ObsRecord, ParameterLayout, project_theta};
 use crate::solver::lm::{
-    LmDampWorkspace, LmStepContext, TrStepOutcome, compute_jacobian_subset, eval_residuals, eval_residuals_with_domain, project_tr_trial,
-    quadratic_pred_num, scaled_l2_norm, solve_trust_region_subproblem, stalled_lm_status, update_lm_diag_and_projected_grad, update_tr_radius_more,
+    LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order, eval_residuals,
+    eval_residuals_with_domain, eval_residuals_with_domain_ordered, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status,
+    update_lm_diag_and_projected_grad, update_tr_radius_more,
 };
 
 pub(in crate::solver) struct ReducedLmState {
@@ -47,18 +48,20 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
     let mut delta = 0.0_f64;
     let mut iter = 0_usize;
     let mut last_max_g_cos = f64::INFINITY;
+    let sweep_order = compute_sweep_order(obs);
+    let sweep_ref = sweep_order.as_deref();
     let mut lm_ws = LmDampWorkspace::new(obs.len(), sub_k).ok()?;
     for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
         work[orig] = v;
     }
-    let (mut w_res, mut y_hat, mut ss_curr) = eval_residuals_with_domain(model, layout, obs, work, require_positive_mean)?;
+    let (mut w_res, mut y_hat, mut ss_curr) = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref)?;
 
     while iter < max_iters {
         for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
             work[orig] = v;
         }
         // Compute only the active nuisance columns without perturbing held-fixed parameters (`AUD-03-10`).
-        let j_sub = compute_jacobian_subset(model, layout, obs, work, &y_hat, full_bounds, map_indices)?;
+        let j_sub = compute_jacobian_subset_ordered(model, layout, obs, work, &y_hat, full_bounds, map_indices, sweep_ref)?;
         if ss_curr == 0.0 {
             return Some(ReducedLmState { y_hat, ss_curr, converged: true });
         }
@@ -72,10 +75,14 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
             delta = 10.0 * if theta_scale > 0.0 { theta_scale } else { 1.0 };
         }
 
+        let Ok(factor) = LmSubproblemFactor::new(&j_sub, &w_res, &diag) else {
+            break;
+        };
+
         let mut accepted = false;
         let mut lam = 0.0_f64;
         for _ in 0..25 {
-            let Ok((step, lam_u)) = solve_trust_region_subproblem(&j_sub, &w_res, &diag, &sub_theta, delta, lam, &mut lm_ws) else {
+            let Ok((step, lam_u)) = factor.solve(&diag, delta, lam, &mut lm_ws) else {
                 break;
             };
             lam = lam_u;
@@ -93,7 +100,7 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
             for (&orig, &v) in map_indices.iter().zip(trial.iter()) {
                 work[orig] = v;
             }
-            let trial_eval = eval_residuals_with_domain(model, layout, obs, work, require_positive_mean);
+            let trial_eval = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref);
             let act_red = match &trial_eval {
                 Some((_, _, ss_t)) if *ss_t < ss_curr => 1.0 - *ss_t / ss_curr,
                 _ => -1.0,

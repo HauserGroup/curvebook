@@ -13,6 +13,9 @@
 //! - Newcombe, R. G. (2006). Confidence intervals for an effect size measure based on the
 //!   Mann–Whitney statistic. Part 2: Asymptotic methods and evaluation. *Statistics in Medicine*,
 //!   25(4), 559-573. `doi:10.1002/sim.2324`.
+//! - Sun, X., & Xu, W. (2014). Fast implementation of DeLong's algorithm for comparing the areas
+//!   under correlated receiver operating characteristic curves. *IEEE Signal Processing Letters*,
+//!   21(11), 1389-1393. `doi:10.1109/LSP.2014.2337313`.
 //! - Youden, W. J. (1950). Index for rating diagnostic tests. *Cancer*, 3(1), 32-35.
 //!   `doi:10.1002/1097-0142(1950)3:1<32::aid-cncr2820030106>3.0.co;2-3`.
 
@@ -244,6 +247,51 @@ fn exact_singleton_mw_p_value(controls: &[f64], cases: &[f64]) -> Result<f64, St
     Ok(((total_extreme as f64) / (n as f64)).clamp_or_lo(0.0, 1.0))
 }
 
+/// Compute DeLong (1988) structural placement vectors `V_10` (indexed by original case order) and
+/// `V_01` (indexed by original control order) in `O(n_0 + n_1)` time from pre-sorted ascending
+/// `(value, original_index)` slices via midrank grouping (Sun & Xu 2014).
+fn compute_delong_placements(cases_sorted: &[(f64, usize)], controls_sorted: &[(f64, usize)]) -> (Vec<f64>, Vec<f64>) {
+    let n1 = cases_sorted.len();
+    let n0 = controls_sorted.len();
+    let n1f = n1 as f64;
+    let n0f = n0 as f64;
+    let mut v10 = vec![0.0_f64; n1];
+    let mut v01 = vec![0.0_f64; n0];
+    let mut ci = 0_usize;
+    let mut ki = 0_usize;
+    while ci < n1 || ki < n0 {
+        let v = match (ci < n1, ki < n0) {
+            (true, true) => cases_sorted[ci].0.min(controls_sorted[ki].0),
+            (true, false) => cases_sorted[ci].0,
+            (false, true) => controls_sorted[ki].0,
+            (false, false) => break,
+        };
+        let ci_start = ci;
+        while ci < n1 && cases_sorted[ci].0 == v {
+            ci += 1;
+        }
+        let ki_start = ki;
+        while ki < n0 && controls_sorted[ki].0 == v {
+            ki += 1;
+        }
+        let c_eq = (ci - ci_start) as f64;
+        let k_eq = (ki - ki_start) as f64;
+        if ci > ci_start {
+            let placement_case = (ki_start as f64 + 0.5 * k_eq) / n0f;
+            for &(_, orig_i) in &cases_sorted[ci_start..ci] {
+                v10[orig_i] = placement_case;
+            }
+        }
+        if ki > ki_start {
+            let placement_ctrl = ((n1 - ci) as f64 + 0.5 * c_eq) / n1f;
+            for &(_, orig_j) in &controls_sorted[ki_start..ki] {
+                v01[orig_j] = placement_ctrl;
+            }
+        }
+    }
+    (v10, v01)
+}
+
 /// Compute empirical ROC curve, trapezoidal AUC, DeLong (1988) exact SE/CI, Hanley–McNeil SE/CI,
 /// or Newcombe (2006, Method 5) score-type CI, and optimal Youden *J* cutoff assuming higher test
 /// values indicate `cases`.
@@ -270,15 +318,18 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
     let n0f = n0 as f64;
     let n1f = n1 as f64;
 
-    // Collect sorted unique thresholds descending so curve traces smoothly from (0,0) to (1,1).
-    let mut thresholds: Vec<f64> = controls.iter().chain(cases.iter()).copied().collect();
-    thresholds.sort_by(f64::total_cmp);
-    thresholds.dedup();
-    thresholds.reverse();
+    // Sort cases and controls once in ascending order (normalizing -0.0 to 0.0 so IEEE == ties
+    // are always contiguous), then compute both empirical ROC operating points and DeLong
+    // structural components in O(N log N) total time (Sun & Xu 2014).
+    let mut cases_sorted: Vec<(f64, usize)> = cases.iter().enumerate().map(|(i, &x)| (if x == 0.0 { 0.0 } else { x }, i)).collect();
+    let mut controls_sorted: Vec<(f64, usize)> = controls.iter().enumerate().map(|(j, &y)| (if y == 0.0 { 0.0 } else { y }, j)).collect();
+    cases_sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    controls_sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    let mut points = Vec::with_capacity(thresholds.len() + 1);
+    let max_val = cases_sorted[n1 - 1].0.max(controls_sorted[n0 - 1].0);
+    let mut points = Vec::with_capacity(n0 + n1 + 1);
     points.push(RocOperatingPoint {
-        cutoff: thresholds.first().map_or(f64::INFINITY, |&t| t + 1.0),
+        cutoff: max_val + 1.0,
         sensitivity: 0.0,
         specificity: 1.0,
         one_minus_specificity: 0.0,
@@ -289,9 +340,24 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
         likelihood_ratio_neg: Some(1.0),
     });
 
-    for &t in &thresholds {
-        let tp = cases.iter().filter(|&&x| x >= t).count() as f64;
-        let fp = controls.iter().filter(|&&x| x >= t).count() as f64;
+    // Descending two-pointer scan over sorted cases and controls so curve traces (0, 0) -> (1, 1).
+    let mut ci = n1;
+    let mut ki = n0;
+    while ci > 0 || ki > 0 {
+        let t = match (ci > 0, ki > 0) {
+            (true, true) => cases_sorted[ci - 1].0.max(controls_sorted[ki - 1].0),
+            (true, false) => cases_sorted[ci - 1].0,
+            (false, true) => controls_sorted[ki - 1].0,
+            (false, false) => break,
+        };
+        while ci > 0 && cases_sorted[ci - 1].0 == t {
+            ci -= 1;
+        }
+        while ki > 0 && controls_sorted[ki - 1].0 == t {
+            ki -= 1;
+        }
+        let tp = (n1 - ci) as f64;
+        let fp = (n0 - ki) as f64;
         let tn = n0f - fp;
         let fn_cnt = n1f - tp;
         let sens = tp / n1f;
@@ -323,27 +389,9 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
     }
     auc = auc.clamp_or_lo(0.0, 1.0);
 
-    // DeLong structural components V_10 (for each case) and V_01 (for each control).
-    let mut v10 = vec![0.0_f64; n1];
-    let mut v01 = vec![0.0_f64; n0];
-    for (i, &x_case) in cases.iter().enumerate() {
-        let mut s = 0.0_f64;
-        for (j, &y_ctrl) in controls.iter().enumerate() {
-            let psi = if x_case > y_ctrl {
-                1.0
-            } else if x_case == y_ctrl {
-                0.5
-            } else {
-                0.0
-            };
-            s += psi;
-            v01[j] += psi;
-        }
-        v10[i] = s / n0f;
-    }
-    for v in &mut v01 {
-        *v /= n1f;
-    }
+    // DeLong structural components V_10 (for each case) and V_01 (for each control) via O(N)
+    // sorted two-pointer midrank sweep (Sun & Xu 2014).
+    let (v10, v01) = compute_delong_placements(&cases_sorted, &controls_sorted);
 
     let se = match ci_method {
         RocCiMethod::DeLong => {

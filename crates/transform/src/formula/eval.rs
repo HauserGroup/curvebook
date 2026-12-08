@@ -615,6 +615,20 @@ pub fn eval_column_expr(expr: &Expr, ctx: &dyn FormulaContext) -> Result<Vec<For
     eval_column_expr_with_rng(expr, ctx, &mut rng_counter)
 }
 
+enum EvalSlot {
+    Scalar(FormulaValue),
+    Column(Vec<FormulaValue>),
+}
+
+impl EvalSlot {
+    fn into_column(self, n: usize) -> Result<Vec<FormulaValue>, TransformError> {
+        match self {
+            Self::Scalar(v) => broadcast_formula_value(v, n),
+            Self::Column(col) => Ok(normalize_col_len(col, n)),
+        }
+    }
+}
+
 enum EvalStep<'a> {
     Visit(&'a Expr),
     ApplyUnary(UnaryOp),
@@ -624,12 +638,12 @@ enum EvalStep<'a> {
 fn eval_column_expr_with_rng(expr: &Expr, ctx: &dyn FormulaContext, rng_counter: &mut u64) -> Result<Vec<FormulaValue>, TransformError> {
     let n = ctx.row_count();
     let mut steps = vec![EvalStep::Visit(expr)];
-    let mut stack: Vec<Vec<FormulaValue>> = Vec::new();
+    let mut stack: Vec<EvalSlot> = Vec::new();
     while let Some(step) = steps.pop() {
         match step {
             EvalStep::Visit(node) => match node {
-                Expr::Number(v) => stack.push(vec![FormulaValue::from_f64(*v); n]),
-                Expr::Text(s) => stack.push(broadcast_formula_value(FormulaValue::Text(s.clone()), n)?),
+                Expr::Number(v) => stack.push(EvalSlot::Scalar(FormulaValue::from_f64(*v))),
+                Expr::Text(s) => stack.push(EvalSlot::Scalar(FormulaValue::Text(s.clone()))),
                 Expr::Var(vref) => stack.push(eval_var_ref(vref, ctx)?),
                 Expr::Unary { op, expr: inner } => {
                     steps.push(EvalStep::ApplyUnary(*op));
@@ -640,89 +654,116 @@ fn eval_column_expr_with_rng(expr: &Expr, ctx: &dyn FormulaContext, rng_counter:
                     steps.push(EvalStep::Visit(right));
                     steps.push(EvalStep::Visit(left));
                 }
-                Expr::Call { name, args } => stack.push(eval_windowed_call(name, args, None, None, ctx, rng_counter)?),
+                Expr::Call { name, args } => stack.push(EvalSlot::Column(eval_windowed_call(name, args, None, None, ctx, rng_counter)?)),
                 Expr::WindowCall { name, args, filter, window } => {
-                    stack.push(eval_windowed_call(name, args, filter.as_deref(), window.as_ref(), ctx, rng_counter)?);
+                    stack.push(EvalSlot::Column(eval_windowed_call(name, args, filter.as_deref(), window.as_ref(), ctx, rng_counter)?));
                 }
             },
             EvalStep::ApplyUnary(op) => {
-                let vals = stack.pop().ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation stack underflow") })?;
-                stack.push(vals.into_iter().map(|v| apply_unary(op, &v)).collect());
+                let slot = stack.pop().ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation stack underflow") })?;
+                match slot {
+                    EvalSlot::Scalar(v) => stack.push(EvalSlot::Scalar(apply_unary(op, &v))),
+                    EvalSlot::Column(mut col) => {
+                        for v in &mut col {
+                            *v = apply_unary(op, v);
+                        }
+                        stack.push(EvalSlot::Column(col));
+                    }
+                }
             }
             EvalStep::ApplyBinary(op) => {
                 let rhs = stack.pop().ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation stack underflow") })?;
                 let lhs = stack.pop().ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation stack underflow") })?;
-                let combined = (0..n)
-                    .map(|r| {
-                        let a = lhs.get(r).unwrap_or(&FormulaValue::Missing);
-                        let b = rhs.get(r).unwrap_or(&FormulaValue::Missing);
-                        apply_binary(op, a, b)
-                    })
-                    .collect();
-                stack.push(combined);
+                let out = match (lhs, rhs) {
+                    (EvalSlot::Scalar(a), EvalSlot::Scalar(b)) => EvalSlot::Scalar(apply_binary(op, &a, &b)),
+                    (EvalSlot::Column(mut col), EvalSlot::Scalar(b)) => {
+                        col.resize(n, FormulaValue::Missing);
+                        for a in &mut col {
+                            *a = apply_binary(op, a, &b);
+                        }
+                        EvalSlot::Column(col)
+                    }
+                    (EvalSlot::Scalar(a), EvalSlot::Column(mut col)) => {
+                        col.resize(n, FormulaValue::Missing);
+                        for b in &mut col {
+                            *b = apply_binary(op, &a, b);
+                        }
+                        EvalSlot::Column(col)
+                    }
+                    (EvalSlot::Column(mut lhs_col), EvalSlot::Column(rhs_col)) => {
+                        lhs_col.resize(n, FormulaValue::Missing);
+                        for (r, a) in lhs_col.iter_mut().enumerate() {
+                            let b = rhs_col.get(r).unwrap_or(&FormulaValue::Missing);
+                            *a = apply_binary(op, a, b);
+                        }
+                        EvalSlot::Column(lhs_col)
+                    }
+                };
+                stack.push(out);
             }
         }
     }
-    stack.pop().ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation produced no result") })
+    stack.pop().ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation produced no result") })?.into_column(n)
 }
 
-fn eval_var_ref(vref: &VarRef, ctx: &dyn FormulaContext) -> Result<Vec<FormulaValue>, TransformError> {
+fn eval_var_ref(vref: &VarRef, ctx: &dyn FormulaContext) -> Result<EvalSlot, TransformError> {
     let n = ctx.row_count();
     match vref {
         VarRef::RowOneBased => {
             if n == 1
                 && let Some(v) = ctx.resolve_scalar("$row")
             {
-                return Ok(vec![v]);
+                return Ok(EvalSlot::Scalar(v));
             }
             #[allow(clippy::cast_precision_loss)]
-            Ok((1..=n).map(|r| FormulaValue::Number(r as f64)).collect())
+            Ok(EvalSlot::Column((1..=n).map(|r| FormulaValue::Number(r as f64)).collect()))
         }
         VarRef::IndexZeroBased => {
             if n == 1
                 && let Some(v) = ctx.resolve_scalar("$index")
             {
-                return Ok(vec![v]);
+                return Ok(EvalSlot::Scalar(v));
             }
             #[allow(clippy::cast_precision_loss)]
-            Ok((0..n).map(|r| FormulaValue::Number(r as f64)).collect())
+            Ok(EvalSlot::Column((0..n).map(|r| FormulaValue::Number(r as f64)).collect()))
         }
-        VarRef::ColumnByIndex(idx) => {
-            ctx.column_values(*idx).map(|v| normalize_col_len(v, n)).ok_or_else(|| TransformError::UnknownVariable { name: format!("col({idx})") })
-        }
+        VarRef::ColumnByIndex(idx) => ctx
+            .column_values(*idx)
+            .map(|v| EvalSlot::Column(normalize_col_len(v, n)))
+            .ok_or_else(|| TransformError::UnknownVariable { name: format!("col({idx})") }),
         VarRef::ColumnByName(name) => {
             if name.trim().eq_ignore_ascii_case("x")
                 && let Some(xs) = ctx.resolve_x_column_checked()?
             {
-                return Ok(normalize_col_len(xs, n));
+                return Ok(EvalSlot::Column(normalize_col_len(xs, n)));
             }
             if let Some(idx) = ctx.resolve_column_index(name)
                 && let Some(vals) = ctx.column_values(idx)
             {
-                return Ok(normalize_col_len(vals, n));
+                return Ok(EvalSlot::Column(normalize_col_len(vals, n)));
             }
             Err(TransformError::UnknownVariable { name: name.clone() })
         }
         VarRef::InfoConstant(key) => {
             let v = ctx.resolve_info_constant(key).ok_or_else(|| TransformError::UnknownVariable { name: format!("Info(\"{key}\")") })?;
-            broadcast_formula_value(v, n)
+            Ok(EvalSlot::Scalar(v))
         }
         VarRef::Bracketed(name) => {
             if let Some(idx) = ctx.resolve_column_index(name)
                 && let Some(vals) = ctx.column_values(idx)
             {
-                return Ok(normalize_col_len(vals, n));
+                return Ok(EvalSlot::Column(normalize_col_len(vals, n)));
             }
             if name.trim().eq_ignore_ascii_case("x")
                 && let Some(xs) = ctx.resolve_x_column_checked()?
             {
-                return Ok(normalize_col_len(xs, n));
+                return Ok(EvalSlot::Column(normalize_col_len(xs, n)));
             }
             if let Some(v) = ctx.resolve_info_constant(name) {
-                return broadcast_formula_value(v, n);
+                return Ok(EvalSlot::Scalar(v));
             }
             if let Some(v) = ctx.resolve_scalar(name) {
-                return broadcast_formula_value(v, n);
+                return Ok(EvalSlot::Scalar(v));
             }
             Err(TransformError::UnknownVariable { name: name.clone() })
         }
@@ -730,49 +771,49 @@ fn eval_var_ref(vref: &VarRef, ctx: &dyn FormulaContext) -> Result<Vec<FormulaVa
     }
 }
 
-fn resolve_ident_var(name: &str, ctx: &dyn FormulaContext) -> Result<Vec<FormulaValue>, TransformError> {
+fn resolve_ident_var(name: &str, ctx: &dyn FormulaContext) -> Result<EvalSlot, TransformError> {
     let n = ctx.row_count();
     let trimmed = name.trim();
     if let Some(v) = ctx.resolve_scalar(trimmed) {
-        return broadcast_formula_value(v, n);
+        return Ok(EvalSlot::Scalar(v));
     }
     if let Some(c) = reserved_literal(trimmed) {
-        return Ok(vec![c; n]);
+        return Ok(EvalSlot::Scalar(c));
     }
     if trimmed.eq_ignore_ascii_case("null") {
         if let Some(idx) = ctx.resolve_column_index_exact(trimmed)
             && let Some(vals) = ctx.column_values(idx)
         {
-            return Ok(normalize_col_len(vals, n));
+            return Ok(EvalSlot::Column(normalize_col_len(vals, n)));
         }
-        return Ok(vec![FormulaValue::Missing; n]);
+        return Ok(EvalSlot::Scalar(FormulaValue::Missing));
     }
     if is_math_constant(trimmed) {
         if let Some(idx) = ctx.resolve_column_index_exact(trimmed)
             && let Some(vals) = ctx.column_values(idx)
         {
-            return Ok(normalize_col_len(vals, n));
+            return Ok(EvalSlot::Column(normalize_col_len(vals, n)));
         }
         if let Some(c) = math_constant(trimmed) {
-            return Ok(vec![c; n]);
+            return Ok(EvalSlot::Scalar(c));
         }
         if let Some(v) = ctx.resolve_info_constant(trimmed) {
-            return broadcast_formula_value(v, n);
+            return Ok(EvalSlot::Scalar(v));
         }
         return Err(TransformError::UnknownVariable { name: name.to_owned() });
     }
     if trimmed.eq_ignore_ascii_case("x")
         && let Some(xs) = ctx.resolve_x_column_checked()?
     {
-        return Ok(normalize_col_len(xs, n));
+        return Ok(EvalSlot::Column(normalize_col_len(xs, n)));
     }
     if let Some(idx) = ctx.resolve_column_index(trimmed)
         && let Some(vals) = ctx.column_values(idx)
     {
-        return Ok(normalize_col_len(vals, n));
+        return Ok(EvalSlot::Column(normalize_col_len(vals, n)));
     }
     if let Some(v) = ctx.resolve_info_constant(trimmed) {
-        return broadcast_formula_value(v, n);
+        return Ok(EvalSlot::Scalar(v));
     }
     Err(TransformError::UnknownVariable { name: name.to_owned() })
 }

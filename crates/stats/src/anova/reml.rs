@@ -121,7 +121,6 @@ pub(in crate::anova) struct MultiVcEvalState {
     pub(in crate::anova) vi: DenseMatrix,
     pub(in crate::anova) p_mat: DenseMatrix,
     pub(in crate::anova) vir: Vec<f64>,
-    pub(in crate::anova) quad: f64,
 }
 
 pub(in crate::anova) fn symmetrize_dense(m: &DenseMatrix) -> Result<DenseMatrix, StatsError> {
@@ -1118,6 +1117,71 @@ pub(in crate::anova) fn cluster_ids_to_g_matrix(cluster_ids: &[usize]) -> Result
     Ok((DenseMatrix::from_row_major(n, n, g)?, c_count))
 }
 
+/// Evaluate only the REML log-likelihood and quadratic form `(ll, quad)` without forming
+/// `V^{-1}`, `P`, score, or average information (used during AI-REML line-search backtracking).
+fn multi_vc_eval_ll_only(x: &DenseMatrix, y: &[f64], gs: &[DenseMatrix], theta: &[f64]) -> Result<(f64, f64), StatsError> {
+    let n = x.nrows();
+    let p = x.ncols();
+    let mut v_data = checked_dense_vec(n, n)?;
+    for (&th, g) in theta.iter().zip(gs.iter()) {
+        for (dst, &gv) in v_data.iter_mut().zip(g.as_slice().iter()) {
+            *dst += th * gv;
+        }
+    }
+    let v_mat = symmetrize_dense(&DenseMatrix::from_row_major(n, n, v_data)?)?;
+    let chol_v = cholesky(&v_mat)?;
+    let ld_v = chol_v.ln_det();
+
+    // Solve V^{-1} X (p columns) and V^{-1} y (1 vector) directly via Cholesky factors.
+    let mut vi_x_cols: Vec<Vec<f64>> = Vec::with_capacity(p);
+    let mut x_col = vec![0.0_f64; n];
+    for c in 0..p {
+        for (r, dst) in x_col.iter_mut().enumerate() {
+            *dst = x.get(r, c).unwrap_or(0.0);
+        }
+        vi_x_cols.push(chol_v.solve(&x_col)?);
+    }
+    let vi_y = chol_v.solve(y)?;
+
+    let mut xtvix_data = vec![0.0_f64; p * p];
+    let mut xtvi_y = vec![0.0_f64; p];
+    for c1 in 0..p {
+        let mut sy = 0.0_f64;
+        for (r, &viy_r) in vi_y.iter().enumerate() {
+            sy += x.get(r, c1).unwrap_or(0.0) * viy_r;
+        }
+        xtvi_y[c1] = sy;
+        for c2 in c1..p {
+            let mut s = 0.0_f64;
+            for (r, &vix_r) in vi_x_cols[c2].iter().enumerate() {
+                s += x.get(r, c1).unwrap_or(0.0) * vix_r;
+            }
+            xtvix_data[c1 * p + c2] = s;
+            xtvix_data[c2 * p + c1] = s;
+        }
+    }
+    let xtvix = symmetrize_dense(&DenseMatrix::from_row_major(p, p, xtvix_data)?)?;
+    let chol_m = cholesky(&xtvix)?;
+    let ld_m = chol_m.ln_det();
+    let beta = chol_m.solve(&xtvi_y)?;
+
+    let mut quad = 0.0_f64;
+    for r in 0..n {
+        let mut xb_r = 0.0_f64;
+        let mut vixb_r = 0.0_f64;
+        for c in 0..p {
+            let bc = beta[c];
+            xb_r += x.get(r, c).unwrap_or(0.0) * bc;
+            vixb_r += vi_x_cols[c][r] * bc;
+        }
+        let resid_r = y[r] - xb_r;
+        let vir_r = vi_y[r] - vixb_r;
+        quad += resid_r * vir_r;
+    }
+    let ll = -0.5 * (ld_v + ld_m + quad);
+    Ok((ll, quad))
+}
+
 pub(in crate::anova) fn multi_vc_eval_state(x: &DenseMatrix, y: &[f64], gs: &[DenseMatrix], theta: &[f64]) -> Result<MultiVcEvalState, StatsError> {
     let n = x.nrows();
     let n_vc = gs.len();
@@ -1168,7 +1232,7 @@ pub(in crate::anova) fn multi_vc_eval_state(x: &DenseMatrix, y: &[f64], gs: &[De
         }
     }
     let ai = DenseMatrix::from_row_major(n_vc, n_vc, ai_data)?;
-    Ok(MultiVcEvalState { ll, score, ai, beta, phi, vi, p_mat, vir, quad })
+    Ok(MultiVcEvalState { ll, score, ai, beta, phi, vi, p_mat, vir })
 }
 
 pub(in crate::anova) fn multi_vc_em_step(st: &MultiVcEvalState, gs: &[DenseMatrix], dofs: &[f64], theta: &[f64], floor_positive: bool) -> Vec<f64> {
@@ -1240,6 +1304,7 @@ fn expected_info_submatrix(p_mat: &DenseMatrix, gs: &[DenseMatrix], free: &[usiz
     symmetrize_dense(&DenseMatrix::from_row_major(nf, nf, ie_data)?)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::anova) fn multi_vc_ai_step(
     x: &DenseMatrix,
     y: &[f64],
@@ -1248,15 +1313,21 @@ pub(in crate::anova) fn multi_vc_ai_step(
     theta: &mut [f64],
     n_minus_p: f64,
     allow_negative: bool,
+    cached_state: &mut Option<MultiVcEvalState>,
 ) -> Result<(bool, bool), StatsError> {
-    let st = multi_vc_eval_state(x, y, gs, theta)?;
+    let st = match cached_state.take() {
+        Some(s) => s,
+        None => multi_vc_eval_state(x, y, gs, theta)?,
+    };
     let n_vc = theta.len();
     let free: Vec<usize> = if allow_negative { (0..n_vc).collect() } else { (0..n_vc).filter(|&k| theta[k] > 1e-11 || st.score[k] > 1e-9).collect() };
     if free.is_empty() {
+        *cached_state = Some(st);
         return Ok((true, true));
     }
     let max_active_grad = free.iter().map(|&k| st.score[k].abs()).fold(0.0_f64, f64::max);
     if max_active_grad < 1e-9 {
+        *cached_state = Some(st);
         return Ok((true, true));
     }
 
@@ -1311,21 +1382,21 @@ pub(in crate::anova) fn multi_vc_ai_step(
             alpha *= 0.5;
             continue;
         }
-        if let Ok(st_c) = multi_vc_eval_state(x, y, gs, &cand)
-            && st_c.ll >= st.ll - 1e-13
+        if let Ok((cand_ll, cand_quad)) = multi_vc_eval_ll_only(x, y, gs, &cand)
+            && cand_ll >= st.ll - 1e-13
         {
-            let c_scale = st_c.quad / n_minus_p;
+            let c_scale = cand_quad / n_minus_p;
             let mut chosen = cand.clone();
-            let mut chosen_ll = st_c.ll;
+            let mut chosen_ll = cand_ll;
             if c_scale.is_finite() && c_scale > 1e-12 {
                 let mut cand_r: Vec<f64> = cand.iter().map(|&v| v * c_scale).collect();
                 cand_r[0] = cand_r[0].max(1e-12);
                 if (!allow_negative || v_is_well_conditioned_spd(gs, &cand_r, 1e-4))
-                    && let Ok(st_r) = multi_vc_eval_state(x, y, gs, &cand_r)
-                    && st_r.ll > chosen_ll
+                    && let Ok((rescaled_ll, _)) = multi_vc_eval_ll_only(x, y, gs, &cand_r)
+                    && rescaled_ll > chosen_ll
                 {
                     chosen = cand_r;
-                    chosen_ll = st_r.ll;
+                    chosen_ll = rescaled_ll;
                 }
             }
             let max_delta = theta.iter().zip(chosen.iter()).map(|(&a, &b)| (a - b).abs()).fold(0.0_f64, f64::max);
@@ -1337,6 +1408,7 @@ pub(in crate::anova) fn multi_vc_ai_step(
     }
 
     if allow_negative {
+        *cached_state = Some(st);
         return Ok((true, true));
     }
 
@@ -1454,15 +1526,20 @@ pub(in crate::anova) fn fit_multi_vc_reml_with_policy_and_core(
         }
     }
     let mut loop_converged = false;
+    let mut cached_state: Option<MultiVcEvalState> = None;
     for _ in 0..80 {
-        let (step_conv, used_ai) = multi_vc_ai_step(&x_red, &y_scaled, &gs, &dofs, &mut theta, n_minus_p, allow_negative)?;
+        let (step_conv, used_ai) = multi_vc_ai_step(&x_red, &y_scaled, &gs, &dofs, &mut theta, n_minus_p, allow_negative, &mut cached_state)?;
         if step_conv {
-            let st_chk = multi_vc_eval_state(&x_red, &y_scaled, &gs, &theta)?;
+            let st_chk = match cached_state.take() {
+                Some(s) => s,
+                None => multi_vc_eval_state(&x_red, &y_scaled, &gs, &theta)?,
+            };
             let max_g = (0..n_vc)
                 .filter(|&k| allow_negative || theta[k] > 1e-11 || st_chk.score[k] > 1e-9)
                 .map(|k| st_chk.score[k].abs())
                 .fold(0.0_f64, f64::max);
             if max_g.is_finite() && max_g < 1e-5 {
+                cached_state = Some(st_chk);
                 loop_converged = true;
                 break;
             }
@@ -1471,7 +1548,10 @@ pub(in crate::anova) fn fit_multi_vc_reml_with_policy_and_core(
                 let em_next = multi_vc_em_step(&st_chk, &gs, &dofs, &theta, false);
                 theta.copy_from_slice(&em_next);
             } else if allow_negative {
+                cached_state = Some(st_chk);
                 break;
+            } else {
+                cached_state = Some(st_chk);
             }
         }
     }
@@ -1503,7 +1583,10 @@ pub(in crate::anova) fn fit_multi_vc_reml_with_policy_and_core(
         return fit_multi_vc_ols_fallback(&x_red, &y_scaled, y_scale, &names, &reduced_terms, col_map, n_minus_p, df_method);
     }
 
-    let st = multi_vc_eval_state(&x_red, &y_scaled, &gs, &theta)?;
+    let st = match cached_state {
+        Some(s) => s,
+        None => multi_vc_eval_state(&x_red, &y_scaled, &gs, &theta)?,
+    };
     let max_active_grad =
         (0..n_vc).filter(|&k| allow_negative || theta[k] > 1e-11 || st.score[k] > 1e-9).map(|k| st.score[k].abs()).fold(0.0_f64, f64::max);
     let converged = st.ll.is_finite() && max_active_grad.is_finite() && (loop_converged || max_active_grad < 1e-9);
