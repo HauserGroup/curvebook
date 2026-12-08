@@ -1,0 +1,440 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use curvebook_platform::sync::RwLock;
+use egui::{Pos2, Rect, Sense, pos2, vec2};
+
+use super::{
+    AsyncRasterWorkerOwner, CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport, GraphHudInput, RasterWorkerResults,
+    render_graph_hud_overlays,
+};
+use crate::UiApp;
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents};
+
+/// Dropping the last owner reference on the worker thread itself must detach rather than
+/// self-join (which panics with `EDEADLK`), so the thread runs to completion.
+#[test]
+fn owner_dropped_on_its_own_worker_thread_does_not_self_join() {
+    let (owner_tx, owner_rx) = mpsc::channel::<Arc<AsyncRasterWorkerOwner>>();
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_bg = Arc::clone(&finished);
+    let spawned = std::thread::Builder::new().spawn(move || {
+        if let Ok(owner) = owner_rx.recv() {
+            drop(owner);
+            finished_bg.store(true, Ordering::SeqCst);
+        }
+    });
+    let Ok(join_handle) = spawned else {
+        return;
+    };
+    let owner = Arc::new(AsyncRasterWorkerOwner {
+        tx: RwLock::new(None),
+        results: Arc::new(RwLock::new(RasterWorkerResults::default())),
+        pending_jobs: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        join: RwLock::new(Some(join_handle)),
+    });
+    assert!(owner_tx.send(owner).is_ok(), "owner hand-off to worker thread failed");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !finished.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(finished.load(Ordering::SeqCst), "worker thread panicked or hung while dropping its own owner");
+}
+
+#[test]
+fn async_failed_raster_clears_stale_texture_and_stops_polling() {
+    use std::sync::atomic::AtomicUsize;
+
+    use curvebook_chart::ChartScene;
+    use curvebook_doc::SheetId;
+    use curvebook_palette::Rgba8;
+
+    use super::{CanvasViewEguiState, CompositeSceneSpec, composite_async_scene_texture};
+    use crate::UiApp;
+
+    let ctx = egui::Context::default();
+    let repaints = Arc::new(AtomicUsize::new(0));
+    let repaints_cb = Arc::clone(&repaints);
+    ctx.set_request_repaint_callback(move |_| {
+        repaints_cb.fetch_add(1, Ordering::Relaxed);
+    });
+
+    let app = UiApp::new();
+    let mut state = CanvasViewEguiState::default();
+    // Seed a stale texture from an earlier valid sheet to verify failed raster clears it.
+    state.slot.cached_texture = Some(egui::TextureId::Managed(42));
+    state.slot.last_sheet_id = Some(SheetId::from("old-sheet"));
+
+    // Scene with invalid width_pt = 0.0 causes render_scene() to return Err -> worker yields None.
+    let mut raw_bad = ChartScene::new("bad-gs", "Bad", 100.0, 100.0, Some(Rgba8::WHITE));
+    raw_bad.width_pt = 0.0;
+    let bad_scene = Arc::new(raw_bad);
+    let bad_id = SheetId::from("bad-gs");
+    let paper = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(300.0, 220.0));
+
+    // Warm up initial egui frame before measuring repaints from the async raster submission.
+    let mut sim = 0.5_f64;
+    let mut warm = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+            time: Some(sim),
+            focused: true,
+            ..Default::default()
+        },
+        |_| {},
+    );
+    warm.textures_delta.clear();
+    repaints.store(0, Ordering::SeqCst);
+
+    // Frame 0: submits async raster job without scheduling a 16 ms polling timer.
+    sim = 1.0_f64;
+    let mut out0 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+            time: Some(sim),
+            focused: true,
+            ..Default::default()
+        },
+        |ui| {
+            composite_async_scene_texture(
+                ui,
+                &app,
+                CompositeSceneSpec { scene: &bad_scene, sheet_id: &bad_id, paper_rect: paper, slot_tag: "main", painter: ui.painter() },
+                &mut state,
+            );
+        },
+    );
+    out0.textures_delta.clear();
+    let d0 = out0.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
+    assert_ne!(d0, Some(Duration::from_millis(16)), "must not poll at 16 ms while async worker runs");
+
+    // Wait up to 2s for BOTH worker completion (`rendered_count >= 1`) AND wakeup callback.
+    let worker = super::AsyncRasterWorkerHandle::try_get(&ctx).expect("worker handle must be installed");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let worker_done = worker.owner.results.read_or_recover().is_ok_and(|g| g.rendered_count >= 1);
+        if worker_done && repaints.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(worker.owner.results.read_or_recover().is_ok_and(|g| g.rendered_count >= 1), "async worker must finish failed raster within 2s");
+    assert!(repaints.load(Ordering::SeqCst) >= 1, "worker must wake ctx when job finishes");
+
+    for pass in 0..10 {
+        sim += 0.05;
+        let before = repaints.load(Ordering::Relaxed);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+                time: Some(sim),
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                composite_async_scene_texture(
+                    ui,
+                    &app,
+                    CompositeSceneSpec { scene: &bad_scene, sheet_id: &bad_id, paper_rect: paper, slot_tag: "main", painter: ui.painter() },
+                    &mut state,
+                );
+            },
+        );
+        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
+        out.textures_delta.clear();
+        let after = repaints.load(Ordering::Relaxed);
+        assert!(!state.slot.rendering_in_flight, "failed raster must not leave rendering_in_flight=true on pass {pass}");
+        assert!(state.slot.last_raster_failed, "failed raster flag must be recorded");
+        assert!(state.slot.cached_texture.is_none(), "stale texture from previous sheet must be cleared");
+        if pass >= 2 {
+            assert_eq!(after - before, 0, "idle frame {pass} after failed raster must emit zero repaints");
+            assert_eq!(delay, Some(Duration::MAX));
+        }
+    }
+}
+
+#[test]
+fn km_risk_rows_fallback_filters_excluded_negative_and_invalid_status_cells() {
+    use curvebook_doc::{Cell, DataSheet, GraphSheet, ProjectDocument, SheetId, SurvivalTable, TableArchetype};
+
+    let mut surv = SurvivalTable::new(1, 5).expect("survival table");
+    // Row 0: valid event at t=10 (status=1)
+    surv.times[0] = Cell::number(10.0);
+    surv.cohorts[0].cells[0][0] = Cell::number(1.0);
+    // Row 1: valid censored at t=20 (status=0)
+    surv.times[1] = Cell::number(20.0);
+    surv.cohorts[0].cells[1][0] = Cell::number(0.0);
+    // Row 2: invalid status=7 triggers fallback branch in build_km_risk_rows and must be excluded
+    surv.times[2] = Cell::number(30.0);
+    surv.cohorts[0].cells[2][0] = Cell::number(7.0);
+    // Row 3: negative time with valid status=1 must be excluded
+    surv.times[3] = Cell::number(-5.0);
+    surv.cohorts[0].cells[3][0] = Cell::number(1.0);
+    // Row 4: excluded cell at t=40 must be excluded
+    surv.times[4] = Cell::number(40.0);
+    let mut excl = Cell::number(1.0);
+    excl.excluded = true;
+    surv.cohorts[0].cells[4][0] = excl;
+
+    let ds = DataSheet::new(SheetId::new("surv-km"), "Survival", TableArchetype::Survival(surv)).expect("ds");
+    let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-km"), &ds).expect("gs");
+    let mut doc = ProjectDocument::new("KMTest").expect("doc");
+    doc.data_sheets.push(ds);
+    doc.graph_sheets.push(gs.clone());
+
+    let tokens = super::Tokens::default();
+    let rows = super::build_km_risk_rows(&gs, &doc, &[(0.0, 0.0), (15.0, 50.0), (25.0, 100.0)], &tokens);
+    assert_eq!(rows.len(), 1);
+    // Only Row 0 (t=10) and Row 1 (t=20) are valid -> at t=0: 2 at risk, at t=15: 1 at risk, at t=25: 0 at risk.
+    assert_eq!(rows[0].counts, vec![2, 1, 0], "fallback must count only valid non-negative 0/1 unexcluded rows");
+}
+
+#[test]
+fn revisiting_sheet_after_switch_does_not_wedge_in_flight() {
+    use curvebook_chart::ChartScene;
+    use curvebook_doc::SheetId;
+    use curvebook_palette::Rgba8;
+
+    use super::{CanvasViewEguiState, CompositeSceneSpec, composite_async_scene_texture};
+    use crate::UiApp;
+
+    let ctx = egui::Context::default();
+    let app = UiApp::new();
+    let mut state = CanvasViewEguiState::default();
+    let scene_a = Arc::new(ChartScene::new("sheet-a", "A", 120.0, 90.0, Some(Rgba8::WHITE)));
+    let scene_b = Arc::new(ChartScene::new("sheet-b", "B", 120.0, 90.0, Some(Rgba8::WHITE)));
+    let id_a = SheetId::from("sheet-a");
+    let id_b = SheetId::from("sheet-b");
+    let paper = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(120.0, 90.0));
+
+    let pump_until_ready = |scene: &Arc<ChartScene>, sid: &SheetId, st: &mut CanvasViewEguiState| -> bool {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            ctx.run_ui(
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0))), ..Default::default() },
+                |ui| {
+                    composite_async_scene_texture(
+                        ui,
+                        &app,
+                        CompositeSceneSpec { scene, sheet_id: sid, paper_rect: paper, slot_tag: "main", painter: ui.painter() },
+                        st,
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
+            if st.slot.last_sheet_id.as_ref() == Some(sid) && st.slot.cached_texture.is_some() && !st.slot.rendering_in_flight {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+
+    assert!(pump_until_ready(&scene_a, &id_a, &mut state), "initial Sheet A raster must complete");
+    assert!(pump_until_ready(&scene_b, &id_b, &mut state), "switch to Sheet B raster must complete");
+    assert!(pump_until_ready(&scene_a, &id_a, &mut state), "revisiting Sheet A after B must not wedge in InFlight");
+}
+
+#[test]
+fn r20_21_canvas_point_hover_readout_450ms_delay_dismiss_and_zero_idle_repaint() {
+    use curvebook_chart::{ChartScene, PlottedPointMeta, PointPt, SourceCellId};
+    use curvebook_doc::{DataSheet, GraphSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_palette::Rgba8;
+
+    let mut doc = ProjectDocument::new("CanvasHover").expect("doc");
+    let ds = DataSheet::new(SheetId::new("ds-xy"), "Binding Curve", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy")))
+        .expect("ds");
+    let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy"), &ds).expect("gs");
+    doc.data_sheets.push(ds);
+    doc.graph_sheets.push(gs.clone());
+    doc.active_sheet_id = Some(gs.id.clone());
+    let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let tokens = super::Tokens::default();
+
+    let mut scene = ChartScene::new("g-xy", "Binding", 300.0, 200.0, Some(Rgba8::WHITE));
+    scene.plotted_points.push(PlottedPointMeta {
+        center_pt: PointPt::new(150.0, 100.0),
+        radius_pt: 5.0,
+        source_cell: SourceCellId { sheet_id: SheetId::new("ds-xy"), row: 0, col: 0, subcol: 0 },
+        series_label: String::from("Drug A"),
+        value_summary: String::from("X=10, Y=42.5"),
+    });
+
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let repaints = Arc::new(AtomicUsize::new(0));
+    let rc = Arc::clone(&repaints);
+    ctx.set_request_repaint_callback(move |_| {
+        rc.fetch_add(1, Ordering::Relaxed);
+    });
+
+    let mut state = CanvasViewEguiState::default();
+    let paper = Rect::from_min_size(pos2(20.0, 20.0), vec2(300.0, 200.0));
+    let pt_screen = pos2(170.0, 120.0);
+
+    fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
+        for cs in shapes {
+            collect_rec(&cs.shape, out);
+        }
+    }
+    fn collect_rec(s: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match s {
+            egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::epaint::Shape::Vec(v) => {
+                for c in v {
+                    collect_rec(c, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let run_pass = |st: &mut CanvasViewEguiState, events: Vec<egui::Event>, time: f64| -> (Vec<String>, Option<Duration>, usize, bool) {
+        let before = repaints.load(Ordering::Relaxed);
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), time: Some(time), events, ..Default::default() },
+            |ui| {
+                let mut meta = FrameInspectMeta::new();
+                let mut intents = PendingUiIntents::new();
+                let mut report = CanvasViewFrameReport::default();
+                let painter = ui.painter().clone();
+                let canvas_resp = ui.allocate_rect(paper, Sense::click_and_drag());
+                let ctx_in = CanvasViewContext { tokens: &tokens, enabled: true, is_secondary_split: false };
+                render_graph_hud_overlays(
+                    ui,
+                    GraphHudInput {
+                        painter: &painter,
+                        app: &app,
+                        gs: &gs,
+                        scene: &scene,
+                        point_index: None,
+                        mat_rect: paper,
+                        paper_rect: paper,
+                        canvas_resp: &canvas_resp,
+                        ctx_in: &ctx_in,
+                    },
+                    st,
+                    &mut meta,
+                    &mut intents,
+                    &mut report,
+                );
+            },
+        );
+        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        collect_shape_texts(&out.shapes, &mut texts);
+        (texts, delay, repaints.load(Ordering::Relaxed) - before, st.hover_dwell_card_open)
+    };
+
+    // Move onto plotted point, then check before 450 ms dwell -> card must remain closed.
+    let (t0, _, _, open0) = run_pass(&mut state, vec![egui::Event::PointerMoved(pt_screen)], 0.0);
+    assert!(!open0 && !t0.iter().any(|t| t.contains("X=10, Y=42.5")));
+    let (t_early, _, _, open_early) = run_pass(&mut state, Vec::new(), 0.25);
+    assert!(!open_early && !t_early.iter().any(|t| t.contains("X=10, Y=42.5")));
+
+    // After >= 0.45s dwell (+ settle pass for Tooltip::always_open popup layout) -> card opens showing (X, Y, series, row).
+    let (_, _, _, open_dwell0) = run_pass(&mut state, Vec::new(), 0.50);
+    assert!(open_dwell0);
+    let (t_open, _, _, open_dwell) = run_pass(&mut state, Vec::new(), 0.53);
+    assert!(open_dwell);
+    assert!(t_open.iter().any(|t| t.contains("Drug A")), "missing series label: {t_open:?}");
+    assert!(t_open.iter().any(|t| t.contains("X=10, Y=42.5") && t.contains("Row 1")), "missing X/Y/Row 1 readout: {t_open:?}");
+
+    // After popup fade-in settles (>= 0.15s), idle frames must emit ZERO idle repaints (`R17.3`).
+    let (_, _, _, _) = run_pass(&mut state, Vec::new(), 0.75);
+    let (_, delay_idle, rep_idle, _) = run_pass(&mut state, Vec::new(), 0.80);
+    assert_eq!(rep_idle, 0, "canvas hover card must not request idle repaints once open");
+    assert_eq!(delay_idle, Some(Duration::MAX));
+
+    // Scrolling dismisses immediately on the same frame.
+    let (t_scroll, _, _, open_scroll) = run_pass(
+        &mut state,
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -30.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }],
+        0.82,
+    );
+    assert!(!open_scroll);
+    assert!(!t_scroll.iter().any(|t| t.contains("X=10, Y=42.5")), "canvas tooltip must dismiss on scroll: {t_scroll:?}");
+
+    // Drain residual smooth_scroll_delta across short frames, then re-dwell & press pointer -> immediate dismissal.
+    for step in 1..=6 {
+        let _ = run_pass(&mut state, Vec::new(), 0.82 + (step as f64) * 0.05);
+    }
+    let _ = run_pass(&mut state, Vec::new(), 1.15);
+    let _ = run_pass(&mut state, Vec::new(), 1.65);
+    let (_, _, _, open_again) = run_pass(&mut state, Vec::new(), 1.68);
+    assert!(open_again);
+    let (t_press, _, _, open_press) = run_pass(
+        &mut state,
+        vec![egui::Event::PointerButton { pos: pt_screen, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }],
+        1.70,
+    );
+    assert!(!open_press);
+    assert!(!t_press.iter().any(|t| t.contains("X=10, Y=42.5")), "canvas tooltip must dismiss on press: {t_press:?}");
+}
+
+#[test]
+fn spatial_index_hit_test_matches_linear_scan_including_ties() {
+    use super::{PlottedPointSpatialIndex, hit_test_point_indexed};
+    use curvebook_chart::{ChartScene, PlottedPointMeta, PointPt};
+    use curvebook_doc::{SheetId, SourceCellId};
+    use curvebook_palette::Rgba8;
+
+    let mut scene = ChartScene::new("g-spatial", "Spatial", 500.0, 400.0, Some(Rgba8::WHITE));
+    // Build 320 points (> PLOTTED_POINT_SPATIAL_INDEX_THRESHOLD) with varying radii and exact ties.
+    for i in 0..320usize {
+        let x = ((i * 37) % 480) as f64 + 10.0;
+        let y = ((i * 53) % 360) as f64 + 20.0;
+        let radius = 2.0 + (i % 7) as f64;
+        scene.plotted_points.push(PlottedPointMeta {
+            source_cell: SourceCellId { sheet_id: SheetId::new("d1"), row: i, col: 0, subcol: 0 },
+            center_pt: PointPt::new(x, y),
+            radius_pt: radius,
+            series_label: String::from("S"),
+            value_summary: String::new(),
+        });
+    }
+    // Add two equidistant points at opposite X offsets to verify earliest-index tie-breaking.
+    scene.plotted_points.push(PlottedPointMeta {
+        source_cell: SourceCellId { sheet_id: SheetId::new("d1"), row: 900, col: 0, subcol: 0 },
+        center_pt: PointPt::new(252.0, 200.0),
+        radius_pt: 5.0,
+        series_label: String::from("TieFirst"),
+        value_summary: String::new(),
+    });
+    scene.plotted_points.push(PlottedPointMeta {
+        source_cell: SourceCellId { sheet_id: SheetId::new("d1"), row: 901, col: 0, subcol: 0 },
+        center_pt: PointPt::new(248.0, 200.0),
+        radius_pt: 5.0,
+        series_label: String::from("TieSecond"),
+        value_summary: String::new(),
+    });
+
+    let index = PlottedPointSpatialIndex::build(&scene.plotted_points);
+    assert!(index.is_some());
+    let index_ref = index.as_deref();
+
+    let probes = [
+        PointPt::new(250.0, 200.0),
+        PointPt::new(10.0, 20.0),
+        PointPt::new(490.0, 380.0),
+        PointPt::new(123.5, 234.5),
+        PointPt::new(-50.0, -50.0),
+        PointPt::new(250.0, 199.0),
+    ];
+    for pt in probes {
+        for tol in [1.0, 6.0, 15.0] {
+            let linear = hit_test_point_indexed(&scene, None, pt, tol).map(|(i, _)| i);
+            let indexed = hit_test_point_indexed(&scene, index_ref, pt, tol).map(|(i, _)| i);
+            assert_eq!(indexed, linear, "mismatch at pt={pt:?} tol={tol}");
+        }
+    }
+}
