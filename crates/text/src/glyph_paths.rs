@@ -467,10 +467,10 @@ fn outline_ttf_glyph_by_gid(
     };
     match format {
         OutlineGlyphFormat::Cff => {
-            draw_cff_outline_checked(font_ref, gid, ttf.units_per_em(), false, &mut pen)?;
+            draw_cff_outline_checked(font_ref, &outlines, gid, ttf.units_per_em(), false, &mut pen)?;
         }
         OutlineGlyphFormat::Cff2 => {
-            draw_cff_outline_checked(font_ref, gid, ttf.units_per_em(), true, &mut pen)?;
+            draw_cff_outline_checked(font_ref, &outlines, gid, ttf.units_per_em(), true, &mut pen)?;
         }
         OutlineGlyphFormat::Glyf => {
             validate_glyf_budgets(font_ref, gid, ttf.index_to_loc_format() == 1)?;
@@ -681,7 +681,24 @@ impl CharstringContext for BoundedCharstringContext<'_> {
     }
 }
 
-fn draw_cff_outline_checked(font: &FontRef<'_>, gid: u16, upem: u16, is_cff2: bool, pen: &mut GlyphOutlinePen<'_>) -> Option<()> {
+struct NullOutlinePen;
+
+impl OutlinePen for NullOutlinePen {
+    fn move_to(&mut self, _x: f32, _y: f32) {}
+    fn line_to(&mut self, _x: f32, _y: f32) {}
+    fn quad_to(&mut self, _cx0: f32, _cy0: f32, _x: f32, _y: f32) {}
+    fn curve_to(&mut self, _cx0: f32, _cy0: f32, _cx1: f32, _cy1: f32, _x: f32, _y: f32) {}
+    fn close(&mut self) {}
+}
+
+fn draw_cff_outline_checked(
+    font: &FontRef<'_>,
+    outlines: &OutlineGlyphCollection<'_>,
+    gid: u16,
+    upem: u16,
+    is_cff2: bool,
+    pen: &mut GlyphOutlinePen<'_>,
+) -> Option<()> {
     let table_bytes = if is_cff2 { font.table_data(Tag::new(b"CFF2"))?.as_bytes() } else { font.table_data(Tag::new(b"CFF "))?.as_bytes() };
     let cff = if is_cff2 {
         CffFontRef::new_cff2(table_bytes, Some(i32::from(upem))).ok()?
@@ -706,7 +723,17 @@ fn draw_cff_outline_checked(font: &FontRef<'_>, gid: u16, upem: u16, is_cff2: bo
         remaining_calls: Cell::new(MAX_CFF_SUBR_CALLS),
         remaining_bytes: Cell::new(remaining_bytes),
     };
-    charstring::evaluate(&ctx, blend, charstring_data, pen).ok()?;
+    if cff.matrix().is_some() || subfont.matrix().is_some() {
+        // Custom CFF FontMatrix (e.g., CID-keyed CJK or oblique subfonts): validate subroutine and
+        // bytecode budgets first, then delegate to skrifa so the FontMatrix transform is applied.
+        let mut null_pen = NullOutlinePen;
+        charstring::evaluate(&ctx, blend, charstring_data, &mut null_pen).ok()?;
+        let outline_glyph = outlines.get(gid_t)?;
+        let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default()).with_path_style(PathStyle::HarfBuzz);
+        outline_glyph.draw(settings, pen).ok()?;
+    } else {
+        charstring::evaluate(&ctx, blend, charstring_data, pen).ok()?;
+    }
     (!pen.failed).then_some(())
 }
 

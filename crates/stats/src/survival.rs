@@ -2260,8 +2260,8 @@ fn cox_residuals_and_baseline(
 /// Returns `(None, 0)` when zero comparable pairs exist.
 ///
 /// Computed in `O(N log N)` via a descending-time sweep over a coordinate-compressed Fenwick tree
-/// (binary indexed tree) with exact relative tie-tolerance (`1e-12 * max(|lp_i|, |lp_j|, 1.0)`)
-/// range queries.
+/// (binary indexed tree; Fenwick, 1994, *Software: Practice and Experience* 24(3):327–336) with
+/// exact relative tie-tolerance (`1e-12 * max(|lp_i|, |lp_j|, 1.0)`) range queries.
 fn harrell_c_index(ordered: &[(f64, bool, Vec<f64>, usize)], beta: &[f64]) -> (Option<f64>, usize) {
     let n = ordered.len();
     if n < 2 {

@@ -573,6 +573,12 @@ impl DataSheet {
     /// `plate_well_origins` once for the batch instead of per cell).
     pub fn set_cells_batch(&mut self, edits: impl IntoIterator<Item = (CellCoord, Cell)>) -> Result<usize, DocError> {
         self.ensure_mutable()?;
+        let edits: Vec<(CellCoord, Cell)> = edits.into_iter().collect();
+        for (coord, _) in &edits {
+            if self.archetype.data_cell(*coord).is_none() {
+                return Err(DocError::CellOutOfBounds { row: coord.row, col: coord.col, subcol: coord.subcol });
+            }
+        }
         let has_exclusion_notes = !self.exclusion_notes.is_empty();
         let has_plate_origins = !self.plate_well_origins.is_empty();
         let mut cleared_exclusion_coords: HashSet<CellCoord> = HashSet::new();
