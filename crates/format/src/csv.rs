@@ -1,6 +1,8 @@
 //! RFC-4180 CSV/TSV parser & writer and typed `DataSheet` import/export.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use curvebook_doc::error::{MAX_SHEET_ID_BYTES, MAX_TITLE_BYTES};
 use curvebook_doc::{
@@ -436,6 +438,17 @@ pub(crate) fn neutralize_csv_formula_text_if(raw: &str, neutralize_formulas: boo
     if neutralize_formulas { neutralize_csv_formula_text(raw) } else { raw.to_owned() }
 }
 
+fn neutralize_csv_formula_cow(raw: &str, neutralize_formulas: bool) -> Cow<'_, str> {
+    if neutralize_formulas && raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        let mut out = String::with_capacity(raw.len() + 1);
+        out.push('\'');
+        out.push_str(raw);
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(raw)
+    }
+}
+
 fn is_ambiguous_csv_text(safe: &str, opts: &CsvOptions) -> bool {
     if safe.is_empty() || safe != safe.trim() || safe.starts_with('*') || safe.ends_with('*') {
         return true;
@@ -446,8 +459,11 @@ fn is_ambiguous_csv_text(safe: &str, opts: &CsvOptions) -> bool {
     parse_cell_token(safe, opts) != Cell::text(safe.to_owned())
 }
 
-fn quote_csv_field(field: &str, quote_char: char) -> String {
-    let mut out = String::with_capacity(field.len() + 2);
+fn needs_csv_quotes(field: &str, opts: &CsvOptions) -> bool {
+    field.contains(opts.delimiter) || field.contains(opts.quote_char) || field.contains('\n') || field.contains('\r')
+}
+
+fn push_quoted_csv_field(out: &mut String, field: &str, quote_char: char) {
     out.push(quote_char);
     for ch in field.chars() {
         if ch == quote_char {
@@ -456,80 +472,203 @@ fn quote_csv_field(field: &str, quote_char: char) -> String {
         out.push(ch);
     }
     out.push(quote_char);
+}
+
+fn push_csv_field(out: &mut String, field: &str, opts: &CsvOptions) {
+    if needs_csv_quotes(field, opts) {
+        push_quoted_csv_field(out, field, opts.quote_char);
+    } else {
+        out.push_str(field);
+    }
+}
+
+fn quote_csv_field(field: &str, quote_char: char) -> String {
+    let mut out = String::with_capacity(field.len() + 2);
+    push_quoted_csv_field(&mut out, field, quote_char);
     out
 }
 
 /// Escape and quote a single CSV/TSV field per RFC-4180.
 #[must_use]
 pub fn format_csv_field(field: &str, opts: &CsvOptions) -> String {
-    let needs_quotes = field.contains(opts.delimiter) || field.contains(opts.quote_char) || field.contains('\n') || field.contains('\r');
-    if !needs_quotes {
+    if !needs_csv_quotes(field, opts) {
         return field.to_owned();
     }
     quote_csv_field(field, opts.quote_char)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CsvExportField {
-    text: String,
-    force_quote: bool,
+const MAX_PREALLOC_CSV_BYTES: usize = 16 * 1024 * 1024;
+
+struct CsvStreamWriter<'a> {
+    out: String,
+    scratch: String,
+    opts: &'a CsvOptions,
+    neutralize_formulas: bool,
+    row_idx: usize,
+    col_idx: usize,
 }
 
-impl CsvExportField {
-    fn unquoted(text: String) -> Self {
-        Self { text, force_quote: false }
+impl<'a> CsvStreamWriter<'a> {
+    fn with_estimated_cells(row_count: usize, col_count: usize, opts: &'a CsvOptions, neutralize_formulas: bool) -> Self {
+        let est_bytes = row_count.saturating_add(1).saturating_mul(col_count.max(1)).saturating_mul(12).min(MAX_PREALLOC_CSV_BYTES);
+        Self { out: String::with_capacity(est_bytes), scratch: String::with_capacity(32), opts, neutralize_formulas, row_idx: 0, col_idx: 0 }
     }
 
-    fn label(raw: &str, neutralize_formulas: bool) -> Self {
-        let safe = neutralize_csv_formula_text_if(raw, neutralize_formulas);
-        let force_quote = safe != safe.trim();
-        Self { text: safe, force_quote }
+    fn start_row(&mut self) {
+        if self.row_idx > 0 {
+            self.out.push('\n');
+        }
+        self.row_idx += 1;
+        self.col_idx = 0;
     }
 
-    fn header(raw: &str, neutralize_formulas: bool) -> Self {
-        Self::label(raw, neutralize_formulas)
+    fn write_sep(&mut self) {
+        if self.col_idx > 0 {
+            self.out.push(self.opts.delimiter);
+        }
+        self.col_idx += 1;
     }
 
-    fn header_with_suffix(raw_base: &str, suffix: &str, neutralize_formulas: bool) -> Self {
-        let safe_base = neutralize_csv_formula_text_if(raw_base, neutralize_formulas);
-        let force_quote = safe_base != safe_base.trim();
-        Self { text: format!("{safe_base}:{suffix}"), force_quote }
+    fn write_field(&mut self, text: &str, force_quote: bool) {
+        self.write_sep();
+        if force_quote || needs_csv_quotes(text, self.opts) {
+            push_quoted_csv_field(&mut self.out, text, self.opts.quote_char);
+        } else {
+            self.out.push_str(text);
+        }
     }
 
-    fn cell(cell: &Cell, opts: &CsvOptions, neutralize_formulas: bool) -> Self {
+    fn write_label(&mut self, raw: &str) {
+        let safe = neutralize_csv_formula_cow(raw, self.neutralize_formulas);
+        let force_quote = safe.as_ref() != safe.trim();
+        self.write_field(&safe, force_quote);
+    }
+
+    fn write_header(&mut self, raw: &str) {
+        self.write_label(raw);
+    }
+
+    fn write_header_with_suffix(&mut self, raw_base: &str, suffix: &str) {
+        let safe_base = neutralize_csv_formula_cow(raw_base, self.neutralize_formulas);
+        let force_quote = safe_base.as_ref() != safe_base.trim();
+        self.write_sep();
+        if force_quote
+            || needs_csv_quotes(&safe_base, self.opts)
+            || needs_csv_quotes(suffix, self.opts)
+            || self.opts.delimiter == ':'
+            || self.opts.quote_char == ':'
+        {
+            let q = self.opts.quote_char;
+            self.out.push(q);
+            for ch in safe_base.chars() {
+                if ch == q {
+                    self.out.push(q);
+                }
+                self.out.push(ch);
+            }
+            if ':' == q {
+                self.out.push(q);
+            }
+            self.out.push(':');
+            for ch in suffix.chars() {
+                if ch == q {
+                    self.out.push(q);
+                }
+                self.out.push(ch);
+            }
+            self.out.push(q);
+        } else {
+            self.out.push_str(&safe_base);
+            self.out.push(':');
+            self.out.push_str(suffix);
+        }
+    }
+
+    fn write_empty_cell(&mut self) {
+        self.write_sep();
+    }
+
+    fn write_number_cell(&mut self, v: f64, excluded: bool) {
+        self.write_sep();
+        if v.is_finite() {
+            let clean = if v == 0.0 { 0.0 } else { v };
+            self.scratch.clear();
+            let _ = write!(self.scratch, "{clean}");
+            if self.opts.decimal_separator == ',' {
+                while let Some(dot) = self.scratch.find('.') {
+                    self.scratch.replace_range(dot..=dot, ",");
+                }
+            }
+            if excluded && self.opts.parse_asterisk_exclusions {
+                self.scratch.push('*');
+            }
+            if needs_csv_quotes(&self.scratch, self.opts) {
+                push_quoted_csv_field(&mut self.out, &self.scratch, self.opts.quote_char);
+            } else {
+                self.out.push_str(&self.scratch);
+            }
+        } else if excluded && self.opts.parse_asterisk_exclusions {
+            if needs_csv_quotes("*", self.opts) {
+                push_quoted_csv_field(&mut self.out, "*", self.opts.quote_char);
+            } else {
+                self.out.push('*');
+            }
+        }
+    }
+
+    fn write_cell(&mut self, cell: &Cell) {
         match &cell.value {
-            CellValue::Empty | CellValue::Number(_) => Self::unquoted(format_cell_token(cell, opts)),
-            CellValue::Text(raw) => {
-                let safe = neutralize_csv_formula_text_if(raw, neutralize_formulas);
-                if cell.excluded && opts.parse_asterisk_exclusions {
-                    if can_export_excluded_text_unquoted(&safe, opts) {
-                        let mut text = safe;
-                        text.push('*');
-                        Self::unquoted(text)
+            CellValue::Empty => {
+                self.write_sep();
+                if cell.excluded && self.opts.parse_asterisk_exclusions {
+                    if needs_csv_quotes("*", self.opts) {
+                        push_quoted_csv_field(&mut self.out, "*", self.opts.quote_char);
                     } else {
-                        Self { text: encode_quoted_excluded_text(&safe), force_quote: true }
+                        self.out.push('*');
                     }
-                } else if opts.parse_asterisk_exclusions
+                }
+            }
+            CellValue::Number(v) => self.write_number_cell(*v, cell.excluded),
+            CellValue::Text(raw) => {
+                let safe = neutralize_csv_formula_cow(raw, self.neutralize_formulas);
+                if cell.excluded && self.opts.parse_asterisk_exclusions {
+                    if can_export_excluded_text_unquoted(&safe, self.opts) {
+                        self.write_sep();
+                        if needs_csv_quotes("*", self.opts) {
+                            self.scratch.clear();
+                            self.scratch.push_str(&safe);
+                            self.scratch.push('*');
+                            push_quoted_csv_field(&mut self.out, &self.scratch, self.opts.quote_char);
+                        } else {
+                            self.out.push_str(&safe);
+                            self.out.push('*');
+                        }
+                    } else {
+                        let encoded = encode_quoted_excluded_text(&safe);
+                        self.write_field(&encoded, true);
+                    }
+                } else if self.opts.parse_asterisk_exclusions
                     && let Some(escaped) = escape_quoted_active_text(&safe)
                 {
-                    Self { text: escaped, force_quote: true }
+                    self.write_field(&escaped, true);
                 } else {
-                    let force_quote = is_ambiguous_csv_text(&safe, opts);
-                    Self { text: safe, force_quote }
+                    let force_quote = is_ambiguous_csv_text(&safe, self.opts);
+                    self.write_field(&safe, force_quote);
                 }
             }
         }
     }
 
-    fn format(&self, opts: &CsvOptions) -> String {
-        if self.force_quote { quote_csv_field(&self.text, opts.quote_char) } else { format_csv_field(&self.text, opts) }
+    fn finish(self) -> String {
+        self.out
     }
 }
 
 /// Serialize string rows into RFC-4180 delimited text (`\n` line endings).
 #[must_use]
 pub fn write_delimited_records(rows: &[Vec<String>], opts: &CsvOptions) -> String {
-    let mut out = String::new();
+    let est_bytes: usize = rows.iter().map(|row| row.iter().map(String::len).sum::<usize>().saturating_add(row.len())).sum();
+    let mut out = String::with_capacity(est_bytes);
     for (r_idx, row) in rows.iter().enumerate() {
         if r_idx > 0 {
             out.push('\n');
@@ -538,23 +677,7 @@ pub fn write_delimited_records(rows: &[Vec<String>], opts: &CsvOptions) -> Strin
             if c_idx > 0 {
                 out.push(opts.delimiter);
             }
-            out.push_str(&format_csv_field(field, opts));
-        }
-    }
-    out
-}
-
-fn write_export_records(rows: &[Vec<CsvExportField>], opts: &CsvOptions) -> String {
-    let mut out = String::new();
-    for (r_idx, row) in rows.iter().enumerate() {
-        if r_idx > 0 {
-            out.push('\n');
-        }
-        for (c_idx, field) in row.iter().enumerate() {
-            if c_idx > 0 {
-                out.push(opts.delimiter);
-            }
-            out.push_str(&field.format(opts));
+            push_csv_field(&mut out, field, opts);
         }
     }
     out
@@ -568,9 +691,9 @@ pub fn export_datasheet_to_csv(sheet: &DataSheet, opts: &CsvOptions) -> Result<S
 /// Export a [`DataSheet`] into RFC-4180 CSV/TSV text with configurable spreadsheet formula neutralization.
 pub fn export_datasheet_to_csv_with_neutralization(sheet: &DataSheet, opts: &CsvOptions, neutralize_formulas: bool) -> Result<String, FormatError> {
     sheet.archetype.validate()?;
-    let rows = match &sheet.archetype {
-        TableArchetype::Xy(t) => export_xy_rows(t, opts, neutralize_formulas),
-        TableArchetype::Column(t) => export_dataset_table_rows(
+    let out = match &sheet.archetype {
+        TableArchetype::Xy(t) => export_xy_csv(t, opts, neutralize_formulas),
+        TableArchetype::Column(t) => export_dataset_table_csv(
             "Row Title",
             t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty()),
             &t.row_titles,
@@ -580,7 +703,7 @@ pub fn export_datasheet_to_csv_with_neutralization(sheet: &DataSheet, opts: &Csv
             opts,
             neutralize_formulas,
         ),
-        TableArchetype::Grouped(t) => export_dataset_table_rows(
+        TableArchetype::Grouped(t) => export_dataset_table_csv(
             &t.row_factor_title,
             t.row_titles.iter().any(|s| !s.is_empty()),
             &t.row_titles,
@@ -590,7 +713,7 @@ pub fn export_datasheet_to_csv_with_neutralization(sheet: &DataSheet, opts: &Csv
             opts,
             neutralize_formulas,
         ),
-        TableArchetype::Contingency(t) => export_dataset_table_rows(
+        TableArchetype::Contingency(t) => export_dataset_table_csv(
             &t.row_factor_title,
             t.row_titles.iter().any(|s| !s.is_empty()),
             &t.row_titles,
@@ -600,23 +723,29 @@ pub fn export_datasheet_to_csv_with_neutralization(sheet: &DataSheet, opts: &Csv
             opts,
             neutralize_formulas,
         ),
-        TableArchetype::Survival(t) => export_survival_rows(t, opts, neutralize_formulas),
-        TableArchetype::PartsOfWhole(t) => export_parts_of_whole_rows(t, opts, neutralize_formulas),
-        TableArchetype::MultipleVariables(t) => export_multivar_rows(t, opts, neutralize_formulas),
-        TableArchetype::Nested(t) => export_nested_rows(t, opts, neutralize_formulas),
+        TableArchetype::Survival(t) => export_survival_csv(t, opts, neutralize_formulas),
+        TableArchetype::PartsOfWhole(t) => export_parts_of_whole_csv(t, opts, neutralize_formulas),
+        TableArchetype::MultipleVariables(t) => export_multivar_csv(t, opts, neutralize_formulas),
+        TableArchetype::Nested(t) => export_nested_csv(t, opts, neutralize_formulas),
     };
-    Ok(write_export_records(&rows, opts))
+    Ok(out)
 }
 
-fn export_xy_rows(t: &XyTable, opts: &CsvOptions, neutralize_formulas: bool) -> Vec<Vec<CsvExportField>> {
+fn export_xy_csv(t: &XyTable, opts: &CsvOptions, neutralize_formulas: bool) -> String {
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
-    let mut header = Vec::new();
-    if include_row_titles {
-        header.push(CsvExportField::header("Row Title", neutralize_formulas));
-    }
     let is_gen_seq = matches!(t.x_mode, XColumnMode::GeneratedSequence { .. });
+    let x_cols = if is_gen_seq { 1 } else { t.x_mode.subcolumn_count() };
+    let y_cols: usize = t.data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
+    let total_cols = usize::from(include_row_titles) + x_cols + y_cols;
+    let row_count = t.row_count();
+    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
+
+    writer.start_row();
+    if include_row_titles {
+        writer.write_header("Row Title");
+    }
     if is_gen_seq {
-        header.push(CsvExportField::header(&t.x_title, neutralize_formulas));
+        writer.write_header(&t.x_title);
     } else {
         let x_subs = t.x_mode.subcolumn_count();
         match t.x_mode {
@@ -624,48 +753,50 @@ fn export_xy_rows(t: &XyTable, opts: &CsvOptions, neutralize_formulas: bool) -> 
                 let sub_labels = subcolumn_mode.subcolumn_labels();
                 for s in 0..x_subs {
                     let suffix = sub_labels.get(s).map(String::as_str).unwrap_or("X");
-                    header.push(CsvExportField::header_with_suffix(&t.x_title, suffix, neutralize_formulas));
+                    writer.write_header_with_suffix(&t.x_title, suffix);
                 }
             }
             _ => {
                 for s in 0..x_subs {
-                    let raw = if s == 0 { t.x_title.clone() } else { format!("{}:{}", t.x_title, s + 1) };
-                    header.push(CsvExportField::header(&raw, neutralize_formulas));
+                    if s == 0 {
+                        writer.write_header(&t.x_title);
+                    } else {
+                        let raw = format!("{}:{}", t.x_title, s + 1);
+                        writer.write_header(&raw);
+                    }
                 }
             }
         }
     }
-    push_dataset_headers(&mut header, &t.data_sets, t.y_subcolumn_mode, neutralize_formulas);
-    let mut rows = vec![header];
-    for r in 0..t.row_count() {
-        let mut row = Vec::new();
+    write_dataset_headers(&mut writer, &t.data_sets, t.y_subcolumn_mode);
+
+    for r in 0..row_count {
+        writer.start_row();
         if include_row_titles {
-            row.push(CsvExportField::label(t.row_titles.get(r).map(String::as_str).unwrap_or(""), neutralize_formulas));
+            writer.write_label(t.row_titles.get(r).map(String::as_str).unwrap_or(""));
         }
         if is_gen_seq {
             let cell = t.materialized_x_cell_at(r);
-            row.push(CsvExportField::cell(&cell, opts, neutralize_formulas));
+            writer.write_cell(&cell);
         } else {
             let x_subs = t.x_mode.subcolumn_count();
             for s in 0..x_subs {
-                let field =
-                    t.x_cells.get(r).and_then(|subs| subs.get(s)).map(|c| CsvExportField::cell(c, opts, neutralize_formulas)).unwrap_or_else(|| {
-                        t.x_value_at(r).map_or_else(
-                            || CsvExportField::unquoted(String::new()),
-                            |v| CsvExportField::cell(&Cell::number(v), opts, neutralize_formulas),
-                        )
-                    });
-                row.push(field);
+                if let Some(cell) = t.x_cells.get(r).and_then(|subs| subs.get(s)) {
+                    writer.write_cell(cell);
+                } else if let Some(v) = t.x_value_at(r) {
+                    writer.write_number_cell(v, false);
+                } else {
+                    writer.write_empty_cell();
+                }
             }
         }
-        push_dataset_row(&mut row, &t.data_sets, r, opts, neutralize_formulas);
-        rows.push(row);
+        write_dataset_row(&mut writer, &t.data_sets, r);
     }
-    rows
+    writer.finish()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn export_dataset_table_rows(
+fn export_dataset_table_csv(
     row_title_header: &str,
     include_row_titles: bool,
     row_titles: &[String],
@@ -674,155 +805,186 @@ fn export_dataset_table_rows(
     row_count: usize,
     opts: &CsvOptions,
     neutralize_formulas: bool,
-) -> Vec<Vec<CsvExportField>> {
-    let mut header = Vec::new();
+) -> String {
+    let data_cols: usize = data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
+    let total_cols = usize::from(include_row_titles) + data_cols;
+    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
+
+    writer.start_row();
     if include_row_titles {
-        header.push(CsvExportField::header(row_title_header, neutralize_formulas));
+        writer.write_header(row_title_header);
     }
-    push_dataset_headers(&mut header, data_sets, mode, neutralize_formulas);
-    let mut rows = vec![header];
+    write_dataset_headers(&mut writer, data_sets, mode);
+
     for r in 0..row_count {
-        let mut row = Vec::new();
+        writer.start_row();
         if include_row_titles {
-            row.push(CsvExportField::label(row_titles.get(r).map(String::as_str).unwrap_or(""), neutralize_formulas));
+            writer.write_label(row_titles.get(r).map(String::as_str).unwrap_or(""));
         }
-        push_dataset_row(&mut row, data_sets, r, opts, neutralize_formulas);
-        rows.push(row);
+        write_dataset_row(&mut writer, data_sets, r);
     }
-    rows
+    writer.finish()
 }
 
-fn export_survival_rows(t: &SurvivalTable, opts: &CsvOptions, neutralize_formulas: bool) -> Vec<Vec<CsvExportField>> {
+fn export_survival_csv(t: &SurvivalTable, opts: &CsvOptions, neutralize_formulas: bool) -> String {
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
-    let mut header = Vec::new();
+    let cohort_cols: usize = t.cohorts.iter().map(DataSetColumn::subcolumn_count).sum();
+    let total_cols = usize::from(include_row_titles) + 1 + cohort_cols;
+    let row_count = t.row_count();
+    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
+
+    writer.start_row();
     if include_row_titles {
-        header.push(CsvExportField::header("Row Title", neutralize_formulas));
+        writer.write_header("Row Title");
     }
-    header.push(CsvExportField::header(&t.time_title, neutralize_formulas));
-    push_dataset_headers(&mut header, &t.cohorts, SubcolumnMode::Single, neutralize_formulas);
-    let mut rows = vec![header];
-    for r in 0..t.row_count() {
-        let mut row = Vec::new();
+    writer.write_header(&t.time_title);
+    write_dataset_headers(&mut writer, &t.cohorts, SubcolumnMode::Single);
+
+    for r in 0..row_count {
+        writer.start_row();
         if include_row_titles {
-            row.push(CsvExportField::label(t.row_titles.get(r).map(String::as_str).unwrap_or(""), neutralize_formulas));
+            writer.write_label(t.row_titles.get(r).map(String::as_str).unwrap_or(""));
         }
-        let t_cell = t.times.get(r).cloned().unwrap_or_default();
-        row.push(CsvExportField::cell(&t_cell, opts, neutralize_formulas));
-        push_dataset_row(&mut row, &t.cohorts, r, opts, neutralize_formulas);
-        rows.push(row);
+        match t.times.get(r) {
+            Some(cell) => writer.write_cell(cell),
+            None => writer.write_empty_cell(),
+        }
+        write_dataset_row(&mut writer, &t.cohorts, r);
     }
-    rows
+    writer.finish()
 }
 
-fn export_parts_of_whole_rows(t: &PartsOfWholeTable, opts: &CsvOptions, neutralize_formulas: bool) -> Vec<Vec<CsvExportField>> {
-    let mut header = vec![CsvExportField::header("Slice", neutralize_formulas)];
-    push_dataset_headers(&mut header, &t.data_sets, SubcolumnMode::Single, neutralize_formulas);
-    let mut rows = vec![header];
-    for r in 0..t.row_count() {
-        let mut row = vec![CsvExportField::label(t.slice_labels.get(r).map(String::as_str).unwrap_or(""), neutralize_formulas)];
-        push_dataset_row(&mut row, &t.data_sets, r, opts, neutralize_formulas);
-        rows.push(row);
+fn export_parts_of_whole_csv(t: &PartsOfWholeTable, opts: &CsvOptions, neutralize_formulas: bool) -> String {
+    let data_cols: usize = t.data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
+    let total_cols = 1 + data_cols;
+    let row_count = t.row_count();
+    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
+
+    writer.start_row();
+    writer.write_header("Slice");
+    write_dataset_headers(&mut writer, &t.data_sets, SubcolumnMode::Single);
+
+    for r in 0..row_count {
+        writer.start_row();
+        writer.write_label(t.slice_labels.get(r).map(String::as_str).unwrap_or(""));
+        write_dataset_row(&mut writer, &t.data_sets, r);
     }
-    rows
+    writer.finish()
 }
 
-fn export_multivar_rows(t: &MultipleVariablesTable, opts: &CsvOptions, neutralize_formulas: bool) -> Vec<Vec<CsvExportField>> {
+fn export_multivar_csv(t: &MultipleVariablesTable, opts: &CsvOptions, neutralize_formulas: bool) -> String {
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
-    let mut header = Vec::new();
+    let total_cols = usize::from(include_row_titles) + t.variables.len();
+    let row_count = t.row_count();
+    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
+
+    writer.start_row();
     if include_row_titles {
-        header.push(CsvExportField::header("Row Title", neutralize_formulas));
+        writer.write_header("Row Title");
     }
     for var in &t.variables {
-        header.push(CsvExportField::header(&var.title, neutralize_formulas));
+        writer.write_header(&var.title);
     }
-    let mut rows = vec![header];
-    for r in 0..t.row_count() {
-        let mut row = Vec::new();
+
+    for r in 0..row_count {
+        writer.start_row();
         if include_row_titles {
-            row.push(CsvExportField::label(t.row_titles.get(r).map(String::as_str).unwrap_or(""), neutralize_formulas));
+            writer.write_label(t.row_titles.get(r).map(String::as_str).unwrap_or(""));
         }
         for var in &t.variables {
-            let cell = var.cells.get(r).cloned().unwrap_or_default();
-            row.push(CsvExportField::cell(&cell, opts, neutralize_formulas));
+            match var.cells.get(r) {
+                Some(cell) => writer.write_cell(cell),
+                None => writer.write_empty_cell(),
+            }
         }
-        rows.push(row);
     }
-    rows
+    writer.finish()
 }
 
-fn format_nested_subcolumn_header(group_title: &str, sub_title: &str, s_idx: usize, neutralize_formulas: bool) -> CsvExportField {
+fn write_nested_subcolumn_header(writer: &mut CsvStreamWriter<'_>, group_title: &str, sub_title: &str, s_idx: usize) {
     let raw_prefix = format!("{group_title}:");
     if let Some(rest) = sub_title.strip_prefix(&raw_prefix)
         && !rest.trim().is_empty()
     {
-        return CsvExportField::header(sub_title, neutralize_formulas);
+        writer.write_header(sub_title);
+        return;
     }
     let trimmed_group = group_title.trim();
     if trimmed_group.is_empty() {
-        return CsvExportField::header(sub_title, neutralize_formulas);
+        writer.write_header(sub_title);
+        return;
     }
     let trimmed_prefix = format!("{trimmed_group}:");
     let trimmed_sub = sub_title.trim();
     if let Some(rest) = trimmed_sub.strip_prefix(&trimmed_prefix) {
-        return if rest.trim().is_empty() {
-            CsvExportField::header(&format!("{trimmed_prefix}{}", s_idx + 1), neutralize_formulas)
+        if rest.trim().is_empty() {
+            writer.write_header(&format!("{trimmed_prefix}{}", s_idx + 1));
         } else {
-            CsvExportField::header(trimmed_sub, neutralize_formulas)
-        };
+            writer.write_header(trimmed_sub);
+        }
+        return;
     }
     let effective_sub = if trimmed_sub.is_empty() { format!("{}", s_idx + 1) } else { trimmed_sub.to_owned() };
-    CsvExportField::header(&format!("{trimmed_prefix}{effective_sub}"), neutralize_formulas)
+    writer.write_header(&format!("{trimmed_prefix}{effective_sub}"));
 }
 
-fn export_nested_rows(t: &NestedTable, opts: &CsvOptions, neutralize_formulas: bool) -> Vec<Vec<CsvExportField>> {
+fn export_nested_csv(t: &NestedTable, opts: &CsvOptions, neutralize_formulas: bool) -> String {
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
-    let mut header = Vec::new();
+    let group_cols: usize = t.groups.iter().map(|g| g.biological_unit_count().max(g.subcolumn_titles.len())).sum();
+    let total_cols = usize::from(include_row_titles) + group_cols;
+    let row_count = t.row_count();
+    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
+
+    writer.start_row();
     if include_row_titles {
-        header.push(CsvExportField::header("Row Title", neutralize_formulas));
+        writer.write_header("Row Title");
     }
     for g in &t.groups {
         for (s_idx, sub_title) in g.subcolumn_titles.iter().enumerate() {
-            header.push(format_nested_subcolumn_header(&g.title, sub_title, s_idx, neutralize_formulas));
+            write_nested_subcolumn_header(&mut writer, &g.title, sub_title, s_idx);
         }
     }
-    let mut rows = vec![header];
-    for r in 0..t.row_count() {
-        let mut row = Vec::new();
+
+    for r in 0..row_count {
+        writer.start_row();
         if include_row_titles {
-            row.push(CsvExportField::label(t.row_titles.get(r).map(String::as_str).unwrap_or(""), neutralize_formulas));
+            writer.write_label(t.row_titles.get(r).map(String::as_str).unwrap_or(""));
         }
         for g in &t.groups {
             for s in 0..g.biological_unit_count() {
-                let cell = g.cells.get(r).and_then(|subs| subs.get(s)).cloned().unwrap_or_default();
-                row.push(CsvExportField::cell(&cell, opts, neutralize_formulas));
+                match g.cells.get(r).and_then(|subs| subs.get(s)) {
+                    Some(cell) => writer.write_cell(cell),
+                    None => writer.write_empty_cell(),
+                }
             }
         }
-        rows.push(row);
     }
-    rows
+    writer.finish()
 }
 
-fn push_dataset_headers(header: &mut Vec<CsvExportField>, data_sets: &[DataSetColumn], mode: SubcolumnMode, neutralize_formulas: bool) {
+fn write_dataset_headers(writer: &mut CsvStreamWriter<'_>, data_sets: &[DataSetColumn], mode: SubcolumnMode) {
     let sub_labels = mode.subcolumn_labels();
     let subs = mode.subcolumn_count();
     for ds in data_sets {
         if subs <= 1 {
-            header.push(CsvExportField::header(&ds.title, neutralize_formulas));
+            writer.write_header(&ds.title);
         } else {
             for idx in 0..subs {
                 let suffix = sub_labels.get(idx).map(String::as_str).unwrap_or("Y");
-                header.push(CsvExportField::header_with_suffix(&ds.title, suffix, neutralize_formulas));
+                writer.write_header_with_suffix(&ds.title, suffix);
             }
         }
     }
 }
 
-fn push_dataset_row(row: &mut Vec<CsvExportField>, data_sets: &[DataSetColumn], r: usize, opts: &CsvOptions, neutralize_formulas: bool) {
+fn write_dataset_row(writer: &mut CsvStreamWriter<'_>, data_sets: &[DataSetColumn], r: usize) {
     for ds in data_sets {
         let subs = ds.subcolumn_count();
         for s in 0..subs {
-            let cell = ds.cell(r, s).cloned().unwrap_or_default();
-            row.push(CsvExportField::cell(&cell, opts, neutralize_formulas));
+            match ds.cell(r, s) {
+                Some(cell) => writer.write_cell(cell),
+                None => writer.write_empty_cell(),
+            }
         }
     }
 }
