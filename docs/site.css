@@ -856,6 +856,11 @@ main {
   font-size: .9rem;
   color: var(--ink);
 }
+.platform-card .platform-note {
+  margin-top: .5rem;
+  font-size: .82rem;
+  color: var(--muted);
+}
 .platform-cmd {
   margin: .55rem 0 0;
   padding: .45rem .65rem;

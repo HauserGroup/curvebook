@@ -135,7 +135,7 @@
 
           <h3>Known issues</h3>
           <ul>
-            <li><strong>Unsigned Windows installers:</strong> Beta Windows <code>.msi</code> installers ship unsigned, so SmartScreen shows an unknown-publisher warning. Verify checksums and build attestations first, or install from the <a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Microsoft Store</a>. See <a href="manual/latest/troubleshooting.html#known-issues">Troubleshooting</a>.</li>
+            <li><strong>Unsigned Windows installers:</strong> Standalone Windows <code>.msi</code> installers cannot be code-signed, so SmartScreen warns and Smart App Control may block them. Use the signed <a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Microsoft Store</a> app instead. See <a href="manual/latest/troubleshooting.html#known-issues">Troubleshooting</a>.</li>
             <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish still carry a Draft label until native scientific review finishes.</li>
             <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
           </ul>
