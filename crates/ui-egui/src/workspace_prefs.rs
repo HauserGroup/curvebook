@@ -1,0 +1,614 @@
+//! Workspace layout preferences, named workspace presets, UI scale migration, and recent items
+//! persistence helpers (`preferences.json`).
+
+use curvebook_math::SafeClamp;
+
+use crate::{dialogs_canvas, egui_shell};
+
+/// Default interface zoom scale factor (`1.0x`).
+pub const DEFAULT_UI_SCALE: f32 = 1.0;
+
+/// Minimum allowed interface zoom scale factor (`75%`).
+pub const MIN_UI_SCALE: f32 = 0.75;
+
+/// Maximum allowed interface zoom scale factor (`300%`).
+pub const MAX_UI_SCALE: f32 = 3.0;
+
+/// Discrete step applied by `Cmd/Ctrl +` and `Cmd/Ctrl -` (`10%`).
+pub const UI_SCALE_STEP: f32 = 0.1;
+
+/// Current persisted `preferences.json` schema version supported for `ui_scale` migration.
+pub const CURRENT_UI_PREFERENCES_VERSION: u32 = 1;
+
+/// Clamp and quantize a requested `ui_scale` into `[MIN_UI_SCALE, MAX_UI_SCALE]` (2 decimal places).
+#[must_use]
+pub fn clamp_ui_scale(scale: f32) -> f32 {
+    if !scale.is_finite() || scale <= 0.0 {
+        return DEFAULT_UI_SCALE;
+    }
+    let clamped = scale.clamp_or_lo(MIN_UI_SCALE, MAX_UI_SCALE);
+    (clamped * 100.0).round() / 100.0
+}
+
+/// Extract and migrate `ui_scale` (`"ui_scale"` or legacy v0 `"scale"`/`"uiScale"`) from a
+/// `PreferencesFile.extra` map.
+///
+/// # Errors
+/// Returns an error if a present `ui_scale` entry is not a finite positive JSON number.
+pub fn extract_ui_scale_from_preferences_extra(extra: &serde_json::Map<String, serde_json::Value>) -> Result<Option<f32>, String> {
+    let raw_val = extra.get("ui_scale").or_else(|| extra.get("scale")).or_else(|| extra.get("uiScale"));
+    let Some(val) = raw_val else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(num) = val.as_f64() else {
+        return Err(String::from("`ui_scale` preference must be a finite positive number"));
+    };
+    if !num.is_finite() || num <= 0.0 {
+        return Err(format!("`ui_scale` preference `{num}` must be finite and positive"));
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let scale_f32 = num as f32;
+    Ok(Some(clamp_ui_scale(scale_f32)))
+}
+
+/// Store migrated `ui_scale` cleanly inside a `PreferencesFile.extra` map, clearing legacy v0 keys.
+pub fn write_ui_scale_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, scale: f32) {
+    extra.remove("scale");
+    extra.remove("uiScale");
+    let clamped = clamp_ui_scale(scale);
+    if (clamped - DEFAULT_UI_SCALE).abs() > 0.001 {
+        let rounded_f64 = (f64::from(clamped) * 100.0).round() / 100.0;
+        extra.insert(String::from("ui_scale"), serde_json::json!(rounded_f64));
+    } else {
+        extra.remove("ui_scale");
+    }
+}
+
+/// Extract a persisted Descriptive Statistics default [`curvebook_doc::DescriptiveSpec`] from a
+/// `PreferencesFile.extra` map.
+///
+/// # Errors
+/// Returns an error if a present `"descriptive_stats_default"` entry is malformed or carries
+/// invalid numeric bounds (`custom_upper_percentile`, `hypothetical_value`, or `significant_digits`).
+pub fn extract_descriptive_default_from_preferences_extra(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<curvebook_doc::DescriptiveSpec>, String> {
+    let Some(val) = extra.get("descriptive_stats_default") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let mut spec: curvebook_doc::DescriptiveSpec =
+        serde_json::from_value(val.clone()).map_err(|err| format!("`descriptive_stats_default` preference is invalid: {err}"))?;
+    if let Some(p) = spec.custom_upper_percentile
+        && (!p.is_finite() || !(50.0..100.0).contains(&p))
+    {
+        return Err(format!("`descriptive_stats_default.custom_upper_percentile` ({p}) must lie in [50, 100)"));
+    }
+    if let Some(mu) = spec.hypothetical_value
+        && !mu.is_finite()
+    {
+        return Err(String::from("`descriptive_stats_default.hypothetical_value` must be finite"));
+    }
+    if let Some(d) = spec.significant_digits
+        && !(1..=15).contains(&d)
+    {
+        return Err(format!("`descriptive_stats_default.significant_digits` ({d}) must lie in 1..=15"));
+    }
+    spec.save_as_default = false;
+    Ok(Some(spec))
+}
+
+/// Default left Project Navigator dock width in logical points (`1.0x`).
+pub const DEFAULT_NAVIGATOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator).default_w_pt;
+
+/// Minimum left Project Navigator dock width in logical points (`1.0x`).
+pub const MIN_NAVIGATOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator).min_w_pt;
+
+/// Maximum left Project Navigator dock width in logical points (`1.0x`).
+pub const MAX_NAVIGATOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator).max_w_pt;
+
+/// Default right Format Inspector dock width in logical points (`1.0x`).
+pub const DEFAULT_INSPECTOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector).default_w_pt;
+
+/// Minimum right Format Inspector dock width in logical points (`1.0x`).
+pub const MIN_INSPECTOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector).min_w_pt;
+
+/// Maximum right Format Inspector dock width in logical points (`1.0x`).
+pub const MAX_INSPECTOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector).max_w_pt;
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Persisted desktop workspace pane visibility and width settings (`preferences.json`, `R10.41`).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceLayoutPreferences {
+    #[serde(default = "default_true")]
+    pub navigator_open: bool,
+    #[serde(default)]
+    pub family_open: bool,
+    #[serde(default = "default_true")]
+    pub inspector_open: bool,
+    #[serde(default)]
+    pub leading_collapsed_rail: bool,
+    #[serde(default)]
+    pub trailing_collapsed_rail: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leading_width_pt: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_width_pt: Option<f32>,
+}
+
+impl Default for WorkspaceLayoutPreferences {
+    fn default() -> Self {
+        let nav = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator);
+        let family = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Family);
+        let insp = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector);
+        Self {
+            navigator_open: nav.default_open,
+            family_open: family.default_open,
+            inspector_open: insp.default_open,
+            leading_collapsed_rail: nav.default_collapsed_rail,
+            trailing_collapsed_rail: insp.default_collapsed_rail,
+            leading_width_pt: None,
+            trailing_width_pt: None,
+        }
+    }
+}
+
+/// Bit-exact `Eq` snapshot of [`WorkspaceLayoutPreferences`] for host preference change detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceLayoutFingerprint {
+    pub navigator_open: bool,
+    pub family_open: bool,
+    pub inspector_open: bool,
+    pub leading_collapsed_rail: bool,
+    pub trailing_collapsed_rail: bool,
+    pub leading_width_bits: Option<u32>,
+    pub trailing_width_bits: Option<u32>,
+}
+
+impl WorkspaceLayoutPreferences {
+    /// Clamp finite widths to canonical bounds, quantize to `0.1 pt`, and clear near-default widths.
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        let nav = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator);
+        let insp = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector);
+        Self {
+            navigator_open: self.navigator_open,
+            family_open: self.family_open,
+            inspector_open: self.inspector_open,
+            leading_collapsed_rail: self.leading_collapsed_rail,
+            trailing_collapsed_rail: self.trailing_collapsed_rail,
+            leading_width_pt: nav.normalize_width_opt(self.leading_width_pt),
+            trailing_width_pt: insp.normalize_width_opt(self.trailing_width_pt),
+        }
+    }
+
+    /// Return a bit-exact `Eq` fingerprint after canonical normalization.
+    #[must_use]
+    pub fn fingerprint(self) -> WorkspaceLayoutFingerprint {
+        let norm = self.normalized();
+        WorkspaceLayoutFingerprint {
+            navigator_open: norm.navigator_open,
+            family_open: norm.family_open,
+            inspector_open: norm.inspector_open,
+            leading_collapsed_rail: norm.leading_collapsed_rail,
+            trailing_collapsed_rail: norm.trailing_collapsed_rail,
+            leading_width_bits: norm.leading_width_pt.map(f32::to_bits),
+            trailing_width_bits: norm.trailing_width_pt.map(f32::to_bits),
+        }
+    }
+}
+
+/// Named desktop workspace layout presets exposed under `Window › Workspace Presets` (`R31.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkspacePreset {
+    Default,
+    DataPrep,
+    Modeling,
+    Publication,
+    Compact,
+}
+
+impl WorkspacePreset {
+    /// Ordered list of all shipped workspace presets.
+    pub const ALL: [Self; 5] = [Self::Default, Self::DataPrep, Self::Modeling, Self::Publication, Self::Compact];
+
+    /// Parse a preset slug (`default`, `data_prep`, `modeling`, `publication`, `compact`).
+    #[must_use]
+    pub fn from_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+            "default" => Some(Self::Default),
+            "data_prep" | "dataprep" => Some(Self::DataPrep),
+            "modeling" | "modelling" => Some(Self::Modeling),
+            "publication" | "pub" => Some(Self::Publication),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+
+    /// Canonical wire/parameter slug for this preset.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::DataPrep => "data_prep",
+            Self::Modeling => "modeling",
+            Self::Publication => "publication",
+            Self::Compact => "compact",
+        }
+    }
+
+    /// Pane visibility, collapsed-rail, and width settings for this preset.
+    #[must_use]
+    pub fn preferences(self) -> WorkspaceLayoutPreferences {
+        match self {
+            Self::Default => WorkspaceLayoutPreferences::default(),
+            Self::DataPrep => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: false,
+                inspector_open: true,
+                leading_collapsed_rail: false,
+                trailing_collapsed_rail: false,
+                leading_width_pt: Some(220.0),
+                trailing_width_pt: None,
+            }
+            .normalized(),
+            Self::Modeling => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: true,
+                inspector_open: true,
+                leading_collapsed_rail: false,
+                trailing_collapsed_rail: false,
+                leading_width_pt: None,
+                trailing_width_pt: Some(300.0),
+            }
+            .normalized(),
+            Self::Publication => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: false,
+                inspector_open: true,
+                leading_collapsed_rail: true,
+                trailing_collapsed_rail: false,
+                leading_width_pt: None,
+                trailing_width_pt: Some(320.0),
+            }
+            .normalized(),
+            Self::Compact => WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: false,
+                inspector_open: true,
+                leading_collapsed_rail: true,
+                trailing_collapsed_rail: true,
+                leading_width_pt: None,
+                trailing_width_pt: None,
+            }
+            .normalized(),
+        }
+    }
+
+    /// Default Navigator / Family vertical split fraction for this preset.
+    #[must_use]
+    pub const fn nav_split_fraction(self) -> f32 {
+        match self {
+            Self::DataPrep => 0.65,
+            Self::Modeling => 0.60,
+            Self::Default | Self::Publication | Self::Compact => 0.62,
+        }
+    }
+
+    /// Identify which preset (if any) matches `prefs` exactly.
+    #[must_use]
+    pub fn from_preferences(prefs: WorkspaceLayoutPreferences) -> Option<Self> {
+        let fp = prefs.fingerprint();
+        Self::ALL.into_iter().find(|preset| preset.preferences().fingerprint() == fp)
+    }
+
+    /// Return the next preset in cyclic order (`Default -> DataPrep -> Modeling -> Publication -> Compact -> Default`).
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Default => Self::DataPrep,
+            Self::DataPrep => Self::Modeling,
+            Self::Modeling => Self::Publication,
+            Self::Publication => Self::Compact,
+            Self::Compact => Self::Default,
+        }
+    }
+}
+
+/// Extract persisted [`WorkspaceLayoutPreferences`] from a `PreferencesFile.extra` map (`R10.41`).
+///
+/// # Errors
+/// Returns an error if a present `"workspace_layout"` entry is malformed or contains non-finite
+/// or non-positive dock widths.
+pub fn extract_workspace_layout_from_preferences_extra(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<WorkspaceLayoutPreferences>, String> {
+    let Some(val) = extra.get("workspace_layout") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = val.as_object() else {
+        return Err(String::from("`workspace_layout` preference must be a JSON object"));
+    };
+    for key in ["leading_width_pt", "trailing_width_pt"] {
+        if let Some(w_val) = obj.get(key)
+            && !w_val.is_null()
+        {
+            let Some(num) = w_val.as_f64() else {
+                return Err(format!("`workspace_layout.{key}` must be a finite positive number"));
+            };
+            if !num.is_finite() || num <= 0.0 {
+                return Err(format!("`workspace_layout.{key}` ({num}) must be finite and positive"));
+            }
+        }
+    }
+    let parsed: WorkspaceLayoutPreferences =
+        serde_json::from_value(val.clone()).map_err(|err| format!("`workspace_layout` preference is invalid: {err}"))?;
+    Ok(Some(parsed.normalized()))
+}
+
+/// Store or clear the user's persisted [`WorkspaceLayoutPreferences`] inside a `PreferencesFile.extra` map.
+pub fn write_workspace_layout_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, prefs: WorkspaceLayoutPreferences) {
+    let normalized = prefs.normalized();
+    if normalized == WorkspaceLayoutPreferences::default() {
+        extra.remove("workspace_layout");
+        return;
+    }
+    if let Ok(val) = serde_json::to_value(normalized) {
+        extra.insert(String::from("workspace_layout"), val);
+    }
+}
+
+/// Maximum number of recently used project/data files retained in `preferences.json` (`R10.32`).
+pub const MAX_RECENT_FILES: usize = 10;
+
+/// Maximum number of recently used folders retained in `preferences.json` (`R10.32`).
+pub const MAX_RECENT_FOLDERS: usize = 6;
+
+const MAX_RECENT_PATH_BYTES: usize = 4_096;
+
+/// Persisted list of recently used files and folders shown in **Open a File** (`R10.32`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecentItemsPreferences {
+    /// Most-recently-used file paths (newest first, deduplicated, capped at [`MAX_RECENT_FILES`]).
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Most-recently-used folder paths (newest first, deduplicated, capped at [`MAX_RECENT_FOLDERS`]).
+    #[serde(default)]
+    pub folders: Vec<String>,
+}
+
+fn sanitize_recent_path(raw: &str) -> Option<String> {
+    if raw.trim().is_empty() || raw.len() > MAX_RECENT_PATH_BYTES || raw.contains('\0') {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+fn is_windows_unc_path(path: &str) -> bool {
+    path.starts_with(r"\\")
+}
+
+fn extract_parent_folder(path: &str) -> Option<String> {
+    if is_windows_drive_path(path) {
+        let sep = path.as_bytes()[2] as char;
+        let trimmed = path.trim_end_matches(['\\', '/']);
+        if trimmed.len() <= 2 {
+            // Already at drive root (`C:\`).
+            return None;
+        }
+        let idx = trimmed.rfind(['\\', '/'])?;
+        let parent = trimmed.get(..idx)?;
+        if parent.len() == 2 && parent.as_bytes()[1] == b':' {
+            return sanitize_recent_path(&format!("{parent}{sep}"));
+        }
+        return sanitize_recent_path(parent);
+    }
+    if is_windows_unc_path(path) {
+        let trimmed = path.trim_end_matches(['\\', '/']);
+        let idx = trimmed.rfind(['\\', '/'])?;
+        if idx <= 1 {
+            return None;
+        }
+        let parent = trimmed.get(..idx)?;
+        // Avoid returning bare `\\server` when only `\\server\share` was given.
+        if !parent.get(2..).is_some_and(|rest| rest.contains(['\\', '/'])) {
+            return None;
+        }
+        return sanitize_recent_path(parent);
+    }
+    let parent = std::path::Path::new(path).parent()?;
+    let parent_str = parent.to_str()?;
+    if parent_str.is_empty() {
+        return None;
+    }
+    sanitize_recent_path(parent_str)
+}
+
+fn push_mru(list: &mut Vec<String>, entry: String, cap: usize) {
+    list.retain(|existing| existing != &entry);
+    list.insert(0, entry);
+    list.truncate(cap);
+}
+
+impl RecentItemsPreferences {
+    /// Returns `true` when neither recent files nor recent folders have any entries.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.folders.is_empty()
+    }
+
+    /// Return a deduplicated, length-bounded copy of the recent files and folders lists.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        let mut out = Self::default();
+        for raw in &self.files {
+            if let Some(clean) = sanitize_recent_path(raw)
+                && !out.files.contains(&clean)
+                && out.files.len() < MAX_RECENT_FILES
+            {
+                out.files.push(clean);
+            }
+        }
+        for raw in &self.folders {
+            if let Some(clean) = sanitize_recent_path(raw)
+                && !out.folders.contains(&clean)
+                && out.folders.len() < MAX_RECENT_FOLDERS
+            {
+                out.folders.push(clean);
+            }
+        }
+        out
+    }
+
+    /// Record a recently opened or saved file path (and its parent folder, when present).
+    pub fn record_file(&mut self, raw_path: &str) {
+        let Some(clean) = sanitize_recent_path(raw_path) else {
+            return;
+        };
+        if let Some(folder) = extract_parent_folder(&clean) {
+            push_mru(&mut self.folders, folder, MAX_RECENT_FOLDERS);
+        }
+        push_mru(&mut self.files, clean, MAX_RECENT_FILES);
+    }
+
+    /// Record a recently used folder path.
+    pub fn record_folder(&mut self, raw_path: &str) {
+        let Some(clean) = sanitize_recent_path(raw_path) else {
+            return;
+        };
+        push_mru(&mut self.folders, clean, MAX_RECENT_FOLDERS);
+    }
+
+    /// Clear all remembered recent files and folders.
+    pub fn clear(&mut self) {
+        self.files.clear();
+        self.folders.clear();
+    }
+}
+
+/// Extract persisted [`RecentItemsPreferences`] from a `PreferencesFile.extra` map (`R10.32`).
+///
+/// # Errors
+/// Returns an error if a present `"recent_items"` entry is malformed.
+pub fn extract_recent_items_from_preferences_extra(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<RecentItemsPreferences>, String> {
+    let Some(val) = extra.get("recent_items") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if !val.is_object() {
+        return Err(String::from("`recent_items` preference must be a JSON object"));
+    }
+    let parsed: RecentItemsPreferences = serde_json::from_value(val.clone()).map_err(|err| format!("`recent_items` preference is invalid: {err}"))?;
+    Ok(Some(parsed.normalized()))
+}
+
+/// Store or clear the user's persisted [`RecentItemsPreferences`] inside a `PreferencesFile.extra` map (`R10.32`).
+pub fn write_recent_items_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, prefs: &RecentItemsPreferences) {
+    let normalized = prefs.normalized();
+    if normalized.is_empty() {
+        extra.remove("recent_items");
+        return;
+    }
+    if let Ok(val) = serde_json::to_value(normalized) {
+        extra.insert(String::from("recent_items"), val);
+    }
+}
+
+/// Store or clear the user's persisted Descriptive Statistics default inside a `PreferencesFile.extra` map.
+pub fn write_descriptive_default_to_preferences_extra(
+    extra: &mut serde_json::Map<String, serde_json::Value>,
+    spec: Option<&curvebook_doc::DescriptiveSpec>,
+) {
+    let Some(spec) = spec else {
+        extra.remove("descriptive_stats_default");
+        return;
+    };
+    let mut normalized = spec.clone();
+    normalized.save_as_default = false;
+    if normalized == curvebook_doc::DescriptiveSpec::default() {
+        extra.remove("descriptive_stats_default");
+        return;
+    }
+    if let Ok(val) = serde_json::to_value(&normalized) {
+        extra.insert(String::from("descriptive_stats_default"), val);
+    }
+}
+
+/// Extract persisted [`dialogs_canvas::ExportFigureState`] default from a `PreferencesFile.extra` map (`R10.33`).
+///
+/// # Errors
+/// Returns an error if a present `"export_figure_default"` entry is malformed.
+pub fn extract_export_figure_default_from_preferences_extra(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<dialogs_canvas::ExportFigureState>, String> {
+    let Some(val) = extra.get("export_figure_default") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let state: dialogs_canvas::ExportFigureState =
+        serde_json::from_value(val.clone()).map_err(|err| format!("`export_figure_default` preference is invalid: {err}"))?;
+    Ok(Some(state))
+}
+
+/// Store or clear the user's persisted Export Figure default inside a `PreferencesFile.extra` map (`R10.33`).
+pub fn write_export_figure_default_to_preferences_extra(
+    extra: &mut serde_json::Map<String, serde_json::Value>,
+    state: Option<&dialogs_canvas::ExportFigureState>,
+) {
+    let Some(state) = state else {
+        extra.remove("export_figure_default");
+        return;
+    };
+    if *state == dialogs_canvas::ExportFigureState::default() {
+        extra.remove("export_figure_default");
+        return;
+    }
+    if let Ok(val) = serde_json::to_value(state) {
+        extra.insert(String::from("export_figure_default"), val);
+    }
+}
+
+/// Migrate a raw `preferences.json` JSON object (`v0` -> `v1`), extracting normalized `ui_scale`
+/// while refusing any schema version newer than [`CURRENT_UI_PREFERENCES_VERSION`].
+///
+/// # Errors
+/// Returns an error if the root value is not a JSON object, its `version` field is invalid,
+/// `version > CURRENT_UI_PREFERENCES_VERSION`, or `ui_scale` is malformed.
+pub fn migrate_preferences_value_with_ui_scale(raw: &serde_json::Value) -> Result<(serde_json::Value, f32), String> {
+    let mut obj = raw.as_object().cloned().ok_or_else(|| String::from("preferences root must be a JSON object"))?;
+    let version = match obj.get("version") {
+        None => 0_u64,
+        Some(v) => v.as_u64().ok_or_else(|| String::from("preferences `version` must be an unsigned integer"))?,
+    };
+    if version > u64::from(CURRENT_UI_PREFERENCES_VERSION) {
+        return Err(format!(
+            "preferences schema version {version} is newer than supported version {CURRENT_UI_PREFERENCES_VERSION}; refusing to migrate or overwrite"
+        ));
+    }
+    let scale = extract_ui_scale_from_preferences_extra(&obj)?.unwrap_or(DEFAULT_UI_SCALE);
+    obj.insert(String::from("version"), serde_json::json!(CURRENT_UI_PREFERENCES_VERSION));
+    write_ui_scale_to_preferences_extra(&mut obj, scale);
+    Ok((serde_json::Value::Object(obj), scale))
+}
