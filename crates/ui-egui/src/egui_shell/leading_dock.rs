@@ -326,15 +326,6 @@ struct FamilyHoverPreviewInput<'a> {
     rtl_mirrored: bool,
 }
 
-#[derive(Clone, Copy)]
-struct CompactChipSpec<'a> {
-    max_w: f32,
-    widget_id: &'a str,
-    label: &'a str,
-    selected: bool,
-    enabled: bool,
-}
-
 /// Render the Leading Dock (`240 pt -> 36 pt` collapsed rail) containing `Navigator` and `Family`.
 pub fn render_leading_dock(
     ui: &mut egui::Ui,
@@ -393,7 +384,7 @@ pub fn render_leading_dock(
         state.nav_split_fraction = state.nav_split_fraction.clamp_or_lo(0.30, 0.85);
 
         let show_family_body = ctx_in.layout.family_visible && app.family_open && inner_h >= 220.0;
-        let family_bar_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+        let family_bar_h = 26.0 + tokens.metrics.space_xs * 2.0 + 1.0;
         let splitter_h = if show_family_body { 6.0 } else { 0.0 };
         let family_h =
             if show_family_body { (inner_h * (1.0 - state.nav_split_fraction)).clamp_or_lo(84.0, (inner_h - 116.0).max(84.0)) } else { family_bar_h };
@@ -2120,6 +2111,100 @@ fn evaluate_drag_drop_outcome(
     DragDropOutcome::None
 }
 
+fn render_family_header(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    tokens: &Tokens,
+    enabled: bool,
+    collapsed: bool,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let pad_x = tokens.metrics.space_sm;
+    let row_w = (ui.available_width() - pad_x * 2.0 - 4.0).max(96.0);
+    let header_h = 26.0_f32;
+
+    ui.horizontal(|ui| {
+        ui.add_space(pad_x);
+        let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(row_w, header_h), if enabled { Sense::click() } else { Sense::hover() });
+        let pill_r = CornerRadius::same(tokens.metrics.radius_md);
+        ui.painter().rect_filled(rect, pill_r, tokens.surface_recessed);
+        if enabled && resp.hovered() {
+            ui.painter().rect_filled(rect, pill_r, tokens.hover_bg);
+        }
+
+        let tri_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
+        draw_disclosure_triangle(ui.painter(), Pos2::new(rect.left() + 9.0, rect.center().y), collapsed, tri_fg);
+        let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + 18.0, rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
+        let icon_fg = if enabled { tokens.icon_ink_purple } else { tokens.text_disabled };
+        let family_palette = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Purple, icon_fg, enabled, false);
+        paint_icon_with_palette(ui.painter(), icon_rect, IconId::TreeStructure, IconWeight::Duotone, family_palette);
+
+        let family_title = tr(&app.locale, "nav.family");
+        let count = app.nav.family_nodes.len();
+        let label = format!("{family_title} ({count})");
+        let text_x = icon_rect.right() + tokens.metrics.space_sm;
+        let count_str = count.to_string();
+        let count_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+        let count_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
+        let count_galley = ui.painter().layout_no_wrap(count_str, count_font, count_fg);
+        let badge_w = (count_galley.size().x + 10.0).max(18.0);
+        let badge_h = 16.0_f32;
+        let action_slot_w = 26.0_f32;
+        let badge_right = rect.right() - action_slot_w - tokens.metrics.space_xs;
+        let text_max_w = (badge_right - badge_w - text_x - tokens.metrics.space_sm).max(16.0);
+        let header_fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
+        let (galley, elided) = super::ui_kit::elided_galley(
+            ui.painter(),
+            family_title,
+            super::fonts::section_heading_font_id(ui.ctx(), tokens),
+            header_fg,
+            text_max_w,
+            false,
+        );
+        ui.painter().with_clip_rect(rect.shrink(tokens.metrics.space_xxs)).galley(
+            Pos2::new(text_x, rect.center().y - galley.size().y * 0.5),
+            galley,
+            header_fg,
+        );
+        let badge_rect = Rect::from_min_size(Pos2::new(badge_right - badge_w, rect.center().y - badge_h * 0.5), Vec2::new(badge_w, badge_h));
+        ui.painter().rect_filled(badge_rect, CornerRadius::same(8), tokens.surface_bg);
+        ui.painter().galley(
+            Pos2::new(badge_rect.center().x - count_galley.size().x * 0.5, badge_rect.center().y - count_galley.size().y * 0.5),
+            count_galley,
+            count_fg,
+        );
+
+        if elided {
+            resp = show_tooltip(&resp, tokens, TooltipSpec::new(&label));
+        }
+
+        let glyph = if collapsed { "▸" } else { "▾" };
+        let a11y_lbl = format!("{glyph} {label}");
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, a11y_lbl.clone()));
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(!collapsed));
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: "family.header.toggle",
+                role: "button",
+                label: &label,
+                command_id: Some("ui.family.toggle"),
+                value: Some(json!({ "selected": !collapsed, "collapsed": collapsed, "expanded": !collapsed, "count": count })),
+                enabled,
+                disabled_reason: (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog")),
+                z_layer: ZLayer::Workspace,
+                ellipsized: elided,
+                full_label: elided.then_some(&label),
+            },
+        );
+        if resp.clicked() && enabled {
+            intents.push_ui("ui.family.toggle", json!({}));
+        }
+    });
+}
+
 fn render_family_collapsed_strip(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -2136,43 +2221,8 @@ fn render_family_collapsed_strip(
         ui.cursor().top(),
         Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
     );
-    ui.add_space(1.0);
-    let w = ui.available_width().max(80.0);
-    let h = 28.0_f32;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), if enabled { Sense::click() } else { Sense::hover() });
-    let bg = if enabled && resp.hovered() { tokens.hover_bg } else { tokens.surface_backdrop };
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
-    let tri_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
-    draw_disclosure_triangle(ui.painter(), Pos2::new(rect.left() + 12.0, rect.center().y), true, tri_fg);
-    let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + 22.0, rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-    let icon_fg = if enabled { tokens.icon_ink_purple } else { tokens.text_disabled };
-    let family_palette = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Purple, icon_fg, enabled, false);
-    paint_icon_with_palette(ui.painter(), icon_rect, IconId::TreeStructure, IconWeight::Duotone, family_palette);
-    let family_title = tr(&app.locale, "nav.family");
-    let text_fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
-    let galley = ui.painter().layout_no_wrap(family_title.to_owned(), FontId::proportional(tokens.metrics.font_ui_body_pt), text_fg);
-    ui.painter().galley(Pos2::new(icon_rect.right() + tokens.metrics.space_sm, rect.center().y - galley.size().y * 0.5), galley, text_fg);
-    let a11y_lbl = format!("▸ {family_title}");
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, a11y_lbl.clone()));
-    meta.record_response(
-        ui,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id: "family.header.toggle",
-            role: "button",
-            label: family_title,
-            command_id: Some("ui.family.toggle"),
-            value: Some(json!({ "selected": false })),
-            enabled,
-            disabled_reason: (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog")),
-            z_layer: ZLayer::Workspace,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
-    if resp.clicked() && enabled {
-        intents.push_ui("ui.family.toggle", json!({}));
-    }
+    ui.add_space(1.0 + tokens.metrics.space_xs);
+    render_family_header(ui, app, tokens, enabled, true, meta, intents);
 }
 
 fn render_family_pane(
@@ -2186,29 +2236,17 @@ fn render_family_pane(
     let tokens = ctx_in.tokens;
     let enabled = ctx_in.enabled;
     let locale = &app.locale;
-    let avail_w = ui.available_width().max(100.0);
+    let pad_x = tokens.metrics.space_sm;
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        render_clipped_label(
-            ui,
-            "family.header.title",
-            tr(locale, "nav.family"),
-            (avail_w - 30.0).max(40.0),
-            super::fonts::section_heading_font_id(ui.ctx(), tokens),
-            tokens.text_strong,
-            meta,
-        );
-        let col_resp =
-            render_compact_chip(ui, CompactChipSpec { max_w: 24.0, widget_id: "family.toggle", label: "▾", selected: false, enabled }, tokens, meta);
-        if col_resp.clicked() && enabled {
-            intents.push_ui("ui.family.toggle", json!({}));
-        }
-    });
+    ui.add_space(tokens.metrics.space_xs);
+    render_family_header(ui, app, tokens, enabled, false, meta, intents);
     ui.add_space(2.0);
 
     if app.nav.family_nodes.is_empty() {
-        ui.label(egui::RichText::new(tr(locale, "nav.family_empty")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+        ui.horizontal(|ui| {
+            ui.add_space(pad_x);
+            ui.label(egui::RichText::new(tr(locale, "nav.family_empty")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+        });
         return;
     }
 
@@ -2217,118 +2255,147 @@ fn render_family_pane(
     let doc = app.document();
 
     egui::ScrollArea::vertical().id_salt("leading_family_scroll").auto_shrink([false, false]).show(ui, |ui| {
-        let row_w = (ui.available_width() - tokens.metrics.space_lg).max(80.0);
-        for (idx, (depth, node)) in ordered.iter().enumerate() {
-            let show_sub = node.has_duplicate_title && node.subtitle.is_some();
-            let row_h = if show_sub { 36.0_f32 } else { tokens.metrics.min_hit_target_pt };
-            let Some((rect, mut resp)) = allocate_visible_slot(ui, Vec2::new(row_w, row_h), if enabled { Sense::click() } else { Sense::hover() })
-            else {
-                continue;
-            };
-            let in_chain = node.is_active || node.is_anchor || active_chain.contains(&node.sheet_id);
+        let row_w = (ui.available_width() - pad_x * 2.0 - 4.0).max(96.0);
+        ui.horizontal(|ui| {
+            ui.add_space(pad_x);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (idx, (depth, node)) in ordered.iter().enumerate() {
+                    let show_sub = node.has_duplicate_title && node.subtitle.is_some();
+                    let row_h = if show_sub { 36.0_f32 } else { tokens.metrics.min_hit_target_pt };
+                    let Some((rect, mut resp)) =
+                        allocate_visible_slot(ui, Vec2::new(row_w, row_h), if enabled { Sense::click() } else { Sense::hover() })
+                    else {
+                        continue;
+                    };
+                    let in_chain = node.is_active || node.is_anchor || active_chain.contains(&node.sheet_id);
 
-            if enabled {
-                super::widgets::paint_hover_row(ui, rect, CornerRadius::same(tokens.metrics.radius_md), resp.hovered(), node.is_active, tokens);
-            } else if node.is_active {
-                ui.painter().rect_filled(rect, CornerRadius::same(tokens.metrics.radius_md), tokens.active_bg);
-            }
+                    if enabled {
+                        super::widgets::paint_hover_row(
+                            ui,
+                            rect,
+                            CornerRadius::same(tokens.metrics.radius_md),
+                            resp.hovered(),
+                            node.is_active,
+                            tokens,
+                        );
+                    } else if node.is_active {
+                        ui.painter().rect_filled(rect, CornerRadius::same(tokens.metrics.radius_md), tokens.active_bg);
+                    }
 
-            let line1_y = if show_sub { rect.top() + 12.0 } else { rect.center().y };
-            let indent = ((*depth).min(4) as f32) * 12.0;
-            let spine_x = rect.left() + 6.0 + indent * 0.5;
-            if *depth > 0 {
-                ui.painter().vline(spine_x, rect.top()..=line1_y, Stroke::new(1.0, if in_chain { tokens.accent } else { tokens.divider }));
-                ui.painter().hline(
-                    spine_x..=(rect.left() + 10.0 + indent),
-                    line1_y,
-                    Stroke::new(1.0, if in_chain { tokens.accent } else { tokens.divider }),
-                );
-            }
+                    let line1_y = if show_sub { rect.top() + 12.0 } else { rect.center().y };
+                    let indent = ((*depth).min(4) as f32) * 12.0;
+                    let spine_x = rect.left() + 6.0 + indent * 0.5;
+                    if *depth > 0 {
+                        ui.painter().vline(spine_x, rect.top()..=line1_y, Stroke::new(1.0, if in_chain { tokens.accent } else { tokens.divider }));
+                        ui.painter().hline(
+                            spine_x..=(rect.left() + 10.0 + indent),
+                            line1_y,
+                            Stroke::new(1.0, if in_chain { tokens.accent } else { tokens.divider }),
+                        );
+                    }
 
-            let icon_x = rect.left() + 12.0 + indent;
-            let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-            paint_nav_sheet_icon(ui.painter(), icon_rect, doc, node.section, &node.sheet_id, tokens, true, node.is_active, in_chain);
+                    let icon_x = rect.left() + 12.0 + indent;
+                    let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
+                    paint_nav_sheet_icon(ui.painter(), icon_rect, doc, node.section, &node.sheet_id, tokens, true, node.is_active, in_chain);
 
-            let multi_dep = multi_dependency_badge(doc, &node.sheet_id);
-            let badge_reserve = if multi_dep.is_some() { 56.0 } else { 4.0 };
-            let text_x = icon_rect.right() + 5.0;
-            let max_text_w = (rect.right() - text_x - badge_reserve).max(16.0);
-            let fg = if node.is_active {
-                tokens.selected_accent_text()
-            } else if in_chain {
-                tokens.text_strong
-            } else {
-                tokens.text_primary
-            };
-            let (galley, elided) =
-                super::ui_kit::elided_galley(ui.painter(), &node.title, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, max_text_w, false);
-            let line1_bot = if show_sub { rect.top() + 20.0 } else { rect.bottom() };
-            ui.painter()
-                .with_clip_rect(Rect::from_min_max(Pos2::new(text_x, rect.top()), Pos2::new(rect.right() - badge_reserve, line1_bot)))
-                .galley(Pos2::new(text_x, line1_y - galley.size().y * 0.5), galley, fg);
+                    let multi_dep = multi_dependency_badge(doc, &node.sheet_id);
+                    let badge_reserve = if multi_dep.is_some() { 56.0 } else { 4.0 };
+                    let text_x = icon_rect.right() + 5.0;
+                    let max_text_w = (rect.right() - text_x - badge_reserve).max(16.0);
+                    let fg = if node.is_active {
+                        tokens.selected_accent_text()
+                    } else if in_chain {
+                        tokens.text_strong
+                    } else {
+                        tokens.text_primary
+                    };
+                    let (galley, elided) = super::ui_kit::elided_galley(
+                        ui.painter(),
+                        &node.title,
+                        FontId::proportional(tokens.metrics.font_ui_body_pt),
+                        fg,
+                        max_text_w,
+                        false,
+                    );
+                    let line1_bot = if show_sub { rect.top() + 20.0 } else { rect.bottom() };
+                    ui.painter()
+                        .with_clip_rect(Rect::from_min_max(Pos2::new(text_x, rect.top()), Pos2::new(rect.right() - badge_reserve, line1_bot)))
+                        .galley(Pos2::new(text_x, line1_y - galley.size().y * 0.5), galley, fg);
 
-            if let Some(dep_lbl) = multi_dep {
-                ui.painter().text(
-                    Pos2::new(rect.right() - 4.0, line1_y),
-                    egui::Align2::RIGHT_CENTER,
-                    dep_lbl,
-                    FontId::proportional(tokens.metrics.font_ui_small_pt),
-                    tokens.text_muted,
-                );
-            }
+                    if let Some(dep_lbl) = multi_dep {
+                        ui.painter().text(
+                            Pos2::new(rect.right() - 4.0, line1_y),
+                            egui::Align2::RIGHT_CENTER,
+                            dep_lbl,
+                            FontId::proportional(tokens.metrics.font_ui_small_pt),
+                            tokens.text_muted,
+                        );
+                    }
 
-            if show_sub && let Some(sub) = node.subtitle.as_deref() {
-                let sub_max_w = (rect.right() - text_x - 4.0).max(16.0);
-                let sub_fg = if node.is_active { tokens.selected_accent_text().linear_multiply(0.88) } else { tokens.text_muted };
-                let (sub_galley, _) =
-                    super::ui_kit::elided_galley(ui.painter(), sub, FontId::proportional(tokens.metrics.font_ui_small_pt), sub_fg, sub_max_w, false);
-                ui.painter()
-                    .with_clip_rect(Rect::from_min_max(Pos2::new(text_x, rect.top() + 19.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0)))
-                    .galley(Pos2::new(text_x, rect.top() + 20.0), sub_galley, sub_fg);
-            }
-            let fam_summary = build_sheet_hover_summary(doc, &node.sheet_id, node.subtitle.as_deref(), &app.locale);
-            let fam_disabled_reason = (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog"));
-            let fam_spec = TooltipSpec {
-                title: &node.title,
-                shortcut: None,
-                summary: (!fam_summary.is_empty()).then_some(fam_summary.as_str()),
-                disabled_reason: fam_disabled_reason,
-            };
-            resp = if fam_summary.contains("Sources (") {
-                show_domain_tooltip(&resp, tokens, &node.title, elided, fam_spec)
-            } else {
-                show_tooltip_for_control(&resp, tokens, &node.title, elided, fam_spec)
-            };
+                    if show_sub && let Some(sub) = node.subtitle.as_deref() {
+                        let sub_max_w = (rect.right() - text_x - 4.0).max(16.0);
+                        let sub_fg = if node.is_active { tokens.selected_accent_text().linear_multiply(0.88) } else { tokens.text_muted };
+                        let (sub_galley, _) = super::ui_kit::elided_galley(
+                            ui.painter(),
+                            sub,
+                            FontId::proportional(tokens.metrics.font_ui_small_pt),
+                            sub_fg,
+                            sub_max_w,
+                            false,
+                        );
+                        ui.painter()
+                            .with_clip_rect(Rect::from_min_max(
+                                Pos2::new(text_x, rect.top() + 19.0),
+                                Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0),
+                            ))
+                            .galley(Pos2::new(text_x, rect.top() + 20.0), sub_galley, sub_fg);
+                    }
+                    let fam_summary = build_sheet_hover_summary(doc, &node.sheet_id, node.subtitle.as_deref(), &app.locale);
+                    let fam_disabled_reason = (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog"));
+                    let fam_spec = TooltipSpec {
+                        title: &node.title,
+                        shortcut: None,
+                        summary: (!fam_summary.is_empty()).then_some(fam_summary.as_str()),
+                        disabled_reason: fam_disabled_reason,
+                    };
+                    resp = if fam_summary.contains("Sources (") {
+                        show_domain_tooltip(&resp, tokens, &node.title, elided, fam_spec)
+                    } else {
+                        show_tooltip_for_control(&resp, tokens, &node.title, elided, fam_spec)
+                    };
 
-            if resp.hovered() {
-                signals.any_row_hovered_family = Some(node.sheet_id.clone());
-            }
-            if resp.clicked() && enabled {
-                let mode = if node.section == SheetSection::Data { "navigator" } else { "family" };
-                intents.push_engine("sheet.select", json!({ "sheet_id": node.sheet_id.as_str(), "mode": mode }));
-            }
+                    if resp.hovered() {
+                        signals.any_row_hovered_family = Some(node.sheet_id.clone());
+                    }
+                    if resp.clicked() && enabled {
+                        let mode = if node.section == SheetSection::Data { "navigator" } else { "family" };
+                        intents.push_engine("sheet.select", json!({ "sheet_id": node.sheet_id.as_str(), "mode": mode }));
+                    }
 
-            let wid = format!("family.node.{}", node.sheet_id.as_str());
-            let a11y_lbl = node.title.clone();
-            let active = node.is_active;
-            resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::TreeItem, enabled, active, a11y_lbl.clone()));
-            meta.record_response(
-                ui,
-                &resp,
-                FrameInspectEntryInput {
-                    widget_id: &wid,
-                    role: "treeitem",
-                    label: &node.title,
-                    command_id: Some("sheet.select"),
-                    value: Some(json!({ "sheet_id": node.sheet_id.as_str(), "idx": idx, "in_chain": in_chain, "row_h": row_h })),
-                    enabled,
-                    disabled_reason: None,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: elided,
-                    full_label: elided.then_some(node.title.as_str()),
-                },
-            );
-        }
+                    let wid = format!("family.node.{}", node.sheet_id.as_str());
+                    let a11y_lbl = node.title.clone();
+                    let active = node.is_active;
+                    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::TreeItem, enabled, active, a11y_lbl.clone()));
+                    meta.record_response(
+                        ui,
+                        &resp,
+                        FrameInspectEntryInput {
+                            widget_id: &wid,
+                            role: "treeitem",
+                            label: &node.title,
+                            command_id: Some("sheet.select"),
+                            value: Some(json!({ "sheet_id": node.sheet_id.as_str(), "idx": idx, "in_chain": in_chain, "row_h": row_h })),
+                            enabled,
+                            disabled_reason: None,
+                            z_layer: ZLayer::Workspace,
+                            ellipsized: elided,
+                            full_label: elided.then_some(node.title.as_str()),
+                        },
+                    );
+                }
+            });
+        });
     });
 }
 
@@ -2988,32 +3055,6 @@ fn paint_row_badges(painter: &egui::Painter, rect: Rect, center_y: f32, entry: &
     if !entry.link_colors.is_empty() {
         painter.circle_stroke(Pos2::new(x_right - 4.0, center_y), 3.0, Stroke::new(1.2, tokens.link_green));
     }
-}
-
-fn render_compact_chip(ui: &mut egui::Ui, spec: CompactChipSpec<'_>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> Response {
-    render_compact_chip_height(ui, spec, 20.0, tokens, meta)
-}
-
-fn render_compact_chip_height(ui: &mut egui::Ui, spec: CompactChipSpec<'_>, height: f32, tokens: &Tokens, meta: &mut FrameInspectMeta) -> Response {
-    super::ui_kit::toggle_button(
-        ui,
-        tokens,
-        Some(meta),
-        super::ui_kit::ButtonSpec {
-            widget_id: spec.widget_id,
-            a11y_selectable: true,
-            width: super::ui_kit::ButtonWidth::Fixed(spec.max_w.max(20.0)),
-            height,
-            font_size: tokens.metrics.font_ui_small_pt,
-            selected: spec.selected,
-            enabled: spec.enabled,
-            accent_text_when_selected: true,
-            value: Some(json!({ "selected": spec.selected })),
-            ..super::ui_kit::ButtonSpec::new(spec.label)
-        },
-    )
-    .0
-    .unwrap_or_else(|| ui.allocate_exact_size(Vec2::ZERO, Sense::hover()).1)
 }
 
 fn render_clipped_label(ui: &mut egui::Ui, widget_id: &str, label: &str, max_w: f32, font: FontId, color: Color32, meta: &mut FrameInspectMeta) {
