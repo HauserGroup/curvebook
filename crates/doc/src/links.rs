@@ -645,15 +645,11 @@ impl DataSheet {
         validate_title(&timestamp_utc)?;
         self.set_excluded(coord, true)?;
         let entry = CellExclusionNote { coord, reason_tag, note, timestamp_utc };
-        match self.exclusion_notes.binary_search_by_key(&coord, |n| n.coord) {
-            Ok(idx) => {
-                if let Some(existing) = self.exclusion_notes.get_mut(idx) {
-                    *existing = entry;
-                }
-            }
-            Err(idx) => {
-                self.exclusion_notes.insert(idx, entry);
-            }
+        if let Some(existing) = self.exclusion_notes.iter_mut().find(|n| n.coord == coord) {
+            *existing = entry;
+        } else {
+            self.exclusion_notes.push(entry);
+            self.exclusion_notes.sort_by_key(|n| n.coord);
         }
         Ok(())
     }
@@ -661,7 +657,7 @@ impl DataSheet {
     /// Look up the exclusion reason note attached to `coord`, if any (`QOL-3`).
     #[must_use]
     pub fn exclusion_note(&self, coord: CellCoord) -> Option<&CellExclusionNote> {
-        self.exclusion_notes.binary_search_by_key(&coord, |n| n.coord).ok().and_then(|idx| self.exclusion_notes.get(idx))
+        self.exclusion_notes.iter().find(|n| n.coord == coord)
     }
 
     /// Remove any `exclusion_notes` entry whose target cell is missing or no longer excluded.
@@ -672,11 +668,7 @@ impl DataSheet {
     /// Look up the source microplate well ID mapped to `coord`, if any (`R17.7`).
     #[must_use]
     pub fn plate_well_origin(&self, coord: CellCoord) -> Option<&str> {
-        self.plate_well_origins
-            .binary_search_by_key(&coord, |entry| entry.coord)
-            .ok()
-            .and_then(|idx| self.plate_well_origins.get(idx))
-            .map(|entry| entry.well.as_str())
+        self.plate_well_origins.iter().find(|entry| entry.coord == coord).map(|entry| entry.well.as_str())
     }
 
     /// Remove any `plate_well_origins` entry whose target cell is out of bounds or empty, preserving
@@ -1193,5 +1185,34 @@ mod batch_and_metadata_tests {
             assert_eq!(t.variables[0].role, VariableRole::Categorical);
             assert_eq!(t.variables[1].role, VariableRole::Continuous);
         }
+
+        // Unsorted pub Vec metadata (e.g. direct caller mutation or JSON deserialization) must still resolve.
+        ds.plate_well_origins = vec![
+            PlateCellOrigin { coord: CellCoord::new(3, 1, 0), well: String::from("D02") },
+            PlateCellOrigin { coord: CellCoord::new(0, 0, 0), well: String::from("A01") },
+            PlateCellOrigin { coord: CellCoord::new(2, 0, 0), well: String::from("H12") },
+        ];
+        assert_eq!(ds.plate_well_origin(CellCoord::new(2, 0, 0)), Some("H12"));
+        assert_eq!(ds.plate_well_origin(CellCoord::new(0, 0, 0)), Some("A01"));
+        assert_eq!(ds.plate_well_origin(CellCoord::new(3, 1, 0)), Some("D02"));
+
+        ds.exclusion_notes = vec![
+            CellExclusionNote {
+                coord: CellCoord::new(3, 0, 0),
+                reason_tag: String::from("outlier"),
+                note: String::from("r3"),
+                timestamp_utc: String::from("unix:4"),
+            },
+            CellExclusionNote {
+                coord: CellCoord::new(1, 0, 0),
+                reason_tag: String::from("outlier"),
+                note: String::from("r1"),
+                timestamp_utc: String::from("unix:5"),
+            },
+        ];
+        assert_eq!(ds.exclusion_note(CellCoord::new(1, 0, 0)).map(|n| n.note.as_str()), Some("r1"));
+        assert_eq!(ds.exclusion_note(CellCoord::new(3, 0, 0)).map(|n| n.note.as_str()), Some("r3"));
+        ds.set_excluded_with_reason(CellCoord::new(1, 0, 0), "outlier", "r1-updated", "unix:6").expect("update unsorted");
+        assert_eq!(ds.exclusion_note(CellCoord::new(1, 0, 0)).map(|n| n.note.as_str()), Some("r1-updated"));
     }
 }
