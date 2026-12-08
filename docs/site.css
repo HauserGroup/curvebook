@@ -47,9 +47,8 @@ summary:focus-visible { outline: 2px solid var(--title); outline-offset: 3px; bo
 
 p { margin: 0 0 1rem; }
 h1, h2, h3, h4 { color: var(--title); line-height: 1.25; letter-spacing: -.015em; text-wrap: balance; }
-h1, h2 { font-family: var(--font-serif); }
-h1 { margin: 0; font-size: clamp(2rem, 3.3vw, 2.75rem); line-height: 1.12; letter-spacing: -.022em; }
-h2 { margin: 2rem 0 .75rem; font-size: clamp(1.38rem, 2.1vw, 1.72rem); letter-spacing: -.018em; }
+h1 { margin: 0; font-size: clamp(1.9rem, 3vw, 2.45rem); line-height: 1.15; letter-spacing: -.025em; }
+h2 { margin: 2rem 0 .75rem; font-size: clamp(1.32rem, 2vw, 1.62rem); letter-spacing: -.018em; }
 h3 { margin: 1.4rem 0 .5rem; font-size: clamp(1.08rem, 1.4vw, 1.22rem); }
 h4 { margin: 1.1rem 0 .4rem; font-size: 1rem; }
 hr { border: 0; border-top: 1px solid var(--border); margin: 2rem 0; }
@@ -357,11 +356,10 @@ main {
 }
 .sidebar-group-title {
   margin: 0 0 .35rem;
-  font-family: var(--font-mono);
-  font-size: .72rem;
+  font-size: .75rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: .07em;
+  letter-spacing: .06em;
   color: var(--muted);
 }
 .sidebar-group-title a {
@@ -433,13 +431,11 @@ main {
 
 .eyebrow {
   margin: 0 0 .55rem;
-  font-family: var(--font-mono);
-  font-size: .75rem;
+  font-size: .8rem;
   text-transform: uppercase;
-  letter-spacing: .07em;
+  letter-spacing: .05em;
   color: var(--muted);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font-weight: 700;
 }
 .eyebrow + h2 { margin-top: 0; }
 .lead {
@@ -473,16 +469,12 @@ main {
   display: inline-flex;
   align-items: center;
   padding: .05rem .55rem;
-  font-family: var(--font-mono);
-  font-size: .74rem;
+  font-size: .82rem;
   font-weight: 600;
-  letter-spacing: .05em;
-  text-transform: uppercase;
   color: var(--muted);
   background: transparent;
   border: 0;
   border-left: 1px solid var(--border-strong);
-  font-variant-numeric: tabular-nums;
 }
 
 .action-row {
@@ -823,11 +815,8 @@ main {
 .compare-preview tbody tr:last-child th,
 .compare-preview tbody tr:last-child td { border-bottom: 0; }
 .compare-preview thead th {
-  font-family: var(--font-mono);
-  font-size: .76rem;
+  font-size: .82rem;
   font-weight: 700;
-  letter-spacing: .06em;
-  text-transform: uppercase;
   background: var(--surface-subtle);
   color: var(--title);
   border-bottom: 1px solid var(--border-strong);
@@ -857,19 +846,39 @@ main {
   padding: 1.25rem 1.35rem;
 }
 .platform-grid.is-instrument .platform-card h3 {
-  font-family: var(--font-mono);
-  font-size: .82rem;
+  font-size: 1rem;
   font-weight: 700;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin: 0 0 .65rem;
+  color: var(--title);
+  margin: 0 0 .55rem;
 }
 .home-canvas .badge-beta {
-  font-family: var(--font-mono);
   border-radius: 2px;
-  padding: .12rem .45rem;
+  padding: .1rem .45rem;
   font-size: .72rem;
+}
+
+.capability-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem 2rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.capability-list li {
+  margin: 0;
+  font-size: .94rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.capability-list a {
+  font-weight: 700;
+  color: var(--title);
+  text-decoration: none;
+}
+.capability-list a:hover {
+  color: var(--link);
+  text-decoration: underline;
 }
 
 .spec-grid {
@@ -1061,12 +1070,11 @@ main {
 .badge-beta {
   display: inline-block;
   margin-left: .4rem;
-  padding: .12rem .45rem;
+  padding: .1rem .45rem;
   vertical-align: middle;
-  font-family: var(--font-mono);
   font-size: .72rem;
   font-weight: 700;
-  letter-spacing: .05em;
+  letter-spacing: .04em;
   text-transform: uppercase;
   color: var(--accent);
   border: 1px solid var(--accent);
@@ -1095,11 +1103,10 @@ main {
   padding: .6rem 2.25rem;
   background: var(--surface-subtle);
   border-bottom: 1px solid var(--border);
-  font-family: var(--font-mono);
-  font-size: .75rem;
+  font-size: .8rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: .07em;
+  letter-spacing: .05em;
   color: var(--muted);
 }
 .download-content {
@@ -1233,8 +1240,7 @@ main {
   align-items: center;
   gap: .25rem .45rem;
   margin-bottom: 1rem;
-  font-family: var(--font-mono);
-  font-size: .78rem;
+  font-size: .84rem;
   color: var(--muted);
 }
 .breadcrumbs a {
@@ -1445,12 +1451,6 @@ main {
   font-weight: 700;
   border-bottom: 1px solid var(--border-strong);
 }
-.doc-body thead th {
-  font-family: var(--font-mono);
-  font-size: .75rem;
-  letter-spacing: .06em;
-  text-transform: uppercase;
-}
 .doc-body tbody tr:nth-child(even) td { background: var(--surface-subtle); }
 
 /* In-page table of contents */
@@ -1464,11 +1464,10 @@ main {
 }
 .toc-title {
   margin: 0 0 .45rem;
-  font-family: var(--font-mono);
-  font-size: .74rem;
+  font-size: .78rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: .07em;
+  letter-spacing: .05em;
   color: var(--muted);
 }
 details.toc summary.toc-title {
@@ -1511,11 +1510,10 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
 .callout ol:last-child { margin-bottom: 0; }
 .callout-title {
   margin: 0 0 .35rem;
-  font-family: var(--font-mono);
-  font-size: .74rem;
+  font-size: .78rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: .07em;
+  letter-spacing: .05em;
   color: var(--title);
 }
 .callout-note { border-left-color: var(--title); }
@@ -1613,9 +1611,8 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
 .badge {
   display: inline-block;
   padding: .1rem .45rem;
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: .74rem;
+  font-size: .76rem;
   font-weight: 600;
   background: var(--surface-subtle);
   color: var(--muted);
@@ -1787,6 +1784,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .overview .feature-grid,
   .platform-grid,
   .spec-grid,
+  .capability-list,
   .download-content,
   .section-grid {
     grid-template-columns: 1fr;
