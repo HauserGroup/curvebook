@@ -15,6 +15,7 @@ pub const LANDING_PAGES: &[&str] = &[
     "index.html",
     "open-pzfx-files.html",
     "pzfx-format-specification.html",
+    "compare.html",
     "tutorials.html",
     "statistical-methods.html",
     "verification.html",
@@ -451,6 +452,7 @@ mod tests {
             ("docs/privacy.html", "<a href=\"index.html\">h</a>"),
             ("docs/statistical-methods.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
             ("docs/verification.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
+            ("docs/compare.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
             ("target/docs-manual/index.html", "<a href=\"latest/index.html\">latest</a><a href=\"v0.1/index.html\">v0.1</a>"),
             ("target/docs-manual/scratch/notes.html", "ignored"),
             ("docs/site.css", "body{}"),
@@ -485,9 +487,9 @@ mod tests {
     fn publish_stage_manual_dir_and_html_guards() {
         let root = seed("stage");
         let files = check_publish_set(root.path()).unwrap();
-        assert!(files.len() == 27 && !files.iter().any(|f| f.ends_with("manifest.json") || f.ends_with(".md")));
+        assert!(files.len() == 28 && !files.iter().any(|f| f.ends_with("manifest.json") || f.ends_with(".md")));
         let out = root.join("_site");
-        assert_eq!(stage(root.path(), &out).unwrap(), 29);
+        assert_eq!(stage(root.path(), &out).unwrap(), 30);
         assert_eq!(std::fs::read_to_string(out.join("CNAME")).unwrap(), "curvebook.org\n");
         assert!(std::fs::read_to_string(out.join("robots.txt")).unwrap().contains("Sitemap: https://curvebook.org/sitemap.xml"));
         assert!(!out.join("ROADMAP.md").exists() && !out.join("manual/latest/manifest.json").exists());
@@ -499,7 +501,7 @@ mod tests {
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::rename(root.join("target/docs-manual"), &moved).unwrap();
         assert!(check_publish_set(root.path()).unwrap_err().contains("--build-manual"));
-        assert_eq!(check_publish_set_with_manual(root.path(), Some(&moved)).unwrap().len(), 27);
+        assert_eq!(check_publish_set_with_manual(root.path(), Some(&moved)).unwrap().len(), 28);
         assert_eq!(
             parse_args(&["--manual-dir=x", "--check"].map(String::from)).unwrap(),
             StageCli { manual_dir: Some(PathBuf::from("x")), action: StageAction::Check }
