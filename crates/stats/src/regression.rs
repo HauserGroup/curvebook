@@ -29,6 +29,8 @@
 //! - Hilbe, J. M. (2011). *Negative Binomial Regression* (2nd ed.). Cambridge University Press.
 //!   `doi:10.1017/CBO9780511973420`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, FormulaTerm, GlmDispersionMode, GlmFamily,
     GlmSpec, GlmWeightSpec, ModelFormulaSpec, ObservationAccounting, ObservationAccountingKind, PValueFormat, PassingBablokSpec, RegressionCiMethod,
@@ -41,6 +43,7 @@ use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, 
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use serde::{Deserialize, Serialize};
 
+use crate::CancellableStatsError;
 use crate::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
     count_cell, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha,
@@ -2853,7 +2856,14 @@ pub struct PassingBablokResult {
     pub residuals: Vec<f64>,
 }
 
-const PASSING_BABLOK_MAX_N: usize = 10_000;
+/// Hard temporary-storage budget for Passing–Bablok pairwise slopes (32 MiB).
+pub const PASSING_BABLOK_MAX_SLOPE_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum pairwise slopes permitted under [`PASSING_BABLOK_MAX_SLOPE_BYTES`].
+pub const PASSING_BABLOK_MAX_PAIRS: usize = PASSING_BABLOK_MAX_SLOPE_BYTES / std::mem::size_of::<f64>();
+/// Maximum observation count `n` whose `n * (n - 1) / 2` pairs fit within [`PASSING_BABLOK_MAX_PAIRS`] (`2_896`).
+pub const PASSING_BABLOK_MAX_N: usize = 2_896;
+/// Cooperative cancellation polling stride during quadratic pair generation.
+pub const PASSING_BABLOK_CANCEL_CHECK_INTERVAL: usize = 4_096;
 
 fn median_unsorted(vals: &mut [f64]) -> f64 {
     vals.sort_by(f64::total_cmp);
@@ -2943,28 +2953,66 @@ fn passing_bablok_cusum(x: &[f64], y: &[f64], slope: f64, intercept: f64, residu
 /// exact `K`-offset slope estimator, rank-based slope/intercept confidence intervals, and
 /// Kolmogorov-type CUSUM linearity test.
 pub fn passing_bablok_regression(x: &[f64], y: &[f64], conf: ConfidenceLevel) -> Result<PassingBablokResult, StatsError> {
+    match passing_bablok_regression_cancellable(x, y, conf, None) {
+        Ok(res) => Ok(res),
+        Err(CancellableStatsError::Stats(err)) => Err(err),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "passing_bablok_cancelled" }),
+    }
+}
+
+/// Cooperatively cancellable Passing–Bablok (1983) nonparametric method-comparison regression
+/// (`Y = a + b X`), polling `cancelled` every [`PASSING_BABLOK_CANCEL_CHECK_INTERVAL`] pairs,
+/// before sorting pairwise slopes, and before the CUSUM linearity test.
+pub fn passing_bablok_regression_cancellable(
+    x: &[f64],
+    y: &[f64],
+    conf: ConfidenceLevel,
+    cancelled: Option<&AtomicBool>,
+) -> Result<PassingBablokResult, CancellableStatsError> {
+    let is_cancelled = || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    if is_cancelled() {
+        return Err(CancellableStatsError::Cancelled);
+    }
     if x.len() != y.len() {
-        return Err(StatsError::DimensionMismatch { expected: x.len(), actual: y.len() });
+        return Err(StatsError::DimensionMismatch { expected: x.len(), actual: y.len() }.into());
     }
     validate_finite_slice(x)?;
     validate_finite_slice(y)?;
     let n = x.len();
     if n < 3 {
-        return Err(StatsError::InsufficientSampleSize { context: "Passing-Bablok regression", required: 3, actual: n });
+        return Err(StatsError::InsufficientSampleSize { context: "Passing-Bablok regression", required: 3, actual: n }.into());
     }
-    if n > PASSING_BABLOK_MAX_N {
-        return Err(StatsError::InvalidParameter { name: "passing_bablok_max_n", value: n as f64 });
+    let max_pairs = n.saturating_mul(n.saturating_sub(1)) / 2;
+    if max_pairs > PASSING_BABLOK_MAX_PAIRS {
+        return Err(StatsError::InvalidParameter { name: "passing_bablok_max_n", value: n as f64 }.into());
     }
 
     // Passing & Bablok (1983, J. Clin. Chem. Clin. Biochem. 21:709-720, eq. 2):
     // Identical pairs (dx == 0 && dy == 0) and exact -1 slopes are omitted, whereas vertical
     // pairs (dx == 0 && dy != 0) carry canonical undirected slope +inf (angle +pi/2, order-invariant,
     // not counted in K as < -1).
-    let mut slopes = Vec::with_capacity(n * (n - 1) / 2);
+    let mut slopes = Vec::with_capacity(max_pairs);
+    let mut pairs_checked = 0_usize;
     for i in 0..n {
+        let Some(&xi) = x.get(i) else {
+            break;
+        };
+        let Some(&yi) = y.get(i) else {
+            break;
+        };
         for j in (i + 1)..n {
-            let dx = x[j] - x[i];
-            let dy = y[j] - y[i];
+            if pairs_checked.is_multiple_of(PASSING_BABLOK_CANCEL_CHECK_INTERVAL) && is_cancelled() {
+                return Err(CancellableStatsError::Cancelled);
+            }
+            pairs_checked += 1;
+            let Some(&xj) = x.get(j) else {
+                break;
+            };
+            let Some(&yj) = y.get(j) else {
+                break;
+            };
+            let dx = xj - xi;
+            let dy = yj - yi;
             if dx == 0.0 {
                 if dy == 0.0 {
                     continue;
@@ -2980,28 +3028,31 @@ pub fn passing_bablok_regression(x: &[f64], y: &[f64], conf: ConfidenceLevel) ->
         }
     }
     if slopes.is_empty() {
-        return Err(StatsError::ZeroVariance { context: "Passing-Bablok pairwise slopes" });
+        return Err(StatsError::ZeroVariance { context: "Passing-Bablok pairwise slopes" }.into());
+    }
+    if is_cancelled() {
+        return Err(CancellableStatsError::Cancelled);
     }
 
     slopes.sort_by(f64::total_cmp);
     let k_offset = slopes.iter().take_while(|&&s| s < -1.0).count();
     let n_slopes = slopes.len();
-    let mut angular = Vec::with_capacity(n_slopes);
-    angular.extend_from_slice(&slopes[k_offset..]);
-    angular.extend_from_slice(&slopes[..k_offset]);
+    let angular_at = |idx: usize| -> Result<f64, StatsError> {
+        slopes.get((k_offset + idx) % n_slopes).copied().ok_or(StatsError::ZeroVariance { context: "Passing-Bablok pairwise slopes" })
+    };
 
     let slope = if n_slopes % 2 == 1 {
-        angular[n_slopes / 2]
+        angular_at(n_slopes / 2)?
     } else {
-        let left = angular[n_slopes / 2 - 1];
-        let right = angular[n_slopes / 2];
+        let left = angular_at(n_slopes / 2 - 1)?;
+        let right = angular_at(n_slopes / 2)?;
         if !left.is_finite() || !right.is_finite() {
-            return Err(StatsError::ZeroVariance { context: "Passing-Bablok vertical median slope" });
+            return Err(StatsError::ZeroVariance { context: "Passing-Bablok vertical median slope" }.into());
         }
         0.5 * (left + right)
     };
     if !slope.is_finite() {
-        return Err(StatsError::ZeroVariance { context: "Passing-Bablok vertical median slope" });
+        return Err(StatsError::ZeroVariance { context: "Passing-Bablok vertical median slope" }.into());
     }
 
     let z_crit = norm_two_sided_isf(conf.alpha())?;
@@ -3011,8 +3062,8 @@ pub fn passing_bablok_regression(x: &[f64], y: &[f64], conf: ConfidenceLevel) ->
     let slope_ci_clamped = m1_raw < 1;
     let m1 = m1_raw.max(1).min(n_slopes as isize) as usize;
     let m2 = (n_slopes + 1 - m1).max(m1).min(n_slopes);
-    let raw_lo = angular[m1 - 1];
-    let raw_hi = angular[m2 - 1];
+    let raw_lo = angular_at(m1 - 1)?;
+    let raw_hi = angular_at(m2 - 1)?;
 
     let mut tmp = Vec::with_capacity(n);
     for (&xi, &yi) in x.iter().zip(y.iter()) {
@@ -3037,6 +3088,9 @@ pub fn passing_bablok_regression(x: &[f64], y: &[f64], conf: ConfidenceLevel) ->
     };
 
     let residuals: Vec<f64> = x.iter().zip(y.iter()).map(|(&xi, &yi)| yi - (intercept + slope * xi)).collect();
+    if is_cancelled() {
+        return Err(CancellableStatsError::Cancelled);
+    }
     let (cusum_h, cusum_statistic, cusum_p_value) = passing_bablok_cusum(x, y, slope, intercept, &residuals);
     let linearity_passed = cusum_p_value >= conf.alpha();
 
@@ -3271,13 +3325,31 @@ fn extract_passing_bablok_pairs(sheet: &DataSheet, selected: &[usize], x_col: us
 /// Execute a [`PassingBablokSpec`] against a `Column`, `Xy`, or `MultipleVariables` [`DataSheet`]
 /// using the caller's [`AnalysisSpec`] metadata.
 pub fn run_passing_bablok_analysis(sheet: &DataSheet, spec: &AnalysisSpec, pb_spec: &PassingBablokSpec) -> Result<ResultSheet, StatsError> {
+    match run_passing_bablok_analysis_cancellable(sheet, spec, pb_spec, None) {
+        Ok(res) => Ok(res),
+        Err(CancellableStatsError::Stats(err)) => Err(err),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "passing_bablok_cancelled" }),
+    }
+}
+
+/// Cooperatively cancellable execution of a [`PassingBablokSpec`] against a `Column`, `Xy`, or
+/// `MultipleVariables` [`DataSheet`] using the caller's [`AnalysisSpec`] metadata.
+pub fn run_passing_bablok_analysis_cancellable(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    pb_spec: &PassingBablokSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(CancellableStatsError::Cancelled);
+    }
     enforce_summary_mode_matrix(sheet, &AnalysisKind::PassingBablok(*pb_spec))?;
     let mut out = init_result_sheet(spec)?;
     let conf = spec.confidence_level;
     let p_fmt = spec.p_value_format;
     let PassingBablokInput { xs, ys, row_labels: resid_labels, x_label, y_label, skipped_rows, ignored_non_numeric, accounting } =
         extract_passing_bablok_pairs(sheet, &spec.selected_data_sets, pb_spec.x_column, pb_spec.y_column)?;
-    let res = passing_bablok_regression(&xs, &ys, conf)?;
+    let res = passing_bablok_regression_cancellable(&xs, &ys, conf, cancelled)?;
 
     push_scalar(&mut out, "Slope", None, res.slope);
     push_scalar(&mut out, "Slope CI lower", None, res.slope_ci.0);
