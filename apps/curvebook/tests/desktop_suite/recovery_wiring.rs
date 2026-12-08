@@ -1038,3 +1038,23 @@ fn recovered_checkpoint_without_file_path_prompts_unsaved_on_close() -> Result<(
     rt_rec.close_all_force()?;
     Ok(())
 }
+
+#[test]
+fn open_window_isolates_when_primary_recovery_snapshot_is_unreadable() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("open-window-unreadable-recovery")?;
+    let recovery_root = dir.child("recovery-root");
+    fs::create_dir_all(&recovery_root)?;
+    let sentinel = b"unreadable-newer-schema-snapshot";
+    fs::write(recovery_root.join("snapshot.curvebook"), sentinel)?;
+
+    let viewport = ViewportMetrics::new(1000.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let wid = rt.open_window(None, viewport)?;
+    let win = rt.window(wid)?;
+    assert_ne!(win.recovery_dir(), Some(recovery_root.as_path()), "open_window must isolate when primary snapshot is unreadable");
+    assert_eq!(fs::read(recovery_root.join("snapshot.curvebook"))?, sentinel, "unreadable primary snapshot must be preserved untouched");
+    assert!(!win.app().import_warnings.warnings.is_empty(), "window must record a startup recovery warning");
+
+    rt.close_all_force()?;
+    Ok(())
+}
