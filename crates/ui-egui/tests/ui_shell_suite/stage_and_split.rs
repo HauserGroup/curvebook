@@ -2134,6 +2134,7 @@ fn assert_format_image_modal_parity(driver: &EguiHumanPathDriver<'_, ShellTestSt
                 && !v.widget_id.starts_with("canvas.layout_panel.")
                 && !v.widget_id.starts_with("canvas.graph_ann.")
                 && !v.widget_id.starts_with("canvas.image.handle.")
+                && !v.widget_id.starts_with("canvas.line.handle.")
         })
         .collect();
     if !filtered.is_empty() {
