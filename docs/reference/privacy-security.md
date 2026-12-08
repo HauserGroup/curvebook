@@ -57,7 +57,7 @@ Step-by-step commands to check `SHA256SUMS.txt` and `gh attestation verify` agai
 
 - Your file's SHA-256 hash matches an attestation signed by CurveBook's release workflow, confirming the download was not corrupted or altered in transit.
 - The attestation records the exact commit and tag that the release was built from (Linux AppImages and FreeBSD archives use Sigstore build provenance attestations rather than separate GPG or Minisign signatures).
-- Build provenance is separate from operating-system code signing: Beta macOS installers are Developer ID signed and notarized, whereas Beta Windows `.msi` installers remain unsigned.
+- Build provenance is separate from operating-system code signing: macOS installers are Developer ID signed and notarized, and the Windows Microsoft Store package is signed by Microsoft, whereas standalone Windows `.msi` installers cannot be code-signed.
 
 ### If a check fails {#verification-fails}
 
