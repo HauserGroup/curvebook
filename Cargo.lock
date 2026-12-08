@@ -860,6 +860,7 @@ dependencies = [
  "image",
  "proptest",
  "quick-xml 0.42.0",
+ "rawzip",
  "serde",
  "serde_json",
 ]
