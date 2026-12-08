@@ -74,12 +74,11 @@
               <meta itemprop="price" content="0">
               <meta itemprop="priceCurrency" content="USD">
             </span>
-            <p class="mono-kicker">v0.1.0-beta.3 · MIT / Apache-2.0 · Offline · Zero telemetry</p>
             <h1 id="intro-title">Open-source biostatistics and scientific figures.</h1>
-            <p class="lead"><strong>CurveBook</strong> is free desktop software for analyzing lab data, fitting nonlinear curves, and exporting publication-ready graphs on macOS, Windows, and Linux.</p>
+            <p class="lead">Free, offline desktop software for lab data, curve fitting, and publication graphs on macOS, Windows, and Linux.</p>
             <div class="action-row">
               <a class="button primary" href="#downloads">Download</a>
-              <a class="button secondary" href="compare.html">Compare features</a>
+              <a class="button secondary" href="compare.html">Compare</a>
             </div>
             <p class="hero-meta">
               Developed in the <a href="https://hausergroup.org">Hauser Group</a>, University of Copenhagen ·
@@ -117,15 +116,13 @@
             <div class="hero-crop">
               <img src="images/workspace-layout-dark.png" width="1440" height="900" fetchpriority="high" alt="A two-panel figure made in CurveBook: dose-response curves for two variants, a bar chart of activation with significance brackets, and a summary table.">
             </div>
-            <figcaption><span class="fig-num">FIG. 01</span> Two-panel 4PL dose-response and Tukey bar layout built and exported in CurveBook.</figcaption>
+            <figcaption>Two-panel 4PL dose-response and Tukey bar layout built in CurveBook.</figcaption>
           </figure>
         </div>
 
         <section id="switching" class="home-section switching-section" aria-labelledby="switching-title" tabindex="-1">
           <div class="section-head">
-            <p class="mono-kicker">01 / Comparison</p>
             <h2 id="switching-title">Coming from GraphPad Prism?</h2>
-            <p class="section-lead">CurveBook is an independent, open-source alternative to GraphPad Prism built around the same table-to-analysis-to-figure workflow. Existing <code>.prism</code> and <code>.pzfx</code> files open offline with replicates, excluded outliers, and saved results intact.</p>
           </div>
           <div class="table-wrap compare-preview">
             <table>
@@ -172,9 +169,7 @@
 
         <section id="downloads" class="home-section downloads" aria-labelledby="downloads-title" tabindex="-1">
           <div class="section-head">
-            <p class="mono-kicker">02 / Downloads</p>
             <h2 id="downloads-title">Get CurveBook <span class="badge-beta">Beta</span></h2>
-            <p class="section-lead">Free, open-source, and offline for macOS, Windows, and Linux.</p>
           </div>
           <div class="platform-grid is-instrument" role="region" aria-label="Downloads by operating system">
             <article class="platform-card">
@@ -210,53 +205,28 @@
               <a href="manual/latest/troubleshooting.html#known-issues">Known issues</a>
             </div>
           </div>
-          <p class="download-footnote">Every desktop download includes the command-line tool and MCP server. FreeBSD archives and SHA-256 checksums are on GitHub Releases.</p>
+          <p class="download-footnote">Includes the CLI and MCP server. FreeBSD archives and SHA-256 checksums are on GitHub Releases.</p>
         </section>
 
         <section id="features" class="home-section features-section" aria-labelledby="features-title" tabindex="-1">
           <div class="section-head">
-            <p class="mono-kicker">03 / Capabilities</p>
             <h2 id="features-title">What CurveBook includes</h2>
           </div>
-          <ol class="spec-grid">
-            <li class="spec-cell">
-              <span class="spec-num" aria-hidden="true">01</span>
-              <h3><a href="manual/latest/analyses.html">Biostatistics</a></h3>
-              <p><em>t</em>-tests, one- and two-way ANOVA, nested models, survival, contingency tables, and ROC curves with assumption checks.</p>
-            </li>
-            <li class="spec-cell">
-              <span class="spec-num" aria-hidden="true">02</span>
-              <h3><a href="manual/latest/fitting.html">Nonlinear curve fitting</a></h3>
-              <p>Dose-response, enzyme kinetics, binding, and growth models, or custom user-defined equations with confidence bands.</p>
-            </li>
-            <li class="spec-cell">
-              <span class="spec-num" aria-hidden="true">03</span>
-              <h3><a href="manual/latest/graphs.html#graph-families">Publication figures</a></h3>
-              <p>Vector PDF and SVG export, significance brackets, multi-panel page layouts, and colorblind-safe palettes.</p>
-            </li>
-            <li class="spec-cell">
-              <span class="spec-num" aria-hidden="true">04</span>
-              <h3><a href="open-pzfx-files.html">File compatibility</a></h3>
-              <p>Import tables from <code>.pzfx</code> and <code>.prism</code> files, recompute verified analyses live, and export to CSV, <code>.pzfx</code>, or <code>.prism</code>.</p>
-            </li>
-            <li class="spec-cell">
-              <span class="spec-num" aria-hidden="true">05</span>
-              <h3><a href="manual/latest/mcp-for-beginners.html">AI assistant integration</a></h3>
-              <p>Connect Claude or ChatGPT over MCP to create tables, run analyses, and build graphs in your local workspace.</p>
-            </li>
-            <li class="spec-cell">
-              <span class="spec-num" aria-hidden="true">06</span>
-              <h3><a href="manual/latest/automation/cli.html">Command-line automation</a></h3>
-              <p>Re-run saved analyses and batch workflows on new datasets from scripts or CI without opening the desktop app.</p>
-            </li>
-          </ol>
+          <ul class="capability-list">
+            <li><a href="manual/latest/analyses.html">Biostatistics:</a> <em>t</em>-tests, ANOVA, nested models, survival, contingency, and ROC curves.</li>
+            <li><a href="manual/latest/fitting.html">Curve fitting:</a> dose-response, enzyme kinetics, binding, or custom equations.</li>
+            <li><a href="manual/latest/graphs.html#graph-families">Publication figures:</a> vector PDF/SVG, significance brackets, and multi-panel layouts.</li>
+            <li><a href="open-pzfx-files.html">File compatibility:</a> import and export <code>.pzfx</code>, <code>.prism</code>, and CSV offline.</li>
+            <li><a href="manual/latest/mcp-for-beginners.html">AI assistants (MCP):</a> connect Claude or ChatGPT to your local workspace.</li>
+            <li><a href="manual/latest/automation/cli.html">CLI automation:</a> re-run saved analyses and batch workflows from scripts.</li>
+          </ul>
         </section>
       </div>
     </main>
 
     <footer class="site-footer">
       <p>Developed in the <a href="https://hausergroup.org">Hauser Group</a> at the University of Copenhagen.</p>
-      <p><strong>Licence:</strong> MIT OR Apache-2.0. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.</p>
+      <p><strong>Licence:</strong> <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE">Apache-2.0</a>. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.</p>
       <p id="trademark-disclaimer" class="footer-disclaimer" tabindex="-1">CurveBook is an independent open-source project and is not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics. All trademarks are the property of their respective owners.</p>
       <p class="footer-links">
         <a href="./" aria-current="page">CurveBook home</a>
