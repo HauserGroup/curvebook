@@ -3,6 +3,7 @@
   "name": "@NAMESPACE@",
   "title": "CurveBook",
   "description": "Offline biostatistics, curve fitting, ANOVA, survival, .pzfx/.prism import, and publication graphs.",
+  "websiteUrl": "https://curvebook.org",
   "repository": {
     "url": "https://github.com/HauserGroup/curvebook",
     "source": "github"

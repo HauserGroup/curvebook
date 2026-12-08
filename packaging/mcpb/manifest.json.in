@@ -20,12 +20,18 @@
   "keywords": [
     "biostatistics",
     "curve-fitting",
+    "nonlinear-regression",
     "dose-response",
     "ec50",
     "anova",
     "survival-analysis",
+    "kaplan-meier",
+    "scientific-graphing",
     "graphing",
-    "pzfx"
+    "offline",
+    "open-source",
+    "pzfx",
+    ".prism"
   ],
   "server": {
     "type": "binary",
