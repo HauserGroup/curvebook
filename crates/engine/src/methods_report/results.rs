@@ -57,15 +57,19 @@ const fn analysis_multiplicity_threshold(kind: &AnalysisKind) -> Option<f64> {
     }
 }
 
-fn column_p_alpha(tab: &ResultTab, header: &str, default_alpha: f64, mult_threshold: Option<f64>, is_p_stack: bool) -> f64 {
+fn cell_p_alpha(tab: &ResultTab, header: &str, row_label: &str, default_alpha: f64, mult_threshold: Option<f64>, is_p_stack: bool) -> f64 {
     let Some(thresh) = mult_threshold.filter(|t| t.is_finite() && *t > 0.0 && *t < 1.0) else {
         return default_alpha;
     };
-    let lower = header.to_ascii_lowercase();
-    if tab.kind == ResultTabKind::MultipleComparisons && lower.contains("adjusted") {
+    if is_p_stack {
         return thresh;
     }
-    if is_p_stack && (lower.contains("adjusted") || lower.contains("min adj")) {
+    let col_lower = header.to_ascii_lowercase();
+    let row_lower = row_label.to_ascii_lowercase();
+    if tab.kind == ResultTabKind::MultipleComparisons && col_lower.contains("adjusted") {
+        return thresh;
+    }
+    if row_lower.contains("adjusted") || row_lower.contains("bky decision") {
         return thresh;
     }
     default_alpha
@@ -106,17 +110,16 @@ fn render_result_tab_block(
         headers.push(vec![plain(h)]);
     }
 
-    let col_alphas: Vec<f64> = tab.column_headers.iter().map(|h| column_p_alpha(tab, h, default_alpha, mult_threshold, is_p_stack)).collect();
-
     let shown = tab.rows.len().min(max_rows);
     let mut rows = Vec::with_capacity(shown);
     for (idx, row) in tab.rows.iter().take(shown).enumerate() {
         let label = tab.row_labels.get(idx).map_or_else(|| format!("Row {}", idx + 1), Clone::clone);
         let mut cells = Vec::with_capacity(tab.column_headers.len() + 1);
-        cells.push(vec![plain(label)]);
+        cells.push(vec![plain(&label)]);
         for c_idx in 0..tab.column_headers.len() {
             let cell = row.get(c_idx).unwrap_or(&ResultCell::Empty);
-            let cell_alpha = col_alphas.get(c_idx).copied().unwrap_or(default_alpha);
+            let header = tab.column_headers.get(c_idx).map_or("", String::as_str);
+            let cell_alpha = cell_p_alpha(tab, header, &label, default_alpha, mult_threshold, is_p_stack);
             cells.push(format_result_cell(cell, p_format, cell_alpha));
         }
         rows.push(cells);

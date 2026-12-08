@@ -3312,7 +3312,7 @@ fn handle_graph_annotation_body_drag(
     intents: &mut PendingUiIntents,
 ) {
     let GraphAnnDragInput { gs, ann, ann_idx, kind, init_bounds, r_vis, suppress_drag } = *input;
-    if !suppress_drag && resp.drag_started() {
+    if !suppress_drag && resp.drag_started_by(egui::PointerButton::Primary) {
         state.selected_graph_annotation = Some(ann_idx);
         let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(r_vis.center());
         let sc = ov.screen_to_scene(ptr);
@@ -3334,7 +3334,7 @@ fn handle_graph_annotation_body_drag(
             current_line_pts: init_line,
         });
     }
-    if (resp.dragged() || resp.drag_stopped())
+    if (resp.dragged_by(egui::PointerButton::Primary) || resp.drag_stopped_by(egui::PointerButton::Primary))
         && let Some(g) = state.image_gesture.as_mut()
         && !g.is_layout
         && g.sheet_id == gs.id
@@ -3355,7 +3355,7 @@ fn handle_graph_annotation_body_drag(
             g.current_bounds_pt.y = round_tenth_pt(g.initial_bounds_pt.y + dy);
         }
     }
-    let finish_move = resp.drag_stopped()
+    let finish_move = resp.drag_stopped_by(egui::PointerButton::Primary)
         && state
             .image_gesture
             .as_ref()
@@ -3689,7 +3689,7 @@ fn render_inline_textbox_editor(
         return false;
     }
 
-    ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.paper_white);
+    ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
     ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
 
     let editor_id = Id::unique(("graph_ann_textbox_editor", ov.is_secondary_split, gs.id.as_str(), ann_idx));
@@ -3710,7 +3710,7 @@ fn render_inline_textbox_editor(
                     .id(editor_id)
                     .frame(egui::Frame::NONE)
                     .clip_text(true)
-                    .text_color(ov.tokens.text_strong)
+                    .text_color(ov.tokens.text_primary)
                     .desired_width(inner.width().max(12.0)),
             )
         })
@@ -4397,7 +4397,7 @@ fn render_selected_image_handles(
                 full_label: None,
             },
         );
-        if h_resp.drag_started() {
+        if h_resp.drag_started_by(egui::PointerButton::Primary) {
             let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(c_pos);
             let sc = ov.screen_to_scene(ptr);
             state.image_gesture = Some(ImageTransformGestureState {
@@ -4418,7 +4418,7 @@ fn render_selected_image_handles(
             });
         }
         let mut commit_bounds = None;
-        if (h_resp.dragged() || h_resp.drag_stopped())
+        if (h_resp.dragged_by(egui::PointerButton::Primary) || h_resp.drag_stopped_by(egui::PointerButton::Primary))
             && let Some(g) = state.image_gesture.as_mut()
             && g.sheet_id == *sheet_id
             && g.is_layout == is_layout
@@ -4428,7 +4428,7 @@ fn render_selected_image_handles(
             if let Some(pos) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())) {
                 update_corner_resize_gesture(ui, ov, g, pos, left, top);
             }
-            if h_resp.drag_stopped() {
+            if h_resp.drag_stopped_by(egui::PointerButton::Primary) {
                 commit_bounds = Some((g.initial_bounds_pt, g.current_bounds_pt));
             }
         }
@@ -4486,7 +4486,7 @@ fn render_selected_image_handles(
                 full_label: None,
             },
         );
-        if rot_resp.drag_started() {
+        if rot_resp.drag_started_by(egui::PointerButton::Primary) {
             let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(rot_center);
             let sc = ov.screen_to_scene(ptr);
             state.image_gesture = Some(ImageTransformGestureState {
@@ -4507,7 +4507,7 @@ fn render_selected_image_handles(
             });
         }
         let mut commit_rot = None;
-        if (rot_resp.dragged() || rot_resp.drag_stopped())
+        if (rot_resp.dragged_by(egui::PointerButton::Primary) || rot_resp.drag_stopped_by(egui::PointerButton::Primary))
             && let Some(g) = state.image_gesture.as_mut()
             && g.sheet_id == *sheet_id
             && g.is_layout == is_layout
@@ -4521,7 +4521,7 @@ fn render_selected_image_handles(
                 g.current_rotation_deg = if shift_modifier_held(ui) { (raw_deg / 15.0).round() * 15.0 } else { round_tenth_pt(raw_deg) };
                 paint_hover_hud_card(ov.painter, pos + vec2(12.0, -18.0), &format!("{:.1}°", g.current_rotation_deg), ov.tokens);
             }
-            if rot_resp.drag_stopped() {
+            if rot_resp.drag_stopped_by(egui::PointerButton::Primary) {
                 commit_rot = Some(g.current_rotation_deg);
             }
         }
@@ -4585,7 +4585,7 @@ fn render_selected_line_handles(
                 full_label: None,
             },
         );
-        if h_resp.drag_started() {
+        if h_resp.drag_started_by(egui::PointerButton::Primary) {
             let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(c_pos);
             let sc = ov.screen_to_scene(ptr);
             let init_bounds = line_bounds_doc(init_start, init_end);
@@ -4607,7 +4607,7 @@ fn render_selected_line_handles(
             });
         }
         let mut commit_pts = None;
-        if (h_resp.dragged() || h_resp.drag_stopped())
+        if (h_resp.dragged_by(egui::PointerButton::Primary) || h_resp.drag_stopped_by(egui::PointerButton::Primary))
             && let Some(g) = state.image_gesture.as_mut()
             && !g.is_layout
             && g.sheet_id == gs.id
@@ -4628,7 +4628,7 @@ fn render_selected_line_handles(
                     g.current_bounds_pt = line_bounds_doc(next_s, next_e);
                 }
             }
-            if h_resp.drag_stopped() {
+            if h_resp.drag_stopped_by(egui::PointerButton::Primary) {
                 commit_pts = g.initial_line_pts.zip(g.current_line_pts);
             }
         }

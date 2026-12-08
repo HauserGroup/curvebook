@@ -3523,6 +3523,33 @@ fn is_fdr_q_label(label: &str) -> bool {
         || lower.contains("q-value")
         || lower.contains("adjusted q")
         || lower.contains("fdr")
+        || lower.contains("bky decision")
+}
+
+const fn analysis_uses_fdr(kind: &AnalysisKind) -> bool {
+    match kind {
+        AnalysisKind::PValueStack(s) => s.method.is_fdr(),
+        AnalysisKind::MultipleRowTTests(s) => s.multiplicity.method.is_fdr(),
+        AnalysisKind::OneWayAnova(s) => s.multiplicity.method.is_fdr(),
+        AnalysisKind::Ancova(s) => s.multiplicity.method.is_fdr(),
+        AnalysisKind::FactorialAnova(s) => s.multiplicity.method.is_fdr(),
+        AnalysisKind::NestedComparison(s) => s.multiplicity.method.is_fdr(),
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method.is_fdr(),
+        _ => false,
+    }
+}
+
+fn is_fdr_or_bky_result_cell(rs: &ResultSheet, col_hdr: &str, row_lbl: &str, r_idx: usize) -> bool {
+    if is_fdr_q_label(col_hdr) || is_fdr_q_label(row_lbl) {
+        return true;
+    }
+    let is_ambiguous_p_or_q_field = col_hdr.to_ascii_lowercase().contains("p / q") || row_lbl.to_ascii_lowercase().contains("p / q");
+    if !is_ambiguous_p_or_q_field {
+        return false;
+    }
+    analysis_uses_fdr(&rs.analysis.kind)
+        || rs.pairwise_comparisons.get(r_idx).is_some_and(|c| c.is_fdr_q)
+        || (!rs.pairwise_comparisons.is_empty() && rs.pairwise_comparisons.iter().all(|c| c.is_fdr_q))
 }
 
 /// Format the Shannon information / surprisal S-value (`s = -log2(p)` bits) for a
@@ -3578,10 +3605,8 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     let full_prec = full_precision_detail_for_cell(cell, &fmt.text, tokens.locale);
     let is_hougaard_col = col_hdr.eq_ignore_ascii_case("Hougaard |g1|") || col_hdr.to_ascii_lowercase().contains("hougaard");
     let g1_band = if is_hougaard_col { hougaard_band_note(cell) } else { None };
-    let is_fdr_adjusted_col = col_hdr.to_ascii_lowercase().contains("p / q")
-        && (rs.pairwise_comparisons.get(r_idx).is_some_and(|c| c.is_fdr_q)
-            || (!rs.pairwise_comparisons.is_empty() && rs.pairwise_comparisons.iter().all(|c| c.is_fdr_q)));
-    let s_value_note = if is_fdr_adjusted_col { None } else { pvalue_s_value_note(cell, col_hdr, row_lbl, tokens.locale) };
+    let is_fdr_or_bky_cell = is_fdr_or_bky_result_cell(rs, col_hdr, row_lbl, r_idx);
+    let s_value_note = if is_fdr_or_bky_cell { None } else { pvalue_s_value_note(cell, col_hdr, row_lbl, tokens.locale) };
     let pane_overflow = is_num
         && (cell_rect.width() > visible_clip.width() + 0.5
             || cell_rect.left() < visible_clip.left() - 0.5
@@ -5326,5 +5351,49 @@ mod tests {
         assert_eq!(pvalue_s_value_note(&ResultCell::Number { value: 0.05, prefix: None, units: None }, "P value", "", "en"), None);
         assert_eq!(pvalue_s_value_note(&p_cell(f64::NAN), "P value", "", "en"), None);
         assert_eq!(pvalue_s_value_note(&p_cell(-0.1), "P value", "", "en"), None);
+
+        // BKY decision values are threshold-dependent decision values, never tail probabilities.
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "BKY decision value (at Q = 0.05)", "Row 1", "en"), None);
+        assert_eq!(pvalue_s_value_note(&p_cell(0.05), "Column A", "Minimum BKY decision value", "en"), None);
+
+        // FDR summary rows ("Minimum adjusted P / q" under an input column header, with empty
+        // pairwise_comparisons) must be identified from the analysis method, while raw P rows and
+        // FWER summaries still report S-values.
+        let make_pstack = |method: curvebook_doc::PValueStackMethod| {
+            let spec = curvebook_doc::AnalysisSpec::new(
+                "res-pstack",
+                "ds-1",
+                AnalysisKind::PValueStack(curvebook_doc::PValueStackSpec { method, threshold: 0.05, column: None }),
+            )
+            .expect("valid p-value stack spec");
+            ResultSheet::new(spec).expect("valid result sheet")
+        };
+        let bh_rs = make_pstack(curvebook_doc::PValueStackMethod::BenjaminiHochberg);
+        assert!(is_fdr_or_bky_result_cell(&bh_rs, "Column A", "Minimum adjusted P / q", 9));
+        assert!(!is_fdr_or_bky_result_cell(&bh_rs, "Column A", "Minimum raw P", 8));
+
+        let bky_rs = make_pstack(curvebook_doc::PValueStackMethod::TwoStageBky);
+        assert!(is_fdr_or_bky_result_cell(&bky_rs, "Column A", "Minimum BKY decision value", 9));
+        assert!(is_fdr_or_bky_result_cell(&bky_rs, "BKY decision value (at Q = 0.05)", "Row 1", 0));
+        assert!(!is_fdr_or_bky_result_cell(&bky_rs, "Column A", "Minimum raw P", 8));
+
+        let bonf_rs = make_pstack(curvebook_doc::PValueStackMethod::Bonferroni);
+        assert!(!is_fdr_or_bky_result_cell(&bonf_rs, "Column A", "Minimum adjusted P / q", 9));
+
+        let mr_fdr_spec = curvebook_doc::AnalysisSpec::new(
+            "res-mr",
+            "ds-1",
+            AnalysisKind::MultipleRowTTests(curvebook_doc::MultipleRowTestsSpec {
+                multiplicity: curvebook_doc::MultiplicitySpec {
+                    method: curvebook_doc::MultiplicityMethod::BenjaminiHochbergFdr,
+                    ..curvebook_doc::MultiplicitySpec::default()
+                },
+                ..curvebook_doc::MultipleRowTestsSpec::default()
+            }),
+        )
+        .expect("valid multiple row spec");
+        let mr_fdr_rs = ResultSheet::new(mr_fdr_spec).expect("valid result sheet");
+        assert!(is_fdr_or_bky_result_cell(&mr_fdr_rs, "A vs. B", "Minimum adjusted P / q", 10));
+        assert!(!is_fdr_or_bky_result_cell(&mr_fdr_rs, "A vs. B", "Minimum raw P", 9));
     }
 }

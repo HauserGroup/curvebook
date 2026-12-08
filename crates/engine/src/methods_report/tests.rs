@@ -653,3 +653,45 @@ fn methods_report_opt_in_significance_stars_controls_preamble_and_pvalue_cells()
 
     Ok(())
 }
+
+#[test]
+fn pvalue_stack_report_uses_analysis_threshold_and_preserves_stored_stars() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{PValueStackMethod, PValueStackSpec};
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?;
+    col.data_sets[0].title = String::from("P values");
+    col.data_sets[0].cells[0][0] = Cell::number(0.02);
+    col.data_sets[0].cells[1][0] = Cell::number(0.04);
+
+    let mut doc = ProjectDocument::new("P-Value Stack Alpha Report")?;
+    doc.add_data_sheet(DataSheet::new("ds-pstack", "P Stack", TableArchetype::Column(col))?)?;
+
+    let ps = PValueStackSpec { method: PValueStackMethod::Bonferroni, threshold: 0.01, column: None };
+    let mut spec = AnalysisSpec::new("res-pstack", "ds-pstack", AnalysisKind::PValueStack(ps))?;
+    spec.show_significance_stars = true;
+
+    let ds = doc.data_sheet(&SheetId::new("ds-pstack")).ok_or("missing data sheet")?;
+    let mut res = curvebook_stats::pvalue_stack::run_pvalue_stack_analysis(ds, &spec, &ps)?;
+    res.status = ResultStatus::UpToDate;
+    doc.add_result_sheet(res)?;
+
+    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+        let full = generate_methods_report_with_scope(&doc, &SheetId::new("res-pstack"), fmt, ReportScope::FullReport)?;
+        assert!(
+            full.contains("alpha = 0.01") || full.contains("\\alpha = 0.01"),
+            "{fmt:?} PValueStack report must declare configured alpha = 0.01:\n{full}"
+        );
+        assert!(
+            !full.contains("alpha = 0.05") && !full.contains("\\alpha = 0.05"),
+            "{fmt:?} PValueStack report must not fall back to alpha = 0.05:\n{full}"
+        );
+        assert!(full.contains("0.0200 (ns)"), "{fmt:?} raw P = 0.02 must preserve stored (ns):\n{full}");
+        assert!(full.contains("0.0400 (ns)"), "{fmt:?} adjusted P = 0.04 must preserve stored (ns):\n{full}");
+        assert!(
+            !full.contains("0.0200 (*)") && !full.contains("0.0400 (*)"),
+            "{fmt:?} report must not synthesize (*) contradicting stored ns:\n{full}"
+        );
+    }
+
+    Ok(())
+}

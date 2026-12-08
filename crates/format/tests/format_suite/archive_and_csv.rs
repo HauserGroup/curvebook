@@ -589,10 +589,13 @@ fn save_validation_parity_and_false_eocd_comment_skip() {
     fake_eocd.extend_from_slice(&[0_u8; 10]);
     let zip = build_raw_zip(&[RawZipEntry::stored(b"hello.txt", b"world")], &fake_eocd);
     assert_eq!(ZipArchive::from_bytes(&zip).unwrap().get("hello.txt"), Some(b"world".as_slice()));
+    let mut index = curvebook_format::ZipIndex::from_bytes(&zip).unwrap();
+    assert_eq!(index.read_entry("hello.txt").unwrap().as_deref(), Some(b"world".as_slice()));
     let mut only_bad = vec![0_u8; 22];
     only_bad[0..4].copy_from_slice(&0x0605_4b50_u32.to_le_bytes());
     only_bad[4..6].copy_from_slice(&2_u16.to_le_bytes());
     assert!(matches!(ZipArchive::from_bytes(&only_bad), Err(FormatError::InvalidZip { .. })));
+    assert!(matches!(curvebook_format::ZipIndex::from_bytes(&only_bad), Err(FormatError::InvalidZip { .. })));
 }
 
 #[test]

@@ -476,6 +476,14 @@ pub(super) fn effective_report_alpha(doc: &ProjectDocument, res: &ResultSheet) -
         let alpha = clean_alpha_cutoff(eff.alpha);
         return (clean_percent_from_alpha(alpha), alpha);
     }
+    if let AnalysisKind::PValueStack(p_spec) = &res.analysis.kind
+        && p_spec.threshold.is_finite()
+        && p_spec.threshold > 0.0
+        && p_spec.threshold < 1.0
+    {
+        let alpha = clean_alpha_cutoff(p_spec.threshold);
+        return (clean_percent_from_alpha(alpha), alpha);
+    }
     let spec = &res.analysis;
     (spec.confidence_level.percent(), clean_alpha_cutoff(spec.confidence_level.alpha()))
 }

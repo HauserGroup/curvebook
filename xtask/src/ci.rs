@@ -510,6 +510,102 @@ mod tests {
         let pages_yml = include_str!("../../.github/workflows/pages.yml");
         assert!(renders_yml.contains("shared-key:"), "renders.yml must set shared-key on Swatinem/rust-cache");
         assert!(pages_yml.contains("pages-release-manual-"), "pages.yml must cache immutable release manual snapshots");
+        assert!(
+            ci_yml.contains("types: [opened, synchronize, reopened, labeled, unlabeled]"),
+            "ci.yml must subscribe to pull_request labeled/unlabeled so perf label toggles refresh release-performance"
+        );
+    }
+
+    #[test]
+    fn pages_and_search_deploy_paths_stay_in_parity() {
+        let pages_yml = include_str!("../../.github/workflows/pages.yml");
+        let search_deploy_yml = include_str!("../../.github/workflows/search-deploy.yml");
+
+        // Verify Pages push.paths and search-deploy touches_pages stay in 1:1 parity.
+        let mut pages_paths = Vec::new();
+        let mut in_paths = false;
+        for line in pages_yml.lines() {
+            if line.trim() == "paths:" {
+                in_paths = true;
+                continue;
+            }
+            if in_paths {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("- \"")
+                    && let Some(val) = rest.strip_suffix('"')
+                {
+                    pages_paths.push(val);
+                } else if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    break;
+                }
+            }
+        }
+        assert!(!pages_paths.is_empty(), "pages.yml push.paths must not be empty");
+
+        let extract_py_strings = |src: &str, name: &str| -> std::collections::BTreeSet<String> {
+            let mut out = std::collections::BTreeSet::new();
+            let mut active = false;
+            for line in src.lines() {
+                let t = line.trim();
+                if t.starts_with(&format!("{name} =")) {
+                    active = true;
+                    if t.ends_with(')') || t.ends_with('}') {
+                        for part in t.split('"').skip(1).step_by(2) {
+                            out.insert(part.to_owned());
+                        }
+                        break;
+                    }
+                    continue;
+                }
+                if active {
+                    if t == ")" || t == "}" {
+                        break;
+                    }
+                    for part in t.split('"').skip(1).step_by(2) {
+                        out.insert(part.to_owned());
+                    }
+                }
+            }
+            out
+        };
+
+        let mut expected_docs_excl_exact = std::collections::BTreeSet::new();
+        let mut expected_docs_excl_prefixes = std::collections::BTreeSet::new();
+        let mut expected_prefixes = std::collections::BTreeSet::new();
+        let mut expected_exact = std::collections::BTreeSet::new();
+        for p in pages_paths {
+            if p == "docs/**" {
+                continue;
+            }
+            if let Some(neg) = p.strip_prefix('!') {
+                if let Some(prefix) = neg.strip_suffix("**").or_else(|| neg.strip_suffix("*.md")) {
+                    expected_docs_excl_prefixes.insert(prefix.to_owned());
+                } else {
+                    expected_docs_excl_exact.insert(neg.to_owned());
+                }
+            } else if let Some(prefix) = p.strip_suffix("**") {
+                expected_prefixes.insert(prefix.to_owned());
+            } else {
+                expected_exact.insert(p.to_owned());
+            }
+        }
+
+        assert_eq!(
+            extract_py_strings(search_deploy_yml, "DOCS_EXCLUDED_EXACT"),
+            expected_docs_excl_exact,
+            "search-deploy.yml DOCS_EXCLUDED_EXACT drifted from pages.yml"
+        );
+        assert_eq!(
+            extract_py_strings(search_deploy_yml, "DOCS_EXCLUDED_PREFIXES"),
+            expected_docs_excl_prefixes,
+            "search-deploy.yml DOCS_EXCLUDED_PREFIXES drifted from pages.yml"
+        );
+        assert_eq!(
+            extract_py_strings(search_deploy_yml, "PAGES_PREFIXES"),
+            expected_prefixes,
+            "search-deploy.yml PAGES_PREFIXES drifted from pages.yml"
+        );
+        assert_eq!(extract_py_strings(search_deploy_yml, "PAGES_EXACT"), expected_exact, "search-deploy.yml PAGES_EXACT drifted from pages.yml");
     }
 
     #[cfg(unix)]

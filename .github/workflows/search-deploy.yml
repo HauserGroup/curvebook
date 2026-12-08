@@ -82,6 +82,7 @@ jobs:
               "crates/ui-egui/src/dialogs_canvas/",
               "crates/ui-egui/src/i18n/",
               "crates/ui-egui/src/menus/",
+              ".github/actions/ci-setup/",
           )
           PAGES_EXACT = {
               "xtask/src/pages_site.rs",
