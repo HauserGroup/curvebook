@@ -621,7 +621,7 @@ fn fa_sec21_06_filesystem_write_commands_do_not_precreate_empty_dirs_on_failure(
     let wd_str = wd.display().to_string();
 
     // 1. Failing `run` command (`result.generateReport` on non-existent sheet_id) must NOT create `never_run/`.
-    let script_path = dir.path().join("fail_run.ndjson");
+    let script_path = wd.join("fail_run.ndjson");
     let script_line = json!({
         "command": "result.generateReport",
         "params": {
@@ -636,7 +636,7 @@ fn fa_sec21_06_filesystem_write_commands_do_not_precreate_empty_dirs_on_failure(
     assert!(!wd.join("never_run").exists(), "`run` prematurely created parent dir on failed command");
 
     // 2. Failing `batch` command (`export.svg` on non-existent graph) must NOT create `never_batch/`.
-    let batch_fail_path = dir.path().join("fail_batch.json");
+    let batch_fail_path = wd.join("fail_batch.json");
     let batch_fail = json!({
         "schema": "curvebook.batch.v1",
         "commands": [
@@ -662,7 +662,7 @@ fn fa_sec21_06_filesystem_write_commands_do_not_precreate_empty_dirs_on_failure(
     assert!(!wd.join("never_direct").exists(), "direct command prematurely created parent dir on failed command");
 
     // 4. Successful `project.save` with alias `file_path` inside `--workdir` creates nested dir atomically on success.
-    let batch_ok_path = dir.path().join("ok_batch.json");
+    let batch_ok_path = wd.join("ok_batch.json");
     let batch_ok = json!({
         "schema": "curvebook.batch.v1",
         "commands": [
@@ -707,7 +707,7 @@ fn cli_write_guard_refuses_cross_format_overwrite_and_readonly_target() {
         ],
         "exports": []
     });
-    let seed_script = base.child("seed.json");
+    let seed_script = wd.join("seed.json");
     fs::write(&seed_script, serde_json::to_vec_pretty(&seed_batch).expect("json")).expect("write seed");
     let seed_out = run_cli_output(&["batch", &seed_script.display().to_string(), "--workdir", &wd_str]);
     assert!(seed_out.status.success(), "seed batch failed: {}", String::from_utf8_lossy(&seed_out.stderr));
@@ -741,7 +741,7 @@ fn cli_write_guard_refuses_cross_format_overwrite_and_readonly_target() {
         ],
         "exports": []
     });
-    let ro_script = base.child("ro.json");
+    let ro_script = wd.join("ro.json");
     fs::write(&ro_script, serde_json::to_vec_pretty(&ro_batch).expect("json")).expect("write ro");
     let ro_out = run_cli_output(&["batch", &ro_script.display().to_string(), "--workdir", &wd_str]);
     assert!(!ro_out.status.success(), "CLI batch must refuse saving over read-only target");

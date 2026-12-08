@@ -7,9 +7,11 @@
 
 pub mod a11y;
 pub mod base64;
+#[cfg(feature = "confined-fs")]
 pub mod confined_fs;
 pub mod control_auth;
 pub mod fs;
+#[cfg(feature = "confined-fs")]
 pub mod path_guard;
 pub mod process;
 pub mod sha256;
@@ -19,6 +21,7 @@ use std::fmt;
 
 pub use a11y::{MacosTitlebarDoubleClickAction, REDUCED_MOTION_ENV, macos_titlebar_double_click_action, os_reduced_motion};
 pub use base64::Base64Error;
+#[cfg(feature = "confined-fs")]
 pub use confined_fs::{ConfinedDir, ConfinedEntryMeta, ConfinedPermissions, StagedConfinedSibling};
 pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
 pub use fs::{
@@ -26,7 +29,9 @@ pub use fs::{
     read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8, sweep_stale_temp_files, sync_dir, write_atomic,
     write_atomic_guarded, write_atomic_guarded_with_hook, write_atomic_with_hook,
 };
+#[cfg(feature = "confined-fs")]
 pub use path_guard::PATH_PARAM_KEYS;
+#[cfg(feature = "confined-fs")]
 pub use path_guard::{PathResolver, WorkdirGuard, ensure_regular_file};
 pub use process::{DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_WALL_TIMEOUT, ProcessCommand, ProcessOutput};
 pub use process::{local_host_fingerprint, reveal_in_file_manager};

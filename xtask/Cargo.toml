@@ -35,7 +35,7 @@ curvebook-fit = { workspace = true, optional = true }
 curvebook-format = { workspace = true, optional = true }
 curvebook-mcp = { workspace = true, default-features = false, optional = true }
 curvebook-palette = { workspace = true, optional = true }
-curvebook-platform = { workspace = true }
+curvebook-platform = { workspace = true, default-features = false }
 curvebook-stats = { workspace = true, optional = true }
 curvebook-ui-egui = { workspace = true, default-features = false, optional = true }
 flate2 = { workspace = true }

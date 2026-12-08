@@ -2803,7 +2803,7 @@ mod tests {
             let mut output = Vec::new();
             let mut state = McpServerState::new();
             let (serve_res, queue, reader_handle) =
-                super::serve_concurrent_inner(Cursor::new(script.as_bytes().to_vec()), &mut output, &mut state, super::MAX_REQUEST_BYTES, 4, 4096)
+                super::serve_concurrent_inner(Cursor::new(script.as_bytes().to_vec()), &mut output, &mut state, super::MAX_REQUEST_BYTES, 8, 4096)
                     .expect("spawn reader");
             serve_res.expect("dispatch errors + EOF must return Ok");
             reader_handle.join().expect("reader thread clean exit on EOF");
