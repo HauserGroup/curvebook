@@ -617,4 +617,72 @@ mod sheet_delete_confirm_tests {
         assert!(err.contains("no active sheet"), "unexpected error: {err}");
         Ok(())
     }
+
+    #[test]
+    fn desktop_host_routes_export_pptx_and_docx_through_save_dialog() -> Result<(), String> {
+        use std::sync::Arc;
+
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, ProjectDocument, SheetId, TableArchetype};
+        use curvebook_ui_egui::os_integration::NativeFileDialogKind;
+
+        let temp_dir = std::env::temp_dir().join(format!("cb_desktop_office_export_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let pptx_path = temp_dir.join("deck.pptx");
+        let docx_path = temp_dir.join("manuscript.docx");
+
+        let mut doc = ProjectDocument::default();
+        let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).map_err(|e| e.to_string())?;
+        table.data_sets[0].cells[0][0] = curvebook_doc::Cell::number(1.0);
+        table.data_sets[0].cells[1][0] = curvebook_doc::Cell::number(2.0);
+        table.data_sets[1].cells[0][0] = curvebook_doc::Cell::number(4.0);
+        table.data_sets[1].cells[1][0] = curvebook_doc::Cell::number(5.0);
+        let ds = DataSheet::new(SheetId::new("d-1"), "Data", TableArchetype::Column(table)).map_err(|e| e.to_string())?;
+        let graph = GraphSheet::new_uninitialized_for_data("g-1", &ds).map_err(|e| e.to_string())?;
+        doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+        doc.add_graph_sheet(graph).map_err(|e| e.to_string())?;
+        doc.active_sheet_id = Some(SheetId::new("g-1"));
+
+        let adapter = Arc::new(super::StubNativeFileDialogAdapter::new());
+        adapter.push_response("export.pptx", Some(pptx_path.clone()));
+        adapter.push_response("export.docx", Some(docx_path.clone()));
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        rt.set_file_dialog_adapter(adapter.clone());
+        let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+
+        assert!(super::menu_action_triggers_native_file_dialog("export.pptx"));
+        assert!(super::menu_action_triggers_native_file_dialog("export.docx"));
+
+        let pptx_out = rt
+            .dispatch_native_file_command_with_params(
+                wid,
+                "export.pptx",
+                &json!({ "sheet_ids": ["g-1"], "slide_size": "16:9", "include_titles": true, "vector_format": "svg" }),
+            )?
+            .ok_or("expected handled export.pptx outcome")?;
+        assert!(pptx_out.handled);
+        let pptx_bytes = std::fs::read(&pptx_path).map_err(|e| format!("read pptx: {e}"))?;
+        assert!(pptx_bytes.starts_with(b"PK\x03\x04"), "exported .pptx must be a valid ZIP archive");
+
+        let docx_out = rt
+            .dispatch_native_file_command_with_params(
+                wid,
+                "export.docx",
+                &json!({ "figure_sheet_ids": ["g-1"], "result_sheet_ids": [], "include_methods": false, "title": "Study" }),
+            )?
+            .ok_or("expected handled export.docx outcome")?;
+        assert!(docx_out.handled);
+        let docx_bytes = std::fs::read(&docx_path).map_err(|e| format!("read docx: {e}"))?;
+        assert!(docx_bytes.starts_with(b"PK\x03\x04"), "exported .docx must be a valid ZIP archive");
+
+        let reqs = adapter.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].kind, NativeFileDialogKind::SaveFile);
+        assert_eq!(reqs[0].extensions, vec![String::from("pptx")]);
+        assert_eq!(reqs[1].kind, NativeFileDialogKind::SaveFile);
+        assert_eq!(reqs[1].extensions, vec![String::from("docx")]);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        Ok(())
+    }
 }

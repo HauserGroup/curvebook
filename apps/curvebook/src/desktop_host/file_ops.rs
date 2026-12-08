@@ -442,6 +442,8 @@ pub fn menu_action_triggers_native_file_dialog(command_id: &str) -> bool {
             | "ui.export.allTablesCsv"
             | "ui.export.pzfx.open"
             | "ui.export.archive.open"
+            | "export.pptx"
+            | "export.docx"
     ) || native_export_spec_for_command(command_id).is_some()
 }
 

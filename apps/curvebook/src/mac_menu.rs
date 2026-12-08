@@ -1174,6 +1174,8 @@ mod tests {
             assert!(!file_sec.items.iter().any(|i| i.command_id == removed), "File menu must not expose duplicate per-format command `{removed}`");
         }
         for kept in [
+            "ui.export.pptx.open",
+            "ui.export.docx.open",
             "ui.export.tableCsv.open",
             "ui.export.allTablesCsv.open",
             "ui.export.resultsCsv.open",

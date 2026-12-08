@@ -411,6 +411,7 @@ impl DesktopHostRuntime {
             "project.exportPrism" => {
                 self.dispatch_interchange_export_direct(window_id, InterchangeExportKind::Archive, &win_locale, adapter.as_ref())?
             }
+            "export.pptx" | "export.docx" => self.dispatch_ooxml_export(window_id, command_id, params, adapter.as_ref())?,
             "project.instantiateTemplate" | "table.importCsv" | "table.importPrism" | "table.importPzfx" | "table.importXlsx" => {
                 // Refuse before showing the picker: neither replace-or-merge prompts nor file
                 // imports/templates may open behind an active modal dialog (`R0.36`).
@@ -547,6 +548,42 @@ impl DesktopHostRuntime {
             }
         };
         Ok(Some(outcome))
+    }
+
+    fn dispatch_ooxml_export(
+        &mut self,
+        window_id: DesktopWindowId,
+        command_id: &str,
+        params: &Value,
+        adapter: &dyn NativeFileDialogAdapter,
+    ) -> Result<DesktopEventOutcome, String> {
+        let (filter_label, extensions, default_name, allowed_keys): (&str, &[&str], &str, &[&str]) = if command_id == "export.pptx" {
+            (
+                "PowerPoint Presentation",
+                &["pptx"],
+                "presentation.pptx",
+                &["sheet_ids", "slide_size", "include_titles", "vector_format", "outline_text", "dpi"],
+            )
+        } else {
+            (
+                "Word Document",
+                &["docx"],
+                "document.docx",
+                &["figure_sheet_ids", "result_sheet_ids", "include_methods", "methods_scope", "title", "vector_format", "outline_text", "dpi"],
+            )
+        };
+        let req = file_dialog_req(command_id, NativeFileDialogKind::SaveFile, filter_label, extensions, Some(default_name.to_owned()));
+        match adapter.pick(&req)? {
+            Some(path) => {
+                let path_str = path.to_string_lossy().into_owned();
+                let mut map = serde_json::Map::new();
+                Self::copy_present_params(&mut map, params, allowed_keys);
+                map.insert(String::from("path"), Value::String(path_str));
+                let export_outcome = self.window_mut(window_id)?.execute_and_journal(command_id, Value::Object(map))?;
+                Ok(Self::completed_file_dialog_outcome_with_warnings(window_id, command_id, &path, &export_outcome.warnings))
+            }
+            None => Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
+        }
     }
 
     fn extract_native_export_sheet_hint(params: &Value, allow_result_sheet_id: bool) -> Result<Option<&str>, String> {

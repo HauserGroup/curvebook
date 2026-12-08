@@ -7,7 +7,7 @@ use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus
 use curvebook_engine::EngineError;
 use curvebook_engine::services::{
     self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
-    export_document_artifact, format_import_or_archive_warning, format_pzfx_export_warning, resolve_json_target_by_name_or_id,
+    export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, resolve_json_target_by_name_or_id,
     resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
 };
 pub use curvebook_engine::services::{LoadedProject, is_unpacked_project_path, pdf_version_str};
@@ -36,6 +36,8 @@ pub enum ExportFormat {
     Csv,
     Tsv,
     Json,
+    Pptx,
+    Docx,
 }
 
 impl ExportFormat {
@@ -55,6 +57,8 @@ impl ExportFormat {
             Self::Csv => "csv",
             Self::Tsv => "tsv",
             Self::Json => "json",
+            Self::Pptx => "pptx",
+            Self::Docx => "docx",
         }
     }
 }
@@ -305,6 +309,8 @@ fn export_format_from_descriptor_id(id: &str) -> Option<ExportFormat> {
         "csv" => Some(ExportFormat::Csv),
         "tsv" => Some(ExportFormat::Tsv),
         "json" => Some(ExportFormat::Json),
+        "pptx" => Some(ExportFormat::Pptx),
+        "docx" => Some(ExportFormat::Docx),
         _ => None,
     }
 }
@@ -325,8 +331,14 @@ pub fn parse_export_format(raw: &str) -> Result<ExportFormat, CliError> {
     {
         return Ok(fmt);
     }
+    if canonical == "pptx" {
+        return Ok(ExportFormat::Pptx);
+    }
+    if canonical == "docx" {
+        return Ok(ExportFormat::Docx);
+    }
     Err(CliError::Usage(format!(
-        "unsupported export format `{raw}` (expected curvebook, curvebook.d, pzfx, .prism, svg, pdf, emf, png, tiff, csv, tsv, json)"
+        "unsupported export format `{raw}` (expected curvebook, curvebook.d, pzfx, .prism, svg, pdf, emf, png, tiff, csv, tsv, json, pptx, docx)"
     )))
 }
 
@@ -499,6 +511,8 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
         ExportFormat::Csv => DocumentExportFormat::Csv,
         ExportFormat::Tsv => DocumentExportFormat::Tsv,
         ExportFormat::Json => DocumentExportFormat::Json,
+        ExportFormat::Pptx => DocumentExportFormat::Pptx,
+        ExportFormat::Docx => DocumentExportFormat::Docx,
         ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Pzfx | ExportFormat::ExternalArchive => {
             return Err(CliError::Runtime(format!("format `{}` is exported directly", req.format.as_str())));
         }
@@ -532,6 +546,31 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
                 spec.sheet_id = Some(id);
             }
             label
+        }
+        ExportFormat::Pptx => {
+            if let Some(needle) = req.sheet {
+                let id = resolve_visual_sheet_by_name_or_id(req.doc, Some(needle))?;
+                let label = id.as_str().to_owned();
+                spec.sheet_id = Some(id);
+                Some(label)
+            } else {
+                None
+            }
+        }
+        ExportFormat::Docx => {
+            if let Some(needle) = req.sheet {
+                let found = find_sheet_id_by_name(&req.doc.graph_sheets, needle, |g| &g.id, |g| &g.title)
+                    .or_else(|| find_sheet_id_by_name(&req.doc.layout_sheets, needle, |l| &l.id, |l| &l.title))
+                    .or_else(|| find_sheet_id_by_name(&req.doc.result_sheets, needle, |r| &r.id, |r| r.title()));
+                let id = found.ok_or_else(|| {
+                    CliError::Engine(EngineError::with_code(ErrorCode::NotFound, format!("graph, layout, or result sheet `{needle}` was not found")))
+                })?;
+                let label = id.as_str().to_owned();
+                spec.sheet_id = Some(id);
+                Some(label)
+            } else {
+                None
+            }
         }
         ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Pzfx | ExportFormat::ExternalArchive => None,
     };

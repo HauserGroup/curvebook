@@ -1072,3 +1072,249 @@ mod generated_sequence_csv_and_sidecars {
         Ok(())
     }
 }
+
+mod ooxml_word_and_powerpoint_export {
+    use std::fs;
+
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CiBound, CurveSamplePoint, DataSheet, DescriptiveSpec, ErrorCode, FittedCurveOverlay, GraphSheet,
+        LayoutItem, LayoutSheet, LayoutSpec, NonlinearFitSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ResultCell, ResultProvenance,
+        ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+    use curvebook_engine::cmd::helpers::decode_base64;
+    use curvebook_engine::{ExternalPathPolicy, Session};
+    use curvebook_format::ZipArchive;
+    use serde_json::json;
+
+    use crate::common::{TempWorkspace, assert_err_cases, ok_cmd};
+
+    fn build_ooxml_test_doc() -> ProjectDocument {
+        let mut doc = ProjectDocument::new("OOXML Study").expect("new doc");
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+        xy.x_title = String::from("Dose");
+        xy.data_sets[0].title = String::from("Response");
+        for (idx, (x, y)) in [(1.0, 2.5), (2.0, 5.0), (3.0, 7.5)].into_iter().enumerate() {
+            xy.x_cells[idx][0] = Cell::number(x);
+            xy.data_sets[0].cells[idx][0] = Cell::number(y);
+        }
+        let ds = DataSheet::new("d1", "Dose Data", TableArchetype::Xy(xy)).expect("ds");
+        let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g1"), &ds).expect("graph");
+        graph.title = String::from("Dose Response Plot");
+        graph.initialized = true;
+        doc.add_data_sheet(ds).expect("add ds");
+        doc.add_graph_sheet(graph).expect("add graph");
+
+        let mut layout_spec = LayoutSpec::default();
+        layout_spec.items.push(LayoutItem::LiveGraph {
+            id: String::from("panel-1"),
+            graph_sheet_id: SheetId::new("g1"),
+            bounds_pt: RectPt::new(24.0, 24.0, 220.0, 160.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        });
+        let layout = LayoutSheet::new("l1", "Composite Layout", layout_spec).expect("layout");
+        doc.add_layout_sheet(layout).expect("add layout");
+
+        let mut session = Session::from_document(doc);
+        ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "descriptive" }));
+        session.document().clone()
+    }
+
+    #[test]
+    fn export_pptx_multi_slide_modes_determinism_warnings_and_errors() {
+        let mut doc = build_ooxml_test_doc();
+        let tmp = TempWorkspace::new("ooxml-pptx");
+
+        // Add a dirty fit overlay to verify chart warning propagation.
+        let fit_spec =
+            AnalysisSpec::new("fit_dirty", "d1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear")))).expect("spec");
+        let mut dirty_fit = ResultSheet::new(fit_spec).expect("res");
+        dirty_fit.status = ResultStatus::Dirty;
+        dirty_fit.fitted_curves.push(FittedCurveOverlay {
+            data_set_index: 0,
+            equation_id: String::from("linear"),
+            converged: true,
+            ambiguous: false,
+            points: vec![
+                CurveSamplePoint { x: 1.0, y: 2.5, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+                CurveSamplePoint { x: 3.0, y: 7.5, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            ],
+        });
+        doc.add_result_sheet(dirty_fit).expect("add dirty fit");
+        doc.graph_sheet_mut(&SheetId::new("g1")).expect("g1").spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+            result_sheet_id: SheetId::new("fit_dirty"),
+            sample_segments: 10,
+            show_confidence_band: false,
+            show_prediction_band: false,
+            shaded_ribbon: false,
+        });
+
+        let mut session = Session::from_document(doc).with_path_policy(ExternalPathPolicy::workdir(&tmp.workdir).expect("workdir"));
+
+        // 1. Default inline SVG+PNG multi-slide export + determinism check.
+        let out1 = ok_cmd(&mut session, "export.pptx", json!({ "sheet_ids": ["g1", "l1"], "dpi": 144 }));
+        let out2 = ok_cmd(&mut session, "export.pptx", json!({ "sheet_ids": ["g1", "l1"], "dpi": 144 }));
+        assert_eq!(out1.payload["slide_count"], json!(2));
+        assert_eq!(out1.payload["slide_size"], json!("16:9"));
+        assert_eq!(out1.payload["vector_format"], json!("svg"));
+        assert!(!out1.warnings.is_empty(), "expected pending fit warning to propagate");
+        assert!(out1.payload["warnings_count"].as_u64().unwrap_or(0) >= 1);
+
+        let bytes1 = decode_base64(out1.payload["base64"].as_str().expect("base64")).expect("decode");
+        let bytes2 = decode_base64(out2.payload["base64"].as_str().expect("base64")).expect("decode");
+        assert_eq!(bytes1, bytes2, "export.pptx must be deterministic across runs");
+
+        let zip = ZipArchive::from_bytes(&bytes1).expect("valid pptx zip");
+        assert!(zip.get("[Content_Types].xml").is_some());
+        assert!(zip.get("ppt/presentation.xml").is_some());
+        assert!(zip.get("ppt/slides/slide1.xml").is_some());
+        assert!(zip.get("ppt/slides/slide2.xml").is_some());
+        assert!(zip.iter().any(|(name, _)| name.starts_with("ppt/media/") && name.ends_with(".png")));
+        assert!(zip.iter().any(|(name, _)| name.starts_with("ppt/media/") && name.ends_with(".svg")));
+
+        // 2. EMF and PNG-only modes + 4:3 + atomic disk write.
+        let emf_out = ok_cmd(
+            &mut session,
+            "export.pptx",
+            json!({ "sheet_ids": ["g1"], "slide_size": "4:3", "include_titles": false, "vector_format": "emf", "path": "deck_emf.pptx" }),
+        );
+        assert!(emf_out.payload.get("base64").is_none(), "file write should omit inline base64");
+        let emf_file = tmp.workdir.join("deck_emf.pptx");
+        assert!(emf_file.is_file());
+        let emf_zip = ZipArchive::from_bytes(&fs::read(&emf_file).expect("read")).expect("valid emf pptx");
+        assert!(emf_zip.iter().any(|(name, _)| name.starts_with("ppt/media/") && name.ends_with(".emf")));
+
+        let png_out = ok_cmd(&mut session, "export.pptx", json!({ "sheet_ids": ["g1"], "vector_format": "png", "dpi": 144 }));
+        let png_zip = ZipArchive::from_bytes(&decode_base64(png_out.payload["base64"].as_str().expect("b64")).expect("dec")).expect("zip");
+        assert!(png_zip.iter().any(|(name, _)| name.starts_with("ppt/media/") && name.ends_with(".png")));
+        assert!(!png_zip.iter().any(|(name, _)| name.starts_with("ppt/media/") && name.ends_with(".svg")));
+
+        // 3. Error handling: empty selection, wrong sheet kind, missing sheet, invalid options, path escape.
+        let escape_path = tmp.outside.join("escape.pptx");
+        assert_err_cases(
+            &mut session,
+            &[
+                ("export.pptx", json!({ "sheet_ids": [] }), ErrorCode::BadInput),
+                ("export.pptx", json!({ "sheet_ids": ["d1"] }), ErrorCode::BadInput),
+                ("export.pptx", json!({ "sheet_ids": ["r1"] }), ErrorCode::BadInput),
+                ("export.pptx", json!({ "sheet_ids": ["missing"] }), ErrorCode::NotFound),
+                ("export.pptx", json!({ "sheet_ids": ["g1"], "slide_size": "21:9" }), ErrorCode::BadInput),
+                ("export.pptx", json!({ "sheet_ids": ["g1"], "vector_format": "webp" }), ErrorCode::BadInput),
+                ("export.pptx", json!({ "sheet_ids": ["g1"], "dpi": 10 }), ErrorCode::BadInput),
+                ("export.pptx", json!({ "sheet_ids": ["g1"], "path": escape_path.to_string_lossy() }), ErrorCode::PathEscape),
+            ],
+        );
+        assert!(!escape_path.exists());
+    }
+
+    #[test]
+    fn export_docx_figures_tables_methods_warnings_refusals_and_determinism() {
+        let mut doc = build_ooxml_test_doc();
+        let tmp = TempWorkspace::new("ooxml-docx");
+
+        // Add a failed result sheet and a stale imported result sheet.
+        let mut failed =
+            ResultSheet::new(AnalysisSpec::new("r_fail", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec"))
+                .expect("res");
+        failed.status = ResultStatus::Failed { code: ErrorCode::InsufficientData, message: String::from("too few points") };
+        doc.add_result_sheet(failed).expect("add failed");
+
+        let mut imported =
+            ResultSheet::new(AnalysisSpec::new("r_imp", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec"))
+                .expect("res");
+        imported.provenance = ResultProvenance::Imported {
+            source_format: String::from("pzfx"),
+            original_kind_label: String::from("Summary"),
+            reason: String::from("Imported snapshot"),
+        };
+        imported.status = ResultStatus::ImportedStale;
+        imported.tabs.push(ResultTab {
+            id: String::from("t1"),
+            title: String::from("Imported Summary"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Estimate"), String::from("95% CI"), String::from("P value"), String::from("N")],
+            row_labels: vec![String::from("Effect")],
+            rows: vec![vec![
+                ResultCell::Number { value: 1.579_066_217_161_583_5, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(-3.758_378_769_200_979_4), upper: CiBound::Finite(4.433_982_213_109_759_5) },
+                ResultCell::PValue { raw: 0.000_012_34, formatted: String::from("< 0.0001"), stars: String::from("****") },
+                ResultCell::Integer(15),
+            ]],
+            footnotes: vec![],
+        });
+        doc.add_result_sheet(imported).expect("add imported");
+
+        let mut session = Session::from_document(doc).with_path_policy(ExternalPathPolicy::workdir(&tmp.workdir).expect("workdir"));
+
+        // 1. Full combined export (figure + result table + methods report) + determinism.
+        let params = json!({
+            "figure_sheet_ids": ["g1"],
+            "result_sheet_ids": ["r1"],
+            "include_methods": true,
+            "methods_scope": "methods",
+            "title": "Study Manuscript",
+            "dpi": 144
+        });
+        let out1 = ok_cmd(&mut session, "export.docx", params.clone());
+        let out2 = ok_cmd(&mut session, "export.docx", params);
+        let bytes1 = decode_base64(out1.payload["base64"].as_str().expect("base64")).expect("decode");
+        let bytes2 = decode_base64(out2.payload["base64"].as_str().expect("base64")).expect("decode");
+        assert_eq!(bytes1, bytes2, "export.docx must be deterministic across runs");
+
+        let zip = ZipArchive::from_bytes(&bytes1).expect("valid docx zip");
+        assert!(zip.get("[Content_Types].xml").is_some());
+        assert!(zip.get("word/styles.xml").is_some());
+        let doc_xml = std::str::from_utf8(zip.get("word/document.xml").expect("document.xml")).expect("utf8");
+        assert!(doc_xml.contains("Study Manuscript"), "missing document title");
+        assert!(doc_xml.contains("Dose Response Plot"), "missing figure caption");
+        assert!(doc_xml.contains("<w:tbl>"), "missing native Word table");
+        assert!(doc_xml.contains("Statistical Methods"), "missing methods heading");
+
+        // 2. Imported stale result sheet propagates warning, formats numbers cleanly, avoids duplicate
+        //    FullReport tables when result_sheet_ids overlaps, and writes atomically.
+        let stale_out = ok_cmd(
+            &mut session,
+            "export.docx",
+            json!({ "result_sheet_ids": ["r_imp"], "include_methods": true, "methods_scope": "full", "path": "stale_report.docx" }),
+        );
+        assert!(stale_out.payload.get("base64").is_none());
+        let stale_path = tmp.workdir.join("stale_report.docx");
+        assert!(stale_path.is_file());
+        assert!(
+            stale_out.warnings.iter().any(|w| w.contains("imported_result_provenance")),
+            "expected imported_result_provenance warning, got {:?}",
+            stale_out.warnings
+        );
+        let stale_zip = ZipArchive::from_bytes(&fs::read(&stale_path).expect("read stale docx")).expect("valid stale docx zip");
+        let stale_xml = std::str::from_utf8(stale_zip.get("word/document.xml").expect("document.xml")).expect("utf8");
+        assert_eq!(stale_xml.matches("<w:tbl>").count(), 1, "FullReport must not duplicate tables already exported via result_sheet_ids");
+        assert!(stale_xml.contains("1.579"), "expected 4-sig-fig formatted estimate");
+        assert!(!stale_xml.contains("1.5790662171615835"), "raw 17-digit float must not leak into Word tables");
+        assert!(stale_xml.contains("[-3.758, 4.434]"), "expected cleanly formatted confidence interval");
+        assert!(stale_xml.contains("&lt; 0.0001 (****)"), "expected formatted p-value with stars");
+        assert!(stale_xml.contains(">15<"), "expected exact integer formatting");
+
+        // When result_sheet_ids is empty, FullReport still emits its summary tables.
+        let methods_only_out = ok_cmd(&mut session, "export.docx", json!({ "include_methods": true, "methods_scope": "full" }));
+        let methods_only_zip = ZipArchive::from_bytes(&decode_base64(methods_only_out.payload["base64"].as_str().expect("b64")).expect("dec"))
+            .expect("valid methods-only docx zip");
+        let methods_only_xml = std::str::from_utf8(methods_only_zip.get("word/document.xml").expect("document.xml")).expect("utf8");
+        assert!(methods_only_xml.contains("<w:tbl>"), "FullReport with empty result_sheet_ids must emit result tables");
+
+        // 3. Error cases: empty selection, failed result refusal, wrong sheet kinds, path escape.
+        let escape_path = tmp.outside.join("escape.docx");
+        assert_err_cases(
+            &mut session,
+            &[
+                ("export.docx", json!({}), ErrorCode::BadInput),
+                ("export.docx", json!({ "result_sheet_ids": ["r_fail"] }), ErrorCode::BadInput),
+                ("export.docx", json!({ "figure_sheet_ids": ["r1"] }), ErrorCode::BadInput),
+                ("export.docx", json!({ "result_sheet_ids": ["g1"] }), ErrorCode::BadInput),
+                ("export.docx", json!({ "figure_sheet_ids": ["missing"] }), ErrorCode::NotFound),
+                ("export.docx", json!({ "result_sheet_ids": ["missing"] }), ErrorCode::NotFound),
+                ("export.docx", json!({ "figure_sheet_ids": ["g1"], "path": escape_path.to_string_lossy() }), ErrorCode::PathEscape),
+            ],
+        );
+        assert!(!escape_path.exists());
+    }
+}

@@ -256,6 +256,58 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         }
         json!({ "format": a.canvas_dialogs.export_figure.format })
     }),
+    SheetDialogSpec::custom("ui.export.pptx.open", "ExportPptx", SheetDialogTarget::None, |a, d, _, params| {
+        let mut preferred: Vec<SheetId> = Vec::new();
+        if let Some(arr) = params.get("sheet_ids").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    preferred.push(SheetId::new(raw));
+                }
+            }
+        } else if let Some(raw) = opt_non_empty_str_param(params, &["sheet_id"])? {
+            preferred.push(SheetId::new(raw));
+        }
+        if !a.canvas_dialogs.open_export_pptx_for_doc(d, &preferred) {
+            return Err(String::from("create at least one graph or layout sheet before exporting to PowerPoint"));
+        }
+        if let Some(raw_size) = opt_non_empty_str_param(params, &["slide_size"])? {
+            match raw_size.trim().to_ascii_lowercase().as_str() {
+                "16:9" | "widescreen" => a.canvas_dialogs.export_pptx.slide_size = crate::dialogs_canvas::PptxSlideSizeChoice::Widescreen16x9,
+                "4:3" | "standard" => a.canvas_dialogs.export_pptx.slide_size = crate::dialogs_canvas::PptxSlideSizeChoice::Standard4x3,
+                other => return Err(format!("unsupported slide_size `{other}`; expected 16:9 or 4:3")),
+            }
+        }
+        if let Some(raw_fmt) = opt_non_empty_str_param(params, &["vector_format"])? {
+            match raw_fmt.trim().to_ascii_lowercase().as_str() {
+                "svg" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Svg,
+                "emf" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Emf,
+                "png" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Png,
+                other => return Err(format!("unsupported vector_format `{other}`; expected svg, emf, or png")),
+            }
+        }
+        Ok(())
+    })
+    .extra(|a| json!({ "selected_count": a.canvas_dialogs.export_pptx.selected_sheet_ids.len() })),
+    SheetDialogSpec::custom("ui.export.docx.open", "ExportDocx", SheetDialogTarget::None, |a, d, _, params| {
+        if !a.canvas_dialogs.open_export_docx_for_doc(d) {
+            return Err(String::from("create at least one graph, layout, or result sheet before exporting to Word"));
+        }
+        if let Some(raw_fmt) = opt_non_empty_str_param(params, &["vector_format"])? {
+            match raw_fmt.trim().to_ascii_lowercase().as_str() {
+                "svg" => a.canvas_dialogs.export_docx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Svg,
+                "emf" => a.canvas_dialogs.export_docx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Emf,
+                "png" => a.canvas_dialogs.export_docx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Png,
+                other => return Err(format!("unsupported vector_format `{other}`; expected svg, emf, or png")),
+            }
+        }
+        Ok(())
+    })
+    .extra(|a| {
+        json!({
+            "selected_figures": a.canvas_dialogs.export_docx.selected_figure_ids.len(),
+            "selected_results": a.canvas_dialogs.export_docx.selected_result_ids.len(),
+        })
+    }),
     SheetDialogSpec::custom("ui.import.data.open", "ImportDataPreview", SheetDialogTarget::None, |a, _, _, params| {
         let req = crate::import_state::SpreadsheetImportRequest::from_command_params(
             params,
@@ -654,6 +706,8 @@ pub(in crate::control_io) const fn active_dialog_name(dialog: &ActiveDialog) -> 
         ActiveDialog::ExportAllTablesExistingFiles { .. } => "ExportAllTablesExistingFiles",
         ActiveDialog::PzfxExportConfirm { .. } => "PzfxExportConfirm",
         ActiveDialog::ArchiveExportConfirm { .. } => "ArchiveExportConfirm",
+        ActiveDialog::ExportPptx => "ExportPptx",
+        ActiveDialog::ExportDocx => "ExportDocx",
     }
 }
 

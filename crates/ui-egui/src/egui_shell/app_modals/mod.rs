@@ -7,6 +7,7 @@ mod about_cite;
 mod checkpoints;
 mod data_export_dialogs;
 mod export_figure;
+mod export_office;
 mod helpers;
 mod import_dialogs;
 mod preferences;
@@ -37,6 +38,7 @@ use about_cite::render_cite_modal;
 use checkpoints::render_checkpoints_modal;
 use data_export_dialogs::{render_csv_export_options_modal, render_data_only_export_confirm_modal, render_export_all_tables_existing_files_modal};
 use export_figure::render_export_modal;
+use export_office::{render_export_docx_modal, render_export_pptx_modal};
 use import_dialogs::{render_import_project_mode_modal, render_import_warnings_modal};
 use preferences::render_preferences_modal;
 use print::render_print_modal;
@@ -376,6 +378,8 @@ pub fn render_app_modal(
 
     match &app.canvas_dialogs.active_dialog {
         ActiveDialog::ExportFigure { sheet_id } => render_export_modal(ctx, app, state, sheet_id.clone(), tokens, meta, intents),
+        ActiveDialog::ExportPptx => render_export_pptx_modal(ctx, app, tokens, meta, intents),
+        ActiveDialog::ExportDocx => render_export_docx_modal(ctx, app, tokens, meta, intents),
         ActiveDialog::Print { .. } => render_print_modal(ctx, app, state, tokens, meta, intents),
         ActiveDialog::Checkpoints => render_checkpoints_modal(ctx, app, state, tokens, meta, intents),
         ActiveDialog::About => render_about_modal(ctx, app, state, tokens, meta, intents),

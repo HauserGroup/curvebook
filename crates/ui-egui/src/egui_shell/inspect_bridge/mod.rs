@@ -241,6 +241,8 @@ fn classify_active_dialog_surface(app: &UiApp) -> HybridModalSurface {
         ActiveDialog::About => HybridModalSurface::EguiAbout,
         ActiveDialog::Cite
         | ActiveDialog::ExportFigure { .. }
+        | ActiveDialog::ExportPptx
+        | ActiveDialog::ExportDocx
         | ActiveDialog::Print { .. }
         | ActiveDialog::Checkpoints
         | ActiveDialog::ImportWarnings

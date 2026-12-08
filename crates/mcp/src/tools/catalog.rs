@@ -216,7 +216,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
             name: String::from("export"),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
             description: String::from(concat!(
-                "Export a sheet or project to svg, pdf, emf, png, tiff, csv, tsv, json, data-only pzfx (written to match the .pzfx structure of real files; not tested in other applications), or data-only .prism (data tables, info sheets, and data-sheet floating notes) to disk or inline. Docs: manual/v",
+                "Export a sheet or project to svg, pdf, emf, png, tiff, csv, tsv, json, pptx, docx, data-only pzfx (written to match the .pzfx structure of real files; not tested in other applications), or data-only .prism (data tables, info sheets, and data-sheet floating notes) to disk or inline. Docs: manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -226,7 +226,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 "type": "object",
                 "required": ["format"],
                 "properties": {
-                    "format": { "type": "string", "enum": ["svg", "pdf", "emf", "png", "tiff", "csv", "tsv", "json", "pzfx", "prism"] },
+                    "format": { "type": "string", "enum": ["svg", "pdf", "emf", "png", "tiff", "csv", "tsv", "json", "pptx", "docx", "pzfx", "prism"] },
                     "sheet_id": { "type": "string" },
                     "output_path": { "type": "string", "description": "Optional destination path (atomically overwrites any existing file)." },
                     "path": { "type": "string", "description": "Alias for output_path (atomically overwrites any existing file)." },

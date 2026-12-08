@@ -12,6 +12,7 @@ pub mod csv;
 pub mod error;
 pub mod export;
 pub mod image_asset;
+pub mod ooxml;
 pub mod plate;
 pub mod preamble;
 pub mod prism;
@@ -50,6 +51,11 @@ pub use export::{
     try_export_result_tab_csv_with_warnings, try_export_result_tab_csv_with_warnings_and_neutralization,
 };
 pub use image_asset::{ingest_image_asset, validate_image_asset};
+pub use ooxml::{
+    DocxDocumentInput, DocxExportOptions, DocxItem, DocxTable, DocxTextRun, EMU_PER_INCH, EMU_PER_POINT, MAX_OOXML_MEDIA_BYTES,
+    MAX_OOXML_OUTPUT_BYTES, MAX_OOXML_PARTS, OoxmlFigure, OoxmlFigureImage, OoxmlVectorFormat, PptxExportOptions, PptxSlide, PptxSlideSize,
+    export_docx_bytes, export_pptx_bytes,
+};
 pub use plate::{
     CURRENT_PLATE_MAP_VERSION, MAX_PLATE_MAP_FILE_BYTES, PLATE_MAP_EXTENSION, PlateMapFile, load_cbplate_file, parse_cbplate_json, save_cbplate_file,
     serialize_cbplate_json,
@@ -83,7 +89,8 @@ pub use recovery::{
     find_concurrent_document_leases, is_isolated_journal_dir_name, is_lease_contention_error, open_or_fallback_isolated_dir, scan_recovery_root,
 };
 pub use registry::{
-    DESC_PLATE_MAP, ExportOptions, ExportSource, Exporter, FormatDescriptor, FormatKind, FormatRegistry, ImportOptions, ImportPayload, Importer,
+    DESC_DOCX, DESC_PLATE_MAP, DESC_PPTX, ExportOptions, ExportSource, Exporter, FormatDescriptor, FormatKind, FormatRegistry, ImportOptions,
+    ImportPayload, Importer,
 };
 pub use schemas::{
     all_persisted_schemas, archive_manifest_schema, batch_v1_schema, document_schema, journal_record_schema, plate_map_schema, preferences_schema,

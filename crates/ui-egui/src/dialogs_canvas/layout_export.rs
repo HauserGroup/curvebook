@@ -429,3 +429,266 @@ impl CsvExportOptionsState {
         if self.decimal_separator == ',' { ',' } else { '.' }
     }
 }
+
+/// Vector/raster figure embedding mode for PowerPoint (`.pptx`) and Word (`.docx`) exports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OoxmlVectorMode {
+    /// Embed crisp SVG alongside a 300 DPI PNG fallback (`asvg:svgBlip`, default).
+    #[default]
+    Svg,
+    /// Embed legacy Windows EMF vector graphics.
+    Emf,
+    /// Embed 300 DPI PNG raster graphics only.
+    Png,
+}
+
+impl OoxmlVectorMode {
+    /// Engine wire parameter value for `vector_format`.
+    #[must_use]
+    pub const fn as_param(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Emf => "emf",
+            Self::Png => "png",
+        }
+    }
+}
+
+/// Slide aspect ratio choice for PowerPoint (`.pptx`) export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PptxSlideSizeChoice {
+    /// 16:9 widescreen (`13.333" × 7.5"`, default).
+    #[default]
+    Widescreen16x9,
+    /// 4:3 standard (`10" × 7.5"`).
+    Standard4x3,
+}
+
+impl PptxSlideSizeChoice {
+    /// Engine wire parameter value for `slide_size`.
+    #[must_use]
+    pub const fn as_param(self) -> &'static str {
+        match self {
+            Self::Widescreen16x9 => "16:9",
+            Self::Standard4x3 => "4:3",
+        }
+    }
+}
+
+/// Return all renderable (graph + layout) sheet IDs in canonical document order.
+fn ordered_renderable_ids(doc: &curvebook_doc::ProjectDocument) -> Vec<SheetId> {
+    doc.graph_sheets.iter().map(|g| g.id.clone()).chain(doc.layout_sheets.iter().map(|l| l.id.clone())).collect()
+}
+
+/// Editable state for the `Export PowerPoint (.pptx)` modal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportPptxState {
+    #[serde(default)]
+    pub selected_sheet_ids: Vec<SheetId>,
+    #[serde(default)]
+    pub slide_size: PptxSlideSizeChoice,
+    #[serde(default = "default_export_true")]
+    pub include_titles: bool,
+    #[serde(default)]
+    pub vector_mode: OoxmlVectorMode,
+}
+
+impl Default for ExportPptxState {
+    fn default() -> Self {
+        Self {
+            selected_sheet_ids: Vec::new(),
+            slide_size: PptxSlideSizeChoice::Widescreen16x9,
+            include_titles: true,
+            vector_mode: OoxmlVectorMode::Svg,
+        }
+    }
+}
+
+impl ExportPptxState {
+    /// Seed selected graphs & layouts from `preferred_ids` (e.g. Navigator multi-selection),
+    /// falling back to the active renderable sheet, or all renderables in the project.
+    pub fn seed_for_doc(&mut self, doc: &curvebook_doc::ProjectDocument, preferred_ids: &[SheetId]) {
+        let all = ordered_renderable_ids(doc);
+        let preferred: Vec<SheetId> = all.iter().filter(|id| preferred_ids.contains(id)).cloned().collect();
+        if !preferred.is_empty() {
+            self.selected_sheet_ids = preferred;
+            return;
+        }
+        if let Some(active) = doc.active_sheet_id.as_ref()
+            && all.contains(active)
+        {
+            self.selected_sheet_ids = vec![active.clone()];
+            return;
+        }
+        self.selected_sheet_ids = all;
+    }
+
+    /// Toggle inclusion of `sheet_id` while preserving canonical document order.
+    pub fn toggle_sheet(&mut self, doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) {
+        if let Some(pos) = self.selected_sheet_ids.iter().position(|id| id == sheet_id) {
+            self.selected_sheet_ids.remove(pos);
+        } else {
+            self.selected_sheet_ids.push(sheet_id.clone());
+            let order = ordered_renderable_ids(doc);
+            self.selected_sheet_ids = order.into_iter().filter(|id| self.selected_sheet_ids.contains(id)).collect();
+        }
+    }
+
+    /// Resolved ordered list of currently selected renderable sheet IDs that still exist in `doc`.
+    #[must_use]
+    pub fn resolved_sheet_ids(&self, doc: &curvebook_doc::ProjectDocument) -> Vec<SheetId> {
+        ordered_renderable_ids(doc).into_iter().filter(|id| self.selected_sheet_ids.contains(id)).collect()
+    }
+
+    /// Return `true` when at least one valid graph or layout sheet is selected.
+    #[must_use]
+    pub fn can_export(&self, doc: &curvebook_doc::ProjectDocument) -> bool {
+        !self.resolved_sheet_ids(doc).is_empty()
+    }
+
+    /// Build wire parameters for `export.pptx`.
+    #[must_use]
+    pub fn commit_params(&self, doc: &curvebook_doc::ProjectDocument) -> serde_json::Value {
+        let resolved = self.resolved_sheet_ids(doc);
+        let ids: Vec<&str> = resolved.iter().map(SheetId::as_str).collect();
+        json!({
+            "sheet_ids": ids,
+            "slide_size": self.slide_size.as_param(),
+            "include_titles": self.include_titles,
+            "vector_format": self.vector_mode.as_param(),
+        })
+    }
+}
+
+/// Methods report scope choice for Word (`.docx`) export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DocxMethodsScopeChoice {
+    /// Concise methods paragraph only (`"methods"`, default).
+    #[default]
+    Methods,
+    /// Full statistical report (`"full"`).
+    Full,
+}
+
+impl DocxMethodsScopeChoice {
+    /// Engine wire parameter value for `methods_scope`.
+    #[must_use]
+    pub const fn as_param(self) -> &'static str {
+        match self {
+            Self::Methods => "methods",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// Editable state for the `Export Word (.docx)` modal.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExportDocxState {
+    #[serde(default)]
+    pub selected_figure_ids: Vec<SheetId>,
+    #[serde(default)]
+    pub selected_result_ids: Vec<SheetId>,
+    #[serde(default)]
+    pub include_methods: bool,
+    #[serde(default)]
+    pub methods_scope: DocxMethodsScopeChoice,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub vector_mode: OoxmlVectorMode,
+}
+
+impl ExportDocxState {
+    /// Seed selected figures (graphs & layouts) and non-failed result sheets from `doc`.
+    pub fn seed_for_doc(&mut self, doc: &curvebook_doc::ProjectDocument) {
+        self.selected_figure_ids = ordered_renderable_ids(doc);
+        self.selected_result_ids =
+            doc.result_sheets.iter().filter(|r| !matches!(r.status, curvebook_doc::ResultStatus::Failed { .. })).map(|r| r.id.clone()).collect();
+        self.include_methods = !self.selected_result_ids.is_empty();
+        self.methods_scope = DocxMethodsScopeChoice::Methods;
+        self.title.clear();
+    }
+
+    /// Toggle inclusion of a figure sheet (`GraphSheet` or `LayoutSheet`) in canonical document order.
+    pub fn toggle_figure(&mut self, doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) {
+        if let Some(pos) = self.selected_figure_ids.iter().position(|id| id == sheet_id) {
+            self.selected_figure_ids.remove(pos);
+        } else {
+            self.selected_figure_ids.push(sheet_id.clone());
+            let order = ordered_renderable_ids(doc);
+            self.selected_figure_ids = order.into_iter().filter(|id| self.selected_figure_ids.contains(id)).collect();
+        }
+    }
+
+    /// Toggle inclusion of a non-failed `ResultSheet` in canonical document order.
+    pub fn toggle_result(&mut self, doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) {
+        let is_exportable = doc.result_sheet(sheet_id).is_some_and(|r| !matches!(r.status, curvebook_doc::ResultStatus::Failed { .. }));
+        if !is_exportable {
+            return;
+        }
+        if let Some(pos) = self.selected_result_ids.iter().position(|id| id == sheet_id) {
+            self.selected_result_ids.remove(pos);
+        } else {
+            self.selected_result_ids.push(sheet_id.clone());
+            self.selected_result_ids = doc
+                .result_sheets
+                .iter()
+                .filter(|r| !matches!(r.status, curvebook_doc::ResultStatus::Failed { .. }) && self.selected_result_ids.contains(&r.id))
+                .map(|r| r.id.clone())
+                .collect();
+        }
+    }
+
+    /// Resolved ordered list of currently selected renderable figure IDs that exist in `doc`.
+    #[must_use]
+    pub fn resolved_figure_ids(&self, doc: &curvebook_doc::ProjectDocument) -> Vec<SheetId> {
+        ordered_renderable_ids(doc).into_iter().filter(|id| self.selected_figure_ids.contains(id)).collect()
+    }
+
+    /// Resolved ordered list of currently selected non-failed result sheet IDs that exist in `doc`.
+    #[must_use]
+    pub fn resolved_result_ids(&self, doc: &curvebook_doc::ProjectDocument) -> Vec<SheetId> {
+        doc.result_sheets
+            .iter()
+            .filter(|r| !matches!(r.status, curvebook_doc::ResultStatus::Failed { .. }) && self.selected_result_ids.contains(&r.id))
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
+    /// Return `true` when at least one non-failed result sheet exists in `doc`.
+    #[must_use]
+    pub fn has_exportable_results(doc: &curvebook_doc::ProjectDocument) -> bool {
+        doc.result_sheets.iter().any(|r| !matches!(r.status, curvebook_doc::ResultStatus::Failed { .. }))
+    }
+
+    /// Return `true` when the selection produces a non-empty Word document.
+    #[must_use]
+    pub fn can_export(&self, doc: &curvebook_doc::ProjectDocument) -> bool {
+        !self.resolved_figure_ids(doc).is_empty()
+            || !self.resolved_result_ids(doc).is_empty()
+            || (self.include_methods && Self::has_exportable_results(doc))
+    }
+
+    /// Build wire parameters for `export.docx`.
+    #[must_use]
+    pub fn commit_params(&self, doc: &curvebook_doc::ProjectDocument) -> serde_json::Value {
+        let resolved_figures = self.resolved_figure_ids(doc);
+        let resolved_results = self.resolved_result_ids(doc);
+        let figure_ids: Vec<&str> = resolved_figures.iter().map(SheetId::as_str).collect();
+        let result_ids: Vec<&str> = resolved_results.iter().map(SheetId::as_str).collect();
+        let mut params = json!({
+            "figure_sheet_ids": figure_ids,
+            "result_sheet_ids": result_ids,
+            "include_methods": self.include_methods,
+            "methods_scope": self.methods_scope.as_param(),
+            "vector_format": self.vector_mode.as_param(),
+        });
+        let trimmed_title = self.title.trim();
+        if !trimmed_title.is_empty()
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert(String::from("title"), json!(trimmed_title));
+        }
+        params
+    }
+}
