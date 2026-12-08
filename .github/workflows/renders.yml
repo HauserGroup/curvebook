@@ -3,7 +3,7 @@ name: Three-platform renders
 on:
   workflow_dispatch:
   pull_request:
-    types: [labeled, synchronize, reopened]
+    types: [opened, labeled, synchronize, reopened]
     paths:
       - ".github/workflows/renders.yml"
       - "apps/curvebook/**"
