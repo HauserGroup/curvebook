@@ -15,7 +15,7 @@ For client setup snippets and checks, see [Using CurveBook with your AI assistan
 
 The server detects the framing mode of each incoming request automatically. A message larger than 16 MiB returns JSON-RPC error `-32600` (invalid request); the reader then discards up to 64 MiB of input to find the next message boundary. A batch request array must contain 1 to 256 elements, and an empty or larger batch also returns `-32600`. The client and server agree on protocol revision `2024-11-05`, `2025-03-26`, `2025-06-18`, or `2025-11-25` during `initialize` (falling back to `2025-11-25` for unknown revisions).
 
-The server supports these JSON-RPC methods: `initialize`, `shutdown`, `ping`, `notifications/initialized`, `notifications/cancelled`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get`. After `shutdown`, further operational requests return `-32600`. In stdio mode, which is single-threaded, `notifications/cancelled` cancels requests that are queued later in the same batch and signals operations that are already running in the process.
+The server supports these JSON-RPC methods: `initialize`, `shutdown`, `ping`, `notifications/initialized`, `notifications/cancelled`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, `prompts/get`, `completions/complete`, and `logging/setLevel`. The server also emits `notifications/tools/list_changed`, `notifications/resources/list_changed`, `notifications/progress`, and `notifications/message`. After `shutdown`, further operational requests return `-32600`. In stdio mode, which is single-threaded, `notifications/cancelled` cancels requests that are queued later in the same batch and signals operations that are already running in the process.
 
 An example `initialize` request and its response:
 
@@ -24,8 +24,10 @@ An example `initialize` request and its response:
 ```
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true},"resources":{"subscribe":false,"listChanged":false},"prompts":{"listChanged":false}},"serverInfo":{"name":"curvebook","title":"CurveBook","version":"<version>","description":"...","websiteUrl":"https://curvebook.org"},"instructions":"..."}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true},"resources":{"subscribe":false,"listChanged":true},"prompts":{"listChanged":false},"completions":{},"logging":{}},"serverInfo":{"name":"curvebook","title":"CurveBook","version":"<version>","description":"...","websiteUrl":"https://curvebook.org","icons":[{"src":"data:image/svg+xml;base64,...","mimeType":"image/svg+xml"}]},"instructions":"..."}}
 ```
+
+`serverInfo.icons` embeds an offline SVG data URI (`image/svg+xml`) with no external network fetches.
 
 ## Attachment modes and filesystem policy
 
@@ -49,7 +51,7 @@ Live-attach mode uses these flags and environment variables:
 
 When the server starts in normal mode, `tools/list` immediately offers the core MCP tools: `doc_inspect`, `open_file`, `save_file`, `command_list`, `command_run`, `command_batch`, `render_preview`, `export`, `list_toolsets`, and `enable_toolset`. Each `command_batch` call accepts up to 1,000 command steps. To load the engine tools for one command group, or to switch the `gui` toolset on or off, call `list_toolsets` and `enable_toolset`. The server then sends `notifications/tools/list_changed`.
 
-Every tool carries the standard MCP annotations, which CurveBook derives from the effects of the underlying command:
+Every tool exposes a human-readable `title` alongside `name` and `description`, and each core tool declares a JSON Schema `outputSchema` describing its `structuredContent` response envelope. Every tool also carries the standard MCP annotations, which CurveBook derives from the effects of the underlying command:
 
 - `readOnlyHint`: `true` when the tool leaves documents, UI state, toolsets, files, and processes unchanged.
 - `destructiveHint`: `true` when the tool may discard data or overwrite files on disk.
@@ -78,18 +80,45 @@ The [MCP Tools & Surface Registry](../registry/mcp-tools.html) lists the exact s
 
 A `.pzfx` or `.prism` export contains only data tables and info sheets (plus data-sheet floating notes for `.prism`); analyses, graphs, and layouts stay in the `.curvebook` project. `.pzfx` export follows the structure of real `.pzfx files`, but it has not been tested in other applications.
 
-## Resources and prompts
+## Resources, prompts, completions, and notifications
 
-- Resources (`resources/list`, `resources/templates/list`, `resources/read`): The server offers a `sheet://<id>` resource (`application/json`) for each project sheet, a `result://<id>` resource (`application/json`) for each computed results sheet, and the URI templates `sheet://{id}` and `result://{id}`.
-  - To keep responses small, `sheet://` URIs accept `?max_rows=N`, `?tab_id=<id>`, and `?detail=summary|full`.
-  - `result://` URIs accept `?include_curves=false` or `?detail=summary`, which leave out the dense arrays of fitted-curve points.
-- Prompts (`prompts/list`, `prompts/get`): The built-in prompts `dose_response_curve_fit`, `choose_two_group_test`, and `publication_figure_checklist` provide structured scientific checklists.
+### Resources
+
+- `resources/list`, `resources/templates/list`, `resources/read`: The server exposes `sheet://<id>` (`application/json`) for each project sheet, `result://<id>` (`application/json`) for each computed results sheet, and `graph://<id>` (`image/png` by default) for each graph or layout sheet, along with the URI templates `sheet://{id}`, `result://{id}`, and `graph://{id}`. Resource and template entries include a human-readable `title`.
+  - `sheet://` URIs accept `?max_rows=N`, `?tab_id=<id>`, and `?detail=summary|full` to keep responses small.
+  - `result://` URIs accept `?include_curves=false` or `?detail=summary`, which omit dense arrays of fitted-curve points.
+  - `graph://` URIs render the target graph or layout sheet. By default (`?format=png`), `resources/read` returns a base64-encoded `blob` with `mimeType: "image/png"`. Pass `?format=svg` for UTF-8 `text` with `mimeType: "image/svg+xml"`, and `?dpi=N` (`18`–`600`, default `144`) to set raster resolution.
+- When a tool call adds, removes, or renames project sheets, the server emits `notifications/resources/list_changed` so clients can refresh their resource inventory.
 
 An example `resources/read` request:
 
 ```json
 {"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"sheet://data-1"}}
 ```
+
+### Prompts
+
+`prompts/list` and `prompts/get` expose guided scientific workflow checklists (each with a human-readable `title` and strict argument validation):
+
+| Prompt | Arguments | Purpose |
+|---|---|---|
+| `dose_response_curve_fit` | `sheet_id`, `response_type` (`agonist`, `antagonist`) | Fit a 4-parameter dose-response curve, overlay it on a graph, and inspect EC50/IC50 scalars. |
+| `choose_two_group_test` | `sheet_id`, `paired` (`true`, `false`), `parametric` (`true`, `false`, `unknown`) | Select and run the appropriate parametric or non-parametric two-group comparison. |
+| `publication_figure_checklist` | `graph_sheet_id`, `target_format` (`pdf`, `svg`, `png`, `tiff`, `jpg`, `emf`) | Preflight and export vector or high-DPI raster publication figures. |
+| `anova_multiple_comparisons` | `sheet_id`, `design` (`one_way`, `welch`, `kruskal_wallis`, `two_way`), `show_cld` (`true`, `false`) | Run ANOVA or Kruskal–Wallis with post-hoc multiple comparisons and optional compact letter display. |
+| `survival_kaplan_meier` | `sheet_id`, `compare_test` (`log_rank`, `gehan_breslow_wilcoxon`) | Run Kaplan–Meier survival analysis and compare curves with log-rank or Gehan–Breslow–Wilcoxon tests. |
+| `microplate_dose_response` | `plate_path`, `response_type` (`agonist`, `antagonist`) | Import a microplate layout/read, map wells to concentrations, and fit a dose-response curve. |
+| `import_and_audit_legacy_file` | `path` | Open a `.pzfx` or `.prism` file and audit imported tables, analyses, and recompute status. |
+
+### Completions
+
+- `completions/complete` accepts `ref` (`ref/prompt` or `ref/resource`) and `argument` (`name` and prefix `value`), returning `{"completion":{"values":[...],"total":N,"hasMore":bool}}` with up to 100 case-insensitive prefix matches.
+- Prompt completions resolve active sheet IDs (`sheet_id`), graph/layout sheet IDs (`graph_sheet_id`), and enumerated prompt arguments (`response_type`, `paired`, `parametric`, `target_format`, `design`, `show_cld`, `compare_test`). Resource completions resolve IDs for `sheet://{id}`, `result://{id}`, and `graph://{id}`.
+
+### Progress and logging notifications
+
+- **Progress (`notifications/progress`):** Include `_meta.progressToken` (string or number) in `tools/call` parameters to receive mid-flight progress notifications on the active wire framing during `command_batch`, `export`, and `render_preview`.
+- **Logging (`logging/setLevel` and `notifications/message`):** Call `logging/setLevel` with `{"level":"<severity>"}` using RFC 5424 levels (`debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`). When configured, the server streams `notifications/message` notifications at or above that severity for non-fatal diagnostics such as import warnings from `open_file` and figure or export warnings from `export` and `render_preview`.
 
 ## Structured error payloads
 
