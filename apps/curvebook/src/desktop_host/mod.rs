@@ -69,7 +69,7 @@ use recovery::{
 };
 pub use recovery::{
     CONCURRENT_OPEN_NOTICE_PREFIX, allocate_fresh_isolated_journal_dir, claim_isolated_journal_dir, current_epoch_ms, default_recovery_ttl_ms,
-    dir_has_active_lease, dir_has_unrecovered_crash, find_stale_recovery_dirs, open_dir_with_policy_safe_recovery,
+    dir_has_active_lease, dir_has_unrecovered_crash, find_stale_recovery_dirs, format_recovery_failure_warning, open_dir_with_policy_safe_recovery,
     open_fresh_journal_for_seeded_session,
 };
 use routing::open_desktop_dialog;
@@ -2435,7 +2435,13 @@ impl DesktopHostRuntime {
             if let Ok(win) = self.window_mut(target_id) {
                 let import_warnings: Vec<curvebook_format::ImportWarning> = failures
                     .into_iter()
-                    .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::MissingMetadata, "recovery", msg))
+                    .map(|msg| {
+                        curvebook_format::ImportWarning::new(
+                            curvebook_format::ImportWarningKind::MissingMetadata,
+                            "recovery",
+                            format_recovery_failure_warning(&msg),
+                        )
+                    })
                     .collect();
                 Self::record_loaded_project_import_warnings(win.app_mut(), &root_path, Some("recovery.scan"), &import_warnings);
             }
@@ -2458,14 +2464,14 @@ impl DesktopHostRuntime {
                 let journal_dir = self.choose_window_journal_dir(&dir, id, has_doc, now_epoch_ms)?;
                 let owner_id = recovery_owner_for_window(id);
                 if !has_doc {
-                    let (final_dir, recovered_session, journal, report) = match open_dir_with_policy_safe_recovery(
+                    let (final_dir, recovered_session, journal, report, recovery_failure) = match open_dir_with_policy_safe_recovery(
                         &journal_dir,
                         &owner_id,
                         DEFAULT_RECOVERY_LOCK_TTL_MS,
                         now_epoch_ms,
                         &self.config.path_policy,
                     ) {
-                        Ok((recovered_session, journal, report)) => (journal_dir, recovered_session, journal, report),
+                        Ok((recovered_session, journal, report)) => (journal_dir.clone(), recovered_session, journal, report, None),
                         Err(err) if is_recovery_lease_contention_message(&err) => {
                             let fallback_dir = allocate_fresh_isolated_journal_dir(&dir, id, now_epoch_ms)?;
                             let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
@@ -2475,11 +2481,33 @@ impl DesktopHostRuntime {
                                 now_epoch_ms,
                                 &self.config.path_policy,
                             )?;
-                            (fallback_dir, fresh_session, fresh_journal, fresh_report)
+                            (fallback_dir, fresh_session, fresh_journal, fresh_report, None)
                         }
-                        Err(err) => return Err(err),
+                        Err(err) => {
+                            eprintln!("curvebook recovery warning: {err}");
+                            let fallback_dir = allocate_fresh_isolated_journal_dir(&dir, id, now_epoch_ms)?;
+                            let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
+                                &fallback_dir,
+                                &owner_id,
+                                DEFAULT_RECOVERY_LOCK_TTL_MS,
+                                now_epoch_ms,
+                                &self.config.path_policy,
+                            )?;
+                            (fallback_dir, fresh_session, fresh_journal, fresh_report, Some(err))
+                        }
                     };
-                    return self.install_window_session(id, recovered_session, viewport, Some((final_dir, journal, Some(report))));
+                    let win_id = self.install_window_session(id, recovered_session, viewport, Some((final_dir, journal, Some(report))))?;
+                    if let Some(err) = recovery_failure
+                        && let Ok(win) = self.window_mut(win_id)
+                    {
+                        let warning = curvebook_format::ImportWarning::new(
+                            curvebook_format::ImportWarningKind::MissingMetadata,
+                            "recovery",
+                            format_recovery_failure_warning(&err),
+                        );
+                        Self::record_loaded_project_import_warnings(win.app_mut(), &journal_dir, Some("recovery.scan"), &[warning]);
+                    }
+                    return Ok(win_id);
                 }
                 let (final_dir, final_journal) =
                     open_fresh_journal_for_seeded_session(&dir, &journal_dir, id, &owner_id, DEFAULT_RECOVERY_LOCK_TTL_MS, now_epoch_ms, &session)?;
