@@ -6,7 +6,7 @@ Single source of truth for the release version: `[workspace.package] version` in
 
 ## Alpha and Beta releases with the release workflow
 
-Use the **Release** GitHub Actions workflow (`release.yml`); Alpha and Beta are both built by the same pipeline and classified by SemVer pre-release identifiers (`packaging/release-channel.sh`). Store MSIX packaging stays deferred under [`R8.9`](../ROADMAP.md#r89-windows-msix-packaging--microsoft-store-distribution).
+Use the **Release** GitHub Actions workflow (`release.yml`); Alpha and Beta are both built by the same pipeline and classified by SemVer pre-release identifiers (`packaging/release-channel.sh`). Store MSIX packaging is tracked under [`R8.9`](../history/roadmap/r8.md#r89-windows-msix-packaging--microsoft-store-distribution).
 
 1. Open the repository's **Actions → Release → Run workflow** and choose the branch to build (or push a matching `v<version>` tag for Beta/RC/stable releases).
 2. Leave **version** empty to use `Cargo.toml`. If supplied, it must exactly match the workspace version.
@@ -23,7 +23,7 @@ Rerunning a version updates its existing draft and replaces matching assets. The
 
 **Signing posture & user documentation (`R8.10` / `R8.11`):**
 - **macOS (Beta+):** signed with Developer ID Application and notarized with stapled tickets on both `CurveBook.app` and the `.dmg`; historical Alpha prereleases were ad-hoc signed.
-- **Windows (Beta):** `x64` and `arm64` `.msi` installers ship **unsigned** until `R8.11` (`x86` and `-portable.zip` were retired in `R0.28`; see [`windows-signing.md`](windows-signing.md) and [`R8.9`](../ROADMAP.md#r89-windows-msix-packaging--microsoft-store-distribution)).
+- **Windows (Beta):** `x64` and `arm64` `.msi` installers ship **unsigned** until `R8.11` (`x86` and `-portable.zip` were retired in `R0.28`; see [`windows-signing.md`](windows-signing.md) and [`R8.9`](../history/roadmap/r8.md#r89-windows-msix-packaging--microsoft-store-distribution)).
 - User-facing install steps, `PATH` setup for bundled CLI binaries, *"which file do I need?"*, and OS trust prompts live in [Get Started](https://curvebook.org/manual/latest/get-started.html) and [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 
 ---
