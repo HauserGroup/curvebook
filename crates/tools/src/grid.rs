@@ -322,6 +322,44 @@ impl SelectionQuickStats {
         Self::from_finite_values(selected_cells, excluded_count, &mut values, min, max)
     }
 
+    /// Compute non-destructive summary statistics across an arbitrary (possibly discontiguous)
+    /// slice of `coords` on `sheet` in a single pass, skipping excluded, empty, non-numeric, and
+    /// non-finite cells.
+    #[must_use]
+    pub fn from_coords(sheet: &DataSheet, coords: &[GridCellCoord]) -> Self {
+        let mut selected_cells = 0usize;
+        let mut excluded_count = 0usize;
+        let mut values = Vec::with_capacity(coords.len().min(65_536));
+        let mut min: Option<f64> = None;
+        let mut max: Option<f64> = None;
+
+        for &coord in coords {
+            selected_cells += 1;
+            let Some(cell) = sheet.cell(CellCoord::from(coord)) else {
+                continue;
+            };
+            if cell.excluded {
+                excluded_count += 1;
+                continue;
+            }
+            if let CellValue::Number(v) = cell.value
+                && v.is_finite()
+            {
+                min = Some(match min {
+                    Some(cur) if cur.total_cmp(&v).is_le() => cur,
+                    _ => v,
+                });
+                max = Some(match max {
+                    Some(cur) if cur.total_cmp(&v).is_ge() => cur,
+                    _ => v,
+                });
+                values.push(v);
+            }
+        }
+
+        Self::from_finite_values(selected_cells, excluded_count, &mut values, min, max)
+    }
+
     fn from_finite_values(selected_cells: usize, excluded_count: usize, values: &mut [f64], min: Option<f64>, max: Option<f64>) -> Self {
         if values.is_empty() {
             return Self {

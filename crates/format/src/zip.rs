@@ -14,13 +14,14 @@
 
 mod cp437;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
-use rawzip::{CompressionMethod, ZipArchive as RawZipArchive, ZipArchiveEntryWayfinder, ZipArchiveWriter, ZipSliceArchive};
+use rawzip::{CompressionMethod, DataDescriptorOutput, ZipArchive as RawZipArchive, ZipArchiveEntryWayfinder, ZipArchiveWriter, ZipSliceArchive};
 
 pub use cp437::decode_cp437;
 
@@ -323,19 +324,17 @@ impl ZipWriter {
                     .map_err(|err| FormatError::InvalidZip { reason: format!("write directory `{name}`: {err}") })?;
                 continue;
             }
-            let use_deflate = should_deflate_entry(name, raw)?;
-            let method = if use_deflate { CompressionMethod::DEFLATE } else { CompressionMethod::STORE };
+            let deflated = prepare_entry_payload(name, raw)?;
+            let method = if deflated.is_some() { CompressionMethod::DEFLATE } else { CompressionMethod::STORE };
             let (mut entry, config) = archive
                 .new_file(name.as_str())
                 .compression_method(method)
                 .start()
                 .map_err(|err| FormatError::InvalidZip { reason: format!("start entry `{name}`: {err}") })?;
-            if use_deflate {
-                let encoder = DeflateEncoder::new(&mut entry, Compression::default());
-                let mut writer = config.wrap(encoder);
-                writer.write_all(raw)?;
-                let (enc, desc) = writer.finish().map_err(|err| FormatError::InvalidZip { reason: format!("finish entry `{name}`: {err}") })?;
-                enc.finish()?;
+            if let Some(compressed) = deflated {
+                let crc = crc32fast::hash(raw);
+                entry.write_all(&compressed)?;
+                let desc = DataDescriptorOutput::new(crc, raw.len() as u64);
                 entry.finish(desc).map_err(|err| FormatError::InvalidZip { reason: format!("close entry `{name}`: {err}") })?;
             } else {
                 let mut writer = config.wrap(&mut entry);
@@ -362,14 +361,14 @@ fn is_precompressed_asset_name(name: &str) -> bool {
         || ext.eq_ignore_ascii_case("gif")
 }
 
-fn should_deflate_entry(name: &str, raw: &[u8]) -> Result<bool, FormatError> {
+fn prepare_entry_payload(name: &str, raw: &[u8]) -> Result<Option<Vec<u8>>, FormatError> {
     if is_precompressed_asset_name(name) {
-        return Ok(false);
+        return Ok(None);
     }
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(raw)?;
     let deflated = encoder.finish()?;
-    Ok(deflated.len() < raw.len())
+    Ok((deflated.len() < raw.len()).then_some(deflated))
 }
 
 /// Decoded in-memory ZIP archive with pre-verified CRC-32 and security bounds.
@@ -418,18 +417,7 @@ impl ZipArchive {
 
     /// Parse and decompress a ZIP archive enforcing explicit [`ZipLimits`] and [`ZipReadOptions`].
     pub fn from_bytes_with_options(bytes: &[u8], limits: ZipLimits, options: ZipReadOptions) -> Result<Self, FormatError> {
-        let trimmed_buf;
-        let effective_bytes = match open_raw_archive(bytes, Some(limits.max_entries)) {
-            Ok(_) => bytes,
-            Err(first_err) => match strip_comment_with_false_eocd(bytes) {
-                Some(stripped) => {
-                    trimmed_buf = stripped;
-                    trimmed_buf.as_slice()
-                }
-                None => return Err(first_err),
-            },
-        };
-        let raw_archive = open_raw_archive(effective_bytes, Some(limits.max_entries))?;
+        let raw_archive = open_raw_archive_with_comment_fallback(bytes, Some(limits.max_entries))?;
         let cd_entries = parse_central_directory(&raw_archive, limits, options, true)?;
 
         let mut remaining_budget = limits.max_total_uncompressed_bytes;
@@ -479,7 +467,7 @@ impl ZipArchive {
     /// Best-effort bounded read of only `names` from `bytes` without enforcing archive-wide entry
     /// counts or cumulative uncompressed budgets on unrelated entries.
     pub(crate) fn peek_named_entries_bounded(bytes: &[u8], names: &[&str], max_entry_bytes: u64) -> Result<BTreeMap<String, Vec<u8>>, FormatError> {
-        let raw_archive = open_raw_archive(bytes, None)?;
+        let raw_archive = open_raw_archive_with_comment_fallback(bytes, None)?;
         let mut out = BTreeMap::new();
         let mut iter = raw_archive.entries();
         let mut unsupported_compression: Option<FormatError> = None;
@@ -542,7 +530,7 @@ struct IndexedEntry {
 /// Unread entries do not consume the cumulative read budget and can be inspected by name and
 /// [`ZipEntryClass`] without decompressing their payloads.
 pub struct ZipIndex<'a> {
-    archive: ZipSliceArchive<&'a [u8]>,
+    archive: ZipSliceArchive<Cow<'a, [u8]>>,
     limits: ZipLimits,
     entries: BTreeMap<String, IndexedEntry>,
     total_cd_entries: usize,
@@ -566,7 +554,7 @@ impl<'a> ZipIndex<'a> {
     /// validates ZIP64 metadata, path safety, and uniqueness, and defers decompression and
     /// uncompressed byte budgets to [`Self::read_entry`] / [`Self::read_entry_utf8`].
     pub fn from_bytes_with_options(bytes: &'a [u8], limits: ZipLimits, options: ZipReadOptions) -> Result<Self, FormatError> {
-        let archive = open_raw_archive(bytes, Some(limits.max_entries))?;
+        let archive = open_raw_archive_with_comment_fallback(bytes, Some(limits.max_entries))?;
         let cd_entries = parse_central_directory(&archive, limits, options, false)?;
         let total_cd_entries = cd_entries.len();
 
@@ -768,12 +756,12 @@ fn strip_comment_with_false_eocd(bytes: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-fn has_zip64_locator(archive: &ZipSliceArchive<&[u8]>) -> bool {
-    let bytes = *archive.get_ref();
+fn has_zip64_locator<T: AsRef<[u8]>>(archive: &ZipSliceArchive<T>) -> bool {
+    let bytes = archive.get_ref().as_ref();
     usize::try_from(archive.eocd_offset()).ok().is_some_and(|pos| pos >= 20 && read_u32_le(bytes, pos - 20) == Some(0x0706_4b50))
 }
 
-fn validate_eocd_strict(bytes: &[u8], archive: &ZipSliceArchive<&[u8]>) -> Result<(), FormatError> {
+fn validate_eocd_strict<T: AsRef<[u8]>>(bytes: &[u8], archive: &ZipSliceArchive<T>) -> Result<(), FormatError> {
     let eocd_pos = usize::try_from(archive.eocd_offset()).map_err(|_| FormatError::InvalidZip { reason: String::from("EOCD offset overflow") })?;
     let (Some(disk), Some(cd_disk), Some(entries_disk), Some(total_entries), Some(cd_size), Some(cd_offset), Some(comment_len)) = (
         read_u16_le(bytes, eocd_pos + 4),
@@ -828,15 +816,10 @@ fn validate_eocd_strict(bytes: &[u8], archive: &ZipSliceArchive<&[u8]>) -> Resul
     Ok(())
 }
 
-fn open_raw_archive(bytes: &[u8], max_entries: Option<usize>) -> Result<ZipSliceArchive<&[u8]>, FormatError> {
-    let archive = RawZipArchive::from_slice(bytes).map_err(|err| {
-        if has_zip64_eocd_sentinel(bytes) {
-            FormatError::InvalidZip { reason: format!("invalid ZIP64 archive: {err}") }
-        } else {
-            FormatError::InvalidZip { reason: format!("invalid ZIP archive: {err}") }
-        }
-    })?;
-    validate_eocd_strict(bytes, &archive)?;
+fn open_raw_archive<T: AsRef<[u8]>>(bytes: T, max_entries: Option<usize>) -> Result<ZipSliceArchive<T>, FormatError> {
+    let archive = RawZipArchive::from_slice(bytes).map_err(|err| FormatError::InvalidZip { reason: format!("invalid ZIP archive: {err}") })?;
+    let slice = archive.get_ref().as_ref();
+    validate_eocd_strict(slice, &archive)?;
     if let Some(limit) = max_entries {
         let hint = archive.entries_hint();
         if hint > limit as u64 {
@@ -846,8 +829,25 @@ fn open_raw_archive(bytes: &[u8], max_entries: Option<usize>) -> Result<ZipSlice
     Ok(archive)
 }
 
-fn parse_central_directory(
-    archive: &ZipSliceArchive<&[u8]>,
+fn open_raw_archive_with_comment_fallback<'a>(bytes: &'a [u8], max_entries: Option<usize>) -> Result<ZipSliceArchive<Cow<'a, [u8]>>, FormatError> {
+    match open_raw_archive(Cow::Borrowed(bytes), max_entries) {
+        Ok(archive) => Ok(archive),
+        Err(first_err) => {
+            if let Some(stripped) = strip_comment_with_false_eocd(bytes) {
+                return open_raw_archive(Cow::Owned(stripped), max_entries);
+            }
+            if has_zip64_eocd_sentinel(bytes)
+                && let FormatError::InvalidZip { reason } = first_err
+            {
+                return Err(FormatError::InvalidZip { reason: reason.replace("invalid ZIP archive:", "invalid ZIP64 archive:") });
+            }
+            Err(first_err)
+        }
+    }
+}
+
+fn parse_central_directory<T: AsRef<[u8]>>(
+    archive: &ZipSliceArchive<T>,
     limits: ZipLimits,
     options: ZipReadOptions,
     enforce_uncompressed_budgets: bool,
@@ -923,8 +923,8 @@ fn parse_central_directory(
     Ok(out)
 }
 
-fn read_and_verify_entry(
-    archive: &ZipSliceArchive<&[u8]>,
+fn read_and_verify_entry<T: AsRef<[u8]>>(
+    archive: &ZipSliceArchive<T>,
     cd: &ParsedCdEntry,
     remaining_budget: u64,
     max_entry_bytes: u64,
@@ -999,6 +999,36 @@ mod tests {
         for name in ["assets/a.png", "assets/b.JPG", "assets/c.jpeg", "assets/d.webp", "assets/e.GIF", "manifest.json", "dir.png/data.csv"] {
             assert_eq!(decoded.get(name), Some(compressible.as_slice()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn comment_fallback_reaches_eager_lazy_and_metadata_peek() -> Result<(), FormatError> {
+        let mut writer = ZipWriter::new();
+        writer.add_file("manifest.json", b"{\"schema_version\":1}".to_vec())?;
+        let mut bytes = writer.finish()?;
+
+        // Append a trailing archive comment containing a false EOCD signature (`PK\x05\x06`).
+        let mut fake_eocd = Vec::with_capacity(32);
+        fake_eocd.extend_from_slice(b"note:");
+        fake_eocd.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+        for v in [1_u16, 0, 1, 1] {
+            fake_eocd.extend_from_slice(&v.to_le_bytes());
+        }
+        fake_eocd.extend_from_slice(&[0_u8; 10]);
+
+        let eocd_comment_len_offset = bytes.len() - 2;
+        bytes[eocd_comment_len_offset..].copy_from_slice(&(fake_eocd.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&fake_eocd);
+
+        let expected = b"{\"schema_version\":1}".as_slice();
+        assert_eq!(ZipArchive::from_bytes(&bytes)?.get("manifest.json"), Some(expected));
+
+        let mut index = ZipIndex::from_bytes(&bytes)?;
+        assert_eq!(index.read_entry("manifest.json")?.as_deref(), Some(expected));
+
+        let peeked = ZipArchive::peek_named_entries_bounded(&bytes, &["manifest.json"], 4096)?;
+        assert_eq!(peeked.get("manifest.json").map(Vec::as_slice), Some(expected));
         Ok(())
     }
 }

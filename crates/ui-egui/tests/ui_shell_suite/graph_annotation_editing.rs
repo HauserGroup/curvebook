@@ -7,17 +7,24 @@ use curvebook_doc::{AnnotationShapeKind, EquationDisplayMode, GraphAnnotation, R
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_ui_egui::PointerButton;
 use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
+use curvebook_ui_egui::egui_shell::tokens::Tokens;
 use curvebook_ui_egui::inspect::ZLayer;
 use curvebook_ui_egui::interaction::KeyModifiers;
+use curvebook_ui_egui::theme::UiThemeMode;
 use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
-use egui::{Key, Modifiers, Vec2};
+use egui::{Event, Key, Modifiers, PointerButton as EguiPointerButton, Shape, Vec2};
 use serde_json::json;
 
 use crate::common::{ShellTestState, TestRes, assert_close_res, ensure, replace_focused_text, sync_app_to_driver, widget_center, widget_rect};
 use crate::helpers::{dbl_click_widget, exec, has_widget, make_commit_driver, seed_xy_app};
 
 fn setup_graph_driver() -> Result<(EguiHumanPathDriver<'static, ShellTestState>, SheetId), String> {
+    setup_graph_driver_with_theme(UiThemeMode::Light)
+}
+
+fn setup_graph_driver_with_theme(mode: UiThemeMode) -> Result<(EguiHumanPathDriver<'static, ShellTestState>, SheetId), String> {
     let (mut app, ds_id) = seed_xy_app(&[1.0, 2.0, 3.0, 4.0], &[10.0, 22.0, 31.0, 45.0]);
+    app.set_theme_mode(mode);
     exec(&mut app, "graph.create", json!({ "sheet_id": "gs-ann", "data_sheet_id": ds_id.as_str(), "title": "XY Graph" }))?;
     exec(&mut app, "sheet.select", json!({ "sheet_id": "gs-ann" }))?;
     app.nav.welcome.open = false;
@@ -535,5 +542,86 @@ fn graph_annotation_empty_canvas_click_deselects_but_handle_click_preserves() ->
     driver.click_at(empty_pos)?;
     ensure(driver.state().views.canvas_view.selected_graph_annotation.is_none(), "clicking empty canvas must clear selected_graph_annotation")?;
     ensure(!has_widget(&driver, "canvas.image.handle.se"), "handles must disappear after empty canvas click")?;
+    Ok(())
+}
+
+#[test]
+fn graph_textbox_inline_editor_uses_matching_input_tokens_in_dark_and_high_contrast() -> TestRes {
+    for mode in [UiThemeMode::Dark, UiThemeMode::HighContrast] {
+        let (mut driver, gs_id) = setup_graph_driver_with_theme(mode)?;
+        let tokens = Tokens::for_mode(mode);
+
+        driver.click_widget_id("toolbar.write_text_box")?;
+        dbl_click_widget(&mut driver, "canvas.graph_ann.0")?;
+        let editor_rect = widget_rect(&driver, "canvas.graph_ann.0.editor")?;
+
+        let mut found_input_bg = false;
+        let mut found_paper_white_bg = false;
+        let mut found_contrasting_text = false;
+        let mut visit_shape = |shape: &Shape| match shape {
+            Shape::Rect(r)
+                if r.rect.intersects(editor_rect)
+                    && (r.rect.width() - editor_rect.width()).abs() <= 20.0
+                    && (r.rect.height() - editor_rect.height()).abs() <= 20.0 =>
+            {
+                if r.fill == tokens.input_bg {
+                    found_input_bg = true;
+                }
+                if r.fill == tokens.paper_white && tokens.paper_white != tokens.input_bg {
+                    found_paper_white_bg = true;
+                }
+            }
+            Shape::Text(t) if editor_rect.contains(t.pos) || t.visual_bounding_rect().intersects(editor_rect) => {
+                let text_col = t.override_text_color.or_else(|| t.galley.job.sections.first().map(|s| s.format.color));
+                if text_col == Some(tokens.text_primary) && tokens.text_primary != tokens.input_bg {
+                    found_contrasting_text = true;
+                }
+            }
+            _ => {}
+        };
+        for clipped in driver.clipped_shapes() {
+            if let Shape::Vec(children) = &clipped.shape {
+                for child in children {
+                    visit_shape(child);
+                }
+            } else {
+                visit_shape(&clipped.shape);
+            }
+        }
+        ensure(found_input_bg, format!("{mode:?}: inline editor must paint tokens.input_bg behind TextEdit"))?;
+        ensure(!found_paper_white_bg, format!("{mode:?}: inline editor must not paint tokens.paper_white in dark/high-contrast theme"))?;
+        ensure(found_contrasting_text, format!("{mode:?}: inline editor text must use tokens.text_primary contrasting with tokens.input_bg"))?;
+
+        replace_focused_text(&mut driver, "Theme Checked")?;
+        driver.press_egui_key(Key::Enter, Modifiers::NONE);
+        driver.run_settled();
+        let committed = textbox_markdown(&driver, &gs_id, 0)?;
+        ensure(committed == "Theme Checked", format!("{mode:?}: expected committed text `Theme Checked`, got `{committed}`"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn middle_button_drag_does_not_move_graph_annotation() -> TestRes {
+    let (mut driver, gs_id) = setup_graph_driver()?;
+
+    insert_draw_item(&mut driver, "toolbar.draw_shape.rect")?;
+    let init_bounds = shape_bounds(&driver, &gs_id, 0, AnnotationShapeKind::Rectangle)?;
+    let from = widget_center(&driver, "canvas.graph_ann.0")?;
+    let mid = from + Vec2::new(35.0, 25.0);
+    let to = from + Vec2::new(70.0, 50.0);
+
+    driver.dispatch_events(vec![Event::PointerMoved(from)]);
+    driver.dispatch_events(vec![Event::PointerButton { pos: from, button: EguiPointerButton::Middle, pressed: true, modifiers: Modifiers::NONE }]);
+    driver.dispatch_events(vec![Event::PointerMoved(mid)]);
+    ensure(driver.state().views.canvas_view.image_gesture.is_none(), "middle-button drag must not start an annotation move gesture")?;
+    let mid_bounds = shape_bounds(&driver, &gs_id, 0, AnnotationShapeKind::Rectangle)?;
+    ensure(mid_bounds == init_bounds, format!("middle-button drag must not commit a move mid-drag: {mid_bounds:?} != {init_bounds:?}"))?;
+
+    driver.dispatch_events(vec![Event::PointerMoved(to)]);
+    driver.dispatch_events(vec![Event::PointerButton { pos: to, button: EguiPointerButton::Middle, pressed: false, modifiers: Modifiers::NONE }]);
+    driver.run_settled();
+    let final_bounds = shape_bounds(&driver, &gs_id, 0, AnnotationShapeKind::Rectangle)?;
+    ensure(final_bounds == init_bounds, format!("middle-button drag must not move annotation on release: {final_bounds:?} != {init_bounds:?}"))?;
     Ok(())
 }
