@@ -30,7 +30,8 @@ pub(crate) use streaming::{
 };
 pub use unpacked::{
     ensure_existing_unpacked_dir_not_newer, ensure_existing_unpacked_dir_not_newer_in, is_unpacked_project_dir, is_unpacked_project_dir_in,
-    open_project_unpacked_dir, open_project_unpacked_dir_in, open_project_unpacked_dir_in_with_warnings, open_project_unpacked_dir_with_warnings,
+    open_project_unpacked_dir, open_project_unpacked_dir_in, open_project_unpacked_dir_in_with_warnings,
+    open_project_unpacked_dir_in_with_warnings_and_bytes, open_project_unpacked_dir_with_warnings, open_project_unpacked_dir_with_warnings_and_bytes,
     save_project_unpacked_dir, save_project_unpacked_dir_in, save_project_unpacked_dir_in_with_hook,
 };
 pub use validation::{detect_dependency_cycles, sanitize_circular_hooks, validate_project_document, validate_project_document_skip_checkpoints};

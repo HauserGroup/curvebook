@@ -677,3 +677,32 @@ fn unpacked_anchored_tx_resists_ancestor_symlink_swap_mid_commit_and_on_open() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn open_project_unpacked_dir_with_warnings_and_bytes_counts_only_manifest_entries() {
+    use super::open_project_unpacked_dir_with_warnings_and_bytes;
+
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-bytes-count-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut doc = ProjectDocument::new("Tracked Bytes").unwrap();
+    doc.add_data_sheet(test_col_sheet("sheet-a", "A", 12.5)).unwrap();
+    save_project_unpacked_dir(&doc, &dir).unwrap();
+
+    let expected_bytes = std::fs::metadata(dir.join(MANIFEST_PATH)).unwrap().len()
+        + std::fs::metadata(dir.join(DOCUMENT_PATH)).unwrap().len()
+        + std::fs::metadata(dir.join("sheets/sheet-a.csv")).unwrap().len();
+
+    let (reopened, warnings, bytes_read) = open_project_unpacked_dir_with_warnings_and_bytes(&dir).unwrap();
+    assert_eq!(reopened, doc);
+    assert!(warnings.is_empty());
+    assert_eq!(bytes_read as u64, expected_bytes);
+
+    // Untracked files inside the directory must not affect the verified byte total.
+    std::fs::write(dir.join("untracked_notes.bin"), vec![0xAB_u8; 4096]).unwrap();
+    let (reopened2, _, bytes_read2) = open_project_unpacked_dir_with_warnings_and_bytes(&dir).unwrap();
+    assert_eq!(reopened2, doc);
+    assert_eq!(bytes_read2 as u64, expected_bytes);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

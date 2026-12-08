@@ -1393,3 +1393,128 @@ mod persisted_external_link_authorization {
         assert!(!reopened_json.contains(sentinel), "saved archive leaked external sentinel: {reopened_json}");
     }
 }
+
+mod unpacked_dir_size_accounting_bounds {
+    use std::fs::{self, File};
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use curvebook_doc::ErrorCode;
+    use curvebook_engine::Session;
+    use curvebook_engine::services::{MAX_DIR_SIZE_DEPTH, MAX_DIR_SIZE_ENTRIES, dir_size_bytes, load_project_from_path};
+    use serde_json::json;
+
+    use crate::common::{TempDir, ok_cmd};
+
+    fn create_valid_unpacked_project(dir: &TempDir, name: &str) -> (PathBuf, usize) {
+        let unpacked = dir.child(name);
+        let mut s = Session::new();
+        ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 }));
+        ok_cmd(&mut s, "project.save", json!({ "path": unpacked.to_string_lossy() }));
+
+        let (loaded, baseline_bytes) = load_project_from_path(&unpacked, false).expect("baseline unpacked load");
+        assert_eq!(loaded.format_tag, "curvebook.d");
+        assert_eq!(dir_size_bytes(&unpacked).expect("baseline dir_size_bytes"), baseline_bytes);
+        (unpacked, baseline_bytes)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpacked_open_and_dir_size_ignore_unrelated_symlinks_to_external_dirs() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("unpacked-symlink-ignore");
+        let external = TempDir::new("unpacked-symlink-external");
+        let (unpacked, baseline_bytes) = create_valid_unpacked_project(&dir, "study.curvebook.d");
+
+        // Populate external directory with large files and a nested subdirectory.
+        let ext_nested = external.child("nested");
+        fs::create_dir_all(&ext_nested).unwrap();
+        let big_file = ext_nested.join("huge.bin");
+        let f = File::create(&big_file).unwrap();
+        f.set_len(16 * 1024 * 1024).unwrap();
+
+        // Add an unrelated directory symlink, file symlink, and dangling symlink inside `.curvebook.d`.
+        symlink(&external.path, unpacked.join("unrelated_dir_link")).unwrap();
+        symlink(&big_file, unpacked.join("unrelated_file_link")).unwrap();
+        symlink(external.child("does_not_exist"), unpacked.join("dangling_link")).unwrap();
+
+        let (loaded, open_bytes) = load_project_from_path(&unpacked, false).expect("open must ignore unrelated symlinks");
+        assert_eq!(loaded.format_tag, "curvebook.d");
+        assert_eq!(open_bytes, baseline_bytes, "open byte accounting must exclude symlink targets");
+
+        let walked_bytes = dir_size_bytes(&unpacked).expect("dir_size_bytes must skip symlinks without statting targets");
+        assert_eq!(walked_bytes, baseline_bytes, "dir_size_bytes must not include symlink target bytes");
+
+        // Root itself must not be a symlink or regular file.
+        let root_link = dir.child("root_alias.curvebook.d");
+        symlink(&unpacked, &root_link).unwrap();
+        assert_eq!(dir_size_bytes(&root_link).expect_err("symlinked root rejected").code, ErrorCode::BadInput);
+        assert_eq!(dir_size_bytes(&big_file).expect_err("non-directory root rejected").code, ErrorCode::BadInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpacked_open_and_dir_size_terminate_promptly_on_symlink_cycles_and_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("unpacked-symlink-cycle");
+        let (unpacked, baseline_bytes) = create_valid_unpacked_project(&dir, "cyclic.curvebook.d");
+
+        // Create self-referential cycle, parent cycle inside a subdirectory, and repeated alias to `sheets`.
+        symlink(&unpacked, unpacked.join("self_loop")).unwrap();
+        let sub = unpacked.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        symlink(&unpacked, sub.join("parent_loop")).unwrap();
+        symlink(unpacked.join("sheets"), unpacked.join("sheets_alias")).unwrap();
+
+        let unpacked_clone = unpacked.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let open_res = load_project_from_path(&unpacked_clone, false).map(|(_, b)| b);
+            let dir_res = dir_size_bytes(&unpacked_clone);
+            let _ = tx.send((open_res, dir_res));
+        });
+        let (open_res, dir_res) = rx.recv_timeout(Duration::from_secs(5)).expect("must terminate promptly without looping");
+        assert_eq!(open_res.expect("open must succeed despite symlink cycles"), baseline_bytes);
+        assert_eq!(dir_res.expect("dir_size_bytes must terminate promptly on cycles"), baseline_bytes);
+    }
+
+    #[test]
+    fn unpacked_open_ignores_oversized_unrelated_subtree_while_dir_size_enforces_limits() {
+        // 1. Deeply nested unrelated subtree (> MAX_DIR_SIZE_DEPTH).
+        let deep_dir = TempDir::new("unpacked-deep-subtree");
+        let (deep_unpacked, deep_baseline) = create_valid_unpacked_project(&deep_dir, "deep.curvebook.d");
+        let mut cursor = deep_unpacked.join("untracked_deep");
+        for level in 0..=MAX_DIR_SIZE_DEPTH {
+            cursor = cursor.join(format!("lvl_{level}"));
+        }
+        fs::create_dir_all(&cursor).unwrap();
+        fs::write(cursor.join("leaf.bin"), b"deep-payload").unwrap();
+
+        let (loaded_deep, open_deep_bytes) = load_project_from_path(&deep_unpacked, false).expect("open must not walk deep untracked subtree");
+        assert_eq!(loaded_deep.format_tag, "curvebook.d");
+        assert_eq!(open_deep_bytes, deep_baseline);
+
+        let depth_err = dir_size_bytes(&deep_unpacked).expect_err("dir_size_bytes must enforce MAX_DIR_SIZE_DEPTH");
+        assert_eq!(depth_err.code, ErrorCode::ResourceLimit);
+
+        // 2. High-entry-count unrelated subtree (> MAX_DIR_SIZE_ENTRIES).
+        let wide_dir = TempDir::new("unpacked-wide-subtree");
+        let (wide_unpacked, wide_baseline) = create_valid_unpacked_project(&wide_dir, "wide.curvebook.d");
+        let wide_sub = wide_unpacked.join("untracked_wide");
+        fs::create_dir_all(&wide_sub).unwrap();
+        for idx in 0..=MAX_DIR_SIZE_ENTRIES {
+            File::create(wide_sub.join(format!("f_{idx}"))).unwrap();
+        }
+
+        let (loaded_wide, open_wide_bytes) = load_project_from_path(&wide_unpacked, false).expect("open must not walk wide untracked subtree");
+        assert_eq!(loaded_wide.format_tag, "curvebook.d");
+        assert_eq!(open_wide_bytes, wide_baseline);
+
+        let entries_err = dir_size_bytes(&wide_unpacked).expect_err("dir_size_bytes must enforce MAX_DIR_SIZE_ENTRIES");
+        assert_eq!(entries_err.code, ErrorCode::ResourceLimit);
+    }
+}

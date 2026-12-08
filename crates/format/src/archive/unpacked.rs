@@ -244,11 +244,18 @@ pub fn open_project_unpacked_dir(dir: &Path) -> Result<ProjectDocument, FormatEr
 /// Read and validate an unpacked `.curvebook.d/` project directory, returning both the validated
 /// [`ProjectDocument`] and any non-fatal load warnings (such as cleared dangling selection IDs).
 pub fn open_project_unpacked_dir_with_warnings(dir: &Path) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    open_project_unpacked_dir_with_warnings_and_bytes(dir).map(|(doc, warnings, _)| (doc, warnings))
+}
+
+/// Read and validate an unpacked `.curvebook.d/` project directory, returning the validated
+/// [`ProjectDocument`], any non-fatal load warnings, and the exact sum of verified
+/// manifest-referenced bytes read from the active snapshot.
+pub fn open_project_unpacked_dir_with_warnings_and_bytes(dir: &Path) -> Result<(ProjectDocument, Vec<String>, usize), FormatError> {
     if !std::fs::metadata(dir).map_err(|err| FormatError::io_context("failed to inspect directory", dir, &err))?.is_dir() {
         return Err(FormatError::Io(format!("`{}` is not a directory", dir.display())));
     }
     let root = ConfinedDir::open_ambient(dir).map_err(FormatError::from)?;
-    open_project_unpacked_dir_in_with_warnings(&root)
+    open_project_unpacked_dir_in_with_warnings_and_bytes(&root)
 }
 
 /// Read and validate an unpacked `.curvebook.d/` project from an already-open anchored [`ConfinedDir`].
@@ -259,19 +266,26 @@ pub fn open_project_unpacked_dir_in(root: &ConfinedDir) -> Result<ProjectDocumen
 /// Read and validate an unpacked `.curvebook.d/` project from an already-open anchored
 /// [`ConfinedDir`], returning both the validated [`ProjectDocument`] and any non-fatal load warnings.
 pub fn open_project_unpacked_dir_in_with_warnings(root: &ConfinedDir) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    open_project_unpacked_dir_in_with_warnings_and_bytes(root).map(|(doc, warnings, _)| (doc, warnings))
+}
+
+/// Read and validate an unpacked `.curvebook.d/` project from an already-open anchored
+/// [`ConfinedDir`], returning the validated [`ProjectDocument`], any non-fatal load warnings, and
+/// the exact sum of verified manifest-referenced bytes read from the active snapshot.
+pub fn open_project_unpacked_dir_in_with_warnings_and_bytes(root: &ConfinedDir) -> Result<(ProjectDocument, Vec<String>, usize), FormatError> {
     let limits = native_archive_zip_limits();
     match inspect_pending_tx_state(root)? {
-        PendingUnpackedTx::None => open_validated_unpacked_snapshot_with_warnings(root, limits),
-        PendingUnpackedTx::Committing { next_dir, prev_dir } => match open_validated_unpacked_snapshot_with_warnings(&next_dir, limits) {
-            Ok(pair) => Ok(pair),
+        PendingUnpackedTx::None => open_validated_unpacked_snapshot_with_warnings_and_bytes(root, limits),
+        PendingUnpackedTx::Committing { next_dir, prev_dir } => match open_validated_unpacked_snapshot_with_warnings_and_bytes(&next_dir, limits) {
+            Ok(triple) => Ok(triple),
             Err(err @ (FormatError::UnsupportedSchemaVersion { .. } | FormatError::InvalidArchiveKind { .. } | FormatError::UnsafePath { .. })) => {
                 Err(err)
             }
             Err(next_err) => {
                 if let Some(prev) = prev_dir
-                    && let Ok(pair) = open_validated_unpacked_snapshot_with_warnings(&prev, limits)
+                    && let Ok(triple) = open_validated_unpacked_snapshot_with_warnings_and_bytes(&prev, limits)
                 {
-                    return Ok(pair);
+                    return Ok(triple);
                 }
                 Err(next_err)
             }
@@ -503,8 +517,11 @@ fn verify_and_read_snapshot(snap_dir: &ConfinedDir, limits: ZipLimits, collect_e
     open_from_source(&mut source, Some(ArchiveKind::Project), Some(limits.max_entries), collect_entries)
 }
 
-fn open_validated_unpacked_snapshot_with_warnings(snap_dir: &ConfinedDir, limits: ZipLimits) -> Result<(ProjectDocument, Vec<String>), FormatError> {
-    verify_and_read_snapshot(snap_dir, limits, false).map(|snap| (snap.doc, snap.warnings))
+fn open_validated_unpacked_snapshot_with_warnings_and_bytes(
+    snap_dir: &ConfinedDir,
+    limits: ZipLimits,
+) -> Result<(ProjectDocument, Vec<String>, usize), FormatError> {
+    verify_and_read_snapshot(snap_dir, limits, false).map(|snap| (snap.doc, snap.warnings, snap.bytes_read))
 }
 
 fn check_snapshot_project_dir(snap_dir: &ConfinedDir, verify_doc_crc: bool) -> Result<bool, FormatError> {

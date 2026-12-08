@@ -70,6 +70,7 @@ pub(super) struct LoadedArchive {
     pub(super) entries: Vec<(String, Vec<u8>)>,
     pub(super) doc: ProjectDocument,
     pub(super) warnings: Vec<String>,
+    pub(super) bytes_read: usize,
 }
 
 pub(super) fn verify_entry_crc(entry: &str, bytes: &[u8], expected: u32) -> Result<(), FormatError> {
@@ -86,7 +87,9 @@ pub(super) fn open_from_source(
     unpacked_max_entries: Option<usize>,
     collect_entries: bool,
 ) -> Result<LoadedArchive, FormatError> {
+    let mut bytes_read = 0_usize;
     let manifest_bytes = source.read_entry(MANIFEST_PATH)?;
+    bytes_read = bytes_read.saturating_add(manifest_bytes.len());
     let manifest_text = std::str::from_utf8(&manifest_bytes)
         .map_err(|err| FormatError::InvalidZip { reason: format!("entry `{MANIFEST_PATH}` is not valid UTF-8: {err}") })?;
     let manifest = parse_and_validate_manifest(manifest_text)?;
@@ -97,6 +100,7 @@ pub(super) fn open_from_source(
     }
 
     let doc_bytes = source.read_entry(DOCUMENT_PATH)?;
+    bytes_read = bytes_read.saturating_add(doc_bytes.len());
     verify_entry_crc(DOCUMENT_PATH, &doc_bytes, manifest.document_crc32)?;
 
     let mut entries = Vec::new();
@@ -129,6 +133,7 @@ pub(super) fn open_from_source(
         }
         check_unpacked_entry(csv_path)?;
         let csv_bytes = source.read_entry(csv_path)?;
+        bytes_read = bytes_read.saturating_add(csv_bytes.len());
         if let Some(expected_crc) = entry.crc32 {
             verify_entry_crc(csv_path, &csv_bytes, expected_crc)?;
         }
@@ -141,6 +146,7 @@ pub(super) fn open_from_source(
     for entry in &manifest.assets {
         check_unpacked_entry(&entry.path)?;
         let asset_bytes = source.read_entry(&entry.path)?;
+        bytes_read = bytes_read.saturating_add(asset_bytes.len());
         if asset_bytes.len() as u64 != entry.byte_len {
             return Err(FormatError::ZipBomb {
                 reason: format!("asset `{}` byte length {} disagrees with manifest {}", entry.path, asset_bytes.len(), entry.byte_len),
@@ -157,7 +163,7 @@ pub(super) fn open_from_source(
     let (mut doc, mut warnings) = parse_and_migrate_document_with_mode(&doc_bytes, manifest.schema_version, ValidationMode::Normalize)?;
     hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
     validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut warnings)?;
-    Ok(LoadedArchive { manifest, entries, doc, warnings })
+    Ok(LoadedArchive { manifest, entries, doc, warnings, bytes_read })
 }
 
 pub(super) fn open_archive_bytes_with_options(
