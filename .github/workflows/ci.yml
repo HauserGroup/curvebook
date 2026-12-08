@@ -28,6 +28,7 @@ jobs:
       needs_freebsd: ${{ steps.diff.outputs.needs_freebsd }}
       needs_windows_arm64: ${{ steps.diff.outputs.needs_windows_arm64 }}
       needs_search: ${{ steps.diff.outputs.needs_search }}
+      needs_release_perf: ${{ steps.diff.outputs.needs_release_perf }}
     steps:
       - name: Checkout commits for diff classification
         if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -41,6 +42,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HAS_PERF_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'perf') }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
@@ -61,6 +63,7 @@ jobs:
               echo "needs_freebsd=false"
               echo "needs_windows_arm64=false"
               echo "needs_search=true"
+              echo "needs_release_perf=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -104,10 +107,18 @@ jobs:
               p.startswith(SEARCH_PREFIXES) or p in SEARCH_EXACT or (p.startswith("docs/") and p.endswith(".html") and p.count("/") == 1)
               for p in files
           )
+          RELEASE_PERF_EXACT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/ci.yml"}
+          RELEASE_PERF_PREFIXES = (".github/actions/ci-setup/",)
+          pr_has_perf_label = os.environ.get("PR_HAS_PERF_LABEL") == "true"
+          needs_release_perf = (not is_pr) or pr_has_perf_label or any(
+              p in RELEASE_PERF_EXACT or p.startswith(RELEASE_PERF_PREFIXES) or "perf" in p.lower()
+              for p in files
+          )
           print(f"docs_only={'true' if docs_only else 'false'}")
           print(f"needs_freebsd={'true' if needs_freebsd else 'false'}")
           print(f"needs_windows_arm64={'true' if needs_win_arm64 else 'false'}")
           print(f"needs_search={'true' if needs_search else 'false'}")
+          print(f"needs_release_perf={'true' if needs_release_perf else 'false'}")
           PY
 
   build:
@@ -302,7 +313,7 @@ jobs:
   release-performance:
     name: CI / release performance
     needs: [classify]
-    if: needs.classify.outputs.docs_only != 'true'
+    if: needs.classify.outputs.docs_only != 'true' && needs.classify.outputs.needs_release_perf == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -450,6 +461,7 @@ jobs:
           CHECKS_INDEPENDENT_RESULT: ${{ needs.checks-independent.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
           RELEASE_PERF_RESULT: ${{ needs.release-performance.result }}
+          NEEDS_RELEASE_PERF: ${{ needs.classify.outputs.needs_release_perf }}
           FREEBSD_RESULT: ${{ needs.freebsd.result }}
           WINDOWS_ARM64_RESULT: ${{ needs.windows-arm64.result }}
           DOCS_POLICY_RESULT: ${{ needs.docs-policy.result }}
@@ -482,7 +494,9 @@ jobs:
             test "$BUILD_RESULT" = success
             test "$CHECKS_INDEPENDENT_RESULT" = success
             test "$CHECKS_RESULT" = success
-            test "$RELEASE_PERF_RESULT" = success
+            if [ "$NEEDS_RELEASE_PERF" = true ]; then
+              test "$RELEASE_PERF_RESULT" = success
+            fi
             if [ "$NEEDS_FREEBSD" = true ]; then
               test "$FREEBSD_RESULT" = success
             fi

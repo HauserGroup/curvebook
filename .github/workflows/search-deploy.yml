@@ -53,8 +53,47 @@ jobs:
           import os
           import subprocess
 
-          PAGES_PREFIXES = ("docs/", "xtask/", "crates/", ".github/actions/ci-setup/")
-          PAGES_EXACT = {"apps/curvebook-cli/src/cli_catalog.rs", "Cargo.toml", ".github/workflows/pages.yml"}
+          DOCS_EXCLUDED_EXACT = {
+              "docs/ROADMAP.md",
+              "docs/STATUS.md",
+              "docs/ci.md",
+              "docs/development.md",
+              "docs/architecture.md",
+              "docs/extending.md",
+              "docs/clean-room.md",
+              "docs/command-ids.md",
+              "docs/design-language.md",
+              "docs/interface-design.md",
+              "docs/localization.md",
+              "docs/documentation-design.md",
+              "docs/gui-workflows.md",
+              "docs/file-formats.md",
+              "docs/licences.md",
+          }
+          DOCS_EXCLUDED_PREFIXES = ("docs/evidence/", "docs/implementation/", "docs/pitfalls")
+          PAGES_PREFIXES = (
+              "xtask/src/docs_site/",
+              "crates/doc/src/",
+              "crates/engine/src/cmd/",
+              "crates/fit/src/",
+              "crates/mcp/src/",
+              "crates/palette/src/",
+              "crates/stats/src/power/",
+              "crates/ui-egui/src/dialogs_canvas/",
+              "crates/ui-egui/src/i18n/",
+              "crates/ui-egui/src/menus/",
+              ".github/actions/ci-setup/",
+          )
+          PAGES_EXACT = {
+              "xtask/src/pages_site.rs",
+              "xtask/src/brands.rs",
+              "xtask/Cargo.toml",
+              "crates/format/src/registry.rs",
+              "crates/ui-egui/examples/doc_screenshots.rs",
+              "apps/curvebook-cli/src/cli_catalog.rs",
+              "Cargo.toml",
+              ".github/workflows/pages.yml",
+          }
 
           def touches_pages(base_ref: str, head_ref: str) -> bool:
               if not base_ref or set(base_ref) == {"0"}:
@@ -64,6 +103,10 @@ jobs:
                   text=True,
               )
               for p in (line.strip() for line in out.splitlines() if line.strip()):
+                  if p.startswith("docs/"):
+                      if p in DOCS_EXCLUDED_EXACT or p.startswith(DOCS_EXCLUDED_PREFIXES):
+                          continue
+                      return True
                   if p.startswith(PAGES_PREFIXES) or p in PAGES_EXACT:
                       return True
               return False

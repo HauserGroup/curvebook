@@ -3,6 +3,7 @@ name: Three-platform renders
 on:
   workflow_dispatch:
   pull_request:
+    types: [labeled, synchronize, reopened]
     paths:
       - ".github/workflows/renders.yml"
       - "apps/curvebook/**"
@@ -23,6 +24,7 @@ env:
 jobs:
   renders:
     name: Render screenshots (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'renders')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

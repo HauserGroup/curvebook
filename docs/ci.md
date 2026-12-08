@@ -17,9 +17,14 @@ documentation allowlist (`docs/**` excluding `docs/control-protocol.md` and
 `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`, `ROADMAP.md`, `SECURITY.md`). Any
 other path, as well as `workflow_dispatch` runs (or pushes without a reachable
 base commit), executes the full build, all 6 stages (`lint`, `doctests`, and
-`features` in parallel with `build` and `release-performance`; `policy`, `tests`,
+`features` in parallel with `build`; `policy`, `tests`,
 and `performance` consuming `build` artifacts), and emits concise stage and
-release-benchmark summaries to `$GITHUB_STEP_SUMMARY`.
+release-benchmark summaries to `$GITHUB_STEP_SUMMARY`. `release-performance`
+runs on every non-docs `push` to `main` and `workflow_dispatch`, and on pull
+requests labeled `perf` or touching performance/manifest/CI files (`Cargo.toml`,
+`Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/ci.yml`,
+`.github/actions/ci-setup/`, or `*perf*` paths); debug `CI / performance` still
+runs on every non-docs pull request using the archived test binaries.
 
 | Stage | Checks |
 |---|---|
@@ -97,8 +102,9 @@ use Cargo's compile-time executable paths.
 ## Three-platform renders
 
 [`.github/workflows/renders.yml`](../.github/workflows/renders.yml) provides a
-matrix triggered by desktop UI pull requests or manually (`workflow_dispatch`, no inputs,
-pinned `permissions: contents: read`) across `macos-latest`, `windows-latest`, and `ubuntu-latest` for visual review
+matrix triggered manually (`workflow_dispatch`, no inputs, pinned
+`permissions: contents: read`) or on desktop UI pull requests carrying the
+`renders` label across `macos-latest`, `windows-latest`, and `ubuntu-latest` for visual review
 (`R29.15`). Each OS job runs `doc_screenshots` (`crates/ui-egui/examples/doc_screenshots.rs`)
 into `target/renders/scale-1.0` (`--ui-scale 1.0`, `1440 x 900 pt` logical window at
 `96` DPI -> `1440 x 900 px` full-window PNGs) and `target/renders/scale-2.0`
