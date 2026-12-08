@@ -132,6 +132,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
           save-cache: 'true'
           reclaim-disk: 'true'
@@ -193,6 +194,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
           install-gui-libs: 'true'
           reclaim-disk: ${{ matrix.stage == 'features' && 'true' || 'false' }}
@@ -236,7 +238,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
+          restore-cache: 'false'
           install-gui-libs: 'true'
           install-linters: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
           install-nextest: ${{ (matrix.stage == 'tests' || matrix.stage == 'performance') && 'true' || 'false' }}
@@ -275,6 +279,7 @@ jobs:
       - name: Restore the verified NIST StRD corpus
         id: corpus-cache
         if: matrix.stage == 'tests'
+        timeout-minutes: 5
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: corpus/nist-strd
@@ -288,6 +293,7 @@ jobs:
       # Saved straight after verification, so a later test failure cannot discard a good corpus.
       - name: Save the verified NIST StRD corpus
         if: matrix.stage == 'tests' && (matrix.partition == '' || matrix.partition == 'hash:1/4') && steps.corpus-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: corpus/nist-strd
@@ -321,6 +327,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
           cache-key: ci-release
           save-cache: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'true' || 'false' }}
@@ -372,6 +379,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
           install-gui-libs: 'true'
           install-linters: 'true'
