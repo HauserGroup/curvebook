@@ -41,8 +41,10 @@ curvebook-ui-egui = { workspace = true, default-features = false, optional = tru
 flate2 = { workspace = true }
 png = { workspace = true }
 pulldown-cmark = { workspace = true, optional = true }
+rawzip = { workspace = true }
 semver = { workspace = true }
 serde_json = { workspace = true }
+toml_parser = { workspace = true }
 
 [[test]]
 name = "docs_site"

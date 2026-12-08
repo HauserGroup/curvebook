@@ -596,40 +596,124 @@ pub(crate) enum TomlEntry {
 }
 
 pub(crate) fn parse_toml_entries(src: &str) -> Vec<TomlEntry> {
-    let (mut p, mut out, mut cur_sec) = (TomlParser { src, bytes: src.as_bytes(), pos: 0, line: 1 }, Vec::new(), Vec::new());
-    while {
-        p.skip_ws(true);
-        p.pos < p.bytes.len()
-    } {
-        let line = p.line;
-        if p.eat(b'[') {
-            let arr = p.eat(b'[');
-            let path = p.read_dotted_key();
-            p.skip_ws(false);
-            if p.eat(b']') {
-                if arr {
-                    p.eat(b']');
+    use toml_parser::Source;
+    use toml_parser::decoder::ScalarKind;
+    use toml_parser::parser::{Event, EventKind, parse_document};
+
+    let source = Source::new(src);
+    let tokens: Vec<_> = source.lex().collect();
+    let mut events: Vec<Event> = Vec::new();
+    let mut errors = Vec::new();
+    parse_document(&tokens, &mut events, &mut errors);
+
+    let mut line_starts = vec![0usize];
+    for (idx, b) in src.bytes().enumerate() {
+        if b == b'\n' {
+            line_starts.push(idx + 1);
+        }
+    }
+
+    let decode_key = |ev: &Event| -> Option<String> {
+        let raw = source.get(*ev)?;
+        let mut out = std::borrow::Cow::Borrowed("");
+        let mut errs = Vec::new();
+        raw.decode_key(&mut out, &mut errs);
+        Some(out.into_owned())
+    };
+    let decode_scalar = |ev: &Event| -> TomlVal {
+        let Some(raw) = source.get(*ev) else {
+            return TomlVal::Other(String::new());
+        };
+        let mut out = std::borrow::Cow::Borrowed("");
+        let mut errs = Vec::new();
+        let kind = raw.decode_scalar(&mut out, &mut errs);
+        if kind == ScalarKind::String { TomlVal::Str(out.into_owned()) } else { TomlVal::Other(out.trim().to_owned()) }
+    };
+
+    enum Container {
+        Array(Vec<TomlVal>),
+        InlineTable { pairs: Vec<(Vec<String>, TomlVal)>, cur_key: Vec<String> },
+    }
+
+    let (mut out, mut cur_sec, mut cur_key, mut key_line) = (Vec::new(), Vec::<String>::new(), Vec::<String>::new(), 1usize);
+    let (mut in_header, mut header_line, mut header_key) = (false, 1usize, Vec::<String>::new());
+    let mut stack: Vec<Container> = Vec::new();
+
+    let push_val =
+        |val: TomlVal, stack: &mut Vec<Container>, cur_sec: &[String], cur_key: &mut Vec<String>, key_line: usize, out: &mut Vec<TomlEntry>| {
+            if let Some(top) = stack.last_mut() {
+                match top {
+                    Container::Array(items) => items.push(val),
+                    Container::InlineTable { pairs, cur_key: ikey } => {
+                        if !ikey.is_empty() {
+                            pairs.push((std::mem::take(ikey), val));
+                        }
+                    }
                 }
-            } else {
-                p.skip_to_eol();
+            } else if !cur_key.is_empty() {
+                let mut full = cur_sec.to_vec();
+                full.append(cur_key);
+                flatten_toml_leaf(key_line, &full, val, out);
             }
-            cur_sec = path.clone();
-            if !path.is_empty() {
-                out.push(TomlEntry::Section { line, path });
+        };
+
+    for ev in &events {
+        match ev.kind() {
+            EventKind::StdTableOpen | EventKind::ArrayTableOpen => {
+                in_header = true;
+                header_line = line_of(&line_starts, ev.span().start());
+                header_key.clear();
             }
-        } else {
-            let key_segs = p.read_dotted_key();
-            p.skip_ws(false);
-            if !key_segs.is_empty() && p.eat(b'=') {
-                let mut full = cur_sec.clone();
-                full.extend(key_segs);
-                flatten_toml_leaf(line, &full, p.read_value(0), &mut out);
-            } else {
-                p.skip_to_eol();
+            EventKind::StdTableClose | EventKind::ArrayTableClose => {
+                in_header = false;
+                cur_sec = std::mem::take(&mut header_key);
+                if !cur_sec.is_empty() {
+                    out.push(TomlEntry::Section { line: header_line, path: cur_sec.clone() });
+                }
             }
+            EventKind::SimpleKey => {
+                let Some(seg) = decode_key(ev) else { continue };
+                if in_header {
+                    header_key.push(seg);
+                } else if let Some(Container::InlineTable { cur_key: ikey, .. }) = stack.last_mut() {
+                    ikey.push(seg);
+                } else {
+                    if cur_key.is_empty() {
+                        key_line = line_of(&line_starts, ev.span().start());
+                    }
+                    cur_key.push(seg);
+                }
+            }
+            EventKind::ArrayOpen => stack.push(Container::Array(Vec::new())),
+            EventKind::ArrayClose => {
+                if let Some(Container::Array(items)) = stack.pop() {
+                    push_val(TomlVal::Array(items), &mut stack, &cur_sec, &mut cur_key, key_line, &mut out);
+                }
+            }
+            EventKind::InlineTableOpen => stack.push(Container::InlineTable { pairs: Vec::new(), cur_key: Vec::new() }),
+            EventKind::InlineTableClose => {
+                if let Some(Container::InlineTable { pairs, .. }) = stack.pop() {
+                    push_val(TomlVal::InlineTable(pairs), &mut stack, &cur_sec, &mut cur_key, key_line, &mut out);
+                }
+            }
+            EventKind::Scalar => {
+                let val = decode_scalar(ev);
+                push_val(val, &mut stack, &cur_sec, &mut cur_key, key_line, &mut out);
+            }
+            EventKind::KeySep
+            | EventKind::KeyValSep
+            | EventKind::ValueSep
+            | EventKind::Whitespace
+            | EventKind::Comment
+            | EventKind::Newline
+            | EventKind::Error => {}
         }
     }
     out
+}
+
+fn line_of(line_starts: &[usize], offset: usize) -> usize {
+    line_starts.partition_point(|&start| start <= offset).max(1)
 }
 
 fn flatten_toml_leaf(line: usize, prefix: &[String], val: TomlVal, out: &mut Vec<TomlEntry>) {
@@ -643,156 +727,6 @@ fn flatten_toml_leaf(line: usize, prefix: &[String], val: TomlVal, out: &mut Vec
         }
         TomlVal::InlineTable(_) => out.push(TomlEntry::Leaf { line, path: prefix.to_vec(), value: TomlVal::Other(String::new()) }),
         other => out.push(TomlEntry::Leaf { line, path: prefix.to_vec(), value: other }),
-    }
-}
-
-struct TomlParser<'a> {
-    src: &'a str,
-    bytes: &'a [u8],
-    pos: usize,
-    line: usize,
-}
-
-impl TomlParser<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-    fn advance(&mut self) -> Option<u8> {
-        let b = *self.bytes.get(self.pos)?;
-        (self.pos, self.line) = (self.pos + 1, self.line + usize::from(b == b'\n'));
-        Some(b)
-    }
-    fn eat(&mut self, b: u8) -> bool {
-        (self.peek() == Some(b)).then(|| self.advance()).is_some()
-    }
-    fn skip_to_eol(&mut self) {
-        while self.advance().is_some_and(|b| b != b'\n') {}
-    }
-    fn skip_ws(&mut self, nl: bool) {
-        while let Some(b) = self.peek() {
-            if matches!(b, b' ' | b'\t') || (nl && matches!(b, b'\r' | b'\n')) {
-                self.advance();
-            } else if b == b'#' {
-                while self.peek().is_some_and(|c| c != b'\n') {
-                    self.advance();
-                }
-                if !nl {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-    }
-    fn read_dotted_key(&mut self) -> Vec<String> {
-        let mut segs = Vec::new();
-        loop {
-            self.skip_ws(false);
-            let seg = if matches!(self.peek(), Some(b'"' | b'\'')) {
-                self.read_string()
-            } else {
-                let s = self.pos;
-                while self.peek().is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
-                    self.pos += 1;
-                }
-                (self.pos > s).then(|| self.src.get(s..self.pos).unwrap_or("").to_owned())
-            };
-            let Some(seg) = seg else { break };
-            segs.push(seg);
-            self.skip_ws(false);
-            if !self.eat(b'.') {
-                break;
-            }
-        }
-        segs
-    }
-    fn read_string(&mut self) -> Option<String> {
-        let q = self.peek().filter(|b| matches!(b, b'"' | b'\''))?;
-        self.advance();
-        let mut out = String::new();
-        while let Some(b) = self.peek() {
-            if b == q || b == b'\n' {
-                self.eat(q);
-                break;
-            }
-            if q == b'"' && self.eat(b'\\') {
-                let Some(esc) = self.advance() else { break };
-                match esc {
-                    b'b' => out.push('\u{0008}'),
-                    b't' => out.push('\t'),
-                    b'n' => out.push('\n'),
-                    b'f' => out.push('\u{000C}'),
-                    b'r' => out.push('\r'),
-                    b'u' | b'U' => {
-                        let n = if esc == b'u' { 4 } else { 8 };
-                        if let Some(c) = self.src.get(self.pos..self.pos + n).and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32) {
-                            out.push(c);
-                            self.pos += n;
-                        }
-                    }
-                    other => out.push(char::from(other)),
-                }
-            } else if let Some(ch) = self.src.get(self.pos..).and_then(|s| s.chars().next()) {
-                out.push(ch);
-                self.pos += ch.len_utf8();
-            } else {
-                self.advance();
-            }
-        }
-        Some(out)
-    }
-    fn read_value(&mut self, depth: usize) -> TomlVal {
-        self.skip_ws(false);
-        if depth < 32 {
-            match self.peek() {
-                Some(b'"' | b'\'') => return TomlVal::Str(self.read_string().unwrap_or_default()),
-                Some(b'[') => {
-                    self.advance();
-                    let mut items = Vec::new();
-                    while {
-                        self.skip_ws(true);
-                        self.pos < self.bytes.len() && self.peek() != Some(b']')
-                    } {
-                        let before = self.pos;
-                        items.push(self.read_value(depth + 1));
-                        self.skip_ws(true);
-                        if !self.eat(b',') && self.pos == before {
-                            self.advance();
-                        }
-                    }
-                    self.eat(b']');
-                    return TomlVal::Array(items);
-                }
-                Some(b'{') => {
-                    self.advance();
-                    let mut pairs = Vec::new();
-                    while {
-                        self.skip_ws(true);
-                        self.pos < self.bytes.len() && self.peek() != Some(b'}')
-                    } {
-                        let before = self.pos;
-                        let keys = self.read_dotted_key();
-                        self.skip_ws(true);
-                        if !keys.is_empty() && self.eat(b'=') {
-                            self.skip_ws(true);
-                            pairs.push((keys, self.read_value(depth + 1)));
-                        }
-                        self.skip_ws(true);
-                        if !self.eat(b',') && self.pos == before {
-                            self.advance();
-                        }
-                    }
-                    self.eat(b'}');
-                    return TomlVal::InlineTable(pairs);
-                }
-                _ => {}
-            }
-        }
-        let s = self.pos;
-        while self.peek().is_some_and(|b| !matches!(b, b',' | b']' | b'}' | b'#' | b'\n' | b'\r')) {
-            self.pos += 1;
-        }
-        TomlVal::Other(self.src.get(s..self.pos).unwrap_or("").trim().to_owned())
     }
 }
 
