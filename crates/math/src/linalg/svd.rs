@@ -100,10 +100,14 @@ fn svd_tall_or_square_scaled(a: &DenseMatrix) -> Result<Svd, MathError> {
 fn one_sided_jacobi_svd(a: &DenseMatrix) -> Result<Svd, MathError> {
     let m = a.nrows();
     let n = a.ncols();
-    let mut w = a.clone();
-    let mut v = DenseMatrix::identity(n)?;
+    // Transpose W (`m x n` -> `n x m`) and V (`n x n` -> `n x n`) so every column is a
+    // contiguous row slice during Jacobi sweeps, eliminating strided memory accesses.
+    let mut wt = a.transpose();
+    let mut vt = DenseMatrix::identity(n)?;
     let frob_a = a.frobenius_norm();
     let col_noise_tol = (f64::EPSILON * f64::EPSILON) * frob_a;
+
+    let mut norms: Vec<f64> = wt.as_slice().chunks_exact(m).map(vec_norm2).collect();
 
     let mut converged = n <= 1 || frob_a == 0.0;
     for _ in 0..MAX_JACOBI_SWEEPS {
@@ -113,7 +117,7 @@ fn one_sided_jacobi_svd(a: &DenseMatrix) -> Result<Svd, MathError> {
         let mut max_cosine = 0.0_f64;
         for p in 0..n {
             for q in (p + 1)..n {
-                let cos_pq = orthogonalize_column_pair(&mut w, &mut v, p, q, col_noise_tol);
+                let cos_pq = orthogonalize_transposed_pair(wt.as_mut_slice(), vt.as_mut_slice(), m, n, p, q, &mut norms, col_noise_tol);
                 max_cosine = max_cosine.max(cos_pq);
             }
         }
@@ -125,23 +129,28 @@ fn one_sided_jacobi_svd(a: &DenseMatrix) -> Result<Svd, MathError> {
         return Err(MathError::NotConverged { algorithm: "svd_jacobi", iterations: MAX_JACOBI_SWEEPS });
     }
 
-    let mut col_norms: Vec<(usize, f64)> = (0..n).map(|j| (j, w.col_norm2(j))).collect();
+    let mut col_norms: Vec<(usize, f64)> = norms.iter().copied().enumerate().collect();
     col_norms.sort_by(|x, y| y.1.total_cmp(&x.1));
 
     let mut u = DenseMatrix::zeros(m, n)?;
     let mut v_sorted = DenseMatrix::zeros(n, n)?;
     let mut sigmas = Vec::with_capacity(n);
+    let wt_slice = wt.as_slice();
+    let vt_slice = vt.as_slice();
 
     for (out_col, &(src_col, sigma)) in col_norms.iter().enumerate() {
         sigmas.push(sigma);
-        for r in 0..n {
-            v_sorted.set_in_bounds(r, out_col, v.entry(r, src_col));
+        if let Some(v_col) = vt_slice.get(src_col * n..(src_col + 1) * n) {
+            for (r, &val) in v_col.iter().enumerate() {
+                v_sorted.set_in_bounds(r, out_col, val);
+            }
         }
-        if sigma > 0.0 {
+        if sigma > 0.0
+            && let Some(w_col) = wt_slice.get(src_col * m..(src_col + 1) * m)
+        {
             let subnormal = sigma < f64::MIN_POSITIVE;
             let inv = if subnormal { 0.0 } else { 1.0 / sigma };
-            for r in 0..m {
-                let val = w.entry(r, src_col);
+            for (r, &val) in w_col.iter().enumerate() {
                 u.set_in_bounds(r, out_col, if subnormal { val / sigma } else { val * inv });
             }
         }
@@ -153,26 +162,37 @@ fn one_sided_jacobi_svd(a: &DenseMatrix) -> Result<Svd, MathError> {
     Ok(Svd { nrows: m, ncols: n, u, singular_values: sigmas, v: v_sorted })
 }
 
-/// Apply one symmetric Jacobi rotation `(c, s)` to columns `(p, q)` of `w` and `v`, returning
-/// the pre-rotation normalized inner product `|gamma| / sqrt(alpha * beta)`.
-fn orthogonalize_column_pair(w: &mut DenseMatrix, v: &mut DenseMatrix, p: usize, q: usize, col_noise_tol: f64) -> f64 {
-    let m = w.nrows();
-    let n = v.nrows();
-
-    let norm_p = w.col_norm2(p);
-    let norm_q = w.col_norm2(q);
+/// Apply one symmetric Jacobi rotation `(c, s)` to contiguous transposed column rows `(p, q)` of
+/// `wt` (`n x m`) and `vt` (`n x n`), updating cached `norms` only when a rotation is applied.
+#[allow(clippy::too_many_arguments)]
+fn orthogonalize_transposed_pair(
+    wt: &mut [f64],
+    vt: &mut [f64],
+    m: usize,
+    n: usize,
+    p: usize,
+    q: usize,
+    norms: &mut [f64],
+    col_noise_tol: f64,
+) -> f64 {
+    let norm_p = norms.get(p).copied().unwrap_or(0.0);
+    let norm_q = norms.get(q).copied().unwrap_or(0.0);
     if norm_p <= col_noise_tol || norm_q <= col_noise_tol {
         return 0.0;
     }
     let inv_p = 1.0 / norm_p;
     let inv_q = 1.0 / norm_q;
 
+    let (wt_head, wt_tail) = wt.split_at_mut(q * m);
+    let Some(wp_row) = wt_head.get_mut(p * m..(p + 1) * m) else { return 0.0 };
+    let Some(wq_row) = wt_tail.get_mut(..m) else { return 0.0 };
+
     // Normalized inner product cos_theta = (w_p / ||w_p||) . (w_q / ||w_q||) avoids overflow/underflow!
     let mut prod_acc = NeumaierSum::new();
     let mut err_acc = NeumaierSum::new();
-    for r in 0..m {
-        let up = w.entry(r, p) * inv_p;
-        let uq = w.entry(r, q) * inv_q;
+    for (&wp, &wq) in wp_row.iter().zip(wq_row.iter()) {
+        let up = wp * inv_p;
+        let uq = wq * inv_q;
         let prod = up * uq;
         prod_acc.add(prod);
         err_acc.add(up.mul_add(uq, -prod));
@@ -197,17 +217,27 @@ fn orthogonalize_column_pair(w: &mut DenseMatrix, v: &mut DenseMatrix, p: usize,
     let c = 1.0 / t.hypot(1.0);
     let s = c * t;
 
-    for r in 0..m {
-        let wp = w.entry(r, p);
-        let wq = w.entry(r, q);
-        w.set_in_bounds(r, p, c * wp - s * wq);
-        w.set_in_bounds(r, q, s * wp + c * wq);
+    for (wp_slot, wq_slot) in wp_row.iter_mut().zip(wq_row.iter_mut()) {
+        let wp = *wp_slot;
+        let wq = *wq_slot;
+        *wp_slot = c * wp - s * wq;
+        *wq_slot = s * wp + c * wq;
     }
-    for r in 0..n {
-        let vp = v.entry(r, p);
-        let vq = v.entry(r, q);
-        v.set_in_bounds(r, p, c * vp - s * vq);
-        v.set_in_bounds(r, q, s * vp + c * vq);
+    if let Some(slot) = norms.get_mut(p) {
+        *slot = vec_norm2(wp_row);
+    }
+    if let Some(slot) = norms.get_mut(q) {
+        *slot = vec_norm2(wq_row);
+    }
+
+    let (vt_head, vt_tail) = vt.split_at_mut(q * n);
+    if let (Some(vp_row), Some(vq_row)) = (vt_head.get_mut(p * n..(p + 1) * n), vt_tail.get_mut(..n)) {
+        for (vp_slot, vq_slot) in vp_row.iter_mut().zip(vq_row.iter_mut()) {
+            let vp = *vp_slot;
+            let vq = *vq_slot;
+            *vp_slot = c * vp - s * vq;
+            *vq_slot = s * vp + c * vq;
+        }
     }
     abs_cos
 }
@@ -238,8 +268,9 @@ fn complete_orthonormal_columns(u: &mut DenseMatrix) {
         // Pick standard basis vector e_cand least aligned with existing columns `0..col`.
         let mut best_basis = 0;
         let mut best_rem_norm = -1.0_f64;
+        let mut vec_c = vec![0.0_f64; m];
         for cand in 0..m {
-            let mut vec_c = vec![0.0_f64; m];
+            vec_c.fill(0.0);
             if let Some(slot) = vec_c.get_mut(cand) {
                 *slot = 1.0;
             }
@@ -253,7 +284,7 @@ fn complete_orthonormal_columns(u: &mut DenseMatrix) {
                 }
             }
         }
-        let mut vec_c = vec![0.0_f64; m];
+        vec_c.fill(0.0);
         if let Some(slot) = vec_c.get_mut(best_basis) {
             *slot = 1.0;
         }
