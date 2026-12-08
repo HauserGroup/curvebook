@@ -259,9 +259,8 @@ fn restore_or_build_display_gdo(
                         af.fill_color = carry_rgb(af.fill_color, cur_color);
                     }
                 }
-                GraphicalDataObject::BarWithReplicates { fill_color, border_color, .. } => {
+                GraphicalDataObject::BarWithReplicates { fill_color, .. } => {
                     *fill_color = carry_rgb(*fill_color, cur_color);
-                    *border_color = carry_rgb(*border_color, cur_color);
                 }
                 _ => {}
             }
@@ -293,7 +292,7 @@ fn build_display_gdo(target_bar: bool, color: Rgba8) -> GraphicalDataObject {
         GraphicalDataObject::BarWithReplicates {
             summary: SummaryMeasure::Mean,
             fill_color: color.with_alpha(200),
-            border_color: color,
+            border_color: Rgba8::BLACK,
             border_width_pt: 1.0,
             replicate_overlay: None,
         }

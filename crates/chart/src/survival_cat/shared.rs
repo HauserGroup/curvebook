@@ -370,7 +370,7 @@ pub(crate) fn draw_legend_entries(scene: &mut ChartScene, spec: &GraphSpec, entr
                 ScaledLegendEntry {
                     label: e.label.clone(),
                     swatch_color: e.color,
-                    stroke_color: Some(Rgba8::rgb(40, 40, 40)),
+                    stroke_color: Some(Rgba8::BLACK),
                     marker_shape: None,
                     marker_fill_mode: MarkerFillMode::Filled,
                     dash_style: None,

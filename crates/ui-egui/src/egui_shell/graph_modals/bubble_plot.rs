@@ -111,7 +111,7 @@ fn render_bubble_mode_and_axes(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
                 gdo: GraphicalDataObject::BoxAndWhisker {
                     whiskers: WhiskerMethod::Tukey1_5Iqr,
                     fill_color: color.with_alpha(190),
-                    stroke_color: color,
+                    stroke_color: curvebook_palette::Rgba8::BLACK,
                     show_outliers: true,
                     show_all_points: false,
                 },

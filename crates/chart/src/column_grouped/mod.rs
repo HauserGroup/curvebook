@@ -338,7 +338,7 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize) -> ResolvedSeriesSty
     let gdo = GraphicalDataObject::BarWithReplicates {
         summary: SummaryMeasure::Mean,
         fill_color: palette_color.with_alpha(210),
-        border_color: palette_color,
+        border_color: Rgba8::BLACK,
         border_width_pt: 1.0,
         replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
     };
@@ -353,18 +353,15 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize) -> ResolvedSeriesSty
 
 fn tint_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
     match gdo {
-        GraphicalDataObject::BarWithReplicates { fill_color, border_color, .. }
-        | GraphicalDataObject::FloatingBar { fill_color, border_color, .. } => {
+        GraphicalDataObject::BarWithReplicates { fill_color, .. } | GraphicalDataObject::FloatingBar { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
-            *border_color = swatch;
         }
         GraphicalDataObject::AlignedDotPlot { marker, .. } => {
             marker.fill_color = swatch;
             marker.stroke_color = swatch;
         }
-        GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } | GraphicalDataObject::Violin { fill_color, stroke_color, .. } => {
+        GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
-            *stroke_color = swatch;
         }
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
             *line_color = swatch;

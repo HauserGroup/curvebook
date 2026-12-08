@@ -102,7 +102,7 @@ fn gdo_colors(gdo: &GraphicalDataObject, fallback_color: Rgba8) -> (Rgba8, Rgba8
 
 fn series_colors_for_dataset(graph: &GraphSheet, data_set_index: usize, fallback_color: Rgba8) -> (Rgba8, Rgba8) {
     let Some(spec) = series_spec_for_dataset(graph, data_set_index) else {
-        return (fallback_color, fallback_color);
+        return (fallback_color, Rgba8::BLACK);
     };
     gdo_colors(&spec.gdo, fallback_color)
 }
@@ -173,7 +173,7 @@ fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &Fre
         let spec_label = series_spec.and_then(|s| s.legend_label.clone());
         let label = spec_label.or(summary_label).unwrap_or_else(|| format!("Series {}", dsi + 1));
         let fallback = graph.spec.palette.color_at(palette_idx);
-        let (color, border_color) = series_spec.map_or((fallback, fallback), |sp| gdo_colors(&sp.gdo, fallback));
+        let (color, border_color) = series_spec.map_or((fallback, Rgba8::BLACK), |sp| gdo_colors(&sp.gdo, fallback));
 
         let gaussian = if show_gauss {
             let cached = if effective_mode == fd.output_mode {
@@ -339,7 +339,7 @@ fn build_histogram_legend_items(graph: &GraphSheet, data: &CompiledHistogramData
                 items.push(LegendItem {
                     label: s.label.clone(),
                     marker: None,
-                    line_color: Some(s.border_color),
+                    line_color: Some(s.color.with_alpha(255)),
                     line_dash: LineDashStyle::Solid,
                     swatch_fill: None,
                     swatch_border: None,
@@ -350,7 +350,7 @@ fn build_histogram_legend_items(graph: &GraphSheet, data: &CompiledHistogramData
             items.push(LegendItem {
                 label: format!("{} (Gaussian)", s.label),
                 marker: None,
-                line_color: Some(s.border_color),
+                line_color: Some(s.color.with_alpha(255)),
                 line_dash: gaussian_overlay_dash(style),
                 swatch_fill: None,
                 swatch_border: None,
@@ -495,12 +495,13 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
         HistogramDisplayStyle::XyCurve => {
             for s in &data.series {
                 let mut poly = Vec::with_capacity(s.bins.len());
+                let curve_color = s.color.with_alpha(255);
                 let marker = MarkerStyle {
                     shape: MarkerShape::Circle,
                     fill_mode: MarkerFillMode::Filled,
                     size_pt: 2.6,
-                    fill_color: s.color,
-                    stroke_color: s.border_color,
+                    fill_color: curve_color,
+                    stroke_color: curve_color,
                     stroke_width_pt: 0.6,
                 };
                 for (b_idx, bin) in s.bins.iter().enumerate() {
@@ -516,7 +517,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
                         value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
                     });
                 }
-                emit_clipped_polyline(scene, &poly, StrokePaint::solid(s.border_color, 1.8), r);
+                emit_clipped_polyline(scene, &poly, StrokePaint::solid(curve_color, 1.8), r);
                 for &pt in &poly {
                     emit_marker(&mut scene.primitives, pt, &marker, Some(r));
                 }
@@ -547,7 +548,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
                     let (_, x1, _) = x_axis.map_clamped_to_nearest(last.edge_high);
                     poly.push(PointPt::new(x1, y_zero_pt));
                 }
-                emit_clipped_polyline(scene, &poly, StrokePaint::solid(s.border_color, 1.6), r);
+                emit_clipped_polyline(scene, &poly, StrokePaint::solid(s.color.with_alpha(255), 1.6), r);
             }
         }
     }
@@ -567,7 +568,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
                 })
                 .collect();
             let dash = gaussian_overlay_dash(graph.spec.histogram.display_style);
-            let stroke = stroke_with_dash(s.border_color, 1.7, dash);
+            let stroke = stroke_with_dash(s.color.with_alpha(255), 1.7, dash);
             emit_clipped_polyline(scene, &mapped, stroke, r);
         }
     }

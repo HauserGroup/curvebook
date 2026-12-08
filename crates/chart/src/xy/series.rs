@@ -292,7 +292,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                         line_color: None,
                         line_dash: LineDashStyle::Solid,
                         swatch_fill: Some(shade_col.with_alpha(120)),
-                        swatch_border: Some(shade_col),
+                        swatch_border: None,
                     });
                 }
             }
@@ -723,10 +723,7 @@ fn render_xy_series(
     }
 
     // 5. Error bars (Y vertical, X horizontal)
-    let err_default = match &spec.gdo {
-        GraphicalDataObject::BarWithReplicates { border_color, .. } => *border_color,
-        _ => marker_opt.map_or(data.default_color, |m| m.stroke_color),
-    };
+    let err_default = Rgba8::BLACK;
     for pt in &data.points {
         if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
             continue;

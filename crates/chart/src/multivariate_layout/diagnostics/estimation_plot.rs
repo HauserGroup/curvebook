@@ -839,7 +839,7 @@ fn render_floating_difference_axis(
                 val_axis: y_axis,
                 is_horizontal: false,
                 fill: FillPaint::solid(violin_col.with_alpha(95)),
-                stroke: Some(StrokePaint::solid(violin_col.with_alpha(190), 0.85)),
+                stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.85)),
                 clip: eff_clip,
             },
         );
@@ -1380,7 +1380,7 @@ fn emit_cumming_contrasts(
                     val_axis,
                     is_horizontal,
                     fill: FillPaint::solid(c.color.with_alpha(95)),
-                    stroke: Some(StrokePaint::solid(c.color.with_alpha(190), 0.85)),
+                    stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.85)),
                     clip: eff_rect,
                 },
             );

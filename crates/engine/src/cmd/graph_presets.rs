@@ -596,14 +596,14 @@ impl GraphPreset {
             GraphPresetGdo::BarWithReplicates => GraphicalDataObject::BarWithReplicates {
                 summary,
                 fill_color: color.with_alpha(210),
-                border_color: color,
+                border_color: Rgba8::BLACK,
                 border_width_pt: 1.0,
                 replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
             },
             GraphPresetGdo::HistogramBar => GraphicalDataObject::BarWithReplicates {
                 summary: SummaryMeasure::Mean,
                 fill_color: color.with_alpha(190),
-                border_color: color,
+                border_color: Rgba8::BLACK,
                 border_width_pt: 0.9,
                 replicate_overlay: None,
             },
@@ -613,13 +613,13 @@ impl GraphPreset {
             GraphPresetGdo::BoxAndWhisker => GraphicalDataObject::BoxAndWhisker {
                 whiskers: WhiskerMethod::Tukey1_5Iqr,
                 fill_color: color.with_alpha(190),
-                stroke_color: color,
+                stroke_color: Rgba8::BLACK,
                 show_outliers: true,
                 show_all_points: false,
             },
             GraphPresetGdo::Violin { half_with_points } => GraphicalDataObject::Violin {
                 fill_color: color.with_alpha(190),
-                stroke_color: color,
+                stroke_color: Rgba8::BLACK,
                 clip_to_observed_range: true,
                 show_median_and_quartiles: true,
                 half_violin_with_points: half_with_points,

@@ -990,7 +990,7 @@ pub struct ErrorBarSpec {
     pub stroke_width_pt: f64,
     /// End-cap crossbar length in typographic points (`0.0` draws capless T-free whiskers).
     pub cap_width_pt: f64,
-    /// Explicit error-bar color override; `None` inherits the parent series stroke color.
+    /// Explicit error-bar color override; `None` defaults to black.
     pub color: Option<Rgba8>,
 }
 
@@ -2538,7 +2538,7 @@ fn default_gdo_for_archetype(archetype: &TableArchetype, color: Rgba8, marker: M
             GraphicalDataObject::BarWithReplicates {
                 summary: SummaryMeasure::Mean,
                 fill_color: color.with_alpha(210),
-                border_color: color,
+                border_color: Rgba8::BLACK,
                 border_width_pt: 1.0,
                 replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
             }
@@ -2568,18 +2568,15 @@ fn recolor_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
                 l.color = swatch;
             }
         }
-        GraphicalDataObject::BarWithReplicates { fill_color, border_color, .. }
-        | GraphicalDataObject::FloatingBar { fill_color, border_color, .. } => {
+        GraphicalDataObject::BarWithReplicates { fill_color, .. } | GraphicalDataObject::FloatingBar { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
-            *border_color = swatch;
         }
         GraphicalDataObject::AlignedDotPlot { marker, .. } => {
             marker.fill_color = swatch;
             marker.stroke_color = swatch;
         }
-        GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } | GraphicalDataObject::Violin { fill_color, stroke_color, .. } => {
+        GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
-            *stroke_color = swatch;
         }
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
             *line_color = swatch;
