@@ -70,7 +70,7 @@
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
-              <li><a href="#v0-1-0-beta-2">v0.1.0-beta.2 (Current release)</a></li>
+              <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Current release — hotfix)</a></li>
               <li><a href="#v0-1-0-beta-1">v0.1.0-beta.1 (Previous release)</a></li>
             </ul>
           </nav>
@@ -78,10 +78,16 @@
 
         <hr>
 
-        <section id="v0-1-0-beta-2" aria-labelledby="beta-2-title" tabindex="-1">
-          <p class="eyebrow">Current release · 2026-12-07</p>
-          <h2 id="beta-2-title">CurveBook Beta v0.1.0-beta.2</h2>
-          <p>This second Beta brings a calmer desktop workspace, 10 built-in workflow examples with matching tutorials, modern statistical and plotting methods, and native-reviewed Spanish and Danish translations.</p>
+        <section id="v0-1-0-beta-3" aria-labelledby="beta-3-title" tabindex="-1">
+          <p class="eyebrow">Current release (hotfix) · 2026-12-08</p>
+          <h2 id="beta-3-title">CurveBook Beta v0.1.0-beta.3</h2>
+          <p><code>v0.1.0-beta.3</code> is a hotfix release on top of <code>v0.1.0-beta.2</code> fixing Linux <code>x86_64</code> AppImage compatibility and startup recovery handling, while carrying forward the full Beta 2 upgrade: a calmer desktop workspace, 10 built-in workflow examples with matching tutorials, modern statistical and plotting methods, and native-reviewed Spanish and Danish translations.</p>
+
+          <h3>Hotfix fixes (since v0.1.0-beta.2)</h3>
+          <ul>
+            <li><strong>Linux <code>x86_64</code> AppImage compatibility:</strong> Built on Ubuntu 24.04 (<code>glibc 2.39</code>) instead of Ubuntu 26.04 (<code>glibc 2.43</code>) so the AppImage launches cleanly on Ubuntu 24.04 LTS, Debian 12/13, Fedora, and other mainstream distributions.</li>
+            <li><strong>macOS &amp; desktop startup recovery:</strong> If an unreadable or newer-schema file exists in the crash-recovery folder, CurveBook preserves it untouched, starts normally in an isolated recovery directory, and shows a plain-language warning instead of failing to open.</li>
+          </ul>
 
           <h3>Action needed (CLI &amp; MCP automation users)</h3>
           <ul>
@@ -141,7 +147,7 @@
           </ul>
 
           <div class="action-row">
-            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.2">View v0.1.0-beta.2 assets on GitHub <span aria-hidden="true">↗</span></a>
+            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.3">View v0.1.0-beta.3 assets on GitHub <span aria-hidden="true">↗</span></a>
             <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
           </div>
         </section>
