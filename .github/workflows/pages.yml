@@ -11,8 +11,39 @@ on:
     branches: [main]
     paths:
       - "docs/**"
-      - "xtask/**"
-      - "crates/**"
+      - "!docs/ROADMAP.md"
+      - "!docs/STATUS.md"
+      - "!docs/ci.md"
+      - "!docs/pitfalls*.md"
+      - "!docs/evidence/**"
+      - "!docs/implementation/**"
+      - "!docs/development.md"
+      - "!docs/architecture.md"
+      - "!docs/extending.md"
+      - "!docs/clean-room.md"
+      - "!docs/command-ids.md"
+      - "!docs/design-language.md"
+      - "!docs/interface-design.md"
+      - "!docs/localization.md"
+      - "!docs/documentation-design.md"
+      - "!docs/gui-workflows.md"
+      - "!docs/file-formats.md"
+      - "!docs/licences.md"
+      - "xtask/src/docs_site/**"
+      - "xtask/src/pages_site.rs"
+      - "xtask/src/brands.rs"
+      - "xtask/Cargo.toml"
+      - "crates/doc/src/**"
+      - "crates/engine/src/cmd/**"
+      - "crates/fit/src/**"
+      - "crates/format/src/registry.rs"
+      - "crates/mcp/src/**"
+      - "crates/palette/src/**"
+      - "crates/stats/src/power/**"
+      - "crates/ui-egui/src/dialogs_canvas/**"
+      - "crates/ui-egui/src/i18n/**"
+      - "crates/ui-egui/src/menus/**"
+      - "crates/ui-egui/examples/doc_screenshots.rs"
       - "apps/curvebook-cli/src/cli_catalog.rs"
       - "Cargo.toml"
       - ".github/workflows/pages.yml"
@@ -42,6 +73,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
           install-gui-libs: 'false'
       - name: Resolve latest release tag
@@ -52,6 +84,7 @@ jobs:
       - name: Restore cached release manual snapshot
         id: release-manual-cache
         if: steps.release-tag.outputs.tag != ''
+        timeout-minutes: 5
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/docs-manual
@@ -69,6 +102,7 @@ jobs:
           rm -rf "$RELEASE_TARGET_DIR"
       - name: Save cached release manual snapshot
         if: steps.release-tag.outputs.tag != '' && steps.release-manual-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/docs-manual

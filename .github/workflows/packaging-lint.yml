@@ -5,9 +5,9 @@ name: Packaging lint
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/**", "packaging/**", "assets/app-icon/**"]
+    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "assets/app-icon/**"]
   pull_request:
-    paths: [".github/workflows/**", "packaging/**", "assets/app-icon/**"]
+    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "assets/app-icon/**"]
   workflow_dispatch:
 
 permissions:
@@ -72,6 +72,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the pinned packaging toolchain
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $tools = Join-Path $env:RUNNER_TEMP 'curvebook-install-policy-wix'

@@ -185,6 +185,7 @@ impl OsAdapterStatus {
         }
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn cancelled(backend: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
             available: true,
