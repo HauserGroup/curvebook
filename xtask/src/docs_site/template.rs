@@ -12,7 +12,7 @@ pub const STRICT_CSP_NO_FORMS: &str = "default-src 'none'; style-src 'self'; img
 pub const SOCIAL_IMAGE_ALT: &str = "CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.";
 pub const SOCIAL_IMAGE_WIDTH: &str = "1440";
 pub const SOCIAL_IMAGE_HEIGHT: &str = "900";
-const FOOTER_TEXT: &str = "<strong>Licence:</strong> MIT OR Apache-2.0. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.";
+const FOOTER_TEXT: &str = "<strong>Licence:</strong> <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT\">MIT</a> OR <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE\">Apache-2.0</a>. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteMeta {
