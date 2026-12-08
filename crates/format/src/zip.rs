@@ -1,9 +1,9 @@
-//! Bounded, deterministic pure-Rust ZIP reader and writer built over `flate2` and `crc32fast`.
+//! Bounded, deterministic pure-Rust ZIP reader and writer built over `rawzip`, `flate2`, and `crc32fast`.
 //!
 //! Supports:
 //! - Standard ZIP and ZIP64 reading per PKWARE `APPNOTE.TXT` §4.3.14–4.3.16 (ZIP64 EOCD record
 //!   and locator) and §4.5.3 (`0x0001` ZIP64 extended information extra field), validating every
-//!   ZIP64 field against [`ZipLimits`] before allocating.
+//!   entry against [`ZipLimits`] before allocating.
 //! - Strict default reading (`ZipReadOptions::strict()`) for native `.curvebook`/`.cbtemplate`
 //!   archives alongside [`ZipReadOptions::external_interop()`] for external archives (`\` -> `/`
 //!   normalization, `./` dropping, post-normalization & optional case-folded collision rejection,
@@ -14,13 +14,13 @@
 
 mod cp437;
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
+use rawzip::{CompressionMethod, ZipArchive as RawZipArchive, ZipArchiveEntryWayfinder, ZipArchiveWriter, ZipSliceArchive};
 
 pub use cp437::decode_cp437;
 
@@ -37,18 +37,10 @@ pub const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
 /// Default maximum uncompressed bytes allowed for any single ZIP entry (64 MiB).
 pub const MAX_ZIP_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 
-const LOCAL_FILE_HEADER_SIG: u32 = 0x0403_4b50;
-const CENTRAL_DIR_HEADER_SIG: u32 = 0x0201_4b50;
-const EOCD_SIG: u32 = 0x0605_4b50;
-const ZIP64_EOCD_SIG: u32 = 0x0606_4b50;
-const ZIP64_EOCD_LOCATOR_SIG: u32 = 0x0706_4b50;
-const ZIP64_EXTRA_HEADER_ID: u16 = 0x0001;
 const METHOD_STORED: u16 = 0;
 const METHOD_DEFLATE: u16 = 8;
 const FLAG_ENCRYPTED: u16 = 0x0001;
-const FLAG_UTF8: u16 = 0x0800;
-const DETERMINISTIC_DOS_DATE: u16 = 0x0021; // 1980-01-01
-const DETERMINISTIC_DOS_TIME: u16 = 0x0000;
+const FLAG_DATA_DESCRIPTOR: u16 = 0x0008;
 
 /// Security and memory-safety bounds enforced when reading or writing ZIP archives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,48 +309,45 @@ impl ZipWriter {
             return Err(FormatError::ZipBomb { reason: String::from("entry count exceeds u16 ZIP limit") });
         }
         let mut out = Vec::new();
-        let mut central_records = Vec::with_capacity(self.entries.len());
+        let mut archive = ZipArchiveWriter::new(&mut out);
 
         for (name, raw) in &self.entries {
-            let local_offset =
-                u32::try_from(out.len()).map_err(|_| FormatError::ZipBomb { reason: String::from("archive exceeds 4 GiB offset limit") })?;
-            let crc = crc32fast::hash(raw);
-            let uncompressed_len =
-                u32::try_from(raw.len()).map_err(|_| FormatError::ZipBomb { reason: String::from("entry exceeds 4 GiB size limit") })?;
-            let (method, payload) = compress_entry(name, raw)?;
-            let compressed_len =
-                u32::try_from(payload.len()).map_err(|_| FormatError::ZipBomb { reason: String::from("compressed entry exceeds 4 GiB limit") })?;
-            let name_bytes = name.as_bytes();
-            let name_len = u16::try_from(name_bytes.len()).map_err(|_| FormatError::UnsafePath { path: name.clone() })?;
-
-            write_local_header(&mut out, method, crc, compressed_len, uncompressed_len, name_len, name_bytes);
-            out.extend_from_slice(&payload);
-            central_records.push(CentralRecord { name_bytes: name_bytes.to_vec(), method, crc, compressed_len, uncompressed_len, local_offset });
+            if u16::try_from(name.len()).is_err() {
+                return Err(FormatError::UnsafePath { path: name.clone() });
+            }
+            if name.ends_with('/') {
+                archive
+                    .new_dir(name.as_str())
+                    .unix_permissions(0o040_755)
+                    .create()
+                    .map_err(|err| FormatError::InvalidZip { reason: format!("write directory `{name}`: {err}") })?;
+                continue;
+            }
+            let use_deflate = should_deflate_entry(name, raw)?;
+            let method = if use_deflate { CompressionMethod::DEFLATE } else { CompressionMethod::STORE };
+            let (mut entry, config) = archive
+                .new_file(name.as_str())
+                .compression_method(method)
+                .start()
+                .map_err(|err| FormatError::InvalidZip { reason: format!("start entry `{name}`: {err}") })?;
+            if use_deflate {
+                let encoder = DeflateEncoder::new(&mut entry, Compression::default());
+                let mut writer = config.wrap(encoder);
+                writer.write_all(raw)?;
+                let (enc, desc) = writer.finish().map_err(|err| FormatError::InvalidZip { reason: format!("finish entry `{name}`: {err}") })?;
+                enc.finish()?;
+                entry.finish(desc).map_err(|err| FormatError::InvalidZip { reason: format!("close entry `{name}`: {err}") })?;
+            } else {
+                let mut writer = config.wrap(&mut entry);
+                writer.write_all(raw)?;
+                let (_, desc) = writer.finish().map_err(|err| FormatError::InvalidZip { reason: format!("finish entry `{name}`: {err}") })?;
+                entry.finish(desc).map_err(|err| FormatError::InvalidZip { reason: format!("close entry `{name}`: {err}") })?;
+            }
         }
 
-        let cd_offset =
-            u32::try_from(out.len()).map_err(|_| FormatError::ZipBomb { reason: String::from("central directory offset exceeds 4 GiB") })?;
-        let mut cd_size: u32 = 0;
-        for rec in &central_records {
-            let before = out.len();
-            write_central_header(&mut out, rec);
-            let written = u32::try_from(out.len() - before).map_err(|_| FormatError::ZipBomb { reason: String::from("central record too large") })?;
-            cd_size = cd_size.checked_add(written).ok_or_else(|| FormatError::ZipBomb { reason: String::from("central directory exceeds 4 GiB") })?;
-        }
-        let count =
-            u16::try_from(central_records.len()).map_err(|_| FormatError::ZipBomb { reason: String::from("entry count exceeds u16 ZIP limit") })?;
-        write_eocd(&mut out, count, cd_size, cd_offset);
+        archive.finish().map_err(|err| FormatError::InvalidZip { reason: format!("finish ZIP archive: {err}") })?;
         Ok(out)
     }
-}
-
-struct CentralRecord {
-    name_bytes: Vec<u8>,
-    method: u16,
-    crc: u32,
-    compressed_len: u32,
-    uncompressed_len: u32,
-    local_offset: u32,
 }
 
 fn is_precompressed_asset_name(name: &str) -> bool {
@@ -373,63 +362,14 @@ fn is_precompressed_asset_name(name: &str) -> bool {
         || ext.eq_ignore_ascii_case("gif")
 }
 
-fn compress_entry<'a>(name: &str, raw: &'a [u8]) -> Result<(u16, Cow<'a, [u8]>), FormatError> {
+fn should_deflate_entry(name: &str, raw: &[u8]) -> Result<bool, FormatError> {
     if is_precompressed_asset_name(name) {
-        return Ok((METHOD_STORED, Cow::Borrowed(raw)));
+        return Ok(false);
     }
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(raw)?;
     let deflated = encoder.finish()?;
-    if deflated.len() < raw.len() { Ok((METHOD_DEFLATE, Cow::Owned(deflated))) } else { Ok((METHOD_STORED, Cow::Borrowed(raw))) }
-}
-
-fn write_local_header(out: &mut Vec<u8>, method: u16, crc: u32, compressed_len: u32, uncompressed_len: u32, name_len: u16, name_bytes: &[u8]) {
-    out.extend_from_slice(&LOCAL_FILE_HEADER_SIG.to_le_bytes());
-    out.extend_from_slice(&20_u16.to_le_bytes());
-    out.extend_from_slice(&FLAG_UTF8.to_le_bytes());
-    out.extend_from_slice(&method.to_le_bytes());
-    out.extend_from_slice(&DETERMINISTIC_DOS_TIME.to_le_bytes());
-    out.extend_from_slice(&DETERMINISTIC_DOS_DATE.to_le_bytes());
-    out.extend_from_slice(&crc.to_le_bytes());
-    out.extend_from_slice(&compressed_len.to_le_bytes());
-    out.extend_from_slice(&uncompressed_len.to_le_bytes());
-    out.extend_from_slice(&name_len.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(name_bytes);
-}
-
-fn write_central_header(out: &mut Vec<u8>, rec: &CentralRecord) {
-    let name_len = rec.name_bytes.len() as u16;
-    out.extend_from_slice(&CENTRAL_DIR_HEADER_SIG.to_le_bytes());
-    out.extend_from_slice(&0x0314_u16.to_le_bytes());
-    out.extend_from_slice(&20_u16.to_le_bytes());
-    out.extend_from_slice(&FLAG_UTF8.to_le_bytes());
-    out.extend_from_slice(&rec.method.to_le_bytes());
-    out.extend_from_slice(&DETERMINISTIC_DOS_TIME.to_le_bytes());
-    out.extend_from_slice(&DETERMINISTIC_DOS_DATE.to_le_bytes());
-    out.extend_from_slice(&rec.crc.to_le_bytes());
-    out.extend_from_slice(&rec.compressed_len.to_le_bytes());
-    out.extend_from_slice(&rec.uncompressed_len.to_le_bytes());
-    out.extend_from_slice(&name_len.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    let ext_attrs: u32 = if rec.name_bytes.ends_with(b"/") { 0x41ED_0010 } else { 0 };
-    out.extend_from_slice(&ext_attrs.to_le_bytes());
-    out.extend_from_slice(&rec.local_offset.to_le_bytes());
-    out.extend_from_slice(&rec.name_bytes);
-}
-
-fn write_eocd(out: &mut Vec<u8>, count: u16, cd_size: u32, cd_offset: u32) {
-    out.extend_from_slice(&EOCD_SIG.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&cd_size.to_le_bytes());
-    out.extend_from_slice(&cd_offset.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
+    Ok(deflated.len() < raw.len())
 }
 
 /// Decoded in-memory ZIP archive with pre-verified CRC-32 and security bounds.
@@ -447,7 +387,7 @@ struct ParsedCdEntry {
     crc: u32,
     compressed_size: u64,
     uncompressed_size: u64,
-    local_offset: usize,
+    wayfinder: ZipArchiveEntryWayfinder,
 }
 
 impl ParsedCdEntry {
@@ -478,8 +418,19 @@ impl ZipArchive {
 
     /// Parse and decompress a ZIP archive enforcing explicit [`ZipLimits`] and [`ZipReadOptions`].
     pub fn from_bytes_with_options(bytes: &[u8], limits: ZipLimits, options: ZipReadOptions) -> Result<Self, FormatError> {
-        let eocd = locate_eocd(bytes, Some(limits.max_entries))?;
-        let cd_entries = parse_central_directory(bytes, &eocd, limits, options, true)?;
+        let trimmed_buf;
+        let effective_bytes = match open_raw_archive(bytes, Some(limits.max_entries)) {
+            Ok(_) => bytes,
+            Err(first_err) => match strip_comment_with_false_eocd(bytes) {
+                Some(stripped) => {
+                    trimmed_buf = stripped;
+                    trimmed_buf.as_slice()
+                }
+                None => return Err(first_err),
+            },
+        };
+        let raw_archive = open_raw_archive(effective_bytes, Some(limits.max_entries))?;
+        let cd_entries = parse_central_directory(&raw_archive, limits, options, true)?;
 
         let mut remaining_budget = limits.max_total_uncompressed_bytes;
         let mut entries = BTreeMap::new();
@@ -487,7 +438,7 @@ impl ZipArchive {
             if cd.is_dir {
                 continue;
             }
-            let payload = read_and_verify_entry(bytes, &cd, remaining_budget, limits.max_entry_uncompressed_bytes)?;
+            let payload = read_and_verify_entry(&raw_archive, &cd, remaining_budget, limits.max_entry_uncompressed_bytes)?;
             remaining_budget = remaining_budget.saturating_sub(payload.len() as u64);
             entries.insert(cd.path, payload);
         }
@@ -528,37 +479,37 @@ impl ZipArchive {
     /// Best-effort bounded read of only `names` from `bytes` without enforcing archive-wide entry
     /// counts or cumulative uncompressed budgets on unrelated entries.
     pub(crate) fn peek_named_entries_bounded(bytes: &[u8], names: &[&str], max_entry_bytes: u64) -> Result<BTreeMap<String, Vec<u8>>, FormatError> {
-        let eocd = locate_eocd(bytes, None)?;
-        let mut cursor = eocd.cd_offset;
-        let cd_end = eocd.cd_offset.saturating_add(eocd.cd_size);
+        let raw_archive = open_raw_archive(bytes, None)?;
         let mut out = BTreeMap::new();
+        let mut iter = raw_archive.entries();
         let mut unsupported_compression: Option<FormatError> = None;
 
-        for _ in 0..eocd.total_entries {
-            let (raw_cd, record_end) = read_cd_header_record(bytes, cursor, cd_end, eocd.is_zip64)?;
-            if (raw_cd.flags & FLAG_ENCRYPTED) != 0 {
+        while let Some(header) = iter.next_entry().map_err(|err| FormatError::InvalidZip { reason: format!("central directory error: {err}") })? {
+            let flags = header.flags().bits();
+            if (flags & FLAG_ENCRYPTED) != 0 {
                 return Err(FormatError::UnsupportedFormat { reason: String::from("encrypted ZIP entries are not supported") });
             }
-            if let Ok(raw_name) = std::str::from_utf8(raw_cd.name_bytes)
+            let name_bytes = header.file_path().as_bytes();
+            let method = header.compression_method().as_u16();
+            if let Ok(raw_name) = std::str::from_utf8(name_bytes)
                 && let Ok(clean) = sanitize_zip_path(raw_name)
             {
                 let is_dir = raw_name.ends_with('/');
-                if !is_dir && raw_cd.method != METHOD_STORED && raw_cd.method != METHOD_DEFLATE {
-                    unsupported_compression
-                        .get_or_insert_with(|| FormatError::UnsupportedCompression { entry: clean.clone(), method: raw_cd.method });
+                if !is_dir && method != METHOD_STORED && method != METHOD_DEFLATE {
+                    unsupported_compression.get_or_insert_with(|| FormatError::UnsupportedCompression { entry: clean.clone(), method });
                 }
-                if !is_dir && names.contains(&clean.as_str()) && raw_cd.uncompressed_size <= max_entry_bytes {
+                if !is_dir && names.contains(&clean.as_str()) && header.uncompressed_size_hint() <= max_entry_bytes {
                     let cd = ParsedCdEntry {
                         path: clean.clone(),
                         is_dir: false,
-                        flags: raw_cd.flags,
-                        method: raw_cd.method,
-                        crc: raw_cd.crc,
-                        compressed_size: raw_cd.compressed_size,
-                        uncompressed_size: raw_cd.uncompressed_size,
-                        local_offset: raw_cd.local_offset,
+                        flags,
+                        method,
+                        crc: header.crc32(),
+                        compressed_size: header.compressed_size_hint(),
+                        uncompressed_size: header.uncompressed_size_hint(),
+                        wayfinder: header.wayfinder(),
                     };
-                    match read_and_verify_entry(bytes, &cd, max_entry_bytes, max_entry_bytes) {
+                    match read_and_verify_entry(&raw_archive, &cd, max_entry_bytes, max_entry_bytes) {
                         Ok(payload) => {
                             out.insert(clean, payload);
                         }
@@ -568,13 +519,10 @@ impl ZipArchive {
                         Err(_) => {}
                     }
                 }
-            } else if !raw_cd.name_bytes.ends_with(b"/") && raw_cd.method != METHOD_STORED && raw_cd.method != METHOD_DEFLATE {
-                unsupported_compression.get_or_insert_with(|| FormatError::UnsupportedCompression {
-                    entry: String::from_utf8_lossy(raw_cd.name_bytes).into_owned(),
-                    method: raw_cd.method,
-                });
+            } else if !name_bytes.ends_with(b"/") && method != METHOD_STORED && method != METHOD_DEFLATE {
+                unsupported_compression
+                    .get_or_insert_with(|| FormatError::UnsupportedCompression { entry: String::from_utf8_lossy(name_bytes).into_owned(), method });
             }
-            cursor = record_end;
         }
         if let Some(err) = unsupported_compression {
             return Err(err);
@@ -594,7 +542,7 @@ struct IndexedEntry {
 /// Unread entries do not consume the cumulative read budget and can be inspected by name and
 /// [`ZipEntryClass`] without decompressing their payloads.
 pub struct ZipIndex<'a> {
-    bytes: &'a [u8],
+    archive: ZipSliceArchive<&'a [u8]>,
     limits: ZipLimits,
     entries: BTreeMap<String, IndexedEntry>,
     total_cd_entries: usize,
@@ -618,8 +566,8 @@ impl<'a> ZipIndex<'a> {
     /// validates ZIP64 metadata, path safety, and uniqueness, and defers decompression and
     /// uncompressed byte budgets to [`Self::read_entry`] / [`Self::read_entry_utf8`].
     pub fn from_bytes_with_options(bytes: &'a [u8], limits: ZipLimits, options: ZipReadOptions) -> Result<Self, FormatError> {
-        let eocd = locate_eocd(bytes, Some(limits.max_entries))?;
-        let cd_entries = parse_central_directory(bytes, &eocd, limits, options, false)?;
+        let archive = open_raw_archive(bytes, Some(limits.max_entries))?;
+        let cd_entries = parse_central_directory(&archive, limits, options, false)?;
         let total_cd_entries = cd_entries.len();
 
         let mut entries = BTreeMap::new();
@@ -629,7 +577,7 @@ impl<'a> ZipIndex<'a> {
             }
             entries.insert(cd.path.clone(), IndexedEntry { cd, was_read: false });
         }
-        Ok(Self { bytes, limits, entries, total_cd_entries, bytes_read: 0 })
+        Ok(Self { archive, limits, entries, total_cd_entries, bytes_read: 0 })
     }
 
     /// Number of non-directory file entries indexed in this archive.
@@ -715,7 +663,7 @@ impl<'a> ZipIndex<'a> {
             });
         }
 
-        let payload = read_and_verify_entry(self.bytes, &entry.cd, remaining, self.limits.max_entry_uncompressed_bytes)?;
+        let payload = read_and_verify_entry(&self.archive, &entry.cd, remaining, self.limits.max_entry_uncompressed_bytes)?;
         self.bytes_read = self.bytes_read.saturating_add(payload.len() as u64);
         entry.was_read = true;
         Ok(Some(payload))
@@ -754,386 +702,199 @@ impl<'a> ZipIndex<'a> {
     }
 }
 
-struct EocdInfo {
-    total_entries: usize,
-    cd_size: usize,
-    cd_offset: usize,
-    is_zip64: bool,
-}
-
-struct StandardEocdFields {
-    disk: u16,
-    cd_disk: u16,
-    entries_disk: u16,
-    total_entries: u16,
-    cd_size: u32,
-    cd_offset: u32,
-}
-
-fn read_standard_eocd_fields(bytes: &[u8], pos: usize) -> Result<StandardEocdFields, FormatError> {
-    Ok(StandardEocdFields {
-        disk: read_u16_le(bytes, pos + 4)?,
-        cd_disk: read_u16_le(bytes, pos + 6)?,
-        entries_disk: read_u16_le(bytes, pos + 8)?,
-        total_entries: read_u16_le(bytes, pos + 10)?,
-        cd_size: read_u32_le(bytes, pos + 12)?,
-        cd_offset: read_u32_le(bytes, pos + 16)?,
-    })
-}
-
-fn has_zip64_locator_before(bytes: &[u8], eocd_pos: usize) -> Result<bool, FormatError> {
-    if eocd_pos < 20 {
-        return Ok(false);
-    }
-    Ok(read_u32_le(bytes, eocd_pos - 20)? == ZIP64_EOCD_LOCATOR_SIG)
-}
-
-fn parse_zip64_eocd(
-    bytes: &[u8],
-    eocd_pos: usize,
-    std_eocd: &StandardEocdFields,
-    max_entries: Option<usize>,
-) -> Result<Result<EocdInfo, FormatError>, FormatError> {
-    let loc_pos = eocd_pos - 20;
-    let z64_disk = read_u32_le(bytes, loc_pos + 4)?;
-    let z64_offset_u64 = read_u64_le(bytes, loc_pos + 8)?;
-    let total_disks = read_u32_le(bytes, loc_pos + 16)?;
-    if z64_disk != 0 || total_disks > 1 {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("multi-disk ZIP64 archives are not supported") }));
-    }
-    let Ok(z64_pos) = usize::try_from(z64_offset_u64) else {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("ZIP64 EOCD offset overflow") }));
+fn read_u16_le(bytes: &[u8], offset: usize) -> Option<u16> {
+    let &[b0, b1] = bytes.get(offset..offset.checked_add(2)?)? else {
+        return None;
     };
-    if z64_pos.checked_add(56).is_none_or(|end| end > loc_pos) {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("ZIP64 EOCD offset out of bounds") }));
-    }
-    if read_u32_le(bytes, z64_pos)? != ZIP64_EOCD_SIG {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("invalid ZIP64 EOCD signature") }));
-    }
-    let record_size = read_u64_le(bytes, z64_pos + 4)?;
-    if record_size < 44 {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("truncated ZIP64 EOCD record size") }));
-    }
-    let Ok(record_total) = u64::checked_add(record_size, 12).and_then(|v| usize::try_from(v).ok()).ok_or(()) else {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("ZIP64 EOCD record size overflow") }));
-    };
-    if z64_pos.checked_add(record_total).is_none_or(|end| end > loc_pos) {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("ZIP64 EOCD record extends past locator") }));
-    }
-
-    let disk = read_u32_le(bytes, z64_pos + 16)?;
-    let cd_disk = read_u32_le(bytes, z64_pos + 20)?;
-    if disk != 0 || cd_disk != 0 {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("multi-disk ZIP64 archives are not supported") }));
-    }
-    if (std_eocd.disk != u16::MAX && std_eocd.disk != 0) || (std_eocd.cd_disk != u16::MAX && std_eocd.cd_disk != 0) {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("multi-disk ZIP archives are not supported") }));
-    }
-
-    let entries_disk = read_u64_le(bytes, z64_pos + 24)?;
-    let total_entries_u64 = read_u64_le(bytes, z64_pos + 32)?;
-    if entries_disk != total_entries_u64 {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("inconsistent ZIP64 central directory entry count") }));
-    }
-    let cd_size_u64 = read_u64_le(bytes, z64_pos + 40)?;
-    let cd_offset_u64 = read_u64_le(bytes, z64_pos + 48)?;
-
-    if std_eocd.total_entries != u16::MAX && u64::from(std_eocd.total_entries) != total_entries_u64 {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("ZIP64 entry count conflicts with standard EOCD") }));
-    }
-    if std_eocd.cd_size != u32::MAX && u64::from(std_eocd.cd_size) != cd_size_u64 {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("ZIP64 central directory size conflicts with standard EOCD") }));
-    }
-    if std_eocd.cd_offset != u32::MAX && u64::from(std_eocd.cd_offset) != cd_offset_u64 {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("ZIP64 central directory offset conflicts with standard EOCD") }));
-    }
-
-    finalize_eocd_bounds(
-        bytes,
-        RawEocdBounds { total_entries: total_entries_u64, cd_size: cd_size_u64, cd_offset: cd_offset_u64, upper_bound: z64_pos, is_zip64: true },
-        max_entries,
-    )
+    Some(u16::from_le_bytes([b0, b1]))
 }
 
-struct RawEocdBounds {
-    total_entries: u64,
-    cd_size: u64,
-    cd_offset: u64,
-    upper_bound: usize,
-    is_zip64: bool,
+fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
+    let &[b0, b1, b2, b3] = bytes.get(offset..offset.checked_add(4)?)? else {
+        return None;
+    };
+    Some(u32::from_le_bytes([b0, b1, b2, b3]))
 }
 
-fn finalize_eocd_bounds(bytes: &[u8], raw: RawEocdBounds, max_entries: Option<usize>) -> Result<Result<EocdInfo, FormatError>, FormatError> {
-    if let Some(limit) = max_entries
-        && raw.total_entries > limit as u64
-    {
-        return Ok(Err(FormatError::ZipBomb { reason: format!("ZIP entry count {} exceeds limit {limit}", raw.total_entries) }));
-    }
-    let Ok(cd_size) = usize::try_from(raw.cd_size) else {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("central directory size overflow") }));
+fn read_u64_le(bytes: &[u8], offset: usize) -> Option<u64> {
+    let &[b0, b1, b2, b3, b4, b5, b6, b7] = bytes.get(offset..offset.checked_add(8)?)? else {
+        return None;
     };
-    let Ok(cd_offset) = usize::try_from(raw.cd_offset) else {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("central directory offset overflow") }));
-    };
-    let Some(cd_end) = cd_offset.checked_add(cd_size) else {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("central directory range overflow") }));
-    };
-    if cd_end > raw.upper_bound {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("central directory extends past EOCD") }));
-    }
-    if raw.total_entries > (cd_size as u64) / 46 {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("central directory too small for declared entry count") }));
-    }
-    let Ok(total_entries) = usize::try_from(raw.total_entries) else {
-        return Ok(Err(FormatError::ZipBomb { reason: String::from("ZIP entry count exceeds usize") }));
-    };
-    if total_entries > 0 {
-        if cd_size < 46 {
-            return Ok(Err(FormatError::InvalidZip { reason: String::from("truncated central directory header") }));
-        }
-        if read_u32_le(bytes, cd_offset)? != CENTRAL_DIR_HEADER_SIG {
-            return Ok(Err(FormatError::InvalidZip { reason: String::from("invalid central directory signature") }));
-        }
-    } else if cd_size != 0 {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("central directory trailing bytes mismatch") }));
-    }
-    Ok(Ok(EocdInfo { total_entries, cd_size, cd_offset, is_zip64: raw.is_zip64 }))
+    Some(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
 }
 
-fn validate_eocd_candidate(bytes: &[u8], pos: usize, max_entries: Option<usize>) -> Result<Result<EocdInfo, FormatError>, FormatError> {
-    let std_eocd = read_standard_eocd_fields(bytes, pos)?;
-    if has_zip64_locator_before(bytes, pos)? {
-        return parse_zip64_eocd(bytes, pos, &std_eocd, max_entries);
+fn has_zip64_eocd_sentinel(bytes: &[u8]) -> bool {
+    let Some(eocd_pos) = bytes.len().checked_sub(22) else {
+        return false;
+    };
+    if read_u32_le(bytes, eocd_pos) != Some(0x0605_4b50) {
+        return false;
     }
-
-    if std_eocd.disk != 0 || std_eocd.cd_disk != 0 {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("multi-disk ZIP archives are not supported") }));
-    }
-    if std_eocd.entries_disk != std_eocd.total_entries {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("inconsistent central directory entry count") }));
-    }
-    if std_eocd.cd_size == u32::MAX || std_eocd.cd_offset == u32::MAX {
-        return Ok(Err(FormatError::InvalidZip { reason: String::from("ZIP64 sentinel in EOCD without ZIP64 locator") }));
-    }
-    finalize_eocd_bounds(
-        bytes,
-        RawEocdBounds {
-            total_entries: u64::from(std_eocd.total_entries),
-            cd_size: u64::from(std_eocd.cd_size),
-            cd_offset: u64::from(std_eocd.cd_offset),
-            upper_bound: pos,
-            is_zip64: false,
-        },
-        max_entries,
-    )
+    read_u16_le(bytes, eocd_pos + 8) == Some(u16::MAX)
+        || read_u16_le(bytes, eocd_pos + 10) == Some(u16::MAX)
+        || read_u32_le(bytes, eocd_pos + 12) == Some(u32::MAX)
+        || read_u32_le(bytes, eocd_pos + 16) == Some(u32::MAX)
 }
 
-fn locate_eocd(bytes: &[u8], max_entries: Option<usize>) -> Result<EocdInfo, FormatError> {
+/// If a trailing archive comment contains a false `PK\x05\x06` signature, find the earlier valid
+/// EOCD whose declared comment length reaches EOF and return a copy truncated at that EOCD with
+/// `comment_len = 0` so `rawzip` locates the true central directory.
+fn strip_comment_with_false_eocd(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() < 22 {
-        return Err(FormatError::InvalidZip { reason: String::from("buffer smaller than 22-byte EOCD") });
+        return None;
     }
-    let min_offset = bytes.len().saturating_sub(22 + usize::from(u16::MAX));
-    let mut pos = bytes.len() - 22;
-    let mut candidate_err: Option<FormatError> = None;
-    loop {
-        if read_u32_le(bytes, pos)? == EOCD_SIG {
-            let comment_len = usize::from(read_u16_le(bytes, pos + 20)?);
-            if pos + 22 + comment_len == bytes.len() {
-                match validate_eocd_candidate(bytes, pos, max_entries)? {
-                    Ok(eocd) => return Ok(eocd),
-                    Err(err) => {
-                        if candidate_err.is_none() {
-                            candidate_err = Some(err);
-                        }
-                    }
-                }
-            }
+    let min_pos = bytes.len().saturating_sub(22 + usize::from(u16::MAX));
+    let mut found_first = false;
+    for pos in (min_pos..=bytes.len() - 22).rev() {
+        if read_u32_le(bytes, pos) != Some(0x0605_4b50) {
+            continue;
         }
-        if pos == min_offset {
-            break;
+        let comment_len = usize::from(read_u16_le(bytes, pos + 20)?);
+        if pos + 22 + comment_len != bytes.len() {
+            continue;
         }
-        pos -= 1;
-    }
-    Err(candidate_err.unwrap_or_else(|| FormatError::InvalidZip { reason: String::from("missing End of Central Directory record") }))
-}
-
-struct RawCdHeader<'a> {
-    name_bytes: &'a [u8],
-    flags: u16,
-    method: u16,
-    crc: u32,
-    compressed_size: u64,
-    uncompressed_size: u64,
-    local_offset: usize,
-}
-
-fn read_cd_header_record(bytes: &[u8], cursor: usize, cd_end: usize, archive_is_zip64: bool) -> Result<(RawCdHeader<'_>, usize), FormatError> {
-    if cursor.checked_add(46).is_none_or(|end| end > cd_end) {
-        return Err(FormatError::InvalidZip { reason: String::from("truncated central directory header") });
-    }
-    if read_u32_le(bytes, cursor)? != CENTRAL_DIR_HEADER_SIG {
-        return Err(FormatError::InvalidZip { reason: String::from("invalid central directory signature") });
-    }
-    let flags = read_u16_le(bytes, cursor + 8)?;
-    let method = read_u16_le(bytes, cursor + 10)?;
-    let crc = read_u32_le(bytes, cursor + 16)?;
-    let compressed_32 = read_u32_le(bytes, cursor + 20)?;
-    let uncompressed_32 = read_u32_le(bytes, cursor + 24)?;
-    let name_len = usize::from(read_u16_le(bytes, cursor + 28)?);
-    let extra_len = usize::from(read_u16_le(bytes, cursor + 30)?);
-    let comment_len = usize::from(read_u16_le(bytes, cursor + 32)?);
-    let disk_start_16 = read_u16_le(bytes, cursor + 34)?;
-    let local_offset_32 = read_u32_le(bytes, cursor + 42)?;
-
-    let name_start = cursor + 46;
-    let name_end =
-        name_start.checked_add(name_len).ok_or_else(|| FormatError::InvalidZip { reason: String::from("central directory filename overflow") })?;
-    let extra_end =
-        name_end.checked_add(extra_len).ok_or_else(|| FormatError::InvalidZip { reason: String::from("central directory extra field overflow") })?;
-    let record_end =
-        extra_end.checked_add(comment_len).ok_or_else(|| FormatError::InvalidZip { reason: String::from("central directory record overflow") })?;
-    if record_end > cd_end {
-        return Err(FormatError::InvalidZip { reason: String::from("central directory record extends past directory end") });
-    }
-
-    let name_bytes = bytes
-        .get(name_start..name_end)
-        .ok_or_else(|| FormatError::InvalidZip { reason: String::from("central directory entry filename out of bounds") })?;
-    let extra_bytes = bytes
-        .get(name_end..extra_end)
-        .ok_or_else(|| FormatError::InvalidZip { reason: String::from("central directory extra field out of bounds") })?;
-
-    let (uncompressed_size, compressed_size, local_offset_u64) =
-        resolve_cd_zip64_fields(extra_bytes, uncompressed_32, compressed_32, local_offset_32, disk_start_16, archive_is_zip64)?;
-    let local_offset =
-        usize::try_from(local_offset_u64).map_err(|_| FormatError::InvalidZip { reason: String::from("local header offset overflow") })?;
-
-    Ok((RawCdHeader { name_bytes, flags, method, crc, compressed_size, uncompressed_size, local_offset }, record_end))
-}
-
-/// Resolve per-entry ZIP64 fields from the `0x0001` extra field per PKWARE `APPNOTE.TXT` §4.5.3.
-///
-/// Field order inside `0x0001` (present only for fields set to `0xFFFF_FFFF` / `0xFFFF` in the
-/// fixed header):
-/// 1. Original (uncompressed) size (`u64`)
-/// 2. Compressed size (`u64`)
-/// 3. Relative local header offset (`u64`)
-/// 4. Disk start number (`u32`)
-fn resolve_cd_zip64_fields(
-    extra: &[u8],
-    uncompressed_32: u32,
-    compressed_32: u32,
-    local_offset_32: u32,
-    disk_start_16: u16,
-    archive_is_zip64: bool,
-) -> Result<(u64, u64, u64), FormatError> {
-    let need_uncomp = uncompressed_32 == u32::MAX;
-    let need_comp = compressed_32 == u32::MAX;
-    let need_offset = local_offset_32 == u32::MAX;
-    let need_disk = disk_start_16 == u16::MAX;
-
-    if !need_disk && disk_start_16 != 0 {
-        return Err(FormatError::InvalidZip { reason: String::from("multi-disk ZIP entry is not supported") });
-    }
-    if !(need_uncomp || need_comp || need_offset || need_disk) {
-        return Ok((u64::from(uncompressed_32), u64::from(compressed_32), u64::from(local_offset_32)));
-    }
-
-    let Some(z64_data) = find_extra_field(extra, ZIP64_EXTRA_HEADER_ID) else {
-        if !archive_is_zip64 && !need_disk {
-            // Plain non-ZIP64 archive with literal 0xFFFF_FFFF sizes (e.g. declared 4 GiB bomb):
-            // return literal 32-bit values so downstream ZipLimits check surfaces ZipBomb cleanly.
-            return Ok((u64::from(uncompressed_32), u64::from(compressed_32), u64::from(local_offset_32)));
+        if !found_first {
+            found_first = true;
+            continue;
         }
-        return Err(FormatError::InvalidZip { reason: String::from("missing ZIP64 0x0001 extra field for sentinel entry header") });
-    };
-    let mut off = 0_usize;
-
-    let uncompressed = if need_uncomp {
-        let val = read_u64_le(z64_data, off)?;
-        off += 8;
-        val
-    } else {
-        u64::from(uncompressed_32)
-    };
-    let compressed = if need_comp {
-        let val = read_u64_le(z64_data, off)?;
-        off += 8;
-        val
-    } else {
-        u64::from(compressed_32)
-    };
-    let local_offset = if need_offset {
-        let val = read_u64_le(z64_data, off)?;
-        off += 8;
-        val
-    } else {
-        u64::from(local_offset_32)
-    };
-    if need_disk {
-        let disk_start = read_u32_le(z64_data, off)?;
-        if disk_start != 0 {
-            return Err(FormatError::InvalidZip { reason: String::from("multi-disk ZIP64 entry is not supported") });
+        let (disk, cd_disk) = (read_u16_le(bytes, pos + 4)?, read_u16_le(bytes, pos + 6)?);
+        if disk == 0 && cd_disk == 0 {
+            let mut stripped = bytes.get(..pos + 22)?.to_vec();
+            let tail = stripped.get_mut(pos + 20..pos + 22)?;
+            tail.copy_from_slice(&0_u16.to_le_bytes());
+            return Some(stripped);
         }
-    }
-    Ok((uncompressed, compressed, local_offset))
-}
-
-fn find_extra_field(extra: &[u8], target_id: u16) -> Option<&[u8]> {
-    let mut pos = 0_usize;
-    while pos.checked_add(4).is_some_and(|hdr_end| hdr_end <= extra.len()) {
-        let header_id = read_u16_le(extra, pos).ok()?;
-        let data_len = usize::from(read_u16_le(extra, pos + 2).ok()?);
-        let data_start = pos + 4;
-        let data_end = data_start.checked_add(data_len)?;
-        if data_end > extra.len() {
-            return None;
-        }
-        if header_id == target_id {
-            return extra.get(data_start..data_end);
-        }
-        pos = data_end;
     }
     None
 }
 
+fn has_zip64_locator(archive: &ZipSliceArchive<&[u8]>) -> bool {
+    let bytes = *archive.get_ref();
+    usize::try_from(archive.eocd_offset()).ok().is_some_and(|pos| pos >= 20 && read_u32_le(bytes, pos - 20) == Some(0x0706_4b50))
+}
+
+fn validate_eocd_strict(bytes: &[u8], archive: &ZipSliceArchive<&[u8]>) -> Result<(), FormatError> {
+    let eocd_pos = usize::try_from(archive.eocd_offset()).map_err(|_| FormatError::InvalidZip { reason: String::from("EOCD offset overflow") })?;
+    let (Some(disk), Some(cd_disk), Some(entries_disk), Some(total_entries), Some(cd_size), Some(cd_offset), Some(comment_len)) = (
+        read_u16_le(bytes, eocd_pos + 4),
+        read_u16_le(bytes, eocd_pos + 6),
+        read_u16_le(bytes, eocd_pos + 8),
+        read_u16_le(bytes, eocd_pos + 10),
+        read_u32_le(bytes, eocd_pos + 12),
+        read_u32_le(bytes, eocd_pos + 16),
+        read_u16_le(bytes, eocd_pos + 20),
+    ) else {
+        return Err(FormatError::InvalidZip { reason: String::from("truncated EOCD record") });
+    };
+    if eocd_pos.saturating_add(22).saturating_add(usize::from(comment_len)) != bytes.len() {
+        return Err(FormatError::InvalidZip { reason: String::from("EOCD comment length mismatch") });
+    }
+    let has_zip64_locator = eocd_pos >= 20 && read_u32_le(bytes, eocd_pos - 20) == Some(0x0706_4b50);
+    if has_zip64_locator {
+        let loc = eocd_pos - 20;
+        let z64_disk = read_u32_le(bytes, loc + 4).unwrap_or(1);
+        let z64_offset = read_u64_le(bytes, loc + 8).unwrap_or(u64::MAX);
+        let total_disks = read_u32_le(bytes, loc + 16).unwrap_or(2);
+        if z64_disk != 0 || total_disks > 1 {
+            return Err(FormatError::InvalidZip { reason: String::from("multi-disk ZIP64 archives are not supported") });
+        }
+        let z64_pos = usize::try_from(z64_offset).map_err(|_| FormatError::InvalidZip { reason: String::from("ZIP64 EOCD offset overflow") })?;
+        let (Some(z64_cd_size), Some(z64_cd_offset)) = (read_u64_le(bytes, z64_pos + 40), read_u64_le(bytes, z64_pos + 48)) else {
+            return Err(FormatError::InvalidZip { reason: String::from("truncated ZIP64 EOCD record") });
+        };
+        if z64_cd_offset.checked_add(z64_cd_size).is_none_or(|end| end > z64_offset) {
+            return Err(FormatError::InvalidZip { reason: String::from("ZIP64 central directory extends past ZIP64 EOCD") });
+        }
+    } else {
+        if disk == u16::MAX
+            || cd_disk == u16::MAX
+            || entries_disk == u16::MAX
+            || total_entries == u16::MAX
+            || cd_size == u32::MAX
+            || cd_offset == u32::MAX
+        {
+            return Err(FormatError::InvalidZip { reason: String::from("ZIP64 sentinel present without ZIP64 EOCD locator") });
+        }
+        if disk != 0 || cd_disk != 0 {
+            return Err(FormatError::InvalidZip { reason: String::from("multi-disk ZIP archives are not supported") });
+        }
+        if entries_disk != total_entries {
+            return Err(FormatError::InvalidZip { reason: String::from("inconsistent EOCD disk entry count") });
+        }
+        if usize::try_from(cd_offset).ok().and_then(|o| o.checked_add(usize::try_from(cd_size).ok()?)).is_none_or(|end| end > eocd_pos) {
+            return Err(FormatError::InvalidZip { reason: String::from("central directory extends past EOCD") });
+        }
+    }
+    Ok(())
+}
+
+fn open_raw_archive(bytes: &[u8], max_entries: Option<usize>) -> Result<ZipSliceArchive<&[u8]>, FormatError> {
+    let archive = RawZipArchive::from_slice(bytes).map_err(|err| {
+        if has_zip64_eocd_sentinel(bytes) {
+            FormatError::InvalidZip { reason: format!("invalid ZIP64 archive: {err}") }
+        } else {
+            FormatError::InvalidZip { reason: format!("invalid ZIP archive: {err}") }
+        }
+    })?;
+    validate_eocd_strict(bytes, &archive)?;
+    if let Some(limit) = max_entries {
+        let hint = archive.entries_hint();
+        if hint > limit as u64 {
+            return Err(FormatError::ZipBomb { reason: format!("archive entry count {hint} exceeds limit {limit}") });
+        }
+    }
+    Ok(archive)
+}
+
 fn parse_central_directory(
-    bytes: &[u8],
-    eocd: &EocdInfo,
+    archive: &ZipSliceArchive<&[u8]>,
     limits: ZipLimits,
     options: ZipReadOptions,
-    enforce_eager_size_budgets: bool,
+    enforce_uncompressed_budgets: bool,
 ) -> Result<Vec<ParsedCdEntry>, FormatError> {
-    let mut cursor = eocd.cd_offset;
-    let cd_end = eocd.cd_offset.saturating_add(eocd.cd_size);
-    let mut seen = HashSet::with_capacity(eocd.total_entries);
-    let mut seen_folded: Option<HashSet<String>> = options.reject_case_folded_duplicates.then(|| HashSet::with_capacity(eocd.total_entries));
-    let mut out = Vec::with_capacity(eocd.total_entries);
+    let hint = usize::try_from(archive.entries_hint()).unwrap_or(0).min(limits.max_entries).min(256);
+    let mut out = Vec::with_capacity(hint);
+    let mut seen_paths: HashSet<String> = HashSet::with_capacity(hint);
+    let mut seen_folded: HashSet<String> = if options.reject_case_folded_duplicates { HashSet::with_capacity(hint) } else { HashSet::new() };
     let mut declared_total: u64 = 0;
 
-    for _ in 0..eocd.total_entries {
-        let (raw_cd, record_end) = read_cd_header_record(bytes, cursor, cd_end, eocd.is_zip64)?;
-        if (raw_cd.flags & FLAG_ENCRYPTED) != 0 {
-            return Err(FormatError::UnsupportedFormat { reason: String::from("encrypted ZIP entries are not supported") });
+    let mut iter = archive.entries();
+    while let Some(header) = iter.next_entry().map_err(|err| FormatError::InvalidZip { reason: format!("central directory error: {err}") })? {
+        if out.len() >= limits.max_entries {
+            return Err(FormatError::ZipBomb { reason: format!("archive entry count exceeds limit {}", limits.max_entries) });
         }
-
-        let raw_name = decode_zip_entry_name(raw_cd.name_bytes, raw_cd.flags, options.decode_cp437_filenames)?;
+        let flags = header.flags().bits();
+        let raw_name = decode_zip_entry_name(header.file_path().as_bytes(), flags, options.decode_cp437_filenames)?;
         let clean = sanitize_zip_path_with_options(&raw_name, options)?;
-        if !seen.insert(clean.clone()) {
+
+        if !seen_paths.insert(clean.clone()) {
             return Err(FormatError::DuplicateEntry { path: clean });
         }
-        if let Some(folded_set) = seen_folded.as_mut()
-            && !folded_set.insert(clean.to_lowercase())
-        {
-            return Err(FormatError::DuplicateEntry { path: clean });
+        if options.reject_case_folded_duplicates {
+            let folded = clean.to_lowercase();
+            if !seen_folded.insert(folded) {
+                return Err(FormatError::DuplicateEntry { path: clean });
+            }
         }
 
-        if enforce_eager_size_budgets {
-            if raw_cd.uncompressed_size > limits.max_entry_uncompressed_bytes {
-                return Err(FormatError::ZipBomb { reason: format!("entry `{clean}` declared size {} exceeds limit", raw_cd.uncompressed_size) });
+        let uncompressed_size = header.uncompressed_size_hint();
+        let compressed_size = header.compressed_size_hint();
+        if has_zip64_locator(archive) && (uncompressed_size == u64::from(u32::MAX) || compressed_size == u64::from(u32::MAX)) {
+            let needed = usize::from(uncompressed_size == u64::from(u32::MAX)) * 8 + usize::from(compressed_size == u64::from(u32::MAX)) * 8;
+            let has_valid_z64_extra = header.extra_fields().any(|(id, data)| id.as_u16() == 0x0001 && data.len() >= needed);
+            if !has_valid_z64_extra {
+                return Err(FormatError::InvalidZip { reason: format!("entry `{clean}` has ZIP64 size sentinel without valid 0x0001 extra field") });
+            }
+        }
+        if enforce_uncompressed_budgets {
+            if (flags & FLAG_ENCRYPTED) != 0 {
+                return Err(FormatError::UnsupportedFormat { reason: String::from("encrypted ZIP entries are not supported") });
+            }
+            if uncompressed_size > limits.max_entry_uncompressed_bytes {
+                return Err(FormatError::ZipBomb { reason: format!("entry `{clean}` declared size {uncompressed_size} exceeds limit") });
             }
             declared_total = declared_total
-                .checked_add(raw_cd.uncompressed_size)
+                .checked_add(uncompressed_size)
                 .ok_or_else(|| FormatError::ZipBomb { reason: String::from("declared total uncompressed size overflow") })?;
             if declared_total > limits.max_total_uncompressed_bytes {
                 return Err(FormatError::ZipBomb { reason: String::from("declared total uncompressed size exceeds archive limit") });
@@ -1144,47 +905,39 @@ fn parse_central_directory(
         out.push(ParsedCdEntry {
             path: clean,
             is_dir,
-            flags: raw_cd.flags,
-            method: raw_cd.method,
-            crc: raw_cd.crc,
-            compressed_size: raw_cd.compressed_size,
-            uncompressed_size: raw_cd.uncompressed_size,
-            local_offset: raw_cd.local_offset,
+            flags,
+            method: header.compression_method().as_u16(),
+            crc: header.crc32(),
+            compressed_size,
+            uncompressed_size,
+            wayfinder: header.wayfinder(),
         });
-        cursor = record_end;
     }
 
-    if cursor != cd_end {
-        return Err(FormatError::InvalidZip { reason: String::from("central directory trailing bytes mismatch") });
+    if (out.len() as u64) != archive.entries_hint() {
+        return Err(FormatError::InvalidZip {
+            reason: format!("central directory entry count mismatch (expected {}, parsed {})", archive.entries_hint(), out.len()),
+        });
     }
+
     Ok(out)
 }
 
-fn read_and_verify_entry(bytes: &[u8], cd: &ParsedCdEntry, remaining_budget: u64, max_entry_bytes: u64) -> Result<Vec<u8>, FormatError> {
-    if cd.local_offset.checked_add(30).is_none_or(|end| end > bytes.len()) {
-        return Err(FormatError::InvalidZip { reason: format!("truncated local header for `{}`", cd.path) });
-    }
-    if read_u32_le(bytes, cd.local_offset)? != LOCAL_FILE_HEADER_SIG {
-        return Err(FormatError::InvalidZip { reason: format!("invalid local header signature for `{}`", cd.path) });
-    }
-    let name_len = usize::from(read_u16_le(bytes, cd.local_offset + 26)?);
-    let extra_len = usize::from(read_u16_le(bytes, cd.local_offset + 28)?);
-    let data_start = cd
-        .local_offset
-        .checked_add(30)
-        .and_then(|v| v.checked_add(name_len))
-        .and_then(|v| v.checked_add(extra_len))
-        .ok_or_else(|| FormatError::InvalidZip { reason: String::from("local header data offset overflow") })?;
-    let comp_len = usize::try_from(cd.compressed_size).map_err(|_| FormatError::ZipBomb { reason: String::from("compressed size exceeds usize") })?;
-    let data_end =
-        data_start.checked_add(comp_len).ok_or_else(|| FormatError::InvalidZip { reason: String::from("compressed payload range overflow") })?;
-    let compressed =
-        bytes.get(data_start..data_end).ok_or_else(|| FormatError::InvalidZip { reason: format!("entry `{}` payload extends past EOF", cd.path) })?;
+fn read_and_verify_entry(
+    archive: &ZipSliceArchive<&[u8]>,
+    cd: &ParsedCdEntry,
+    remaining_budget: u64,
+    max_entry_bytes: u64,
+) -> Result<Vec<u8>, FormatError> {
+    let local = archive
+        .get_entry(cd.wayfinder)
+        .map_err(|err| FormatError::InvalidZip { reason: format!("invalid local header for `{}`: {err}", cd.path) })?;
+    let compressed = local.data();
     let entry_cap = max_entry_bytes.min(remaining_budget);
 
     let decompressed = match cd.method {
         METHOD_STORED => {
-            if cd.compressed_size != cd.uncompressed_size && (cd.flags & 0x0008) == 0 {
+            if cd.compressed_size != cd.uncompressed_size && (cd.flags & FLAG_DATA_DESCRIPTOR) == 0 {
                 return Err(FormatError::InvalidZip { reason: format!("stored entry `{}` size mismatch", cd.path) });
             }
             if (compressed.len() as u64) > entry_cap {
@@ -1217,40 +970,6 @@ fn read_and_verify_entry(bytes: &[u8], cd: &ParsedCdEntry, remaining_budget: u64
     }
     Ok(decompressed)
 }
-
-fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16, FormatError> {
-    let slice = offset
-        .checked_add(2)
-        .and_then(|end| bytes.get(offset..end))
-        .ok_or_else(|| FormatError::InvalidZip { reason: String::from("unexpected EOF reading u16") })?;
-    let &[b0, b1] = slice else {
-        return Err(FormatError::InvalidZip { reason: String::from("unexpected EOF reading u16") });
-    };
-    Ok(u16::from_le_bytes([b0, b1]))
-}
-
-fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, FormatError> {
-    let slice = offset
-        .checked_add(4)
-        .and_then(|end| bytes.get(offset..end))
-        .ok_or_else(|| FormatError::InvalidZip { reason: String::from("unexpected EOF reading u32") })?;
-    let &[b0, b1, b2, b3] = slice else {
-        return Err(FormatError::InvalidZip { reason: String::from("unexpected EOF reading u32") });
-    };
-    Ok(u32::from_le_bytes([b0, b1, b2, b3]))
-}
-
-fn read_u64_le(bytes: &[u8], offset: usize) -> Result<u64, FormatError> {
-    let slice = offset
-        .checked_add(8)
-        .and_then(|end| bytes.get(offset..end))
-        .ok_or_else(|| FormatError::InvalidZip { reason: String::from("unexpected EOF reading u64") })?;
-    let &[b0, b1, b2, b3, b4, b5, b6, b7] = slice else {
-        return Err(FormatError::InvalidZip { reason: String::from("unexpected EOF reading u64") });
-    };
-    Ok(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
