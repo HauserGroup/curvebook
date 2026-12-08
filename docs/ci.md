@@ -16,9 +16,9 @@ documentation allowlist (`docs/**` excluding `docs/control-protocol.md` and
 `.agents/skills.json`, `site/search-worker/**`, and root prose docs `README.md`,
 `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`, `ROADMAP.md`, `SECURITY.md`). Any
 other path, as well as `workflow_dispatch` runs (or pushes without a reachable
-base commit), executes the full build, all 6 stages (`lint`, `doctests`, and
-`features` in parallel with `build`; `policy`, `tests`,
-and `performance` consuming `build` artifacts), and emits concise stage and
+base commit), executes the full build, all 6 stages (`lint`, `doctests`,
+`features`, and `policy` in parallel with `build`; `tests` and `performance`
+consuming `build` artifacts), and emits concise stage and
 release-benchmark summaries to `$GITHUB_STEP_SUMMARY`. `release-performance`
 runs on every non-docs `push` to `main` and `workflow_dispatch`, and on pull
 requests labeled `perf` or touching performance/manifest/CI files (`Cargo.toml`,
@@ -47,10 +47,10 @@ oracle, performance budget, warning policy, or assertion.
 
 The build job creates a nextest archive before running tests and saves its cache
 when that job ends, using a `shared-key` in `.github/actions/ci-setup/action.yml`
-so compiling stages (`lint`, `doctests`, `features`), `docs-policy`, `pages`,
+so compiling stages (`lint`, `doctests`, `features`, `policy`), `docs-policy`, `pages`,
 and `search` restore the same `Swatinem/rust-cache` entry instead of
 cold-compiling dependencies per job name. Archive-consuming `checks` jobs
-(`policy`, `tests (1/4..4/4)`, `performance`) pass `restore-cache: 'false'` so
+(`tests (1/4..4/4)`, `performance`) pass `restore-cache: 'false'` so
 they do not concurrently download the multi-GB `ci-build` cache after `build`
 finishes, and every `ci-setup` / `actions/cache/*` step sets a per-step
 `timeout-minutes` ceiling (`10` / `5`) so transient cache-service TCP stalls

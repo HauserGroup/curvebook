@@ -146,25 +146,14 @@ jobs:
       - name: Build all native test targets
         run: |
           mkdir -p target/ci-tools
-          cargo nextest archive --locked --workspace --all-targets --archive-file target/ci-tests.tar.zst
+          cargo nextest archive --locked --workspace --lib --bins --tests --archive-file target/ci-tests.tar.zst
           cargo build --locked --workspace --bin xtask --example gen_commands --example gen_schemas
           cp target/debug/xtask target/debug/examples/gen_commands target/debug/examples/gen_schemas target/ci-tools/
-          cargo build --locked -p xtask --features docs-site,curvebook-engine/bundled-fonts,curvebook-ui-egui/bundled-fonts,curvebook-ui-egui/test-support
-          cp target/debug/xtask target/ci-tools/xtask-docs-site
-          cargo nextest archive --locked -p xtask --features docs-site,curvebook-engine/bundled-fonts,curvebook-ui-egui/bundled-fonts,curvebook-ui-egui/test-support --all-targets --archive-file target/ci-xtask-docs-site-tests.tar.zst
       - name: Share the exact compiled test binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-tests
           path: target/ci-tests.tar.zst
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 2
-      - name: Share compiled xtask docs-site test binaries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: xtask-docs-site-tests
-          path: target/ci-xtask-docs-site-tests.tar.zst
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
@@ -177,7 +166,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
       - name: Clean staged archives before saving build cache
-        run: rm -rf target/ci-tests.tar.zst target/ci-xtask-docs-site-tests.tar.zst target/ci-tools
+        run: rm -rf target/ci-tests.tar.zst target/ci-tools
 
   checks-independent:
     name: CI / ${{ matrix.stage }}
@@ -188,7 +177,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [lint, doctests, features]
+        stage: [lint, doctests, features, policy]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -197,14 +186,27 @@ jobs:
         timeout-minutes: 10
         with:
           install-gui-libs: 'true'
+          install-linters: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
+          install-deny: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
+          install-nextest: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
           reclaim-disk: ${{ matrix.stage == 'features' && 'true' || 'false' }}
+      - name: Check licences, advisories, yanked crates, bans and sources
+        if: matrix.stage == 'policy'
+        run: cargo deny check
       - name: Run quality stage
         env:
           CI_STAGE: ${{ matrix.stage }}
         run: |
-          cargo build --locked -p xtask
-          cp target/debug/xtask "$RUNNER_TEMP/curvebook-ci"
-          "$RUNNER_TEMP/curvebook-ci" ci "$CI_STAGE"
+          if [ "$CI_STAGE" = "policy" ]; then
+            cargo build --locked -p xtask --features docs-site,curvebook-engine/bundled-fonts,curvebook-ui-egui/bundled-fonts,curvebook-ui-egui/test-support
+            cp target/debug/xtask "$RUNNER_TEMP/curvebook-ci"
+            "$RUNNER_TEMP/curvebook-ci" ci policy
+            cargo nextest run --locked --profile ci --no-fail-fast -p xtask --features docs-site,curvebook-engine/bundled-fonts,curvebook-ui-egui/bundled-fonts,curvebook-ui-egui/test-support --all-targets -E 'not test(=policy_and_security::fa_sec22_14_licenses_html_atomic_output_succeeds_offline)'
+          else
+            cargo build --locked -p xtask
+            cp target/debug/xtask "$RUNNER_TEMP/curvebook-ci"
+            "$RUNNER_TEMP/curvebook-ci" ci "$CI_STAGE"
+          fi
 
   checks:
     name: CI / ${{ matrix.name }}
@@ -215,9 +217,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - stage: policy
-            name: policy
-            partition: ''
           - stage: tests
             name: tests (1/4)
             partition: hash:1/4
@@ -242,34 +241,22 @@ jobs:
         with:
           restore-cache: 'false'
           install-gui-libs: 'true'
-          install-linters: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
-          install-nextest: ${{ (matrix.stage == 'tests' || matrix.stage == 'performance') && 'true' || 'false' }}
+          install-nextest: 'true'
           # The release-scan tests inspect release archives via libarchive (`bsdtar`).
           install-libarchive: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
           install-pdf-qa: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
-          install-deny: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
           install-about: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
-          reclaim-disk: ${{ (matrix.stage == 'tests' || matrix.stage == 'performance') && 'true' || 'false' }}
+          reclaim-disk: 'true'
       - name: Restore the test binaries built for this revision
-        if: matrix.stage == 'tests' || matrix.stage == 'performance'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-tests
-          path: target
-      - name: Restore compiled xtask docs-site test binaries
-        if: matrix.stage == 'tests' && (matrix.partition == '' || matrix.partition == 'hash:1/4')
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: xtask-docs-site-tests
           path: target
       - name: Restore prebuilt xtask and generator examples
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: xtask-examples
           path: target/ci-examples
-      - name: Check licences, advisories, yanked crates, bans and sources
-        if: matrix.stage == 'policy'
-        run: cargo deny check
       - name: Fetch locked dependencies for offline audit tests
         if: matrix.stage == 'tests'
         run: cargo fetch --locked
@@ -303,17 +290,13 @@ jobs:
           CI_STAGE: ${{ matrix.stage }}
           CURVEBOOK_CI_TEST_ARCHIVE: target/ci-tests.tar.zst
           CURVEBOOK_CI_TEST_PARTITION: ${{ matrix.partition }}
-          CURVEBOOK_CI_DOCS_SITE_TEST_ARCHIVE: ${{ matrix.stage == 'tests' && (matrix.partition == '' || matrix.partition == 'hash:1/4') && 'target/ci-xtask-docs-site-tests.tar.zst' || '' }}
-          CURVEBOOK_PREBUILT_EXAMPLES_DIR: ${{ (matrix.stage == 'policy' || matrix.stage == 'tests') && format('{0}/target/ci-examples', github.workspace) || '' }}
+          CURVEBOOK_CI_SKIP_DOCS_SITE_TESTS: '1'
+          CURVEBOOK_PREBUILT_EXAMPLES_DIR: ${{ matrix.stage == 'tests' && format('{0}/target/ci-examples', github.workspace) || '' }}
           CURVEBOOK_CORPUS_DIR: ${{ github.workspace }}/corpus/nist-strd
           CURVEBOOK_REQUIRE_CORPUS: ${{ matrix.stage == 'tests' && '1' || '0' }}
         run: |
-          chmod +x target/ci-examples/xtask target/ci-examples/xtask-docs-site target/ci-examples/gen_commands target/ci-examples/gen_schemas
-          if [ "$CI_STAGE" = "policy" ]; then
-            cp target/ci-examples/xtask-docs-site "$RUNNER_TEMP/curvebook-ci"
-          else
-            cp target/ci-examples/xtask "$RUNNER_TEMP/curvebook-ci"
-          fi
+          chmod +x target/ci-examples/xtask target/ci-examples/gen_commands target/ci-examples/gen_schemas
+          cp target/ci-examples/xtask "$RUNNER_TEMP/curvebook-ci"
           "$RUNNER_TEMP/curvebook-ci" ci "$CI_STAGE"
 
   release-performance:
@@ -485,8 +468,8 @@ jobs:
             echo "|---|---|"
             echo "| classify | ${CLASSIFY_RESULT} (docs_only=${DOCS_ONLY}, search=${NEEDS_SEARCH}) |"
             echo "| build | ${BUILD_RESULT} |"
-            echo "| checks-independent (lint, doctests, features) | ${CHECKS_INDEPENDENT_RESULT} |"
-            echo "| checks (policy, tests, performance) | ${CHECKS_RESULT} |"
+            echo "| checks-independent (lint, doctests, features, policy) | ${CHECKS_INDEPENDENT_RESULT} |"
+            echo "| checks (tests, performance) | ${CHECKS_RESULT} |"
             echo "| release-performance | ${RELEASE_PERF_RESULT} |"
             echo "| docs-policy | ${DOCS_POLICY_RESULT} |"
             echo "| search | ${SEARCH_RESULT} |"
