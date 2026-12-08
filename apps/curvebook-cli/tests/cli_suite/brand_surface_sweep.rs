@@ -1443,7 +1443,9 @@ fn check_mcp_json_strict(ctx: &str, method: &str, called_tool: Option<&str>, res
                     for fmt_enum_pat in [
                         format!("\"enum\":[\"curvebook\",\"curvebook.d\",\"cbtemplate\",\"{raw_ext}\",\"pzfx\",\"xlsx\",\"csv\",\"tsv\"]"),
                         format!("\"enum\":[\"curvebook\",\"curvebook.d\",\"cbtemplate\",\"pzfx\",\"{raw_ext}\"]"),
-                        format!("\"enum\":[\"svg\",\"pdf\",\"emf\",\"png\",\"tiff\",\"csv\",\"tsv\",\"json\",\"pzfx\",\"{raw_ext}\"]"),
+                        format!(
+                            "\"enum\":[\"svg\",\"pdf\",\"emf\",\"png\",\"tiff\",\"jpg\",\"csv\",\"tsv\",\"json\",\"pptx\",\"docx\",\"pzfx\",\"{raw_ext}\"]"
+                        ),
                     ] {
                         masked = masked.replace(&fmt_enum_pat, "\"enum\":[\"curvebook\",\"pzfx\"]");
                     }
