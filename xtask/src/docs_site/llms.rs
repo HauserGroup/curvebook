@@ -33,6 +33,16 @@ const KEY_PAGES: &[(&str, &str, &str)] = &[
         "Ten step-by-step scientific workflows paired with built-in Welcome screen example projects and starter datasets.",
     ),
     (
+        "Statistical methods and feature matrix",
+        "statistical-methods.html",
+        "Complete matrix of statistical analyses, nonlinear regression models (4PL, 5PL, EC50, kinetics), publication graphs, file formats, platforms, and offline privacy guarantees.",
+    ),
+    (
+        "Statistical verification and NIST StRD validation",
+        "verification.html",
+        "How CurveBook validates biostatistics and nonlinear regression against NIST StRD certified datasets, independent R reference oracles, and peer-reviewed literature.",
+    ),
+    (
         "Releases",
         "releases.html",
         "User-facing release notes, highlights, known issues, and download verification links for each CurveBook Beta release.",

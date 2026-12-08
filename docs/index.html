@@ -25,7 +25,13 @@
 <body>
   <!-- Audience: Tier 1 Scientist Guide (explanation) — keep landing copy concise and plain; put technical details in manual/latest/*.html. -->
   <a class="skip-link" href="#main">Skip to content</a>
-  <div class="site-shell">
+  <div class="site-shell" itemscope itemtype="https://schema.org/WebSite">
+    <meta itemprop="name" content="CurveBook">
+    <meta itemprop="url" content="https://curvebook.org/">
+    <span itemprop="potentialAction" itemscope itemtype="https://schema.org/SearchAction">
+      <meta itemprop="target" content="https://search.curvebook.org/search?q={search_term_string}">
+      <meta itemprop="query-input" content="required name=search_term_string">
+    </span>
     <header class="site-header">
       <div class="header-inner">
         <a class="wordmark" href="./">
@@ -222,6 +228,8 @@
       <p id="trademark-disclaimer" class="footer-disclaimer" tabindex="-1">CurveBook is an independent open-source project and is not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics. All trademarks are the property of their respective owners.</p>
       <p class="footer-links">
         <a href="./" aria-current="page">CurveBook home</a>
+        <a href="statistical-methods.html">Statistical methods</a>
+        <a href="verification.html">Verification</a>
         <a href="faq.html">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>
