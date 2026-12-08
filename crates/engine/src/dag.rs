@@ -884,8 +884,11 @@ fn evaluate_data_sheet_node(
     let Some(ds_mut) = working.data_sheets.get_mut(ds_idx) else {
         return Ok(refreshed);
     };
-    let eval_cols = evaluate_data_sheet_calculated_variables(ds_mut, info_opt.as_ref())
-        .map_err(|err| EngineError::new(format!("calculated variables on sheet `{sheet_id}` failed: {err}")))?;
+    let eval_cols = evaluate_data_sheet_calculated_variables(ds_mut, info_opt.as_ref()).map_err(|err| {
+        let mut engine_err = EngineError::from(err);
+        engine_err.message = format!("calculated variables on sheet `{sheet_id}` failed: {}", engine_err.message);
+        engine_err
+    })?;
 
     if refreshed > 0 || !eval_cols.is_empty() {
         crate::cmd::helpers::prune_shortened_series_overrides(working, &sheet_id, &before_active);
@@ -1233,10 +1236,10 @@ fn resolve_refresh_source<'a>(
             }
             if working.data_sheet(sheet_id).is_none()
                 && let Some(src_rs) = working.result_sheet(sheet_id)
-                && let Err((_, detail)) = check_upstream_result_status(src_rs, sheet_id)
+                && let Err((code, detail)) = check_upstream_result_status(src_rs, sheet_id)
             {
                 if src_rs.is_imported() || matches!(src_rs.status, ResultStatus::Imported | ResultStatus::ImportedStale) {
-                    return Err(EngineError::new(detail));
+                    return Err(EngineError::with_code(code, detail));
                 }
                 return Ok(RefreshSourceResolution::UnavailableResult { detail });
             }
@@ -1449,8 +1452,11 @@ fn refresh_single_region(
     };
     staged.linked_regions = saved_regions;
 
-    let pipe_report =
-        pipe_res.map_err(|err| EngineError::new(format!("linked region `{}` refresh on sheet `{}` failed: {err}", region.id, target.id)))?;
+    let pipe_report = pipe_res.map_err(|err| {
+        let mut engine_err = EngineError::from(err);
+        engine_err.message = format!("linked region `{}` refresh on sheet `{}` failed: {}", region.id, target.id, engine_err.message);
+        engine_err
+    })?;
     if pipe_report.rows_placed > 0
         && pipe_report.cols_placed > 0
         && let Some(conflict_msg) =

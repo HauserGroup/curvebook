@@ -160,13 +160,13 @@ pub fn parse_cbplate_json_with_warnings(raw: &str) -> Result<(PlateMapFile, Vec<
             limit_bytes: MAX_PLATE_MAP_FILE_BYTES,
         });
     }
-    let value: serde_json::Value = serde_json::from_str(raw)?;
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|err| FormatError::json_context("plate layout (.cbplate)", &err))?;
     let Some(obj) = value.as_object() else {
         return Err(FormatError::Json(String::from("plate layout root payload must be a JSON object")));
     };
     let from_version = extract_plate_map_version(obj)?;
     let upgraded = upgrade(value, from_version, 0, CURRENT_PLATE_MAP_VERSION, PLATE_MAP_MIGRATION_STEPS)?;
-    let mut parsed: PlateMapFile = serde_json::from_value(upgraded)?;
+    let mut parsed: PlateMapFile = serde_json::from_value(upgraded).map_err(|err| FormatError::json_context("plate layout (.cbplate)", &err))?;
     let mut warnings = Vec::new();
     parsed.validate_with_mode(ValidationMode::Normalize, &mut warnings)?;
     Ok((parsed, warnings))
@@ -229,7 +229,7 @@ pub fn save_cbplate_file(path: &Path, file: &PlateMapFile, pretty: bool) -> Resu
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
     }
     curvebook_platform::fs::write_atomic(path, json.as_bytes())?;
     Ok(())

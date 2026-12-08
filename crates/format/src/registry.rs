@@ -154,7 +154,7 @@ pub trait Exporter: Send + Sync {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
         }
         curvebook_platform::fs::write_atomic(path, &bytes)?;
         Ok(())
@@ -371,7 +371,7 @@ fn ensure_parent_dir_exists(path: &Path) -> Result<(), FormatError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
     }
     Ok(())
 }

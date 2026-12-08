@@ -955,9 +955,8 @@ fn wave3b_regression_param_corr_missing_diag_and_direct_distribution_legend() ->
 
     // Unclipped legend swatch rect must also use palette.color_at(2) (matching the rendered tail polygon).
     let legend_swatch_uses_c2 = s_r4.primitives.iter().any(|p| {
-        matches!(p, ScenePrimitive::Path { fill: Some(f), stroke: Some(st), clip: None, .. }
-            if f.color.r == c2.r && f.color.g == c2.g && f.color.b == c2.b
-            && st.color.r == c2.r && st.color.g == c2.g && st.color.b == c2.b)
+        matches!(p, ScenePrimitive::Path { fill: Some(f), stroke: None, clip: None, .. }
+            if f.color.r == c2.r && f.color.g == c2.g && f.color.b == c2.b)
     });
     assert!(legend_swatch_uses_c2, "auto-shade legend swatch must match rendered shade_accent_color (palette.color_at(2))");
 

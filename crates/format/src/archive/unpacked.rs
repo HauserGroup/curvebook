@@ -47,12 +47,12 @@ fn stage_unpacked_entry_file(
 pub fn ensure_existing_unpacked_dir_not_newer(dir: &Path) -> Result<(), FormatError> {
     match std::fs::metadata(dir) {
         Ok(meta) if meta.is_dir() => {
-            let canon_root = std::fs::canonicalize(dir)?;
+            let canon_root = std::fs::canonicalize(dir).map_err(|err| FormatError::io_context("failed to resolve directory", dir, &err))?;
             ensure_existing_unpacked_not_newer(&canon_root)
         }
         Ok(_) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(FormatError::Io(err.to_string())),
+        Err(err) => Err(FormatError::io_context("failed to inspect directory", dir, &err)),
     }
 }
 
@@ -109,7 +109,7 @@ where
 {
     let entries = build_archive_entries(doc, ArchiveKind::Project)?;
     ensure_dir_exists(dir)?;
-    let canon_root = std::fs::canonicalize(dir)?;
+    let canon_root = std::fs::canonicalize(dir).map_err(|err| FormatError::io_context("failed to resolve directory", dir, &err))?;
     preflight_unpacked_save(&canon_root, &entries)?;
     reconcile_pending_unpacked_tx(&canon_root)?;
 
@@ -170,10 +170,10 @@ pub fn open_project_unpacked_dir(dir: &Path) -> Result<ProjectDocument, FormatEr
 /// Read and validate an unpacked `.curvebook.d/` project directory, returning both the validated
 /// [`ProjectDocument`] and any non-fatal load warnings (such as cleared dangling selection IDs).
 pub fn open_project_unpacked_dir_with_warnings(dir: &Path) -> Result<(ProjectDocument, Vec<String>), FormatError> {
-    if !std::fs::metadata(dir)?.is_dir() {
+    if !std::fs::metadata(dir).map_err(|err| FormatError::io_context("failed to inspect directory", dir, &err))?.is_dir() {
         return Err(FormatError::Io(format!("`{}` is not a directory", dir.display())));
     }
-    let canon_root = std::fs::canonicalize(dir)?;
+    let canon_root = std::fs::canonicalize(dir).map_err(|err| FormatError::io_context("failed to resolve directory", dir, &err))?;
     let limits = native_archive_zip_limits();
     match inspect_pending_tx_state(&canon_root)? {
         PendingUnpackedTx::None => open_validated_unpacked_snapshot_with_warnings(&canon_root, limits),
@@ -216,16 +216,16 @@ fn check_unpacked_project_dir(path: &Path) -> Result<bool, FormatError> {
 fn ensure_dir_exists(dir: &Path) -> Result<(), FormatError> {
     match std::fs::symlink_metadata(dir) {
         Ok(_) => {
-            if !std::fs::metadata(dir)?.is_dir() {
+            if !std::fs::metadata(dir).map_err(|err| FormatError::io_context("failed to inspect directory", dir, &err))?.is_dir() {
                 return Err(FormatError::Io(format!("`{}` exists and is not a directory", dir.display())));
             }
             Ok(())
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir_all(dir)?;
+            std::fs::create_dir_all(dir).map_err(|err| FormatError::io_context("failed to create directory", dir, &err))?;
             Ok(())
         }
-        Err(err) => Err(FormatError::Io(err.to_string())),
+        Err(err) => Err(FormatError::io_context("failed to inspect directory", dir, &err)),
     }
 }
 

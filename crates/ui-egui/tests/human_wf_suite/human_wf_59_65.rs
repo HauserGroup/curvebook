@@ -1608,9 +1608,8 @@ fn r29_13_human_graph_type_and_palette_galleries() -> TestRes {
             let mut next_series = after_kind.spec.series.clone();
             for (i, s) in next_series.iter_mut().enumerate() {
                 let c = PaletteId::PaulTolBright.color_at(i);
-                if let GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } = &mut s.gdo {
+                if let GraphicalDataObject::BoxAndWhisker { fill_color, .. } = &mut s.gdo {
                     *fill_color = c.with_alpha(180);
-                    *stroke_color = c;
                 }
             }
             sess.execute("graph.setSpec", json!({ "sheet_id": "ref-g-r29-13", "spec": { "palette": "PaulTolBright", "series": next_series } }))

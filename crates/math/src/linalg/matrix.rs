@@ -115,6 +115,13 @@ impl DenseMatrix {
         &self.data
     }
 
+    /// Mutable underlying row-major slice for crate-internal cache-friendly kernels.
+    #[must_use]
+    #[inline]
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [f64] {
+        &mut self.data
+    }
+
     /// Bounds-checked element read `A[r, c]`.
     #[must_use]
     #[inline]

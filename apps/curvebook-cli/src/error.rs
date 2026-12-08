@@ -82,6 +82,19 @@ impl CliError {
         }
     }
 
+    /// Actionable remediation hint for human-readable CLI output and `--json` envelopes.
+    #[must_use]
+    pub fn remediation(&self) -> Option<&str> {
+        match self {
+            Self::Usage(_) => Some("Run `curvebook-cli --help` to inspect valid commands and flags."),
+            Self::Schema(_) => Some("Verify the JSON script or batch manifest structure."),
+            Self::PathEscape(_) => Some("Keep all file paths relative to and inside `--workdir`."),
+            Self::Runtime(_) => None,
+            Self::Interrupted(_) => Some("Retry the interrupted command."),
+            Self::Engine(err) => err.remediation.as_deref(),
+        }
+    }
+
     /// Build the canonical structured error envelope `{"error": { ... }}` for `--json` output.
     #[must_use]
     pub fn to_json_envelope(&self) -> CliErrorEnvelope {
@@ -168,7 +181,14 @@ impl fmt::Display for CliError {
     }
 }
 
-impl std::error::Error for CliError {}
+impl std::error::Error for CliError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Engine(err) => Some(err),
+            _ => None,
+        }
+    }
+}
 
 impl From<std::io::Error> for CliError {
     fn from(err: std::io::Error) -> Self {
@@ -278,5 +298,20 @@ mod tests {
         assert_eq!(int_json["error"]["category"], json!(ErrorCategory::Compute.as_str()));
         assert_eq!(int_json["error"]["retryable"], json!(true));
         assert!(int_json["error"].get("details").is_some());
+    }
+
+    #[test]
+    fn cli_error_exposes_remediation_and_error_source() {
+        use std::error::Error as _;
+
+        assert!(CliError::Usage(String::from("bad flag")).remediation().is_some());
+        assert!(CliError::Schema(String::from("bad json")).remediation().is_some());
+        assert!(CliError::PathEscape(String::from("../out")).remediation().is_some());
+        assert!(CliError::Interrupted(String::from("cancelled")).remediation().is_some());
+        assert!(CliError::Runtime(String::from("oops")).remediation().is_none());
+
+        let engine_err = CliError::from(EngineError::with_code(ErrorCode::BadInput, "bad param").with_remediation("Pass a valid parameter."));
+        assert_eq!(engine_err.remediation(), Some("Pass a valid parameter."));
+        assert!(engine_err.source().is_some());
     }
 }

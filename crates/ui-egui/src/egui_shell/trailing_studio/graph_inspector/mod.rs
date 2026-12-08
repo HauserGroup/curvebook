@@ -292,14 +292,11 @@ pub(super) fn set_series_primary_color(series: &mut SeriesSpec, color: Rgba8) {
                 l.color = color;
             }
         }
-        GraphicalDataObject::BarWithReplicates { fill_color, border_color, .. }
-        | GraphicalDataObject::FloatingBar { fill_color, border_color, .. } => {
+        GraphicalDataObject::BarWithReplicates { fill_color, .. } | GraphicalDataObject::FloatingBar { fill_color, .. } => {
             *fill_color = color.with_alpha(200);
-            *border_color = color;
         }
-        GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } | GraphicalDataObject::Violin { fill_color, stroke_color, .. } => {
+        GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
             *fill_color = color.with_alpha(180);
-            *stroke_color = color;
         }
         GraphicalDataObject::AlignedDotPlot { marker, .. } => {
             marker.fill_color = color;

@@ -637,7 +637,7 @@ pub(super) fn render_mv_advanced(
                 gdo: GraphicalDataObject::BoxAndWhisker {
                     whiskers: WhiskerMethod::Tukey1_5Iqr,
                     fill_color: swatch.with_alpha(190),
-                    stroke_color: swatch,
+                    stroke_color: curvebook_palette::Rgba8::BLACK,
                     show_outliers: true,
                     show_all_points: false,
                 },

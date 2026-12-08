@@ -25,6 +25,9 @@ fn main() -> ExitCode {
                 println!("{}", err.to_json_string());
             } else {
                 eprintln!("curvebook-cli: {err}");
+                if let Some(remediation) = err.remediation() {
+                    eprintln!("hint: {remediation}");
+                }
             }
             ExitCode::from(err.exit_code())
         }

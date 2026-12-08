@@ -416,7 +416,7 @@ fn render_bar_item_oriented(
             tip_data,
             shifted_lo,
             shifted_hi,
-            AxisErrorTarget { axis: val_axis, is_vertical: !is_horizontal, spec: &eb_use, default_color: border_color, clip },
+            AxisErrorTarget { axis: val_axis, is_vertical: !is_horizontal, spec: &eb_use, default_color: Rgba8::BLACK, clip },
         );
         if is_horizontal || !matches!(eb_use.direction, ErrorBarDirection::LowerOnly) {
             let (_, ehi_pv, _) = val_axis.map_clamped_to_nearest(shifted_hi);

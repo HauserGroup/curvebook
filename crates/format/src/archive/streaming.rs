@@ -1688,7 +1688,7 @@ pub(super) fn parse_and_migrate_document_with_mode(
     mode: ValidationMode,
 ) -> Result<(ProjectDocument, Vec<String>), FormatError> {
     let mut warnings = Vec::new();
-    let peek: DocumentSchemaPeek = serde_json::from_slice(doc_bytes)?;
+    let peek: DocumentSchemaPeek = serde_json::from_slice(doc_bytes).map_err(|err| FormatError::json_context(super::DOCUMENT_PATH, &err))?;
     let doc_version = peek.schema_version.map(clamp_peek_schema_version).unwrap_or(manifest_schema_version);
     if doc_version > CURRENT_SCHEMA_VERSION {
         return Err(FormatError::UnsupportedSchemaVersion { version: doc_version, max_supported: CURRENT_SCHEMA_VERSION });

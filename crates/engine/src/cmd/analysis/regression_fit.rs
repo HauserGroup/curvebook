@@ -1061,8 +1061,9 @@ pub(super) fn resolve_fit_shorthand(
 
     let explicit_eq = opt_str_checked(params, "equation_id")?;
     let explicit_dsl = opt_str_checked(params, "custom_dsl")?;
-    let lookup_user_eq = |eq_id: &str| -> Option<UserEquationEntry> {
-        resolve_user_equation_library(path_policy, None).ok().and_then(|lib| lib.get(eq_id).ok()).flatten()
+    let lookup_user_eq = |eq_id: &str| -> Result<Option<UserEquationEntry>, EngineError> {
+        let lib = resolve_user_equation_library(path_policy, None)?;
+        lib.get(eq_id)
     };
     let eq_id = match name {
         "four_parameter_logistic" | "4pl" | "4pl_agonist" => "log_agonist_vs_response_4pl",
@@ -1082,7 +1083,7 @@ pub(super) fn resolve_fit_shorthand(
                 let mut fit = NonlinearFitSpec::new(explicit_eq.unwrap_or(other));
                 fit.custom_dsl = Some(dsl.to_owned());
                 return Ok(AnalysisKind::NonlinearRegression(Box::new(fit)));
-            } else if let Some(user_eq) = lookup_user_eq(other) {
+            } else if let Some(user_eq) = lookup_user_eq(other)? {
                 let mut fit = NonlinearFitSpec::new(user_eq.id);
                 fit.custom_dsl = Some(user_eq.dsl_source);
                 return Ok(AnalysisKind::NonlinearRegression(Box::new(fit)));
@@ -1105,7 +1106,7 @@ pub(super) fn resolve_fit_shorthand(
     if let Some(dsl) = explicit_dsl {
         fit.custom_dsl = Some(dsl.to_owned());
     } else if get_builtin_model(chosen_eq).is_none()
-        && let Some(user_eq) = lookup_user_eq(chosen_eq)
+        && let Some(user_eq) = lookup_user_eq(chosen_eq)?
     {
         fit.equation_id = user_eq.id;
         fit.custom_dsl = Some(user_eq.dsl_source);

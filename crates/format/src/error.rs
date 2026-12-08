@@ -80,7 +80,28 @@ impl fmt::Display for FormatError {
     }
 }
 
-impl std::error::Error for FormatError {}
+impl FormatError {
+    /// Construct an I/O error that preserves both the failed operation and the target path.
+    #[must_use]
+    pub(crate) fn io_context(action: &str, path: &std::path::Path, err: &std::io::Error) -> Self {
+        Self::Io(format!("{action} `{}`: {err}", path.display()))
+    }
+
+    /// Construct a JSON error that identifies which file or archive entry failed to parse/serialize.
+    #[must_use]
+    pub(crate) fn json_context(target: &str, err: &serde_json::Error) -> Self {
+        Self::Json(format!("{target}: {err}"))
+    }
+}
+
+impl std::error::Error for FormatError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Doc(err) => Some(err),
+            _ => None,
+        }
+    }
+}
 
 impl From<DocError> for FormatError {
     fn from(value: DocError) -> Self {
@@ -165,5 +186,29 @@ impl ImportReport {
     #[must_use]
     pub fn new(document: ProjectDocument, warnings: Vec<ImportWarning>) -> Self {
         Self { document, warnings, promoted_analyses: Vec::new() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+    use std::path::Path;
+
+    use super::FormatError;
+
+    #[test]
+    fn format_error_preserves_source_and_contextual_messages() {
+        let doc_err = curvebook_doc::DocError::TooManyImageAssets { count: 2, max: 1 };
+        let wrapped = FormatError::Doc(doc_err);
+        assert!(wrapped.source().is_some());
+
+        let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "missing file");
+        let with_path = FormatError::io_context("failed to inspect directory", Path::new("/tmp/missing.curvebook.d"), &io_err);
+        assert!(with_path.to_string().contains("/tmp/missing.curvebook.d"));
+        assert!(with_path.to_string().contains("failed to inspect directory"));
+
+        let json_err = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+        let with_target = FormatError::json_context("manifest.json", &json_err);
+        assert!(with_target.to_string().contains("manifest.json"));
     }
 }

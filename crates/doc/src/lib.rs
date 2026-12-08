@@ -707,7 +707,7 @@ mod tests {
             GraphicalDataObject::FloatingBar {
                 summary: None,
                 fill_color: expected_primary.with_alpha(200),
-                border_color: expected_primary,
+                border_color: Rgba8::BLACK,
                 border_width_pt: 1.0,
             }
         );
@@ -719,7 +719,7 @@ mod tests {
             GraphicalDataObject::FloatingBar {
                 summary: Some(super::SummaryMeasure::Median),
                 fill_color: expected_primary.with_alpha(180),
-                border_color: expected_primary,
+                border_color: Rgba8::BLACK,
                 border_width_pt: 1.25,
             }
         );

@@ -542,7 +542,7 @@ impl CurveBookNativeApp {
 
     fn flush_studio_edits_at(&mut self, window_id: DesktopWindowId, now_secs: Option<f64>, queued_only: bool) -> Result<(), String> {
         let mut flushed_any = false;
-        let flush_res: Result<(), String> = {
+        let flush_res: Result<(), (String, Option<String>)> = {
             let Ok(win) = self.runtime.window_mut(window_id) else {
                 return Ok(());
             };
@@ -567,27 +567,27 @@ impl CurveBookNativeApp {
                 let Some((cmd_id, params)) = pending else {
                     break;
                 };
-                match win.execute_and_journal(cmd_id, params) {
+                match win.execute_and_journal_engine(cmd_id, params) {
                     Ok(_) => {
                         flushed_any = true;
                         win.app_mut().egui_views.trailing_studio.acknowledge_flushed_edits();
                     }
                     Err(err) => {
                         win.app_mut().egui_views.trailing_studio.restore_failed_flush(now_secs);
-                        result = Err(err);
+                        result = Err((err.to_string(), err.remediation));
                         break;
                     }
                 }
             }
             result
         };
-        if let Err(message) = flush_res {
+        if let Err((message, remediation)) = flush_res {
             let key = if message.contains("recovery journal") || message.contains("recovery lease") {
                 NoticeKey::RecoveryJournal
             } else {
                 NoticeKey::Operation(String::from("studio.flush"))
             };
-            self.set_window_notice(window_id, NoticeSeverity::Error, message.clone(), None, Some(key));
+            self.set_window_notice(window_id, NoticeSeverity::Error, message.clone(), remediation, Some(key));
             return Err(message);
         }
         if flushed_any {

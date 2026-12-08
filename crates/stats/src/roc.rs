@@ -446,12 +446,8 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
         (1.0, method)
     } else {
         // Exact / tie-adjusted two-sided Mann-Whitney P against H0: AUC = 0.5 under separation.
-        match crate::two_group::mann_whitney_u(controls, cases, true, confidence) {
-            Ok(mw) => {
-                (mw.p_value, if mw.exact_p_used { RocPValueMethod::ExactMannWhitneyRankTest } else { RocPValueMethod::AsymptoticMannWhitneyRankTest })
-            }
-            Err(_) => (1.0, RocPValueMethod::ExactMannWhitneyRankTest),
-        }
+        let mw = crate::two_group::mann_whitney_u(controls, cases, true, confidence)?;
+        (mw.p_value, if mw.exact_p_used { RocPValueMethod::ExactMannWhitneyRankTest } else { RocPValueMethod::AsymptoticMannWhitneyRankTest })
     };
 
     let optimal_cutoff = points.iter().skip(1).max_by(|a, b| a.youden_j.total_cmp(&b.youden_j)).cloned().unwrap_or_else(|| points[0].clone());

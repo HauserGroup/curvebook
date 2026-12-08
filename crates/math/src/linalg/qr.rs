@@ -73,6 +73,18 @@ pub fn qr_col_pivoted(a: &DenseMatrix) -> Result<PivotedQr, MathError> {
     factor_householder(a, true)
 }
 
+struct HouseholderTrailingScratch {
+    prod_acc: Vec<NeumaierSum>,
+    err_acc: Vec<NeumaierSum>,
+    dots: Vec<f64>,
+}
+
+impl HouseholderTrailingScratch {
+    fn with_capacity(max_cols: usize) -> Self {
+        Self { prod_acc: Vec::with_capacity(max_cols), err_acc: Vec::with_capacity(max_cols), dots: Vec::with_capacity(max_cols) }
+    }
+}
+
 fn factor_householder(a: &DenseMatrix, pivot_columns: bool) -> Result<PivotedQr, MathError> {
     if !a.all_finite() {
         return Err(MathError::DomainError { name: "matrix", value: f64::NAN });
@@ -83,19 +95,27 @@ fn factor_householder(a: &DenseMatrix, pivot_columns: bool) -> Result<PivotedQr,
     let mut work = a.clone();
     let mut perm: Vec<usize> = (0..n).collect();
     let mut taus = vec![0.0_f64; k_max];
+    let mut col_norms: Vec<f64> = if pivot_columns { (0..n).map(|c| work.col_norm2_from(c, 0)).collect() } else { Vec::new() };
+    let mut orig_norms = col_norms.clone();
+    let mut scratch = HouseholderTrailingScratch::with_capacity(n);
 
     for (k, tau_slot) in taus.iter_mut().enumerate().take(k_max) {
         if pivot_columns {
-            let best_col = select_max_norm_column(&work, k, n);
+            let best_col = select_max_norm_column_cached(&col_norms, k, n);
             if best_col != k {
                 swap_matrix_columns(&mut work, k, best_col);
                 perm.swap(k, best_col);
+                col_norms.swap(k, best_col);
+                orig_norms.swap(k, best_col);
             }
         }
         let tau = compute_householder_column(&mut work, k, m);
         *tau_slot = tau;
         if tau != 0.0 && k + 1 < n {
-            apply_householder_to_trailing(&mut work, k, m, n, tau);
+            apply_householder_to_trailing(&mut work, k, m, n, tau, &mut scratch);
+        }
+        if pivot_columns && k + 1 < n {
+            downdate_trailing_norms(&work, k, n, &mut col_norms, &mut orig_norms);
         }
     }
 
@@ -111,11 +131,11 @@ fn factor_householder(a: &DenseMatrix, pivot_columns: bool) -> Result<PivotedQr,
     Ok(PivotedQr { nrows: m, ncols: n, factors: work, taus, perm, rank, pivoted: pivot_columns, default_tol })
 }
 
-fn select_max_norm_column(work: &DenseMatrix, k: usize, n: usize) -> usize {
+fn select_max_norm_column_cached(col_norms: &[f64], k: usize, n: usize) -> usize {
     let mut best_col = k;
-    let mut best_norm = work.col_norm2_from(k, k);
+    let mut best_norm = col_norms.get(k).copied().unwrap_or(0.0);
     for c in (k + 1)..n {
-        let cand = work.col_norm2_from(c, k);
+        let cand = col_norms.get(c).copied().unwrap_or(0.0);
         // Only swap when strictly larger beyond ULP rounding noise so exact/scaled duplicate
         // columns preserve left-to-right column order matching R `lm()` / LINPACK `dqrdc2`.
         if cand > best_norm * (1.0 + 16.0 * f64::EPSILON) {
@@ -124,6 +144,33 @@ fn select_max_norm_column(work: &DenseMatrix, k: usize, n: usize) -> usize {
         }
     }
     best_col
+}
+
+/// LAPACK `dgeqp3` norm downdating with exact recomputation upon severe cancellation.
+fn downdate_trailing_norms(work: &DenseMatrix, k: usize, n: usize, col_norms: &mut [f64], orig_norms: &mut [f64]) {
+    for c in (k + 1)..n {
+        let old = col_norms.get(c).copied().unwrap_or(0.0);
+        if old == 0.0 {
+            continue;
+        }
+        let r_kc = work.entry(k, c).abs();
+        let ratio = r_kc / old;
+        let temp = (1.0 - ratio) * (1.0 + ratio);
+        let orig = orig_norms.get(c).copied().unwrap_or(old);
+        let rel = if orig > 0.0 { old / orig } else { 0.0 };
+        let needs_recompute = !temp.is_finite() || temp <= 0.0 || temp * rel * rel <= 1e-8;
+        if needs_recompute {
+            let exact = work.col_norm2_from(c, k + 1);
+            if let Some(slot) = col_norms.get_mut(c) {
+                *slot = exact;
+            }
+            if let Some(slot) = orig_norms.get_mut(c) {
+                *slot = exact;
+            }
+        } else if let Some(slot) = col_norms.get_mut(c) {
+            *slot = old * temp.sqrt();
+        }
+    }
 }
 
 fn swap_matrix_columns(m: &mut DenseMatrix, c1: usize, c2: usize) {
@@ -180,23 +227,62 @@ fn compute_householder_column(work: &mut DenseMatrix, k: usize, m: usize) -> f64
     (beta_s - alpha_s) / beta_s
 }
 
-fn apply_householder_to_trailing(work: &mut DenseMatrix, k: usize, m: usize, n: usize, tau: f64) {
-    for c in (k + 1)..n {
-        let mut prod_acc = NeumaierSum::new();
-        let mut err_acc = NeumaierSum::new();
-        prod_acc.add(work.entry(k, c));
-        for r in (k + 1)..m {
-            let vr = work.entry(r, k);
-            let xrc = work.entry(r, c);
-            let p = vr * xrc;
-            prod_acc.add(p);
-            err_acc.add(vr.mul_add(xrc, -p));
+fn apply_householder_to_trailing(work: &mut DenseMatrix, k: usize, m: usize, n: usize, tau: f64, scratch: &mut HouseholderTrailingScratch) {
+    let trail_cols = n.saturating_sub(k + 1);
+    if trail_cols == 0 || k >= m {
+        return;
+    }
+    scratch.prod_acc.clear();
+    scratch.prod_acc.resize(trail_cols, NeumaierSum::new());
+    scratch.err_acc.clear();
+    scratch.err_acc.resize(trail_cols, NeumaierSum::new());
+    scratch.dots.clear();
+
+    let data = work.as_mut_slice();
+    let Some(rows_from_k) = data.get_mut(k * n..m * n) else {
+        return;
+    };
+    let (row_k, trailing_rows) = rows_from_k.split_at_mut(n);
+
+    if let Some(row_k_tail) = row_k.get((k + 1)..n) {
+        for (acc, &v) in scratch.prod_acc.iter_mut().zip(row_k_tail.iter()) {
+            acc.add(v);
         }
-        let dot_val = tau * (prod_acc.total() + err_acc.total());
-        work.set_in_bounds(k, c, work.entry(k, c) - dot_val);
-        for r in (k + 1)..m {
-            let vr = work.entry(r, k);
-            work.set_in_bounds(r, c, work.entry(r, c) - dot_val * vr);
+    }
+
+    for row in trailing_rows.chunks_exact(n) {
+        let vr = row.get(k).copied().unwrap_or(0.0);
+        if vr == 0.0 {
+            continue;
+        }
+        if let Some(row_tail) = row.get((k + 1)..n) {
+            for ((prod_acc, err_acc), &xrc) in scratch.prod_acc.iter_mut().zip(scratch.err_acc.iter_mut()).zip(row_tail.iter()) {
+                let p = vr * xrc;
+                prod_acc.add(p);
+                err_acc.add(vr.mul_add(xrc, -p));
+            }
+        }
+    }
+
+    for (prod_acc, err_acc) in scratch.prod_acc.iter().zip(scratch.err_acc.iter()) {
+        scratch.dots.push(tau * (prod_acc.total() + err_acc.total()));
+    }
+
+    if let Some(row_k_tail) = row_k.get_mut((k + 1)..n) {
+        for (x, &dot_val) in row_k_tail.iter_mut().zip(scratch.dots.iter()) {
+            *x -= dot_val;
+        }
+    }
+
+    for row in trailing_rows.chunks_exact_mut(n) {
+        let vr = row.get(k).copied().unwrap_or(0.0);
+        if vr == 0.0 {
+            continue;
+        }
+        if let Some(row_tail) = row.get_mut((k + 1)..n) {
+            for (x, &dot_val) in row_tail.iter_mut().zip(scratch.dots.iter()) {
+                *x -= dot_val * vr;
+            }
         }
     }
 }
@@ -335,20 +421,47 @@ impl PivotedQr {
             return Err(MathError::DimensionMismatch { expected: self.nrows, actual: mat.nrows() });
         }
         let cols = mat.ncols();
+        if cols == 0 {
+            return Ok(());
+        }
+        let mut accs = vec![NeumaierSum::new(); cols];
+        let mut ws = Vec::with_capacity(cols);
         for (k, &tau) in self.taus.iter().enumerate().rev() {
             if tau == 0.0 {
                 continue;
             }
-            for c in 0..cols {
-                let mut acc = NeumaierSum::new();
-                acc.add(mat.entry(k, c));
-                for r in (k + 1)..self.nrows {
-                    acc.add(self.factors.entry(r, k) * mat.entry(r, c));
+            accs.fill(NeumaierSum::new());
+            ws.clear();
+            let data = mat.as_mut_slice();
+            let Some(rows_from_k) = data.get_mut(k * cols..self.nrows * cols) else {
+                continue;
+            };
+            let (row_k, trailing_rows) = rows_from_k.split_at_mut(cols);
+            for (acc, &v) in accs.iter_mut().zip(row_k.iter()) {
+                acc.add(v);
+            }
+            for (offset, row) in trailing_rows.chunks_exact(cols).enumerate() {
+                let vr = self.factors.entry(k + 1 + offset, k);
+                if vr == 0.0 {
+                    continue;
                 }
-                let w = tau * acc.total();
-                mat.set_in_bounds(k, c, mat.entry(k, c) - w);
-                for r in (k + 1)..self.nrows {
-                    mat.set_in_bounds(r, c, mat.entry(r, c) - w * self.factors.entry(r, k));
+                for (acc, &v) in accs.iter_mut().zip(row.iter()) {
+                    acc.add(vr * v);
+                }
+            }
+            for acc in &accs {
+                ws.push(tau * acc.total());
+            }
+            for (x, &w) in row_k.iter_mut().zip(ws.iter()) {
+                *x -= w;
+            }
+            for (offset, row) in trailing_rows.chunks_exact_mut(cols).enumerate() {
+                let vr = self.factors.entry(k + 1 + offset, k);
+                if vr == 0.0 {
+                    continue;
+                }
+                for (x, &w) in row.iter_mut().zip(ws.iter()) {
+                    *x -= w * vr;
                 }
             }
         }
@@ -624,7 +737,14 @@ pub fn solve_linear_least_squares(x: &DenseMatrix, y: &[f64]) -> Result<(LeastSq
         let cov_s = pqr.unpermute_covariance(&r_inv)?;
         if !is_borderline_singular_cov(&cov_s, pqr.default_tol, p) {
             let (beta_refined, rss_refined) = bjorck_refined_qr_solve(&x_pow2, y, &scales, &pqr)?;
-            let cov_u = refined_covariance(&x_pow2, &scales, &pqr, &r_inv)?;
+            let max_scaled_diag = (0..p).fold(0.0_f64, |acc, i| acc.max(cov_s.entry(i, i).abs()));
+            // Well-conditioned column-equilibrated designs (kappa <= 1e4) already have full
+            // precision in `cov_s`; reserve the second `n x p` QR pass for ill-conditioned designs.
+            let cov_u = if max_scaled_diag.is_finite() && max_scaled_diag <= 1e8 {
+                unscale_covariance(&cov_s, &scales)?
+            } else {
+                refined_covariance(&x_pow2, &scales, &pqr, &r_inv)?
+            };
             return Ok((
                 LeastSquaresSolution { coefficients: beta_refined, rank: p, aliased_columns: Vec::new(), rss: rss_refined, df_residual: n - p },
                 cov_u,

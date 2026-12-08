@@ -955,7 +955,22 @@ impl ScanTarget<'_> {
         }
     }
 
-    fn write_row(&mut self, py: u32, x_start: u32, row_cov: &[u8]) {
+    fn build_color_lut(&self) -> Option<[BakedPixel; 17]> {
+        match self {
+            Self::Image { color, .. } => {
+                let mut lut = [BakedPixel::Empty; 17];
+                for (hits, slot) in lut.iter_mut().enumerate().skip(1) {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let h = hits as u8;
+                    *slot = bake_pixel(h, 0, Some(*color), None);
+                }
+                Some(lut)
+            }
+            Self::FillMask { .. } | Self::StrokeMask { .. } => None,
+        }
+    }
+
+    fn write_row(&mut self, py: u32, x_start: u32, row_cov: &[u8], lut: Option<&[BakedPixel; 17]>) {
         match self {
             Self::Image { img, color } => {
                 let Some(row_start) =
@@ -963,12 +978,26 @@ impl ScanTarget<'_> {
                 else {
                     return;
                 };
-                let color = *color;
-                for (offset, &hits) in row_cov.iter().enumerate() {
-                    if hits > 0 {
-                        let idx = row_start + offset * 4;
-                        if let Some(px) = img.rgba.get_mut(idx..idx + 4) {
-                            blend_pixel_slice(px, color, f64::from(hits) / 16.0);
+                let Some(row_end) = row_cov.len().checked_mul(4).and_then(|n| row_start.checked_add(n)) else {
+                    return;
+                };
+                let Some(dst_row) = img.rgba.get_mut(row_start..row_end) else {
+                    return;
+                };
+                if let Some(lut) = lut {
+                    for (dst, &hits) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(row_cov.iter()) {
+                        if hits == 0 {
+                            continue;
+                        }
+                        if let Some(&px) = lut.get(usize::from(hits.min(16))) {
+                            blend_baked_pixel_onto(dst, px);
+                        }
+                    }
+                } else {
+                    let color = *color;
+                    for (dst, &hits) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(row_cov.iter()) {
+                        if hits > 0 {
+                            blend_pixel_slice(dst, color, f64::from(hits) / 16.0);
                         }
                     }
                 }
@@ -984,7 +1013,7 @@ impl ScanTarget<'_> {
         }
     }
 
-    fn write_stroke_row(&mut self, py: u32, x_start: u32, row_masks: &[u16]) {
+    fn write_stroke_row(&mut self, py: u32, x_start: u32, row_masks: &[u16], lut: Option<&[BakedPixel; 17]>) {
         match self {
             Self::Image { img, color } => {
                 let Some(row_start) =
@@ -992,13 +1021,28 @@ impl ScanTarget<'_> {
                 else {
                     return;
                 };
-                let color = *color;
-                for (offset, &mask) in row_masks.iter().enumerate() {
-                    let hits = mask.count_ones();
-                    if hits > 0 {
-                        let idx = row_start + offset * 4;
-                        if let Some(px) = img.rgba.get_mut(idx..idx + 4) {
-                            blend_pixel_slice(px, color, f64::from(hits) / 16.0);
+                let Some(row_end) = row_masks.len().checked_mul(4).and_then(|n| row_start.checked_add(n)) else {
+                    return;
+                };
+                let Some(dst_row) = img.rgba.get_mut(row_start..row_end) else {
+                    return;
+                };
+                if let Some(lut) = lut {
+                    for (dst, &mask) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(row_masks.iter()) {
+                        if mask == 0 {
+                            continue;
+                        }
+                        let hits = mask.count_ones() as usize;
+                        if let Some(&px) = lut.get(hits.min(16)) {
+                            blend_baked_pixel_onto(dst, px);
+                        }
+                    }
+                } else {
+                    let color = *color;
+                    for (dst, &mask) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(row_masks.iter()) {
+                        let hits = mask.count_ones();
+                        if hits > 0 {
+                            blend_pixel_slice(dst, color, f64::from(hits) / 16.0);
                         }
                     }
                 }
@@ -1668,6 +1712,25 @@ fn blend_baked_translucent_dst(dst: &mut [u8], pr: f32, pg: f32, pb: f32, sa: f3
     *dst_g = clamp_u8((f64::from(pg) + f64::from(*dst_g) * da_inv) / out_a);
     *dst_b = clamp_u8((f64::from(pb) + f64::from(*dst_b) * da_inv) / out_a);
     *dst_a = clamp_u8(out_a * 255.0);
+}
+
+#[inline]
+fn blend_baked_pixel_onto(dst: &mut [u8; 4], px: BakedPixel) {
+    match px {
+        BakedPixel::Empty => {}
+        BakedPixel::Opaque(rgba) => *dst = rgba,
+        BakedPixel::Blend { straight, pr, pg, pb, sa, inv_sa, .. } => {
+            if dst[3] == u8::MAX {
+                dst[0] = clamp_u8_f32(pr + f32::from(dst[0]) * inv_sa);
+                dst[1] = clamp_u8_f32(pg + f32::from(dst[1]) * inv_sa);
+                dst[2] = clamp_u8_f32(pb + f32::from(dst[2]) * inv_sa);
+            } else if dst[3] == 0 {
+                *dst = straight;
+            } else {
+                blend_baked_translucent_dst(dst, pr, pg, pb, sa, inv_sa);
+            }
+        }
+    }
 }
 
 fn blit_baked_stamp(img: &mut RasterImage, stamp: &BakedStamp, anchor_x: i32, anchor_y: i32, canvas_opaque: bool) {
@@ -2450,8 +2513,8 @@ fn flatten_cubic(p0: PointPx, p1: PointPx, p2: PointPx, p3: PointPx, depth: u8, 
 
 #[derive(Debug, Clone, Copy)]
 struct PolyEdge {
-    a: PointPx,
-    b: PointPx,
+    x_at_ymin: f64,
+    inv_slope: f64,
     y_min: f64,
     y_max: f64,
     dir: i32,
@@ -2475,11 +2538,13 @@ fn fill_subpaths_target(mut target: ScanTarget<'_>, subpaths: &[Subpath], clip: 
             max_x = max_x.max(a.x).max(b.x);
             min_y = min_y.min(a.y).min(b.y);
             max_y = max_y.max(a.y).max(b.y);
-            if (a.y - b.y).abs() <= 1e-12 {
+            let dy = b.y - a.y;
+            if dy.abs() <= 1e-12 {
                 continue;
             }
-            let (y_min, y_max, dir) = if a.y < b.y { (a.y, b.y, 1) } else { (b.y, a.y, -1) };
-            scan.edges.push(PolyEdge { a, b, y_min, y_max, dir });
+            let inv_slope = (b.x - a.x) / dy;
+            let (x_at_ymin, y_min, y_max, dir) = if a.y < b.y { (a.x, a.y, b.y, 1) } else { (b.x, b.y, a.y, -1) };
+            scan.edges.push(PolyEdge { x_at_ymin, inv_slope, y_min, y_max, dir });
         }
     }
 
@@ -2491,6 +2556,7 @@ fn fill_subpaths_target(mut target: ScanTarget<'_>, subpaths: &[Subpath], clip: 
     let Some((x_start, x_end, y_start, y_end)) = clipped_pixel_bounds(min_x, min_y, max_x, max_y, clip, bound_w, bound_h) else {
         return;
     };
+    let color_lut = target.build_color_lut();
     let row_len = (x_end - x_start) as usize;
     scan.row_cov.resize(row_len, 0);
     scan.edges.sort_by(|e0, e1| e0.y_min.total_cmp(&e1.y_min));
@@ -2522,7 +2588,7 @@ fn fill_subpaths_target(mut target: ScanTarget<'_>, subpaths: &[Subpath], clip: 
             accumulate_winding_spans(&scan.crossings, x_start, x_end, clip, &mut scan.row_cov);
         }
 
-        target.write_row(py, x_start, &scan.row_cov);
+        target.write_row(py, x_start, &scan.row_cov, color_lut.as_ref());
     }
 }
 
@@ -2531,13 +2597,9 @@ fn collect_scanline_crossings(edges: &[PolyEdge], active: &[usize], y_sub: f64, 
     for &idx in active {
         let Some(edge) = edges.get(idx) else { continue };
         if edge.y_min <= y_sub && y_sub < edge.y_max {
-            let denom = edge.b.y - edge.a.y;
-            if denom.abs() > 1e-12 {
-                let t = (y_sub - edge.a.y) / denom;
-                let x_cross = (1.0 - t) * edge.a.x + t * edge.b.x;
-                if x_cross.is_finite() {
-                    out.push((x_cross, edge.dir));
-                }
+            let x_cross = edge.x_at_ymin + (y_sub - edge.y_min) * edge.inv_slope;
+            if x_cross.is_finite() {
+                out.push((x_cross, edge.dir));
             }
         }
     }
@@ -2559,6 +2621,25 @@ fn accumulate_winding_spans(crossings: &[(f64, i32)], x_start: u32, x_end: u32, 
     }
 }
 
+#[inline]
+fn fill_edge_pixel_subpixels(px: u32, x_start: u32, lo: f64, hi: f64, row_cov: &mut [u8]) {
+    let idx = (px - x_start) as usize;
+    let Some(slot) = row_cov.get_mut(idx) else { return };
+    let px_f = f64::from(px);
+    if lo <= px_f + 0.125 && px_f + 0.875 < hi {
+        *slot = slot.saturating_add(4);
+    } else {
+        let mut hits = 0u8;
+        for &dx_off in &SUBPIXEL_OFFSETS {
+            let x_sub = px_f + dx_off;
+            if lo <= x_sub && x_sub < hi {
+                hits += 1;
+            }
+        }
+        *slot = slot.saturating_add(hits);
+    }
+}
+
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn fill_interval_subpixels(x0: f64, x1: f64, x_start: u32, x_end: u32, clip: ClipRectPx, row_cov: &mut [u8]) {
     let lo = x0.max(clip.min_x);
@@ -2568,22 +2649,21 @@ fn fill_interval_subpixels(x0: f64, x1: f64, x_start: u32, x_end: u32, clip: Cli
     }
     let p_start = (lo.floor().max(f64::from(x_start)) as u32).min(x_end);
     let p_end = (hi.ceil().min(f64::from(x_end)) as u32).max(p_start);
-    for px in p_start..p_end {
-        let idx = (px - x_start) as usize;
-        let Some(slot) = row_cov.get_mut(idx) else { continue };
-        let px_f = f64::from(px);
-        if lo <= px_f + 0.125 && px_f + 0.875 < hi {
-            *slot = slot.saturating_add(4);
-        } else {
-            let mut hits = 0u8;
-            for &dx_off in &SUBPIXEL_OFFSETS {
-                let x_sub = px_f + dx_off;
-                if lo <= x_sub && x_sub < hi {
-                    hits += 1;
-                }
+    if p_start >= p_end {
+        return;
+    }
+    fill_edge_pixel_subpixels(p_start, x_start, lo, hi, row_cov);
+    if p_end > p_start + 1 {
+        let inner_start = (p_start + 1 - x_start) as usize;
+        let inner_end = (p_end - 1 - x_start) as usize;
+        if inner_start < inner_end
+            && let Some(inner) = row_cov.get_mut(inner_start..inner_end)
+        {
+            for slot in inner {
+                *slot = slot.saturating_add(4);
             }
-            *slot = slot.saturating_add(hits);
         }
+        fill_edge_pixel_subpixels(p_end - 1, x_start, lo, hi, row_cov);
     }
 }
 
@@ -2753,6 +2833,7 @@ fn stroke_subpaths_target(
     let Some((x_start, x_end, y_start, y_end)) = clipped_pixel_bounds(min_x, min_y, max_x, max_y, clip, bound_w, bound_h) else {
         return;
     };
+    let color_lut = target.build_color_lut();
 
     scan.pieces.sort_by(|a, b| a.y_min.total_cmp(&b.y_min));
     let row_len = (x_end - x_start) as usize;
@@ -2788,7 +2869,26 @@ fn stroke_subpaths_target(
             }
         }
 
-        target.write_stroke_row(py, x_start, &scan.row_masks);
+        target.write_stroke_row(py, x_start, &scan.row_masks, color_lut.as_ref());
+    }
+}
+
+#[inline]
+fn set_stroke_edge_pixel_bits(px: u32, x_start: u32, lo: f64, hi: f64, shift: usize, row_masks: &mut [u16]) {
+    let idx = (px - x_start) as usize;
+    let Some(slot) = row_masks.get_mut(idx) else { return };
+    let px_f = f64::from(px);
+    if lo <= px_f + 0.125 && px_f + 0.875 < hi {
+        *slot |= 0x0Fu16 << shift;
+    } else {
+        let mut nibble = 0u16;
+        for (kx, &dx_off) in SUBPIXEL_OFFSETS.iter().enumerate() {
+            let x_sub = px_f + dx_off;
+            if lo <= x_sub && x_sub < hi {
+                nibble |= 1u16 << kx;
+            }
+        }
+        *slot |= nibble << shift;
     }
 }
 
@@ -2802,22 +2902,22 @@ fn set_stroke_row_bits(x0: f64, x1: f64, ky: usize, x_start: u32, x_end: u32, cl
     let shift = ky * 4;
     let p_start = (lo.floor().max(f64::from(x_start)) as u32).min(x_end);
     let p_end = (hi.ceil().min(f64::from(x_end)) as u32).max(p_start);
-    for px in p_start..p_end {
-        let idx = (px - x_start) as usize;
-        let Some(slot) = row_masks.get_mut(idx) else { continue };
-        let px_f = f64::from(px);
-        if lo <= px_f + 0.125 && px_f + 0.875 < hi {
-            *slot |= 0x0Fu16 << shift;
-        } else {
-            let mut nibble = 0u16;
-            for (kx, &dx_off) in SUBPIXEL_OFFSETS.iter().enumerate() {
-                let x_sub = px_f + dx_off;
-                if lo <= x_sub && x_sub < hi {
-                    nibble |= 1u16 << kx;
-                }
+    if p_start >= p_end {
+        return;
+    }
+    set_stroke_edge_pixel_bits(p_start, x_start, lo, hi, shift, row_masks);
+    if p_end > p_start + 1 {
+        let full_nibble = 0x0Fu16 << shift;
+        let inner_start = (p_start + 1 - x_start) as usize;
+        let inner_end = (p_end - 1 - x_start) as usize;
+        if inner_start < inner_end
+            && let Some(inner) = row_masks.get_mut(inner_start..inner_end)
+        {
+            for slot in inner {
+                *slot |= full_nibble;
             }
-            *slot |= nibble << shift;
         }
+        set_stroke_edge_pixel_bits(p_end - 1, x_start, lo, hi, shift, row_masks);
     }
 }
 
@@ -3315,7 +3415,7 @@ fn render_text(img: &mut RasterImage, text: &PositionedText, sx: f64, sy: f64, c
             if color.a == 0 {
                 continue;
             }
-            flatten_glyph_commands_into(&glyph.commands, xform, &mut scratch.subpaths, &mut scratch.vec_pool);
+            flatten_glyph_commands_into(&glyph.commands, xform, Some(clip), &mut scratch.subpaths, &mut scratch.vec_pool);
             if !scratch.subpaths.is_empty() {
                 fill_subpaths_target(ScanTarget::Image { img, color }, &scratch.subpaths, clip, &mut scratch.scan);
             }
@@ -3324,9 +3424,15 @@ fn render_text(img: &mut RasterImage, text: &PositionedText, sx: f64, sy: f64, c
     }
 }
 
-fn flatten_glyph_commands_into(cmds: &[GlyphOutlineCmd], xform: TextTransform, subpaths: &mut Vec<Subpath>, pool: &mut Vec<Vec<PointPx>>) {
+fn flatten_glyph_commands_into(
+    cmds: &[GlyphOutlineCmd],
+    xform: TextTransform,
+    clip: Option<ClipRectPx>,
+    subpaths: &mut Vec<Subpath>,
+    pool: &mut Vec<Vec<PointPx>>,
+) {
     reclaim_subpaths(subpaths, pool);
-    let mut ctx = FlattenCtx::new(None);
+    let mut ctx = FlattenCtx::new(clip);
     let mut current: Option<Subpath> = None;
     let mut start_pt: Option<PointPx> = None;
 

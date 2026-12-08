@@ -140,13 +140,13 @@ impl PreferencesFile {
 
 /// Parse, migrate, and normalize a JSON string containing a [`PreferencesFile`], returning warnings.
 pub fn parse_preferences_json_with_warnings(raw: &str) -> Result<(PreferencesFile, Vec<String>), FormatError> {
-    let value: serde_json::Value = serde_json::from_str(raw)?;
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|err| FormatError::json_context("preferences JSON", &err))?;
     let Some(obj) = value.as_object() else {
         return Err(FormatError::Json(String::from("preferences root payload must be a JSON object")));
     };
     let from_version = extract_preferences_version(obj)?;
     let upgraded = upgrade(value, from_version, 0, CURRENT_PREFERENCES_VERSION, PREFERENCES_MIGRATION_STEPS)?;
-    let mut prefs: PreferencesFile = serde_json::from_value(upgraded)?;
+    let mut prefs: PreferencesFile = serde_json::from_value(upgraded).map_err(|err| FormatError::json_context("preferences JSON", &err))?;
     let mut warnings = Vec::new();
     prefs.validate_with_mode(curvebook_doc::ValidationMode::Normalize, &mut warnings)?;
     Ok((prefs, warnings))
@@ -202,7 +202,7 @@ pub fn save_preferences_file(path: &Path, prefs: &PreferencesFile) -> Result<(),
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
     }
     curvebook_platform::fs::write_atomic(path, &bytes)?;
     Ok(())

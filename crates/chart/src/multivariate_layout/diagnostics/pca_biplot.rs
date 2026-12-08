@@ -157,7 +157,12 @@ fn extract_optional_mv_meta(
     }
 }
 
-fn compute_biplot_from_datasheet(ds: &curvebook_doc::DataSheet, selected: &[usize], standardize: bool) -> Option<PcaBiplotExtracted> {
+fn compute_biplot_from_datasheet(
+    ds: &curvebook_doc::DataSheet,
+    selected: &[usize],
+    standardize: bool,
+    warnings: &mut Vec<ChartWarning>,
+) -> Option<PcaBiplotExtracted> {
     let (var_labels, obs_labels, rows, row_groups, group_names, row_sources) = match &ds.archetype {
         TableArchetype::MultipleVariables(mv) => {
             let num_cols = select_mv_numeric_cols(mv, selected);
@@ -241,8 +246,20 @@ fn compute_biplot_from_datasheet(ds: &curvebook_doc::DataSheet, selected: &[usiz
         return None;
     }
     let flat: Vec<f64> = rows.into_iter().flat_map(IntoIterator::into_iter).collect();
-    let mat = DenseMatrix::from_row_major(n, p, flat).ok()?;
-    let pca = pca_analysis(&mat, &var_labels, standardize, None).ok()?;
+    let mat = match DenseMatrix::from_row_major(n, p, flat) {
+        Ok(m) => m,
+        Err(err) => {
+            warnings.push(ChartWarning::new("pca_computation_failed", format!("PCA biplot matrix construction failed: {err}")));
+            return None;
+        }
+    };
+    let pca = match pca_analysis(&mat, &var_labels, standardize, None) {
+        Ok(p) => p,
+        Err(err) => {
+            warnings.push(ChartWarning::new("pca_computation_failed", format!("PCA biplot computation skipped: {err}")));
+            return None;
+        }
+    };
     if pca.eigenvalues.len() < 2 {
         return None;
     }
@@ -354,7 +371,7 @@ fn extract_pca_biplot_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             _ => true,
         };
         if let Some(src_ds) = res.analysis.source_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)) {
-            return compute_biplot_from_datasheet(src_ds, &res.analysis.selected_data_sets, standardize);
+            return compute_biplot_from_datasheet(src_ds, &res.analysis.selected_data_sets, standardize, warnings);
         }
     }
 
@@ -363,7 +380,7 @@ fn extract_pca_biplot_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
     }
 
     let ds = resolve_source_data_sheet_checked(graph, doc, warnings)?;
-    compute_biplot_from_datasheet(ds, &[], true)
+    compute_biplot_from_datasheet(ds, &[], true, warnings)
 }
 
 /// Compile [`curvebook_doc::DiagnosticPlotKind::PcaBiplot`] combining observation scores

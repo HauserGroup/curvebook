@@ -49,6 +49,7 @@ pub struct PowerStudioEguiState {
     pub hover_n: Option<u32>,
     pub narrative_copied: bool,
     pub last_copied_narrative: Option<String>,
+    pub narrative_copy_error: Option<String>,
     pub last_edit_result_sheet_id: Option<curvebook_doc::SheetId>,
 }
 
@@ -67,6 +68,7 @@ pub(crate) fn reset_results_transient_state(state: &mut PowerStudioEguiState) {
     state.hover_n = None;
     state.narrative_copied = false;
     state.last_copied_narrative = None;
+    state.narrative_copy_error = None;
     state.last_edit_result_sheet_id = None;
 }
 
@@ -1139,15 +1141,29 @@ fn render_stage4_results(
                 state.narrative_copied,
                 &ControlEnablement::enabled(),
             ) {
-                if let Ok(status) = app.write_clipboard_text(&narrative)
-                    && status.available
-                {
-                    state.narrative_copied = true;
-                    state.last_copied_narrative = Some(narrative);
-                } else {
-                    state.narrative_copied = false;
-                    state.last_copied_narrative = None;
+                match app.write_clipboard_text(&narrative) {
+                    Ok(status) if status.available => {
+                        state.narrative_copied = true;
+                        state.last_copied_narrative = Some(narrative);
+                        state.narrative_copy_error = None;
+                    }
+                    Ok(status) => {
+                        state.narrative_copied = false;
+                        state.last_copied_narrative = None;
+                        let detail = if status.detail.trim().is_empty() { "OS clipboard unavailable" } else { status.detail.as_str() };
+                        state.narrative_copy_error = Some(format!("Could not copy narrative report to OS clipboard ({detail})."));
+                    }
+                    Err(err) => {
+                        state.narrative_copied = false;
+                        state.last_copied_narrative = None;
+                        state.narrative_copy_error = Some(format!("Failed to copy narrative report to OS clipboard: {err}"));
+                    }
                 }
+            }
+            if let Some(copy_err) = state.narrative_copy_error.as_deref() {
+                form.ui.add_space(4.0);
+                let err_resp = form.ui.label(egui::RichText::new(copy_err).color(tokens.error).size(tokens.metrics.font_ui_section_pt));
+                form.record_response(&err_resp, "power.copy_narrative.error", "status", copy_err, None, Some(json!(copy_err)), true, None);
             }
         }
         PowerResultsSubTab::PowerCurve => {

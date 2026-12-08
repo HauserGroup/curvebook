@@ -84,7 +84,7 @@ pub(super) fn compile_contingency(graph: &GraphSheet, doc: &ProjectDocument, sce
     );
 
     let r = scene.plot_rect_pt;
-    let bar_border = solid_stroke(Rgba8::rgb(40, 40, 40), 0.75, LineDashStyle::Solid);
+    let bar_border = solid_stroke(Rgba8::BLACK, 0.75, LineDashStyle::Solid);
     let y_base_pt = y_axis.map_value(0.0).map_or(r.bottom(), |(_, pt)| crate::clamp_f64_safe(pt, r.y, r.bottom()));
     let mut warned_log_clip = false;
 

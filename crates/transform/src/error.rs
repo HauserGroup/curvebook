@@ -125,7 +125,16 @@ impl fmt::Display for TransformError {
     }
 }
 
-impl std::error::Error for TransformError {}
+impl std::error::Error for TransformError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Doc(err) => Some(err),
+            Self::Math(err) => Some(err),
+            Self::SummaryPoint(err) => Some(err),
+            _ => None,
+        }
+    }
+}
 
 impl From<DocError> for TransformError {
     fn from(value: DocError) -> Self {

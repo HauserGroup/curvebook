@@ -120,7 +120,16 @@ impl fmt::Display for StatsError {
     }
 }
 
-impl std::error::Error for StatsError {}
+impl std::error::Error for StatsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::SummaryPoint(err) => Some(err),
+            Self::Math(err) => Some(err),
+            Self::Doc(err) => Some(err),
+            _ => None,
+        }
+    }
+}
 
 impl From<MathError> for StatsError {
     fn from(value: MathError) -> Self {
