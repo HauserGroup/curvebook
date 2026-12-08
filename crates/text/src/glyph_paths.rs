@@ -9,16 +9,17 @@
 use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::sync::Arc;
 
 use curvebook_palette::Rgba8;
 use read_fonts::model::Error as FontModelError;
 use read_fonts::ps::cff::CffFontRef;
 use read_fonts::ps::cff::blend::BlendState;
 use read_fonts::ps::cff::index::Index;
-use read_fonts::ps::charstring::{self, CharstringContext, CharstringKind, CommandSink};
+use read_fonts::ps::charstring::{self, CharstringContext, CharstringKind};
 use read_fonts::tables::glyf::{Glyf, Glyph};
 use read_fonts::tables::loca::Loca;
-use read_fonts::types::{Fixed, GlyphId, Tag};
+use read_fonts::types::{GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
 use serde::{Deserialize, Serialize};
 use skrifa::instance::{LocationRef, Size};
@@ -380,10 +381,70 @@ pub fn outline_ttf_glyph(
     font_size_pt: f64,
     italic_slant: bool,
 ) -> Option<Vec<GlyphOutlineCmd>> {
+    let gid = ttf.glyph_id(ch)?;
+    outline_ttf_glyph_by_gid(ttf, gid, origin_x_pt, origin_y_pt, font_size_pt, italic_slant)
+}
+
+pub(crate) fn outline_ttf_glyph_unit_em_by_gid(ttf: &TrueTypeFont<'_>, gid: u16) -> Option<Arc<[GlyphOutlineCmd]>> {
+    let cmds = outline_ttf_glyph_by_gid(ttf, gid, 0.0, 0.0, 1.0, false)?;
+    Some(Arc::from(cmds))
+}
+
+pub(crate) fn materialize_unit_em_outline(
+    unit_cmds: &[GlyphOutlineCmd],
+    origin_x_pt: f64,
+    origin_y_pt: f64,
+    font_size_pt: f64,
+    italic_slant: bool,
+) -> Option<Vec<GlyphOutlineCmd>> {
     if !origin_x_pt.is_finite() || !origin_y_pt.is_finite() || !font_size_pt.is_finite() || font_size_pt <= 0.0 {
         return None;
     }
-    let gid = ttf.glyph_id(ch)?;
+    let slant = if italic_slant { 0.2125 } else { 0.0 };
+    let map = |ux: f64, uy: f64| -> Option<(f64, f64)> {
+        let x_pt = origin_x_pt + (ux - uy * slant) * font_size_pt;
+        let y_pt = origin_y_pt + uy * font_size_pt;
+        (x_pt.is_finite() && y_pt.is_finite()).then_some((x_pt, y_pt))
+    };
+    let mut out = Vec::with_capacity(unit_cmds.len());
+    for &cmd in unit_cmds {
+        match cmd {
+            GlyphOutlineCmd::MoveTo { x_pt, y_pt } => {
+                let (x_pt, y_pt) = map(x_pt, y_pt)?;
+                out.push(GlyphOutlineCmd::MoveTo { x_pt, y_pt });
+            }
+            GlyphOutlineCmd::LineTo { x_pt, y_pt } => {
+                let (x_pt, y_pt) = map(x_pt, y_pt)?;
+                out.push(GlyphOutlineCmd::LineTo { x_pt, y_pt });
+            }
+            GlyphOutlineCmd::QuadTo { cx_pt, cy_pt, x_pt, y_pt } => {
+                let (cx_pt, cy_pt) = map(cx_pt, cy_pt)?;
+                let (x_pt, y_pt) = map(x_pt, y_pt)?;
+                out.push(GlyphOutlineCmd::QuadTo { cx_pt, cy_pt, x_pt, y_pt });
+            }
+            GlyphOutlineCmd::CubicTo { c1x_pt, c1y_pt, c2x_pt, c2y_pt, x_pt, y_pt } => {
+                let (c1x_pt, c1y_pt) = map(c1x_pt, c1y_pt)?;
+                let (c2x_pt, c2y_pt) = map(c2x_pt, c2y_pt)?;
+                let (x_pt, y_pt) = map(x_pt, y_pt)?;
+                out.push(GlyphOutlineCmd::CubicTo { c1x_pt, c1y_pt, c2x_pt, c2y_pt, x_pt, y_pt });
+            }
+            GlyphOutlineCmd::Close => out.push(GlyphOutlineCmd::Close),
+        }
+    }
+    Some(out)
+}
+
+fn outline_ttf_glyph_by_gid(
+    ttf: &TrueTypeFont<'_>,
+    gid: u16,
+    origin_x_pt: f64,
+    origin_y_pt: f64,
+    font_size_pt: f64,
+    italic_slant: bool,
+) -> Option<Vec<GlyphOutlineCmd>> {
+    if !origin_x_pt.is_finite() || !origin_y_pt.is_finite() || !font_size_pt.is_finite() || font_size_pt <= 0.0 {
+        return None;
+    }
     let upem = f64::from(ttf.units_per_em());
     if upem <= 0.0 {
         return None;
@@ -391,23 +452,6 @@ pub fn outline_ttf_glyph(
     let font_ref = ttf.font_ref();
     let outlines = OutlineGlyphCollection::new(font_ref);
     let format = outlines.format()?;
-    match format {
-        OutlineGlyphFormat::Glyf => {
-            validate_glyf_budgets(font_ref, gid, ttf.index_to_loc_format() == 1)?;
-        }
-        OutlineGlyphFormat::Cff => {
-            validate_cff_budgets(font_ref, gid, ttf.units_per_em(), false)?;
-        }
-        OutlineGlyphFormat::Cff2 => {
-            validate_cff_budgets(font_ref, gid, ttf.units_per_em(), true)?;
-        }
-        _ => {
-            if ttf.has_glyf_outlines() {
-                validate_glyf_budgets(font_ref, gid, ttf.index_to_loc_format() == 1)?;
-            }
-        }
-    }
-    let outline_glyph = outlines.get(GlyphId::from(gid))?;
     let mut cmds = Vec::new();
     let mut pen = GlyphOutlinePen {
         origin_x: origin_x_pt,
@@ -421,8 +465,28 @@ pub fn outline_ttf_glyph(
         failed: false,
         out: &mut cmds,
     };
-    let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default()).with_path_style(PathStyle::HarfBuzz);
-    outline_glyph.draw(settings, &mut pen).ok()?;
+    match format {
+        OutlineGlyphFormat::Cff => {
+            draw_cff_outline_checked(font_ref, gid, ttf.units_per_em(), false, &mut pen)?;
+        }
+        OutlineGlyphFormat::Cff2 => {
+            draw_cff_outline_checked(font_ref, gid, ttf.units_per_em(), true, &mut pen)?;
+        }
+        OutlineGlyphFormat::Glyf => {
+            validate_glyf_budgets(font_ref, gid, ttf.index_to_loc_format() == 1)?;
+            let outline_glyph = outlines.get(GlyphId::from(gid))?;
+            let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default()).with_path_style(PathStyle::HarfBuzz);
+            outline_glyph.draw(settings, &mut pen).ok()?;
+        }
+        _ => {
+            if ttf.has_glyf_outlines() {
+                validate_glyf_budgets(font_ref, gid, ttf.index_to_loc_format() == 1)?;
+            }
+            let outline_glyph = outlines.get(GlyphId::from(gid))?;
+            let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default()).with_path_style(PathStyle::HarfBuzz);
+            outline_glyph.draw(settings, &mut pen).ok()?;
+        }
+    }
     if pen.failed {
         return None;
     }
@@ -478,10 +542,11 @@ fn build_glyph_commands_with_fonts(
     preferred_ttf: Option<&TrueTypeFont<'_>>,
 ) -> (Vec<GlyphOutlineCmd>, f64) {
     if let Some(ttf) = preferred_ttf
-        && let Some(cmds) = outline_ttf_glyph(ttf, ch, pen_x, origin_y, glyph_size, slope == SpanSlope::Italic)
+        && let Some(gid) = ttf.glyph_id(ch)
+        && let Some(cmds) = outline_ttf_glyph_by_gid(ttf, gid, pen_x, origin_y, glyph_size, slope == SpanSlope::Italic)
         && (!cmds.is_empty() || ch.is_control())
     {
-        let adv_em = ttf.advance_em(ch).unwrap_or_else(|| core14_advance_em(ch, weight, slope));
+        let adv_em = ttf.advance_em_for_gid(gid).unwrap_or_else(|| core14_advance_em(ch, weight, slope));
         return (cmds, adv_em);
     }
     if let Some((cmds, adv_em)) = fonts.outline_char(family, weight, slope, ch, pen_x, origin_y, glyph_size, true) {
@@ -616,39 +681,7 @@ impl CharstringContext for BoundedCharstringContext<'_> {
     }
 }
 
-struct CffBudgetSink {
-    contours: usize,
-    segments: usize,
-    overflowed: bool,
-}
-
-impl CommandSink for CffBudgetSink {
-    fn move_to(&mut self, _x: Fixed, _y: Fixed) {
-        self.contours = self.contours.saturating_add(1);
-        self.segments = self.segments.saturating_add(1);
-        if self.contours > MAX_TTF_CONTOURS || self.segments > MAX_TTF_TOTAL_POINTS {
-            self.overflowed = true;
-        }
-    }
-
-    fn line_to(&mut self, _x: Fixed, _y: Fixed) {
-        self.segments = self.segments.saturating_add(1);
-        if self.segments > MAX_TTF_TOTAL_POINTS {
-            self.overflowed = true;
-        }
-    }
-
-    fn curve_to(&mut self, _cx0: Fixed, _cy0: Fixed, _cx1: Fixed, _cy1: Fixed, _x: Fixed, _y: Fixed) {
-        self.segments = self.segments.saturating_add(1);
-        if self.segments > MAX_TTF_TOTAL_POINTS {
-            self.overflowed = true;
-        }
-    }
-
-    fn close(&mut self) {}
-}
-
-fn validate_cff_budgets(font: &FontRef<'_>, gid: u16, upem: u16, is_cff2: bool) -> Option<()> {
+fn draw_cff_outline_checked(font: &FontRef<'_>, gid: u16, upem: u16, is_cff2: bool, pen: &mut GlyphOutlinePen<'_>) -> Option<()> {
     let table_bytes = if is_cff2 { font.table_data(Tag::new(b"CFF2"))?.as_bytes() } else { font.table_data(Tag::new(b"CFF "))?.as_bytes() };
     let cff = if is_cff2 {
         CffFontRef::new_cff2(table_bytes, Some(i32::from(upem))).ok()?
@@ -673,9 +706,8 @@ fn validate_cff_budgets(font: &FontRef<'_>, gid: u16, upem: u16, is_cff2: bool) 
         remaining_calls: Cell::new(MAX_CFF_SUBR_CALLS),
         remaining_bytes: Cell::new(remaining_bytes),
     };
-    let mut sink = CffBudgetSink { contours: 0, segments: 0, overflowed: false };
-    charstring::evaluate(&ctx, blend, charstring_data, &mut sink).ok()?;
-    (!sink.overflowed).then_some(())
+    charstring::evaluate(&ctx, blend, charstring_data, pen).ok()?;
+    (!pen.failed).then_some(())
 }
 
 struct GlyphOutlinePen<'a> {

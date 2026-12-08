@@ -150,12 +150,13 @@ pub fn compile_xy_graph_with_options(
             mb.total_cmp(&ma).then_with(|| lb.total_cmp(&la)).then_with(|| a.cmp(&b))
         });
     }
+    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let mut curve_samples_pt: Vec<PointPt> = Vec::new();
     for idx in render_order {
         let series_spec = &graph.spec.series[idx];
         let data = &extracted[idx];
         let target_y = if series_spec.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
-        render_xy_series(scene, &graph.spec, series_spec, data, &x_axis, target_y);
+        render_xy_series(scene, &graph.spec, &override_idx, series_spec, data, &x_axis, target_y);
         if options.fit_summary.enabled
             && let Some(ov) = &data.fitted_overlay
         {
@@ -558,14 +559,14 @@ fn collect_xy_domain_values(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
     (x_vals, y_vals, y2_vals)
 }
 
-fn is_xy_summary_row_hidden(graph_spec: &GraphSpec, spec: &SeriesSpec, data: &ExtractedXySeries, row: usize) -> bool {
+fn is_xy_summary_row_hidden(override_idx: &crate::PointOverrideIndex<'_>, spec: &SeriesSpec, data: &ExtractedXySeries, row: usize) -> bool {
     if !data.replicates.is_empty() && spec.y_error_bars.is_none() {
         let mut has_row_rep = false;
         let mut all_reps_hidden = true;
         for &(_, _, rep_row, subcol) in &data.replicates {
             if rep_row == row {
                 has_row_rep = true;
-                if !crate::is_point_hidden(graph_spec, data.series_index, row, Some(subcol)) {
+                if !override_idx.is_point_hidden(data.series_index, row, Some(subcol)) {
                     all_reps_hidden = false;
                     break;
                 }
@@ -575,12 +576,13 @@ fn is_xy_summary_row_hidden(graph_spec: &GraphSpec, spec: &SeriesSpec, data: &Ex
             return all_reps_hidden;
         }
     }
-    crate::is_point_hidden(graph_spec, data.series_index, row, Some(0))
+    override_idx.is_point_hidden(data.series_index, row, Some(0))
 }
 
 fn render_xy_series(
     scene: &mut ChartScene,
     graph_spec: &GraphSpec,
+    override_idx: &crate::PointOverrideIndex<'_>,
     spec: &SeriesSpec,
     data: &ExtractedXySeries,
     x_axis: &SegmentedAxis,
@@ -640,7 +642,7 @@ fn render_xy_series(
     let markers_emit_replicates = marker_opt.is_some() && !data.replicates.is_empty() && spec.y_error_bars.is_none();
     let track_replicates_for_hidden = !data.replicates.is_empty() && (is_spaghetti || markers_emit_replicates);
     let CollectedXyRuns { data_runs, summary_markers } = collect_xy_runs_and_hidden_warnings(
-        graph_spec,
+        override_idx,
         spec,
         data,
         x_axis,
@@ -653,7 +655,7 @@ fn render_xy_series(
     // 2b. Vertical bars when series GDO is `BarWithReplicates`
     let mut bars_emitted_points = false;
     if is_bar {
-        bars_emitted_points = render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { graph_spec, spec, y_axis, dy_pt, clip });
+        bars_emitted_points = render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip });
     }
 
     // 3. Area fill under connecting lines (clipped analytically per discontinuous segment,
@@ -701,7 +703,7 @@ fn render_xy_series(
         });
         render_replicate_trajectories(
             scene,
-            graph_spec,
+            override_idx,
             data,
             &ReplicateTrajectoryCtx {
                 x_axis,
@@ -726,7 +728,7 @@ fn render_xy_series(
         _ => marker_opt.map_or(data.default_color, |m| m.stroke_color),
     };
     for pt in &data.points {
-        if is_xy_summary_row_hidden(graph_spec, spec, data, pt.row) {
+        if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
             continue;
         }
         let shifted_x = pt.x_center + dx_data;
@@ -760,7 +762,7 @@ fn render_xy_series(
     // 6. Markers (either raw individual replicates when y_error_bars is None, or summarized centers)
     if let Some(marker) = marker_opt {
         let ctx = XyMarkerCtx {
-            spec: graph_spec,
+            override_idx,
             x_axis,
             y_axis,
             marker,
@@ -780,7 +782,7 @@ fn render_xy_series(
 }
 
 struct XyBarRenderCtx<'a> {
-    graph_spec: &'a GraphSpec,
+    override_idx: &'a crate::PointOverrideIndex<'a>,
     spec: &'a SeriesSpec,
     y_axis: &'a SegmentedAxis,
     dy_pt: f64,
@@ -793,7 +795,7 @@ fn render_xy_bars(
     summary_markers: &[(PointPt, usize, f64, f64)],
     ctx: &XyBarRenderCtx<'_>,
 ) -> bool {
-    let &XyBarRenderCtx { graph_spec, spec, y_axis, dy_pt, clip } = ctx;
+    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip } = ctx;
     let GraphicalDataObject::BarWithReplicates { fill_color, border_color, border_width_pt, replicate_overlay, .. } = spec.gdo else {
         return false;
     };
@@ -847,7 +849,7 @@ fn render_xy_bars(
             mapped.map(|px| PointPt::new(px, py + dy_pt))
         };
         for &(rx, ry, row, subcol) in &data.replicates {
-            let Some(marker) = crate::resolve_overridden_marker_for_cell(graph_spec, data.series_index, row, Some(subcol), dot_style) else {
+            let Some(marker) = override_idx.resolve_marker_for_cell(data.series_index, row, Some(subcol), dot_style) else {
                 continue;
             };
             let pt = if let Some(p) = x_ax_pt(rx, ry) {
@@ -871,7 +873,12 @@ struct ReplicateTrajectoryCtx<'a> {
     clip: RectPt,
 }
 
-fn render_replicate_trajectories(scene: &mut ChartScene, graph_spec: &GraphSpec, data: &ExtractedXySeries, ctx: &ReplicateTrajectoryCtx<'_>) {
+fn render_replicate_trajectories(
+    scene: &mut ChartScene,
+    override_idx: &crate::PointOverrideIndex<'_>,
+    data: &ExtractedXySeries,
+    ctx: &ReplicateTrajectoryCtx<'_>,
+) {
     let &ReplicateTrajectoryCtx { x_axis, y_axis, line_style, offsets, emit_meta, clip } = ctx;
     let (dx_data, dx_pt, dy_pt) = offsets;
     let mut subcols: Vec<usize> = data.replicates.iter().map(|&(_, _, _, sc)| sc).collect();
@@ -883,7 +890,7 @@ fn render_replicate_trajectories(scene: &mut ChartScene, graph_spec: &GraphSpec,
 
     let mut cell_lookup: std::collections::BTreeMap<(usize, usize), (f64, f64)> = std::collections::BTreeMap::new();
     for &(rx, ry, row, subcol) in &data.replicates {
-        if !crate::is_point_hidden(graph_spec, data.series_index, row, Some(subcol)) {
+        if !override_idx.is_point_hidden(data.series_index, row, Some(subcol)) {
             cell_lookup.insert((row, subcol), (rx, ry));
         }
     }
@@ -1009,7 +1016,7 @@ fn series_z_size(gdo: &GraphicalDataObject) -> (f64, f64) {
 }
 
 struct XyMarkerCtx<'a> {
-    spec: &'a GraphSpec,
+    override_idx: &'a crate::PointOverrideIndex<'a>,
     x_axis: &'a SegmentedAxis,
     y_axis: &'a SegmentedAxis,
     marker: MarkerStyle,
@@ -1040,7 +1047,7 @@ fn push_xy_point_meta(
 fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_markers: &[(PointPt, usize, f64, f64)], ctx: &XyMarkerCtx<'_>) {
     if ctx.use_replicates {
         for &(rx, ry, row, subcol) in &data.replicates {
-            let Some(marker) = crate::resolve_overridden_marker_for_cell(ctx.spec, data.series_index, row, Some(subcol), ctx.marker) else {
+            let Some(marker) = ctx.override_idx.resolve_marker_for_cell(data.series_index, row, Some(subcol), ctx.marker) else {
                 continue;
             };
             let shifted_x = rx + ctx.dx_data;
@@ -1056,7 +1063,7 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
         }
     } else {
         for &(pt, row, vx, vy) in summary_markers {
-            let Some(marker) = crate::resolve_overridden_marker_for_cell(ctx.spec, data.series_index, row, Some(0), ctx.marker) else {
+            let Some(marker) = ctx.override_idx.resolve_marker_for_cell(data.series_index, row, Some(0), ctx.marker) else {
                 continue;
             };
             emit_marker(&mut scene.primitives, pt, &marker, Some(ctx.clip));
@@ -1242,7 +1249,7 @@ struct CollectedXyRuns {
 
 #[allow(clippy::too_many_arguments)]
 fn collect_xy_runs_and_hidden_warnings(
-    graph_spec: &GraphSpec,
+    override_idx: &crate::PointOverrideIndex<'_>,
     spec: &SeriesSpec,
     data: &ExtractedXySeries,
     x_axis: &SegmentedAxis,
@@ -1258,7 +1265,7 @@ fn collect_xy_runs_and_hidden_warnings(
     let mut hidden_tracker = XyHiddenTracker::default();
 
     for pt in &data.points {
-        if is_xy_summary_row_hidden(graph_spec, spec, data, pt.row) {
+        if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
             continue;
         }
         let shifted_x = pt.x_center + dx_data;
@@ -1290,7 +1297,7 @@ fn collect_xy_runs_and_hidden_warnings(
 
     if track_replicates_for_hidden {
         for &(rx, ry, row, subcol) in &data.replicates {
-            if crate::is_point_hidden(graph_spec, data.series_index, row, Some(subcol)) {
+            if override_idx.is_point_hidden(data.series_index, row, Some(subcol)) {
                 continue;
             }
             let shifted_x = rx + dx_data;

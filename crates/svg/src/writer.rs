@@ -141,7 +141,8 @@ struct SvgImageAsset<'a> {
 
 struct SvgRenderCtx<'a> {
     options: &'a SvgExportOptions,
-    bundled_fonts: &'a [(&'a str, &'a [u8])],
+    embed_faces: bool,
+    editable_font_family: String,
     prec: usize,
     style_prec: usize,
     opacity_prec: usize,
@@ -158,10 +159,20 @@ struct SvgRenderCtx<'a> {
 }
 
 impl<'a> SvgRenderCtx<'a> {
-    fn new(options: &'a SvgExportOptions, bundled_fonts: &'a [(&'a str, &'a [u8])], prec: usize, max_output_bytes: usize, id_prefix: String) -> Self {
+    fn new(
+        options: &'a SvgExportOptions,
+        bundled_fonts: &'a [(&'a str, &'a [u8])],
+        prec: usize,
+        max_output_bytes: usize,
+        id_prefix: String,
+        estimated_body_bytes: usize,
+    ) -> Self {
+        let embed_faces = has_embeddable_faces(options, bundled_fonts);
+        let editable_font_family = if options.outline_text { String::new() } else { build_editable_font_family(bundled_fonts, embed_faces) };
         Self {
             options,
-            bundled_fonts,
+            embed_faces,
+            editable_font_family,
             prec,
             style_prec: prec.max(3),
             opacity_prec: prec.max(3),
@@ -170,7 +181,7 @@ impl<'a> SvgRenderCtx<'a> {
             image_assets: Vec::new(),
             image_buckets: BTreeMap::new(),
             has_images: false,
-            body: String::with_capacity(2048),
+            body: String::with_capacity(estimated_body_bytes.max(2048).min(max_output_bytes).min(1024 * 1024)),
             clip_depth: 0,
             total_path_commands: 0,
             defs_estimated_bytes: 0,
@@ -397,7 +408,8 @@ fn render_svg_with_limits(
     let w = format_scalar(scene.width_pt, prec)?;
     let h = format_scalar(scene.height_pt, prec)?;
 
-    let mut ctx = SvgRenderCtx::new(options, bundled_fonts, prec, max_output_bytes, scene_id_prefix(scene));
+    let estimated_body_bytes = scene.primitives.len().saturating_mul(128);
+    let mut ctx = SvgRenderCtx::new(options, bundled_fonts, prec, max_output_bytes, scene_id_prefix(scene), estimated_body_bytes);
     let skip_first_bg = options.transparent_bg && scene.background.is_some_and(|bg| is_matching_full_bg_rect(scene, bg));
     let start_idx = usize::from(skip_first_bg);
     for prim in scene.primitives.iter().skip(start_idx) {
@@ -465,7 +477,7 @@ fn render_svg_with_limits(
         }
     }
 
-    write_defs(&mut out, &ctx.clips.entries, &ctx.image_assets, options, bundled_fonts);
+    write_defs(&mut out, &ctx.clips.entries, &ctx.image_assets, options, bundled_fonts, ctx.embed_faces);
     let final_len = out.len().saturating_add(ctx.body.len()).saturating_add("</svg>\n".len());
     if final_len > max_output_bytes {
         return Err(SvgError::InvalidScene { message: format!("SVG output size {final_len} bytes exceeds maximum {max_output_bytes} bytes") });
@@ -506,8 +518,14 @@ pub fn svg_embed_fonts_warning_for_faces(options: &SvgExportOptions, bundled_fon
     }
 }
 
-fn write_defs(out: &mut String, clips: &[ClipEntry], images: &[SvgImageAsset<'_>], options: &SvgExportOptions, bundled_fonts: &[(&str, &[u8])]) {
-    let embed_faces = has_embeddable_faces(options, bundled_fonts);
+fn write_defs(
+    out: &mut String,
+    clips: &[ClipEntry],
+    images: &[SvgImageAsset<'_>],
+    options: &SvgExportOptions,
+    bundled_fonts: &[(&str, &[u8])],
+    embed_faces: bool,
+) {
     if clips.is_empty() && images.is_empty() && !embed_faces {
         return;
     }
@@ -565,8 +583,6 @@ fn write_path_element(
         });
     }
     ctx.check_output_budget(path.commands.len().saturating_mul(2))?;
-    let remaining_budget = ctx.max_output_bytes.saturating_sub(ctx.body.len().saturating_add(ctx.defs_estimated_bytes));
-    let d = build_path_d(path, ctx.prec, remaining_budget)?;
     if let Some(st) = stroke
         && (!st.width_pt.is_finite() || st.width_pt < 0.0)
     {
@@ -575,6 +591,7 @@ fn write_path_element(
     let active_fill = fill.filter(|f| f.color.a > 0);
     let active_stroke = stroke.filter(|s| s.color.a > 0 && s.width_pt > 0.0);
     if active_fill.is_none() && active_stroke.is_none() {
+        validate_path_finite(path)?;
         if let Some(rect) = clip {
             ClipRegistry::validate_rect(rect)?;
         }
@@ -585,16 +602,20 @@ fn write_path_element(
         None => None,
     };
 
-    ctx.check_output_budget(d.len().saturating_add(64))?;
+    let remaining_budget = ctx.max_output_bytes.saturating_sub(ctx.body.len().saturating_add(ctx.defs_estimated_bytes));
     ctx.push_indent(0);
-    let _ = write!(ctx.body, "<path d=\"{d}\"");
+    ctx.body.push_str("<path d=\"");
+    write_path_d_into(&mut ctx.body, path, ctx.prec, remaining_budget)?;
+    ctx.body.push('"');
+    ctx.check_output_budget(64)?;
 
     if let Some(f) = active_fill {
         let fill_hex = f.color.to_hex_rgb();
         let _ = write!(ctx.body, " fill=\"{fill_hex}\"");
         if f.color.a < u8::MAX {
-            let opacity = format_opacity(f.color.a, ctx.opacity_prec)?;
-            let _ = write!(ctx.body, " fill-opacity=\"{opacity}\"");
+            ctx.body.push_str(" fill-opacity=\"");
+            write_opacity(&mut ctx.body, f.color.a, ctx.opacity_prec)?;
+            ctx.body.push('"');
         }
     } else {
         ctx.body.push_str(" fill=\"none\"");
@@ -611,6 +632,32 @@ fn write_path_element(
     }
     ctx.body.push_str("/>");
     ctx.push_newline();
+    Ok(())
+}
+
+fn validate_path_finite(path: &Path2D) -> Result<(), SvgError> {
+    let check_pt = |pt: PointPt| -> Result<(), SvgError> {
+        if pt.x.is_finite() && pt.y.is_finite() {
+            Ok(())
+        } else {
+            Err(SvgError::InvalidScene { message: String::from("non-finite floating-point value in scene") })
+        }
+    };
+    for cmd in &path.commands {
+        match *cmd {
+            PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => check_pt(pt)?,
+            PathCmd::QuadTo { control, to } => {
+                check_pt(control)?;
+                check_pt(to)?;
+            }
+            PathCmd::CubicTo { c1, c2, to } => {
+                check_pt(c1)?;
+                check_pt(c2)?;
+                check_pt(to)?;
+            }
+            PathCmd::Close => {}
+        }
+    }
     Ok(())
 }
 
@@ -708,11 +755,13 @@ fn write_stroke_attrs(ctx: &mut SvgRenderCtx<'_>, st: &StrokePaint) -> Result<()
     let stroke_hex = st.color.to_hex_rgb();
     let _ = write!(ctx.body, " stroke=\"{stroke_hex}\"");
     if st.color.a < u8::MAX {
-        let opacity = format_opacity(st.color.a, ctx.opacity_prec)?;
-        let _ = write!(ctx.body, " stroke-opacity=\"{opacity}\"");
+        ctx.body.push_str(" stroke-opacity=\"");
+        write_opacity(&mut ctx.body, st.color.a, ctx.opacity_prec)?;
+        ctx.body.push('"');
     }
-    let width_str = format_style_scalar(st.width_pt, ctx.prec, ctx.style_prec)?;
-    let _ = write!(ctx.body, " stroke-width=\"{width_str}\"");
+    ctx.body.push_str(" stroke-width=\"");
+    write_style_scalar(&mut ctx.body, st.width_pt, ctx.prec, ctx.style_prec)?;
+    ctx.body.push('"');
 
     let dash_mults = st.dash.dash_multipliers();
     if !dash_mults.is_empty() {
@@ -746,39 +795,42 @@ fn write_stroke_attrs(ctx: &mut SvgRenderCtx<'_>, st: &StrokePaint) -> Result<()
     Ok(())
 }
 
-fn build_path_d(path: &Path2D, prec: usize, max_bytes: usize) -> Result<String, SvgError> {
-    let mut d = String::with_capacity(path.commands.len().saturating_mul(16).min(max_bytes).min(1024 * 1024));
+fn write_path_d_into(dst: &mut String, path: &Path2D, prec: usize, max_bytes: usize) -> Result<(), SvgError> {
+    let start_len = dst.len();
     for (idx, cmd) in path.commands.iter().enumerate() {
         if idx > 0 {
-            d.push(' ');
+            dst.push(' ');
         }
         match *cmd {
             PathCmd::MoveTo(pt) => {
-                let (x, y) = format_pt(pt, prec)?;
-                let _ = write!(d, "M{x} {y}");
+                dst.push('M');
+                write_pt(dst, pt, prec)?;
             }
             PathCmd::LineTo(pt) => {
-                let (x, y) = format_pt(pt, prec)?;
-                let _ = write!(d, "L{x} {y}");
+                dst.push('L');
+                write_pt(dst, pt, prec)?;
             }
             PathCmd::QuadTo { control, to } => {
-                let (cx, cy) = format_pt(control, prec)?;
-                let (x, y) = format_pt(to, prec)?;
-                let _ = write!(d, "Q{cx} {cy} {x} {y}");
+                dst.push('Q');
+                write_pt(dst, control, prec)?;
+                dst.push(' ');
+                write_pt(dst, to, prec)?;
             }
             PathCmd::CubicTo { c1, c2, to } => {
-                let (c1x, c1y) = format_pt(c1, prec)?;
-                let (c2x, c2y) = format_pt(c2, prec)?;
-                let (x, y) = format_pt(to, prec)?;
-                let _ = write!(d, "C{c1x} {c1y} {c2x} {c2y} {x} {y}");
+                dst.push('C');
+                write_pt(dst, c1, prec)?;
+                dst.push(' ');
+                write_pt(dst, c2, prec)?;
+                dst.push(' ');
+                write_pt(dst, to, prec)?;
             }
-            PathCmd::Close => d.push('Z'),
+            PathCmd::Close => dst.push('Z'),
         }
-        if d.len() > max_bytes {
+        if dst.len().saturating_sub(start_len) > max_bytes {
             return Err(SvgError::InvalidScene { message: format!("SVG path data exceeds remaining byte budget {max_bytes}") });
         }
     }
-    Ok(d)
+    Ok(())
 }
 
 fn write_text_element(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Result<(), SvgError> {
@@ -811,17 +863,16 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
     let lines = split_rich_text_lines(&text.rich);
     let preserve_space = needs_xml_space_preserve_lines(&lines);
 
-    let embed_faces = has_embeddable_faces(ctx.options, ctx.bundled_fonts);
-    let font_family_stack = build_editable_font_family(ctx.bundled_fonts, embed_faces);
-
     ctx.push_indent(0);
     let _ = write!(
         ctx.body,
-        "<text x=\"{x}\" y=\"{y}\" font-family=\"{font_family_stack}\" font-size=\"{font_size}\" text-anchor=\"{anchor}\" fill=\"{color}\""
+        "<text x=\"{x}\" y=\"{y}\" font-family=\"{}\" font-size=\"{font_size}\" text-anchor=\"{anchor}\" fill=\"{color}\"",
+        ctx.editable_font_family
     );
     if text.color.a < u8::MAX {
-        let opacity = format_opacity(text.color.a, ctx.opacity_prec)?;
-        let _ = write!(ctx.body, " fill-opacity=\"{opacity}\"");
+        ctx.body.push_str(" fill-opacity=\"");
+        write_opacity(&mut ctx.body, text.color.a, ctx.opacity_prec)?;
+        ctx.body.push('"');
     }
     let deg_str = format_scalar(text.rotation_deg, ctx.prec)?;
     if !is_formatted_zero(&deg_str) {
@@ -909,7 +960,8 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
         None
     };
 
-    let mut path_entries: Vec<(String, Rgba8)> = Vec::new();
+    let mut line_glyphs = Vec::with_capacity(lines.len());
+    let mut has_any_glyph = false;
     for (line_idx, line) in lines.iter().enumerate() {
         let y_line = (line_idx as f64) * line_step;
         let glyphs = outline_rich_text(line, 0.0, y_line, text.font_size_pt);
@@ -919,33 +971,37 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             TextAnchor::Middle => -0.5 * total_width,
             TextAnchor::End => -total_width,
         };
-        for glyph in &glyphs {
-            if glyph.commands.is_empty() {
-                continue;
-            }
-            let d = build_glyph_path_d(&glyph.commands, dx_anchor, text.anchor_pt, cos_sin, ctx.prec)?;
-            if !d.is_empty() {
-                path_entries.push((d, glyph.color.unwrap_or(text.color)));
-            }
+        if glyphs.iter().any(|g| !g.commands.is_empty()) {
+            has_any_glyph = true;
         }
+        line_glyphs.push((dx_anchor, glyphs));
     }
-    if path_entries.is_empty() {
+    if !has_any_glyph {
         return Ok(());
     }
 
     ctx.push_indent(0);
     ctx.body.push_str("<g>");
     ctx.push_newline();
-    for (d, color) in &path_entries {
-        ctx.push_indent(1);
-        let fill_hex = color.to_hex_rgb();
-        let _ = write!(ctx.body, "<path d=\"{d}\" fill=\"{fill_hex}\"");
-        if color.a < u8::MAX {
-            let opacity = format_opacity(color.a, ctx.opacity_prec)?;
-            let _ = write!(ctx.body, " fill-opacity=\"{opacity}\"");
+    for (dx_anchor, glyphs) in &line_glyphs {
+        for glyph in glyphs {
+            if glyph.commands.is_empty() {
+                continue;
+            }
+            ctx.push_indent(1);
+            ctx.body.push_str("<path d=\"");
+            write_glyph_path_d_into(&mut ctx.body, &glyph.commands, *dx_anchor, text.anchor_pt, cos_sin, ctx.prec)?;
+            let color = glyph.color.unwrap_or(text.color);
+            let fill_hex = color.to_hex_rgb();
+            let _ = write!(ctx.body, "\" fill=\"{fill_hex}\"");
+            if color.a < u8::MAX {
+                ctx.body.push_str(" fill-opacity=\"");
+                write_opacity(&mut ctx.body, color.a, ctx.opacity_prec)?;
+                ctx.body.push('"');
+            }
+            ctx.body.push_str(" fill-rule=\"nonzero\" stroke=\"none\"/>");
+            ctx.push_newline();
         }
-        ctx.body.push_str(" fill-rule=\"nonzero\" stroke=\"none\"/>");
-        ctx.push_newline();
     }
     ctx.push_indent(0);
     ctx.body.push_str("</g>");
@@ -953,52 +1009,56 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
     Ok(())
 }
 
-fn build_glyph_path_d(
+fn write_glyph_path_d_into(
+    dst: &mut String,
     commands: &[GlyphOutlineCmd],
     dx_anchor: f64,
     anchor: PointPt,
     cos_sin: Option<(f64, f64)>,
     prec: usize,
-) -> Result<String, SvgError> {
-    let mut d = String::with_capacity(commands.len() * 16);
+) -> Result<(), SvgError> {
     for (idx, cmd) in commands.iter().enumerate() {
         if idx > 0 {
-            d.push(' ');
+            dst.push(' ');
         }
         match *cmd {
             GlyphOutlineCmd::MoveTo { x_pt, y_pt } => {
-                let (x, y) = format_transformed_pt(x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-                let _ = write!(d, "M{x} {y}");
+                dst.push('M');
+                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
             }
             GlyphOutlineCmd::LineTo { x_pt, y_pt } => {
-                let (x, y) = format_transformed_pt(x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-                let _ = write!(d, "L{x} {y}");
+                dst.push('L');
+                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
             }
             GlyphOutlineCmd::QuadTo { cx_pt, cy_pt, x_pt, y_pt } => {
-                let (cx, cy) = format_transformed_pt(cx_pt, cy_pt, dx_anchor, anchor, cos_sin, prec)?;
-                let (x, y) = format_transformed_pt(x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-                let _ = write!(d, "Q{cx} {cy} {x} {y}");
+                dst.push('Q');
+                write_transformed_pt(dst, cx_pt, cy_pt, dx_anchor, anchor, cos_sin, prec)?;
+                dst.push(' ');
+                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
             }
             GlyphOutlineCmd::CubicTo { c1x_pt, c1y_pt, c2x_pt, c2y_pt, x_pt, y_pt } => {
-                let (c1x, c1y) = format_transformed_pt(c1x_pt, c1y_pt, dx_anchor, anchor, cos_sin, prec)?;
-                let (c2x, c2y) = format_transformed_pt(c2x_pt, c2y_pt, dx_anchor, anchor, cos_sin, prec)?;
-                let (x, y) = format_transformed_pt(x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-                let _ = write!(d, "C{c1x} {c1y} {c2x} {c2y} {x} {y}");
+                dst.push('C');
+                write_transformed_pt(dst, c1x_pt, c1y_pt, dx_anchor, anchor, cos_sin, prec)?;
+                dst.push(' ');
+                write_transformed_pt(dst, c2x_pt, c2y_pt, dx_anchor, anchor, cos_sin, prec)?;
+                dst.push(' ');
+                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
             }
-            GlyphOutlineCmd::Close => d.push('Z'),
+            GlyphOutlineCmd::Close => dst.push('Z'),
         }
     }
-    Ok(d)
+    Ok(())
 }
 
-fn format_transformed_pt(
+fn write_transformed_pt(
+    dst: &mut String,
     lx: f64,
     ly: f64,
     dx_anchor: f64,
     anchor: PointPt,
     cos_sin: Option<(f64, f64)>,
     prec: usize,
-) -> Result<(String, String), SvgError> {
+) -> Result<(), SvgError> {
     if !lx.is_finite() || !ly.is_finite() {
         return Err(SvgError::InvalidScene { message: String::from("glyph outline point must be finite") });
     }
@@ -1008,7 +1068,9 @@ fn format_transformed_pt(
         Some((cos_a, sin_a)) => (sx * cos_a - sy * sin_a, sx * sin_a + sy * cos_a),
         None => (sx, sy),
     };
-    Ok((format_scalar(anchor.x + rx, prec)?, format_scalar(anchor.y + ry, prec)?))
+    write_scalar(dst, anchor.x + rx, prec)?;
+    dst.push(' ');
+    write_scalar(dst, anchor.y + ry, prec)
 }
 
 fn resolve_span_scale(scale: f64, script: SpanScript) -> f64 {
@@ -1055,45 +1117,73 @@ fn needs_xml_space_preserve_lines(lines: &[RichText]) -> bool {
     false
 }
 
+fn write_pt(dst: &mut String, pt: PointPt, prec: usize) -> Result<(), SvgError> {
+    write_scalar(dst, pt.x, prec)?;
+    dst.push(' ');
+    write_scalar(dst, pt.y, prec)
+}
+
+fn write_opacity(dst: &mut String, alpha: u8, prec: usize) -> Result<(), SvgError> {
+    write_scalar(dst, f64::from(alpha) / 255.0, prec)
+}
+
+fn write_scalar(dst: &mut String, value: f64, prec: usize) -> Result<(), SvgError> {
+    if !value.is_finite() {
+        return Err(SvgError::InvalidScene { message: String::from("non-finite floating-point value in scene") });
+    }
+    let clean = if value == 0.0 { 0.0 } else { value };
+    let start = dst.len();
+    let _ = write!(dst, "{clean:.prec$}");
+    if let Some(slice) = dst.get(start..)
+        && let Some(rest) = slice.strip_prefix('-')
+        && rest.bytes().all(|b| b == b'0' || b == b'.')
+    {
+        dst.remove(start);
+    }
+    Ok(())
+}
+
+fn write_style_scalar(dst: &mut String, value: f64, prec: usize, style_prec: usize) -> Result<(), SvgError> {
+    if prec >= style_prec {
+        return write_scalar(dst, value, prec);
+    }
+    let start = dst.len();
+    write_scalar(dst, value, style_prec)?;
+    if let Some(rel_dot) = dst.get(start..).and_then(|s| s.find('.')) {
+        let min_len = start + rel_dot + 1 + prec;
+        while dst.len() > min_len && dst.ends_with('0') {
+            dst.pop();
+        }
+        if dst.ends_with('.') {
+            dst.pop();
+        }
+    }
+    Ok(())
+}
+
 fn format_pt(pt: PointPt, prec: usize) -> Result<(String, String), SvgError> {
     Ok((format_scalar(pt.x, prec)?, format_scalar(pt.y, prec)?))
 }
 
 fn format_opacity(alpha: u8, prec: usize) -> Result<String, SvgError> {
-    format_scalar(f64::from(alpha) / 255.0, prec)
+    let mut s = String::with_capacity(12);
+    write_opacity(&mut s, alpha, prec)?;
+    Ok(s)
 }
 
 fn format_scalar(value: f64, prec: usize) -> Result<String, SvgError> {
-    if !value.is_finite() {
-        return Err(SvgError::InvalidScene { message: String::from("non-finite floating-point value in scene") });
-    }
-    let clean = if value == 0.0 { 0.0 } else { value };
-    let mut formatted = format!("{clean:.prec$}");
-    if let Some(rest) = formatted.strip_prefix('-')
-        && rest.bytes().all(|b| b == b'0' || b == b'.')
-    {
-        formatted.remove(0);
-    }
-    Ok(formatted)
+    let mut s = String::with_capacity(16);
+    write_scalar(&mut s, value, prec)?;
+    Ok(s)
 }
 
 /// Format stroke widths, dash lengths, and font sizes with at least `style_prec` decimals so low
 /// coordinate `prec` (e.g. `0`) never rounds hairlines (0.25 pt) or fractional font sizes to zero,
 /// while trimming superfluous trailing zeros beyond `prec`.
 fn format_style_scalar(value: f64, prec: usize, style_prec: usize) -> Result<String, SvgError> {
-    if prec >= style_prec {
-        return format_scalar(value, prec);
-    }
-    let mut formatted = format_scalar(value, style_prec)?;
-    if let Some(dot_idx) = formatted.find('.') {
-        while formatted.len() > dot_idx + 1 + prec && formatted.ends_with('0') {
-            formatted.pop();
-        }
-        if formatted.ends_with('.') {
-            formatted.pop();
-        }
-    }
-    Ok(formatted)
+    let mut s = String::with_capacity(16);
+    write_style_scalar(&mut s, value, prec, style_prec)?;
+    Ok(s)
 }
 
 fn is_formatted_zero(s: &str) -> bool {
