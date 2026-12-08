@@ -12,6 +12,7 @@ Only permissive, copy-left-free SPDX licences listed below are permitted for Rus
 | :--- | :--- | :--- |
 | `MIT` | Code dependencies & icon assets | Standard permissive licence |
 | `Apache-2.0` | Code dependencies & icon assets | Includes patent grant; check `NOTICE` propagation where present (Material Symbols toolbar glyphs keep their licence at `assets/ui/icons/material/LICENSE.txt`) |
+| `Apache-2.0 WITH LLVM-exception` | Code dependencies | Permissive Apache-2.0 variant with LLVM exception (e.g. Bytecode Alliance `cap-std` / `winx` Windows helper crate) |
 | `BSD-2-Clause` | Code dependencies | Permissive 2-clause BSD |
 | `BSD-3-Clause` | Code dependencies | Permissive 3-clause BSD |
 | `ISC` | Code dependencies | Permissive ISC |
