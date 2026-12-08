@@ -31,14 +31,16 @@ fn assert_canonical_templates(reply: &Value) -> TestResult {
     let raw = reply.pointer("/result/resourceTemplates").ok_or_else(|| format!("missing result.resourceTemplates in {reply}"))?;
     let parsed: Vec<ResourceTemplateDescriptor> = serde_json::from_value(raw.clone()).map_err(|e| format!("decode resourceTemplates: {e}"))?;
     assert_eq!(parsed, list_resource_templates());
-    assert_eq!(parsed.len(), 2, "expected sheet:// and result:// templates: {raw}");
+    assert_eq!(parsed.len(), 3, "expected sheet://, result://, and graph:// templates: {raw}");
 
     let arr = raw.as_array().ok_or("resourceTemplates must be an array")?;
     let uris: Vec<&str> = arr.iter().filter_map(|t| t.get("uriTemplate").and_then(Value::as_str)).collect();
-    assert_eq!(uris, vec!["sheet://{id}", "result://{id}"]);
+    assert_eq!(uris, vec!["sheet://{id}", "result://{id}", "graph://{id}"]);
     for tmpl in arr {
-        assert_eq!(tmpl.get("mimeType"), Some(&json!("application/json")));
+        let expected_mime = if tmpl.get("uriTemplate") == Some(&json!("graph://{id}")) { "image/png" } else { "application/json" };
+        assert_eq!(tmpl.get("mimeType"), Some(&json!(expected_mime)));
         assert!(tmpl.get("name").and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
+        assert!(tmpl.get("title").and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
         assert!(tmpl.get("description").and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
     }
     Ok(())
@@ -447,11 +449,15 @@ fn resources_read_supports_compact_query_controls() -> TestResult {
 
     let doc = state.session().document();
     let sv: Value =
-        serde_json::from_str(&read_resource(doc, "sheet://xy-q?max_rows=5").map_err(|e| format!("{e}"))?[0].text).map_err(|e| e.to_string())?;
+        serde_json::from_str(read_resource(doc, "sheet://xy-q?max_rows=5").map_err(|e| format!("{e}"))?[0].text.as_deref().ok_or("missing text")?)
+            .map_err(|e| e.to_string())?;
     assert!(sv["csv_preview_truncated"] == json!(true) && sv["csv_preview"].as_str().is_some_and(|c| c.lines().count() <= 6));
 
     let rv: Value = serde_json::from_str(
-        &read_resource(doc, "result://fit-q?include_curves=false&tab_id=nonlinear_parameters").map_err(|e| format!("{e}"))?[0].text,
+        read_resource(doc, "result://fit-q?include_curves=false&tab_id=nonlinear_parameters").map_err(|e| format!("{e}"))?[0]
+            .text
+            .as_deref()
+            .ok_or("missing text")?,
     )
     .map_err(|e| e.to_string())?;
     assert_eq!(
@@ -501,7 +507,10 @@ fn resources_read_supports_compact_query_controls() -> TestResult {
     });
     dense.add_result_sheet(rs).map_err(|e| e.to_string())?;
     let parsed: Value = serde_json::from_str(
-        &read_resource(&dense, "result://r1?include_curves=false&tab_id=summary&max_rows=2").map_err(|e| format!("{e}"))?[0].text,
+        read_resource(&dense, "result://r1?include_curves=false&tab_id=summary&max_rows=2").map_err(|e| format!("{e}"))?[0]
+            .text
+            .as_deref()
+            .ok_or("missing text")?,
     )
     .map_err(|e| e.to_string())?;
     assert_eq!(
@@ -1098,7 +1107,8 @@ fn cb092_to_cb096_truncation_live_batch_gui_gate_prompts_and_inspect_filters() -
     doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
 
     let trunc: Value =
-        serde_json::from_str(&read_resource(&doc, "result://r-1?max_rows=2").map_err(|e| format!("{e}"))?[0].text).map_err(|e| e.to_string())?;
+        serde_json::from_str(read_resource(&doc, "result://r-1?max_rows=2").map_err(|e| format!("{e}"))?[0].text.as_deref().ok_or("missing text")?)
+            .map_err(|e| e.to_string())?;
     assert_eq!(trunc["tabs_truncated"], json!(true));
     assert_eq!(
         (&trunc["tabs"][0]["truncated"], &trunc["tabs"][0]["total_rows"], trunc["tabs"][0]["rows"].as_array().map(Vec::len)),

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
+pub mod completions;
 pub mod errors;
 pub mod formats;
 pub mod gui_tools;

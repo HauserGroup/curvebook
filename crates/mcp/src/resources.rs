@@ -1,12 +1,12 @@
 //! MCP `resources/list`, `resources/templates/list`, and `resources/read` handlers exposing active `Session` sheets and results.
 
 use curvebook_doc::{
-    AnalysisKind, ChecklistItem, DataSheet, FitMethod, FittedCurveOverlay, PairwiseComparisonRecord, ProjectDocument, ResultCellDetail,
+    AnalysisKind, ChecklistItem, DataSheet, ErrorCode, FitMethod, FittedCurveOverlay, PairwiseComparisonRecord, ProjectDocument, ResultCellDetail,
     ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetSection,
 };
 pub(crate) use curvebook_engine::services::{
-    MAX_CSV_PREVIEW_ROWS, MAX_RESULT_PREVIEW_CHECKLIST, MAX_RESULT_PREVIEW_ROWS, MAX_RESULT_PREVIEW_SCALARS, slice_preview_vec,
-    slice_result_tabs_preview_with_opts,
+    DocumentExportFormat, ExportOptionsSpec, MAX_CSV_PREVIEW_ROWS, MAX_RESULT_PREVIEW_CHECKLIST, MAX_RESULT_PREVIEW_ROWS, MAX_RESULT_PREVIEW_SCALARS,
+    export_document_artifact, slice_preview_vec, slice_result_tabs_preview_with_opts,
 };
 use curvebook_format::export_result_sheet_json;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 pub struct ResourceDescriptor {
     pub uri: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub description: String,
     #[serde(rename = "mimeType")]
     pub mime_type: String,
@@ -28,6 +30,8 @@ pub struct ResourceTemplateDescriptor {
     #[serde(rename = "uriTemplate")]
     pub uri_template: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub description: String,
     #[serde(rename = "mimeType")]
     pub mime_type: String,
@@ -40,16 +44,27 @@ pub fn list_resource_templates() -> Vec<ResourceTemplateDescriptor> {
         ResourceTemplateDescriptor {
             uri_template: String::from("sheet://{id}"),
             name: String::from("Sheet summary"),
+            title: Some(String::from("Sheet Summary")),
             description: String::from("Active project sheet summary/preview (supports optional `?max_rows=N&tab_id=<id>&detail=summary|full`)."),
             mime_type: String::from("application/json"),
         },
         ResourceTemplateDescriptor {
             uri_template: String::from("result://{id}"),
             name: String::from("Result sheet JSON"),
+            title: Some(String::from("Result Sheet JSON")),
             description: String::from(
                 "Canonical computed ResultSheet JSON export (supports `?include_curves=false` or `?detail=summary` to omit dense curve sample arrays).",
             ),
             mime_type: String::from("application/json"),
+        },
+        ResourceTemplateDescriptor {
+            uri_template: String::from("graph://{id}"),
+            name: String::from("Graph / layout image"),
+            title: Some(String::from("Rendered Graph / Layout Image")),
+            description: String::from(
+                "Rendered GraphSheet or LayoutSheet image (supports optional `?format=png|svg&dpi=18..600`, default PNG at 144 DPI).",
+            ),
+            mime_type: String::from("image/png"),
         },
     ]
 }
@@ -60,7 +75,10 @@ pub struct ResourceContent {
     pub uri: String,
     #[serde(rename = "mimeType")]
     pub mime_type: String,
-    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
 }
 
 /// Failure modes for MCP resource discovery and lookup.
@@ -82,15 +100,16 @@ impl std::fmt::Display for ResourceError {
     }
 }
 
-/// Enumerate all `sheet://<id>` and `result://<id>` resources in `doc`.
+/// Enumerate all `sheet://<id>`, `result://<id>`, and `graph://<id>` resources in `doc`.
 #[must_use]
 pub fn list_resources(doc: &ProjectDocument) -> Vec<ResourceDescriptor> {
-    let mut out = Vec::with_capacity(doc.total_sheet_count() + doc.result_sheets.len());
+    let mut out = Vec::with_capacity(doc.total_sheet_count() + doc.result_sheets.len() + doc.graph_sheets.len() + doc.layout_sheets.len());
 
     for ds in &doc.data_sheets {
         out.push(ResourceDescriptor {
             uri: format!("sheet://{}", ds.id.as_str()),
             name: ds.title.clone(),
+            title: Some(ds.title.clone()),
             description: format!("{} data sheet ({} rows x {} cols)", ds.kind().label(), ds.archetype.row_count(), ds.archetype.column_count()),
             mime_type: String::from("application/json"),
         });
@@ -99,6 +118,7 @@ pub fn list_resources(doc: &ProjectDocument) -> Vec<ResourceDescriptor> {
         out.push(ResourceDescriptor {
             uri: format!("sheet://{}", info.id.as_str()),
             name: info.title.clone(),
+            title: Some(info.title.clone()),
             description: format!("Info sheet ({} constants)", info.constants.len()),
             mime_type: String::from("application/json"),
         });
@@ -107,12 +127,14 @@ pub fn list_resources(doc: &ProjectDocument) -> Vec<ResourceDescriptor> {
         out.push(ResourceDescriptor {
             uri: format!("sheet://{}", rs.id.as_str()),
             name: rs.title().to_owned(),
+            title: Some(rs.title().to_owned()),
             description: format!("Result sheet summary ({} tabs, {} scalars)", rs.tabs.len(), rs.scalars.len()),
             mime_type: String::from("application/json"),
         });
         out.push(ResourceDescriptor {
             uri: format!("result://{}", rs.id.as_str()),
             name: format!("{} (Result)", rs.title()),
+            title: Some(format!("{} (Result JSON)", rs.title())),
             description: format!("Canonical statistical/regression JSON output for '{}'", rs.id.as_str()),
             mime_type: String::from("application/json"),
         });
@@ -121,23 +143,47 @@ pub fn list_resources(doc: &ProjectDocument) -> Vec<ResourceDescriptor> {
         out.push(ResourceDescriptor {
             uri: format!("sheet://{}", gs.id.as_str()),
             name: gs.title.clone(),
+            title: Some(gs.title.clone()),
             description: format!("Graph sheet ({} series)", gs.spec.series.len()),
             mime_type: String::from("application/json"),
+        });
+        out.push(ResourceDescriptor {
+            uri: format!("graph://{}", gs.id.as_str()),
+            name: format!("{} (Graph)", gs.title),
+            title: Some(format!("{} (Rendered Image)", gs.title)),
+            description: format!(
+                "Rendered graph image for '{}' ({} series; supports ?format=png|svg&dpi=18..600)",
+                gs.id.as_str(),
+                gs.spec.series.len()
+            ),
+            mime_type: String::from("image/png"),
         });
     }
     for ls in &doc.layout_sheets {
         out.push(ResourceDescriptor {
             uri: format!("sheet://{}", ls.id.as_str()),
             name: ls.title.clone(),
+            title: Some(ls.title.clone()),
             description: format!("Layout sheet ({} items)", ls.spec.items.len()),
             mime_type: String::from("application/json"),
+        });
+        out.push(ResourceDescriptor {
+            uri: format!("graph://{}", ls.id.as_str()),
+            name: format!("{} (Layout)", ls.title),
+            title: Some(format!("{} (Rendered Image)", ls.title)),
+            description: format!(
+                "Rendered layout image for '{}' ({} items; supports ?format=png|svg&dpi=18..600)",
+                ls.id.as_str(),
+                ls.spec.items.len()
+            ),
+            mime_type: String::from("image/png"),
         });
     }
 
     out
 }
 
-/// Read a single `sheet://<id>` or `result://<id>` resource from `doc`.
+/// Read a single `sheet://<id>`, `result://<id>`, or `graph://<id>` resource from `doc`.
 pub fn read_resource(doc: &ProjectDocument, uri: &str) -> Result<Vec<ResourceContent>, ResourceError> {
     let trimmed = uri.trim();
     if let Some(sheet_raw) = trimmed.strip_prefix("sheet://") {
@@ -154,15 +200,40 @@ pub fn read_resource(doc: &ProjectDocument, uri: &str) -> Result<Vec<ResourceCon
         }
         return read_result_resource(doc, trimmed, id_str, &query);
     }
-    Err(ResourceError::InvalidUri(format!("unsupported resource URI scheme '{trimmed}'; expected sheet://<id> or result://<id>")))
+    if let Some(graph_raw) = trimmed.strip_prefix("graph://") {
+        let (id_str, query) = split_resource_query(graph_raw)?;
+        if id_str.trim().is_empty() {
+            return Err(ResourceError::InvalidUri(String::from("graph:// URI requires a non-empty graph or layout sheet id")));
+        }
+        return read_graph_resource(doc, trimmed, id_str, &query);
+    }
+    Err(ResourceError::InvalidUri(format!("unsupported resource URI scheme '{trimmed}'; expected sheet://<id>, result://<id>, or graph://<id>")))
 }
+
+/// Supported image output formats for `graph://<id>` resources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum GraphResourceFormat {
+    #[default]
+    Png,
+    Svg,
+}
+
+/// Default raster DPI for `graph://<id>` PNG exports.
+pub(crate) const DEFAULT_GRAPH_RESOURCE_DPI: u16 = 144;
+/// Minimum allowed raster DPI for `graph://<id>?dpi=<N>`.
+pub(crate) const MIN_GRAPH_RESOURCE_DPI: u16 = 18;
+/// Maximum allowed raster DPI for `graph://<id>?dpi=<N>`.
+pub(crate) const MAX_GRAPH_RESOURCE_DPI: u16 = 600;
 
 #[derive(Default)]
 pub(crate) struct ResourceQuery {
     pub(crate) include_curves: Option<bool>,
     pub(crate) detail_summary: bool,
+    pub(crate) detail_explicit: bool,
     pub(crate) max_rows: Option<usize>,
     pub(crate) tab_id: Option<String>,
+    pub(crate) format: Option<GraphResourceFormat>,
+    pub(crate) dpi: Option<u16>,
 }
 
 pub(crate) fn split_resource_query(raw: &str) -> Result<(&str, ResourceQuery), ResourceError> {
@@ -183,8 +254,14 @@ pub(crate) fn split_resource_query(raw: &str) -> Result<(&str, ResourceQuery), R
                 }
             },
             "detail" => match val.to_ascii_lowercase().as_str() {
-                "summary" | "compact" => query.detail_summary = true,
-                "full" => query.detail_summary = false,
+                "summary" | "compact" => {
+                    query.detail_summary = true;
+                    query.detail_explicit = true;
+                }
+                "full" => {
+                    query.detail_summary = false;
+                    query.detail_explicit = true;
+                }
                 _ => {
                     return Err(ResourceError::InvalidUri(format!("invalid `detail` value '{val}'; expected summary, compact, or full")));
                 }
@@ -204,9 +281,29 @@ pub(crate) fn split_resource_query(raw: &str) -> Result<(&str, ResourceQuery), R
                 }
                 query.tab_id = Some(val.to_owned());
             }
+            "format" => match val.to_ascii_lowercase().as_str() {
+                "png" => query.format = Some(GraphResourceFormat::Png),
+                "svg" => query.format = Some(GraphResourceFormat::Svg),
+                _ => {
+                    return Err(ResourceError::InvalidUri(format!("invalid `format` value '{val}'; expected png or svg")));
+                }
+            },
+            "dpi" => {
+                let parsed = val.parse::<u16>().map_err(|_| {
+                    ResourceError::InvalidUri(format!(
+                        "invalid `dpi` value '{val}'; expected integer in {MIN_GRAPH_RESOURCE_DPI}..={MAX_GRAPH_RESOURCE_DPI}"
+                    ))
+                })?;
+                if !(MIN_GRAPH_RESOURCE_DPI..=MAX_GRAPH_RESOURCE_DPI).contains(&parsed) {
+                    return Err(ResourceError::InvalidUri(format!(
+                        "`dpi` must be in {MIN_GRAPH_RESOURCE_DPI}..={MAX_GRAPH_RESOURCE_DPI}, got {parsed}"
+                    )));
+                }
+                query.dpi = Some(parsed);
+            }
             other => {
                 return Err(ResourceError::InvalidUri(format!(
-                    "unsupported resource query parameter '{other}'; supported: detail, include_curves, max_rows, tab_id"
+                    "unsupported resource query parameter '{other}'; supported: detail, dpi, format, include_curves, max_rows, tab_id"
                 )));
             }
         }
@@ -215,6 +312,12 @@ pub(crate) fn split_resource_query(raw: &str) -> Result<(&str, ResourceQuery), R
 }
 
 pub(crate) fn validate_sheet_query_for_section(section: &str, query: &ResourceQuery) -> Result<(), ResourceError> {
+    if query.format.is_some() {
+        return Err(ResourceError::InvalidUri(String::from("`format` query parameter applies only to `graph://` resources")));
+    }
+    if query.dpi.is_some() {
+        return Err(ResourceError::InvalidUri(String::from("`dpi` query parameter applies only to `graph://` resources")));
+    }
     if section != "analyses" {
         if query.tab_id.is_some() {
             return Err(ResourceError::InvalidUri(format!(
@@ -233,6 +336,86 @@ pub(crate) fn validate_sheet_query_for_section(section: &str, query: &ResourceQu
         )));
     }
     Ok(())
+}
+
+pub(crate) fn validate_graph_query(query: &ResourceQuery) -> Result<(), ResourceError> {
+    if query.include_curves.is_some() {
+        return Err(ResourceError::InvalidUri(String::from("`include_curves` query parameter does not apply to `graph://` resources")));
+    }
+    if query.detail_explicit {
+        return Err(ResourceError::InvalidUri(String::from("`detail` query parameter does not apply to `graph://` resources")));
+    }
+    if query.max_rows.is_some() {
+        return Err(ResourceError::InvalidUri(String::from("`max_rows` query parameter does not apply to `graph://` resources")));
+    }
+    if query.tab_id.is_some() {
+        return Err(ResourceError::InvalidUri(String::from("`tab_id` query parameter does not apply to `graph://` resources")));
+    }
+    Ok(())
+}
+
+/// Build `doc.export` JSON-RPC parameters for a live-attached `graph://<id>` resource read.
+#[allow(dead_code)] // Wired into live-attach `protocol::read_live_resource` during integration.
+#[must_use]
+pub(crate) fn read_live_graph_resource_params(id_str: &str, query: &ResourceQuery) -> Value {
+    match query.format.unwrap_or(GraphResourceFormat::Png) {
+        GraphResourceFormat::Png => json!({
+            "format": "png",
+            "sheet_id": id_str,
+            "dpi": query.dpi.unwrap_or(DEFAULT_GRAPH_RESOURCE_DPI),
+        }),
+        GraphResourceFormat::Svg => json!({
+            "format": "svg",
+            "sheet_id": id_str,
+        }),
+    }
+}
+
+fn read_graph_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &ResourceQuery) -> Result<Vec<ResourceContent>, ResourceError> {
+    validate_graph_query(query)?;
+    let target = SheetId::new(id_str);
+    if !matches!(doc.sheet_section(&target), Some(SheetSection::Graphs | SheetSection::Layouts)) {
+        return Err(ResourceError::NotFound(format!("resource not found: {uri}")));
+    }
+
+    let format = query.format.unwrap_or(GraphResourceFormat::Png);
+    let mut spec = match format {
+        GraphResourceFormat::Png => {
+            let mut s = ExportOptionsSpec::new(DocumentExportFormat::Png);
+            s.dpi = Some(query.dpi.unwrap_or(DEFAULT_GRAPH_RESOURCE_DPI));
+            s
+        }
+        GraphResourceFormat::Svg => ExportOptionsSpec::new(DocumentExportFormat::Svg),
+    };
+    spec.sheet_id = Some(target);
+
+    let req = spec.into_artifact_request(doc, false).map_err(|err| {
+        if err.code == ErrorCode::NotFound {
+            ResourceError::NotFound(format!("resource not found: {uri}"))
+        } else {
+            ResourceError::Internal(err.message().to_owned())
+        }
+    })?;
+    let artifact = export_document_artifact(doc, &req, None, "resources/read").map_err(|err| {
+        if err.code == ErrorCode::NotFound {
+            ResourceError::NotFound(format!("resource not found: {uri}"))
+        } else {
+            ResourceError::Internal(err.message().to_owned())
+        }
+    })?;
+
+    match format {
+        GraphResourceFormat::Png => Ok(vec![ResourceContent {
+            uri: uri.to_owned(),
+            mime_type: String::from("image/png"),
+            text: None,
+            blob: Some(crate::tools::encode_base64(&artifact.bytes)),
+        }]),
+        GraphResourceFormat::Svg => {
+            let svg = String::from_utf8(artifact.bytes).map_err(|err| ResourceError::Internal(format!("SVG UTF-8 decode failed: {err}")))?;
+            Ok(vec![ResourceContent { uri: uri.to_owned(), mime_type: String::from("image/svg+xml"), text: Some(svg), blob: None }])
+        }
+    }
 }
 
 pub(crate) fn build_csv_preview_with_limit(ds: &DataSheet, max_rows: usize) -> Result<(String, bool), ResourceError> {
@@ -488,7 +671,7 @@ fn read_sheet_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &R
         return Err(ResourceError::NotFound(format!("resource not found: {uri}")));
     };
     let text = serde_json::to_string(&val).map_err(|err| ResourceError::Internal(format!("JSON serialization failed: {err}")))?;
-    Ok(vec![ResourceContent { uri: uri.to_owned(), mime_type: String::from("application/json"), text }])
+    Ok(vec![ResourceContent { uri: uri.to_owned(), mime_type: String::from("application/json"), text: Some(text), blob: None }])
 }
 
 fn summarize_fitted_curve_meta(curve: &curvebook_doc::FittedCurveOverlay) -> Value {
@@ -623,6 +806,12 @@ fn validate_filtered_result_floats(sheet: &curvebook_doc::ResultSheet) -> Result
 }
 
 fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &ResourceQuery) -> Result<Vec<ResourceContent>, ResourceError> {
+    if query.format.is_some() {
+        return Err(ResourceError::InvalidUri(String::from("`format` query parameter applies only to `graph://` resources")));
+    }
+    if query.dpi.is_some() {
+        return Err(ResourceError::InvalidUri(String::from("`dpi` query parameter applies only to `graph://` resources")));
+    }
     let target = SheetId::new(id_str);
     let Some(rs) = doc.result_sheet(&target) else {
         return Err(ResourceError::NotFound(format!("resource not found: {uri}")));
@@ -630,7 +819,7 @@ fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &
     let include_curves = query.include_curves.unwrap_or(!query.detail_summary);
     if include_curves && query.tab_id.is_none() && query.max_rows.is_none() {
         let text = export_result_sheet_json(rs, false).map_err(|err| ResourceError::Internal(format!("result JSON export failed: {err}")))?;
-        return Ok(vec![ResourceContent { uri: uri.to_owned(), mime_type: String::from("application/json"), text }]);
+        return Ok(vec![ResourceContent { uri: uri.to_owned(), mime_type: String::from("application/json"), text: Some(text), blob: None }]);
     }
 
     // Validate float finiteness and `tab_id`, then serialize directly from borrowed slices
@@ -713,5 +902,138 @@ fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &
     };
 
     let compact = serde_json::to_string(&view).map_err(|err| ResourceError::Internal(format!("JSON serialization failed: {err}")))?;
-    Ok(vec![ResourceContent { uri: uri.to_owned(), mime_type: String::from("application/json"), text: compact }])
+    Ok(vec![ResourceContent { uri: uri.to_owned(), mime_type: String::from("application/json"), text: Some(compact), blob: None }])
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, DescriptiveSpec, GraphSheet, LayoutSheet, LayoutSpec, ProjectDocument, ResultSheet,
+        SubcolumnMode, TableArchetype, XyTable,
+    };
+    use serde_json::json;
+
+    use super::{ResourceError, list_resource_templates, list_resources, read_live_graph_resource_params, read_resource, split_resource_query};
+    use crate::tools::decode_base64;
+
+    fn sample_doc_with_graph_and_layout() -> ProjectDocument {
+        let mut doc = ProjectDocument::new("Graph Resource Test").expect("project");
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+        for i in 0..3 {
+            if let Some(x_row) = xy.x_cells.get_mut(i)
+                && let Some(cell) = x_row.first_mut()
+            {
+                *cell = Cell::number(f64::from((i + 1) as u32));
+            }
+            if let Some(ds_col) = xy.data_sets.first_mut()
+                && let Some(y_row) = ds_col.cells.get_mut(i)
+                && let Some(cell) = y_row.first_mut()
+            {
+                *cell = Cell::number(f64::from((i + 1) as u32) * 2.0);
+            }
+        }
+        let ds = DataSheet::new("xy-1", "XY Data", TableArchetype::Xy(xy)).expect("ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data("graph-1", &ds).expect("gs");
+        gs.title = String::from("Dose Response");
+        gs.initialized = true;
+        doc.add_data_sheet(ds).expect("add ds");
+
+        let spec = AnalysisSpec::new("res-1", "xy-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec");
+        let rs = ResultSheet::new(spec).expect("rs");
+        doc.add_result_sheet(rs).expect("add rs");
+
+        doc.add_graph_sheet(gs).expect("add gs");
+
+        let ls = LayoutSheet::new("layout-1", "Figure 1", LayoutSpec::default()).expect("ls");
+        doc.add_layout_sheet(ls).expect("add ls");
+
+        doc
+    }
+
+    #[test]
+    fn templates_and_list_resources_include_graph_scheme_and_titles() {
+        let templates = list_resource_templates();
+        let graph_tpl = templates.iter().find(|t| t.uri_template == "graph://{id}").expect("graph://{id} template");
+        assert_eq!(graph_tpl.mime_type, "image/png");
+        assert!(templates.iter().all(|t| t.title.as_deref().is_some_and(|s| !s.is_empty())));
+
+        let doc = sample_doc_with_graph_and_layout();
+        let listed = list_resources(&doc);
+        assert!(listed.iter().all(|r| r.title.as_deref().is_some_and(|s| !s.is_empty())));
+        let g = listed.iter().find(|r| r.uri == "graph://graph-1").expect("graph://graph-1 descriptor");
+        assert_eq!(g.mime_type, "image/png");
+        let l = listed.iter().find(|r| r.uri == "graph://layout-1").expect("graph://layout-1 descriptor");
+        assert_eq!(l.mime_type, "image/png");
+    }
+
+    #[test]
+    fn read_graph_resource_returns_png_blob_and_svg_text() {
+        let doc = sample_doc_with_graph_and_layout();
+
+        let png_items = read_resource(&doc, "graph://graph-1").expect("default PNG read");
+        assert_eq!(png_items.len(), 1);
+        let png = png_items.first().expect("png item");
+        assert_eq!(png.mime_type, "image/png");
+        assert!(png.text.is_none());
+        let b64 = png.blob.as_deref().expect("PNG blob");
+        let bytes = decode_base64(b64).expect("valid base64");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "decoded blob must be PNG");
+        let png_json = serde_json::to_value(png).expect("serialize png content");
+        assert!(png_json.get("text").is_none() && png_json.get("blob").is_some());
+
+        let dpi_items = read_resource(&doc, "graph://graph-1?format=png&dpi=72").expect("72 DPI PNG read");
+        let dpi_bytes = decode_base64(dpi_items.first().expect("item").blob.as_deref().expect("blob")).expect("valid base64");
+        assert!(dpi_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let svg_items = read_resource(&doc, "graph://graph-1?format=svg").expect("SVG read");
+        assert_eq!(svg_items.len(), 1);
+        let svg = svg_items.first().expect("svg item");
+        assert_eq!(svg.mime_type, "image/svg+xml");
+        assert!(svg.blob.is_none());
+        let svg_text = svg.text.as_deref().expect("SVG text");
+        assert!(svg_text.contains("<svg"), "expected SVG markup");
+        let svg_json = serde_json::to_value(svg).expect("serialize svg content");
+        assert!(svg_json.get("blob").is_none() && svg_json.get("text").is_some());
+
+        let layout_items = read_resource(&doc, "graph://layout-1?format=svg").expect("Layout SVG read");
+        assert!(layout_items.first().expect("layout item").text.as_deref().is_some_and(|s| s.contains("<svg")));
+    }
+
+    #[test]
+    fn read_graph_resource_rejects_invalid_queries_and_missing_targets() {
+        let doc = sample_doc_with_graph_and_layout();
+
+        for bad_uri in [
+            "graph://",
+            "graph://graph-1?format=gif",
+            "graph://graph-1?dpi=17",
+            "graph://graph-1?dpi=601",
+            "graph://graph-1?dpi=notanumber",
+            "graph://graph-1?max_rows=5",
+            "graph://graph-1?include_curves=false",
+            "graph://graph-1?tab_id=summary",
+            "graph://graph-1?detail=summary",
+            "sheet://xy-1?format=png",
+            "sheet://xy-1?dpi=144",
+            "result://res-1?format=svg",
+            "result://res-1?dpi=144",
+        ] {
+            assert!(matches!(read_resource(&doc, bad_uri), Err(ResourceError::InvalidUri(_))), "expected InvalidUri for {bad_uri}");
+        }
+
+        assert!(matches!(read_resource(&doc, "graph://missing"), Err(ResourceError::NotFound(_))));
+        assert!(matches!(read_resource(&doc, "graph://xy-1"), Err(ResourceError::NotFound(_))));
+    }
+
+    #[test]
+    fn live_graph_resource_params_helper_matches_format_and_dpi() {
+        let (_, q_default) = split_resource_query("graph-1").expect("default query");
+        assert_eq!(read_live_graph_resource_params("graph-1", &q_default), json!({ "format": "png", "sheet_id": "graph-1", "dpi": 144 }));
+
+        let (_, q_dpi) = split_resource_query("graph-1?format=png&dpi=300").expect("dpi query");
+        assert_eq!(read_live_graph_resource_params("graph-1", &q_dpi), json!({ "format": "png", "sheet_id": "graph-1", "dpi": 300 }));
+
+        let (_, q_svg) = split_resource_query("graph-1?format=svg").expect("svg query");
+        assert_eq!(read_live_graph_resource_params("graph-1", &q_svg), json!({ "format": "svg", "sheet_id": "graph-1" }));
+    }
 }

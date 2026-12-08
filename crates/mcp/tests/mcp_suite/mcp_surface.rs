@@ -536,7 +536,8 @@ fn rv95_resources_read_caps_csv_preview_rows_and_bytes_and_surfaces_export_error
     let mut doc = ProjectDocument::new("RV-95 Preview Caps").unwrap();
     doc.add_data_sheet(DataSheet::new("xy-many-rows", "Many Rows", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
-    let val: Value = serde_json::from_str(&read_resource(&doc, "sheet://xy-many-rows").expect("row-capped")[0].text).unwrap();
+    let val: Value =
+        serde_json::from_str(read_resource(&doc, "sheet://xy-many-rows").expect("row-capped")[0].text.as_deref().expect("text")).unwrap();
     let preview = val["csv_preview"].as_str().unwrap();
     assert_eq!((&val["rows"], &val["csv_preview_truncated"], preview.lines().count()), (&json!(250), &json!(true), 101));
     assert!(!preview.contains("249,498"), "tail rows must not be serialized in preview");
@@ -549,7 +550,8 @@ fn rv95_resources_read_caps_csv_preview_rows_and_bytes_and_surfaces_export_error
         }
     }
     doc.add_data_sheet(DataSheet::new("xy-wide", "Wide Sheet", TableArchetype::Xy(wide_xy)).unwrap()).unwrap();
-    let wide_val: Value = serde_json::from_str(&read_resource(&doc, "sheet://xy-wide").expect("byte-capped")[0].text).unwrap();
+    let wide_val: Value =
+        serde_json::from_str(read_resource(&doc, "sheet://xy-wide").expect("byte-capped")[0].text.as_deref().expect("text")).unwrap();
     assert_eq!(wide_val["csv_preview_truncated"], json!(true));
     assert!(wide_val["csv_preview"].as_str().unwrap().len() <= 65_536);
 
@@ -730,16 +732,18 @@ fn filtered_result_resource_matches_unfiltered_export_fields_and_float_guards() 
     }
     assert!(doc.result_sheet(&curvebook_doc::SheetId::new("res-lin")).unwrap().observation_accounting().is_some());
 
-    let full_json: Value = serde_json::from_str(&read_resource(&doc, "result://res-lin").expect("unfiltered")[0].text).unwrap();
+    let full_json: Value =
+        serde_json::from_str(read_resource(&doc, "result://res-lin").expect("unfiltered")[0].text.as_deref().expect("text")).unwrap();
     assert!(full_json.get("provenance").is_some() && full_json.get("cell_details").is_some() && full_json.get("observation_accounting").is_some());
 
     let eq_json: Value =
-        serde_json::from_str(&read_resource(&doc, "result://res-lin?max_rows=100&include_curves=true").expect("eq")[0].text).unwrap();
+        serde_json::from_str(read_resource(&doc, "result://res-lin?max_rows=100&include_curves=true").expect("eq")[0].text.as_deref().expect("text"))
+            .unwrap();
     assert_eq!(eq_json, full_json, "filtered result JSON must equal unfiltered export_result_sheet_json");
 
     let first_tab = full_json["tabs"].as_array().and_then(|arr| arr.first()).and_then(|t| t["id"].as_str()).expect("first tab id");
     let filt_uri = format!("result://res-lin?tab_id={first_tab}&max_rows=2&include_curves=false");
-    let filt_json: Value = serde_json::from_str(&read_resource(&doc, &filt_uri).expect("filt")[0].text).unwrap();
+    let filt_json: Value = serde_json::from_str(read_resource(&doc, &filt_uri).expect("filt")[0].text.as_deref().expect("text")).unwrap();
     assert_eq!(
         (&filt_json["provenance"], &filt_json["cell_details"], &filt_json["observation_accounting"]),
         (&full_json["provenance"], &full_json["cell_details"], &full_json["observation_accounting"])

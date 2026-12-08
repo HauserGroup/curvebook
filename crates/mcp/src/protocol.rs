@@ -641,6 +641,7 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
             out.push(ResourceDescriptor {
                 uri: format!("sheet://{id}"),
                 name: title.to_owned(),
+                title: Some(title.to_owned()),
                 description: format!("{title} (DataSheet: {}, {}x{})", json_str(ds, "kind", "data"), json_u64(ds, "rows"), json_u64(ds, "cols")),
                 mime_type: String::from("application/json"),
             });
@@ -653,6 +654,7 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
             out.push(ResourceDescriptor {
                 uri: format!("sheet://{id}"),
                 name: title.to_owned(),
+                title: Some(title.to_owned()),
                 description: format!("{title} (InfoSheet, {} constant(s))", json_u64(info, "constants")),
                 mime_type: String::from("application/json"),
             });
@@ -665,12 +667,14 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
             out.push(ResourceDescriptor {
                 uri: format!("sheet://{id}"),
                 name: title.to_owned(),
+                title: Some(title.to_owned()),
                 description: format!("{title} (ResultSheet, {} tab(s))", json_u64(rs, "tabs")),
                 mime_type: String::from("application/json"),
             });
             out.push(ResourceDescriptor {
                 uri: format!("result://{id}"),
                 name: format!("{title} JSON Export"),
+                title: Some(format!("{title} (Result JSON)")),
                 description: format!("{title} (ResultSheet JSON export)"),
                 mime_type: String::from("application/json"),
             });
@@ -683,6 +687,7 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
             out.push(ResourceDescriptor {
                 uri: format!("sheet://{id}"),
                 name: title.to_owned(),
+                title: Some(title.to_owned()),
                 description: format!("{title} (GraphSheet, {})", json_str(gs, "kind", "Graph")),
                 mime_type: String::from("application/json"),
             });
@@ -695,6 +700,7 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
             out.push(ResourceDescriptor {
                 uri: format!("sheet://{id}"),
                 name: title.to_owned(),
+                title: Some(title.to_owned()),
                 description: format!("{title} (LayoutSheet, {} item(s))", json_u64(ls, "items")),
                 mime_type: String::from("application/json"),
             });
@@ -840,7 +846,7 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
             let view = crate::resources::ResultSheetView::from_exported(&parsed_rs);
             let out = crate::resources::format_result_sheet_as_sheet_resource(trimmed, &view, &deps, &query);
             let text = serde_json::to_string_pretty(&out).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
-            return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text }]);
+            return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text: Some(text), blob: None }]);
         }
         apply_live_resource_query_to_json(&mut val, id_str, &query)?;
         crate::resources::normalize_live_non_analysis_sheet_resource(&mut val, trimmed);
@@ -857,7 +863,7 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
             }
         }
         let text = serde_json::to_string_pretty(&val).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
-        return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text }]);
+        return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text: Some(text), blob: None }]);
     }
     if let Some(result_raw) = trimmed.strip_prefix("result://") {
         let (id_part, query) = crate::resources::split_resource_query(result_raw)?;
@@ -882,14 +888,24 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
         let raw_text = String::from_utf8(bytes).map_err(|err| ResourceError::Internal(format!("UTF-8 decode failed: {err}")))?;
         let include_curves = query.include_curves.unwrap_or(!query.detail_summary);
         if include_curves && query.tab_id.is_none() && query.max_rows.is_none() {
-            return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text: raw_text }]);
+            return Ok(vec![ResourceContent {
+                uri: trimmed.to_owned(),
+                mime_type: String::from("application/json"),
+                text: Some(raw_text),
+                blob: None,
+            }]);
         }
         let mut parsed: Value =
             serde_json::from_str(&raw_text).map_err(|err| ResourceError::Internal(format!("live result JSON parse failed: {err}")))?;
         apply_live_resource_query_to_json(&mut parsed, id_str, &query)?;
         let filtered_text =
             serde_json::to_string(&parsed).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
-        return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text: filtered_text }]);
+        return Ok(vec![ResourceContent {
+            uri: trimmed.to_owned(),
+            mime_type: String::from("application/json"),
+            text: Some(filtered_text),
+            blob: None,
+        }]);
     }
     Err(ResourceError::InvalidUri(format!("unsupported resource URI scheme '{trimmed}'; expected sheet://<id> or result://<id>")))
 }
