@@ -1,5 +1,6 @@
 //! Search-engine and social metadata for the GitHub Pages site (`R12.8`, `R12.10`):
-//! `sitemap.xml`, `llms.txt`, `llms-full.txt`, canonical links, Open Graph tags, and custom-domain helpers.
+//! `sitemap.xml`, `llms.txt`, `llms-full.txt`, `agents.md`, `skill.md`,
+//! `.well-known/mcp/server-card.json`, canonical links, Open Graph tags, and custom-domain helpers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use curvebook_platform::write_atomic;
 
-use super::llms::{build_llms_full_txt, build_llms_txt};
+use super::llms::{MCP_SERVER_CARD_REL_PATH, build_agents_md, build_llms_full_txt, build_llms_txt, build_mcp_server_card_json, build_skill_md};
 use crate::pages_site::parse_minor_dir_version;
 use crate::scan_util::{is_real_dir, is_regular_file, parse_html_tag_attributes, read_dir_paths_sorted, walk_html_open_tags, walk_rel_files};
 
@@ -179,6 +180,9 @@ pub fn check_search_metadata_with_manual(root: &Path, manual_dir: Option<&Path>)
         ("sitemap.xml", build_sitemap_with_manual(root, manual_dir)?, "is out of date with the published pages"),
         ("llms.txt", build_llms_txt(root)?, "is out of date"),
         ("llms-full.txt", build_llms_full_txt(root)?, "is out of date"),
+        ("agents.md", build_agents_md(root)?, "is out of date"),
+        ("skill.md", build_skill_md(root)?, "is out of date"),
+        (MCP_SERVER_CARD_REL_PATH, build_mcp_server_card_json(root)?, "is out of date"),
     ] {
         let path = generated_root.join(name);
         let actual = std::fs::read_to_string(&path)

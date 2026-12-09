@@ -51,7 +51,7 @@ pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
         let manual_dir = crate::pages_site::default_manual_dir(root);
         let built = build_manual_into(root, &workspace_version(root), &manual_dir, "workspace", false, false)?;
         println!(
-            "docs-site: wrote {} and refreshed {} manual pages + _root/{{sitemap.xml,llms.txt,llms-full.txt}} in {}",
+            "docs-site: wrote {} and refreshed {} manual pages + _root/{{sitemap.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} in {}",
             seo::NOT_FOUND_REL_PATH,
             built.site.html_pages.len(),
             manual_dir.display()
@@ -241,7 +241,7 @@ fn run_release_snapshot(root: &Path, version_raw: &str, manual_dir: &Path, check
         verify_manual_snapshot_build(root, manual_dir, if built.is_newest { "latest" } else { &built.minor_dir }, &built.site)?;
     }
     println!(
-        "docs-site: wrote release manual v{clean_ver} ({} pages) and _root/{{sitemap.xml,llms.txt,llms-full.txt}} into {}{}",
+        "docs-site: wrote release manual v{clean_ver} ({} pages) and _root/{{sitemap.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} into {}{}",
         built.site.html_pages.len(),
         manual_dir.display(),
         if built.is_newest { " and refreshed docs/404.html" } else { " (older minor; preserved latest/ and docs/404.html)" }
