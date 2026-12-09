@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -42,14 +42,15 @@ use curvebook_ui_egui::{
 const RECOVERY_LOCK_TTL_MS: u64 = 300_000;
 const MAX_FONT_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EVENT_SCRIPT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4096;
 
 const USAGE: &str = "\
 usage: curvebook [options] [--] [file...]
 
 options:
-  --control <port>         listen on 127.0.0.1:<port> for authenticated JSON-lines automation (or CURVEBOOK_CONTROL_PORT; headless unless --window)
-  --control-token <token>  bearer token for --control authentication (prefer CURVEBOOK_CONTROL_TOKEN on multi-user systems; CLI args are visible in ps)
-  --window                 attach a visible desktop window to --control <port> or CURVEBOOK_CONTROL_PORT
+  --control <port>             listen on 127.0.0.1:<port> for authenticated JSON-lines automation (or CURVEBOOK_CONTROL_PORT; headless unless --window)
+  --control-token-file <path>  read bearer token for --control authentication from a private file (0600 on Unix; overrides CURVEBOOK_CONTROL_TOKEN)
+  --window                     attach a visible desktop window to --control <port> or CURVEBOOK_CONTROL_PORT
   --ui-backend <name>      select UI backend (`egui` sole desktop backend; `legacy` is rejected; overrides CURVEBOOK_UI_BACKEND)
   --in-window-menus     render the menu bar inside the window on macOS
   --new-instance        open files in a separate application window
@@ -74,6 +75,7 @@ enum CliAction {
 struct LaunchConfig {
     control_port: Option<u16>,
     control_token: Option<String>,
+    control_token_file: Option<PathBuf>,
     window: bool,
     in_window_menus: bool,
     new_instance: bool,
@@ -186,17 +188,6 @@ fn run_with_process_env(
     env_token: Option<&str>,
     env_get: impl Fn(&str) -> Option<OsString>,
 ) -> Result<(), StartupError> {
-    let mut stderr = std::io::stderr();
-    run_with_process_env_and_stderr(args, env_port, env_token, env_get, &mut stderr)
-}
-
-fn run_with_process_env_and_stderr(
-    args: &[String],
-    env_port: Option<&str>,
-    env_token: Option<&str>,
-    env_get: impl Fn(&str) -> Option<OsString>,
-    stderr: &mut dyn Write,
-) -> Result<(), StartupError> {
     let env_backend_os = env_get("CURVEBOOK_UI_BACKEND");
     let env_backend = match env_backend_os {
         Some(raw) => Some(raw.into_string().map_err(|_| String::from("non-UTF-8 CURVEBOOK_UI_BACKEND environment variable"))?),
@@ -213,29 +204,10 @@ fn run_with_process_env_and_stderr(
             Ok(())
         }
         CliAction::Launch(cfg) => {
-            if args_contain_cli_control_token(args) {
-                let _ = writeln!(
-                    stderr,
-                    "curvebook warning: --control-token exposes the secret in process arguments (ps); prefer CURVEBOOK_CONTROL_TOKEN on multi-user systems"
-                );
-            }
             warn_or_reject_non_utf8_control_env(&cfg, env_port, env_token, &env_get)?;
             launch_application_with_env(&cfg, env_get)
         }
     }
-}
-
-fn args_contain_cli_control_token(args: &[String]) -> bool {
-    let mut i = 0usize;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "--" => return false,
-            "--control-token" => return true,
-            "--control" | "--portable-dir" | "--ttf-font" | "--event-script" | "--ui-backend" => i += 2,
-            _ => i += 1,
-        }
-    }
-    false
 }
 
 fn warn_or_reject_non_utf8_control_env(
@@ -252,6 +224,7 @@ fn warn_or_reject_non_utf8_control_env(
         eprintln!("curvebook warning: ignoring non-UTF-8 CURVEBOOK_CONTROL_PORT");
     }
     if cfg.control_token.is_none()
+        && cfg.control_token_file.is_none()
         && env_token.is_none()
         && let Some(raw_os) = env_get("CURVEBOOK_CONTROL_TOKEN")
         && raw_os.to_str().is_none()
@@ -293,10 +266,30 @@ fn parse_args_with_env_and_backend(
                 i += 2;
             }
             "--control-token" => {
-                let raw = args.get(i + 1).ok_or_else(|| String::from("--control-token requires a non-empty token"))?;
-                let validated = ControlAuth::from_token(raw.as_str()).map_err(|err| format!("invalid --control-token: {err}"))?;
-                cfg.control_token = Some(validated.as_str().to_owned());
+                return Err(String::from(
+                    "--control-token is not supported because CLI arguments expose bearer secrets in process listings; use the auto-generated control-<port>.token file, --control-token-file <path>, or CURVEBOOK_CONTROL_TOKEN",
+                ));
+            }
+            flag if flag.starts_with("--control-token=") => {
+                return Err(String::from(
+                    "--control-token is not supported because CLI arguments expose bearer secrets in process listings; use the auto-generated control-<port>.token file, --control-token-file <path>, or CURVEBOOK_CONTROL_TOKEN",
+                ));
+            }
+            "--control-token-file" => {
+                let raw = args.get(i + 1).ok_or_else(|| String::from("--control-token-file requires a file path"))?;
+                if raw.trim().is_empty() {
+                    return Err(String::from("--control-token-file requires a non-empty file path"));
+                }
+                cfg.control_token_file = Some(PathBuf::from(raw));
                 i += 2;
+            }
+            flag if flag.starts_with("--control-token-file=") => {
+                let raw = flag.trim_start_matches("--control-token-file=");
+                if raw.trim().is_empty() {
+                    return Err(String::from("--control-token-file= requires a non-empty file path"));
+                }
+                cfg.control_token_file = Some(PathBuf::from(raw));
+                i += 1;
             }
             "--window" => {
                 cfg.window = true;
@@ -415,6 +408,7 @@ fn apply_env_control_overrides(cfg: &mut LaunchConfig, env_port: Option<&str>, e
         }
     }
     if cfg.control_token.is_none()
+        && cfg.control_token_file.is_none()
         && let Some(raw_tok) = env_token.map(str::trim).filter(|s| !s.is_empty())
     {
         match ControlAuth::from_token(raw_tok) {
@@ -748,7 +742,26 @@ fn resolve_control_token_dir_with_env(env_get: &impl Fn(&str) -> Option<OsString
     curvebook_platform::private_fs::resolve_control_token_dir_with_env(env_get).map(|resolved| resolved.path).map_err(|err| err.to_string())
 }
 
+fn read_control_token_file(path: &Path) -> Result<ControlAuth, String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        curvebook_platform::private_fs::verify_private_secret_dir(parent, "--control-token-file directory", true)
+            .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
+    }
+    let Some(buf) = curvebook_platform::private_fs::read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
+        .map_err(|err| format!("failed to read --control-token-file `{}`: {err}", path.display()))?
+    else {
+        return Err(format!("--control-token-file `{}` does not exist", path.display()));
+    };
+    let text = std::str::from_utf8(&buf).map_err(|_| format!("--control-token-file `{}` is not valid UTF-8", path.display()))?;
+    ControlAuth::from_token(text.trim()).map_err(|err| format!("invalid --control-token-file `{}`: {err}", path.display()))
+}
+
 fn resolve_control_auth(cfg: &LaunchConfig) -> Result<ControlAuth, String> {
+    if let Some(path) = cfg.control_token_file.as_deref() {
+        return read_control_token_file(path);
+    }
     match cfg.control_token.as_deref() {
         Some(token) => ControlAuth::from_token(token).map_err(|err| format!("invalid control token: {err}")),
         None => ControlAuth::generate().map_err(|err| format!("failed to generate control authentication token: {err}")),

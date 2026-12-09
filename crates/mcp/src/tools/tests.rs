@@ -298,7 +298,7 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
     let err = super::live_control::send_control_with_token_on_io(&mut unauth, &mut outbound, Some("wrong-token"), "ping", json!({}), 4096)
         .expect_err("unauthorized");
     assert_eq!(err.code, curvebook_doc::ErrorCode::BadInput);
-    assert!(err.remediation.as_deref().is_some_and(|r| r.contains("--control-token")));
+    assert!(err.remediation.as_deref().is_some_and(|r| r.contains("--control-token-file")));
 
     // Platform token file discovery and CURVEBOOK_CONTROL_TOKEN precedence.
     let tmp_dir = std::env::temp_dir().join(format!("cb_mcp_tok_test_{}", std::process::id()));

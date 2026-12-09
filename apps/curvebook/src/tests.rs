@@ -443,16 +443,77 @@ fn control_token_cli_env_override_and_restricted_file_cleanup() -> Result<(), Bo
     };
     assert_eq!((env_cfg.control_port, env_cfg.control_token.as_deref()), (Some(9125), Some("sample-env-token")));
 
-    let CliAction::Launch(cli_cfg) =
-        super::parse_args_with_env(&sv(&["--control", "9126", "--control-token", "sample-cli-token"]), None, Some("sample-env-token"))?
+    // `--control-token` and `--control-token=...` are forbidden on argv.
+    for bad in [
+        sv(&["--control", "9126", "--control-token", "sample-cli-token"]),
+        sv(&["--control", "9126", "--control-token=sample-cli-token"]),
+        sv(&["--control-token", ""]),
+        sv(&["--control-token"]),
+    ] {
+        let err = super::parse_args_with_env(&bad, None, Some("sample-env-token")).expect_err("CLI --control-token must be rejected");
+        assert!(
+            err.contains("--control-token-file") && err.contains("CURVEBOOK_CONTROL_TOKEN") && err.contains("control-<port>.token"),
+            "unexpected error for {bad:?}: {err}"
+        );
+        assert!(!err.contains("sample-cli-token"), "error must not echo secret token");
+    }
+    for bad_file_flag in [sv(&["--control-token-file"]), sv(&["--control-token-file", ""]), sv(&["--control-token-file="])] {
+        assert!(super::parse_args_with_env(&bad_file_flag, None, None).is_err(), "expected err for {bad_file_flag:?}");
+    }
+
+    let dir = TestDir::new("ctrl-tok")?;
+    let private_dir = dir.join("private");
+    let tok_file = private_dir.join("custom-control.token");
+    curvebook_platform::private_fs::write_private_secret_file(&tok_file, b"  sample-file-token\n")?;
+
+    // `--control-token-file` (space and `=` forms) overrides `CURVEBOOK_CONTROL_TOKEN`.
+    let CliAction::Launch(file_cfg) = super::parse_args_with_env(
+        &sv(&["--control", "9126", "--control-token-file", &tok_file.display().to_string()]),
+        None,
+        Some("sample-env-token"),
+    )?
     else {
         return Err("expected Launch".into());
     };
-    assert_eq!(cli_cfg.control_token.as_deref(), Some("sample-cli-token"));
-    assert!(super::parse_args_with_env(&sv(&["--control-token", ""]), None, None).is_err());
-    assert!(super::parse_args_with_env(&sv(&["--control-token"]), None, None).is_err());
+    assert_eq!(file_cfg.control_token_file.as_deref(), Some(tok_file.as_path()));
+    assert_eq!(super::resolve_control_auth(&file_cfg)?.as_str(), "sample-file-token");
 
-    let dir = TestDir::new("ctrl-tok")?;
+    let CliAction::Launch(eq_cfg) = super::parse_args_with_env(
+        &sv(&["--control", "9126", &format!("--control-token-file={}", tok_file.display())]),
+        None,
+        Some("sample-env-token"),
+    )?
+    else {
+        return Err("expected Launch".into());
+    };
+    assert_eq!(super::resolve_control_auth(&eq_cfg)?.as_str(), "sample-file-token");
+
+    // Reject oversized file (> 4096 bytes).
+    let huge_file = private_dir.join("huge.token");
+    curvebook_platform::private_fs::write_private_secret_file(&huge_file, "a".repeat(super::MAX_CONTROL_TOKEN_FILE_BYTES + 1).as_bytes())?;
+    let huge_cfg = LaunchConfig { control_token_file: Some(huge_file), ..LaunchConfig::default() };
+    assert!(super::resolve_control_auth(&huge_cfg).is_err());
+
+    // On Unix, reject symlinks and group/world-readable (0644/0660) token files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let sym = private_dir.join("sym.token");
+        std::os::unix::fs::symlink(&tok_file, &sym)?;
+        let sym_cfg = LaunchConfig { control_token_file: Some(sym), ..LaunchConfig::default() };
+        let sym_err = super::resolve_control_auth(&sym_cfg).expect_err("symlink token file must fail");
+        assert!(sym_err.contains("symlink"));
+
+        for bad_mode in [0o644u32, 0o660u32] {
+            let perm_file = private_dir.join(format!("perm_{bad_mode:o}.token"));
+            std::fs::write(&perm_file, "sample-file-token\n")?;
+            std::fs::set_permissions(&perm_file, std::fs::Permissions::from_mode(bad_mode))?;
+            let perm_cfg = LaunchConfig { control_token_file: Some(perm_file), ..LaunchConfig::default() };
+            let perm_err = super::resolve_control_auth(&perm_cfg).expect_err("permissive token file must fail");
+            assert!(perm_err.contains("0600"), "unexpected error for mode {bad_mode:o}: {perm_err}");
+        }
+    }
+
     let paths = super::resolve_app_paths(None, Some(dir.path()))?;
     let token_path = super::control_token_file_path(&paths.config_dir, 9127);
     let auth = super::resolve_control_auth(&LaunchConfig::default())?;
@@ -810,33 +871,22 @@ fn live_window_control_server_roundtrip_and_token_cleanup() -> Result<(), Box<dy
 }
 
 #[test]
-fn rv51_control_token_help_and_cli_argv_warning_semantics() -> Result<(), Box<dyn std::error::Error>> {
-    assert!(super::USAGE.contains("prefer CURVEBOOK_CONTROL_TOKEN") && super::USAGE.contains("ps"));
-    for (args, expected) in [
-        (sv(&["--control", "9125", "--control-token", "secret-tok"]), true),
-        (sv(&["--ui-backend", "egui", "--control-token", "secret-tok"]), true),
-        (sv(&["--ui-backend", "--control-token"]), false),
-        (sv(&["--control", "9125"]), false),
-        (sv(&["--headless-once", "--", "--control-token"]), false),
+fn rv51_control_token_help_and_cli_argv_rejection_semantics() -> Result<(), Box<dyn std::error::Error>> {
+    assert!(super::USAGE.contains("--control-token-file <path>") && !super::USAGE.contains("--control-token <token>"));
+    let dir = TestDir::new("rv51-tok-reject")?;
+    for args in [
+        sv(&["--portable-dir", &dir.path().display().to_string(), "--headless-once", "--control-token", "cli-visible-token-123"]),
+        sv(&["--portable-dir", &dir.path().display().to_string(), "--headless-once", "--control-token=cli-visible-token-123"]),
+        sv(&["--control-token", "cli-visible-token-123", "--help"]),
     ] {
-        assert_eq!(super::args_contain_cli_control_token(&args), expected, "args={args:?}");
+        let err = super::run_with_process_env(&args, None, None, |_| None).expect_err("CLI --control-token must be rejected");
+        assert!(err.message.contains("--control-token-file") && !err.message.contains("cli-visible-token-123"));
     }
 
-    let dir = TestDir::new("rv51-tok-warn")?;
-    let mut stderr_buf = Vec::new();
-    super::run_with_process_env_and_stderr(
-        &sv(&["--portable-dir", &dir.path().display().to_string(), "--headless-once", "--control-token", "cli-visible-token-123"]),
-        None,
-        None,
-        |_| None,
-        &mut stderr_buf,
-    )?;
-    let stderr = String::from_utf8(stderr_buf)?;
-    assert!(stderr.contains("curvebook warning:") && stderr.contains("CURVEBOOK_CONTROL_TOKEN") && !stderr.contains("cli-visible-token-123"));
-
-    let mut help_stderr = Vec::new();
-    super::run_with_process_env_and_stderr(&sv(&["--control-token", "cli-visible-token-123", "--help"]), None, None, |_| None, &mut help_stderr)?;
-    assert!(help_stderr.is_empty());
+    let CliAction::Launch(after_dash) = super::parse_args_with_env(&sv(&["--headless-once", "--", "--control-token"]), None, None)? else {
+        return Err("expected Launch".into());
+    };
+    assert_eq!(after_dash.files, vec![PathBuf::from("--control-token")]);
     Ok(())
 }
 

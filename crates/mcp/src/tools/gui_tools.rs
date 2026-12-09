@@ -588,7 +588,7 @@ pub(super) mod live_control {
                     payload = payload.with_remediation(rem);
                 } else if code_str == "unauthorized" {
                     payload = payload.with_remediation(
-                        "Pass matching --control-token <token>, set CURVEBOOK_CONTROL_TOKEN, or verify control-<port>.token in the config directory.",
+                        "Pass matching --control-token-file <path>, set CURVEBOOK_CONTROL_TOKEN, or verify control-<port>.token in the config directory.",
                     );
                 }
                 if let Some(extra) = detail.get("details") {
@@ -601,7 +601,7 @@ pub(super) mod live_control {
         let lower = msg.to_ascii_lowercase();
         if lower.contains("unauthorized") || lower.contains("invalid or missing control authentication token") {
             return StructuredErrorPayload::new(ErrorCode::BadInput, msg).with_remediation(
-                "Pass matching --control-token <token>, set CURVEBOOK_CONTROL_TOKEN, or verify control-<port>.token in the config directory.",
+                "Pass matching --control-token-file <path>, set CURVEBOOK_CONTROL_TOKEN, or verify control-<port>.token in the config directory.",
             );
         }
         if lower.contains("disabled") || lower.contains("grayed") {
