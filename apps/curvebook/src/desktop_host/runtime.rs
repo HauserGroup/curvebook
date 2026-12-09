@@ -928,14 +928,16 @@ impl DesktopHostRuntime {
         // Render and validate every table before modifying any file on disk (`GAP-07-05`).
         let mut staged_entries: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(planned.len());
         for (sheet_id, file_path) in planned {
-            let outcome =
-                win.execute_typed_and_journal(curvebook_engine::EngineCommand::TableExportCsv(curvebook_engine::cmd::table::ExportCsvParams {
+            let outcome = win
+                .app_mut()
+                .execute_typed(curvebook_engine::EngineCommand::TableExportCsv(curvebook_engine::cmd::table::ExportCsvParams {
                     sheet_id: sheet_id.as_str().to_owned(),
                     path: None,
                     delimiter: Some(batch.delimiter.clone()),
                     decimal_separator: Some(batch.decimal_separator.clone()),
                     neutralize_formulas: None,
-                }))?;
+                }))
+                .map_err(|err| err.to_string())?;
             let csv_text = outcome
                 .payload
                 .get("csv")

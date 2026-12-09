@@ -653,19 +653,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
             .transpose()?;
         let cleanup_paths = app_paths.clone();
         let cleanup = Box::new(move |rt: &mut DesktopHostRuntime| -> Result<(), String> {
-            let focused_id = rt.focused_window_id();
-            for win_id in rt.window_ids() {
-                if Some(win_id) != focused_id
-                    && let Ok(win) = rt.window(win_id)
-                {
-                    persist_window_preferences_best_effort(win.app(), &cleanup_paths, no_prefs);
-                }
-            }
-            if let Some(focused_id) = focused_id
-                && let Ok(win) = rt.window(focused_id)
-            {
-                persist_window_preferences_best_effort(win.app(), &cleanup_paths, no_prefs);
-            }
+            persist_all_window_preferences(rt, &cleanup_paths, no_prefs);
             Ok(())
         });
         let (live_guards, live_control) = match (cfg.control_port, control_token_dir.as_deref()) {
@@ -710,23 +698,27 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
 
     {
         let rt = runtime_guard.get_mut()?;
-        let focused_id = rt.focused_window_id();
-        for win_id in rt.window_ids() {
-            if Some(win_id) != focused_id
-                && let Ok(win) = rt.window(win_id)
-            {
-                persist_window_preferences_best_effort(win.app(), &app_paths, no_prefs);
-            }
-        }
-        if let Some(focused_id) = focused_id
-            && let Ok(win) = rt.window(focused_id)
-        {
-            persist_window_preferences_best_effort(win.app(), &app_paths, no_prefs);
-        }
+        persist_all_window_preferences(rt, &app_paths, no_prefs);
     }
 
     runtime_guard.close_cleanly()?;
     Ok(())
+}
+
+fn persist_all_window_preferences(rt: &DesktopHostRuntime, app_paths: &AppPaths, no_prefs: bool) {
+    let focused_id = rt.focused_window_id();
+    for win_id in rt.window_ids() {
+        if Some(win_id) != focused_id
+            && let Ok(win) = rt.window(win_id)
+        {
+            persist_window_preferences_best_effort(win.app(), app_paths, no_prefs);
+        }
+    }
+    if let Some(focused_id) = focused_id
+        && let Ok(win) = rt.window(focused_id)
+    {
+        persist_window_preferences_best_effort(win.app(), app_paths, no_prefs);
+    }
 }
 
 struct ControlTokenFileGuard {
@@ -847,14 +839,7 @@ fn run_authenticated_control_server(
     control_token_dir: &Path,
     no_prefs: bool,
 ) -> Result<(), String> {
-    let auth = resolve_control_auth(cfg)?;
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let checked = validate_loopback_addr(addr)?;
-    let listener = bind_control_tcp_listener(checked).map_err(|err| format!("failed to bind control socket {checked}: {err}"))?;
-    let token_path = control_token_file_path(control_token_dir, port);
-    write_control_token_file(&token_path, &auth)?;
-    let token_guard = ControlTokenFileGuard { path: token_path };
-    let (mut guards, mut channel) = start_live_window_control_on_listener(listener, auth, app_paths, no_prefs, token_guard)?;
+    let (mut guards, mut channel) = start_live_window_control_server(port, cfg, app_paths, control_token_dir, no_prefs)?;
     let mut post_hook = channel.post_hook.take();
     while let Ok(req) = channel.request_rx.recv() {
         let res: Result<LiveControlFrameOutput, String> =

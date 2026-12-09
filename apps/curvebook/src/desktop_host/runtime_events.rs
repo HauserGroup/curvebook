@@ -1006,26 +1006,24 @@ impl DesktopHostRuntime {
             let win = self.window_mut(window_id)?;
             if win.app.inline_editor.active {
                 CopyTarget::InlineText(win.app.inline_editor.buffer.clone())
-            } else {
-                let doc = win.app.document().clone();
-                let active_id = doc.active_sheet_id.as_ref();
-                if let Some(sheet_id) = active_id
-                    && let Some(ds) = doc.data_sheet(sheet_id)
-                {
-                    let dec = win.app.locale_preset.decimal_separator;
-                    CopyTarget::TableTsv(win.app.grid.prepare_clipboard_selection(ds, dec)?.tsv)
-                } else if active_id.is_some_and(|id| doc.result_sheet(id).is_some()) {
-                    win.app.copy_active_result_selection_tsv().map_or(CopyTarget::NothingSelected, CopyTarget::TableTsv)
-                } else if let Some(sheet_id) = active_id
-                    && matches!(doc.sheet_section(sheet_id), Some(SheetSection::Graphs | SheetSection::Layouts))
-                {
-                    CopyTarget::Bundle {
-                        sheet_id: sheet_id.clone(),
-                        bundle: Box::new(ClipboardBundle::from_sheet(win.app.session(), sheet_id, FIGURE_CLIPBOARD_DPI)?),
-                    }
-                } else {
-                    CopyTarget::NothingSelected
+            } else if let Some(tsv) = win.app.prepare_active_data_sheet_clipboard_tsv()? {
+                CopyTarget::TableTsv(tsv)
+            } else if win.app.document().active_sheet_id.as_ref().is_some_and(|id| win.app.document().result_sheet(id).is_some()) {
+                win.app.copy_active_result_selection_tsv().map_or(CopyTarget::NothingSelected, CopyTarget::TableTsv)
+            } else if let Some(sheet_id) = win
+                .app
+                .document()
+                .active_sheet_id
+                .as_ref()
+                .filter(|id| matches!(win.app.document().sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
+                .cloned()
+            {
+                CopyTarget::Bundle {
+                    sheet_id: sheet_id.clone(),
+                    bundle: Box::new(ClipboardBundle::from_sheet(win.app.session(), &sheet_id, FIGURE_CLIPBOARD_DPI)?),
                 }
+            } else {
+                CopyTarget::NothingSelected
             }
         };
 

@@ -411,3 +411,198 @@ fn stress_profile_all_five_scenarios() -> Result<(), Box<dyn std::error::Error>>
     }
     Ok(())
 }
+
+#[test]
+fn recovery_enabled_large_workbook_cell_edits_use_incremental_wal_and_recover() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::CellCoord;
+    use curvebook_format::{
+        CrashRecoveryJournal, DirectoryJournalBackend, FormatError, JournalBackend, JournalLockLease, JournalRecoveryWarning, SnapshotPublishOutcome,
+    };
+    use std::path::PathBuf;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct PerfTempDir(PathBuf);
+    impl Drop for PerfTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct CountingDirBackend {
+        inner: DirectoryJournalBackend,
+        snapshots: Arc<AtomicUsize>,
+        appends: Arc<AtomicUsize>,
+        renews: Arc<AtomicUsize>,
+    }
+
+    impl JournalBackend for CountingDirBackend {
+        fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
+            self.inner.acquire_lease(lease, now_epoch_ms)
+        }
+        fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
+            self.renews.fetch_add(1, Ordering::AcqRel);
+            self.inner.renew_lease(lease, now_epoch_ms)
+        }
+        fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
+            self.inner.release_lease(owner_id)
+        }
+        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+            self.inner.read_lease()
+        }
+        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+            self.snapshots.fetch_add(1, Ordering::AcqRel);
+            self.inner.write_snapshot_atomic(bytes)
+        }
+        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
+            self.snapshots.fetch_add(1, Ordering::AcqRel);
+            self.inner.write_snapshot_with_seq(bytes, covered_seq)
+        }
+        fn write_snapshot_with_seq_outcome(&mut self, bytes: &[u8], covered_seq: u64) -> Result<SnapshotPublishOutcome, FormatError> {
+            self.snapshots.fetch_add(1, Ordering::AcqRel);
+            self.inner.write_snapshot_with_seq_outcome(bytes, covered_seq)
+        }
+        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+            self.inner.read_snapshot()
+        }
+        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+            self.inner.read_snapshot_covered_seq()
+        }
+        fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
+            self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
+        }
+        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+            self.inner.clear_snapshot_covered_seq()
+        }
+        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
+            self.appends.fetch_add(1, Ordering::AcqRel);
+            self.inner.append_journal_line(ndjson_line)
+        }
+        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+            self.inner.read_journal_bytes()
+        }
+        fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
+            self.inner.open_journal_stream(max_bytes)
+        }
+        fn take_recovery_warnings(&mut self) -> Vec<JournalRecoveryWarning> {
+            self.inner.take_recovery_warnings()
+        }
+        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+            self.inner.replace_journal_bytes_atomic(bytes)
+        }
+        fn clear_journal(&mut self) -> Result<(), FormatError> {
+            self.inner.clear_journal()
+        }
+    }
+
+    let is_release = !cfg!(debug_assertions);
+    let dim = if is_release { 1_000 } else { 80 };
+    let mut doc = ProjectDocument::default();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, dim, dim)?;
+    for (c_idx, ds_col) in col.data_sets.iter_mut().enumerate() {
+        ds_col.title = format!("Col {}", c_idx + 1);
+        for (r_idx, row) in ds_col.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(((c_idx % 100) as f64) * 0.25 + (r_idx as f64) * 0.1);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::from("col-1m-rec"), "Col 1M Recovery", TableArchetype::Column(col))?)?;
+    doc.select_in_navigator(&SheetId::from("col-1m-rec"))?;
+
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1_700_000_000_000, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let rec_dir = std::env::temp_dir().join(format!("curvebook-r30-15-perf-{}-{now_ms}", std::process::id()));
+    let _guard = PerfTempDir(rec_dir.clone());
+    std::fs::create_dir_all(&rec_dir)?;
+
+    let snapshots = Arc::new(AtomicUsize::new(0));
+    let appends = Arc::new(AtomicUsize::new(0));
+    let renews = Arc::new(AtomicUsize::new(0));
+    let backend = CountingDirBackend {
+        inner: DirectoryJournalBackend::open_dir(&rec_dir)?,
+        snapshots: Arc::clone(&snapshots),
+        appends: Arc::clone(&appends),
+        renews: Arc::clone(&renews),
+    };
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "r30-15-perf-writer", 300_000, now_ms)?;
+
+    let (ctx, mut app, win_id) = build_native_bench_app(doc)?;
+    {
+        let win = app.runtime_mut().window_mut(win_id)?;
+        win.attach_recovery_journal(journal);
+        win.checkpoint_recovery_journal()?;
+    }
+    assert_eq!(snapshots.load(Ordering::Acquire), 1);
+    renews.store(0, Ordering::Release);
+
+    let mut sim = 1.0_f64;
+    let _ = step_native_frame(&ctx, &mut app, &mut sim, vec![]);
+    let _ = step_native_frame(&ctx, &mut app, &mut sim, vec![]);
+
+    let first_cell_pos = app.inspect_meta().find_by_widget_id("grid.cell.0.0.0").ok_or("missing grid.cell.0.0.0")?.clipped_rect.center();
+    let _ = step_native_frame(
+        &ctx,
+        &mut app,
+        &mut sim,
+        vec![
+            egui::Event::PointerMoved(first_cell_pos),
+            egui::Event::PointerButton { pos: first_cell_pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton {
+                pos: first_cell_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = step_native_frame(&ctx, &mut app, &mut sim, vec![]);
+
+    let edit_count = 10usize;
+    let mut commit_ms_samples = Vec::with_capacity(edit_count);
+    for row in 0..edit_count {
+        let val_str = format!("{:.2}", 500.25 + (row as f64));
+        let _ = step_native_frame(&ctx, &mut app, &mut sim, vec![egui::Event::Text(val_str)]);
+        let _ = step_native_frame(&ctx, &mut app, &mut sim, vec![]);
+        let ms = step_native_frame(
+            &ctx,
+            &mut app,
+            &mut sim,
+            vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        commit_ms_samples.push(ms);
+        let _ = step_native_frame(&ctx, &mut app, &mut sim, vec![]);
+    }
+
+    let first_ms = commit_ms_samples.first().copied().unwrap_or(0.0);
+    let steady = StatsSummary::from_ms(commit_ms_samples.get(1..).unwrap_or(&[]).to_vec());
+    println!(
+        "[Scenario G | {dim}x{dim} recovery-enabled] first={first_ms:.3}ms steady mean={:.3}ms p95={:.3}ms max={:.3}ms",
+        steady.mean_ms, steady.p95_ms, steady.max_ms
+    );
+
+    assert_eq!(snapshots.load(Ordering::Acquire), 1, "interactive edits must append incremental WAL instead of checkpointing (R30.15)");
+    assert_eq!(appends.load(Ordering::Acquire), edit_count, "every interactive cell edit must append one WAL entry");
+    assert_eq!(renews.load(Ordering::Acquire), 0, "default-TTL recovery lease must not rewrite lockfile per edit (CB-345)");
+    assert!(
+        steady.mean_ms < if is_release { 25.0 } else { 250.0 },
+        "Scenario G recovery-enabled interactive edit regressed: steady mean={:.3}ms",
+        steady.mean_ms
+    );
+
+    // Simulate crash (drop native app without clean close) and verify full WAL replay recovery.
+    drop(app);
+    let (mut recovered, rec_journal, report) =
+        Session::open_dir_with_recovery(&rec_dir, "r30-15-perf-replay", 5_000, now_ms.saturating_add(400_000))?;
+    assert_eq!(report.recovered_commands.len(), edit_count);
+    let rec_ds = recovered.document().data_sheet(&SheetId::from("col-1m-rec")).ok_or("missing recovered col-1m-rec")?;
+    for row in 0..edit_count {
+        assert_eq!(
+            rec_ds.cell(CellCoord::new(row, 0, 0)).and_then(|c| c.active_number()),
+            Some(500.25 + (row as f64)),
+            "recovered cell ({row},0,0) mismatch"
+        );
+    }
+    let _ = recovered.close_journal_cleanly(rec_journal)?;
+    Ok(())
+}

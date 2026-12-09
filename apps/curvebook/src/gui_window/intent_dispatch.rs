@@ -75,14 +75,7 @@ impl CurveBookNativeApp {
                 if !has_pending {
                     break;
                 }
-                let pending = {
-                    let doc = win.app().document().clone();
-                    if queued_only {
-                        win.app_mut().egui_views.trailing_studio.take_next_queued_buffered_command(&doc)
-                    } else {
-                        win.app_mut().egui_views.trailing_studio.take_pending_buffered_command(&doc)
-                    }
-                };
+                let pending = win.app_mut().take_buffered_studio_command(queued_only);
                 let Some((cmd_id, params)) = pending else {
                     break;
                 };

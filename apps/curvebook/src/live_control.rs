@@ -1662,7 +1662,7 @@ impl CurveBookNativeApp {
         let Ok(win) = self.runtime.window_mut(win_id) else {
             return Self::send_live_engine_error(req, request_id, curvebook_doc::ErrorCode::InternalError, "missing active window");
         };
-        let active = match win.run_direct_live_mutation("ui.pointer_gesture", |app| {
+        let active = match win.run_direct_live_ui_action(|app| {
             if !app.grid.formula_bar.active {
                 curvebook_ui_egui::dispatch_ui_command(app, "ui.table.openFormulaBar", &serde_json::json!({ "col": col }))
                     .map_err(|err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::Conflict, err))?;
@@ -1869,6 +1869,7 @@ impl CurveBookNativeApp {
 
         if matches!(tab_params.target, control_bridge::ParsedSwitchTabTarget::Sheet(_))
             && let Ok(win) = self.runtime.window_mut(win_id)
+            && win.app().inline_editor.active
             && let Err(err) = win.run_direct_live_mutation("ui.switch_tab", |app| {
                 control_bridge::commit_active_grid_inline_edit(app);
                 Ok(())
@@ -1883,7 +1884,8 @@ impl CurveBookNativeApp {
                 .runtime
                 .window_mut(win_id)
                 .ok()
-                .map(|win| win.run_direct_live_mutation("ui.switch_tab", |app| control_bridge::try_switch_power_wizard_stage(app, tab_id)));
+                .filter(|win| matches!(win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::ActiveDialog::PowerAndSampleSize))
+                .map(|win| win.run_direct_live_ui_action(|app| control_bridge::try_switch_power_wizard_stage(app, tab_id)));
             match pw_res {
                 Some(Ok(Some(res_json))) => {
                     Self::send_live_control_reply(deferred.req, parsed.id, Ok(res_json));
@@ -1965,7 +1967,7 @@ impl CurveBookNativeApp {
             && let Some(rs_id) = win.app().document().active_sheet_id.clone()
             && let Some(tab_id) = win.app().document().result_sheet(&rs_id).and_then(|rs| rs.tabs.get(idx)).map(|t| t.id.clone())
         {
-            match win.run_direct_live_mutation("ui.switch_tab", |app| {
+            match win.run_direct_live_ui_action(|app| {
                 app.canvas_dialogs.result_view.active_tab_index = idx;
                 Ok(())
             }) {
