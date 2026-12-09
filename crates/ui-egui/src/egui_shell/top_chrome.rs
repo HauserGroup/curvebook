@@ -1,6 +1,6 @@
 //! Unified Top Chrome (`28 pt` optional in-window 10-menu bar when `host_draws_menu_bar == false` or
-//! `38 pt` merged macOS top strip when `host_draws_menu_bar == true`, plus `76 pt` two-row / `36 pt`
-//! compact one-row captioned-group toolbar card on a `4 pt` margin, `V3.7`, `V4.8`, `R31.3`).
+//! `38 pt` merged macOS top strip when `host_draws_menu_bar == true`, plus `106 pt` two-row / `44 pt`
+//! compact one-row captioned-group toolbar card on a `4 pt` margin, `V3.7`, `V4.8`, `R31.3`, `R31.7`).
 
 mod dropdowns;
 mod icons;

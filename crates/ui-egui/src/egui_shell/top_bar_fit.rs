@@ -829,10 +829,27 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
         };
     }
 
-    // Extreme sub-640pt fallback: uncollapsible groups degrade secondary + non-CTA labels to IconOnly
-    // (keeping `Analyze` CTA label via `primary_only_w_pt` or full icon-only as floor).
+    // Extreme sub-640pt fallback: uncollapsible non-Analysis groups degrade to IconOnly first
+    // (preserving the `Analyze` 60x76 anchor via `PrimaryLabelOnly`), and only degrade `Analysis`
+    // to IconOnly if width is still exceeded so the toolbar band never overflows (`D18`, `R31.7`).
     for (idx, spec) in input.groups.iter().enumerate() {
         if !spec.id.is_collapsible() && spec.id != CaptionedGroupId::Analysis {
+            modes[idx] = GroupDisplayMode::IconOnly;
+        }
+    }
+    let w_keep_analysis_anchor = measure_captioned_band(input, &modes, show_more, search);
+    if w_keep_analysis_anchor <= avail + 0.5 {
+        return CaptionedToolbarFit {
+            modes,
+            compact_mode: false,
+            show_more_button: show_more,
+            search,
+            split_toggle: true,
+            used_width_pt: w_keep_analysis_anchor,
+        };
+    }
+    for (idx, spec) in input.groups.iter().enumerate() {
+        if spec.id == CaptionedGroupId::Analysis {
             modes[idx] = GroupDisplayMode::IconOnly;
         }
     }
@@ -1181,5 +1198,96 @@ mod tests {
             (compact_ultra_narrow.modes[2], compact_ultra_narrow.modes[4], compact_ultra_narrow.modes[5]),
             (GroupDisplayMode::CompactIconDropdown, GroupDisplayMode::CompactIconDropdown, GroupDisplayMode::CompactIconDropdown)
         );
+    }
+
+    #[test]
+    fn captioned_toolbar_fit_drops_collapsible_anchors_before_collapsing_and_keeps_analysis_anchor_until_ultra_narrow() {
+        use super::{CaptionedGroupId, CaptionedGroupSpec, GroupDisplayMode};
+
+        // Mirrors R31.7 36pt cells + 60x76 anchors for File (Save), Clipboard (Paste), and Analysis (Analyze).
+        let groups = [
+            CaptionedGroupSpec {
+                id: CaptionedGroupId::File,
+                full_labelled_w_pt: 140.0,
+                icon_only_w_pt: 100.0,
+                primary_only_w_pt: 100.0,
+                collapsed_dropdown_w_pt: 36.0,
+                compact_dropdown_w_pt: 36.0,
+                compact_icon_dropdown_w_pt: 36.0,
+            },
+            CaptionedGroupSpec {
+                id: CaptionedGroupId::Undo,
+                full_labelled_w_pt: 40.0,
+                icon_only_w_pt: 40.0,
+                primary_only_w_pt: 40.0,
+                collapsed_dropdown_w_pt: 40.0,
+                compact_dropdown_w_pt: 36.0,
+                compact_icon_dropdown_w_pt: 36.0,
+            },
+            CaptionedGroupSpec {
+                id: CaptionedGroupId::Clipboard,
+                full_labelled_w_pt: 100.0,
+                icon_only_w_pt: 76.0,
+                primary_only_w_pt: 76.0,
+                collapsed_dropdown_w_pt: 60.0,
+                compact_dropdown_w_pt: 36.0,
+                compact_icon_dropdown_w_pt: 36.0,
+            },
+            CaptionedGroupSpec {
+                id: CaptionedGroupId::Analysis,
+                full_labelled_w_pt: 180.0,
+                icon_only_w_pt: 116.0,
+                primary_only_w_pt: 180.0,
+                collapsed_dropdown_w_pt: 56.0,
+                compact_dropdown_w_pt: 36.0,
+                compact_icon_dropdown_w_pt: 36.0,
+            },
+            CaptionedGroupSpec {
+                id: CaptionedGroupId::Change,
+                full_labelled_w_pt: 156.0,
+                icon_only_w_pt: 156.0,
+                primary_only_w_pt: 156.0,
+                collapsed_dropdown_w_pt: 54.0,
+                compact_dropdown_w_pt: 36.0,
+                compact_icon_dropdown_w_pt: 36.0,
+            },
+        ];
+        let fit_at = |avail: f32| {
+            super::fit_captioned_toolbar_groups(&super::CaptionedToolbarFitInput {
+                avail_width_pt: avail,
+                compact_mode: false,
+                include_trailing_utility: true,
+                group_sep_w_pt: 12.0,
+                more_btn_w_pt: 36.0,
+                search_field_w_pt: f32::INFINITY,
+                search_icon_w_pt: 76.0,
+                split_w_pt: 0.0,
+                utility_gap_pt: 4.0,
+                groups: &groups,
+            })
+        };
+
+        // Wide: all anchors expanded (140 + 40 + 100 + 180 + 156 + 76 + 5*12 = 752 pt).
+        let wide = fit_at(800.0);
+        assert!(wide.modes.iter().all(|&m| m == GroupDisplayMode::FullLabelled));
+
+        // Medium: File and Clipboard drop anchors to IconOnly (saves 64 pt -> 688 pt) while Analysis keeps its anchor.
+        let icon_only_anchors = fit_at(700.0);
+        assert_eq!(icon_only_anchors.modes[0], GroupDisplayMode::IconOnly);
+        assert_eq!(icon_only_anchors.modes[2], GroupDisplayMode::IconOnly);
+        assert_eq!(icon_only_anchors.modes[3], GroupDisplayMode::FullLabelled);
+        assert!(!icon_only_anchors.show_more_button);
+
+        // Narrow: collapsible groups move into More while Analysis keeps its 60x76 anchor.
+        let narrow = fit_at(540.0);
+        assert!(narrow.show_more_button);
+        assert_eq!(narrow.modes[3], GroupDisplayMode::FullLabelled);
+        assert!(narrow.used_width_pt <= 540.5);
+
+        // Ultra-narrow: Analysis finally drops its anchor to IconOnly so the band never overflows.
+        let ultra = fit_at(480.0);
+        assert!(ultra.show_more_button);
+        assert_eq!(ultra.modes[3], GroupDisplayMode::IconOnly);
+        assert!(ultra.used_width_pt <= 480.5);
     }
 }

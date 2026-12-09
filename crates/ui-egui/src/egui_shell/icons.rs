@@ -34,10 +34,12 @@ const MAX_DASH_SEGMENTS: usize = 16;
 /// Cubic Bezier handle length factor for approximating a 90-degree circular arc.
 const CIRCLE_KAPPA: f64 = 0.552_284_749_830_793_6;
 
-/// Canonical logical-point icon sizes (`docs/design-language.md` V8.1).
-pub const ICON_TOOLBAR_PT: f32 = 20.0;
-/// Slightly heavier optical size for 3-tone toolbar landmark heroes (`New`, `Analyze`, `Export`).
-pub const ICON_TOOLBAR_HERO_PT: f32 = 22.0;
+/// Canonical logical-point icon sizes (`docs/design-language.md` V8.1, `R31.7`).
+pub const ICON_TOOLBAR_PT: f32 = 22.0;
+/// Slightly heavier optical size for non-anchor 3-tone toolbar landmark heroes (`New`, `+ Constant`, `Interpret`, `Export`).
+pub const ICON_TOOLBAR_HERO_PT: f32 = 24.0;
+/// Large glyph size for two-row `60 × 76 pt` labelled toolbar anchor buttons (`Save`, `Paste`, `Analyze`; `V8.1`, `D17`).
+pub const ICON_TOOLBAR_ANCHOR_PT: f32 = 32.0;
 pub const ICON_INLINE_PT: f32 = 16.0;
 pub const ICON_TEXT_PT: f32 = 14.0;
 pub const ICON_BADGE_PT: f32 = 12.0;
