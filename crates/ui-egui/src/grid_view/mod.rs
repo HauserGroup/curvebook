@@ -13,8 +13,8 @@ mod variables_dialog;
 mod tests;
 
 pub use crate::import_state::{
-    ImportOriginKind, ImportPasteWizardState, ImportReshapeMode, ImportReshapeState, ImportState, ImportWizardStage, PlateLayoutSourceMode,
-    PlateMatchWellsKind, PlateSourceReducerKind, PlateValuesSourceMode, XlsxSheetSelection,
+    ImportOriginKind, ImportReshapeMode, ImportReshapeState, ImportState, ImportWizardStage, PlateLayoutSourceMode, PlateMatchWellsKind,
+    PlateSourceReducerKind, PlateValuesSourceMode,
 };
 use curvebook_doc::{ImportLinkSpec, LinkBorderColor, SheetId};
 use curvebook_tools::{GridCellCoord, GridToolState, SelectionQuickStats};

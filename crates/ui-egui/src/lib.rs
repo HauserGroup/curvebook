@@ -63,10 +63,10 @@ pub use i18n::{
     normalize_beta_gui_locale, normalize_locale, tr, tr_or_fallback,
 };
 pub use import_state::{
-    ImportCommitMode, ImportOriginKind, ImportPasteWizardState, ImportReshapeMode, ImportReshapeState, ImportState, ImportWizardStage,
-    PreviewXlsxSheetInfo, SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportPreviewState, SpreadsheetImportRequest,
-    SpreadsheetImportTrigger, SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetReshapeOptions,
-    SpreadsheetRowFilterMode, SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions, XlsxSheetInfo, XlsxSheetSelection,
+    ImportCommitMode, ImportOriginKind, ImportReshapeMode, ImportReshapeState, ImportState, ImportWizardStage, SpreadsheetFileKind,
+    SpreadsheetImportDestination, SpreadsheetImportRequest, SpreadsheetImportTrigger, SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable,
+    SpreadsheetReshapeKind, SpreadsheetReshapeOptions, SpreadsheetRowFilterMode, SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions,
+    XlsxSheetInfo,
 };
 pub use inspect::{ImportWarningsSnapshot, ParityReport, ParityViolation, ScreenshotRegionTarget, UiTreeSnapshot, ZLayer};
 pub use inspect::{inspect_ui_tree, inspect_ui_tree_for_metrics};

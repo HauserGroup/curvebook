@@ -22,8 +22,8 @@ use crate::dialogs_canvas::{
     FormatSelectedPointsState, InsertModelEquationDialogState, PageLayoutComposerState, PairwiseComparisonsState, PrintDialogState,
     RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState, VariableRoleFilter,
 };
-use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, ImportReshapeState};
-use crate::import_preview_state::{SpreadsheetImportPreviewState, SpreadsheetImportRequest};
+use crate::grid_view::{ImportOriginKind, ImportReshapeState, ImportState};
+use crate::import_state::SpreadsheetImportRequest;
 use crate::power_wizard::PowerWizardState;
 use crate::theme::UiThemeMode;
 use crate::workspace_nav::{ActiveWorkspacePane, GallerySortOrder, NavigatorNestingMode};
@@ -343,13 +343,13 @@ pub enum UiIntent {
         is_live_link: bool,
         target_sheet_id: Option<SheetId>,
     },
-    UpdateImportWizard(Box<ImportPasteWizardState>),
+    UpdateImportWizard(Box<ImportState>),
     PasteClipboardIntoImportReshape,
     CloseImportWizard,
     /// Unified desktop spreadsheet import request (`R10.38`): host supplies the file chooser only
     /// when `request.needs_file()` is true, otherwise opens preview directly for `request.path`.
     RequestSpreadsheetImport(SpreadsheetImportRequest),
-    UpdateImportDataPreview(Box<SpreadsheetImportPreviewState>),
+    UpdateImportDataPreview(Box<ImportState>),
     LoadImportDataPreviewPath {
         path: String,
     },

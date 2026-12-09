@@ -215,11 +215,33 @@ pub(super) fn execute_load_plate_layout_from_sheet(
     Ok(UiIntentOutcome::ShellUpdated)
 }
 
-fn parse_plate_text_matrix(raw: &str, decimal_separator: char) -> Vec<Vec<String>> {
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let non_empty_lines: Vec<&str> = normalized.split('\n').filter(|l| !l.trim().is_empty()).collect();
+const MAX_PLATE_MATRIX_ROWS: usize = 64;
+const MAX_PLATE_MATRIX_COLS: usize = 64;
+const MAX_PLATE_MATRIX_BYTES: usize = 512 * 1024;
+
+fn parse_plate_text_matrix(raw: &str, decimal_separator: char) -> Result<Vec<Vec<String>>, EngineError> {
+    if raw.len() > MAX_PLATE_MATRIX_BYTES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("plate text matrix ({} bytes) exceeds {MAX_PLATE_MATRIX_BYTES}-byte limit", raw.len()),
+        ));
+    }
+    let normalized = if raw.contains('\r') { raw.replace("\r\n", "\n").replace('\r', "\n") } else { raw.to_owned() };
+    let mut non_empty_lines: Vec<&str> = Vec::new();
+    for line in normalized.split('\n') {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if non_empty_lines.len() >= MAX_PLATE_MATRIX_ROWS {
+            return Err(EngineError::with_code(
+                ErrorCode::ResourceLimit,
+                format!("plate text matrix exceeds maximum of {MAX_PLATE_MATRIX_ROWS} rows"),
+            ));
+        }
+        non_empty_lines.push(line);
+    }
     if non_empty_lines.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let delim = if non_empty_lines.iter().any(|l| l.contains('\t')) {
         '\t'
@@ -243,8 +265,21 @@ fn parse_plate_text_matrix(raw: &str, decimal_separator: char) -> Vec<Vec<String
         missing_sentinels: Vec::new(),
     };
     let joined = non_empty_lines.join("\n");
-    curvebook_format::parse_delimited_records(&joined, &opts)
-        .unwrap_or_else(|_| non_empty_lines.iter().map(|line| line.split(delim).map(|s| s.trim().to_owned()).collect()).collect())
+    let records = curvebook_format::parse_delimited_records(&joined, &opts)
+        .map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("failed to parse plate text matrix: {err}")))?;
+    if records.len() > MAX_PLATE_MATRIX_ROWS {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("plate text matrix ({} rows) exceeds maximum of {MAX_PLATE_MATRIX_ROWS} rows", records.len()),
+        ));
+    }
+    if let Some((row_idx, row)) = records.iter().enumerate().find(|(_, r)| r.len() > MAX_PLATE_MATRIX_COLS) {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("plate text matrix row {} ({} columns) exceeds maximum of {MAX_PLATE_MATRIX_COLS} columns", row_idx + 1, row.len()),
+        ));
+    }
+    Ok(records)
 }
 
 pub(super) fn execute_apply_plate_grids_text(
@@ -255,11 +290,15 @@ pub(super) fn execute_apply_plate_grids_text(
     positive_control_labels: Vec<String>,
 ) -> Result<UiIntentOutcome, EngineError> {
     let dec = app.locale_preset.decimal_separator;
-    let label_grid = parse_plate_text_matrix(label_grid_text, dec);
+    let label_grid = parse_plate_text_matrix(label_grid_text, dec).inspect_err(|err| {
+        app.grid.import_reshape.plate_status_message = Some(err.to_string());
+    })?;
     let x_grid = if x_grid_text.trim().is_empty() {
         None
     } else {
-        let raw_x = parse_plate_text_matrix(x_grid_text, dec);
+        let raw_x = parse_plate_text_matrix(x_grid_text, dec).inspect_err(|err| {
+            app.grid.import_reshape.plate_status_message = Some(err.to_string());
+        })?;
         let parsed: Vec<Vec<Option<f64>>> = raw_x
             .into_iter()
             .map(|row| {
