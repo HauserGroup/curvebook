@@ -40,6 +40,9 @@ pub const MAX_RESULT_TAB_CELLS: usize = 4_000_000;
 /// Hard ceiling on cumulative allocated [`crate::Cell`] slots across all data sheets in one project.
 pub const MAX_PROJECT_CELLS: usize = 50_000_000;
 
+/// Hard ceiling on cumulative UTF-8 byte length of variable-size cell text across all data and result sheets in one project (`256 MiB`).
+pub const MAX_PROJECT_CELL_TEXT_BYTES: usize = 256 * 1024 * 1024;
+
 /// Controls whether document and importer validation rejects or normalizes persisted anomalies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ValidationMode {
@@ -229,6 +232,13 @@ pub enum DocError {
         /// Applicable per-sheet or per-project cell ceiling.
         max: usize,
     },
+    /// Cumulative UTF-8 byte length of variable-size cell text across all project sheets exceeded [`MAX_PROJECT_CELL_TEXT_BYTES`].
+    ProjectCellTextTooLarge {
+        /// Total UTF-8 bytes of cell text accumulated across the project.
+        total_bytes: usize,
+        /// Maximum permitted UTF-8 bytes of cell text ([`MAX_PROJECT_CELL_TEXT_BYTES`]).
+        max_bytes: usize,
+    },
     /// Requested layout item count on a [`crate::LayoutSpec`] exceeded [`crate::MAX_LAYOUT_ITEMS`].
     TooManyLayoutItems {
         /// Attempted number of layout items.
@@ -369,6 +379,9 @@ impl fmt::Display for DocError {
                 } else {
                     write!(f, "sheet cell count {count} exceeds maximum {max}")
                 }
+            }
+            Self::ProjectCellTextTooLarge { total_bytes, max_bytes } => {
+                write!(f, "project cell text total {total_bytes} bytes exceeds maximum {max_bytes}")
             }
             Self::TooManyLayoutItems { count, max } => write!(f, "layout item count {count} exceeds maximum {max}"),
             Self::TooManySheets { count, max } => write!(f, "project sheet count {count} exceeds maximum {max}"),

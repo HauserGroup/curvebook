@@ -115,6 +115,11 @@ impl From<DocError> for EngineError {
                 Some(json!({ "count": count, "max": max })),
                 Some("Reduce rows, data sets, or replicate subcolumns below the cell limit."),
             ),
+            DocError::ProjectCellTextTooLarge { total_bytes, max_bytes } => (
+                ErrorCode::ResourceLimit,
+                Some(json!({ "total_bytes": total_bytes, "max_bytes": max_bytes })),
+                Some("Shorten or prune large text cells so total project cell text stays within the memory limit."),
+            ),
             DocError::TooManyLayoutItems { count, max } => {
                 (ErrorCode::ResourceLimit, Some(json!({ "count": count, "max": max })), Some("Reduce layout item count below the project maximum."))
             }

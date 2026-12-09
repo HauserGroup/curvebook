@@ -154,6 +154,7 @@ fn expected_doc_code(err: &DocError) -> ErrorCode {
         | DocError::TooManyDataSets { .. }
         | DocError::TooManySubcolumns { .. }
         | DocError::TooManyCells { .. }
+        | DocError::ProjectCellTextTooLarge { .. }
         | DocError::TooManyLayoutItems { .. }
         | DocError::TooManySheets { .. }
         | DocError::TooManyImageAssets { .. }
@@ -191,6 +192,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         DocError::TooManyDataSets { count: 10, max: 5 },
         DocError::TooManySubcolumns { count: 10, max: 5 },
         DocError::TooManyCells { count: 50_000_000, max: 30_000_000 },
+        DocError::ProjectCellTextTooLarge { total_bytes: 300_000_000, max_bytes: 268_435_456 },
         DocError::TooManyLayoutItems { count: 65, max: 64 },
         DocError::TooManySheets { count: 10, max: 5 },
         DocError::TooManyImageAssets { count: 257, max: 256 },

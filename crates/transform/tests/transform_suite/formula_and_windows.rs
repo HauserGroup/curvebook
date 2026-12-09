@@ -1275,3 +1275,113 @@ fn window_order_by_merge_sort_d1_oracles_degenerate_nulls_and_tie_stability() {
         assert_eq!(sorted_indices_from_row_numbers(&rn), expected, "mismatch at partition length m={m}");
     }
 }
+
+#[test]
+fn calculated_dag_rejects_aggregate_text_exceeding_shared_budget() {
+    use curvebook_transform::MAX_MATERIALIZED_TEXT_BYTES;
+
+    // 5,120 rows * 4,096-byte literal = 20 MiB per calculated column (each well below 64 MiB).
+    let rows = 5_120_usize;
+    let payload_4k = "x".repeat(4_096);
+    assert_eq!(rows * payload_4k.len(), 20 * 1024 * 1024);
+    assert!(rows * payload_4k.len() < MAX_MATERIALIZED_TEXT_BYTES);
+
+    // 1. Four scalar-broadcast calculated columns (4 * 20 MiB = 80 MiB > 64 MiB) must be rejected.
+    let mut mv_broadcast = MultipleVariablesTable::new(5, rows).unwrap();
+    mv_broadcast.variables[0].title = String::from("Seed");
+    let lit_formula = format!("=\"{payload_4k}\"");
+    for col in 1..=4 {
+        mv_broadcast.variables[col].title = format!("T{col}");
+        mv_broadcast.variables[col].set_calculated_formula(&lit_formula);
+    }
+    let err = evaluate_calculated_variables(&mut mv_broadcast, None).expect_err("80 MiB aggregate DAG text must exceed 64 MiB budget");
+    assert!(matches!(err, TransformError::InvalidSpec { ref message } if message.contains("text")), "unexpected error: {err:?}");
+    drop(mv_broadcast);
+
+    // 2. Non-broadcast `concat` and direct `[Col]` copy outputs are also charged against the shared 64 MiB budget:
+    //    Col 1 = 20 MiB literal, Col 2 = concat([T1], [T1]) (40 MiB, total 60 MiB <= 64 MiB succeeds alone),
+    //    Col 3 = [T1] (20 MiB copy, total 80 MiB > 64 MiB fails).
+    let mut mv_within = MultipleVariablesTable::new(3, rows).unwrap();
+    mv_within.variables[0].title = String::from("Seed");
+    mv_within.variables[1].title = String::from("T1");
+    mv_within.variables[1].set_calculated_formula(&lit_formula);
+    mv_within.variables[2].title = String::from("T2");
+    mv_within.variables[2].set_calculated_formula("=concat([T1], [T1])");
+    assert_eq!(evaluate_calculated_variables(&mut mv_within, None).unwrap(), vec![1, 2]);
+    drop(mv_within);
+
+    let mut mv_copy_over = MultipleVariablesTable::new(4, rows).unwrap();
+    mv_copy_over.variables[0].title = String::from("Seed");
+    mv_copy_over.variables[1].title = String::from("T1");
+    mv_copy_over.variables[1].set_calculated_formula(&lit_formula);
+    mv_copy_over.variables[2].title = String::from("T2");
+    mv_copy_over.variables[2].set_calculated_formula("=concat([T1], [T1])");
+    mv_copy_over.variables[3].title = String::from("T3");
+    mv_copy_over.variables[3].set_calculated_formula("=[T1]");
+    let copy_err = evaluate_calculated_variables(&mut mv_copy_over, None).expect_err("80 MiB via concat + column copy must exceed 64 MiB budget");
+    assert!(matches!(copy_err, TransformError::InvalidSpec { ref message } if message.contains("text")), "unexpected error: {copy_err:?}");
+}
+
+#[test]
+fn calculated_dag_enforces_shared_work_limit_across_columns() {
+    use curvebook_transform::{MAX_FORMULA_ROW_OPS, estimate_formula_row_ops};
+
+    // 10,000 rows * (1,000 Var nodes + 999 Binary nodes = 1,999 ops/row) = 19,990,000 ops per column (< 50M).
+    // Three calculated columns sum to 59,970,000 ops (> 50M) and must fail with FormulaWorkLimitExceeded.
+    let rows = 10_000_usize;
+    let per_col_formula = format!("={}", vec!["A"; 1_000].join(" + "));
+    let parsed = parse_formula(&per_col_formula).unwrap();
+    let per_col_ops = estimate_formula_row_ops(&parsed, rows);
+    assert!(per_col_ops < MAX_FORMULA_ROW_OPS, "single column ({per_col_ops}) must fit under {MAX_FORMULA_ROW_OPS}");
+    assert!(per_col_ops * 3 > MAX_FORMULA_ROW_OPS, "three columns ({}) must exceed {MAX_FORMULA_ROW_OPS}", per_col_ops * 3);
+
+    let mut mv = MultipleVariablesTable::new(4, rows).unwrap();
+    mv.variables[0].title = String::from("A");
+    for r in 0..rows {
+        mv.variables[0].cells[r] = Cell::number(1.0);
+    }
+    for col in 1..=3 {
+        mv.variables[col].title = format!("C{col}");
+        mv.variables[col].set_calculated_formula(&per_col_formula);
+    }
+    let sentinel = Cell::number(777.0);
+    mv.variables[1].cells[0] = sentinel.clone();
+
+    let err = evaluate_calculated_variables(&mut mv, None).expect_err("cumulative DAG ops > 50M must fail");
+    assert_eq!(err, TransformError::FormulaWorkLimitExceeded { ops: per_col_ops * 3, limit: MAX_FORMULA_ROW_OPS });
+    assert_eq!(mv.variables[1].cells[0], sentinel, "upfront DAG work rejection must not touch column 1");
+}
+
+#[test]
+fn calculated_dag_rolls_back_staged_outputs_on_mid_dag_budget_failure() {
+    // 10,240 rows * 4,096 bytes = 40 MiB per column:
+    // Col 1 evaluates 40 MiB (succeeds in staging), Col 2 evaluates another 40 MiB (80 MiB > 64 MiB -> fails).
+    // Pre-existing sentinel cells in BOTH Col 1 and Col 2 must remain completely intact!
+    let rows = 10_240_usize;
+    let payload_4k = "z".repeat(4_096);
+    let formula_40m = format!("=\"{payload_4k}\"");
+
+    let mut mv = MultipleVariablesTable::new(3, rows).unwrap();
+    mv.variables[0].title = String::from("Input");
+    mv.variables[1].title = String::from("StageOne");
+    mv.variables[2].title = String::from("StageTwo");
+
+    for r in 0..rows {
+        mv.variables[0].cells[r] = Cell::number(r as f64);
+        mv.variables[1].cells[r] = if r == 3 {
+            let mut c = Cell::text("sentinel-col1-excl");
+            c.excluded = true;
+            c
+        } else {
+            Cell::text(format!("sentinel-col1-{r}"))
+        };
+        mv.variables[2].cells[r] = Cell::number(-(r as f64) - 100.0);
+    }
+    mv.variables[1].set_calculated_formula(&formula_40m);
+    mv.variables[2].set_calculated_formula("=concat([StageOne], \"!\")");
+
+    let expected_vars = mv.variables.clone();
+    let err = evaluate_calculated_variables(&mut mv, None).expect_err("col 1 (40 MiB) + col 2 (>40 MiB) must exceed 64 MiB");
+    assert!(matches!(err, TransformError::InvalidSpec { .. }), "unexpected error: {err:?}");
+    assert_eq!(mv.variables, expected_vars, "failed DAG evaluation must not commit partial column 1 outputs");
+}

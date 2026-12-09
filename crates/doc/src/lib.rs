@@ -82,10 +82,10 @@ pub use delimited::{
     parse_delimited_field_cell, parse_delimited_token, scan_delimited,
 };
 pub use error::{
-    CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELLS, MAX_RESULT_TAB_CELLS, MAX_ROWS,
-    MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError, ValidationMode, truncate_utf8_to_bytes,
-    validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows, validate_sheet_cells,
-    validate_subcolumns, validate_title, validate_title_with_mode,
+    CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELL_TEXT_BYTES, MAX_PROJECT_CELLS,
+    MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError, ValidationMode,
+    truncate_utf8_to_bytes, validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows,
+    validate_sheet_cells, validate_subcolumns, validate_title, validate_title_with_mode,
 };
 pub use graph::{
     AdditionalTick, AnnotationShapeKind, AreaFillSpec, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode, BracketStyle,

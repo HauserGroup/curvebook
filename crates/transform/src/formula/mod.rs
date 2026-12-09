@@ -7,12 +7,14 @@ pub mod eval;
 pub mod parser;
 
 pub use dag::{
-    DependencyTarget, evaluate_calculated_variables, evaluate_calculated_variables_cancellable, evaluate_data_sheet_calculated_variables,
-    evaluate_data_sheet_calculated_variables_cancellable, extract_dependencies, unlink_calculated_variable, validate_no_formula_cycle,
+    DependencyTarget, evaluate_calculated_variables, evaluate_calculated_variables_cancellable, evaluate_calculated_variables_with_budget,
+    evaluate_data_sheet_calculated_variables, evaluate_data_sheet_calculated_variables_cancellable,
+    evaluate_data_sheet_calculated_variables_with_budget, extract_dependencies, unlink_calculated_variable, validate_no_formula_cycle,
 };
 pub use eval::{
-    FORMULA_CANCEL_CHECK_INTERVAL, FormulaContext, FormulaValue, MAX_FORMULA_ROW_OPS, ScalarEnv, TableEvalContext, estimate_formula_row_ops,
-    eval_column_expr, eval_column_expr_cancellable, eval_scalar_expr, evaluate_formula_for_sheet,
+    FORMULA_CANCEL_CHECK_INTERVAL, FormulaContext, FormulaEvalBudget, FormulaValue, MAX_FORMULA_ROW_OPS, MAX_MATERIALIZED_TEXT_BYTES, ScalarEnv,
+    TableEvalContext, estimate_formula_row_ops, eval_column_expr, eval_column_expr_cancellable, eval_column_expr_with_budget, eval_scalar_expr,
+    evaluate_formula_for_sheet,
 };
 pub use parser::{
     BinaryOp, Expr, FrameBound, NullsOrder, OrderByExpr, SortDirection, UnaryOp, VarRef, WindowFrame, WindowSpec, parse_formula,

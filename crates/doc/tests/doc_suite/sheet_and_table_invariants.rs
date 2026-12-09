@@ -6,11 +6,12 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AxisSegment, Cell, CellCoord, CellExclusionNote, CellValue, CloneDataSheetOptions, ColumnDesignHint, ColumnTable,
     ConstantValue, ContingencyTable, DataSheet, DocError, FloatingNote, GraphKind, GraphSheet, GraphSpec, GroupedTable, HookSource, ImageMimeKind,
     ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoConstant, InfoSheet, JournalWidthPreset, LayoutSheet, LayoutSpec, LevelOrderKind,
-    LevelOrderSpec, LinkSource, LinkedDataRegion, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_PROJECT_CELLS,
-    MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, MultipleVariablesTable,
-    NestedTable, PartsOfWholeTable, PlacementMode, PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerTailMode, PowerTestFamily,
-    ProjectDocument, ProjectImageAsset, RectPt, ResultScalarEntry, ResultSheet, ResultStatus, SequenceProgression, SheetCellRange, SheetId,
-    SubcolumnMode, SummaryPointError, SurvivalTable, TableArchetype, VariableColumn, VariableRole, XColumnMode, XyTable, all_analysis_descriptors,
+    LevelOrderSpec, LinkSource, LinkedDataRegion, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES,
+    MAX_PROJECT_CELL_TEXT_BYTES, MAX_PROJECT_CELLS, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEET_CELLS,
+    MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, MultipleVariablesTable, NestedTable, PartsOfWholeTable, PlacementMode, PowerAnalysisSpec,
+    PowerEffectSpec, PowerOneSidedDirection, PowerTailMode, PowerTestFamily, ProjectDocument, ProjectImageAsset, RectPt, ResultCell,
+    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SequenceProgression, SheetCellRange, SheetId, SubcolumnMode,
+    SummaryPointError, SurvivalTable, TableArchetype, VariableColumn, VariableRole, XColumnMode, XyTable, all_analysis_descriptors,
     project_document_schema,
 };
 use std::time::{Duration, Instant};
@@ -771,5 +772,78 @@ fn project_image_asset_aggregate_byte_cap_enforced_on_upsert_validate_and_deseri
     json_doc["image_assets"] = serde_json::Value::Array(assets_json);
     let de_err = serde_json::from_value::<ProjectDocument>(json_doc).expect_err("expected ImageAssetsTooLarge on Deserialize");
     assert!(de_err.to_string().contains("project image asset bytes"), "unexpected Deserialize error message: {de_err}");
+    Ok(())
+}
+
+#[test]
+fn project_validate_and_deserialize_reject_cumulative_cell_text_exceeding_budget() -> TestRes {
+    let chunk_mb = 1024 * 1024;
+    let payload_1m = "a".repeat(chunk_mb);
+
+    // 1. Cumulative text across `data_sheets` + `result_sheets` exceeding `MAX_PROJECT_CELL_TEXT_BYTES` (256 MiB)
+    //    is rejected by `ProjectDocument::validate` (and `add_data_sheet` / `add_result_sheet`).
+    {
+        let mut mv = MultipleVariablesTable::new(1, 200)?;
+        for r in 0..200 {
+            mv.variables[0].cells[r] = Cell::text(payload_1m.clone());
+        }
+        let ds = DataSheet::new("text-ds", "Text Data", TableArchetype::MultipleVariables(mv))?;
+
+        let spec = AnalysisSpec::new("text-rs", "text-ds", AnalysisKind::DescriptiveStats(Default::default()))?;
+        let mut rs = ResultSheet::new(spec)?;
+        let mut rs_mv = MultipleVariablesTable::new(1, 30)?;
+        for r in 0..30 {
+            rs_mv.variables[0].cells[r] = Cell::text(payload_1m.clone());
+        }
+        rs.analyzable_data = Some(DataSheet::new("text-rs-data", "Derived Data", TableArchetype::MultipleVariables(rs_mv))?);
+        rs.tabs.push(ResultTab {
+            id: String::from("summary"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Note")],
+            row_labels: (0..30).map(|i| format!("R{i}")).collect(),
+            rows: (0..30).map(|_| vec![ResultCell::Text(payload_1m.clone())]).collect(),
+            footnotes: Vec::new(),
+        });
+
+        let mut doc = ProjectDocument::new("TextBudgetValidate")?;
+        doc.add_data_sheet(ds)?;
+        assert_eq!(doc.total_cell_text_bytes()?, 200 * chunk_mb);
+
+        // `add_result_sheet` rejects 200 MiB + 60 MiB = 260 MiB > 256 MiB.
+        assert!(matches!(
+            doc.add_result_sheet(rs.clone()),
+            Err(DocError::ProjectCellTextTooLarge { total_bytes, max_bytes })
+                if total_bytes == 260 * chunk_mb && max_bytes == MAX_PROJECT_CELL_TEXT_BYTES
+        ));
+
+        // Direct structural mutation followed by `validate()` also rejects 260 MiB > 256 MiB.
+        doc.result_sheets.push(rs);
+        assert!(matches!(
+            doc.validate(),
+            Err(DocError::ProjectCellTextTooLarge { total_bytes, max_bytes })
+                if total_bytes == 260 * chunk_mb && max_bytes == MAX_PROJECT_CELL_TEXT_BYTES
+        ));
+    }
+
+    // 2. `ProjectDocument` deserialization (`Deserialize`) rejects cumulative cell text > `MAX_PROJECT_CELL_TEXT_BYTES`.
+    {
+        let mut mv1 = MultipleVariablesTable::new(1, 130)?;
+        let mut mv2 = MultipleVariablesTable::new(1, 130)?;
+        for r in 0..130 {
+            mv1.variables[0].cells[r] = Cell::text(payload_1m.clone());
+            mv2.variables[0].cells[r] = Cell::text(payload_1m.clone());
+        }
+        let mut raw_doc = ProjectDocument::new("TextBudgetDeserialize")?;
+        raw_doc.data_sheets.push(DataSheet::new("ds-1", "Part 1", TableArchetype::MultipleVariables(mv1))?);
+        raw_doc.data_sheets.push(DataSheet::new("ds-2", "Part 2", TableArchetype::MultipleVariables(mv2))?);
+
+        let serialized = serde_json::to_vec(&raw_doc)?;
+        drop(raw_doc);
+
+        let err = serde_json::from_slice::<ProjectDocument>(&serialized).expect_err("260 MiB cell text JSON must fail ProjectDocument::Deserialize");
+        assert!(err.to_string().contains("project cell text total"), "unexpected deserialize error: {err}");
+    }
+
     Ok(())
 }

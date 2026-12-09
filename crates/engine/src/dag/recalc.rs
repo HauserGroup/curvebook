@@ -5,12 +5,13 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::analysis::{AnalysisRecomputeStrategy, descriptor_for_kind};
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellValue, CiBound, DataSetColumn, DataSheet, ErrorCode, HookSource, LinkSource, ProjectDocument, ResultCell,
-    ResultSheet, ResultStatus, SheetId, TableArchetype, XColumnMode,
+    AnalysisKind, AnalysisSpec, Cell, CellValue, CiBound, DataSetColumn, DataSheet, ErrorCode, HookSource, LinkSource, MAX_PROJECT_CELL_TEXT_BYTES,
+    ProjectDocument, ResultCell, ResultSheet, ResultStatus, SheetId, TableArchetype, XColumnMode,
 };
 use curvebook_fit::HookContext;
 use curvebook_transform::{
-    TransformContext, TransformError, evaluate_data_sheet_calculated_variables_cancellable, execute_analysis_transform_cancellable,
+    FormulaEvalBudget, MAX_FORMULA_ROW_OPS, TransformContext, TransformError, evaluate_data_sheet_calculated_variables_with_budget,
+    execute_analysis_transform_cancellable,
 };
 
 use super::links::{data_sheet_has_stale_cached_links, refresh_data_sheet_links};
@@ -92,6 +93,7 @@ pub(super) fn recalculate_project_scoped(
     let mut refreshed_links = 0usize;
     let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
     let mut stale_upstream: HashSet<SheetId> = HashSet::new();
+    let mut formula_budget = FormulaEvalBudget::new(MAX_FORMULA_ROW_OPS.saturating_mul(2), MAX_PROJECT_CELL_TEXT_BYTES / 2);
 
     for sheet_id in order {
         if let Err(err) = check_recalc_cancelled(cancelled) {
@@ -107,7 +109,8 @@ pub(super) fn recalculate_project_scoped(
         }
         if let Some(ds_idx) = working.data_sheets.iter().position(|s| s.id == sheet_id) {
             let before_archetype = has_imported_results.then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
-            let evaluated = evaluate_data_sheet_node(&mut working, ds_idx, &mut report, &mut stale_upstream, external_links, cancelled);
+            let evaluated =
+                evaluate_data_sheet_node(&mut working, ds_idx, &mut report, &mut stale_upstream, external_links, cancelled, &mut formula_budget);
             match evaluated {
                 Ok(refreshed) => {
                     refreshed_links = refreshed_links.saturating_add(refreshed);
@@ -154,6 +157,11 @@ pub(super) fn recalculate_project_scoped(
         }
     }
 
+    if let Err(err) = working.total_cell_text_bytes() {
+        doc.checkpoints = saved_checkpoints;
+        doc.image_assets = saved_assets;
+        return Err(EngineError::from(err));
+    }
     working.checkpoints = saved_checkpoints;
     working.image_assets = saved_assets;
     *doc = working;
@@ -261,6 +269,7 @@ fn evaluate_data_sheet_node(
     stale_upstream: &mut HashSet<SheetId>,
     external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
+    formula_budget: &mut FormulaEvalBudget,
 ) -> Result<usize, EngineError> {
     check_recalc_cancelled(cancelled)?;
     let Some(ds) = working.data_sheets.get(ds_idx) else {
@@ -292,7 +301,7 @@ fn evaluate_data_sheet_node(
     let Some(ds_mut) = working.data_sheets.get_mut(ds_idx) else {
         return Ok(refreshed);
     };
-    let eval_cols = evaluate_data_sheet_calculated_variables_cancellable(ds_mut, info_opt.as_ref(), cancelled).map_err(|err| {
+    let eval_cols = evaluate_data_sheet_calculated_variables_with_budget(ds_mut, info_opt.as_ref(), cancelled, formula_budget).map_err(|err| {
         let mut engine_err = EngineError::from(err);
         if engine_err.code != ErrorCode::Cancelled {
             engine_err.message = format!("calculated variables on sheet `{sheet_id}` failed: {}", engine_err.message);
@@ -1004,4 +1013,66 @@ fn first_non_finite_1d(cells: &[Cell], prefix: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{Cell, DataSheet, ErrorCode, MultipleVariablesTable, ProjectDocument, TableArchetype};
+
+    use crate::dag::recalculate_project_with_report;
+
+    #[test]
+    fn multi_sheet_recalc_shares_calculated_text_and_work_budgets_with_atomic_rollback() {
+        // 1. Shared 128 MiB calculated-text budget across multiple DataSheets:
+        //    3 sheets * (12,800 rows * 4,096 bytes = 50 MiB) = 150 MiB > 128 MiB (each sheet <= 64 MiB alone).
+        let rows_text = 12_800_usize;
+        let lit_4k = format!("=\"{}\"", "t".repeat(4_096));
+        let mut text_doc = ProjectDocument::new("MultiSheetTextBudget").unwrap();
+        for idx in 0..3 {
+            let mut mv = MultipleVariablesTable::new(2, rows_text).unwrap();
+            mv.variables[0].title = String::from("Seed");
+            mv.variables[1].title = String::from("CalcText");
+            mv.variables[1].cells[0] = Cell::text(format!("sentinel-sheet-{idx}"));
+            mv.variables[1].set_calculated_formula(&lit_4k);
+            text_doc
+                .add_data_sheet(DataSheet::new(format!("mv-t-{idx}"), format!("MV {idx}"), TableArchetype::MultipleVariables(mv)).unwrap())
+                .unwrap();
+        }
+        let before_text_doc = text_doc.clone();
+        let text_err =
+            recalculate_project_with_report(&mut text_doc).expect_err("150 MiB calculated text across 3 sheets must exceed 128 MiB budget");
+        assert_eq!(text_err.code, ErrorCode::BadInput);
+        assert_eq!(text_doc, before_text_doc, "failed multi-sheet recalculation must roll back all sheets");
+        drop(text_doc);
+        drop(before_text_doc);
+
+        // 2. Shared 100M row-operation budget across multiple DataSheets:
+        //    Each sheet has 300 `(-A)` terms over 40,000 rows (~35.96M static ops < 50M single-sheet cap;
+        //    24M dynamic ops charged per sheet), so 1 sheet succeeds alone while 4 sheets exceed 100M ops.
+        let rows_ops = 40_000_usize;
+        let terms: Vec<&str> = vec!["(-A)"; 300];
+        let flat_ops_formula = format!("={}", terms.join(" + "));
+        let mut ops_doc = ProjectDocument::new("MultiSheetOpsBudget").unwrap();
+        for idx in 0..4 {
+            let mut mv = MultipleVariablesTable::new(2, rows_ops).unwrap();
+            mv.variables[0].title = String::from("A");
+            for r in 0..rows_ops {
+                mv.variables[0].cells[r] = Cell::number(1.0);
+            }
+            mv.variables[1].title = String::from("CalcOps");
+            mv.variables[1].cells[0] = Cell::number(42.0);
+            mv.variables[1].set_calculated_formula(&flat_ops_formula);
+            ops_doc
+                .add_data_sheet(DataSheet::new(format!("mv-o-{idx}"), format!("Ops {idx}"), TableArchetype::MultipleVariables(mv)).unwrap())
+                .unwrap();
+        }
+        let mut single_sheet = ops_doc.data_sheets[0].clone();
+        assert_eq!(curvebook_transform::evaluate_data_sheet_calculated_variables(&mut single_sheet, None).unwrap(), vec![1]);
+        drop(single_sheet);
+
+        let before_ops_doc = ops_doc.clone();
+        let ops_err = recalculate_project_with_report(&mut ops_doc).expect_err("4 sheets * ~24M-36M ops must exceed 100M multi-sheet budget");
+        assert_eq!(ops_err.code, ErrorCode::ResourceLimit);
+        assert_eq!(ops_doc, before_ops_doc, "failed multi-sheet work limit must roll back earlier sheets");
+    }
 }
