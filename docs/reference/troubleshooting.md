@@ -138,7 +138,7 @@ You see `min_font_size`, `hairline_stroke`, or `text_outside_canvas` warnings.
 
 The window opens blank, closes immediately on launch, or shows an error at startup or when you resize the window. Typical messages are `RequestAdapterError`, `RequestDeviceError`, `CreateSurfaceError`, `NoSurfaceFormatsAvailable`, and `GPU device lost`.
 
-**Cause:** The desktop window uses native GPU acceleration: Metal only on macOS; DirectX 12 by default on Windows (with Vulkan or OpenGL available via `WGPU_BACKEND`); and Vulkan or OpenGL on Linux. Older Macs without full Metal support, hybrid-GPU driver handoffs, virtualized desktops, and buggy or outdated GPU drivers—such as older Intel Iris Plus Vulkan drivers (`igvk64.dll`) on earlier Beta releases—can cause silent startup crashes, blank frames, or initialization failures.
+**Cause:** The desktop window uses native GPU acceleration: Metal only on macOS; DirectX 12 by default on Windows (with automatic safe-mode fallback to software WARP, OpenGL, or Vulkan across launches if startup crashes, or manual override via `WGPU_BACKEND`); and Vulkan or OpenGL on Linux. Older Macs without full Metal support, hybrid-GPU driver handoffs, virtualized desktops, and buggy or outdated GPU drivers—such as older Intel Iris Plus Vulkan drivers (`igvk64.dll`) on `v0.1.0-beta.3`—can cause silent startup crashes, blank frames, or initialization failures.
 
 **Fix:** Try these steps in order:
 
@@ -159,9 +159,11 @@ The window opens blank, closes immediately on launch, or shows an error at start
 
      You can also use `WGPU_BACKEND=vulkan`, `WGPU_BACKEND=dx12` on Windows, or `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1`.
 
-   - Microsoft Store on Windows (immediate workaround for older Beta builds that crash before opening): Microsoft Store apps launched from the Start menu inherit Windows User Environment Variables. Open Windows Search, choose **Edit environment variables for your account**, add a new User variable `WGPU_BACKEND` set to `dx12`, click **OK**, and relaunch CurveBook from the Start menu (try `WGPU_BACKEND=gl` if DirectX 12 also fails).
+   - Microsoft Store on Windows (`v0.1.0-beta.3` workaround): If `v0.1.0-beta.3` closes immediately before opening, open Windows Search, choose **Edit environment variables for your account**, add a new User variable `WGPU_BACKEND` set to `dx12`, click **OK**, and relaunch CurveBook from the Start menu (try `WGPU_BACKEND=gl` if DirectX 12 also fails). Remove this User variable after updating to a newer release, since it applies globally to all `wgpu`-based applications on your account.
 
-   - Windows blank window: On hybrid-GPU laptops, try `WGPU_POWER_PREF=low` to select the integrated adapter. If the window still opens blank under DirectX 12, try `WGPU_DX12_PRESENTATION_SYSTEM=Visual`:
+   - Automatic compatibility mode: If CurveBook crashes during GPU startup, relaunching automatically steps down to a safer graphics mode (for example DirectX 12 software WARP, OpenGL, or Vulkan on Windows; OpenGL on Linux) and records the state in `gpu-startup-state.json` beside `startup.log`. Upgrading CurveBook resets this state automatically, or you can delete `gpu-startup-state.json` to retry the default backend immediately.
+
+   - Windows blank window: On hybrid-GPU laptops, Windows defaults to the low-power integrated adapter; try `WGPU_POWER_PREF=high` to switch to the discrete adapter. If the window still opens blank under DirectX 12, try `WGPU_DX12_PRESENTATION_SYSTEM=Visual`:
 
      ```powershell
      $env:WGPU_POWER_PREF = 'low'

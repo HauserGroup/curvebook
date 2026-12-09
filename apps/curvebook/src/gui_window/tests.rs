@@ -796,62 +796,187 @@ fn classify_wgpu_surface_status_maps_recovery_actions_and_diagnostics() {
 #[test]
 fn build_wgpu_configuration_preserves_low_latency_surface_config() {
     let repaint_ctx = Arc::new(curvebook_platform::sync::Mutex::new(None));
-    let config = super::build_wgpu_configuration(repaint_ctx);
+    let config = super::build_wgpu_configuration(repaint_ctx, super::GpuFallbackRung::PlatformDefault, None);
     assert_eq!(config.surface, eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY);
 }
 
 #[test]
-fn windows_default_backends_avoid_vulkan_and_honor_env_overrides() {
-    use eframe::egui_wgpu::wgpu::{BackendOptions, Backends};
+fn windows_backend_resolution_defaults_to_dx12_and_ignores_empty_env_override() {
+    use eframe::egui_wgpu::wgpu::Backends;
 
-    let default_backends = super::resolve_windows_wgpu_backends(None);
-    assert_eq!(default_backends, Backends::DX12);
-    assert!(!default_backends.contains(Backends::VULKAN));
-    assert!(!default_backends.contains(Backends::GL));
+    assert_eq!(super::resolve_windows_wgpu_backends(None, super::GpuFallbackRung::Dx12Hardware), (Backends::DX12, false));
+    assert_eq!(super::resolve_windows_wgpu_backends(None, super::GpuFallbackRung::Dx12Warp), (Backends::DX12, false));
+    assert_eq!(super::resolve_windows_wgpu_backends(None, super::GpuFallbackRung::Gl), (Backends::GL, false));
+    assert_eq!(super::resolve_windows_wgpu_backends(None, super::GpuFallbackRung::Vulkan), (Backends::VULKAN, false));
 
-    assert_eq!(super::resolve_windows_wgpu_backends(Some(Backends::VULKAN)), Backends::VULKAN);
-    assert_eq!(super::resolve_windows_wgpu_backends(Some(Backends::DX12 | Backends::VULKAN)), Backends::DX12 | Backends::VULKAN);
+    // Empty/unrecognized WGPU_BACKEND parses to Backends::empty() in wgpu-types; must fall back to the active rung.
+    assert_eq!(super::resolve_windows_wgpu_backends(Some(Backends::empty()), super::GpuFallbackRung::Dx12Hardware), (Backends::DX12, true));
+    assert_eq!(super::resolve_wgpu_backends(Some(Backends::empty()), super::GpuFallbackRung::Gl), (Some(Backends::GL), true));
 
-    // Ensure `BackendOptions::from_env_or_default()` used in the `cfg(target_os = "windows")`
-    // configuration block compiles cleanly against `wgpu` on all host targets.
-    let _opts = BackendOptions::from_env_or_default();
+    // Valid explicit overrides still win.
+    assert_eq!(super::resolve_windows_wgpu_backends(Some(Backends::VULKAN), super::GpuFallbackRung::Dx12Hardware), (Backends::VULKAN, false));
+    assert_eq!(
+        super::resolve_windows_wgpu_backends(Some(Backends::DX12 | Backends::VULKAN), super::GpuFallbackRung::Dx12Hardware),
+        (Backends::DX12 | Backends::VULKAN, false)
+    );
 }
 
 #[test]
-fn windows_adapter_selector_ranks_power_preference_backends_and_warp_fallback() {
+fn windows_adapter_selector_probes_lazily_in_ranked_order_and_supports_warp_mode() {
     use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
 
-    let hybrid = [
-        AdapterCandidate { backend: Backend::Vulkan, device_type: DeviceType::IntegratedGpu, surface_supported: true, name: "Intel Iris Xe (Vk)" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: true, name: "NVIDIA RTX" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::IntegratedGpu, surface_supported: true, name: "Intel Iris Xe (DX12)" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: true, name: "Microsoft Basic Render Driver" },
+    let mut hybrid = [
+        AdapterCandidate { backend: Backend::Vulkan, device_type: DeviceType::IntegratedGpu, surface_supported: false, name: "Intel Iris Xe (Vk)" },
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: false, name: "NVIDIA RTX" },
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::IntegratedGpu, surface_supported: false, name: "Intel Iris Xe (DX12)" },
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: false, name: "Microsoft Basic Render Driver" },
     ];
-    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower), vec![2, 0, 1, 3]);
-    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::HighPerformance), vec![1, 2, 0, 3]);
-    // LowPower prefers IntegratedGpu DX12 over IntegratedGpu Vulkan and over DiscreteGpu DX12.
-    assert_eq!(super::select_windows_adapter_index(&hybrid, PowerPreference::LowPower), Some(2));
-    // HighPerformance prefers DiscreteGpu DX12 over IntegratedGpu.
-    assert_eq!(super::select_windows_adapter_index(&hybrid, PowerPreference::HighPerformance), Some(1));
+    assert!(!super::GpuFallbackRung::Dx12Hardware.prefers_cpu_adapter());
+    assert!(super::GpuFallbackRung::Dx12Warp.prefers_cpu_adapter());
+    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower, false), vec![2, 0, 1, 3]);
+    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::HighPerformance, false), vec![1, 2, 0, 3]);
+    assert_eq!(
+        super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower, super::GpuFallbackRung::Dx12Warp.prefers_cpu_adapter()),
+        vec![3, 2, 0, 1]
+    );
+
+    // LowPower probes IntegratedGpu DX12 first and short-circuits without probing Vulkan, Discrete, or WARP.
+    let mut probed = Vec::new();
+    let chosen = super::select_windows_adapter_index_with(&mut hybrid, PowerPreference::LowPower, false, |idx| {
+        probed.push(idx);
+        true
+    });
+    assert_eq!(chosen, Some(2));
+    assert_eq!(probed, vec![2]);
+    assert!(hybrid[2].surface_supported);
+
+    // prefer_cpu (Dx12Warp fallback rung) probes WARP first and never touches hardware GPUs.
+    probed.clear();
+    let chosen_warp = super::select_windows_adapter_index_with(&mut hybrid, PowerPreference::HighPerformance, true, |idx| {
+        probed.push(idx);
+        true
+    });
+    assert_eq!(chosen_warp, Some(3));
+    assert_eq!(probed, vec![3]);
 
     // When hardware adapters are not surface-compatible, falls back to surface-compatible Cpu (WARP).
-    let warp_fallback = [
+    let mut warp_fallback = [
         AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: false, name: "NVIDIA RTX" },
         AdapterCandidate { backend: Backend::Vulkan, device_type: DeviceType::IntegratedGpu, surface_supported: false, name: "Intel Iris Xe" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: true, name: "Microsoft Basic Render Driver" },
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: false, name: "Microsoft Basic Render Driver" },
     ];
-    assert_eq!(super::select_windows_adapter_index(&warp_fallback, PowerPreference::LowPower), Some(2));
-    assert_eq!(super::select_windows_adapter_index(&warp_fallback, PowerPreference::HighPerformance), Some(2));
+    probed.clear();
+    let chosen = super::select_windows_adapter_index_with(&mut warp_fallback, PowerPreference::LowPower, false, |idx| {
+        probed.push(idx);
+        idx == 2
+    });
+    assert_eq!(chosen, Some(2));
+    assert_eq!(probed, vec![1, 0, 2]);
 
-    // When no adapter is surface-compatible, returns None and formats a clear diagnostic listing adapters.
-    let incompatible = [
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: false, name: "Broken GPU" },
-        AdapterCandidate { backend: Backend::Gl, device_type: DeviceType::Cpu, surface_supported: false, name: "Software GL" },
+    // When no adapter is surface-compatible, records false for all probed adapters and formats a clear diagnostic.
+    let mut incompatible = [
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: true, name: "Broken GPU" },
+        AdapterCandidate { backend: Backend::Gl, device_type: DeviceType::Cpu, surface_supported: true, name: "Software GL" },
     ];
-    assert_eq!(super::select_windows_adapter_index(&incompatible, PowerPreference::LowPower), None);
+    assert_eq!(super::select_windows_adapter_index_with(&mut incompatible, PowerPreference::LowPower, false, |_| false), None);
     let err = super::format_no_compatible_windows_adapter_error(&incompatible);
     assert!(err.contains("Broken GPU") && err.contains("Software GL") && err.contains("surface_supported=false"));
     assert!(super::format_no_compatible_windows_adapter_error(&[]).contains("no wgpu adapters"));
+}
+
+#[test]
+fn gpu_startup_sentinel_steps_down_ladder_disarms_and_resets_on_upgrade() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "cb-gpu-sentinel-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let state_path = dir.join(super::GPU_STARTUP_STATE_FILE);
+
+    // 1. Fresh Windows launch starts on Dx12Hardware and arms in_progress = true.
+    let s1 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
+    assert_eq!(s1.active_rung(), super::GpuFallbackRung::Dx12Hardware);
+    assert!(s1.compatibility_notice().is_none());
+    s1.arm();
+    assert!(s1.is_armed());
+    assert!(matches!(
+        super::load_gpu_startup_state(&state_path),
+        super::GpuStartupLoadOutcome::Loaded(super::GpuStartupState { in_progress: true, active_rung: super::GpuFallbackRung::Dx12Hardware, .. })
+    ));
+
+    // 2. Simulated hard crash before frame 2 -> next launch steps down to Dx12Warp with a warning notice.
+    let s2 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
+    assert_eq!(s2.active_rung(), super::GpuFallbackRung::Dx12Warp);
+    assert!(s2.compatibility_notice().is_some_and(|n| n.contains("WARP")));
+    s2.arm();
+
+    // 3. Another crash -> steps down to Gl, then Vulkan.
+    let s3 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
+    assert_eq!(s3.active_rung(), super::GpuFallbackRung::Gl);
+    s3.arm();
+
+    let s4 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
+    assert_eq!(s4.active_rung(), super::GpuFallbackRung::Vulkan);
+    s4.arm();
+    // Surviving frame 2 disarms and persists last_good_rung = Some(Vulkan).
+    s4.mark_frame_survived();
+    assert!(!s4.is_armed());
+
+    // 4. Subsequent launch on the same version reuses last_good_rung = Vulkan.
+    let s5 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
+    assert_eq!(s5.active_rung(), super::GpuFallbackRung::Vulkan);
+
+    // 5. Version upgrade resets ladder back to Dx12Hardware.
+    let s6 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.5", false);
+    assert_eq!(s6.active_rung(), super::GpuFallbackRung::Dx12Hardware);
+
+    // 6. Explicit WGPU_BACKEND override bypasses sentinel without mutating the file on disk.
+    let before_override = std::fs::read(&state_path)?;
+    let s_env = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", true);
+    s_env.arm();
+    assert!(!s_env.is_armed());
+    assert_eq!(std::fs::read(&state_path)?, before_override);
+
+    // 7. Forward-incompatible newer format_version is never overwritten.
+    let future_payload = format!(
+        "{{\"format_version\":{},\"app_version\":\"9.9.9\",\"in_progress\":true,\"active_rung\":\"dx12_hardware\"}}",
+        super::CURRENT_GPU_STARTUP_STATE_VERSION + 1
+    );
+    std::fs::write(&state_path, future_payload.as_bytes())?;
+    let s_future = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
+    assert_eq!(s_future.active_rung(), super::GpuFallbackRung::Dx12Hardware);
+    s_future.arm();
+    assert_eq!(std::fs::read_to_string(&state_path)?, future_payload);
+
+    // 8. Corrupt JSON recovers cleanly to default rung and can persist again.
+    std::fs::write(&state_path, b"{not valid json")?;
+    let s_corrupt = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
+    assert_eq!(s_corrupt.active_rung(), super::GpuFallbackRung::Dx12Hardware);
+    s_corrupt.arm();
+    assert!(s_corrupt.is_armed());
+    s_corrupt.disarm_on_clean_exit();
+    assert!(!s_corrupt.is_armed());
+
+    // 9. Pure planner check for Linux fallback ladder (PlatformDefault -> Gl).
+    let linux_plan = super::plan_gpu_startup(
+        super::GpuStartupLoadOutcome::Loaded(super::GpuStartupState {
+            format_version: super::CURRENT_GPU_STARTUP_STATE_VERSION,
+            app_version: String::from("0.1.0-beta.4"),
+            in_progress: true,
+            active_rung: super::GpuFallbackRung::PlatformDefault,
+            last_good_rung: None,
+            consecutive_failures: 0,
+        }),
+        "linux",
+        "0.1.0-beta.4",
+        false,
+    );
+    assert_eq!(linux_plan.active_rung, super::GpuFallbackRung::Gl);
+    assert!(linux_plan.stepped_down);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
 }
 
 #[test]

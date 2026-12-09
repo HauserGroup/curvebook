@@ -74,6 +74,15 @@ impl eframe::App for CurveBookNativeApp {
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
         self.step_ui(ui);
+        if let Some(sentinel) = &self.gpu_startup_sentinel
+            && sentinel.is_armed()
+        {
+            if self.frame_seq >= 2 {
+                sentinel.mark_frame_survived();
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     fn on_exit(&mut self) {
@@ -262,11 +271,6 @@ pub(super) fn classify_wgpu_surface_status(
 }
 
 #[cfg(any(target_os = "windows", test))]
-pub(super) fn resolve_windows_wgpu_backends(env_override: Option<eframe::egui_wgpu::wgpu::Backends>) -> eframe::egui_wgpu::wgpu::Backends {
-    env_override.unwrap_or(eframe::egui_wgpu::wgpu::Backends::DX12)
-}
-
-#[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AdapterCandidate<'a> {
     pub(super) backend: eframe::egui_wgpu::wgpu::Backend,
@@ -280,24 +284,35 @@ fn windows_adapter_rank_key(
     backend: eframe::egui_wgpu::wgpu::Backend,
     device_type: eframe::egui_wgpu::wgpu::DeviceType,
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+    prefer_cpu: bool,
 ) -> (u8, u8) {
     use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
 
-    let device_rank = match power_preference {
-        PowerPreference::HighPerformance => match device_type {
-            DeviceType::DiscreteGpu => 0,
+    let device_rank = if prefer_cpu {
+        match device_type {
+            DeviceType::Cpu => 0,
             DeviceType::IntegratedGpu => 1,
-            DeviceType::VirtualGpu => 2,
-            DeviceType::Other => 3,
-            DeviceType::Cpu => 4,
-        },
-        PowerPreference::LowPower | PowerPreference::None => match device_type {
-            DeviceType::IntegratedGpu => 0,
-            DeviceType::DiscreteGpu => 1,
-            DeviceType::VirtualGpu => 2,
-            DeviceType::Other => 3,
-            DeviceType::Cpu => 4,
-        },
+            DeviceType::DiscreteGpu => 2,
+            DeviceType::VirtualGpu => 3,
+            DeviceType::Other => 4,
+        }
+    } else {
+        match power_preference {
+            PowerPreference::HighPerformance => match device_type {
+                DeviceType::DiscreteGpu => 0,
+                DeviceType::IntegratedGpu => 1,
+                DeviceType::VirtualGpu => 2,
+                DeviceType::Other => 3,
+                DeviceType::Cpu => 4,
+            },
+            PowerPreference::LowPower | PowerPreference::None => match device_type {
+                DeviceType::IntegratedGpu => 0,
+                DeviceType::DiscreteGpu => 1,
+                DeviceType::VirtualGpu => 2,
+                DeviceType::Other => 3,
+                DeviceType::Cpu => 4,
+            },
+        }
     };
 
     let backend_rank = match backend {
@@ -314,23 +329,34 @@ fn windows_adapter_rank_key(
 pub(super) fn rank_windows_adapter_indices(
     candidates: &[AdapterCandidate<'_>],
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+    prefer_cpu: bool,
 ) -> Vec<usize> {
     let mut indices: Vec<usize> = (0..candidates.len()).collect();
     indices.sort_by_key(|&idx| {
-        let (device_rank, backend_rank) = candidates
-            .get(idx)
-            .map_or((u8::MAX, u8::MAX), |c| windows_adapter_rank_key(c.backend, c.device_type, power_preference));
+        let (device_rank, backend_rank) =
+            candidates.get(idx).map_or((u8::MAX, u8::MAX), |c| windows_adapter_rank_key(c.backend, c.device_type, power_preference, prefer_cpu));
         (device_rank, backend_rank, idx)
     });
     indices
 }
 
 #[cfg(any(target_os = "windows", test))]
-pub(super) fn select_windows_adapter_index(
-    candidates: &[AdapterCandidate<'_>],
+pub(super) fn select_windows_adapter_index_with(
+    candidates: &mut [AdapterCandidate<'_>],
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+    prefer_cpu: bool,
+    mut probe_surface: impl FnMut(usize) -> bool,
 ) -> Option<usize> {
-    rank_windows_adapter_indices(candidates, power_preference).into_iter().find(|&idx| candidates.get(idx).is_some_and(|c| c.surface_supported))
+    for idx in rank_windows_adapter_indices(candidates, power_preference, prefer_cpu) {
+        let supported = probe_surface(idx);
+        if let Some(candidate) = candidates.get_mut(idx) {
+            candidate.surface_supported = supported;
+        }
+        if supported {
+            return Some(idx);
+        }
+    }
+    None
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -347,25 +373,30 @@ pub(super) fn format_no_compatible_windows_adapter_error(candidates: &[AdapterCa
 }
 
 #[cfg(target_os = "windows")]
-fn build_windows_adapter_selector(power_preference: eframe::egui_wgpu::wgpu::PowerPreference) -> eframe::egui_wgpu::NativeAdapterSelectorMethod {
+fn build_windows_adapter_selector(
+    power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+    prefer_cpu: bool,
+) -> eframe::egui_wgpu::NativeAdapterSelectorMethod {
     Arc::new(move |adapters, surface| {
         let infos: Vec<eframe::egui_wgpu::wgpu::AdapterInfo> = adapters.iter().map(eframe::egui_wgpu::wgpu::Adapter::get_info).collect();
-        let candidates: Vec<AdapterCandidate<'_>> = infos
+        let mut candidates: Vec<AdapterCandidate<'_>> = infos
             .iter()
-            .map(|info| AdapterCandidate {
-                backend: info.backend,
-                device_type: info.device_type,
-                surface_supported: false,
-                name: info.name.as_str(),
-            })
+            .map(|info| AdapterCandidate { backend: info.backend, device_type: info.device_type, surface_supported: false, name: info.name.as_str() })
             .collect();
-        for idx in rank_windows_adapter_indices(&candidates, power_preference) {
-            let Some(adapter) = adapters.get(idx) else {
-                continue;
-            };
-            if surface.is_none_or(|s| adapter.is_surface_supported(s)) {
-                return Ok(adapter.clone());
+        if let Some(idx) = select_windows_adapter_index_with(&mut candidates, power_preference, prefer_cpu, |idx| {
+            adapters.get(idx).is_some_and(|adapter| surface.is_none_or(|s| adapter.is_surface_supported(s)))
+        }) && let Some(adapter) = adapters.get(idx)
+        {
+            if let Some(info) = infos.get(idx) {
+                crate::startup_log::log_line(
+                    "wgpu.adapter_selected",
+                    &format!(
+                        "index={idx} backend={:?} device_type={:?} name={:?} prefer_cpu={prefer_cpu}",
+                        info.backend, info.device_type, info.name
+                    ),
+                );
             }
+            return Ok(adapter.clone());
         }
         let err = format_no_compatible_windows_adapter_error(&candidates);
         crate::startup_log::log_line("wgpu.adapter_selector", &err);
@@ -377,20 +408,38 @@ const MAX_SURFACE_SKIP_REPAINTS: u32 = 8;
 
 pub(super) fn build_wgpu_configuration(
     surface_repaint_ctx: Arc<curvebook_platform::sync::Mutex<Option<egui::Context>>>,
+    rung: super::gpu_startup::GpuFallbackRung,
+    env_backends_override: Option<eframe::egui_wgpu::wgpu::Backends>,
 ) -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{SurfaceConfig, SurfaceErrorAction, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew, wgpu};
 
-    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut create_new = WgpuSetupCreateNew::without_display_handle();
     #[cfg(target_os = "windows")]
     {
         let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
-        let backends = resolve_windows_wgpu_backends(wgpu::Backends::from_env());
+        let (backends, ignored_empty_env) = super::gpu_startup::resolve_windows_wgpu_backends(env_backends_override, rung);
+        if ignored_empty_env {
+            crate::startup_log::log_line("wgpu.config", "ignoring empty or unrecognized WGPU_BACKEND value; falling back to Windows default rung");
+        }
+        let prefer_cpu = rung.prefers_cpu_adapter();
         create_new.power_preference = power_preference;
         create_new.instance_descriptor.backends = backends;
-        create_new.instance_descriptor.backend_options = wgpu::BackendOptions::from_env_or_default();
-        create_new.native_adapter_selector = Some(build_windows_adapter_selector(power_preference));
-        crate::startup_log::log_line("wgpu.config", &format!("backends={backends:?} power_preference={power_preference:?}"));
+        create_new.native_adapter_selector = Some(build_windows_adapter_selector(power_preference, prefer_cpu));
+        crate::startup_log::log_line(
+            "wgpu.config",
+            &format!("rung={rung:?} backends={backends:?} power_preference={power_preference:?} prefer_cpu={prefer_cpu}"),
+        );
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let (backends_override, ignored_empty_env) = super::gpu_startup::resolve_wgpu_backends(env_backends_override, rung);
+        if ignored_empty_env {
+            crate::startup_log::log_line("wgpu.config", "ignoring empty or unrecognized WGPU_BACKEND value; falling back to platform rung");
+        }
+        if let Some(backends) = backends_override {
+            create_new.instance_descriptor.backends = backends;
+        }
+        crate::startup_log::log_line("wgpu.config", &format!("rung={rung:?} backends={:?}", create_new.instance_descriptor.backends));
     }
 
     let logged_surface_diagnostic = Arc::new(AtomicBool::new(false));
@@ -550,15 +599,26 @@ pub fn run_native_desktop_with_control(
     let initial_title = runtime.window(primary_window_id).map(|w| w.window_title()).unwrap_or_else(|_| String::from("CurveBook"));
     let in_window_menus = runtime.window(primary_window_id).is_ok_and(|w| w.in_window_menus());
 
+    let env_backends_override = eframe::egui_wgpu::wgpu::Backends::from_env();
+    let has_valid_env_override = env_backends_override.is_some_and(|b| !b.is_empty());
+    let gpu_sentinel = Arc::new(super::gpu_startup::GpuStartupSentinel::from_startup_log_dir(
+        std::env::consts::OS,
+        env!("CARGO_PKG_VERSION"),
+        has_valid_env_override,
+    ));
+    let active_rung = gpu_sentinel.active_rung();
+
     let surface_repaint_ctx = Arc::new(curvebook_platform::sync::Mutex::new(None));
     let native_options = eframe::NativeOptions {
         viewport: configure_native_viewport_builder(egui::ViewportBuilder::default(), initial_title, cfg!(target_os = "macos"), in_window_menus),
-        wgpu_options: build_wgpu_configuration(Arc::clone(&surface_repaint_ctx)),
+        wgpu_options: build_wgpu_configuration(Arc::clone(&surface_repaint_ctx), active_rung, env_backends_override),
         ..Default::default()
     };
 
+    gpu_sentinel.arm();
+    let app_sentinel = Arc::clone(&gpu_sentinel);
     let font_bytes = extra_ttf;
-    eframe::run_native(
+    let run_result = eframe::run_native(
         "CurveBook",
         native_options,
         Box::new(move |cc| {
@@ -579,7 +639,8 @@ pub fn run_native_desktop_with_control(
             }
             install_desktop_font_definitions(&cc.egui_ctx, font_bytes.as_deref());
             let mut app = CurveBookNativeApp::new(runtime, primary_window_id, Some(on_exit_cleanup))
-                .with_device_lost_slot(pending_device_lost, interactive_dialogs);
+                .with_device_lost_slot(pending_device_lost, interactive_dialogs)
+                .with_gpu_startup_sentinel(app_sentinel);
             crate::mac_menu::install_os_open_file_repaint_ctx(cc.egui_ctx.clone());
             #[cfg(target_os = "macos")]
             {
@@ -593,14 +654,20 @@ pub fn run_native_desktop_with_control(
             cc.egui_ctx.request_repaint();
             Ok(Box::new(app))
         }),
-    )
-    .map_err(|err| {
-        let diagnostic = format_graphics_init_error(&err);
-        crate::startup_log::log_line("wgpu.init_error", &diagnostic);
-        eprintln!("{diagnostic}");
-        if interactive_dialogs {
-            show_native_graphics_error_dialog("CurveBook Graphics Initialization Error", &diagnostic);
+    );
+    match run_result {
+        Ok(()) => {
+            gpu_sentinel.disarm_on_clean_exit();
+            Ok(())
         }
-        NativeDesktopLaunchError { message: diagnostic, dialog_shown: interactive_dialogs }
-    })
+        Err(err) => {
+            let diagnostic = format_graphics_init_error(&err);
+            crate::startup_log::log_line("wgpu.init_error", &diagnostic);
+            eprintln!("{diagnostic}");
+            if interactive_dialogs {
+                show_native_graphics_error_dialog("CurveBook Graphics Initialization Error", &diagnostic);
+            }
+            Err(NativeDesktopLaunchError { message: diagnostic, dialog_shown: interactive_dialogs })
+        }
+    }
 }
