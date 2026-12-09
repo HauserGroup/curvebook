@@ -306,6 +306,11 @@ fn write_native_table(w: &mut OoxmlXmlWriter, table: &DocxTable) -> Result<(), F
     if col_count == 0 {
         return Ok(());
     }
+    if col_count > CONTENT_WIDTH_TWIPS as usize {
+        return Err(FormatError::ExportRefused {
+            reason: format!("DOCX table column count {col_count} exceeds maximum printable width {CONTENT_WIDTH_TWIPS} twips"),
+        });
+    }
 
     let col_widths = compute_column_widths(table, col_count);
     let col_right_align = detect_numeric_columns(table, col_count);
@@ -420,7 +425,7 @@ fn compute_column_widths(table: &DocxTable, col_count: usize) -> Vec<u32> {
     }
 
     // Reconcile any integer-division rounding difference so the sum equals CONTENT_WIDTH_TWIPS exactly.
-    let total: u32 = widths.iter().copied().sum();
+    let total: u32 = widths.iter().copied().fold(0_u32, u32::saturating_add);
     if total < CONTENT_WIDTH_TWIPS {
         let mut diff = CONTENT_WIDTH_TWIPS - total;
         let mut order: Vec<usize> = (0..col_count).collect();
@@ -438,15 +443,22 @@ fn compute_column_widths(table: &DocxTable, col_count: usize) -> Vec<u32> {
         let mut excess = total - CONTENT_WIDTH_TWIPS;
         let mut order: Vec<usize> = (0..col_count).collect();
         order.sort_by(|&a, &b| widths.get(b).cmp(&widths.get(a)).then_with(|| a.cmp(&b)));
-        for &idx in order.iter().cycle() {
-            if excess == 0 {
-                break;
+        while excess > 0 {
+            let mut made_progress = false;
+            for &idx in &order {
+                if excess == 0 {
+                    break;
+                }
+                if let Some(slot) = widths.get_mut(idx)
+                    && *slot > 1
+                {
+                    *slot -= 1;
+                    excess -= 1;
+                    made_progress = true;
+                }
             }
-            if let Some(slot) = widths.get_mut(idx)
-                && *slot > 1
-            {
-                *slot -= 1;
-                excess -= 1;
+            if !made_progress {
+                break;
             }
         }
     }
@@ -786,4 +798,18 @@ fn write_paragraph_style(w: &mut OoxmlXmlWriter, spec: &ParagraphStyleSpec<'_>) 
         w.end("w:rPr")?;
     }
     w.end("w:style")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CONTENT_WIDTH_TWIPS, DocxTable, compute_column_widths};
+
+    #[test]
+    fn compute_column_widths_terminates_defensively_above_content_width_twips() {
+        let col_count = (CONTENT_WIDTH_TWIPS as usize) + 10;
+        let table = DocxTable { subtitle: None, headers: vec![String::from("x"); col_count], rows: Vec::new() };
+        let widths = compute_column_widths(&table, col_count);
+        assert_eq!(widths.len(), col_count);
+        assert!(widths.iter().all(|&w| w == 1), "excess reduction must stop once all columns reach width 1");
+    }
 }
