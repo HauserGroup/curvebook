@@ -201,6 +201,37 @@ if (file.exists(cox_path)) {
         )
         self.assertEqual(res.returncode, 0, f"Rscript failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
 
+    def test_cb412_unwritten_target_file_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cb412-") as tmp:
+            repo = pathlib.Path(tmp)
+            oracle_dir = repo / "crates" / "demo" / "tests" / "oracles"
+            ref_dir = repo / "crates" / "demo" / "tests" / "reference"
+            oracle_dir.mkdir(parents=True)
+            ref_dir.mkdir(parents=True)
+            gen_rel = "crates/demo/tests/reference/noop.py"
+            (repo / gen_rel).write_text("print('stdout only')\n", encoding="utf-8")
+            doc = _make_doc("c1")
+            doc["generator"] = gen_rel
+            target_rel = "crates/demo/tests/oracles/one.json"
+            (repo / target_rel).write_text(json.dumps(doc), encoding="utf-8")
+
+            # Use python3 directly via a tiny wrapper script in place of uv.
+            fake_uv = repo / "fake_uv.sh"
+            fake_uv.write_text("#!/bin/sh\nexec python3 \"$3\"\n", encoding="utf-8")
+            fake_uv.chmod(0o755)
+
+            failures = drift.run_generators(
+                repo,
+                [gen_rel],
+                gen_to_files={gen_rel: [target_rel]},
+                r_cmd="Rscript",
+                uv_cmd=str(fake_uv),
+            )
+            self.assertTrue(
+                any("did not write declared target file" in f and target_rel in f for f in failures),
+                f"expected unwritten target failure, got: {failures}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

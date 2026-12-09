@@ -11,16 +11,28 @@ use super::{ReportBlock, TableBlock, TextRun, bold, bullet_kv, code, column_titl
 // Results & Diagnostics Sections (Verbatim Read-Out from ResultSheet)
 // ---------------------------------------------------------------------------
 
+/// Maximum number of scalar outputs rendered inline in a report.
+const MAX_REPORT_SCALARS: usize = 64;
+/// Maximum number of table columns rendered inline in a report.
+const MAX_REPORT_COLUMNS: usize = 24;
+
 pub(super) fn append_results_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocument, res: &ResultSheet, source_ds: Option<&DataSheet>) {
     blocks.push(ReportBlock::Section(vec![plain("Stored Results Summary")]));
 
     if !res.scalars.is_empty() {
-        let mut scalar_bullets = Vec::with_capacity(res.scalars.len());
-        for entry in &res.scalars {
+        let shown_scalars = res.scalars.len().min(MAX_REPORT_SCALARS);
+        let mut scalar_bullets = Vec::with_capacity(shown_scalars + usize::from(res.scalars.len() > shown_scalars));
+        for entry in res.scalars.iter().take(shown_scalars) {
             let ds_suffix = entry.data_set_index.map_or_else(String::new, |idx| format!(" [{}]", column_title_at(source_ds, idx)));
             let units_suffix = entry.units.as_ref().map_or_else(String::new, |u| format!(" {u}"));
             scalar_bullets
                 .push(bullet_kv(&format!("{}{ds_suffix}", entry.key), [plain(format!("{}{units_suffix}", format_stat_value(entry.value)))]));
+        }
+        if res.scalars.len() > shown_scalars {
+            scalar_bullets.push(vec![plain(format!(
+                "Showing first {shown_scalars} of {} stored scalar outputs.",
+                res.scalars.len()
+            ))]);
         }
         blocks.push(ReportBlock::Paragraph(vec![bold("Key scalar outputs:")]));
         blocks.push(ReportBlock::Bullets(scalar_bullets));
@@ -105,18 +117,22 @@ fn render_result_tab_block(
         ]));
     }
 
-    let mut headers = vec![vec![plain("Measure / Row")]];
-    for h in &tab.column_headers {
+    let shown_cols = tab.column_headers.len().min(MAX_REPORT_COLUMNS);
+    let mut headers = Vec::with_capacity(shown_cols + 1);
+    headers.push(vec![plain("Measure / Row")]);
+    for h in tab.column_headers.iter().take(shown_cols) {
         headers.push(vec![plain(h)]);
     }
 
     let shown = tab.rows.len().min(max_rows);
     let mut rows = Vec::with_capacity(shown);
+    let mut max_row_len = 0_usize;
     for (idx, row) in tab.rows.iter().take(shown).enumerate() {
+        max_row_len = max_row_len.max(row.len());
         let label = tab.row_labels.get(idx).map_or_else(|| format!("Row {}", idx + 1), Clone::clone);
-        let mut cells = Vec::with_capacity(tab.column_headers.len() + 1);
+        let mut cells = Vec::with_capacity(shown_cols + 1);
         cells.push(vec![plain(&label)]);
-        for c_idx in 0..tab.column_headers.len() {
+        for c_idx in 0..shown_cols {
             let cell = row.get(c_idx).unwrap_or(&ResultCell::Empty);
             let header = tab.column_headers.get(c_idx).map_or("", String::as_str);
             let cell_alpha = cell_p_alpha(tab, header, &label, default_alpha, mult_threshold, is_p_stack);
@@ -128,6 +144,15 @@ fn render_result_tab_block(
     let mut footnotes: Vec<Vec<TextRun>> = tab.footnotes.iter().map(|f| vec![plain(f)]).collect();
     if tab.rows.len() > shown {
         footnotes.push(vec![plain(format!("Showing first {shown} of {} stored rows.", tab.rows.len()))]);
+    }
+    if tab.column_headers.len() > shown_cols {
+        footnotes.push(vec![plain(format!("Showing first {shown_cols} of {} stored columns.", tab.column_headers.len()))]);
+    }
+    if max_row_len > tab.column_headers.len() {
+        footnotes.push(vec![plain(format!(
+            "One or more rows contained up to {max_row_len} cells exceeding the {} declared column headers; trailing cells were omitted.",
+            tab.column_headers.len()
+        ))]);
     }
 
     Some(ReportBlock::Table(TableBlock { caption: vec![plain(&tab.title)], headers, rows, footnotes }))

@@ -147,6 +147,7 @@ def discover_generators(
 def run_generators(
     repo_root: pathlib.Path,
     generators: list[str],
+    gen_to_files: dict[str, list[str]],
     r_cmd: str,
     uv_cmd: str,
 ) -> list[str]:
@@ -164,6 +165,15 @@ def run_generators(
         else:
             failures.append(f"unsupported generator extension: {gen}")
             continue
+        target_markers: dict[str, tuple[int, int]] = {}
+        for rel in gen_to_files.get(gen, []):
+            target = repo_root / rel
+            if target.is_file():
+                st = target.stat()
+                rewound_mtime_ns = max(0, st.st_mtime_ns - 2_000_000_000)
+                os.utime(target, ns=(st.st_atime_ns, rewound_mtime_ns))
+                st_after_utime = target.stat()
+                target_markers[rel] = (st_after_utime.st_mtime_ns, st_after_utime.st_ino)
         print(f"[{idx}/{len(generators)}] running {' '.join(cmd)}", flush=True)
         env = os.environ.copy()
         env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -182,6 +192,21 @@ def run_generators(
             failures.append(
                 f"generator failed ({proc.returncode}): {gen}\n{snippet}"
             )
+            continue
+        for rel in gen_to_files.get(gen, []):
+            target = repo_root / rel
+            if not target.is_file():
+                failures.append(
+                    f"generator did not write declared target file (missing): {rel} (generator: {gen})"
+                )
+                continue
+            marker = target_markers.get(rel)
+            if marker is not None:
+                st_now = target.stat()
+                if (st_now.st_mtime_ns, st_now.st_ino) == marker:
+                    failures.append(
+                        f"generator did not write declared target file (untouched): {rel} (generator: {gen})"
+                    )
     return failures
 
 
@@ -628,7 +653,7 @@ def main(argv: list[str] | None = None, repo_root: pathlib.Path | None = None) -
             original_bytes[rel] = raw
             baselines[rel] = json.loads(raw.decode("utf-8"))
 
-    generators, _ = discover_generators(baselines)
+    generators, gen_to_files = discover_generators(baselines)
     print(
         f"Discovered {len(oracle_paths)} oracle case files on disk "
         f"({len(baselines)} baseline) and {len(generators)} unique generators.",
@@ -636,24 +661,31 @@ def main(argv: list[str] | None = None, repo_root: pathlib.Path | None = None) -
     )
 
     gen_failures: list[str] = []
-    if not args.check_only:
-        gen_failures = run_generators(repo_root, generators, r_cmd=args.r_cmd, uv_cmd=args.uv_cmd)
+    try:
+        if not args.check_only:
+            gen_failures = run_generators(
+                repo_root,
+                generators,
+                gen_to_files=gen_to_files,
+                r_cmd=args.r_cmd,
+                uv_cmd=args.uv_cmd,
+            )
 
-    regenerated: dict[str, dict[str, Any]] = {}
-    for p in discover_oracle_files(repo_root):
-        rel = rel_posix(repo_root, p)
-        regenerated[rel] = load_json_file(p)
+        regenerated: dict[str, dict[str, Any]] = {}
+        for p in discover_oracle_files(repo_root):
+            rel = rel_posix(repo_root, p)
+            regenerated[rel] = load_json_file(p)
 
-    report = compare_case_files(
-        baselines,
-        regenerated,
-        base_atol=args.atol,
-        base_rtol=args.rtol,
-    )
-
-    if args.restore and original_bytes:
-        for rel, raw in original_bytes.items():
-            (repo_root / rel).write_bytes(raw)
+        report = compare_case_files(
+            baselines,
+            regenerated,
+            base_atol=args.atol,
+            base_rtol=args.rtol,
+        )
+    finally:
+        if args.restore and original_bytes:
+            for rel, raw in original_bytes.items():
+                (repo_root / rel).write_bytes(raw)
 
     print(
         f"\nOracle drift summary: {report.files_checked} files, "

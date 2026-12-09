@@ -183,7 +183,18 @@ fn push_md_run(dst: &mut String, ch: char, count: usize, escape: bool) {
     }
 }
 
+fn is_plain_ascii_md_safe(text: &str) -> bool {
+    text.bytes().all(|b| {
+        (0x20..0x7f).contains(&b)
+            && !matches!(b, b'*' | b'_' | b'~' | b'\\' | b'`' | b'|' | b'<' | b'>' | b'&' | b'#' | b'-' | b'+' | b'[' | b']')
+    })
+}
+
 pub(super) fn append_md_text(dst: &mut String, text: &str, escape_pipes: bool, at_line_start: bool) {
+    if is_plain_ascii_md_safe(text) {
+        dst.push_str(text);
+        return;
+    }
     let clean = collapse_line_breaks_to_space(text);
     let chars: Vec<char> = clean.chars().collect();
     let mut in_html_tag = false;

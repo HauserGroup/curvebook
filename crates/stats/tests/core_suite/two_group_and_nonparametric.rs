@@ -1341,25 +1341,35 @@ fn cb019_brunner_munzel_permutation_work_budget_and_cooperative_cancellation() {
     assert_eq!(run_analysis_cancellable(&sheet, &spec, Some(&pre_cancelled)).unwrap_err(), CancellableStatsError::Cancelled);
 
     // 3. Mid-loop cooperative cancellation stops a long Monte Carlo permutation run cleanly.
+    //    Synchronize worker launch with a Barrier and use a large permutation budget so the loop
+    //    cannot complete before cancellation even on fast hosts, and assert bounded exit time.
     let mid_a: Vec<f64> = (0..200).map(|i| i as f64).collect();
     let mid_b: Vec<f64> = (0..200).map(|i| (i as f64) + 0.5).collect();
     let mid_flag = AtomicBool::new(false);
+    let started = std::sync::Barrier::new(2);
+    let t_cancel = std::time::Instant::now();
     let mid_outcome = std::thread::scope(|s| {
         let handle = s.spawn(|| {
+            started.wait();
             brunner_munzel_with_options(
                 &mid_a,
                 &mid_b,
                 AlternativeHypothesis::TwoSided,
                 conf(95.0),
-                BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 100_000, seed: 11 },
+                BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 10_000_000, seed: 11 },
                 Some(&mid_flag),
             )
         });
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        mid_flag.store(true, Ordering::Relaxed);
+        started.wait();
+        std::thread::yield_now();
+        mid_flag.store(true, Ordering::Release);
         handle.join().unwrap()
     });
     assert_eq!(mid_outcome.unwrap_err(), CancellableStatsError::Cancelled);
+    assert!(
+        t_cancel.elapsed() < std::time::Duration::from_secs(5),
+        "mid-loop cancellation should abort promptly instead of completing 10M permutations"
+    );
 }
 
 #[test]

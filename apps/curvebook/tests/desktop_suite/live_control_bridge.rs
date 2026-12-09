@@ -765,26 +765,29 @@ fn pointer_gesture_validation_fifo_and_deferred_quit() -> Result<(), Box<dyn std
             errors.push(dispatch_via_bridge(&bridge, &bad).map_err(|e| e.to_string())?);
         }
         let b2 = bridge.clone();
+        let (click_ready_tx, click_ready_rx) = std::sync::mpsc::sync_channel::<()>(0);
         let h_click = std::thread::spawn(move || {
+            let _ = click_ready_tx.send(());
             dispatch_via_bridge(
                 &b2,
                 &json!({ "id": "fifo-1", "method": "ui.pointer_gesture", "params": { "action": "click", "widget_id": "toolbar.analyze" } }),
             )
             .map_err(|e| e.to_string())
         });
-        std::thread::sleep(Duration::from_millis(15));
+        let _ = click_ready_rx.recv();
         let h_quit = std::thread::spawn(move || {
             dispatch_via_bridge(&bridge, &json!({ "id": "fifo-2-quit", "method": "app.quit", "params": {} })).map_err(|e| e.to_string())
         });
         Ok((errors, h_click.join().map_err(|_| String::from("click panicked"))??, h_quit.join().map_err(|_| String::from("quit panicked"))??))
     });
 
-    for _ in 0..24 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
         let _ = h.step_events(Vec::new());
         if h.app.close_confirmed() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(5));
     }
     let (errs, click_resp, quit_resp) = worker.join().map_err(|_| "worker panicked")??;
     assert!(errs.iter().all(|e| e["ok"] == json!(false)) && errs[3]["error_detail"]["code"] == json!("not_found"));

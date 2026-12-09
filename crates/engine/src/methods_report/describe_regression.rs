@@ -1,8 +1,8 @@
 //! Regression, curve calculus, smoothing, AUC, nonlinear fitting, and equation formula narratives.
 
 use curvebook_doc::{
-    AreaUnderCurveSpec, AucBaseline, ConvergenceStrictness, CurveCalculusOp, CurveCalculusSpec, DistributionTailShade, FitMethod, HookSource,
-    IdentifiabilityMode, LinearRegressionSpec, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec,
+    AreaUnderCurveSpec, AucBaseline, ChecklistStatus, ConvergenceStrictness, CurveCalculusOp, CurveCalculusSpec, DistributionTailShade, FitMethod,
+    HookSource, IdentifiabilityMode, LinearRegressionSpec, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec,
     OutlierHandling, ParameterRule, ParameterScope, ProjectDocument, RelationalConstraintOp, ReplicateFitMode, ResultSheet, ResultStatus,
     SimpleLogisticSpec, SplineLowessMethod, SplineLowessSpec, TheoreticalDistributionFamily, TheoreticalDistributionSpec, WeightingScheme,
     WeightingSource,
@@ -368,7 +368,11 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
         && s.method != FitMethod::RobustCauchy
     {
         push_sep(&mut details);
-        details.extend(describe_model_comparison_question_manuscript(method, &question));
+        if let Some(override_runs) = runtime_model_comparison_override(res, true) {
+            details.extend(override_runs);
+        } else {
+            details.extend(describe_model_comparison_question_manuscript(method, &question));
+        }
     }
     if let Some((x_lo, x_hi)) = s.x_range_filter {
         push_sep(&mut details);
@@ -622,6 +626,8 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
             extras.push(vec![plain(
                 "Model comparison was marked Not applicable (NotApplicableInRobustMode) because Robust (Cauchy) regression does not support least-squares F, AICc, or likelihood-ratio tests.",
             )]);
+        } else if let Some(override_runs) = runtime_model_comparison_override(res, false) {
+            extras.push(override_runs);
         } else {
             extras.push(describe_model_comparison_question_runs(method, &question, s.prefer_well_defined_fit));
         }
@@ -769,6 +775,40 @@ fn append_nonlinear_identifiability_and_flags(s: &NonlinearFitSpec, extras: &mut
     if let Some(digits) = s.output_significant_digits {
         extras.push(vec![plain(format!("Output formatting precision: {digits} significant digits."))]);
     }
+}
+
+fn runtime_model_comparison_override(res: &ResultSheet, manuscript: bool) -> Option<Vec<TextRun>> {
+    if !res.is_computed_up_to_date() {
+        return None;
+    }
+    if res.tabs.iter().any(|t| t.id == "model_comparison_well_defined") {
+        let msg = if manuscript {
+            "Model comparison selected the well-defined fit directly via the well-defined fit pre-check without computing an Extra-SS F, likelihood-ratio, or AICc test because the competing fit was ambiguous, unstable, or flagged."
+        } else {
+            "Model comparison used the well-defined fit pre-check and selected the well-defined fit directly without computing Extra-SS F, LRT, or AICc because the competing candidate was Ambiguous, Unstable, or Flagged."
+        };
+        return Some(vec![plain(msg)]);
+    }
+    if res.checklist.iter().any(|c| c.assumption == "Model comparison nesting" && c.status == ChecklistStatus::Violated) {
+        let msg = if manuscript {
+            "Requested nested model comparison was marked not applicable because the candidate models are not nested (use AICc for non-nested models)."
+        } else {
+            "Requested nested model comparison was marked Not applicable (NotNested) because the candidate models are not nested; AICc is required for non-nested comparisons."
+        };
+        return Some(vec![plain(msg)]);
+    }
+    if let Some(skipped) = res.checklist.iter().find(|c| c.assumption == "Model comparison" && c.status == ChecklistStatus::Violated) {
+        let detail = skipped.explanation.trim();
+        let msg = if detail.is_empty() {
+            String::from("Model comparison was skipped because a required candidate fit or comparison prerequisite was not satisfied.")
+        } else if detail.ends_with('.') {
+            detail.to_owned()
+        } else {
+            format!("{detail}.")
+        };
+        return Some(vec![plain(msg)]);
+    }
+    None
 }
 
 fn describe_model_comparison_question_runs(

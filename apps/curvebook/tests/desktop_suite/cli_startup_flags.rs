@@ -25,7 +25,7 @@ fn run_bin(args: &[&str], cwd: Option<&Path>, extra_env: &[(&str, &str)]) -> Res
 #[test]
 fn invalid_env_control_port_warns_and_does_not_abort_uncontrolled_launch() -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDirGuard::new("s11-13-env-port")?;
-    let portable = tmp.path.to_str().ok_or("non-UTF-8 temp path")?;
+    let portable = tmp.path().to_str().ok_or("non-UTF-8 temp path")?;
 
     for bad_port in ["abc", "0", "70000", "-1"] {
         let out = run_bin(&["--portable-dir", portable, "--headless-once"], None, &[("CURVEBOOK_CONTROL_PORT", bad_port)])?;

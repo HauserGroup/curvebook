@@ -31,7 +31,16 @@ from fractions import Fraction
 import json
 import math
 import pathlib
+import shutil
+import subprocess
 import sys
+import tempfile
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
+import oracle_io  # noqa: E402
+
+ORACLE_PATH = REPO_ROOT / "crates" / "transform" / "tests" / "oracles" / "d1_formula_and_reduction.json"
 from decimal import Decimal
 
 decimal.getcontext().prec = 60
@@ -322,12 +331,23 @@ def build_formula_window_edge_cases() -> dict:
 
 
 def main() -> None:
-    ref_dir = pathlib.Path("crates/transform/tests/reference")
-    r_json_path = ref_dir / "r23_transform_oracles_r.json"
-    if not r_json_path.exists():
-        raise SystemExit(f"Run formula_and_reduction_r.R first; missing {r_json_path}")
+    r_script = REPO_ROOT / "crates" / "transform" / "tests" / "reference" / "formula_and_reduction_r.R"
+    r_cmd = shutil.which("Rscript") or "Rscript"
+    with tempfile.TemporaryDirectory(prefix="cb-formula-r-") as tmp_dir:
+        r_json_path = pathlib.Path(tmp_dir) / "formula_and_reduction_r.json"
+        proc = subprocess.run(
+            [r_cmd, str(r_script), str(r_json_path)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise SystemExit(
+                f"formula_and_reduction_r.R failed ({proc.returncode}):\n{proc.stderr or proc.stdout}"
+            )
+        r_data = json.loads(r_json_path.read_text(encoding="utf-8"))
 
-    r_data = json.loads(r_json_path.read_text(encoding="utf-8"))
     py_special = build_special_function_oracles()
     py_windows = build_formula_window_edge_cases()
 
@@ -409,10 +429,74 @@ def main() -> None:
         "formula_window_semantics": py_windows,
     }
 
-    out_path = ref_dir / "r23_transform_oracles.json"
-    out_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
-    r_json_path.unlink()
-    print(f"Wrote {out_path} (R vs Python hypergeometric max rel diff = {max_rel_err:.3e})")
+    py_special["scalar_r23_1"] = {
+        "log_base10_100": math.log10(100.0),
+        "log_base10_0_001": math.log10(0.001),
+        "log_base10_25": math.log10(25.0),
+        "ln_exp2": math.log(math.exp(2.0)),
+        "int_trunc_3_7": float(math.trunc(3.7)),
+        "int_trunc_neg3_7": float(math.trunc(-3.7)),
+        "int_trunc_neg0_9": float(math.trunc(-0.9)),
+        "int_trunc_0_0": float(math.trunc(0.0)),
+        "fact_0": float(math.factorial(0)),
+        "fact_7": float(math.factorial(7)),
+        "fact_12": float(math.factorial(12)),
+        "mod_17_5": math.fmod(17.0, 5.0),
+        "mod_neg17_5_trunc_rem": math.fmod(-17.0, 5.0),
+        "perc_12_5": 0.125,
+        "asinh_2_5": math.asinh(2.5),
+        "acosh_2_5": math.acosh(2.5),
+        "atanh_0_6": math.atanh(0.6),
+        "rad_180": math.radians(180.0),
+        "rad_45": math.radians(45.0),
+        "deg_pi_over_3": math.degrees(math.pi / 3.0),
+        "pi_default": math.pi,
+        "pi_times_2": 2.0 * math.pi,
+    }
+
+    cf = oracle_io.load_case_file(ORACLE_PATH)
+    for case in cf["cases"]:
+        cid = case["id"]
+        if cid == "formula_window_semantics":
+            src = py_windows
+        else:
+            sec, sub = cid.split(".", 1)
+            if sec == "special_functions":
+                if sub in r_spec:
+                    src = r_spec[sub]
+                elif sub in py_special:
+                    src = py_special[sub]
+                else:
+                    raise KeyError(f"Unknown special_functions section: {sub}")
+            elif sec == "fraction_of_total" and sub in merged[sec].get("cells", {}):
+                src = merged[sec]["cells"][sub]
+            elif sec == "baseline_removal" and sub.startswith("paired_"):
+                src = merged[sec]["paired_every_other_column"][sub[len("paired_"):]]
+            else:
+                src = merged[sec][sub]
+        results_sub = src.get("results", {}) if isinstance(src, dict) else {}
+        updates = {}
+        for a in case["assertions"]:
+            name = a["name"]
+            if name in src:
+                updates[name] = src[name]
+            elif name in results_sub:
+                updates[name] = results_sub[name]
+            elif name.endswith("_lo") and name[:-3] in src and isinstance(src[name[:-3]], list) and len(src[name[:-3]]) == 2:
+                updates[name] = src[name[:-3]][0]
+            elif name.endswith("_hi") and name[:-3] in src and isinstance(src[name[:-3]], list) and len(src[name[:-3]]) == 2:
+                updates[name] = src[name[:-3]][1]
+            else:
+                raise KeyError(f"Missing assertion {name!r} in {cid}")
+        oracle_io.set_expected_many(cf, cid, updates)
+
+    oracle_io.record_versions(
+        cf,
+        packages=("numpy", "scipy"),
+        extra={"R": str(r_data["r_version"])},
+    )
+    oracle_io.save_case_file(ORACLE_PATH, cf)
+    print(f"Wrote {ORACLE_PATH} (R vs Python hypergeometric max rel diff = {max_rel_err:.3e})")
 
 
 if __name__ == "__main__":

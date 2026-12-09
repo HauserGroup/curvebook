@@ -9,7 +9,6 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use curvebook_format::zip::ZipWriter;
@@ -17,9 +16,8 @@ use serde_json::{Value, json};
 
 pub type TestResult<T = ()> = Result<T, String>;
 
-static DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
-
 pub struct TempDir {
+    _guard: curvebook_testkit::harness::TempDirGuard,
     pub dir: PathBuf,
 }
 
@@ -27,11 +25,9 @@ pub type TempWorkdir = TempDir;
 
 impl TempDir {
     pub fn new(prefix: &str) -> Result<Self, String> {
-        let seq = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("cb_{prefix}_{}_{}", std::process::id(), seq));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).map_err(|e| format!("create temp dir {}: {e}", dir.display()))?;
-        Ok(Self { dir })
+        let guard = curvebook_testkit::harness::TempDirGuard::new(prefix).map_err(|e| format!("create temp dir `{prefix}`: {e}"))?;
+        let dir = guard.path().to_path_buf();
+        Ok(Self { _guard: guard, dir })
     }
 
     pub fn path(&self) -> &Path {
@@ -47,13 +43,8 @@ impl TempDir {
     }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
 pub struct TempDirPair {
+    _pair: curvebook_testkit::harness::WorkdirPairGuard,
     pub root: PathBuf,
     pub workdir: PathBuf,
     pub outside: PathBuf,
@@ -61,20 +52,11 @@ pub struct TempDirPair {
 
 impl TempDirPair {
     pub fn new(label: &str) -> Self {
-        let seq = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("cb-cli-policy-{label}-{}-{seq}", std::process::id()));
-        let workdir = root.join("workdir");
-        let outside = root.join("outside");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&workdir).expect("create workdir");
-        fs::create_dir_all(&outside).expect("create outside");
-        Self { root, workdir, outside }
-    }
-}
-
-impl Drop for TempDirPair {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        let pair = curvebook_testkit::harness::WorkdirPairGuard::new(&format!("cli-policy-{label}")).expect("create temp dir pair");
+        let root = pair.root.clone();
+        let workdir = pair.workdir.clone();
+        let outside = pair.outside.clone();
+        Self { _pair: pair, root, workdir, outside }
     }
 }
 
@@ -673,16 +655,8 @@ pub fn find_node<'a>(nodes: &'a Value, widget_id: &str) -> Option<&'a Value> {
     nodes.as_array()?.iter().find(|n| n.get("widget_id").and_then(Value::as_str) == Some(widget_id))
 }
 
-pub fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) -> Result<(), String> {
-    if !actual.is_finite() || (actual - expected).abs() > tol {
-        return Err(format!("{label}: expected {expected} +/- {tol}, got {actual}"));
-    }
-    Ok(())
-}
-
-pub fn assert_approx(actual: f64, expected: f64, tol: f64, label: &str) -> Result<(), String> {
-    assert_close(actual, expected, tol, label)
-}
+pub use curvebook_testkit::harness::check_close as assert_close;
+pub use curvebook_testkit::harness::check_close as assert_approx;
 
 /// Save current GUI project via `"File/Save"` into `workdir/archive_rel`, then spawn a fresh
 /// headless `curvebook-cli mcp --workdir` child process, call `open_file`, and run verification.

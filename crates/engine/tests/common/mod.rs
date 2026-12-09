@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub struct TempDir {
+    _guard: harness::TempDirGuard,
     pub path: PathBuf,
 }
 
@@ -31,13 +32,9 @@ impl TempDir {
     }
 
     pub fn try_new(prefix: &str) -> Result<Self, String> {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("cb-eng-{prefix}-{}-{seq}", std::process::id()));
-        if path.exists() {
-            let _ = fs::remove_dir_all(&path);
-        }
-        fs::create_dir_all(&path).map_err(|e| format!("create temp dir `{}`: {e}", path.display()))?;
-        Ok(Self { path })
+        let guard = harness::TempDirGuard::new(&format!("eng-{prefix}")).map_err(|e| format!("create temp dir `{prefix}`: {e}"))?;
+        let path = guard.path().to_path_buf();
+        Ok(Self { _guard: guard, path })
     }
 
     pub fn path(&self) -> &Path {
@@ -49,13 +46,8 @@ impl TempDir {
     }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
 pub struct TempWorkspace {
+    _pair: harness::WorkdirPairGuard,
     pub root: PathBuf,
     pub workdir: PathBuf,
     pub outside: PathBuf,
@@ -63,20 +55,11 @@ pub struct TempWorkspace {
 
 impl TempWorkspace {
     pub fn new(label: &str) -> Self {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("cb-eng-ws-{label}-{}-{seq}", std::process::id()));
-        let workdir = root.join("workdir");
-        let outside = root.join("outside");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&workdir).expect("create workdir");
-        fs::create_dir_all(&outside).expect("create outside");
-        Self { root, workdir, outside }
-    }
-}
-
-impl Drop for TempWorkspace {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        let pair = harness::WorkdirPairGuard::new(&format!("eng-ws-{label}")).expect("create temp workspace");
+        let root = pair.root.clone();
+        let workdir = pair.workdir.clone();
+        let outside = pair.outside.clone();
+        Self { _pair: pair, root, workdir, outside }
     }
 }
 

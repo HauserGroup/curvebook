@@ -1,8 +1,8 @@
 //! Group comparison, ANOVA, ANCOVA, nested, agreement, variance, and multiplicity narratives.
 
 use curvebook_doc::{
-    AncovaSpec, BlandAltmanSpec, Cell, DataSheet, EquivalenceBoundsUnit, FactorialAnovaSpec, FactorialComparisonFamilyMode, LeveneCenter,
-    LeveneTestSpec, LognormalRowTestMode, ManovaSpec, MixedModelDfMethod, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec,
+    AncovaSpec, BlandAltmanSpec, Cell, ChecklistStatus, DataSheet, EquivalenceBoundsUnit, FactorialAnovaSpec, FactorialComparisonFamilyMode,
+    LeveneCenter, LeveneTestSpec, LognormalRowTestMode, ManovaSpec, MixedModelDfMethod, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec,
     NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, PValueStackMethod, PValueStackSpec, RemlZeroVariancePolicy, RepeatedMeasuresDesign,
     ResidualCovariance, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RmSphericityCorrection, RuntimePValueMethod,
     SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec,
@@ -297,29 +297,40 @@ pub(super) fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &Result
         (LognormalRowTestMode::None, false, false, false) => "Welch's unpaired t-tests without assuming equal SD",
     };
     let mut runs = vec![plain(format!("Row-wise two-group comparisons were evaluated using {family}. "))];
-    let mult_spec = MultiplicitySpec { report_confidence_intervals: false, ..s.multiplicity.clone() };
+    runs.extend(describe_non_anova_multiplicity_runs(
+        &s.multiplicity,
+        "Multiple comparisons across rows used no post-hoc multiplicity correction (unadjusted raw P values).",
+        "Row-wise P values were left unadjusted (Fisher's unprotected LSD; no multiplicity correction applied across rows).",
+        matches!(res.status, ResultStatus::Failed { .. })
+            .then_some("The requested ANOVA-only post-hoc procedure is not valid for raw row-wise P-value adjustment."),
+    ));
+    vec![ReportBlock::Paragraph(runs)]
+}
+
+/// Shared multiplicity description for non-ANOVA analyses (row-wise t-tests, survival pairwise)
+/// that strip CI reporting and map ANOVA-only post-hoc methods onto Sidak/Bonferroni.
+pub(super) fn describe_non_anova_multiplicity_runs(
+    mult: &MultiplicitySpec,
+    none_msg: &str,
+    fisher_lsd_msg: &str,
+    failed_anova_msg: Option<&str>,
+) -> Vec<TextRun> {
+    let mult_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
     match mult_spec.method {
-        MultiplicityMethod::None => {
-            runs.push(plain("Multiple comparisons across rows used no post-hoc multiplicity correction (unadjusted raw P values)."));
-        }
-        MultiplicityMethod::FisherLsd => {
-            runs.push(plain("Row-wise P values were left unadjusted (Fisher's unprotected LSD; no multiplicity correction applied across rows)."));
-        }
-        m if m.is_pairwise_adjustment() => {
-            runs.extend(describe_multiplicity_runs(&mult_spec, false));
-        }
+        MultiplicityMethod::None => vec![plain(none_msg)],
+        MultiplicityMethod::FisherLsd => vec![plain(fisher_lsd_msg)],
+        m if m.is_pairwise_adjustment() => describe_multiplicity_runs(&mult_spec, false),
         _ => {
-            if matches!(res.status, ResultStatus::Failed { .. }) {
-                runs.push(plain("The requested ANOVA-only post-hoc procedure is not valid for raw row-wise P-value adjustment."));
+            if let Some(msg) = failed_anova_msg {
+                vec![plain(msg)]
             } else {
                 let eff_method =
                     if mult_spec.method == MultiplicityMethod::TamhaneT2 { MultiplicityMethod::Sidak } else { MultiplicityMethod::Bonferroni };
-                let eff_spec = MultiplicitySpec { method: eff_method, ..mult_spec.clone() };
-                runs.extend(describe_multiplicity_runs(&eff_spec, false));
+                let eff_spec = MultiplicitySpec { method: eff_method, ..mult_spec };
+                describe_multiplicity_runs(&eff_spec, false)
             }
         }
     }
-    vec![ReportBlock::Paragraph(runs)]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -747,7 +758,28 @@ fn df_method_label(df_method: MixedModelDfMethod) -> &'static str {
     }
 }
 
+fn is_mv_three_way_rm(s: &FactorialAnovaSpec) -> bool {
+    !s.multifactor_columns.is_empty() && s.three_way_rm_factors.is_some_and(|flags| flags.iter().any(|&f| f))
+}
+
+fn reml_hit_zero_boundary(res: &ResultSheet) -> bool {
+    if !res.is_computed_up_to_date() {
+        return true;
+    }
+    let checklist_boundary = res
+        .checklist
+        .iter()
+        .any(|c| c.assumption == "REML convergence and variance boundaries" && c.status == ChecklistStatus::Info);
+    let footnote_boundary = res.tabs.iter().filter(|t| t.id == "mixed-reml").flat_map(|t| t.footnotes.iter()).any(|f| {
+        f.contains("DropZeroRandomTerm policy") || f.contains("LegacyFallback policy") || f.contains("zero boundary") || f.contains("at zero")
+    });
+    checklist_boundary || footnote_boundary
+}
+
 fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> RmEstimator {
+    if is_mv_three_way_rm(s) {
+        return RmEstimator::ClassicalBalancedOls;
+    }
     if s.repeated_measures == RepeatedMeasuresDesign::None || !s.multifactor_columns.is_empty() {
         return RmEstimator::None;
     }
@@ -798,11 +830,16 @@ pub(super) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
         SumOfSquaresType::TypeI => "Type I (sequential)",
         SumOfSquaresType::TypeIII => "Type III (partial / marginal)",
     };
-    let rm_label = match s.repeated_measures {
-        RepeatedMeasuresDesign::None => "no repeated-measures matching (all factors between-subjects)",
-        RepeatedMeasuresDesign::RowFactorMatched => "repeated measures matched across the row factor",
-        RepeatedMeasuresDesign::ColumnFactorMatched => "repeated measures matched across the column factor",
-        RepeatedMeasuresDesign::BothFactorsMatched => "repeated measures matched across both row and column factors",
+    let mv_three_way_rm = is_mv_three_way_rm(s);
+    let rm_label = if mv_three_way_rm {
+        "repeated measures on the specified within-subject factor(s)"
+    } else {
+        match s.repeated_measures {
+            RepeatedMeasuresDesign::None => "no repeated-measures matching (all factors between-subjects)",
+            RepeatedMeasuresDesign::RowFactorMatched => "repeated measures matched across the row factor",
+            RepeatedMeasuresDesign::ColumnFactorMatched => "repeated measures matched across the column factor",
+            RepeatedMeasuresDesign::BothFactorsMatched => "repeated measures matched across both row and column factors",
+        }
     };
     let df_lbl = df_method_label(s.df_method);
     let rm_estimator = resolve_factorial_rm_estimator(s, res, source_ds);
@@ -838,14 +875,17 @@ pub(super) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
     {
         runs.push(plain(msg));
     }
-    if matches!(rm_estimator, RmEstimator::CompoundSymmetryReml | RmEstimator::UnstructuredReml)
+    if rm_estimator == RmEstimator::CompoundSymmetryReml
         && let Some(msg) = match s.reml_zero_variance_policy {
             RemlZeroVariancePolicy::BoundAtZero => None,
-            RemlZeroVariancePolicy::DropZeroRandomTerm => {
+            RemlZeroVariancePolicy::Unbounded => Some(" REML random-effect variance components were estimated without a lower zero bound."),
+            RemlZeroVariancePolicy::DropZeroRandomTerm if reml_hit_zero_boundary(res) => {
                 Some(" Zero random-effect variance components in REML were dropped and the reduced model was refitted.")
             }
-            RemlZeroVariancePolicy::Unbounded => Some(" REML random-effect variance components were estimated without a lower zero bound."),
-            RemlZeroVariancePolicy::LegacyFallback => Some(" REML zero-variance boundary fits fell back to classical moment-based ANOVA."),
+            RemlZeroVariancePolicy::LegacyFallback if reml_hit_zero_boundary(res) => {
+                Some(" REML zero-variance boundary fits fell back to ordinary OLS fixed-effects ANOVA.")
+            }
+            RemlZeroVariancePolicy::DropZeroRandomTerm | RemlZeroVariancePolicy::LegacyFallback => None,
         }
     {
         runs.push(plain(msg));

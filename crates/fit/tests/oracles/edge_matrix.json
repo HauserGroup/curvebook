@@ -16,8 +16,12 @@
       "assertions": [
         {
           "name": "k_clamped",
-          "expected": 0.45,
-          "comparator": { "kind": "approx", "abs_tol": 1e-6, "rel_tol": 1e-6 }
+          "expected": 0.45000000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
         }
       ]
     },
@@ -31,8 +35,12 @@
       "assertions": [
         {
           "name": "hill_slope",
-          "expected": 1.35,
-          "comparator": { "kind": "approx", "abs_tol": 0.05, "rel_tol": 0.02 }
+          "expected": 1.3500000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.050000000000000003,
+            "rel_tol": 0.02
+          }
         }
       ]
     },
@@ -43,9 +51,30 @@
       "inputs": {},
       "settings": {},
       "assertions": [
-        { "name": "y_intercept", "expected": 4.790189325950841e-13, "comparator": { "kind": "lre", "min_digits": 8.0 } },
-        { "name": "slope", "expected": 0.8004557696147121, "comparator": { "kind": "lre", "min_digits": 8.0 } },
-        { "name": "weighted_ss", "expected": 0.003934660923134964, "comparator": { "kind": "lre", "min_digits": 8.0 } }
+        {
+          "name": "y_intercept",
+          "expected": 4.7901893259508514e-13,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 8
+          }
+        },
+        {
+          "name": "slope",
+          "expected": 0.80045576961471221,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 8
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 0.0039346609231349639,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 8
+          }
+        }
       ]
     },
     {
@@ -55,9 +84,30 @@
       "inputs": {},
       "settings": {},
       "assertions": [
-        { "name": "y_intercept", "expected": 4.791812178521521e-13, "comparator": { "kind": "lre", "min_digits": 8.0 } },
-        { "name": "slope", "expected": 0.800971757923287, "comparator": { "kind": "lre", "min_digits": 8.0 } },
-        { "name": "weighted_ss", "expected": 17.83481962963079, "comparator": { "kind": "lre", "min_digits": 8.0 } }
+        {
+          "name": "y_intercept",
+          "expected": 4.7918121785215288e-13,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 8
+          }
+        },
+        {
+          "name": "slope",
+          "expected": 0.8009717579232869,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 8
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 17.834819629630765,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 8
+          }
+        }
       ]
     },
     {
@@ -67,9 +117,30 @@
       "inputs": {},
       "settings": {},
       "assertions": [
-        { "name": "y0", "expected": 0.01003182871256514, "comparator": { "kind": "lre", "min_digits": 8.0 } },
-        { "name": "k", "expected": 2.303461763630347, "comparator": { "kind": "lre", "min_digits": 8.0 } },
-        { "name": "weighted_ss", "expected": 0.004098716924374951, "comparator": { "kind": "lre", "min_digits": 8.0 } }
+        {
+          "name": "y0",
+          "expected": 0.010031828781933287,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 8
+          }
+        },
+        {
+          "name": "k",
+          "expected": 2.3034617651305869,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 8
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 0.0040987169243747006,
+          "comparator": {
+            "kind": "lre",
+            "min_digits": 8
+          }
+        }
       ]
     },
     {
@@ -79,8 +150,24 @@
       "inputs": {},
       "settings": {},
       "assertions": [
-        { "name": "f_stat", "expected": 5.6, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "p_value", "expected": 0.049867230568885, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+        {
+          "name": "f_stat",
+          "expected": 5.5999999999999996,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.049867230568885139,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
       ]
     },
     {
@@ -90,8 +177,24 @@
       "inputs": {},
       "settings": {},
       "assertions": [
-        { "name": "f_stat", "expected": 5.58, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-12 } },
-        { "name": "p_value", "expected": 0.050178449434496, "comparator": { "kind": "approx", "abs_tol": 1e-10, "rel_tol": 1e-10 } }
+        {
+          "name": "f_stat",
+          "expected": 5.5800000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.050178449434496113,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
       ]
     },
     {
@@ -101,8 +204,24 @@
       "inputs": {},
       "settings": {},
       "assertions": [
-        { "name": "aicc_a", "expected": 13.785148410513678, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } },
-        { "name": "aicc_b", "expected": 35.913395009872076, "comparator": { "kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11 } }
+        {
+          "name": "aicc_a",
+          "expected": 13.785148410513678,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "aicc_b",
+          "expected": 35.913395009872076,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        }
       ]
     }
   ]

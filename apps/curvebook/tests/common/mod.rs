@@ -28,43 +28,7 @@ use curvebook_ui_egui::{ControlAuth, UiApp, bind_control_tcp_listener};
 use eframe::egui;
 use serde_json::Value;
 
-static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// RAII temporary directory removed automatically on drop.
-#[derive(Debug)]
-pub struct TempDirGuard {
-    pub path: PathBuf,
-}
-
-impl TempDirGuard {
-    /// Create a fresh uniquely-named directory under `std::env::temp_dir()`.
-    pub fn new(prefix: &str) -> io::Result<Self> {
-        let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let path = std::env::temp_dir().join(format!("cb-{prefix}-{}-{seq}-{nanos}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-
-    /// Borrow the directory path.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Build a child path inside the temporary directory.
-    #[must_use]
-    pub fn child(&self, name: &str) -> PathBuf {
-        self.path.join(name)
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
+pub use curvebook_testkit::harness::TempDirGuard;
 
 /// Encode bytes as standard Base64 via `curvebook_platform::base64`.
 #[must_use]
