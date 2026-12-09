@@ -22,9 +22,10 @@ pub use markup::{
     unwrap_outer_math_delimiters,
 };
 pub use metrics::{
-    SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo, build_minimal_truetype_font, effective_span_scale,
-    has_bundled_or_ttf_font, is_invisible_ignorable_char, measure_text_pt, parse_truetype_font_info, script_baseline_offset_pt, sfnt_variation_axes,
-    sfnt_vertical_metrics_em, strip_invisible_chars, system_cjk_font_candidates,
+    RICH_TEXT_LINE_HEIGHT_MULT, SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo,
+    build_minimal_truetype_font, effective_span_scale, has_bundled_or_ttf_font, is_invisible_ignorable_char, measure_text_pt,
+    parse_truetype_font_info, script_baseline_offset_pt, sfnt_variation_axes, sfnt_vertical_metrics_em, strip_invisible_chars,
+    system_cjk_font_candidates,
 };
 pub use number::{
     LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_tick_series, format_axis_tick_series_with_options,

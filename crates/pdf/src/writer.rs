@@ -11,15 +11,14 @@ use std::sync::OnceLock;
 
 use curvebook_chart::{
     ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
-    TextAnchor,
 };
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_palette::Rgba8;
 use curvebook_text::glyph_paths::outline_visual_rich_text_rotated_with_fonts_and_ttf;
 use curvebook_text::metrics::{core14_advance_em, is_combining_mark, reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines};
 use curvebook_text::{
-    BUNDLED_FONTS, GlyphOutlineCmd, PositionedGlyphOutline, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, SystemFontSet, TrueTypeFont,
-    TrueTypeFontInfo, is_invisible_ignorable_char, sanitize_metadata_text,
+    BUNDLED_FONTS, GlyphOutlineCmd, PositionedGlyphOutline, RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, SpanSlope, SpanWeight, SystemFontSet,
+    TrueTypeFont, TrueTypeFontInfo, effective_span_scale, is_invisible_ignorable_char, sanitize_metadata_text, script_baseline_offset_pt,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -739,12 +738,8 @@ fn assemble_pdf_document(
         let content_obj_id = pages_base_id + idx * 2;
         let page_obj_id = content_obj_id + 1;
 
-        let mut content_obj = Vec::with_capacity(encoded.stream_bytes.len() + 96);
         let header = format!("<< /Length {}{} >>\nstream\n", encoded.stream_bytes.len(), filter_tag);
-        content_obj.extend_from_slice(header.as_bytes());
-        content_obj.extend_from_slice(&encoded.stream_bytes);
-        content_obj.extend_from_slice(b"\nendstream\n");
-        write_pdf_obj(&mut pdf, &mut offsets, content_obj_id, &content_obj);
+        write_pdf_stream_obj(&mut pdf, &mut offsets, content_obj_id, &header, &encoded.stream_bytes);
 
         let page_dict = build_page_dict(scene, options, encoded, content_obj_id, ttf_font_id, &gs_ids, &image_obj_ids)?;
         write_pdf_obj(&mut pdf, &mut offsets, page_obj_id, page_dict.as_bytes());
@@ -792,12 +787,8 @@ fn write_truetype_font_objects(
     );
     write_pdf_obj(pdf, offsets, desc_id, desc_dict.as_bytes());
 
-    let mut stream_obj = Vec::with_capacity(compressed_bytes.len() + 128);
     let header = format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n", compressed_bytes.len(), ttf.raw_bytes().len());
-    stream_obj.extend_from_slice(header.as_bytes());
-    stream_obj.extend_from_slice(compressed_bytes);
-    stream_obj.extend_from_slice(b"\nendstream\n");
-    write_pdf_obj(pdf, offsets, stream_id, &stream_obj);
+    write_pdf_stream_obj(pdf, offsets, stream_id, &header, compressed_bytes);
 }
 
 fn build_info_dict(pages: &[&ChartScene], options: &PdfExportOptions) -> String {
@@ -835,30 +826,22 @@ fn write_pdf_image_objects(
         Some(sid) => format!(" /SMask {sid} 0 R"),
         None => String::new(),
     };
-    let mut img_obj = Vec::with_capacity(entry.color_stream.len() + 192);
     let header = format!(
         "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{cs_name} /BitsPerComponent 8{filter_tag}{smask_tag} /Length {} >>\nstream\n",
         entry.width,
         entry.height,
         entry.color_stream.len()
     );
-    img_obj.extend_from_slice(header.as_bytes());
-    img_obj.extend_from_slice(&entry.color_stream);
-    img_obj.extend_from_slice(b"\nendstream\n");
-    write_pdf_obj(pdf, offsets, im_id, &img_obj);
+    write_pdf_stream_obj(pdf, offsets, im_id, &header, &entry.color_stream);
 
     if let (Some(sid), Some(smask_bytes)) = (smask_id, entry.smask_stream.as_ref()) {
-        let mut smask_obj = Vec::with_capacity(smask_bytes.len() + 160);
         let sheader = format!(
             "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8{filter_tag} /Length {} >>\nstream\n",
             entry.width,
             entry.height,
             smask_bytes.len()
         );
-        smask_obj.extend_from_slice(sheader.as_bytes());
-        smask_obj.extend_from_slice(smask_bytes);
-        smask_obj.extend_from_slice(b"\nendstream\n");
-        write_pdf_obj(pdf, offsets, sid, &smask_obj);
+        write_pdf_stream_obj(pdf, offsets, sid, &sheader, smask_bytes);
     }
 }
 
@@ -945,10 +928,19 @@ fn write_pdf_obj(pdf: &mut Vec<u8>, offsets: &mut [usize], obj_id: usize, body: 
     if let Some(slot) = offsets.get_mut(obj_id) {
         *slot = pdf.len();
     }
-    let header = format!("{obj_id} 0 obj\n");
-    pdf.extend_from_slice(header.as_bytes());
+    let _ = writeln!(pdf_writer(pdf), "{obj_id} 0 obj");
     pdf.extend_from_slice(body);
     pdf.extend_from_slice(b"endobj\n");
+}
+
+fn write_pdf_stream_obj(pdf: &mut Vec<u8>, offsets: &mut [usize], obj_id: usize, dict_header: &str, stream_bytes: &[u8]) {
+    if let Some(slot) = offsets.get_mut(obj_id) {
+        *slot = pdf.len();
+    }
+    let _ = writeln!(pdf_writer(pdf), "{obj_id} 0 obj");
+    pdf.extend_from_slice(dict_header.as_bytes());
+    pdf.extend_from_slice(stream_bytes);
+    pdf.extend_from_slice(b"\nendstream\nendobj\n");
 }
 
 fn encode_page_stream<'a, 'b>(
@@ -1271,7 +1263,7 @@ impl<'a> StreamCtx<'a, '_> {
 
     fn emit_selectable_text(&mut self, text: &PositionedText) -> Result<(), PdfError> {
         let lines = split_rich_text_lines(&text.rich);
-        let line_step = text.font_size_pt * 1.20;
+        let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
         let rad = text.rotation_deg.to_radians();
         let (raw_sin, raw_cos) = rad.sin_cos();
         let mut state = SelectableTextState {
@@ -1301,7 +1293,7 @@ impl<'a> StreamCtx<'a, '_> {
             }
             let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
             let line_width = measure_selectable_text_width_pt(&visual_line, text.font_size_pt, self.embedded_info, self.embedded_ttf);
-            state.pen_u = anchor_offset_x(text.anchor, line_width);
+            state.pen_u = text.anchor.horizontal_offset_pt(line_width);
             state.line_v = (line_idx as f64) * line_step;
             state.pending_underlines.clear();
 
@@ -1373,11 +1365,7 @@ impl<'a> StreamCtx<'a, '_> {
         }
 
         let span_size = effective_span_font_size(state.font_size_pt, span);
-        let span_rise = match span.script {
-            SpanScript::Baseline => 0.0,
-            SpanScript::Superscript => state.font_size_pt * 0.35,
-            SpanScript::Subscript => -state.font_size_pt * 0.20,
-        };
+        let span_rise = norm_zero(-script_baseline_offset_pt(span.script, state.font_size_pt));
         let ttf_is_bold = self.embedded_info.is_some_and(|info| info.stem_v >= 118);
         let ttf_is_italic = self.embedded_info.is_some_and(|info| (info.flags & 64) != 0 || info.italic_angle.abs() >= 0.05);
         let want_bold_stroke = span.weight == SpanWeight::Bold && !ttf_is_bold;
@@ -1515,7 +1503,7 @@ impl<'a> StreamCtx<'a, '_> {
 
     fn emit_outlined_text(&mut self, text: &PositionedText) -> Result<(), PdfError> {
         let lines = split_rich_text_lines(&text.rich);
-        let line_step = text.font_size_pt * 1.20;
+        let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
         let rad = text.rotation_deg.to_radians();
         let (sin_a, cos_a) = rad.sin_cos();
 
@@ -1534,7 +1522,7 @@ impl<'a> StreamCtx<'a, '_> {
                 continue;
             }
             let line_width: f64 = outlines.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
-            let u_start = anchor_offset_x(text.anchor, line_width);
+            let u_start = text.anchor.horizontal_offset_pt(line_width);
             let v_start = (line_idx as f64) * line_step;
             let xform = TextOutlineTransform { ax: text.anchor_pt.x, ay: text.anchor_pt.y, u_start, v_start, cos_a, sin_a, page_h: self.page_h };
 
@@ -2093,26 +2081,7 @@ fn format_pdf_info_string(raw: &str) -> String {
 }
 
 fn effective_span_font_size(base_font_size_pt: f64, span: &RichSpan) -> f64 {
-    let raw_scale = if span.scale.is_finite() && span.scale > 0.0 { span.scale } else { 1.0 };
-    let script_scale = match span.script {
-        SpanScript::Baseline => raw_scale,
-        SpanScript::Superscript | SpanScript::Subscript => {
-            if (raw_scale - 1.0).abs() < 1e-6 {
-                0.70
-            } else {
-                raw_scale
-            }
-        }
-    };
-    (base_font_size_pt * script_scale).max(0.5)
-}
-
-fn anchor_offset_x(anchor: TextAnchor, total_width: f64) -> f64 {
-    match anchor {
-        TextAnchor::Start => 0.0,
-        TextAnchor::Middle => -0.5 * total_width,
-        TextAnchor::End => -total_width,
-    }
+    (base_font_size_pt * effective_span_scale(span)).max(0.5)
 }
 
 fn measure_span_width_pt(

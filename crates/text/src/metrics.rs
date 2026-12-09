@@ -37,6 +37,9 @@ impl TextMetricsPt {
     }
 }
 
+/// Default rich-text line height multiplier relative to the base font size (`1.20 * font_size_pt`).
+pub const RICH_TEXT_LINE_HEIGHT_MULT: f64 = 1.20;
+
 /// Effective scale factor for a [`RichSpan`], preventing double-scaling when `scale` is already
 /// pre-set to a script factor (e.g. `0.7` from [`crate::parse_markup`]) while still applying `0.7`
 /// when a caller constructs a `Superscript`/`Subscript` span with default `scale = 1.0`.
@@ -121,7 +124,7 @@ pub fn measure_text_pt(rich: &RichText, font_size_pt: f64) -> TextMetricsPt {
         max_descent = base_size * 0.20;
     }
 
-    let single_line_height = (base_size * 1.20).max(max_ascent + max_descent);
+    let single_line_height = (base_size * RICH_TEXT_LINE_HEIGHT_MULT).max(max_ascent + max_descent);
     let extra_lines = line_count.saturating_sub(1) as f64;
     let total_descent = max_descent + extra_lines * single_line_height;
 

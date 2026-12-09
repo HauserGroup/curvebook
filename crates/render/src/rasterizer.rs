@@ -6,11 +6,10 @@ use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 use curvebook_chart::{
     ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
-    TextAnchor,
 };
 use curvebook_palette::{CanvasPreviewFilter, LineDashStyle, Rgba8, simulate_preview_filter};
 use curvebook_text::metrics::split_rich_text_lines;
-use curvebook_text::{GlyphOutlineCmd, outline_rich_text};
+use curvebook_text::{GlyphOutlineCmd, PositionedGlyphOutline, RICH_TEXT_LINE_HEIGHT_MULT, outline_rich_text};
 use serde::{Deserialize, Serialize};
 
 use crate::RenderTargetSpec;
@@ -49,6 +48,7 @@ const MAX_STAMP_RADIUS_PX: f64 = 24.0;
 const MAX_SMALL_POLY_EXTENT_PX: f64 = 32.0;
 const MAX_CACHED_ELLIPSE_MASKS: usize = 256;
 const MAX_CACHED_POLY_MASKS: usize = 512;
+const MAX_CACHED_GLYPH_MASKS: usize = 1_024;
 const MAX_CACHED_BAKED_STAMPS: usize = 1_024;
 
 /// Uncompressed RGBA pixel buffer paired with resolution and physical DPI metadata.
@@ -447,11 +447,11 @@ pub fn render_scene_with_options(scene: &ChartScene, target: RenderTargetSpec, o
     let stroke_scale = (sx * sy).sqrt();
 
     let (initial_bg, skip_first_bg) = if options.transparent_bg {
-        let skip = scene.background.is_some_and(|bg| is_matching_full_bg_rect(scene, bg));
+        let skip = scene.background.is_some_and(|bg| scene.has_matching_full_bg_rect(bg));
         (Rgba8::TRANSPARENT, skip)
     } else {
         let bg = initial_background_fill(scene);
-        let skip = bg.a == u8::MAX && is_matching_full_bg_rect(scene, bg);
+        let skip = bg.a == u8::MAX && scene.has_matching_full_bg_rect(bg);
         (bg, skip)
     };
     let canvas_opaque = initial_bg.a == u8::MAX;
@@ -627,15 +627,6 @@ fn sample_bilinear_rgba(rgba: &[u8], w: u32, h: u32, u: f64, v: f64) -> Rgba8 {
     Rgba8::rgba(clamp_u8(r), clamp_u8(g), clamp_u8(b), clamp_u8(a))
 }
 
-fn is_matching_full_bg_rect(scene: &ChartScene, bg: Rgba8) -> bool {
-    let expected_bg_path = Path2D::rect(RectPt::new(0.0, 0.0, scene.width_pt, scene.height_pt));
-    matches!(
-        scene.primitives.first(),
-        Some(ScenePrimitive::Path { path, fill: Some(fill), stroke: None, clip: None })
-            if fill.color == bg && *path == expected_bg_path
-    )
-}
-
 fn initial_background_fill(scene: &ChartScene) -> Rgba8 {
     let Some(bg) = scene.background else {
         return Rgba8::TRANSPARENT;
@@ -645,7 +636,7 @@ fn initial_background_fill(scene: &ChartScene) -> Rgba8 {
     }
     // Avoid double-blending translucent backgrounds when `ChartScene::new` already pushed the
     // matching full-canvas background rect as its first primitive.
-    if is_matching_full_bg_rect(scene, bg) {
+    if scene.has_matching_full_bg_rect(bg) {
         return Rgba8::TRANSPARENT;
     }
     bg
@@ -894,10 +885,24 @@ struct LastEllipseStyleCache {
     slots: [Option<usize>; 64],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct GlyphMaskKey {
+    codepoint: u32,
+    cmd_len: u16,
+    outline_hash: u64,
+    qx: u8,
+    qy: u8,
+    sx_q: i32,
+    sy_q: i32,
+    cos_q: i16,
+    sin_q: i16,
+}
+
 #[derive(Default)]
 struct MarkerStampCache {
     ellipse_masks: FastMap<EllipseMaskKey, usize>,
     poly_masks: FastMap<SmallPolyKey, usize>,
+    glyph_masks: FastMap<GlyphMaskKey, usize>,
     masks: Vec<CoverageMask>,
     baked: Vec<BakedStamp>,
     baked_index: FastMap<BakedStampKey, usize>,
@@ -3396,7 +3401,7 @@ fn render_text(img: &mut RasterImage, text: &PositionedText, sx: f64, sy: f64, c
         return;
     }
 
-    let line_step = text.font_size_pt * 1.20;
+    let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
     let rad = if text.rotation_deg.is_finite() { text.rotation_deg.to_radians() } else { 0.0 };
     let (sin_a, cos_a) = rad.sin_cos();
 
@@ -3408,11 +3413,7 @@ fn render_text(img: &mut RasterImage, text: &PositionedText, sx: f64, sy: f64, c
         }
 
         let total_advance: f64 = outlines.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
-        let anchor_dx = match text.anchor {
-            TextAnchor::Start => 0.0,
-            TextAnchor::Middle => -0.5 * total_advance,
-            TextAnchor::End => -total_advance,
-        };
+        let anchor_dx = text.anchor.horizontal_offset_pt(total_advance);
         let xform = TextTransform { anchor_dx, anchor_x: text.anchor_pt.x, anchor_y: text.anchor_pt.y, cos_a, sin_a, sx, sy };
 
         for glyph in &outlines {
@@ -3423,12 +3424,210 @@ fn render_text(img: &mut RasterImage, text: &PositionedText, sx: f64, sy: f64, c
             if color.a == 0 {
                 continue;
             }
+            if try_rasterize_glyph_stamped(img, glyph, xform, color, clip, scratch) {
+                continue;
+            }
             flatten_glyph_commands_into(&glyph.commands, xform, Some(clip), &mut scratch.subpaths, &mut scratch.vec_pool);
             if !scratch.subpaths.is_empty() {
                 fill_subpaths_target(ScanTarget::Image { img, color }, &scratch.subpaths, FillRule::NonZero, clip, &mut scratch.scan);
             }
             reclaim_subpaths(&mut scratch.subpaths, &mut scratch.vec_pool);
         }
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn try_rasterize_glyph_stamped(
+    img: &mut RasterImage,
+    glyph: &PositionedGlyphOutline,
+    xform: TextTransform,
+    color: Rgba8,
+    clip: ClipRectPx,
+    scratch: &mut RasterScratch,
+) -> bool {
+    if xform.sx.abs() <= 1e-9 || xform.sy.abs() <= 1e-9 || !glyph.origin_x_pt.is_finite() || !glyph.origin_y_pt.is_finite() {
+        return false;
+    }
+    let Ok(cmd_len) = u16::try_from(glyph.commands.len()) else {
+        return false;
+    };
+    let origin_px = xform.map_pt(glyph.origin_x_pt, glyph.origin_y_pt);
+    if !origin_px.is_finite() {
+        return false;
+    }
+
+    let mut min_dx_f = f64::INFINITY;
+    let mut max_dx_f = f64::NEG_INFINITY;
+    let mut min_dy_f = f64::INFINITY;
+    let mut max_dy_f = f64::NEG_INFINITY;
+    let mut outline_hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let feed_u8 = |h: &mut u64, b: u8| {
+        *h ^= u64::from(b);
+        *h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    let mut feed_pt = |h: &mut u64, x_pt: f64, y_pt: f64| -> bool {
+        if !x_pt.is_finite() || !y_pt.is_finite() {
+            return false;
+        }
+        let dx_pt = x_pt - glyph.origin_x_pt;
+        let dy_pt = y_pt - glyph.origin_y_pt;
+        let dx_px = (dx_pt * xform.cos_a - dy_pt * xform.sin_a) * xform.sx;
+        let dy_px = (dx_pt * xform.sin_a + dy_pt * xform.cos_a) * xform.sy;
+        if !dx_px.is_finite() || !dy_px.is_finite() {
+            return false;
+        }
+        min_dx_f = min_dx_f.min(dx_px);
+        max_dx_f = max_dx_f.max(dx_px);
+        min_dy_f = min_dy_f.min(dy_px);
+        max_dy_f = max_dy_f.max(dy_px);
+        let qx_pt = (dx_pt * 256.0).round().clamp_or_lo(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32;
+        let qy_pt = (dy_pt * 256.0).round().clamp_or_lo(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32;
+        for b in qx_pt.to_le_bytes() {
+            feed_u8(h, b);
+        }
+        for b in qy_pt.to_le_bytes() {
+            feed_u8(h, b);
+        }
+        true
+    };
+
+    for cmd in &glyph.commands {
+        match *cmd {
+            GlyphOutlineCmd::MoveTo { x_pt, y_pt } => {
+                feed_u8(&mut outline_hash, 1);
+                if !feed_pt(&mut outline_hash, x_pt, y_pt) {
+                    return false;
+                }
+            }
+            GlyphOutlineCmd::LineTo { x_pt, y_pt } => {
+                feed_u8(&mut outline_hash, 2);
+                if !feed_pt(&mut outline_hash, x_pt, y_pt) {
+                    return false;
+                }
+            }
+            GlyphOutlineCmd::QuadTo { cx_pt, cy_pt, x_pt, y_pt } => {
+                feed_u8(&mut outline_hash, 3);
+                if !feed_pt(&mut outline_hash, cx_pt, cy_pt) || !feed_pt(&mut outline_hash, x_pt, y_pt) {
+                    return false;
+                }
+            }
+            GlyphOutlineCmd::CubicTo { c1x_pt, c1y_pt, c2x_pt, c2y_pt, x_pt, y_pt } => {
+                feed_u8(&mut outline_hash, 4);
+                if !feed_pt(&mut outline_hash, c1x_pt, c1y_pt)
+                    || !feed_pt(&mut outline_hash, c2x_pt, c2y_pt)
+                    || !feed_pt(&mut outline_hash, x_pt, y_pt)
+                {
+                    return false;
+                }
+            }
+            GlyphOutlineCmd::Close => {
+                feed_u8(&mut outline_hash, 5);
+            }
+        }
+    }
+
+    if !min_dx_f.is_finite() || !max_dx_f.is_finite() || !min_dy_f.is_finite() || !max_dy_f.is_finite() {
+        return false;
+    }
+
+    let c_min_x = clip.min_x.max(0.0);
+    let c_max_x = clip.max_x.min(f64::from(img.width_px));
+    let c_min_y = clip.min_y.max(0.0);
+    let c_max_y = clip.max_y.min(f64::from(img.height_px));
+    if origin_px.x + max_dx_f <= c_min_x
+        || origin_px.x + min_dx_f >= c_max_x
+        || origin_px.y + max_dy_f <= c_min_y
+        || origin_px.y + min_dy_f >= c_max_y
+    {
+        return true;
+    }
+
+    let ox_q = (origin_px.x * STAMP_PHASE_STEPS).round() as i64;
+    let oy_q = (origin_px.y * STAMP_PHASE_STEPS).round() as i64;
+    let Ok(anchor_x) = i32::try_from(ox_q.div_euclid(8)) else {
+        return false;
+    };
+    let Ok(anchor_y) = i32::try_from(oy_q.div_euclid(8)) else {
+        return false;
+    };
+    let qx = ox_q.rem_euclid(8) as u8;
+    let qy = oy_q.rem_euclid(8) as u8;
+
+    let local_ox_frac = f64::from(qx) / STAMP_PHASE_STEPS;
+    let local_oy_frac = f64::from(qy) / STAMP_PHASE_STEPS;
+    let min_dx = (local_ox_frac + min_dx_f).floor() as i32;
+    let max_dx = (local_ox_frac + max_dx_f).ceil() as i32;
+    let min_dy = (local_oy_frac + min_dy_f).floor() as i32;
+    let max_dy = (local_oy_frac + max_dy_f).ceil() as i32;
+    let width = u32::try_from(max_dx - min_dx).unwrap_or(0);
+    let height = u32::try_from(max_dy - min_dy).unwrap_or(0);
+    let max_dim = (2.0 * MAX_STAMP_RADIUS_PX) as u32;
+    if width == 0 || height == 0 || width > max_dim || height > max_dim {
+        return false;
+    }
+
+    let (Some(ix0), Some(ix1), Some(iy0), Some(iy1)) =
+        (anchor_x.checked_add(min_dx), anchor_x.checked_add(max_dx), anchor_y.checked_add(min_dy), anchor_y.checked_add(max_dy))
+    else {
+        return false;
+    };
+    if f64::from(ix0) < c_min_x || f64::from(ix1) > c_max_x || f64::from(iy0) < c_min_y || f64::from(iy1) > c_max_y {
+        return false;
+    }
+
+    let key = GlyphMaskKey {
+        codepoint: u32::from(glyph.codepoint),
+        cmd_len,
+        outline_hash,
+        qx,
+        qy,
+        sx_q: (xform.sx * 1024.0).round().clamp_or_lo(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32,
+        sy_q: (xform.sy * 1024.0).round().clamp_or_lo(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32,
+        cos_q: (xform.cos_a * 4096.0).round().clamp_or_lo(-4096.0, 4096.0) as i16,
+        sin_q: (xform.sin_a * 4096.0).round().clamp_or_lo(-4096.0, 4096.0) as i16,
+    };
+
+    let mask_id = if let Some(&id) = scratch.stamps.glyph_masks.get(&key) {
+        Some(id)
+    } else if scratch.stamps.glyph_masks.len() < MAX_CACHED_GLYPH_MASKS {
+        let local_ox = local_ox_frac - f64::from(min_dx);
+        let local_oy = local_oy_frac - f64::from(min_dy);
+        let local_xform = TextTransform {
+            anchor_dx: -glyph.origin_x_pt,
+            anchor_x: local_ox / xform.sx + glyph.origin_y_pt * xform.sin_a,
+            anchor_y: local_oy / xform.sy - glyph.origin_y_pt * xform.cos_a,
+            cos_a: xform.cos_a,
+            sin_a: xform.sin_a,
+            sx: xform.sx,
+            sy: xform.sy,
+        };
+        flatten_glyph_commands_into(&glyph.commands, local_xform, None, &mut scratch.subpaths, &mut scratch.vec_pool);
+        let mut raw_cells = vec![[0u8; 2]; (width as usize) * (height as usize)];
+        let local_clip = ClipRectPx::from_canvas(width, height);
+        if !scratch.subpaths.is_empty() {
+            fill_subpaths_target(
+                ScanTarget::FillMask { min_dx: 0, min_dy: 0, width, cells: &mut raw_cells },
+                &scratch.subpaths,
+                FillRule::NonZero,
+                local_clip,
+                &mut scratch.scan,
+            );
+        }
+        reclaim_subpaths(&mut scratch.subpaths, &mut scratch.vec_pool);
+        let mask = compact_coverage_mask(min_dx, min_dy, width, height, &raw_cells);
+        let id = scratch.stamps.masks.len();
+        scratch.stamps.masks.push(mask);
+        scratch.stamps.glyph_masks.insert(key, id);
+        Some(id)
+    } else {
+        None
+    };
+
+    if let Some(id) = mask_id {
+        blit_mask_or_baked(img, id, anchor_x, anchor_y, Some(color), None, scratch);
+        true
+    } else {
+        false
     }
 }
 
@@ -3887,5 +4086,66 @@ mod tests {
         assert_eq!(nz_img.rgba.get(hole_idx..hole_idx + 4), Some(&[10, 80, 180, 255][..]));
         assert_eq!(eo_img.rgba.get(ring_idx..ring_idx + 4), Some(&[10, 80, 180, 255][..]));
         assert_eq!(eo_img.rgba.get(hole_idx..hole_idx + 4), Some(&[255, 255, 255, 255][..]));
+    }
+
+    #[test]
+    fn glyph_stamp_cache_reuses_masks_deterministically_and_respects_clip_and_size_guard() {
+        use curvebook_chart::TextAnchor;
+        use curvebook_text::RichText;
+
+        let mut img = RasterImage::new(160, 80, 96, Rgba8::WHITE).expect("canvas");
+        let clip = ClipRectPx::from_canvas(160, 80);
+        let mut scratch = RasterScratch::new(true);
+
+        // Render 16 identical labels at integer-pixel x/y offsets so subpixel phases collide and hit cache.
+        for row in 0..4 {
+            for col in 0..4 {
+                let text = PositionedText {
+                    rich: RichText::plain("0123"),
+                    anchor_pt: PointPt::new(12.0 + f64::from(col) * 36.0, 18.0 + f64::from(row) * 16.0),
+                    anchor: TextAnchor::Start,
+                    font_size_pt: 9.0,
+                    rotation_deg: 0.0,
+                    color: Rgba8::BLACK,
+                };
+                render_text(&mut img, &text, 1.0, 1.0, clip, &mut scratch);
+            }
+        }
+        let cached_after_grid = scratch.stamps.glyph_masks.len();
+        assert!(cached_after_grid > 0 && cached_after_grid <= 4, "expected <= 4 cached glyph masks for '0123', got {cached_after_grid}");
+        assert!(img.rgba.as_chunks::<4>().0.iter().any(|px| px[0] < 200), "stamped glyphs must draw visible ink");
+
+        // Determinism check: a fresh render of the same scene produces byte-identical RGBA output.
+        let mut img2 = RasterImage::new(160, 80, 96, Rgba8::WHITE).expect("canvas2");
+        let mut scratch2 = RasterScratch::new(true);
+        for row in 0..4 {
+            for col in 0..4 {
+                let text = PositionedText {
+                    rich: RichText::plain("0123"),
+                    anchor_pt: PointPt::new(12.0 + f64::from(col) * 36.0, 18.0 + f64::from(row) * 16.0),
+                    anchor: TextAnchor::Start,
+                    font_size_pt: 9.0,
+                    rotation_deg: 0.0,
+                    color: Rgba8::BLACK,
+                };
+                render_text(&mut img2, &text, 1.0, 1.0, clip, &mut scratch2);
+            }
+        }
+        assert_eq!(img.rgba, img2.rgba, "glyph stamp cache must be byte-deterministic");
+
+        // Oversized glyph (> 2 * MAX_STAMP_RADIUS_PX) falls back to direct rasterization without entering cache.
+        let mut giant_img = RasterImage::new(160, 100, 96, Rgba8::WHITE).expect("giant canvas");
+        let giant_clip = ClipRectPx::from_canvas(160, 100);
+        let giant = PositionedText {
+            rich: RichText::plain("A"),
+            anchor_pt: PointPt::new(10.0, 88.0),
+            anchor: TextAnchor::Start,
+            font_size_pt: 80.0,
+            rotation_deg: 0.0,
+            color: Rgba8::rgb(180, 20, 20),
+        };
+        render_text(&mut giant_img, &giant, 1.0, 1.0, giant_clip, &mut scratch);
+        assert_eq!(scratch.stamps.glyph_masks.len(), cached_after_grid, "oversized glyph must bypass stamp cache");
+        assert!(giant_img.rgba.as_chunks::<4>().0.iter().any(|px| px[0] > 150 && px[1] < 100), "oversized fallback glyph must still draw");
     }
 }

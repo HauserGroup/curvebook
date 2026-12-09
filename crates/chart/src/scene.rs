@@ -4,7 +4,7 @@
 use std::fmt;
 
 use curvebook_palette::{LineDashStyle, Rgba8};
-use curvebook_text::{RichText, effective_span_scale, measure_text_pt, metrics::split_rich_text_lines};
+use curvebook_text::{RICH_TEXT_LINE_HEIGHT_MULT, RichText, effective_span_scale, measure_text_pt, metrics::split_rich_text_lines};
 use serde::{Deserialize, Serialize};
 
 /// Two-dimensional point in PostScript points (`1 pt = 1/72 inch`).
@@ -205,6 +205,19 @@ pub enum TextAnchor {
     End,
 }
 
+impl TextAnchor {
+    /// Horizontal offset in PostScript points from `anchor_pt.x` to the left edge of a line
+    /// with advance width `line_width_pt`.
+    #[must_use]
+    pub const fn horizontal_offset_pt(self, line_width_pt: f64) -> f64 {
+        match self {
+            Self::Start => 0.0,
+            Self::Middle => -0.5 * line_width_pt,
+            Self::End => -line_width_pt,
+        }
+    }
+}
+
 /// Positioned rich-text label in PostScript point coordinates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PositionedText {
@@ -343,6 +356,18 @@ impl ChartScene {
         }
     }
 
+    /// Returns `true` when the first primitive is an unclipped full-canvas filled rectangle
+    /// matching `bg` (as emitted by [`ChartScene::new`]).
+    #[must_use]
+    pub fn has_matching_full_bg_rect(&self, bg: Rgba8) -> bool {
+        let expected_bg_path = Path2D::rect(RectPt::new(0.0, 0.0, self.width_pt, self.height_pt));
+        matches!(
+            self.primitives.first(),
+            Some(ScenePrimitive::Path { path, fill: Some(fill), stroke: None, clip: None })
+                if fill.color == bg && *path == expected_bg_path
+        )
+    }
+
     /// Hit-test individual plotted points in scene coordinates (`pt` in PostScript points) (`QOL-5`).
     #[must_use]
     pub fn hit_test_point(&self, pt: PointPt, tolerance_pt: f64) -> Option<&PlottedPointMeta> {
@@ -374,7 +399,7 @@ pub(crate) fn text_primitive_bounds_pt(t: &PositionedText) -> Option<RectPt> {
         return None;
     }
     let lines = split_rich_text_lines(&t.rich);
-    let line_step = t.font_size_pt * 1.20;
+    let line_step = t.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
     let rad = if t.rotation_deg.is_finite() { t.rotation_deg.to_radians() } else { 0.0 };
     let (sin_a, cos_a) = rad.sin_cos();
 
@@ -388,11 +413,7 @@ pub(crate) fn text_primitive_bounds_pt(t: &PositionedText) -> Option<RectPt> {
             continue;
         }
         let m = measure_text_pt(line, t.font_size_pt);
-        let anchor_dx = match t.anchor {
-            TextAnchor::Start => 0.0,
-            TextAnchor::Middle => -0.5 * m.width_pt,
-            TextAnchor::End => -m.width_pt,
-        };
+        let anchor_dx = t.anchor.horizontal_offset_pt(m.width_pt);
         let baseline_y = (line_idx as f64) * line_step;
         let x0 = anchor_dx;
         let x1 = anchor_dx + m.width_pt;

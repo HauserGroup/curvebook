@@ -137,7 +137,9 @@ impl ResolvedSegment {
                     let s = transformed_fraction(g_safe.clamp_or_lo(lo, hi), g_min, g_max).unwrap_or(0.0).clamp_or_lo(0.0, 1.0);
                     (self.span_start_pt + s * (self.span_end_pt - self.span_start_pt), true)
                 } else {
-                    (self.span_start_pt, true)
+                    let fallback = if value.is_infinite() && value.is_sign_positive() { g_num_hi } else { g_num_lo };
+                    let s = transformed_fraction(fallback, g_min, g_max).unwrap_or(0.0).clamp_or_lo(0.0, 1.0);
+                    (self.span_start_pt + s * (self.span_end_pt - self.span_start_pt), true)
                 };
             }
             value
@@ -147,7 +149,7 @@ impl ResolvedSegment {
         let g_val = match scale_transform(self.scale, effective_val) {
             Some(v) if v.is_finite() => v,
             _ => {
-                let fallback = if effective_val.is_finite() && effective_val >= num_hi { g_num_hi } else { g_num_lo };
+                let fallback = if effective_val >= num_hi { g_num_hi } else { g_num_lo };
                 let s = transformed_fraction(fallback, g_min, g_max).unwrap_or(0.0).clamp_or_lo(0.0, 1.0);
                 return (self.span_start_pt + s * (self.span_end_pt - self.span_start_pt), true);
             }

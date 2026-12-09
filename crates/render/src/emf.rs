@@ -8,14 +8,14 @@
 
 use curvebook_math::SafeClamp;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use curvebook_chart::{
     ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
-    TextAnchor,
 };
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::{
-    RichSpan, RichText, SpanSlope, SpanWeight, effective_span_scale, measure_text_pt,
+    RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, SpanSlope, SpanWeight, effective_span_scale, measure_text_pt,
     metrics::{char_advance_pt, reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines},
     script_baseline_offset_pt,
 };
@@ -76,6 +76,12 @@ const EMR_STRETCHDIBITS: u32 = 81;
 const EMR_EXTCREATEFONTINDIRECTW: u32 = 82;
 const EMR_EXTTEXTOUTW: u32 = 84;
 const EMR_EXTCREATEPEN: u32 = 95;
+const EMR_ALPHABLEND: u32 = 114;
+
+/// Maximum cached GDI handles per object category (deleted once before `EMR_EOF`).
+const MAX_CACHED_BRUSHES: usize = 256;
+const MAX_CACHED_PENS: usize = 256;
+const MAX_CACHED_FONTS: usize = 128;
 
 // Header / mapping / drawing mode constants.
 const ENHMETA_SIGNATURE: u32 = 0x464D_4520;
@@ -107,6 +113,8 @@ const BS_SOLID: u32 = 0;
 const DIB_RGB_COLORS: u32 = 0;
 const SRCCOPY: u32 = 0x00CC_0020;
 const BI_RGB: u32 = 0;
+/// `BLENDFUNCTION { BlendOp: AC_SRC_OVER (0), BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA (1) }`.
+const BLENDFUNCTION_SRC_ALPHA: u32 = 0x01FF_0000;
 
 /// Encode a compiled [`ChartScene`] into an ECMA-234 Enhanced Metafile (`.emf`) byte stream.
 ///
@@ -169,6 +177,7 @@ pub fn encode_emf_with_raster(scene: &ChartScene, raster: Option<(&RasterImage, 
         writer.emit_primitive(primitive)?;
     }
     writer.restore_unclosed_clips()?;
+    writer.cleanup_cached_handles()?;
     writer.emit_eof()?;
     writer.finalize()
 }
@@ -284,6 +293,34 @@ impl HandlePool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PenKey {
+    colorref: u32,
+    width_log: i32,
+    use_ext: bool,
+    dash: LineDashStyle,
+    cap: LineCap,
+    join: LineJoin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FontKey {
+    family: String,
+    lf_height: i32,
+    escapement_tenths: i32,
+    weight: SpanWeight,
+    slope: SpanSlope,
+    underline: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct ActiveDcState {
+    brush: u32,
+    pen: u32,
+    font: u32,
+    text_color: Option<u32>,
+}
+
 struct EmfWriter {
     buf: Vec<u8>,
     n_records: u32,
@@ -291,6 +328,11 @@ struct EmfWriter {
     bg_color: Rgba8,
     filled_layers: Vec<(RectPt, Rgba8)>,
     handles: HandlePool,
+    brush_cache: HashMap<u32, u32>,
+    pen_cache: HashMap<PenKey, u32>,
+    font_cache: HashMap<FontKey, u32>,
+    active_dc: ActiveDcState,
+    saved_dc_states: Vec<ActiveDcState>,
     bounds: BoundsRect,
     clip_depth: usize,
     max_output_bytes: usize,
@@ -315,6 +357,11 @@ impl EmfWriter {
             bg_color: effective_bg,
             filled_layers: Vec::new(),
             handles: HandlePool::new(),
+            brush_cache: HashMap::new(),
+            pen_cache: HashMap::new(),
+            font_cache: HashMap::new(),
+            active_dc: ActiveDcState::default(),
+            saved_dc_states: Vec::new(),
             bounds: BoundsRect::empty(),
             clip_depth: 0,
             max_output_bytes: MAX_EMF_OUTPUT_BYTES,
@@ -346,11 +393,10 @@ impl EmfWriter {
     }
 
     fn push_clip(&mut self, rect: RectPt) -> Result<(), RenderError> {
-        if !rect_is_finite(rect) {
-            return Ok(());
-        }
+        let logical_rect = if rect_is_finite(rect) { rect_to_logical(rect) } else { [0, 0, 0, 0] };
         self.emit_empty_record(EMR_SAVEDC)?;
-        self.emit_rect_record(EMR_INTERSECTCLIPRECT, rect_to_logical(rect))?;
+        self.saved_dc_states.push(self.active_dc);
+        self.emit_rect_record(EMR_INTERSECTCLIPRECT, logical_rect)?;
         self.clip_depth += 1;
         Ok(())
     }
@@ -359,6 +405,7 @@ impl EmfWriter {
         if self.clip_depth > 0 {
             self.emit_i32_record(EMR_RESTOREDC, -1)?;
             self.clip_depth -= 1;
+            self.active_dc = self.saved_dc_states.pop().unwrap_or_default();
         }
         Ok(())
     }
@@ -389,34 +436,46 @@ impl EmfWriter {
         }
 
         let path_box = path_bbox_pt(path);
-        let brush_handle = if let Some(fill_paint) = active_fill {
-            let under_color = self.effective_under_color(path_box);
-            let color = blend_over_bg(fill_paint.color, under_color);
+        let mut transient_brush: Option<u32> = None;
+        let has_fill = if let Some(fill_paint) = active_fill {
+            let color = if fill_paint.color.a == u8::MAX {
+                fill_paint.color
+            } else {
+                let under_color = self.effective_under_color(path_box);
+                blend_over_bg(fill_paint.color, under_color)
+            };
             if let Some(b) = path_box
                 && self.filled_layers.len() < 512
             {
                 self.filled_layers.push((b, color));
             }
-            let h = self.create_solid_brush(color)?;
-            self.select_object(h)?;
-            Some(h)
+            let (h, cached) = self.acquire_solid_brush(color)?;
+            self.select_brush(h)?;
+            if !cached {
+                transient_brush = Some(h);
+            }
+            true
         } else {
-            self.select_object(STOCK_NULL_BRUSH)?;
-            None
+            self.select_brush(STOCK_NULL_BRUSH)?;
+            false
         };
 
-        let pen_handle = if let Some(stroke_paint) = active_stroke {
-            let h = self.create_pen(stroke_paint)?;
-            self.select_object(h)?;
-            Some(h)
+        let mut transient_pen: Option<u32> = None;
+        let has_stroke = if let Some(stroke_paint) = active_stroke {
+            let (h, cached) = self.acquire_pen(stroke_paint)?;
+            self.select_pen(h)?;
+            if !cached {
+                transient_pen = Some(h);
+            }
+            true
         } else {
-            self.select_object(STOCK_NULL_PEN)?;
-            None
+            self.select_pen(STOCK_NULL_PEN)?;
+            false
         };
 
         if let Some(path_bounds) = self.emit_path_geometry(path, active_stroke.map(|s| s.width_pt))? {
             self.bounds.include_rect(path_bounds);
-            let action = match (brush_handle.is_some(), pen_handle.is_some()) {
+            let action = match (has_fill, has_stroke) {
                 (true, true) => EMR_STROKEANDFILLPATH,
                 (true, false) => EMR_FILLPATH,
                 (false, true) => EMR_STROKEPATH,
@@ -428,12 +487,12 @@ impl EmfWriter {
             }
         }
 
-        if let Some(h) = pen_handle {
-            self.select_object(STOCK_BLACK_PEN)?;
+        if let Some(h) = transient_pen {
+            self.select_pen(STOCK_BLACK_PEN)?;
             self.delete_object(h)?;
         }
-        if let Some(h) = brush_handle {
-            self.select_object(STOCK_NULL_BRUSH)?;
+        if let Some(h) = transient_brush {
+            self.select_brush(STOCK_NULL_BRUSH)?;
             self.delete_object(h)?;
         }
         if pushed_local_clip {
@@ -631,7 +690,7 @@ impl EmfWriter {
         if lines.is_empty() {
             return Ok(());
         }
-        let line_step = text.font_size_pt * 1.20;
+        let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
         let norm_deg = if text.rotation_deg.is_finite() { text.rotation_deg.rem_euclid(360.0) } else { 0.0 };
         let rad = norm_deg.to_radians();
         let (sin_a, cos_a) = rad.sin_cos();
@@ -643,11 +702,7 @@ impl EmfWriter {
             }
             let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
             let total_w = measure_text_pt(&visual_line, text.font_size_pt).width_pt;
-            let anchor_dx = match text.anchor {
-                TextAnchor::Start => 0.0,
-                TextAnchor::Middle => -0.5 * total_w,
-                TextAnchor::End => -total_w,
-            };
+            let anchor_dx = text.anchor.horizontal_offset_pt(total_w);
             let line_y = (line_idx as f64) * line_step;
             let mut cursor_x = anchor_dx;
             for span in &visual_line.spans {
@@ -732,9 +787,9 @@ impl EmfWriter {
         }
 
         let family = normalize_emf_font_family(span.font_family.as_deref());
-        let font_handle = self.create_font(family, size_pt, escapement_tenths, span.weight, span.slope)?;
-        self.select_object(font_handle)?;
-        self.emit_u32_record(EMR_SETTEXTCOLOR, &[colorref(color)])?;
+        let (font_handle, font_cached) = self.acquire_font(family, size_pt, escapement_tenths, span.weight, span.slope, span.underline)?;
+        self.select_font(font_handle)?;
+        self.set_text_color(colorref(color))?;
 
         let (lx, ly) = point_to_logical(origin_pt);
         let (sin_a, cos_a) = rad.sin_cos();
@@ -783,8 +838,10 @@ impl EmfWriter {
         }
 
         self.emit_record(EMR_EXTTEXTOUTW, &payload)?;
-        self.select_object(STOCK_ANSI_VAR_FONT)?;
-        self.delete_object(font_handle)?;
+        if !font_cached {
+            self.select_font(STOCK_ANSI_VAR_FONT)?;
+            self.delete_object(font_handle)?;
+        }
         Ok(())
     }
 
@@ -870,6 +927,96 @@ impl EmfWriter {
         self.emit_record(EMR_STRETCHDIBITS, &payload)
     }
 
+    fn emit_alpha_blend(&mut self, image: &RasterImage, dest_rect: RectPt) -> Result<(), RenderError> {
+        let rgba = image.validated_rgba("EMF")?;
+        let expected_len = rgba.len();
+        if !rect_is_finite(dest_rect) || dest_rect.width <= 0.0 || dest_rect.height <= 0.0 {
+            return Err(RenderError::InvalidTarget { message: String::from("EMF raster destination rectangle must be positive and finite") });
+        }
+
+        let [x0, y0, x1, y1] = rect_to_logical(dest_rect);
+        let cx_dest = x1.saturating_sub(x0).max(1);
+        let cy_dest = y1.saturating_sub(y0).max(1);
+        let cx_src = i32::try_from(image.width_px).map_err(|_| RenderError::InvalidTarget { message: String::from("raster width exceeds i32") })?;
+        let cy_src = i32::try_from(image.height_px).map_err(|_| RenderError::InvalidTarget { message: String::from("raster height exceeds i32") })?;
+        let cb_bits = u32::try_from(expected_len)
+            .map_err(|_| RenderError::InvalidTarget { message: String::from("raster byte size exceeds EMF 32-bit DIB") })?;
+
+        let mut dev_bounds = BoundsRect::empty();
+        dev_bounds.include_pt(pt_to_dev_px(dest_rect.x), pt_to_dev_px(dest_rect.y));
+        dev_bounds.include_pt(pt_to_dev_px(dest_rect.x + dest_rect.width), pt_to_dev_px(dest_rect.y + dest_rect.height));
+        self.bounds.include_rect(dev_bounds);
+
+        // MS-EMF §2.3.1.1 EMR_ALPHABLEND fixed header = 108 bytes (8-byte EMR header + 100-byte payload).
+        let off_bmi: u32 = 108;
+        let cb_bmi: u32 = 40;
+        let off_bits: u32 = off_bmi + cb_bmi;
+        let ppm = ((f64::from(image.dpi) / 25.4) * 1000.0).round() as i32;
+
+        let payload_len = 100usize
+            .checked_add(40)
+            .and_then(|n| n.checked_add(expected_len))
+            .ok_or_else(|| RenderError::EncodingFailed { message: String::from("EMF AlphaBlend payload size overflow") })?;
+        self.ensure_budget(8usize.saturating_add((payload_len + 3) & !3))?;
+        let mut payload = Vec::with_capacity(payload_len);
+        push_rect_bytes(&mut payload, dev_bounds.as_ltrb(self.metrics.vp_w, self.metrics.vp_h));
+        payload.extend_from_slice(&x0.to_le_bytes()); // xDest
+        payload.extend_from_slice(&y0.to_le_bytes()); // yDest
+        payload.extend_from_slice(&cx_dest.to_le_bytes()); // cxDest
+        payload.extend_from_slice(&cy_dest.to_le_bytes()); // cyDest
+        payload.extend_from_slice(&BLENDFUNCTION_SRC_ALPHA.to_le_bytes()); // dwRop / BlendFunction
+        payload.extend_from_slice(&0i32.to_le_bytes()); // xSrc
+        payload.extend_from_slice(&0i32.to_le_bytes()); // ySrc
+        // XformSrc: identity 2x3 affine matrix [eM11, eM12, eM21, eM22, eDx, eDy].
+        for coeff in [1.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            payload.extend_from_slice(&coeff.to_le_bytes());
+        }
+        payload.extend_from_slice(&0u32.to_le_bytes()); // crBkColorSrc
+        payload.extend_from_slice(&DIB_RGB_COLORS.to_le_bytes()); // iUsageSrc
+        payload.extend_from_slice(&off_bmi.to_le_bytes());
+        payload.extend_from_slice(&cb_bmi.to_le_bytes());
+        payload.extend_from_slice(&off_bits.to_le_bytes());
+        payload.extend_from_slice(&cb_bits.to_le_bytes());
+        payload.extend_from_slice(&cx_src.to_le_bytes());
+        payload.extend_from_slice(&cy_src.to_le_bytes());
+
+        // BITMAPINFOHEADER (40 bytes): positive biHeight encodes bottom-up premultiplied BGRA scanlines.
+        payload.extend_from_slice(&cb_bmi.to_le_bytes()); // biSize
+        payload.extend_from_slice(&cx_src.to_le_bytes()); // biWidth
+        payload.extend_from_slice(&cy_src.to_le_bytes()); // biHeight (+ = bottom-up)
+        payload.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+        payload.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+        payload.extend_from_slice(&BI_RGB.to_le_bytes()); // biCompression
+        payload.extend_from_slice(&cb_bits.to_le_bytes()); // biSizeImage
+        payload.extend_from_slice(&ppm.to_le_bytes()); // biXPelsPerMeter
+        payload.extend_from_slice(&ppm.to_le_bytes()); // biYPelsPerMeter
+        payload.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+        payload.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+
+        let row_bytes = (image.width_px as usize) * 4;
+        for row in (0..image.height_px as usize).rev() {
+            let start = row * row_bytes;
+            let row_slice = image
+                .rgba
+                .get(start..start + row_bytes)
+                .ok_or(RenderError::BufferSizeMismatch { expected: expected_len, actual: image.rgba.len() })?;
+            for &[r, g, b, a] in row_slice.as_chunks::<4>().0 {
+                if a == 0 {
+                    payload.extend_from_slice(&[0, 0, 0, 0]);
+                } else if a == u8::MAX {
+                    payload.extend_from_slice(&[b, g, r, u8::MAX]);
+                } else {
+                    let alpha = u16::from(a);
+                    let pb = ((u16::from(b) * alpha + 127) / 255) as u8;
+                    let pg = ((u16::from(g) * alpha + 127) / 255) as u8;
+                    let pr = ((u16::from(r) * alpha + 127) / 255) as u8;
+                    payload.extend_from_slice(&[pb, pg, pr, a]);
+                }
+            }
+        }
+        self.emit_record(EMR_ALPHABLEND, &payload)
+    }
+
     fn emit_raster_image(&mut self, prim: &SceneRasterImage) -> Result<(), RenderError> {
         let (src_w, src_h) = prim.pixel_size;
         let expected_len = (src_w as usize).checked_mul(src_h as usize).and_then(|p| p.checked_mul(4));
@@ -926,23 +1073,30 @@ impl EmfWriter {
         let projected_dib_bytes = (bw as usize)
             .checked_mul(bh as usize)
             .and_then(|p| p.checked_mul(4))
-            .and_then(|b| b.checked_add(120))
+            .and_then(|b| b.checked_add(148))
             .ok_or_else(|| RenderError::EncodingFailed { message: String::from("EMF baked raster size overflow") })?;
         self.ensure_budget(projected_dib_bytes)?;
 
-        let opaque_bg = if self.bg_color.a == u8::MAX {
-            self.bg_color
-        } else if self.bg_color.a > 0 {
-            Rgba8::rgb(self.bg_color.r, self.bg_color.g, self.bg_color.b)
-        } else {
-            Rgba8::WHITE
-        };
-        let mut baked = RasterImage::new(bw, bh, 96, opaque_bg)?;
+        let mut baked = RasterImage::new(bw, bh, 96, Rgba8::TRANSPARENT)?;
         let mut shifted = prim.clone();
         shifted.bounds_pt.x -= aabb.x;
         shifted.bounds_pt.y -= aabb.y;
         shifted.clip = None;
         crate::rasterizer::render_raster_image(&mut baked, &shifted, sx, sy, crate::rasterizer::ClipRectPx::from_canvas(bw, bh));
+
+        let mut any_nonzero_alpha = false;
+        let mut all_opaque = true;
+        for &[_, _, _, a] in baked.rgba.as_chunks::<4>().0 {
+            if a > 0 {
+                any_nonzero_alpha = true;
+            }
+            if a < u8::MAX {
+                all_opaque = false;
+            }
+        }
+        if !any_nonzero_alpha {
+            return Ok(());
+        }
 
         let mut pushed_clip = false;
         if let Some(clip_rect) = prim.clip
@@ -951,11 +1105,25 @@ impl EmfWriter {
             self.push_clip(clip_rect)?;
             pushed_clip = true;
         }
-        let res = self.emit_stretch_dibits(&baked, aabb);
+        let res = if all_opaque { self.emit_stretch_dibits(&baked, aabb) } else { self.emit_alpha_blend(&baked, aabb) };
         if pushed_clip {
             self.pop_clip()?;
         }
         res
+    }
+
+    fn acquire_solid_brush(&mut self, color: Rgba8) -> Result<(u32, bool), RenderError> {
+        let key = colorref(color);
+        if let Some(&handle) = self.brush_cache.get(&key) {
+            return Ok((handle, true));
+        }
+        let handle = self.create_solid_brush(color)?;
+        if self.brush_cache.len() < MAX_CACHED_BRUSHES {
+            self.brush_cache.insert(key, handle);
+            Ok((handle, true))
+        } else {
+            Ok((handle, false))
+        }
     }
 
     fn create_solid_brush(&mut self, color: Rgba8) -> Result<u32, RenderError> {
@@ -967,6 +1135,24 @@ impl EmfWriter {
         payload.extend_from_slice(&0u32.to_le_bytes()); // lbHatch
         self.emit_record(EMR_CREATEBRUSHINDIRECT, &payload)?;
         Ok(handle)
+    }
+
+    fn acquire_pen(&mut self, stroke: StrokePaint) -> Result<(u32, bool), RenderError> {
+        let width_log = scale_logical(stroke.width_pt).max(1);
+        let color = blend_over_bg(stroke.color, self.bg_color);
+        let non_round_thick = stroke.width_pt > 1.0 && (stroke.cap != LineCap::Round || stroke.join != LineJoin::Round);
+        let use_ext = stroke.dash != LineDashStyle::Solid || stroke.cap == LineCap::Square || stroke.join == LineJoin::Bevel || non_round_thick;
+        let key = PenKey { colorref: colorref(color), width_log, use_ext, dash: stroke.dash, cap: stroke.cap, join: stroke.join };
+        if let Some(&handle) = self.pen_cache.get(&key) {
+            return Ok((handle, true));
+        }
+        let handle = self.create_pen(stroke)?;
+        if self.pen_cache.len() < MAX_CACHED_PENS {
+            self.pen_cache.insert(key, handle);
+            Ok((handle, true))
+        } else {
+            Ok((handle, false))
+        }
     }
 
     fn create_pen(&mut self, stroke: StrokePaint) -> Result<u32, RenderError> {
@@ -1032,7 +1218,38 @@ impl EmfWriter {
         Ok(handle)
     }
 
-    fn create_font(&mut self, family: &str, size_pt: f64, escapement_tenths: i32, weight: SpanWeight, slope: SpanSlope) -> Result<u32, RenderError> {
+    fn acquire_font(
+        &mut self,
+        family: &str,
+        size_pt: f64,
+        escapement_tenths: i32,
+        weight: SpanWeight,
+        slope: SpanSlope,
+        underline: bool,
+    ) -> Result<(u32, bool), RenderError> {
+        let lf_height = -scale_logical(size_pt).max(1);
+        let key = FontKey { family: family.to_owned(), lf_height, escapement_tenths, weight, slope, underline };
+        if let Some(&handle) = self.font_cache.get(&key) {
+            return Ok((handle, true));
+        }
+        let handle = self.create_font(family, size_pt, escapement_tenths, weight, slope, underline)?;
+        if self.font_cache.len() < MAX_CACHED_FONTS {
+            self.font_cache.insert(key, handle);
+            Ok((handle, true))
+        } else {
+            Ok((handle, false))
+        }
+    }
+
+    fn create_font(
+        &mut self,
+        family: &str,
+        size_pt: f64,
+        escapement_tenths: i32,
+        weight: SpanWeight,
+        slope: SpanSlope,
+        underline: bool,
+    ) -> Result<u32, RenderError> {
         let handle = self.handles.alloc()?;
         let lf_height = -scale_logical(size_pt).max(1);
         let lf_weight: i32 = match weight {
@@ -1040,6 +1257,7 @@ impl EmfWriter {
             SpanWeight::Bold => 700,
         };
         let lf_italic: u8 = u8::from(slope == SpanSlope::Italic);
+        let lf_underline: u8 = u8::from(underline);
 
         // Emit full 332-byte `EMR_EXTCREATEFONTINDIRECTW` (`EXTLOGFONTW` = 320 bytes).
         let mut payload = Vec::with_capacity(324);
@@ -1051,7 +1269,7 @@ impl EmfWriter {
         payload.extend_from_slice(&escapement_tenths.to_le_bytes()); // lfOrientation
         payload.extend_from_slice(&lf_weight.to_le_bytes());
         payload.push(lf_italic);
-        payload.push(0); // lfUnderline
+        payload.push(lf_underline); // lfUnderline
         payload.push(0); // lfStrikeOut
         payload.push(1); // DEFAULT_CHARSET
         payload.push(0); // OUT_DEFAULT_PRECIS
@@ -1075,6 +1293,59 @@ impl EmfWriter {
 
     fn select_object(&mut self, handle: u32) -> Result<(), RenderError> {
         self.emit_u32_record(EMR_SELECTOBJECT, &[handle])
+    }
+
+    fn select_brush(&mut self, handle: u32) -> Result<(), RenderError> {
+        if self.active_dc.brush != handle {
+            self.select_object(handle)?;
+            self.active_dc.brush = handle;
+        }
+        Ok(())
+    }
+
+    fn select_pen(&mut self, handle: u32) -> Result<(), RenderError> {
+        if self.active_dc.pen != handle {
+            self.select_object(handle)?;
+            self.active_dc.pen = handle;
+        }
+        Ok(())
+    }
+
+    fn select_font(&mut self, handle: u32) -> Result<(), RenderError> {
+        if self.active_dc.font != handle {
+            self.select_object(handle)?;
+            self.active_dc.font = handle;
+        }
+        Ok(())
+    }
+
+    fn set_text_color(&mut self, cr: u32) -> Result<(), RenderError> {
+        if self.active_dc.text_color != Some(cr) {
+            self.emit_u32_record(EMR_SETTEXTCOLOR, &[cr])?;
+            self.active_dc.text_color = Some(cr);
+        }
+        Ok(())
+    }
+
+    fn cleanup_cached_handles(&mut self) -> Result<(), RenderError> {
+        if !self.brush_cache.is_empty() && self.active_dc.brush != 0 && self.active_dc.brush != STOCK_NULL_BRUSH {
+            self.select_brush(STOCK_NULL_BRUSH)?;
+        }
+        if !self.pen_cache.is_empty() && self.active_dc.pen != 0 && self.active_dc.pen != STOCK_BLACK_PEN && self.active_dc.pen != STOCK_NULL_PEN {
+            self.select_pen(STOCK_BLACK_PEN)?;
+        }
+        if !self.font_cache.is_empty() && self.active_dc.font != 0 && self.active_dc.font != STOCK_ANSI_VAR_FONT {
+            self.select_font(STOCK_ANSI_VAR_FONT)?;
+        }
+        let mut to_delete: Vec<u32> = Vec::with_capacity(self.brush_cache.len() + self.pen_cache.len() + self.font_cache.len());
+        to_delete.extend(self.brush_cache.drain().map(|(_, h)| h));
+        to_delete.extend(self.pen_cache.drain().map(|(_, h)| h));
+        to_delete.extend(self.font_cache.drain().map(|(_, h)| h));
+        to_delete.sort_unstable();
+        for handle in to_delete {
+            self.delete_object(handle)?;
+        }
+        Ok(())
     }
 
     fn delete_object(&mut self, handle: u32) -> Result<(), RenderError> {
@@ -1375,5 +1646,165 @@ mod tests {
             .emit_text_span(&huge_span, PointPt::new(10.0, 20.0), 12.0, 0.0, 0, Rgba8::BLACK)
             .expect_err("must reject over-budget text span pre-allocation");
         assert!(text_err.to_string().contains("exceeds maximum"));
+    }
+
+    fn collect_emf_records(bytes: &[u8]) -> Vec<(u32, &[u8])> {
+        let mut records = Vec::new();
+        let mut off = 0usize;
+        while off + 8 <= bytes.len() {
+            let i_type = u32::from_le_bytes(bytes[off..off + 4].try_into().expect("i_type"));
+            let n_size = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().expect("n_size")) as usize;
+            assert!(n_size >= 8 && n_size.is_multiple_of(4) && off + n_size <= bytes.len(), "malformed EMF record at {off}");
+            records.push((i_type, &bytes[off + 8..off + n_size]));
+            off += n_size;
+        }
+        assert_eq!(off, bytes.len());
+        records
+    }
+
+    #[test]
+    fn emf_underline_alpha_blend_nonfinite_clip_and_handle_cache_invariants() {
+        use super::{
+            BLENDFUNCTION_SRC_ALPHA, EMR_ALPHABLEND, EMR_CREATEBRUSHINDIRECT, EMR_CREATEPEN, EMR_DELETEOBJECT, EMR_EXTCREATEFONTINDIRECTW,
+            EMR_INTERSECTCLIPRECT, EMR_RESTOREDC, EMR_SAVEDC, EMR_STRETCHDIBITS, encode_emf,
+        };
+        use curvebook_chart::{FillPaint, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, TextAnchor};
+        use curvebook_text::{RichText, SpanScript, SpanSlope, SpanWeight};
+
+        // 1. CB-402: lfUnderline reflects RichSpan::underline and is keyed separately in font cache.
+        let mut underline_scene = ChartScene::new("emf-u", "Underline", 200.0, 100.0, Some(Rgba8::WHITE));
+        underline_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::new(vec![
+                RichSpan::plain("Plain "),
+                RichSpan {
+                    text: String::from("Underlined"),
+                    script: SpanScript::Baseline,
+                    weight: SpanWeight::Regular,
+                    slope: SpanSlope::Upright,
+                    underline: true,
+                    color: None,
+                    font_family: None,
+                    scale: 1.0,
+                },
+            ]),
+            anchor_pt: PointPt::new(10.0, 40.0),
+            anchor: TextAnchor::Start,
+            font_size_pt: 12.0,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+        let u_bytes = encode_emf(&underline_scene).expect("encode underline emf");
+        let u_recs = collect_emf_records(&u_bytes);
+        // In EMR_EXTCREATEFONTINDIRECTW payload: handle(4) + lfHeight(4) + lfWidth(4) + lfEsc(4) + lfOri(4) + lfWeight(4) + lfItalic(1) + lfUnderline(1) => byte index 25.
+        let underline_flags: Vec<u8> = u_recs.iter().filter(|&&(t, _)| t == EMR_EXTCREATEFONTINDIRECTW).map(|&(_, p)| p[25]).collect();
+        assert_eq!(underline_flags, vec![0, 1], "expected one plain and one underlined font record");
+
+        // 2. CB-403: transparent raster skipped, opaque uses SRCCOPY, semi-transparent uses EMR_ALPHABLEND with premultiplied BGRA.
+        let make_img_prim = |rgba: Vec<u8>| {
+            ScenePrimitive::RasterImage(SceneRasterImage {
+                asset_id: String::from("img"),
+                media_type: curvebook_doc::ImageMimeKind::Png,
+                pixel_size: (2, 1),
+                rgba,
+                bounds_pt: RectPt::new(10.0, 10.0, 20.0, 10.0),
+                crop: curvebook_doc::CropInsetsPt::default(),
+                rotation_deg: 0.0,
+                clip: None,
+            })
+        };
+
+        let mut transp_scene = ChartScene::new("emf-t", "Transparent", 100.0, 100.0, Some(Rgba8::WHITE));
+        transp_scene.primitives.push(make_img_prim(vec![0, 0, 0, 0, 255, 0, 0, 0]));
+        let t_bytes = encode_emf(&transp_scene).expect("transparent emf");
+        let t_recs = collect_emf_records(&t_bytes);
+        assert!(t_recs.iter().all(|&(t, _)| t != EMR_STRETCHDIBITS && t != EMR_ALPHABLEND));
+
+        let mut opaque_scene = ChartScene::new("emf-o", "Opaque", 100.0, 100.0, Some(Rgba8::WHITE));
+        opaque_scene.primitives.push(make_img_prim(vec![255, 0, 0, 255, 0, 255, 0, 255]));
+        let o_bytes = encode_emf(&opaque_scene).expect("opaque emf");
+        let o_recs = collect_emf_records(&o_bytes);
+        assert_eq!(o_recs.iter().filter(|&&(t, _)| t == EMR_STRETCHDIBITS).count(), 1);
+        assert_eq!(o_recs.iter().filter(|&&(t, _)| t == EMR_ALPHABLEND).count(), 0);
+
+        let mut alpha_scene = ChartScene::new("emf-a", "Alpha", 100.0, 100.0, Some(Rgba8::WHITE));
+        alpha_scene.primitives.push(make_img_prim(vec![200, 100, 50, 128, 0, 0, 0, 0]));
+        let a_bytes = encode_emf(&alpha_scene).expect("alpha emf");
+        let a_recs = collect_emf_records(&a_bytes);
+        assert_eq!(a_recs.iter().filter(|&&(t, _)| t == EMR_STRETCHDIBITS).count(), 0);
+        let ab_payloads: Vec<&[u8]> = a_recs.iter().filter(|&&(t, _)| t == EMR_ALPHABLEND).map(|&(_, p)| p).collect();
+        assert_eq!(ab_payloads.len(), 1);
+        let ab = ab_payloads[0];
+        // BlendFunction is at payload offset 32..36 (record offset 40..44).
+        let blend_fn = u32::from_le_bytes(ab[32..36].try_into().expect("blend_fn"));
+        assert_eq!(blend_fn, BLENDFUNCTION_SRC_ALPHA);
+        let off_bmi = u32::from_le_bytes(ab[76..80].try_into().expect("off_bmi"));
+        let off_bits = u32::from_le_bytes(ab[84..88].try_into().expect("off_bits"));
+        assert_eq!((off_bmi, off_bits), (108, 148));
+        // Every premultiplied BGRA pixel must satisfy b, g, r <= a.
+        let bits = &ab[(off_bits as usize - 8)..];
+        for px in bits.as_chunks::<4>().0 {
+            assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3], "non-premultiplied pixel: {px:?}");
+        }
+
+        // 3. CB-443: non-finite inner PushClip still emits SAVEDC + empty INTERSECTCLIPRECT so PopClip does not pop outer clip.
+        let mut clip_scene = ChartScene::new("emf-c", "Clip", 100.0, 100.0, Some(Rgba8::WHITE));
+        clip_scene.primitives.push(ScenePrimitive::PushClip { rect: RectPt::new(10.0, 10.0, 80.0, 80.0) });
+        clip_scene.primitives.push(ScenePrimitive::PushClip { rect: RectPt { x: f64::NAN, y: 0.0, width: 10.0, height: 10.0 } });
+        clip_scene.primitives.push(ScenePrimitive::PopClip);
+        clip_scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(20.0, 20.0, 20.0, 20.0)),
+            fill: Some(FillPaint::solid(Rgba8::BLACK)),
+            stroke: None,
+            clip: None,
+        });
+        clip_scene.primitives.push(ScenePrimitive::PopClip);
+        let c_bytes = encode_emf(&clip_scene).expect("clip emf");
+        let c_recs = collect_emf_records(&c_bytes);
+        assert_eq!(c_recs.iter().filter(|&&(t, _)| t == EMR_SAVEDC).count(), 2);
+        assert_eq!(c_recs.iter().filter(|&&(t, _)| t == EMR_RESTOREDC).count(), 2);
+        let clip_rects: Vec<[i32; 4]> = c_recs
+            .iter()
+            .filter(|&&(t, _)| t == EMR_INTERSECTCLIPRECT)
+            .map(|&(_, p)| {
+                [
+                    i32::from_le_bytes(p[0..4].try_into().expect("l")),
+                    i32::from_le_bytes(p[4..8].try_into().expect("t")),
+                    i32::from_le_bytes(p[8..12].try_into().expect("r")),
+                    i32::from_le_bytes(p[12..16].try_into().expect("b")),
+                ]
+            })
+            .collect();
+        assert_eq!(clip_rects.len(), 2);
+        assert_eq!(clip_rects[1], [0, 0, 0, 0]);
+
+        // 4. CB-468: repeated identical paths & text reuse cached GDI handles and delete all handles before EOF.
+        let mut dense_scene = ChartScene::new("emf-cache", "Cache", 200.0, 200.0, Some(Rgba8::WHITE));
+        for i in 0..40 {
+            let x = 10.0 + f64::from(i) * 3.0;
+            dense_scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::rect(RectPt::new(x, 10.0, 2.0, 2.0)),
+                fill: Some(FillPaint::solid(Rgba8::rgb(20, 90, 180))),
+                stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+                clip: None,
+            });
+            dense_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: RichText::plain("42"),
+                anchor_pt: PointPt::new(x, 50.0),
+                anchor: TextAnchor::Start,
+                font_size_pt: 10.0,
+                rotation_deg: 0.0,
+                color: Rgba8::BLACK,
+            }));
+        }
+        let d_bytes = encode_emf(&dense_scene).expect("dense emf");
+        let d_recs = collect_emf_records(&d_bytes);
+        let created_brushes = d_recs.iter().filter(|&&(t, _)| t == EMR_CREATEBRUSHINDIRECT).count();
+        let created_pens = d_recs.iter().filter(|&&(t, _)| t == EMR_CREATEPEN).count();
+        let created_fonts = d_recs.iter().filter(|&&(t, _)| t == EMR_EXTCREATEFONTINDIRECTW).count();
+        let deleted_objs = d_recs.iter().filter(|&&(t, _)| t == EMR_DELETEOBJECT).count();
+        assert!(created_brushes <= 2, "expected cached brushes <= 2, got {created_brushes}");
+        assert_eq!(created_pens, 1, "expected 1 cached pen");
+        assert_eq!(created_fonts, 1, "expected 1 cached font");
+        assert_eq!(deleted_objs, created_brushes + created_pens + created_fonts, "all cached handles must be deleted");
     }
 }

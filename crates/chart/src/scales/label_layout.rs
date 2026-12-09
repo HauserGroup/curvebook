@@ -40,9 +40,6 @@ impl Default for LabelRepelConfig {
 /// Resolved non-overlapping label placement in scene coordinates.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RepelLabelPlacement {
-    /// Resolved label bounding box clamped within `plot_rect`.
-    #[allow(dead_code)]
-    pub box_rect: RectPt,
     /// Text baseline anchor corresponding to `TextAnchor::Start` inside `box_rect`.
     pub text_anchor_pt: PointPt,
     /// Closest point on `box_rect` perimeter to `anchor_pt` when displaced beyond `leader_min_dist_pt`.
@@ -212,7 +209,7 @@ pub(crate) fn place_repelled_labels(
             let dist = (closest_x - anchor.x).hypot(closest_y - anchor.y);
             let leader_end_pt = (dist >= cfg.leader_min_dist_pt).then_some(PointPt::new(closest_x, closest_y));
             let text_anchor_pt = PointPt::new(rect.x + 1.0, rect.y + rect.height - 1.5);
-            RepelLabelPlacement { box_rect: rect, text_anchor_pt, leader_end_pt }
+            RepelLabelPlacement { text_anchor_pt, leader_end_pt }
         })
         .collect()
 }

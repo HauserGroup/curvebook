@@ -244,4 +244,36 @@ mod tests {
         assert!(ext_ticks.iter().all(|v| v.is_finite()));
         assert!(ext_ticks.iter().any(|&v| v < 0.0) && ext_ticks.iter().any(|&v| v > 0.0));
     }
+
+    #[test]
+    fn resolved_segment_map_clamped_clamps_positive_infinity_to_upper_bound() {
+        let make_seg = |scale: AxisScale, domain_min: f64, domain_max: f64| ResolvedSegment {
+            segment_index: 0,
+            domain_min,
+            domain_max,
+            scale,
+            length_fraction: 1.0,
+            span_start_pt: 20.0,
+            span_end_pt: 220.0,
+            major_tick_interval: None,
+            minor_ticks_per_interval: 0,
+            auto_log_minor_ticks: false,
+        };
+
+        // Ascending Linear, Log10, and Reciprocal: +inf -> span_end_pt, -inf/NaN -> span_start_pt.
+        for (scale, d_lo, d_hi) in [(AxisScale::Linear, 0.0, 100.0), (AxisScale::Log10, 1.0, 1_000.0), (AxisScale::Reciprocal, 1.0, 10.0)] {
+            let seg = make_seg(scale, d_lo, d_hi);
+            assert_eq!(seg.map_clamped(f64::INFINITY), (220.0, true), "scale={scale:?} +inf");
+            assert_eq!(seg.map_clamped(f64::NEG_INFINITY), (20.0, true), "scale={scale:?} -inf");
+            assert_eq!(seg.map_clamped(f64::NAN), (20.0, true), "scale={scale:?} NaN");
+        }
+
+        // Descending Linear and Reciprocal: +inf -> numeric max (span_start_pt), -inf/NaN -> numeric min (span_end_pt).
+        for (scale, d_lo, d_hi) in [(AxisScale::Linear, 100.0, 0.0), (AxisScale::Reciprocal, 10.0, 1.0)] {
+            let seg = make_seg(scale, d_lo, d_hi);
+            assert_eq!(seg.map_clamped(f64::INFINITY), (20.0, true), "desc scale={scale:?} +inf");
+            assert_eq!(seg.map_clamped(f64::NEG_INFINITY), (220.0, true), "desc scale={scale:?} -inf");
+            assert_eq!(seg.map_clamped(f64::NAN), (220.0, true), "desc scale={scale:?} NaN");
+        }
+    }
 }

@@ -8,12 +8,11 @@ use curvebook_chart::{
     TextAnchor,
 };
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
-use curvebook_palette::Rgba8;
 use curvebook_platform::base64::encode as encode_base64;
 use curvebook_text::metrics::split_rich_text_lines;
 use curvebook_text::{
-    BUNDLED_FONTS, GlyphOutlineCmd, RichText, SpanScript, SpanSlope, SpanWeight, outline_rich_text, parse_truetype_font_info, sanitize_metadata_text,
-    strip_invisible_chars,
+    BUNDLED_FONTS, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, effective_span_scale, outline_rich_text,
+    parse_truetype_font_info, sanitize_metadata_text, script_baseline_offset_pt, strip_invisible_chars,
 };
 use png::{BitDepth, ColorType, Encoder as PngEncoder};
 use quick_xml::events::{BytesEnd, BytesRef, BytesStart, Event};
@@ -286,15 +285,6 @@ pub fn render_svg(scene: &ChartScene, options: &SvgExportOptions) -> Result<Stri
     render_svg_with_bundled_fonts(scene, options, BUNDLED_FONTS)
 }
 
-fn is_matching_full_bg_rect(scene: &ChartScene, bg: Rgba8) -> bool {
-    let expected_bg_path = Path2D::rect(RectPt::new(0.0, 0.0, scene.width_pt, scene.height_pt));
-    matches!(
-        scene.primitives.first(),
-        Some(ScenePrimitive::Path { path, fill: Some(fill), stroke: None, clip: None })
-            if fill.color == bg && *path == expected_bg_path
-    )
-}
-
 fn render_svg_with_bundled_fonts(scene: &ChartScene, options: &SvgExportOptions, bundled_fonts: &[(&str, &[u8])]) -> Result<String, SvgError> {
     render_svg_with_limits(scene, options, bundled_fonts, MAX_SVG_OUTPUT_BYTES)
 }
@@ -410,7 +400,7 @@ fn render_svg_with_limits(
 
     let estimated_body_bytes = scene.primitives.len().saturating_mul(128);
     let mut ctx = SvgRenderCtx::new(options, bundled_fonts, prec, max_output_bytes, scene_id_prefix(scene), estimated_body_bytes);
-    let skip_first_bg = options.transparent_bg && scene.background.is_some_and(|bg| is_matching_full_bg_rect(scene, bg));
+    let skip_first_bg = options.transparent_bg && scene.background.is_some_and(|bg| scene.has_matching_full_bg_rect(bg));
     let start_idx = usize::from(skip_first_bg);
     for prim in scene.primitives.iter().skip(start_idx) {
         match prim {
@@ -883,7 +873,7 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
     }
     ctx.body.push('>');
 
-    let line_step = text.font_size_pt * 1.20;
+    let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
     let mut current_y_offset = 0.0_f64;
     for (line_idx, line) in lines.iter().enumerate() {
         let line_y = (line_idx as f64) * line_step;
@@ -893,16 +883,12 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             if clean_text.is_empty() {
                 continue;
             }
-            let script_y_offset = match span.script {
-                SpanScript::Baseline => 0.0,
-                SpanScript::Superscript => -0.35 * text.font_size_pt,
-                SpanScript::Subscript => 0.20 * text.font_size_pt,
-            };
+            let script_y_offset = script_baseline_offset_pt(span.script, text.font_size_pt);
             let target_y_offset = line_y + script_y_offset;
             let dy = target_y_offset - current_y_offset;
             current_y_offset = target_y_offset;
 
-            let effective_scale = resolve_span_scale(span.scale, span.script);
+            let effective_scale = effective_span_scale(span);
             ctx.body.push_str("<tspan");
             if need_line_x {
                 let _ = write!(ctx.body, " x=\"{x}\"");
@@ -952,7 +938,7 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
 
 fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Result<(), SvgError> {
     let lines = split_rich_text_lines(&text.rich);
-    let line_step = text.font_size_pt * 1.20;
+    let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
     let cos_sin = if text.rotation_deg != 0.0 {
         let rad = text.rotation_deg.to_radians();
         Some((rad.cos(), rad.sin()))
@@ -966,11 +952,7 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
         let y_line = (line_idx as f64) * line_step;
         let glyphs = outline_rich_text(line, 0.0, y_line, text.font_size_pt);
         let total_width: f64 = glyphs.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
-        let dx_anchor = match text.anchor {
-            TextAnchor::Start => 0.0,
-            TextAnchor::Middle => -0.5 * total_width,
-            TextAnchor::End => -total_width,
-        };
+        let dx_anchor = text.anchor.horizontal_offset_pt(total_width);
         if glyphs.iter().any(|g| !g.commands.is_empty()) {
             has_any_glyph = true;
         }
@@ -1071,19 +1053,6 @@ fn write_transformed_pt(
     write_scalar(dst, anchor.x + rx, prec)?;
     dst.push(' ');
     write_scalar(dst, anchor.y + ry, prec)
-}
-
-fn resolve_span_scale(scale: f64, script: SpanScript) -> f64 {
-    if !scale.is_finite() || scale <= 0.0 {
-        match script {
-            SpanScript::Baseline => 1.0,
-            SpanScript::Superscript | SpanScript::Subscript => 0.7,
-        }
-    } else if script != SpanScript::Baseline && (scale - 1.0).abs() < 1e-6 {
-        0.7
-    } else {
-        scale
-    }
 }
 
 fn needs_xml_space_preserve_lines(lines: &[RichText]) -> bool {
