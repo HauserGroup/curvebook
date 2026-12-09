@@ -138,10 +138,11 @@ pub fn char_advance_pt(ch: char, font_size_pt: f64, weight: SpanWeight, slope: S
     font_size_pt * char_advance_em_with_font(ch, weight, slope, bundled)
 }
 
-/// Returns `true` if `ch` is a Unicode combining diacritical mark with zero horizontal advance.
+/// Returns `true` if `ch` is a Unicode non-spacing combining mark (`BidiClass::NSM`) with zero
+/// horizontal advance across Latin, Greek, Cyrillic, Hebrew, Arabic, and other scripts.
 #[must_use]
-pub const fn is_combining_mark(ch: char) -> bool {
-    matches!(ch as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+pub fn is_combining_mark(ch: char) -> bool {
+    unicode_bidi::bidi_class(ch) == unicode_bidi::BidiClass::NSM
 }
 
 /// Returns `true` if `ch` is a default-ignorable, format, or non-whitespace control character
@@ -209,19 +210,20 @@ pub fn rich_contains_rtl(rich: &RichText) -> bool {
     rich.spans.iter().any(|span| contains_rtl_script(&span.text))
 }
 
-fn infer_base_direction(rich: &RichText) -> TextDirection {
-    let mut buf = [0u8; 4];
-    for span in &rich.spans {
-        for ch in span.text.chars() {
-            if contains_rtl_script(ch.encode_utf8(&mut buf)) {
-                return TextDirection::Rtl;
-            }
-            if ch.is_alphabetic() {
-                return TextDirection::Ltr;
-            }
-        }
+fn strong_char_direction(ch: char) -> Option<TextDirection> {
+    match unicode_bidi::bidi_class(ch) {
+        unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL => Some(TextDirection::Rtl),
+        unicode_bidi::BidiClass::L => Some(TextDirection::Ltr),
+        _ => None,
     }
-    TextDirection::Ltr
+}
+
+pub(crate) fn infer_text_direction(text: &str) -> TextDirection {
+    text.chars().find_map(strong_char_direction).unwrap_or(TextDirection::Ltr)
+}
+
+pub(crate) fn infer_base_direction(rich: &RichText) -> TextDirection {
+    rich.spans.iter().flat_map(|span| span.text.chars()).find_map(strong_char_direction).unwrap_or(TextDirection::Ltr)
 }
 
 fn consume_chars_prefix(text: &str, cursor: &mut usize, char_count: usize) -> String {
@@ -564,7 +566,7 @@ fn core14_cyrillic_width_1000(ch: char, weight: SpanWeight) -> Option<u16> {
     core14_ascii_width_1000(base, weight)
 }
 
-const fn is_wide_cjk(ch: char) -> bool {
+pub(crate) const fn is_wide_cjk(ch: char) -> bool {
     matches!(
         ch as u32,
         0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF01..=0xFF60
