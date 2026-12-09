@@ -5,7 +5,15 @@ mod clipboard;
 mod find_replace;
 mod modals;
 mod plate_map;
+mod shell_commands;
 mod workspace;
+
+pub(crate) use shell_commands::{
+    FamilyGoToDownstreamOutcome, FamilyGoToSourceOutcome, FamilySelectOutcome, SplitToggleRequest, apply_brush_point, apply_clear_brush,
+    apply_locale, apply_preview_filter, apply_theme_mode, apply_workspace_preset, collect_downstream_sheets_in_nav_order,
+    execute_family_go_to_downstream, execute_family_go_to_source, execute_family_select_in_navigator, execute_family_toggle, execute_split_toggle,
+    reset_workspace_layout, resolve_source_sheet_for,
+};
 
 use curvebook_doc::{ErrorCode, SheetId};
 use curvebook_engine::EngineError;
@@ -141,13 +149,11 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             Ok(UiIntentOutcome::Ui { command_id, result })
         }
         UiIntent::SetTheme(mode) => {
-            let prev_scale = app.theme.ui_scale;
-            app.set_theme_mode(mode);
-            app.theme.ui_scale = prev_scale;
+            shell_commands::apply_theme_mode(app, mode);
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::SetLocale(locale) => {
-            let _ = app.set_locale(&locale);
+            shell_commands::apply_locale(app, &locale);
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::SetUiScale(scale) => {

@@ -8,12 +8,13 @@ use egui::{Stroke, Vec2};
 use serde_json::json;
 
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::ui_kit::{SegmentedOption, segmented_control};
 use crate::egui_shell::{FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiIntents, widgets};
 use crate::i18n::tr;
-use crate::inspect::ZLayer;
 
-use super::helpers::{SCROLL_BAR_RESERVE_PT, SECTION_BTN_H, StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
+use super::helpers::{
+    SCROLL_BAR_RESERVE_PT, SECTION_BTN_H, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioSegmentedOption, studio_chip,
+    studio_chip_wrap_row, studio_full_button, studio_segmented_patch_row,
+};
 use super::{MvOperandHighlight, TrailingStudioContext, TrailingStudioEguiState};
 
 /// Extract colored column operand highlights from an MV formula expression in deterministic palette order.
@@ -204,19 +205,10 @@ fn render_mv_variable_selector(
                 ui,
                 tokens,
                 meta,
-                &StudioChipSpec {
-                    label: &var.title,
-                    tooltip: "",
-                    max_w,
-                    selected: idx == active_col,
-                    pick_one: true,
-                    enabled: ctx_in.enabled,
-                    border_override: hl,
-                    widget_id: &wid,
-                    role: "button",
-                    command_id: None,
-                    disabled_reason: None,
-                },
+                &StudioChipSpec::new(&wid, &var.title, "", max_w, ctx_in.enabled)
+                    .with_selected(idx == active_col)
+                    .with_pick_one(true)
+                    .with_border(hl),
             );
             if r {
                 state.mv_selected_col = idx;
@@ -236,19 +228,9 @@ fn render_mv_variable_selector(
             ui,
             tokens,
             meta,
-            &StudioChipSpec {
-                label: &new_col_lbl,
-                tooltip: tr(tokens.locale, "studio.tip.mv_new_calc"),
-                max_w: 92.0,
-                selected: creating_new_col,
-                pick_one: false,
-                enabled: editable,
-                border_override: None,
-                widget_id: "inspector.mv.new_calc_col",
-                role: "button",
-                command_id: None,
-                disabled_reason: frozen_reason,
-            },
+            &StudioChipSpec::new("inspector.mv.new_calc_col", &new_col_lbl, tr(tokens.locale, "studio.tip.mv_new_calc"), 92.0, editable)
+                .with_selected(creating_new_col)
+                .with_disabled_reason(frozen_reason),
         );
         if new_col_clicked {
             if creating_new_col {
@@ -403,19 +385,10 @@ fn render_mv_function_reference(
                             ui,
                             tokens,
                             meta,
-                            &StudioChipSpec {
-                                label: func.name,
-                                tooltip: func.summary,
-                                max_w: chip_max_w,
-                                selected: state.mv_selected_fn == func.name,
-                                pick_one: true,
-                                enabled: editable,
-                                border_override: None,
-                                widget_id: &wid,
-                                role: "button",
-                                command_id: None,
-                                disabled_reason: frozen_reason,
-                            },
+                            &StudioChipSpec::new(&wid, func.name, func.summary, chip_max_w, editable)
+                                .with_selected(state.mv_selected_fn == func.name)
+                                .with_pick_one(true)
+                                .with_disabled_reason(frozen_reason),
                         );
                         if r {
                             state.mv_selected_fn = String::from(func.name);
@@ -593,21 +566,15 @@ pub(super) fn render_mv_formula_studio(
                         ui,
                         tokens,
                         meta,
-                        &StudioChipSpec {
-                            label: &lbl,
-                            tooltip: &tr(locale, "studio.tip.mv_operand_outline")
-                                .replace("{col}", &hl.variable_title)
-                                .replace("{color}", &hl.color_hex),
-                            max_w: ui.available_width(),
-                            selected: false,
-                            pick_one: false,
-                            enabled: true,
-                            border_override: Some(hl.color32()),
-                            widget_id: &wid,
-                            role: "text",
-                            command_id: None,
-                            disabled_reason: None,
-                        },
+                        &StudioChipSpec::new(
+                            &wid,
+                            &lbl,
+                            &tr(locale, "studio.tip.mv_operand_outline").replace("{col}", &hl.variable_title).replace("{color}", &hl.color_hex),
+                            ui.available_width(),
+                            true,
+                        )
+                        .with_border(Some(hl.color32()))
+                        .with_role("text"),
                     );
                 }
             });
@@ -624,17 +591,15 @@ pub(super) fn render_mv_formula_studio(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: apply_label,
-                tooltip: if creating_new_col { tr(locale, "studio.tip.mv_save_append") } else { tr(locale, "studio.tip.mv_save_formula") },
-                selected: false,
-                pick_one: false,
-                enabled: can_apply,
-                primary: true,
-                widget_id: "inspector.mv.apply_formula",
-                command_id: Some("table.setCalculatedVariable"),
-                disabled_reason: apply_reason,
-            },
+            &StudioButtonSpec::new(
+                "inspector.mv.apply_formula",
+                apply_label,
+                if creating_new_col { tr(locale, "studio.tip.mv_save_append") } else { tr(locale, "studio.tip.mv_save_formula") },
+                can_apply,
+            )
+            .with_primary(true)
+            .with_command_id(Some("table.setCalculatedVariable"))
+            .with_disabled_reason(apply_reason),
         ) {
             let title = if creating_new_col {
                 unique_new_calc_title(mv, &state.mv_title_draft)
@@ -668,17 +633,14 @@ pub(super) fn render_mv_formula_studio(
                 ui,
                 tokens,
                 meta,
-                &StudioButtonSpec {
-                    label: tr(locale, "mv.panel.unlink_formula"),
-                    tooltip: tr(locale, "mv.panel.unlink_formula_tooltip"),
-                    selected: false,
-                    pick_one: false,
-                    enabled: editable,
-                    primary: false,
-                    widget_id: "inspector.mv.unlink_formula",
-                    command_id: Some("table.unlinkCalculatedVariable"),
-                    disabled_reason: frozen_reason,
-                },
+                &StudioButtonSpec::new(
+                    "inspector.mv.unlink_formula",
+                    tr(locale, "mv.panel.unlink_formula"),
+                    tr(locale, "mv.panel.unlink_formula_tooltip"),
+                    editable,
+                )
+                .with_command_id(Some("table.unlinkCalculatedVariable"))
+                .with_disabled_reason(frozen_reason),
             ) {
                 state.mv_draft_dirty = false;
                 intents.push_engine(
@@ -700,17 +662,14 @@ pub(super) fn render_mv_formula_studio(
                 ui,
                 tokens,
                 meta,
-                &StudioButtonSpec {
-                    label: tr(locale, "inspector.mv.add_new_calculated_col"),
-                    tooltip: tr(locale, "studio.tip.mv_append_calc"),
-                    selected: false,
-                    pick_one: false,
-                    enabled: can_add_new,
-                    primary: false,
-                    widget_id: "inspector.mv.add_new_formula",
-                    command_id: Some("table.setCalculatedVariable"),
-                    disabled_reason: add_reason,
-                },
+                &StudioButtonSpec::new(
+                    "inspector.mv.add_new_formula",
+                    tr(locale, "inspector.mv.add_new_calculated_col"),
+                    tr(locale, "studio.tip.mv_append_calc"),
+                    can_add_new,
+                )
+                .with_command_id(Some("table.setCalculatedVariable"))
+                .with_disabled_reason(add_reason),
             ) {
                 let title = unique_new_calc_title(mv, &state.mv_title_draft);
                 state.mv_draft_dirty = false;
@@ -737,19 +696,9 @@ pub(super) fn render_mv_formula_studio(
                     ui,
                     tokens,
                     meta,
-                    &StudioChipSpec {
-                        label: &format!("[{}]", var.title),
-                        tooltip: tr(locale, "studio.tip.mv_insert_var"),
-                        max_w,
-                        selected: false,
-                        pick_one: false,
-                        enabled: editable,
-                        border_override: hl,
-                        widget_id: &wid,
-                        role: "button",
-                        command_id: None,
-                        disabled_reason: frozen_reason,
-                    },
+                    &StudioChipSpec::new(&wid, &format!("[{}]", var.title), tr(locale, "studio.tip.mv_insert_var"), max_w, editable)
+                        .with_border(hl)
+                        .with_disabled_reason(frozen_reason),
                 );
                 if r {
                     if !state.mv_formula_draft.is_empty() && !state.mv_formula_draft.ends_with(['(', ' ', '+', '-', '*', '/']) {
@@ -775,17 +724,13 @@ pub(super) fn render_mv_formula_studio(
         ui,
         tokens,
         meta,
-        &StudioButtonSpec {
-            label: tr(locale, "inspector.mv.manage_all_vars"),
-            tooltip: tr(locale, "studio.tip.mv_open_formula_bar"),
-            selected: false,
-            pick_one: false,
-            enabled: ctx_in.enabled,
-            primary: false,
-            widget_id: "inspector.mv.manage_vars",
-            command_id: Some("ui.table.openFormulaBar"),
-            disabled_reason: None,
-        },
+        &StudioButtonSpec::new(
+            "inspector.mv.manage_vars",
+            tr(locale, "inspector.mv.manage_all_vars"),
+            tr(locale, "studio.tip.mv_open_formula_bar"),
+            ctx_in.enabled,
+        )
+        .with_command_id(Some("ui.table.openFormulaBar")),
     ) {
         let mut open_params = json!({ "sheet_id": ds.id.as_str(), "col": active_col });
         if creating_new_col {
@@ -825,65 +770,66 @@ fn render_mv_role_and_levels_tab(
     );
     let role_enabled = editable && cur_role != VariableRole::Calculated;
     let role_items = [
-        ("continuous", "inspector.mv.role.continuous", tr(locale, "inspector.mv.continuous"), VariableRole::Continuous),
-        ("categorical", "inspector.mv.role.categorical", tr(locale, "inspector.mv.categorical"), VariableRole::Categorical),
-        ("label", "inspector.mv.role.label", tr(locale, "inspector.label"), VariableRole::Label),
+        StudioSegmentedOption::new("inspector.mv.role.continuous", tr(locale, "inspector.mv.continuous"), (VariableRole::Continuous, "continuous")),
+        StudioSegmentedOption::new(
+            "inspector.mv.role.categorical",
+            tr(locale, "inspector.mv.categorical"),
+            (VariableRole::Categorical, "categorical"),
+        ),
+        StudioSegmentedOption::new("inspector.mv.role.label", tr(locale, "inspector.label"), (VariableRole::Label, "label")),
     ];
-    let role_opts: Vec<SegmentedOption<'_>> = role_items
-        .iter()
-        .map(|&(_, wid, lbl, _)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some(tr(locale, "studio.tip.mv_assign_role")), value: None })
-        .collect();
-    let active_role = role_items.iter().position(|(_, _, _, rk)| cur_role == *rk).unwrap_or(usize::MAX);
-    if let Some(chosen) = segmented_control(ui, tokens, meta, &role_opts, active_role, role_enabled, ZLayer::Workspace) {
-        intents.push_engine("table.setVariableRole", json!({ "sheet_id": ds.id.as_str(), "col": active_col, "role": role_items[chosen].0 }));
-    }
+    let cur_role_pair = role_items.iter().find(|opt| opt.value.0 == cur_role).map(|opt| opt.value);
+    studio_segmented_patch_row(
+        ui,
+        tokens,
+        meta,
+        &role_items,
+        cur_role_pair,
+        Some(tr(locale, "studio.tip.mv_assign_role")),
+        role_enabled,
+        |(_, role_slug)| {
+            intents.push_engine("table.setVariableRole", json!({ "sheet_id": ds.id.as_str(), "col": active_col, "role": role_slug }));
+        },
+    );
 
     if cur_role == VariableRole::Categorical {
         ui.add_space(6.0);
         widgets::subheader_name(ui, tr(locale, "mv.vars.order_mode"));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
-            for (order_slug, lbl, active) in [
-                ("entry_order", tr(locale, "inspector.mv.order_entry"), matches!(var.level_order.order, LevelOrderKind::EntryOrder)),
-                ("alphabetical", "A-Z", matches!(var.level_order.order, LevelOrderKind::Alphabetical)),
+        let order_tip = tr(locale, "studio.tip.mv_level_order");
+        studio_chip_wrap_row(
+            ui,
+            tokens,
+            meta,
+            104.0,
+            true,
+            Some("table.setCategoricalOrder"),
+            [
+                ("inspector.mv.order.entry_order", "entry_order", tr(locale, "inspector.mv.order_entry"), LevelOrderKind::EntryOrder),
+                ("inspector.mv.order.alphabetical", "alphabetical", "A-Z", LevelOrderKind::Alphabetical),
                 (
+                    "inspector.mv.order.frequency_descending",
                     "frequency_descending",
                     tr(locale, "inspector.mv.order_freq_desc"),
-                    matches!(var.level_order.order, LevelOrderKind::FrequencyDescending),
+                    LevelOrderKind::FrequencyDescending,
                 ),
                 (
+                    "inspector.mv.order.frequency_ascending",
                     "frequency_ascending",
                     tr(locale, "inspector.mv.order_freq_asc"),
-                    matches!(var.level_order.order, LevelOrderKind::FrequencyAscending),
+                    LevelOrderKind::FrequencyAscending,
                 ),
-            ] {
-                let wid = format!("inspector.mv.order.{order_slug}");
-                let r = studio_chip(
-                    ui,
-                    tokens,
-                    meta,
-                    &StudioChipSpec {
-                        label: lbl,
-                        tooltip: tr(locale, "studio.tip.mv_level_order"),
-                        max_w: 104.0,
-                        selected: active,
-                        pick_one: true,
-                        enabled: editable,
-                        border_override: None,
-                        widget_id: &wid,
-                        role: "button",
-                        command_id: Some("table.setCategoricalOrder"),
-                        disabled_reason: frozen_reason,
-                    },
+            ]
+            .into_iter()
+            .map(|(wid, order_slug, lbl, kind)| {
+                StudioChipOption::new(wid, lbl, order_tip, var.level_order.order == kind, editable, order_slug).with_disabled_reason(frozen_reason)
+            }),
+            |order_slug| {
+                intents.push_engine(
+                    "table.setCategoricalOrder",
+                    json!({ "sheet_id": ds.id.as_str(), "col": active_col, "order": order_slug, "reversed": var.level_order.reversed }),
                 );
-                if r {
-                    intents.push_engine(
-                        "table.setCategoricalOrder",
-                        json!({ "sheet_id": ds.id.as_str(), "col": active_col, "order": order_slug, "reversed": var.level_order.reversed }),
-                    );
-                }
-            }
-        });
+            },
+        );
 
         ui.add_space(4.0);
         crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
@@ -908,17 +854,14 @@ fn render_mv_role_and_levels_tab(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: tr(locale, "inspector.mv.recode_level"),
-                tooltip: tr(locale, "studio.tip.mv_apply_recode"),
-                selected: false,
-                pick_one: false,
-                enabled: can_recode,
-                primary: false,
-                widget_id: "inspector.mv.recode_apply",
-                command_id: Some("table.recodeLevels"),
-                disabled_reason: recode_reason,
-            },
+            &StudioButtonSpec::new(
+                "inspector.mv.recode_apply",
+                tr(locale, "inspector.mv.recode_level"),
+                tr(locale, "studio.tip.mv_apply_recode"),
+                can_recode,
+            )
+            .with_command_id(Some("table.recodeLevels"))
+            .with_disabled_reason(recode_reason),
         ) {
             let mut map = serde_json::Map::new();
             map.insert(state.mv_recode_from.trim().to_owned(), json!(state.mv_recode_to.trim()));

@@ -12,9 +12,7 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Id, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
-use crate::egui_shell::ui_kit::{
-    self, ButtonSpec, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, SegmentedOption, SwitchRowSpec, TooltipMode,
-};
+use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, SwitchRowSpec, TooltipMode};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::LocalePreset;
@@ -839,19 +837,6 @@ impl<'a> FormCtx<'a> {
                 tooltip_mode: TooltipMode::Standard,
             },
         )
-    }
-
-    /// Render a self-recording segmented control from `(widget_id, label, value)` descriptors.
-    pub fn workspace_segmented_row<T: Copy>(
-        &mut self,
-        items: &[(&str, &str, T)],
-        active_idx: usize,
-        tooltip: Option<&str>,
-        enabled: bool,
-    ) -> Option<T> {
-        let opts: Vec<SegmentedOption<'_>> =
-            items.iter().map(|&(widget_id, label, _)| SegmentedOption { widget_id, label, tooltip, value: None }).collect();
-        ui_kit::segmented_control(self.ui, self.tokens, self.meta, &opts, active_idx, enabled, self.z_layer).map(|idx| items[idx].2)
     }
 }
 

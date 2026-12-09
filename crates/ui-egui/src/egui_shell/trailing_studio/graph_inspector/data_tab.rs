@@ -13,17 +13,17 @@ use egui::{Color32, CornerRadius, Sense, Vec2};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
-use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::ui_kit::{SegmentedOption, TickSliderSpec, TickSliderStop, segmented_control, tick_slider};
+use crate::egui_shell::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, rgba8_to_color32, widgets};
 use crate::i18n::{tr, tr_or_fallback};
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    SeriesChipSwatch, StudioButtonSpec, StudioChipSpec, StudioDropdownOption, StudioDropdownPopupSpec, StudioLengthSpinnerSpec,
-    StudioMenuTriggerSpec, StudioPaletteTriggerSpec, StudioSeriesChipSpec, StudioSimpleSpinnerSpec, handle_studio_spinner_outcome,
-    show_studio_dropdown_popup, studio_chip, studio_disclosure_button, studio_dropdown_menu, studio_full_button, studio_length_spinner_pt,
-    studio_palette_menu_trigger, studio_section_header, studio_series_chip, studio_simple_numeric_spinner, studio_sized_button, studio_two_col_row,
+    SeriesChipSwatch, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioDropdownOption, StudioDropdownPopupSpec, StudioLengthSpinnerSpec,
+    StudioMenuPatchSpec, StudioPaletteTriggerSpec, StudioSegmentedOption, StudioSeriesChipSpec, StudioSimpleSpinnerSpec, StudioSwitchPatchSpec,
+    handle_studio_spinner_outcome, show_studio_dropdown_popup, studio_chip, studio_chip_wrap_row, studio_disclosure_button, studio_full_button,
+    studio_length_spinner_pt, studio_menu_patch_row, studio_palette_menu_trigger, studio_section_header, studio_segmented_patch_row,
+    studio_series_chip, studio_simple_numeric_spinner, studio_sized_button, studio_switch_patch_row, studio_two_col_row,
 };
 use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::{GraphInspectorPopup, advanced_mv_heatmap, push_per_series_patches, push_series_patch, series_primary_color, set_series_primary_color};
@@ -344,15 +344,13 @@ pub(super) fn render_data_tab(
 
         let all_raw_shown = targets.iter().all(|s| s.show_raw_data);
         ui.add_space(gap);
-        if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(
-            "inspector.graph.show_raw_data",
-            tr(locale, "inspector.graph.show_raw_data"),
-            all_raw_shown,
-            None,
-            ctx_in.enabled,
-        ) {
-            push_series_field(gs, sel_idx, apply_all, "show_raw_data", json!(!all_raw_shown), intents);
-        }
+        studio_switch_patch_row(
+            ui,
+            tokens,
+            meta,
+            &StudioSwitchPatchSpec::new("inspector.graph.show_raw_data", tr(locale, "inspector.graph.show_raw_data"), all_raw_shown, ctx_in.enabled),
+            |next| push_series_field(gs, sel_idx, apply_all, "show_raw_data", json!(next), intents),
+        );
 
         // Symbol (shape / size / fill)
         if targets.iter().any(series_supports_markers) {
@@ -396,15 +394,18 @@ pub(super) fn render_data_tab(
 
     if gs.spec.kind == GraphKind::Survival {
         ui.add_space(section_gap);
-        if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(
-            "inspector.graph.survival_number_at_risk",
-            tr(locale, "inspector.graph.survival_number_at_risk"),
-            gs.spec.survival_number_at_risk,
-            None,
-            ctx_in.enabled,
-        ) {
-            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "survival_number_at_risk": !gs.spec.survival_number_at_risk }));
-        }
+        studio_switch_patch_row(
+            ui,
+            tokens,
+            meta,
+            &StudioSwitchPatchSpec::new(
+                "inspector.graph.survival_number_at_risk",
+                tr(locale, "inspector.graph.survival_number_at_risk"),
+                gs.spec.survival_number_at_risk,
+                ctx_in.enabled,
+            ),
+            |next| intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "survival_number_at_risk": next })),
+        );
     }
 
     if gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot) {
@@ -445,17 +446,13 @@ pub(super) fn render_data_tab(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: tr(locale, "inspector.graph.bubble_mv_encoding"),
-                tooltip: tr(locale, "studio.tip.mv_open_bubble_dialog"),
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                primary: false,
-                widget_id: "inspector.graph.more_bubble",
-                command_id: Some("ui.graph.bubblePlot.open"),
-                disabled_reason: None,
-            },
+            &StudioButtonSpec::new(
+                "inspector.graph.more_bubble",
+                tr(locale, "inspector.graph.bubble_mv_encoding"),
+                tr(locale, "studio.tip.mv_open_bubble_dialog"),
+                ctx_in.enabled,
+            )
+            .with_command_id(Some("ui.graph.bubblePlot.open")),
         )
     {
         intents.push_ui("ui.graph.bubblePlot.open", json!({ "sheet_id": gs.id.as_str() }));
@@ -464,17 +461,13 @@ pub(super) fn render_data_tab(
         ui,
         tokens,
         meta,
-        &StudioButtonSpec {
-            label: tr(locale, "btn.apply_style_from"),
-            tooltip: tr(locale, "studio.tip.apply_style_from"),
-            selected: false,
-            pick_one: false,
-            enabled: ctx_in.enabled,
-            primary: false,
-            widget_id: "inspector.graph.apply_style",
-            command_id: Some("ui.applyStyleFrom.open"),
-            disabled_reason: None,
-        },
+        &StudioButtonSpec::new(
+            "inspector.graph.apply_style",
+            tr(locale, "btn.apply_style_from"),
+            tr(locale, "studio.tip.apply_style_from"),
+            ctx_in.enabled,
+        )
+        .with_command_id(Some("ui.applyStyleFrom.open")),
     ) {
         intents.push_ui("ui.applyStyleFrom.open", json!({ "sheet_id": gs.id.as_str() }));
     }
@@ -540,19 +533,16 @@ fn render_regression_overlay_controls(
                     row,
                     tokens,
                     meta,
-                    &StudioChipSpec {
-                        label: rs.title(),
-                        tooltip: tr(locale, "studio.tip.attach_overlay"),
-                        max_w: chip_max_w,
-                        selected,
-                        pick_one: false,
-                        enabled: ctx_in.enabled,
-                        border_override: Some(tokens.divider),
-                        widget_id: &format!("inspector.graph.overlay.attach.{idx}"),
-                        role: "button",
-                        command_id: Some("graph.setRegressionOverlay"),
-                        disabled_reason: None,
-                    },
+                    &StudioChipSpec::new(
+                        &format!("inspector.graph.overlay.attach.{idx}"),
+                        rs.title(),
+                        tr(locale, "studio.tip.attach_overlay"),
+                        chip_max_w,
+                        ctx_in.enabled,
+                    )
+                    .with_selected(selected)
+                    .with_border(Some(tokens.divider))
+                    .with_command_id(Some("graph.setRegressionOverlay")),
                 ) {
                     let mut payload = Map::new();
                     payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
@@ -579,19 +569,15 @@ fn render_regression_overlay_controls(
                     row,
                     tokens,
                     meta,
-                    &StudioChipSpec {
-                        label: tr(locale, "fg.clear_overlay"),
-                        tooltip: tr(locale, "studio.tip.clear_overlay"),
-                        max_w: 120.0,
-                        selected: false,
-                        pick_one: false,
-                        enabled: ctx_in.enabled,
-                        border_override: Some(tokens.divider),
-                        widget_id: "inspector.graph.overlay.clear",
-                        role: "button",
-                        command_id: Some("graph.setRegressionOverlay"),
-                        disabled_reason: None,
-                    },
+                    &StudioChipSpec::new(
+                        "inspector.graph.overlay.clear",
+                        tr(locale, "fg.clear_overlay"),
+                        tr(locale, "studio.tip.clear_overlay"),
+                        120.0,
+                        ctx_in.enabled,
+                    )
+                    .with_border(Some(tokens.divider))
+                    .with_command_id(Some("graph.setRegressionOverlay")),
                 )
             {
                 let mut payload = Map::new();
@@ -609,15 +595,18 @@ fn render_regression_overlay_controls(
 
     if any_overlay {
         ui.add_space(gap);
-        if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(
-            "inspector.graph.hide_fitted_curve",
-            tr(locale, "inspector.graph.fitted_curve_overlay"),
-            true,
-            None,
-            ctx_in.enabled,
-        ) {
-            push_series_field(gs, sel_idx, apply_all, "regression_overlay", Value::Null, intents);
-        }
+        studio_switch_patch_row(
+            ui,
+            tokens,
+            meta,
+            &StudioSwitchPatchSpec::new(
+                "inspector.graph.hide_fitted_curve",
+                tr(locale, "inspector.graph.fitted_curve_overlay"),
+                true,
+                ctx_in.enabled,
+            ),
+            |_| push_series_field(gs, sel_idx, apply_all, "regression_overlay", Value::Null, intents),
+        );
     }
 }
 
@@ -822,17 +811,10 @@ fn render_grouped_arrangement_grid(
                     tokens,
                     meta,
                     cell_w,
-                    &StudioButtonSpec {
-                        label: lbl,
-                        tooltip: tr(locale, "studio.tip.grouped_arrangement"),
-                        selected: gs.spec.grouped_arrangement == arr,
-                        pick_one: true,
-                        enabled: ctx_in.enabled,
-                        primary: false,
-                        widget_id: &wid,
-                        command_id: Some("graph.setSpec"),
-                        disabled_reason: None,
-                    },
+                    &StudioButtonSpec::new(&wid, lbl, tr(locale, "studio.tip.grouped_arrangement"), ctx_in.enabled)
+                        .with_selected(gs.spec.grouped_arrangement == arr)
+                        .with_pick_one(true)
+                        .with_command_id(Some("graph.setSpec")),
                 ) {
                     intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "grouped_arrangement": arr } }));
                 }
@@ -859,7 +841,6 @@ fn render_series_color_picker(
     let uniform = uniform_rgb(targets);
     let value_text = uniform.map_or_else(|| tr(locale, "inspector.mixed").to_owned(), |c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b));
     let swatch = uniform.map(|c| rgba8_to_color32(c.with_alpha(255)));
-    let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::SeriesColor);
     let swatch_lbl = tr(locale, "inspector.graph.swatch");
     let mut choices: Vec<(String, String, Rgba8)> = gs
         .spec
@@ -885,33 +866,28 @@ fn render_series_color_picker(
             value: *c,
         })
         .collect();
-    if let Some(picked) = studio_dropdown_menu(
+    studio_menu_patch_row(
         ui,
         tokens,
         meta,
         &mut state.graph_inspector.active_popup,
-        GraphInspectorPopup::SeriesColor,
-        &StudioMenuTriggerSpec {
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::SeriesColor,
+            popup_id: egui::Id::unique(("inspector_graph_color_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.series_color",
+            popup_title: tr(locale, "inspector.graph.series_color"),
             widget_id: "inspector.graph.series_color",
             label: tr(locale, "inspector.graph.color"),
             value_text: &value_text,
             is_mixed: uniform.is_none(),
             tooltip: tr(locale, "studio.tip.palette_choose"),
             swatch,
-            open: is_open,
             enabled: ctx_in.enabled,
             command_id: Some("graph.setSeries"),
         },
-        &StudioDropdownPopupSpec {
-            popup_id: egui::Id::unique(("inspector_graph_color_popup", gs.id.as_str())),
-            popup_widget_id: "popup.inspector.graph.series_color",
-            popup_title: tr(locale, "inspector.graph.series_color"),
-            command_id: Some("graph.setSeries"),
-        },
         &options,
-    ) {
-        push_series_field(gs, sel_idx, apply_all, "color", json!(picked), intents);
-    }
+        |picked| push_series_field(gs, sel_idx, apply_all, "color", json!(picked), intents),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -938,25 +914,18 @@ fn render_symbol_controls(
     studio_section_header(ui, tokens, tr(locale, "inspector.graph.symbol"), None, true);
 
     let shapes = [
-        ("inspector.graph.shape.Circle", "●", MarkerShape::Circle),
-        ("inspector.graph.shape.Square", "■", MarkerShape::Square),
-        ("inspector.graph.shape.TriangleUp", "▲", MarkerShape::TriangleUp),
-        ("inspector.graph.shape.Diamond", "◆", MarkerShape::Diamond),
+        StudioSegmentedOption::new("inspector.graph.shape.Circle", "●", MarkerShape::Circle),
+        StudioSegmentedOption::new("inspector.graph.shape.Square", "■", MarkerShape::Square),
+        StudioSegmentedOption::new("inspector.graph.shape.TriangleUp", "▲", MarkerShape::TriangleUp),
+        StudioSegmentedOption::new("inspector.graph.shape.Diamond", "◆", MarkerShape::Diamond),
     ];
     let uniform_shape = uniform_by(targets, |s| current_series_marker(s).map(|m| m.shape)).flatten();
-    let active_shape_idx = uniform_shape.and_then(|sh| shapes.iter().position(|(_, _, s)| *s == sh)).unwrap_or(usize::MAX);
-    let mut chosen_shape = None;
+    let shape_tip = tr(locale, "studio.tip.marker_shape");
     studio_two_col_row(ui, tokens, tr_or_fallback(locale, "fg.symbol_shape", "Shape"), ctx_in.enabled && any_marker, |right_ui, _| {
-        chosen_shape = FormCtx::workspace(right_ui, tokens, meta).workspace_segmented_row(
-            &shapes,
-            active_shape_idx,
-            Some(tr(locale, "studio.tip.marker_shape")),
-            ctx_in.enabled,
-        );
+        studio_segmented_patch_row(right_ui, tokens, meta, &shapes, uniform_shape, Some(shape_tip), ctx_in.enabled, |shape| {
+            push_series_field(gs, sel_idx, apply_all, "marker", json!({ "shape": shape }), intents);
+        });
     });
-    if let Some(shape) = chosen_shape {
-        push_series_field(gs, sel_idx, apply_all, "marker", json!({ "shape": shape }), intents);
-    }
 
     ui.add_space(gap);
     let sym_outcome = studio_length_spinner_pt(
@@ -995,7 +964,6 @@ fn render_symbol_controls(
     );
 
     ui.add_space(gap);
-    let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::SymbolFill);
     let uniform_fill = uniform_by(targets, |s| current_series_marker(s).map(|m| m.fill_mode));
     let fill_text = match uniform_fill {
         Some(Some(mode)) => marker_fill_label(locale, mode),
@@ -1014,33 +982,28 @@ fn render_symbol_controls(
         selected: uniform_fill == Some(Some(m)),
         value: m,
     });
-    if let Some(mode) = studio_dropdown_menu(
+    studio_menu_patch_row(
         ui,
         tokens,
         meta,
         &mut state.graph_inspector.active_popup,
-        GraphInspectorPopup::SymbolFill,
-        &StudioMenuTriggerSpec {
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::SymbolFill,
+            popup_id: egui::Id::unique(("inspector_graph_fill_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.symbol_fill",
+            popup_title: tr(locale, "inspector.graph.symbol_fill"),
             widget_id: "inspector.graph.symbol_fill",
             label: tr(locale, "fg.symbol_fill"),
             value_text: fill_text,
             is_mixed: uniform_fill.is_none(),
             tooltip: tr(locale, "studio.tip.marker_fill"),
             swatch: None,
-            open: is_open,
             enabled: ctx_in.enabled && any_marker,
             command_id: Some("graph.setSeries"),
         },
-        &StudioDropdownPopupSpec {
-            popup_id: egui::Id::unique(("inspector_graph_fill_popup", gs.id.as_str())),
-            popup_widget_id: "popup.inspector.graph.symbol_fill",
-            popup_title: tr(locale, "inspector.graph.symbol_fill"),
-            command_id: Some("graph.setSeries"),
-        },
         &fill_options,
-    ) {
-        push_series_field(gs, sel_idx, apply_all, "marker", json!({ "fill_mode": mode }), intents);
-    }
+        |mode| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "fill_mode": mode }), intents),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1066,7 +1029,6 @@ fn render_line_controls(
     studio_section_header(ui, tokens, tr(locale, "inspector.graph.line"), None, true);
 
     if any_scatter {
-        let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::LineStyle);
         let uniform_dash = uniform_by(targets, |s| current_series_line(s).map(|(d, _)| d));
         let style_text = match uniform_dash {
             Some(Some(dash)) => line_dash_label(locale, dash),
@@ -1086,34 +1048,31 @@ fn render_line_controls(
             selected: uniform_dash == Some(opt),
             value: opt,
         });
-        if let Some(opt) = studio_dropdown_menu(
+        studio_menu_patch_row(
             ui,
             tokens,
             meta,
             &mut state.graph_inspector.active_popup,
-            GraphInspectorPopup::LineStyle,
-            &StudioMenuTriggerSpec {
+            &StudioMenuPatchSpec {
+                popup_tag: GraphInspectorPopup::LineStyle,
+                popup_id: egui::Id::unique(("inspector_graph_line_popup", gs.id.as_str())),
+                popup_widget_id: "popup.inspector.graph.line_dash",
+                popup_title: tr(locale, "inspector.graph.line_style"),
                 widget_id: "inspector.graph.line_dash",
                 label: tr(locale, "fg.line_dash"),
                 value_text: style_text,
                 is_mixed: uniform_dash.is_none(),
                 tooltip: tr(locale, "studio.tip.line_dash"),
                 swatch: None,
-                open: is_open,
                 enabled: ctx_in.enabled,
                 command_id: Some("graph.setSeries"),
             },
-            &StudioDropdownPopupSpec {
-                popup_id: egui::Id::unique(("inspector_graph_line_popup", gs.id.as_str())),
-                popup_widget_id: "popup.inspector.graph.line_dash",
-                popup_title: tr(locale, "inspector.graph.line_style"),
-                command_id: Some("graph.setSeries"),
-            },
             &options,
-        ) {
-            let val = opt.map_or(Value::Null, |dash| json!({ "dash_style": dash }));
-            push_series_field(gs, sel_idx, apply_all, "connecting_line", val, intents);
-        }
+            |opt| {
+                let val = opt.map_or(Value::Null, |dash| json!({ "dash_style": dash }));
+                push_series_field(gs, sel_idx, apply_all, "connecting_line", val, intents);
+            },
+        );
         ui.add_space(gap);
     }
 
@@ -1211,16 +1170,17 @@ fn render_bar_width_controls(
     );
 
     ui.add_space(gap);
-    if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(
-        "inspector.graph.bar_width_auto",
-        tr(locale, "fg.bar_width_auto"),
-        all_auto,
-        Some(tr(locale, "studio.tip.bar_width_auto")),
-        ctx_in.enabled,
-    ) {
-        let val = if all_auto { json!(disp_w) } else { Value::Null };
-        push_series_field(gs, sel_idx, apply_all, "bar_width_pt", val, intents);
-    }
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new("inspector.graph.bar_width_auto", tr(locale, "fg.bar_width_auto"), all_auto, ctx_in.enabled)
+            .with_tooltip(tr(locale, "studio.tip.bar_width_auto")),
+        |next_auto| {
+            let val = if !next_auto { json!(disp_w) } else { Value::Null };
+            push_series_field(gs, sel_idx, apply_all, "bar_width_pt", val, intents);
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1245,98 +1205,59 @@ fn render_error_bar_controls(
     studio_section_header(ui, tokens, tr(locale, "w5.graph_type.error_bars"), None, true);
 
     let eb_options = [
-        StudioDropdownOption {
-            widget_id: "inspector.graph.eb.off",
-            label: error_bar_metric_label(locale, None),
-            selected: uniform_metric == Some(None),
-            value: None,
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.eb.sd",
-            label: error_bar_metric_label(locale, Some(ErrorBarMetric::Sd)),
-            selected: uniform_metric == Some(Some(ErrorBarMetric::Sd)),
-            value: Some(ErrorBarMetric::Sd),
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.eb.sem",
-            label: error_bar_metric_label(locale, Some(ErrorBarMetric::Sem)),
-            selected: uniform_metric == Some(Some(ErrorBarMetric::Sem)),
-            value: Some(ErrorBarMetric::Sem),
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.eb.ci95",
-            label: error_bar_metric_label(locale, Some(ErrorBarMetric::ConfidenceInterval95)),
-            selected: uniform_metric == Some(Some(ErrorBarMetric::ConfidenceInterval95)),
-            value: Some(ErrorBarMetric::ConfidenceInterval95),
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.eb.iqr",
-            label: error_bar_metric_label(locale, Some(ErrorBarMetric::InterquartileRange)),
-            selected: uniform_metric == Some(Some(ErrorBarMetric::InterquartileRange)),
-            value: Some(ErrorBarMetric::InterquartileRange),
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.eb.range",
-            label: error_bar_metric_label(locale, Some(ErrorBarMetric::Range)),
-            selected: uniform_metric == Some(Some(ErrorBarMetric::Range)),
-            value: Some(ErrorBarMetric::Range),
-        },
-    ];
-    let eb_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::ErrorBarMetric);
-    if let Some(opt) = studio_dropdown_menu(
+        ("inspector.graph.eb.off", None),
+        ("inspector.graph.eb.sd", Some(ErrorBarMetric::Sd)),
+        ("inspector.graph.eb.sem", Some(ErrorBarMetric::Sem)),
+        ("inspector.graph.eb.ci95", Some(ErrorBarMetric::ConfidenceInterval95)),
+        ("inspector.graph.eb.iqr", Some(ErrorBarMetric::InterquartileRange)),
+        ("inspector.graph.eb.range", Some(ErrorBarMetric::Range)),
+    ]
+    .map(|(wid, m)| StudioDropdownOption {
+        widget_id: wid,
+        label: error_bar_metric_label(locale, m),
+        selected: uniform_metric == Some(m),
+        value: m,
+    });
+    studio_menu_patch_row(
         ui,
         tokens,
         meta,
         &mut state.graph_inspector.active_popup,
-        GraphInspectorPopup::ErrorBarMetric,
-        &StudioMenuTriggerSpec {
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::ErrorBarMetric,
+            popup_id: egui::Id::unique(("inspector_graph_eb_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.eb_metric",
+            popup_title: tr(locale, "inspector.graph.eb.metric_title"),
             widget_id: "inspector.graph.eb_metric",
             label: tr(locale, "inspector.graph.eb.metric"),
             value_text: metric_text,
             is_mixed: uniform_metric.is_none(),
             tooltip: tr(locale, "studio.tip.error_bar_metric"),
             swatch: None,
-            open: eb_open,
             enabled: ctx_in.enabled,
             command_id: Some("graph.setSeries"),
         },
-        &StudioDropdownPopupSpec {
-            popup_id: egui::Id::unique(("inspector_graph_eb_popup", gs.id.as_str())),
-            popup_widget_id: "popup.inspector.graph.eb_metric",
-            popup_title: tr(locale, "inspector.graph.eb.metric_title"),
-            command_id: Some("graph.setSeries"),
-        },
         &eb_options,
-    ) {
-        let val = opt.map_or(Value::Null, |m| json!({ "metric": m }));
-        push_series_field(gs, sel_idx, apply_all, "y_error_bars", val, intents);
-    }
+        |opt| {
+            let val = opt.map_or(Value::Null, |m| json!({ "metric": m }));
+            push_series_field(gs, sel_idx, apply_all, "y_error_bars", val, intents);
+        },
+    );
 
     if any_eb {
         ui.add_space(gap);
         let dirs = [
-            (ErrorBarDirection::Both, tr(locale, "r13.axes.dir_both"), "inspector.graph.eb_dir.both"),
-            (ErrorBarDirection::UpperOnly, tr(locale, "inspector.graph.eb_dir.upper"), "inspector.graph.eb_dir.upper"),
-            (ErrorBarDirection::LowerOnly, tr(locale, "inspector.graph.eb_dir.lower"), "inspector.graph.eb_dir.lower"),
+            StudioSegmentedOption::new("inspector.graph.eb_dir.both", tr(locale, "r13.axes.dir_both"), ErrorBarDirection::Both),
+            StudioSegmentedOption::new("inspector.graph.eb_dir.upper", tr(locale, "inspector.graph.eb_dir.upper"), ErrorBarDirection::UpperOnly),
+            StudioSegmentedOption::new("inspector.graph.eb_dir.lower", tr(locale, "inspector.graph.eb_dir.lower"), ErrorBarDirection::LowerOnly),
         ];
         let uniform_dir = uniform_eb_direction(targets);
-        let active_dir = uniform_dir.and_then(|dir| dirs.iter().position(|(d, _, _)| *d == dir)).unwrap_or(usize::MAX);
-        let opts: Vec<SegmentedOption<'_>> = dirs
-            .iter()
-            .map(|(_, lbl, wid)| SegmentedOption {
-                widget_id: wid,
-                label: lbl,
-                tooltip: Some(tr(locale, "studio.tip.error_bar_direction")),
-                value: None,
-            })
-            .collect();
-        let mut chosen_dir = None;
+        let dir_tip = tr(locale, "studio.tip.error_bar_direction");
         studio_two_col_row(ui, tokens, tr_or_fallback(locale, "inspector.graph.eb.direction", "Direction"), ctx_in.enabled, |right_ui, _| {
-            chosen_dir = segmented_control(right_ui, tokens, meta, &opts, active_dir, ctx_in.enabled, ZLayer::Workspace);
+            studio_segmented_patch_row(right_ui, tokens, meta, &dirs, uniform_dir, Some(dir_tip), ctx_in.enabled, |dir| {
+                push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "direction": dir }), intents);
+            });
         });
-        if let Some(chosen) = chosen_dir {
-            push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "direction": dirs[chosen].0 }), intents);
-        }
     }
 }
 
@@ -1356,24 +1277,17 @@ fn render_graph_orientation_control(
     widgets::subheader_name(ui, tr(locale, "inspector.graph.orientation"));
     ui.add_space(tokens.metrics.space_xs);
     let opts = [
-        SegmentedOption {
-            widget_id: "inspector.graph.orientation.vertical",
-            label: tr(locale, "inspector.graph.orientation.vertical"),
-            tooltip: Some(tr(locale, "studio.tip.orient_vertical")),
-            value: Some(json!("vertical")),
-        },
-        SegmentedOption {
-            widget_id: "inspector.graph.orientation.horizontal",
-            label: tr(locale, "inspector.graph.orientation.horizontal"),
-            tooltip: Some(tr(locale, "studio.tip.orient_horizontal")),
-            value: Some(json!("horizontal")),
-        },
+        StudioSegmentedOption::new("inspector.graph.orientation.vertical", tr(locale, "inspector.graph.orientation.vertical"), "vertical")
+            .with_tooltip(tr(locale, "studio.tip.orient_vertical"))
+            .with_inspect_value(json!("vertical")),
+        StudioSegmentedOption::new("inspector.graph.orientation.horizontal", tr(locale, "inspector.graph.orientation.horizontal"), "horizontal")
+            .with_tooltip(tr(locale, "studio.tip.orient_horizontal"))
+            .with_inspect_value(json!("horizontal")),
     ];
-    let selected = usize::from(gs.spec.orientation == CartesianOrientation::Horizontal);
-    if let Some(chosen) = segmented_control(ui, tokens, meta, &opts, selected, ctx_in.enabled, ZLayer::Workspace) {
-        let slug = if chosen == 1 { "horizontal" } else { "vertical" };
+    let cur_orient = if gs.spec.orientation == CartesianOrientation::Horizontal { "horizontal" } else { "vertical" };
+    studio_segmented_patch_row(ui, tokens, meta, &opts, Some(cur_orient), None, ctx_in.enabled, |slug| {
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "orientation": slug }));
-    }
+    });
 }
 
 fn estimation_effect_label(locale: &str, effect: EstimationEffectSize) -> &'static str {
@@ -1411,147 +1325,120 @@ fn render_estimation_plot_controls(
     ui.add_space(gap);
 
     let eff_options = [
-        StudioDropdownOption {
-            widget_id: "inspector.graph.estimation_effect_size.mean_difference",
-            label: estimation_effect_label(locale, EstimationEffectSize::MeanDifference),
-            selected: est.effect_size == EstimationEffectSize::MeanDifference,
-            value: EstimationEffectSize::MeanDifference,
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.estimation_effect_size.median_difference",
-            label: estimation_effect_label(locale, EstimationEffectSize::MedianDifference),
-            selected: est.effect_size == EstimationEffectSize::MedianDifference,
-            value: EstimationEffectSize::MedianDifference,
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.estimation_effect_size.hedges_g",
-            label: estimation_effect_label(locale, EstimationEffectSize::HedgesG),
-            selected: est.effect_size == EstimationEffectSize::HedgesG,
-            value: EstimationEffectSize::HedgesG,
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.estimation_effect_size.cliffs_delta",
-            label: estimation_effect_label(locale, EstimationEffectSize::CliffsDelta),
-            selected: est.effect_size == EstimationEffectSize::CliffsDelta,
-            value: EstimationEffectSize::CliffsDelta,
-        },
-    ];
-    let eff_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::EstimationEffectSize);
-    if let Some(picked) = studio_dropdown_menu(
+        ("inspector.graph.estimation_effect_size.mean_difference", EstimationEffectSize::MeanDifference),
+        ("inspector.graph.estimation_effect_size.median_difference", EstimationEffectSize::MedianDifference),
+        ("inspector.graph.estimation_effect_size.hedges_g", EstimationEffectSize::HedgesG),
+        ("inspector.graph.estimation_effect_size.cliffs_delta", EstimationEffectSize::CliffsDelta),
+    ]
+    .map(|(wid, eff)| StudioDropdownOption {
+        widget_id: wid,
+        label: estimation_effect_label(locale, eff),
+        selected: est.effect_size == eff,
+        value: eff,
+    });
+    studio_menu_patch_row(
         ui,
         tokens,
         meta,
         &mut state.graph_inspector.active_popup,
-        GraphInspectorPopup::EstimationEffectSize,
-        &StudioMenuTriggerSpec {
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::EstimationEffectSize,
+            popup_id: egui::Id::unique(("inspector_graph_est_eff_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.estimation_effect_size",
+            popup_title: tr(locale, "inspector.graph.estimation_effect_size"),
             widget_id: "inspector.graph.estimation_effect_size",
             label: tr(locale, "inspector.graph.estimation_effect_size"),
             value_text: estimation_effect_label(locale, est.effect_size),
             is_mixed: false,
             tooltip: tr(locale, "inspector.graph.estimation_effect_size"),
             swatch: None,
-            open: eff_open,
             enabled: ctx_in.enabled,
             command_id: Some("graph.setSpec"),
         },
-        &StudioDropdownPopupSpec {
-            popup_id: egui::Id::unique(("inspector_graph_est_eff_popup", gs.id.as_str())),
-            popup_widget_id: "popup.inspector.graph.estimation_effect_size",
-            popup_title: tr(locale, "inspector.graph.estimation_effect_size"),
-            command_id: Some("graph.setSpec"),
-        },
         &eff_options,
-    ) {
-        let mut next = *est;
-        next.effect_size = picked;
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
-    }
+        |picked| {
+            let mut next = *est;
+            next.effect_size = picked;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
+        },
+    );
 
     ui.add_space(gap);
     let mode_options = [
-        StudioDropdownOption {
-            widget_id: "inspector.graph.estimation_comparison_mode.auto",
-            label: estimation_comparison_label(locale, EstimationComparisonMode::Auto),
-            selected: est.comparison_mode == EstimationComparisonMode::Auto,
-            value: EstimationComparisonMode::Auto,
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.estimation_comparison_mode.shared_control",
-            label: estimation_comparison_label(locale, EstimationComparisonMode::SharedControl),
-            selected: est.comparison_mode == EstimationComparisonMode::SharedControl,
-            value: EstimationComparisonMode::SharedControl,
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.estimation_comparison_mode.paired_repeated",
-            label: estimation_comparison_label(locale, EstimationComparisonMode::PairedRepeated),
-            selected: est.comparison_mode == EstimationComparisonMode::PairedRepeated,
-            value: EstimationComparisonMode::PairedRepeated,
-        },
-        StudioDropdownOption {
-            widget_id: "inspector.graph.estimation_comparison_mode.adjacent_pairs",
-            label: estimation_comparison_label(locale, EstimationComparisonMode::AdjacentPairs),
-            selected: est.comparison_mode == EstimationComparisonMode::AdjacentPairs,
-            value: EstimationComparisonMode::AdjacentPairs,
-        },
-    ];
-    let mode_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::EstimationComparisonMode);
-    if let Some(picked) = studio_dropdown_menu(
+        ("inspector.graph.estimation_comparison_mode.auto", EstimationComparisonMode::Auto),
+        ("inspector.graph.estimation_comparison_mode.shared_control", EstimationComparisonMode::SharedControl),
+        ("inspector.graph.estimation_comparison_mode.paired_repeated", EstimationComparisonMode::PairedRepeated),
+        ("inspector.graph.estimation_comparison_mode.adjacent_pairs", EstimationComparisonMode::AdjacentPairs),
+    ]
+    .map(|(wid, mode)| StudioDropdownOption {
+        widget_id: wid,
+        label: estimation_comparison_label(locale, mode),
+        selected: est.comparison_mode == mode,
+        value: mode,
+    });
+    studio_menu_patch_row(
         ui,
         tokens,
         meta,
         &mut state.graph_inspector.active_popup,
-        GraphInspectorPopup::EstimationComparisonMode,
-        &StudioMenuTriggerSpec {
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::EstimationComparisonMode,
+            popup_id: egui::Id::unique(("inspector_graph_est_mode_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.estimation_comparison_mode",
+            popup_title: tr(locale, "inspector.graph.estimation_comparison_mode"),
             widget_id: "inspector.graph.estimation_comparison_mode",
             label: tr(locale, "inspector.graph.estimation_comparison_mode"),
             value_text: estimation_comparison_label(locale, est.comparison_mode),
             is_mixed: false,
             tooltip: tr(locale, "inspector.graph.estimation_comparison_mode"),
             swatch: None,
-            open: mode_open,
             enabled: ctx_in.enabled,
             command_id: Some("graph.setSpec"),
         },
-        &StudioDropdownPopupSpec {
-            popup_id: egui::Id::unique(("inspector_graph_est_mode_popup", gs.id.as_str())),
-            popup_widget_id: "popup.inspector.graph.estimation_comparison_mode",
-            popup_title: tr(locale, "inspector.graph.estimation_comparison_mode"),
-            command_id: Some("graph.setSpec"),
-        },
         &mode_options,
-    ) {
-        let mut next = *est;
-        next.comparison_mode = picked;
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
-    }
+        |picked| {
+            let mut next = *est;
+            next.comparison_mode = picked;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
+        },
+    );
 
     ui.add_space(gap);
-    if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(
-        "inspector.graph.estimation_show_bootstrap",
-        tr(locale, "inspector.graph.estimation_show_bootstrap"),
-        est.show_bootstrap_curve,
-        None,
-        ctx_in.enabled,
-    ) {
-        let mut next = *est;
-        next.show_bootstrap_curve = !est.show_bootstrap_curve;
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
-    }
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new(
+            "inspector.graph.estimation_show_bootstrap",
+            tr(locale, "inspector.graph.estimation_show_bootstrap"),
+            est.show_bootstrap_curve,
+            ctx_in.enabled,
+        ),
+        |next_show| {
+            let mut next = *est;
+            next.show_bootstrap_curve = next_show;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
+        },
+    );
 
     let paired_checked = gs.spec.estimation_paired_lines || est.paired_lines;
     ui.add_space(gap);
-    if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(
-        "inspector.graph.estimation_paired_lines",
-        tr(locale, "inspector.graph.estimation_paired_lines"),
-        paired_checked,
-        None,
-        ctx_in.enabled,
-    ) {
-        let next_paired = !paired_checked;
-        let mut next = *est;
-        next.paired_lines = next_paired;
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next, "estimation_paired_lines": next_paired }));
-    }
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new(
+            "inspector.graph.estimation_paired_lines",
+            tr(locale, "inspector.graph.estimation_paired_lines"),
+            paired_checked,
+            ctx_in.enabled,
+        ),
+        |next_paired| {
+            let mut next = *est;
+            next.paired_lines = next_paired;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next, "estimation_paired_lines": next_paired }));
+        },
+    );
 }
 
 fn render_volcano_controls(
@@ -1659,20 +1546,27 @@ fn render_volcano_controls(
     widgets::dim_name(ui, tr(locale, "inspector.graph.volcano_label_mode"));
     ui.add_space(gap);
     let label_modes = [
-        ("inspector.graph.volcano_label_mode.none", tr(locale, "inspector.graph.volcano_label_mode.none"), VolcanoLabelMode::None),
-        ("inspector.graph.volcano_label_mode.top_n", tr(locale, "inspector.graph.volcano_label_mode.top_n"), VolcanoLabelMode::TopN),
-        (
+        StudioSegmentedOption::new(
+            "inspector.graph.volcano_label_mode.none",
+            tr(locale, "inspector.graph.volcano_label_mode.none"),
+            VolcanoLabelMode::None,
+        ),
+        StudioSegmentedOption::new(
+            "inspector.graph.volcano_label_mode.top_n",
+            tr(locale, "inspector.graph.volcano_label_mode.top_n"),
+            VolcanoLabelMode::TopN,
+        ),
+        StudioSegmentedOption::new(
             "inspector.graph.volcano_label_mode.pinned_only",
             tr(locale, "inspector.graph.volcano_label_mode.pinned_only"),
             VolcanoLabelMode::PinnedOnly,
         ),
     ];
-    let active_mode = label_modes.iter().position(|(_, _, m)| *m == cur_vol.label_mode).unwrap_or(1);
-    if let Some(mode) = FormCtx::workspace(ui, tokens, meta).workspace_segmented_row(&label_modes, active_mode, None, ctx_in.enabled) {
+    studio_segmented_patch_row(ui, tokens, meta, &label_modes, Some(cur_vol.label_mode), None, ctx_in.enabled, |mode| {
         let mut next = cur_vol.clone();
         next.label_mode = mode;
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
-    }
+    });
 
     if cur_vol.label_mode == VolcanoLabelMode::TopN {
         ui.add_space(gap);
@@ -1718,24 +1612,27 @@ fn render_volcano_controls(
         widgets::dim_name(ui, tr(locale, "inspector.graph.volcano_label_rank"));
         ui.add_space(gap);
         let rank_modes = [
-            ("inspector.graph.volcano_label_rank.combined", tr(locale, "inspector.graph.volcano_label_rank.combined"), VolcanoLabelRank::Combined),
-            (
+            StudioSegmentedOption::new(
+                "inspector.graph.volcano_label_rank.combined",
+                tr(locale, "inspector.graph.volcano_label_rank.combined"),
+                VolcanoLabelRank::Combined,
+            ),
+            StudioSegmentedOption::new(
                 "inspector.graph.volcano_label_rank.significance",
                 tr(locale, "inspector.graph.volcano_label_rank.significance"),
                 VolcanoLabelRank::Significance,
             ),
-            (
+            StudioSegmentedOption::new(
                 "inspector.graph.volcano_label_rank.effect_size",
                 tr(locale, "inspector.graph.volcano_label_rank.effect_size"),
                 VolcanoLabelRank::EffectSize,
             ),
         ];
-        let active_rank = rank_modes.iter().position(|(_, _, r)| *r == cur_vol.label_rank_by).unwrap_or(0);
-        if let Some(rank_by) = FormCtx::workspace(ui, tokens, meta).workspace_segmented_row(&rank_modes, active_rank, None, ctx_in.enabled) {
+        studio_segmented_patch_row(ui, tokens, meta, &rank_modes, Some(cur_vol.label_rank_by), None, ctx_in.enabled, |rank_by| {
             let mut next = cur_vol.clone();
             next.label_rank_by = rank_by;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
-        }
+        });
     }
 
     ui.add_space(gap);
@@ -1778,17 +1675,22 @@ fn render_volcano_controls(
     );
 
     ui.add_space(gap);
-    if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(
-        "inspector.graph.volcano_show_hit_counts",
-        tr(locale, "inspector.graph.volcano_show_hit_counts"),
-        cur_vol.show_hit_counts,
-        None,
-        ctx_in.enabled,
-    ) {
-        let mut next = cur_vol;
-        next.show_hit_counts = !next.show_hit_counts;
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
-    }
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new(
+            "inspector.graph.volcano_show_hit_counts",
+            tr(locale, "inspector.graph.volcano_show_hit_counts"),
+            cur_vol.show_hit_counts,
+            ctx_in.enabled,
+        ),
+        |next_hit| {
+            let mut next = cur_vol;
+            next.show_hit_counts = next_hit;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+        },
+    );
 }
 
 fn render_data_advanced_section(
@@ -1873,26 +1775,27 @@ fn render_data_advanced_section(
             widgets::dim_name(ui, tr(locale, "inspector.graph.connecting_line_mode"));
             ui.add_space(gap);
             let rl_modes = [
-                (
+                StudioSegmentedOption::new(
                     "inspector.graph.replicate_lines.summary_center",
                     tr(locale, "inspector.graph.replicate_lines.summary_center"),
                     ReplicateLineMode::SummaryCenter,
                 ),
-                (
+                StudioSegmentedOption::new(
                     "inspector.graph.replicate_lines.individual_trajectories",
                     tr(locale, "inspector.graph.replicate_lines.individual"),
                     ReplicateLineMode::IndividualReplicateTrajectories,
                 ),
             ];
-            let active_rl = uniform_rl.and_then(|m| rl_modes.iter().position(|(_, _, mode)| *mode == m)).unwrap_or(usize::MAX);
-            if let Some(rl) = FormCtx::workspace(ui, tokens, meta).workspace_segmented_row(
+            studio_segmented_patch_row(
+                ui,
+                tokens,
+                meta,
                 &rl_modes,
-                active_rl,
+                uniform_rl,
                 Some(tr(locale, "studio.tip.connect_replicates")),
                 ctx_in.enabled,
-            ) {
-                push_series_field(gs, sel_idx, apply_all, "replicate_lines", json!(rl), intents);
-            }
+                |rl| push_series_field(gs, sel_idx, apply_all, "replicate_lines", json!(rl), intents),
+            );
         }
 
         // Bar Border Width
@@ -1993,39 +1896,43 @@ fn render_data_advanced_section(
                 })
                 .all(|h| h);
             ui.add_space(group_gap);
-            if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(
-                "inspector.graph.half_violin_with_points",
-                tr(locale, "inspector.graph.half_violin_raincloud"),
-                all_half,
-                None,
-                ctx_in.enabled,
-            ) {
-                let next_half = !all_half;
-                if apply_all {
-                    let patches: Vec<Value> = gs
-                        .spec
-                        .series
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(idx, s)| {
-                            let mut next_gdo = s.gdo.clone();
-                            if let GraphicalDataObject::Violin { half_violin_with_points, .. } = &mut next_gdo {
-                                *half_violin_with_points = next_half;
-                                Some(json!({ "series_index": idx, "gdo": next_gdo }))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    push_per_series_patches(gs, patches, intents);
-                } else {
-                    let mut next_gdo = series.gdo.clone();
-                    if let GraphicalDataObject::Violin { half_violin_with_points, .. } = &mut next_gdo {
-                        *half_violin_with_points = next_half;
+            studio_switch_patch_row(
+                ui,
+                tokens,
+                meta,
+                &StudioSwitchPatchSpec::new(
+                    "inspector.graph.half_violin_with_points",
+                    tr(locale, "inspector.graph.half_violin_raincloud"),
+                    all_half,
+                    ctx_in.enabled,
+                ),
+                |next_half| {
+                    if apply_all {
+                        let patches: Vec<Value> = gs
+                            .spec
+                            .series
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(idx, s)| {
+                                let mut next_gdo = s.gdo.clone();
+                                if let GraphicalDataObject::Violin { half_violin_with_points, .. } = &mut next_gdo {
+                                    *half_violin_with_points = next_half;
+                                    Some(json!({ "series_index": idx, "gdo": next_gdo }))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        push_per_series_patches(gs, patches, intents);
+                    } else {
+                        let mut next_gdo = series.gdo.clone();
+                        if let GraphicalDataObject::Violin { half_violin_with_points, .. } = &mut next_gdo {
+                            *half_violin_with_points = next_half;
+                        }
+                        push_series_field(gs, sel_idx, false, "gdo", json!(next_gdo), intents);
                     }
-                    push_series_field(gs, sel_idx, false, "gdo", json!(next_gdo), intents);
-                }
-            }
+                },
+            );
         }
 
         // Series Y Axis Binding (Left Y / Right Y2)
@@ -2034,22 +1941,19 @@ fn render_data_advanced_section(
         ui.add_space(gap);
         let uniform_y2 = uniform_by(targets, |s| s.bind_to_right_y2);
         let axis_opts = [
-            ("inspector.graph.series_axis.left_y", tr(locale, "inspector.graph.axis.left_y"), false),
-            ("inspector.graph.series_axis.right_y2", tr(locale, "inspector.graph.axis.right_y2"), true),
+            StudioSegmentedOption::new("inspector.graph.series_axis.left_y", tr(locale, "inspector.graph.axis.left_y"), false),
+            StudioSegmentedOption::new("inspector.graph.series_axis.right_y2", tr(locale, "inspector.graph.axis.right_y2"), true),
         ];
-        let active_y2 = match uniform_y2 {
-            Some(false) => 0,
-            Some(true) => 1,
-            None => usize::MAX,
-        };
-        if let Some(bind_y2) = FormCtx::workspace(ui, tokens, meta).workspace_segmented_row(
+        studio_segmented_patch_row(
+            ui,
+            tokens,
+            meta,
             &axis_opts,
-            active_y2,
+            uniform_y2,
             Some(tr(tokens.locale, "studio.tip.series_axis_bind")),
             ctx_in.enabled,
-        ) {
-            push_series_field(gs, sel_idx, apply_all, "bind_to_right_y2", json!(bind_y2), intents);
-        }
+            |bind_y2| push_series_field(gs, sel_idx, apply_all, "bind_to_right_y2", json!(bind_y2), intents),
+        );
 
         // Horizontal Nudge (X)
         ui.add_space(group_gap);
@@ -2094,18 +1998,20 @@ fn render_data_advanced_section(
     // Forest Plot / Estimation Plot toggles
     if gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot) {
         ui.add_space(group_gap);
-        if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(
-            "inspector.graph.forest_show_pooled_diamond",
-            tr(locale, "inspector.graph.forest_pooled_diamond"),
-            gs.spec.forest_show_pooled_diamond,
-            None,
-            ctx_in.enabled,
-        ) {
-            intents.push_engine(
-                "graph.setSpec",
-                json!({ "sheet_id": gs.id.as_str(), "forest_show_pooled_diamond": !gs.spec.forest_show_pooled_diamond }),
-            );
-        }
+        studio_switch_patch_row(
+            ui,
+            tokens,
+            meta,
+            &StudioSwitchPatchSpec::new(
+                "inspector.graph.forest_show_pooled_diamond",
+                tr(locale, "inspector.graph.forest_pooled_diamond"),
+                gs.spec.forest_show_pooled_diamond,
+                ctx_in.enabled,
+            ),
+            |next| {
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "forest_show_pooled_diamond": next }));
+            },
+        );
     }
     ui.add_space(group_gap);
     render_advanced_palette_and_cvd(ui, gs, state, ctx_in, meta, intents);
@@ -2132,51 +2038,51 @@ fn render_show_symbols_and_display_controls(
     if targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. } | GraphicalDataObject::BeforeAfterLines { .. })) {
         let show_symbols = targets.iter().all(|s| current_series_marker(s).is_some());
         ui.add_space(group_gap);
-        if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(
-            "inspector.graph.show_symbols",
-            tr(locale, "inspector.graph.show_symbols"),
-            show_symbols,
-            None,
-            ctx_in.enabled,
-        ) {
-            if show_symbols {
-                if apply_all {
-                    for (idx, s) in gs.spec.series.iter().enumerate() {
-                        if let Some(m) = current_series_marker(s) {
-                            state.graph_inspector.saved_series_marker.insert((gs.id.clone(), idx), m);
+        studio_switch_patch_row(
+            ui,
+            tokens,
+            meta,
+            &StudioSwitchPatchSpec::new("inspector.graph.show_symbols", tr(locale, "inspector.graph.show_symbols"), show_symbols, ctx_in.enabled),
+            |next_show| {
+                if !next_show {
+                    if apply_all {
+                        for (idx, s) in gs.spec.series.iter().enumerate() {
+                            if let Some(m) = current_series_marker(s) {
+                                state.graph_inspector.saved_series_marker.insert((gs.id.clone(), idx), m);
+                            }
                         }
+                    } else if let Some(m) = current_series_marker(series) {
+                        state.graph_inspector.saved_series_marker.insert((gs.id.clone(), sel_idx), m);
                     }
-                } else if let Some(m) = current_series_marker(series) {
-                    state.graph_inspector.saved_series_marker.insert((gs.id.clone(), sel_idx), m);
+                    push_series_field(gs, sel_idx, apply_all, "marker", Value::Null, intents);
+                } else if apply_all {
+                    let cmds: Vec<(String, Value)> = gs
+                        .spec
+                        .series
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| series_supports_markers(s) && current_series_marker(s).is_none())
+                        .map(|(idx, s)| {
+                            let restored = restore_or_default_marker(&gs.id, idx, s, state);
+                            (
+                                String::from("graph.setSeries"),
+                                json!({
+                                    "sheet_id": gs.id.as_str(),
+                                    "series_index": idx,
+                                    "marker": restored,
+                                }),
+                            )
+                        })
+                        .collect();
+                    if !cmds.is_empty() {
+                        intents.push(UiIntent::EngineCommandGroup { commands: cmds });
+                    }
+                } else {
+                    let restored = restore_or_default_marker(&gs.id, sel_idx, series, state);
+                    push_series_field(gs, sel_idx, false, "marker", json!(restored), intents);
                 }
-                push_series_field(gs, sel_idx, apply_all, "marker", Value::Null, intents);
-            } else if apply_all {
-                let cmds: Vec<(String, Value)> = gs
-                    .spec
-                    .series
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| series_supports_markers(s) && current_series_marker(s).is_none())
-                    .map(|(idx, s)| {
-                        let restored = restore_or_default_marker(&gs.id, idx, s, state);
-                        (
-                            String::from("graph.setSeries"),
-                            json!({
-                                "sheet_id": gs.id.as_str(),
-                                "series_index": idx,
-                                "marker": restored,
-                            }),
-                        )
-                    })
-                    .collect();
-                if !cmds.is_empty() {
-                    intents.push(UiIntent::EngineCommandGroup { commands: cmds });
-                }
-            } else {
-                let restored = restore_or_default_marker(&gs.id, sel_idx, series, state);
-                push_series_field(gs, sel_idx, false, "marker", json!(restored), intents);
-            }
-        }
+            },
+        );
     }
 
     if matches!(gs.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped) {
@@ -2186,42 +2092,46 @@ fn render_show_symbols_and_display_controls(
         widgets::dim_name(ui, tr(locale, "inspector.graph.series_display"));
         ui.add_space(gap);
         let display_opts = [
-            ("inspector.graph.series_gdo.scatter_line", tr(locale, "inspector.graph.display.scatter_line"), false),
-            ("inspector.graph.series_gdo.bar_replicates", tr(locale, "inspector.graph.display.bar_replicates"), true),
+            StudioSegmentedOption::new("inspector.graph.series_gdo.scatter_line", tr(locale, "inspector.graph.display.scatter_line"), false),
+            StudioSegmentedOption::new("inspector.graph.series_gdo.bar_replicates", tr(locale, "inspector.graph.display.bar_replicates"), true),
         ];
-        let active_display = if all_scatter {
-            0
+        let cur_display = if all_scatter {
+            Some(false)
         } else if all_bar {
-            1
+            Some(true)
         } else {
-            usize::MAX
+            None
         };
-        if let Some(target_bar) = FormCtx::workspace(ui, tokens, meta).workspace_segmented_row(
+        studio_segmented_patch_row(
+            ui,
+            tokens,
+            meta,
             &display_opts,
-            active_display,
+            cur_display,
             Some(tr(locale, "studio.tip.switch_gdo")),
             ctx_in.enabled,
-        ) {
-            if apply_all {
-                let patches: Vec<Value> = gs
-                    .spec
-                    .series
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| !series_matches_display(s, target_bar))
-                    .map(|(idx, s)| {
-                        let next_gdo = restore_or_build_display_gdo(&gs.id, idx, s, target_bar, state);
-                        json!({ "series_index": idx, "gdo": next_gdo })
-                    })
-                    .collect();
-                if !patches.is_empty() {
-                    push_per_series_patches(gs, patches, intents);
+            |target_bar| {
+                if apply_all {
+                    let patches: Vec<Value> = gs
+                        .spec
+                        .series
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| !series_matches_display(s, target_bar))
+                        .map(|(idx, s)| {
+                            let next_gdo = restore_or_build_display_gdo(&gs.id, idx, s, target_bar, state);
+                            json!({ "series_index": idx, "gdo": next_gdo })
+                        })
+                        .collect();
+                    if !patches.is_empty() {
+                        push_per_series_patches(gs, patches, intents);
+                    }
+                } else if !series_matches_display(series, target_bar) {
+                    let next_gdo = restore_or_build_display_gdo(&gs.id, sel_idx, series, target_bar, state);
+                    push_series_field(gs, sel_idx, false, "gdo", json!(next_gdo), intents);
                 }
-            } else if !series_matches_display(series, target_bar) {
-                let next_gdo = restore_or_build_display_gdo(&gs.id, sel_idx, series, target_bar, state);
-                push_series_field(gs, sel_idx, false, "gdo", json!(next_gdo), intents);
-            }
-        }
+            },
+        );
     }
 }
 
@@ -2238,32 +2148,19 @@ fn render_advanced_palette_and_cvd(
     let gap = tokens.metrics.space_xs;
     widgets::dim_name(ui, tr(locale, "inspector.graph.all_palettes"));
     ui.add_space(gap);
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for &pal in &PaletteId::ALL {
-            let wid = format!("inspector.graph.adv_palette.{pal:?}");
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: advanced_palette_label(locale, pal),
-                    tooltip: pal.label(),
-                    max_w: 148.0,
-                    selected: gs.spec.palette == pal,
-                    pick_one: true,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &wid,
-                    role: "button",
-                    command_id: Some("graph.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                apply_palette_intent(gs, pal, intents);
-            }
-        }
-    });
+    let pal_wids: Vec<String> = PaletteId::ALL.iter().map(|pal| format!("inspector.graph.adv_palette.{pal:?}")).collect();
+    studio_chip_wrap_row(
+        ui,
+        tokens,
+        meta,
+        148.0,
+        true,
+        Some("graph.setSpec"),
+        PaletteId::ALL.iter().zip(pal_wids.iter()).map(|(&pal, wid)| {
+            StudioChipOption::new(wid, advanced_palette_label(locale, pal), pal.label(), gs.spec.palette == pal, ctx_in.enabled, pal)
+        }),
+        |pal| apply_palette_intent(gs, pal, intents),
+    );
 
     ui.add_space(tokens.metrics.space_sm);
     let sw_w = tokens.metrics.space_xl;
@@ -2284,37 +2181,26 @@ fn render_advanced_palette_and_cvd(
     ui.add_space(tokens.metrics.space_sm);
     widgets::dim_name(ui, tr(locale, "inspector.graph.cvd_preview"));
     ui.add_space(gap);
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (slug, lbl, cvd) in [
-            ("none", tr(locale, "inspector.cvd.normal"), None),
-            ("protan", tr(locale, "inspector.cvd.protan"), Some(CvdKind::Protanopia)),
-            ("deutan", tr(locale, "inspector.cvd.deutan"), Some(CvdKind::Deuteranopia)),
-            ("tritan", tr(locale, "inspector.cvd.tritan"), Some(CvdKind::Tritanopia)),
-            ("achroma", tr(locale, "inspector.cvd.grayscale"), Some(CvdKind::Achromatopsia)),
-        ] {
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tr(locale, "studio.tip.cvd_sim"),
-                    max_w: 96.0,
-                    selected: state.graph_inspector.cvd_preview == cvd,
-                    pick_one: true,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &format!("inspector.graph.cvd.{slug}"),
-                    role: "button",
-                    command_id: None,
-                    disabled_reason: None,
-                },
-            ) {
-                state.graph_inspector.cvd_preview = cvd;
-            }
-        }
-    });
+    let cvd_tip = tr(locale, "studio.tip.cvd_sim");
+    let cur_cvd = state.graph_inspector.cvd_preview;
+    studio_chip_wrap_row(
+        ui,
+        tokens,
+        meta,
+        96.0,
+        true,
+        None,
+        [
+            ("inspector.graph.cvd.none", tr(locale, "inspector.cvd.normal"), None),
+            ("inspector.graph.cvd.protan", tr(locale, "inspector.cvd.protan"), Some(CvdKind::Protanopia)),
+            ("inspector.graph.cvd.deutan", tr(locale, "inspector.cvd.deutan"), Some(CvdKind::Deuteranopia)),
+            ("inspector.graph.cvd.tritan", tr(locale, "inspector.cvd.tritan"), Some(CvdKind::Tritanopia)),
+            ("inspector.graph.cvd.achroma", tr(locale, "inspector.cvd.grayscale"), Some(CvdKind::Achromatopsia)),
+        ]
+        .into_iter()
+        .map(|(wid, lbl, cvd)| StudioChipOption::new(wid, lbl, cvd_tip, cur_cvd == cvd, ctx_in.enabled, cvd)),
+        |cvd| state.graph_inspector.cvd_preview = cvd,
+    );
 }
 
 #[cfg(test)]

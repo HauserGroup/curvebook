@@ -120,7 +120,7 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             }
         }
         UiIntent::SetPreviewFilter { filter } => {
-            app.preview_filter = filter;
+            super::shell_commands::apply_preview_filter(app, filter);
         }
         UiIntent::SetCompactToolbar { compact } => {
             app.compact_toolbar = compact;
@@ -219,7 +219,7 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             }
         }
         UiIntent::BrushPoint { sheet_id, coord } => {
-            app.brush_from_grid_cell(&sheet_id, coord);
+            super::shell_commands::apply_brush_point(app, &sheet_id, coord);
         }
         UiIntent::AddBrushedPoint { sheet_id, coord } => {
             let source = curvebook_chart::SourceCellId { sheet_id, row: coord.row, col: coord.col, subcol: coord.subcol };
@@ -231,7 +231,7 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             }
         }
         UiIntent::ClearBrush => {
-            app.clear_brush();
+            super::shell_commands::apply_clear_brush(app);
         }
         other => return modals::apply_modal_and_wizard_intent(app, other),
     }

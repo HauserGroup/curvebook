@@ -9,6 +9,7 @@ use crate::UiApp;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, is_rtl_locale, tr};
 use crate::inspect::ZLayer;
 
@@ -31,6 +32,54 @@ pub(super) struct StudioChipSpec<'a> {
     pub(super) role: &'a str,
     pub(super) command_id: Option<&'a str>,
     pub(super) disabled_reason: Option<&'a str>,
+}
+
+impl<'a> StudioChipSpec<'a> {
+    pub(super) const fn new(widget_id: &'a str, label: &'a str, tooltip: &'a str, max_w: f32, enabled: bool) -> Self {
+        Self {
+            label,
+            tooltip,
+            max_w,
+            selected: false,
+            pick_one: false,
+            enabled,
+            border_override: None,
+            widget_id,
+            role: "button",
+            command_id: None,
+            disabled_reason: None,
+        }
+    }
+
+    pub(super) const fn with_selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub(super) const fn with_pick_one(mut self, pick_one: bool) -> Self {
+        self.pick_one = pick_one;
+        self
+    }
+
+    pub(super) const fn with_border(mut self, border: Option<Color32>) -> Self {
+        self.border_override = border;
+        self
+    }
+
+    pub(super) const fn with_role(mut self, role: &'a str) -> Self {
+        self.role = role;
+        self
+    }
+
+    pub(super) const fn with_command_id(mut self, command_id: Option<&'a str>) -> Self {
+        self.command_id = command_id;
+        self
+    }
+
+    pub(super) const fn with_disabled_reason(mut self, reason: Option<&'a str>) -> Self {
+        self.disabled_reason = reason;
+        self
+    }
 }
 
 pub(super) fn studio_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: &StudioChipSpec<'_>) -> bool {
@@ -117,6 +166,37 @@ pub(super) struct StudioButtonSpec<'a> {
     pub(super) widget_id: &'a str,
     pub(super) command_id: Option<&'a str>,
     pub(super) disabled_reason: Option<&'a str>,
+}
+
+impl<'a> StudioButtonSpec<'a> {
+    pub(super) const fn new(widget_id: &'a str, label: &'a str, tooltip: &'a str, enabled: bool) -> Self {
+        Self { label, tooltip, selected: false, pick_one: false, enabled, primary: false, widget_id, command_id: None, disabled_reason: None }
+    }
+
+    pub(super) const fn with_selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub(super) const fn with_pick_one(mut self, pick_one: bool) -> Self {
+        self.pick_one = pick_one;
+        self
+    }
+
+    pub(super) const fn with_primary(mut self, primary: bool) -> Self {
+        self.primary = primary;
+        self
+    }
+
+    pub(super) const fn with_command_id(mut self, command_id: Option<&'a str>) -> Self {
+        self.command_id = command_id;
+        self
+    }
+
+    pub(super) const fn with_disabled_reason(mut self, reason: Option<&'a str>) -> Self {
+        self.disabled_reason = reason;
+        self
+    }
 }
 
 pub(super) fn studio_full_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: &StudioButtonSpec<'_>) -> bool {
@@ -405,26 +485,14 @@ pub(super) fn render_canvas_media_buttons(
     let locale = tokens.locale;
     ui.add_space(4.0);
     let grid_wid = format!("inspector.{}.grid_overlay", spec.prefix);
-    if crate::egui_shell::ui_kit::switch_row(
+    studio_switch_patch_row(
         ui,
         tokens,
         meta,
-        crate::egui_shell::ui_kit::SwitchRowSpec {
-            widget_id: &grid_wid,
-            label: tr(locale, "r13.canvas.grid_overlay"),
-            checked: app.canvas_dialogs.grid_overlay_visible,
-            enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-            tooltip: Some(tr(locale, "studio.tip.media_grid_overlay")),
-            font_size: tokens.metrics.font_ui_body_pt,
-            row_height: tokens.metrics.min_hit_target_pt,
-            z_layer: ZLayer::Workspace,
-            value: serde_json::Value::Bool(app.canvas_dialogs.grid_overlay_visible),
-            tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
-        },
-    ) {
-        intents.push_ui("ui.gridOverlay.toggle", json!({}));
-    }
+        &StudioSwitchPatchSpec::new(&grid_wid, tr(locale, "r13.canvas.grid_overlay"), app.canvas_dialogs.grid_overlay_visible, ctx_in.enabled)
+            .with_tooltip(tr(locale, "studio.tip.media_grid_overlay")),
+        |_| intents.push_ui("ui.gridOverlay.toggle", json!({})),
+    );
 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
@@ -433,19 +501,14 @@ pub(super) fn render_canvas_media_buttons(
             ui,
             tokens,
             meta,
-            &StudioChipSpec {
-                label: tr(locale, "r13.canvas.insert_image"),
-                tooltip: tr(locale, "studio.tip.media_insert_image"),
-                max_w: 116.0,
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: &format!("inspector.{}.insert_image", spec.prefix),
-                role: "button",
-                command_id: Some(spec.insert_cmd),
-                disabled_reason: None,
-            },
+            &StudioChipSpec::new(
+                &format!("inspector.{}.insert_image", spec.prefix),
+                tr(locale, "r13.canvas.insert_image"),
+                tr(locale, "studio.tip.media_insert_image"),
+                116.0,
+                ctx_in.enabled,
+            )
+            .with_command_id(Some(spec.insert_cmd)),
         ) {
             intents.push_engine(spec.insert_cmd, json!({ "sheet_id": spec.sheet_id.as_str() }));
         }
@@ -453,19 +516,14 @@ pub(super) fn render_canvas_media_buttons(
             ui,
             tokens,
             meta,
-            &StudioChipSpec {
-                label: tr(locale, "r13.canvas.paste_image"),
-                tooltip: tr(locale, "studio.tip.media_paste_image"),
-                max_w: 110.0,
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: &format!("inspector.{}.paste_image", spec.prefix),
-                role: "button",
-                command_id: Some("edit.pasteImage"),
-                disabled_reason: None,
-            },
+            &StudioChipSpec::new(
+                &format!("inspector.{}.paste_image", spec.prefix),
+                tr(locale, "r13.canvas.paste_image"),
+                tr(locale, "studio.tip.media_paste_image"),
+                110.0,
+                ctx_in.enabled,
+            )
+            .with_command_id(Some("edit.pasteImage")),
         ) {
             intents.push(UiIntent::PasteImageFromClipboard { target_sheet_id: spec.sheet_id.clone(), anchor_pt: None });
         }
@@ -477,17 +535,13 @@ pub(super) fn render_canvas_media_buttons(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: tr(locale, "r13.canvas.format_image"),
-                tooltip: tr(locale, "studio.tip.media_format_image"),
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                primary: false,
-                widget_id: &format!("inspector.{}.format_image", spec.prefix),
-                command_id: Some("ui.image.format.open"),
-                disabled_reason: None,
-            },
+            &StudioButtonSpec::new(
+                &format!("inspector.{}.format_image", spec.prefix),
+                tr(locale, "r13.canvas.format_image"),
+                tr(locale, "studio.tip.media_format_image"),
+                ctx_in.enabled,
+            )
+            .with_command_id(Some("ui.image.format.open")),
         ) {
             intents.push_ui("ui.image.format.open", json!({ "sheet_id": spec.sheet_id.as_str(), spec.idx_key: idx }));
         }
@@ -499,17 +553,13 @@ pub(super) fn render_canvas_media_buttons(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: tr(locale, "r13.canvas.format_embedded_table"),
-                tooltip: tr(locale, "studio.tip.media_format_table"),
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                primary: false,
-                widget_id: &format!("inspector.{}.format_embedded_table", spec.prefix),
-                command_id: Some("ui.embeddedTable.format.open"),
-                disabled_reason: None,
-            },
+            &StudioButtonSpec::new(
+                &format!("inspector.{}.format_embedded_table", spec.prefix),
+                tr(locale, "r13.canvas.format_embedded_table"),
+                tr(locale, "studio.tip.media_format_table"),
+                ctx_in.enabled,
+            )
+            .with_command_id(Some("ui.embeddedTable.format.open")),
         ) {
             intents.push_ui("ui.embeddedTable.format.open", json!({ "sheet_id": spec.sheet_id.as_str(), spec.idx_key: idx }));
         }
@@ -1591,5 +1641,313 @@ pub(super) fn handle_studio_spinner_outcome(
             state.clear_pending_for_control(control_id);
         }
         StudioSpinnerOutcome::Idle => {}
+    }
+}
+
+pub(super) struct StudioSwitchPatchSpec<'a> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) checked: bool,
+    pub(super) tooltip: Option<&'a str>,
+    pub(super) enabled: bool,
+}
+
+impl<'a> StudioSwitchPatchSpec<'a> {
+    pub(super) const fn new(widget_id: &'a str, label: &'a str, checked: bool, enabled: bool) -> Self {
+        Self { widget_id, label, checked, tooltip: None, enabled }
+    }
+
+    pub(super) const fn with_tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+}
+
+/// Self-recording workspace switch row that invokes `on_toggle(next_checked)` when clicked.
+pub(super) fn studio_switch_patch_row(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioSwitchPatchSpec<'_>,
+    on_toggle: impl FnOnce(bool),
+) -> bool {
+    if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(spec.widget_id, spec.label, spec.checked, spec.tooltip, spec.enabled) {
+        on_toggle(!spec.checked);
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) struct StudioSegmentedOption<'a, T> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) tooltip: Option<&'a str>,
+    pub(super) inspect_value: Option<serde_json::Value>,
+    pub(super) value: T,
+}
+
+impl<'a, T> StudioSegmentedOption<'a, T> {
+    pub(super) const fn new(widget_id: &'a str, label: &'a str, value: T) -> Self {
+        Self { widget_id, label, tooltip: None, inspect_value: None, value }
+    }
+
+    pub(super) const fn with_tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+
+    pub(super) fn with_inspect_value(mut self, inspect_value: serde_json::Value) -> Self {
+        self.inspect_value = Some(inspect_value);
+        self
+    }
+}
+
+/// Self-recording workspace segmented control that invokes `on_select(value)` when changed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn studio_segmented_patch_row<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    options: &[StudioSegmentedOption<'_, T>],
+    current: Option<T>,
+    default_tooltip: Option<&str>,
+    enabled: bool,
+    on_select: impl FnOnce(T),
+) {
+    let seg_opts: Vec<crate::egui_shell::ui_kit::SegmentedOption<'_>> = options
+        .iter()
+        .map(|opt| crate::egui_shell::ui_kit::SegmentedOption {
+            widget_id: opt.widget_id,
+            label: opt.label,
+            tooltip: opt.tooltip.or(default_tooltip),
+            value: opt.inspect_value.clone(),
+        })
+        .collect();
+    let active_idx = current.and_then(|cur| options.iter().position(|opt| opt.value == cur)).unwrap_or(usize::MAX);
+    if let Some(chosen) = crate::egui_shell::ui_kit::segmented_control(ui, tokens, meta, &seg_opts, active_idx, enabled, ZLayer::Workspace)
+        && let Some(opt) = options.get(chosen)
+    {
+        on_select(opt.value);
+    }
+}
+
+pub(super) struct StudioMenuPatchSpec<'a, P> {
+    pub(super) popup_tag: P,
+    pub(super) popup_id: egui::Id,
+    pub(super) popup_widget_id: &'a str,
+    pub(super) popup_title: &'a str,
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) value_text: &'a str,
+    pub(super) is_mixed: bool,
+    pub(super) tooltip: &'a str,
+    pub(super) swatch: Option<Color32>,
+    pub(super) enabled: bool,
+    pub(super) command_id: Option<&'a str>,
+}
+
+/// Two-column dropdown trigger + popup menu that invokes `on_pick(value)` on selection.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn studio_menu_patch_row<P: Copy + PartialEq, T: Copy>(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    active_popup: &mut Option<P>,
+    spec: &StudioMenuPatchSpec<'_, P>,
+    options: &[StudioDropdownOption<'_, T>],
+    on_pick: impl FnOnce(T),
+) {
+    if let Some(picked) = studio_dropdown_menu(
+        ui,
+        tokens,
+        meta,
+        active_popup,
+        spec.popup_tag,
+        &StudioMenuTriggerSpec {
+            widget_id: spec.widget_id,
+            label: spec.label,
+            value_text: spec.value_text,
+            is_mixed: spec.is_mixed,
+            tooltip: spec.tooltip,
+            swatch: spec.swatch,
+            open: *active_popup == Some(spec.popup_tag),
+            enabled: spec.enabled,
+            command_id: spec.command_id,
+        },
+        &StudioDropdownPopupSpec {
+            popup_id: spec.popup_id,
+            popup_widget_id: spec.popup_widget_id,
+            popup_title: spec.popup_title,
+            command_id: spec.command_id,
+        },
+        options,
+    ) {
+        on_pick(picked);
+    }
+}
+
+pub(super) struct StudioChipOption<'a, T> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) tooltip: &'a str,
+    pub(super) selected: bool,
+    pub(super) enabled: bool,
+    pub(super) disabled_reason: Option<&'a str>,
+    pub(super) value: T,
+}
+
+impl<'a, T> StudioChipOption<'a, T> {
+    pub(super) const fn new(widget_id: &'a str, label: &'a str, tooltip: &'a str, selected: bool, enabled: bool, value: T) -> Self {
+        Self { widget_id, label, tooltip, selected, enabled, disabled_reason: None, value }
+    }
+
+    pub(super) const fn with_disabled_reason(mut self, reason: Option<&'a str>) -> Self {
+        self.disabled_reason = reason;
+        self
+    }
+}
+
+/// Render a wrapped row of studio chips and invoke `on_click(value)` for any clicked chip.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn studio_chip_wrap_row<'a, T>(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    max_w: f32,
+    pick_one: bool,
+    command_id: Option<&str>,
+    items: impl IntoIterator<Item = StudioChipOption<'a, T>>,
+    mut on_click: impl FnMut(T),
+) {
+    let gap = tokens.metrics.space_xs;
+    ui.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing = Vec2::splat(gap);
+        for item in items {
+            if studio_chip(
+                row,
+                tokens,
+                meta,
+                &StudioChipSpec::new(item.widget_id, item.label, item.tooltip, max_w, item.enabled)
+                    .with_selected(item.selected)
+                    .with_pick_one(pick_one)
+                    .with_command_id(command_id)
+                    .with_disabled_reason(item.disabled_reason),
+            ) {
+                on_click(item.value);
+            }
+        }
+    });
+}
+
+/// Parse an optional `[min, max]` localized numeric range pair where empty/empty yields `Ok(None)`.
+pub(super) fn parse_studio_range_pair(min_raw: &str, max_raw: &str, label_prefix: &str, preset: &LocalePreset) -> Result<Option<(f64, f64)>, String> {
+    let lo_s = min_raw.trim();
+    let hi_s = max_raw.trim();
+    if lo_s.is_empty() && hi_s.is_empty() {
+        return Ok(None);
+    }
+    if lo_s.is_empty() || hi_s.is_empty() {
+        return Err(format!("Enter both {label_prefix} Min and Max, or leave both empty for Auto"));
+    }
+    let Some(lo) = parse_localized_number_input(lo_s, preset).filter(|v| v.is_finite()) else {
+        return Err(format!("Invalid {label_prefix} Min `{lo_s}`"));
+    };
+    let Some(hi) = parse_localized_number_input(hi_s, preset).filter(|v| v.is_finite()) else {
+        return Err(format!("Invalid {label_prefix} Max `{hi_s}`"));
+    };
+    if lo >= hi {
+        return Err(format!("{label_prefix} Min ({lo}) must be strictly less than Max ({hi})"));
+    }
+    Ok(Some((lo, hi)))
+}
+
+pub(super) struct StudioRangeFieldSpec<'a> {
+    pub(super) id: egui::Id,
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) hint: &'a str,
+    pub(super) inline_prefix: Option<&'a str>,
+}
+
+pub(super) struct StudioRangePairSpec<'a> {
+    pub(super) min: StudioRangeFieldSpec<'a>,
+    pub(super) max: StudioRangeFieldSpec<'a>,
+    pub(super) width: f32,
+    pub(super) enabled: bool,
+    pub(super) track_events: bool,
+    pub(super) error_widget_id: &'a str,
+}
+
+/// Shared Min/Max range text-input pair with change/blur/Enter handling and inline error display.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn studio_range_pair_inputs(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    min_draft: &mut String,
+    max_draft: &mut String,
+    error: &mut Option<String>,
+    spec: &StudioRangePairSpec<'_>,
+    on_change: impl FnOnce(&str, &str, bool) -> Result<(), String>,
+) {
+    let gap = tokens.metrics.space_xs;
+    let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut validate = false;
+    let mut commit = false;
+    ui.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing = Vec2::splat(gap);
+        if let Some(prefix) = spec.min.inline_prefix {
+            row.label(prefix);
+        }
+        let min_r = studio_text_input(
+            row,
+            tokens,
+            meta,
+            min_draft,
+            &StudioTextInputSpec {
+                id: spec.min.id,
+                widget_id: spec.min.widget_id,
+                label: spec.min.label,
+                hint: spec.min.hint,
+                width: spec.width,
+                enabled: spec.enabled,
+            },
+        );
+        if let Some(prefix) = spec.max.inline_prefix {
+            row.label(prefix);
+        }
+        let max_r = studio_text_input(
+            row,
+            tokens,
+            meta,
+            max_draft,
+            &StudioTextInputSpec {
+                id: spec.max.id,
+                widget_id: spec.max.widget_id,
+                label: spec.max.label,
+                hint: spec.max.hint,
+                width: spec.width,
+                enabled: spec.enabled,
+            },
+        );
+        if spec.track_events {
+            if min_r.changed() || max_r.changed() {
+                validate = true;
+            }
+            if min_r.lost_focus() || max_r.lost_focus() || (enter_pressed && (min_r.has_focus() || max_r.has_focus())) {
+                validate = true;
+                commit = true;
+            }
+        }
+    });
+    if validate {
+        match on_change(min_draft.as_str(), max_draft.as_str(), commit) {
+            Ok(()) => *error = None,
+            Err(err) => *error = Some(err),
+        }
+    }
+    if let Some(err) = error.as_deref() {
+        record_studio_error_label(ui, tokens, meta, spec.error_widget_id, err);
     }
 }
