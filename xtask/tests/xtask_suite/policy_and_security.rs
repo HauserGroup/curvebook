@@ -445,7 +445,15 @@ fn r2_s13_03_release_workflow_enforces_semver_parity_and_draft_guard() {
     let release = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
     assert!(release.contains("Validate release version parity"));
     assert!(release.contains("disagrees with Cargo.toml version"));
-    assert!(release.contains("gh release view \"$tag\" --json isDraft --jq .isDraft"));
+    assert!(!release.contains("if gh release view \"$tag\""), "release.yml must not mask gh release view errors");
+    assert!(!release.contains("releases/tags/"), "release.yml must not query /releases/tags/ (404s on draft releases)");
+    assert_eq!(
+        release.matches("gh api --paginate \"repos/${GITHUB_REPOSITORY}/releases\"").count(),
+        2,
+        "release.yml must query paginated repo releases before attestation and before upload"
+    );
+    assert_eq!(release.matches("select(.tag_name == $tag)").count(), 2, "release.yml must filter paginated releases by exact tag_name in both gates");
+    assert_eq!(release.matches("expected at most 1 GitHub Release for tag").count(), 2, "release.yml must reject >1 matching releases in both gates");
     assert!(release.contains("refusing to overwrite already-published release"));
 }
 
@@ -621,4 +629,260 @@ fn r2_s11_10_macos_verify_sh_checks_dmg_app_and_require_notarized_cli() {
     assert!(!ok && err.contains("un-notarized"), "expected notarization check failure for bundled curvebook-cli, got stderr={err}");
     let (ok, err) = run_verify(&["--require-notarized"], &[("MOCK_SIGNED", "1"), ("MOCK_NOTARIZED", "1"), ("MOCK_CLI_NOTARIZED", "1")]);
     assert!(ok, "stderr={err}");
+}
+
+fn ps_call_operator_targets(line: &str) -> Vec<&str> {
+    let mut targets = Vec::new();
+    let mut rest = line;
+    while let Some((_, after_amp)) = rest.split_once('&') {
+        let trimmed = after_amp.trim_start();
+        if let Some(after_open) = trimmed.strip_prefix('(') {
+            let mut depth = 1usize;
+            let mut end = after_open.len();
+            for (i, ch) in after_open.char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            end = i;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            targets.push(after_open.get(..end).unwrap_or(after_open));
+            rest = after_open.get(end..).unwrap_or("");
+        } else {
+            let tok = trimmed.split_whitespace().next().unwrap_or("");
+            targets.push(tok);
+            rest = trimmed.get(tok.len()..).unwrap_or("");
+        }
+    }
+    targets
+}
+
+fn has_bare_gui_exe_call(line: &str) -> bool {
+    ps_call_operator_targets(line).into_iter().any(|target| target.contains("curvebook.exe") || target.contains("$guiExe"))
+}
+
+#[test]
+fn windows_gui_smoke_invocations_capture_exit_code_and_streams() -> Result<(), String> {
+    // Verify the scanner catches every bare GUI invocation form while allowing sign.ps1 and CLI calls.
+    assert!(has_bare_gui_exe_call("  & $guiExe --version"));
+    assert!(has_bare_gui_exe_call("Invoke-Native 'x' { & (Join-Path $Stage 'curvebook.exe') --headless-once }"));
+    assert!(has_bare_gui_exe_call("  & ./target/x86_64-pc-windows-msvc/release/curvebook.exe --headless-once"));
+    assert!(!has_bare_gui_exe_call("& (Join-Path $PSScriptRoot 'sign.ps1') @signFlags (Join-Path $Stage 'curvebook.exe')"));
+    assert!(!has_bare_gui_exe_call("& (Join-Path $Stage 'curvebook-cli.exe') --version"));
+
+    let root = workspace_root()?;
+    for rel in ["packaging/windows/smoke-test.ps1", "packaging/windows/package.ps1", ".github/workflows/windows-store.yml"] {
+        let text = fs::read_to_string(root.join(rel)).map_err(|e| format!("read {rel}: {e}"))?;
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            assert!(
+                !has_bare_gui_exe_call(trimmed),
+                "{rel}:{}: bare `&` invocation of GUI-subsystem curvebook.exe drops exit code: {trimmed}",
+                idx + 1
+            );
+        }
+        for required in [
+            "Start-Process",
+            "-Wait",
+            "-PassThru",
+            "-NoNewWindow",
+            "-RedirectStandardOutput",
+            "-RedirectStandardError",
+            "$outFile",
+            "$errFile",
+            "$proc.ExitCode -ne 0",
+            "CURVEBOOK_NO_PREFS",
+            "Remove-Item",
+            "finally",
+            "^CurveBook\\s+\\S+",
+        ] {
+            assert!(text.contains(required), "{rel} missing `{required}` for GUI exit-code/stream capture");
+        }
+    }
+    for rel in ["packaging/windows/smoke-test.ps1", "packaging/windows/package.ps1"] {
+        let text = fs::read_to_string(root.join(rel)).map_err(|e| format!("read {rel}: {e}"))?;
+        assert!(text.contains("function Invoke-GuiExe"), "{rel} must define Invoke-GuiExe helper");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn extract_workflow_step_run(yaml: &str, step_name: &str) -> Result<String, String> {
+    let needle = format!("- name: {step_name}");
+    let mut lines = yaml.lines().peekable();
+    let mut found_step = false;
+    let mut run_indent = None::<usize>;
+    let mut block = Vec::new();
+    while let Some(line) = lines.next() {
+        if !found_step {
+            if line.trim() == needle {
+                found_step = true;
+            }
+            continue;
+        }
+        if let Some(min_indent) = run_indent {
+            if line.trim().is_empty() {
+                block.push(String::new());
+                continue;
+            }
+            let indent = line.bytes().take_while(|&b| b == b' ').count();
+            if indent < min_indent {
+                break;
+            }
+            block.push(line.get(min_indent..).unwrap_or("").to_owned());
+        } else if line.trim() == "run: |" {
+            let key_indent = line.bytes().take_while(|&b| b == b' ').count();
+            let first_indent = lines
+                .peek()
+                .map(|next| next.bytes().take_while(|&b| b == b' ').count())
+                .filter(|&n| n > key_indent)
+                .ok_or_else(|| format!("empty `run: |` block for step `{step_name}`"))?;
+            run_indent = Some(first_indent);
+        }
+    }
+    if block.is_empty() {
+        return Err(format!("step `{step_name}` `run: |` block not found"));
+    }
+    Ok(format!("{}\n", block.join("\n")))
+}
+
+#[cfg(unix)]
+#[test]
+fn release_publish_draft_gate_fails_closed_on_api_errors_and_handles_paginated_drafts() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = workspace_root()?;
+    let release_yml = fs::read_to_string(root.join(".github/workflows/release.yml")).map_err(|e| format!("read release.yml: {e}"))?;
+    let pre_attest_script = extract_workflow_step_run(&release_yml, "Refuse to modify an already-published or mismatched-commit release")?;
+    let create_or_update_script = extract_workflow_step_run(&release_yml, "Create or update draft GitHub Release")?;
+
+    let fx = TempDirGuard::new("release-draft-gate")?;
+    let script_path = fx.path.join("pre-attest.sh");
+    let update_script_path = fx.path.join("create-or-update.sh");
+    fs::write(&script_path, &pre_attest_script).map_err(|e| e.to_string())?;
+    fs::write(&update_script_path, &create_or_update_script).map_err(|e| e.to_string())?;
+    for path in [&script_path, &update_script_path] {
+        let syntax = Command::new("bash").arg("-n").arg(path).output().map_err(|e| e.to_string())?;
+        assert!(syntax.status.success(), "bash -n {} failed: {}", path.display(), String::from_utf8_lossy(&syntax.stderr));
+    }
+
+    let origin_dir = fx.path.join("origin.git");
+    let repo_dir = fx.path.join("repo");
+    let bin_dir = fx.path.join("bin");
+    fs::create_dir_all(&origin_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(repo_dir.join("packaging")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+
+    let verify_dst = repo_dir.join("packaging/verify-draft-binding.sh");
+    fs::copy(root.join("packaging/verify-draft-binding.sh"), &verify_dst).map_err(|e| e.to_string())?;
+    let mut vperms = fs::metadata(&verify_dst).map_err(|e| e.to_string())?.permissions();
+    vperms.set_mode(0o755);
+    fs::set_permissions(&verify_dst, vperms).map_err(|e| e.to_string())?;
+
+    let run_git = |cwd: &Path, args: &[&str]| -> Result<String, String> {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "CurveBook Test")
+            .env("GIT_AUTHOR_EMAIL", "test@curvebook.invalid")
+            .env("GIT_COMMITTER_NAME", "CurveBook Test")
+            .env("GIT_COMMITTER_EMAIL", "test@curvebook.invalid")
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+
+    run_git(&origin_dir, &["init", "--bare"])?;
+    run_git(&repo_dir, &["init", "-b", "main"])?;
+    fs::write(repo_dir.join("README.md"), "a\n").map_err(|e| e.to_string())?;
+    run_git(&repo_dir, &["add", "README.md"])?;
+    run_git(&repo_dir, &["commit", "-m", "commit a"])?;
+    let sha_a = run_git(&repo_dir, &["rev-parse", "HEAD"])?;
+    fs::write(repo_dir.join("README.md"), "b\n").map_err(|e| e.to_string())?;
+    run_git(&repo_dir, &["add", "README.md"])?;
+    run_git(&repo_dir, &["commit", "-m", "commit b"])?;
+    let sha_b = run_git(&repo_dir, &["rev-parse", "HEAD"])?;
+    run_git(&repo_dir, &["remote", "add", "origin", origin_dir.to_str().ok_or("non-utf8 origin")?])?;
+
+    let mock_gh = bin_dir.join("gh");
+    fs::write(
+        &mock_gh,
+        "#!/usr/bin/env bash\nset -euo pipefail\nif [ \"$*\" != \"api --paginate repos/curvebook/curvebook/releases\" ]; then\n  echo \"unexpected gh invocation: $*\" >&2\n  exit 99\nfi\nif [ -n \"${MOCK_GH_STDERR:-}\" ]; then printf '%s\\n' \"$MOCK_GH_STDERR\" >&2; fi\nprintf '%s' \"${MOCK_GH_STDOUT:-}\"\nexit \"${MOCK_GH_EXIT:-0}\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let mut gperms = fs::metadata(&mock_gh).map_err(|e| e.to_string())?.permissions();
+    gperms.set_mode(0o755);
+    fs::set_permissions(&mock_gh, gperms).map_err(|e| e.to_string())?;
+
+    let path_env = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+    let run_gate = |expected_sha: &str, mock_stdout: &str, mock_stderr: &str, mock_exit: &str| -> Result<(bool, String), String> {
+        let out = Command::new("bash")
+            .arg(&script_path)
+            .current_dir(&repo_dir)
+            .env("PATH", &path_env)
+            .env("GITHUB_REPOSITORY", "curvebook/curvebook")
+            .env("RELEASE_TAG", "v0.1.0-beta.4")
+            .env("EXPECTED_SHA", expected_sha)
+            .env("MOCK_GH_STDOUT", mock_stdout)
+            .env("MOCK_GH_STDERR", mock_stderr)
+            .env("MOCK_GH_EXIT", mock_exit)
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok((out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned()))
+    };
+
+    // 1. Fresh repo with no releases passes.
+    let (ok, err) = run_gate(&sha_a, "[]", "", "0")?;
+    assert!(ok, "fresh empty releases list must pass, stderr={err}");
+
+    // 2. Transient HTTP 500 / 429 / network failure fails closed (never treated as draft_exists=false).
+    let (ok, err) = run_gate(&sha_a, "", "gh: HTTP 502 Bad Gateway", "1")?;
+    assert!(!ok, "HTTP 502 from gh api must fail closed");
+    assert!(err.contains("HTTP 502"), "expected gh error on stderr, got: {err}");
+
+    // 3. Empty or non-array API payload fails closed even if gh exited 0.
+    for bad_payload in ["", "{}", "{\"message\":\"rate limit exceeded\"}"] {
+        let (ok, err) = run_gate(&sha_a, bad_payload, "", "0")?;
+        assert!(!ok, "malformed API payload `{bad_payload}` must fail closed (stderr={err})");
+    }
+
+    // 4. Multi-page paginated response with matching draft on page 2 and matching SHA passes.
+    let multi_page_draft = format!(
+        "[{{\"tag_name\":\"v0.1.0-beta.3\",\"draft\":false,\"target_commitish\":\"{sha_b}\"}}]\n[{{\"tag_name\":\"v0.1.0-beta.4\",\"draft\":true,\"target_commitish\":\"{sha_a}\"}}]\n"
+    );
+    let (ok, err) = run_gate(&sha_a, &multi_page_draft, "", "0")?;
+    assert!(ok, "paginated draft matching EXPECTED_SHA must pass, stderr={err}");
+
+    // 5. Same paginated draft fails closed when rerun from a different commit.
+    let (ok, err) = run_gate(&sha_b, &multi_page_draft, "", "0")?;
+    assert!(!ok, "mismatched-commit draft must fail closed");
+    assert!(err.contains("targetCommitish"), "expected targetCommitish mismatch error, got: {err}");
+
+    // 6. Published release (draft: false) fails closed even when commit matches.
+    let published = format!("[{{\"tag_name\":\"v0.1.0-beta.4\",\"draft\":false,\"target_commitish\":\"{sha_a}\"}}]");
+    let (ok, err) = run_gate(&sha_a, &published, "", "0")?;
+    assert!(!ok, "published release must fail closed");
+    assert!(err.contains("refusing to overwrite already-published release"), "got: {err}");
+
+    // 7. Duplicate matching releases (>1 for the same tag) fail closed.
+    let duplicate = format!(
+        "[{{\"tag_name\":\"v0.1.0-beta.4\",\"draft\":true,\"target_commitish\":\"{sha_a}\"}},{{\"tag_name\":\"v0.1.0-beta.4\",\"draft\":true,\"target_commitish\":\"{sha_a}\"}}]"
+    );
+    let (ok, err) = run_gate(&sha_a, &duplicate, "", "0")?;
+    assert!(!ok, "duplicate matching releases must fail closed");
+    assert!(err.contains("expected at most 1 GitHub Release"), "got: {err}");
+
+    Ok(())
 }

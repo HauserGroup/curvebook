@@ -1175,18 +1175,31 @@ jobs:
             echo "error: failed to query origin for refs/tags/${tag} (git ls-remote exit $rc)" >&2
             exit 1
           fi
+          matches_json="$(
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+              | jq -s --arg tag "$tag" 'if length == 0 or any(type != "array") then error("expected JSON array page from GitHub releases API") else [.[][] | select(.tag_name == $tag)] end'
+          )"
+          match_count="$(printf '%s\n' "$matches_json" | jq -r 'length')"
           draft_exists=false
           draft_is_draft=""
           draft_target_commitish=""
-          if gh release view "$tag" >/dev/null 2>&1; then
-            draft_exists=true
-            draft_is_draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"
-            draft_target_commitish="$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)"
-            if [ "$draft_is_draft" != "true" ]; then
-              echo "error: refusing to overwrite already-published release $tag (isDraft=$draft_is_draft)" >&2
+          case "$match_count" in
+            0)
+              ;;
+            1)
+              draft_exists=true
+              draft_is_draft="$(printf '%s\n' "$matches_json" | jq -r '.[0].draft')"
+              draft_target_commitish="$(printf '%s\n' "$matches_json" | jq -r '.[0].target_commitish // ""')"
+              if [ "$draft_is_draft" != "true" ]; then
+                echo "error: refusing to overwrite already-published release $tag (draft=$draft_is_draft)" >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo "error: expected at most 1 GitHub Release for tag $tag, found $match_count" >&2
               exit 1
-            fi
-          fi
+              ;;
+          esac
           DRAFT_EXISTS="$draft_exists" \
             DRAFT_IS_DRAFT="$draft_is_draft" \
             DRAFT_TARGET_COMMITISH="$draft_target_commitish" \
@@ -1289,18 +1302,31 @@ jobs:
             echo "error: failed to query origin for refs/tags/${tag} (git ls-remote exit $rc)" >&2
             exit 1
           fi
+          matches_json="$(
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+              | jq -s --arg tag "$tag" 'if length == 0 or any(type != "array") then error("expected JSON array page from GitHub releases API") else [.[][] | select(.tag_name == $tag)] end'
+          )"
+          match_count="$(printf '%s\n' "$matches_json" | jq -r 'length')"
           draft_exists=false
           draft_is_draft=""
           draft_target_commitish=""
-          if gh release view "$tag" >/dev/null 2>&1; then
-            draft_exists=true
-            draft_is_draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"
-            draft_target_commitish="$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)"
-            if [ "$draft_is_draft" != "true" ]; then
-              echo "error: refusing to overwrite already-published release $tag (isDraft=$draft_is_draft)" >&2
+          case "$match_count" in
+            0)
+              ;;
+            1)
+              draft_exists=true
+              draft_is_draft="$(printf '%s\n' "$matches_json" | jq -r '.[0].draft')"
+              draft_target_commitish="$(printf '%s\n' "$matches_json" | jq -r '.[0].target_commitish // ""')"
+              if [ "$draft_is_draft" != "true" ]; then
+                echo "error: refusing to overwrite already-published release $tag (draft=$draft_is_draft)" >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo "error: expected at most 1 GitHub Release for tag $tag, found $match_count" >&2
               exit 1
-            fi
-          fi
+              ;;
+          esac
           DRAFT_EXISTS="$draft_exists" \
             DRAFT_IS_DRAFT="$draft_is_draft" \
             DRAFT_TARGET_COMMITISH="$draft_target_commitish" \
