@@ -896,3 +896,382 @@ fn formula_cancellable_eval_polls_cancellation_inside_row_loops() {
     assert_eq!(evaluate_data_sheet_calculated_variables_cancellable(&mut sheet, None, Some(&pre_cancelled)), Err(TransformError::Cancelled));
     assert_eq!(as_mv(&sheet).variables[1].cells[0].active_number(), Some(99.0), "cancelled evaluation must leave cells untouched");
 }
+
+#[test]
+fn window_order_by_reuses_shared_text_column_without_deep_clones() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use curvebook_transform::{FormulaContext, eval_column_expr, parse_formula};
+
+    struct SharedTextWindowContext {
+        texts: Vec<FormulaValue>,
+        nums: Vec<FormulaValue>,
+        text_calls: AtomicUsize,
+        num_calls: AtomicUsize,
+    }
+
+    impl FormulaContext for SharedTextWindowContext {
+        fn row_count(&self) -> usize {
+            self.texts.len()
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            if name.eq_ignore_ascii_case("S") {
+                Some(0)
+            } else if name.eq_ignore_ascii_case("V") {
+                Some(1)
+            } else {
+                None
+            }
+        }
+
+        fn column_count(&self) -> usize {
+            2
+        }
+
+        fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+            match col_idx {
+                0 => {
+                    self.text_calls.fetch_add(1, Ordering::Relaxed);
+                    Some(self.texts.clone())
+                }
+                1 => {
+                    self.num_calls.fetch_add(1, Ordering::Relaxed);
+                    Some(self.nums.clone())
+                }
+                _ => None,
+            }
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    // 2,048 rows * 4 KiB per string = ~8 MiB for column `S`.
+    // Referencing `S` across `PARTITION BY S` and 32 `ORDER BY` keys would allocate ~264 MiB (> 64 MiB cap)
+    // if deep-cloned per key, but `Rc` sharing retains the single buffer once.
+    let rows = 2_048_usize;
+    let payload_a = format!("grp-a-{}", "x".repeat(4_090));
+    let payload_b = format!("grp-b-{}", "y".repeat(4_090));
+    let texts: Vec<FormulaValue> = (0..rows).map(|r| FormulaValue::Text(if r % 2 == 0 { payload_a.clone() } else { payload_b.clone() })).collect();
+    let nums: Vec<FormulaValue> = (0..rows).map(|r| FormulaValue::Number((rows - r) as f64)).collect();
+    let ctx = SharedTextWindowContext { texts, nums, text_calls: AtomicUsize::new(0), num_calls: AtomicUsize::new(0) };
+
+    let mut order_keys = vec!["S"; 32];
+    order_keys.push("V ASC");
+    let formula = format!("row_number() OVER (PARTITION BY S ORDER BY {})", order_keys.join(", "));
+    let expr = parse_formula(&formula).unwrap();
+    let out = eval_column_expr(&expr, &ctx).unwrap();
+
+    assert_eq!(ctx.text_calls.load(Ordering::Relaxed), 1, "shared text column `S` must be materialized only once");
+    assert_eq!(ctx.num_calls.load(Ordering::Relaxed), 1, "tie-breaker column `V` must be materialized only once");
+    assert_eq!(out.len(), rows);
+    // Even rows (0, 2, ..., 2046) form partition A of size 1024 sorted by descending `r` (ascending `rows - r`):
+    // row 2046 has smallest `V` (2.0) -> row_number 1, row 0 has largest `V` (2048.0) -> row_number 1024.
+    assert_eq!(out[2_046], FormulaValue::Number(1.0));
+    assert_eq!(out[0], FormulaValue::Number(1_024.0));
+    // Odd rows (1, 3, ..., 2047) form partition B of size 1024: row 2047 -> 1, row 1 -> 1024.
+    assert_eq!(out[2_047], FormulaValue::Number(1.0));
+    assert_eq!(out[1], FormulaValue::Number(1_024.0));
+}
+
+#[test]
+fn window_order_by_distinct_computed_text_keys_enforce_key_memory_budget() {
+    use curvebook_transform::{FormulaContext, MAX_FORMULA_ROW_OPS, TransformError, estimate_formula_row_ops, eval_column_expr, parse_formula};
+
+    struct BaseTextContext {
+        col: Vec<FormulaValue>,
+    }
+
+    impl FormulaContext for BaseTextContext {
+        fn row_count(&self) -> usize {
+            self.col.len()
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            name.eq_ignore_ascii_case("S").then_some(0)
+        }
+
+        fn column_count(&self) -> usize {
+            1
+        }
+
+        fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+            (col_idx == 0).then(|| self.col.clone())
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    // 4,096 rows * 4,096 bytes = 16 MiB per computed column (well under 64 MiB single-column concat cap).
+    let rows = 4_096_usize;
+    let base = "z".repeat(4_096);
+    let ctx = BaseTextContext { col: vec![FormulaValue::Text(base); rows] };
+
+    // 3 distinct computed keys (~48.4 MiB) fit within `MAX_WINDOW_KEY_BYTES` (64 MiB).
+    let ok_expr = parse_formula("row_number() OVER (ORDER BY concat(S, \"a\"), concat(S, \"b\"), concat(S, \"c\"))").unwrap();
+    assert!(estimate_formula_row_ops(&ok_expr, rows) < MAX_FORMULA_ROW_OPS);
+    assert_eq!(eval_column_expr(&ok_expr, &ctx).unwrap().len(), rows);
+
+    // 5 distinct computed keys (~80.6 MiB > 64 MiB, while total ops ~291k << 50M) must fail with `InvalidSpec`.
+    let over_expr =
+        parse_formula("row_number() OVER (ORDER BY concat(S, \"a\"), concat(S, \"b\"), concat(S, \"c\"), concat(S, \"d\"), concat(S, \"e\"))")
+            .unwrap();
+    let est = estimate_formula_row_ops(&over_expr, rows);
+    assert!(est < MAX_FORMULA_ROW_OPS, "expected ops under 50M budget, got {est}");
+    let err = eval_column_expr(&over_expr, &ctx).expect_err("distinct retained key columns > 64 MiB must be rejected");
+    assert!(matches!(err, TransformError::InvalidSpec { ref message } if message.contains("window key columns")), "unexpected error: {err:?}");
+}
+
+#[test]
+fn window_order_by_work_estimate_rejects_high_key_count_before_column_reads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use curvebook_transform::{FormulaContext, MAX_FORMULA_ROW_OPS, TransformError, estimate_formula_row_ops, eval_column_expr, parse_formula};
+
+    struct UntouchedLargeContext {
+        rows: usize,
+        col_calls: AtomicUsize,
+    }
+
+    impl FormulaContext for UntouchedLargeContext {
+        fn row_count(&self) -> usize {
+            self.rows
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            name.eq_ignore_ascii_case("A").then_some(0)
+        }
+
+        fn column_count(&self) -> usize {
+            1
+        }
+
+        fn column_values(&self, _col_idx: usize) -> Option<Vec<FormulaValue>> {
+            self.col_calls.fetch_add(1, Ordering::Relaxed);
+            Some(vec![FormulaValue::Number(1.0); self.rows])
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    // 200,000 rows (`ceil(log2(200_000)) == 18`) with 20 `ORDER BY` keys:
+    // linear AST ops = (1 + 20) * 200,000 = 4,200,000 (< 50M),
+    // sort comparison ops = 200,000 * 18 * 20 = 72,000,000 => total 76,200,000 (> 50M).
+    let rows = 200_000_usize;
+    let keys = vec!["A"; 20].join(", ");
+    let expr = parse_formula(&format!("row_number() OVER (ORDER BY {keys})")).unwrap();
+    let estimated = estimate_formula_row_ops(&expr, rows);
+    assert_eq!(estimated, 76_200_000);
+    assert!(estimated > MAX_FORMULA_ROW_OPS);
+
+    let ctx = UntouchedLargeContext { rows, col_calls: AtomicUsize::new(0) };
+    let err = eval_column_expr(&expr, &ctx).expect_err("oversized window ORDER BY comparison work must fail upfront");
+    assert_eq!(err, TransformError::FormulaWorkLimitExceeded { ops: estimated, limit: MAX_FORMULA_ROW_OPS });
+    assert_eq!(ctx.col_calls.load(Ordering::Relaxed), 0, "column_values must not be invoked when pre-flight sort estimate exceeds limit");
+}
+
+#[test]
+fn window_order_by_merge_sort_polls_cooperative_cancellation_promptly() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use curvebook_transform::{FormulaContext, TransformError, eval_column_expr_cancellable, parse_formula};
+
+    struct CancelOnFinalKeyContext<'a> {
+        rows: usize,
+        cancel_on_col: Option<usize>,
+        cancelled: &'a AtomicBool,
+        reads: AtomicUsize,
+    }
+
+    impl FormulaContext for CancelOnFinalKeyContext<'_> {
+        fn row_count(&self) -> usize {
+            self.rows
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            match name.to_ascii_uppercase().as_str() {
+                "K0" => Some(0),
+                "K1" => Some(1),
+                "K2" => Some(2),
+                "K3" => Some(3),
+                _ => None,
+            }
+        }
+
+        fn column_count(&self) -> usize {
+            4
+        }
+
+        fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            if self.cancel_on_col == Some(col_idx) {
+                // Flip cancellation as the last ORDER BY column finishes loading so `sort_partitions`
+                // observes it during its 512-comparison batch flush on Pass 0.
+                self.cancelled.store(true, Ordering::Relaxed);
+            }
+            Some(vec![FormulaValue::Number(1.0); self.rows])
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    let expr = parse_formula("row_number() OVER (ORDER BY K0, K1, K2, K3)").unwrap();
+
+    // 1. Pre-cancelled flag aborts before loading any key columns.
+    let pre = AtomicBool::new(true);
+    let ctx_pre = CancelOnFinalKeyContext { rows: 2_048, cancel_on_col: None, cancelled: &pre, reads: AtomicUsize::new(0) };
+    assert_eq!(eval_column_expr_cancellable(&expr, &ctx_pre, Some(&pre)), Err(TransformError::Cancelled));
+    assert_eq!(ctx_pre.reads.load(Ordering::Relaxed), 0);
+
+    // 2. Flag flipped when final key `K3` loads aborts inside `sort_partitions` on the 512-comparison flush.
+    let mid = AtomicBool::new(false);
+    let ctx_mid = CancelOnFinalKeyContext { rows: 2_048, cancel_on_col: Some(3), cancelled: &mid, reads: AtomicUsize::new(0) };
+    assert_eq!(eval_column_expr_cancellable(&expr, &ctx_mid, Some(&mid)), Err(TransformError::Cancelled));
+    assert_eq!(ctx_mid.reads.load(Ordering::Relaxed), 4);
+}
+
+#[test]
+fn window_order_by_merge_sort_d1_oracles_degenerate_nulls_and_tie_stability() {
+    use curvebook_transform::{FormulaContext, estimate_formula_row_ops, eval_column_expr, parse_formula};
+
+    // Helper: invert 1-based `row_number()` output into the exact sorted sequence of 0-based row indices.
+    let sorted_indices_from_row_numbers = |vals: &[FormulaValue]| -> Vec<usize> {
+        let mut pairs: Vec<(usize, usize)> = vals
+            .iter()
+            .enumerate()
+            .map(|(orig_r, v)| {
+                let pos = v.as_finite_f64().expect("row_number must be finite") as usize;
+                (pos, orig_r)
+            })
+            .collect();
+        pairs.sort_unstable_by_key(|&(pos, _)| pos);
+        for (i, &(pos, _)) in pairs.iter().enumerate() {
+            assert_eq!(pos, i + 1, "row_number must form a 1..=N bijection");
+        }
+        pairs.into_iter().map(|(_, orig_r)| orig_r).collect()
+    };
+
+    // 1. 0-row degenerate table.
+    let mut empty_mv = MultipleVariablesTable::new(1, 0).unwrap();
+    empty_mv.variables[0].title = String::from("A");
+    let empty_s = sheet("ord-0", TableArchetype::MultipleVariables(empty_mv));
+    let rn_expr = parse_formula("row_number() OVER (ORDER BY A DESC NULLS FIRST)").unwrap();
+    assert_eq!(estimate_formula_row_ops(&rn_expr, 0), 0);
+    assert!(evaluate_formula_for_sheet("row_number() OVER (ORDER BY A DESC NULLS FIRST)", &empty_s, None).unwrap().is_empty());
+    assert!(evaluate_formula_for_sheet("sum(A) OVER (ORDER BY A ASC NULLS LAST ROWS UNBOUNDED PRECEDING)", &empty_s, None).unwrap().is_empty());
+
+    // 2. 1-row degenerate tables (finite, empty/Missing, and NaN).
+    for cell in [num(42.0), empty(), num(f64::NAN)] {
+        let one_s = mv_sheet("ord-1", &[("A", &[cell])]);
+        for clause in ["ASC NULLS FIRST", "ASC NULLS LAST", "DESC NULLS FIRST", "DESC NULLS LAST"] {
+            let out = evaluate_formula_for_sheet(&format!("row_number() OVER (ORDER BY A {clause})"), &one_s, None).unwrap();
+            assert_eq!(out, vec![FormulaValue::Number(1.0)], "1-row clause `{clause}`");
+        }
+    }
+
+    // 3. Missing + raw NaN + -0.0/+0.0 + finite numbers across NULLS FIRST / NULLS LAST & ASC / DESC,
+    //    verifying exact tie stability (equal keys keep increasing original row indices).
+    //    Row layout:
+    //      0: Missing
+    //      1: Number(10.0)
+    //      2: Number(-0.0)
+    //      3: Number(NaN)     (raw non-finite FormulaValue::Number bypassing from_f64)
+    //      4: Number(0.0)
+    //      5: Number(-5.0)
+    //      6: Missing
+    //      7: Number(10.0)
+    struct RawNanOrderContext {
+        col: Vec<FormulaValue>,
+    }
+
+    impl FormulaContext for RawNanOrderContext {
+        fn row_count(&self) -> usize {
+            self.col.len()
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            name.eq_ignore_ascii_case("K").then_some(0)
+        }
+
+        fn column_count(&self) -> usize {
+            1
+        }
+
+        fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+            (col_idx == 0).then(|| self.col.clone())
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    let raw_ctx = RawNanOrderContext {
+        col: vec![
+            FormulaValue::Missing,
+            FormulaValue::Number(10.0),
+            FormulaValue::Number(-0.0),
+            FormulaValue::Number(f64::NAN),
+            FormulaValue::Number(0.0),
+            FormulaValue::Number(-5.0),
+            FormulaValue::Missing,
+            FormulaValue::Number(10.0),
+        ],
+    };
+
+    // Missing/NaN group in original order: [0, 3, 6]
+    // -5.0: [5]
+    // -0.0 / +0.0 tie group in original order: [2, 4]
+    // 10.0 tie group in original order: [1, 7]
+    for (clause, expected_order) in [
+        ("ASC NULLS FIRST", vec![0, 3, 6, 5, 2, 4, 1, 7]),
+        ("ASC NULLS LAST", vec![5, 2, 4, 1, 7, 0, 3, 6]),
+        ("DESC NULLS FIRST", vec![0, 3, 6, 1, 7, 2, 4, 5]),
+        ("DESC NULLS LAST", vec![1, 7, 2, 4, 5, 0, 3, 6]),
+    ] {
+        let ast = parse_formula(&format!("row_number() OVER (ORDER BY K {clause})")).unwrap();
+        let rn = eval_column_expr(&ast, &raw_ctx).unwrap();
+        assert_eq!(sorted_indices_from_row_numbers(&rn), expected_order, "failed order oracle for `{clause}`");
+    }
+
+    // 4. Multi-pass bottom-up merge sort stability oracle across odd/even `ceil(log2(m))` pass counts
+    //    and leftover run tails, including case-insensitive text ties + secondary numeric key + ties on both.
+    let labels = ["beta", "Alpha", "BETA", "alpha", "Gamma", "ALPHA", "Beta"];
+    for m in [2_usize, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
+        let t_cells: Vec<Cell> = (0..m)
+            .map(|r| {
+                if r % 6 == 0 {
+                    empty()
+                } else if r % 11 == 0 {
+                    num(f64::NAN)
+                } else {
+                    txt(labels[r % labels.len()])
+                }
+            })
+            .collect();
+        let sec_cells: Vec<Cell> = (0..m).map(|r| num(((r * 3) % 4) as f64)).collect();
+        let s = mv_sheet("ord-oracle", &[("Txt", &t_cells), ("Sec", &sec_cells)]);
+
+        // Independent D1 reference oracle for `ORDER BY Txt ASC NULLS FIRST, Sec DESC`:
+        // `(null_rank, lower_text, -sec_val, orig_row_index)` sorted with `Ord` (lexicographical + stable by `orig_row_index`).
+        let mut expected: Vec<usize> = (0..m).collect();
+        expected.sort_by_key(|&r| {
+            let is_null = r % 6 == 0 || r % 11 == 0;
+            let null_rank = u8::from(!is_null);
+            let lower = if is_null { String::new() } else { labels[r % labels.len()].to_ascii_lowercase() };
+            let neg_sec = -(((r * 3) % 4) as i64);
+            (null_rank, lower, neg_sec, r)
+        });
+
+        let rn = evaluate_formula_for_sheet("row_number() OVER (ORDER BY Txt ASC NULLS FIRST, Sec DESC)", &s, None).unwrap();
+        assert_eq!(sorted_indices_from_row_numbers(&rn), expected, "mismatch at partition length m={m}");
+    }
+}
