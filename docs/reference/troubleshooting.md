@@ -134,16 +134,16 @@ You see `min_font_size`, `hairline_stroke`, or `text_outside_canvas` warnings.
 
 **Fix:** Run `graph.preflightCheck` to find the problems, or configure [page-layout resizing](graphs.md#page-layouts) to lock typography and line weights at their exact point sizes rather than scaling proportionally. That keeps labels at 5.0 pt or larger and strokes at 0.25 pt or thicker.
 
-### The desktop window fails with a GPU error {#gpu-graphics}
+### The desktop window is blank or fails with a GPU error {#gpu-graphics}
 
-The error appears at startup or when you resize the window. Typical messages are `RequestAdapterError`, `RequestDeviceError`, `CreateSurfaceError`, `NoSurfaceFormatsAvailable`, and `GPU device lost`.
+The window opens blank, or an error appears at startup or when you resize the window. Typical messages are `RequestAdapterError`, `RequestDeviceError`, `CreateSurfaceError`, `NoSurfaceFormatsAvailable`, and `GPU device lost`.
 
-**Cause:** The desktop window uses native GPU acceleration: Metal only on macOS; DirectX 12, Vulkan, or OpenGL on Windows; and Vulkan or OpenGL on Linux. Older Macs without full Metal support, virtualized desktops, and outdated GPU drivers can fail to provide it.
+**Cause:** The desktop window uses native GPU acceleration: Metal only on macOS; DirectX 12, Vulkan, or OpenGL on Windows; and Vulkan or OpenGL on Linux. Older Macs without full Metal support, hybrid-GPU driver handoffs, virtualized desktops, and outdated GPU drivers can cause blank frames or startup failures.
 
 **Fix:** Try these steps in order:
 
 1. Update your operating system or graphics drivers. On macOS, use a supported macOS release with native Metal acceleration; in a virtual machine, enable host 3D acceleration in the VM settings. On Windows and Linux, install current Vulkan, DirectX 12, or OpenGL drivers.
-2. From a terminal, try another graphics backend that your platform supports, or override the adapter check:
+2. From a terminal, try another graphics backend or Windows presentation setting that your platform supports, or override the adapter check:
 
    - macOS: CurveBook uses the native Metal graphics backend on macOS, so OpenGL fallback (`WGPU_BACKEND=gl`) is unavailable there. If your GPU or virtualized adapter is flagged as non-compliant, try:
 
@@ -159,7 +159,17 @@ The error appears at startup or when you resize the window. Typical messages are
 
      You can also use `WGPU_BACKEND=vulkan`, `WGPU_BACKEND=dx12` on Windows, or `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1`.
 
+   - Windows blank window: On hybrid-GPU laptops, try `WGPU_POWER_PREF=low` to select the integrated adapter. If the window still opens blank under DirectX 12, try `WGPU_DX12_PRESENTATION_SYSTEM=Visual`:
+
+     ```powershell
+     $env:WGPU_POWER_PREF = 'low'
+     $env:WGPU_DX12_PRESENTATION_SYSTEM = 'Visual'
+     curvebook
+     ```
+
 3. Fall back to the CPU-only CLI or MCP mode. Both `curvebook-cli` and `curvebook-cli mcp` run every statistical test, curve fit, and SVG/PDF/PNG/TIFF export on the CPU, without a GPU.
+
+When reporting a Windows startup or blank-window issue, attach the diagnostic log file at `%LOCALAPPDATA%\CurveBook\startup.log` (or `%LOCALAPPDATA%\Packages\JakobSture.CurveBook_*\LocalCache\Local\CurveBook\startup.log` for Microsoft Store installs).
 
 Note that `curvebook --headless-once` is a startup diagnostic, not a general headless export mode. It renders a single 800×520 software smoke-test frame, discards it, and exits.
 

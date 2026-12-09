@@ -127,9 +127,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let env_port = std::env::var("CURVEBOOK_CONTROL_PORT").ok();
     let env_token = std::env::var("CURVEBOOK_CONTROL_TOKEN").ok();
+    curvebook::startup_log::install_panic_hook(should_show_native_startup_error_dialog(&args, env_port.as_deref(), &|key| std::env::var_os(key)));
     match run_with_process_env(&args, env_port.as_deref(), env_token.as_deref(), |key| std::env::var_os(key)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
+            curvebook::startup_log::log_line("startup_error", &err.message);
             if !err.dialog_already_shown {
                 eprintln!("error: {}", err.message);
             }
@@ -539,6 +541,9 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
     let no_prefs = is_no_prefs_enabled(&env_get);
     let app_paths = resolve_app_paths_with_env(exe_dir.as_deref(), cfg.portable_dir.as_deref(), &env_get)?;
+    if !no_prefs && !cfg.headless_once {
+        curvebook::startup_log::init_startup_log(app_paths.data_dir.join("startup.log"));
+    }
     let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(&env_get)?) } else { None };
     let _validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
 

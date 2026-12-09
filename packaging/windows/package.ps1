@@ -186,9 +186,17 @@ foreach ($varName in $signingSecretVars) {
 $HostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($Arch -ne 'arm64' -or $HostArch -eq 'arm64') {
   Invoke-Native 'curvebook-cli --version' { & (Join-Path $Stage 'curvebook-cli.exe') --version }
+  $savedNoPrefs = [Environment]::GetEnvironmentVariable('CURVEBOOK_NO_PREFS')
+  try {
+    $env:CURVEBOOK_NO_PREFS = '1'
+    Invoke-Native 'curvebook --headless-once' { & (Join-Path $Stage 'curvebook.exe') --headless-once }
+  }
+  finally {
+    [Environment]::SetEnvironmentVariable('CURVEBOOK_NO_PREFS', $savedNoPrefs)
+  }
 } elseif ($env:CI -match '^(1|true|yes)$') {
-  throw "refusing to skip curvebook-cli --version smoke test in CI: $Arch binary cannot execute on $HostArch host"
+  throw "refusing to skip smoke tests in CI: $Arch binaries cannot execute on $HostArch host"
 } else {
-  Write-Output "skipping curvebook-cli --version: an $Arch build doesn't run on this $HostArch machine"
+  Write-Output "skipping smoke tests: an $Arch build doesn't run on this $HostArch machine"
 }
 Get-Item $Msi | Format-Table Name, Length

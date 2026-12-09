@@ -794,6 +794,89 @@ fn classify_wgpu_surface_status_maps_recovery_actions_and_diagnostics() {
 }
 
 #[test]
+fn build_wgpu_configuration_preserves_low_latency_surface_config() {
+    let repaint_ctx = Arc::new(curvebook_platform::sync::Mutex::new(None));
+    let config = super::build_wgpu_configuration(repaint_ctx);
+    assert_eq!(config.surface, eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY);
+}
+
+#[test]
+fn windows_adapter_selector_ranks_power_preference_backends_and_warp_fallback() {
+    use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
+
+    let hybrid = [
+        AdapterCandidate { backend: Backend::Vulkan, device_type: DeviceType::IntegratedGpu, surface_supported: true, name: "Intel Iris Xe (Vk)" },
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: true, name: "NVIDIA RTX" },
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::IntegratedGpu, surface_supported: true, name: "Intel Iris Xe (DX12)" },
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: true, name: "Microsoft Basic Render Driver" },
+    ];
+    // LowPower prefers IntegratedGpu DX12 over IntegratedGpu Vulkan and over DiscreteGpu DX12.
+    assert_eq!(super::select_windows_adapter_index(&hybrid, PowerPreference::LowPower), Some(2));
+    // HighPerformance prefers DiscreteGpu DX12 over IntegratedGpu.
+    assert_eq!(super::select_windows_adapter_index(&hybrid, PowerPreference::HighPerformance), Some(1));
+
+    // When hardware adapters are not surface-compatible, falls back to surface-compatible Cpu (WARP).
+    let warp_fallback = [
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: false, name: "NVIDIA RTX" },
+        AdapterCandidate { backend: Backend::Vulkan, device_type: DeviceType::IntegratedGpu, surface_supported: false, name: "Intel Iris Xe" },
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: true, name: "Microsoft Basic Render Driver" },
+    ];
+    assert_eq!(super::select_windows_adapter_index(&warp_fallback, PowerPreference::LowPower), Some(2));
+    assert_eq!(super::select_windows_adapter_index(&warp_fallback, PowerPreference::HighPerformance), Some(2));
+
+    // When no adapter is surface-compatible, returns None and formats a clear diagnostic listing adapters.
+    let incompatible = [
+        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: false, name: "Broken GPU" },
+        AdapterCandidate { backend: Backend::Gl, device_type: DeviceType::Cpu, surface_supported: false, name: "Software GL" },
+    ];
+    assert_eq!(super::select_windows_adapter_index(&incompatible, PowerPreference::LowPower), None);
+    let err = super::format_no_compatible_windows_adapter_error(&incompatible);
+    assert!(err.contains("Broken GPU") && err.contains("Software GL") && err.contains("surface_supported=false"));
+    assert!(super::format_no_compatible_windows_adapter_error(&[]).contains("no wgpu adapters"));
+}
+
+#[test]
+fn runtime_gpu_errors_queue_once_and_surface_as_graphics_device_notice() -> Result<(), String> {
+    let mut h = GuiHarness::new(960.0, 640.0, false, |_, _| Ok(()))?;
+    let slot = Arc::new(curvebook_platform::sync::Mutex::new(None));
+    h.app = h.app.with_device_lost_slot(Arc::clone(&slot), false);
+
+    // 1. Uncaptured GPU error queues once and surfaces as `graphics_device_notice` on `step_logic`.
+    let uncaptured_reported = AtomicBool::new(false);
+    super::queue_runtime_graphics_error(
+        &uncaptured_reported,
+        &slot,
+        &h.ctx,
+        "wgpu.uncaptured_error",
+        "uncaptured GPU error",
+        "DX12 validation error: invalid swapchain state",
+    );
+    // Second uncaptured error is suppressed by `uncaptured_reported`.
+    super::queue_runtime_graphics_error(&uncaptured_reported, &slot, &h.ctx, "wgpu.uncaptured_error", "uncaptured GPU error", "secondary noise");
+    h.app.step_logic(&h.ctx);
+    let notice = h.app.graphics_device_notice().ok_or("expected graphics_device_notice for uncaptured GPU error")?;
+    assert_eq!(notice.severity, NoticeSeverity::Error);
+    assert!(notice.message.contains("uncaptured GPU error") && notice.message.contains("DX12 validation error"));
+    assert!(!notice.message.contains("secondary noise"));
+
+    // 2. Subsequent GPU device-lost event also surfaces cleanly after the prior notice was polled.
+    let device_lost_reported = AtomicBool::new(false);
+    super::queue_runtime_graphics_error(
+        &device_lost_reported,
+        &slot,
+        &h.ctx,
+        "wgpu.device_lost",
+        "GPU device lost",
+        "Unknown: DXGI_ERROR_DEVICE_REMOVED",
+    );
+    h.app.step_logic(&h.ctx);
+    let lost_notice = h.app.graphics_device_notice().ok_or("expected graphics_device_notice for device lost")?;
+    assert_eq!(lost_notice.severity, NoticeSeverity::Error);
+    assert!(lost_notice.message.contains("GPU device lost") && lost_notice.message.contains("DXGI_ERROR_DEVICE_REMOVED"));
+    Ok(())
+}
+
+#[test]
 fn aud_13_12_live_screenshot_frame_budget_overflow_branches() {
     let req_id = serde_json::json!("shot-overflow");
     let png = vec![0x89u8; 512];
