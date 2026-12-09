@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
-//! Deterministic dense stress-scene screenshot renderer for the iterative UI
-//! evaluation harness (`.claude/skills/ui-harness/SKILL.md`).
+//! Deterministic dense stress-scene screenshot renderer for UI review and the
+//! reference workspace renders listed in `ASSETS.md`.
 //!
 //! Renders realistic multi-sheet workspace states (24 XY tables, 4 nonlinear fits
 //! including partial/ambiguous curves that trigger warnings and `Interpret`
