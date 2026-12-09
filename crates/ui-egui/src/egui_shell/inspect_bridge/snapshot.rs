@@ -541,9 +541,7 @@ fn lookup_bounds_px_indexed(
     wid: &str,
     include_bounds: bool,
 ) -> Option<[f64; 4]> {
-    include_bounds
-        .then(|| meta_index.get(wid).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, scale_factor)))
-        .flatten()
+    include_bounds.then(|| meta_index.get(wid).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, scale_factor))).flatten()
 }
 
 fn navigator_section_slug(section: curvebook_doc::SheetSection) -> &'static str {

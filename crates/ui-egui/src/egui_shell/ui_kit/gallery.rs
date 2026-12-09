@@ -475,9 +475,8 @@ pub(crate) fn popover_gallery(
             .unwrap_or_else(|| measure_gallery_more_width(&ctx.layer_painter(egui::LayerId::background()), tokens, more.label))
             .max(m.min_toolbar_target_pt)
     });
-    let well_inner_w = (cols as f32) * card_w
-        + ((cols.saturating_sub(1)) as f32) * gap
-        + if spec.well.more.is_some() { m.space_xs + more_w } else { 0.0 };
+    let well_inner_w =
+        (cols as f32) * card_w + ((cols.saturating_sub(1)) as f32) * gap + if spec.well.more.is_some() { m.space_xs + more_w } else { 0.0 };
     let well_inner_h = (rows as f32) * card_h + ((rows.saturating_sub(1)) as f32) * gap;
     let well_w = well_inner_w + pad_x * 2.0;
     let well_h = spec.well.well_height.unwrap_or(well_inner_h + pad_y * 2.0).max(well_inner_h + pad_y * 2.0);

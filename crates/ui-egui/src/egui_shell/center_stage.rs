@@ -24,8 +24,7 @@ use crate::egui_shell::results_view::{
 };
 use crate::egui_shell::sheet_find_bar::{
     DataSheetFindMatch, DataSheetFindOverlay, ResultSheetFindOverlay, find_matches_in_data_sheet_cached_bounded,
-    find_matches_in_result_sheet_cached_bounded,
-    render_sheet_find_bar, set_active_find_locale,
+    find_matches_in_result_sheet_cached_bounded, render_sheet_find_bar, set_active_find_locale,
 };
 use crate::egui_shell::welcome_hub::render_welcome_hub;
 use crate::egui_shell::widgets::dropdown;

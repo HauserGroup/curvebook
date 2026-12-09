@@ -2570,9 +2570,7 @@ fn transform_dataset_curve(
                     return Err(TransformError::InvalidInput { message: String::from("curve calculus integral produced empty output") });
                 };
                 if tx != x_norm {
-                    return Err(TransformError::InvalidInput {
-                        message: format!("curve calculus integral x mismatch: expected {x_norm}, got {tx}"),
-                    });
+                    return Err(TransformError::InvalidInput { message: format!("curve calculus integral x mismatch: expected {x_norm}, got {tx}") });
                 }
                 out.push((row, tx, ty));
             }

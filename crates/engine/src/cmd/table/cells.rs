@@ -464,10 +464,7 @@ pub(crate) fn exec_set_x_cells(ctx: &mut Ctx<'_>, p: SetXCellsParams) -> Result<
             ));
         }
         if s0 > s1 {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("`clear_range.subcol_start` ({s0}) must be <= `subcol_end` ({s1})"),
-            ));
+            return Err(EngineError::with_code(ErrorCode::BadInput, format!("`clear_range.subcol_start` ({s0}) must be <= `subcol_end` ({s1})")));
         }
         let (id, edited_count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, true, |ds| {
             if let TableArchetype::Xy(xy) = &ds.archetype

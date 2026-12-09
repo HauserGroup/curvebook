@@ -136,18 +136,25 @@ fn r1_s12_09_live_attach_stream_dispatch_forwards_tools_and_resources() -> Resul
     let token = String::from("r1-s12-09-stream-token");
     let auth = curvebook_platform::ControlAuth::from_token(&token)?;
     let mut app = UiApp::new();
-    let mut state = McpServerState::with_control_port(IN_PROCESS_CONTROL_PORT_SENTINEL)?.with_control_token(&token)?.with_control_handler(move |method, params| {
-        let auth_line = serde_json::to_string(&json!({"id": 0, "method": "auth", "params": {"token": auth.as_str()}})).map_err(|e| e.to_string())?;
-        let req_line = serde_json::to_string(&json!({"id": "mcp-1", "method": method, "params": params})).map_err(|e| e.to_string())?;
-        let input = format!("{auth_line}\n{req_line}\n");
-        let mut reader = BufReader::new(Cursor::new(input.as_bytes()));
-        let mut out = Vec::new();
-        let _ = curvebook_ui_egui::serve_control_stream_with_quit(&mut app, &mut reader, &mut out, &auth).map_err(|e| e.to_string())?;
-        let text = String::from_utf8(out).map_err(|e| e.to_string())?;
-        let reply_line = text.lines().nth(1).ok_or_else(|| format!("missing control reply in `{text}`"))?;
-        let parsed: Value = serde_json::from_str(reply_line).map_err(|e| e.to_string())?;
-        if parsed["ok"] == json!(true) { Ok(parsed["result"].clone()) } else { Err(parsed["error"].as_str().unwrap_or("control error").to_owned()) }
-    });
+    let mut state = McpServerState::with_control_port(IN_PROCESS_CONTROL_PORT_SENTINEL)?.with_control_token(&token)?.with_control_handler(
+        move |method, params| {
+            let auth_line =
+                serde_json::to_string(&json!({"id": 0, "method": "auth", "params": {"token": auth.as_str()}})).map_err(|e| e.to_string())?;
+            let req_line = serde_json::to_string(&json!({"id": "mcp-1", "method": method, "params": params})).map_err(|e| e.to_string())?;
+            let input = format!("{auth_line}\n{req_line}\n");
+            let mut reader = BufReader::new(Cursor::new(input.as_bytes()));
+            let mut out = Vec::new();
+            let _ = curvebook_ui_egui::serve_control_stream_with_quit(&mut app, &mut reader, &mut out, &auth).map_err(|e| e.to_string())?;
+            let text = String::from_utf8(out).map_err(|e| e.to_string())?;
+            let reply_line = text.lines().nth(1).ok_or_else(|| format!("missing control reply in `{text}`"))?;
+            let parsed: Value = serde_json::from_str(reply_line).map_err(|e| e.to_string())?;
+            if parsed["ok"] == json!(true) {
+                Ok(parsed["result"].clone())
+            } else {
+                Err(parsed["error"].as_str().unwrap_or("control error").to_owned())
+            }
+        },
+    );
     assert!(state.set_workdir(Some(workdir)).is_err(), "combining control_port and workdir must be rejected");
 
     verify_live_attach_end_to_end(&mut state, workdir)?;

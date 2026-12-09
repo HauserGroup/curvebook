@@ -2076,11 +2076,7 @@ fn solve_cubic_piece_roots(piece: &CubicPiece, y_target: f64, seg_lo: f64, seg_h
                 |x| piece.eval(x) - y_target,
                 a,
                 b,
-                RootOptions {
-                    rel_tol: 4.0 * f64::EPSILON,
-                    abs_tol: 1e-13 * (b - a).abs().max(a.abs().max(b.abs())),
-                    max_iters: 100,
-                },
+                RootOptions { rel_tol: 4.0 * f64::EPSILON, abs_tol: 1e-13 * (b - a).abs().max(a.abs().max(b.abs())), max_iters: 100 },
             )
         {
             out.push(r);

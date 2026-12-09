@@ -1,9 +1,7 @@
 //! Shared crate-internal cell, UTF-8 title, and `MultipleVariablesTable` helpers used across
 //! `mv_pivot`, `archetype_convert`, `ops::reshape_select`, and `plate_and_tidy`.
 
-use curvebook_doc::{
-    Cell, CellValue, DataSetColumn, MAX_TITLE_BYTES, MultipleVariablesTable, XyTable, truncate_utf8_to_bytes, validate_title,
-};
+use curvebook_doc::{Cell, CellValue, DataSetColumn, MAX_TITLE_BYTES, MultipleVariablesTable, XyTable, truncate_utf8_to_bytes, validate_title};
 use curvebook_math::normalize_zero;
 
 use crate::error::TransformError;
@@ -53,11 +51,7 @@ pub(crate) fn bounded_prefixed_title(prefix: &str, body: &str, max_bytes: usize)
     let p_cap = truncate_utf8_to_bytes(p, max_p);
     let rem_body = max_bytes.saturating_sub(p_cap.len()).saturating_sub(sep.len());
     let body_cap = truncate_utf8_to_bytes(body, rem_body);
-    if p_cap.is_empty() {
-        truncate_utf8_to_bytes(body, max_bytes).to_owned()
-    } else {
-        format!("{p_cap}{sep}{body_cap}")
-    }
+    if p_cap.is_empty() { truncate_utf8_to_bytes(body, max_bytes).to_owned() } else { format!("{p_cap}{sep}{body_cap}") }
 }
 
 pub(crate) fn non_empty_or(text: &str, fallback: &str) -> String {

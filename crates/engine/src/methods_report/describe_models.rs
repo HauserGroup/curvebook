@@ -297,8 +297,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             )));
             if *ci_method == RegressionCiMethod::ProfileLikelihood {
                 let recorded_ci = if res.is_computed_up_to_date() { tab_first_row_text(res, "cox-beta-cis", "CI method") } else { None };
-                let non_converged =
-                    res.is_computed_up_to_date() && res.scalars.iter().any(|sc| sc.key == "Converged" && sc.value == 0.0);
+                let non_converged = res.is_computed_up_to_date() && res.scalars.iter().any(|sc| sc.key == "Converged" && sc.value == 0.0);
                 if recorded_ci == Some("Wald") {
                     if non_converged {
                         runs.push(plain(

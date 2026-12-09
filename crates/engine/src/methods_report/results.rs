@@ -29,10 +29,7 @@ pub(super) fn append_results_section(blocks: &mut Vec<ReportBlock>, doc: &Projec
                 .push(bullet_kv(&format!("{}{ds_suffix}", entry.key), [plain(format!("{}{units_suffix}", format_stat_value(entry.value)))]));
         }
         if res.scalars.len() > shown_scalars {
-            scalar_bullets.push(vec![plain(format!(
-                "Showing first {shown_scalars} of {} stored scalar outputs.",
-                res.scalars.len()
-            ))]);
+            scalar_bullets.push(vec![plain(format!("Showing first {shown_scalars} of {} stored scalar outputs.", res.scalars.len()))]);
         }
         blocks.push(ReportBlock::Paragraph(vec![bold("Key scalar outputs:")]));
         blocks.push(ReportBlock::Bullets(scalar_bullets));

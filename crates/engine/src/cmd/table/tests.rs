@@ -232,11 +232,8 @@ fn set_x_cells_clear_range_and_duplicate_column_support_undo() -> Result<(), Str
     .map_err(|e| e.to_string())?;
 
     // CB-423: compact clear_range clears X cells [1..=2] without dense null array
-    s.execute(
-        "table.setXCells",
-        json!({ "sheet_id": "xy-1", "clear_range": { "row_start": 1, "row_end": 2, "subcol_start": 0, "subcol_end": 0 } }),
-    )
-    .map_err(|e| e.to_string())?;
+    s.execute("table.setXCells", json!({ "sheet_id": "xy-1", "clear_range": { "row_start": 1, "row_end": 2, "subcol_start": 0, "subcol_end": 0 } }))
+        .map_err(|e| e.to_string())?;
     {
         let ds = s.document().data_sheet(&SheetId::new("xy-1")).ok_or("missing xy-1")?;
         assert_eq!(ds.x_or_time_cell(0, 0).and_then(Cell::active_number), Some(1.0));
@@ -245,10 +242,7 @@ fn set_x_cells_clear_range_and_duplicate_column_support_undo() -> Result<(), Str
         assert_eq!(ds.x_or_time_cell(3, 0).and_then(Cell::active_number), Some(4.0));
     }
     s.execute("edit.undo", json!({})).map_err(|e| e.to_string())?;
-    assert_eq!(
-        s.document().data_sheet(&SheetId::new("xy-1")).ok_or("missing xy-1")?.x_or_time_cell(1, 0).and_then(Cell::active_number),
-        Some(2.0)
-    );
+    assert_eq!(s.document().data_sheet(&SheetId::new("xy-1")).ok_or("missing xy-1")?.x_or_time_cell(1, 0).and_then(Cell::active_number), Some(2.0));
 
     // CB-423: table.duplicateColumn clones values, exclusions, and titles in one undoable command
     s.execute("table.duplicateColumn", json!({ "sheet_id": "xy-1", "col": 0, "title": "Group A (Copy)" })).map_err(|e| e.to_string())?;

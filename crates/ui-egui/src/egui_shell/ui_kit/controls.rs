@@ -7,8 +7,7 @@ use serde_json::{Value, json};
 
 use super::{
     TooltipMode, TooltipSpec, centered_singleline_text_y, elided_galley, paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped,
-    paint_vline_snapped, record_visible_viewport, show_card_frame, show_domain_tooltip, show_resolved_tooltip, snap_px, snap_rect_px,
-    snap_stroke_px,
+    paint_vline_snapped, record_visible_viewport, show_card_frame, show_domain_tooltip, show_resolved_tooltip, snap_px, snap_rect_px, snap_stroke_px,
 };
 use crate::egui_shell::icons::{ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};

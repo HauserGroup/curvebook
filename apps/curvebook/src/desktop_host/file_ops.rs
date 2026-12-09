@@ -759,10 +759,7 @@ fn prepare_confined_export_targets<'a>(
 /// Keep a rollback copy of `prepared.file_name` strictly inside `dir` without moving it, so the
 /// target never goes missing: an anchored hard link where supported, otherwise a synced sibling
 /// copy written through [`curvebook_platform::ConfinedDir`].
-fn create_confined_export_backup(
-    dir: &curvebook_platform::ConfinedDir,
-    prepared: &PreparedConfinedExportTarget<'_>,
-) -> Result<String, String> {
+fn create_confined_export_backup(dir: &curvebook_platform::ConfinedDir, prepared: &PreparedConfinedExportTarget<'_>) -> Result<String, String> {
     let pid = std::process::id();
     for _ in 0..32 {
         let seq = BATCH_EXPORT_STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

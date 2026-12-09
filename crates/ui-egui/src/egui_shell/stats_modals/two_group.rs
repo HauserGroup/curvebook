@@ -548,14 +548,12 @@ fn render_tost_equivalence_fields(
     let mut hi_draft = String::new();
     let mut bounds_changed = false;
     form.horizontal_wrapped(|row| {
-        let (ld, l_changed) =
-            row.f64_draft_textbox(TWO_GROUP_TOST_LOWER_ERR_KEY, lo_key, lo_label, 72.0, eq.lower, &app.locale_preset, lo_has_err);
+        let (ld, l_changed) = row.f64_draft_textbox(TWO_GROUP_TOST_LOWER_ERR_KEY, lo_key, lo_label, 72.0, eq.lower, &app.locale_preset, lo_has_err);
         lo_draft = ld;
         bounds_changed |= l_changed;
 
         row.ui.add_space(6.0);
-        let (hd, h_changed) =
-            row.f64_draft_textbox(TWO_GROUP_TOST_UPPER_ERR_KEY, hi_key, hi_label, 72.0, eq.upper, &app.locale_preset, hi_has_err);
+        let (hd, h_changed) = row.f64_draft_textbox(TWO_GROUP_TOST_UPPER_ERR_KEY, hi_key, hi_label, 72.0, eq.upper, &app.locale_preset, hi_has_err);
         hi_draft = hd;
         bounds_changed |= h_changed;
 

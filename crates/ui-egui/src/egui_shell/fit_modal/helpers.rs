@@ -145,10 +145,9 @@ pub(super) fn sync_fit_modal_state(
             effective_nl.custom_dsl.clone().unwrap_or_else(|| String::from("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"));
         state.r2_threshold_draft = effective_nl.flag_r_squared_below.map_or_else(String::new, |v| format_localized_draft_f64(v, preset));
         let (xmin_str, xmax_str) = match effective_nl.x_range_filter {
-            Some((lo, hi)) => (
-                lo.map_or_else(String::new, |v| format_fit_number(v, preset)),
-                hi.map_or_else(String::new, |v| format_fit_number(v, preset)),
-            ),
+            Some((lo, hi)) => {
+                (lo.map_or_else(String::new, |v| format_fit_number(v, preset)), hi.map_or_else(String::new, |v| format_fit_number(v, preset)))
+            }
             None => (String::new(), String::new()),
         };
         state.x_min_draft = xmin_str;

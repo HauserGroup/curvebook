@@ -920,11 +920,7 @@ pub(crate) fn mv_cell_token(cell: &Cell) -> Option<String> {
         CellValue::Number(v) if v.is_finite() => {
             let vn = normalize_zero(*v);
             let rounded = vn.round();
-            if (vn - rounded).abs() <= 1e-12 && rounded.abs() < 1e15 {
-                Some(format!("{}", rounded as i64))
-            } else {
-                Some(format!("{vn}"))
-            }
+            if (vn - rounded).abs() <= 1e-12 && rounded.abs() < 1e15 { Some(format!("{}", rounded as i64)) } else { Some(format!("{vn}")) }
         }
         CellValue::Empty | CellValue::Number(_) => None,
     }

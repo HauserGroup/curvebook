@@ -185,8 +185,7 @@ fn push_md_run(dst: &mut String, ch: char, count: usize, escape: bool) {
 
 fn is_plain_ascii_md_safe(text: &str) -> bool {
     text.bytes().all(|b| {
-        (0x20..0x7f).contains(&b)
-            && !matches!(b, b'*' | b'_' | b'~' | b'\\' | b'`' | b'|' | b'<' | b'>' | b'&' | b'#' | b'-' | b'+' | b'[' | b']')
+        (0x20..0x7f).contains(&b) && !matches!(b, b'*' | b'_' | b'~' | b'\\' | b'`' | b'|' | b'<' | b'>' | b'&' | b'#' | b'-' | b'+' | b'[' | b']')
     })
 }
 

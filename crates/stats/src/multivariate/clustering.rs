@@ -139,11 +139,7 @@ impl CentroidUpdateScratch {
     fn new(rows: &[Vec<f64>], k: usize, distance: ClusterDistance) -> Self {
         let transformed_rows = matches!(distance, ClusterDistance::Cosine | ClusterDistance::Pearson)
             .then(|| rows.iter().map(|r| transform_row_for_centroid(r, distance)).collect());
-        let members_by_cluster = if distance == ClusterDistance::Manhattan {
-            vec![Vec::new(); k]
-        } else {
-            Vec::new()
-        };
+        let members_by_cluster = if distance == ClusterDistance::Manhattan { vec![Vec::new(); k] } else { Vec::new() };
         Self { counts: vec![0_usize; k], transformed_rows, members_by_cluster, col_buf: Vec::new() }
     }
 

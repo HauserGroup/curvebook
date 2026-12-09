@@ -25,10 +25,7 @@ pub(crate) struct DiscoveredFont {
 
 pub(crate) fn is_sfnt_extension(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-        ext.eq_ignore_ascii_case("ttf")
-            || ext.eq_ignore_ascii_case("otf")
-            || ext.eq_ignore_ascii_case("ttc")
-            || ext.eq_ignore_ascii_case("otc")
+        ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") || ext.eq_ignore_ascii_case("ttc") || ext.eq_ignore_ascii_case("otc")
     })
 }
 

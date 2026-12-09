@@ -152,12 +152,7 @@ pub struct InfoViewFrameReport {
     pub hook_badge_count: usize,
 }
 
-fn matches_info_sheet_owner(
-    doc: &ProjectDocument,
-    info: &InfoSheet,
-    hook_info_id: Option<&SheetId>,
-    owner_source_data_id: Option<&SheetId>,
-) -> bool {
+fn matches_info_sheet_owner(doc: &ProjectDocument, info: &InfoSheet, hook_info_id: Option<&SheetId>, owner_source_data_id: Option<&SheetId>) -> bool {
     match hook_info_id {
         Some(explicit) => explicit == &info.id,
         None => {
@@ -379,13 +374,7 @@ pub(crate) fn build_info_sheet_ref_index(doc: &ProjectDocument, info: &InfoSheet
         for note in &ls.floating_notes {
             hooks.extend(extract_template_hooks(&note.body_markdown).into_iter().map(|h| ("Note hook", h)));
         }
-        let target = InlineHookTarget {
-            sheet_id: &ls.id,
-            title: &ls.title,
-            section_tag: "Layout",
-            context_prefix: "Layout",
-            owner_data_id: None,
-        };
+        let target = InlineHookTarget { sheet_id: &ls.id, title: &ls.title, section_tag: "Layout", context_prefix: "Layout", owner_data_id: None };
         record_inline_sheet_hooks(doc, info, &target, hooks, &mut index);
     }
 
@@ -643,12 +632,7 @@ fn render_constants_pane(
                 let mut rows_to_render = Vec::with_capacity(info.constants.len());
                 for (idx, c) in info.constants.iter().enumerate() {
                     let norm = c.name.trim().to_ascii_lowercase();
-                    let refs = state
-                        .ref_index_cache
-                        .as_ref()
-                        .and_then(|(_, _, index)| index.by_constant.get(&norm))
-                        .cloned()
-                        .unwrap_or_default();
+                    let refs = state.ref_index_cache.as_ref().and_then(|(_, _, index)| index.by_constant.get(&norm)).cloned().unwrap_or_default();
                     rows_to_render.push((idx, c, refs));
                 }
 

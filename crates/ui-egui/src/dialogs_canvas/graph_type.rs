@@ -438,12 +438,9 @@ mod tests {
     fn open_for_graph_preserves_active_preset_and_resolves_result_sheet_source() {
         let mut doc = ProjectDocument::new("Graph Type Test").expect("doc");
         let ds_id = SheetId::try_new("data-col").expect("id");
-        let ds = DataSheet::new(
-            ds_id.clone(),
-            "Col",
-            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("col")),
-        )
-        .expect("ds");
+        let ds =
+            DataSheet::new(ds_id.clone(), "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("col")))
+                .expect("ds");
         let spec = AnalysisSpec::new(
             "res-1",
             ds_id.clone(),

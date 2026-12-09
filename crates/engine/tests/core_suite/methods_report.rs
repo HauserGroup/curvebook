@@ -2085,13 +2085,10 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     // 1. CB-408: NotNested, PreferredWellDefinedFit, and Skipped model comparisons.
     let mut nl_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     nl_spec.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
-    nl_spec.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation {
-        alternative_equation_id: String::from("exponential_one_phase_decay"),
-    });
-    let mut res_not_nested = ResultSheet::new(
-        AnalysisSpec::new("res-not-nested", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl_spec.clone()))).unwrap(),
-    )
-    .unwrap();
+    nl_spec.comparison_question =
+        Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("exponential_one_phase_decay") });
+    let mut res_not_nested =
+        ResultSheet::new(AnalysisSpec::new("res-not-nested", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl_spec.clone()))).unwrap()).unwrap();
     res_not_nested.status = ResultStatus::UpToDate;
     res_not_nested.checklist.push(ChecklistItem {
         assumption: String::from("Model comparison nesting"),
@@ -2105,10 +2102,8 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     assert!(rep_nn.contains("NotNested") || rep_nn.contains("not nested"), "expected NotNested notice:\n{rep_nn}");
     assert!(!rep_nn.contains("extra-sum-of-squares F-test"), "must not claim F-test on NotNested:\n{rep_nn}");
 
-    let mut res_wd = ResultSheet::new(
-        AnalysisSpec::new("res-wd", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl_spec.clone()))).unwrap(),
-    )
-    .unwrap();
+    let mut res_wd =
+        ResultSheet::new(AnalysisSpec::new("res-wd", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl_spec.clone()))).unwrap()).unwrap();
     res_wd.status = ResultStatus::UpToDate;
     res_wd.tabs.push(ResultTab {
         id: String::from("model_comparison_well_defined"),
@@ -2144,8 +2139,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     mv_rm_spec.multifactor_columns = vec![0, 1, 2];
     mv_rm_spec.repeated_measures = RepeatedMeasuresDesign::None;
     mv_rm_spec.three_way_rm_factors = Some([true, false, false]);
-    let mut res_mv_rm =
-        ResultSheet::new(AnalysisSpec::new("res-mv-rm", "mv-1", AnalysisKind::FactorialAnova(mv_rm_spec)).unwrap()).unwrap();
+    let mut res_mv_rm = ResultSheet::new(AnalysisSpec::new("res-mv-rm", "mv-1", AnalysisKind::FactorialAnova(mv_rm_spec)).unwrap()).unwrap();
     res_mv_rm.status = ResultStatus::UpToDate;
     doc.result_sheets.push(res_mv_rm);
     let rep_mv_rm = generate_methods_report(&doc, &SheetId::new("res-mv-rm"), ReportFormat::PlainText).unwrap();
@@ -2215,8 +2209,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
         cut_height: None,
         emit_anova_tab: false,
     };
-    let mut res_km =
-        ResultSheet::new(AnalysisSpec::new("res-km-lloyd", "mv-1", AnalysisKind::Multivariate(km_spec)).unwrap()).unwrap();
+    let mut res_km = ResultSheet::new(AnalysisSpec::new("res-km-lloyd", "mv-1", AnalysisKind::Multivariate(km_spec)).unwrap()).unwrap();
     res_km.status = ResultStatus::UpToDate;
     doc.result_sheets.push(res_km);
     let rep_km = generate_methods_report(&doc, &SheetId::new("res-km-lloyd"), ReportFormat::PlainText).unwrap();
@@ -2253,8 +2246,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     assert!(!rep_rob.contains("confidence intervals and exact P values"), "RobustCauchy FullReport must omit CIs/P values:\n{rep_rob}");
 
     // 5. CB-430: Scalars & column headers capped with truncation footnotes, plus excess row cells note.
-    let mut res_wide =
-        ResultSheet::new(AnalysisSpec::new("res-wide", "col-1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
+    let mut res_wide = ResultSheet::new(AnalysisSpec::new("res-wide", "col-1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
     res_wide.status = ResultStatus::UpToDate;
     for i in 0..80 {
         res_wide.scalars.push(ResultScalarEntry { key: format!("S{i}"), data_set_index: None, value: i as f64, units: None });

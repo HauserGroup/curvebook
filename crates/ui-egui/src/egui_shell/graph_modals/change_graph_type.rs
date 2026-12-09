@@ -3,9 +3,7 @@
 //! (`gui-layout-spec.md` §8.11B).
 
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive, compile_graph};
-use curvebook_doc::{
-    ColumnDesignHint, ErrorBarMetric, GraphKind, GraphSheet, SummaryMeasure, SurvivalDisplayMetric, TableKind,
-};
+use curvebook_doc::{ColumnDesignHint, ErrorBarMetric, GraphKind, GraphSheet, SummaryMeasure, SurvivalDisplayMetric, TableKind};
 use egui::{Align2, CornerRadius, FontId, Mesh, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 

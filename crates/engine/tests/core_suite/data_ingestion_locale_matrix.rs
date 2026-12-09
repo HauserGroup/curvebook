@@ -385,10 +385,7 @@ fn ingestion_matrix_typed_edit_clipboard_import_csv_and_paste_link_equivalence()
                     // so `"1,234.56"` is stored as text instead of `1234.56` (unlike `de-DE` where `.`
                     // thousands are stripped). Tracked as a strict xfail under CB-125 so the suite
                     // turns red the moment `en-US` typed-edit thousands parsing is unified.
-                    assert_strict_xfail(
-                        XfailEntry::new("CB-125", "table.setCell en-US comma thousands separator parsing"),
-                        || res,
-                    );
+                    assert_strict_xfail(XfailEntry::new("CB-125", "table.setCell en-US comma thousands separator parsing"), || res);
                 }
             }
         }
@@ -653,39 +650,30 @@ fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
             assert_eq!(act_row.len(), exp_row.len(), "tidy-long [{tag}] row {r} col count mismatch");
             for (c, (a, e)) in act_row.iter().zip(exp_row.iter()).enumerate() {
                 if !THOUSANDS_CELLS.contains(&(r, c)) {
-                    assert!(
-                        cells_equal(a, e),
-                        "tidy-long [{tag}] non-thousands cell ({r}, {c}) mismatch: actual={a:?}, expected={e:?}"
-                    );
+                    assert!(cells_equal(a, e), "tidy-long [{tag}] non-thousands cell ({r}, {c}) mismatch: actual={a:?}, expected={e:?}");
                 }
             }
         }
-        assert_strict_xfail(
-            XfailEntry::new("CB-125", "table.importTidyLong thousands separator parsing"),
-            || {
-                for &(r, c) in THOUSANDS_CELLS {
-                    if !cells_equal(&snap.cells[r][c], &expected_cells[r][c]) {
-                        return Err(format!(
-                            "tidy-long [{tag}] thousands cell ({r}, {c}) mismatch: actual={:?}, expected={:?}",
-                            snap.cells[r][c], expected_cells[r][c]
-                        ));
-                    }
+        assert_strict_xfail(XfailEntry::new("CB-125", "table.importTidyLong thousands separator parsing"), || {
+            for &(r, c) in THOUSANDS_CELLS {
+                if !cells_equal(&snap.cells[r][c], &expected_cells[r][c]) {
+                    return Err(format!(
+                        "tidy-long [{tag}] thousands cell ({r}, {c}) mismatch: actual={:?}, expected={:?}",
+                        snap.cells[r][c], expected_cells[r][c]
+                    ));
                 }
-                Ok(())
-            },
-        );
+            }
+            Ok(())
+        });
         // `pivot_tidy_to_column` aligns paired observations on identical row indices (CB-115 / R30.6),
         // but does not copy `replicate_col` labels into `ColumnTable.row_titles`.
-        assert_strict_xfail(
-            XfailEntry::new("CB-115", "table.importTidyLong populate ColumnTable.row_titles from replicate_col"),
-            || {
-                if snap.subjects == expected_subjects.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>() {
-                    Ok(())
-                } else {
-                    Err(format!("tidy-long [{tag}] row_titles left empty: {:?}", snap.subjects))
-                }
-            },
-        );
+        assert_strict_xfail(XfailEntry::new("CB-115", "table.importTidyLong populate ColumnTable.row_titles from replicate_col"), || {
+            if snap.subjects == expected_subjects.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>() {
+                Ok(())
+            } else {
+                Err(format!("tidy-long [{tag}] row_titles left empty: {:?}", snap.subjects))
+            }
+        });
     }
 }
 
@@ -938,10 +926,7 @@ fn ingestion_matrix_cb125_locale_disambiguation_across_paths() {
                 // `table.importCsv` only adopts `thousands_separator` from `CsvOptions::detect(&text)`;
                 // when `100.000` / `1.234` outnumber `0,5`, detection picks dot decimal so explicit
                 // `decimal_separator: ","` falls back to `thousands_separator = None` and parses `100.000` as `100.0`.
-                assert_strict_xfail(
-                    XfailEntry::new("CB-125", "table.importCsv [de-DE] explicit decimal_separator=',' with 100.000"),
-                    || csv_check,
-                );
+                assert_strict_xfail(XfailEntry::new("CB-125", "table.importCsv [de-DE] explicit decimal_separator=',' with 100.000"), || csv_check);
             }
         }
 

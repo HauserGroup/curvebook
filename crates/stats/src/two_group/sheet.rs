@@ -42,10 +42,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, Cell, ChecklistItem, ChecklistStatus,
-    CurveSamplePoint, DataSheet, EquivalenceBoundsUnit, FittedCurveOverlay, LognormalRowTestMode, MultipleRowTestsSpec, MultipleVariablesTable,
-    ObservationAccounting, ObservationAccountingKind, PValueFormat, PairwiseComparisonRecord, ResultBootstrapDistribution, ResultCell, ResultSheet,
-    ResultTabKind, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole, XColumnMode,
+    AnalysisKind, AnalysisSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, Cell, ChecklistItem, ChecklistStatus, CurveSamplePoint,
+    DataSheet, EquivalenceBoundsUnit, FittedCurveOverlay, LognormalRowTestMode, MultipleRowTestsSpec, MultipleVariablesTable, ObservationAccounting,
+    ObservationAccountingKind, PValueFormat, PairwiseComparisonRecord, ResultBootstrapDistribution, ResultCell, ResultSheet, ResultTabKind,
+    TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole, XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;

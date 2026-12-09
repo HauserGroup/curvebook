@@ -169,8 +169,7 @@ fn hyp2f1_near_one_small_positive_b_or_c_minus_b_matches_math_oracle() {
     for (a, b, c, z) in cases {
         let (got, _) = hyp2f1_counted(a, b, c, z, 200_000);
         let got = got.unwrap_or_else(|| panic!("hyp2f1_counted({a}, {b}, {c}, {z}) returned None"));
-        let expected = curvebook_math::special::hyp2f1(a, b, c, z)
-            .unwrap_or_else(|e| panic!("math::hyp2f1({a}, {b}, {c}, {z}) failed: {e:?}"));
+        let expected = curvebook_math::special::hyp2f1(a, b, c, z).unwrap_or_else(|e| panic!("math::hyp2f1({a}, {b}, {c}, {z}) failed: {e:?}"));
         let rel = (got - expected).abs() / expected.abs().max(1e-300);
         assert!(rel <= 1e-9, "hyp2f1({a}, {b}, {c}, {z}): got={got}, expected={expected}, rel={rel:.3e}");
     }

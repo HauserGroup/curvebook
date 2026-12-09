@@ -58,8 +58,8 @@ use curvebook_math::sum::{SummaryMoments, pearson_r};
 use serde::{Deserialize, Serialize};
 
 use super::clustering::{
-    MAX_CLUSTERING_N, compute_mean_silhouette_from_dist, count_distinct_by_dist, count_distinct_rows, kmeans_pp_from_dist,
-    kmeans_pp_lloyd_unchecked, pairwise_distance_matrix, pairwise_distance_unchecked, repair_empty_clusters, seed_kmeans_pp_centroids,
+    MAX_CLUSTERING_N, compute_mean_silhouette_from_dist, count_distinct_by_dist, count_distinct_rows, kmeans_pp_from_dist, kmeans_pp_lloyd_unchecked,
+    pairwise_distance_matrix, pairwise_distance_unchecked, repair_empty_clusters, seed_kmeans_pp_centroids,
 };
 use super::types::KMeansResult;
 use crate::common::validate_finite_slice;
@@ -97,10 +97,7 @@ fn raw_euclidean_wcss(rows: &[Vec<f64>], assignments: &[usize], k: usize) -> f64
             }
         }
     }
-    rows.iter()
-        .zip(assignments.iter())
-        .filter_map(|(r, &c)| means.get(c).map(|m| sq_euclidean(r, m)))
-        .sum()
+    rows.iter().zip(assignments.iter()).filter_map(|(r, &c)| means.get(c).map(|m| sq_euclidean(r, m))).sum()
 }
 
 fn validate_kmeans_matrix(rows: &[Vec<f64>], k: usize) -> Result<(usize, usize), StatsError> {
@@ -1601,8 +1598,7 @@ mod tests {
     #[test]
     fn gap_statistic_rejects_excessive_b_refs_before_allocating() {
         let rows = vec![vec![0.0, 0.0], vec![0.1, 0.2], vec![5.0, 5.1], vec![5.2, 4.9]];
-        let err = compute_gap_statistic(&rows, 2, MAX_GAP_REFS + 1, KMeansAlgorithm::Lloyd, 7)
-            .expect_err("b_refs > MAX_GAP_REFS must be rejected");
+        let err = compute_gap_statistic(&rows, 2, MAX_GAP_REFS + 1, KMeansAlgorithm::Lloyd, 7).expect_err("b_refs > MAX_GAP_REFS must be rejected");
         assert!(matches!(err, StatsError::InvalidParameter { name: "gap_b_refs", .. }));
     }
 

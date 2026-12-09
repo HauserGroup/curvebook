@@ -469,7 +469,11 @@ fn find_matches_in_data_sheet_bounded(
                 for subcol in 0..x_subcols {
                     if let Some(cell) = sheet.archetype.x_or_time_cell(row, subcol) {
                         if cell_matches_query(cell, locale_preset, spec, &mut cell_buf, &mut lower_buf)
-                            && !push_bounded(&mut out, DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, subcol)), &mut truncated)
+                            && !push_bounded(
+                                &mut out,
+                                DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, subcol)),
+                                &mut truncated,
+                            )
                         {
                             return (out, true);
                         }

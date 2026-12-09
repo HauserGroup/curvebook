@@ -5,9 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use curvebook_doc::{
-    Cell, CellValue, ColumnEqualsFilter, ConstantValue, LinkBorderColor, PlacementMode, infer_number_separators,
-};
+use curvebook_doc::{Cell, CellValue, ColumnEqualsFilter, ConstantValue, LinkBorderColor, PlacementMode, infer_number_separators};
 use curvebook_format::{CsvOptions, collapse_merged_header_rows, extract_preamble_info, parse_delimited_records, write_delimited_records};
 use curvebook_math::SafeClamp;
 use egui::{RichText, Stroke, Ui, vec2};
@@ -79,8 +77,7 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             if r.clicked() {
                 let w = wiz.to_mut();
                 w.origin_kind = kind;
-                if kind == ImportOriginKind::InternalDataSheet
-                    && w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none())
+                if kind == ImportOriginKind::InternalDataSheet && w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none())
                 {
                     w.source_sheet_id = app.document().data_sheets.first().map(|d| d.id.clone());
                     w.source_tab_id = None;
@@ -90,8 +87,7 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
                     let first_rs =
                         app.document().result_sheets.iter().find(|rs| rs.analyzable_data.is_some() || rs.tabs.iter().any(|t| !t.rows.is_empty()));
                     w.source_sheet_id = first_rs.map(|rs| rs.id.clone());
-                    w.source_tab_id =
-                        first_rs.and_then(|rs| if rs.analyzable_data.is_some() { None } else { rs.tabs.first().map(|t| t.id.clone()) });
+                    w.source_tab_id = first_rs.and_then(|rs| if rs.analyzable_data.is_some() { None } else { rs.tabs.first().map(|t| t.id.clone()) });
                 }
                 dirty = true;
             }
@@ -1127,14 +1123,7 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
                 .desired_width((ui.available_width() - 20.0).clamp_or_lo(180.0, 480.0)),
         )
     });
-    FormCtx::modal(ui, tokens, meta).record_modal(
-        &nr,
-        "import_paste.input.notes",
-        "textbox",
-        "Provenance Note",
-        Some(note_draft.clone()),
-        true,
-    );
+    FormCtx::modal(ui, tokens, meta).record_modal(&nr, "import_paste.input.notes", "textbox", "Provenance Note", Some(note_draft.clone()), true);
     if nr.changed() {
         wiz.to_mut().provenance_note = note_draft;
         dirty = true;
@@ -1872,10 +1861,7 @@ fn reshape_block_grid(grid: Vec<Vec<Cell>>, state: &ImportWizardEguiState) -> Re
         return Ok(Vec::new());
     }
     if flat_len > curvebook_doc::MAX_SHEET_CELLS {
-        return Err(format!(
-            "Block reshape input ({flat_len} cells) exceeds the maximum of {} cells.",
-            curvebook_doc::MAX_SHEET_CELLS
-        ));
+        return Err(format!("Block reshape input ({flat_len} cells) exceeds the maximum of {} cells.", curvebook_doc::MAX_SHEET_CELLS));
     }
     let flat: Vec<Cell> = grid.into_iter().flatten().collect();
     let block_cap = width.saturating_mul(rows_per_ds).max(width);
@@ -1883,10 +1869,7 @@ fn reshape_block_grid(grid: Vec<Vec<Cell>>, state: &ImportWizardEguiState) -> Re
     if blocks.len() <= 1 {
         return Ok(flat.chunks(width).map(<[Cell]>::to_vec).collect());
     }
-    let out_cols = blocks
-        .len()
-        .checked_mul(width)
-        .ok_or_else(|| String::from("Block reshape column count overflowed safe bounds."))?;
+    let out_cols = blocks.len().checked_mul(width).ok_or_else(|| String::from("Block reshape column count overflowed safe bounds."))?;
     if out_cols > curvebook_doc::MAX_DATA_SETS {
         return Err(format!(
             "Block reshape would create {out_cols} columns ({} blocks × {width}), exceeding the maximum of {} columns; increase Values/Row or Rows/DataSet.",
@@ -1895,9 +1878,7 @@ fn reshape_block_grid(grid: Vec<Vec<Cell>>, state: &ImportWizardEguiState) -> Re
         ));
     }
     let out_rows = blocks.iter().map(|b| b.len().div_ceil(width)).max().unwrap_or(0);
-    let total_cells = out_rows
-        .checked_mul(out_cols)
-        .ok_or_else(|| String::from("Block reshape cell count overflowed safe bounds."))?;
+    let total_cells = out_rows.checked_mul(out_cols).ok_or_else(|| String::from("Block reshape cell count overflowed safe bounds."))?;
     if total_cells > curvebook_doc::MAX_SHEET_CELLS {
         return Err(format!(
             "Block reshape output ({out_rows} × {out_cols} = {total_cells} cells) exceeds the maximum of {} cells.",

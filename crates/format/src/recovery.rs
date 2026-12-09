@@ -1020,10 +1020,7 @@ fn ensure_non_symlink_journal_dir(dir_path: &Path) -> Result<(), FormatError> {
                 && let Ok(parent_meta) = std::fs::symlink_metadata(parent)
                 && parent_meta.file_type().is_symlink()
             {
-                return Err(FormatError::Io(format!(
-                    "journal directory parent `{}` must not be a symbolic link",
-                    parent.display()
-                )));
+                return Err(FormatError::Io(format!("journal directory parent `{}` must not be a symbolic link", parent.display())));
             }
             return Ok(());
         }
@@ -1037,10 +1034,7 @@ fn ensure_non_symlink_journal_dir(dir_path: &Path) -> Result<(), FormatError> {
         match std::fs::symlink_metadata(cur) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return Err(FormatError::Io(format!(
-                        "journal directory ancestor `{}` must be a regular non-symlink directory",
-                        cur.display()
-                    )));
+                    return Err(FormatError::Io(format!("journal directory ancestor `{}` must be a regular non-symlink directory", cur.display())));
                 }
                 break;
             }

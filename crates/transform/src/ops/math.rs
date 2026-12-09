@@ -1612,15 +1612,9 @@ mod tests {
             xy.data_sets[0].display_decimals = Some(1);
         }
         let opts = super::MathTransformOptions { interchange_xy: true, ..super::MathTransformOptions::default() };
-        let out = super::execute_math_transform_with_options(
-            &sheet,
-            None,
-            None,
-            Epm::ReplicateEndpoints,
-            &opts,
-            &crate::ops::TransformContext::default(),
-        )
-        .unwrap();
+        let out =
+            super::execute_math_transform_with_options(&sheet, None, None, Epm::ReplicateEndpoints, &opts, &crate::ops::TransformContext::default())
+                .unwrap();
         let xy = th::as_xy(&out.data_sheet);
         assert_eq!(xy.x_display_decimals, Some(1));
         assert_eq!(xy.data_sets[0].display_decimals, Some(4));

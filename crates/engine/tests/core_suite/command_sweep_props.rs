@@ -464,10 +464,7 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
             json!({ "sheet_id": "xy-1", "role": "Categorical" }),
             json!({ "sheet_id": "missing", "title": "Bad" }),
         ],
-        "table.duplicateColumn" => vec![
-            json!({ "sheet_id": "xy-1", "col": 999 }),
-            json!({ "sheet_id": "missing", "col": 0 }),
-        ],
+        "table.duplicateColumn" => vec![json!({ "sheet_id": "xy-1", "col": 999 }), json!({ "sheet_id": "missing", "col": 0 })],
         "table.pasteLink" => vec![
             json!({ "target_sheet_id": "xy-1", "source_sheet_id": "xy-1" }),
             json!({ "target_sheet_id": "xy-dest", "source_sheet_id": "nonexistent" }),

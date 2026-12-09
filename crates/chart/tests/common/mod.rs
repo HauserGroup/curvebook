@@ -58,10 +58,7 @@ fn first_non_finite_primitive(scene: &ChartScene) -> Option<String> {
                 }
             }
             ScenePrimitive::Text(t)
-                if !t.anchor_pt.x.is_finite()
-                    || !t.anchor_pt.y.is_finite()
-                    || !t.font_size_pt.is_finite()
-                    || !t.rotation_deg.is_finite() =>
+                if !t.anchor_pt.x.is_finite() || !t.anchor_pt.y.is_finite() || !t.font_size_pt.is_finite() || !t.rotation_deg.is_finite() =>
             {
                 return Some(format!("non-finite text primitive: {t:?}"));
             }

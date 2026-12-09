@@ -1412,7 +1412,8 @@ fn graph_is_warning_or_stale_indexed(index: &curvebook_doc::SheetIndex<'_>, gs: 
     if !gs.initialized {
         return false;
     }
-    let missing_source = index.data_sheet(&gs.spec.primary_source_sheet_id).is_none() && index.result_sheet(&gs.spec.primary_source_sheet_id).is_none();
+    let missing_source =
+        index.data_sheet(&gs.spec.primary_source_sheet_id).is_none() && index.result_sheet(&gs.spec.primary_source_sheet_id).is_none();
     let stale_overlay = gs.spec.series.iter().any(|s| {
         s.regression_overlay.as_ref().is_some_and(|ro| {
             index

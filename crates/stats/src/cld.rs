@@ -649,11 +649,8 @@ mod tests {
 
     #[test]
     fn compute_cld_rejects_excessive_group_count() {
-        let groups: Vec<CldGroupInput> = (0..=MAX_CLD_GROUPS)
-            .map(|i| CldGroupInput { index: i, label: format!("G{i}"), mean: i as f64 })
-            .collect();
-        let err = compute_cld(&groups, &[], CldOptions::default())
-            .expect_err("groups.len() > MAX_CLD_GROUPS must be rejected");
+        let groups: Vec<CldGroupInput> = (0..=MAX_CLD_GROUPS).map(|i| CldGroupInput { index: i, label: format!("G{i}"), mean: i as f64 }).collect();
+        let err = compute_cld(&groups, &[], CldOptions::default()).expect_err("groups.len() > MAX_CLD_GROUPS must be rejected");
         assert!(matches!(err, StatsError::InvalidParameter { name: "cld_groups", .. }));
 
         let err_m = compute_cld_from_matrix(&groups, &[], CldOptions::default())

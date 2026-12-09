@@ -455,9 +455,7 @@ mod desktop {
                     full_text.push_str(&span.text);
                     orig_byte_to_span.resize(full_text.len(), span_idx);
                 }
-                let needs_bidi = direction == TextDirection::Rtl
-                    || contains_rtl_script(&full_text)
-                    || full_text.chars().any(is_bidi_format_char);
+                let needs_bidi = direction == TextDirection::Rtl || contains_rtl_script(&full_text) || full_text.chars().any(is_bidi_format_char);
                 if !needs_bidi {
                     for span in &rich.spans {
                         let (scale, y_off) = match span.script {

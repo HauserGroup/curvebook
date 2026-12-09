@@ -688,14 +688,7 @@ fn finalize_captioned_narrow_fit(
     }
     let w_no_split = measure_captioned_band(input, &modes, true, search, false);
     if w_no_split <= avail + 0.5 {
-        return CaptionedToolbarFit {
-            modes,
-            compact_mode,
-            show_more_button: true,
-            search,
-            split_toggle: false,
-            used_width_pt: w_no_split,
-        };
+        return CaptionedToolbarFit { modes, compact_mode, show_more_button: true, search, split_toggle: false, used_width_pt: w_no_split };
     }
     let w_no_util = measure_captioned_band(input, &modes, true, SearchVisibility::Hidden, false);
     CaptionedToolbarFit {

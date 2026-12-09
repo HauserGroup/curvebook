@@ -1201,15 +1201,11 @@ mod tests {
         let mut groups = Vec::with_capacity(200);
         for g in 0..200_usize {
             let obs: Vec<CompetingRiskObservation> = (0..35_usize)
-                .map(|j| CompetingRiskObservation {
-                    time: ((g * 35 + j + 1) as f64),
-                    status: CompetingRiskStatus::PrimaryEvent,
-                })
+                .map(|j| CompetingRiskObservation { time: ((g * 35 + j + 1) as f64), status: CompetingRiskStatus::PrimaryEvent })
                 .collect();
             groups.push((format!("G{g}"), obs));
         }
-        let err = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 0.0)
-            .expect_err("oversized k^3 * m must be rejected");
+        let err = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 0.0).expect_err("oversized k^3 * m must be rejected");
         assert!(matches!(err, StatsError::InvalidParameter { name: "gray_covariance_work", .. }));
     }
 }

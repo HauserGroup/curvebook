@@ -120,11 +120,8 @@ impl ClipboardBundle {
             String::new()
         };
         let need_raster = flavors.png || flavors.tiff || flavors.html;
-        let raster = if need_raster {
-            Some(render_scene(scene, target).map_err(|err| format!("clipboard raster render failed: {err}"))?)
-        } else {
-            None
-        };
+        let raster =
+            if need_raster { Some(render_scene(scene, target).map_err(|err| format!("clipboard raster render failed: {err}"))?) } else { None };
         let raw_png_bytes = if flavors.png || flavors.html {
             let r = raster.as_ref().ok_or_else(|| String::from("clipboard raster missing"))?;
             encode_png(r).map_err(|err| format!("clipboard PNG encode failed: {err}"))?
@@ -148,11 +145,7 @@ impl ClipboardBundle {
             String::new()
         };
         let png_bytes = if flavors.png { raw_png_bytes } else { Vec::new() };
-        let emf_bytes = if flavors.emf {
-            Some(encode_emf(scene).map_err(|err| format!("clipboard EMF encode failed: {err}"))?)
-        } else {
-            None
-        };
+        let emf_bytes = if flavors.emf { Some(encode_emf(scene).map_err(|err| format!("clipboard EMF encode failed: {err}"))?) } else { None };
 
         Ok(Self {
             pdf_bytes,
