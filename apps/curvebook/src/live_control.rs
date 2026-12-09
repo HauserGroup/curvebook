@@ -11,9 +11,9 @@ use curvebook_math::SafeClamp;
 use curvebook_platform::sync::Mutex;
 use curvebook_render::RenderTargetSpec;
 use curvebook_ui_egui::control_io::{
-    CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_PRE_AUTH_LIFETIME, ControlClientPool, ControlClientSlotGuard,
-    MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES, drain_oversized_control_reader_briefly,
-    read_bounded_control_line_with_eviction,
+    CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_PRE_AUTH_LIFETIME, CONTROL_REQUEST_QUEUE_CAPACITY, ControlClientPool,
+    ControlClientSlotGuard, MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES,
+    drain_oversized_control_reader_briefly, read_bounded_control_line_with_eviction,
 };
 pub use curvebook_ui_egui::control_io::{
     CONTROL_LINE_READ_DEADLINE, ControlLineReadStatus as LiveReadStatus, MAX_PRE_AUTH_CONTROL_LINE_BYTES, read_bounded_control_line_with_deadlines,
@@ -93,6 +93,11 @@ impl LiveControlServerGuard {
     pub fn shutdown_flag(&self) -> &Arc<AtomicBool> {
         &self.shutdown
     }
+
+    #[cfg(test)]
+    pub(crate) fn active_client_count(&self) -> usize {
+        self.active_clients.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for LiveControlServerGuard {
@@ -105,7 +110,7 @@ impl Drop for LiveControlServerGuard {
 #[derive(Clone)]
 pub struct LiveControlBridge {
     auth: ControlAuth,
-    request_tx: mpsc::Sender<LiveControlRequest>,
+    request_tx: mpsc::SyncSender<LiveControlRequest>,
     egui_ctx_cell: Arc<OnceLock<egui::Context>>,
     shutdown: Arc<AtomicBool>,
 }
@@ -114,7 +119,7 @@ impl LiveControlBridge {
     /// Construct a paired [`LiveControlBridge`] and [`LiveControlChannel`].
     #[must_use]
     pub fn new(auth: ControlAuth) -> (Self, LiveControlChannel) {
-        let (request_tx, request_rx) = mpsc::channel::<LiveControlRequest>();
+        let (request_tx, request_rx) = mpsc::sync_channel::<LiveControlRequest>(CONTROL_REQUEST_QUEUE_CAPACITY);
         let egui_ctx_cell = Arc::new(OnceLock::new());
         let shutdown = Arc::new(AtomicBool::new(false));
         let bridge = Self { auth, request_tx, egui_ctx_cell: Arc::clone(&egui_ctx_cell), shutdown: Arc::clone(&shutdown) };
@@ -142,18 +147,67 @@ impl LiveControlBridge {
     /// Queue one bounded raw frame onto the live UI window thread and await its response.
     #[must_use]
     pub fn dispatch_frame(&self, raw_bytes: Vec<u8>, conn_authenticated: bool) -> Option<LiveControlFrameOutput> {
+        self.dispatch_frame_with_limits(raw_bytes, conn_authenticated, None, None)
+    }
+
+    /// Queue one bounded raw frame onto the live UI window thread and await its response while
+    /// observing eviction, pre-auth deadlines, and server shutdown.
+    #[must_use]
+    pub fn dispatch_frame_with_limits(
+        &self,
+        raw_bytes: Vec<u8>,
+        conn_authenticated: bool,
+        evicted: Option<Arc<AtomicBool>>,
+        deadline: Option<Instant>,
+    ) -> Option<LiveControlFrameOutput> {
+        if self.is_shutdown()
+            || evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire))
+            || deadline.is_some_and(|limit| Instant::now() >= limit)
+        {
+            return None;
+        }
         let (reply_tx, reply_rx) = mpsc::channel::<Result<LiveControlFrameOutput, String>>();
-        let request = LiveControlRequest { raw_bytes, auth: self.auth.clone(), conn_authenticated, reply_tx };
-        if self.request_tx.send(request).is_err() {
+        let request = LiveControlRequest { raw_bytes, auth: self.auth.clone(), conn_authenticated, evicted: evicted.clone(), reply_tx };
+        if conn_authenticated {
+            let mut pending_request = request;
+            loop {
+                if self.is_shutdown() {
+                    return None;
+                }
+                match self.request_tx.try_send(pending_request) {
+                    Ok(()) => break,
+                    Err(mpsc::TrySendError::Full(returned)) => {
+                        pending_request = returned;
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => return None,
+                }
+            }
+        } else if self.request_tx.try_send(request).is_err() {
             return None;
         }
         if let Some(egui_ctx) = self.egui_ctx_cell.get() {
             egui_ctx.request_repaint();
         }
-        match reply_rx.recv() {
-            Ok(Ok(out)) => Some(out),
-            Ok(Err(err)) => Some(closing_window_error_output(&err)),
-            Err(_) => None,
+        loop {
+            if self.is_shutdown() || evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return None;
+            }
+            let wait = if let Some(limit) = deadline {
+                let remaining = limit.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return None;
+                }
+                Duration::from_millis(25).min(remaining)
+            } else {
+                Duration::from_millis(25)
+            };
+            match reply_rx.recv_timeout(wait) {
+                Ok(Ok(out)) => return Some(out),
+                Ok(Err(err)) => return Some(closing_window_error_output(&err)),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
         }
     }
 }
@@ -410,7 +464,9 @@ fn serve_live_control_io_with_slot<R: BufRead, W: Write>(
             }
             continue;
         }
-        let Some(out) = bridge.dispatch_frame(raw_bytes, conn_authenticated) else {
+        let dispatch_evicted = (!is_authed).then(|| slot.as_deref().map(|s| Arc::clone(s.evicted_flag()))).flatten();
+        let dispatch_deadline = (!is_authed).then_some(pre_auth_deadline);
+        let Some(out) = bridge.dispatch_frame_with_limits(raw_bytes, conn_authenticated, dispatch_evicted, dispatch_deadline) else {
             return Ok(());
         };
         let mut auth_failed_pre_auth = false;
@@ -504,6 +560,7 @@ pub struct LiveControlRequest {
     pub raw_bytes: Vec<u8>,
     pub auth: ControlAuth,
     pub conn_authenticated: bool,
+    pub evicted: Option<Arc<AtomicBool>>,
     pub reply_tx: mpsc::Sender<Result<LiveControlFrameOutput, String>>,
 }
 
@@ -638,6 +695,9 @@ impl CurveBookNativeApp {
         if let Some(ref ctrl) = self.live_control {
             let _ = ctrl.egui_ctx_cell.set(ctx.clone());
             while let Ok(req) = ctrl.request_rx.try_recv() {
+                if req.evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    continue;
+                }
                 pending.push(req);
             }
         }
@@ -650,7 +710,7 @@ impl CurveBookNativeApp {
         let mut immediate = Vec::new();
         for req in pending {
             if should_defer_to_settled_frame(&req)
-                || (defer_subsequent_commands && classify_control_frame(&req.raw_bytes) == ControlFrameKind::Command)
+                || (defer_subsequent_commands && is_request_authorized(&req) && classify_control_frame(&req.raw_bytes) == ControlFrameKind::Command)
             {
                 self.deferred_live_requests.push(DeferredLiveRequest { req, scroll_attempted: false });
                 defer_subsequent_commands = true;
@@ -940,6 +1000,9 @@ impl CurveBookNativeApp {
         let mut quit_requested = false;
         let mut needs_repaint = false;
         while let Some(deferred) = iter.next() {
+            if deferred.req.evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                continue;
+            }
             if quit_requested {
                 let _ = deferred.req.reply_tx.send(Err(String::from("desktop window is closing")));
                 continue;
@@ -2228,5 +2291,148 @@ mod tests {
         let hit = super::control_bridge::find_indexed_tab_widget_in_meta(&meta, 1).expect("index 1 in edit.tab.*");
         assert_eq!(hit.widget_id, "edit.tab.options");
         assert!(super::control_bridge::find_indexed_tab_widget_in_meta(&meta, 2).is_none());
+    }
+
+    #[test]
+    fn pre_auth_flood_with_stalled_ui_consumer_bounds_threads_and_queue_and_skips_evicted_frames() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_ui_egui::control_io::{CONTROL_REQUEST_QUEUE_CAPACITY, MAX_LIVE_PRE_AUTH_CONTROL_THREADS, MAX_PRE_AUTH_CONTROL_CLIENTS};
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+
+        use crate::desktop_host::{DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime};
+        use crate::gui_window::CurveBookNativeApp;
+
+        let auth = ControlAuth::from_token("preauth-flood-windowed-secret")?;
+        let (bridge, channel) = LiveControlBridge::new(auth.clone());
+
+        let viewport = ViewportMetrics::new(800.0, 600.0, 1.0);
+        let mut runtime = DesktopHostRuntime::new(DesktopHostConfig {
+            in_window_menus: true,
+            new_instance: true,
+            recovery_root: None,
+            initial_viewport: viewport,
+            ..DesktopHostConfig::default()
+        });
+        let outcome = runtime.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport })?;
+        let win_id = outcome.window_id.ok_or("missing opened window id")?;
+        let mut app = CurveBookNativeApp::new(runtime, win_id, None).with_live_control(channel);
+        let ctx = eframe::egui::Context::default();
+
+        let (accept_tx, accept_rx) = mpsc::channel::<(Vec<u8>, mpsc::Sender<Vec<u8>>)>();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let completed_count = Arc::new(AtomicUsize::new(0));
+        let in_flight_bg = Arc::clone(&in_flight);
+        let max_in_flight_bg = Arc::clone(&max_in_flight);
+        let completed_serve = Arc::clone(&completed_count);
+        let completed_reject = Arc::clone(&completed_count);
+
+        let mut guard = spawn_live_control_accept_loop_with_reject(
+            bridge.clone(),
+            move || match accept_rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(item) => Ok(item),
+                Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::new(ErrorKind::WouldBlock, "idle")),
+            },
+            move |(wire_bytes, reply_tx): (Vec<u8>, mpsc::Sender<Vec<u8>>), client_bridge: &LiveControlBridge| {
+                let current = in_flight_bg.fetch_add(1, Ordering::AcqRel) + 1;
+                max_in_flight_bg.fetch_max(current, Ordering::AcqRel);
+                let mut reader = Cursor::new(wire_bytes);
+                let mut out = Vec::new();
+                let res = serve_live_control_io(&mut reader, &mut out, client_bridge, |_| {});
+                let _ = reply_tx.send(out);
+                in_flight_bg.fetch_sub(1, Ordering::AcqRel);
+                completed_serve.fetch_add(1, Ordering::AcqRel);
+                res
+            },
+            move |(_wire_bytes, reply_tx)| {
+                let _ = reply_tx.send(Vec::new());
+                completed_reject.fetch_add(1, Ordering::AcqRel);
+            },
+        )?;
+
+        // Flood 64 unauthenticated connections sending complete frames while the UI consumer is stalled.
+        let mut flood_receivers = Vec::with_capacity(64);
+        for i in 0..64usize {
+            let (out_tx, out_rx) = mpsc::channel();
+            let frame = format!("{{\"id\":\"flood-{i}\",\"method\":\"ping\"}}\n").into_bytes();
+            accept_tx.send((frame, out_tx))?;
+            flood_receivers.push(out_rx);
+            // Pace slightly so the accept loop processes admissions and FIFO evictions continuously.
+            if i % 8 == 7 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        // Wait up to 500 ms for all evicted/rejected pre-auth handlers (>= 48 of 64) to exit promptly;
+        // active clients must stay <= 32 throughout and settle to <= MAX_PRE_AUTH_CONTROL_CLIENTS (16).
+        let min_exited = 64 - MAX_PRE_AUTH_CONTROL_CLIENTS;
+        let settle_deadline = Instant::now() + Duration::from_millis(500);
+        let mut max_guard_clients = 0usize;
+        while Instant::now() < settle_deadline {
+            let active = guard.active_client_count();
+            max_guard_clients = max_guard_clients.max(active);
+            assert!(
+                active <= MAX_LIVE_PRE_AUTH_CONTROL_THREADS,
+                "active_clients ({active}) exceeded MAX_LIVE_PRE_AUTH_CONTROL_THREADS ({MAX_LIVE_PRE_AUTH_CONTROL_THREADS})"
+            );
+            if completed_count.load(Ordering::Acquire) >= min_exited && active <= MAX_PRE_AUTH_CONTROL_CLIENTS {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(
+            completed_count.load(Ordering::Acquire) >= min_exited,
+            "evicted/rejected pre-auth handlers must finish within 500ms: completed {} < {min_exited}",
+            completed_count.load(Ordering::Acquire)
+        );
+        assert!(
+            max_in_flight.load(Ordering::Acquire) <= MAX_LIVE_PRE_AUTH_CONTROL_THREADS,
+            "max in-flight pre-auth threads ({}) exceeded ceiling ({MAX_LIVE_PRE_AUTH_CONTROL_THREADS})",
+            max_in_flight.load(Ordering::Acquire)
+        );
+        assert!(
+            max_guard_clients <= MAX_LIVE_PRE_AUTH_CONTROL_THREADS,
+            "max guard active_clients ({max_guard_clients}) exceeded ceiling ({MAX_LIVE_PRE_AUTH_CONTROL_THREADS})"
+        );
+        assert!(
+            guard.active_client_count() <= MAX_PRE_AUTH_CONTROL_CLIENTS,
+            "evicted pre-auth threads must exit promptly (< 500ms); still active: {}",
+            guard.active_client_count()
+        );
+        drop(flood_receivers);
+
+        // Now run poll_live_control: evicted frames must be skipped, so processed count <= 16 (and <= 48).
+        let processed = app.poll_live_control(&ctx);
+        assert!(
+            processed <= CONTROL_REQUEST_QUEUE_CAPACITY,
+            "queued requests ({processed}) must never exceed CONTROL_REQUEST_QUEUE_CAPACITY ({CONTROL_REQUEST_QUEUE_CAPACITY})"
+        );
+        assert!(
+            processed <= MAX_PRE_AUTH_CONTROL_CLIENTS,
+            "evicted pre-auth frames must be skipped by poll_live_control; processed {processed} > {MAX_PRE_AUTH_CONTROL_CLIENTS}"
+        );
+
+        // A legitimate authenticated request arriving immediately afterward must succeed.
+        let (legit_tx, legit_rx) = mpsc::channel();
+        let legit_frame = format!("{{\"id\":\"legit-1\",\"method\":\"ping\",\"token\":\"{}\"}}\n", auth.as_str()).into_bytes();
+        accept_tx.send((legit_frame, legit_tx))?;
+        let legit_deadline = Instant::now() + Duration::from_secs(2);
+        let mut legit_bytes = None;
+        while Instant::now() < legit_deadline {
+            let _ = app.poll_live_control(&ctx);
+            if let Ok(bytes) = legit_rx.try_recv() {
+                legit_bytes = Some(bytes);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let legit_out = legit_bytes.ok_or("timed out waiting for legitimate authenticated request reply")?;
+        let legit_json: Value = serde_json::from_slice(&legit_out)?;
+        assert_eq!(legit_json["ok"], json!(true), "legitimate authenticated client must succeed after pre-auth flood: {legit_json}");
+        assert_eq!(legit_json["id"], json!("legit-1"));
+
+        bridge.signal_shutdown();
+        guard.stop();
+        Ok(())
     }
 }
