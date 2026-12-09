@@ -909,6 +909,7 @@ mod arbitrary_dir_path_policy {
             )
             .expect_err("batch must fail on missing sheet");
         assert!(!batch_err.persisted_filesystem_steps.is_empty());
+        assert!(s_open.is_dirty(), "rolled-back session must stay dirty when persisted batch save diverges from memory");
         ok_cmd(&mut s_open, "project.save", json!({ "path": path.to_string_lossy() }));
 
         // 4. Genuine external modification must still be detected after undo.

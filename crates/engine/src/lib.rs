@@ -142,7 +142,7 @@ impl PartialEq for Session {
     }
 }
 
-fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocument) -> bool {
+pub(crate) fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocument) -> bool {
     let ProjectDocument {
         schema_version: sv_a,
         title: title_a,
