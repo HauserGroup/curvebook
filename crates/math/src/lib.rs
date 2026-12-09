@@ -58,6 +58,7 @@ pub use pvalue::{ConfidenceLevel, PValueFormat};
 pub use quantile::{quantile_type6_sorted, quantile_type7_sorted, sorted_finite};
 pub use rng::DeterministicRng;
 pub use rout::{RoutCoreResult, compute_rsdr, rout_detect_outliers_core};
+pub use special::with_math_work_budget;
 
 /// Canonicalize IEEE 754 negative zero (`-0.0`) to positive zero (`+0.0`), preserving `+0.0`,
 /// all non-zero finite and infinite values, and `NaN` bit-for-bit without epsilon snapping.

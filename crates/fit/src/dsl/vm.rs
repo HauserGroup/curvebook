@@ -10,7 +10,7 @@ use curvebook_math::SafeClamp;
 use curvebook_math::dist::{
     chi2_cdf, chi2_isf, chi2_sf, f_isf, f_pdf, f_sf, norm_cdf, norm_pdf, norm_ppf, student_t_pdf, student_t_sf, student_t_two_sided_isf,
 };
-use curvebook_math::special::{beta, digamma, erf, erfc, gamma, reg_beta, reg_gamma_p, reg_gamma_q};
+use curvebook_math::special::{beta, digamma, erf, erfc, gamma, reg_beta, reg_gamma_p, reg_gamma_q, with_math_work_budget};
 
 use crate::dsl::ast::{BinaryKind, BuiltinFn, CompiledProgram, OpCode, UnaryKind};
 use crate::dsl::limits::MAX_VM_STEPS;
@@ -675,7 +675,10 @@ fn eval_special_or_dist_builtin(bf: BuiltinFn, a: &[f64], max_work: usize) -> (O
         BuiltinFn::Hyp1F1 => hyp1f1_counted(a[0], a[1], a[2], max_work),
         BuiltinFn::Hyp2F1 => hyp2f1_counted(a[0], a[1], a[2], a[3], max_work),
         BuiltinFn::ConfluentU => confluent_u_counted(a[0], a[1], a[2], max_work),
-        other => (eval_simple_special_or_dist(other, a), 1),
+        other => {
+            let (res, work, exceeded) = with_math_work_budget(max_work, || eval_simple_special_or_dist(other, a));
+            if exceeded { (None, max_work.saturating_add(1)) } else { (res, work.max(1)) }
+        }
     }
 }
 
