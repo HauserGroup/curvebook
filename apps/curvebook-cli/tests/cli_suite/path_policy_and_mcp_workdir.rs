@@ -390,3 +390,181 @@ fn run_and_batch_stdin_and_source_workdir_containment() -> Result<(), Box<dyn st
     assert!(!dirs.workdir.join("leaked.curvebook").exists());
     Ok(())
 }
+
+#[test]
+fn cli_workdir_cap_std_containment_for_commands_batch_and_unpacked_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_format::save_project_unpacked_dir;
+
+    let dirs = TempDirPair::new("cb308-cli-workdir");
+    let sub = dirs.workdir.join("sub");
+    let plain_dir = sub.join("plain_dir");
+    let outside_dir = dirs.outside.join("out_dir");
+    fs::create_dir_all(&plain_dir)?;
+    fs::create_dir_all(&outside_dir)?;
+
+    let mut seed = Session::from_document(ProjectDocument::new("CLI Confined Study")?);
+    seed.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Data 1", "kind": "Column", "rows": 2, "cols": 1 }))?;
+    seed.execute("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 42.0 }] }))?;
+    seed.execute("graph.create", json!({ "sheet_id": "g1", "title": "Plot 1", "data_sheet_id": "d1" }))?;
+    let doc = seed.document().clone();
+
+    save_project_file(&sub.join("study.curvebook"), &doc)?;
+    save_project_unpacked_dir(&doc, &sub.join("study.curvebook.d"))?;
+    let outside_proj = dirs.outside.join("secret.curvebook");
+    let outside_unpacked = dirs.outside.join("secret.curvebook.d");
+    let outside_font = dirs.outside.join("secret.ttf");
+    save_project_file(&outside_proj, &doc)?;
+    save_project_unpacked_dir(&doc, &outside_unpacked)?;
+    fs::write(&outside_font, b"\x00\x01\x00\x00outside-font")?;
+
+    let wd_str = dirs.workdir.display().to_string();
+
+    // 1. Valid unpacked `.curvebook.d` round-trip via direct command and batch (with inferred export formats).
+    let ok_manifest = dirs.workdir.join("batch_ok.json");
+    fs::write(
+        &ok_manifest,
+        serde_json::to_vec_pretty(&json!({
+            "schema": "curvebook.batch.v1",
+            "project": "sub/study.curvebook.d",
+            "commands": [{ "cmd": "project.inspect" }],
+            "exports": [
+                { "out": "sub/batch_out.curvebook.d" },
+                { "sheet": "d1", "out": "sub/batch_out.csv" }
+            ]
+        }))?,
+    )?;
+    let ok_manifest_str = ok_manifest.display().to_string();
+
+    run_cli_cases(&[
+        CliCase {
+            label: "direct_unpacked_roundtrip",
+            args: &["project.inspect", "--in", "sub/study.curvebook.d", "--out", "sub/direct_out.curvebook.d", "--workdir", &wd_str, "--json"],
+            stdin: None,
+            expect: CliExpect::Ok,
+            stdout_contains: &["\"ok\": true"],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "direct_plain_dir_rejected",
+            args: &["project.inspect", "--in", "sub/study.curvebook", "--out", "sub/plain_dir", "--workdir", &wd_str, "--json"],
+            stdin: None,
+            expect: CliExpect::ExitCode(2),
+            stdout_contains: &["without a `.curvebook.d` suffix"],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "batch_unpacked_and_inferred_exports",
+            args: &["batch", &ok_manifest_str, "--workdir", &wd_str, "--json"],
+            stdin: None,
+            expect: CliExpect::Ok,
+            stdout_contains: &["\"exports_written\": 2"],
+            stderr_contains: &[],
+        },
+    ])?;
+    assert!(sub.join("direct_out.curvebook.d/manifest.json").is_file());
+    assert!(sub.join("batch_out.curvebook.d/manifest.json").is_file());
+    assert!(fs::read_to_string(sub.join("batch_out.csv"))?.contains("42"));
+
+    // 2. Symlink escapes across direct commands (`--in`/`--out`) and `batch` (`project`, inferred `exports`, `ttf_font`) fail with exit 2 (`path_escape`).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        symlink(&outside_proj, dirs.workdir.join("sym_in.curvebook"))?;
+        symlink(&outside_unpacked, dirs.workdir.join("sym_in.curvebook.d"))?;
+        symlink(&outside_dir, dirs.workdir.join("sym_out_dir"))?;
+        symlink(&outside_font, dirs.workdir.join("sym_font.ttf"))?;
+
+        let m_proj_arch = dirs.workdir.join("m_sym_proj_arch.json");
+        fs::write(&m_proj_arch, serde_json::to_vec_pretty(&json!({ "schema": "curvebook.batch.v1", "project": "sym_in.curvebook" }))?)?;
+        let m_proj_dir = dirs.workdir.join("m_sym_proj_dir.json");
+        fs::write(&m_proj_dir, serde_json::to_vec_pretty(&json!({ "schema": "curvebook.batch.v1", "project": "sym_in.curvebook.d" }))?)?;
+        let m_exp_out = dirs.workdir.join("m_sym_exp_out.json");
+        fs::write(
+            &m_exp_out,
+            serde_json::to_vec_pretty(&json!({
+                "schema": "curvebook.batch.v1",
+                "project": "sub/study.curvebook",
+                "exports": [{ "sheet": "d1", "out": "sym_out_dir/escaped.csv" }]
+            }))?,
+        )?;
+        let m_exp_font = dirs.workdir.join("m_sym_exp_font.json");
+        fs::write(
+            &m_exp_font,
+            serde_json::to_vec_pretty(&json!({
+                "schema": "curvebook.batch.v1",
+                "project": "sub/study.curvebook",
+                "exports": [{ "format": "pdf", "sheet": "g1", "out": "sub/should_not_exist.pdf", "ttf_font": "sym_font.ttf" }]
+            }))?,
+        )?;
+
+        let m_proj_arch_s = m_proj_arch.display().to_string();
+        let m_proj_dir_s = m_proj_dir.display().to_string();
+        let m_exp_out_s = m_exp_out.display().to_string();
+        let m_exp_font_s = m_exp_font.display().to_string();
+
+        run_cli_cases(&[
+            CliCase {
+                label: "direct_in_sym_archive",
+                args: &["project.inspect", "--in", "sym_in.curvebook", "--workdir", &wd_str, "--json"],
+                stdin: None,
+                expect: CliExpect::JsonError { exit: 2, code: "path_escape", category: "policy" },
+                stdout_contains: &[],
+                stderr_contains: &[],
+            },
+            CliCase {
+                label: "direct_in_sym_unpacked",
+                args: &["project.inspect", "--in", "sym_in.curvebook.d", "--workdir", &wd_str, "--json"],
+                stdin: None,
+                expect: CliExpect::JsonError { exit: 2, code: "path_escape", category: "policy" },
+                stdout_contains: &[],
+                stderr_contains: &[],
+            },
+            CliCase {
+                label: "direct_out_sym_dir",
+                args: &["project.inspect", "--in", "sub/study.curvebook", "--out", "sym_out_dir/escaped.curvebook", "--workdir", &wd_str, "--json"],
+                stdin: None,
+                expect: CliExpect::JsonError { exit: 2, code: "path_escape", category: "policy" },
+                stdout_contains: &[],
+                stderr_contains: &[],
+            },
+            CliCase {
+                label: "batch_sym_project_archive",
+                args: &["batch", &m_proj_arch_s, "--workdir", &wd_str, "--json"],
+                stdin: None,
+                expect: CliExpect::JsonError { exit: 2, code: "path_escape", category: "policy" },
+                stdout_contains: &[],
+                stderr_contains: &[],
+            },
+            CliCase {
+                label: "batch_sym_project_unpacked",
+                args: &["batch", &m_proj_dir_s, "--workdir", &wd_str, "--json"],
+                stdin: None,
+                expect: CliExpect::JsonError { exit: 2, code: "path_escape", category: "policy" },
+                stdout_contains: &[],
+                stderr_contains: &[],
+            },
+            CliCase {
+                label: "batch_sym_export_inferred_format",
+                args: &["batch", &m_exp_out_s, "--workdir", &wd_str, "--json"],
+                stdin: None,
+                expect: CliExpect::JsonError { exit: 2, code: "path_escape", category: "policy" },
+                stdout_contains: &[],
+                stderr_contains: &[],
+            },
+            CliCase {
+                label: "batch_sym_export_ttf_font",
+                args: &["batch", &m_exp_font_s, "--workdir", &wd_str, "--json"],
+                stdin: None,
+                expect: CliExpect::JsonError { exit: 2, code: "path_escape", category: "policy" },
+                stdout_contains: &[],
+                stderr_contains: &[],
+            },
+        ])?;
+        assert!(!outside_dir.join("escaped.curvebook").exists());
+        assert!(!outside_dir.join("escaped.csv").exists());
+        assert!(!sub.join("should_not_exist.pdf").exists());
+    }
+
+    Ok(())
+}

@@ -6,8 +6,8 @@ use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus
 use curvebook_engine::EngineError;
 use curvebook_engine::services::{
     self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
-    export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, resolve_json_target_by_name_or_id,
-    resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
+    export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, has_unpacked_dir_suffix,
+    resolve_json_target_by_name_or_id, resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
 };
 pub use curvebook_engine::services::{LoadedProject, is_unpacked_project_path, pdf_version_str};
 pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
@@ -350,7 +350,33 @@ pub fn detect_export_format_from_path(path: &Path) -> Result<ExportFormat, CliEr
         return Err(CliError::Usage(format!("output path `{}` is a directory without a `.curvebook.d` suffix", path.display())));
     }
     let registry = FormatRegistry::default_registry();
-    if let Some(exporter) = registry.exporter_for_path(path)
+    if let Some(exporter) = registry.exporter_for_path_with_dir_state(path, false, false)
+        && exporter.descriptor().id != "curvebook.d"
+        && let Some(fmt) = export_format_from_descriptor_id(exporter.descriptor().id)
+    {
+        return Ok(fmt);
+    }
+    let ext = path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| CliError::Usage(format!("output path `{}` has no recognizable format extension", path.display())))?;
+    parse_export_format(ext)
+}
+
+/// Infer [`ExportFormat`] from `raw_path` via [`FormatRegistry`], probing directory and
+/// unpacked-project state strictly through `policy` without ambient `std::fs` calls under
+/// [`ExternalPathPolicy::Workdir`].
+pub fn detect_export_format_from_path_with_policy(policy: &ExternalPathPolicy, raw_path: &str) -> Result<ExportFormat, CliError> {
+    let path = Path::new(raw_path);
+    let is_unpacked_dir = policy.is_unpacked_project_dir(raw_path)?;
+    if has_unpacked_dir_suffix(path) || is_unpacked_dir {
+        return Ok(ExportFormat::CurveBookDir);
+    }
+    if policy.is_dir(raw_path)? {
+        return Err(CliError::Usage(format!("output path `{}` is a directory without a `.curvebook.d` suffix", path.display())));
+    }
+    let registry = FormatRegistry::default_registry();
+    if let Some(exporter) = registry.exporter_for_path_with_dir_state(path, false, false)
         && exporter.descriptor().id != "curvebook.d"
         && let Some(fmt) = export_format_from_descriptor_id(exporter.descriptor().id)
     {
@@ -398,6 +424,18 @@ pub fn load_project_from_path_with_xlsx_options(
     services::load_project_from_path_with_xlsx_options(path, allow_delimited, xlsx_options).map_err(|err| map_project_load_error(path, err))
 }
 
+/// Load a [`ProjectDocument`] from a file path or unpacked `.curvebook.d` directory strictly
+/// through `policy`, optionally forwarding full [`XlsxImportOptions`] for `.xlsx` workbooks.
+pub fn load_project_from_path_with_policy(
+    policy: &ExternalPathPolicy,
+    raw_path: &str,
+    allow_delimited: bool,
+    xlsx_options: Option<&XlsxImportOptions>,
+) -> Result<(LoadedProject, usize), CliError> {
+    services::load_project_with_policy(policy, raw_path, allow_delimited, xlsx_options)
+        .map_err(|err| map_project_load_error(Path::new(raw_path), err))
+}
+
 /// Write an exported sheet or whole document to `req.out_path` using atomic writes and [`FormatRegistry`].
 pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSummary, CliError> {
     export_from_document_with_policy(req, &ExternalPathPolicy::Unconstrained)
@@ -416,6 +454,7 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
                 match policy {
                     ExternalPathPolicy::Workdir(guard) => {
                         let dir = guard.create_dir_all_and_open(&out_str).map_err(CliError::from)?;
+                        policy.guard_unpacked_project_write_in(&dir, &out_str, &WriteGuardContext::default())?;
                         curvebook_format::save_project_unpacked_dir_in(req.doc, &dir)?;
                         dir.dir_size_bytes().map_err(CliError::from)?
                     }
@@ -1096,5 +1135,60 @@ mod tests {
         assert!(!data.contains("omitted"), "{data}");
         let fig = super::recalculation_failed_warning(ExportFormat::Svg, &"boom");
         assert!(fig.ends_with("stale results omitted"), "{fig}");
+    }
+
+    #[test]
+    fn confined_detect_export_format_and_load_project_reject_escapes_and_allow_unpacked() {
+        use curvebook_doc::{ErrorCode, ProjectDocument};
+        use curvebook_engine::ExternalPathPolicy;
+        use curvebook_format::save_project_unpacked_dir;
+
+        use crate::error::CliError;
+
+        let root = std::env::temp_dir().join(format!("curvebook_convert_confined_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let workdir = root.join("workdir");
+        let outside = root.join("outside");
+        let plain_dir = workdir.join("plain");
+        let unpacked = workdir.join("study.curvebook.d");
+        std::fs::create_dir_all(&plain_dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let doc = ProjectDocument::new("Convert Policy Test").unwrap();
+        save_project_unpacked_dir(&doc, &unpacked).unwrap();
+        let outside_proj = outside.join("secret.curvebook");
+        save_project_file(&outside_proj, &doc).unwrap();
+
+        let policy = ExternalPathPolicy::workdir(&workdir).unwrap();
+        assert_eq!(super::detect_export_format_from_path_with_policy(&policy, "study.curvebook.d").unwrap(), ExportFormat::CurveBookDir);
+        assert_eq!(super::detect_export_format_from_path_with_policy(&policy, "nested/new.svg").unwrap(), ExportFormat::Svg);
+        assert!(matches!(super::detect_export_format_from_path_with_policy(&policy, "plain"), Err(CliError::Usage(_))));
+        let (loaded, bytes) = super::load_project_from_path_with_policy(&policy, "study.curvebook.d", false, None).unwrap();
+        assert_eq!(loaded.format_tag, "curvebook.d");
+        assert!(bytes > 0);
+
+        let is_escape = |err: &CliError| {
+            matches!(err, CliError::PathEscape(_)) || matches!(err, CliError::Engine(engine_err) if engine_err.code == ErrorCode::PathEscape)
+        };
+        assert!(is_escape(&super::detect_export_format_from_path_with_policy(&ExternalPathPolicy::RejectExternal, "out.csv").unwrap_err()));
+        assert!(is_escape(
+            &super::load_project_from_path_with_policy(&ExternalPathPolicy::RejectExternal, "study.curvebook.d", false, None).unwrap_err()
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let sym_dir = workdir.join("sym_outside");
+            let sym_proj = workdir.join("sym_secret.curvebook");
+            symlink(&outside, &sym_dir).unwrap();
+            symlink(&outside_proj, &sym_proj).unwrap();
+
+            assert!(is_escape(&super::detect_export_format_from_path_with_policy(&policy, "sym_outside/out.csv").unwrap_err()));
+            assert!(is_escape(&super::detect_export_format_from_path_with_policy(&policy, "sym_secret.curvebook").unwrap_err()));
+            assert!(is_escape(&super::load_project_from_path_with_policy(&policy, "sym_secret.curvebook", false, None).unwrap_err()));
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

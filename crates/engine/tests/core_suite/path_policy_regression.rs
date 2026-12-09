@@ -1714,4 +1714,264 @@ mod unpacked_dir_size_accounting_bounds {
         ok_cmd(&mut verify, "project.open", json!({ "path": unpacked_abs.to_string_lossy() }));
         assert!(verify.file_fingerprint().is_some());
     }
+
+    #[test]
+    fn workdir_confined_format_and_write_guard_helpers_reject_symlink_escapes_and_toctou_swaps() {
+        use curvebook_doc::{CURRENT_SCHEMA_VERSION, ProjectDocument};
+        use curvebook_format::{ZipWriter, save_project_bytes, save_project_file, save_project_unpacked_dir};
+
+        use crate::common::TempWorkspace;
+
+        let ws = TempWorkspace::new("cb308-confined-helpers");
+        let sub = ws.workdir.join("sub");
+        fs::create_dir_all(sub.join("plain_dir")).unwrap();
+
+        let doc = ProjectDocument::new("Confined Study").expect("doc");
+        save_project_file(&sub.join("valid.curvebook"), &doc).expect("save valid archive");
+        save_project_unpacked_dir(&doc, &sub.join("valid.curvebook.d")).expect("save valid unpacked");
+        fs::write(sub.join("data.csv"), "X,Y\n1,10\n2,20\n").unwrap();
+        fs::write(sub.join("disguised.csv"), save_project_bytes(&doc).expect("archive bytes")).unwrap();
+
+        let future_manifest = format!(r#"{{"format_magic":"curvebook-archive","schema_version":{}}}"#, CURRENT_SCHEMA_VERSION + 1);
+        let mut zip = ZipWriter::new();
+        zip.add_file("manifest.json", future_manifest.as_bytes().to_vec()).expect("add manifest");
+        fs::write(sub.join("newer.curvebook"), zip.finish().expect("finish zip")).unwrap();
+        fs::create_dir_all(sub.join("newer.curvebook.d")).unwrap();
+        fs::write(sub.join("newer.curvebook.d/manifest.json"), &future_manifest).unwrap();
+
+        assert_confined_helpers_allow_valid_subpaths(&ws.workdir);
+        assert_confined_helpers_reject_external_policy();
+
+        #[cfg(unix)]
+        assert_confined_helpers_reject_symlinks_and_toctou(&ws.workdir, &ws.outside, &doc);
+    }
+
+    fn assert_confined_helpers_allow_valid_subpaths(workdir: &std::path::Path) {
+        use curvebook_engine::services::{
+            import_registered_path_with_policy, load_project_with_policy, resolve_open_importer_with_policy,
+            resolve_project_save_exporter_with_policy,
+        };
+        use curvebook_engine::{ExternalPathPolicy, WriteTargetKind};
+        use curvebook_format::registry::{FormatRegistry, ImportOptions, ImportPayload};
+
+        let wd = ExternalPathPolicy::workdir(workdir).expect("workdir policy");
+        let reg = FormatRegistry::default_registry();
+
+        assert!(wd.is_dir("sub/plain_dir").expect("is_dir plain"));
+        assert!(!wd.is_dir("sub/data.csv").expect("is_dir file"));
+        assert!(!wd.is_dir("sub/missing.csv").expect("is_dir missing"));
+        assert!(wd.is_unpacked_project_dir("sub/valid.curvebook.d").expect("unpacked dir"));
+        assert!(!wd.is_unpacked_project_dir("sub/plain_dir").expect("plain not unpacked"));
+        assert!(wd.is_unpacked_project_path("sub/new_target.curvebook.d").expect("suffix path"));
+
+        assert!(wd.ensure_existing_archive_not_newer("sub/valid.curvebook").is_ok());
+        assert!(wd.ensure_existing_archive_not_newer("sub/missing.curvebook").is_ok());
+        assert_eq!(wd.ensure_existing_archive_not_newer("sub/newer.curvebook").expect_err("newer archive").code, ErrorCode::UnsupportedVersion);
+        assert_eq!(
+            wd.ensure_existing_native_target_not_newer("sub/newer.curvebook.d", true).expect_err("newer unpacked").code,
+            ErrorCode::UnsupportedVersion
+        );
+
+        assert_eq!(
+            wd.guard_non_project_write_target("sub/disguised.csv", WriteTargetKind::Export("csv"), None).expect_err("disguised archive").code,
+            ErrorCode::BadInput
+        );
+        assert_eq!(
+            wd.guard_non_project_write_target("sub/valid.curvebook.d", WriteTargetKind::Export("csv"), None).expect_err("unpacked overwrite").code,
+            ErrorCode::BadInput
+        );
+        assert_eq!(
+            wd.guard_non_project_write_target("sub/valid.curvebook", WriteTargetKind::TemplateArchive, None).expect_err("template over project").code,
+            ErrorCode::BadInput
+        );
+        assert!(wd.guard_non_project_write_target("sub/fresh.csv", WriteTargetKind::Export("csv"), None).is_ok());
+
+        let imp_unpacked = resolve_open_importer_with_policy(&wd, &reg, None, "sub/valid.curvebook.d", true).expect("resolve unpacked");
+        assert_eq!(imp_unpacked.descriptor().id, "curvebook.d");
+        let (unpacked_payload, unpacked_bytes) =
+            import_registered_path_with_policy(&wd, imp_unpacked, "sub/valid.curvebook.d", &ImportOptions::default()).expect("import unpacked");
+        assert!(unpacked_bytes.is_none() && matches!(unpacked_payload, ImportPayload::Report(_)));
+
+        let imp_csv = resolve_open_importer_with_policy(&wd, &reg, None, "sub/data.csv", true).expect("resolve csv");
+        assert_eq!(imp_csv.descriptor().id, "csv");
+        let (_, csv_bytes) = import_registered_path_with_policy(&wd, imp_csv, "sub/data.csv", &ImportOptions::default()).expect("import csv");
+        assert!(csv_bytes.is_some());
+
+        assert_eq!(
+            resolve_project_save_exporter_with_policy(&wd, &reg, None, "sub/valid.curvebook.d").expect("save unpacked").descriptor().id,
+            "curvebook.d"
+        );
+        assert_eq!(
+            resolve_project_save_exporter_with_policy(&wd, &reg, None, "sub/plain_dir").err().expect("plain dir save").code,
+            ErrorCode::BadInput
+        );
+
+        let (loaded_unpacked, bytes_u) = load_project_with_policy(&wd, "sub/valid.curvebook.d", false, None).expect("load unpacked");
+        assert_eq!(loaded_unpacked.format_tag, "curvebook.d");
+        assert!(bytes_u > 0);
+        let (loaded_csv, bytes_c) = load_project_with_policy(&wd, "sub/data.csv", true, None).expect("load csv");
+        assert_eq!(loaded_csv.format_tag, "csv");
+        assert!(bytes_c > 0);
+        assert_eq!(load_project_with_policy(&wd, "sub/data.csv", false, None).expect_err("csv rejected").code, ErrorCode::UnsupportedFormat);
+    }
+
+    fn assert_confined_helpers_reject_external_policy() {
+        use curvebook_engine::services::{import_registered_path_with_policy, load_project_with_policy, resolve_open_importer_with_policy};
+        use curvebook_engine::{ExternalPathPolicy, WriteTargetKind};
+        use curvebook_format::registry::{FormatRegistry, ImportOptions};
+
+        let reject = ExternalPathPolicy::RejectExternal;
+        let reg = FormatRegistry::default_registry();
+        let imp_unpacked = reg.importer_by_format("curvebook.d").expect("unpacked importer");
+
+        assert_eq!(reject.is_dir("sub/plain_dir").expect_err("reject is_dir").code, ErrorCode::PathEscape);
+        assert_eq!(reject.is_unpacked_project_path("sub/valid.curvebook.d").expect_err("reject unpacked").code, ErrorCode::PathEscape);
+        assert_eq!(reject.ensure_existing_archive_not_newer("sub/valid.curvebook").expect_err("reject newer").code, ErrorCode::PathEscape);
+        assert_eq!(
+            reject.guard_non_project_write_target("sub/fresh.csv", WriteTargetKind::Export("csv"), None).expect_err("reject guard").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            resolve_open_importer_with_policy(&reject, &reg, None, "sub/data.csv", true).err().expect("reject imp").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            import_registered_path_with_policy(&reject, imp_unpacked, "sub/valid.curvebook.d", &ImportOptions::default())
+                .expect_err("reject import")
+                .code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(load_project_with_policy(&reject, "sub/valid.curvebook", false, None).expect_err("reject load").code, ErrorCode::PathEscape);
+    }
+
+    #[cfg(unix)]
+    fn assert_confined_helpers_reject_symlinks_and_toctou(
+        workdir: &std::path::Path,
+        outside: &std::path::Path,
+        doc: &curvebook_doc::ProjectDocument,
+    ) {
+        use std::os::unix::fs::symlink;
+
+        use curvebook_engine::services::{
+            import_registered_path_with_policy, load_project_with_policy, resolve_open_importer_with_policy,
+            resolve_project_save_exporter_with_policy,
+        };
+        use curvebook_engine::{ExternalPathPolicy, WriteTargetKind};
+        use curvebook_format::registry::{FormatRegistry, ImportOptions};
+        use curvebook_format::{save_project_file, save_project_unpacked_dir};
+
+        let outside_dir = outside.join("outside_dir");
+        fs::create_dir_all(&outside_dir).unwrap();
+        let outside_archive = outside.join("secret.curvebook");
+        let outside_unpacked = outside.join("secret.curvebook.d");
+        let outside_csv = outside.join("secret.csv");
+        save_project_file(&outside_archive, doc).expect("save outside archive");
+        save_project_unpacked_dir(doc, &outside_unpacked).expect("save outside unpacked");
+        fs::write(&outside_csv, "X,Y\n9,999\n").unwrap();
+
+        symlink(&outside_archive, workdir.join("sym_archive.curvebook")).unwrap();
+        symlink(&outside_unpacked, workdir.join("sym_unpacked.curvebook.d")).unwrap();
+        symlink(&outside_csv, workdir.join("sym_csv.csv")).unwrap();
+        symlink(&outside_dir, workdir.join("sym_dir")).unwrap();
+        symlink(outside, workdir.join("sym_parent")).unwrap();
+
+        let wd = ExternalPathPolicy::workdir(workdir).expect("workdir policy");
+        let reg = FormatRegistry::default_registry();
+        let imp_unpacked = reg.importer_by_format("curvebook.d").expect("unpacked importer");
+        let imp_csv = reg.importer_by_format("csv").expect("csv importer");
+
+        for esc in ["sym_dir", "sym_unpacked.curvebook.d", "sym_csv.csv", "sym_parent/new.curvebook.d", "../outside/secret.csv"] {
+            assert_eq!(wd.is_dir(esc).expect_err(esc).code, ErrorCode::PathEscape, "is_dir({esc})");
+            assert_eq!(wd.is_unpacked_project_path(esc).expect_err(esc).code, ErrorCode::PathEscape, "is_unpacked_project_path({esc})");
+            assert_eq!(resolve_open_importer_with_policy(&wd, &reg, None, esc, true).err().expect(esc).code, ErrorCode::PathEscape);
+            assert_eq!(resolve_project_save_exporter_with_policy(&wd, &reg, None, esc).err().expect(esc).code, ErrorCode::PathEscape);
+        }
+
+        assert_eq!(wd.ensure_existing_archive_not_newer("sym_archive.curvebook").expect_err("sym archive").code, ErrorCode::PathEscape);
+        assert_eq!(
+            wd.ensure_existing_native_target_not_newer("sym_unpacked.curvebook.d", true).expect_err("sym unpacked").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            wd.guard_non_project_write_target("sym_csv.csv", WriteTargetKind::Export("csv"), None).expect_err("sym write guard").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            wd.guard_non_project_write_target("sym_parent/out.csv", WriteTargetKind::Export("csv"), None).expect_err("sym parent guard").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            import_registered_path_with_policy(&wd, imp_unpacked, "sym_unpacked.curvebook.d", &ImportOptions::default())
+                .expect_err("sym import unpacked")
+                .code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            import_registered_path_with_policy(&wd, imp_csv, "sym_csv.csv", &ImportOptions::default()).expect_err("sym import csv").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(load_project_with_policy(&wd, "sym_archive.curvebook", false, None).expect_err("sym load archive").code, ErrorCode::PathEscape);
+        assert_eq!(
+            load_project_with_policy(&wd, "sym_unpacked.curvebook.d", false, None).expect_err("sym load unpacked").code,
+            ErrorCode::PathEscape
+        );
+
+        assert_confined_helpers_catch_toctou_swaps(&wd, workdir, &outside_archive, &outside_unpacked, doc);
+    }
+
+    #[cfg(unix)]
+    fn assert_confined_helpers_catch_toctou_swaps(
+        wd: &curvebook_engine::ExternalPathPolicy,
+        workdir: &std::path::Path,
+        outside_archive: &std::path::Path,
+        outside_unpacked: &std::path::Path,
+        doc: &curvebook_doc::ProjectDocument,
+    ) {
+        use std::os::unix::fs::symlink;
+
+        use curvebook_engine::WriteTargetKind;
+        use curvebook_engine::services::{import_registered_path_with_policy, load_project_with_policy, resolve_open_importer_with_policy};
+        use curvebook_format::registry::{FormatRegistry, ImportOptions};
+        use curvebook_format::{save_project_file, save_project_unpacked_dir};
+
+        let reg = FormatRegistry::default_registry();
+        let imp_unpacked = reg.importer_by_format("curvebook.d").expect("unpacked importer");
+
+        // Simulate TOCTOU race: canonicalize valid inside paths first, then swap them to escaping symlinks.
+        let sub = workdir.join("sub");
+        let race_archive = sub.join("race.curvebook");
+        let race_unpacked = sub.join("race.curvebook.d");
+        save_project_file(&race_archive, doc).expect("seed race archive");
+        save_project_unpacked_dir(doc, &race_unpacked).expect("seed race unpacked");
+        let pre_resolved_archive = fs::canonicalize(&race_archive).unwrap().to_string_lossy().into_owned();
+        let pre_resolved_unpacked = fs::canonicalize(&race_unpacked).unwrap().to_string_lossy().into_owned();
+
+        fs::remove_file(&race_archive).unwrap();
+        fs::remove_dir_all(&race_unpacked).unwrap();
+        symlink(outside_archive, &race_archive).unwrap();
+        symlink(outside_unpacked, &race_unpacked).unwrap();
+
+        assert_eq!(
+            resolve_open_importer_with_policy(wd, &reg, None, &pre_resolved_archive, true).err().expect("toctou imp").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            import_registered_path_with_policy(wd, imp_unpacked, &pre_resolved_unpacked, &ImportOptions::default()).expect_err("toctou import").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(load_project_with_policy(wd, &pre_resolved_archive, false, None).expect_err("toctou load archive").code, ErrorCode::PathEscape);
+        assert_eq!(load_project_with_policy(wd, &pre_resolved_unpacked, false, None).expect_err("toctou load unpacked").code, ErrorCode::PathEscape);
+        assert_eq!(
+            wd.ensure_existing_native_target_not_newer(&pre_resolved_archive, false).expect_err("toctou newer archive").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            wd.ensure_existing_native_target_not_newer(&pre_resolved_unpacked, true).expect_err("toctou newer unpacked").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            wd.guard_non_project_write_target(&pre_resolved_archive, WriteTargetKind::TemplateArchive, None).expect_err("toctou guard").code,
+            ErrorCode::PathEscape
+        );
+    }
 }

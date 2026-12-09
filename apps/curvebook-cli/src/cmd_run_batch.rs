@@ -19,8 +19,8 @@ use curvebook_platform::PlatformError;
 use serde_json::{Map, Value, json};
 
 use crate::cmd_convert::{
-    ExportFormat, ExportRequest, MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path, load_project_from_path, parse_export_format,
-    parse_pdf_version,
+    ExportFormat, ExportRequest, MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path_with_policy, load_project_from_path_with_policy,
+    parse_export_format, parse_pdf_version,
 };
 use crate::error::CliError;
 use crate::sandbox::{PathResolver, WorkdirGuard};
@@ -590,9 +590,11 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
     let raw_out =
         opt_obj_str(obj, &["out", "path"], &context)?.ok_or_else(|| CliError::Schema(format!("{context} requires string `out` (or `path`)")))?;
     let out_path = resolver.resolve(raw_out)?;
+    let policy = resolver.to_engine_policy();
+    let out_str = out_path.to_string_lossy();
     let format = match obj.get("format") {
         Some(Value::String(s)) => parse_export_format(s).map_err(cli_error_as_schema)?,
-        None | Some(Value::Null) => detect_export_format_from_path(&out_path).map_err(cli_error_as_schema)?,
+        None | Some(Value::Null) => detect_export_format_from_path_with_policy(&policy, &out_str).map_err(cli_error_as_schema)?,
         Some(_) => return Err(CliError::Schema(format!("manifest `exports[{idx}].format` must be a string"))),
     };
     let dpi = parse_export_dpi(idx, obj.get("dpi"))?;
@@ -681,20 +683,9 @@ fn open_manifest_base_session(manifest: &ParsedManifest, resolver: &PathResolver
         return Ok((Session::from_document(doc), Vec::new()));
     }
     if let Some(proj_path) = &manifest.project_path {
-        if let PathResolver::Sandboxed(guard) = resolver {
-            let raw = proj_path.to_string_lossy();
-            let is_unpacked = curvebook_engine::services::is_unpacked_project_path(proj_path)
-                || guard.inner().open_dir(&raw).ok().is_some_and(|d| curvebook_format::is_unpacked_project_dir_in(&d));
-            if is_unpacked {
-                let dir = guard.inner().open_dir(&raw).map_err(CliError::from)?;
-                let (doc, warnings) = curvebook_format::open_project_unpacked_dir_in_with_warnings(&dir)?;
-                return Ok((Session::from_document(doc), warnings));
-            }
-            let bytes = resolver.read_regular_file_bytes(proj_path, MAX_ARCHIVE_FILE_BYTES, "project")?;
-            let (doc, warnings) = curvebook_format::open_project_bytes_with_warnings(&bytes)?;
-            return Ok((Session::from_document(doc), warnings));
-        }
-        let (loaded, _bytes) = load_project_from_path(proj_path, false)?;
+        let policy = resolver.to_engine_policy();
+        let raw = proj_path.to_string_lossy();
+        let (loaded, _bytes) = load_project_from_path_with_policy(&policy, &raw, false, None)?;
         return Ok((Session::from_document(loaded.doc), loaded.warnings));
     }
     Ok((Session::new(), Vec::new()))
