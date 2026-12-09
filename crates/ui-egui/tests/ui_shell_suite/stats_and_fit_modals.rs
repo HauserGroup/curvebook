@@ -921,6 +921,80 @@ fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_
 }
 
 #[test]
+fn fit_modal_predicted_y_irls_blocks_comparisons_until_cleared_or_switched() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::helpers::{make_commit_driver, seed_xy_app};
+    use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, WeightingScheme, WeightingSource};
+
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let ys = [1.2, 4.8, 3.5, 10.2, 6.4, 15.8, 9.1, 22.0, 12.6, 28.5];
+    let (mut app, sheet_id) = seed_xy_app(&xs, &ys);
+    let rs_id = SheetId::new(
+        app.execute_command(
+            "analysis.run",
+            json!({ "source_sheet_id": sheet_id.as_str(), "kind": "nonlinear_regression", "equation_id": "straight_line" }),
+        )?
+        .payload["sheet_id"]
+            .as_str()
+            .ok_or("missing result sheet id")?,
+    );
+    assert!(app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &rs_id));
+
+    // Seed RelativeSquare + PredictedY IRLS paired with AICc model comparison (`straight_line` vs `quadratic`).
+    if let Some(d) = app.canvas_dialogs.edit_params.draft.as_mut()
+        && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
+    {
+        nl.weighting = WeightingScheme::RelativeSquare;
+        nl.weighting_source = WeightingSource::PredictedY;
+        nl.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("quadratic") });
+        nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("quadratic") });
+        nl.comparison_method = Some(ModelComparisonMethod::Aicc);
+    }
+
+    let mut driver = make_commit_driver(app);
+    driver.click_widget_id("fit.tab.compare")?;
+
+    // Modal OK and all three comparison method radios must be disabled under Predicted-Y IRLS,
+    // while `fit.cmp.none` remains enabled so the user can clear comparison.
+    let ok_blocked = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(!ok_blocked.enabled, "modal.ok must be disabled when Predicted-Y IRLS is paired with model comparison");
+    for wid in ["fit.cmp.extra_f", "fit.cmp.aicc", "fit.cmp.lrt"] {
+        let w = driver.frame_meta().find_by_widget_id(wid).ok_or(wid)?;
+        assert!(!w.enabled, "{wid} must be disabled under Predicted-Y IRLS");
+        assert!(
+            w.disabled_reason.as_deref().is_some_and(|r| r.contains("Predicted-Y IRLS")),
+            "{wid} disabled_reason must explain Predicted-Y IRLS withholding: {:?}",
+            w.disabled_reason
+        );
+    }
+    let none_radio = driver.frame_meta().find_by_widget_id("fit.cmp.none").ok_or("fit.cmp.none")?;
+    assert!(none_radio.enabled, "fit.cmp.none must stay enabled to let users clear comparison");
+
+    // Clicking `fit.cmp.none` clears comparison and unblocks modal.ok while keeping Predicted-Y IRLS active.
+    driver.click_widget_id("fit.cmp.none")?;
+    let ok_cleared = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(ok_cleared.enabled, "modal.ok must be enabled once comparison is disabled under Predicted-Y IRLS");
+
+    // Switching WeightingSource to ObservedY on the Weight tab re-enables all comparison method radios.
+    driver.click_widget_id("fit.tab.weight")?;
+    driver.click_widget_id("fit.wt.src.observed")?;
+    driver.click_widget_id("fit.tab.compare")?;
+    for wid in ["fit.cmp.extra_f", "fit.cmp.aicc", "fit.cmp.lrt"] {
+        let w = driver.frame_meta().find_by_widget_id(wid).ok_or(wid)?;
+        assert!(w.enabled, "{wid} must be re-enabled under Observed-Y weighting");
+    }
+    driver.click_widget_id("fit.cmp.lrt")?;
+    let ok_obs_lrt = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(ok_obs_lrt.enabled, "modal.ok must stay enabled for Observed-Y nested LRT");
+
+    // Switching back to Predicted-Y on the Weight tab immediately blocks modal.ok again while LRT is active.
+    driver.click_widget_id("fit.tab.weight")?;
+    driver.click_widget_id("fit.wt.src.predicted")?;
+    let ok_reblocked = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(!ok_reblocked.enabled, "modal.ok must re-block when switching back to Predicted-Y with active LRT");
+    Ok(())
+}
+
+#[test]
 fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes {
     use crate::common::set_textbox;
     use crate::helpers::{make_commit_driver, seed_column_app, seed_mv_app};

@@ -10,7 +10,7 @@ use crate::modal_predicates::ControlEnablement;
 use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::builtin_catalog;
-use super::helpers::edit_fit_draft;
+use super::helpers::{edit_fit_draft, uses_predicted_y_irls};
 
 fn is_nested_alternative(nl: &NonlinearFitSpec, alt_id: &str) -> bool {
     nl.custom_dsl.is_none() && builtin_nesting_relation(&nl.equation_id, alt_id).is_some()
@@ -40,6 +40,23 @@ pub(super) fn render_fit_compare_tab(
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title("Compare Two Models");
+    let predicted_y_irls = uses_predicted_y_irls(nl);
+    if predicted_y_irls {
+        form.ui.label(
+            egui::RichText::new(
+                "Fixed-weight Predicted-Y IRLS weighting is active: point estimates and GLS standard errors remain available, while Gaussian AICc, BIC, Extra-SS F, and Likelihood Ratio Test model comparisons are withheld. Choose \"Fit one model only\" or switch to Observed-Y / unweighted least squares on the Weight tab.",
+            )
+            .small()
+            .color(tokens.text_muted),
+        );
+    }
+    let cmp_en = if predicted_y_irls {
+        ControlEnablement::disabled(
+            "Withheld under fixed-weight Predicted-Y IRLS weighting; switch to Observed-Y or unweighted least squares on the Weight tab.",
+        )
+    } else {
+        ControlEnablement::enabled()
+    };
     let eff_cmp = nl.effective_comparison();
     let eff_method = eff_cmp.as_ref().map(|(m, _)| *m);
     let alt_id = match eff_cmp.as_ref().map(|(_, q)| q) {
@@ -54,13 +71,16 @@ pub(super) fn render_fit_compare_tab(
     if let Some(comp) = form.radio_grid(
         [
             RadioItem::new("fit.cmp.none", "Fit one model only (no comparison)", None),
-            RadioItem::new("fit.cmp.extra_f", "Extra sum-of-squares F test (nested models)", Some(ModelComparisonMethod::ExtraSumOfSquaresF)),
-            RadioItem::new("fit.cmp.aicc", "Compare AICc evidence ratio (nested or non-nested)", Some(ModelComparisonMethod::Aicc)),
+            RadioItem::new("fit.cmp.extra_f", "Extra sum-of-squares F test (nested models)", Some(ModelComparisonMethod::ExtraSumOfSquaresF))
+                .with_enablement(cmp_en.clone()),
+            RadioItem::new("fit.cmp.aicc", "Compare AICc evidence ratio (nested or non-nested)", Some(ModelComparisonMethod::Aicc))
+                .with_enablement(cmp_en.clone()),
             RadioItem::new(
                 "fit.cmp.lrt",
                 "Likelihood Ratio Test (nested models / Poisson Deviance)",
                 Some(ModelComparisonMethod::LikelihoodRatioTest),
-            ),
+            )
+            .with_enablement(cmp_en.clone()),
         ],
         |&m| eff_method == m,
     ) {
@@ -108,10 +128,10 @@ pub(super) fn render_fit_compare_tab(
         };
         if let Some(picked) = form.radio_grid(
             [
-                RadioItem::new("fit.cmp.q.alt_eq", tr(locale, "fit.cmp.q.alt_eq"), 0u8),
-                RadioItem::new("fit.cmp.q.param_inv", tr(locale, "fit.cmp.q.param_inv"), 1u8),
-                RadioItem::new("fit.cmp.q.global_vs_sep", tr(locale, "fit.cmp.q.global_vs_sep"), 2u8),
-                RadioItem::new("fit.cmp.q.theoretical", tr(locale, "fit.cmp.q.theoretical"), 3u8),
+                RadioItem::new("fit.cmp.q.alt_eq", tr(locale, "fit.cmp.q.alt_eq"), 0u8).with_enablement(cmp_en.clone()),
+                RadioItem::new("fit.cmp.q.param_inv", tr(locale, "fit.cmp.q.param_inv"), 1u8).with_enablement(cmp_en.clone()),
+                RadioItem::new("fit.cmp.q.global_vs_sep", tr(locale, "fit.cmp.q.global_vs_sep"), 2u8).with_enablement(cmp_en.clone()),
+                RadioItem::new("fit.cmp.q.theoretical", tr(locale, "fit.cmp.q.theoretical"), 3u8).with_enablement(cmp_en.clone()),
             ],
             |&tag| tag == active_tag,
         ) {
@@ -139,7 +159,7 @@ pub(super) fn render_fit_compare_tab(
         let requires_nesting = matches!(active_method, ModelComparisonMethod::ExtraSumOfSquaresF | ModelComparisonMethod::LikelihoodRatioTest);
         form.ui.add_space(6.0);
         form.section_title("Select Null / Alternative Comparison Equation");
-        if requires_nesting {
+        if requires_nesting && !predicted_y_irls {
             let note = if nl.custom_dsl.is_some() {
                 "F-test and LRT require nested equations. Use AICc to compare a custom equation against another equation, or choose a parameter-constraint question above."
             } else if !is_nested_alternative(nl, &alt_id) {
@@ -154,7 +174,13 @@ pub(super) fn render_fit_compare_tab(
             if entry.id == nl.equation_id {
                 continue;
             }
-            let entry_en = if requires_nesting && !is_nested_alternative(nl, &entry.id) { &non_nested_dis } else { &en };
+            let entry_en = if predicted_y_irls {
+                &cmp_en
+            } else if requires_nesting && !is_nested_alternative(nl, &entry.id) {
+                &non_nested_dis
+            } else {
+                &en
+            };
             if form.modal_radio(&format!("fit.cmp.alt.{}", entry.id), &entry.name, alt_id == entry.id, entry_en) {
                 let updated = match active_method {
                     ModelComparisonMethod::ExtraSumOfSquaresF => {

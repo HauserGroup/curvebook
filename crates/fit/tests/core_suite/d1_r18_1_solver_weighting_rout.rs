@@ -18,8 +18,9 @@ use curvebook_doc::{
     MultipleVariablesTable, OutlierHandling, ReplicateFitMode, ResultStatus, SheetId, TableArchetype, VariableRole, WeightingScheme, WeightingSource,
 };
 use curvebook_fit::{
-    DataPoint, DatasetSeries, FitError, FitStatus, HookContext, ModelComparisonOutcome, SolverConfig, SynchronizedComparisonRequest, UnknownResponse,
-    compare_models, compare_models_question, compare_models_synchronized, fit_nonlinear, get_builtin_model,
+    DataPoint, DatasetSeries, FitError, FitStatus, HookContext, InferenceAvailability, LikelihoodCriteriaAvailability, ModelComparisonOutcome,
+    SolverConfig, SynchronizedComparisonRequest, UnknownResponse, compare_models, compare_models_checked, compare_models_question,
+    compare_models_synchronized, fit_nonlinear, get_builtin_model,
 };
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::{ActualValue, CaseFile};
@@ -386,7 +387,8 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
     let single_imp = fit_with(m_lin.as_ref(), std::slice::from_ref(&zero_hit), &rout_py_cfg);
     assert_eq!((single_imp.status, single_imp.rout.is_none(), single_imp.n_outliers_excluded), (FitStatus::ImpossibleWeights, true, 0));
 
-    // AUD-03-09: PredictedY AICc & LRT include exact -sum ln w_i = sum 2 ln|y_hat_i| Jacobian term.
+    // AUD-03-09 + R30.11 (CB-284): PredictedY IRLS retains the converged -sum ln w_i = sum 2 ln|y_hat_i|
+    // diagnostic while withholding Gaussian AICc, BIC, and F/AICc/LRT model comparisons.
     let oracles = load_oracles();
     let py_case = oracles.case("predicted_y_jacobian_aicc_and_lrt").unwrap();
     let xs = py_case.input_f64_vec(&oracles.file, "x").unwrap();
@@ -396,34 +398,30 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
     let cfg_py = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
     let (fit_lin, fit_quad) = (fit_with(m_lin.as_ref(), &ds, &cfg_py), fit_with(m_quad.as_ref(), &ds, &cfg_py));
     oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "neg_log_w_sum", fit_lin.predicted_y_neg_log_weight_sum.unwrap());
-    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "lin_aicc", fit_lin.aic_c.unwrap());
-    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "quad_aicc", fit_quad.aic_c.unwrap());
+    assert_eq!(fit_lin.likelihood_criteria_availability, LikelihoodCriteriaAvailability::WithheldInPredictedYIrls);
+    assert_eq!(fit_quad.likelihood_criteria_availability, LikelihoodCriteriaAvailability::WithheldInPredictedYIrls);
+    assert_eq!((fit_lin.aic_c, fit_lin.bic, fit_quad.aic_c, fit_quad.bic), (None, None, None, None));
+    assert_eq!((fit_lin.datasets[0].aic_c, fit_lin.datasets[0].bic), (None, None));
+    assert_eq!(fit_lin.inference_availability, InferenceAvailability::Available);
 
-    let (_, ModelComparisonOutcome::Aicc(aicc)) = compare_models(
-        &fit_lin,
-        m_quad.as_ref(),
-        &ds,
-        &HookContext::default(),
-        &cfg_py,
-        &ModelComparisonSpec::Aicc { alternative_equation_id: "quadratic".into() },
-    )
-    .unwrap() else {
-        panic!("expected Aicc");
-    };
-    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "lin_aicc", aicc.aicc_a);
-    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "quad_aicc", aicc.aicc_b);
-    let (_, ModelComparisonOutcome::LikelihoodRatioTest(lrt)) = compare_models(
-        &fit_lin,
-        m_quad.as_ref(),
-        &ds,
-        &HookContext::default(),
-        &cfg_py,
-        &ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "quadratic".into() },
-    )
-    .unwrap() else {
-        panic!("expected LRT");
-    };
-    oracles.assert_assertion("predicted_y_jacobian_aicc_and_lrt", "lrt_statistic", lrt.lr_statistic);
+    for cmp_spec in [
+        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "quadratic".into() },
+        ModelComparisonSpec::Aicc { alternative_equation_id: "quadratic".into() },
+        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "quadratic".into() },
+    ] {
+        let err = compare_models(&fit_lin, m_quad.as_ref(), &ds, &HookContext::default(), &cfg_py, &cmp_spec).unwrap_err();
+        assert!(
+            matches!(err, FitError::InvalidParameter { name: "comparison", .. }),
+            "expected Predicted-Y IRLS rejection for {cmp_spec:?}: {err:?}"
+        );
+        let checked_out = compare_models_checked(&fit_lin, m_quad.as_ref(), &ds, &HookContext::default(), &cfg_py, &cmp_spec).unwrap().outcome;
+        assert!(
+            matches!(checked_out, ModelComparisonOutcome::NotApplicableInPredictedYIrls { .. }),
+            "expected NotApplicableInPredictedYIrls for {cmp_spec:?}, got {checked_out:?}"
+        );
+        assert_eq!(checked_out.likelihood_criteria_availability(), LikelihoodCriteriaAvailability::WithheldInPredictedYIrls);
+        assert!(!checked_out.is_applicable());
+    }
 
     // AUD-03-12: ObservedSd keeps CI bands while omitting dimensionally invalid prediction bands.
     let pts: Vec<DataPoint> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
@@ -607,8 +605,8 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     let cov00 = op_fit.covariance.covariance_matrix[0][0];
     assert_approx_eq(cov00, p_logec50.se * p_logec50.se, 1e-10, 1e-6, "DS0 cov[0][0] not overwritten");
 
-    // FT-4: PredictedY weighting rejects ExtraSumOfSquaresF (heteroscedastic weights vary between
-    // nested models), permits LikelihoodRatioTest & AICc, and uses Gaussian LRT in horizontal-line comparison.
+    // FT-4 + R30.11 (CB-284): Fixed-weight PredictedY IRLS withholds ExtraSumOfSquaresF, AICc,
+    // LikelihoodRatioTest, and horizontal-line likelihood comparisons with typed diagnostics.
     let m_lin = get_builtin_model("straight_line").unwrap();
     let m_quad = get_builtin_model("quadratic").unwrap();
     let xs_py = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
@@ -616,30 +614,31 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     let ds_py = [series_xy(0, "Het", &xs_py, &ys_py)];
     let cfg_py = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
     let fit_py = fit_with(m_lin.as_ref(), &ds_py, &cfg_py);
-    let err_f = compare_models(
-        &fit_py,
-        m_quad.as_ref(),
-        &ds_py,
-        &HookContext::default(),
-        &cfg_py,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "quadratic".into() },
-    )
-    .unwrap_err();
-    assert!(matches!(err_f, FitError::InvalidParameter { .. }), "expected ExtraSumOfSquaresF rejection under PredictedY, got {err_f:?}");
-    let (_, out_lrt) = compare_models_question(
-        m_lin.as_ref(),
-        &fit_py,
-        &ds_py,
-        &HookContext::default(),
-        &cfg_py,
-        ModelComparisonMethod::LikelihoodRatioTest,
-        &ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "quadratic".into() },
-        false,
-        None,
-    )
-    .map(|r| (r.model_b_fit, r.outcome))
-    .unwrap();
-    assert!(matches!(out_lrt, ModelComparisonOutcome::LikelihoodRatioTest(_)));
+    for (spec_cmp, method_cmp) in [
+        (ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "quadratic".into() }, ModelComparisonMethod::ExtraSumOfSquaresF),
+        (ModelComparisonSpec::Aicc { alternative_equation_id: "quadratic".into() }, ModelComparisonMethod::Aicc),
+        (ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "quadratic".into() }, ModelComparisonMethod::LikelihoodRatioTest),
+    ] {
+        let err = compare_models(&fit_py, m_quad.as_ref(), &ds_py, &HookContext::default(), &cfg_py, &spec_cmp).unwrap_err();
+        assert!(matches!(err, FitError::InvalidParameter { .. }), "expected PredictedY IRLS rejection for {spec_cmp:?}, got {err:?}");
+        let out = compare_models_question(
+            m_lin.as_ref(),
+            &fit_py,
+            &ds_py,
+            &HookContext::default(),
+            &cfg_py,
+            method_cmp,
+            &ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "quadratic".into() },
+            false,
+            None,
+        )
+        .unwrap()
+        .outcome;
+        assert!(
+            matches!(out, ModelComparisonOutcome::NotApplicableInPredictedYIrls { .. }),
+            "expected NotApplicableInPredictedYIrls for {method_cmp:?}, got {out:?}"
+        );
+    }
 
     let sheet_py = xy_sheet_single("xy-py-horiz", "PredY Horiz", "Het", &xs_py, &ys_py);
     let mut nl_py = nl_fast("straight_line");
@@ -648,9 +647,9 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     let spec_py = AnalysisSpec::new("fit-py-horiz", "xy-py-horiz", AnalysisKind::NonlinearRegression(Box::new(nl_py))).unwrap();
     let report_py = compare_nonlinear_analysis_vs_horizontal_line(&spec_py, &sheet_py, &HookContext::default()).unwrap();
     let d_py = &report_py.per_dataset[0];
-    assert!(d_py.p_value.is_some_and(|p| p < 0.001), "PredictedY horizontal-line LRT must reject flat model: {d_py:?}");
-    assert!(d_py.delta_aicc.is_some_and(|d| d < -10.0), "PredictedY horizontal-line AICc must prefer primary model: {d_py:?}");
-    assert_ne!(d_py.classification, HorizontalLineClassification::NotDistinguishableFromHorizontalLine, "{d_py:?}");
+    assert_eq!(d_py.classification, HorizontalLineClassification::NotApplicableInPredictedYIrls, "{d_py:?}");
+    assert!(d_py.p_value.is_none() && d_py.delta_aicc.is_none(), "PredictedY horizontal-line criteria must be withheld: {d_py:?}");
+    assert!(d_py.summary.contains("Predicted-Y IRLS") && report_py.overall_summary.contains("Predicted-Y IRLS"), "{report_py:?}");
 
     // FT-12 & FT-20: Independent multi-dataset GOF emits extra weighted/adjusted/RMSE and Poisson GOF rows,
     // and single/shared Poisson fits populate `ds.poisson_ll`.
@@ -706,16 +705,22 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
 
 #[test]
 fn t1b2_predicted_y_extra_ss_f_omits_comparison_with_diagnostic() {
-    use curvebook_doc::{AnalysisKind, AnalysisSpec, ChecklistStatus, ModelComparisonMethod, ResultTabKind};
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ChecklistStatus, ModelComparisonMethod, ResultCell, ResultTabKind};
 
     let xs_py = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
     let ys_py = [0.01, 0.01, 0.01, 10.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0];
     let sheet_py = xy_sheet_single("xy-py-cmp", "PredY Comparison", "Het", &xs_py, &ys_py);
 
-    // Unsupported Extra-SS F comparison under PredictedY weighting (both explicit and implicit
-    // default when `comparison_method: None`) must NOT fail the whole `execute_analysis` call.
-    // Instead, return the fit without a comparison tab and record a `"Model comparison"` checklist diagnostic.
-    for comp_method_opt in [None, Some(ModelComparisonMethod::ExtraSumOfSquaresF)] {
+    // R30.11 (CB-284 Option B): Under fixed-weight PredictedY IRLS, Extra-SS F (implicit or explicit),
+    // AICc, and LikelihoodRatioTest must NOT fail `execute_analysis`. Instead, preserve the primary fit,
+    // withhold AICc/BIC in `nonlinear_gof`, emit a `"Not applicable"` `ModelComparison` tab with zero
+    // numeric test/p-value cells, and record both Goodness-of-Fit and Model-comparison checklist diagnostics.
+    for (comp_method_opt, expected_tab_id) in [
+        (None, "model_comparison_f"),
+        (Some(ModelComparisonMethod::ExtraSumOfSquaresF), "model_comparison_f"),
+        (Some(ModelComparisonMethod::Aicc), "model_comparison_aicc"),
+        (Some(ModelComparisonMethod::LikelihoodRatioTest), "model_comparison_lrt"),
+    ] {
         let mut nl_py_cmp = nl_fast("straight_line");
         nl_py_cmp.weighting = WeightingScheme::RelativeSquare;
         nl_py_cmp.weighting_source = WeightingSource::PredictedY;
@@ -724,28 +729,290 @@ fn t1b2_predicted_y_extra_ss_f_omits_comparison_with_diagnostic() {
             Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("Slope"), theoretical_value: 0.0 });
         let spec_py_cmp = AnalysisSpec::new("fit-py-cmp", "xy-py-cmp", AnalysisKind::NonlinearRegression(Box::new(nl_py_cmp))).unwrap();
         let rs_py_cmp = curvebook_fit::execute_analysis(&spec_py_cmp, &sheet_py, &HookContext::default())
-            .expect("T1B-2: unsupported Extra-SS F under PredictedY must not fail the whole fit");
+            .expect("R30.11: withheld comparison under PredictedY IRLS must not fail the whole fit");
         assert_eq!(rs_py_cmp.status, ResultStatus::UpToDate);
         assert!(!rs_py_cmp.fitted_curves.is_empty(), "primary fitted curve must still be emitted");
         assert!(rs_py_cmp.tabs.iter().any(|t| t.id == "nonlinear_parameters"), "primary parameters tab must still be emitted");
+
+        let gof = common::find_tab(&rs_py_cmp, "nonlinear_gof");
+        for label in ["AICc", "BIC"] {
+            let row = common::tab_row(&rs_py_cmp, "nonlinear_gof", label);
+            assert!(
+                matches!(&row[0], ResultCell::Text(s) if s.contains("Withheld (Predicted-Y IRLS)")),
+                "expected withheld {label} cell under Predicted-Y IRLS, got {row:?}"
+            );
+        }
         assert!(
-            rs_py_cmp.tabs.iter().all(|t| t.kind != ResultTabKind::ModelComparison && !t.id.starts_with("model_comparison")),
-            "unsupported Extra-SS F comparison tab must be omitted: {:?}",
-            rs_py_cmp.tabs.iter().map(|t| &t.id).collect::<Vec<_>>()
+            gof.footnotes.iter().any(|f| f.contains("Predicted-Y IRLS") && f.contains("withheld")),
+            "expected truthful Predicted-Y IRLS footnote on nonlinear_gof: {:?}",
+            gof.footnotes
         );
-        let item = rs_py_cmp.checklist.iter().find(|c| c.assumption == "Model comparison").expect("expected Model comparison checklist diagnostic");
-        assert_eq!(item.status, ChecklistStatus::Violated);
-        assert!(item.explanation.contains("PredictedY"), "unexpected checklist explanation: {}", item.explanation);
+
+        let cmp_tab = rs_py_cmp
+            .tabs
+            .iter()
+            .find(|t| t.id == expected_tab_id && t.kind == ResultTabKind::ModelComparison)
+            .expect("expected Not-applicable ModelComparison tab");
+        assert!(
+            cmp_tab.rows.iter().flatten().all(|c| !matches!(c, ResultCell::Number { .. } | ResultCell::PValue { .. })),
+            "withheld ModelComparison tab must not contain numeric test statistics or p-values: {:?}",
+            cmp_tab.rows
+        );
+        assert!(
+            cmp_tab.rows.iter().flatten().any(|c| matches!(c, ResultCell::Text(s) if s.contains("WithheldInPredictedYIrls"))),
+            "expected typed WithheldInPredictedYIrls availability cell: {:?}",
+            cmp_tab.rows
+        );
+
+        let gof_item = rs_py_cmp
+            .checklist
+            .iter()
+            .find(|c| c.assumption.starts_with("Goodness of Fit"))
+            .expect("expected Goodness of Fit Predicted-Y IRLS checklist diagnostic");
+        assert_eq!(gof_item.status, ChecklistStatus::Info);
+        assert_eq!(gof_item.diagnostic_metric.as_deref(), Some("WithheldInPredictedYIrls"));
+
+        let cmp_item = rs_py_cmp.checklist.iter().find(|c| c.assumption == "Model comparison").expect("expected Model comparison diagnostic");
+        assert_eq!(cmp_item.status, ChecklistStatus::Violated);
+        assert_eq!(cmp_item.diagnostic_metric.as_deref(), Some("NotApplicableInPredictedYIrls"));
+        assert!(cmp_item.explanation.contains("Predicted-Y IRLS"), "unexpected checklist explanation: {}", cmp_item.explanation);
     }
 
-    // Supported LikelihoodRatioTest on the exact same PredictedY weighting + question still produces comparison tab.
-    let mut nl_py_lrt = nl_fast("straight_line");
-    nl_py_lrt.weighting = WeightingScheme::RelativeSquare;
-    nl_py_lrt.weighting_source = WeightingSource::PredictedY;
-    nl_py_lrt.comparison_method = Some(ModelComparisonMethod::LikelihoodRatioTest);
-    nl_py_lrt.comparison_question =
+    // Switching to ObservedY weighting restores numeric AICc, BIC, and LRT comparison output.
+    let mut nl_obs_lrt = nl_fast("straight_line");
+    nl_obs_lrt.weighting = WeightingScheme::RelativeSquare;
+    nl_obs_lrt.weighting_source = WeightingSource::ObservedY;
+    nl_obs_lrt.comparison_method = Some(ModelComparisonMethod::LikelihoodRatioTest);
+    nl_obs_lrt.comparison_question =
         Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("Slope"), theoretical_value: 0.0 });
-    let spec_py_lrt = AnalysisSpec::new("fit-py-lrt", "xy-py-cmp", AnalysisKind::NonlinearRegression(Box::new(nl_py_lrt))).unwrap();
-    let rs_py_lrt = curvebook_fit::execute_analysis(&spec_py_lrt, &sheet_py, &HookContext::default()).expect("LRT under PredictedY");
-    assert!(rs_py_lrt.tabs.iter().any(|t| t.id == "model_comparison_lrt" && t.kind == ResultTabKind::ModelComparison));
+    let spec_obs_lrt = AnalysisSpec::new("fit-obs-lrt", "xy-py-cmp", AnalysisKind::NonlinearRegression(Box::new(nl_obs_lrt))).unwrap();
+    let rs_obs_lrt = curvebook_fit::execute_analysis(&spec_obs_lrt, &sheet_py, &HookContext::default()).expect("LRT under ObservedY");
+    assert!(matches!(common::tab_row(&rs_obs_lrt, "nonlinear_gof", "AICc")[0], ResultCell::Number { value, .. } if value.is_finite()));
+    let obs_cmp_tab = common::find_tab(&rs_obs_lrt, "model_comparison_lrt");
+    assert!(obs_cmp_tab.rows.iter().flatten().any(|c| matches!(c, ResultCell::PValue { .. })));
+}
+
+fn straight_line_predicted_y_q_mle(xs: &[f64], ys: &[f64], a: f64, b: f64) -> f64 {
+    let n = xs.len() as f64;
+    let mut ssw = 0.0;
+    let mut neg_log_w = 0.0;
+    for (&x, &y) in xs.iter().zip(ys) {
+        let yh = a + b * x;
+        if !yh.is_finite() || yh <= 0.0 {
+            return f64::INFINITY;
+        }
+        let r = (y - yh) / yh;
+        ssw += r * r;
+        neg_log_w += 2.0 * yh.ln();
+    }
+    n * (ssw / n).ln() + neg_log_w
+}
+
+fn minimize_straight_line_predicted_y_q_mle(xs: &[f64], ys: &[f64], init_a: f64, init_b: f64) -> (f64, f64, f64) {
+    let n = xs.len() as f64;
+    let grad = |p0: f64, p1: f64| -> [f64; 2] {
+        let ssw: f64 = xs
+            .iter()
+            .zip(ys)
+            .map(|(&x, &y)| {
+                let yh = p0 + p1 * x;
+                let r = (y - yh) / yh;
+                r * r
+            })
+            .sum();
+        let (mut g0, mut g1) = (0.0, 0.0);
+        for (&x, &y) in xs.iter().zip(ys) {
+            let yh = p0 + p1 * x;
+            let dq_dyh = (n / ssw) * (-2.0 * y * (y - yh) / (yh * yh * yh)) + 2.0 / yh;
+            g0 += dq_dyh;
+            g1 += dq_dyh * x;
+        }
+        [g0, g1]
+    };
+    let mut mle_a = init_a;
+    let mut mle_b = init_b;
+    let h = 1e-6;
+    for _ in 0..200 {
+        let g = grad(mle_a, mle_b);
+        if g[0].abs().max(g[1].abs()) < 1e-12 {
+            break;
+        }
+        let (gp0, gm0) = (grad(mle_a + h, mle_b), grad(mle_a - h, mle_b));
+        let (gp1, gm1) = (grad(mle_a, mle_b + h), grad(mle_a, mle_b - h));
+        let h00 = (gp0[0] - gm0[0]) / (2.0 * h);
+        let h01 = 0.5 * ((gp0[1] - gm0[1]) + (gp1[0] - gm1[0])) / (2.0 * h);
+        let h11 = (gp1[1] - gm1[1]) / (2.0 * h);
+        let det = h00 * h11 - h01 * h01;
+        let da = -(h11 * g[0] - h01 * g[1]) / det;
+        let db = -(-h01 * g[0] + h00 * g[1]) / det;
+        let q0 = straight_line_predicted_y_q_mle(xs, ys, mle_a, mle_b);
+        let mut alpha = 1.0;
+        while alpha > 1e-10 && straight_line_predicted_y_q_mle(xs, ys, mle_a + alpha * da, mle_b + alpha * db) > q0 {
+            alpha *= 0.5;
+        }
+        mle_a += alpha * da;
+        mle_b += alpha * db;
+    }
+    (mle_a, mle_b, straight_line_predicted_y_q_mle(xs, ys, mle_a, mle_b))
+}
+
+#[test]
+fn d1_r30_11_predicted_y_irls_strict_mle_gap_and_consistent_withholding() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ResultCell};
+    use curvebook_fit::{HorizontalLineClassification, compare_nonlinear_analysis_vs_horizontal_line};
+
+    // 1. Independent D1 oracle: synthetic heteroscedastic straight line under 1/Y_hat^2 weighting.
+    //    Prove both:
+    //    (a) CurveBook fixed-weight IRLS reproduces the Carroll & Ruppert (1988) GLS fixed point
+    //        and asymptotic GLS SEs from R 4.6.1, and
+    //    (b) Direct minimization of the exact heteroscedastic Gaussian objective Q_MLE(a, b) =
+    //        n * ln(SS_w / n) + 2 * sum ln|y_hat_i| achieves strictly Q_MLE(theta_MLE) < Q_MLE(theta_IRLS)
+    //        matching R 4.6.1 `stats::optim(BFGS)` / `stats::nlminb`.
+    let oracles = load_oracles();
+    let case_id = "predicted_y_straight_line_mle_vs_irls";
+    let case = oracles.case(case_id).unwrap();
+    let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+    let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
+    let n = xs.len() as f64;
+
+    let m_lin = get_builtin_model("straight_line").unwrap();
+    let ds_sl = [series_xy(0, "HetLine", &xs, &ys)];
+    let ols_fit = fit_with(m_lin.as_ref(), &ds_sl, &cfg_fast());
+    let (mle_a, mle_b, q_at_mle) =
+        minimize_straight_line_predicted_y_q_mle(&xs, &ys, param_val(&ols_fit, "YIntercept"), param_val(&ols_fit, "Slope"));
+
+    let cfg_py = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
+    let fit_irls = fit_with(m_lin.as_ref(), &ds_sl, &cfg_py);
+    assert_converged(&fit_irls, "straight-line Predicted-Y IRLS");
+
+    let p_int = find_param(&fit_irls, "YIntercept");
+    let p_slp = find_param(&fit_irls, "Slope");
+    let neg_log_w_irls = fit_irls.predicted_y_neg_log_weight_sum.expect("IRLS diagnostic neg_log_w_sum");
+    let q_at_irls = n * (fit_irls.weighted_ss / n).ln() + neg_log_w_irls;
+    let q_gap = q_at_irls - q_at_mle;
+
+    oracles.assert_case(
+        case_id,
+        &[
+            ("mle_intercept", ActualValue::from(mle_a)),
+            ("mle_slope", ActualValue::from(mle_b)),
+            ("q_mle_at_mle", ActualValue::from(q_at_mle)),
+            ("irls_intercept", ActualValue::from(p_int.estimate)),
+            ("irls_slope", ActualValue::from(p_slp.estimate)),
+            ("irls_weighted_ss", ActualValue::from(fit_irls.weighted_ss)),
+            ("irls_neg_log_w_sum", ActualValue::from(neg_log_w_irls)),
+            ("q_mle_at_irls", ActualValue::from(q_at_irls)),
+            ("q_gap", ActualValue::from(q_gap)),
+            ("irls_intercept_se", ActualValue::from(p_int.se)),
+            ("irls_slope_se", ActualValue::from(p_slp.se)),
+        ],
+    );
+
+    // Strict likelihood gap proves fixed-weight IRLS does not minimize Q_MLE:
+    assert!(q_at_mle < q_at_irls && q_gap > 0.05, "expected strict Q_MLE(MLE) < Q_MLE(IRLS), got {q_at_mle} vs {q_at_irls}");
+    assert!((p_int.estimate - mle_a).abs() > 0.1 && (p_slp.estimate - mle_b).abs() > 0.04, "IRLS and MLE parameters must differ strictly");
+
+    // GLS point estimates & SEs/CIs remain available while Gaussian AICc/BIC are withheld:
+    assert_eq!(fit_irls.inference_availability, InferenceAvailability::Available);
+    assert!(p_int.se.is_finite() && p_int.se > 0.0 && p_slp.se.is_finite() && p_slp.se > 0.0);
+    assert_eq!(fit_irls.likelihood_criteria_availability, LikelihoodCriteriaAvailability::WithheldInPredictedYIrls);
+    assert_eq!(fit_irls.datasets[0].likelihood_criteria_availability, LikelihoodCriteriaAvailability::WithheldInPredictedYIrls);
+    assert_eq!((fit_irls.aic_c, fit_irls.bic, fit_irls.datasets[0].aic_c, fit_irls.datasets[0].bic), (None, None, None, None));
+
+    // 2. Consistent withholding across schemes (1/Y^2, 1/|Y|, 1/|Y|^1.5), ROUT + PredictedY,
+    //    independent multi-dataset, and shared-parameter global fits.
+    let ys_b: Vec<f64> = ys.iter().map(|&v| v * 1.15 + 0.4).collect();
+    let ds_two = [series_xy(0, "A", &xs, &ys), series_xy(1, "B", &xs, &ys_b)];
+    for scheme in [WeightingScheme::RelativeSquare, WeightingScheme::Relative, WeightingScheme::GeneralPowerY(1.5)] {
+        let cfg_indep = SolverConfig { weighting: scheme, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
+        let f_indep = fit_with(m_lin.as_ref(), &ds_two, &cfg_indep);
+        assert_converged(&f_indep, &format!("indep {scheme:?}"));
+        assert_eq!(f_indep.likelihood_criteria_availability, LikelihoodCriteriaAvailability::WithheldInPredictedYIrls);
+        assert_eq!((f_indep.aic_c, f_indep.bic), (None, None));
+        assert!(f_indep.datasets.iter().all(|d| d.aic_c.is_none()
+            && d.bic.is_none()
+            && d.likelihood_criteria_availability == LikelihoodCriteriaAvailability::WithheldInPredictedYIrls));
+
+        let cfg_shared = SolverConfig { parameter_rules: vec![rule_shared("Slope")], ..cfg_indep };
+        let f_shared = fit_with(m_lin.as_ref(), &ds_two, &cfg_shared);
+        assert_converged(&f_shared, &format!("shared {scheme:?}"));
+        assert_eq!(f_shared.likelihood_criteria_availability, LikelihoodCriteriaAvailability::WithheldInPredictedYIrls);
+        assert_eq!((f_shared.aic_c, f_shared.bic), (None, None));
+    }
+
+    let cfg_rout_py = SolverConfig {
+        method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
+        outlier_handling: OutlierHandling::Eliminate,
+        weighting: WeightingScheme::RelativeSquare,
+        weighting_source: WeightingSource::PredictedY,
+        ..cfg_fast()
+    };
+    let f_rout_py = fit_with(m_lin.as_ref(), &ds_sl, &cfg_rout_py);
+    assert_converged(&f_rout_py, "ROUT + PredictedY");
+    assert_eq!(f_rout_py.likelihood_criteria_availability, LikelihoodCriteriaAvailability::WithheldInPredictedYIrls);
+    assert_eq!((f_rout_py.aic_c, f_rout_py.bic), (None, None));
+
+    // Independent multi-dataset result sheet renders "Withheld (Predicted-Y IRLS)" for every dataset column.
+    let sheet_two = common::xy_sheet("xy-two-py", "Two PredY", &xs, &[("A", &ys), ("B", &ys_b)]);
+    let mut nl_two = nl_fast("straight_line");
+    nl_two.weighting = WeightingScheme::RelativeSquare;
+    nl_two.weighting_source = WeightingSource::PredictedY;
+    let rs_two = exec_nl(&sheet_two, nl_two);
+    for label in ["AICc", "BIC"] {
+        let row = common::tab_row(&rs_two, "nonlinear_gof", label);
+        assert_eq!(row.len(), 2);
+        assert!(row.iter().all(|c| matches!(c, ResultCell::Text(s) if s.contains("Withheld (Predicted-Y IRLS)"))));
+    }
+
+    // 3. Controls: RobustCauchy retains NotApplicableInRobustMode priority; ObservedY and PoissonDeviance
+    //    retain LikelihoodCriteriaAvailability::Available and numeric AICc/BIC/comparisons.
+    let cfg_rob_py = SolverConfig {
+        method: FitMethod::RobustCauchy,
+        weighting: WeightingScheme::RelativeSquare,
+        weighting_source: WeightingSource::PredictedY,
+        ..cfg_fast()
+    };
+    let f_rob_py = fit_with(m_lin.as_ref(), &ds_sl, &cfg_rob_py);
+    assert_eq!(f_rob_py.likelihood_criteria_availability, LikelihoodCriteriaAvailability::NotApplicableInRobustMode);
+    let m_quad = get_builtin_model("quadratic").unwrap();
+    let rob_out = compare_models_checked(
+        &f_rob_py,
+        m_quad.as_ref(),
+        &ds_sl,
+        &HookContext::default(),
+        &cfg_rob_py,
+        &ModelComparisonSpec::Aicc { alternative_equation_id: "quadratic".into() },
+    )
+    .unwrap()
+    .outcome;
+    assert!(matches!(rob_out, ModelComparisonOutcome::NotApplicableInRobustMode { .. }));
+
+    let cfg_obs = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::ObservedY, ..cfg_fast() };
+    let f_obs = fit_with(m_lin.as_ref(), &ds_sl, &cfg_obs);
+    assert_eq!(f_obs.likelihood_criteria_availability, LikelihoodCriteriaAvailability::Available);
+    assert!(f_obs.aic_c.is_some_and(f64::is_finite) && f_obs.bic.is_some_and(f64::is_finite));
+
+    let sheet_sl = xy_sheet_single("xy-sl-obs", "ObsY", "HetLine", &xs, &ys);
+    let mut nl_obs = nl_fast("straight_line");
+    nl_obs.weighting = WeightingScheme::RelativeSquare;
+    nl_obs.weighting_source = WeightingSource::ObservedY;
+    let spec_obs = AnalysisSpec::new("fit-sl-obs", "xy-sl-obs", AnalysisKind::NonlinearRegression(Box::new(nl_obs))).unwrap();
+    let horiz_obs = compare_nonlinear_analysis_vs_horizontal_line(&spec_obs, &sheet_sl, &HookContext::default()).unwrap();
+    assert_ne!(horiz_obs.per_dataset[0].classification, HorizontalLineClassification::NotApplicableInPredictedYIrls);
+    assert!(horiz_obs.per_dataset[0].p_value.is_some() && horiz_obs.per_dataset[0].delta_aicc.is_some());
+
+    let m_eg = get_builtin_model("exponential_growth").unwrap();
+    let ds_cnt = [series_xy(0, "Counts", &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0], &[10.0, 14.0, 20.0, 28.0, 39.0, 54.0])];
+    let f_pois = fit_with(
+        m_eg.as_ref(),
+        &ds_cnt,
+        &SolverConfig {
+            method: FitMethod::PoissonDeviance,
+            weighting: WeightingScheme::None,
+            weighting_source: WeightingSource::PredictedY,
+            ..cfg_fast()
+        },
+    );
+    assert_eq!(f_pois.likelihood_criteria_availability, LikelihoodCriteriaAvailability::Available);
+    assert!(f_pois.aic_c.is_some_and(f64::is_finite) && f_pois.bic.is_some_and(f64::is_finite));
 }

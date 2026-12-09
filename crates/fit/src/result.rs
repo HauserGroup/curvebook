@@ -1340,7 +1340,9 @@ fn append_independent_nonlinear_gof_tab(
 ) {
     let is_robust = fit.is_robust_cauchy() || nl_spec.method == curvebook_doc::FitMethod::RobustCauchy;
     let is_poisson = fit.fit_method == curvebook_doc::FitMethod::PoissonDeviance;
+    let withheld_pred_y_irls = !is_robust && fit.is_predicted_y_irls_withheld();
     let na_cell = || text_cell("Not applicable");
+    let withheld_ic_cell = || text_cell("Withheld (Predicted-Y IRLS)");
     let ds_names = dataset_display_names(fit);
     let headers: Vec<String> = fit.datasets.iter().map(|ds| ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| ds.label.clone())).collect();
     let mut gof = TabBuilder::new("nonlinear_gof", "Goodness of Fit", ResultTabKind::MainSummary).headers(headers);
@@ -1404,6 +1406,8 @@ fn append_independent_nonlinear_gof_tab(
                 ResultCell::Empty
             } else if is_robust {
                 na_cell()
+            } else if withheld_pred_y_irls || ds.likelihood_criteria_availability.is_withheld_in_predicted_y_irls() {
+                withheld_ic_cell()
             } else {
                 opt_num_cell(ds.aic_c)
             }
@@ -1416,6 +1420,8 @@ fn append_independent_nonlinear_gof_tab(
                 ResultCell::Empty
             } else if is_robust {
                 na_cell()
+            } else if withheld_pred_y_irls || ds.likelihood_criteria_availability.is_withheld_in_predicted_y_irls() {
+                withheld_ic_cell()
             } else {
                 opt_num_cell(ds.bic)
             }
@@ -1661,8 +1667,14 @@ fn append_nonlinear_gof_tab(
     let is_robust = fit.is_robust_cauchy() || nl_spec.method == curvebook_doc::FitMethod::RobustCauchy;
     let weighted_obj = nonlinear_uses_weighted_objective(fit, nl_spec);
     let is_poisson = fit.fit_method == curvebook_doc::FitMethod::PoissonDeviance;
+    let withheld_pred_y_irls = !is_robust && fit.is_predicted_y_irls_withheld();
     let na_cell = || text_cell("Not applicable");
-    let weighted_footnote = "R squared, Sum of Squares (RSS), and Sy.x are computed from unweighted residuals in original Y units; parameter SEs, confidence intervals, AICc/BIC, and model comparisons use the weighted / deviance objective; residual normality and homoscedasticity checks use weighted / deviance-standardized residuals.";
+    let withheld_ic_cell = || text_cell("Withheld (Predicted-Y IRLS)");
+    let weighted_footnote = if withheld_pred_y_irls {
+        "R squared, Sum of Squares (RSS), and Sy.x are computed from unweighted residuals in original Y units; parameter estimates and GLS standard errors/confidence intervals use fixed-weight Predicted-Y IRLS (Carroll & Ruppert 1988), and residual normality/homoscedasticity checks use weighted-standardized residuals. Gaussian AICc, BIC, and F/AICc/LRT model comparisons are withheld (WithheldInPredictedYIrls) because fixed-weight IRLS does not maximize the prediction-dependent Gaussian log-likelihood."
+    } else {
+        "R squared, Sum of Squares (RSS), and Sy.x are computed from unweighted residuals in original Y units; parameter SEs, confidence intervals, AICc/BIC, and model comparisons use the weighted / deviance objective; residual normality and homoscedasticity checks use weighted / deviance-standardized residuals."
+    };
 
     if fit.is_independent_multi_dataset() {
         append_independent_nonlinear_gof_tab(result, fit, nl_spec, p_fmt, weighted_obj, weighted_footnote);
@@ -1677,9 +1689,27 @@ fn append_nonlinear_gof_tab(
     if is_robust && let Some(rsdr) = fit.rsdr.filter(|v| v.is_finite()) {
         gof.push_num("RSDR (Robust SD of residuals)", rsdr);
     }
-    gof.push_cell("AICc", if is_robust { na_cell() } else { opt_num_cell(fit.aic_c) })
-        .push_cell("BIC", if is_robust { na_cell() } else { opt_num_cell(fit.bic) })
-        .push_count("Number of points analyzed", fit.n_obs);
+    gof.push_cell(
+        "AICc",
+        if is_robust {
+            na_cell()
+        } else if withheld_pred_y_irls {
+            withheld_ic_cell()
+        } else {
+            opt_num_cell(fit.aic_c)
+        },
+    )
+    .push_cell(
+        "BIC",
+        if is_robust {
+            na_cell()
+        } else if withheld_pred_y_irls {
+            withheld_ic_cell()
+        } else {
+            opt_num_cell(fit.bic)
+        },
+    )
+    .push_count("Number of points analyzed", fit.n_obs);
     if weighted_obj {
         gof.push_num(if is_poisson { "Poisson Deviance" } else { "Weighted Sum of Squares" }, fit.weighted_ss).push_footnote(weighted_footnote);
         if nl_spec.weighting == curvebook_doc::WeightingScheme::ObservedSd {
@@ -2466,6 +2496,16 @@ fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &NonlinearFitResult
     }
     result.checklist.extend(parameter_identifiability_checklist_items(fit, is_robust));
 
+    if !is_robust && fit.is_predicted_y_irls_withheld() {
+        result.checklist.push(ChecklistItem {
+            assumption: "Goodness of Fit — Gaussian likelihood criteria (Predicted-Y IRLS)".to_owned(),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(fit.likelihood_criteria_availability.status_code().to_owned()),
+            explanation: "Fixed-weight Predicted-Y IRLS (Carroll & Ruppert 1988) reports valid GLS parameter estimates and asymptotic SEs/CIs, but does not in general maximize the prediction-dependent Gaussian log-likelihood. Gaussian AICc, BIC, and F/AICc/LRT model comparisons are withheld; switch weighting source to ObservedY or use unweighted least squares when Gaussian likelihood criteria or model comparisons are required.".to_owned(),
+            remediation: None,
+        });
+    }
+
     if !is_robust
         && let Some(max_g1) = fit
             .parameters
@@ -2710,6 +2750,33 @@ fn append_comparison_tab(
                     .text("P value", "Not applicable")
                     .text("Preferred model", "Not applicable")
                     .text("Nesting requirement", "Models are not nested (use AICc instead)")
+                    .footnote(reason.as_str())
+                    .build(),
+            );
+        }
+        ModelComparisonOutcome::NotApplicableInPredictedYIrls { requested_test, reason } => {
+            let id = if requested_test.contains("AICc") {
+                "model_comparison_aicc"
+            } else if requested_test.contains("Likelihood Ratio") {
+                "model_comparison_lrt"
+            } else {
+                "model_comparison_f"
+            };
+            result.checklist.push(ChecklistItem {
+                assumption: "Model comparison".to_owned(),
+                status: ChecklistStatus::Violated,
+                diagnostic_metric: Some("NotApplicableInPredictedYIrls".to_owned()),
+                explanation: reason.clone(),
+                remediation: None,
+            });
+            result.tabs.push(
+                KvTabBuilder::new(id, format!("Comparison of Models ({requested_test})"), ResultTabKind::ModelComparison, "Value")
+                    .text("Candidate A", model_a_label)
+                    .text("Candidate B", model_b_label)
+                    .text("Test statistic", "Not applicable")
+                    .text("P value", "Not applicable")
+                    .text("Preferred model", "Not applicable")
+                    .text("Likelihood criteria availability", "Withheld in Predicted-Y IRLS (WithheldInPredictedYIrls)")
                     .footnote(reason.as_str())
                     .build(),
             );
@@ -4323,7 +4390,7 @@ mod tests {
 
         use crate::diagnostics::CovarianceDiagnostics;
         use crate::error::{FitIdentifiability, FitStatus, ParameterNote};
-        use crate::solver::{FittedParameterSummary, InferenceAvailability, NonlinearFitResult};
+        use crate::solver::{FittedParameterSummary, InferenceAvailability, LikelihoodCriteriaAvailability, NonlinearFitResult};
 
         let make_param = |slot_index: usize, name: &str, hougaard_g1: f64, notes: Vec<ParameterNote>| FittedParameterSummary {
             slot_index,
@@ -4368,6 +4435,7 @@ mod tests {
             poisson_gof: None,
             aic_c: Some(10.0),
             bic: Some(11.0),
+            likelihood_criteria_availability: LikelihoodCriteriaAvailability::Available,
             parameters: vec![
                 make_param(0, "NegNormal", -13.0577, Vec::new()),
                 make_param(1, "NanNormal", f64::NAN, Vec::new()),
