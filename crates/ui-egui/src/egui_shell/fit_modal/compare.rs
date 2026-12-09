@@ -1,7 +1,7 @@
 //! `[Compare]` tab for the `Nonlinear Curve Fitting` modal.
 
 use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec};
-use curvebook_fit::resolve_model_from_spec;
+use curvebook_fit::{builtin_nesting_relation, nested_builtin_partners, resolve_model_from_spec};
 use egui::Ui;
 
 use crate::i18n::tr;
@@ -11,6 +11,23 @@ use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::builtin_catalog;
 use super::helpers::edit_fit_draft;
+
+fn is_nested_alternative(nl: &NonlinearFitSpec, alt_id: &str) -> bool {
+    nl.custom_dsl.is_none() && builtin_nesting_relation(&nl.equation_id, alt_id).is_some()
+}
+
+fn default_alt_equation_id(nl: &NonlinearFitSpec, method: ModelComparisonMethod, current_alt: &str) -> String {
+    let requires_nesting = matches!(method, ModelComparisonMethod::ExtraSumOfSquaresF | ModelComparisonMethod::LikelihoodRatioTest);
+    if !requires_nesting || is_nested_alternative(nl, current_alt) {
+        return current_alt.to_owned();
+    }
+    if nl.custom_dsl.is_none()
+        && let Some(&partner) = nested_builtin_partners(&nl.equation_id).first()
+    {
+        return partner.to_owned();
+    }
+    current_alt.to_owned()
+}
 
 pub(super) fn render_fit_compare_tab(
     ui: &mut Ui,
@@ -39,21 +56,31 @@ pub(super) fn render_fit_compare_tab(
             RadioItem::new("fit.cmp.none", "Fit one model only (no comparison)", None),
             RadioItem::new("fit.cmp.extra_f", "Extra sum-of-squares F test (nested models)", Some(ModelComparisonMethod::ExtraSumOfSquaresF)),
             RadioItem::new("fit.cmp.aicc", "Compare AICc evidence ratio (nested or non-nested)", Some(ModelComparisonMethod::Aicc)),
-            RadioItem::new("fit.cmp.lrt", "Likelihood Ratio Test (Poisson Deviance)", Some(ModelComparisonMethod::LikelihoodRatioTest)),
+            RadioItem::new(
+                "fit.cmp.lrt",
+                "Likelihood Ratio Test (nested models / Poisson Deviance)",
+                Some(ModelComparisonMethod::LikelihoodRatioTest),
+            ),
         ],
         |&m| eff_method == m,
     ) {
         edit_fit_draft(spec, intents, |fit| {
             if let Some(next_method) = comp {
+                let next_alt = default_alt_equation_id(fit, next_method, &alt_id);
                 let next_cmp = match next_method {
-                    ModelComparisonMethod::ExtraSumOfSquaresF => ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alt_id.clone() },
-                    ModelComparisonMethod::Aicc => ModelComparisonSpec::Aicc { alternative_equation_id: alt_id.clone() },
+                    ModelComparisonMethod::ExtraSumOfSquaresF => {
+                        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: next_alt.clone() }
+                    }
+                    ModelComparisonMethod::Aicc => ModelComparisonSpec::Aicc { alternative_equation_id: next_alt.clone() },
                     ModelComparisonMethod::LikelihoodRatioTest => {
-                        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: alt_id.clone() }
+                        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: next_alt.clone() }
                     }
                 };
                 fit.comparison = Some(next_cmp);
                 fit.comparison_method = Some(next_method);
+                if matches!(fit.comparison_question, Some(ModelComparisonQuestion::AlternativeEquation { .. })) {
+                    fit.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt });
+                }
             } else {
                 fit.comparison = None;
                 fit.comparison_question = None;
@@ -88,8 +115,10 @@ pub(super) fn render_fit_compare_tab(
             ],
             |&tag| tag == active_tag,
         ) {
+            let next_method = eff_method.unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
+            let next_alt = default_alt_equation_id(nl, next_method, &alt_id);
             let next_q = match picked {
-                0 => ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: alt_id.clone() },
+                0 => ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt },
                 1 => ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: vec![first_param.clone()] },
                 2 => ModelComparisonQuestion::SingleGlobalCurveVsSeparate,
                 _ => ModelComparisonQuestion::ParameterEqualsTheoretical { param: first_param.clone(), theoretical_value: 1.0 },
@@ -107,13 +136,26 @@ pub(super) fn render_fit_compare_tab(
     if let Some((active_method, _)) = eff_cmp
         && matches!(nl.comparison_question, None | Some(ModelComparisonQuestion::AlternativeEquation { .. }))
     {
+        let requires_nesting = matches!(active_method, ModelComparisonMethod::ExtraSumOfSquaresF | ModelComparisonMethod::LikelihoodRatioTest);
         form.ui.add_space(6.0);
         form.section_title("Select Null / Alternative Comparison Equation");
+        if requires_nesting {
+            let note = if nl.custom_dsl.is_some() {
+                "F-test and LRT require nested equations. Use AICc to compare a custom equation against another equation, or choose a parameter-constraint question above."
+            } else if !is_nested_alternative(nl, &alt_id) {
+                "F-test and LRT require mathematically nested equations. Only verified nested partners are selectable below; switch to AICc to compare non-nested equations."
+            } else {
+                "Only equations with a verified nesting relationship to the primary model are enabled for F-test / LRT; use AICc for non-nested models."
+            };
+            form.ui.label(egui::RichText::new(note).small().color(tokens.text_muted));
+        }
+        let non_nested_dis = ControlEnablement::disabled("Not nested with the primary equation; switch to AICc to compare non-nested models.");
         for entry in builtin_catalog() {
             if entry.id == nl.equation_id {
                 continue;
             }
-            if form.modal_radio(&format!("fit.cmp.alt.{}", entry.id), &entry.name, alt_id == entry.id, &en) {
+            let entry_en = if requires_nesting && !is_nested_alternative(nl, &entry.id) { &non_nested_dis } else { &en };
+            if form.modal_radio(&format!("fit.cmp.alt.{}", entry.id), &entry.name, alt_id == entry.id, entry_en) {
                 let updated = match active_method {
                     ModelComparisonMethod::ExtraSumOfSquaresF => {
                         ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: entry.id.clone() }

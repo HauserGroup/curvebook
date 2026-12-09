@@ -247,13 +247,15 @@ pub(super) fn collect_captioned_groups(
         let save_btn = b.ui_act("toolbar.save", IconId::FloppyDisk, tr(locale, "toolbar.save"), "project.save", true, false).split_with(save_options);
         let example_btn =
             b.ui_act("toolbar.open_example", IconId::BookOpen, tr(locale, "menu.file.open_example"), "ui.project.openExample", true, false);
-        CaptionedGroupDef {
-            id: CaptionedGroupId::File,
-            widget_id: "toolbar.group.file",
-            caption: tr(locale, "menu.file").to_owned(),
-            icon: IconId::FolderOpen,
-            rows: [vec![new_btn.split_with(new_options), open_btn], vec![save_btn, example_btn]],
-        }
+        let new_split = new_btn.split_with(new_options);
+        CaptionedGroupDef::grid(
+            CaptionedGroupId::File,
+            "toolbar.group.file",
+            tr(locale, "menu.file").to_owned(),
+            IconId::FolderOpen,
+            [vec![new_split.clone()], vec![open_btn.clone(), example_btn.clone()]],
+        )
+        .with_anchor(save_btn.clone(), [vec![new_split, open_btn], vec![save_btn, example_btn]])
     };
 
     let sheet_group = || {
@@ -304,13 +306,13 @@ pub(super) fn collect_captioned_groups(
             json!({ "sheet_id": active_id_str }),
             false,
         );
-        CaptionedGroupDef {
-            id: CaptionedGroupId::Sheet,
-            widget_id: "toolbar.group.sheet",
-            caption: tr(locale, "toolbar.group.sheet").to_owned(),
-            icon: IconId::StackPlus,
-            rows: [vec![new_sheet_btn, rename_btn, note_btn], vec![del_btn, freeze_btn, reorder_btn]],
-        }
+        CaptionedGroupDef::grid(
+            CaptionedGroupId::Sheet,
+            "toolbar.group.sheet",
+            tr(locale, "toolbar.group.sheet").to_owned(),
+            IconId::StackPlus,
+            [vec![new_sheet_btn, rename_btn, note_btn], vec![del_btn, freeze_btn, reorder_btn]],
+        )
     };
 
     let undo_group = || {
@@ -336,13 +338,13 @@ pub(super) fn collect_captioned_groups(
             can_redo,
         );
         redo_spec.rank = ActionRank::Overflow;
-        CaptionedGroupDef {
-            id: CaptionedGroupId::Undo,
-            widget_id: "toolbar.group.undo",
-            caption: tr(locale, "menu.edit.undo").to_owned(),
-            icon: IconId::ArrowUUpLeft,
-            rows: [vec![BandItemSpec::flat(undo_spec)], vec![BandItemSpec::flat(redo_spec)]],
-        }
+        CaptionedGroupDef::grid(
+            CaptionedGroupId::Undo,
+            "toolbar.group.undo",
+            tr(locale, "menu.edit.undo").to_owned(),
+            IconId::ArrowUUpLeft,
+            [vec![BandItemSpec::flat(undo_spec)], vec![BandItemSpec::flat(redo_spec)]],
+        )
     };
 
     let clipboard_group = || {
@@ -358,13 +360,15 @@ pub(super) fn collect_captioned_groups(
                 b.cmd_opt("toolbar.paste_special.result", "Paste Result Table", "edit.pasteResultTable", true, json!({}), None),
                 b.cmd_opt("toolbar.paste_special.image", "Paste Image", "edit.pasteImage", true, json!({}), None),
             ]);
-        CaptionedGroupDef {
-            id: CaptionedGroupId::Clipboard,
-            widget_id: "toolbar.group.clipboard",
-            caption: tr(locale, "toolbar.group.clipboard").to_owned(),
-            icon: IconId::ClipboardText,
-            rows: [vec![cut_btn, copy_btn], vec![paste_btn.split_with(paste_sp_btn)]],
-        }
+        let paste_split = paste_btn.split_with(paste_sp_btn);
+        CaptionedGroupDef::grid(
+            CaptionedGroupId::Clipboard,
+            "toolbar.group.clipboard",
+            tr(locale, "toolbar.group.clipboard").to_owned(),
+            IconId::ClipboardText,
+            [vec![cut_btn.clone()], vec![copy_btn.clone()]],
+        )
+        .with_anchor(paste_split.clone(), [vec![cut_btn, copy_btn], vec![paste_split]])
     };
 
     let rs_id = resolve_result_sheet_for_shortcut(app, true);
@@ -413,13 +417,14 @@ pub(super) fn collect_captioned_groups(
             );
             let clone_btn = b.ui_act("toolbar.clone_pipeline", IconId::FlowArrow, "Clone", "ui.clonePipeline.open", true, false);
             let power_btn = b.ui_act("toolbar.power_wizard", IconId::Bolt, tr(locale, "cmd.ui.powerWizard.open"), "ui.powerWizard.open", true, false);
-            CaptionedGroupDef {
-                id: CaptionedGroupId::Analysis,
-                widget_id: "toolbar.group.analysis",
-                caption: tr(locale, "toolbar.group.analysis").to_owned(),
-                icon: IconId::CurvePlus,
-                rows: [vec![params_btn, retarget_btn, analyze_btn], vec![recalculate_btn, clone_btn, power_btn]],
-            }
+            CaptionedGroupDef::grid(
+                CaptionedGroupId::Analysis,
+                "toolbar.group.analysis",
+                tr(locale, "toolbar.group.analysis").to_owned(),
+                IconId::CurvePlus,
+                [vec![params_btn.clone(), retarget_btn.clone(), recalculate_btn.clone()], vec![clone_btn.clone(), power_btn.clone()]],
+            )
+            .with_anchor(analyze_btn.clone(), [vec![params_btn, retarget_btn, analyze_btn], vec![recalculate_btn, clone_btn, power_btn]])
         } else {
             let params_btn = BandItemSpec::flat(make_ui_action(
                 app,
@@ -459,45 +464,55 @@ pub(super) fn collect_captioned_groups(
             let power_btn = b.ui_act("toolbar.power_wizard", IconId::Bolt, tr(locale, "cmd.ui.powerWizard.open"), "ui.powerWizard.open", true, false);
             let _ = params_btn;
             let include_transform = primary_analyze && !matches!(context, Tier2SheetContext::DataMultipleVariables);
-            let (top, bottom) = if primary_analyze && quick_btns.len() >= 2 {
-                let mut top = vec![analyze_btn];
-                top.extend(quick_btns.drain(..2));
+            let (anchor_rows, icon_rows) = if primary_analyze && quick_btns.len() >= 2 {
+                let q: Vec<BandItemSpec> = quick_btns.drain(..2).collect();
                 let mut bottom = Vec::new();
                 if include_transform {
                     bottom.push(transform_btn);
                 }
                 bottom.push(clone_btn);
                 bottom.push(power_btn);
-                (top, bottom)
+                let mut icon_top = vec![analyze_btn.clone()];
+                icon_top.extend(q.iter().cloned());
+                ([q, bottom.clone()], [icon_top, bottom])
             } else if primary_analyze && quick_btns.len() == 1 {
-                let mut top = vec![analyze_btn];
-                top.append(&mut quick_btns);
+                let q0 = quick_btns.remove(0);
+                let mut top = vec![q0.clone()];
                 let mut bottom = Vec::new();
                 if include_transform {
-                    bottom.push(transform_btn);
+                    bottom.push(transform_btn.clone());
+                    top.push(power_btn.clone());
+                } else {
+                    bottom.push(power_btn.clone());
                 }
-                bottom.push(clone_btn);
+                bottom.push(clone_btn.clone());
+                let mut icon_bottom = Vec::new();
+                if include_transform {
+                    icon_bottom.push(transform_btn);
+                }
+                icon_bottom.push(clone_btn);
                 if !include_transform {
-                    bottom.push(power_btn);
+                    icon_bottom.push(power_btn);
                 }
-                (top, bottom)
+                ([top, bottom], [vec![analyze_btn.clone(), q0], icon_bottom])
             } else if primary_analyze {
                 let mut bottom = Vec::new();
                 if include_transform {
                     bottom.push(transform_btn);
                 }
                 bottom.push(clone_btn);
-                (vec![analyze_btn, power_btn], bottom)
+                ([vec![power_btn.clone()], bottom.clone()], [vec![analyze_btn.clone(), power_btn], bottom])
             } else {
-                (vec![analyze_btn], vec![clone_btn])
+                ([vec![clone_btn.clone()], Vec::new()], [vec![analyze_btn.clone()], vec![clone_btn]])
             };
-            CaptionedGroupDef {
-                id: CaptionedGroupId::Analysis,
-                widget_id: "toolbar.group.analysis",
-                caption: tr(locale, "toolbar.group.analysis").to_owned(),
-                icon: IconId::CurvePlus,
-                rows: [top, bottom],
-            }
+            CaptionedGroupDef::grid(
+                CaptionedGroupId::Analysis,
+                "toolbar.group.analysis",
+                tr(locale, "toolbar.group.analysis").to_owned(),
+                IconId::CurvePlus,
+                anchor_rows,
+            )
+            .with_anchor(analyze_btn, icon_rows)
         }
     };
 
@@ -561,7 +576,7 @@ pub(super) fn collect_captioned_groups(
         } else {
             (String::from("Transfer"), vec![import_btn], vec![export_btn])
         };
-        CaptionedGroupDef { id: CaptionedGroupId::Export, widget_id: "toolbar.group.export", caption, icon: IconId::ExportTable, rows: [row1, row2] }
+        CaptionedGroupDef::grid(CaptionedGroupId::Export, "toolbar.group.export", caption, IconId::ExportTable, [row1, row2])
     };
 
     let export_figure_group = || {
@@ -580,13 +595,13 @@ pub(super) fn collect_captioned_groups(
             b.cmd_opt("toolbar.cvd.trit", "Tritanopia", "ui.previewFilter.set", false, json!({ "filter": "tritanopia" }), None),
             b.cmd_opt("toolbar.cvd.gray", "Grayscale Print", "ui.previewFilter.set", false, json!({ "filter": "grayscale" }), None),
         ]);
-        CaptionedGroupDef {
-            id: CaptionedGroupId::Export,
-            widget_id: "toolbar.group.export",
-            caption: tr(locale, "menu.file.export").to_owned(),
-            icon: IconId::Export,
-            rows: [vec![export_fig, preflight], vec![print_btn, cvd_btn]],
-        }
+        CaptionedGroupDef::grid(
+            CaptionedGroupId::Export,
+            "toolbar.group.export",
+            tr(locale, "menu.file.export").to_owned(),
+            IconId::Export,
+            [vec![export_fig, preflight], vec![print_btn, cvd_btn]],
+        )
     };
 
     let pane_group = || {
@@ -608,13 +623,13 @@ pub(super) fn collect_captioned_groups(
         let family_btn = b
             .ui_act("toolbar.pane_family", IconId::TreeStructure, tr(locale, "cmd.ui.family.toggle"), "ui.family.toggle", true, false)
             .with_active_fill(family_open);
-        CaptionedGroupDef {
-            id: CaptionedGroupId::Pane,
-            widget_id: "toolbar.group.pane",
-            caption: tr(locale, "toolbar.group.pane").to_owned(),
-            icon: IconId::SquareSplitHorizontal,
-            rows: [vec![nav_btn, insp_btn], vec![split_btn, family_btn]],
-        }
+        CaptionedGroupDef::grid(
+            CaptionedGroupId::Pane,
+            "toolbar.group.pane",
+            tr(locale, "toolbar.group.pane").to_owned(),
+            IconId::SquareSplitHorizontal,
+            [vec![nav_btn, insp_btn], vec![split_btn, family_btn]],
+        )
     };
 
     let help_group = || {
@@ -627,13 +642,13 @@ pub(super) fn collect_captioned_groups(
             help_opts.push(b.cmd_opt("toolbar.help.about", tr(locale, "menu.help.about"), "app.about", false, json!({}), None));
         }
         let help_btn = b.ui_act("toolbar.help", IconId::Question, tr(locale, "menu.help"), "", true, false).with_dropdown(help_opts);
-        CaptionedGroupDef {
-            id: CaptionedGroupId::Help,
-            widget_id: "toolbar.group.help",
-            caption: tr(locale, "menu.help").to_owned(),
-            icon: IconId::Question,
-            rows: [vec![help_btn], vec![]],
-        }
+        CaptionedGroupDef::grid(
+            CaptionedGroupId::Help,
+            "toolbar.group.help",
+            tr(locale, "menu.help").to_owned(),
+            IconId::Question,
+            [vec![help_btn], vec![]],
+        )
     };
 
     let size_dropdown_btn = || {
@@ -710,13 +725,13 @@ pub(super) fn collect_captioned_groups(
                     .chain([band_item_to_dropdown_opt(&larger_btn), band_item_to_dropdown_opt(&smaller_btn)])
                     .collect(),
             );
-        CaptionedGroupDef {
-            id: CaptionedGroupId::Text,
-            widget_id: "toolbar.group.text",
-            caption: tr(locale, "toolbar.group.text").to_owned(),
-            icon: IconId::TextAa,
-            rows: [vec![bold_btn, italic_btn, text_options], vec![underline_btn, align_btn, color_btn]],
-        }
+        CaptionedGroupDef::grid(
+            CaptionedGroupId::Text,
+            "toolbar.group.text",
+            tr(locale, "toolbar.group.text").to_owned(),
+            IconId::TextAa,
+            [vec![bold_btn, italic_btn, text_options], vec![underline_btn, align_btn, color_btn]],
+        )
     };
 
     let mut groups = match context {
@@ -741,16 +756,13 @@ pub(super) fn collect_captioned_groups(
                 ),
             ]);
             let format_points_btn = b.ui_act("toolbar.format_points", IconId::ScatterDots, "Points", "ui.formatPoints.open", true, false);
-            let change_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Change,
-                widget_id: "toolbar.group.change",
-                caption: tr(locale, "menu.change").to_owned(),
-                icon: IconId::Swap,
-                rows: [
-                    vec![insert_btn, clear_btn, sort_dropdown_btn(), simulate_btn],
-                    vec![convert_btn, decimal_btn, exclude_btn, format_points_btn],
-                ],
-            };
+            let change_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Change,
+                "toolbar.group.change",
+                tr(locale, "menu.change").to_owned(),
+                IconId::Swap,
+                [vec![insert_btn, clear_btn, sort_dropdown_btn(), simulate_btn], vec![convert_btn, decimal_btn, exclude_btn, format_points_btn]],
+            );
             vec![
                 file_group(),
                 sheet_group(),
@@ -769,13 +781,13 @@ pub(super) fn collect_captioned_groups(
             let decimal_btn = b.ui_act("toolbar.decimal_format", IconId::DecimalZero, "Decimal", "ui.table.decimalFormat.open", true, false);
             let format_points_btn = b.ui_act("toolbar.format_points", IconId::ScatterDots, "Points", "ui.formatPoints.open", true, false);
             let clear_btn = b.ui_act("toolbar.table_clear", IconId::MinusCircle, "Clear Cells", "ui.table.clear", !active_id_str.is_empty(), false);
-            let change_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Change,
-                widget_id: "toolbar.group.change",
-                caption: tr(locale, "menu.change").to_owned(),
-                icon: IconId::ColumnsPlusRight,
-                rows: [vec![insert_btn, clear_btn], vec![format_points_btn, decimal_btn]],
-            };
+            let change_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Change,
+                "toolbar.group.change",
+                tr(locale, "menu.change").to_owned(),
+                IconId::ColumnsPlusRight,
+                [vec![insert_btn, clear_btn], vec![format_points_btn, decimal_btn]],
+            );
             let fx_btn = b.ui_act("toolbar.formula_bar", IconId::Function, "fx", "ui.table.openFormulaBar", true, false);
             let extract_btn = b.eng_act(
                 "toolbar.extract_rearrange",
@@ -792,13 +804,13 @@ pub(super) fn collect_captioned_groups(
             ]);
             let recode_btn = b.ui_act("toolbar.recode_levels", IconId::Tag, "Recode", "ui.table.recodeLevels.open", true, false);
             let simulate_btn = b.ui_act("toolbar.table_simulate", IconId::Dice, "Simulate", "ui.table.simulateDistributions", true, false);
-            let data_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Data,
-                widget_id: "toolbar.group.data",
-                caption: tr(locale, "menu.data").to_owned(),
-                icon: IconId::Function,
-                rows: [vec![fx_btn, sort_dropdown_btn(), recode_btn], vec![extract_btn, sample_btn, simulate_btn]],
-            };
+            let data_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Data,
+                "toolbar.group.data",
+                tr(locale, "menu.data").to_owned(),
+                IconId::Function,
+                [vec![fx_btn, sort_dropdown_btn(), recode_btn], vec![extract_btn, sample_btn, simulate_btn]],
+            );
             vec![
                 file_group(),
                 sheet_group(),
@@ -826,13 +838,13 @@ pub(super) fn collect_captioned_groups(
                 true,
             );
             let remove_const = b.ui_act("toolbar.info_remove_constant", IconId::MinusCircle, "- Constant", "ui.info.removeConstant", true, false);
-            let change_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Change,
-                widget_id: "toolbar.group.change",
-                caption: tr(locale, "menu.change").to_owned(),
-                icon: IconId::PlusCircle,
-                rows: [vec![add_const], vec![remove_const]],
-            };
+            let change_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Change,
+                "toolbar.group.change",
+                tr(locale, "menu.change").to_owned(),
+                IconId::PlusCircle,
+                [vec![add_const], vec![remove_const]],
+            );
             vec![file_group(), sheet_group(), undo_group(), clipboard_group(), change_group, pane_group(), help_group()]
         }
         Tier2SheetContext::ResultSheet => {
@@ -845,13 +857,13 @@ pub(super) fn collect_captioned_groups(
                 true,
                 false,
             );
-            let interpret_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Interpret,
-                widget_id: "toolbar.group.interpret",
-                caption: tr(locale, "results.interpret").to_owned(),
-                icon: IconId::ListChecks,
-                rows: [vec![interpret_btn], vec![copy_report_btn]],
-            };
+            let interpret_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Interpret,
+                "toolbar.group.interpret",
+                tr(locale, "results.interpret").to_owned(),
+                IconId::ListChecks,
+                [vec![interpret_btn], vec![copy_report_btn]],
+            );
             let decimal_btn = b.ui_act("toolbar.decimal_format", IconId::DecimalZero, "Decimals", "ui.table.decimalFormat.open", true, false);
             let tab_btn = b.eng_act(
                 "toolbar.table_from_tab",
@@ -882,13 +894,13 @@ pub(super) fn collect_captioned_groups(
                 )
                 .disabled_reason(cluster_reason),
             ));
-            let change_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Change,
-                widget_id: "toolbar.group.change",
-                caption: tr(locale, "menu.change").to_owned(),
-                icon: IconId::Table,
-                rows: [vec![tab_btn, decimal_btn], vec![sort_dropdown_btn(), append_cluster]],
-            };
+            let change_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Change,
+                "toolbar.group.change",
+                tr(locale, "menu.change").to_owned(),
+                IconId::Table,
+                [vec![tab_btn, decimal_btn], vec![sort_dropdown_btn(), append_cluster]],
+            );
             vec![
                 file_group(),
                 sheet_group(),
@@ -928,13 +940,13 @@ pub(super) fn collect_captioned_groups(
                     .collect(),
             );
 
-            let change_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Change,
-                widget_id: "toolbar.group.change",
-                caption: tr(locale, "menu.change").to_owned(),
-                icon: IconId::ChartLineUp,
-                rows: [vec![graph_type_btn, format_axes_btn, format_graph_btn], vec![format_points_btn, palette_btn, graph_options]],
-            };
+            let change_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Change,
+                "toolbar.group.change",
+                tr(locale, "menu.change").to_owned(),
+                IconId::ChartLineUp,
+                [vec![graph_type_btn, format_axes_btn, format_graph_btn], vec![format_points_btn, palette_btn, graph_options]],
+            );
 
             let pairwise_btn = b.ui_act("toolbar.pairwise", IconId::PairwiseBrackets, "Pairwise", "ui.graph.pairwise.open", true, false);
             let cld_btn = b.ui_act("toolbar.compact_letter_display", IconId::LettersAbc, "CLD", "ui.graph.compactLetterDisplay", true, false);
@@ -975,13 +987,13 @@ pub(super) fn collect_captioned_groups(
                     ),
                     band_item_to_dropdown_opt(&cld_btn),
                 ]);
-            let draw_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Draw,
-                widget_id: "toolbar.group.draw",
-                caption: tr(locale, "toolbar.group.draw").to_owned(),
-                icon: IconId::Shapes,
-                rows: [vec![shape_btn], vec![pairwise_btn]],
-            };
+            let draw_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Draw,
+                "toolbar.group.draw",
+                tr(locale, "toolbar.group.draw").to_owned(),
+                IconId::Shapes,
+                [vec![shape_btn], vec![pairwise_btn]],
+            );
 
             let text_box_btn = b.eng_act(
                 "toolbar.write_text_box",
@@ -996,13 +1008,13 @@ pub(super) fn collect_captioned_groups(
             let image_btn =
                 b.eng_act("toolbar.write_image", IconId::Image, "Image", "graph.insertImage", !active_id_str.is_empty(), json!({}), false);
             let link_const_btn = b.ui_act("toolbar.link_constant", IconId::Link, "Link Const", "ui.graph.linkConstant.open", true, false);
-            let write_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Write,
-                widget_id: "toolbar.group.write",
-                caption: tr(locale, "toolbar.group.write").to_owned(),
-                icon: IconId::Textbox,
-                rows: [vec![text_box_btn, image_btn], vec![equation_btn, link_const_btn]],
-            };
+            let write_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Write,
+                "toolbar.group.write",
+                tr(locale, "toolbar.group.write").to_owned(),
+                IconId::Textbox,
+                [vec![text_box_btn, image_btn], vec![equation_btn, link_const_btn]],
+            );
 
             // `Arrange` on GraphSheet remains omitted until annotation alignment/order commands exist.
             vec![
@@ -1032,13 +1044,13 @@ pub(super) fn collect_captioned_groups(
             let eq_btn = b.ui_act("toolbar.layout_equalize", IconId::Scales, "Equalize", "ui.layout.equalizeScaling.open", true, false);
             let format_img_btn =
                 b.ui_act("toolbar.layout_format_image", IconId::Crop, tr(locale, "cmd.ui.image.format.open"), "ui.image.format.open", true, false);
-            let change_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Change,
-                widget_id: "toolbar.group.change",
-                caption: tr(locale, "menu.change").to_owned(),
-                icon: IconId::LayoutMosaic,
-                rows: [vec![composer_btn, size_dropdown_btn()], vec![eq_btn, format_img_btn]],
-            };
+            let change_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Change,
+                "toolbar.group.change",
+                tr(locale, "menu.change").to_owned(),
+                IconId::LayoutMosaic,
+                [vec![composer_btn, size_dropdown_btn()], vec![eq_btn, format_img_btn]],
+            );
 
             let align_btn = b.eng_act(
                 "toolbar.layout_align",
@@ -1062,13 +1074,13 @@ pub(super) fn collect_captioned_groups(
                 ),
                 b.cmd_opt("toolbar.layout_order.back", tr(locale, "cmd.ui.layout.sendToBack"), "ui.layout.sendToBack", false, json!({}), None),
             ]);
-            let arrange_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Arrange,
-                widget_id: "toolbar.group.arrange",
-                caption: tr(locale, "menu.arrange").to_owned(),
-                icon: IconId::AlignLeft,
-                rows: [vec![align_btn], vec![order_btn]],
-            };
+            let arrange_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Arrange,
+                "toolbar.group.arrange",
+                tr(locale, "menu.arrange").to_owned(),
+                IconId::AlignLeft,
+                [vec![align_btn], vec![order_btn]],
+            );
 
             let text_box_btn = b.eng_act(
                 "toolbar.write_text_box",
@@ -1082,13 +1094,13 @@ pub(super) fn collect_captioned_groups(
             let image_btn =
                 b.eng_act("toolbar.write_image", IconId::Image, "Image", "layout.insertImage", !active_id_str.is_empty(), json!({}), false);
             let link_const_btn = b.ui_act("toolbar.link_constant", IconId::Link, "Link Const", "ui.graph.linkConstant.open", true, false);
-            let write_group = CaptionedGroupDef {
-                id: CaptionedGroupId::Write,
-                widget_id: "toolbar.group.write",
-                caption: tr(locale, "toolbar.group.write").to_owned(),
-                icon: IconId::Textbox,
-                rows: [vec![text_box_btn, image_btn], vec![link_const_btn]],
-            };
+            let write_group = CaptionedGroupDef::grid(
+                CaptionedGroupId::Write,
+                "toolbar.group.write",
+                tr(locale, "toolbar.group.write").to_owned(),
+                IconId::Textbox,
+                [vec![text_box_btn, image_btn], vec![link_const_btn]],
+            );
 
             // `Draw` on LayoutSheet remains omitted until layout shape/annotation commands exist.
             vec![
@@ -1114,7 +1126,7 @@ pub(super) fn collect_captioned_groups(
 /// captioned toolbar band, leaving ~80% of glyphs `Neutral` (`docs/design-language.md` §2, §8).
 pub(super) fn apply_landmark_inks(groups: &mut [CaptionedGroupDef]) {
     for group in groups {
-        for item in group.rows.iter_mut().flatten() {
+        for item in group.anchor.iter_mut().chain(group.rows.iter_mut().flatten()).chain(group.icon_only_rows.iter_mut().flatten()) {
             for act in std::iter::once(&mut item.action).chain(item.split_trigger.as_mut()) {
                 act.ink = landmark_ink_for_widget(&act.widget_id);
             }

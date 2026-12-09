@@ -108,7 +108,7 @@ pub(super) fn execute_live_command_batch(
         let first_cmd = items.first().map(|(c, _)| c.clone()).unwrap_or_default();
         let err = EngineError::with_code(ErrorCode::Cancelled, format!("command `{first_cmd}` cancelled")).with_retryable(true);
         return if atomic {
-            Ok(build_atomic_failure_result(0, first_cmd, &err, true, Vec::new(), Vec::new()))
+            Ok(build_atomic_failure_result(0, first_cmd, &err, true, Vec::new(), Vec::new(), None))
         } else {
             Ok(build_non_atomic_failure_result(0, first_cmd, &err, Vec::new()))
         };
@@ -117,7 +117,7 @@ pub(super) fn execute_live_command_batch(
     for (idx, (command_id, params)) in items.iter_mut().enumerate() {
         if let Err(err) = formats::sanitize_command_params(state, params) {
             return if atomic {
-                Ok(build_atomic_failure_result(idx, command_id.clone(), &err, true, Vec::new(), Vec::new()))
+                Ok(build_atomic_failure_result(idx, command_id.clone(), &err, true, Vec::new(), Vec::new(), None))
             } else {
                 Ok(build_non_atomic_failure_result(idx, command_id.clone(), &err, Vec::new()))
             };
@@ -148,6 +148,7 @@ pub(super) fn execute_live_command_batch(
             let detail_cmd = err_payload.details.as_ref().and_then(|d| d.get("failed_command_id")).and_then(Value::as_str).map(ToOwned::to_owned);
             let detail_rb = err_payload.details.as_ref().and_then(|d| d.get("rolled_back")).and_then(Value::as_bool);
             let detail_fs_persisted = err_payload.details.as_ref().and_then(|d| d.get("filesystem_side_effects_persisted")).and_then(Value::as_bool);
+            let detail_dirty = err_payload.details.as_ref().and_then(|d| d.get("dirty")).and_then(Value::as_bool);
 
             let lower_msg = err_payload.message.to_ascii_lowercase();
             let is_response_overflow = err_payload.code == ErrorCode::ResourceLimit
@@ -200,6 +201,7 @@ pub(super) fn execute_live_command_batch(
                     Vec::new(),
                     persisted_fs_steps,
                     detail_fs_persisted.unwrap_or(false),
+                    detail_dirty,
                 ));
             }
 

@@ -9,9 +9,14 @@
 //! - Motulsky, H. J., & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear
 //!   and Nonlinear Regression: A Practical Guide to Curve Fitting*. New York: Oxford University Press.
 //! - Seber, G. A. F., & Wild, C. J. (1989). *Nonlinear Regression*. New York: Wiley.
+//! - Bates, D. M., & Watts, D. G. (1988). *Nonlinear Regression Analysis and Its Applications*. Wiley.
+//! - Wilks, S. S. (1938). "The large-sample distribution of the likelihood ratio for testing composite
+//!   hypotheses." *Annals of Mathematical Statistics*, 9(1), 60–62.
 //! - Ratkowsky, D. A. (1990). *Handbook of Nonlinear Regression Models*. New York: Marcel Dekker.
 //! - NIST Statistical Reference Datasets, Nonlinear Regression:
 //!   <https://www.itl.nist.gov/div898/strd/nls/nls_main.shtml>.
+
+use std::collections::{BTreeSet, VecDeque};
 
 use curvebook_math::SafeClamp;
 
@@ -258,6 +263,219 @@ pub(crate) const fn spec_ids<const N: usize>(specs: &[BuiltinEquationSpec]) -> [
     out
 }
 
+/// Directed mathematical nesting edge asserting that `simpler_id` is an exact special case of
+/// `complex_id` obtained under `restriction` (Seber & Wild 1989, §2.2, §5.3; Bates & Watts 1988,
+/// §3.10; Wilks 1938; Motulsky & Christopoulos 2004, Ch. 21–22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NestedEquationEdge {
+    /// Canonical ID of the simpler (nested / null) built-in equation.
+    pub simpler_id: &'static str,
+    /// Canonical ID of the more general (superset / alternative) built-in equation.
+    pub complex_id: &'static str,
+    /// Exact mathematical parameter restriction yielding `simpler_id` from `complex_id`.
+    pub restriction: &'static str,
+}
+
+impl NestedEquationEdge {
+    const fn new(simpler_id: &'static str, complex_id: &'static str, restriction: &'static str) -> Self {
+        Self { simpler_id, complex_id, restriction }
+    }
+}
+
+/// Verified mathematical nesting relationship between two compared equations (`R30.10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NestingRelation {
+    /// Both candidates use the same equation family (e.g., parameter sharing across datasets,
+    /// fixed constant parameter, or parameter-equals-theoretical-value comparison).
+    SameEquation,
+    /// The first equation is strictly nested inside the second equation (`A ⊂ B`).
+    FirstNestedInSecond,
+    /// The second equation is strictly nested inside the first equation (`B ⊂ A`).
+    SecondNestedInFirst,
+}
+
+/// Declarative DAG of mathematically verified strict nesting edges (`simpler ⊂ complex`) across
+/// CurveBook's built-in equation library (`R30.10`). Transitive reachability (e.g. `straight_line ⊂
+/// polynomial_2 ⊂ polynomial_3`, `3pl ⊂ 4pl ⊂ 5pl`, `one_phase_decay ⊂ two_phase_decay ⊂
+/// three_phase_decay`) is derived automatically from these edges.
+pub const NESTED_EQUATION_EDGES: &[NestedEquationEdge] = &[
+    // --- Dose-response: Log-X Agonist ---
+    NestedEquationEdge::new("horizontal_line", "log_agonist_vs_response_3pl", "Top = Bottom"),
+    NestedEquationEdge::new("log_agonist_vs_response_normalized", "log_agonist_vs_response_normalized_var", "HillSlope = 1"),
+    NestedEquationEdge::new("log_agonist_vs_response_normalized", "log_agonist_vs_response_3pl", "Bottom = 0, Top = 100"),
+    NestedEquationEdge::new("log_agonist_vs_response_normalized_var", "log_agonist_vs_response_4pl", "Bottom = 0, Top = 100"),
+    NestedEquationEdge::new("log_agonist_vs_response_3pl", "log_agonist_vs_response_4pl", "HillSlope = 1"),
+    NestedEquationEdge::new("log_agonist_vs_response_4pl", "log_agonist_vs_response_5pl", "S = 1"),
+    NestedEquationEdge::new("log_agonist_vs_response_4pl", "biphasic_dose_response", "Frac = 1"),
+    NestedEquationEdge::new("log_agonist_vs_response_4pl", "bell_shaped_dose_response", "Plateau2 = Dip"),
+    NestedEquationEdge::new("horizontal_line", "classic_sigmoidal_dose_response", "Top = Bottom"),
+    NestedEquationEdge::new("classic_sigmoidal_dose_response", "classic_sigmoidal_dose_response_variable_slope", "HillSlope = 1"),
+    // --- Dose-response: Linear-X Agonist ---
+    NestedEquationEdge::new("horizontal_line", "agonist_vs_response_3pl", "Top = Bottom"),
+    NestedEquationEdge::new("agonist_vs_response_normalized", "agonist_vs_response_normalized_var", "HillSlope = 1"),
+    NestedEquationEdge::new("agonist_vs_response_normalized", "agonist_vs_response_3pl", "Bottom = 0, Top = 100"),
+    NestedEquationEdge::new("agonist_vs_response_normalized_var", "agonist_vs_response_4pl", "Bottom = 0, Top = 100"),
+    NestedEquationEdge::new("agonist_vs_response_3pl", "agonist_vs_response_4pl", "HillSlope = 1"),
+    NestedEquationEdge::new("agonist_vs_response_4pl", "agonist_vs_response_5pl", "S = 1"),
+    NestedEquationEdge::new("agonist_vs_response_4pl", "biphasic_dose_response_conc", "Frac = 1"),
+    NestedEquationEdge::new("agonist_vs_response_4pl", "bell_shaped_dose_response_conc", "Plateau2 = Dip"),
+    // --- Dose-response: Log-X Inhibitor ---
+    NestedEquationEdge::new("horizontal_line", "log_inhibitor_vs_response_3pl", "Top = Bottom"),
+    NestedEquationEdge::new("log_inhibitor_vs_response_normalized", "log_inhibitor_vs_response_normalized_var", "HillSlope = 1"),
+    NestedEquationEdge::new("log_inhibitor_vs_response_normalized", "log_inhibitor_vs_response_3pl", "Bottom = 0, Top = 100"),
+    NestedEquationEdge::new("log_inhibitor_vs_response_normalized_var", "log_inhibitor_vs_response_4pl", "Bottom = 0, Top = 100"),
+    NestedEquationEdge::new("log_inhibitor_vs_response_3pl", "log_inhibitor_vs_response_4pl", "HillSlope = 1"),
+    // --- Dose-response: Linear-X Inhibitor ---
+    NestedEquationEdge::new("horizontal_line", "inhibitor_vs_response_3pl", "Top = Bottom"),
+    NestedEquationEdge::new("inhibitor_vs_response_normalized", "inhibitor_vs_response_normalized_var", "HillSlope = 1"),
+    NestedEquationEdge::new("inhibitor_vs_response_normalized", "inhibitor_vs_response_3pl", "Bottom = 0, Top = 100"),
+    NestedEquationEdge::new("inhibitor_vs_response_normalized_var", "inhibitor_vs_response_4pl", "Bottom = 0, Top = 100"),
+    NestedEquationEdge::new("inhibitor_vs_response_3pl", "inhibitor_vs_response_4pl", "HillSlope = 1"),
+    // --- EC50 Shift (Schild) ---
+    NestedEquationEdge::new("ec50_shift_gaddum_schild_unity_log", "ec50_shift_gaddum_schild", "SchildSlope = 1"),
+    NestedEquationEdge::new("ec50_shift_gaddum_schild_unity_conc", "ec50_shift_gaddum_schild_conc", "SchildSlope = 1"),
+    // --- Receptor Binding ---
+    NestedEquationEdge::new("one_site_specific_binding", "one_site_specific_hill", "h = 1"),
+    NestedEquationEdge::new("one_site_specific_binding", "one_site_total_and_ns", "NS = 0, Background = 0"),
+    NestedEquationEdge::new("one_site_specific_binding", "two_sites_specific_binding", "BmaxLo = 0"),
+    NestedEquationEdge::new("one_site_total_and_ns_global", "two_site_total_and_ns_global", "BmaxLo = 0"),
+    NestedEquationEdge::new("horizontal_line", "one_site_fit_ki", "Top = Bottom"),
+    NestedEquationEdge::new("one_site_fit_ki", "two_sites_fit_ki", "FractionHi = 1"),
+    NestedEquationEdge::new("horizontal_line", "one_site_fit_logic50", "Top = Bottom"),
+    NestedEquationEdge::new("one_site_fit_logic50", "two_sites_fit_logic50", "FractionHi = 1"),
+    NestedEquationEdge::new("classic_one_site_binding", "classic_two_site_binding", "Bmax2 = 0"),
+    NestedEquationEdge::new("horizontal_line", "classic_one_site_competition", "Top = Bottom"),
+    NestedEquationEdge::new("classic_one_site_competition", "classic_two_site_competition", "Fraction1 = 1"),
+    // --- Enzyme Kinetics ---
+    NestedEquationEdge::new("michaelis_menten", "allosteric_sigmoidal_kinetics", "h = 1"),
+    NestedEquationEdge::new("noncompetitive_inhibition", "mixed_model_inhibition", "Alpha = 1"),
+    // --- Exponential Decay, Association & Growth ---
+    NestedEquationEdge::new("horizontal_line", "one_phase_decay", "Y0 = Plateau (or K = 0)"),
+    NestedEquationEdge::new("one_phase_decay", "two_phase_decay", "PercentFast = 100 (or KFast = KSlow)"),
+    NestedEquationEdge::new("two_phase_decay", "three_phase_decay", "PercentSlow = 0 (or KSlow = KVerySlow)"),
+    NestedEquationEdge::new("horizontal_line", "one_phase_association", "Plateau = Y0 (or K = 0)"),
+    NestedEquationEdge::new("one_phase_association", "two_phase_association", "PercentFast = 100 (or KFast = KSlow)"),
+    NestedEquationEdge::new("horizontal_line", "classic_one_phase_decay", "Span = 0"),
+    NestedEquationEdge::new("classic_one_phase_decay", "classic_two_phase_decay", "Span2 = 0"),
+    NestedEquationEdge::new("horizontal_line", "classic_one_phase_association", "Ymax = 0"),
+    NestedEquationEdge::new("classic_one_phase_association", "classic_two_phase_association", "Ymax2 = 0"),
+    NestedEquationEdge::new("horizontal_line", "dissociation_one_phase", "Y0 = NS"),
+    NestedEquationEdge::new("horizontal_line", "exponential_plateau", "YM = Y0"),
+    NestedEquationEdge::new("horizontal_line", "exponential_growth", "k = 0"),
+    NestedEquationEdge::new("horizontal_line", "malthusian_growth", "k = 0"),
+    NestedEquationEdge::new("horizontal_line", "logistic_growth", "k = 0"),
+    NestedEquationEdge::new("horizontal_line", "boltzmann_sigmoid", "Top = Bottom"),
+    NestedEquationEdge::new("horizontal_line", "gompertz_growth", "k = 0"),
+    // --- Lines, Polynomials & Standard Curves ---
+    NestedEquationEdge::new("horizontal_line", "straight_line", "Slope = 0"),
+    NestedEquationEdge::new("line_through_origin", "straight_line", "YIntercept = 0"),
+    NestedEquationEdge::new("straight_line", "polynomial_2", "B2 = 0"),
+    NestedEquationEdge::new("polynomial_2", "polynomial_3", "B3 = 0"),
+    NestedEquationEdge::new("polynomial_3", "polynomial_4", "B4 = 0"),
+    NestedEquationEdge::new("polynomial_4", "polynomial_5", "B5 = 0"),
+    NestedEquationEdge::new("polynomial_5", "polynomial_6", "B6 = 0"),
+    NestedEquationEdge::new("horizontal_line", "centered_poly_1", "B1 = 0"),
+    NestedEquationEdge::new("centered_poly_1", "centered_poly_2", "B2 = 0"),
+    NestedEquationEdge::new("centered_poly_2", "centered_poly_3", "B3 = 0"),
+    NestedEquationEdge::new("centered_poly_3", "centered_poly_4", "B4 = 0"),
+    NestedEquationEdge::new("centered_poly_4", "centered_poly_5", "B5 = 0"),
+    NestedEquationEdge::new("centered_poly_5", "centered_poly_6", "B6 = 0"),
+    NestedEquationEdge::new("straight_line", "segmental_linear", "Slope2 = Slope1"),
+    NestedEquationEdge::new("straight_line", "hinge_smooth_hyperbolic", "Slope2 = Slope1"),
+    NestedEquationEdge::new("straight_line", "pade_1_1", "B1 = 0"),
+    NestedEquationEdge::new("horizontal_line", "semi_log_line", "Slope = 0"),
+    NestedEquationEdge::new("horizontal_line", "logarithmic_curve", "a = 0"),
+    NestedEquationEdge::new("power_law", "power_series_two_term", "C = 0"),
+    // --- Peaks & Waves ---
+    NestedEquationEdge::new("gaussian", "gaussian_baseline", "Baseline = 0"),
+    NestedEquationEdge::new("horizontal_line", "gaussian_baseline", "Amplitude = 0"),
+    NestedEquationEdge::new("gaussian", "sum_of_two_gaussians", "Amp2 = 0"),
+    NestedEquationEdge::new("lorentzian", "sum_of_two_lorentzians", "Amp2 = 0"),
+    NestedEquationEdge::new("horizontal_line", "cumulative_gaussian", "Top = Bottom"),
+    NestedEquationEdge::new("standard_sine_wave", "sine_wave", "Baseline = 0"),
+    NestedEquationEdge::new("horizontal_line", "sine_wave", "Amplitude = 0"),
+    NestedEquationEdge::new("standard_sine_wave", "damped_sine_wave", "K = 0"),
+];
+
+/// Resolve any built-in equation ID or alias (case-insensitive, `-` / `_` normalized) to its
+/// canonical static identifier, or `None` for custom DSL / unknown equations.
+#[must_use]
+pub fn canonical_builtin_equation_id(equation_id: &str) -> Option<&'static str> {
+    let norm = normalize_id(equation_id);
+    pharma::PHARMA_SPECS.iter().chain(curves::CURVE_SPECS.iter()).chain(nist::NIST_SPECS.iter()).find(|spec| spec.matches(&norm)).map(|spec| spec.id)
+}
+
+fn is_strictly_nested(simpler_canon: &'static str, complex_canon: &'static str) -> bool {
+    if simpler_canon == complex_canon {
+        return false;
+    }
+    let mut visited: BTreeSet<&'static str> = BTreeSet::new();
+    let mut queue: VecDeque<&'static str> = VecDeque::new();
+    visited.insert(simpler_canon);
+    queue.push_back(simpler_canon);
+    while let Some(cur) = queue.pop_front() {
+        for edge in NESTED_EQUATION_EDGES {
+            if edge.simpler_id == cur {
+                if edge.complex_id == complex_canon {
+                    return true;
+                }
+                if visited.insert(edge.complex_id) {
+                    queue.push_back(edge.complex_id);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Determine whether two built-in equation identifiers (or aliases) have a verified mathematical
+/// nesting relationship in [`NESTED_EQUATION_EDGES`] (or resolve to the same built-in equation).
+///
+/// Returns `None` if either identifier is unknown / custom DSL or if no verified nesting path
+/// exists between the two equations.
+#[must_use]
+pub fn builtin_nesting_relation(equation_a: &str, equation_b: &str) -> Option<NestingRelation> {
+    let canon_a = canonical_builtin_equation_id(equation_a)?;
+    let canon_b = canonical_builtin_equation_id(equation_b)?;
+    if canon_a == canon_b {
+        return Some(NestingRelation::SameEquation);
+    }
+    if is_strictly_nested(canon_a, canon_b) {
+        return Some(NestingRelation::FirstNestedInSecond);
+    }
+    if is_strictly_nested(canon_b, canon_a) {
+        return Some(NestingRelation::SecondNestedInFirst);
+    }
+    None
+}
+
+/// List all distinct canonical built-in equation IDs that are strictly nested with `equation_id`
+/// (either simpler special cases or more general supersets), excluding `equation_id` itself.
+#[must_use]
+pub fn nested_builtin_partners(equation_id: &str) -> Vec<&'static str> {
+    let Some(canon) = canonical_builtin_equation_id(equation_id) else {
+        return Vec::new();
+    };
+    let mut partners: BTreeSet<&'static str> = BTreeSet::new();
+    let mut fwd_queue: VecDeque<&'static str> = VecDeque::from([canon]);
+    while let Some(cur) = fwd_queue.pop_front() {
+        for edge in NESTED_EQUATION_EDGES {
+            if edge.simpler_id == cur && edge.complex_id != canon && partners.insert(edge.complex_id) {
+                fwd_queue.push_back(edge.complex_id);
+            }
+        }
+    }
+    let mut rev_queue: VecDeque<&'static str> = VecDeque::from([canon]);
+    while let Some(cur) = rev_queue.pop_front() {
+        for edge in NESTED_EQUATION_EDGES {
+            if edge.complex_id == cur && edge.simpler_id != canon && partners.insert(edge.simpler_id) {
+                rev_queue.push_back(edge.simpler_id);
+            }
+        }
+    }
+    partners.into_iter().collect()
+}
+
 /// Look up any built-in equation by canonical `equation_id` (case-insensitive, `-` / `_` normalized).
 #[must_use]
 pub fn get_builtin_model(equation_id: &str) -> Option<Box<dyn ParametricModel>> {
@@ -385,5 +603,73 @@ mod tests {
         assert_eq!(get_builtin_model("misra1a").unwrap().id(), "nist_misra1a");
         assert_eq!(get_builtin_model("nist_bennett5").unwrap().id(), "nist_bennett5");
         assert!(get_builtin_model("nist_nist_misra1a").is_none());
+    }
+
+    #[test]
+    fn nesting_registry_edges_are_valid_canonical_acyclic_and_monotone_in_params() {
+        let mut seen = BTreeSet::new();
+        for edge in super::NESTED_EQUATION_EDGES {
+            assert_ne!(edge.simpler_id, edge.complex_id, "self-edge on {}", edge.simpler_id);
+            assert!(seen.insert((edge.simpler_id, edge.complex_id)), "duplicate nesting edge {} -> {}", edge.simpler_id, edge.complex_id);
+            assert_eq!(
+                super::canonical_builtin_equation_id(edge.simpler_id),
+                Some(edge.simpler_id),
+                "non-canonical simpler_id `{}`",
+                edge.simpler_id
+            );
+            assert_eq!(
+                super::canonical_builtin_equation_id(edge.complex_id),
+                Some(edge.complex_id),
+                "non-canonical complex_id `{}`",
+                edge.complex_id
+            );
+            assert!(!edge.restriction.trim().is_empty(), "empty restriction on {} -> {}", edge.simpler_id, edge.complex_id);
+            let simpler = get_builtin_model(edge.simpler_id).unwrap();
+            let complex = get_builtin_model(edge.complex_id).unwrap();
+            assert!(
+                simpler.param_count() < complex.param_count(),
+                "nested edge {} ({} params) -> {} ({} params) must strictly increase parameter count",
+                edge.simpler_id,
+                simpler.param_count(),
+                edge.complex_id,
+                complex.param_count()
+            );
+            assert!(
+                !super::is_strictly_nested(edge.complex_id, edge.simpler_id),
+                "cycle detected involving {} <-> {}",
+                edge.simpler_id,
+                edge.complex_id
+            );
+        }
+    }
+
+    #[test]
+    fn nesting_queries_accept_verified_pairs_and_reject_non_nested_pairs() {
+        use super::{NestingRelation, builtin_nesting_relation, nested_builtin_partners};
+
+        assert_eq!(builtin_nesting_relation("straight_line", "quadratic"), Some(NestingRelation::FirstNestedInSecond));
+        assert_eq!(builtin_nesting_relation("polynomial_4", "straight_line"), Some(NestingRelation::SecondNestedInFirst));
+        assert_eq!(builtin_nesting_relation("log_agonist_vs_response_3pl", "5pl"), Some(NestingRelation::FirstNestedInSecond));
+        assert_eq!(builtin_nesting_relation("one_phase_decay", "three_phase_decay"), Some(NestingRelation::FirstNestedInSecond));
+        assert_eq!(builtin_nesting_relation("one_site_fit_ki", "two_sites_fit_ki"), Some(NestingRelation::FirstNestedInSecond));
+        assert_eq!(builtin_nesting_relation("one_phase_decay", "one_phase_decay"), Some(NestingRelation::SameEquation));
+
+        for (a, b) in [
+            ("straight_line", "one_phase_decay"),
+            ("one_phase_decay", "straight_line"),
+            ("straight_line", "log_agonist_vs_response_4pl"),
+            ("michaelis_menten", "gaussian"),
+            ("one_phase_decay", "michaelis_menten"),
+            ("custom_user_dsl", "one_phase_decay"),
+            ("custom_user_dsl", "custom_user_dsl"),
+        ] {
+            assert_eq!(builtin_nesting_relation(a, b), None, "expected non-nested for ({a}, {b})");
+        }
+
+        let decay_partners = nested_builtin_partners("one_phase_decay");
+        assert!(decay_partners.contains(&"two_phase_decay"));
+        assert!(decay_partners.contains(&"three_phase_decay"));
+        assert!(decay_partners.contains(&"horizontal_line"));
+        assert!(!decay_partners.contains(&"straight_line"));
     }
 }

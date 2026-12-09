@@ -1542,11 +1542,11 @@ fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String,
     let mut steps = Vec::with_capacity(items.len());
     for (idx, (command_id, mut params)) in items.into_iter().enumerate() {
         if let Err(err) = formats::sanitize_command_params(state, &mut params) {
-            return Ok(build_atomic_failure_result(idx, command_id, &err, true, Vec::new(), Vec::new()));
+            return Ok(build_atomic_failure_result(idx, command_id, &err, true, Vec::new(), Vec::new(), Some(state.session().is_dirty())));
         }
         if is_ui_catalog_command(&command_id) {
             let err = ui_command_requires_attach_error(&command_id);
-            return Ok(build_atomic_failure_result(idx, command_id, &err, true, Vec::new(), Vec::new()));
+            return Ok(build_atomic_failure_result(idx, command_id, &err, true, Vec::new(), Vec::new(), Some(state.session().is_dirty())));
         }
         steps.push(BatchCommandStep::new(command_id, params));
     }
@@ -1583,7 +1583,15 @@ fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String,
                 .collect();
             let persisted_fs: Vec<Value> =
                 failure.persisted_filesystem_steps.into_iter().map(|(idx, cmd_id)| json!({ "index": idx, "command_id": cmd_id })).collect();
-            Ok(build_atomic_failure_result(failure.failed_index, failure.failed_command_id, &failure.error, true, completed, persisted_fs))
+            Ok(build_atomic_failure_result(
+                failure.failed_index,
+                failure.failed_command_id,
+                &failure.error,
+                true,
+                completed,
+                persisted_fs,
+                Some(dirty),
+            ))
         }
     }
 }
@@ -1595,11 +1603,22 @@ pub(super) fn build_atomic_failure_result(
     session_rolled_back: bool,
     completed_before_failure: Vec<Value>,
     persisted_fs_steps: Vec<Value>,
+    session_dirty: Option<bool>,
 ) -> ToolCallResult {
     let err_payload = StructuredErrorPayload::from_engine_error(err);
-    build_atomic_failure_result_from_payload(idx, command_id, &err_payload, session_rolled_back, completed_before_failure, persisted_fs_steps, false)
+    build_atomic_failure_result_from_payload(
+        idx,
+        command_id,
+        &err_payload,
+        session_rolled_back,
+        completed_before_failure,
+        persisted_fs_steps,
+        false,
+        session_dirty,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_atomic_failure_result_from_payload(
     idx: usize,
     command_id: String,
@@ -1608,6 +1627,7 @@ pub(super) fn build_atomic_failure_result_from_payload(
     completed_before_failure: Vec<Value>,
     persisted_fs_steps: Vec<Value>,
     reported_fs_persisted: bool,
+    session_dirty: Option<bool>,
 ) -> ToolCallResult {
     let mut extra = Map::new();
     extra.insert(String::from("failed_index"), json!(idx));
@@ -1619,6 +1639,9 @@ pub(super) fn build_atomic_failure_result_from_payload(
     extra.insert(String::from("rolled_back"), json!(rolled_back));
     extra.insert(String::from("session_rolled_back"), json!(session_rolled_back));
     extra.insert(String::from("filesystem_side_effects_persisted"), json!(fs_persisted));
+    if let Some(dirty) = session_dirty {
+        extra.insert(String::from("dirty"), json!(dirty));
+    }
     if fs_persisted {
         if !persisted_fs_steps.is_empty() {
             extra.insert(String::from("persisted_filesystem_steps"), Value::Array(persisted_fs_steps));

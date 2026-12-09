@@ -1,11 +1,10 @@
 //! Topological sorting and acyclicity validation for the project sheet DAG.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use curvebook_doc::{HookSource, LayoutItem, LinkSource, ProjectDocument, SheetId};
+use curvebook_doc::{HookSource, LayoutItem, LinkSource, ProjectDocument, SheetId, SheetIndex};
 use curvebook_transform::detect_link_cycles;
 
-use super::recalc::walk_origin_info_sheet_id;
 use crate::EngineError;
 
 fn link_source_sheet_id(source: &LinkSource) -> Option<&SheetId> {
@@ -23,24 +22,46 @@ fn hook_source_sheet_id(hook: &HookSource) -> Option<&SheetId> {
     }
 }
 
-fn collect_sheet_ids(doc: &ProjectDocument) -> BTreeSet<SheetId> {
-    let mut nodes = BTreeSet::new();
-    for s in &doc.data_sheets {
-        nodes.insert(s.id.clone());
+fn walk_origin_info_sheet_id_indexed<'a>(
+    index: &SheetIndex<'a>,
+    start_id: &'a SheetId,
+    cache: &mut HashMap<&'a SheetId, Option<&'a SheetId>>,
+) -> Option<&'a SheetId> {
+    if let Some(&cached) = cache.get(start_id) {
+        return cached;
     }
-    for s in &doc.info_sheets {
-        nodes.insert(s.id.clone());
+    let mut cursor = start_id;
+    let mut trail: Vec<&'a SheetId> = Vec::new();
+    let mut seen: HashSet<&'a SheetId> = HashSet::new();
+    let mut resolved = None;
+    while seen.insert(cursor) {
+        if let Some(&cached) = cache.get(cursor) {
+            resolved = cached;
+            break;
+        }
+        if let Some(ds) = index.data_sheet(cursor) {
+            trail.push(cursor);
+            if let Some(ref id) = ds.info_sheet_id
+                && index.info_sheet(id).is_some()
+            {
+                resolved = Some(id);
+            }
+            break;
+        }
+        if let Some(res) = index.result_sheet(cursor) {
+            trail.push(cursor);
+            let Some(next) = res.analysis.source_sheet_id.as_ref() else {
+                break;
+            };
+            cursor = next;
+        } else {
+            break;
+        }
     }
-    for s in &doc.result_sheets {
-        nodes.insert(s.id.clone());
+    for id in trail {
+        cache.insert(id, resolved);
     }
-    for s in &doc.graph_sheets {
-        nodes.insert(s.id.clone());
-    }
-    for s in &doc.layout_sheets {
-        nodes.insert(s.id.clone());
-    }
-    nodes
+    resolved
 }
 
 fn check_explicit_self_cycles(doc: &ProjectDocument) -> Result<(), EngineError> {
@@ -172,58 +193,74 @@ pub(super) fn topological_order_with_dependents(doc: &ProjectDocument) -> Result
         .map_err(|err| EngineError::with_code(crate::ErrorCode::CycleDetected, format!("link cycle detected: {err}")))?;
     check_explicit_self_cycles(doc)?;
 
-    let nodes = collect_sheet_ids(doc);
-    let mut in_degree: BTreeMap<SheetId, usize> = BTreeMap::new();
+    let index = doc.sheet_index();
+    let upstream = index.all_upstream_dependencies();
+    let node_count = upstream.len();
+
+    // Assign dense integer indices `0..node_count` in deterministic sorted `SheetId` order so
+    // Kahn's algorithm operates over flat vectors while preserving exact deterministic tie-breaking.
+    let ordered_ids: Vec<&SheetId> = upstream.keys().collect();
+    let mut id_to_idx: HashMap<&SheetId, usize> = HashMap::with_capacity(node_count);
+    for (idx, &id) in ordered_ids.iter().enumerate() {
+        id_to_idx.insert(id, idx);
+    }
+
+    let mut in_degree: Vec<usize> = vec![0; node_count];
+    let mut adj_children: Vec<Vec<usize>> = vec![Vec::new(); node_count];
     let mut dependents: BTreeMap<SheetId, Vec<SheetId>> = BTreeMap::new();
-    for id in &nodes {
-        in_degree.insert(id.clone(), 0);
+    for &id in &ordered_ids {
         dependents.insert(id.clone(), Vec::new());
     }
 
-    for id in &nodes {
-        let deps = doc.upstream_dependencies(id);
+    for (child_idx, (id, deps)) in upstream.iter().enumerate() {
         let mut existing_deg = 0usize;
         for dep in deps {
-            if &dep == id {
+            if dep == id {
                 return Err(EngineError::with_code(crate::ErrorCode::CycleDetected, format!("self-referential dependency detected on sheet `{id}`")));
             }
-            if nodes.contains(&dep) {
+            if let Some(&dep_idx) = id_to_idx.get(dep) {
                 existing_deg = existing_deg.saturating_add(1);
+                if let Some(children) = adj_children.get_mut(dep_idx) {
+                    children.push(child_idx);
+                }
             }
-            dependents.entry(dep).or_default().push(id.clone());
+            dependents.entry(dep.clone()).or_default().push(id.clone());
         }
-        if let Some(deg) = in_degree.get_mut(id) {
+        if let Some(deg) = in_degree.get_mut(child_idx) {
             *deg = existing_deg;
         }
     }
 
-    let mut queue: VecDeque<SheetId> = in_degree.iter().filter(|&(_, &deg)| deg == 0).map(|(id, _)| id.clone()).collect();
-    let mut order = Vec::with_capacity(nodes.len());
+    let mut queue: VecDeque<usize> = in_degree.iter().enumerate().filter_map(|(idx, &deg)| (deg == 0).then_some(idx)).collect();
+    let mut order = Vec::with_capacity(node_count);
 
-    while let Some(curr) = queue.pop_front() {
-        order.push(curr.clone());
-        if let Some(children) = dependents.get(&curr) {
-            for child in children {
-                if let Some(deg) = in_degree.get_mut(child) {
+    while let Some(curr_idx) = queue.pop_front() {
+        if let Some(&curr_id) = ordered_ids.get(curr_idx) {
+            order.push(curr_id.clone());
+        }
+        if let Some(children) = adj_children.get(curr_idx) {
+            for &child_idx in children {
+                if let Some(deg) = in_degree.get_mut(child_idx) {
                     *deg = deg.saturating_sub(1);
                     if *deg == 0 {
-                        queue.push_back(child.clone());
+                        queue.push_back(child_idx);
                     }
                 }
             }
         }
     }
 
-    if order.len() != nodes.len() {
+    if order.len() != node_count {
         return Err(EngineError::with_code(crate::ErrorCode::CycleDetected, "cyclic dependency detected across project sheets"));
     }
 
     // Chained ResultSheets with unpinned InfoConstant hooks resolve their InfoSheet by walking
     // back to the origin DataSheet; keep that edge explicit even if intermediate sheets are frozen.
+    let mut origin_info_cache: HashMap<&SheetId, Option<&SheetId>> = HashMap::new();
     for rs in &doc.result_sheets {
         if rs.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }))
             && let Some(src_id) = rs.analysis.source_sheet_id.as_ref()
-            && let Some(origin_info) = walk_origin_info_sheet_id(doc, src_id)
+            && let Some(origin_info) = walk_origin_info_sheet_id_indexed(&index, src_id, &mut origin_info_cache)
         {
             dependents.entry(origin_info.clone()).or_default().push(rs.id.clone());
         }
@@ -245,14 +282,14 @@ fn push_spec_hook_dep(deps: &mut Vec<SheetId>, hook: &curvebook_doc::HookSource,
     }
 }
 
-fn validate_spec_deps_acyclic(doc: &ProjectDocument, sheet_id: &SheetId, spec_deps: Vec<SheetId>, kind: &str) -> Result<(), EngineError> {
+fn validate_spec_deps_acyclic(index: &SheetIndex<'_>, sheet_id: &SheetId, spec_deps: Vec<SheetId>, kind: &str) -> Result<(), EngineError> {
     if spec_deps.iter().any(|dep| dep == sheet_id) {
         return Err(EngineError::with_code(
             crate::ErrorCode::CycleDetected,
             format!("self-referential dependency detected on {kind} sheet `{sheet_id}`"),
         ));
     }
-    let mut visited = BTreeSet::new();
+    let mut visited: HashSet<SheetId> = HashSet::new();
     let mut queue: VecDeque<SheetId> = spec_deps.into_iter().collect();
     while let Some(curr) = queue.pop_front() {
         if &curr == sheet_id {
@@ -264,7 +301,7 @@ fn validate_spec_deps_acyclic(doc: &ProjectDocument, sheet_id: &SheetId, spec_de
         if !visited.insert(curr.clone()) {
             continue;
         }
-        for up in doc.upstream_dependencies(&curr) {
+        for up in index.upstream_dependencies(&curr) {
             if &up == sheet_id {
                 return Err(EngineError::with_code(
                     crate::ErrorCode::CycleDetected,
@@ -306,8 +343,9 @@ pub(crate) fn validate_inline_hook_refs(doc: &ProjectDocument, sheet_id: &SheetI
 
 /// Validate that candidate `spec` on `graph_id` introduces no self-reference or dependency cycle.
 pub(crate) fn validate_graph_spec_acyclic(doc: &ProjectDocument, graph_id: &SheetId, spec: &curvebook_doc::GraphSpec) -> Result<(), EngineError> {
-    let default_info = doc.info_sheets.first().map(|s| &s.id);
-    let paired_info = doc.paired_info_sheet_id(&spec.primary_source_sheet_id).or(default_info);
+    let index = doc.sheet_index();
+    let default_info = index.default_info_sheet_id();
+    let paired_info = index.paired_info_sheet_id(&spec.primary_source_sheet_id).or(default_info);
     let mut deps = Vec::new();
     deps.push(spec.primary_source_sheet_id.clone());
     for series in &spec.series {
@@ -332,12 +370,13 @@ pub(crate) fn validate_graph_spec_acyclic(doc: &ProjectDocument, graph_id: &Shee
     for hook in spec.inline_hooks() {
         push_spec_hook_dep(&mut deps, &hook, paired_info);
     }
-    validate_spec_deps_acyclic(doc, graph_id, deps, "graph")
+    validate_spec_deps_acyclic(&index, graph_id, deps, "graph")
 }
 
 /// Validate that candidate `spec` on `layout_id` introduces no self-reference or dependency cycle.
 pub(crate) fn validate_layout_spec_acyclic(doc: &ProjectDocument, layout_id: &SheetId, spec: &curvebook_doc::LayoutSpec) -> Result<(), EngineError> {
-    let default_info = doc.info_sheets.first().map(|s| s.id.clone());
+    let index = doc.sheet_index();
+    let default_info = index.default_info_sheet_id();
     let mut deps = Vec::new();
     for item in &spec.items {
         match item {
@@ -347,7 +386,7 @@ pub(crate) fn validate_layout_spec_acyclic(doc: &ProjectDocument, layout_id: &Sh
         }
     }
     for hook in spec.inline_hooks() {
-        push_spec_hook_dep(&mut deps, &hook, default_info.as_ref());
+        push_spec_hook_dep(&mut deps, &hook, default_info);
     }
-    validate_spec_deps_acyclic(doc, layout_id, deps, "layout")
+    validate_spec_deps_acyclic(&index, layout_id, deps, "layout")
 }

@@ -388,6 +388,51 @@ fn many_uncached_formulas_list_a_bounded_set_of_examples() {
 }
 
 #[test]
+fn four_formula_workbook_with_empty_numeric_caches_reports_missing_cached_values() {
+    // Four numeric formulas whose cached `<v>` entries are all empty/blank (or omitted):
+    // B2 uses `<v></v>`, B3 uses `<v/>`, B4 uses `<v>   </v>`, and B5 omits `<v>`.
+    let rows = r#"
+    <row r="2"><c r="A2"><v>1</v></c><c r="B2"><f>A2*10</f><v></v></c></row>
+    <row r="3"><c r="A3"><v>2</v></c><c r="B3"><f>A3*10</f><v/></c></row>
+    <row r="4"><c r="A4"><v>3</v></c><c r="B4"><f>A4*10</f><v>   </v></c></row>
+    <row r="5"><c r="A5"><v>4</v></c><c r="B5"><f>A5*10</f></c></row>"#;
+    let report = import_xlsx_bytes(&formula_workbook(rows)).unwrap();
+
+    // None of the four formulas had a usable cached value, so no "imported their stored results" warning may fire.
+    assert!(
+        of_kind(&report.warnings, ImportWarningKind::CoercedValue).iter().all(|w| !w.message.contains("formula")),
+        "empty numeric caches must not be counted as cached formula cells: {:?}",
+        report.warnings
+    );
+
+    let missing = of_kind(&report.warnings, ImportWarningKind::MissingCachedValue);
+    assert_eq!(missing.len(), 1, "{:?}", report.warnings);
+    assert_eq!(missing[0].source, "Assay");
+    assert!(missing[0].message.contains("4 formula cell(s) without a stored result (first: B2, B3, B4, B5)"), "{}", missing[0].message);
+
+    // Also verify blank non-string typed caches (`t="b"`, `t="e"`, `t="d"`, `t="s"`) report MissingCachedValue,
+    // while explicit empty formula strings (`t="str"` with `<v></v>` or `<v/>`) count as stored string results.
+    let typed_rows = r#"
+    <row r="2"><c r="A2"><v>1</v></c><c r="B2" t="b"><f>A2&gt;0</f><v></v></c></row>
+    <row r="3"><c r="A3"><v>2</v></c><c r="B3" t="e"><f>1/0</f><v/></c></row>
+    <row r="4"><c r="A4"><v>3</v></c><c r="B4" t="d"><f>TODAY()</f><v>  </v></c></row>
+    <row r="5"><c r="A5"><v>4</v></c><c r="B5" t="s"><f>A5</f><v></v></c></row>
+    <row r="6"><c r="A6"><v>5</v></c><c r="B6" t="str"><f>IF(A6&gt;0,"","x")</f><v></v></c></row>
+    <row r="7"><c r="A7"><v>6</v></c><c r="B7" t="str"><f>IF(A7&gt;0,"","y")</f><v/></c></row>"#;
+    let typed_report = import_xlsx_bytes(&formula_workbook(typed_rows)).unwrap();
+    let typed_missing = of_kind(&typed_report.warnings, ImportWarningKind::MissingCachedValue);
+    assert_eq!(typed_missing.len(), 1, "{:?}", typed_report.warnings);
+    assert!(typed_missing[0].message.contains("4 formula cell(s) without a stored result (first: B2, B3, B4, B5)"), "{}", typed_missing[0].message);
+    assert!(
+        of_kind(&typed_report.warnings, ImportWarningKind::CoercedValue)
+            .iter()
+            .any(|w| w.message == "worksheet `Assay` contained 2 formula cell(s); imported their stored results"),
+        "{:?}",
+        typed_report.warnings
+    );
+}
+
+#[test]
 fn xlsx_cell_range_single_sheet_exact_dims_and_exact_merge_fill() -> TestResult {
     let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">

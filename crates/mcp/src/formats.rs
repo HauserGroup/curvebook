@@ -519,11 +519,15 @@ fn apply_imported_payload(
     }
 
     match (format_id, payload) {
-        ("curvebook" | "curvebook.d" | "cbtemplate", ImportPayload::Document(_)) if append => {
+        ("curvebook" | "curvebook.d" | "cbtemplate", ImportPayload::Document(_) | ImportPayload::Report(_)) if append => {
             apply_project_merge_append_via_path(state, resolved_path, format_id)
         }
-        ("curvebook" | "curvebook.d", ImportPayload::Document(mut doc)) => {
-            let norm_warnings = curvebook_engine::normalize_loaded_document(&mut doc);
+        ("curvebook" | "curvebook.d", payload @ (ImportPayload::Document(_) | ImportPayload::Report(_))) => {
+            let Some((mut doc, loader_warnings)) = payload.into_document_and_warnings() else {
+                return Ok(errors::result_from_code(ErrorCode::UnsupportedFormat, format!("unexpected payload returned by importer '{format_id}'")));
+            };
+            let mut all_warnings: Vec<String> = loader_warnings.into_iter().map(|w| w.message).collect();
+            all_warnings.extend(curvebook_engine::normalize_loaded_document(&mut doc));
             let sheets = doc.total_sheet_count();
             let title = doc.title.clone();
             state.install_session(Session::from_document(doc));
@@ -535,19 +539,23 @@ fn apply_imported_payload(
                 "title": title,
                 "total_sheet_count": sheets,
             });
-            if !norm_warnings.is_empty()
+            if !all_warnings.is_empty()
                 && let Some(obj) = out.as_object_mut()
             {
-                obj.insert(String::from("warnings"), json!(norm_warnings));
+                obj.insert(String::from("warnings"), json!(all_warnings));
             }
             ToolCallResult::ok_json(&out)
         }
-        ("cbtemplate", ImportPayload::Document(raw_doc)) => {
+        ("cbtemplate", payload @ (ImportPayload::Document(_) | ImportPayload::Report(_))) => {
+            let Some((raw_doc, loader_warnings)) = payload.into_document_and_warnings() else {
+                return Ok(errors::result_from_code(ErrorCode::UnsupportedFormat, format!("unexpected payload returned by importer '{format_id}'")));
+            };
             let mut doc = match strip_project_data_for_template(&raw_doc) {
                 Ok(d) => d,
                 Err(err) => return Ok(errors::result_from_engine_error(&EngineError::from(err))),
             };
-            let norm_warnings = curvebook_engine::normalize_loaded_document(&mut doc);
+            let mut all_warnings: Vec<String> = loader_warnings.into_iter().map(|w| w.message).collect();
+            all_warnings.extend(curvebook_engine::normalize_loaded_document(&mut doc));
             if let Some(new_title) = title_override {
                 if let Err(err) = ProjectDocument::new(new_title.to_owned()) {
                     return Ok(errors::result_from_engine_error(&EngineError::from(err)));
@@ -565,10 +573,10 @@ fn apply_imported_payload(
                 "title": title,
                 "total_sheet_count": sheets,
             });
-            if !norm_warnings.is_empty()
+            if !all_warnings.is_empty()
                 && let Some(obj) = out.as_object_mut()
             {
-                obj.insert(String::from("warnings"), json!(norm_warnings));
+                obj.insert(String::from("warnings"), json!(all_warnings));
             }
             ToolCallResult::ok_json(&out)
         }

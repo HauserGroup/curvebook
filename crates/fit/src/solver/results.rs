@@ -607,13 +607,27 @@ pub enum ModelComparisonOutcome {
         /// Diagnostic reasons explaining why the rejected candidate was not well-defined.
         rejection_reasons: Vec<String>,
     },
+    /// Extra-SS *F*-test or Likelihood Ratio Test was withheld because no verified mathematical
+    /// nesting relationship holds between the two competing equations (`R30.10`).
+    ///
+    /// Use [`ModelComparisonOutcome::Aicc`] to compare non-nested equations.
+    NotNested {
+        /// Identifier or label of the nested comparison test requested by the caller.
+        requested_test: String,
+        /// Primary equation identifier.
+        primary_equation_id: String,
+        /// Competing alternative equation identifier.
+        alternative_equation_id: String,
+        /// Explanation of why F-test / LRT p-values were withheld and remediation guidance.
+        reason: String,
+    },
 }
 
 impl ModelComparisonOutcome {
     /// Return `true` if a statistical model comparison test was computed.
     #[must_use]
     pub const fn is_applicable(&self) -> bool {
-        !matches!(self, Self::NotApplicableInRobustMode { .. })
+        !matches!(self, Self::NotApplicableInRobustMode { .. } | Self::NotNested { .. })
     }
 
     /// Typed inference availability status for this comparison outcome.
@@ -621,9 +635,11 @@ impl ModelComparisonOutcome {
     pub const fn inference_availability(&self) -> InferenceAvailability {
         match self {
             Self::NotApplicableInRobustMode { .. } => InferenceAvailability::NotApplicableInRobustMode,
-            Self::ExtraSumOfSquaresF(_) | Self::Aicc(_) | Self::LikelihoodRatioTest(_) | Self::PreferredWellDefinedFit { .. } => {
-                InferenceAvailability::Available
-            }
+            Self::ExtraSumOfSquaresF(_)
+            | Self::Aicc(_)
+            | Self::LikelihoodRatioTest(_)
+            | Self::PreferredWellDefinedFit { .. }
+            | Self::NotNested { .. } => InferenceAvailability::Available,
         }
     }
 }

@@ -16,7 +16,7 @@ use crate::diagnostics::{
     compute_information_criteria, compute_information_criteria_with_log_weight_penalty, gaussian_neg2_ll_core,
 };
 use crate::error::{FitError, FitStatus};
-use crate::library::{ParametricModel, get_builtin_model};
+use crate::library::{NestingRelation, ParametricModel, builtin_nesting_relation, get_builtin_model};
 use crate::solver::fit::fit_nonlinear;
 use crate::solver::identifiability::is_fit_well_defined;
 use crate::solver::inference::{compare_poisson_aicc, information_criteria_from_poisson_ll};
@@ -43,6 +43,63 @@ pub fn ordered_nested_roles<'a>(
     alt: &'a NonlinearFitResult,
 ) -> (&'a NonlinearFitResult, &'a NonlinearFitResult, bool) {
     if primary.df >= alt.df { (primary, alt, false) } else { (alt, primary, true) }
+}
+
+fn non_nested_reason(method: ModelComparisonMethod, primary_id: &str, alt_id: &str) -> String {
+    format!(
+        "NotNested: {} requires mathematically nested models, but `{primary_id}` and `{alt_id}` do not have a verified nesting relationship; use AICc to compare non-nested equations",
+        method_label(method)
+    )
+}
+
+fn non_nested_fit_error(method: ModelComparisonMethod, primary_id: &str, alt_id: &str) -> FitError {
+    FitError::InvalidParameter { name: "comparison", reason: non_nested_reason(method, primary_id, alt_id) }
+}
+
+fn non_nested_outcome(method: ModelComparisonMethod, primary_id: &str, alt_id: &str) -> ModelComparisonOutcome {
+    ModelComparisonOutcome::NotNested {
+        requested_test: method_label(method).to_owned(),
+        primary_equation_id: primary_id.to_owned(),
+        alternative_equation_id: alt_id.to_owned(),
+        reason: non_nested_reason(method, primary_id, alt_id),
+    }
+}
+
+fn resolve_nested_roles_for_relation<'a>(
+    fit_a: &'a NonlinearFitResult,
+    fit_b: &'a NonlinearFitResult,
+    relation: NestingRelation,
+) -> Result<(&'a NonlinearFitResult, &'a NonlinearFitResult), FitError> {
+    match relation {
+        NestingRelation::SameEquation => {
+            let (null_fit, complex_fit, _) = ordered_nested_roles(fit_a, fit_b);
+            Ok((null_fit, complex_fit))
+        }
+        NestingRelation::FirstNestedInSecond => {
+            if fit_a.df <= fit_b.df {
+                return Err(FitError::InvalidParameter {
+                    name: "comparison",
+                    reason: format!(
+                        "Nested model comparison requires the simpler model (`{}`, df = {}) to have strictly more residual degrees of freedom than the more complex model (`{}`, df = {})",
+                        fit_a.equation_id, fit_a.df, fit_b.equation_id, fit_b.df
+                    ),
+                });
+            }
+            Ok((fit_a, fit_b))
+        }
+        NestingRelation::SecondNestedInFirst => {
+            if fit_b.df <= fit_a.df {
+                return Err(FitError::InvalidParameter {
+                    name: "comparison",
+                    reason: format!(
+                        "Nested model comparison requires the simpler model (`{}`, df = {}) to have strictly more residual degrees of freedom than the more complex model (`{}`, df = {})",
+                        fit_b.equation_id, fit_b.df, fit_a.equation_id, fit_a.df
+                    ),
+                });
+            }
+            Ok((fit_b, fit_a))
+        }
+    }
 }
 
 /// Filter `config.parameter_rules` down to parameter names defined on `alt_model`,
@@ -118,6 +175,15 @@ pub fn compare_models(
             ),
         });
     }
+    let method = spec_to_method(spec);
+    let nesting = if method == ModelComparisonMethod::Aicc {
+        None
+    } else {
+        let Some(rel) = builtin_nesting_relation(&primary.equation_id, alt_model.id()) else {
+            return Err(non_nested_fit_error(method, &primary.equation_id, alt_model.id()));
+        };
+        Some(rel)
+    };
     let alt_config = filter_config_rules_for_alt_model(config, alt_model);
     let alt = fit_nonlinear(alt_model, datasets, hooks, &alt_config)?;
     if !matches!(alt.status, FitStatus::Converged | FitStatus::Ambiguous) {
@@ -161,8 +227,7 @@ pub fn compare_models(
             });
         }
     }
-    let method = spec_to_method(spec);
-    let outcome = compare_validated_pair(primary, &alt, config, method)?;
+    let outcome = compare_validated_pair(primary, &alt, config, method, nesting)?;
     Ok((alt, outcome))
 }
 
@@ -179,6 +244,7 @@ fn compare_validated_pair(
     fit_b: &NonlinearFitResult,
     config: &SolverConfig,
     method: ModelComparisonMethod,
+    nesting: Option<NestingRelation>,
 ) -> Result<ModelComparisonOutcome, FitError> {
     let uses_pred_y_penalty = fit_a.predicted_y_neg_log_weight_sum.is_some() || fit_b.predicted_y_neg_log_weight_sum.is_some();
     match method {
@@ -191,7 +257,10 @@ fn compare_validated_pair(
                     ),
                 });
             }
-            let (null_fit, complex_fit, _) = ordered_nested_roles(fit_a, fit_b);
+            let Some(rel) = nesting else {
+                return Err(non_nested_fit_error(method, &fit_a.equation_id, &fit_b.equation_id));
+            };
+            let (null_fit, complex_fit) = resolve_nested_roles_for_relation(fit_a, fit_b, rel)?;
             ensure_nested_ss_order(null_fit, complex_fit)?;
             Ok(ModelComparisonOutcome::ExtraSumOfSquaresF(compare_models_f_test(
                 null_fit.weighted_ss,
@@ -211,7 +280,10 @@ fn compare_validated_pair(
             }
         }
         ModelComparisonMethod::LikelihoodRatioTest => {
-            let (null_fit, complex_fit, _) = ordered_nested_roles(fit_a, fit_b);
+            let Some(rel) = nesting else {
+                return Err(non_nested_fit_error(method, &fit_a.equation_id, &fit_b.equation_id));
+            };
+            let (null_fit, complex_fit) = resolve_nested_roles_for_relation(fit_a, fit_b, rel)?;
             let res = if config.method == FitMethod::PoissonDeviance {
                 ensure_nested_ss_order(null_fit, complex_fit)?;
                 compare_models_lrt_deviance(null_fit.weighted_ss, null_fit.df, complex_fit.weighted_ss, complex_fit.df, config.confidence.alpha())?
@@ -259,8 +331,10 @@ fn ensure_nested_ss_order(null_fit: &NonlinearFitResult, complex_fit: &Nonlinear
 }
 
 /// Compare two models and return a typed [`ModelComparisonResult`] that cleanly carries
-/// [`InferenceAvailability::NotApplicableInRobustMode`] instead of failing whenever either model
-/// uses [`FitMethod::RobustCauchy`].
+/// [`InferenceAvailability::NotApplicableInRobustMode`] whenever either model uses
+/// [`FitMethod::RobustCauchy`], and [`ModelComparisonOutcome::NotNested`] whenever
+/// `ExtraSumOfSquaresF` or `LikelihoodRatioTest` is requested for equations without a verified
+/// nesting relationship (`R30.10`).
 pub fn compare_models_checked(
     primary: &NonlinearFitResult,
     alt_model: &dyn ParametricModel,
@@ -280,6 +354,43 @@ pub fn compare_models_checked(
             },
             alternative_fit,
         });
+    }
+    if !matches!(primary.status, FitStatus::Converged | FitStatus::Ambiguous) {
+        return Err(FitError::InvalidParameter {
+            name: "comparison",
+            reason: format!("Cannot compare models when the primary fit did not converge ({:?})", primary.status),
+        });
+    }
+    let primary_is_poisson = primary.fit_method == FitMethod::PoissonDeviance;
+    let config_is_poisson = config.method == FitMethod::PoissonDeviance;
+    if primary_is_poisson != config_is_poisson {
+        return Err(FitError::InvalidParameter {
+            name: "comparison",
+            reason: "Cannot compare models fitted under different error models (PoissonDeviance vs Gaussian/least-squares)".to_owned(),
+        });
+    }
+    if config_is_poisson && matches!(spec, ModelComparisonSpec::ExtraSumOfSquaresF { .. }) {
+        return Err(FitError::InvalidParameter {
+            name: "comparison",
+            reason: "Extra sum-of-squares F test is undefined for PoissonDeviance fits; use LikelihoodRatioTest or Aicc instead".to_owned(),
+        });
+    }
+    if (config.uses_predicted_y_weighting() || primary.predicted_y_neg_log_weight_sum.is_some())
+        && matches!(spec, ModelComparisonSpec::ExtraSumOfSquaresF { .. })
+    {
+        return Err(FitError::InvalidParameter {
+            name: "comparison",
+            reason: String::from(
+                "Extra-sum-of-squares F-test requires a common observation weight matrix across competing models and cannot compare raw weighted SS under PredictedY weighting; use LikelihoodRatioTest or Aicc instead",
+            ),
+        });
+    }
+    let method = spec_to_method(spec);
+    if method != ModelComparisonMethod::Aicc && builtin_nesting_relation(&primary.equation_id, alt_model.id()).is_none() {
+        let alt_config = filter_config_rules_for_alt_model(config, alt_model);
+        let alternative_fit = fit_nonlinear(alt_model, datasets, hooks, &alt_config)?;
+        let outcome = non_nested_outcome(method, &primary.equation_id, alt_model.id());
+        return Ok(ModelComparisonResult { inference_availability: outcome.inference_availability(), outcome, alternative_fit });
     }
     let (alternative_fit, outcome) = compare_models(primary, alt_model, datasets, hooks, config, spec)?;
     Ok(ModelComparisonResult { inference_availability: outcome.inference_availability(), outcome, alternative_fit })
@@ -352,7 +463,12 @@ fn refit_config_without_rout(config: &SolverConfig) -> SolverConfig {
 /// Returns `(effective_primary_fit, comparison_result)`.
 pub fn compare_models_synchronized(req: &SynchronizedComparisonRequest<'_>) -> Result<(NonlinearFitResult, ModelComparisonResult), FitError> {
     let SynchronizedComparisonRequest { primary_model, primary_fit, alt_model, datasets, hooks, config, spec } = *req;
-    if config.effective_outlier_handling() != OutlierHandling::Eliminate || primary_fit.is_robust_cauchy() || config.method == FitMethod::RobustCauchy
+    let method = spec_to_method(spec);
+    let nesting = if method == ModelComparisonMethod::Aicc { None } else { builtin_nesting_relation(&primary_fit.equation_id, alt_model.id()) };
+    if config.effective_outlier_handling() != OutlierHandling::Eliminate
+        || primary_fit.is_robust_cauchy()
+        || config.method == FitMethod::RobustCauchy
+        || (method != ModelComparisonMethod::Aicc && nesting.is_none())
     {
         let comp = compare_models_checked(primary_fit, alt_model, datasets, hooks, config, spec)?;
         return Ok((primary_fit.clone(), comp));
@@ -363,7 +479,7 @@ pub fn compare_models_synchronized(req: &SynchronizedComparisonRequest<'_>) -> R
     let set_a: BTreeSet<usize> = primary_fit.rout.as_ref().map(|r| r.outlier_indices.iter().copied().collect()).unwrap_or_default();
     let set_b: BTreeSet<usize> = alt_initial.rout.as_ref().map(|r| r.outlier_indices.iter().copied().collect()).unwrap_or_default();
     if set_a == set_b {
-        let outcome = compare_fitted_pair(primary_fit, &alt_initial, config, spec_to_method(spec))?;
+        let outcome = compare_fitted_pair(primary_fit, &alt_initial, config, method, nesting)?;
         let comp = ModelComparisonResult { inference_availability: outcome.inference_availability(), outcome, alternative_fit: alt_initial };
         return Ok((primary_fit.clone(), comp));
     }
@@ -437,6 +553,7 @@ fn compare_fitted_pair(
     fit_b: &NonlinearFitResult,
     config: &SolverConfig,
     method: ModelComparisonMethod,
+    nesting: Option<NestingRelation>,
 ) -> Result<ModelComparisonOutcome, FitError> {
     if !matches!(fit_a.status, FitStatus::Converged | FitStatus::Ambiguous) {
         return Err(FitError::InvalidParameter {
@@ -485,7 +602,7 @@ fn compare_fitted_pair(
             });
         }
     }
-    compare_validated_pair(fit_a, fit_b, config, method)
+    compare_validated_pair(fit_a, fit_b, config, method, nesting)
 }
 
 fn is_fixed_parameter_for_model(
@@ -539,10 +656,12 @@ pub fn compare_models_question(
         });
     }
     let mut alt_model_storage: Option<Box<dyn ParametricModel>> = None;
+    let mut nesting: Option<NestingRelation> = Some(NestingRelation::SameEquation);
     let (model_a_label, mut model_a_fit, cfg_a, model_b_label, mut model_b_fit, cfg_b) = match question {
         ModelComparisonQuestion::AlternativeEquation { alternative_equation_id } => {
             let alt_model =
                 get_builtin_model(alternative_equation_id).ok_or_else(|| FitError::UnknownEquation { id: alternative_equation_id.clone() })?;
+            nesting = builtin_nesting_relation(primary_model.id(), alt_model.id());
             let alt_config = filter_config_rules_for_alt_model(config, alt_model.as_ref());
             let alt_fit = fit_nonlinear(alt_model.as_ref(), datasets, hooks, &alt_config)?;
             alt_model_storage = Some(alt_model);
@@ -655,6 +774,18 @@ pub fn compare_models_question(
         });
     }
 
+    if method != ModelComparisonMethod::Aicc && nesting.is_none() {
+        let outcome = non_nested_outcome(method, &model_a_fit.equation_id, &model_b_fit.equation_id);
+        return Ok(ModelComparisonQuestionResult {
+            model_a_label,
+            model_b_label,
+            model_a_fit,
+            model_b_fit,
+            inference_availability: outcome.inference_availability(),
+            outcome,
+        });
+    }
+
     // Union-of-outliers (`O_1 U O_2`) synchronization under ROUT elimination (Motulsky & Brown 2006; AUD-03-24).
     let mut effective_compare_cfg = config.clone();
     if config.effective_outlier_handling() == OutlierHandling::Eliminate {
@@ -711,7 +842,7 @@ pub fn compare_models_question(
         }
     }
 
-    let outcome = compare_fitted_pair(&model_a_fit, &model_b_fit, &effective_compare_cfg, method)?;
+    let outcome = compare_fitted_pair(&model_a_fit, &model_b_fit, &effective_compare_cfg, method, nesting)?;
     Ok(ModelComparisonQuestionResult {
         model_a_label,
         model_b_label,

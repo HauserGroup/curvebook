@@ -2693,6 +2693,27 @@ fn append_comparison_tab(
                     .build(),
             );
         }
+        ModelComparisonOutcome::NotNested { requested_test, reason, .. } => {
+            let id = if requested_test.contains("Likelihood Ratio") { "model_comparison_lrt" } else { "model_comparison_f" };
+            result.checklist.push(ChecklistItem {
+                assumption: "Model comparison nesting".to_owned(),
+                status: ChecklistStatus::Violated,
+                diagnostic_metric: None,
+                explanation: reason.clone(),
+                remediation: None,
+            });
+            result.tabs.push(
+                KvTabBuilder::new(id, format!("Comparison of Models ({requested_test})"), ResultTabKind::ModelComparison, "Value")
+                    .text("Candidate A", model_a_label)
+                    .text("Candidate B", model_b_label)
+                    .text("Test statistic", "Not applicable")
+                    .text("P value", "Not applicable")
+                    .text("Preferred model", "Not applicable")
+                    .text("Nesting requirement", "Models are not nested (use AICc instead)")
+                    .footnote(reason.as_str())
+                    .build(),
+            );
+        }
     }
 }
 

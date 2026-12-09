@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use curvebook_doc::{ProjectDocument, SheetId, SubcolumnMode, TableKind};
 use curvebook_engine::Session;
-use curvebook_format::{FormatKind, FormatRegistry, ImportOptions, MAX_ARCHIVE_FILE_BYTES, instantiate_template_bytes, is_unpacked_project_dir};
+use curvebook_format::{
+    FormatKind, FormatRegistry, ImportOptions, MAX_ARCHIVE_FILE_BYTES, instantiate_template_bytes_with_warnings, is_unpacked_project_dir,
+};
 use curvebook_ui_egui::control_io::host_routing::{
     is_renderable_sheet, resolve_graph_sheet_id, resolve_layout_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id,
 };
@@ -154,29 +156,42 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, S
         FormatKind::ProjectDir | FormatKind::Archive => {
             let payload =
                 importer.import_path(path, &ImportOptions::default()).map_err(|err| format!("failed to open `{}`: {err}", path.display()))?;
-            let mut doc = payload.into_document().ok_or_else(|| format!("archive `{}` did not decode a project document", path.display()))?;
-            let import_warnings = curvebook_engine::normalize_loaded_document(&mut doc)
-                .into_iter()
-                .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg))
-                .collect();
+            let (mut doc, mut import_warnings) =
+                payload.into_document_and_warnings().ok_or_else(|| format!("archive `{}` did not decode a project document", path.display()))?;
+            import_warnings.extend(
+                curvebook_engine::normalize_loaded_document(&mut doc)
+                    .into_iter()
+                    .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg)),
+            );
             Ok(LoadedPathPayload::Project {
                 doc: Box::new(doc),
                 archive_path: Some(path.to_path_buf()),
                 clean_archive: true,
                 import_warnings,
-                import_command_id: None,
+                import_command_id: Some("project.open"),
             })
         }
         FormatKind::Template => {
             let bytes = curvebook_platform::fs::read_regular_file_bytes(path, MAX_ARCHIVE_FILE_BYTES)
                 .map_err(|err| format!("failed to read `{}`: {err}", path.display()))?;
-            let mut doc =
-                instantiate_template_bytes(&bytes, None).map_err(|err| format!("failed to instantiate template `{}`: {err}", path.display()))?;
-            let import_warnings = curvebook_engine::normalize_loaded_document(&mut doc)
+            let (mut doc, loader_warnings) = instantiate_template_bytes_with_warnings(&bytes, None)
+                .map_err(|err| format!("failed to instantiate template `{}`: {err}", path.display()))?;
+            let mut import_warnings: Vec<curvebook_format::ImportWarning> = loader_warnings
                 .into_iter()
                 .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg))
                 .collect();
-            Ok(LoadedPathPayload::Project { doc: Box::new(doc), archive_path: None, clean_archive: false, import_warnings, import_command_id: None })
+            import_warnings.extend(
+                curvebook_engine::normalize_loaded_document(&mut doc)
+                    .into_iter()
+                    .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg)),
+            );
+            Ok(LoadedPathPayload::Project {
+                doc: Box::new(doc),
+                archive_path: None,
+                clean_archive: false,
+                import_warnings,
+                import_command_id: Some("project.instantiateTemplate"),
+            })
         }
         FormatKind::ForeignProject => {
             let payload =
@@ -209,7 +224,7 @@ struct PendingDelimitedStartup {
     title: String,
 }
 
-/// Import warnings captured while loading a startup interchange file (`.prism`, `.pzfx`, `.xlsx`).
+/// Non-fatal warnings captured while loading a startup project, template, or interchange file.
 #[derive(Debug, Clone)]
 pub struct StartupImportWarnings {
     pub path: PathBuf,
@@ -251,8 +266,11 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
                         path.display()
                     ));
                 }
-                let startup_warnings =
-                    import_command_id.map(|_| StartupImportWarnings { path: path.clone(), command_id: import_command_id, warnings: import_warnings });
+                let startup_warnings = (!import_warnings.is_empty()).then(|| StartupImportWarnings {
+                    path: path.clone(),
+                    command_id: import_command_id.or(Some("project.open")),
+                    warnings: import_warnings,
+                });
                 primary_project = Some(PrimaryStartupProject { source_path: path.clone(), doc: *doc, archive_path, clean_archive, startup_warnings });
             }
             LoadedPathPayload::DelimitedTable { importer_id, title, .. } => {

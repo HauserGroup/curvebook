@@ -1010,7 +1010,7 @@ pub struct RegionBudgets {
 
 impl RegionBudgets {
     /// Canonical per-region control-count ceilings anchored to measured workspace and dialog views
-    /// (`R15.10` F5 non-overlap gate, `R31.3` 10-menu + captioned-group toolbar band).
+    /// (`R15.10` F5 non-overlap gate, `R31.3` 10-menu + captioned-group toolbar band, `R31.7` 36 pt cells & 60×76 pt anchors).
     pub const CANONICAL: Self =
         Self { top_chrome: 64, navigator: 38, center_stage: 24, inspector: 38, status_footer: 18, dropdown_menu: 16, modal_dialog: 44 };
 

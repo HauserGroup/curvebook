@@ -846,3 +846,150 @@ fn project_validate_and_deserialize_reject_cumulative_cell_text_exceeding_budget
 
     Ok(())
 }
+
+#[test]
+fn sheet_index_matches_direct_lookups_and_cycle_detection_on_450_sheet_project() -> TestRes {
+    use std::collections::BTreeMap;
+
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ConstantValue, EmbeddedTableStyle, GraphSheet, HookSource, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec,
+        InfoSheet, InternalLinkKind, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LinkSource, LinkedDataRegion, NonlinearFitSpec,
+        ParameterRule, ParameterScope, RectPt, RegressionOverlaySpec, SheetCellRange,
+    };
+
+    let mut doc = ProjectDocument::new("Large Indexed DAG")?;
+
+    // 10 InfoSheets
+    for i in 0..10 {
+        let mut info = InfoSheet::new_preseeded(format!("info-{i:03}"), format!("Info {i}"))?;
+        info.set_constant("K", ConstantValue::Number(1.0 + i as f64), None)?;
+        doc.add_info_sheet(info)?;
+    }
+
+    // 110 DataSheets (paired with InfoSheets and forming linked-region chains)
+    let mut data_sheets = Vec::with_capacity(110);
+    for i in 0..110 {
+        let tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?;
+        let mut ds = DataSheet::new(format!("data-{i:03}"), format!("Data {i}"), TableArchetype::Column(tbl))?;
+        if i % 3 == 0 {
+            ds.info_sheet_id = Some(SheetId::new(format!("info-{:03}", i % 10)));
+        }
+        if i > 0 && i % 2 == 1 {
+            ds.add_linked_region(LinkedDataRegion {
+                id: format!("lnk-{i}"),
+                spec: ImportLinkSpec {
+                    source: LinkSource::InternalSheet {
+                        sheet_id: SheetId::new(format!("data-{:03}", i - 1)),
+                        kind: InternalLinkKind::DataSheet,
+                        tab_id: None,
+                        range: SheetCellRange::default(),
+                    },
+                    filter: ImportFilterSpec::default(),
+                    placement: ImportPlacementSpec::default(),
+                },
+                target_range: SheetCellRange::default(),
+                provenance_summary: String::from("chain link"),
+                owned_cells: None,
+            })?;
+        }
+        data_sheets.push(ds.clone());
+        doc.add_data_sheet(ds)?;
+    }
+
+    // 150 ResultSheets (including deep chains with unpinned InfoConstant hooks and ResultScalar hooks)
+    for i in 0..150 {
+        let source_id = if i < 50 { format!("data-{:03}", i % 110) } else { format!("res-{:03}", i - 1) };
+        let mut fit = NonlinearFitSpec::new("one_site_fit_ki");
+        if i % 4 == 0 {
+            fit.parameter_rules.push(ParameterRule {
+                name: String::from("K"),
+                scope: ParameterScope::HookedConstant(HookSource::InfoConstant { info_sheet_id: None, constant_name: String::from("K") }),
+                initial_override: None,
+                lower_bound: None,
+                upper_bound: None,
+            });
+        }
+        if i > 10 && i % 5 == 0 {
+            fit.parameter_rules.push(ParameterRule {
+                name: String::from("Ref"),
+                scope: ParameterScope::HookedConstant(HookSource::ResultScalar {
+                    result_sheet_id: SheetId::new(format!("res-{:03}", i - 7)),
+                    parameter_key: String::from("Ki"),
+                    data_set_index: None,
+                }),
+                initial_override: None,
+                lower_bound: None,
+                upper_bound: None,
+            });
+        }
+        let spec = AnalysisSpec::new(format!("res-{i:03}"), source_id, AnalysisKind::NonlinearRegression(Box::new(fit)))?;
+        doc.add_result_sheet(ResultSheet::new(spec)?)?;
+    }
+
+    // 100 GraphSheets with regression overlays and inline hooks
+    for i in 0..100 {
+        let ds = &data_sheets[i % data_sheets.len()];
+        let mut gs = GraphSheet::new_uninitialized_for_data(format!("graph-{i:03}"), ds)?;
+        gs.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+            result_sheet_id: SheetId::new(format!("res-{:03}", i % 150)),
+            sample_segments: 256,
+            show_confidence_band: false,
+            show_prediction_band: false,
+            shaded_ribbon: true,
+        });
+        if i % 3 == 0 {
+            gs.spec.title = String::from("Curve {{info::K}}");
+        }
+        doc.add_graph_sheet(gs)?;
+    }
+
+    // 80 LayoutSheets referencing LiveGraph and LiveTable items
+    for i in 0..80 {
+        let mut lspec = LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm);
+        lspec.items.push(LayoutItem::LiveGraph {
+            id: format!("g-{i}"),
+            graph_sheet_id: SheetId::new(format!("graph-{:03}", i % 100)),
+            bounds_pt: RectPt::new(10.0, 10.0, 120.0, 80.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        });
+        lspec.items.push(LayoutItem::LiveTable {
+            id: format!("t-{i}"),
+            source_sheet_id: SheetId::new(format!("data-{:03}", i % 110)),
+            tab_id: None,
+            bounds_pt: RectPt::new(10.0, 100.0, 120.0, 60.0),
+            selected_rows: None,
+            selected_cols: None,
+            style: EmbeddedTableStyle::default(),
+        });
+        doc.add_layout_sheet(LayoutSheet::new(format!("layout-{i:03}"), format!("Layout {i}"), lspec)?)?;
+    }
+
+    assert_eq!(doc.total_sheet_count(), 450);
+
+    let index = doc.sheet_index();
+    let indexed_all = index.all_upstream_dependencies();
+    let mut direct_all: BTreeMap<SheetId, Vec<SheetId>> = BTreeMap::new();
+    for id in doc
+        .data_sheets
+        .iter()
+        .map(|s| &s.id)
+        .chain(doc.info_sheets.iter().map(|s| &s.id))
+        .chain(doc.result_sheets.iter().map(|s| &s.id))
+        .chain(doc.graph_sheets.iter().map(|s| &s.id))
+        .chain(doc.layout_sheets.iter().map(|s| &s.id))
+    {
+        direct_all.insert(id.clone(), doc.upstream_dependencies(id));
+        assert_eq!(index.upstream_dependencies(id), doc.upstream_dependencies(id), "upstream_dependencies mismatch for {id}");
+        assert_eq!(index.paired_info_sheet_id(id), doc.paired_info_sheet_id(id), "paired_info_sheet_id mismatch for {id}");
+    }
+    assert_eq!(indexed_all, direct_all);
+    assert!(doc.find_dependency_cycle().is_none(), "450-sheet acyclic project must report no cycle");
+
+    // Inject a mutual cycle between two deep ResultSheets and verify closed cycle detection.
+    doc.result_sheets[140].analysis.source_sheet_id = Some(SheetId::new("res-149"));
+    let cycle = doc.find_dependency_cycle().expect("injected cycle must be detected");
+    assert!(cycle.len() >= 3 && cycle.first() == cycle.last(), "cycle must be closed: {cycle:?}");
+    assert!(cycle.contains(&SheetId::new("res-140")) && cycle.contains(&SheetId::new("res-149")));
+    Ok(())
+}

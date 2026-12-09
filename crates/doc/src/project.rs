@@ -2,7 +2,7 @@
 //! `Graphs`, `Layouts`), stable `family_anchor_sheet_id` navigation state, and canonical upstream
 //! dependency extraction for `curvebook-engine`'s topological DAG.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::SheetSection;
 use crate::analysis::{AnalysisKind, ParameterScope};
@@ -520,6 +520,13 @@ impl ProjectDocument {
         Ok(id)
     }
 
+    /// Build a borrowed single-pass [`SheetIndex`] for O(1) amortized `SheetId` resolution
+    /// and linear-time dependency graph construction across all five sheet folders.
+    #[must_use]
+    pub fn sheet_index(&self) -> SheetIndex<'_> {
+        SheetIndex::new(self)
+    }
+
     /// Resolve the paired [`InfoSheet`] ID for a `DataSheet` or (chained) `ResultSheet` source,
     /// without falling back to the project's first info sheet.
     #[must_use]
@@ -554,81 +561,16 @@ impl ProjectDocument {
     #[must_use]
     pub fn upstream_dependencies(&self, id: &SheetId) -> Vec<SheetId> {
         let mut deps = Vec::new();
-        let default_info = self.info_sheets.first().map(|s| s.id.clone());
+        let default_info = self.info_sheets.first().map(|s| &s.id);
 
         if let Some(ds) = self.data_sheet(id) {
-            if let Some(info_id) = &ds.info_sheet_id {
-                deps.push(info_id.clone());
-            }
-            for region in &ds.linked_regions {
-                if let Some(up) = region.spec.source.upstream_sheet_id() {
-                    deps.push(up.clone());
-                }
-            }
+            collect_data_sheet_deps(ds, &mut deps);
         } else if let Some(rs) = self.result_sheet(id) {
-            if let Some(src) = &rs.analysis.source_sheet_id {
-                deps.push(src.clone());
-            }
-            let paired_info =
-                rs.analysis.source_sheet_id.as_ref().and_then(|src| self.paired_info_sheet_id(src)).cloned().or_else(|| default_info.clone());
-            for hook in rs.analysis.kind.hooked_sources() {
-                push_hook_dep(&mut deps, &hook, paired_info.as_ref());
-            }
-            if let crate::AnalysisKind::PowerAnalysis(p) = &rs.analysis.kind
-                && let Some(info_id) = &p.info_sheet_id
-            {
-                deps.push(info_id.clone());
-            }
-            if let crate::AnalysisKind::MonteCarloSimulation(mc) = &rs.analysis.kind {
-                if let Some(down_id) = &mc.downstream_result_sheet_id {
-                    deps.push(down_id.clone());
-                }
-                for scalar in &mc.tracked_scalars {
-                    if let Some(res_id) = &scalar.result_sheet_id {
-                        deps.push(res_id.clone());
-                    }
-                }
-            }
+            collect_result_sheet_deps(rs, default_info, |src| self.paired_info_sheet_id(src), &mut deps);
         } else if let Some(gs) = self.graph_sheet(id) {
-            deps.push(gs.spec.primary_source_sheet_id.clone());
-            for series in &gs.spec.series {
-                deps.push(series.source_sheet_id.clone());
-                if let Some(ov) = &series.regression_overlay {
-                    deps.push(ov.result_sheet_id.clone());
-                }
-            }
-            for cmp in &gs.spec.comparisons {
-                deps.push(cmp.result_sheet_id.clone());
-            }
-            if let Some(cld) = &gs.spec.compact_letter_display {
-                deps.push(cld.result_sheet_id.clone());
-            }
-            for ann in &gs.spec.annotations {
-                match ann {
-                    GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } | GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
-                        deps.push(result_sheet_id.clone())
-                    }
-                    GraphAnnotation::TextBox { .. }
-                    | GraphAnnotation::LineOrArrow { .. }
-                    | GraphAnnotation::Shape { .. }
-                    | GraphAnnotation::EmbeddedImage { .. } => {}
-                }
-            }
-            let paired_info = self.paired_info_sheet_id(&gs.spec.primary_source_sheet_id).cloned().or_else(|| default_info.clone());
-            for hook in gs.spec.inline_hooks() {
-                push_hook_dep(&mut deps, &hook, paired_info.as_ref());
-            }
+            collect_graph_sheet_deps(gs, default_info, |src| self.paired_info_sheet_id(src), &mut deps);
         } else if let Some(ls) = self.layout_sheet(id) {
-            for item in &ls.spec.items {
-                match item {
-                    LayoutItem::LiveGraph { graph_sheet_id, .. } => deps.push(graph_sheet_id.clone()),
-                    LayoutItem::LiveTable { source_sheet_id, .. } => deps.push(source_sheet_id.clone()),
-                    LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => {}
-                }
-            }
-            for hook in ls.spec.inline_hooks() {
-                push_hook_dep(&mut deps, &hook, default_info.as_ref());
-            }
+            collect_layout_sheet_deps(ls, default_info, &mut deps);
         }
 
         deps.sort();
@@ -643,21 +585,10 @@ impl ProjectDocument {
     /// cycle encountered in deterministic `SheetId` order, or `None` when the project graph is acyclic.
     #[must_use]
     pub fn find_dependency_cycle(&self) -> Option<Vec<SheetId>> {
-        let mut adj: BTreeMap<SheetId, Vec<SheetId>> = BTreeMap::new();
-        for id in self
-            .data_sheets
-            .iter()
-            .map(|s| &s.id)
-            .chain(self.info_sheets.iter().map(|s| &s.id))
-            .chain(self.result_sheets.iter().map(|s| &s.id))
-            .chain(self.graph_sheets.iter().map(|s| &s.id))
-            .chain(self.layout_sheets.iter().map(|s| &s.id))
-        {
-            adj.insert(id.clone(), self.upstream_dependencies(id));
-        }
+        let adj = self.sheet_index().all_upstream_dependencies();
 
-        let mut state: HashMap<SheetId, CycleVisitState> = HashMap::with_capacity(adj.len());
-        let mut stack: Vec<SheetId> = Vec::new();
+        let mut state: HashMap<&SheetId, CycleVisitState> = HashMap::with_capacity(adj.len());
+        let mut stack: Vec<&SheetId> = Vec::new();
         for node in adj.keys() {
             if !state.contains_key(node)
                 && let Some(cycle) = dfs_find_cycle(node, &adj, &mut state, &mut stack)
@@ -802,6 +733,301 @@ fn reorder_vec<T>(items: &mut [T], folder: SheetFolderKind, from_index: usize, t
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+enum IndexedSheet<'a> {
+    Data(&'a DataSheet),
+    Info(&'a InfoSheet),
+    Result(&'a ResultSheet),
+    Graph(&'a GraphSheet),
+    Layout(&'a LayoutSheet),
+}
+
+/// Borrowed single-pass [`SheetId`] lookup index over a [`ProjectDocument`].
+///
+/// Built once per dependency-graph construction or cycle-validation pass so sheet lookups,
+/// paired-`InfoSheet` chain walks, and full-project upstream adjacency extraction avoid quadratic
+/// vector rescans.
+#[derive(Debug)]
+pub struct SheetIndex<'a> {
+    by_id: HashMap<&'a SheetId, IndexedSheet<'a>>,
+    default_info_id: Option<&'a SheetId>,
+}
+
+impl<'a> SheetIndex<'a> {
+    /// Construct a [`SheetIndex`] by indexing every sheet folder of `doc` in a single pass.
+    #[must_use]
+    pub fn new(doc: &'a ProjectDocument) -> Self {
+        let mut by_id = HashMap::with_capacity(doc.total_sheet_count());
+        // Insert in `upstream_dependencies` resolution precedence (`Data` > `Result` > `Graph` > `Layout` > `Info`)
+        // using `entry().or_insert(...)` so first-match semantics stay identical even on unvalidated documents.
+        for s in &doc.data_sheets {
+            by_id.entry(&s.id).or_insert(IndexedSheet::Data(s));
+        }
+        for s in &doc.result_sheets {
+            by_id.entry(&s.id).or_insert(IndexedSheet::Result(s));
+        }
+        for s in &doc.graph_sheets {
+            by_id.entry(&s.id).or_insert(IndexedSheet::Graph(s));
+        }
+        for s in &doc.layout_sheets {
+            by_id.entry(&s.id).or_insert(IndexedSheet::Layout(s));
+        }
+        for s in &doc.info_sheets {
+            by_id.entry(&s.id).or_insert(IndexedSheet::Info(s));
+        }
+        Self { by_id, default_info_id: doc.info_sheets.first().map(|s| &s.id) }
+    }
+
+    /// Look up an indexed [`DataSheet`] by [`SheetId`] in O(1) amortized time.
+    #[must_use]
+    pub fn data_sheet(&self, id: &SheetId) -> Option<&'a DataSheet> {
+        match self.by_id.get(id) {
+            Some(IndexedSheet::Data(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Look up an indexed [`InfoSheet`] by [`SheetId`] in O(1) amortized time.
+    #[must_use]
+    pub fn info_sheet(&self, id: &SheetId) -> Option<&'a InfoSheet> {
+        match self.by_id.get(id) {
+            Some(IndexedSheet::Info(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Look up an indexed [`ResultSheet`] by [`SheetId`] in O(1) amortized time.
+    #[must_use]
+    pub fn result_sheet(&self, id: &SheetId) -> Option<&'a ResultSheet> {
+        match self.by_id.get(id) {
+            Some(IndexedSheet::Result(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Look up an indexed [`GraphSheet`] by [`SheetId`] in O(1) amortized time.
+    #[must_use]
+    pub fn graph_sheet(&self, id: &SheetId) -> Option<&'a GraphSheet> {
+        match self.by_id.get(id) {
+            Some(IndexedSheet::Graph(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Look up an indexed [`LayoutSheet`] by [`SheetId`] in O(1) amortized time.
+    #[must_use]
+    pub fn layout_sheet(&self, id: &SheetId) -> Option<&'a LayoutSheet> {
+        match self.by_id.get(id) {
+            Some(IndexedSheet::Layout(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Return the project's default (first) [`InfoSheet`] ID, if any.
+    #[must_use]
+    pub const fn default_info_sheet_id(&self) -> Option<&'a SheetId> {
+        self.default_info_id
+    }
+
+    /// Resolve the paired [`InfoSheet`] ID for a `DataSheet` or (chained) `ResultSheet` source
+    /// using O(1) indexed lookups.
+    #[must_use]
+    pub fn paired_info_sheet_id(&self, source_id: &SheetId) -> Option<&'a SheetId> {
+        let mut cursor = source_id;
+        let mut seen: HashSet<&SheetId> = HashSet::new();
+        while seen.insert(cursor) {
+            match self.by_id.get(cursor) {
+                Some(IndexedSheet::Data(ds)) => return ds.info_sheet_id.as_ref(),
+                Some(IndexedSheet::Result(res)) => {
+                    if let Some(info_id) = res.analyzable_data.as_ref().and_then(|d| d.info_sheet_id.as_ref()) {
+                        return Some(info_id);
+                    }
+                    let Some(next_src) = res.analysis.source_sheet_id.as_ref() else {
+                        break;
+                    };
+                    cursor = next_src;
+                }
+                _ => break,
+            }
+        }
+        None
+    }
+
+    fn paired_info_sheet_id_cached(&self, source_id: &'a SheetId, cache: &mut HashMap<&'a SheetId, Option<&'a SheetId>>) -> Option<&'a SheetId> {
+        if let Some(&cached) = cache.get(source_id) {
+            return cached;
+        }
+        let mut cursor = source_id;
+        let mut trail: Vec<&'a SheetId> = Vec::new();
+        let mut seen: HashSet<&'a SheetId> = HashSet::new();
+        let mut resolved = None;
+        while seen.insert(cursor) {
+            if let Some(&cached) = cache.get(cursor) {
+                resolved = cached;
+                break;
+            }
+            match self.by_id.get(cursor) {
+                Some(IndexedSheet::Data(ds)) => {
+                    trail.push(cursor);
+                    resolved = ds.info_sheet_id.as_ref();
+                    break;
+                }
+                Some(IndexedSheet::Result(res)) => {
+                    trail.push(cursor);
+                    if let Some(info_id) = res.analyzable_data.as_ref().and_then(|d| d.info_sheet_id.as_ref()) {
+                        resolved = Some(info_id);
+                        break;
+                    }
+                    let Some(next_src) = res.analysis.source_sheet_id.as_ref() else {
+                        break;
+                    };
+                    cursor = next_src;
+                }
+                _ => break,
+            }
+        }
+        for id in trail {
+            cache.insert(id, resolved);
+        }
+        resolved
+    }
+
+    fn upstream_deps_for_indexed_sheet(&self, sheet: IndexedSheet<'a>, paired_cache: &mut HashMap<&'a SheetId, Option<&'a SheetId>>) -> Vec<SheetId> {
+        let mut deps = Vec::new();
+        match sheet {
+            IndexedSheet::Data(ds) => collect_data_sheet_deps(ds, &mut deps),
+            IndexedSheet::Info(_) => {}
+            IndexedSheet::Result(rs) => {
+                collect_result_sheet_deps(rs, self.default_info_id, |src| self.paired_info_sheet_id_cached(src, paired_cache), &mut deps);
+            }
+            IndexedSheet::Graph(gs) => {
+                collect_graph_sheet_deps(gs, self.default_info_id, |src| self.paired_info_sheet_id_cached(src, paired_cache), &mut deps);
+            }
+            IndexedSheet::Layout(ls) => collect_layout_sheet_deps(ls, self.default_info_id, &mut deps),
+        }
+        deps.sort();
+        deps.dedup();
+        deps
+    }
+
+    /// Return sorted, deduplicated direct upstream [`SheetId`] dependencies of `id` using this index.
+    #[must_use]
+    pub fn upstream_dependencies(&self, id: &SheetId) -> Vec<SheetId> {
+        let Some(&sheet) = self.by_id.get(id) else {
+            return Vec::new();
+        };
+        let mut cache = HashMap::new();
+        self.upstream_deps_for_indexed_sheet(sheet, &mut cache)
+    }
+
+    /// Compute sorted, deduplicated upstream dependencies for every sheet in deterministic
+    /// [`SheetId`] order using memoized paired-`InfoSheet` resolution.
+    #[must_use]
+    pub fn all_upstream_dependencies(&self) -> BTreeMap<SheetId, Vec<SheetId>> {
+        let mut adj = BTreeMap::new();
+        let mut paired_cache: HashMap<&'a SheetId, Option<&'a SheetId>> = HashMap::new();
+        for (&id, &sheet) in &self.by_id {
+            let deps = self.upstream_deps_for_indexed_sheet(sheet, &mut paired_cache);
+            adj.insert(id.clone(), deps);
+        }
+        adj
+    }
+}
+
+fn collect_data_sheet_deps(ds: &DataSheet, deps: &mut Vec<SheetId>) {
+    if let Some(info_id) = &ds.info_sheet_id {
+        deps.push(info_id.clone());
+    }
+    for region in &ds.linked_regions {
+        if let Some(up) = region.spec.source.upstream_sheet_id() {
+            deps.push(up.clone());
+        }
+    }
+}
+
+fn collect_result_sheet_deps<'a, F>(rs: &'a ResultSheet, default_info: Option<&'a SheetId>, resolve_paired: F, deps: &mut Vec<SheetId>)
+where
+    F: FnMut(&'a SheetId) -> Option<&'a SheetId>,
+{
+    if let Some(src) = &rs.analysis.source_sheet_id {
+        deps.push(src.clone());
+    }
+    let hooks = rs.analysis.kind.hooked_sources();
+    if !hooks.is_empty() {
+        let needs_fallback = hooks.iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }));
+        let paired_info = if needs_fallback { rs.analysis.source_sheet_id.as_ref().and_then(resolve_paired).or(default_info) } else { None };
+        for hook in &hooks {
+            push_hook_dep(deps, hook, paired_info);
+        }
+    }
+    if let crate::AnalysisKind::PowerAnalysis(p) = &rs.analysis.kind
+        && let Some(info_id) = &p.info_sheet_id
+    {
+        deps.push(info_id.clone());
+    }
+    if let crate::AnalysisKind::MonteCarloSimulation(mc) = &rs.analysis.kind {
+        if let Some(down_id) = &mc.downstream_result_sheet_id {
+            deps.push(down_id.clone());
+        }
+        for scalar in &mc.tracked_scalars {
+            if let Some(res_id) = &scalar.result_sheet_id {
+                deps.push(res_id.clone());
+            }
+        }
+    }
+}
+
+fn collect_graph_sheet_deps<'a, F>(gs: &'a GraphSheet, default_info: Option<&'a SheetId>, mut resolve_paired: F, deps: &mut Vec<SheetId>)
+where
+    F: FnMut(&'a SheetId) -> Option<&'a SheetId>,
+{
+    deps.push(gs.spec.primary_source_sheet_id.clone());
+    for series in &gs.spec.series {
+        deps.push(series.source_sheet_id.clone());
+        if let Some(ov) = &series.regression_overlay {
+            deps.push(ov.result_sheet_id.clone());
+        }
+    }
+    for cmp in &gs.spec.comparisons {
+        deps.push(cmp.result_sheet_id.clone());
+    }
+    if let Some(cld) = &gs.spec.compact_letter_display {
+        deps.push(cld.result_sheet_id.clone());
+    }
+    for ann in &gs.spec.annotations {
+        match ann {
+            GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } | GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
+                deps.push(result_sheet_id.clone());
+            }
+            GraphAnnotation::TextBox { .. }
+            | GraphAnnotation::LineOrArrow { .. }
+            | GraphAnnotation::Shape { .. }
+            | GraphAnnotation::EmbeddedImage { .. } => {}
+        }
+    }
+    let hooks = gs.spec.inline_hooks();
+    if !hooks.is_empty() {
+        let needs_fallback = hooks.iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }));
+        let paired_info = if needs_fallback { resolve_paired(&gs.spec.primary_source_sheet_id).or(default_info) } else { None };
+        for hook in &hooks {
+            push_hook_dep(deps, hook, paired_info);
+        }
+    }
+}
+
+fn collect_layout_sheet_deps(ls: &LayoutSheet, default_info: Option<&SheetId>, deps: &mut Vec<SheetId>) {
+    for item in &ls.spec.items {
+        match item {
+            LayoutItem::LiveGraph { graph_sheet_id, .. } => deps.push(graph_sheet_id.clone()),
+            LayoutItem::LiveTable { source_sheet_id, .. } => deps.push(source_sheet_id.clone()),
+            LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => {}
+        }
+    }
+    for hook in ls.spec.inline_hooks() {
+        push_hook_dep(deps, &hook, default_info);
+    }
+}
+
 fn push_hook_dep(deps: &mut Vec<SheetId>, hook: &HookSource, fallback_info: Option<&SheetId>) {
     match hook {
         HookSource::InfoConstant { info_sheet_id: Some(id), .. } => deps.push(id.clone()),
@@ -821,27 +1047,27 @@ enum CycleVisitState {
     Done,
 }
 
-fn dfs_find_cycle(
-    node: &SheetId,
-    adj: &BTreeMap<SheetId, Vec<SheetId>>,
-    state: &mut HashMap<SheetId, CycleVisitState>,
-    stack: &mut Vec<SheetId>,
+fn dfs_find_cycle<'a>(
+    node: &'a SheetId,
+    adj: &'a BTreeMap<SheetId, Vec<SheetId>>,
+    state: &mut HashMap<&'a SheetId, CycleVisitState>,
+    stack: &mut Vec<&'a SheetId>,
 ) -> Option<Vec<SheetId>> {
-    state.insert(node.clone(), CycleVisitState::Visiting);
-    stack.push(node.clone());
+    state.insert(node, CycleVisitState::Visiting);
+    stack.push(node);
     if let Some(neighbors) = adj.get(node) {
         for next in neighbors {
             match state.get(next).copied() {
                 Some(CycleVisitState::Visiting) => {
-                    let start = stack.iter().position(|id| id == next).unwrap_or(0);
-                    let mut cycle = stack.get(start..).unwrap_or(&[]).to_vec();
+                    let start = stack.iter().position(|&id| id == next).unwrap_or(0);
+                    let mut cycle: Vec<SheetId> = stack.get(start..).unwrap_or(&[]).iter().map(|&id| id.clone()).collect();
                     cycle.push(next.clone());
                     return Some(cycle);
                 }
                 Some(CycleVisitState::Done) => {}
                 None => {
-                    if adj.contains_key(next)
-                        && let Some(cycle) = dfs_find_cycle(next, adj, state, stack)
+                    if let Some((canonical_next, _)) = adj.get_key_value(next)
+                        && let Some(cycle) = dfs_find_cycle(canonical_next, adj, state, stack)
                     {
                         return Some(cycle);
                     }
@@ -850,7 +1076,7 @@ fn dfs_find_cycle(
         }
     }
     let _ = stack.pop();
-    state.insert(node.clone(), CycleVisitState::Done);
+    state.insert(node, CycleVisitState::Done);
     None
 }
 

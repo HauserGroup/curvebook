@@ -277,8 +277,10 @@ pub(crate) fn expected_beta_asset_names(version: &str) -> Vec<String> {
         format!("curvebook-{version}-windows-arm64.msi"),
         format!("curvebook-{version}-windows-arm64.mcpb"),
         format!("curvebook-{version}-linux-x86_64.AppImage"),
+        format!("curvebook-{version}-linux-x86_64-cli.tar.gz"),
         format!("curvebook-{version}-linux-x86_64.mcpb"),
         format!("curvebook-{version}-linux-aarch64.AppImage"),
+        format!("curvebook-{version}-linux-aarch64-cli.tar.gz"),
         format!("curvebook-{version}-linux-aarch64.mcpb"),
         format!("curvebook-{version}-freebsd-x86_64.tar.gz"),
         format!("curvebook-{version}{SBOM_EXT}"),
@@ -1463,8 +1465,10 @@ mod tests {
             (arm_n.as_str(), &arm_b[..]),
             (&format!("curvebook-{ver}-windows-arm64.mcpb"), &mcpb_win[..]),
             (&format!("curvebook-{ver}-linux-x86_64.AppImage"), &app_bytes[..]),
+            (&format!("curvebook-{ver}-linux-x86_64-cli.tar.gz"), &tgz[..]),
             (&format!("curvebook-{ver}-linux-x86_64.mcpb"), &mcpb_unix[..]),
             (&format!("curvebook-{ver}-linux-aarch64.AppImage"), &app_bytes[..]),
+            (&format!("curvebook-{ver}-linux-aarch64-cli.tar.gz"), &tgz[..]),
             (&format!("curvebook-{ver}-linux-aarch64.mcpb"), &mcpb_unix[..]),
             (&format!("curvebook-{ver}-freebsd-x86_64.tar.gz"), &tgz[..]),
             (&format!("curvebook-{ver}.cdx.json"), &sbom[..]),
@@ -1491,7 +1495,7 @@ mod tests {
             expect_beta_set: Some(ver.to_owned()),
             cross_os_reports_dir: Some(dir.join("reports")),
         };
-        assert_eq!(scan_release_dir_with_tools(&root, &opts, &linux_tools).unwrap().asset_count, 14);
+        assert_eq!(scan_release_dir_with_tools(&root, &opts, &linux_tools).unwrap().asset_count, 16);
         assert!(scan_release_dir_with_tools(&root, &ScanOptions { cross_os_reports_dir: None, ..opts.clone() }, &linux_tools).is_err());
         dir.write_bytes("reports/mac.json", &mk_rep("linux", &[(&dmg_n, "dmg", dmg_b)]));
         assert!(scan_release_dir_with_tools(&root, &opts, &linux_tools).unwrap_err().contains("host_os=macos"));
