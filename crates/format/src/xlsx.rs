@@ -237,8 +237,9 @@ struct ParsedWorksheet {
     merges: Vec<MergeRange>,
     seen_merges: HashSet<MergeRange>,
     merge_tag_count: usize,
-    formula_cells: usize,
-    /// Formula cells without a stored result (`<f>` and no `<v>` or inline string), imported as empty.
+    /// Formula cells with a usable typed stored result.
+    cached_formula_cells: usize,
+    /// Formula cells without a usable stored result (missing `<v>`/`<is>`, or empty non-string cache), imported as empty.
     uncached_formula_cells: BoundedDiagnosticCounter<MAX_UNCACHED_FORMULA_EXAMPLES>,
     error_cells: BoundedDiagnosticCounter<1>,
     coerced_numeric_cells: BoundedDiagnosticCounter<1>,
@@ -974,7 +975,16 @@ fn parse_worksheet_xml_with_sparse_limit(
                 if depth == 0 {
                     saw_root = true;
                 }
-                handle_ws_empty(&start, offset, current_row_idx, &mut next_row_guess, &mut next_col_in_row, &mut active_cell, &mut ws)?;
+                handle_ws_empty(
+                    &start,
+                    offset,
+                    current_row_idx,
+                    &mut next_row_guess,
+                    &mut next_col_in_row,
+                    &mut active_cell,
+                    phonetic_depth,
+                    &mut ws,
+                )?;
             }
             Event::End(end) => {
                 if depth == 0 {
@@ -1187,6 +1197,7 @@ fn handle_ws_start(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_ws_empty(
     start: &BytesStart<'_>,
     offset: usize,
@@ -1194,6 +1205,7 @@ fn handle_ws_empty(
     next_row_guess: &mut usize,
     next_col_in_row: &mut usize,
     active_cell: &mut Option<ActiveCellState>,
+    phonetic_depth: usize,
     ws: &mut ParsedWorksheet,
 ) -> Result<(), FormatError> {
     match start.local_name().as_ref() {
@@ -1208,6 +1220,16 @@ fn handle_ws_empty(
         "f" if active_cell.is_some() => {
             if let Some(cell) = active_cell.as_mut() {
                 cell.has_formula = true;
+            }
+        }
+        "v" if active_cell.is_some() => {
+            if let Some(cell) = active_cell.as_mut() {
+                cell.saw_value = true;
+            }
+        }
+        "t" if active_cell.is_some() && phonetic_depth == 0 => {
+            if let Some(cell) = active_cell.as_mut() {
+                cell.saw_inline = true;
             }
         }
         "mergeCell" => {
@@ -1336,121 +1358,139 @@ fn commit_cell(
     if !in_range && (state.row >= MAX_ROWS || state.col >= max_cols) {
         return Ok(());
     }
-    if in_range && state.has_formula {
-        ws.formula_cells = ws.formula_cells.saturating_add(1);
-    }
-    if !state.saw_value && !state.saw_inline {
-        // A formula without a stored result is not a blank cell: the workbook was saved without
-        // calculating it (common for files written by scripts). Record it so the import can say so.
-        if in_range && state.has_formula {
-            ws.uncached_formula_cells.record(cumulative_text_bytes, || state.coord_label)?;
-        }
-        return Ok(());
-    }
-
     let mut precharged_text_bytes = false;
     let mut date_time_kind: Option<XlsxDateFormatKind> = None;
-    let cell = match state.cell_type {
+    let (cell, has_stored_cache) = match state.cell_type {
         XlsxCellType::SharedString => {
-            let idx_raw = state.value_buf.trim();
-            if idx_raw.is_empty() {
-                Cell::empty()
+            if !state.saw_value {
+                (Cell::empty(), false)
             } else {
-                let idx: usize = idx_raw.parse().map_err(|_| FormatError::XmlParse {
-                    offset,
-                    reason: format!("invalid shared string index `{idx_raw}` in cell {}", state.coord_label),
-                })?;
-                let text = shared_strings.get(idx).ok_or_else(|| FormatError::XmlParse {
-                    offset,
-                    reason: format!("shared string index {idx} out of bounds (table len {}) in cell {}", shared_strings.len(), state.coord_label),
-                })?;
-                // Charge cumulative workbook text bytes BEFORE cloning to prevent shared-string OOM amplification.
-                reserve_text_bytes(cumulative_text_bytes, text.len(), "workbook")?;
-                precharged_text_bytes = true;
-                Cell::text(text.clone())
+                let idx_raw = state.value_buf.trim();
+                if idx_raw.is_empty() {
+                    (Cell::empty(), false)
+                } else {
+                    let idx: usize = idx_raw.parse().map_err(|_| FormatError::XmlParse {
+                        offset,
+                        reason: format!("invalid shared string index `{idx_raw}` in cell {}", state.coord_label),
+                    })?;
+                    let text = shared_strings.get(idx).ok_or_else(|| FormatError::XmlParse {
+                        offset,
+                        reason: format!("shared string index {idx} out of bounds (table len {}) in cell {}", shared_strings.len(), state.coord_label),
+                    })?;
+                    // Charge cumulative workbook text bytes BEFORE cloning to prevent shared-string OOM amplification.
+                    reserve_text_bytes(cumulative_text_bytes, text.len(), "workbook")?;
+                    precharged_text_bytes = true;
+                    (Cell::text(text.clone()), true)
+                }
             }
         }
         XlsxCellType::InlineString => {
             if !state.saw_inline {
-                Cell::empty()
+                (Cell::empty(), false)
             } else {
-                Cell::text(decode_ooxml_escapes(&state.inline_buf))
+                (Cell::text(decode_ooxml_escapes(&state.inline_buf)), true)
             }
         }
         XlsxCellType::FormulaString => {
             if !state.saw_value {
-                Cell::empty()
+                (Cell::empty(), false)
             } else {
-                Cell::text(decode_ooxml_escapes(&state.value_buf))
+                (Cell::text(decode_ooxml_escapes(&state.value_buf)), true)
             }
         }
         XlsxCellType::Boolean => {
-            let trimmed = state.value_buf.trim();
-            if trimmed.is_empty() {
-                Cell::empty()
-            } else if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
-                Cell::text("TRUE")
-            } else if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
-                Cell::text("FALSE")
+            if !state.saw_value {
+                (Cell::empty(), false)
             } else {
-                if in_range {
-                    ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label.clone())?;
+                let trimmed = state.value_buf.trim();
+                if trimmed.is_empty() {
+                    (Cell::empty(), false)
+                } else if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
+                    (Cell::text("TRUE"), true)
+                } else if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
+                    (Cell::text("FALSE"), true)
+                } else {
+                    if in_range {
+                        ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label.clone())?;
+                    }
+                    (Cell::text(trimmed.to_owned()), true)
                 }
-                Cell::text(trimmed.to_owned())
             }
         }
         XlsxCellType::Error => {
-            let err_txt = state.value_buf.trim();
-            if err_txt.is_empty() {
-                Cell::empty()
+            if !state.saw_value {
+                (Cell::empty(), false)
             } else {
-                if in_range {
-                    ws.error_cells.record(cumulative_text_bytes, || format!("{}={err_txt}", state.coord_label))?;
+                let err_txt = state.value_buf.trim();
+                if err_txt.is_empty() {
+                    (Cell::empty(), false)
+                } else {
+                    if in_range {
+                        ws.error_cells.record(cumulative_text_bytes, || format!("{}={err_txt}", state.coord_label))?;
+                    }
+                    (Cell::text(err_txt.to_owned()), true)
                 }
-                Cell::text(err_txt.to_owned())
             }
         }
         XlsxCellType::IsoDate => {
-            let txt = state.value_buf.trim();
-            if txt.is_empty() {
-                Cell::empty()
+            if !state.saw_value {
+                (Cell::empty(), false)
             } else {
-                date_time_kind = Some(XlsxDateFormatKind::DateOrDateTime);
-                Cell::text(txt.to_owned())
+                let txt = state.value_buf.trim();
+                if txt.is_empty() {
+                    (Cell::empty(), false)
+                } else {
+                    date_time_kind = Some(XlsxDateFormatKind::DateOrDateTime);
+                    (Cell::text(txt.to_owned()), true)
+                }
             }
         }
         XlsxCellType::Numeric => {
-            let raw = state.value_buf.trim();
-            if raw.is_empty() {
-                Cell::empty()
-            } else if let Ok(v) = raw.parse::<f64>()
-                && v.is_finite()
-            {
-                let date_kind = state.style_idx.and_then(|s| styles.xf_date_kinds.get(s).copied().flatten()).map(|dk| match dk {
-                    XlsxDateFormatKind::LocaleDateOrTime => {
-                        if v.abs() >= 1.0 {
-                            XlsxDateFormatKind::DateOrDateTime
-                        } else {
-                            XlsxDateFormatKind::TimeOnly
-                        }
-                    }
-                    other => other,
-                });
-                if let Some(dk) = date_kind {
-                    date_time_kind = Some(dk);
-                    let normalized = if date_1904 && dk == XlsxDateFormatKind::DateOrDateTime { v + EXCEL_1904_TO_1900_DAY_OFFSET } else { v };
-                    Cell::number(normalized)
-                } else {
-                    Cell::number(v)
-                }
+            if !state.saw_value {
+                (Cell::empty(), false)
             } else {
-                if in_range {
-                    ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label.clone())?;
+                let raw = state.value_buf.trim();
+                if raw.is_empty() {
+                    (Cell::empty(), false)
+                } else if let Ok(v) = raw.parse::<f64>()
+                    && v.is_finite()
+                {
+                    let date_kind = state.style_idx.and_then(|s| styles.xf_date_kinds.get(s).copied().flatten()).map(|dk| match dk {
+                        XlsxDateFormatKind::LocaleDateOrTime => {
+                            if v.abs() >= 1.0 {
+                                XlsxDateFormatKind::DateOrDateTime
+                            } else {
+                                XlsxDateFormatKind::TimeOnly
+                            }
+                        }
+                        other => other,
+                    });
+                    if let Some(dk) = date_kind {
+                        date_time_kind = Some(dk);
+                        let normalized = if date_1904 && dk == XlsxDateFormatKind::DateOrDateTime { v + EXCEL_1904_TO_1900_DAY_OFFSET } else { v };
+                        (Cell::number(normalized), true)
+                    } else {
+                        (Cell::number(v), true)
+                    }
+                } else {
+                    if in_range {
+                        ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label.clone())?;
+                    }
+                    (Cell::text(raw.to_owned()), true)
                 }
-                Cell::text(raw.to_owned())
             }
         }
     };
+
+    if in_range && state.has_formula {
+        if has_stored_cache {
+            ws.cached_formula_cells = ws.cached_formula_cells.saturating_add(1);
+        } else {
+            // A formula without a usable stored result is not a blank cell: the workbook was saved
+            // without calculating it (common for files written by scripts). Record it so the import can say so.
+            ws.uncached_formula_cells.record(cumulative_text_bytes, || state.coord_label.clone())?;
+        }
+    }
 
     if cell.is_empty() {
         return Ok(());
@@ -1630,12 +1670,11 @@ fn emit_worksheet_warnings(
     parsed_range: Option<MergeRange>,
     warnings: &mut Vec<ImportWarning>,
 ) {
-    let cached_formula_cells = ws.formula_cells.saturating_sub(ws.uncached_formula_cells.count());
-    if cached_formula_cells > 0 {
+    if ws.cached_formula_cells > 0 {
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
             sheet_name,
-            format!("worksheet `{sheet_name}` contained {cached_formula_cells} formula cell(s); imported their stored results"),
+            format!("worksheet `{sheet_name}` contained {} formula cell(s); imported their stored results", ws.cached_formula_cells),
         ));
     }
     if !ws.uncached_formula_cells.is_empty() {

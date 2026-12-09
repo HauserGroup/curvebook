@@ -1106,6 +1106,37 @@ fn w3a_template_transitive_prune_waffle_migration_wal_limits_and_checkpoint_budg
     };
     assert_eq!(*layout, PartsOfWholeLayout::Donut);
 
+    // 3b. FormatRegistry packed `.curvebook` and unpacked `.curvebook.d` adapters preserve archive loader warnings.
+    let reg = FormatRegistry::default_registry();
+    let (reg_doc, reg_warnings) = reg
+        .importer_by_format("curvebook")
+        .unwrap()
+        .import_bytes(&legacy_bytes, &ImportOptions::default())
+        .unwrap()
+        .into_document_and_warnings()
+        .unwrap();
+    assert_eq!(reg_doc.title, base_doc.title);
+    assert!(
+        reg_warnings.iter().any(|w| w.message.contains("Waffle10x10") && w.message.contains("Donut")),
+        "packed FormatRegistry adapter must preserve loader warnings: {reg_warnings:?}"
+    );
+
+    let unpacked_dir = TempDirGuard::new("r30-14-unpacked-warn").unwrap();
+    let bundle = unpacked_dir.child("legacy.curvebook.d");
+    curvebook_format::save_project_unpacked_dir(&base_doc, &bundle).unwrap();
+    let unpacked_doc_text = std::fs::read_to_string(bundle.join("document.json")).unwrap().replace("\"Donut\"", "\"Waffle10x10\"");
+    let mut unpacked_manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(bundle.join("manifest.json")).unwrap()).unwrap();
+    unpacked_manifest["document_crc32"] = serde_json::json!(crc32fast::hash(unpacked_doc_text.as_bytes()));
+    std::fs::write(bundle.join("document.json"), unpacked_doc_text).unwrap();
+    std::fs::write(bundle.join("manifest.json"), serde_json::to_vec(&unpacked_manifest).unwrap()).unwrap();
+    let (unpacked_doc, unpacked_warnings) =
+        reg.importer_for_path(&bundle).unwrap().import_path(&bundle, &ImportOptions::default()).unwrap().into_document_and_warnings().unwrap();
+    assert_eq!(unpacked_doc.title, base_doc.title);
+    assert!(
+        unpacked_warnings.iter().any(|w| w.message.contains("Waffle10x10") && w.message.contains("Donut")),
+        "unpacked FormatRegistry adapter must preserve loader warnings: {unpacked_warnings:?}"
+    );
+
     // 4. R1-3: CrashRecoveryJournal returns JournalLimitExceeded on line/count/byte limits.
     let limits = JournalLimits { max_line_bytes: 128, max_records: 2, max_bytes: 200 };
     let mut j = CrashRecoveryJournal::open_or_recover_with_limits(MemoryJournalBackend::new(), "owner", 5_000, 100, limits).unwrap().0;

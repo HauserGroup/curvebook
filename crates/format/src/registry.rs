@@ -6,12 +6,12 @@ use std::sync::Arc;
 use curvebook_doc::{DataSheet, ProjectDocument, ResultSheet, SheetId, SubcolumnMode, TableKind};
 
 use crate::archive::{
-    MAX_ARCHIVE_FILE_BYTES, is_unpacked_project_dir, open_project_bytes, open_project_unpacked_dir, open_template_bytes, save_project_bytes,
-    save_project_unpacked_dir, save_template_bytes, validate_data_sheet_floats,
+    MAX_ARCHIVE_FILE_BYTES, is_unpacked_project_dir, open_project_bytes_with_warnings, open_project_unpacked_dir_with_warnings,
+    open_template_bytes_with_warnings, save_project_bytes, save_project_unpacked_dir, save_template_bytes, validate_data_sheet_floats,
 };
 use crate::archive::{platform_read_regular_file, save_project_file, save_template_file};
 use crate::csv::{CsvOptions, MAX_CSV_FILE_BYTES, decode_delimited_text_bytes, export_datasheet_to_csv, import_csv_to_datasheet};
-use crate::error::{FormatError, ImportReport};
+use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
 use crate::export::{export_result_sheet_json, try_export_result_sheet_tidy_csv};
 use crate::prism::{export_prism_bytes, import_prism_bytes};
 use crate::pzfx::{export_pzfx_bytes, import_pzfx_bytes};
@@ -58,6 +58,16 @@ impl ImportPayload {
         match self {
             Self::Document(doc) => Some(doc),
             Self::Report(report) => Some(report.document),
+            Self::DataSheet(_) => None,
+        }
+    }
+
+    /// Extract a [`ProjectDocument`] and any non-fatal [`ImportWarning`]s from a full project or
+    /// import-report payload.
+    pub fn into_document_and_warnings(self) -> Option<(ProjectDocument, Vec<ImportWarning>)> {
+        match self {
+            Self::Document(doc) => Some((doc, Vec::new())),
+            Self::Report(report) => Some((report.document, report.warnings)),
             Self::DataSheet(_) => None,
         }
     }
@@ -384,6 +394,11 @@ fn ensure_parent_dir_exists(path: &Path) -> Result<(), FormatError> {
     Ok(())
 }
 
+fn archive_load_report(doc: ProjectDocument, warnings: Vec<String>) -> ImportPayload {
+    let import_warnings = warnings.into_iter().map(|msg| ImportWarning::new(ImportWarningKind::CoercedValue, "project", msg)).collect();
+    ImportPayload::Report(ImportReport::new(doc, import_warnings))
+}
+
 struct CurveBookArchiveAdapter;
 impl Importer for CurveBookArchiveAdapter {
     fn descriptor(&self) -> FormatDescriptor {
@@ -391,7 +406,8 @@ impl Importer for CurveBookArchiveAdapter {
     }
 
     fn import_bytes(&self, bytes: &[u8], _opts: &ImportOptions) -> Result<ImportPayload, FormatError> {
-        Ok(ImportPayload::Document(open_project_bytes(bytes)?))
+        let (doc, warnings) = open_project_bytes_with_warnings(bytes)?;
+        Ok(archive_load_report(doc, warnings))
     }
 }
 impl Exporter for CurveBookArchiveAdapter {
@@ -422,7 +438,8 @@ impl Importer for UnpackedProjectDirAdapter {
     }
 
     fn import_path(&self, path: &Path, _opts: &ImportOptions) -> Result<ImportPayload, FormatError> {
-        Ok(ImportPayload::Document(open_project_unpacked_dir(path)?))
+        let (doc, warnings) = open_project_unpacked_dir_with_warnings(path)?;
+        Ok(archive_load_report(doc, warnings))
     }
 }
 impl Exporter for UnpackedProjectDirAdapter {
@@ -447,7 +464,8 @@ impl Importer for CbtemplateAdapter {
     }
 
     fn import_bytes(&self, bytes: &[u8], _opts: &ImportOptions) -> Result<ImportPayload, FormatError> {
-        Ok(ImportPayload::Document(open_template_bytes(bytes)?))
+        let (doc, warnings) = open_template_bytes_with_warnings(bytes)?;
+        Ok(archive_load_report(doc, warnings))
     }
 }
 impl Exporter for CbtemplateAdapter {
